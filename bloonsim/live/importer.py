@@ -83,6 +83,11 @@ _REGEN = STATUS_FLAGS["Regen"]
 SPAWN_DISTANCE = 30.0
 #: :meth:`Importer.mirror_latency_s`: the median over this many most recent net-tick samples
 LATENCY_SAMPLES = 8
+#: [W2] the payout lags (ticks) :meth:`Importer.cash_estimate` chooses from, per match, by the summed error against
+#: the net-tick values (each error capped at :data:`CASH_LAG_CAP` $ so one bank withdrawal does not decide it)
+CASH_LAGS = (0, 30, 60, 90, 120, 150, 180)
+CASH_LAG_CAP = 600.0
+CASH_LAG_DECAY = 0.8
 #: [live-collect] the unslid vtables of the pickup task classes in the 6.24 binary, as the recorder's class records
 #: name them in every recorded trace (btdb_20261017_030424, btdb_20261021_120854, btdb_20261103_153445). The live
 #: context's class table is read at match start, before the first pickup exists, and the recorder writes a class
@@ -335,6 +340,17 @@ class Importer:
         self.skipped_towers: set[str] = set()
         #: [live-collect] per field: task pointer -> (the pickup's CollectableState, engine tick of its first frame)
         self.pickups: list[dict[int, tuple[Any, int]]] = [{}, {}]
+        #: [W2] per field: (engine tick, expected value) of every pickup collected (gone before its duration)
+        self.collected: list[list[tuple[int, float]]] = [[], []]
+        #: [W2] per mirror slot: (engine tick, amount) of every payout of the mirror's income timer
+        self.payouts: list[list[tuple[int, float]]] = [[], []]
+        #: [W2] per mirror slot: the payout lag :meth:`cash_estimate` uses (ticks) and each candidate's summed error
+        self.cash_lag: list[int] = [0, 0]
+        from bloonsim.decision.econ import BankLedger
+
+        #: [W2 fix 4] per field: the bank balance model (:meth:`_banks`)
+        self.banks: list[Any] = [BankLedger(), BankLedger()]
+        self._lag_err: list[list[float]] = [[0.0] * len(CASH_LAGS), [0.0] * len(CASH_LAGS)]
         self._pickup_n = 0
         self._pickup_params: dict[tuple[str, tuple[int, ...]], dict[str, Any] | None] = {}
         self._ev_mark = 0  # index of this update's first event (_emit)
@@ -351,7 +367,48 @@ class Importer:
         return int(frame_tick) - (0 if off is None else int(off)) + 1
 
     def note_results(self, results: Iterable[Any]) -> None:
+        results = list(results)
         self.ms.action_results.extend(results)
+        for r in results:  # [W2 fix 4] our own withdrawal empties the modelled balance
+            a = getattr(r, "action", None)
+            if type(a).__name__ == "WithdrawBank" and bool(getattr(r, "accepted", getattr(r, "status", "") == "ok")):
+                p = getattr(r, "player", self.ctx.local_slot)
+                if p in (0, 1):
+                    self.banks[p].withdrawn(int(a.tower_id))
+
+    def _banks(self, s: int) -> None:
+        """[W2 belief fix 4] The bank balances of field ``s`` by model (the recorder reads no balance): the
+        :class:`decision.econ.BankLedger` over its x-3+ farms from their tiers and the round (deposits for every
+        round a tower was a bank from its start, interest at each round start, both capped at MaxMoney; a lower
+        bound: a withdrawal of the opponent is not visible, ours empties it, :meth:`note_results`), written to each
+        bank's ``TowerState.bank`` (``balance`` / ``max_money`` / ``interest_multiplier``), so the fork base, the
+        value features (``plan/value.py`` reads ``t.bank.balance``) and ``read_side`` see it."""
+        from bloonsim.decision.econ import bank_interest, bank_params
+        from bloonsim.engine.collectables import BankState
+
+        side = self.ms.sides[s]
+        farms = [(t.id, t.type_name, t.p1, t.p2) for t in side.towers.values()
+                 if t.kind == "tower" and t.type_name == "BananaFarm" and int(t.p2) >= 3]
+        led = self.banks[s]
+        if not farms and not led.balances:
+            return
+        try:
+            led.update(self.gd, farms, int(side.round.round))
+        except Exception:  # noqa: BLE001 - tier data the ledger cannot read: no balances
+            return
+        for tid, bal in led.balances.items():
+            t = side.towers.get(tid)
+            if t is None:
+                continue
+            if t.bank is None:
+                t.bank = BankState()
+            try:
+                _dep, cap, _ic = bank_params(self.gd, t.type_name, int(t.p1), int(t.p2))
+                t.bank.max_money = float(cap)
+                t.bank.interest_multiplier = float(bank_interest(self.gd, t.type_name, int(t.p1), int(t.p2)))
+            except Exception:  # noqa: BLE001
+                pass
+            t.bank.balance = float(bal)
 
     def update(self, snap: "LiveSnapshot") -> "MatchState":
         from bloonsim.engine.phases import StepContext
@@ -368,6 +425,7 @@ class Importer:
         ms.tick = T
         ctx = StepContext(ms=ms, gd=self.gd, tick=T - 1)
         frames = snap.frames
+        lag_pre = self._lag_candidates()
         self._net_records(frames, int(snap.tick))
         for s in (0, 1):
             fr = frames.get(s)
@@ -381,10 +439,12 @@ class Importer:
                 continue
             self._bloons(s, fr, T)  # first: the weapons' targets are this frame's bloons
             self._towers(s, fr, ctx, T)
+            self._banks(s)
             self._queue(s, fr, ctx, T)
             self._round_completion(s, fr)
             self._pickups_of(s, fr, T)
         self._synced()
+        self._fit_cash_lag(lag_pre)
         if self.synth_events:
             self._ev_mark = len(ms.events.events)  # _emit never inserts before this update's first event
             self._events(frames, T)
@@ -522,6 +582,13 @@ class Importer:
         if not pl:
             return
         self._net_tick(s, fr, pl)
+        pv = self.prev.get(s)
+        pp = (pv.player or {}) if pv is not None else {}
+        if pp and s != self.ctx.local_slot:
+            t0, t1 = pp.get("net_income_timer"), pl.get("net_income_timer")
+            if not _nan(t0) and not _nan(t1) and float(t1) < float(t0):  # the mirror's income timer wrapped: a payout
+                self.payouts[s].append((self.engine_tick(fr.tick) - 1,
+                                        float(pp["income"]) * float(f32(pp["income_mult"]))))
         p.cash = float(pl["cash"])
         p.income = float(pl["income"])
         p.income_multiplier = float(f32(pl["income_mult"]))
@@ -664,6 +731,75 @@ class Importer:
         (:meth:`net_exact`), else since the last detected one (an upper bound)."""
         seen = self.net_seen[slot]
         return None if seen is None or self.tick is None else int(self.tick) - 1 - int(seen)
+
+    def _lag_candidates(self) -> dict[int, tuple[int, list[float]]]:
+        """Per mirror slot with a net tick: (its net tick, :meth:`cash_estimate` under each of :data:`CASH_LAGS`)
+        before this update."""
+        if self.tick is None:
+            return {}
+        return {s: (int(self.net_seen[s]), [self.cash_estimate(s, lag_ticks=L) for L in CASH_LAGS])
+                for s in (0, 1) if s != self.ctx.local_slot and self.net_seen[s] is not None}
+
+    def _fit_cash_lag(self, pre: dict[int, tuple[int, list[float]]]) -> None:
+        """A new net tick of slot ``s``: each lag's estimate from before it against the new value (capped error);
+        :attr:`cash_lag` = the lag of the least summed error (ties: the smaller lag)."""
+        for s, (seen, ests) in pre.items():
+            v = self.net_synced[s]
+            if v is None or self.net_seen[s] == seen:
+                continue
+            err = self._lag_err[s]
+            for i, e in enumerate(ests):  # recent net ticks weigh more: the offset drifts within a match (e10_match5)
+                err[i] = CASH_LAG_DECAY * err[i] + min(abs(e - float(v[0])), CASH_LAG_CAP)
+            self.cash_lag[s] = CASH_LAGS[min(range(len(err)), key=lambda i: (err[i], i))]
+
+    def cash_estimate(self, slot: int, *, lag_ticks: int | None = None, collects: bool = False) -> float:
+        """[W2 belief fix 3] ``slot``'s cash as of the newest message from him (the mirror's time: what his board
+        shows too). Our local slot: the profile's cash (exact). A mirror slot: the mirror's cash (the last net tick's
+        value plus the mirror's own payouts since; the mirror never deducts his purchases, :meth:`_net_tick`)
+
+        * minus the mirror's payouts of the last ``lag_ticks`` (his own payout timer runs behind the mirror's by a
+          per-match offset: 0 in e10_match17, about one net tick in e10_match5 / 8; default: :attr:`cash_lag`, fitted
+          online at every net tick over :data:`CASH_LAGS`, :meth:`_fit_cash_lag`),
+        * minus the prices of his ``tower_placed`` / ``tower_upgraded`` and his queued sends (``send_queued``, quoted
+          for him) seen after that net tick, plus his ``tower_sold`` refunds since,
+        * plus (``collects``) the expected value of his pickups collected since (off by default: over-credits on
+          the farm-heavy e10_match15),
+
+        never below 0. Before the first net tick the mirror's cash stands (the match-start cash)."""
+        p = self.ms.players[slot]
+        cash = float(p.cash)
+        seen = self.net_seen[slot]
+        if slot == self.ctx.local_slot or seen is None:
+            return cash
+        from bloonsim.match.sends import quote
+
+        lag = self.cash_lag[slot] if lag_ticks is None else int(lag_ticks)
+        if lag > 0 and self.tick is not None:
+            for tk, v in reversed(self.payouts[slot]):
+                if tk <= max(int(seen), int(self.tick) - 1 - lag):
+                    break
+                cash -= v
+        if collects:
+            for tk, v in reversed(self.collected[slot]):
+                if tk <= int(seen):
+                    break
+                cash += v
+        for e in self.ms.events.since(int(seen) + 1):
+            if e.player != slot:
+                continue
+            kind = getattr(e.kind, "value", e.kind)
+            d = e.data or {}
+            if kind in ("tower_placed", "tower_upgraded"):
+                cash -= float(d.get("cost") or 0.0)
+            elif kind == "tower_sold":
+                cash += float(d.get("value") or 0.0)
+            elif kind == "send_queued" and d.get("bloonset") and not str(d["bloonset"]).startswith("?"):
+                try:
+                    cash -= float(quote(self.ms, self.gd, slot, str(d["bloonset"]), bool(d.get("camo")),
+                                        bool(d.get("regrow"))).cost)
+                except Exception:  # noqa: BLE001 - an unknown set: its price is not counted
+                    pass
+        return max(0.0, cash)
 
     def _synced(self) -> None:
         """What each player's mirror of the other holds: ``synced_opponent_cash / income`` = the last net tick's raw
@@ -1331,9 +1467,24 @@ class Importer:
             c, born = old
             c.x, c.y = x, y
             c.elapsed = f32(float(max(0, T - born)) * float(DT))
+            if dead and c.alive:
+                self._note_collect(s, c, T)
             c.alive = not dead
             cur[ptr] = (c, born)
+        for ptr, (c, _born) in prev.items():
+            if ptr not in cur and c.alive:
+                self._note_collect(s, c, T)
         self.pickups[s] = cur
+
+    def _note_collect(self, s: int, c: Any, T: int) -> None:
+        """[W2 belief fix 3] A pickup of field ``s`` gone before its duration ran out was collected: its expected
+        value goes to :attr:`collected` (``(engine tick, value)``), which :meth:`cash_estimate` credits."""
+        dur = float(c.duration)
+        if dur > 0 and float(c.elapsed) >= dur - 2.0 * float(DT):
+            return  # expired
+        if not c.owner_tower or c.owner_tower not in self.ms.sides[s].towers:
+            return  # its farm was sold (the pickups go with it) or is unknown: not a collection
+        self.collected[s].append((int(T) - 1, float(c.value) * float(c.money_multiplier or 1.0)))
 
     def _put_pickups(self) -> None:
         """The alive pickups into ``side.tasks`` after the kept tasks, in the frame's task order."""

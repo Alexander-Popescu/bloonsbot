@@ -6,8 +6,12 @@
     "source": "ROADMAP E2: click-to-verified 171 ms mean on synthetic frames; the modelled effect time of an action without an actuation row (dry run) is its issue time + this"
   },
   "windows": [
-    {"id": "loop_act", "rounds": null, "rows": "all", "metric": "think_ms", "p": 95, "max": 100.0, "min_n": 20,
-     "source": "G3 item 1: the 0.1 s decision never blocks (act wall time)"},
+    {"id": "root_wall", "rounds": null, "rows": "all", "metric": "think_ms", "p": 95, "max": 1500.0, "min_n": 20,
+     "source": "SPEC 2.9 / PLAN W6: the root decides every 1 s; a decision over 1.5 s wall returns the best so far (replaces loop_act 100 ms)"},
+    {"id": "tx_submit_to_input", "rounds": null, "rows": "actuation", "metric": "submit_to_input_ms", "p": 95,
+     "max": 1000.0, "min_n": 20, "source": "PLAN 3F: a transaction step's submit-to-input p95 under 1 s"},
+    {"id": "tx_burst_10", "rounds": null, "rows": "bursts:10", "metric": "burst_ms", "p": 95, "max": 2500.0,
+     "min_n": 1, "source": "PLAN 3F: a 10-send burst completes within 2.5 s (first submit -> last verified)"},
     {"id": "frame_age_ring", "rounds": null, "rows": "all", "metric": "frame_age_ms", "p": 95, "max": 50.0, "min_n": 20,
      "channel": "ring", "source": "LIVE_MEMORY section 9: per-tick delivery 0-2 ticks on the shared-memory ring"},
     {"id": "frame_age_file", "rounds": null, "rows": "all", "metric": "frame_age_ms", "p": 95, "max": 1600.0,

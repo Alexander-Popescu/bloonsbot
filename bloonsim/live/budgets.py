@@ -70,14 +70,16 @@ CASH_EPS = 1e-6
 #: row selectors of ``budgets.json`` (§4.5); ``event_power:<Name>`` takes a power name (a substring of the power's
 #: type name, e.g. ``RedHotSpikes``)
 SELECTORS = ("all", "periodic_thinks", "event_thinks", "rush_with_reaction", "reaction_sell_upgrade", "event_fix",
-             "event_power", "records")
-METRICS = ("think_ms", "frame_age_ms", "late_ticks", "send_to_effect_ms", "send_to_verified_ms", "cash_violations")
-#: the metric each selector may be judged on
+             "event_power", "records", "actuation", "bursts")
+METRICS = ("think_ms", "frame_age_ms", "late_ticks", "send_to_effect_ms", "send_to_verified_ms", "cash_violations",
+           "submit_to_input_ms", "burst_ms")
+#: the metric each selector may be judged on ([W8] ``actuation``: every armed actuation row but collects;
+#: ``bursts:<n>``: a decision's SendBloons rows when there are at least n, first submit -> last verified)
 _PAIRS = {"all": {"think_ms", "frame_age_ms"}, "periodic_thinks": {"late_ticks"}, "event_thinks": {"late_ticks"},
           "rush_with_reaction": {"send_to_effect_ms", "send_to_verified_ms"},
           "reaction_sell_upgrade": {"send_to_effect_ms", "send_to_verified_ms"},
           "event_fix": {"send_to_verified_ms"}, "event_power": {"send_to_effect_ms", "send_to_verified_ms"},
-          "records": {"cash_violations"}}
+          "records": {"cash_violations"}, "actuation": {"submit_to_input_ms"}, "bursts": {"burst_ms"}}
 #: think kinds (``ThinkTicket.kind``, §3.1) judged by the event window; every other kind is periodic
 EVENT_THINK_KINDS = frozenset({"event", "survive", "counter"})
 #: fields of one ``thinks_finished`` entry (§4.3)
@@ -243,6 +245,7 @@ class ActionTiming:
     t_effect: float | None = None
     modelled: bool = True
     unverified: bool = False
+    submit_to_input_ms: float | None = None  # [W8] an armed actuation row's submit -> first input
 
 
 @dataclass(slots=True)
@@ -280,6 +283,9 @@ class DecisionMetrics:
     fix_modelled: bool = False
     fix_origin: str | None = None
     event_fix: bool = False
+    #: [W8] the decision's SendBloons actuation rows and first submit -> last verified (ms; inf: one never verified)
+    burst_n: int = 0
+    burst_ms: float | None = None
     record: Any = field(default=None, repr=False)
     row: dict[str, Any] | None = field(default=None, repr=False)
 
@@ -402,8 +408,18 @@ def _timings(m: DecisionMetrics, acts: list[dict[str, Any]], rec: Any, c2v: floa
             else:  # a dry run, or a row written before its verification: issue + the click-to-verified mean
                 t.after_issue_ms = (0.0 if t0 is None or ts is None else 1000.0 * (ts - t0)) + c2v
                 t.t_effect = None if ts is None else ts + c2v / 1000.0
+            ti = _f(a.get("t_first_input"))
+            if not a.get("dry_run") and ts is not None and ti is not None and t.kind != "CollectAt":
+                t.submit_to_input_ms = 1000.0 * (ti - ts)
             m.timings.append(t)
         m.actions = [t.kind for t in m.timings]
+        sends = [a for a in acts if a.get("kind") == "SendBloons" and not a.get("dry_run")]
+        m.burst_n = len(sends)
+        subs = [_f(a.get("t_submit")) for a in sends]
+        if sends and all(s is not None for s in subs):
+            ver = [_f(a.get("t_verified")) for a in sends]
+            m.burst_ms = math.inf if any(v is None for v in ver) else \
+                1000.0 * (max(ver) - min(subs))  # type: ignore[type-var,arg-type]
         return
     for c in _emitted(rec):
         for a in c.get("actions") or ():
@@ -680,6 +696,15 @@ def _samples(w: Window, ms: Sequence[DecisionMetrics]) -> tuple[list[Sample], in
             v = m.think_ms if w.metric == "think_ms" else m.frame_age_ms
             if v is not None:
                 out.append(Sample(v, m.decision_id))
+            continue
+        if sel == "actuation":
+            for t in m.timings:
+                if t.submit_to_input_ms is not None:
+                    out.append(Sample(float(t.submit_to_input_ms), m.decision_id))
+            continue
+        if sel == "bursts":
+            if m.burst_n >= int(arg or 10) and m.burst_ms is not None:
+                out.append(Sample(float(m.burst_ms), m.decision_id))
             continue
         if sel in ("periodic_thinks", "event_thinks"):
             want_event = sel == "event_thinks"

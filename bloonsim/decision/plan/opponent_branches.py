@@ -59,7 +59,7 @@ _OP_KIND = {"place": "place", "upgrade": "upgrade", "sell_eco": "sell_eco", "pow
 
 __all__ = ["LEDGER_KEY", "NONE_FLOOR", "OBSERVED_PRIOR", "PRIORITY", "RUSH_KEY", "branches", "his_cash",
            "his_cash_parts", "his_loadout", "his_rush_on_our_field", "joint_reactions", "pro_responses",
-           "rush_plan", "rush_rate", "threat_class_of"]
+           "rush_events_from", "rush_plan", "rush_rate", "threat_class_of"]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -382,11 +382,27 @@ def _eco_wave(bloonset: Any, camo: Any = False, regrow: Any = False, bloon: Any 
     return "Camo" not in b and "Regrow" not in b and "Regen" not in b
 
 
+def rush_events_from(obs: Any) -> list[tuple[int, str, str]]:
+    """[W2 belief fix 6] His rush waves seen on OUR field in ``obs``: ``(first spawn tick, bloonset, bloon)`` of each
+    ``own_field_sends`` entry that is not a pure eco wave (:func:`_eco_wave`). His send messages (``ms.network``
+    ``sent_wave``, the mirror's queue) are never a rush event: a wave counts once its bloons are on our track."""
+    out: list[tuple[int, str, str]] = []
+    for ent in (getattr(obs, "own_field_sends", None) or ()) if obs is not None else ():
+        try:
+            tick, bloonset, bloon = int(ent[0]), str(ent[1]), str(ent[2])
+        except (TypeError, IndexError, ValueError):
+            continue
+        if not _eco_wave(bloonset, False, False, bloon):
+            out.append((tick, bloonset, bloon))
+    return out
+
+
 def his_rush_on_our_field(ctx: PlanContext) -> bool:
-    """His RUSH against us now (pure eco waves never count: :func:`_eco_wave`): a sent wave of his in our queue with
-    bloons left, a ``sent_wave`` of his in flight, a wave of his first seen on our track in this Observation
-    (``own_field_sends``), or a ``send_started`` of his on our side within the last ``opponent.PROFILE_WINDOW_TICKS``
-    (his rush still crossing)."""
+    """His RUSH against us now (pure eco waves never count: :func:`_eco_wave`), from what is on OUR field only
+    ([W2 belief fix 6]: never from his send messages, ``ms.network``): a sent wave of his in our field's queue with
+    bloons left, a wave of his first seen on our track in this Observation (:func:`rush_events_from`), or a
+    ``send_started`` of his on our side within the last ``opponent.PROFILE_WINDOW_TICKS`` (his rush still
+    crossing)."""
     from bloonsim.decision.opponent import PROFILE_WINDOW_TICKS
 
     me, him = int(ctx.me), _him(ctx)
@@ -399,21 +415,8 @@ def his_rush_on_our_field(ctx: PlanContext) -> bool:
                 return True
     except (AttributeError, IndexError, TypeError):
         pass
-    try:
-        if any(m.kind == "sent_wave" and int(m.sender) == him
-               and not _eco_wave(getattr(m, "bloonset", ""), getattr(m, "camo", False), getattr(m, "regrow", False))
-               for m in ms.network):
-            return True
-    except (AttributeError, TypeError):
-        pass
-    if ctx.obs is not None:
-        for ent in getattr(ctx.obs, "own_field_sends", None) or ():
-            try:
-                _tick, bloonset, bloon = ent[0], ent[1], ent[2]
-            except (TypeError, IndexError):
-                return True
-            if not _eco_wave(bloonset, False, False, bloon):
-                return True
+    if rush_events_from(ctx.obs):
+        return True
     try:
         for e in ms.events.since(int(ctx.tick) - int(PROFILE_WINDOW_TICKS)):
             kind = getattr(getattr(e, "kind", None), "value", None)

@@ -684,7 +684,10 @@ def _board(bv: Any) -> list[list[Any]] | None:
     towers = getattr(bv, "towers", None)
     if towers is None:
         return None
-    return [[t.type_name, int(t.p1), int(t.p2), _r(t.x, 1), _r(t.y, 1), t.targeting] for t in towers]
+    # [W2 belief fix 2] an Ace's plane (kind "aircraft", AcePlane) is never a tower row (e10 m5-m9: one AcePlane row
+    # per Ace in every record's board, counted as a tower by every reader of the log)
+    return [[t.type_name, int(t.p1), int(t.p2), _r(t.x, 1), _r(t.y, 1), t.targeting] for t in towers
+            if getattr(t, "kind", "tower") != "aircraft"]
 
 
 class DecisionLogger:

@@ -1045,7 +1045,7 @@ class OverlayModel:
         row = self.latency
         if row is not None:
             b = self.budgets
-            act_b = b.get("loop_act")
+            act_b = b.get("root_wall") or b.get("loop_act")
             p95 = _q(list(self.think_ms), 0.95)
             parts = [f"d{row.get('seq')} {row.get('kind')} t{row.get('tick')}: act {float(row.get('think_ms') or 0):.0f}"
                      f" ms (p95 {p95:.0f}" + (f" / {act_b:.0f} budget)" if act_b else ")") if p95 is not None else

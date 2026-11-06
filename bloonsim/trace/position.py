@@ -98,13 +98,11 @@ def _open(trace: str | Path) -> tuple[Any, "Importer", int, Any]:
 
 
 def _make(trace: str, tick: int, imp: "Importer", player: int, t0: float) -> Position:
-    from bloonsim.live.memobs import memory_visibility
-    from bloonsim.live.state import fork_base
-    from bloonsim.match.observation import build_observation
+    from bloonsim.live.state import fork_base, memory_observation
 
     if imp.tick is None:
         raise ValueError(f"{trace}: no snapshot at or before engine tick {tick}")
-    obs = {p: build_observation(imp.ms, imp.gd, p, memory_visibility(), int(imp.tick)) for p in (0, 1)}
+    obs = {p: memory_observation(imp, p, int(imp.tick)) for p in (0, 1)}
     base = fork_base(imp)
     # [kill-truth-gid] the positions of one pass share the importer, which goes on to the last tick: each position
     # keeps its own view of the importer's per-tick bookkeeping (game -> engine tower ids, the last frame per slot,

@@ -201,9 +201,11 @@ class KillBurstGuard:
 
     def __init__(self, slip_s: float | None = None, *, trigger_tol_s: float = 10.0, quiet_s: float = 10.0,
                  ticks_per_s: float = 60.0) -> None:
+        # [W8] the 3 s slip rule is removed (PLAN §3F: a transaction is committed whole, only an explicit cancel with
+        # a reason ends it): by default no slip cancels a burst; an explicit ``slip_s`` keeps the old rule
         from bloonsim.decision import burst as B
 
-        self.slip_s = float(B.SLIP_CANCEL_S if slip_s is None else slip_s)
+        self.slip_s = math.inf if slip_s is None else float(slip_s)
         #: the slip allowed per input issued (the live enactor's pace, E10 match 7: frame to input ~0.67 s)
         self.per_input_s = 0.7
         self.trigger_tol_s = float(trigger_tol_s)
@@ -291,7 +293,8 @@ class KillBurstGuard:
 
     def summary(self) -> dict[str, Any]:
         return {"bursts": self.bursts, "cancelled": self.cancelled, "cancelled_orders": self.cancelled_orders,
-                "slip_s": self.slip_s, "max_slip_s": round(self.max_slip_s, 3), "notes": list(self.notes[-5:])}
+                "slip_s": None if math.isinf(self.slip_s) else self.slip_s, "max_slip_s": round(self.max_slip_s, 3),
+                "notes": list(self.notes[-5:])}
 
 
 #: the recorder's note for a live online private match (tools/trace/recorder.cpp ``begin_match``)
@@ -1606,7 +1609,7 @@ class ScreenActuator:
                 executor.max_frame_age_s = None if synchronous else max_frame_age_s
             elif synchronous:
                 executor.max_frame_age_s = None
-            # [t4-burst-exec] a kill order is never superseded / stale-dropped; a slip over 3 s cancels it whole
+            # [t4-burst-exec] a kill order is never superseded / stale-dropped ([W8]: no slip cancels it any more)
             executor.burst_guard = KillBurstGuard() if kill_burst and not synchronous else None
         self.send_retry_decisions = int(send_retry_decisions)
         #: send set (bloonset, camo, regrow) -> {"round", "fails", "decisions", "last", "retry"} (send_refusal)
