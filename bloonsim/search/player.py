@@ -41,6 +41,8 @@ RECLICK_TICKS = 30
 CLICK_RADIUS = 12.0
 #: a scheduled row the match would refuse (cash, a full send queue) waits at most this long past its tick (10 s)
 STALL_TICKS = 600
+#: a non-eco wave of his on our track keeps the decision's threat on (``rush_on_field``) this many ticks (10 s)
+FIELD_RUSH_TICKS = 600
 #: an issued row's cost leaves the cash reserve when its result arrives, at the latest this many ticks later
 INFLIGHT_TICKS = 120
 #: the rows that name one of our towers (held while the id is not on the board)
@@ -133,6 +135,8 @@ class RootPlayer:
         #: (tower id, slot) of an ability we used or the match refused: not used again until the observation shows
         #: it cooling down (seconds left > 0), then ready again (``ability_block`` in the cache for ``moves``)
         self._ab_block: set[tuple[int, int]] = set()
+        #: (first tick, bloonset) of his last non-eco wave seen on our track (``rush_on_field``)
+        self._field_rush: tuple[int, str] | None = None
         self._next = 0
         self._rush_tick: int | None = None
         self._seen_field: set[tuple] = set()
@@ -214,11 +218,18 @@ class RootPlayer:
             except Exception as e:  # noqa: BLE001 - a belief update never stops the decision (logged)
                 self._note(f"t{tick} belief: {type(e).__name__}: {e}")
         event = False
+        from bloonsim.decision.reactions import ECO_GROUP_SETS
+
         for row in getattr(obs, "own_field_sends", None) or ():
             key = (int(row[0]), str(row[1]))
             if key not in self._seen_field:
                 self._seen_field.add(key)
                 event = True
+                if str(row[1]) not in ECO_GROUP_SETS:  # a rush wave of his on our track (not an eco send)
+                    self._field_rush = (int(row[0]), str(row[1]))
+        fr = self._field_rush
+        self.cache["rush_on_field"] = (f"{fr[1]} at t{fr[0]}" if fr is not None
+                                       and tick - int(fr[0]) <= FIELD_RUSH_TICKS else None)
         for s in getattr(getattr(obs, "opponent_board", None), "incoming_sends", None) or ():
             key = (str(getattr(s, "bloonset", "")), int(getattr(s, "queued_tick", 0) or 0))
             if key not in self._seen_his:
@@ -436,7 +447,9 @@ class RootPlayer:
             return []
         me = int(getattr(obs, "player", self.index or 0))
         types, calib, priors = self._tables()
-        free = float(obs.me.cash or 0.0) - (self._queued_cost() if busy else 0.0)
+        # 2026-11-09: the decision reads every dollar even while a transaction runs: under a threat it pre-empts the
+        # running one (below), otherwise its choice waits behind it as before (the queued rows keep their cash)
+        free = float(obs.me.cash or 0.0)
         ctx = SearchContext.from_obs(obs, state, self.gd, me, seed=self.seed, free=max(0.0, free),
                                      budget_forks=int(self.budget.forks), wall_s=float(self.budget.wall_s),
                                      cache=self.cache)
@@ -451,12 +464,23 @@ class RootPlayer:
         self.lines = tuple(d.lines)
         self._log(d)
         c = d.chosen.candidate if d.chosen is not None else None
+        threat = (d.record or {}).get("threat") or {}
+        if busy and self.own_schedule and threat.get("on") and d.how not in ("lethal", "p3"):
+            # 2026-11-09: a threat pre-empts the running transaction (its cash goes to the answer this decision
+            # chose; a hold frees it for the next)
+            prev = getattr(getattr(self._running, "candidate", None), "id", "?")
+            self._note(f"t{tick} tx: cancel {prev} threat ({threat.get('why')}) for "
+                       f"{c.id if c is not None else 'hold'}")
+            self.tx_cancel = "threat"
+            self._queue, self._running, busy = [], None, False
         if c is None or c.kind == "hold" or d.transaction is None:
             return []
         if not self.own_schedule:  # live: the loop's Runner holds it behind a running one, or cancels on a flip
             self.transaction = d.transaction
             if d.how in ("lethal", "p3"):
                 self.tx_cancel = "p1_flip" if d.how == "lethal" else "p3_flip"
+            elif threat.get("on"):
+                self.tx_cancel = "threat"
             if c.plan is not None and getattr(c.plan, "first_spawn_tick", None) is not None:
                 self._rush_tick = int(c.plan.first_spawn_tick)
             return [a for _o, a in c.actions]

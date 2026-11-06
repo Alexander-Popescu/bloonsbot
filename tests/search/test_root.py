@@ -276,6 +276,30 @@ def test_future_reserve_forks_the_hold_and_the_top3_economy(gd, monkeypatch):
     assert by["economy:e0"].verdict.p_death_future == 0.0
 
 
+def test_threat_reserve_keeps_the_cheapest_fix(gd, monkeypatch):
+    """2026-11-09: the hold's future-death risk > 0.02 is a threat; a tower answer forks the future death on the
+    reserve; an economy candidate that would leave free cash below the cheapest P1-passing fix is refused."""
+    from bloonsim.search import evaluate as E
+
+    plan = NS(family="Lead", rbe=100, key="fut", purchase_ticks=(), cost=500.0)
+    monkeypatch.setattr(E, "p1_rushes", lambda ctx, max_rushes=3: ([], {"p_none": 1.0, "p_drop": 0.0}))
+    monkeypatch.setattr(E, "future_rushes", lambda ctx, H, n=1: [("p1f:1:0", plan, 0.5, H + 360)])
+    monkeypatch.setattr(E, "self_policy", lambda ctx, types, rush, priors: (None, "stub"))
+
+    def fn(c, b):  # the future rush kills every board but the tier's
+        return _side(10 if (b.kind == "p1f" and c.kind != "defence") else 150), _side()
+
+    types = opponent_api.load_types()
+    d = root.decide(_ctx(gd, free=1000.0), opponent_api.Belief(types), StubPool(fn), state=root.RootState.new(7),
+                    types=types, calib=Calibration(None), priors=None, candidates=[hold_candidate(), ECO, TIER],
+                    p1="auto", horizon_tick=1720)
+    by = {e.candidate.id: e for e in d.evaluations}
+    assert by["hold"].verdict.p_death_future > 0.02 and by[TIER.id].verdict.p_death_future == 0.0
+    assert d.record["threat"]["on"] and d.record["threat"]["reserve"]["fix"] == TIER.id
+    assert any(r.rule == "inv.threat_reserve" and r.candidate_id == ECO.id for r in d.refusals)
+    assert d.chosen.candidate.id != ECO.id
+
+
 def test_root_lethal_when_nothing_passes(gd):
     sell = _c("defence:compound:x", "defence", "compound", [(0, SellTower(9))], 0.0, sold_ids=(9,))
 

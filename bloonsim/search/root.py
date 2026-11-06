@@ -36,7 +36,10 @@ from bloonsim.rng import Stream
 from bloonsim.search.calibration import Calibration
 from bloonsim.search.candidates import Candidate, Priors, SearchContext, generate, hold_candidate, stream
 from bloonsim.search.evaluate import (NO_VERDICT, P3_MIN, PRESSURE_MIN_EV, Budget, Evaluation,  # noqa: F401
-                                      evaluate)  # (P3_MIN re-exported)
+                                      evaluate, is_fix)  # (P3_MIN re-exported)
+
+#: 2026-11-09: a threat = the hold's future-death risk above this, or a rush of his on our field
+THREAT_PDF = 0.02
 
 V_BAND = 0.02
 CHURN_PX = 12.0
@@ -313,6 +316,55 @@ def _transaction(c: Candidate, d: Decision, ctx: SearchContext, token: str) -> A
 # the decision
 # ------------------------------------------------------------------------------------------------------------------
 
+def threat_of(hold: Evaluation | None, ctx: SearchContext) -> dict[str, Any]:
+    """The decision's threat (2026-11-09): the hold's future-death risk > :data:`THREAT_PDF` or a rush of his on our
+    field (``ctx.cache["rush_on_field"]``, the player's: a non-eco wave seen on our track within its window)."""
+    pdf = float(hold.verdict.p_death_future) if hold is not None and hold.verdict is not NO_VERDICT else 0.0
+    field_ = ctx.cache.get("rush_on_field")
+    why = []
+    if pdf > THREAT_PDF:
+        why.append(f"future-death {pdf:.3f} > {THREAT_PDF}")
+    if field_:
+        why.append(f"rush on our field ({field_})")
+    return {"on": bool(why), "pdf": round(pdf, 4), "field": bool(field_), "why": "; ".join(why)}
+
+
+def threat_reserve(kept: list[Evaluation], evals: Sequence[Evaluation], ctx: SearchContext,
+                   threat: Mapping[str, Any]) -> tuple[list[Evaluation], list[Refusal], dict[str, Any] | None]:
+    """The threat reserve (2026-11-09, the only form of it): while the hold's future-death risk > THREAT_PDF, an
+    economy candidate may not leave free cash below the cheapest P1-passing fix (a tower answer whose own future
+    death is <= THREAT_PDF; none: the one that lowers it most, the cheaper on a tie). Returns (kept, refusals,
+    the fix row or None)."""
+    if float(threat.get("pdf") or 0.0) <= THREAT_PDF:
+        return kept, [], None
+    forked = set(ctx.cache.get("future_forked") or ())
+    fx = [e for e in evals if is_fix(e.candidate) and e.p1_ok and _usable(e) and e.candidate.id in forked]
+    if not fx:
+        return kept, [], None
+    ok = [e for e in fx if float(e.verdict.p_death_future) <= THREAT_PDF]
+    pdf_h = float(threat.get("pdf") or 0.0)
+    if ok:
+        fix = min(ok, key=lambda e: (float(e.candidate.cost), e.candidate.id))
+    else:
+        better = [e for e in fx if float(e.verdict.p_death_future) < pdf_h - 1e-9]
+        if not better:
+            return kept, [], None
+        fix = min(better, key=lambda e: (float(e.verdict.p_death_future), float(e.candidate.cost), e.candidate.id))
+    need = float(fix.candidate.cost)
+    out, refs = [], []
+    for e in kept:
+        c = e.candidate
+        if c.kind == "economy" and float(ctx.free) - float(c.cost) < need - 1e-6:
+            refs.append(Refusal("inv.threat_reserve", c.id,
+                                f"search: inv.threat_reserve refused {c.id} (${float(c.cost):,.0f}): free "
+                                f"${float(ctx.free):,.0f} must keep ${need:,.0f} for {fix.candidate.id} (future death "
+                                f"{pdf_h:.3f} -> {float(fix.verdict.p_death_future):.3f})"))
+            continue
+        out.append(e)
+    return out, refs, {"fix": fix.candidate.id, "cost": round(need, 1),
+                       "pdf_fix": round(float(fix.verdict.p_death_future), 4)}
+
+
 def _leak_deadline(hold: Evaluation | None, ctx: SearchContext) -> int | None:
     if hold is None:
         return None
@@ -335,6 +387,8 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
     from bloonsim.search.evaluate import _stamp
 
     ctx.cache["wall_split"] = {}
+    ctx.cache["future_forked"] = []
+    ctx.cache["threat"] = None
     cands = list(candidates) if candidates is not None else generate(ctx, belief, pri)
     _stamp(ctx, "generate", w0)
     if not any(c.kind == "hold" for c in cands):
@@ -352,13 +406,35 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
             return d
         evals = [hold2 if e.candidate.kind == "hold" else e for e in evals]
         hold = hold2
+    # 2026-11-09: a threat (the hold's future-death risk > 0.02, or a rush on our field) regenerates the defence set
+    # in its threat mode (multi-tier chains, the new tower at the pro spot beside the tiers, the farm-sale-funded
+    # compounds, powers last) on what is left of LETHAL_BUDGET_X x the budget; their tower answers fork the future
+    # death on the reserve
+    threat = threat_of(hold, ctx)
+    ctx.cache["threat"] = threat
+    tflags: list[str] = []
+    if threat["on"] and candidates is None:
+        used = sum(int(e.forks) for e in evals if not e.cached)
+        rem_forks = int(LETHAL_BUDGET_X * int(budget.forks)) - used
+        rem_wall = float(LETHAL_BUDGET_X * float(budget.wall_s)) - (time.perf_counter() - w0)
+        if rem_forks > 0 and rem_wall > 0.0:
+            seen = {e.candidate.id for e in evals}
+            tc = [c for c in generate(ctx, belief, pri, threat=True, exclude=seen)
+                  if c.kind != "hold" and c.id not in seen]
+            if tc:
+                tb = replace(budget, forks=max(1, rem_forks), wall_s=rem_wall)
+                evals = list(evals) + [e for e in evaluate(tc, ctx, belief, pool, tb, **ekw)
+                                       if e.candidate.id not in seen]
+                tflags.append(f"threat:+{len(tc)}")
+        else:
+            tflags.append("threat:no_budget")
     passing = [e for e in evals if e.p1_ok and _usable(e)]
     refusals: list[Refusal] = []
     lethal = False
     how = "p2"
     chosen: Evaluation | None = None
     all_evals = list(evals)
-    flags: list[str] = []
+    flags: list[str] = list(tflags)
     if not passing:
         lethal = True
         # the regeneration's forks / wall: what is left of LETHAL_BUDGET_X x the decision budget (never more)
@@ -394,6 +470,9 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
         how = "lethal"
     else:
         kept, refusals = invariants(passing, ctx, st, passing=passing)
+        kept, r_res, fix = threat_reserve(kept, all_evals, ctx, threat)
+        refusals = list(refusals) + r_res
+        threat["reserve"] = fix
         p3 = [e for e in kept if e.candidate.kind == "attack" and e.p3_ok]
         if p3:
             # drain-and-kill: the best EV, the cheaper on a tie
@@ -462,7 +541,8 @@ def _finish(ctx: SearchContext, belief: Any, st: RootState, w0: float, chosen: E
     ws["root"] = round(max(0.0, float(d.wall_s) - sum(float(v) for v in ws.values())), 4)
     ctx.cache["wall_split"] = ws
     row = {**row, "wall_split": ws, "p1_future": ctx.cache.get("p1_future"),
-           "p_death_future": None if chosen is None else round(float(chosen.verdict.p_death_future), 4)}
+           "p_death_future": None if chosen is None else round(float(chosen.verdict.p_death_future), 4),
+           "threat": ctx.cache.get("threat")}
     if flags:
         row = {**row, "flags": list(flags)}
     d = replace(d, record=row)

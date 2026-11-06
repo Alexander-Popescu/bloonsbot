@@ -29,6 +29,7 @@ def _cand_row(e: Any) -> dict:
             "p1_ok": bool(e.p1_ok), "p1_margin": _r(e.p1_margin, 2), "p3_ok": bool(e.p3_ok),
             "p_kill_min": _r(v.p_kill_min), "p_kill_ev": _r(v.p_kill_ev), "p_over_tol": _r(v.p_over_tol),
             "p_death": _r(getattr(v, "p_death", None)),
+            "p_death_future": _r(getattr(v, "p_death_future", None)),
             "p1_rushes": [[k, _r(p), _r(pd)] for k, p, pd in getattr(v, "p1_rows", ())][:3],
             **({"p_kill": _r(v.p_kill_ev), "all_kill": bool(getattr(v, "all_kill", False)),
                 "ev": _r(getattr(v, "ev", 0.0)), "forced_spend": _r(getattr(v, "forced_spend", 0.0), 1),

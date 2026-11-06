@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
@@ -478,6 +479,24 @@ def _eco_variant(env: Any, ctx: SearchContext, priors: Priors) -> Any:
     return hit[0] if hit else max(opts, key=lambda x: (x.eco_per_dollar, -x.cost, x.key))
 
 
+#: the eco chain's sends per decision when human_timing.json has no burst table
+PRO_BURST_DEFAULT = 5
+
+
+@lru_cache(maxsize=1)
+def pro_burst_size() -> int:
+    """The pro send burst size: the p90 run length of consecutive same-set sends (``decision/human_timing.json``
+    ``send_bursts.run_length``: p50 1, mean 3.0, p90 5 over 32,358 runs of 285 pro matches); the eco chain's cap of
+    sends per decision."""
+    from bloonsim.screen.actuator import HUMAN_TIMING_FILE
+
+    try:
+        d = json.loads(Path(HUMAN_TIMING_FILE).read_text(encoding="utf-8"))
+        return max(1, int(round(float(d["send_bursts"]["run_length"]["p90"]))))
+    except (OSError, ValueError, KeyError, TypeError):
+        return PRO_BURST_DEFAULT
+
+
 def eco_chain(env: Any, ctx: SearchContext, priors: Priors) -> list[Candidate]:
     from bloonsim.analysis.sends import queue_free
     from bloonsim.decision import econ as E
@@ -900,9 +919,14 @@ def _variant_of(label: str) -> str:
     return _short(label)
 
 
-def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool) -> list[Candidate]:
+def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool, threat: bool = False) -> list[Candidate]:
+    """Tiers on standing towers, a new tower at the pro spot, targeting, abilities, the sell-rebuy cycle, the
+    sale-funded compounds (lethal / ``threat``: the farm sales are allowed only then), the held powers last.
+    ``threat`` (2026-11-09: the hold's future-death risk > 0.02 or a rush on our field): the lethal set without its
+    deadline (multi-tier chains, the new tower beside the tiers, the compounds)."""
     from bloonsim.match.actions import PlaceTower
 
+    deep = bool(lethal or threat)
     out: list[Candidate] = []
     try:
         tier_u = M.tier_units(env)
@@ -911,7 +935,7 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool) -> li
         tier_u = []
     tiers: list[Candidate] = []
     for u in tier_u:
-        if len(u.actions) != 1 and not lethal:
+        if len(u.actions) != 1 and not deep:
             continue
         t = env.towers.get(int(u.tid))
         typ = str(t.type_name) if t is not None else ""
@@ -922,7 +946,7 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool) -> li
     tiers.sort(key=lambda c: (-c.prior, len(c.actions), c.cost, c.id))
     out += tiers
     new_types = M.new_types(env)
-    if lethal or not any(len(c.actions) == 1 for c in tiers):
+    if deep or not any(len(c.actions) == 1 for c in tiers):
         for typ in new_types:
             spot = M.pro_spot(env, typ) or M.best_spot(env, typ)
             if spot is None:
@@ -943,10 +967,8 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool) -> li
                                                                  f"{c2.actions[0][1].mode}")
                                       for c2 in M.targeting(env, cap=MAX_TARGETING)])
     out += part("abilities", lambda: [from_draft(c2, "defence", "ability") for c2 in M.abilities(env)])
-    out += part("powers", lambda: [from_draft(c2, "defence", f"power:{c2.power}") for c2 in M.powers(env)
-                                   if c2.power])
     out += part("cycle", lambda: cycle(env, ctx))
-    if lethal:
+    if deep:
         new_u = M.new_units(env)
         for u in new_u:
             if len(u.actions) > 1:
@@ -961,6 +983,9 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool) -> li
             if len(c2.sold_ids) > 2 or placed + len(ups) > 2 or not buys:
                 continue
             out.append(from_draft(c2, "defence", "compound", _variant_of(c2.label)))
+    # the held powers last (2026-11-09): a tower answer is tried first
+    out += part("powers", lambda: [from_draft(c2, "defence", f"power:{c2.power}") for c2 in M.powers(env)
+                                   if c2.power])
     return out
 
 
@@ -1119,15 +1144,19 @@ def last_offset(c: Candidate) -> int:
 
 
 def generate(ctx: SearchContext, belief: Any, priors: Priors, *, lethal: bool = False,
-             deadline_tick: int | None = None, exclude: Iterable[str] = ()) -> list[Candidate]:
+             deadline_tick: int | None = None, exclude: Iterable[str] = (), threat: bool = False) -> list[Candidate]:
     """Every generator of the module docstring, pruned (:func:`prune`), hold first. ``lethal``: deeper tiers,
     new-tower chains, compounds (sells of every farm tier) and a new tower regardless of tier candidates;
     ``deadline_tick``: purchases after it are dropped (the leak's arrival minus the enact latency); ``exclude``:
-    candidate ids left out before the cap (the lethal regeneration's already-evaluated ones)."""
+    candidate ids left out before the cap (the lethal regeneration's already-evaluated ones); ``threat``: the
+    defence generator only, in its threat mode (:func:`defence`)."""
     env = M.make_env(ctx)
     out: list[Candidate] = [hold_candidate()]
-    for gen in (lambda: opening(env, priors), lambda: economy(env, ctx, priors),
-                lambda: defence(env, ctx, priors, lethal=lethal), lambda: attack(env, ctx, belief, priors)):
+    gens = (lambda: opening(env, priors), lambda: economy(env, ctx, priors),
+            lambda: defence(env, ctx, priors, lethal=lethal), lambda: attack(env, ctx, belief, priors))
+    if threat:
+        gens = (lambda: defence(env, ctx, priors, lethal=lethal, threat=True),)
+    for gen in gens:
         try:
             out += gen()
         except Exception as e:  # noqa: BLE001 - one generator failing never empties the decision (logged)

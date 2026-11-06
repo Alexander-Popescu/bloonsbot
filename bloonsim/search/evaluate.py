@@ -485,6 +485,14 @@ def next_round_view(ctx: SearchContext, him: int) -> tuple[Any, Any] | None:
     return out
 
 
+#: the defence choices that are a tower answer (a "fix" of the future-death risk); targeting / abilities / powers not
+FIX_CHOICES = ("tier:", "new:", "compound")
+
+
+def is_fix(c: Candidate) -> bool:
+    return c.kind == "defence" and str(c.choice).startswith(FIX_CHOICES)
+
+
 def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple[str, Any, float, int]]:
     """[(key ``p1f:<k>:<i>``, the i-th most probable family's worst plan at his cash + k payouts shifted to its
     first send at tick + k x payout, the family's probability p_i there, the fork's end H + k x payout)] for k in
@@ -1060,7 +1068,8 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     future: list = []
     # step 2: FUTURE_RESERVE of the fork budget for the future-death forks of the hold + the first FUTURE_TOP economy
     # candidates (each forks |FUTURE_PAYOUTS| x n_fut rushes: as many plausible families as the reserve holds)
-    n_tgt = 1 + min(FUTURE_TOP, sum(1 for c in cands if c.kind == "economy"))
+    n_tgt = 1 + min(FUTURE_TOP, sum(1 for c in cands if c.kind == "economy")) \
+        + min(FUTURE_TOP, sum(1 for c in cands if is_fix(c)))
     reserve = int(math.ceil(FUTURE_RESERVE * int(budget.forks)))
     # per payout: the no-rush fork + n_fut rush families
     n_fut = max(1, min(P1_MAX_RUSHES, reserve // max(1, n_tgt * len(FUTURE_PAYOUTS)) - 1))
@@ -1112,13 +1121,15 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     if future:
         fb = future_branches(ctx, types, priors, future)
         econ = [i for i in order if i in plan and cands[i].kind in FUTURE_KINDS]
-        tops = [i for i in order if i in plan and cands[i].kind == "hold"] + econ[:FUTURE_TOP]
+        fixes = [i for i in order if i in plan and is_fix(cands[i])]
+        # 2026-11-09: the first FUTURE_TOP tower answers (tiers / new tower / compounds) fork it on the reserve too
+        tops = [i for i in order if i in plan and cands[i].kind == "hold"] + econ[:FUTURE_TOP] + fixes[:FUTURE_TOP]
         for i in tops + econ[FUTURE_TOP:]:
             if used + len(fb) <= int(budget.forks):
                 plan[i] = list(plan[i]) + fb
                 used += len(fb)
-        ctx.cache["future_forked"] = [cands[i].id for i in tops + econ[FUTURE_TOP:]
-                                      if any(b.kind == "p1f" for b in plan[i])]
+        ctx.cache["future_forked"] = sorted(set(ctx.cache.get("future_forked") or ()) | {
+            cands[i].id for i in tops + econ[FUTURE_TOP:] if any(b.kind == "p1f" for b in plan[i])})
     jobs = [(cands[i], b) for i in order if i in plan for b in plan[i]]
     _stamp(ctx, "branches", t_br)
     res = fork_batch(ctx, jobs, H, pool, deadline=w0 + float(budget.wall_s)) if jobs else {}
