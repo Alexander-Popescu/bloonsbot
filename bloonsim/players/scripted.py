@@ -1031,6 +1031,25 @@ class ScriptedPlayer:
                     self._refs[ref] = t.id
                     taken[t.id] = ref
                     break
+        # [line-bound-m19] an open place step whose tower another rung bought (E10 match 19 t4709 buy:plan:1, t8759
+        # sell:492+plan:2) binds to that unnamed tower, else the line places it again (t5427, t11021)
+        track = getattr(self, "_place_track", None) or {}
+        for i, s in enumerate(self.cfg.build):
+            ref = s.ref
+            if (s.kind != "place" or self._step_skipped[i] or self._step_done[i] or ref in self._refs
+                    or self._dead_refs.get(ref) or ref in track
+                    or any(p.kind == "place" and p.ref == ref for p in self._pending)):
+                continue
+            tower = self._ref_tower_type(ref)
+            free = [t for t in towers if t.id not in taken and t.type_name == tower]
+            if not free:
+                continue
+            pos = s.position
+            t = min(free, key=lambda c: (math.hypot(c.x - pos[0], c.y - pos[1]) if pos else 0.0, c.id))
+            self._refs[ref] = t.id
+            taken[t.id] = ref
+            self._step_done[i] = True
+            self._note(f"tick {obs.tick}: step {i} ref {ref} bound to tower {t.id} ({tower}) placed outside the line")
         for ref, tid in list(self._refs.items()):
             if tid not in by_id and not self._dead_refs.get(ref):
                 pending_place = any(p.kind == "place" and p.ref == ref for p in self._pending)
