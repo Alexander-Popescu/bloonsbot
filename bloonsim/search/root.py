@@ -3,7 +3,9 @@
 1. drop every candidate that fails P1 (or was not read: ``budget`` / ``wall`` / ``unread``); when none passes,
    regenerate with ``lethal=True`` (sells of every farm tier, deeper chains, compounds; the deadline = the hold's
    earliest P1 leak tick minus ``enact_ticks``) and choose the fewest calibrated expected lives lost
-   (``how="lethal"``);
+   (``how="lethal"``); the regeneration forks only the unseen candidates within what is left of
+   :data:`LETHAL_BUDGET_X` x the decision budget (forks and wall), the best so far chosen when it is cut
+   (``Decision.flags`` ``lethal:no_budget`` / ``lethal:wall`` / ``lethal:budget``);
 2. an attack candidate with ``p3_ok`` (a kill under every belief branch, the p_inf worst case included) is sent now,
    the cheapest such, with its boost schedule (``how="p3"``);
 3. otherwise the best ``score`` among the P1-passing candidates; attack candidates enter only when they score at
@@ -11,7 +13,8 @@
 4. four invariants, each refusal logged: ``inv.farm`` (a non-farm placement while below the pro farm curve, unless
    every P1-passing candidate places one), ``inv.moab_cash`` (a MOAB-class send above free cash), ``inv.churn``
    (sell type X and place X within 12 px within ``churn_ticks``; the sell-rebuy cycles exempt), ``inv.power`` (a
-   power while a free targeting change passes P1 with no worse leak).
+   power while a free targeting change passes P1 with no worse leak, or, outside the lethal state, while any
+   candidate without a power passes P1: a use is scarce and V does not price it).
 
 An unread hold (every fork errored) is retried once, then ``how="hold:unread"`` and no transaction. The plan tokens
 of the enactor guard live here (:func:`make_token` / :func:`stamp` / :func:`token_of` / :func:`verify` /
@@ -36,6 +39,8 @@ V_BAND = 0.02
 P3_MIN = 0.9
 CHURN_PX = 12.0
 UNUSABLE = frozenset({"budget", "wall", "unread"})
+#: a decision with the lethal regeneration spends at most this many times the decision budget (forks and wall)
+LETHAL_BUDGET_X = 2.0
 
 
 @dataclass
@@ -77,6 +82,9 @@ class Decision:
     belief_row: dict
     lines: tuple[str, ...]
     record: dict
+    #: ``lethal:no_budget`` / ``lethal:wall`` / ``lethal:budget``: the regeneration was skipped or cut and the
+    #: choice is the best so far
+    flags: tuple[str, ...] = ()
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -225,7 +233,10 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
     """The evaluations no invariant refuses, and the refusals (module docstring); ``passing`` = the P1-passing set
     (``inv.farm``'s exemption and ``inv.power``'s targeting alternatives)."""
     below, why = below_farm_curve(ctx)
-    no_new_ok = any(not e.candidate.new_types for e in passing)
+    # a power is no alternative to a placement (inv.power refuses it while the placement passes): without this the
+    # two rules refused each other's candidates and the failing hold was chosen
+    no_new_ok = any(not e.candidate.new_types and not e.candidate.power for e in passing)
+    no_power_ok = any(not e.candidate.power for e in passing)
     tgts = [e for e in passing if e.candidate.choice.startswith("target:")]
     kept, refs = [], []
     for e in evals:
@@ -241,6 +252,9 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
             elif c.power and c.choice.startswith("power:") and any(
                     t.verdict.leak_p90 <= e.verdict.leak_p90 + 1e-9 for t in tgts):
                 r = ("inv.power", f"{c.power} while a free targeting change passes P1 with no worse leak")
+            elif c.power and c.choice.startswith("power:") and not lethal and no_power_ok:
+                # a power use is scarce (V does not price it): the last resort, only when nothing else passes P1
+                r = ("inv.power", f"{c.power} while a candidate without a power passes P1")
         if r is None:
             kept.append(e)
         else:
@@ -336,14 +350,31 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
     how = "p2"
     chosen: Evaluation | None = None
     all_evals = list(evals)
+    flags: list[str] = []
     if not passing:
         lethal = True
-        dl = _leak_deadline(hold, ctx)
-        lc = list(lethal_candidates) if lethal_candidates is not None else generate(ctx, belief, pri, lethal=True,
-                                                                                     deadline_tick=dl)
+        # the regeneration's forks / wall: what is left of LETHAL_BUDGET_X x the decision budget (never more)
+        used = sum(int(e.forks) for e in evals if not e.cached)
+        rem_forks = int(LETHAL_BUDGET_X * int(budget.forks)) - used
+        rem_wall = float(LETHAL_BUDGET_X * float(budget.wall_s)) - (time.perf_counter() - w0)
         seen = {e.candidate.id for e in evals}
-        ev2 = evaluate([c for c in lc if c.id not in seen or c.kind == "hold"], ctx, belief, pool, budget, **ekw)
-        all_evals += [e for e in ev2 if e.candidate.id not in seen]
+        if rem_forks <= 0 or rem_wall <= 0.0:
+            flags.append("lethal:no_budget")
+        else:
+            dl = _leak_deadline(hold, ctx)
+            lc = (list(lethal_candidates) if lethal_candidates is not None
+                  else generate(ctx, belief, pri, lethal=True, deadline_tick=dl, exclude=seen))
+            rem_wall = float(LETHAL_BUDGET_X * float(budget.wall_s)) - (time.perf_counter() - w0)
+            if rem_wall <= 0.0:
+                flags.append("lethal:wall")
+            else:
+                # the unseen candidates first (the hold is read already; a seen one would re-read its cache)
+                new = [c for c in lc if c.id not in seen]
+                lb = replace(budget, forks=max(1, rem_forks), wall_s=rem_wall)
+                ev2 = evaluate(new, ctx, belief, pool, lb, **ekw) if new else []
+                if any("wall" in e.flags or "budget" in e.flags for e in ev2):
+                    flags.append("lethal:wall" if any("wall" in e.flags for e in ev2) else "lethal:budget")
+                all_evals += [e for e in ev2 if e.candidate.id not in seen]
         pool_ = [e for e in all_evals if _usable(e) and e.verdict is not NO_VERDICT]
         kept, refusals = invariants(pool_, ctx, st, passing=[e for e in pool_ if e.p1_ok], lethal=True)
         if kept:
@@ -371,7 +402,8 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
                 else:
                     chosen, how = best, "p2"
                     st.last_mix = {}
-    d = _finish(ctx, belief, st, w0, chosen, tuple(all_evals), tuple(refusals), how, lethal, chosen)
+    d = _finish(ctx, belief, st, w0, chosen, tuple(all_evals), tuple(refusals), how, lethal, chosen,
+                flags=tuple(flags))
     if chosen is not None:
         towers = ctx.state.sides[int(ctx.me)].towers
         for i in chosen.candidate.sold_ids:
@@ -384,7 +416,7 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
 
 def _finish(ctx: SearchContext, belief: Any, st: RootState, w0: float, chosen: Evaluation | None,
             evals: tuple[Evaluation, ...], refusals: tuple[Refusal, ...], how: str, lethal: bool,
-            tx_of: Evaluation | None) -> Decision:
+            tx_of: Evaluation | None, *, flags: tuple[str, ...] = ()) -> Decision:
     from bloonsim.search import record as R
 
     c = tx_of.candidate if tx_of is not None and tx_of.candidate.kind != "hold" else None
@@ -396,10 +428,13 @@ def _finish(ctx: SearchContext, belief: Any, st: RootState, w0: float, chosen: E
     d = Decision(tick=int(ctx.tick), round=int(ctx.round), chosen=chosen, evaluations=evals, refusals=refusals,
                  how=how, lethal=lethal, horizon=int(ctx.cache.get("horizon", 0) or 0),
                  forks=int(sum(int(e.forks) for e in evals if not e.cached)), wall_s=time.perf_counter() - w0,
-                 token=token, transaction=None, belief_row=brow, lines=(), record={"seq": st.seq})
+                 token=token, transaction=None, belief_row=brow, lines=(), record={"seq": st.seq},
+                 flags=tuple(flags))
     if c is not None:
         d = replace(d, transaction=_transaction(c, d, ctx, token))
     row = R.record(d, ctx, belief, mix=st.last_mix if how == "p2:mixed" else {}, seq=st.seq)
+    if flags:
+        row = {**row, "flags": list(flags)}
     d = replace(d, record=row)
     return replace(d, lines=R.lines(d))
 
