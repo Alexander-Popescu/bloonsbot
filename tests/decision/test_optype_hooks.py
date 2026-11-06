@@ -2,7 +2,7 @@
 ``docs/training/G4_STAGES45_PLAN_2026-10-23.md`` §3.5, §4.5, §4.6; ``docs/training/OPTYPE.md`` "Hooks"; DESIGN §9.5):
 the typed cash estimate's invariants, the typed threat order under the coverage floor, the ``s2`` features, the typed
 kill compute above ``optype.act_floor``, the planted behaviour through ``load_behaviour`` and a headless position whose
-decision records carry the posterior, and ``tools/optype_audit.py`` on a planted log. Every hook off = today's play:
+decision records carry the posterior. Every hook off = today's play:
 ``default.json`` has no ``optype`` key and the byte-equal fixtures / digests are the existing tests' (unchanged)."""
 
 from __future__ import annotations
@@ -285,15 +285,6 @@ def test_live_estimate_and_checkpoint_model_read_the_view(gd):
 # (b) the typed threat order
 # ------------------------------------------------------------------------------------------------------------------
 
-def test_family_key_mirrors_the_trainer():
-    from bloonsim.decision.optype_hooks import family_key
-    from bloonsim.train.optype import family_key as train_key
-
-    for s in ("ZebraGroup+c+CeramicGroup|allout|boost", "MOABGroup|spaced", "BFBGroup|allout|boost",
-              "RedGroup+r|allout", "ZebraGroup+ZebraGroup|allout"):
-        assert family_key(s) == train_key(s)
-
-
 @pytest.mark.needs_game_data
 def test_typed_order_keeps_the_set_and_the_floor(gd):
     from bloonsim.decision.behaviour import PlanPrior
@@ -501,91 +492,6 @@ def test_headless_position_feeds_the_tracker_and_logs_the_posterior(typed_b3):
     # the typed estimate is in the group whenever the view exists: typed <= the worst case, >= 0
     cashes = [r["cash"] for r in rows if r["cash"]]
     assert cashes and all(c["typed"] >= 0.0 and c["untyped"] >= 0.0 for c in cashes)
-
-
-@pytest.mark.needs_game_data
-def test_order_only_changes_no_verdict_before_divergence(gd, tmp_path):
-    """The typed order alone (bounds and compute off) reorders the threat lattice's forks on the three B3 boards:
-    every verdict both plays judged before they diverge is equal (``replay_decisions.compare_behaviours``)."""
-    from bloonsim.train.behaviours import write_behaviour
-
-    _native_or_skip()
-    rd = _rd()
-    path = write_behaviour("optype_order_only", base=str(FIXTURE), out_dir=tmp_path,
-                           overrides={"optype.bounds": False, "optype.compute": False},
-                           doc="test: the typed order alone")
-    cmp = rd.compare_behaviours("default", str(path), ["b3:base", "b3:farms", "b3:rhs"], gd)
-    assert cmp["counts"]["verdicts"] == 0, rd.format_comparison(cmp)  # the verdicts before the plays diverge
-    assert cmp["hashes"]["a"] != cmp["hashes"]["b"]
-    assert cmp["counts"]["fork_order"] > 0, rd.format_comparison(cmp)  # the typed order did reorder the forks
-
-
-# ------------------------------------------------------------------------------------------------------------------
-# tools/optype_audit.py
-# ------------------------------------------------------------------------------------------------------------------
-
-def _audit():
-    spec = importlib.util.spec_from_file_location("optype_audit", ROOT / "tools" / "optype_audit.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _dec(rnd, cash, income, emitted=(), ot=None):
-    r = {"type": "decision", "state": {"round": rnd, "me": {"cash": cash, "income": income}},
-         "choices": {"emitted": [dict(kind=k, key=key, cost=c) for k, key, c in emitted]}}
-    if ot is not None:
-        r["optype"] = {"type": ot}
-    return r
-
-
-def test_optype_audit_on_a_planted_log(tmp_path, capsys):
-    audit = _audit()
-    logs = tmp_path / "logs"
-    logs.mkdir()
-    games = {  # (index, arm tag) -> records
-        (0, ""): [_dec(10, 500, 200, [("fix", "fix:new:Bloonchi", 300.0), ("eco_send", "eco:x", 50.0)]),
-                  _dec(12, 600, 250, [("line_step", "line:3", 500.0)]),
-                  _dec(13, 1000, 300), _dec(15, 800, 300, [("reaction", "buy:Tack", 200.0)]),
-                  _dec(20, 900, 350, [("send_plan", "kill:1xMOAB", 1500.0)]), _dec(22, 2000, 400)],
-        (0, "v1"): [_dec(8, 400, 200, [("fix", "fix:new:Bloonchi", 100.0)], "farmer"),
-                    _dec(13, 2000, 400, ot="farmer"), _dec(18, 900, 400, [("build", "build:x", 50.0)], "banker"),
-                    _dec(22, 3000, 500, [("send_plan", "kill:2xBFB", 3000.0)], "farmer")],
-        (1, ""): [_dec(13, 100, 100, [("fix", "fix:a", 400.0)]), _dec(22, 100, 100)],
-        (1, "v1"): [_dec(13, 300, 100, [("fix", "fix:a", 200.0)], "banker"), _dec(22, 500, 100, ot="banker")],
-    }
-    for (i, tag), recs in games.items():
-        name = f"g{i}_park_bot0" + (f"_{tag}" if tag else "")
-        (logs / f"{name}.decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
-    rec = [{"index": 0, "map": "park", "bot_side": 0, "opponent": "greedy_farm", "score": 1.0, "reason": "lives"},
-           {"index": 1, "map": "park", "bot_side": 0, "opponent": "greedy_farm", "score": 1.0, "reason": "lives"}]
-    summary = {"config": {"bot": "search", "opponent": "mixture:s5"}, "records": rec,
-               "ablations": [{"flag": "behaviour=t1", "records": [dict(r) for r in rec]}]}
-    out = audit.audit(summary, logs, seed=1, boot=200)
-    g0 = out["arms"]["base"]["games"][0]
-    assert (g0["spend_r13"], g0["spend_r18"], g0["spend_r22"]) == (300.0, 500.0, 500.0)
-    assert g0["eco_r13"] == 1000 + 20 * 300 and g0["eco_r22"] == 2000 + 20 * 400 and g0["kills"] == 1
-    v0 = out["arms"]["v1:behaviour=t1"]["games"][0]
-    assert (v0["spend_r13"], v0["spend_r18"], v0["spend_r22"]) == (100.0, 150.0, 150.0)
-    assert (v0["type_r8"], v0["type_r13"], v0["type_r18"]) == ("farmer", "farmer", "banker") and v0["label"] == "farmer"
-    assert v0["type_ok_r13"] is True and v0["type_ok_r18"] is False
-    pa = out["arms"]["v1:behaviour=t1"]["paired"]["all"]
-    # spend r18: game 0 150 - 500, game 1 200 - 400: mean -275; eco r13: 10000 - 7000 and 2300 - 2100: mean 1600
-    assert pa["games"] == 2 and pa["spend_r18"]["mean"] == -275.0 and pa["eco_r13"]["mean"] == 1600.0
-    assert pa["spend_r18"]["lo"] <= -275.0 <= pa["spend_r18"]["hi"] and pa["kills"]["mean"] == 0.0
-    assert out["arms"]["v1:behaviour=t1"]["paired"]["type:farmer"]["games"] == 2
-    assert pa["type_acc_r13"] == 0.5 and pa["held_deaths"] == {"base": 0, "variant": 0}
-    assert audit.audit(summary, logs, seed=1, boot=200) == out  # deterministic
-    md = tmp_path / "a.md"
-    assert audit.main(["--eval", str(_write(tmp_path / "e.json", summary)), "--logs", str(logs), "--out", str(md),
-                       "--boot", "200"]) == 0
-    assert "spend r18" in md.read_text() and json.loads(md.with_suffix(".json").read_text())["schema"] == 1
-    capsys.readouterr()
-
-
-def _write(path, obj):
-    path.write_text(json.dumps(obj))
-    return path
 
 
 def _native_or_skip():

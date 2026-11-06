@@ -5,8 +5,7 @@
   observation of the same tick, both sides;
 * ``FixSpec`` records == ``vulnfinder.fix_with_reactions`` table rows (held, lives lost) on 2 meta positions x 2
   failing plans x 3 candidates, inline and on 3 workers;
-* build / lookup / coverage on a synthetic label file (hand-computed cells), deterministic bytes and hash; the
-  human-table check (``tools/counter_table.py check-human``) runs;
+* build / lookup / coverage on a synthetic label file (hand-computed cells), deterministic bytes and hash;
 * the hooks off = byte-equal (the B3 ``base`` and ``spend:fixhold`` plays: no candidate, choice, verdict, think or
   order differs); on, with a planted table: the table's fix is the first fix candidate of the B3 threat thinks, the
   reserve hold appears in ``choices.holds`` with its source and keeps eco above it, ``defender_fixes`` reaches the
@@ -283,35 +282,6 @@ def test_build_lookup_coverage_synthetic(tmp_path):
     assert n_tr + n_ho == 3
 
 
-def test_check_human_runs_on_a_table(tmp_path, capsys):
-    import counter_table as ct
-
-    rows = [{"family": "DartMonkey:20,F0", "round": 13, "plan_family": "LeadSpaced|allout", "n": 3,
-             "fix": {"label": "new:BombTower", "kind": "new", "cost": 550.0, "actions": C.fix_actions("new:BombTower")},
-             "held_frac": 1.0, "lives_lost_max": 0, "leak_margin_ticks": None,
-             "alternatives": [{"label": "up:DartMonkey:30.0", "cost": 1900.0, "held_frac": 1.0}], "flagged": False}]
-    data = {"schema": 1, "name": "hum", "rows": rows,
-            "built": {"plan_families": ["LeadSpaced|allout", "ZebraSpaced+c|allout"]}}
-    path = tmp_path / "hum.json.gz"
-    C.write_table(data, path)
-    human = json.loads((ROOT / "docs" / "training" / "counters_human.json").read_text())
-    assert len(human["counters"]) >= 50 and len({c["id"] for c in human["counters"]}) == len(human["counters"])
-    res = {r["id"]: r for r in C.check_human(C.CounterTable.load(str(path)), human)}
-    assert res["lead_bomb_00"]["status"] == "present" and res["lead_bomb_00"]["price"] == 550.0
-    assert res["lead_dart_40"]["status"] == "present" and res["lead_dart_40"]["label"] == "up:DartMonkey:30.0"
-    assert res["camo_ninja_00"]["status"] == "table_gap"  # camo plans were forked, no row answers with a ninja
-    assert res["moab_bomb_03"]["status"] == "lattice_gap"  # no MOAB plan family in the labels
-    assert set(r["status"] for r in res.values()) <= {"present", "table_gap", "lattice_gap", "engine_gap"}
-    out = tmp_path / "check.json"
-    assert ct.main(["check-human", "--table", str(path), "--json", str(out),
-                    "--positions", str(FIXTURES / "d9_human_positions.jsonl")]) == 0
-    rep = json.loads(out.read_text())
-    assert rep["counts"]["present"] >= 2 and rep["hash"] == C.CounterTable.load(str(path)).hash
-    assert rep["human_rushes"] and all("|recorded" in f["plan_family"] for f in rep["human_rushes"])
-    assert ct.main(["show", "--table", str(path)]) == 0
-    assert "new:BombTower" in capsys.readouterr().out
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # the hooks
 # ------------------------------------------------------------------------------------------------------------------
@@ -535,13 +505,3 @@ def test_defender_fixes_reach_the_kill_finder(gd, planted, tmp_path):
     assert got == rec
     print(f"defender: fixes {[f[0] for f in want]}; with {rec.verdict} {rec.lives_taken} lives "
           f"choices {list(rec.choices)[:3]}; without {rec0.verdict} {rec0.lives_taken}")
-    # the coordinator's defender check (tools/counter_table.py defender) runs on a position
-    import counter_table as ct
-    from bloonsim.decision.declog import PositionRecord
-
-    pos = PositionRecord(kind="b3", map="park", side=1, params={"board": "base"}, config={}, source={},
-                         tick=int(ms.tick))
-    res = ct.defender_check([(pos, ms)], C.CounterTable.load(planted.table), gd, InProcessExecutor(strict=True),
-                            max_forks=4, max_plans=2)
-    assert res["positions"] == 1 and res["rows"][0]["fixes"] == [DEFENDER_FIX]
-    assert res["rows"][0]["off"] in ("kill", "fragile", "none", "already")

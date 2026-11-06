@@ -9,7 +9,7 @@ Modules (docs/io/README.md):
 * ``estimator``  -- fuses readings with the simulator's rules into an ``Estimate`` (Observation + bounds).
 * ``actuator``   -- action -> click plan, execution with verification; dry-run backend.
 * ``backends``   -- macOS capture / input via CoreGraphics (ctypes); never used by the tests.
-* ``synth`` / ``simgame`` -- synthetic frames and a closed-loop stand-in window built on the bloonsim UI.
+* ``synth`` -- synthetic frames built on the bloonsim UI.
 * ``__main__``   -- ``python -m bloonsim.screen`` (calibrate, annotate, read, dryrun, bench, doctor, capture, live).
 
 Importing this package never imports pygame and never touches the screen.

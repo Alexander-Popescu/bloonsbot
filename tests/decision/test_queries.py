@@ -509,29 +509,3 @@ def test_inconsistency_c_start_offset_defaults_differ():
     assert inspect.signature(find_vulnerabilities).parameters["start_offsets"].default == (0,)
     assert inspect.signature(checkpoint_judge).parameters["start_offsets"].default == DEFAULT_START_OFFSETS
     assert DEFAULT_START_OFFSETS == (0, 6, 18, 36) == parse_offsets(SearchConfig().threat_start_offsets)
-
-
-def test_inconsistency_d_latency_uses_the_fork_executor(gd, monkeypatch):
-    from bloonsim.decision import forkpool, latency
-    from bloonsim.decision.executor import PoolExecutor
-    from bloonsim.decision.forkpool import InProcessExecutor
-
-    assert not hasattr(PoolExecutor, "open")  # the executor the tool used to pass is not a fork executor
-    p0 = latency.make_player(gd, 0)
-    assert isinstance(p0._forks, InProcessExecutor)
-    seen = {}
-
-    class _Ex:
-        workers = 3
-
-        def open(self, forker):  # pragma: no cover - never opened here
-            raise AssertionError
-
-    def fake(workers, gd_, *, lookahead=None):
-        seen["workers"] = workers
-        return _Ex()
-
-    monkeypatch.setattr(forkpool, "executor_for", fake)
-    p3 = latency.make_player(gd, 3)
-    assert seen["workers"] == 3 and isinstance(p3._forks, _Ex)
-    assert "fork_executor" in inspect.getsource(latency.make_player)

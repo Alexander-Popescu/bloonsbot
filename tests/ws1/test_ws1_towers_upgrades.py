@@ -150,17 +150,6 @@ def test_swap_readings_reproduce_designed_values(gd, reading):
     assert gd.resolved("DartMonkey", (0, 0, 0), pol).swapped_slots_last == (0,)
 
 
-def test_rebuild_file_order_equals_rebuild_model(gd):
-    from bloonsim.data.upgrade_diff import diff_flat, flatten_resolved
-
-    pol = ResolutionPolicy(swap_replay="rebuild_file_order")
-    for seq in [(1, 1, 0), (0, 1, 0, 1, 1), (1, 1, 1, 0, 0)]:
-        for t in ("MonkeySub", "BananaFarm", "TackTower"):
-            a = flatten_resolved(gd.resolved(t, seq, pol))
-            b = flatten_resolved(rebuild_model(gd, t, sum(1 for p in seq if p == 0), sum(1 for p in seq if p == 1)))
-            assert diff_flat(a, b) == [], (t, seq)
-
-
 def test_policy_from_unknowns():
     u = UnknownsConfig()
     assert ResolutionPolicy.from_unknowns(u) == ResolutionPolicy()

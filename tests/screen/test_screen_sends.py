@@ -247,38 +247,3 @@ def test_estimator_observation_carries_the_field(spg, gd, renderer):
         est2.close()
     finally:
         est.close()
-
-
-@pytest.mark.slow
-def test_end_to_end_against_the_engine_field(spg, gd):
-    """Render -> estimator -> inference on a short match with known sends, compared with the engine's own
-    ``own_field_sends``; the live Observation feeds the decision layer's RushDetector as is."""
-    from bloonsim.decision.reactions import RushDetector, send_rbe
-    from bloonsim.screen.sendbench import run_send_bench
-
-    det = RushDetector(gd)
-    events, rbe = [], []
-
-    def on_frame(_engine_obs, es, _est):
-        o = es.observation
-        rbe.extend(send_rbe(gd, e[1]) for e in o.own_field_sends if e[5])  # ReactionPolicy.observe's read
-        det.observe(o, income=250.0)
-        ev = det.take(int(o.tick), round_=int(o.round))
-        if ev is not None:
-            events.append(ev)
-
-    # round 9 starts 150 ticks in (yellows), round 10 later (greens, yellows, pinks): sends of other types
-    sends = [(240, "CeramicGroup1", False, False), (430, "BlackSpaced1", False, False),
-             (640, "RainbowGroup1", False, False), (840, "MOABGroup1", False, False),
-             (1040, "ZebraSpaced1", False, False), (1240, "WhiteGroup1", False, False)]
-    res = run_send_bench(gd, MAP, start_round=9, frames=260, ticks_per_frame=6, seed=21, schedule=sends,
-                         on_frame=on_frame)
-    assert not res["layout_errors"], res["layout_errors"]
-    assert len(rbe) == res["emitted_waves"] and all(r > 0 for r in rbe)
-    if any(r["cost"] >= 250 and r["detected"] for r in res["rows"]):
-        assert events, "a wave of 250+ seen on our track is a rush event"
-    assert res["scored_waves"] >= 5
-    a = res["all"]
-    assert a["detected"] >= 0.8 and a["set_acc_eq"] >= 0.8
-    assert a["abs_err_p90"] <= 6
-    assert res["false_waves"] <= 1

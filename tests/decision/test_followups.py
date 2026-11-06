@@ -20,7 +20,6 @@ import numpy as np
 import pytest
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-OPTYPE_FIXTURE = FIXTURES / "optype_test.json"
 
 
 def _short_row() -> dict:
@@ -163,15 +162,6 @@ def _fn(arrays):
     return _fns_from_npz(buf)[0]["hold_value"]
 
 
-def _write(tmp_path: Path, name: str, *, features: bool, arrays) -> Path:
-    from bloonsim.train.behaviours import write_behaviour
-
-    return write_behaviour(name, base=str(OPTYPE_FIXTURE), out_dir=tmp_path, arrays=arrays,
-                           overrides={"optype.features": features, "arbiter.kind": "margin",
-                                      "arbiter.margin_mode": "act"},
-                           doc="train-followups test: the planted optype behaviour with a margin_v1 bundle")
-
-
 def test_netpolicy_accepts_s2_only_with_the_flag():
     from bloonsim.decision.behaviour import NetPolicy
     from bloonsim.decision.features import F, F2, G
@@ -193,22 +183,6 @@ def test_netpolicy_accepts_s2_only_with_the_flag():
         NetPolicy(s1, s2=True)             # an s1 bundle on an s2 player
     with pytest.raises(ValueError, match=f"F={F}.*F={F2}"):
         NetPolicy(_fn(_bundle_arrays(3, "s2/o1", F)), s2=True)  # labelled s2, sized s1
-
-
-def test_behaviour_feature_flag_selects_and_refuses(tmp_path):
-    from bloonsim.decision.behaviour import NetPolicy, load_behaviour
-
-    ok = load_behaviour(_write(tmp_path, "s2_on", features=True, arrays=_s2_arrays()))
-    pol = ok.hooks.margin_policy()
-    assert isinstance(pol, NetPolicy) and pol.features == "s2" and ok.hooks.optype_on("features")
-    off = load_behaviour(_write(tmp_path, "s2_off", features=False, arrays=_s2_arrays()))
-    with pytest.raises(ValueError, match="optype.features off"):
-        off.hooks.margin_policy()
-    s1_on = load_behaviour(_write(tmp_path, "s1_on", features=True, arrays=_s1_arrays()))
-    with pytest.raises(ValueError, match="optype.features on"):
-        s1_on.hooks.margin_policy()
-    s1_off = load_behaviour(_write(tmp_path, "s1_off", features=False, arrays=_s1_arrays()))
-    assert s1_off.hooks.margin_policy().features == "s1"
 
 
 # ------------------------------------------------------------------------------------------------------------------

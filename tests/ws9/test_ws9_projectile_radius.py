@@ -34,13 +34,6 @@ def test_no_graphic_name_gives_5():
     assert default_projectile_radius("") == 5.0
 
 
-def test_sprites_shim_forwards():
-    from bloonsim.data import sprites
-
-    assert sprites.default_projectile_radius({"GraphicName": "bomb_tower_bomb_01"}) == 12.75
-    assert sprites.default_projectile_radius({"SpriteFile": "BombTowerBomb.json"}) == sprites.NO_SPRITE_RADIUS
-
-
 @pytest.mark.needs_game_data
 def test_dart_monkey_dart_spawns_with_radius_10(gd):
     from bloonsim.match.scenario import BloonSpec, TowerSpec

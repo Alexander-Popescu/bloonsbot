@@ -9,5 +9,4 @@ See ``docs/decision/DESIGN.md`` for the architecture. Modules:
 * :mod:`~bloonsim.decision.search`: candidate generation and fork-rollout evaluation (threats, fixes, kills);
 * :mod:`~bloonsim.decision.player`: :class:`SearchPlayer`, the scripted plan plus the search overlays;
 * :mod:`~bloonsim.decision.arena`: head-to-head tournaments;
-* :mod:`~bloonsim.decision.latency`: per-decision wall-clock latency with the worker pool.
 """
