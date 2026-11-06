@@ -28,6 +28,10 @@ from bloonsim.search.evaluate import Budget
 
 #: the decision period (SPEC §2.9: 1 s)
 PERIOD_TICKS = 60
+#: proof_fixes2 C: from this round the decision period is LATE_PERIOD_TICKS (2 s; humans react at p50 3.4 s), the
+#: budget unchanged
+LATE_ROUND = 25
+LATE_PERIOD_TICKS = 120
 #: our rush's window on his field: the belief reads his acts as reactions this long after its first spawn
 RUSH_WINDOW_TICKS = 1800
 #: banana collection (``players.scripted.BananaPolicy``'s rule: settled or about to expire)
@@ -339,7 +343,8 @@ class RootPlayer:
         from bloonsim.search.candidates import SearchContext
 
         tick = int(obs.tick)
-        self._next = tick + self.period_ticks
+        late = int(getattr(obs, "round", 0) or 0) >= LATE_ROUND
+        self._next = tick + (max(self.period_ticks, LATE_PERIOD_TICKS) if late else self.period_ticks)
         state = self._fork_state()
         if state is None:
             self._note(f"t{tick} search: no fork base (unbound player): hold")
