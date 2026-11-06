@@ -41,6 +41,10 @@ RECLICK_TICKS = 30
 CLICK_RADIUS = 12.0
 #: a scheduled row the match would refuse (cash, a full send queue) waits at most this long past its tick (10 s)
 STALL_TICKS = 600
+#: an issued row's cost leaves the cash reserve when its result arrives, at the latest this many ticks later
+INFLIGHT_TICKS = 120
+#: the rows that name one of our towers (held while the id is not on the board)
+_ID_ROWS = ("UpgradeTower", "SellTower", "UseAbility", "SetTargeting")
 _HIS_ACTS = ("tower_placed", "tower_upgraded", "tower_sold", "power_activated", "ability_used")
 
 _SHARED: dict[str, Any] = {}
@@ -125,7 +129,10 @@ class RootPlayer:
         self._queue: list[tuple[int, Any]] = []  # (absolute tick, action) of the running candidate (own_schedule)
         self._running: Any = None  # the Evaluation whose steps are queued
         #: (cost, is a send) of the actions this player returned that the match has not applied yet (own_schedule)
-        self._inflight: list[tuple[float, bool]] = []
+        self._inflight: list[tuple[float, bool, Any, int]] = []  # (cost, is a send, the action, issue tick)
+        #: (tower id, slot) of an ability we used or the match refused: not used again until the observation shows
+        #: it cooling down (seconds left > 0), then ready again (``ability_block`` in the cache for ``moves``)
+        self._ab_block: set[tuple[int, int]] = set()
         self._next = 0
         self._rush_tick: int | None = None
         self._seen_field: set[tuple] = set()
@@ -247,16 +254,24 @@ class RootPlayer:
         self._clicked = {cid: t for cid, t in self._clicked.items() if cid in seen}
         return [CollectAt(x, y) for x, y in clicks]
 
-    def _step_cost(self, a: Any) -> float:
-        """The cash ``a`` takes now (a place / upgrade at the board's price, a send at its list price), 0 when it
-        cannot be priced."""
+    def _step_cost(self, a: Any, prior: Sequence[Any] = ()) -> float:
+        """The cash ``a`` takes now (a place / upgrade at the board's price after the ``prior`` places / upgrades
+        not on the board yet: a second tier of one tower costs the next tier's price, not the first's again; a send
+        at its list price), 0 when it cannot be priced."""
         name = type(a).__name__
         try:
             if name in ("PlaceTower", "UpgradeTower"):
                 from bloonsim.analysis.eco import step_cost
 
                 st = self._fork_state()
-                return 0.0 if st is None else float(step_cost(st, int(self.index or 0), (a,), self.gd))
+                if st is None:
+                    return 0.0
+                me = int(self.index or 0)
+                pre = tuple(x for x in prior if type(x).__name__ in ("PlaceTower", "UpgradeTower"))
+                if not pre or (name == "UpgradeTower" and not any(
+                        type(x).__name__ == "UpgradeTower" and x.tower_id == a.tower_id for x in pre)):
+                    return float(step_cost(st, me, (a,), self.gd))
+                return float(step_cost(st, me, pre + (a,), self.gd)) - float(step_cost(st, me, pre, self.gd))
             if name == "SendBloons":
                 return float(self.gd.send(a.bloonset).cost) * float(self.gd.rules.price_modifier)
         except Exception:  # noqa: BLE001 - an id gone from the board: the match decides
@@ -271,32 +286,49 @@ class RootPlayer:
 
         tick = int(obs.tick)
         # rows submitted but not yet applied (the harness's reaction delay): one result per applied action, in order
-        for _r in getattr(obs, "action_results", None) or ():
-            if self._inflight:
-                self._inflight.pop(0)
+        # matched by the result's action (a count-based pop drifted: a row whose result never reached this player's
+        # observation kept a cost here for good, and every later purchase read as unaffordable: the defence:tier
+        # choices that never landed); a row older than INFLIGHT_TICKS is applied by then
+        for r in getattr(obs, "action_results", None) or ():
+            a = getattr(r, "action", None)
+            j = next((i for i, x in enumerate(self._inflight) if x[2] == a), None)
+            if j is not None:
+                self._inflight.pop(j)
+        self._inflight = [x for x in self._inflight if tick - int(x[3]) <= INFLIGHT_TICKS]
+        known = self._known_ids()
+        selling = {int(x[2].tower_id) for x in self._inflight if type(x[2]).__name__ == "SellTower"}
+        placing = any(type(x[2]).__name__ == "PlaceTower" for x in self._inflight)
         queued = len(getattr(getattr(obs, "opponent_board", None), "incoming_sends", None) or ()) \
-            + sum(1 for _c, s in self._inflight if s)
-        cash = float(getattr(obs.me, "cash", 0.0) or 0.0) - sum(c for c, _s in self._inflight)
+            + sum(1 for x in self._inflight if x[1])
+        cash = float(getattr(obs.me, "cash", 0.0) or 0.0) - sum(float(x[0]) for x in self._inflight)
         out: list[Any] = []
+        issued: list[tuple[float, bool, Any, int]] = []
         rest = list(self._queue)
         placed = False
-        known: set[int] | None = None
         while rest and rest[0][0] <= tick:
             t, a = rest[0]
             name = type(a).__name__
-            if placed and name == "UpgradeTower":
-                # the native pool refuses an upgrade of an id it does not know in a tick with a placement on that
-                # field (it may name the tower just placed): such a row waits for the next tick
-                if known is None:
-                    st = self._fork_state()
-                    try:
-                        known = {int(i) for i in st.sides[int(self.index or 0)].towers} if st is not None else set()
-                    except Exception:  # noqa: BLE001 - no board: hold it
-                        known = set()
-                if int(getattr(a, "tower_id", -1)) not in known:
+            if name == "UseAbility" and ((int(a.tower_id), int(a.slot if a.slot is not None else -1)) in self._ab_block
+                                         or not self._ability_usable(a)):
+                rest.pop(0)  # used / refused and not yet seen cooling down, or not IDLE: the match would refuse it
+                continue
+            if name in _ID_ROWS and int(getattr(a, "tower_id", -1)) in selling:
+                self._note(f"t{tick} tx: dropped {name} of tower {a.tower_id}: its sale is in flight")
+                rest.pop(0)
+                continue
+            if name in _ID_ROWS and known is not None and int(getattr(a, "tower_id", -1)) not in known:
+                # a tower id not on our board: a placement still in flight (the row waits for the board, at most
+                # STALL_TICKS; the native pool refuses an unknown id, and an upgrade of one in a tick with a
+                # placement aborts the pool) or a tower gone (no placement pending: dropped now)
+                if (placed or placing) and tick - t <= STALL_TICKS:
                     break
+                self._note(f"t{tick} tx: dropped {name} of tower {getattr(a, 'tower_id', '?')}: not on the board")
+                rest.pop(0)
+                continue
             send = name == "SendBloons"
-            cost = self._step_cost(a)
+            # priced after the places / upgrades in flight and the ones issued above (a second tier of one tower:
+            # its own price; the first tier's price again let the match refuse it, INSUFFICIENT_CASH)
+            cost = self._step_cost(a, [x[2] for x in self._inflight] + out)
             if (send and queued >= SEND_QUEUE_SIZE) or cost > cash + 1e-6:
                 if tick - t > STALL_TICKS:
                     self._note(f"t{tick} tx: dropped {len(rest)} rows of "
@@ -306,13 +338,53 @@ class RootPlayer:
                 break
             rest.pop(0)
             out.append(a)
+            issued.append((cost, send, a, tick))
             cash -= cost
             queued += int(send)
             placed = placed or name == "PlaceTower"
+            if name == "UseAbility":
+                self._ab_block.add((int(a.tower_id), int(a.slot if a.slot is not None else -1)))
+            if name == "SellTower":
+                selling.add(int(a.tower_id))
         self._queue = rest
         if not self._queue:
             self._running = None
+        self._inflight += issued
         return out
+
+    def _ability_usable(self, a: Any) -> bool:
+        from bloonsim.search.moves import ability_usable
+
+        st = self._fork_state()
+        return st is None or a.slot is None or ability_usable(st, int(self.index or 0), int(a.tower_id), int(a.slot))
+
+    def _known_ids(self) -> set[int] | None:
+        """Our tower ids on the match board now (None: no board to read: nothing is held on it)."""
+        st = self._fork_state()
+        if st is None:
+            return None
+        try:
+            return {int(i) for i in st.sides[int(self.index or 0)].towers}
+        except Exception:  # noqa: BLE001 - a stand-in state
+            return None
+
+    def _abilities_seen(self, obs: Any) -> None:
+        """Refused abilities join the block; a blocked ability leaves it once the observation shows it cooling
+        down (it really fired: ready again later) or its tower is gone."""
+        me = int(getattr(obs, "player", self.index or 0))
+        for r in getattr(obs, "action_results", None) or ():
+            a = getattr(r, "action", None)
+            if type(a).__name__ == "UseAbility" and not bool(getattr(r, "accepted", True)) \
+                    and int(getattr(r, "player", me)) == me:
+                self._ab_block.add((int(a.tower_id), int(a.slot if a.slot is not None else -1)))
+        if self._ab_block:
+            views = {int(t.id): t for t in (getattr(getattr(obs, "my_board", None), "towers", None) or ())}
+            for tid, slot in list(self._ab_block):
+                tv = views.get(tid)
+                rows = () if tv is None else (getattr(tv, "ability_ready", ()) or ())
+                if tv is None or any(float(left) > 0.0 for s, left in rows if slot < 0 or int(s) == slot):
+                    self._ab_block.discard((tid, slot))
+        self.cache["ability_block"] = frozenset(self._ab_block)
 
     def _queued_cost(self) -> float:
         from bloonsim.analysis.eco import step_cost
@@ -343,14 +415,12 @@ class RootPlayer:
         event = self._events(obs) or bool(urgent)
         if bool(getattr(obs, "match_over", False)):
             return out
+        self._abilities_seen(obs)
         busy = bool(self._queue)
         if tick >= self._next or event:
             out += self._decide(obs, busy=busy)
         if self.own_schedule:
-            due = self._due(obs)
-            self._inflight += [(0.0, False)] * len(out) + [(self._step_cost(a), type(a).__name__ == "SendBloons")
-                                                          for a in due]
-            out += due
+            out += self._due(obs)  # its rows join ``_inflight`` with the cost they were checked at
         return out
 
     def _decide(self, obs: Any, *, busy: bool) -> list[Any]:

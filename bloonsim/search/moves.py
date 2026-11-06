@@ -847,6 +847,25 @@ def targeting(env: Env, cap: int | None = MAX_TARGETING) -> list[Draft]:
     return out
 
 
+def ability_usable(state: Any, me: int, tower_id: int, slot: int) -> bool:
+    """The match's own test (``engine.abilities.ability_ready``: the weapon IDLE and enabled) on the fork state's
+    tower: the observation reports 0 s left in wind-up and on a disabled weapon too (a fresh tower's ability slot),
+    which the match refuses (ABILITY_NOT_READY). True when the state cannot be read (the match decides)."""
+    from bloonsim.engine.abilities import ability_ready
+
+    try:
+        t = state.sides[int(me)].towers.get(int(tower_id))
+        weapons = getattr(t, "weapons", None)
+    except Exception:  # noqa: BLE001 - a stand-in state
+        return True
+    if t is None or weapons is None or not (0 <= int(slot) < len(weapons)) or weapons[int(slot)] is None:
+        return True  # an aircraft's ability (reached through its parent): the match decides
+    try:
+        return bool(ability_ready(t, int(slot)))
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def abilities(env: Env) -> list[Draft]:
     from bloonsim.match.actions import UseAbility
 
@@ -854,8 +873,11 @@ def abilities(env: Env) -> list[Draft]:
         views = tuple(env.ctx.obs.my_board.towers or ())
     except AttributeError:
         return []
+    # the player's block (``RootPlayer._abilities_seen``): used or refused and not yet seen cooling down
+    block = (getattr(env.ctx, "cache", None) or {}).get("ability_block") or ()
     acts = tuple(UseAbility(int(t.id), int(s)) for t in views if getattr(t, "kind", "tower") == "tower"
-                 for s, left in (getattr(t, "ability_ready", ()) or ()) if float(left) <= 0.0)
+                 for s, left in (getattr(t, "ability_ready", ()) or ()) if float(left) <= 0.0
+                 and (int(t.id), int(s)) not in block and ability_usable(env.state, env.me, int(t.id), int(s)))
     if not acts:
         return []
     return [make(env, "abilities", "ability", [(0, a) for a in acts], cost=0.0, origin="abilities")]
