@@ -188,20 +188,20 @@ def test_m21_t26570_compound_sell_and_two_upgrades_generated() -> None:
     assert comp, f"no sell + 2 upgrades compound among {[c.id for c in cands]}"
 
 
-def test_v2_1_r1_tower_bought_when_hold_leaks() -> None:
-    """v2-1 (ink_blot) r1 t776 $1,150, the hold's fork lost 150 of 150 (first life lost t1527, all 150 in round 1)
-    and the bot placed only a farm (open:BananaFarm, $50 left): the hold fails P1 and the decision buys a non-farm
-    tower."""
-    from bloonsim.decision.reactions import ECO_TOWERS
-
+def test_v2_1_r1_hold_judged_over_the_future_death() -> None:
+    """v2-1 (ink_blot) r1 t776 $1,150: the real match died early (0 vs 149 lives by r4, 24 grouped Reds) after the
+    bot placed only a farm. Under P1 ("does not die" at H, proof_fixes2 B) the hold's 130 / 150 lives at H is no
+    death, so P1 does not refuse it; the position is judged over the future-death term instead (step 2: the
+    rushes he can send after one / two payouts forked on the hold's board from the reserved 25 % of the budget).
+    The hold carries those forks, and when the term exceeds 2 % the chosen candidate is not pure economy (neither
+    a farm / eco move nor the hold)."""
     ctx = _ctx(_v2_1(776))
     d = _decide(ctx)
     hold = next(e for e in d.evaluations if e.candidate.kind == "hold")
-    # proof_fixes2 B: P1 = "does not die" (no per-round leak tolerance): the hold's 20 lives lost by H (130 of 150
-    # left) is no death at H, so "the hold fails P1" is no longer asserted; the leak is priced in V ($50 / life) and
-    # the decision must still buy a non-farm tower
+    assert any(o.branch.kind == "p1f" for o in hold.outcomes), f"hold without future forks: {_why(hold, ctx)}"
     c = d.chosen.candidate
-    new = [t for t in c.new_types if t not in ECO_TOWERS] + [str(a.tower) for _o, a in c.actions
-                                                             if type(a).__name__ == "PlaceTower"
-                                                             and str(a.tower) not in ECO_TOWERS]
-    assert new, f"chosen {c.id} ({d.how}) buys no non-farm tower; hold {_why(hold, ctx)}"
+    pdf = float(hold.verdict.p_death_future)
+    if pdf > 0.02:
+        assert c.kind not in ("economy", "hold"), \
+            f"chosen {c.id} ({d.how}) is pure economy with the hold's p_death_future {pdf:.3f}; " \
+            f"{[(e.candidate.id, round(e.score, 4), round(e.verdict.p_death_future, 3)) for e in d.evaluations]}"

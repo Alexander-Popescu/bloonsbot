@@ -397,6 +397,10 @@ def future_branches(ctx: SearchContext, types: Sequence[Any], priors: Any,
     """The ``p1f:<k>`` branches of :func:`future_rushes` (our ``self`` answer, the fork's own end)."""
     out = []
     for key, rush, mass, end in future:
+        if rush is None:  # the no-rush mass: the natural rounds to the fork's end, no answer needed
+            out.append(Branch(key, "p1f", float(mass), None, 0, None, None, note=f"no rush mass {mass:.3f}",
+                              end_tick=int(end)))
+            continue
         pol, how = self_policy(ctx, types, rush, priors)
         out.append(Branch(key, "p1f", float(mass), "self", 0, pol, rush, note=f"{rush.key} mass {mass:.3f} ({how})",
                           end_tick=int(end)))
@@ -442,19 +446,18 @@ def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple
                 ctx.obs, ctx.state, ctx.gd, him=him, cash=now + k * inc, cash_hi=cash + k * inc, income=inc,
                 boost_ready=ready, our_lives=float(ctx.state.players[int(ctx.me)].lives),
                 max_rushes=max(1, int(max_rushes)))
-            if not rows:
-                continue
-            drops[k] = max(0.0, float(info.get("p_drop", 0.0) or 0.0))
-            if len(rows) == 1 and int(max_rushes) <= 1:
-                # one family: it carries the whole rush mass (1 - p_none), as before
-                rows = [(rows[0][0], max(0.0, 1.0 - float(info.get("p_none", 0.0))))]
-                drops[k] = 0.0
+            drops[k] = max(0.0, float(info.get("p_drop", 0.0) or 0.0)) if rows else 0.0
             for i, (plan, p) in enumerate(rows):
                 if float(p) <= 0.0:
                     continue
                 out.append((f"p1f:{k}:{i}", plan_at_offset(plan, int(ctx.tick), k * pay), float(p),
                             int(H) + k * pay))
-        ctx.cache["p1_future_drop"] = drops
+            # the no-rush mass: the natural rounds on this board to the same end (v2-1: a farm alone leaked the
+            # rounds after H to death with no rush plausible at r1)
+            p_none = max(0.0, min(1.0, float(info.get("p_none", 1.0 if not rows else 0.0))))
+            if p_none > 0.0:
+                out.append((f"p1f:{k}:n", None, p_none, int(H) + k * pay))
+        ctx.cache[("p1_future_drop", int(ctx.tick))] = drops
     except Exception as e:  # noqa: BLE001 - no future term this decision (logged)
         ctx.notes.append(f"future rushes: {type(e).__name__}: {e}")
         out = []
@@ -463,11 +466,12 @@ def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple
 
 
 def future_death(outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration) -> float:
-    """Part 3: 1 - prod_k (1 - pd_k), pd_k = sum_i p_i x P(death | the ``p1f:<k>:<i>`` fork) + p_drop_k x the
-    worst of them (the survive table, as P1's death)."""
+    """Part 3: 1 - prod_k (1 - pd_k), pd_k = sum_i p_i x P(death | the ``p1f:<k>:<i>`` fork) + p_none_k x P(death |
+    the no-rush ``p1f:<k>:n`` fork, the natural table) + p_drop_k x the worst of them (the survive table, as P1's
+    death)."""
     ours0 = int(ctx.state.players[int(ctx.me)].lives)
     need = max(1, ours0 - lives_floor(ours0) + 1)
-    drops = ctx.cache.get("p1_future_drop") or {}
+    drops = ctx.cache.get(("p1_future_drop", int(ctx.tick))) or {}
     by: dict[str, list[tuple[float, float]]] = {}
     for o in outs:
         if o.branch.kind != "p1f" or o.error or o.ours is None:
@@ -944,7 +948,8 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     # candidates (each forks |FUTURE_PAYOUTS| x n_fut rushes: as many plausible families as the reserve holds)
     n_tgt = 1 + min(FUTURE_TOP, sum(1 for c in cands if c.kind == "economy"))
     reserve = int(math.ceil(FUTURE_RESERVE * int(budget.forks)))
-    n_fut = max(1, min(P1_MAX_RUSHES, reserve // max(1, n_tgt * len(FUTURE_PAYOUTS))))
+    # per payout: the no-rush fork + n_fut rush families
+    n_fut = max(1, min(P1_MAX_RUSHES, reserve // max(1, n_tgt * len(FUTURE_PAYOUTS)) - 1))
     if isinstance(p1, str) and p1 == "auto":
         rushes, info = p1_rushes(ctx)
         future = future_rushes(ctx, H, n_fut)
