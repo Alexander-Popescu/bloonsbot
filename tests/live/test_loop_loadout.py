@@ -555,10 +555,16 @@ def test_screen_probe_runs_once_at_the_first_place_tower():
                     screen_probe=probe, warm_up=False)
     req = DecisionRequest(seq=3, kind="periodic", obs=SimpleNamespace(tick=1922), fork=None, since=1916,
                           deadline=None, t_frame_source=0.0, t_frame_built=0.0, t_dispatch=0.0, dispatch_ms=0.0)
-    loop._issue([SendBloons("RedGroup1")], req, False)
+    from bloonsim.decision.plan import invariants as inv
+
+    def stamped(*acts):  # the planner's (the loop's enactor guard)
+        inv.stamp(acts, inv.make_token(3, "scripted", acts))
+        return list(acts)
+
+    loop._issue(stamped(SendBloons("RedGroup1")), req, False)
     assert not calls and loop.screen_at_first_place is None
-    loop._issue([PlaceTower("BombTower", 126.0, 210.0), PlaceTower("BombTower", 126.0, 210.0)], req, False)
-    loop._issue([PlaceTower("BombTower", 126.0, 210.0)], req, False)
+    loop._issue(stamped(PlaceTower("BombTower", 126.0, 210.0), PlaceTower("BombTower", 126.0, 210.0)), req, False)
+    loop._issue(stamped(PlaceTower("BombTower", 126.0, 210.0)), req, False)
     assert calls == [1]
     rec = loop.screen_at_first_place
     assert rec["popups"] == ["CRuleSetPopup"] and rec["tick"] == 1922 and rec["decision"] == 3
@@ -571,7 +577,7 @@ def test_screen_probe_runs_once_at_the_first_place_tower():
         raise OSError("gone")
 
     loop2 = LiveLoop(feed, player, _Actuator(), lambda: 0.0, realtime=False, think_mode="inline", screen_probe=bad)
-    loop2._issue([PlaceTower("BombTower", 1.0, 2.0)], req, False)
+    loop2._issue(stamped(PlaceTower("BombTower", 1.0, 2.0)), req, False)
     assert loop2.screen_at_first_place["error"] == "OSError: gone"
     assert math.isfinite(float(loop2.screen_at_first_place["tick"]))
 
