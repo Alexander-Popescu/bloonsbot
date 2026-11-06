@@ -42,7 +42,8 @@ const std::vector<const char*> OC_FIELDS[OC_N] = {
      "opponent_board", "send_menu", "events", "action_results", "match_over", "winner", "own_field_sends"},
     {"index", "cash", "income", "lives", "powers", "loadout_towers"},
     {"side", "map_side", "towers", "bloons", "collectables", "incoming_sends"},
-    {"id", "type_name", "x", "y", "p1", "p2", "kind", "targeting", "ability_ready", "sell_value", "angle"},
+    {"id", "type_name", "x", "y", "p1", "p2", "kind", "targeting", "ability_ready", "sell_value", "angle",
+     "flight_path"},
     {"id", "type_name", "camo", "regrow", "x", "y", "route", "distance", "route_length", "health"},
     {"id", "x", "y", "value", "expires_in"},
     {"power", "uses_left", "ready_in"},
@@ -285,9 +286,12 @@ PyObject* tower_views(const State& s, int side_idx, bool own, bool show_targetin
                 return nullptr;
             }
         }
+        // flight_path: the plane's path index is a Python-side read (observation.flight_path_of on the aircraft's
+        // AirState via the importer's restore_flight); the native views carry None (the field exists so the slots
+        // dataclass registers; the live Observation is built by the Python path)
         out.push_back(mk(OC_TOWER, {o_i(t.id), o_s(t.type_name), o_f(t.x), o_f(t.y), o_i(p1), o_i(p2), o_s(t.kind),
                                     show_targeting ? o_s(t.targeting) : o_none(), ready, sell,
-                                    o_f(py_mod(ang, 360.0))}));
+                                    o_f(py_mod(ang, 360.0)), o_none()}));
     }
     return tup(out);
 }
