@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 from bloonsim.decision.killfinder import CHECK_TICKS, KillFinder
 from bloonsim.decision.reactions import (Reaction, ReactionPolicy, ReactionView, Trigger, make_trigger, plan_classes,
@@ -2390,6 +2390,81 @@ def new_tower_chains(state: "MatchState", me: int, gd: "GameData", *, cap: float
                 break
     rows.sort(key=lambda r: (-r[0], -r[1]))
     return [c for _t, _c, c in rows[: max(0, int(max_n))]]
+
+
+def lottery_tower(my_towers: Iterable[str], line_towers: Iterable[str], economy: Iterable[str] = (),
+                  selectable: int = 3) -> str:
+    """[lottery] The arena's random fourth tower: the loadout tower the line (``cfg.towers``) leaves out, an economy
+    tower never; with more than ``selectable`` loadout towers the lobby's roll (appended last) is preferred. ''
+    when there is none (a harness player: ``cfg.towers`` are its picks)."""
+    my = tuple(str(t) for t in (my_towers or ()) if t)
+    out = set(str(t) for t in (line_towers or ())) | set(str(t) for t in (economy or ()))
+    left = [t for t in my if t not in out]
+    if len(my) > int(selectable):
+        tail = [t for t in my[int(selectable):] if t in left]
+        if tail:
+            return tail[0]
+    return left[0] if len(left) == 1 else ""
+
+
+def lottery_box(stages: Sequence[Sequence[int]] | None, p1: int, p2: int) -> tuple[int, int] | None:
+    """[lottery] The tier box (max p1, max p2) of the pro path ``stages`` at tiers ``p1``-``p2``: the first stage not
+    reached yet (Bomb ``[[3, 0], [4, 2]]``: 3-0 first, then 4-2); every stage reached: the last. None: no path."""
+    if not stages:
+        return None
+    for s in stages:
+        t1, t2 = int(s[0]), int(s[1])
+        if p1 < t1 or p2 < t2:
+            return (t1, t2)
+    return (int(stages[-1][0]), int(stages[-1][1]))
+
+
+def lottery_check(actions: Iterable[Any], towers: Mapping[int, Any], gd: "GameData", tower: str, *,
+                  allowed: bool = True, copies: int = 0, copies_max: int = 1,
+                  stages: Sequence[Sequence[int]] | None = None) -> tuple[str, float]:
+    """[lottery] ``(why refused, the price of the lottery part)`` of a fix candidate's ``actions`` for the lottery
+    type ``tower`` against our standing ``towers`` (id -> TowerState): a placement of it when the type is not taken
+    (``allowed`` False: ``'skip'``) or past ``copies_max`` standing + placed copies (a sale of one frees a copy:
+    ``'copies'``); an upgrade of it (a standing copy, or an id the candidate's fork named for its own new copy)
+    outside the pro path box (:func:`lottery_box`: ``'path'``). The price: its placements and tiers at the game's
+    prices (``rules.price_modifier``). ('', 0.0) for a candidate that does not touch it."""
+    pm = float(gd.rules.price_modifier)
+    td = gd.towers.get(tower)
+    tiers: dict[int, list[int]] = {int(t.id): [int(t.p1), int(t.p2)] for t in towers.values()
+                                   if getattr(t, "kind", "tower") == "tower" and t.type_name == tower}
+    n = int(copies)
+    new: list[int] | None = None  # the tiers of the copy this candidate places (its upgrades name a fork id)
+    spend = 0.0
+    for a in actions:
+        name = type(a).__name__
+        if name == "SellTower" and int(a.tower_id) in tiers:
+            tiers.pop(int(a.tower_id))
+            n -= 1
+        elif name == "PlaceTower" and a.tower == tower:
+            if not allowed:
+                return "skip", 0.0
+            n += 1
+            if n > int(copies_max):
+                return "copies", 0.0
+            new = [0, 0]
+            spend += pm * float(td.base_cost if td is not None else 0.0)
+        elif name == "UpgradeTower":
+            tid = int(a.tower_id)
+            cur = tiers.get(tid)
+            if cur is None and new is not None and tid not in towers:
+                cur = new
+            if cur is None:
+                continue
+            path = int(a.path)
+            box = lottery_box(stages, cur[0], cur[1])
+            nxt = list(cur)
+            nxt[path] += 1
+            if box is not None and (nxt[0] > box[0] or nxt[1] > box[1]):
+                return "path", 0.0
+            if td is not None and cur[path] < len(td.upgrade_prices[path]):
+                spend += pm * float(td.upgrade_prices[path][cur[path]])
+            cur[path] += 1
+    return "", spend
 
 
 def prefers_tower(c: Any, tower: str) -> bool:

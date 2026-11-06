@@ -3438,6 +3438,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 self.orders.append(f"t{obs.tick} r{obs.round} scan.cycle: forked {c.label} ${c.cost:.0f} "
                                    f"({len(c.actions)} inputs)")
             cands = list(cands) + cyc
+        cands = self._lottery_filter(obs, belief, cands)  # [lottery] the chains / cycle rows under the same rule
         if self._scan_powers_on():
             cands = self._power_candidates(obs, belief) + list(cands)  # [dec-powers] the holds that cost no cash
         if bool(self._scan_param("targeting_candidates", False)):
@@ -7314,9 +7315,12 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         want = self._pop_set(tower)
         k = self.knowledge
         ranked = []
+        lot = self._lottery()
         for sub in self._new_tower_types():
             if sub == tower or sub in econ or m.place_blocked(sub):
                 continue
+            if lot is not None and sub == lot.tower:
+                continue  # [lottery] a line placement never goes to the fourth tower (the fixes only)
             cost = k.place_cost(sub) if k is not None else None
             if cost is None:
                 continue
@@ -7470,6 +7474,136 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
         line = set(getattr(self.cfg, "towers", ()) or ())
         return tuple(t for t in self.info.my_towers if t not in MANUAL_AIM_TOWERS or t in line)
 
+    # ------------------------------------------------------------------ the lottery (random fourth) tower
+    def _lottery(self, obs: "Observation | None" = None) -> Any:
+        """[lottery] The arena's random fourth tower and its treatment (behaviour block ``lottery``; pro.json, data
+        docs/decision/LOADOUT_META_2026-11-05.md section 2), None when off or there is none: ``tower``
+        (``vulnfinder.lottery_tower``: ``info.my_towers`` minus the line's ``cfg.towers``), ``allowed`` (in
+        ``lottery.take``, not in ``lottery.skip``, not a manual-aim tower), ``stages`` (its pro path,
+        ``lottery.paths``), ``share`` (``lottery.spend_share``), ``copies`` (``lottery.copies``: the most copies once
+        the main defence stands at its line tier; one before) and ``spend`` (tower id -> (type, the most spent seen):
+        the cumulative tower spend, sold towers kept). Cached per match; one ``lottery`` line at match start."""
+        info = getattr(self, "info", None)
+        if info is None:
+            return None
+        key = (id(info), tuple(getattr(self.cfg, "towers", ()) or ()))
+        cached = getattr(self, "_lottery_cache", None)
+        if cached is None or cached[0] != key:
+            b = getattr(self, "behaviour", None)
+            lot = None
+            if b is not None and bool(b.get("lottery.on", False)):
+                from types import SimpleNamespace
+
+                from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS
+                from bloonsim.decision.vulnfinder import lottery_tower
+
+                tower = lottery_tower(info.my_towers, getattr(self.cfg, "towers", ()),
+                                      self.cfg.defence.economy_towers)
+                if tower:
+                    take = set(b.get("lottery.take", ()) or ())
+                    skip = set(b.get("lottery.skip", ()) or ())
+                    if tower in MANUAL_AIM_TOWERS:
+                        why = "banned (manual aim, owner rule)"
+                    elif tower in skip:
+                        why = "skipped (lottery.skip: never placed)"
+                    elif tower not in take:
+                        why = "skipped (not in lottery.take)"
+                    else:
+                        why = ""
+                    raw = b.get(f"lottery.paths.{tower}", None) or ()
+                    stages = tuple((int(s[0]), int(s[1])) for s in raw)
+                    lot = SimpleNamespace(tower=tower, allowed=not why, why=why, stages=stages,
+                                          share=float(b.get("lottery.spend_share", 0.25)),
+                                          copies=max(1, int(b.get("lottery.copies", 2))), spend={}, noted=False)
+            cached = (key, lot)
+            self._lottery_cache = cached
+        lot = cached[1]
+        if lot is not None and obs is not None and not lot.noted:
+            from bloonsim.decision.actions import rule_note
+
+            lot.noted = True
+            if lot.allowed:
+                path = " then ".join(f"{a}-{b}" for a, b in lot.stages) or "any"
+                what = (f"fourth tower {lot.tower}: taken by the fixes only, one copy (a second once the main defence "
+                        f"stands at its line tier, at most {lot.copies}), spend < {lot.share:.0%} of the tower spend "
+                        f"while the line is open, tiers {path}")
+            else:
+                what = f"fourth tower {lot.tower}: {lot.why}, never a candidate"
+            rule_note(self, obs, "lottery", what)
+            self._note(f"tick {int(obs.tick)}: lottery: {what}")
+        return lot
+
+    def _lottery_main_done(self) -> bool:
+        """[lottery] The line's main defence tower (the non-eco ref with the most upgrade steps, the earlier placed
+        on a tie) has its place step and every upgrade step done or skipped (no such ref: True)."""
+        econ = set(self.cfg.defence.economy_towers)
+        first: dict[str, int] = {}
+        ups: dict[str, list[int]] = {}
+        for i, s in enumerate(self.cfg.build):
+            if s.kind == "place" and s.tower not in econ:
+                first.setdefault(s.ref, i)
+                ups.setdefault(s.ref, [])
+            elif s.kind == "upgrade" and s.ref in ups:
+                ups[s.ref].append(i)
+        if not ups:
+            return True
+        main = max(ups, key=lambda r: (len(ups[r]), -first[r]))
+        return all(self._step_done[i] or self._step_skipped[i] for i in [first[main]] + ups[main])
+
+    def _lottery_line_open(self) -> bool:
+        """[lottery] A line step is neither done nor skipped (the budget applies while one is)."""
+        return any(not (d or k) for d, k in zip(self._step_done, self._step_skipped))
+
+    def _lottery_filter(self, obs: "Observation", belief: Any, cands: Sequence[Any]) -> list[Any]:
+        """[lottery] The fix table without the candidates the lottery rule refuses (:meth:`_lottery`;
+        ``vulnfinder.lottery_check``): a placement of a skipped type, a copy past the cap (one while the main defence
+        is below its line tier, ``lottery.copies`` after), a tier outside its pro path, or, while line steps are
+        open, a purchase that takes its cumulative spend over ``lottery.spend_share`` of our tower spend (one
+        ``lottery.budget`` line per round). No lottery tower: ``cands`` as they are."""
+        lot = self._lottery(obs)
+        if lot is None or not cands:
+            return list(cands)
+        from bloonsim.decision.actions import rule_note
+        from bloonsim.decision.vulnfinder import lottery_check
+
+        gd = self._gd_()
+        try:
+            towers = belief.sides[obs.player].towers
+        except (AttributeError, IndexError, KeyError):
+            return list(cands)
+        for t in towers.values():
+            if getattr(t, "kind", "tower") == "tower":
+                prev = lot.spend.get(int(t.id))
+                lot.spend[int(t.id)] = (t.type_name, max(float(t.total_spent), prev[1] if prev else 0.0))
+        total = sum(v for _t, v in lot.spend.values())
+        mine = sum(v for typ, v in lot.spend.values() if typ == lot.tower)
+        copies = sum(1 for t in towers.values() if getattr(t, "kind", "tower") == "tower" and t.type_name == lot.tower)
+        cap = lot.copies if self._lottery_main_done() else 1
+        line_open = self._lottery_line_open()
+        keep: list[Any] = []
+        for c in cands:
+            why, spend = lottery_check(c.actions, towers, gd, lot.tower, allowed=lot.allowed, copies=copies,
+                                       copies_max=cap, stages=lot.stages)
+            if why == "copies":
+                rule_note(self, obs, "lottery.copies", f"{c.label} dropped: {copies} {lot.tower} standing, at most "
+                          f"{cap} {'(the main defence is at its line tier)' if cap > 1 else 'until the main defence stands at its line tier'}",
+                          per_round=True)
+            elif why == "path":
+                rule_note(self, obs, "lottery.path", f"{c.label} dropped: off the pro path "
+                          f"{' then '.join(f'{a}-{b}' for a, b in lot.stages)} of {lot.tower}", per_round=True)
+            elif not why and spend > 0 and line_open and lot.share > 0:
+                after = total + max(float(c.cost), spend)
+                share = (mine + spend) / max(1.0, after)
+                if share > lot.share:
+                    why = "budget"
+                    rule_note(self, obs, "lottery.budget", f"{c.label} dropped: {lot.tower} spend ${mine:.0f} + "
+                              f"${spend:.0f} = {share:.0%} of ${after:.0f} tower spend > {lot.share:.0%} while the "
+                              f"line is open", per_round=True)
+            if why:
+                continue
+            keep.append(c)
+        return keep
+
     def _defence_candidates(self, obs: "Observation", belief: Any, *, cap: float | None = None,
                             limit: int | None = None) -> list["DefenceCandidate"]:
         """The fix table's candidates (the line's next defence steps, one upgrade of a defence tower, a new tower).
@@ -7569,6 +7703,7 @@ class SearchPlayer(LineMixin, ScriptedPlayer):
                 spot = self._enact_spot(obs, tower, occupied)
                 if spot is not None:
                     add((PlaceTower(tower, spot[0], spot[1]),), f"new:{tower[:8]}")
+        out = self._lottery_filter(obs, belief, out)  # [lottery] one copy, its pro path, its budget, the type gate
         out = self.behaviour.hooks.fix_rank(out)  # default: (cost, label)
         plan = [c for c in out if c.kind == "plan"]
         extra = [c for c in out if c.kind != "plan"]

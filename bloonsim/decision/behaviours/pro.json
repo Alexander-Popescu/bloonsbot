@@ -359,5 +359,24 @@
   "horizon_s": 20.0,
   "max_forks": 6,
   "note": "2026-11-05 (branch t11-targeting; owner: 'you take into account best targeting modes for each tower in its placement / type / upgrades right including pathing for ace?'): after a placement or an upgrade shows in the State, decision.targeting.best_mode forks the tower's targeting modes (the mode list its targeting box cycles) and, for the Ace, its three flight paths against our field for horizon_s (the queued waves, the natural round; nothing more sent), at most max_forks forks in-process; fewest lives lost, then most pop cash; a tie keeps the current setting (the Ace: the spot planner's best path for that spot). A different best -> SetTargeting (live: the enactor cycles the box) and TowerCommand flight_path (simulator only). At most once per round per tower; one 'targeting' line in the orders"
+ },
+ "lottery": {
+  "on": true,
+  "take": ["NinjaMonkey", "MonkeyApprentice", "MonkeySub", "BombTower", "MonkeyEngineer", "MonkeyBuccaneer", "TackTower", "GlueGunner", "SpikeFactory", "BoomerangThrower", "IceTower", "HeliPilot", "MonkeyAce"],
+  "skip": ["DartMonkey", "SniperMonkey", "SuperMonkey", "MonkeyVillage"],
+  "copies": 2,
+  "spend_share": 0.25,
+  "paths": {
+   "NinjaMonkey": [[4, 2]],
+   "BombTower": [[3, 0], [4, 2]],
+   "MonkeySub": [[4, 2]],
+   "MonkeyApprentice": [[2, 3]],
+   "MonkeyEngineer": [[2, 3]],
+   "MonkeyBuccaneer": [[3, 2]],
+   "TackTower": [[2, 3]],
+   "GlueGunner": [[2, 3], [2, 4]],
+   "SpikeFactory": [[4, 2]]
+  },
+  "note": "docs/decision/LOADOUT_META_2026-11-05.md section 2 (the arena's random fourth tower). Pros' rooms never roll one (0 of 282 ZOMG / BFB records); at our opponents' level it is placed in 29 of 39 player-matches, win rate placed 0.56 vs not placed 0.30, one real tower at median tier 6 (2-4 / 4-2). E10: every placement came from the scan / threat / kill fixes as the cheapest marginal defence and bought copies; the four matches with over 40 % of tower spend in it lost (m4 six Ninjas $10.9k 45 %, m6 five Darts 45 %, m8 Sub 60 %, m9b a Bomb pile $14.5k 43 %), the four at 17-28 % with one upgraded copy won. The rule (player._lottery / _lottery_filter, vulnfinder.lottery_check): the fourth tower (info.my_towers minus the line's cfg.towers) is never placed by the line; a fix candidate places at most one copy, a second only once the line's main defence tower (the non-eco ref with the most upgrade steps) has its line steps done, never a third (copies); its cumulative spend (placements + tiers) stays under spend_share of our total tower spend while line steps are open, else the candidate is dropped with a 'lottery.budget' line; its tiers stay in the pro path box of paths (stage by stage: Bomb 3-0 first, then 4-2); a type outside take (skip, the manual-aim Dartling / Mortar) is never a candidate. HeliPilot / MonkeyAce: taken for now (the aircraft decision of section 1). One 'lottery' line at match start names the tower and its treatment"
  }
 }
