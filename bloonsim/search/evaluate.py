@@ -422,10 +422,14 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
             job = fk.plan_job(ours, b.his_plan, (), int(H), key, 0, me=me,
                               policy=b.policy if b.his_plan is not None else None, tick_cap=cap)
         built.append((c, b, fk, job))
+    # C: the batches are spread over the workers (the pool's default 48-job batch put a whole decision's forks of
+    # one forker on ONE worker: serial, the wall overrun), the hold's jobs first
+    n_all = max(1, len(built))
+    per = max(1, -(-n_all // workers))
     for fk in forkers.values():
         s = fk.session()
         if getattr(pool, "workers", 0) and hasattr(s, "prefetch_batches"):
-            s.prefetch_batches([j for _c, _b, f, j in built if f is fk])
+            s.prefetch_batches([j for _c, _b, f, j in built if f is fk], batch=per)
     out: dict[tuple[str, str], Outcome] = {}
     try:
         for c, b, fk, job in built:
@@ -434,8 +438,17 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
                 out[k] = Outcome(b, None, None, tick, 0, None, error="wall")
                 continue
             try:
+                t_f = time.perf_counter()
                 rec = fk.fork(job)
+                dt_ms = (time.perf_counter() - t_f) * 1000.0
                 err = (rec.error or rec.note or "fork error") if rec.verdict == "error" else ""
+                # the fork's own run time (the worker's measure; in-process the call itself): the rate excludes the
+                # pool's queueing and transfer, which would shrink the cap of the next decision without bound
+                ws = getattr(fk.session(), "walls", None)
+                fs = ws.get(job.key) if isinstance(ws, dict) else None
+                f_ms = float(fs) * 1000.0 if fs is not None else (None if getattr(pool, "workers", 0) else dt_ms)
+                if not err and f_ms is not None and f_ms > 0:
+                    _rate_q(ctx.round).append((int(rec.ticks) + int(rec.sub_ticks), f_ms))
             except ForkPoolError as e:
                 rec, err = None, f"{e.kind}: {e.message}"
             except Exception as e:  # noqa: BLE001 - one failed fork marks its branch, not the decision
@@ -452,12 +465,6 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
     finally:
         for fk in forkers.values():
             fk.close()
-    ok = [o for o in out.values() if not o.error and o.ticks > 0]
-    el_ms = (time.perf_counter() - t_start) * 1000.0
-    if ok and el_ms > 0:  # each fork's share of the batch's core time (the pool runs min(workers, n) at once)
-        per = el_ms * min(workers, len(built)) / max(1, len(built))
-        for o in ok:
-            _RATE.append((int(o.ticks), per))
     return out
 
 
@@ -465,9 +472,14 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
 # the wall's tick cap (proof_fixes2 C)
 # ------------------------------------------------------------------------------------------------------------------
 
-#: the last RATE_N forks' (ticks, core ms): the measured ticks per core-ms
+#: per 5-round band, the last RATE_N forks' (ticks, the fork's own run ms): the measured ticks per core-ms (a late
+#: game rate must not cap an early-game decision)
 RATE_N = 20
-_RATE: deque = deque(maxlen=RATE_N)
+_RATES: dict[int, deque] = {}
+
+
+def _rate_q(rnd: int) -> deque:
+    return _RATES.setdefault(max(0, int(rnd)) // 5, deque(maxlen=RATE_N))
 #: a fork's tick cap never below this (a cap that cuts every fork at once reads nothing)
 MIN_CAP_TICKS = 120
 
@@ -475,9 +487,10 @@ MIN_CAP_TICKS = 120
 def ticks_per_ms(rnd: int) -> float:
     """The forks' ticks per core-ms: the last :data:`RATE_N` forks' measured rate (from 5 forks), else the
     PERFORMANCE start values (r20 ~150, r30 ~50, linear between, 150 below r20)."""
-    if len(_RATE) >= 5:
-        t = sum(a for a, _ in _RATE)
-        ms = sum(b for _, b in _RATE)
+    q = _rate_q(rnd)
+    if len(q) >= 5:
+        t = sum(a for a, _ in q)
+        ms = sum(b for _, b in q)
         if ms > 0:
             return max(0.5, t / ms)
     r = int(rnd)

@@ -843,7 +843,9 @@ def run_decisions(sel: list[dict[str, Any]], where: dict[str, Path], pos: Path, 
                         c = d.chosen.candidate if d.chosen is not None else None
                         row.update(ours=c.kind if c is not None else "hold", chosen=c.id if c is not None else None,
                                    how=d.how, wall_s=round(float(d.wall_s), 3), forks=int(d.forks),
-                                   n_cands=len(d.evaluations), flags=list(d.flags))
+                                   n_cands=len(d.evaluations), flags=list(d.flags),
+                                   n_trunc=sum(1 for e in d.evaluations if not e.cached for o in e.outcomes
+                                               if o.truncated))
                         # D: the P1 / P3 numbers of the choice and the hold, the P1 rushes, the pro's next action
                         hold = next((e for e in d.evaluations if e.candidate.kind == "hold"), None)
                         ch = d.chosen
@@ -870,6 +872,10 @@ def run_decisions(sel: list[dict[str, Any]], where: dict[str, Path], pos: Path, 
                     except Exception as e:  # noqa: BLE001
                         row["error"] = f"{type(e).__name__}: {e}"[:200]
                     res["rows"].append(row)
+                    print(f"  {mid} t{t} r{row['round']} p{p}: pro {row['pro']} ours {row.get('ours')} "
+                          f"({row.get('how')}) wall {row.get('wall_s')} s forks {row.get('forks')} "
+                          f"trunc {row.get('n_trunc')} {row.get('flags')} "
+                          f"{row.get('error', '')[:120]}")
 
             replay(rec, str(where[mid]), by, on_state, gd)
         except Exception as e:  # noqa: BLE001
