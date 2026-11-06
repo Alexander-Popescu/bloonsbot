@@ -133,6 +133,19 @@ def _money(v: float) -> str:
     return f"{float(v):,.0f}"
 
 
+def _by_kind(labels: Sequence[str], cands: Sequence[Candidate]) -> str:
+    """``"6 targeting, 2 power"``: the dropped candidates counted per kind, in KINDS order."""
+    from bloonsim.decision.plan.types import KINDS
+
+    kind = {c.label: c.kind for c in cands}
+    n: dict[str, int] = {}
+    for lb in labels:
+        k = kind.get(lb, "?")
+        n[k] = n.get(k, 0) + 1
+    order = {k: i for i, k in enumerate(KINDS)}
+    return ", ".join(f"{v} {k}" for k, v in sorted(n.items(), key=lambda kv: order.get(kv[0], len(KINDS))))
+
+
 def decide(ctx: PlanContext) -> Decision:
     """One decision on ``ctx`` (module docstring)."""
     M = _mods()
@@ -239,7 +252,7 @@ def decide(ctx: PlanContext) -> Decision:
     # 5. the log lines
     lines = [f"plan: {n_gen + (prev is not None)} candidates, {len(evals)} forked, H t{H} ({H - tick}), "
              f"{forks} forks {wall * 1000:.0f} ms" + (f", {hits} cached" if hits else "")
-             + (f", over budget: {', '.join(dropped)}" if dropped else "")]
+             + (f", over budget {len(dropped)}: {_by_kind(dropped, gen)}" if dropped else "")]
     for e in VAL.rank(evals)[:12]:
         c = e.candidate
         lines.append(f"plan: cand {c.label} ${_money(c.cost)} V {float(e.V):.4f} worst {e.lives_worst}/"

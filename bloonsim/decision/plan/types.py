@@ -4,9 +4,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
-#: candidate kinds (the spec's §3 generators; the pruning priority order when over the cap)
-KINDS: tuple[str, ...] = ("hold", "economy", "eco_send", "tier", "attack", "compound", "new", "cycle", "power",
-                          "targeting", "ability")
+#: candidate kinds (the spec's §3 generators; the pruning / fork-budget priority order when over the cap). Orchestrator
+#: 2026-11-05: targeting right after the tiers (free forks; the m19:t8704 "upgrade + targeting" row was starved when
+#: it came last), before attack / compounds / new towers
+KINDS: tuple[str, ...] = ("hold", "economy", "eco_send", "tier", "targeting", "attack", "compound", "new", "cycle",
+                          "power", "ability")
 
 
 @dataclass(frozen=True)

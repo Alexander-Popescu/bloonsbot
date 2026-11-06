@@ -123,15 +123,21 @@ def test_fork_all_attack_forks_on_his_field_with_his_reactions(gd, park):
                          for so, pt in zip(plan.sends, plan.purchase_ticks)), key=lambda x: x[0]))
     att = Candidate(label="send:" + plan.key, kind="attack", actions=acts, cost=float(plan.cost), plan=plan)
     hold = Candidate(label="hold", kind="hold", actions=(), cost=0.0)
-    farm = Candidate(label="tgt:x", kind="targeting", actions=(), cost=0.0)
+    farm = Candidate(label="cycle:x", kind="cycle", actions=(), cost=0.0)  # below attack in KINDS
     brs = [Branch("none", 0.5), Branch("joint", 0.5, reaction_set=("sell_buy", "income"), delay=60)]
     ctx = _ctx(park, gd, budget_forks=3)
     info: dict = {}
     w0 = time.perf_counter()
     out = fork_all(ctx, [hold, att, farm], lambda c: brs, t + 600, info=info)
     assert time.perf_counter() - w0 < 60
-    # distinct forks: hold 1 (joint drives nothing without a send of ours), attack 2, targeting 1 > 3: dropped
-    assert set(out) == {"hold", att.label} and info["dropped"] == ("tgt:x",)
+    # distinct forks: hold 1 (joint drives nothing without a send of ours), attack 2, cycle 1 > 3: the cycle dropped
+    assert set(out) == {"hold", att.label} and info["dropped"] == ("cycle:x",)
+    # KINDS priority: targeting outranks attack (orchestrator 2026-11-05), so a targeting filler drops the attack
+    tgt = Candidate(label="tgt:x", kind="targeting", actions=(), cost=0.0)
+    from bloonsim.decision.plan.forks import _budget
+
+    kept, gone = _budget([(hold, brs), (att, brs), (tgt, brs)], 3)
+    assert [c.label for c, _ in kept] == ["hold", "tgt:x"] and gone == [att.label]
     assert info["jobs"] == 3 and info["shared"] == 1 and info["forks"] >= 3
     lives = [int(p.lives) for p in park.players]
     for label, rows in out.items():
