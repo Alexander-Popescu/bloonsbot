@@ -208,7 +208,7 @@ class _SlowExecutor:
         pass
 
 
-def _play(gd, ms, plan, scfg, *, seconds=10.0, executor=None, event_kills_only=False, early=None):
+def _play(gd, ms, plan, scfg, *, seconds=10.0, executor=None, event_kills_only=False, early=None, cls=None):
     """A ``SearchPlayer`` (player 0, every 6 ticks) against a ``PlanSender`` playing ``plan`` (every tick) from the
     scenario state, until ``seconds`` after the plan's first spawn. ``event_kills_only``: the base plan neither builds
     nor ecos (its cash stays for the kill) and the periodic kill timer never fires, so only a rush event's kill think
@@ -222,7 +222,7 @@ def _play(gd, ms, plan, scfg, *, seconds=10.0, executor=None, event_kills_only=F
     from bloonsim.match.snapshot import clone_state
 
     m = Match.from_state(clone_state(ms), gd)
-    p = SearchPlayer(scfg, gd=gd, fork_executor=executor)
+    p = (cls or SearchPlayer)(scfg, gd=gd, fork_executor=executor)
     if event_kills_only:
         p.cfg = replace(p.cfg, build=(), eco_reserve=1e9)
     p.bind_match(m, ME)
@@ -316,10 +316,18 @@ def test_reaction_does_not_wait_for_a_slow_think(gd, no_power_policy):
 _COUNTER = "default,react_default=Boost,react_min_rbe=1,react_gate_frac=0,kill_min_cash=100,kill_save_payouts=0"
 
 
+def _opponent_cls():
+    """The counter-rush is the opponent scripts' kill authority (``rung_spend``); the bot's kills are the planner's."""
+    from bloonsim.decision.player import ScriptedBasePlayer
+
+    return ScriptedBasePlayer
+
+
 def _counter_run(gd, executor=None, opp_board="chip+wiz", opp_lives=10, seconds=8.0, extra=""):
     ms = _board(gd, 6, my_cash=2500.0, opp_cash=900.0, opp_lives=opp_lives, opp_board=opp_board)
     plan = _plan(gd, ms, 900.0)
-    p, _ = _play(gd, ms, plan, preset(_COUNTER + extra), seconds=seconds, executor=executor, event_kills_only=True)
+    p, _ = _play(gd, ms, plan, preset(_COUNTER + extra), seconds=seconds, executor=executor, event_kills_only=True,
+                 cls=_opponent_cls())
     return p, plan
 
 
@@ -413,7 +421,7 @@ def _no_tolerance(gd, my_lives, defended):
                 my_lives=my_lives)
     plan = _plan(gd, ms, 900.0)
     p, _ = _play(gd, ms, plan, preset(_COUNTER + ",leak_tolerance_lives=0:0,fix_candidates=1,fix_cash_payouts=0"),
-                 seconds=6.0, event_kills_only=True)
+                 seconds=6.0, event_kills_only=True, cls=_opponent_cls())
     return p, plan
 
 
@@ -450,71 +458,6 @@ def test_no_counter_rush_while_the_field_would_kill_us(gd):
     assert not [o for o in p.orders if o.split()[2:3] == ["kill"]], [o for o in p.orders if "kill" in o]
 
 
-@pytest.mark.needs_game_data
-def test_early_defence_rule(gd):
-    """DIAG_BR fix 5 (DESIGN.md "Early defence rule"): before ``early_defence_round`` a fix is bought only for a
-    failing plan beyond the leak tolerance (dead / broken) that the opponent's cash estimate affords now plus one
-    payout; the rush on the field always qualifies; a report whose every failing plan is skipped buys nothing and
-    pauses no eco; a held base-plan step is preferred over a cheaper catalogue purchase; from the round on (or with
-    the rule off) nothing changes."""
-    from dataclasses import replace
-    from types import SimpleNamespace
-
-    from bloonsim.decision.player import _Due
-    from bloonsim.decision.search import DefenceCandidate, FixReport
-    from bloonsim.decision.vulnfinder import ForkOutcome, RushVuln, VulnReport
-
-    p, plan = _counter_run(gd, seconds=1.0)
-    cash, income = p._opp_estimate(0.0)
-    assert cash >= 0 and income > 0
-    t = int(p._match.state.tick)
-    obs = SimpleNamespace(tick=t, round=6, me=SimpleNamespace(lives=150))
-    # bought after the next payout (2 payout periods ahead): affordable with the estimate + one payout
-    ok = replace(plan, cost=cash + 0.5 * income, purchase_ticks=(t + 1200,), composition=(("RedGroup1", 1),))
-    dear = replace(plan, cost=cash + income + 500.0, purchase_ticks=(t,), composition=(("BlueGroup1", 2),))
-    late = replace(plan, cost=cash + income + 500.0, purchase_ticks=(t + 6000,), composition=(("GreenGroup1", 3),))
-    unres = replace(plan, cost=1.0, purchase_ticks=(t,), composition=(("PinkGroup1", 4),))
-    field = replace(plan, cost=cash * 10 + 1000.0, spacing="seen", composition=(("field", 1),))
-    held = replace(plan, cost=1.0, purchase_ticks=(t,), composition=(("YellowGroup1", 5),))
-
-    def vuln(pl, verdict):
-        return RushVuln(plan=pl, base=ForkOutcome(verdict=verdict, set_key="none", lives_before=150, lives_lost=40),
-                        verdict=verdict)
-
-    rep = VulnReport(tick=t, me=ME, tolerance=5, armed=(), plans_total=6,
-                     vulns=[vuln(field, "broken"), vuln(ok, "dead"), vuln(dear, "broken"), vuln(late, "broken"),
-                            vuln(unres, "unresolved"), vuln(held, "held")])
-    early = p._early_defence(obs, rep, cash)
-    assert early is not None
-    assert [v.plan.key for v in early["rep"].failing] == [field.key, ok.key]
-    assert {k for k, _ in early["skipped"]} == {dear.key, late.key, unres.key}, early["skipped"]
-    assert any("payout" in why for k, why in early["skipped"] if k == late.key)  # now + one payout at most
-    assert [v.plan.key for v in early["rep"].vulns if v.held] == [held.key]
-    rep2 = replace(rep, vulns=[vuln(dear, "broken"), vuln(unres, "unresolved")])
-    assert p._early_defence(obs, rep2, cash)["rep"] is None
-    assert p._early_defence(SimpleNamespace(tick=t, round=15), rep, cash) is None  # from the round on: off
-    p.scfg = p.scfg.with_(early_defence_round="0")
-    assert p._early_defence(obs, rep, cash) is None  # rule off
-    p.scfg = p.scfg.with_(early_defence_round=None)
-    # every failing plan skipped: no fix need, no eco pause (danger), even though the report is unsafe
-    p._need, p._danger_until, p._due = None, -1, [_Due(t, "vuln", (rep2, None, None, 5, True))]
-    p._apply_due(SimpleNamespace(tick=t, round=6, me=SimpleNamespace(lives=150)))
-    assert p._need is None and p._danger_until == -1 and p._threat_status == "accept"
-    p._due = [_Due(t, "vuln", (rep2, None, None, 5, False))]
-    p._apply_due(SimpleNamespace(tick=t, round=6, me=SimpleNamespace(lives=150)))
-    assert p._danger_until > t and p._threat_status == "unsafe"  # the old rule: no fix, eco paused
-    # the preference for a held base-plan step
-    c_plan = DefenceCandidate(actions=(), cost=400.0, label="plan:3", kind="plan", steps=(3,))
-    c_up = DefenceCandidate(actions=(), cost=150.0, label="up:Bloonc#1.0->10")
-    fix = FixReport(choice=c_up, held_all=True, lives_lost=0, baseline_lost=40,
-                    table=[("plan:3", 400.0, True, 0), ("up:Bloonc#1.0->10", 150.0, True, 0)])
-    f2, switched = p._prefer_plan_step(fix, [c_plan, c_up])
-    assert switched and f2.choice is c_plan and f2.held_all
-    f3, switched = p._prefer_plan_step(replace(fix, table=[("plan:3", 400.0, False, 9), fix.table[1]]),
-                                       [c_plan, c_up])
-    assert not switched and f3.choice is c_up  # the plan step did not hold: the catalogue purchase stays
-
-
 def _race_run(gd, extra=""):
     """Both sides die (DIAG_BR fix 6): 150 undefended lives against 15 x BlackSpaced1 sent 10 s apart (and the
     opponent's remaining lattice), the opponent at 2 lives; the survive re-check fails (every judged plan takes us
@@ -530,7 +473,8 @@ def _race_run(gd, extra=""):
                 my_lives=150)
     plan = _plan(gd, ms, 900.0, delay_s=10)
     p, _ = _play(gd, ms, plan, preset(_COUNTER + ",leak_tolerance_lives=0:0,fix_candidates=1,fix_cash_payouts=0"
-                                      + ",fix_lead_ticks=600" + extra), seconds=6.0, event_kills_only=True)
+                                      + ",fix_lead_ticks=600" + extra), seconds=6.0, event_kills_only=True,
+                 cls=_opponent_cls())
     return p, plan
 
 

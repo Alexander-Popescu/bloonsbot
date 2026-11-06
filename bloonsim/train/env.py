@@ -108,7 +108,9 @@ class MacroEnv:
         nxt = [start, start]
         for i, p in enumerate(players):
             p.reset(match_info(st0, gd, i))
-        players[side].arbiter.force_next = forced
+        arb = getattr(players[side], "arbiter", None)  # the margin arbiter was deleted (overhaul v2): no forcing
+        if arb is not None:
+            arb.force_next = forced
         end = start + int(round(horizon_s * 60.0))
         while not r.over and r.tick < end:
             t = r.tick
@@ -121,7 +123,7 @@ class MacroEnv:
                     r.submit(i, a, at_tick=t)
                 nxt[i] = t + self.period
             r.step(max(1, min(min(nxt), end) - t))
-        ft = players[side].arbiter.forced_taken
+        ft = getattr(arb, "forced_taken", None)  # no arbiter (deleted, overhaul v2): never forced
         taken = ft is not None and ft[1] == forced
         fin = r.state
         lives = (int(fin.players[0].lives), int(fin.players[1].lives))

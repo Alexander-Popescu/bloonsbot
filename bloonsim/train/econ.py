@@ -317,7 +317,9 @@ def probe_options(state: Any, side: int, gd: "GameData", *, probe_s: float = 30.
         p.reset(match_info(st0, gd, i))
     probe = _Probe()
     players[side].margin_sink = probe
-    arb = players[side].arbiter
+    arb = getattr(players[side], "arbiter", None)
+    if arb is None:  # the margin arbiter was deleted (overhaul v2: the planner is the only spend path)
+        raise RuntimeError("train.econ probes the margin arbiter, deleted in the overhaul v2 deletion pass")
     recs: list[dict[str, Any]] = []
     decide = arb._decide
 

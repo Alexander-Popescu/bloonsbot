@@ -33,7 +33,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 #: sha256 of decision/behaviours/default.json (doc / note keys dropped; no weights): today's decisions
-DEFAULT_HASH = "d67d84f9a3677718eea0cbe8299d9dcdb61f5db0be40f42047767eeae0555989"
+# re-pinned 2026-11-05: default.json gained the overhaul v2 ``plan`` block in d406605 (the swap); no knob removed since
+DEFAULT_HASH = "a4dba4d0be6a2d4275e085e050090e6123c5013e6e4d65301f9bb416c4f48c8f"
 
 
 def _spend_helpers():
@@ -294,11 +295,11 @@ def test_alt_threat_order_keeps_every_threat_verdict(gd):
 
 
 @pytest.mark.needs_game_data
-def test_alt_changes_reaction_prices_eco_choice_fix_order_and_spots_but_not_the_spend_gates(gd):
+def test_alt_changes_reaction_prices_eco_choice_and_fix_order(gd):
+    """(The spot / book-targeting / spend-gate checks went with the bot's hand-built build and its fix-need rung.)"""
     from bloonsim.decision.arena import strategy_config
     from bloonsim.decision.reactions import ReactionConfig, reaction_catalogue
     from bloonsim.decision.search import DefenceCandidate
-    from bloonsim.maps_ai.book import BOOK_SIM_PATH, assign_targeting, load_book, side_spots
     from bloonsim.match.actions import PlaceTower
 
     H = _spend_helpers()
@@ -324,102 +325,6 @@ def test_alt_changes_reaction_prices_eco_choice_fix_order_and_spots_but_not_the_
              DefenceCandidate(actions=(PlaceTower("Bloonchipper", 3.0, 3.0),), cost=100.0, label="up:b")]
     assert [c.label for c in d.hooks.fix_rank(cands)] == ["up:b", "new:a", "plan:1"]
     assert [c.label for c in alt.hooks.fix_rank(cands)] == ["plan:1", "up:b", "new:a"]
-    # spots: the alt plays book_sim.json's picks (and their targeting); the default the book
-    side = p0.info.my_map_side
-    chip = next(s for s in p0.cfg.build if s.kind == "place" and s.tower == "Bloonchipper")
-    book_xy = side_spots(load_book(), "park", side)["Bloonchipper"][0]
-    sim_xy = side_spots(load_book(BOOK_SIM_PATH), "park", side)["Bloonchipper"][0]
-    assert book_xy != sim_xy
-    assert p0._choose_spot(obs0, chip) == book_xy and p1._choose_spot(obs1, chip) == sim_xy
-    picks = load_book(BOOK_SIM_PATH)["simscore"]["picks"]["park"][side]
-    assert p0._book_targeting == {} and p1._book_targeting == assign_targeting(load_book(BOOK_SIM_PATH), "park", side,
-                                                                                 p1.cfg.build)
-    assert p1._book_targeting[chip.ref] == picks[0]["targeting"]
-    # the spend gates hold: the planted BFB threat buys the same fix at the same tick under both
-    price = p0.knowledge.place_cost("Bloonchipper")
-    outs = {}
-    for name, spec in (("default", "default"), ("alt", "default,behaviour=test_alt")):
-        p, _, obs = H._setup(gd, 18, price + 50.0, spec=spec)
-        cand, _ = H._bfb_threat(gd, p, obs, buy_in=212)
-        held = p._spend(obs, [], [])
-        due = p._need.needed_by - p.scfg.fix_lead_ticks
-        bought = p._spend(replace(obs, tick=due), [], [])
-        outs[name] = (H._kinds(held), H._kinds(bought)[:1], bought[0].action if bought else None, p._need)
-    assert outs["default"] == outs["alt"]
-    assert outs["alt"][1] == [("place", "PlaceTower")] and outs["alt"][3] is None
-
-
-@pytest.mark.needs_game_data
-def test_pro_book_switch_places_the_pro_spot(gd, tmp_path, monkeypatch):
-    """[pro-book] ``spot_rank.book = "pro"`` reads ``book_pro.json`` (``maps_ai/probook.py``): a pro book built
-    from two top-100 placements of the first Chipper on a spot off ``book.json`` makes ``_choose_spot`` return it;
-    the default keeps the book; a missing pro book is an error."""
-    from bloonsim.maps_ai import book as B
-    from bloonsim.maps_ai.probook import GameGeometry, build_pro_book
-
-    H = _spend_helpers()
-    p0, _, obs0 = H._setup(gd, 18, 2000.0)
-    side = p0.info.my_map_side
-    chip = next(s for s in p0.cfg.build if s.kind == "place" and s.tower == "Bloonchipper")
-    book_xy = B.side_spots(B.load_book(), "park", side)["Bloonchipper"][0]
-    sx, sy = B.side_spots(B.load_book(B.BOOK_SIM_PATH), "park", side)["Bloonchipper"][0]  # legal, off the book
-    rows = [{"match_id": m, "slot": 0, "map": "park", "side": side, "tower": "Bloonchipper", "ordinal": 0,
-             "x": sx + dx, "y": sy, "r": 2, "dt": 0, "rank": 7, "weight": 1.0, "kept": True, "final_tiers": [2, 0],
-             "targeting_modes": ["Strong"]} for m, dx in (("a", -1.0), ("b", 1.0))]
-    pro = build_pro_book(rows, B.load_book(B.BOOK_SIM_PATH), GameGeometry(gd), maps=["park"])
-    path = tmp_path / "book_pro.json"
-    monkeypatch.setattr(B, "BOOK_PRO_PATH", path)
-    with pytest.raises(FileNotFoundError):
-        H._setup(gd, 18, 2000.0, spec="default,b:spot_rank.book=pro")
-    B.save_book(pro, path)
-    pro_xy = B.side_spots(B.load_book(path), "park", side)["Bloonchipper"][0]
-    assert pro_xy == (sx, sy) and pro_xy != book_xy
-    assert pro["pro"]["clusters"]["park"][side]["Bloonchipper"][0]["side_source"] == "data"
-    p1, _, obs1 = H._setup(gd, 18, 2000.0, spec="default,b:spot_rank.book=pro")
-    assert p1.behaviour.book() is B.load_book(path) and p0.behaviour.book() is None
-    assert p0._choose_spot(obs0, chip) == book_xy and p1._choose_spot(obs1, chip) == pro_xy
-    with pytest.raises(ValueError, match="spot_rank.book"):
-        load_behaviour("default").with_params({"spot_rank.book": "bogus"})
-
-
-@pytest.mark.needs_game_data
-def test_book_targeting_follow_up_sets_the_pick_mode_once(gd):
-    from bloonsim.maps_ai.book import BOOK_SIM_PATH, load_book
-    from bloonsim.match.actions import SetTargeting
-    from bloonsim.match.match import match_info
-    from bloonsim.match.observation import build_observation
-    from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.match.config import Loadout, MatchConfig
-
-    META = ("Bloonchipper", "BananaFarm", "MonkeyApprentice")
-    cfg = MatchConfig(map_name="park", loadouts=(Loadout(META), Loadout(META)), seed=1)
-    p = SearchPlayer(preset("default,behaviour=test_alt"), gd=gd)
-    side = match_info(build_state(Scenario(config=cfg, round=5, time_into_round=0.0, players=(
-        PlayerSpec(cash=0.0, income=300.0, lives=150), PlayerSpec(cash=0.0, income=300.0, lives=150)),
-        natural_waves="none"), gd), gd, 0).my_map_side
-    pick = load_book(BOOK_SIM_PATH)["simscore"]["picks"]["park"][side][0]
-    x, y = pick["spot"]
-    sc = Scenario(config=cfg, round=5, time_into_round=0.0, players=(
-        PlayerSpec(cash=0.0, income=300.0, lives=150, towers=(TowerSpec("Bloonchipper", x, y),)),
-        PlayerSpec(cash=0.0, income=300.0, lives=150)), natural_waves="none")
-    ms = build_state(sc, gd)
-    p.reset(match_info(ms, gd, 0))
-    obs = build_observation(ms, gd, 0, ms.config.visibility[0], ms.tick)
-    tid = next(t.id for t in obs.my_board.towers if t.type_name == "Bloonchipper")
-    p._refs[pick["ref"]] = tid
-    assert p._book_targeting[pick["ref"]] == pick["targeting"]
-    out = p._book_targeting_pending(obs)
-    tv = p._tower_view(obs, pick["ref"])
-    if tv.targeting == pick["targeting"]:
-        assert out == []
-    else:
-        assert len(out) == 1 and out[0].kind == "target" and out[0].action == SetTargeting(tid, pick["targeting"])
-    assert p._book_targeting_pending(obs) == []  # once
-    # a default player never does this
-    q = SearchPlayer(preset("default"), gd=gd)
-    q.reset(match_info(ms, gd, 0))
-    assert q._book_targeting == {} and q._book_targeting_pending(obs) == []
 
 
 # ------------------------------------------------------------------------------------------------------------------

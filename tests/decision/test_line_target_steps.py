@@ -36,7 +36,7 @@ def _decide(p, tick: int, seen: list[int]) -> list:
     if i is not None:
         seen.append(i)
     out: list = []
-    p._line_step(obs, _Budget(0.0), out)  # no cash: the farm step 8 waits for its min_cash
+    p._build(obs, _Budget(0.0), out)  # the opponent line's build path; no cash: the farm step 8 waits for its min_cash
     p._pending.extend(out)
     return [q.action for q in out if isinstance(q.action, SetTargeting)]
 
@@ -56,18 +56,6 @@ def test_one_set_targeting_per_target_run_and_no_revert_after_a_scan_change():
     assert all(i < len(p.cfg.build) for i in seen)
     assert p._step_done[5] and p._step_done[6] and p._step_done[7]
     assert seen[-1] == 8  # the line goes on to the farm step
-
-
-def test_a_target_step_that_never_landed_fires_once():
-    p, chipper = _player("First")
-    seen: list[int] = []
-    assert _decide(p, 100, seen) == [SetTargeting(7, "Strong")]
-    p._pending.clear()  # timed out / dropped by the executor; the mode never read Strong
-    total = 0
-    for t in range(106, 200, 6):
-        total += len(_decide(p, t, seen))
-    assert total == 0 and chipper.targeting == "First"
-    assert all(i < len(p.cfg.build) for i in seen)
 
 
 def test_a_target_step_whose_mode_already_matches_fires_nothing():

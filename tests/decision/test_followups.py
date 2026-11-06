@@ -211,56 +211,6 @@ def test_behaviour_feature_flag_selects_and_refuses(tmp_path):
     assert s1_off.hooks.margin_policy().features == "s1"
 
 
-@pytest.mark.needs_game_data
-def test_s2_bundle_scores_through_the_arbiter_and_the_shard_says_s2(gd, tmp_path):
-    """The self-play learner (``selfplay.player``: the margin arbiter in ``act``, greedy) with the planted optype
-    behaviour + ``optype.features`` + an ``s2`` bundle, park vs ``meta`` to round 6: every boundary row is F2 wide,
-    its tail is the posterior (p sums to 1), the boundary records name the net policy and its hash, and the shard's
-    meta says ``s2`` / F2 (``load_dataset(features="s2")`` reads it as is, no upgrade)."""
-    from bloonsim.decision.arena import loadout_towers, make_player
-    from bloonsim.decision.features import F, F2
-    from bloonsim.match.config import Loadout, MatchConfig
-    from bloonsim.match.match import Match
-    from bloonsim.match.pool import PlayerSpec
-    from bloonsim.match.runner import PlayerSlot, drive, start_players
-    from bloonsim.train import selfplay
-    from bloonsim.train.data import load_dataset
-    from bloonsim.train.traj import read_shard
-
-    path = _write(tmp_path, "s2_play", features=True, arrays=_s2_arrays())
-    shard = tmp_path / "shards" / "g00000_s0.npz"
-    params = {"behaviour": str(path), "shard": str(shard), "sample_seed": 1, "temperature": 0.0, "epsilon": 0.0,
-              "game": 0, "side": 0, "map": "park", "mseed": 11, "opponent": "meta"}
-    rec = selfplay.player(PlayerSpec(factory=selfplay.FACTORY, params=tuple(sorted(params.items()))), gd)
-    assert rec.writer.meta["features"] == "s2" and rec.writer.meta["F"] == F2
-    sp = rec.inner
-    pol = sp.arbiter.get_policy(sp)
-    assert pol.name == "net" and pol.features == "s2"
-    opp = make_player("meta", gd)
-    cfg = MatchConfig(map_name="park", seed=11, core="cpp_full",
-                      loadouts=(Loadout(loadout_towers(sp)), Loadout(loadout_towers(opp))))
-    m = Match.new(cfg, gd)
-    sp.bind_match(m, 0)
-    slots = (PlayerSlot(player=sp, decision_period_ticks=6), PlayerSlot(player=opp, decision_period_ticks=6))
-    start_players(m, slots)
-    while m.result is None and m.state.round.current < 6:
-        drive(m, slots, 600)
-    assert sp.optype is not None
-    margins = [r["margin"] for r in sp.spend_records if r.get("margin")]
-    assert margins and all(mg["policy"] == {"name": "net", "model_hash": pol.model_hash} for mg in margins)
-    xs = rec.writer.rows["x"]
-    assert xs and all(x.shape == (F2,) and x.dtype == np.float32 for x in xs)
-    for x in xs:
-        assert abs(float(x[F:F + 6].sum()) - 1.0) < 1e-4 and np.all(x[F:F + 6] >= 0.0)
-    out = rec.writer.close(0.0, end_tick=int(m.tick), end_round=int(m.state.round.current), lives_end=(150, 150))
-    sh = read_shard(out)
-    assert sh.meta["features"] == "s2" and sh.meta["F"] == F2 and sh.x.shape == (len(xs), F2)
-    ds = load_dataset([out.parent], features="s2")
-    assert ds.games == 1 and ds.upgraded == 0 and np.array_equal(ds.x, sh.x)
-    with pytest.raises(ValueError, match="holds s2 features"):
-        load_dataset([out.parent])  # an s1 model never reads an s2 shard
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # the paired-run pitfall: --bot search@<c> --ablate behaviour=<x>
 # ------------------------------------------------------------------------------------------------------------------

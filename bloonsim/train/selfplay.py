@@ -276,7 +276,7 @@ def _class():
             q: dict[str, int] = {}
             for n in getattr(p, "queries", ()):
                 q[str(n.get("kind"))] = q.get(str(n.get("kind")), 0) + int(n.get("forks", 0))
-            st = getattr(p.arbiter, "state", None)
+            st = getattr(getattr(p, "arbiter", None), "state", None)  # no arbiter since overhaul v2
             rep["selfplay"] = {"side": self.side, "forks_by_kind": q,
                                "boundaries": int(getattr(st, "boundaries", 0)),
                                "refusals": sum(1 for o in p.orders if " gate " in o and " refused" in o)}
@@ -311,10 +311,13 @@ def player(spec: "PlayerSpec", gd: "GameData") -> Any:
         pre += f",belief_noise={p['belief_noise']}"
     b = margin_behaviour(str(p.get("behaviour", "default")))
     sp = Decider.from_preset(pre, behaviour=b).build(gd)
-    inner_policy = sp.arbiter.get_policy(sp)
+    arb = getattr(sp, "arbiter", None)
+    if arb is None:  # the margin arbiter was deleted (overhaul v2: the planner is the only spend path)
+        raise RuntimeError("selfplay.player drives the margin arbiter, deleted in the overhaul v2 deletion pass")
+    inner_policy = arb.get_policy(sp)
     t, e = float(p.get("temperature", 1.0)), float(p.get("epsilon", 0.0))
     if t > 0 or e > 0:
-        sp.arbiter.set_policy(SampledPolicy(inner_policy, t, e, int(p.get("sample_seed", 0))))
+        arb.set_policy(SampledPolicy(inner_policy, t, e, int(p.get("sample_seed", 0))))
     rec = _class()(sp)
     rec.side = int(p.get("side", 0))
     if p.get("shard"):
