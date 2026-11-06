@@ -606,10 +606,13 @@ FROZEN_NAME = "calibration_frozen.json"
 
 
 def fit_type_sampled(results: list[dict[str, Any]], pos: Path, report_dir: Path) -> dict[str, Any]:
-    """Refit ``search/calibration.json`` on this run's forks (``calibration --fit``): one sample per kill branch (the
-    type sampler defending, defender (b)) and per survive fork (his rush on our field, our ``self_policy``) of
-    every recorded rush, plus the W1 natural-round rows of every built match (unchanged). The frozen-defender
-    tables in place before the first refit are kept beside it as ``calibration_frozen.json`` (reference only)."""
+    """Refit ``search/calibration.json`` (``calibration --fit``): side ``kill`` on this run's forks, one sample per
+    type-sampler branch (defender (b): the type defending his field, what the kill verdict cannot know) of every
+    recorded rush; side ``survive`` and the natural rounds on the W1 rows of every built match (the resync fork with
+    the defender's RECORDED answer: the engine's fidelity on a known response, which is what P1's own answer in the
+    fork needs; the self-policy fork of this run's survive column mixes the pro's different answer into the
+    residual and is reported, not fitted). The frozen-defender tables in place before the first refit are kept
+    beside it as ``calibration_frozen.json`` (reference only)."""
     from bloonsim.search import calibration as CAL
     from bloonsim.trace import positions as POS
 
@@ -623,16 +626,16 @@ def fit_type_sampled(results: list[dict[str, Any]], pos: Path, report_dir: Path)
                 continue
             base = {"kind": "rush", "match_id": res["match_id"], "id": r["id"], "round": int(r["round"]),
                     "family": r["family"], "real": int(r["real"]), "fidelity_ok": True}
-            for side, col in (("kill", "fork_kill"), ("survive", "fork_survive")):
-                for key, _w, leak in r.get(side) or ():
-                    if leak is not None:
-                        rows.append({**base, "fork_kill": None, "fork_survive": None, col: int(leak), "branch": key})
+            for key, _w, leak in r.get("kill") or ():
+                if leak is not None:
+                    rows.append({**base, "fork_kill": int(leak), "fork_survive": None, "branch": key})
     for mid in POS.load_index(pos):
-        rows += [x for x in calib_rows(pos, mid) if x.get("kind") == "natural"]
+        for x in calib_rows(pos, mid):
+            rows.append(x if x.get("kind") == "natural" else {**x, "fork_kill": None})
     doc = CAL.fit(rows)
-    doc.update(n_errors=0, defender="type-sampled (b): kill = belief top-3 x q 0.1/0.5 defending; survive = "
-               "self_policy answering his recorded rush; natural = W1 rows", build="tools/proof.py calibration --fit",
-               frozen_reference=FROZEN_NAME)
+    doc.update(n_errors=0, defender="kill: type-sampled (b), belief top-3 x q 0.1/0.5 defending (tools/proof.py "
+               "calibration); survive + natural: the W1 rows (resync fork with the defender's recorded answer)",
+               build="tools/proof.py calibration --fit", frozen_reference=FROZEN_NAME)
     CAL.CALIBRATION_PATH.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
     (Path(report_dir) / "calibration_fit.md").write_text(CAL.report_markdown(doc), encoding="utf-8")
     return doc
@@ -953,6 +956,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--fit", action="store_true",
                     help="calibration: refit search/calibration.json on this run's type-sampled forks")
+    ap.add_argument("--from-report", action="store_true",
+                    help="calibration --fit: refit from the last report's forks (no new run)")
     a = ap.parse_args(argv)
     ds = (a.dataset or Path(DS.default_dataset_dir())).resolve()
     pos = (a.positions or ds / POS.POSITIONS_V6).resolve()
@@ -965,6 +970,13 @@ def main(argv: list[str] | None = None) -> int:
         return (0 if any(c.get("died") and c.get("kind") == "rush" and c.get("fidelity_ok")
                          for c in calib_rows(pos, r["match_id"])) else 1, r["match_id"])
 
+    if a.report == "calibration" and a.fit and a.from_report:
+        prev = json.loads((out / "calibration.json").read_text(encoding="utf-8"))
+        fd = fit_type_sampled(prev["results"], pos, out)
+        print("refit from the last calibration report: " + "; ".join(
+            f"{s} n {(fd['pooled'].get(s) or {}).get('n')} bias_cal {(fd['pooled'].get(s) or {}).get('bias_cal')} "
+            f"cover80 {(fd['pooled'].get(s) or {}).get('cover80')}" for s in ("kill", "survive")))
+        return 0
     prefer = died_first if a.report in ("kill-truth", "safety-truth") else None
     sel, where, avail = _select(ds, pos, a, prefer)
     print(f"proof {a.report}: {len(sel)} of {avail} matches, per-match {a.per_match}, workers {a.workers}")
