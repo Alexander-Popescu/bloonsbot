@@ -88,6 +88,21 @@ def test_natural_rounds_predict_no_leak(calib):
     assert calib.interval("kill", 5, None, 0) == (0, 0)
 
 
+def test_kill_excess_table_monotone_and_banded():
+    """P(real death | excess bin) x band (proof_fixes2 A): a band's bins under MIN_BIN read the pooled bin, the row
+    is monotone in the excess, a thin band reads the pooled row; identity: death at excess >= 0."""
+    ss = [(13, -60, False)] * 30 + [(13, 5, i % 2 == 0) for i in range(10)] + [(13, 80, True)] * 20 + \
+         [(3, 80, True)] * 2
+    ke = CAL.fit_kill_excess(ss)
+    cal = CAL.Calibration({"schema": CAL.SCHEMA, "pooled": {"kill": {}}, "kill_excess": ke})
+    ps = [cal.p_kill(13, x) for x in (-100, -30, -15, -5, 0, 15, 30, 100)]
+    assert all(a <= b + 1e-12 for a, b in zip(ps, ps[1:])), ps
+    assert ps[0] == 0.0 and ps[-1] == 1.0 and abs(cal.p_kill(13, 5) - 0.5) < 1e-9
+    assert cal.p_kill(3, 100) == ke["pooled"]["p"][-1]  # band 1-5: 2 samples < MIN_CELL -> the pooled row
+    ident = CAL.Calibration(None)
+    assert ident.p_kill(10, 0) == 1.0 and ident.p_kill(10, -1) == 0.0
+
+
 def test_fit_calibration_writes_json_and_report(tmp_path):
     out = tmp_path / "calibration.json"
     doc = CAL.fit_calibration(tmp_path, _rows(), out=out, report=tmp_path / "report.md")

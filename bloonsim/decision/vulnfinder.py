@@ -74,6 +74,35 @@ if TYPE_CHECKING:
 
 HELD = "held"
 NOT_HELD = ("dead", "broken", "unresolved", "error")
+#: ``run_plan(unbounded=True)``: the lives added to the plan's defender at the fork start (his match cannot end)
+UNBOUNDED_LIVES = 1_000_000
+
+
+def field_rbe(ms: Any, side: int, gd: Any) -> float:
+    """The RBE alive on, queued for, still to spawn on (natural waves) and in flight toward ``side``'s field
+    (``features.bloon_rbe`` per bloon name; a send in flight at its set's RBE)."""
+    from bloonsim.decision.features import bloon_rbe
+
+    sd = ms.sides[int(side)]
+    bl = sd.bloons
+    tot = 0.0
+    for i in range(int(getattr(bl, "n", 0))):
+        if bool(bl.alive[i]):
+            tot += bloon_rbe(str(gd.bloon_order[int(bl.type_idx[i])]))[0]
+    sp = sd.spawner
+    for w in list(getattr(sp, "send_queue", ())) + list(getattr(sp, "natural_waves", ())):
+        n = int(getattr(w, "remaining_count", 0) or 0)
+        if n > 0:
+            tot += n * bloon_rbe(str(w.bloon))[0]
+    for m in getattr(ms, "network", ()):
+        if getattr(m, "kind", "") == "sent_wave" and int(getattr(m, "sender", -1)) == 1 - int(side):
+            try:
+                tot += float(send_rbe(gd, m.payload.get("bloonset", "")))
+            except Exception:  # noqa: BLE001 - an unknown set: not counted
+                pass
+    return tot
+
+
 #: start offsets (ticks after the plan's own schedule) a threat must hold at (DESIGN.md "Start offsets"): the
 #: opponent chooses when a rush starts; 6 = the decision cadence, 18 / 36 = the measured start-tick sensitivity
 #: range (``docs/decision/results/verdict_sensitivity.json``). ``SearchConfig.threat_start_offsets``
@@ -868,18 +897,21 @@ class VulnForker(KillFinder):
     # ---- [overhaul v2] the planner's candidate x branch fork (bloonsim/decision/plan/forks.py) ----
     def plan_job(self, ours: Sequence[tuple[int, Any]], his_plan: RushPlan | None, his_reactions: Sequence[str],
                  end_tick: int, set_key: str, his_delay: int = 0, *, me: int | None = None,
-                 policy: ReactionPolicy | None = None) -> Any:
+                 policy: ReactionPolicy | None = None, unbounded: bool = False,
+                 tick_cap: int | None = None) -> Any:
         """The :class:`~.forkpool.ForkJob` of :meth:`run_plan`: ``ours`` = the planner's actions (absolute tick,
         action) on side ``me`` (default this forker's side); ``his_plan`` = the attacker's sends (the attacker is
         ``1 - self.side``: his rush when this forker is on our field, our own attack plan when it is on his);
         ``his_reactions`` = the KillFinder reaction keys driving this forker's side (the defender of the plan);
         ``end_tick`` = the static horizon H; ``policy`` = our ReactionPolicy (a copy is run) answering his plan on
-        our field (the ``rush`` branch: a threat is a reserve, never a pre-emptive buy)."""
+        our field (the ``rush`` branch: a threat is a reserve, never a pre-emptive buy); ``unbounded`` /
+        ``tick_cap``: :meth:`run_plan`."""
         from bloonsim.decision.forkpool import ForkJob
 
         return ForkJob(kind="plan", plan=his_plan, set_key=str(set_key), end_tick=int(end_tick), policy=policy,
                        ours=tuple((int(t), a) for t, a in ours), his_reactions=tuple(str(x) for x in his_reactions),
-                       me=int(self.side if me is None else me), his_delay=max(0, int(his_delay)))
+                       me=int(self.side if me is None else me), his_delay=max(0, int(his_delay)),
+                       unbounded=bool(unbounded), tick_cap=None if tick_cap is None else max(1, int(tick_cap)))
 
     def _plan_ours(self, ours: Sequence[tuple[int, Any]], me: int, now: int) -> list[tuple[int, Any]]:
         """``ours`` sorted by tick (stable: a candidate's sales before its purchases on the same tick), each at least
@@ -901,21 +933,27 @@ class VulnForker(KillFinder):
             out.append((t, a))
         return sorted(out, key=lambda x: x[0])
 
-    def _restore_lives(self, r: Any) -> None:
-        """Put back the real lives (``plan_lives``) the kill finder's keep_alive raised on the attacker's side."""
+    def _restore_lives(self, r: Any, offset: int = 0) -> None:
+        """Put back the real lives (``plan_lives``) the kill finder's keep_alive raised on the attacker's side;
+        ``offset`` > 0: this forker side's (the plan's defender's) lives are raised by it (:meth:`run_plan`
+        ``unbounded``: his match cannot end, the leak past his lives is read as the excess)."""
         lives_real = getattr(self, "plan_lives", None)
-        if lives_real is None:
+        if lives_real is None and not offset:
             return
         ms = r.state
-        if any(int(ms.players[p].lives) != int(lives_real[p]) for p in (0, 1)):
+        want = [int(ms.players[p].lives) for p in (0, 1)] if lives_real is None else [int(x) for x in lives_real]
+        if offset:
+            want[int(self.side)] += int(offset)
+        if any(int(ms.players[p].lives) != want[p] for p in (0, 1)):
             for p in (0, 1):
-                ms.players[p].lives = int(lives_real[p])
-                ms.players[p].game_over = int(lives_real[p]) <= 0
+                ms.players[p].lives = want[p]
+                ms.players[p].game_over = want[p] <= 0
             r.invalidate()
 
     def run_plan(self, ours: Sequence[tuple[int, Any]], his_plan: RushPlan | None, his_reactions: Sequence[str],
                  end_tick: int, *, set_key: str = "plan", me: int | None = None, his_delay: int = 0,
-                 policy: ReactionPolicy | None = None) -> Any:
+                 policy: ReactionPolicy | None = None, unbounded: bool = False,
+                 tick_cap: int | None = None) -> Any:
         """[overhaul v2] One candidate x branch fork of the planner (``plan.forks.PlanOutcome``).
 
         With ``policy`` (the ``rush`` branch: this forker on our field ``me`` with our reaction policy, or on his field
@@ -931,19 +969,35 @@ class VulnForker(KillFinder):
         or a send is queued / in flight (T_clear) up to the fork point + ``econ.horizon_max_ticks``; it stops on
         either side's death (the attacker's lives are put back from :attr:`plan_lives`, the real lives the kill
         finder's ``keep_alive`` raised). Both sides are read at the end (``search.value.features_at``, the expired
-        bananas from the fork's events). The cap is ``plan_timing.json horizon_max_ticks`` (= ``econ.horizon_max_ticks``)."""
+        bananas from the fork's events). The cap is ``plan_timing.json horizon_max_ticks`` (= ``econ.horizon_max_ticks``).
+
+        ``unbounded`` (the attack fork): this forker side's (the plan's defender's) lives are raised by
+        :data:`UNBOUNDED_LIVES` at the fork start, so his match never ends on his death and the fork plays to H /
+        T_clear; his side is read with his real lives (floored at 0, ``dead`` at <= 0, ``death_tick`` = the first
+        LIVES_LOST event at or below his real 0) and the record carries ``excess`` = his leak - his lives at the fork
+        start (negative: survived by that margin) and ``death_frac`` = (death tick - the plan's first spawn) / (H -
+        first spawn) when he died. ``tick_cap``: the fork stops at the fork point + ``tick_cap`` ticks at the latest
+        (the wall); a fork the cap cut before H / T_clear reports ``truncated`` and the RBE still on / toward this
+        forker side's field (``rem_rbe``)."""
         from bloonsim.decision.killfinder import CHECK_TICKS as _CHK
+        from bloonsim.fast.rollout import StopWhen
         from bloonsim.search.forker import PlanOutcome, read_side
         from bloonsim.search.horizon import timing_knobs
         from bloonsim.match.actions import SendBloons
 
         me = int(self.side if me is None else me)
+        d = int(self.side)
         reactions = tuple(his_reactions)
-        end = int(end_tick)
+        H0 = end = int(end_tick)
         cap = max(end, int(self.tick0) + int(timing_knobs()["horizon_max_ticks"]))  # plan_timing.json (econ's cap)
+        hard = None if tick_cap is None else int(self.tick0) + max(1, int(tick_cap))
+        if hard is not None:
+            end, cap = min(end, hard), min(cap, hard)
+        OFF = int(UNBOUNDED_LIVES) if unbounded else 0
         held: list[Any] = []
         depth = [0]
         start_box = [0]
+        lives_box = [0]  # unbounded: his real lives at the fork start
 
         def clear(r: Any) -> bool:
             return all(r.queue_len(s) == 0 and r.inflight_sends(1 - s) == 0 and not r.sent_alive(s) for s in (0, 1))
@@ -956,8 +1010,50 @@ class VulnForker(KillFinder):
                     dt[p] = int(death_d) if p == self.side and death_d is not None else int(r.tick) - 1
             o = read_side(ms, me, self.gd, start=start, death_tick=dt.get(me))
             h = read_side(ms, 1 - me, self.gd, start=start, death_tick=dt.get(1 - me))
+            extra: dict[str, Any] = {}
+            if OFF:
+                # his real lives from the fork's events (a limited life gain clamps the raised lives to the health
+                # limit, ``economy.give_lives``: the engine's total is not his): lives at the start + the gains - the
+                # losses; the death = the first event at or below 0
+                from bloonsim.match.events import EventKind
+
+                real = int(lives_box[0])
+                dtk = None
+                for e in ms.events.events:
+                    if e.player != d or e.tick < start:
+                        continue
+                    if e.kind is EventKind.LIVES_LOST:
+                        real -= int(e.data.get("amount", 0) or 0)
+                    elif e.kind is EventKind.LIVES_GAINED and int(e.data.get("amount", 0) or 0) > 0:
+                        real += int(e.data.get("amount", 0) or 0)
+                    else:
+                        continue
+                    if dtk is None and real <= 0:
+                        dtk = int(e.tick)
+                if dtk is None and int(ms.players[d].lives) <= 0:  # the clamped total ran out too: dead by then
+                    dtk = int(r.tick) - 1
+                fix = dict(lives=max(0, real), dead=dtk is not None, death_tick=dtk)
+                if d == me:
+                    o = replace(o, **fix)
+                else:
+                    h = replace(h, **fix)
+                extra["excess"] = -real
+                fs = getattr(his_plan, "first_spawn_tick", None)
+                if dtk is not None:
+                    fs = int(fs) if fs is not None else int(start)
+                    extra["death_frac"] = round(max(0.0, (dtk - fs) / float(max(1, H0 - fs))), 4)
+            if d == me:  # the last life lost on our field (the evaluator reads a fork still leaking at its end whole)
+                from bloonsim.match.events import EventKind
+
+                lt = [int(e.tick) for e in ms.events.events
+                      if e.kind is EventKind.LIVES_LOST and e.player == d and e.tick >= start]
+                extra["last_leak_tick"] = max(lt) if lt else None
+                extra["rem_rbe"] = float(field_rbe(ms, d, self.gd))
+            if hard is not None and int(r.tick) >= hard and (hard < H0 or not clear(r)) and not r.over:
+                extra["truncated"] = True
+                extra["rem_rbe"] = float(field_rbe(ms, d, self.gd))
             return PlanOutcome(ours=o, his=h, end_tick=int(r.tick), ticks=int(ticks), verdict="plan",
-                               round=int(r.round), set_key=set_key, **kw)
+                               round=int(r.round), set_key=set_key, **kw, **extra)
 
         if policy is not None and his_plan is not None:
             # [rush branch] the forker side's policy answers the attacker's plan (run_vuln), our candidate stamped on
@@ -966,7 +1062,8 @@ class VulnForker(KillFinder):
             def prep(r: Any) -> None:
                 held.append(r)
                 start_box[0] = int(r.tick)
-                self._restore_lives(r)
+                self._restore_lives(r, OFF)
+                lives_box[0] = int(r.lives(d)) - OFF
                 for t, a in self._plan_ours(ours, me, int(r.tick)):
                     r.submit(me, a, at_tick=int(t))
 
@@ -1015,7 +1112,12 @@ class VulnForker(KillFinder):
             held.append(st)
             r = st.r
             start_box[0] = int(r.tick)
-            self._restore_lives(r)
+            self._restore_lives(r, OFF)
+            lives_box[0] = int(r.lives(d)) - OFF
+            if OFF:  # the defender's raised lives: the first-leak stop and the lookahead's base move with them
+                st.lives0 = int(r.lives(d))
+                if st.leak is None:
+                    st.stop = StopWhen(lives_below=(None, st.lives0) if d == 1 else (st.lives0, None))
             extra = []
             n_send = 0
             for j, (t, act) in enumerate(self._plan_ours(ours, me, int(r.tick))):

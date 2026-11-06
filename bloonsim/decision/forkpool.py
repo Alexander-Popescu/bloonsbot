@@ -133,6 +133,10 @@ class ForkJob:
     his_reactions: tuple[str, ...] = ()
     me: int = -1
     his_delay: int = 0
+    #: plan: the defender's (this forker side's) lives unbounded (an attack fork: the match does not end on his
+    #: death, the record carries his excess leak and death fraction); and the fork's tick cap (the wall), None: none
+    unbounded: bool = False
+    tick_cap: int | None = None
 
     @property
     def key(self) -> tuple:
@@ -143,7 +147,8 @@ class ForkJob:
         k = (self.kind, pk, self.reactions, self.leak_hint, self.set_key, self.end_tick, self.allowance,
              self.escalation)
         if self.kind == "plan":
-            k = k + (tuple((t, repr(a)) for t, a in self.ours), self.his_reactions, self.me, self.his_delay)
+            k = k + (tuple((t, repr(a)) for t, a in self.ours), self.his_reactions, self.me, self.his_delay,
+                     self.unbounded, self.tick_cap)
         return k + (tuple((t, repr(a)) for t, a in self.buys),) if self.buys else k
 
 
@@ -191,7 +196,8 @@ def run_job(forker: Any, job: ForkJob) -> Any:
         return forker.run_econ(job.buys, int(job.end_tick), set_key=job.set_key)
     if job.kind == "plan":
         return forker.run_plan(job.ours, job.plan, job.his_reactions, int(job.end_tick), set_key=job.set_key,
-                               me=job.me, his_delay=job.his_delay, policy=job.policy)
+                               me=job.me, his_delay=job.his_delay, policy=job.policy, unbounded=job.unbounded,
+                               tick_cap=job.tick_cap)
     raise ValueError(f"unknown fork job kind {job.kind!r}")
 
 

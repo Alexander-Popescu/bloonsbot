@@ -330,8 +330,12 @@ def job_calibration(args: tuple) -> dict[str, Any]:
                     kb = _branches(kc, Belief(types), types, side=d, plan=plan, priors=priors, kind="belief")
                     kres = fork_batch(kc, [(cand, b) for b in kb], H, None)
                     his0 = int(kc.state.players[d].lives)
-                    row["kill"] = [[b.key, b.weight, leak_of(his0, (kres.get((cand.id, b.key)) or _NO).his)]
-                                   for b in kb]
+                    row["kill"] = []
+                    for b in kb:
+                        o = kres.get((cand.id, b.key)) or _NO
+                        row["kill"].append([b.key, b.weight, leak_of(his0, o.his), getattr(o, "excess", None),
+                                            getattr(o, "death_frac", None)])
+                    row["his_lives"] = his0
                     # survive side: the defender's own P1 fork (the evaluator's P1 branch): his recorded rush on
                     # OUR field, the hold, OUR answer = ``evaluate.self_policy`` (not his type: the kill side's
                     # fork is the type defending, the same fork when both run the type on his field)
@@ -361,6 +365,8 @@ def job_calibration(args: tuple) -> dict[str, Any]:
 class _NoOutcome:
     ours = None
     his = None
+    excess = None
+    death_frac = None
 
 
 _NO = _NoOutcome()
@@ -406,6 +412,7 @@ def job_kill(args: tuple) -> dict[str, Any]:
                                p_kill_ev=round(float(e.verdict.p_kill_ev), 4), flags=list(e.flags),
                                his_lives=his0, wall_s=round(time.perf_counter() - w0, 2),
                                fork_leaks=[leak_of(his0, o.his) for o in e.outcomes],
+                               fork_excess=[o.excess for o in e.outcomes],
                                fork_dead=[bool(getattr(o.his, "dead", False)) for o in e.outcomes],
                                errors=[o.error for o in e.outcomes if o.error][:3])
                 except Exception as e:  # noqa: BLE001
@@ -490,7 +497,10 @@ def job_safety(args: tuple) -> dict[str, Any]:
                         e = evaluate([hold_candidate()], ctx, belief, None, budget, types=types, calib=calib,
                                      priors=priors, p1=plan, horizon_tick=int(p["end_tick"]))[0]
                         row.update(p1_ok=bool(e.p1_ok), leak_p90=float(e.verdict.leak_p90),
-                                   margin=float(e.p1_margin), flags=list(e.flags))
+                                   margin=float(e.p1_margin), flags=list(e.flags),
+                                   p_death=round(float(e.verdict.p_death), 4),
+                                   fork_lives=[getattr(o.ours, "lives", None) for o in e.outcomes],
+                                   lives0=int(ctx.state.players[int(ctx.me)].lives))
                     else:
                         nx = p["next"] or {}
                         nt = nx.get("tick")
@@ -516,6 +526,8 @@ def job_safety(args: tuple) -> dict[str, Any]:
                                    refused=not bool(a_ev.p1_ok), actual_leak_p90=float(a_ev.verdict.leak_p90),
                                    hold_p1=bool(hold.p1_ok), passing_exists=bool(exists),
                                    lethal_exists=lethal_exists, n_candidates=len(gens),
+                                   hold_pd=round(float(hold.verdict.p_death), 4),
+                                   actual_pd=round(float(a_ev.verdict.p_death), 4),
                                    p1_rush=getattr(ctx.cache.get("p1_rush"), "key", None))
                     row["wall_s"] = round(time.perf_counter() - w0, 2)
                 except Exception as e:  # noqa: BLE001
@@ -620,21 +632,33 @@ def fit_type_sampled(results: list[dict[str, Any]], pos: Path, report_dir: Path)
     if CAL.CALIBRATION_PATH.is_file() and not frozen.is_file():
         frozen.write_text(CAL.CALIBRATION_PATH.read_text(encoding="utf-8"), encoding="utf-8")
     rows: list[dict[str, Any]] = []
+    ex_samples: list[tuple[int, int, bool]] = []
     for res in results:
         for r in res["rows"]:
             if r.get("error") or r.get("real") is None:
                 continue
             base = {"kind": "rush", "match_id": res["match_id"], "id": r["id"], "round": int(r["round"]),
                     "family": r["family"], "real": int(r["real"]), "fidelity_ok": True}
-            for key, _w, leak in r.get("kill") or ():
+            for br in r.get("kill") or ():
+                key, leak = br[0], br[2]
                 if leak is not None:
                     rows.append({**base, "fork_kill": int(leak), "fork_survive": None, "branch": key})
+                if len(br) > 3 and br[3] is not None and r.get("died") is not None:
+                    ex_samples.append((int(r["round"]), int(br[3]), bool(r["died"]),
+                                       br[4] if len(br) > 4 else None))
     for mid in POS.load_index(pos):
         for x in calib_rows(pos, mid):
             rows.append(x if x.get("kind") == "natural" else {**x, "fork_kill": None})
     doc = CAL.fit(rows)
+    if ex_samples:
+        doc["kill_excess"] = CAL.fit_kill_excess(ex_samples)
+    elif CAL.CALIBRATION_PATH.is_file():  # a report without excess readings keeps the packaged table's
+        old = json.loads(CAL.CALIBRATION_PATH.read_text(encoding="utf-8")).get("kill_excess")
+        if old:
+            doc["kill_excess"] = old
     doc.update(n_errors=0, defender="kill: type-sampled (b), belief top-3 x q 0.1/0.5 defending (tools/proof.py "
-               "calibration); survive + natural: the W1 rows (resync fork with the defender's recorded answer)",
+               "calibration); kill_excess: P(real death | excess bin) of the same branches (his lives unbounded); "
+               "survive + natural: the W1 rows (resync fork with the defender's recorded answer)",
                build="tools/proof.py calibration --fit", frozen_reference=FROZEN_NAME)
     CAL.CALIBRATION_PATH.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
     (Path(report_dir) / "calibration_fit.md").write_text(CAL.report_markdown(doc), encoding="utf-8")
@@ -664,18 +688,19 @@ def report_kill(results: list[dict[str, Any]], meta: dict[str, Any]) -> tuple[st
          f"* precision: {share(tp, pp)}", f"* recall: {share(tp, pos_)}",
          f"* killed rushes where at least one branch fork killed: {fork_kill} / {pos_}",
          f"* uncalibrated verdict (every branch fork kills): precision {share(rtp, rpp)}, recall {share(rtp, pos_)}",
-         f"* p_kill_min of the killed rushes: p50 {pct([r['p_kill_min'] for r in rows if r['died']], 0.5)}; of the "
-         f"others p90 {pct([r['p_kill_min'] for r in rows if not r['died']], 0.9)}",
+         f"* p_kill_ev (the P3 statistic: belief mean of P(real death | excess bin)) of the killed rushes: p50 "
+         f"{pct([r['p_kill_ev'] for r in rows if r['died']], 0.5)}; of the others p90 "
+         f"{pct([r['p_kill_ev'] for r in rows if not r['died']], 0.9)}",
          f"* wall per evaluation p50 {pct([r['wall_s'] for r in rows], 0.5)} s, p95 {pct([r['wall_s'] for r in rows], 0.95)} s",
          "", f"**{'PASS' if ok else 'FAIL'}**", "",
-         "| match | rush | round | family | died | real | p3_ok | p_kill_min | p_kill_ev | fork leaks |",
+         "| match | rush | round | family | died | real | p3_ok | p_kill_min | p_kill_ev | fork excess |",
          "|---|---|---|---|---|---|---|---|---|---|"]
     for res in results:
         for r in res["rows"]:
             if r.get("error") or not (r["died"] or r["p3_ok"]):
                 continue
             L.append(f"| {res['match_id']} | {r['id']} | {r['round']} | {r['family']} | {r['died']} | {r['real']} | "
-                     f"{r['p3_ok']} | {r['p_kill_min']} | {r['p_kill_ev']} | {r.get('fork_leaks')} |")
+                     f"{r['p3_ok']} | {r['p_kill_min']} | {r['p_kill_ev']} | {r.get('fork_excess')} |")
     if errs:
         L += ["", f"First errors: {errs[:5]}"]
     line = (f"kill-truth: precision {prec if prec is None else round(prec, 3)} ({tp}/{pp}), recall "
@@ -710,22 +735,24 @@ def report_safety(results: list[dict[str, Any]], meta: dict[str, Any]) -> tuple[
          f"* survived rushes: P1 passes the hold: {share(passed, len(sv))}",
          f"* errors: {len(errs)}" + (f" (first: {errs[0]})" if errs else ""),
          "", f"**{'PASS' if ok else 'FAIL'}**", "",
-         "| match | tick | death | round | actual | refused | hold P1 | passing exists | lethal exists | p1 rush |",
-         "|---|---|---|---|---|---|---|---|---|---|"]
+         "| match | tick | death | round | actual | refused | hold P1 | hold pd | actual pd | passing exists | "
+         "lethal exists | p1 rush |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for res in results:
         for r in res["rows"]:
             if r.get("error") or r["kind"] != "pre_death":
                 continue
             L.append(f"| {res['match_id']} | {r['tick']} | {r['death_tick']} | {r['round']} | {r['actual']} | "
-                     f"{r['refused']} | {r['hold_p1']} | {r['passing_exists']} | {r.get('lethal_exists')} | "
-                     f"{r.get('p1_rush')} |")
+                     f"{r['refused']} | {r['hold_p1']} | {r.get('hold_pd')} | {r.get('actual_pd')} | "
+                     f"{r['passing_exists']} | {r.get('lethal_exists')} | {r.get('p1_rush')} |")
     fails = [(res["match_id"], r) for res in results for r in res["rows"]
              if not r.get("error") and r["kind"] == "survived" and not r["p1_ok"]]
     if fails:
-        L += ["", "Survived rushes P1 failed (first 20):", "", "| match | rush | round | family | real | leak p90 |",
-              "|---|---|---|---|---|---|"]
+        L += ["", "Survived rushes P1 failed (first 20):", "",
+              "| match | rush | round | family | real | lives | fork lives | leak p90 | p death |",
+              "|---|---|---|---|---|---|---|---|---|"]
         for mid, r in fails[:20]:
-            L.append(f"| {mid} | {r['id']} | {r['round']} | {r['family']} | {r['real']} | {r['leak_p90']} |")
+            L.append(f"| {mid} | {r['id']} | {r['round']} | {r['family']} | {r['real']} | {r.get('lives0')} | "
+                     f"{r.get('fork_lives')} | {r['leak_p90']} | {r.get('p_death')} |")
     line = (f"safety-truth: refuses {r_ref if r_ref is None else round(r_ref, 3)} ({ref}/{len(pre)}) of pre-death, "
             f"passes {r_pass if r_pass is None else round(r_pass, 3)} ({passed}/{len(sv)}) of survived -> "
             f"{'PASS' if ok else 'FAIL'}")
@@ -816,7 +843,21 @@ def run_decisions(sel: list[dict[str, Any]], where: dict[str, Path], pos: Path, 
                         c = d.chosen.candidate if d.chosen is not None else None
                         row.update(ours=c.kind if c is not None else "hold", chosen=c.id if c is not None else None,
                                    how=d.how, wall_s=round(float(d.wall_s), 3), forks=int(d.forks),
-                                   n_cands=len(d.evaluations))
+                                   n_cands=len(d.evaluations), flags=list(d.flags))
+                        # D: the P1 / P3 numbers of the choice and the hold, the P1 rushes, the pro's next action
+                        hold = next((e for e in d.evaluations if e.candidate.kind == "hold"), None)
+                        ch = d.chosen
+                        info = ctx.cache.get("p1_info") or {}
+                        row.update(pro_next=(r.get("next") or {}), lives=int(r["lives"]["me"]),
+                                   cash=r["cash"]["me"],
+                                   hold_pd=None if hold is None else round(float(hold.verdict.p_death), 4),
+                                   ch_pd=None if ch is None else round(float(ch.verdict.p_death), 4),
+                                   ch_pk=None if ch is None else round(float(ch.verdict.p_kill_ev), 4),
+                                   ch_score=None if ch is None else round(float(ch.score), 4),
+                                   hold_score=None if hold is None else round(float(hold.score), 4),
+                                   rushes=info.get("rushes"), p_none=info.get("p_none"),
+                                   n_pass=sum(1 for e in d.evaluations if e.p1_ok),
+                                   kinds_pass=sorted({e.candidate.kind for e in d.evaluations if e.p1_ok}))
                         outs = [o for o in (d.chosen.outcomes if d.chosen is not None else ())
                                 if not o.error and o.branch.kind == "belief" and o.ours is not None]
                         if outs:
@@ -873,9 +914,27 @@ def report_decisions(results: list[dict[str, Any]], meta: dict[str, Any]) -> tup
     for rnd in sorted(by_r):
         xs = by_r[rnd]
         L.append(f"| {rnd} | {len(xs)} | {pct(xs, 0.5)} | {pct(xs, 0.1)} | {pct(xs, 0.9)} |")
+    # D: the worst disagreements (the pro defended and we did not, then he attacked and we did not, then the rest;
+    # within a class the hold's P1 death probability first)
+    sev = {("defence", "hold"): 5, ("defence", "economy"): 5, ("defence", "attack"): 4, ("attack", "hold"): 3,
+           ("attack", "economy"): 3, ("attack", "defence"): 2, ("economy", "defence"): 2, ("hold", "defence"): 2,
+           ("hold", "attack"): 2}
+    bad = sorted((r for res in results for r in res["rows"] if not r.get("error") and r["ours"] != r["pro"]),
+                 key=lambda r: (-sev.get((r["pro"], r["ours"]), 1), -float(r.get("hold_pd") or 0.0)))
+    L += ["", "Worst disagreements (first 10):", "",
+          "| match | tick | round | lives | cash | pro (next) | ours (how) | hold pd | chosen pd | chosen p_kill | "
+          "score ch / hold | P1-passing kinds | P1 rushes (p) | p_none |", "|---|" * 1 + "---|" * 13]
+    mids = {id(r): res["match_id"] for res in results for r in res["rows"]}
+    for r in bad[:10]:
+        nx = r.get("pro_next") or {}
+        L.append(f"| {mids.get(id(r))} | {r['tick']} | {r['round']} | {r.get('lives')} | {r.get('cash')} | "
+                 f"{r['pro']} ({nx.get('type')} {nx.get('class')} @{nx.get('tick')}) | {r.get('chosen')} ({r['how']}) | "
+                 f"{r.get('hold_pd')} | {r.get('ch_pd')} | {r.get('ch_pk')} | {r.get('ch_score')} / "
+                 f"{r.get('hold_score')} | {r.get('kinds_pass')} | {r.get('rushes')} | {r.get('p_none')} |")
     line = (f"replay-decisions: agreement {agree}/{len(rows)}"
             f"{'' if not rows else f' = {agree / len(rows):.3f}'}, wall p50 {pct(walls, 0.5)} s p95 "
-            f"{pct(walls, 0.95)} s (reported, no threshold)")
+            f"{pct(walls, 0.95)} s, lethal {hows.get('lethal', 0)}, wall-flagged "
+            f"{sum(1 for r in rows if 'wall' in (r.get('flags') or ()))} (reported, no threshold)")
     return "\n".join(L) + "\n", {"n": len(rows), "agree": agree, "confusion": conf, "wall_p50": pct(walls, 0.5),
                                  "wall_p95": pct(walls, 0.95), "econ_by_round": {k: pct(v, 0.5) for k, v in
                                                                                  by_r.items()},
@@ -1013,6 +1072,21 @@ def main(argv: list[str] | None = None) -> int:
             fit_lines.append(f"* refit **{side}** (held-out 2-fold by match) n {p.get('n')}: raw bias {p.get('bias')}, "
                              f"MAE {p.get('mae')}; calibrated bias_cal {p.get('bias_cal')}, MAE_cal {p.get('mae_cal')}, "
                              f"cover80 {p.get('cover80')}")
+        ke = fd.get("kill_excess") or {}
+        if ke:
+            fit_lines += ["", "P(real death | excess bin) (`kill_excess`, excess = fork leak - his lives, his lives "
+                          "unbounded):", "", "| band | n | " + " | ".join(ke["labels"]) + " |",
+                          "|---|---|" + "---|" * len(ke["labels"])]
+            for b, row in [("pooled", ke["pooled"])] + sorted(ke["bands"].items(),
+                                                               key=lambda kv: int(kv[0].split("-")[0])):
+                fit_lines.append(f"| {b} | {row['n']} | " + " | ".join(
+                    f"{p:.2f} ({k}/{n})" for p, k, n in zip(row["p"], row["k_bin"], row["n_bin"])) + " |")
+            fd_ = ke.get("death_frac_diag") or {}
+            if fd_:
+                e = fd_["edges"]
+                labs = [f"<{e[0]}"] + [f"{a}..{b}" for a, b in zip(e, e[1:])] + [f">={e[-1]}"]
+                fit_lines += ["", "Diagnostic, fork kills only: P(real death | death fraction) = " + ", ".join(
+                    f"{lb} {k}/{n}" for lb, k, n in zip(labs, fd_["k"], fd_["n"]))]
         md += "\n## Refit (search/calibration.json)\n\n" + "\n".join(fit_lines) + "\n"
         doc["refit"] = {s: fd["pooled"].get(s) for s in ("kill", "survive")}
         doc["line"] += " | refit " + "; ".join(

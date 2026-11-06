@@ -229,6 +229,66 @@ def fit(rows: Sequence[dict[str, Any]], *, manifest_sha: str | None = None) -> d
             "min_bin": MIN_BIN, "cells": cells, "pooled": pooled}
 
 
+#: the kill verdict's excess bins (proof_fixes2 A): excess = his fork leak - his lives at the fork start (the attack
+#: fork runs with his lives unbounded); the lower edges after the open first bin (< -40)
+EXCESS_EDGES = (-40, -20, -10, 0, 10, 25, 50)
+EXCESS_LABELS = ("<-40", "-40..-20", "-20..-10", "-10..0", "0..10", "10..25", "25..50", ">=50")
+#: the death-fraction diagnostic's bin edges ((death - first spawn) / (H - first spawn); > 1: past H, in T_clear)
+FRAC_EDGES = (0.25, 0.5, 0.75, 1.0)
+
+
+def excess_bin(excess: float) -> int:
+    return sum(1 for e in EXCESS_EDGES if float(excess) >= e)
+
+
+def _identity_kill(i: int) -> float:
+    return 1.0 if i >= EXCESS_EDGES.index(0) + 1 else 0.0
+
+
+def _excess_row(n: Sequence[int], k: Sequence[int], pooled: dict[str, Any] | None) -> dict[str, Any]:
+    p = []
+    for i in range(len(EXCESS_LABELS)):
+        if n[i] >= MIN_BIN:
+            p.append(k[i] / n[i])
+        elif pooled is not None and pooled["n_bin"][i] >= 1:
+            p.append(float(pooled["p"][i]))
+        elif n[i] >= 1:
+            p.append(k[i] / n[i])
+        else:
+            p.append(_identity_kill(i))
+    for i in range(1, len(p)):  # monotone (non-decreasing) in the excess
+        p[i] = max(p[i], p[i - 1])
+    return {"n": int(sum(n)), "n_bin": [int(x) for x in n], "k_bin": [int(x) for x in k],
+            "p": [round(x, 4) for x in p]}
+
+
+def fit_kill_excess(samples: Iterable[tuple[int, float, bool]]) -> dict[str, Any]:
+    """P(real death | excess bin) per round band and pooled from (round, fork excess, the rush really killed)
+    samples (one per type-sampled branch); a bin under :data:`MIN_BIN` reads the pooled bin (empty: the identity,
+    death at excess >= 0); a band under :data:`MIN_CELL` samples reads the pooled row; monotone in the excess."""
+    nb = len(EXCESS_LABELS)
+    by: dict[str, tuple[list[int], list[int]]] = {}
+    pn, pk = [0] * nb, [0] * nb
+    fr_n, fr_k = [0] * (len(FRAC_EDGES) + 1), [0] * (len(FRAC_EDGES) + 1)
+    for s in samples:
+        rnd, ex, died = s[0], s[1], s[2]
+        fr = s[3] if len(s) > 3 else None
+        if fr is not None:  # the diagnostic: P(real death | the fork's death fraction), fork kills only
+            j = sum(1 for e in FRAC_EDGES if float(fr) >= e)
+            fr_n[j] += 1
+            fr_k[j] += int(bool(died))
+        i = excess_bin(ex)
+        n, k = by.setdefault(band_of(int(rnd)), ([0] * nb, [0] * nb))
+        n[i] += 1
+        k[i] += int(bool(died))
+        pn[i] += 1
+        pk[i] += int(bool(died))
+    pooled = _excess_row(pn, pk, None)
+    return {"edges": list(EXCESS_EDGES), "labels": list(EXCESS_LABELS), "min_bin": MIN_BIN, "min_cell": MIN_CELL,
+            "pooled": pooled, "bands": {b: _excess_row(n, k, pooled) for b, (n, k) in sorted(by.items())},
+            "death_frac_diag": {"edges": list(FRAC_EDGES), "n": fr_n, "k": fr_k}}
+
+
 def fit_calibration(positions_dir: Path, rushes: Sequence[dict[str, Any]] | None = None, *,
                     out: Path | None = None, report: Path | None = None,
                     manifest: Path | None = None) -> dict[str, Any]:
@@ -267,6 +327,8 @@ class Calibration:
         self.identity = not (self.cells or self.pooled)
         self.l_grid = tuple(int(x) for x in doc.get("l_grid") or L_GRID)
         self.min_cell = int(doc.get("min_cell", MIN_CELL))
+        #: P(real death | excess bin) x round band (:func:`fit_kill_excess`), None: the leak table fallback
+        self.kill_excess: dict[str, Any] | None = doc.get("kill_excess") or None
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Calibration":
@@ -305,6 +367,14 @@ class Calibration:
             return 1.0 if float(fork_leak) >= float(L) - 1e-9 else 0.0
         c = self.cell(side, round, family)
         i = bin_of(fork_leak)
+        p = self._p_ge_table(c, i, L)
+        if self._identity_bin(side, family, c, i):
+            # a bin no sample reached (own nor pooled): the identity at the fork leak itself (the table's row holds
+            # the bin's lower edge, which reads a 140-life fork leak in the 81.. bin as 81), never below the row
+            return max(p, 1.0 if float(fork_leak) >= float(L) - 1e-9 else 0.0)
+        return p
+
+    def _p_ge_table(self, c: dict[str, Any], i: int, L: int) -> float:
         grid = tuple(sorted(int(k) for k in c["p_ge"])) or self.l_grid  # a hand-made cell may hold a sparser grid
         if L <= grid[0]:
             return float(c["p_ge"][str(grid[0])][i])
@@ -315,6 +385,39 @@ class Calibration:
                 pa, pb = float(c["p_ge"][str(a)][i]), float(c["p_ge"][str(b)][i])
                 return pa + (pb - pa) * (float(L) - a) / float(b - a)
         return 0.0
+
+    def p_kill(self, round: int, excess: float, *, his_lives: int | None = None,  # noqa: A002
+               family: str | None = None) -> float:
+        """P(his real death | the attack fork's excess) (proof_fixes2 A): the band's ``kill_excess`` row (under
+        ``min_cell`` samples the pooled row); identity: 1 at excess >= 0; a table without ``kill_excess``: the kill
+        leak table at fork leak = excess + ``his_lives`` (P(real leak >= his lives))."""
+        if self.identity:
+            return 1.0 if float(excess) >= 0 else 0.0
+        ke = self.kill_excess
+        if ke:
+            row = (ke.get("bands") or {}).get(band_of(int(round)))
+            if row is None or int(row.get("n", 0)) < int(ke.get("min_cell", MIN_CELL)):
+                row = ke.get("pooled") or row
+            if row is not None:
+                return float(row["p"][excess_bin(excess)])
+        if his_lives is None:
+            return 1.0 if float(excess) >= 0 else 0.0
+        return self.p_real_ge("kill", round, family, max(0, int(excess) + int(his_lives)), int(his_lives))
+
+    def _identity_bin(self, side: str, family: str | None, c: dict[str, Any], i: int) -> bool:
+        """Whether ``_tables`` filled bin ``i`` of cell ``c`` with the identity (no own sample, none in the pooled
+        row of its kind); a hand-made cell without ``n_bin`` never."""
+        nb = c.get("n_bin")
+        if not nb or i >= len(nb):
+            return False
+        if int(nb[i]) >= 1:
+            return False
+        nat = (family or "natural") == "natural"
+        pr = self.pooled.get(side + "|natural" if nat else side) or {}
+        if pr is c:
+            return True
+        pn = pr.get("n_bin")
+        return not (pn and i < len(pn) and int(pn[i]) >= 1)
 
     def interval(self, side: str, round: int, family: str | None, fork_leak: int) -> tuple[int, int]:  # noqa: A002
         """(p10, p90) of the real leak given the fork leak."""

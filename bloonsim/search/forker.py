@@ -37,6 +37,14 @@ class PlanOutcome:
     note: str = ""
     choices: tuple = ()  # the defender model's choices (KillFinder _KillRun.choices)
     leak_tick: int | None = None  # the first leak on OUR field (a forker on our field only; else None)
+    #: ``run_plan(unbounded=True)``: the defender's leak - his lives at the fork start (negative: survived by it),
+    #: and (death tick - the plan's first spawn) / (H - first spawn) when he died
+    excess: int | None = None
+    death_frac: float | None = None
+    #: ``run_plan(tick_cap=...)``: the cap cut the fork before H / T_clear; the RBE still on / toward the field then
+    truncated: bool = False
+    rem_rbe: float = 0.0
+    last_leak_tick: int | None = None  # the last life lost on OUR field (a forker on our field only)
 
 
 def read_side(ms: Any, side: int, gd: Any, *, start: int, death_tick: int | None = None) -> SideRead:
