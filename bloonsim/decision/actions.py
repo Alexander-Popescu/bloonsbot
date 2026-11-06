@@ -1959,13 +1959,62 @@ def farm_rung(p: Any, obs: "Observation", c: "Candidates", act: Actuation, ex: A
     return got
 
 
+def farm_yield_reason(p: Any, obs: "Observation") -> str:
+    """[E10 match 18 t13327] Why the farm rung buys nothing now, "" = it buys as before. e10_match18_ceramic r12, 29
+    lives, cash $1,282, PinkGroup1+C x12 arriving: 'scan ... loses 29 of 29 lives (dead at t13889) -> searching',
+    'econ_yield_fix: econ: yields to the fix (... lethal, leak t13625)', then 'farm.policy_farms: place BananaFarm #3
+    $1100' (cash 1282 -> 182): the $500 Ace upgrade the scan search found holding 14 lives better was unaffordable,
+    Tower Boost #2 went at r13 and two Engineers were sold at t13534. The farm rung now yields exactly when the planner
+    does (:func:`scan_freezes_eco` + :func:`econ_yield_reason`: the scan fails, not distrusted, and its fix holds /
+    a fix is in flight / the forecast is a trusted lethal one), or while the scan fails with a fix search pending
+    (``_scan_busy``) and a rush event of this round open. Behaviour key ``farm.yield_lethal`` (absent: follows
+    ``farm.first``, on in pro.json). No forecast (round <= 2, ``farm.first``'s rule) / a holding scan: ""."""
+    b = getattr(p, "behaviour", None)
+    if b is None:
+        return ""
+    on = b.get("farm.yield_lethal", None)
+    if not bool(b.get("farm.first", False) if on is None else on):
+        return ""
+    if not scan_freezes_eco(p):
+        return ""
+    cur = getattr(p, "_scan", None)
+    try:
+        lost, lives, tol = int(cur.lost), int(cur.lives), int(cur.max_loss)
+        why = econ_yield_reason(p, cur)
+        if why:
+            if bool(cur.dead):
+                at = f", dead at t{int(cur.death_tick)}" if cur.death_tick is not None else ""
+                return f"scan lethal (loses {lost} of {lives}{at}): the defence comes first"
+            return f"scan failing (loses {lost} > tol {tol}, {why}): the defence comes first"
+        rnd = int(getattr(obs, "round", 0) or 0)
+        events = getattr(p, "rush_events", None) or ()
+        rush = bool(events) and int(events[-1].get("round", -1) if isinstance(events[-1], dict) else -1) == rnd
+        if bool(getattr(p, "_scan_busy", False)) and rush:
+            return f"scan failing (loses {lost} > tol {tol}), fix search pending"
+    except Exception:  # noqa: BLE001 - a stub player without the scan: the farm rules as before
+        return ""
+    return ""
+
+
+def farm_yields(p: Any, obs: "Observation") -> bool:
+    """:func:`farm_yield_reason` non-empty: one ``farm.policy_farms: held: <why>`` line per round, True."""
+    why = farm_yield_reason(p, obs)
+    if not why:
+        return False
+    rule_note(p, obs, "farm.policy_farms", f"held: {why}", per_round=True)
+    return True
+
+
 def policy_farm(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> bool:
     """[E10 match 9b fix 2] behaviour key ``farm.policy_farms``: farms outside the line (one farm all match 9b;
     pros #2 round 6, #3 round 8.5): farm #2 once farm #1 is at tier 2 and the free cash covers its price, farm #3
     from round ``farm.policy_third_round`` (9), at most ``farm.policy_max`` (3); only while the line has no open eco
-    placement step of its own and a defence stands (``_farm_defended``). Returns whether a farm was placed."""
+    placement step of its own and a defence stands (``_farm_defended``). Returns whether a farm was placed.
+    [E10 match 18] Nothing while the farm rung yields to the scan (:func:`farm_yields`)."""
     b = getattr(p, "behaviour", None)
     if b is None or not bool(b.get("farm.policy_farms", False)):
+        return False
+    if farm_yields(p, obs):
         return False
     if getattr(p, "_econ", None) is not None and econ_live(p, obs):
         return False  # [econ] the planner places the farms
@@ -2021,9 +2070,12 @@ def farm_first(p: Any, obs: "Observation", c: "Candidates", act: Actuation) -> s
     (emitted here: returns "line"), else farm #1 placed outside the line (no eco tower stands), else the next tier of
     a farm below ``farm.first_tier`` (2: the pros' 2-0 by round 5) on its main path, else farm #2+ per
     :func:`policy_farm`. Only while ``_farm_defended`` holds and the free cash covers the price; one purchase per
-    decision. Returns "line" / "place" / "upgrade" / "policy" / ""."""
+    decision. Returns "line" / "place" / "upgrade" / "policy" / "". [E10 match 18] Nothing while the farm rung
+    yields to the scan (:func:`farm_yields`: a trusted lethal / failing forecast the fix owns)."""
     b = getattr(p, "behaviour", None)
     if b is None or not bool(b.get("farm.first", False)):
+        return ""
+    if farm_yields(p, obs):
         return ""
     if any(getattr(q, "kind", "") in ("place", "upgrade") for q in getattr(p, "_pending", ())):
         return ""
@@ -2189,8 +2241,11 @@ def _idle_farm_step(p: Any, obs: "Observation", act: Actuation, free: float, sin
     (the cheapest; not affordable from the idle cash: the rung holds, nothing jumps it), else a policy farm
     (:func:`policy_farm`: its counts, #2 once #1 is at tier 2, #3 from ``farm.policy_third_round``, at most
     ``farm.policy_max``; not affordable: the rung holds), else None: the caller walks the farm tiers toward tier 4
-    and then the defence tiers. Returns True (bought) / False (held) / None (no farm step due)."""
+    and then the defence tiers. Returns True (bought) / False (held) / None (no farm step due). [E10 match 18] Held
+    (False) while the farm rung yields to the scan (:func:`farm_yields`)."""
     b = p.behaviour
+    if farm_yields(p, obs):
+        return False
     step = farm_tier_step(p, obs)
     if step is not None:
         t, path, cost = step

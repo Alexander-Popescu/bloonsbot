@@ -1052,6 +1052,9 @@ class ReactionView:
     field: tuple[bool, bool] | None = None
     #: [react-power-scarce] the round (the scan's per-round tolerance; None: the last one observed)
     round: int | None = None
+    #: [react-sell-fund] the ids of our towers on the board now (``my_board.towers``; None: not known, no filter):
+    #: a SellTower of a tower no longer there is not issued (e10_match18 t17194 SellTower(518) no_such_tower)
+    towers: frozenset[int] | None = None
 
 
 def field_props(obs: "Observation") -> tuple[bool, bool] | None:
@@ -1410,7 +1413,14 @@ class ReactionPolicy:
         (``ReactionConfig.sell_rush_only``; off, or a reaction without eco sells: ``r`` as built, note ""). No rush
         on the field (:meth:`rush_on_field`): the purchases alone (the cash need = the first purchase's price).
         A rush on the field: the eco sells cheapest first only as far as the cash on hand ``avail`` does not cover
-        the purchases (``Reaction.buy_cost``); none when it does; all of them with the cash unknown (None)."""
+        the purchases (``Reaction.buy_cost``); none when it does; all of them with the cash unknown (None).
+
+        [react-sell-fund, e10_match18 t17194] A tower the scan's fix sells (``scan_hold_actions``), a sale already
+        issued and not answered, or a tower no longer on our board (``ReactionView.towers``) is never sold again. A
+        sale goes out only when cash + the resale of the candidate sales reach the purchase it funds: the ladder's
+        longest prefix (``Reaction.prices``) they reach, else no sale ("cash c + sales s < cost: no sale")."""
+        if r.sell_values:
+            r = self._sell_unskipped(r)
         if not self.cfg.sell_rush_only or not r.sell_values:
             return r.actions, float(r.cash_need), ""
         ids = {tid for tid, _ in r.sell_values}
@@ -1461,6 +1471,28 @@ class ReactionPolicy:
                     return r.actions, float(r.buy_min), "eco not paid back: no sale"
         if avail is None:
             return r.actions, float(r.cash_need), ""
+        # [react-sell-fund] a sale funds a purchase that then happens: cash + every candidate sale must reach it;
+        # short of the whole ladder, the longest prefix of the purchases they reach; none reached: no sale
+        sales = sum(float(v) for _, v in r.sell_values)
+        reach = float(avail) + sales
+        sized = ""
+        if target > reach + 1e-6:
+            n_buys = sum(1 for a in r.actions if _is_purchase(a))
+            ladder = [float(p) for p in r.prices] if r.prices and len(r.prices) == n_buys else [float(r.buy_cost)]
+            run, best, k = 0.0, 0.0, 0
+            for p in ladder:
+                if run + p > min(target, reach) + 1e-6:
+                    break
+                run += p
+                best, k = run, k + 1
+            if k == 0:
+                return (tuple(a for a in r.actions if not is_sell(a)), float(r.buy_min),
+                        f"rush on the field, cash {float(avail):.0f} + sales {sales:.0f} < {target:.0f}: no sale "
+                        f"(the purchase cannot be funded)")
+            sized = (f" (cash {float(avail):.0f} + sales {sales:.0f} < {target:.0f}: sized for the first {k} "
+                     f"purchases ${best:.0f})")
+            target = best
+        cost_s = f"{target:.0f}" if sized else f"{r.buy_cost:.0f}"
         short = target - float(avail)
         if self.cfg.farm_sell_last and short > 1e-6 and float(r.other_cover) >= short:
             return (tuple(a for a in r.actions if not is_sell(a)), float(r.buy_min),
@@ -1475,9 +1507,36 @@ class ReactionPolicy:
             have += v
             freed += v
         acts = tuple(a for a in r.actions if not is_sell(a) or int(a.tower_id) in keep)
-        note = (f"cash {avail:.0f} covers {r.buy_cost:.0f}: no sale" if not keep
-                else f"rush on the field, cash {avail:.0f} short of {r.buy_cost:.0f}: sell {len(keep)}")
+        note = (f"cash {avail:.0f} covers {cost_s}: no sale" if not keep
+                else f"rush on the field, cash {avail:.0f} short of {cost_s}: sell {len(keep)}") + sized
         return acts, max(0.0, float(r.buy_min) - freed), note
+
+    def _sell_unskipped(self, r: Reaction) -> Reaction:
+        """[react-sell-fund] ``r`` without the SellTower of a tower the scan's fix sells (``scan_hold_actions``), one
+        already issued or queued (``waiting`` / ``queue``) or one not on our board (``_board_ids``, from
+        ``ReactionView.towers``; None: not known); its sell values and cash need follow. ``r`` itself when none."""
+        skip = set(getattr(self, "_sell_skip", ()) or ())
+        board = getattr(self, "_board_ids", None)
+        drop = {int(tid) for tid, _ in r.sell_values if int(tid) in skip or (board is not None and int(tid) not in board)}
+        if not drop:
+            return r
+        sv = tuple(x for x in r.sell_values if int(x[0]) not in drop)
+        acts = tuple(a for a in r.actions if not (type(a).__name__ == "SellTower" and int(a.tower_id) in drop))
+        noted = getattr(self, "_skip_noted", None)
+        memo = (r.key, tuple(sorted(drop)))
+        if noted is None or memo not in noted:  # one line per reaction and decision (gated runs more than once)
+            if noted is not None:
+                noted.add(memo)
+            self.log.append(PolicyLog(self._obs_tick, f"sell gate {r.key}: {len(drop)} sold already or not on the "
+                                                      f"board ({','.join(str(i) for i in sorted(drop))}): not sold "
+                                                      f"again"))
+        return replace(r, actions=acts, sell_values=sv,
+                       cash_need=max(0.0, float(r.buy_min) - sum(float(v) for _, v in sv)),
+                       eco_spent=tuple(x for x in r.eco_spent if int(x[0]) not in drop))
+
+    def _sell_ids(self, acts: Iterable[Any]) -> set[int]:
+        """[react-sell-fund] The tower ids of the SellTower actions of ``acts``."""
+        return {int(a.tower_id) for a in acts if type(a).__name__ == "SellTower"}
 
     # ---- arming ----
     def arm(self, reactions: Sequence[Reaction], from_tick: int, gate_rbe: "float | Trigger | None" = None, *,
@@ -1663,6 +1722,12 @@ class ReactionPolicy:
                             else:
                                 self.queue.append(_Issued(w.action, w.retries - 1, w.key))
                         break
+        # [react-sell-fund] what is not to be sold again at this decision: the scan fix's sells, the sales issued and
+        # not answered or queued, and (the board known) the towers no longer on it
+        self._board_ids = getattr(view, "towers", None)
+        self._sell_skip = (self._sell_ids(getattr(self, "scan_hold_actions", ()) or ())
+                           | self._sell_ids(w.action for w in self.waiting) | self._sell_ids(i.action for i in self.queue))
+        self._skip_noted = set()
         if not self.armed or t < self.armed_from:
             return []
         if getattr(self, "armed_lives", None) is None:
@@ -1743,6 +1808,17 @@ class ReactionPolicy:
             powers: list[Reaction] = []
             strip: list[tuple] = []
             hold = tuple(getattr(self, "scan_hold_actions", ()) or ())
+            if hold and not getattr(self, "eco_only", False):
+                # [react-sell-fund] the fix's sale of a tower no longer on our board (the fix sold it: e10_match18
+                # t17194 SellTower(518), t13769 SellTower(634)/(131), refused no_such_tower) or already issued: not
+                # issued again
+                board = self._board_ids
+                pend = self._sell_ids(w.action for w in self.waiting) | self._sell_ids(i.action for i in self.queue)
+                gone = {i for i in self._sell_ids(hold) if i in pend or (board is not None and i not in board)}
+                if gone:
+                    hold = tuple(a for a in hold if not (type(a).__name__ == "SellTower" and int(a.tower_id) in gone))
+                    self.log.append(PolicyLog(t, "scan hold: SellTower(" + ",".join(str(i) for i in sorted(gone))
+                                                 + ") sold already: not issued again"))
             if hold and not getattr(self, "eco_only", False):
                 # [react-scan-first] the scan's holding purchase first (the fix rung's choice), then the reaction's
                 # own candidates without their copies of it
@@ -2012,9 +2088,12 @@ class ReactionPolicy:
         self.observe(obs)
         pend, self._pending = self._pending, []
         results, self._results = self._results, []
+        b = getattr(obs, "my_board", None)
+        tw = getattr(b, "towers", None) if b is not None else None
         return ReactionView(tick=int(obs.tick), lives=int(obs.me.lives or 0), started=[r for r, _ in pend],
                             results=results, names=[n for _, n in pend],
-                            cash=None if cash is None else float(cash), field=field_props(obs))
+                            cash=None if cash is None else float(cash), field=field_props(obs),
+                            towers=frozenset(int(x.id) for x in tw) if tw else None)
 
     def live(self, obs: "Observation", cash: float | None = None) -> list[Any]:
         """One live decision: the actions to submit now (``cash``: :meth:`live_view`)."""
