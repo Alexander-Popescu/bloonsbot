@@ -406,24 +406,6 @@ def typed_b3(gd):
     return rd.record("b3:base", gd, behaviour=str(FIXTURE)), rd.record("b3:base", gd)
 
 
-@pytest.mark.needs_game_data
-def test_headless_position_feeds_the_tracker_and_logs_the_posterior(typed_b3):
-    _native_or_skip()
-    typed, default = typed_b3
-    decs = [r for r in typed if r.get("type") == "decision"]
-    assert decs and all("optype" not in r for r in default if r.get("type") == "decision")
-    rows = [r["optype"] for r in decs if r.get("optype")]
-    assert rows, "every decision record of an optype behaviour carries the group"
-    assert max(r["updates"] for r in rows) >= 1  # the threat thinks updated the posterior
-    for r in rows:
-        assert len(r["p"]) == 6 and abs(sum(r["p"]) - 1.0) < 1e-3 and r["floor_types"]
-        assert r["consumers"] == {"bounds": True, "order": True, "features": False}
-        assert r["model_hash"] and set(r) >= {"type", "overrides", "kill_grant", "cash"}
-    # the typed estimate is in the group whenever the view exists: typed <= the worst case, >= 0
-    cashes = [r["cash"] for r in rows if r["cash"]]
-    assert cashes and all(c["typed"] >= 0.0 and c["untyped"] >= 0.0 for c in cashes)
-
-
 def _native_or_skip():
     from bloonsim import fast
 

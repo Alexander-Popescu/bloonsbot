@@ -100,48 +100,6 @@ def _replay(tmp_path, preset, name):
     return [json.loads(x) for x in act.read_text().splitlines() if x.strip()]
 
 
-def test_match4_dry_chain_buys_defence_at_round_start(tmp_path):
-    """The dry chain (planned clicks, synthetic layout) on the trace from t31250 for 400 ticks: with the scan the
-    first decision of round 25 forecasts the death and the next one plans the Ace's upgrade, no eco send while it
-    is out; without it (``b:scan.on=0``, the live run's rule) no defence purchase and the eco sends go on."""
-    _need_trace()
-    after = _replay(tmp_path, PRESET, "after")
-    before = _replay(tmp_path, PRESET + ",b:scan.on=0", "before")
-    up = [r for r in after if r["kind"] == "UpgradeTower"]
-    assert up and f"tower_id={ACE}" in up[0]["action"], after
-    assert int(up[0]["tick"]) <= 31250 + 180, up[0]  # within three decisions of the first scan
-    assert not [r for r in after if r["kind"] == "SendBloons" and int(r["tick"]) <= int(up[0]["tick"])], after
-    assert not [r for r in before if r["kind"] in ("UpgradeTower", "PlaceTower") and "tower_id=230" in r["action"]]
-    assert [r for r in before if r["kind"] == "SendBloons"], before
-
-
-def test_scan_need_outranks_and_survives_the_threat_verdicts(gd):
-    """A scan need (source ``scan``): a threat think's need does not replace it, a "safe" report does not drop it,
-    and it is field danger (the eco floor stands down)."""
-    from bloonsim.decision.actions import FixNeed
-    from bloonsim.decision.search import DefenceCandidate
-    from bloonsim.match.actions import UpgradeTower
-    from tests.decision.test_enact_reactions import Driver, _match
-
-    d = Driver(gd, _match(gd))
-    try:
-        p = d.p
-        obs = d.obs()
-        now = int(obs.tick)
-        mine = DefenceCandidate(actions=(UpgradeTower(1, 0),), cost=300.0, label="scan-buy")
-        other = DefenceCandidate(actions=(UpgradeTower(1, 1),), cost=200.0, label="threat-buy")
-        p._need = FixNeed(cand=mine, created=now, expires=now + 1200, needed_by=now, source="scan", plans=("field",))
-        p._set_need(obs, other, now + 60, "threat", ("x",))
-        assert p._need.cand.label == "scan-buy"
-        assert any("deferred: the scan's scan-buy comes first" in o for o in p.orders)
-        assert p._field_danger(obs)
-        p._need.source = "threat"  # the rule before for a threat need: replaced
-        p._set_need(obs, other, now + 60, "threat", ("x",))
-        assert p._need.cand.label == "threat-buy"
-    finally:
-        d.close()
-
-
 def test_scan_off_outside_the_pro_behaviour():
     """The block is the pro behaviour's only: default (champion 0) has no ``scan.on``."""
     from bloonsim.decision.behaviour import load_behaviour

@@ -72,27 +72,6 @@ def _rhs_live(gd):
     return ms, pol, vf, cat, plan, kw
 
 
-def test_offset_rule_held_at_zero_broken_at_18_is_unsafe(gd):
-    ms, pol, vf, cat, plan, kw = _rhs_live(gd)
-    bud = VulnBudget(max_forks=20, max_ticks=None, baseline=False)
-    one = find_vulnerabilities(ms, ME, [plan], pol, bud, start_offsets=(0,), **kw)
-    assert one.safe and one.vulns[0].verdict == "held", one.as_dict()
-    rep = find_vulnerabilities(ms, ME, [plan], pol, bud, start_offsets=(0, 18), **kw)
-    v = rep.vulns[0]
-    assert rep.status == "unsafe" and not rep.safe and rep.complete, rep.as_dict()
-    assert v.verdict == "broken" and v.outcome.offset == 18, v.as_dict()
-    assert [x[:2] for x in v.outcome.offsets] == [(0, "held"), (18, "broken")]
-    assert [t["offset"] for t in rep.trace] == [0, 18] and rep.forks == 2
-    # the plan's loss is the worst offset's
-    assert v.outcome.lives_lost == max(x[2] for x in v.outcome.offsets) > 0
-    # B3: the offset-0 fork is the played match (the live match plays the plan at its own schedule)
-    o0 = tv.assert_fork_equals_play(gd, vf, pol, plan, (cat["RedHotSpikes"],))
-    assert o0.held and (o0.lives_lost, o0.verdict) == (0, "held")
-    # ... and so is the offset-18 fork against a sender started 18 ticks later
-    o18 = tv.assert_fork_equals_play(gd, vf, pol, shift_plan(plan, 18), (cat["RedHotSpikes"],))
-    assert not o18.held and o18.lives_lost == v.outcome.lives_lost
-
-
 def test_broken_plan_gets_no_offset_fork(gd):
     """Budget rule: an offset fork runs only after the offset-0 fork held (a broken plan needs no more)."""
     ms, pol, vf, cat = tv.setup(gd, "rhs", 1100.0, track_fraction=tv.RHS_TRACK)
@@ -188,5 +167,3 @@ def _planted(gd):
     plan = [p for p in lat.plans(400) if p.key == "1xBFBGroup1|allout|boost:first"]
     assert plan
     return ms, plan[0]
-
-

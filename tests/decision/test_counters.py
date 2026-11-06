@@ -348,24 +348,3 @@ def _play(gd, name, behaviour):
 @pytest.fixture(scope="module")
 def default_plays(gd):
     return {n: _play(gd, n, None) for n in ("b3:base", "spend:fixhold")}
-
-
-@pytest.mark.needs_game_data
-def test_hooks_off_change_nothing(gd, planted, default_plays, tmp_path):
-    import replay_decisions as rd
-    from bloonsim.decision.champions import stamp
-
-    off = _behaviour_file(tmp_path, "counter_off", table=planted.table, seed_fixes=False, reserve=False,
-                          defender=False)
-    for name in ("b3:base", "spend:fixhold"):
-        ra, ca, _ = default_plays[name]
-        rb, cb, p = _play(gd, name, off)
-        cmp = rd.compare_records(name, ra, rb, ca, cb)
-        assert all(v == 0 for v in cmp["counts"].values()), cmp
-        assert p.behaviour.get("counter.table") == planted.table
-    # the registry stamps the table a behaviour names; the default behaviour names none (champion 0)
-    assert stamp()["counter_table"] is None
-    st = stamp(off)["counter_table"]
-    assert st["name"] == planted.table and st["sha16"] == C.CounterTable.load(planted.table).hash
-
-

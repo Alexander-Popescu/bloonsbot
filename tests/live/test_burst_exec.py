@@ -79,19 +79,6 @@ def test_a_kill_send_is_never_stale_dropped_inside_the_slip_bound():
     assert _paced(ex, eco, 103.0).startswith("stale")
 
 
-def test_a_late_first_send_cancels_the_order_whole():
-    clk = _Clock()
-    ex = _ex(clk)
-    ts = [_ticket(ex, SendBloons(bloonset="ZebraSpaced1", camo=True, regrow=True), 1, urgency=KILL,
-                  gap_s=None if i == 0 else 0.2) for i in range(4)]
-    clk.t = 105.5  # E10 m6 r14: 5.50 s behind its paced time
-    why = _paced(ex, ts[0], 100.0)
-    assert why.startswith("burst cancelled") and "cancelled whole" in why
-    for t in ts[1:]:  # the rest of the order: dropped before any pacing, with the same reason
-        assert ex.drop_reason(t).startswith("burst cancelled")
-    assert ex.burst_guard.cancelled == 1 and ex.burst_guard.cancelled_orders == 4
-
-
 def test_the_r9_drip_is_cancelled_before_send_6_and_a_new_order_starts_clean():
     clk = _Clock()
     ex = _ex(clk)

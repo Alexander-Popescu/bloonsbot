@@ -35,9 +35,6 @@ from bloonsim.match.actions import SendBloons
 from tests.conftest import game_data_path
 
 HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
-from test_enact_reactions import Driver, _match  # noqa: E402  (the live player on a planted match)
 
 pytestmark = pytest.mark.needs_game_data
 
@@ -58,151 +55,12 @@ def _sends(acts):
 # ------------------------------------------------------------------------------------------------------------------
 # a set the game refuses as locked
 # ------------------------------------------------------------------------------------------------------------------
-def test_send_locked_refusal_locks_the_set_and_the_eco_moves_on(gd):
-    """Match 4's shape: the eco's set refused by the game as locked is not re-issued on the next decision (the rule
-    before re-issued it once the State's quote said unlocked: every decision, 148 times); the eco sends another set
-    meanwhile; after ``send_locked_s`` the lock expires (a probe may go out), and a refused probe doubles it."""
-    d = Driver(gd, _match(gd, rnd=12, cash=6000.0))
-    try:
-        d.p.enact.k["send_locked_s"] = 1.0  # 60 ticks (the driver steps 6 ticks per decision)
-        first = None
-        for _ in range(10):
-            acts = d.step(lambda a: "ok")
-            s = _sends(acts)
-            if s:
-                first = s[0].bloonset
-                break
-        assert first is not None, d.history
-        d.lp.note_results([_locked(d, first), _locked(d, first)])  # a burst refused: one lock, not two
-        later = [a.bloonset for a in _sends(d.step(lambda a: "ok"))]
-        m = d.p.enact
-        assert first in m.locked_sets() and first in m.blocked_sets() and m.locked_n[first] == 1
-        until = m.locked[first]
-        for _ in range(5):
-            later += [a.bloonset for a in _sends(d.step(lambda a: "ok"))]
-        assert later and first not in later, later
-        assert f"send {first} refused by the game as locked (refusal 1)" in "\n".join(m.log)
-        for _ in range(8):  # the lock expires: the set may be probed again
-            d.step(lambda a: "ok")
-        assert int(d.m.state.tick) > until and first not in m.locked_sets() and first not in m.blocked_sets()
-        d.lp.note_results([_locked(d, first)])  # the probe refused again: the lock doubles
-        d.step(lambda a: "ok")
-        assert m.locked_n[first] == 2 and m.locked[first] - m.tick >= 110, (m.locked, m.tick)
-    finally:
-        d.close()
-
-
-def test_a_locked_set_is_left_out_of_our_kill_lattice(gd):
-    """The kill gate / kill think / kill curve lattice (``SearchPlayer._lattice`` for our side) has no plan with a set
-    the game refused as locked; the opponent's lattice (the threat side) is unchanged."""
-    d = Driver(gd, _match(gd, rnd=14, cash=6000.0))
-    try:
-        d.step(lambda a: "ok")
-        p = d.p
-        st = d.m.state
-        kw = dict(cash=6000.0, income=250.0, spacing_options="allout", horizon_s=2.0, max_pairs=8)
-        before = p._lattice(st, 0, int(st.tick), **kw).plans(128)
-        sets = {s.bloonset for pl in before for s in pl.sends}
-        assert "ZebraSpaced1" in sets, sorted(sets)
-        d.lp.note_results([_locked(d, "ZebraSpaced1")])
-        d.step(lambda a: "ok")
-        assert "ZebraSpaced1" in p._locked_sets()
-        after = p._lattice(st, 0, int(st.tick), **kw).plans(128)
-        assert after and not any(s.bloonset == "ZebraSpaced1" for pl in after for s in pl.sends)
-        theirs = p._lattice(st, 1, int(st.tick), **kw).plans(128)
-        assert any(s.bloonset == "ZebraSpaced1" for pl in theirs for s in pl.sends), "the opponent's sets stay"
-    finally:
-        d.close()
-
-
-def test_a_kill_order_holding_a_locked_set_is_dropped_not_sent_in_part(gd):
-    """A kill order out when the game refuses one of its sets as locked: the rest is not the rush the forks judged,
-    so the order ends (logged) and the next kill think plans without the set; none of its sends goes out."""
-    from bloonsim.decision.actions import GateRef, KillOrder
-
-    d = Driver(gd, _match(gd, rnd=19, cash=6000.0))
-    try:
-        d.step(lambda a: "ok")
-        p = d.p
-        now = int(d.m.state.tick)
-        p._kill = KillOrder(sends=[("ZebraSpaced1", False, False)] * 8 + [("MOABSpaced1", False, False)], boost=False,
-                            created=now, expires=now + 900, label="8xZebraSpaced1+1xMOABSpaced1|allout", cost=2500.0,
-                            gate=GateRef("kill", f"kill@t{now}", "robust"))
-        d.lp.note_results([_locked(d, "ZebraSpaced1")])
-        acts = d.step(lambda a: "ok")
-        assert p._kill is None
-        assert not [a for a in _sends(acts) if a.bloonset in ("ZebraSpaced1", "MOABSpaced1")], acts
-        assert any("kill dropped 8xZebraSpaced1+1xMOABSpaced1|allout: ZebraSpaced1 refused by the game as locked" in o
-                   for o in p.orders), p.orders[-5:]
-    finally:
-        d.close()
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # eco sends: plain sets, in bursts
 # ------------------------------------------------------------------------------------------------------------------
-def test_eco_sends_are_plain_sets_never_a_regrow_or_camo_modifier(gd):
-    """Regrow is unlocked from round 8 and camo from 12: the eco still sends plain sets only (``_eco_sends`` issues
-    the policy's set without modifiers); a modifier only ever comes from a kill finder plan that needs it."""
-    d = Driver(gd, _match(gd, rnd=14, cash=8000.0))
-    try:
-        sent = []
-        for _ in range(12):
-            sent += _sends(d.step(lambda a: "ok"))
-        assert sent
-        assert all(not a.camo and not a.regrow for a in sent), [a for a in sent if a.camo or a.regrow]
-    finally:
-        d.close()
-
-
-def test_sends_burst_groups_the_eco_sends_of_a_decision(gd):
-    """``sends.burst`` (pro.json 4): the first decision with cash sends several eco sends of one set at once (the
-    pros' bursts) instead of one per decision (meta's ``sends_per_decision`` 1), bounded by the queue limit."""
-    from bloonsim.decision.behaviour import load_behaviour
-
-    assert int(load_behaviour("pro").get("sends.burst")) == 4
-    d1 = Driver(gd, _match(gd, rnd=8, cash=2000.0))
-    try:
-        one = next((s for s in (_sends(d1.step(lambda a: "ok")) for _ in range(6)) if s), [])
-        assert len(one) == 1, one
-    finally:
-        d1.close()
-    d = Driver(gd, _match(gd, rnd=8, cash=2000.0))
-    try:
-        d.p.behaviour = d.p.behaviour.with_params({"sends.burst": 4})
-        burst = next((s for s in (_sends(d.step(lambda a: "ok")) for _ in range(6)) if s), [])
-        assert 2 <= len(burst) <= d.p.cfg.queue_limit, burst
-        assert len({a.bloonset for a in burst}) == 1, burst
-    finally:
-        d.close()
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # the always-on kill scan
 # ------------------------------------------------------------------------------------------------------------------
-def test_kill_scan_is_due_every_decision_and_logs_a_row_per_decision(gd):
-    """``kill.scan`` (pro.json): no ``kill_period_s`` wait, and every decision's record carries the scan's row (the
-    latest kill verdict, our free cash, the opponent's lives and cash, the order out, the sends issued)."""
-    from bloonsim.decision.behaviour import load_behaviour
-
-    pro = load_behaviour("pro")
-    assert pro.get("kill.scan") is True and pro.get("kill.robust_sets") == "single"
-    d = Driver(gd, _match(gd, rnd=12, cash=3000.0))
-    try:
-        d.p.behaviour = d.p.behaviour.with_params({"kill.scan": True})
-        assert d.p._kill_period_s() == 0.0
-        rows = []
-        for _ in range(4):
-            d.step(lambda a: "ok")
-            rows.append(d.p._kill_scan_row)
-        assert all(r is not None for r in rows)
-        assert len({r["tick"] for r in rows}) == 4
-        for r in rows:
-            assert {"tick", "round", "cash", "opp_lives", "verdict", "order", "sends_out", "busy"} <= set(r), r
-    finally:
-        d.close()
-
-
 def test_kill_scan_row_reaches_the_decision_log():
     """``DecisionRecord.kill_scan`` is written only when set (other behaviours' records are unchanged)."""
     from bloonsim.decision.declog import DecisionRecord

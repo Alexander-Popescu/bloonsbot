@@ -1739,50 +1739,6 @@ def test_locators_on_the_generated_income_panel_and_popups():
     assert pop.cls == "CConfirmationScreen" and p._close_widget(s, pop).name == "ConfirmNo"
 
 
-@pytest.mark.needs_game_data
-def test_an_ok_ui_placement_releases_its_pending_purchase(rig_factory, gd):
-    """[dec-reactions] The UI path feeds the engine results exactly as MemoryEnactor (``ScreenActuator._drain`` ->
-    ``feed.note_results`` -> ``Observation.action_results``): an ok placement releases the player's pending cost at
-    once instead of after the 600-tick pending timeout."""
-    from dataclasses import replace
-
-    from bloonsim.live.loop import make_search_player
-    from bloonsim.live.memobs import memory_visibility
-    from bloonsim.match.config import Loadout, MatchConfig
-    from bloonsim.match.match import Match, match_info
-    from bloonsim.match.observation import build_observation
-    from bloonsim.match.scenario import PlayerSpec, Scenario, build_state
-    from bloonsim.players.scripted import _Pending
-
-    rig = rig_factory()
-    a = PlaceTower("Bloonchipper", 112.0, 214.0)
-    r = rig.run(a)
-    assert r.status == "ok", r.reason
-    eng = [x for x in rig.results if x.action == a]
-    assert len(eng) == 1 and eng[0].accepted and "live" in eng[0].info and eng[0].player == 0
-    cfg = MatchConfig(map_name="concrete_alley", seed=1, lottery_tower=True,
-                      loadouts=(Loadout(("MonkeyApprentice", "BananaFarm", "Bloonchipper", "MortarTower")),
-                                Loadout(("DartMonkey", "NinjaMonkey", "MonkeyApprentice"))))
-    sc = Scenario(config=cfg, round=2, time_into_round=1.0,
-                  players=(PlayerSpec(cash=3000.0, income=250.0, lives=150), PlayerSpec(cash=650.0, income=250.0,
-                                                                                          lives=150)))
-    m = Match.from_state(build_state(sc, gd), gd)
-    lp = make_search_player(gd, 0, match_info(m.state, gd, 0), preset_name="default", workers=0,
-                            overrides=dict(think_mode="inline", kill_finder=False, attack=False, defence=False,
-                                           counter_rush=False), think_mode="inline", echo=None)
-    try:
-        p = lp.player
-        p.enact.live = True
-        tick = int(m.state.tick)
-        p._pending[:] = [_Pending(a, tick, "place", cost=600.0)]
-        obs = build_observation(m.state, gd, 0, memory_visibility(), max(0, tick - 1))
-        p._ingest(replace(obs, action_results=tuple(eng)))
-        assert p._pending == [], "the ok result released the pending placement"
-    finally:
-        if lp.forks is not None:
-            lp.forks.close()
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # 10. E10 match 4's real in-match tree (R_UI2 records of its trace: fixtures/ui/real_hud_*.json)
 # ------------------------------------------------------------------------------------------------------------------

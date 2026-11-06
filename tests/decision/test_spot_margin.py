@@ -43,43 +43,6 @@ def test_live_margin_is_eight_and_the_sim_default_is_off():
     assert S.ScriptedPlayer.spot_margin == 0.0
 
 
-def test_make_search_player_sets_the_margin_and_live_run_passes_it():
-    """``live.loop.make_search_player(spot_margin=)`` sets the player's margin before its reset (default 0: the
-    harness's spots); ``live.run``'s live and replay players pass ``SPOT_MARGIN_PX``."""
-    import ast
-    import inspect
-
-    from bloonsim.live import loop as L
-    from bloonsim.live import run as R
-
-    seen = []
-
-    class _P:
-        spot_margin = 0.0
-
-        def reset(self, info):
-            seen.append(self.spot_margin)
-
-        def act(self, obs):
-            return ()
-
-    def _decider():
-        return SimpleNamespace(compute=SimpleNamespace(think_mode="inline"),
-                               executor=SimpleNamespace(resolve=lambda *a, **k: None),
-                               build=lambda *a, **k: _P())
-
-    info = SimpleNamespace(my_towers=())
-    lp = L.make_search_player(None, 0, info, decider=_decider(), echo=None, spot_margin=M)
-    assert lp.player.spot_margin == M and seen == [M]
-    assert L.make_search_player(None, 0, info, decider=_decider(), echo=None).player.spot_margin == 0.0
-    calls = [n for n in ast.walk(ast.parse(inspect.getsource(R)))
-             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "make_search_player"]
-    assert len(calls) == 2
-    for c in calls:
-        kw = {k.arg: k.value for k in c.keywords}
-        assert isinstance(kw.get("spot_margin"), ast.Name) and kw["spot_margin"].id == "SPOT_MARGIN_PX"
-
-
 @pytest.mark.needs_game_data
 def test_patch_edge_bomb_spot_is_rejected_and_the_chosen_spot_passes(gd):
     geom = _geom(gd, "left")

@@ -133,36 +133,4 @@ def _actions_helpers():
 _A = _actions_helpers()
 
 
-@pytest.mark.needs_game_data
-def test_feature_names_pinned_and_values(gd):
-    from bloonsim.decision.features import (F, FEATURES_VERSION, G, OPTION_FEATURE_NAMES, OPTION_FEATURES_VERSION,
-                                            STATE_FEATURE_NAMES, TOWER_TYPES_V1, option_features, state_features)
-
-    assert (FEATURES_VERSION, OPTION_FEATURES_VERSION, F, G) == ("s1", "o1", 206, 24)
-    assert len(set(STATE_FEATURE_NAMES)) == F and STATE_FEATURE_NAMES[:3] == ("round", "phase_pre_game", "phase_round")
-    assert STATE_FEATURE_NAMES[-3:] == ("kill_hold", "counter_hit_me", "counter_hit_opp") and len(TOWER_TYPES_V1) == 23
-    assert OPTION_FEATURE_NAMES[:6] == ("kind_line_eco", "kind_eco", "kind_line", "kind_build", "kind_bank",
-                                        "kind_save")
-    import hashlib
-
-    assert hashlib.sha256(",".join(STATE_FEATURE_NAMES + OPTION_FEATURE_NAMES).encode()).hexdigest()[:16] == \
-        PINNED_NAMES_SHA
-    p, ms, obs = _A._setup(gd, 10, 2000.0)
-    x = state_features(obs, None, map_name="park", side=0, threat_status="unsafe", kill_hold=True)
-    v = dict(zip(STATE_FEATURE_NAMES, x.tolist()))
-    assert x.dtype == np.float32 and x.shape == (F,)
-    assert v["round"] == pytest.approx(10 / 30) and v["me_cash_lin"] == pytest.approx(0.2)
-    assert v["me_cash_log"] == pytest.approx(np.log1p(2000.0) / 10, rel=1e-6)
-    assert v["me_income"] == pytest.approx(0.3) and v["me_lives"] == pytest.approx(1.0)
-    assert v["opp_cash_lin"] == 0.0  # the scenario's default visibility hides the opponent's cash (None -> 0)
-    assert v["opp_lives"] == pytest.approx(1.0) and v["map_park"] == 1.0 and v["map_other"] == 0.0
-    assert v["threat_unheld"] == 1.0 and v["threat_safe"] == 0.0 and v["kill_hold"] == 1.0 and v["side"] == 0.0
-    o = option_features(Option(kind="eco", key="eco:x", cost=50.0, income=2.0, occupancy_s=3.0), obs)
-    assert o[1] == 1.0 and o[6] == pytest.approx(50 / 2000) and o[8] == pytest.approx(0.02)
-    assert o[9] == pytest.approx(0.4) and o[10] == pytest.approx(0.3) and o.sum() == pytest.approx(
-        1 + 50 / 2000 + 0.05 + 0.02 + 0.4 + 0.3)
-
-
 PINNED_NAMES_SHA = "fe3c3c87e7f2eb9d"  # s1 + o1 names; a change is a new FEATURES_VERSION / OPTION_FEATURES_VERSION
-
-

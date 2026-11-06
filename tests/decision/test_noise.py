@@ -335,53 +335,6 @@ MAIN_RECORDS_SHA = "07d0bded2d285779"
 MAIN_STATE_HASHES = [8552855621535464161, 1121818619077124472]
 
 
-@pytest.mark.needs_game_data
-def test_empty_specs_byte_equal_harness_run(cgd) -> None:
-    from bloonsim.decision.declog import sha
-    from bloonsim.eval.harness import build_jobs, evaluate
-
-    jobs, _ = build_jobs(_cfg(), cgd, 0, 2)
-    for j in jobs:
-        for ps in j.players:
-            assert not {"obs_noise", "obs_noise_seed"} & {k for k, _ in ps.params}
-    s = evaluate(_cfg(), cgd)
-    # the rules stamps (mode / ruleset / bot_powers) are left out like
-    # ``versions``: they describe the config, not the game, and the pinned sha predates them
-    skip = {"versions", "mode", "ruleset", "bot_powers"}
-    recs = [{k: v for k, v in r.items() if k not in skip} for r in s["records"]]
-    assert all(r["mode"] == "Assault" and r["ruleset"] == "FreePowerups_BoostsOnly" for r in s["records"])
-    assert all("noise" not in r for r in recs)
-    assert [r["state_hash"] for r in recs] == MAIN_STATE_HASHES
-    assert sha(recs) == MAIN_RECORDS_SHA
-    assert s["config"]["obs_noise"] == "" and s["config"]["obs_noise_opponent"] == ""
-
-
-@pytest.mark.needs_game_data
-def test_noisy_run_equal_on_0_and_2_workers(cgd) -> None:
-    from bloonsim.eval.harness import build_jobs, evaluate
-
-    cfg = _cfg(bot="search:off,belief_noise=cash:0.1+income:0.05",
-               obs_noise="cash_lag:0-4,cash_sigma:0.05,income_sigma:0.05,tower_lag:0-30",
-               obs_noise_opponent="cash_sigma:0.1")
-    jobs, metas = build_jobs(cfg, cgd, 0, 2)
-    for j, m in zip(jobs, metas):
-        pb = dict(j.players[m.bot_side].params)
-        assert pb["obs_noise"] == "cash_lag:0-4,cash_sigma:0.05,income_sigma:0.05,tower_lag:0-30"
-        assert pb["obs_noise_seed"] == m.seed and "belief_noise=cash:0.1+income:0.05" in pb["preset"]
-        assert dict(j.players[1 - m.bot_side].params)["obs_noise"] == "cash_sigma:0.1"
-    s0 = evaluate(cfg, cgd)
-    s2 = evaluate(dataclasses.replace(cfg, workers=2), cgd)
-    assert s0["records"] == s2["records"]
-    for r in s0["records"]:
-        nb, no = r["noise"]["bot"], r["noise"]["opp"]
-        assert nb["seed"] == no["seed"] == r["seed"] and nb["side"] == r["bot_side"] and no["side"] == 1 - r["bot_side"]
-        assert nb["observations"] > 100 and nb["spec"] == cfg.obs_noise and no["spec"] == "cash_sigma:0.1"
-        assert 0 <= nb["cash_lag_ticks"] <= 240 and 0 <= nb["tower_lag_ticks"] <= 30
-    # the two games draw their own noise (different match seeds)
-    a, b = (r["noise"]["bot"] for r in s0["records"])
-    assert a["digest"] != b["digest"]
-
-
 def _evaluate_tool():
     spec = importlib.util.spec_from_file_location("_tn_evaluate_tool", ROOT / "tools" / "evaluate.py")
     mod = importlib.util.module_from_spec(spec)

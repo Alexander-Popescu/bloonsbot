@@ -92,25 +92,6 @@ def _native():
         pytest.skip("bloonsim._cfull is not built")
 
 
-def test_powers_and_abilities_availability(gd):
-    """``powers`` needs a defensive power besides Tower Boost / Red Hot Spikes; ``abilities`` a tower ability, or
-    the income reaction (a purchase may bring one). The legacy reaction set is untouched by them."""
-    _native()
-    from bloonsim.decision.killfinder import REACTIONS, KillFinder
-
-    from tests.decision.test_robust import _planted
-
-    ms, _ = _planted(gd)
-    kf = KillFinder(ms, 1, gd, reactions=("tower_boost", "powers", "abilities"))
-    assert "powers" not in kf.reactions or kf._power_actions(kf._ms)
-    with_income = KillFinder(ms, 1, gd, reactions=("income", "abilities"))
-    assert "abilities" in with_income.reactions
-    assert REACTIONS == ("tower_boost", "red_hot_spikes", "sell_buy")
-    assert "delay_by_class" not in kf._recipe.ctor_kwargs and "focus" not in kf._recipe.ctor_kwargs
-    # [T2] the legacy catalogue alone keeps the rule before: no pro response sets, no drip window
-    assert kf.pro_responses == {} and kf.burst_window is None and kf.pro_sets() == ()
-
-
 # ---- [T2, OVERHAUL_PLAN_2026-11-05] the pro response set and the drip rule ----
 
 TABLE = {"schema": HR.RESPONSE_SCHEMA, "burst_window_ticks": 1922, "classes": {

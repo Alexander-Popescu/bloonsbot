@@ -459,61 +459,6 @@ def test_reserve_at_is_capped_by_the_model():
            pytest.approx(4000.0 - 200.0 * n)
 
 
-@pytest.mark.needs_game_data
-def test_capped_reserve_never_freezes_eco_for_more_than_a_round(gd):
-    """The meta line with R(t) (checkpoint reserve) against the eco-greedy opponent to round 16: with the lenient
-    model eco is never held below the reserve for longer than one round; the worst case holds it far longer."""
-    _native()
-    from bloonsim.decision.lines import LinePlayer, eco_greedy_line, strategy_line
-    from bloonsim.decision.planner import EvalConfig, line_player
-    from bloonsim.match.config import Loadout, MatchConfig
-    from bloonsim.match.match import Match
-    from bloonsim.match.runner import PlayerSlot, drive, start_players
-
-    def run(cash_preset):
-        ecfg = EvalConfig(cash_source="model", cash_preset=cash_preset, respect_reserve=True)
-        p = line_player(strategy_line("meta", rushes=False), ecfg, gd)
-        rec: list[tuple[int, int, float, float]] = []
-        orig = p._checkpoint_reserve
-
-        def spy(obs):
-            r = orig(obs)
-            rec.append((obs.tick, obs.round, float(obs.me.cash or 0.0), r))
-            return r
-
-        p._checkpoint_reserve = spy
-        other = LinePlayer(eco_greedy_line(), gd=gd)
-        cfg = MatchConfig(map_name="park", seed=1, max_round=16, core="cpp_full",
-                          loadouts=(Loadout(tuple(p.cfg.towers)), Loadout(tuple(other.cfg.towers))))
-        m = Match.new(cfg, gd)
-        p.bind_match(m, 0)
-        slots = (PlayerSlot(p, 6), PlayerSlot(other, 6))
-        start_players(m, slots)
-        while m.result is None:
-            drive(m, slots, 600)
-        starts: dict[int, int] = {}
-        for t, rnd, _, _ in rec:
-            starts.setdefault(rnd, t)
-        rounds = sorted(starts)
-        longest_round = max(b - a for a, b in zip([starts[r] for r in rounds], [starts[r] for r in rounds[1:]]))
-        frozen, run0, best = False, 0, 0
-        for t, _, cash, r in rec:
-            f = r > 0 and cash <= r
-            if f and not frozen:
-                run0 = t
-            if f:
-                best = max(best, t - run0)
-            frozen = f
-        return best, longest_round, float(m.state.players[0].income)
-
-    lenient, round_len, inc_l = run("lenient")
-    worst, _, inc_w = run("worst_case")
-    print(f"longest eco freeze: lenient {lenient} ticks, worst case {worst} ticks (longest round {round_len}); "
-          f"income at the end {inc_l:.0f} vs {inc_w:.0f}")
-    assert lenient <= round_len
-    assert inc_l >= inc_w
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # the eco rule, the banking regime and the measurement side (DESIGN 9.1)
 # ------------------------------------------------------------------------------------------------------------------

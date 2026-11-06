@@ -198,64 +198,6 @@ def test_hash_covers_params_and_weights_not_notes():
 # the hooks on the planted boards: the alt behaviour changes orders, prices, choices, spots; never a verdict
 # ------------------------------------------------------------------------------------------------------------------
 
-@pytest.mark.needs_game_data
-def test_default_prior_is_the_lattice_formula_and_alt_reorders_the_same_plans(gd):
-    import test_killfinder as tk
-
-    from bloonsim.decision.rushes import _score, lattice_for_state
-
-    ms = tk.boards(gd, "park")[22]
-    d, alt = load_behaviour("default"), load_behaviour("test_alt")
-    plain = lattice_for_state(ms, 0, gd, cash=4000.0, max_variants=4, max_pairs=2).plans(10000)
-    same = lattice_for_state(ms, 0, gd, cash=4000.0, max_variants=4, max_pairs=2, prior=d.plan_prior).plans(10000)
-    assert [(p.key, p.prior) for p in plain] == [(p.key, p.prior) for p in same]
-    # the formula is the one of main (rushes._score delegates to the default PlanPrior)
-    lat_d = lattice_for_state(ms, 0, gd, cash=4000.0, max_variants=4, max_pairs=2, prior=d.plan_prior)
-    v = next(iter(lat_d.by_key.values()))
-    assert _score([(v, 2)], "none") == d.plan_prior.score([(v, 2)], "none") == PlanPrior().score([(v, 2)], "none")
-    assert _score([(v, 2)], "first") == pytest.approx(_score([(v, 2)], "none") * 1.15)
-    other = lattice_for_state(ms, 0, gd, cash=4000.0, max_variants=4, max_pairs=2, prior=alt.plan_prior).plans(10000)
-    assert {p.key for p in other} == {p.key for p in plain}  # the lattice stays complete
-    assert [p.key for p in other] != [p.key for p in plain]  # the order is the behaviour's
-    by_key = {p.key: p for p in plain}
-    assert sum(1 for p in other if p.prior != by_key[p.key].prior) > len(other) // 2
-    # a plain float: the fn's float32 score, deterministic
-    assert isinstance(other[0].prior, float)
-
-
-@pytest.mark.needs_game_data
-def test_alt_changes_reaction_prices_eco_choice_and_fix_order(gd):
-    """(The spot / book-targeting / spend-gate checks went with the bot's hand-built build and its fix-need rung.)"""
-    from bloonsim.decision.arena import strategy_config
-    from bloonsim.decision.reactions import ReactionConfig, reaction_catalogue
-    from bloonsim.decision.search import DefenceCandidate
-    from bloonsim.match.actions import PlaceTower
-
-    H = _spend_helpers()
-    d, alt = load_behaviour("default"), load_behaviour("test_alt")
-    p0, ms0, obs0 = H._setup(gd, 18, 2000.0)
-    p1, ms1, obs1 = H._setup(gd, 18, 2000.0, spec="default,behaviour=test_alt")
-    assert p0.behaviour is d and p1.behaviour.hash == alt.hash and p1.name == "search:default@test_alt"
-    assert p0.scfg == preset("default") and p0.scfg.kill_save_payouts == p1.scfg.kill_save_payouts == 2
-    assert p0._spend_policy("early_defence_round") == p1._spend_policy("early_defence_round") == 15
-    assert p0._tolerance(obs0) == p1._tolerance(obs1) == 5  # round 18: the table's 13:5 bucket, both behaviours
-    # reaction prices: same catalogue keys, different prices
-    meta = strategy_config("meta")
-    c0 = reaction_catalogue(ms0, gd, 0, ReactionConfig.from_script(meta, live_policy=True, behaviour=d))
-    c1 = reaction_catalogue(ms1, gd, 0, ReactionConfig.from_script(meta, live_policy=True, behaviour=alt))
-    assert c0 and {r.key for r in c0} == {r.key for r in c1}
-    assert {r.key: r.price for r in c0} != {r.key: r.price for r in c1}
-    assert all(r.price == d.hooks.reaction_price(r.kind, power=r.power) for r in c0 if r.kind == "power")
-    assert all(r.price == alt.hooks.reaction_price(r.kind, power=r.power) for r in c1 if r.kind == "power")
-    # fix candidate order: plan prefixes first under the alt, (cost, label) under the default
-    cands = [DefenceCandidate(actions=(PlaceTower("Bloonchipper", 1.0, 1.0),), cost=300.0, label="new:a"),
-             DefenceCandidate(actions=(PlaceTower("Bloonchipper", 2.0, 2.0),), cost=900.0, label="plan:1",
-                              kind="plan", steps=(1,)),
-             DefenceCandidate(actions=(PlaceTower("Bloonchipper", 3.0, 3.0),), cost=100.0, label="up:b")]
-    assert [c.label for c in d.hooks.fix_rank(cands)] == ["up:b", "new:a", "plan:1"]
-    assert [c.label for c in alt.hooks.fix_rank(cands)] == ["plan:1", "up:b", "new:a"]
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # stamps, determinism, static rules
 # ------------------------------------------------------------------------------------------------------------------

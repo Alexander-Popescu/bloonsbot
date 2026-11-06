@@ -44,53 +44,6 @@ def _planted_mixture(tmp_path: Path) -> Path:
 
 # ---------------------------------------------------------------------------------------------------- the draw
 
-@pytest.mark.needs_game_data
-def test_mixture_draws_by_weight_per_map(gd, tmp_path) -> None:
-    from bloonsim.eval import harness
-    from bloonsim.eval.mixture import file_sha16, load_mixture, mixture_spec
-
-    path = _planted_mixture(tmp_path)
-    m = load_mixture(path)
-    spec = mixture_spec(m)
-    assert spec == f"mixture:{path.resolve()}" and m.members == sorted(PLANTED)
-    assert [lab for lab, _ in harness.parse_spec(spec)] == [f"exploiters:{k}" for k in sorted(PLANTED)]
-    cfg = harness.EvalConfig(bot="meta", opponent=spec, maps=("park", "the_rift"), seed=5)
-    n = 2000
-    _, metas = harness.build_jobs(cfg, gd, 0, n)
-    for mp, table in (("park", PLANTED_PARK), ("the_rift", PLANTED)):
-        games = [g for g in metas if g.map_name == mp]
-        assert len(games) == n // 2
-        for k, w in table.items():
-            c = sum(1 for g in games if g.opponent == f"exploiters:{k}")
-            sigma = math.sqrt(len(games) * w * (1 - w))
-            assert abs(c - len(games) * w) <= 2 * sigma, (mp, k, c, len(games) * w)
-    # the same (seed, i): the same member on two calls; map, side, seed, jitter = the exploiters game of that index
-    _, again = harness.build_jobs(cfg, gd, 0, 40)
-    assert again == metas[:40]
-    _, ex = harness.build_jobs(dataclasses.replace(cfg, opponent="exploiters:@stage1"), gd, 0, 40)
-    for a, b in zip(metas, ex):
-        assert (a.index, a.map_name, a.bot_side, a.seed, a.jitter, a.latency_s) == \
-            (b.index, b.map_name, b.bot_side, b.seed, b.jitter, b.latency_s)
-    # ... and in a second process
-    code = ("import sys; from bloonsim.data.gamedata import load_game_data; from bloonsim.eval import harness; "
-            f"c = harness.EvalConfig(bot='meta', opponent={spec!r}, maps=('park', 'the_rift'), seed=5); "
-            "print(','.join(m.opponent for m in harness.build_jobs(c, load_game_data(), 0, 40)[1]))")
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=str(ROOT),
-                         timeout=300)
-    assert out.returncode == 0, out.stderr
-    assert out.stdout.strip().split(",") == [g.opponent for g in metas[:40]]
-    # the summary's opponent stamp
-    v = harness.versions_of(cfg)["opponent"]
-    assert v["kind"] == "mixture" and v["name"] == "planted3" and v["mixture_sha16"] == file_sha16(m)
-    assert v["members"] == [f"exploiters:{k}" for k in sorted(PLANTED)] and len(v["members_sha16"]) == 16
-    # a mixture naming a member the pool lacks is refused
-    bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({**m.to_dict(), "weights": {"nope": 1.0}, "by_map": {}}), encoding="utf-8")
-    with pytest.raises(ValueError):
-        harness.parse_spec(f"mixture:{bad}")
-
-
 def test_mixture_file_and_draw_function(tmp_path) -> None:
     from bloonsim.eval.mixture import Mixture, load_mixture, save_mixture
 

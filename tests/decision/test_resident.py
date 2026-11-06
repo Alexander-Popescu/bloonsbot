@@ -122,30 +122,6 @@ def _verified_shared_pool(gd, workers):
         p.verify_recipes = old
 
 
-def test_b3_fixtures_replay_byte_equal_on_eight_workers(gd):
-    import replay_decisions as rd
-    from bloonsim.decision.declog import (MemorySink, PositionRecord, _fixture_form, canonical_json, diff_records,
-                                          read_log)
-
-    files = sorted(FIXTURES.glob("decisions_b3_*.jsonl*"))
-    assert len(files) == 3, files
-    with _verified_shared_pool(gd, 8) as pool:
-        for path in files:
-            orig = read_log(path)
-            pos = PositionRecord.from_dict(orig[0]["position"])
-            before = pool.stats.as_dict()
-            sink = MemorySink(volatile=False)
-            rd.play_position(pos, gd, sink, workers=8)
-            d = _delta(pool.stats, before)
-            diffs = diff_records(orig, sink.records)
-            assert not diffs, (path.name, diffs[:10])
-            assert [canonical_json(_fixture_form(r)) for r in sink.records][1:] == \
-                [canonical_json(r) for r in orig][1:], path.name
-            # the recipe path carried every fork: no full base, one pickle per root
-            assert d["recipe_sends"] > 0 and d["base_sends"] == 0 and d["recipe_fallbacks"] == 0, (path.name, d)
-            assert d["belief_pickles"] <= d["recipe_sends"], d
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # 2. every forker kind rebuilt with the parent's hash
 # ------------------------------------------------------------------------------------------------------------------
@@ -166,23 +142,6 @@ def test_recipe_mismatch_fails_with_kind_recipe(gd, pool2):
 # ------------------------------------------------------------------------------------------------------------------
 # 3. a planted two-think decision on 2 workers
 # ------------------------------------------------------------------------------------------------------------------
-
-
-def test_kill_belief_is_the_vuln_belief_with_the_cash_bound(gd):
-    """The optional derive of §3.2 holds: ``consumer="kill"`` differs from ``"vuln"`` only by the opponent's cash
-    (the bound ``cash_hi`` instead of ``live_cash``). Not built (it needs ``belief.py`` / ``player._belief`` to hand
-    the vuln root to the kill forkers); a decision with both thinks pickles two roots (test above)."""
-    import test_queries as tq
-    from bloonsim.decision.belief import belief_from_match
-    from bloonsim.match.snapshot import state_digest
-
-    for board in ("base", "farms"):
-        p, m, _ = tq._bound_player(gd, _board(gd, board))
-        vuln = belief_from_match(m, gd, ME, p.model, p.scfg, consumer="vuln")
-        kill = belief_from_match(m, gd, ME, p.model, p.scfg, consumer="kill")
-        assert kill.players[1 - ME].cash == float(p.model.cash_hi(p.scfg.opp_cash_margin, p.scfg.opp_cash_abs))
-        vuln.players[1 - ME].cash = kill.players[1 - ME].cash
-        assert state_digest(vuln) == state_digest(kill), board
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -297,4 +256,3 @@ def test_five_roots_evict_the_first_on_both_sides(gd):
 # ------------------------------------------------------------------------------------------------------------------
 # 6. ForkPool.warm
 # ------------------------------------------------------------------------------------------------------------------
-

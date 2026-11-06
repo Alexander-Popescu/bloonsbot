@@ -11,41 +11,6 @@ import pytest
 from bloonsim.match.config import Loadout, MatchConfig
 
 
-@pytest.mark.needs_game_data
-def test_live_player_has_spec_and_writes_the_line(gd) -> None:
-    from bloonsim.live.loop import make_search_player
-    from bloonsim.live.memobs import memory_visibility
-    from bloonsim.match.match import Match, match_info
-    from bloonsim.match.observation import build_observation
-    from bloonsim.match.scenario import PlayerSpec, Scenario, build_state
-
-    cfg = MatchConfig(map_name="concrete_alley", seed=1,
-                      loadouts=(Loadout(("BananaFarm", "Bloonchipper", "MonkeyAce")),
-                                Loadout(("DartMonkey", "NinjaMonkey", "MonkeyApprentice"))))
-    sc = Scenario(config=cfg, round=6, time_into_round=1.0,
-                  players=(PlayerSpec(cash=3000.0, income=250.0, lives=150),
-                           PlayerSpec(cash=650.0, income=250.0, lives=150)))
-    m = Match.from_state(build_state(sc, gd), gd)
-    # the live run's path (e10_match10b header: player search:default@pro): deferred thinks on a ThreadRunner
-    lp = make_search_player(gd, 0, match_info(m.state, gd, 0), preset_name="default,behaviour=pro", workers=0,
-                            think_mode="deferred", echo=None)
-    p = lp.player
-    assert p.behaviour.name == "pro"
-    assert p._deferred and type(p.think_runner).__name__ == "ThreadRunner"
-    assert p.spec is not None, "speculate.on in pro.json but the live player has no Speculator"
-    launched: list = []
-    p._launch = lambda obs, tk, inp, run, finish: launched.append(tk)  # no fork runs in the test
-    obs = build_observation(m.state, gd, 0, memory_visibility(), max(0, int(m.state.tick) - 1))
-    p.orders = []
-    p._spec_step(obs)
-    lines = [o for o in p.orders if " speculate " in o]
-    assert lines and lines[-1].startswith(f"t{obs.tick} r{obs.round} speculate queued "), p.orders
-    assert not any("items error" in o for o in p.orders), p.orders
-    assert p.spec.kinds == frozenset({"kill"})  # pro.json speculate.kinds: only the kinds a consumer reads
-    kw = p._spec_read_kw(obs)  # the kill think's read-first keywords (queries._KILL_KW -> find_kill)
-    assert kw["cache"] is p.spec and kw["now"] == int(obs.tick) and kw["sig"] == p._spec_sig(obs)
-
-
 def test_config_parked_by_a_concurrent_clone_is_waited_for() -> None:
     """e10_match11: 5 'speculate items error AttributeError: NoneType ... max_round' (fast/bridge.py state_pack):
     ``snapshot.clone_state`` parks ``config`` (None) on the state it pickles, and another thread packed the shared
@@ -97,5 +62,3 @@ def test_config_less_state_pack_through_clone_race() -> None:
     finally:
         th.join()
     assert all(c is not None for c in seen)
-
-

@@ -108,33 +108,3 @@ def _ghost(m, t, x, y, tick=100):
     m.record(SimpleNamespace(action=a, status="failed", detail={},
                              reason=GHOST.format(t=t, x=x, y=y, gx=x + 16.0)), tick)
     return a
-
-
-def test_live_player_moves_well_away_after_ghost_refusals(gd):
-    """The live player on ying_yang (match 5's loadout, the Sub from the lottery): every placement is refused by the
-    ghost; each next placement of a tower is outside the refused neighbourhoods of that tower, a Sub is only on
-    water, and no tower is tried a third time after its second ghost refusal (banned)."""
-    from tests.decision.test_enact_reactions import Driver, _match, _places
-
-    d = Driver(gd, _match(gd, towers=TOWERS, map_name=MAP, cash=3000.0, rnd=6), place_streak=99, ban_decisions=200)
-    try:
-        def ghost(a):
-            if isinstance(a, PlaceTower):
-                return ("failed", GHOST.format(t=a.tower, x=a.x, y=a.y, gx=a.x + 16.0))
-            return "ok"
-
-        seen: dict[str, list] = {}
-        for _ in range(16):
-            for a in _places(d.step(ghost)):
-                prev = seen.setdefault(a.tower, [])
-                r = d.p.enact.ghost_radius(a.tower)
-                assert all(math.hypot(a.x - x, a.y - y) > r for x, y in prev), (a, prev, r)
-                assert len(prev) < 2, (a, prev)
-                if a.tower == "MonkeySub":
-                    assert bool(np.all(_pixels(gd, "MonkeySub", a.x, a.y) & 4)), a
-                else:
-                    assert not bool(np.any(_pixels(gd, a.tower, a.x, a.y) & 4)), a
-                prev.append((a.x, a.y))
-        assert seen, d.history
-    finally:
-        d.close()

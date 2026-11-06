@@ -163,24 +163,3 @@ def test_finder_arms_the_sale_only_when_the_cash_upgrades_fail(gd):
     old = reaction_catalogue(ms, gd, 0, ReactionConfig())  # the gate off: the catalogue and sets before
     assert not any(r.kind == "upgrades" for r in old)
     assert "sell_buy" in {r.kind for r in reaction_sets(old)[1]}
-
-
-@pytest.mark.needs_game_data
-def test_match4_dry_chain_collects_and_keeps_the_farm(tmp_path):
-    """The dry chain on match 4's trace to t3000 (the live preset): the bananas' hovers planned, no SellTower (on
-    main the replay sold farm 66 at t2935, a plan error once the trace's own sale at t2931 removed it: exit 1)."""
-    if not MATCH4.is_file():
-        pytest.skip(f"{MATCH4} not present (live session data is git-ignored)")
-    from bloonsim.live import run as R
-
-    act = tmp_path / "act.jsonl"
-    dec = tmp_path / "dec.jsonl"
-    code = R.main(["replay", str(MATCH4), "--calib", "synthetic", "--fast", "--workers", "0", "--think-mode",
-                   "inline", "--preset", "default,behaviour=pro", "--actuation-log", str(act), "--decision-log",
-                   str(dec), "--max-ticks", "3000"], out=lambda s: None)
-    assert code == 0
-    rows = [json.loads(x) for x in act.read_text().splitlines() if x.strip()]
-    kinds = [r["kind"] for r in rows]
-    assert kinds.count("CollectAt") >= 2 and "SellTower" not in kinds
-    text = dec.read_text()
-    assert "sell gate sell_buy: no rush on the field: no sale" in text

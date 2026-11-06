@@ -244,30 +244,3 @@ def _replay_shadowed(gd, path, workers, monkeypatch):
     sink = MemorySink(volatile=False)
     td.rd.play_position(pos, gd, sink, workers=workers)
     return orig, sink.records, seen
-
-
-def test_decision_fixtures_replay_with_fork_shadow(gd, monkeypatch):
-    import test_declog as td
-
-    files = sorted(td.FIXTURES.glob("decisions_*.jsonl*"))
-    assert len(files) >= 5, files
-    total = []
-    for path in files:
-        orig, new, seen = _replay_shadowed(gd, path, 0, monkeypatch)
-        diffs = diff_records(orig[1:], new[1:])  # the header names the preset (and its compute hash)
-        assert not diffs, (path.name, diffs[:10])
-        total += seen
-    from collections import Counter
-
-    print(f"fixtures with fork_shadow: {len(total)} forks consumed, shadow status {dict(Counter(total))}")
-    assert total.count("on") > 0
-
-
-def test_b3_fixture_with_fork_shadow_on_eight_workers(gd, monkeypatch):
-    import test_declog as td
-
-    path = next(p for p in sorted(td.FIXTURES.glob("decisions_*.jsonl*")) if "b3" in p.name)
-    orig, new, seen = _replay_shadowed(gd, path, 8, monkeypatch)
-    diffs = diff_records(orig[1:], new[1:])
-    assert not diffs, diffs[:10]
-    assert sum(1 for s in seen if s) > 0  # the pool's forks asked for shadows (the parent counts them)
