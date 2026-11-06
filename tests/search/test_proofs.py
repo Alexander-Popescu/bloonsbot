@@ -24,22 +24,12 @@ WALL_S = 600.0
 V2_1 = ("arena_20261106T040549Z", "btdb_20261105_230724_ink_blot_Arena_m1.btrace")
 
 
-def _compat() -> None:
-    """[main @ 9abcc39b] ``search.value._band_row`` imports ``calibration.band_key``, absent from calibration.py
-    (being fixed on main): alias it to ``calibration.band_of`` when absent (``tools/proof.py compat``)."""
-    from bloonsim.search import calibration as CAL
-
-    if not hasattr(CAL, "band_key"):
-        CAL.band_key = CAL.band_of  # type: ignore[attr-defined]
-
-
 @functools.lru_cache(maxsize=None)
 def _tables() -> tuple[Any, Any, Any]:
     from bloonsim.search.calibration import Calibration
     from bloonsim.search.candidates import Priors
     from bloonsim.search.opponent_api import load_types
 
-    _compat()
     return tuple(load_types()), Calibration.load(), Priors.load()
 
 

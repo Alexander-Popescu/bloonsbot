@@ -175,10 +175,10 @@ def e_ref(rnd: int, gd: Any = None) -> float:
 
 
 def _band_row(table: dict[str, Any], rnd: int) -> dict[str, Any] | None:
-    from bloonsim.search.calibration import band_key
+    from bloonsim.search.calibration import band_of
 
     rows = table.get("rounds") or {}
-    row = rows.get(band_key(rnd))
+    row = rows.get(band_of(rnd))
     if row is None or int(row.get("n", 0)) < POOLED_MIN_N:
         row = rows.get("pooled") or table.get("pooled") or row
     return row

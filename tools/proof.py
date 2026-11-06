@@ -121,18 +121,8 @@ def spread(xs: Sequence[Any], k: int | None) -> list[Any]:
 _T: dict[str, Any] = {}
 
 
-def compat() -> None:
-    """[main @ 9abcc39b] ``search.value._band_row`` imports ``calibration.band_key``, which calibration.py does not
-    define (being fixed on main): alias it to ``calibration.band_of`` (the "lo-hi" band key) when absent."""
-    from bloonsim.search import calibration as CAL
-
-    if not hasattr(CAL, "band_key"):
-        CAL.band_key = CAL.band_of  # type: ignore[attr-defined]
-
-
 def tables() -> tuple[Any, Any, Any]:
     """(types, calibration, priors), loaded once per process."""
-    compat()
     if "t" not in _T:
         from bloonsim.search.calibration import Calibration
         from bloonsim.search.candidates import Priors
