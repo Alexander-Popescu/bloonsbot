@@ -1163,6 +1163,8 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
         # the lobby Monkey Farmer (not a loadout tower): farmer_refusal in fs_actions.cpp
         if gd is None or type(a.tower) is not str or not (_num(a.x) and _num(a.y)):
             return None
+        if getattr(a, "rng_state", None) is not None:  # [seeds] a mirror's event-15 seed: Python (spectator only)
+            return None
         return PA_PLACE, (a.tower, float(a.x), float(a.y), placeable_spec(gd, a.tower))
     if t is A.UpgradeTower:
         if not (_int(a.tower_id) and _int(a.path)):

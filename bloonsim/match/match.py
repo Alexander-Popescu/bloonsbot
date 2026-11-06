@@ -669,7 +669,13 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
         return reject(RejectReason.NOT_IN_LOADOUT)
     x, y = f32(a.x), f32(a.y)
     from bloonsim.engine.tasks import powers_sabotage as _sab
+    from bloonsim.match.client import is_mirror
 
+    # [seeds] the event-15 seed is a mirror's copy of the owner's RNG: applied on a mirror field only; an authoritative
+    # field seeds its own tower (the recorded inputs replayed in a participant match keep working unchanged)
+    seed = getattr(a, "rng_state", None)
+    if seed is not None and not is_mirror(ms.config, p):
+        seed = None
     if farmer:
         # the farmer is a lobby-declared inventory tower: tower_placement::buy_tower 0x10053d7c8 TryUseInventoryTower
         # succeeds and returns before RemoveMoney, so it costs nothing (ES §6.4b); no Price Gouge gate either
@@ -689,6 +695,16 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if not chk.ok:
         return reject(RejectReason.INVALID_PLACEMENT, why=chk.reason, blocking_tower=chk.blocking_tower)
     t = towers.create_tower(side, gd, ctx, a.tower, x, y, owner=p, price_paid=price)
+    if seed is not None:
+        # [seeds] HandleEvent(15) @0x10021c3dc: seed -> tower+0x330 (mod 2^31-1, 0 -> 1), copied to the +0x128
+        # sub-objects (engine.towers.apply_upgrade's mirror rule; CreateTower sub-towers are not in that list)
+        from bloonsim.constants import MINSTD_MODULUS
+
+        t.rng_state = int(seed) % MINSTD_MODULUS or 1
+        for cid in t.children:
+            c = side.towers.get(cid)
+            if c is not None and c.kind != "subtower":
+                c.rng_state = t.rng_state
     _sab.on_tower_placed(side, ctx, t)  # [pw-sabotage] moving power modifiers reached the placing tower
     towers.draw_sort_towers(side, gd)  # [verify1] complete_placement 0x10053db6d
     economy.spend(ms, ctx, p, price)
@@ -967,6 +983,11 @@ def _do_host_round_scheduled(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if not _message_rounds(ms):
         return reject(RejectReason.UNSUPPORTED, why="HostRoundScheduled needs MatchConfig.spectator")
     rounds.spectator_reseed(ms, ctx)
+    seed = getattr(sa.action, "seed", None)
+    if seed is not None:
+        # [seeds] the message's CRoundFactory seed (+0x1c): the next round is generated from it (start_round seeds
+        # round_rng from RoundState.round_seed; a spectator's start draws no seed of its own)
+        ms.round.round_seed = int(seed)
     thr = getattr(sa.action, "threshold", None)
     if thr is None:  # a spectator's message (the result as before [client])
         return _ok(ctx, sa, round=int(sa.action.round))

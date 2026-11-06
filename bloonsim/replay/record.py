@@ -80,7 +80,12 @@ KIND = "battles_tv_replay"
 #: opponent's echo of an Ace / Heli Pilot build-time target, launched planes) are not inputs; an Engineer sentry's
 #: targeting names a sub-tower ref (``trace.inputs.subtower_ref``) (``mapping`` [sub-ids]); the counts are a
 #: ``derive_notes`` line
-REPLAY_EXTRACTOR_VERSION = 5
+#: 6 (2026-11-06, W1 positions v6): [seeds] the owner's tower RNG of every build (event 15 ``seed`` ->
+#: ``PlaceTower.rng_state``, applied on a mirror field only) and the round-factory seed of every
+#: ``HostStartingARound`` (event 13 ``seed`` -> ``host_schedule`` 4th column -> ``HostRoundScheduled.seed``);
+#: [bananas] ``bananas`` per slot and round: the event-31 collects against the bananas the farms standing in that
+#: round drop (:func:`banana_table`)
+REPLAY_EXTRACTOR_VERSION = 6
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
@@ -251,17 +256,19 @@ def _round_starts(rep: ParsedReplay) -> dict[int, int]:
 
 
 def _host_schedule(rep: ParsedReplay) -> list[list[int]]:
-    """[resync] every ``HostStartingARound`` message: [tick, round, client] (the host schedules round r + 1 when
-    round r starts and again when a field completes it; a spectator reseeds the towers at each arrival)."""
+    """[resync] every ``HostStartingARound`` message: [tick, round, client, seed] (the host schedules round r + 1 when
+    round r starts and again when a field completes it; a spectator reseeds the towers at each arrival). [seeds] v6:
+    ``seed`` is the message's round-factory seed (None when the field did not decode)."""
     out = []
     for m in rep.events(F.EventType.HostStartingARound):
         if m.event is None or not m.event.ok:
             continue
-        out.append([int(m.tick), int(m.event.fields["round"]), int(m.client)])
+        seed = m.event.fields.get("seed")
+        out.append([int(m.tick), int(m.event.fields["round"]), int(m.client), None if seed is None else int(seed)])
     return out
 
 
-def mirror_inputs(rec: dict[str, Any]) -> list[Any]:
+def mirror_inputs(rec: dict[str, Any], *, seeds: bool = True) -> list[Any]:
     """[resync] The spectator mirror inputs of a replay record, from what the replay carries (the trace deriver's
     [spectator] inputs, ``trace.inputs.derive_actions``; ``trace.propos`` replays a replay record with them in
     spectator mode):
@@ -274,6 +281,9 @@ def mirror_inputs(rec: dict[str, Any]) -> list[Any]:
     * ``SetLives(lives)`` by player s at each event-9 change of ``lives`` (exact: the owner's own value);
     * ``SetCash(cash, income)`` by player s at each GT sample of ``series`` (the sender's own ledger, about every 2 s;
       entering that tick, the sample's tick being the sender's clock).
+
+    [seeds] A v6 ``host_schedule`` row carries the message's round seed (4th column): ``HostRoundScheduled(r,
+    seed=...)`` unless ``seeds`` is False (the first-divergence report's "seeds off" replay).
 
     Returned sorted by (tick, player) with the input type order above inside a tick."""
     from bloonsim.match import actions as A_
@@ -288,8 +298,10 @@ def mirror_inputs(rec: dict[str, Any]) -> list[Any]:
     if sched is None:
         sched = [[int(r["start"][0]), int(r["round"]) + 1, 0] for r in rec.get("rounds") or []
                  if (r.get("start") or [None])[0] is not None]
-    for t, rnd, _c in sched:
-        out.append((int(t), 0, 1, A_.HostRoundScheduled(int(rnd))))
+    for row in sched:
+        t, rnd = row[0], row[1]
+        seed = row[3] if seeds and len(row) > 3 and row[3] is not None else None
+        out.append((int(t), 0, 1, A_.HostRoundScheduled(int(rnd), seed=None if seed is None else int(seed))))
     for s in (0, 1):
         for t, v in (rec.get("lives") or {}).get(str(s), [])[1:]:
             out.append((int(t), s, 2, A_.SetLives(int(v))))
@@ -727,8 +739,8 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
         gt_msg[s] = [int(m.index) for m in nts]
         lt = lives[s]
         series[str(s)] = [[t, _r2(nt.cash), _r2(nt.income), _lives_at(lt, t)] for t, nt in gts[s]]
-    cash_note = _cash_fields(decisions, sends, send_of, series, _ruleset_gd(gd, mode, inf["ruleset"]),
-                             {"decisions": dec_msg, "samples": gt_msg})
+    rgd = _ruleset_gd(gd, mode, inf["ruleset"])
+    cash_note = _cash_fields(decisions, sends, send_of, series, rgd, {"decisions": dec_msg, "samples": gt_msg})
     round_state: dict[str, dict[str, Any]] = {}
     for s in (0, 1):
         ticks = [t for t, _ in gts[s]]
@@ -784,6 +796,7 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
                    "header": md.header, "messages": md.message_count, "sha256": md.sha256,
                    "tick_base": md.tick_base},
     }
+    rec["bananas"] = banana_table(rec, rgd)  # [bananas] v6
     rec["fingerprint"] = {"inputs_sha256": DS.sha256_json(inputs_json), "actions_sha256": DS.sha256_json(decisions),
                           "sends_sha256": DS.sha256_json(sends)}
     return rec, inputs_json
@@ -813,6 +826,110 @@ def _standing(decisions: Sequence[dict[str, Any]], p: int, tick: int) -> list[st
         elif e["type"] == "SellTower" and e.get("tower") is not None:
             alive.pop(e["tower"], None)
     return list(alive.values())
+
+
+def strip_seeds(actions: Sequence[Any]) -> list[Any]:
+    """[seeds] The timed inputs without the v6 seeds (``PlaceTower.rng_state``, ``HostRoundScheduled.seed``): the
+    first-divergence report's "seeds off" replay (the v5 inputs)."""
+    import dataclasses
+
+    out = []
+    for ta in actions:
+        a = ta.action
+        if isinstance(a, A.PlaceTower) and a.rng_state is not None:
+            ta = dataclasses.replace(ta, action=dataclasses.replace(a, rng_state=None))
+        elif isinstance(a, A.HostRoundScheduled) and a.seed is not None:
+            ta = dataclasses.replace(ta, action=dataclasses.replace(a, seed=None))
+        out.append(ta)
+    return out
+
+
+#: [bananas] the eco tower types whose bananas the player collects (``decision.reactions.ECO_TOWERS``)
+BANANA_TOWERS = ("BananaFarm", "MonkeyBank")
+
+
+def banana_drop(gd: "GameData", typ: str, p1: int, p2: int) -> tuple[float, float]:
+    """[bananas] (bananas dropped per round, their $ value) of an eco tower at tiers (p1, p2): per weapon holding a
+    ``Collectable`` and no ``MaxMoney`` (a bank's deposits are never collected by hand), ``MaxShots`` x the mean of
+    ``MoneyRange`` x ``MoneyMultiplier`` (``decision.opponent._farm_value_uncached``'s rule)."""
+    try:
+        rt = gd.resolved(typ, (0,) * int(p1) + (1,) * int(p2))
+    except Exception:  # noqa: BLE001 - illegal / unknown combo: no bananas
+        return 0.0, 0.0
+    shots = value = 0.0
+    for w in rt.weapons:
+        if w is None or w.params.get("MaxMoney"):
+            continue
+        n = float(w.params.get("MaxShots") or 1)
+        for t in w.walk():
+            if t.type != "Collectable":
+                continue
+            mr = t.params.get("MoneyRange") or [0, 0]
+            try:
+                v = 0.5 * (float(mr[0]) + float(mr[-1])) * float(t.params.get("MoneyMultiplier", 1.0) or 1.0)
+            except (TypeError, ValueError, IndexError):
+                v = 0.0
+            shots += n
+            value += n * v
+    return shots, value
+
+
+def banana_table(rec: dict[str, Any], gd: "GameData") -> dict[str, dict[str, list[Any]]]:
+    """[bananas] Per slot and round ``[collects, bananas, share, value]``: ``collects`` = the round's event-31
+    collectables (``counts[slot][round]["CollectAt"]``), ``bananas`` = what the eco towers standing in that round
+    drop (every tower alive at the round's start or placed before the next start, at its highest tiers in the
+    interval: :func:`banana_drop`), ``share`` = min(1, collects / bananas) (None without bananas), ``value`` = the
+    dropped $ x share (the bananas' $ the player actually took). Round 0 is the time before round 1 (a farm placed
+    then fires at once)."""
+    from bloonsim.trace import dataset as DS
+
+    starts = {int(r["round"]): int((r.get("start") or [0])[0]) for r in rec.get("rounds") or []
+              if (r.get("start") or [None])[0] is not None}
+    counts = rec.get("counts") or {}
+    acts = sorted((e for e in rec.get("actions") or [] if e.get("type") in ("PlaceTower", "UpgradeTower", "SellTower")),
+                  key=lambda e: int(e["tick"]))
+    drops: dict[tuple[str, int, int], tuple[float, float]] = {}
+    out: dict[str, dict[str, list[Any]]] = {}
+    for s in (0, 1):
+        own = [e for e in acts if int(e["p"]) == s]
+        by_round: dict[int, list[dict[str, Any]]] = {}
+        for e in own:
+            by_round.setdefault(DS.round_of(starts, int(e["tick"]))[0], []).append(e)
+        keys = sorted(set(by_round) | {int(k) for k in (counts.get(str(s)) or {})} | set(starts) | {0})
+        tiers: dict[int, list[Any]] = {}  # ordinal -> [type, p1, p2]
+        alive: set[int] = set()
+        rows: dict[str, list[Any]] = {}
+        for r in keys:
+            seen = set(alive)
+            for e in by_round.get(r, ()):
+                k = e.get("tower")
+                if k is None:
+                    continue
+                if e["type"] == "PlaceTower":
+                    tiers[int(k)] = [e.get("tower_type"), 0, 0]
+                    alive.add(int(k))
+                    seen.add(int(k))
+                elif e["type"] == "UpgradeTower" and int(k) in tiers and e.get("tiers"):
+                    tiers[int(k)][1], tiers[int(k)][2] = int(e["tiers"][0]), int(e["tiers"][1])
+                elif e["type"] == "SellTower":
+                    alive.discard(int(k))
+            n = v = 0.0
+            for k in sorted(seen):
+                typ, a, b = tiers.get(k, [None, 0, 0])
+                if typ not in BANANA_TOWERS:
+                    continue
+                key = (str(typ), int(a), int(b))
+                if key not in drops:
+                    drops[key] = banana_drop(gd, *key)
+                n += drops[key][0]
+                v += drops[key][1]
+            c = int(((counts.get(str(s)) or {}).get(str(r)) or {}).get("CollectAt", 0))
+            share = None if n <= 0 else min(1.0, c / n)
+            if n > 0 or c:
+                rows[str(r)] = [c, round(n, 2), None if share is None else round(share, 4),
+                                round(v * (share or 0.0), 2)]
+        out[str(s)] = rows
+    return out
 
 
 def replay_files(root: Path) -> list[Path]:
