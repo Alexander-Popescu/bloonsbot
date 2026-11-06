@@ -73,7 +73,7 @@ def rush_at(monkeypatch):
 
 
 def _table_sum(rows):
-    return sum(b.weight for b in rows if b.key != "rush")
+    return sum(b.weight for b in rows)
 
 
 def test_weights_sum_to_one_and_none_keeps_its_floor(gd, rush_at):
@@ -88,7 +88,7 @@ def test_weights_sum_to_one_and_none_keeps_its_floor(gd, rush_at):
         assert all(b.note for b in rows)
         for b in rows:
             if b.key == "rush":
-                assert b.weight == 0.0 and b.plausible and b.his_plan is not None
+                assert b.weight > 0.0 and not b.plausible and b.his_plan is not None
             elif b.key != "none":
                 assert b.weight > 0 and b.plausible
     # the full table for a MOAB send against a Buccaneer loadout: none floored, the others scaled to 0.8
@@ -119,9 +119,19 @@ def test_a_non_sending_candidate_without_his_rush_gets_none_plus_rush_when_affor
     rows = OB.branches(_ctx(gd), HOLD)
     assert [b.key for b in rows] == ["none"] and rows[0].weight == pytest.approx(1.0)
     rush_at["need"] = 1500.0
-    rows = OB.branches(_ctx(gd, cash=2000.0), HOLD)
+    rows = OB.branches(_ctx(gd, cash=2000.0, rnd=8), HOLD)
     assert [b.key for b in rows] == ["none", "rush"]
-    assert rows[0].weight == pytest.approx(1.0) and rows[1].weight == 0.0 and rows[1].plausible
+    # never plausible; its weight = the pro rush rate of the round (rush_profile.json r8 0.5566)
+    rate, _src = OB.rush_rate(8)
+    assert not rows[1].plausible and rows[1].weight == pytest.approx(rate)
+    assert rows[0].weight == pytest.approx(1.0 - rate)
+    assert "rush_profile.json r8 rate" in rows[1].note
+    # a rate above 1 - floor (r20 rate >= 1): none keeps its floor
+    rows = OB.branches(_ctx(gd, cash=2000.0, rnd=20), HOLD)
+    assert rows[0].weight == pytest.approx(OB.NONE_FLOOR) and rows[1].weight == pytest.approx(1.0 - OB.NONE_FLOOR)
+    # a round without a row: the pooled rate
+    w99, src99 = OB.rush_rate(99)
+    assert 0.0 < w99 <= 1.0 and "pooled" in src99
     # his cash too low for the stubbed plan: no rush branch
     assert [b.key for b in OB.branches(_ctx(gd, cash=900.0), HOLD)] == ["none"]
     # the rush cash is capped by the pro p75 rush cost of the round (rush_profile.json)
@@ -130,13 +140,15 @@ def test_a_non_sending_candidate_without_his_rush_gets_none_plus_rush_when_affor
     p75, _r = pro_rush_cost(20, "p75")
     OB.branches(_ctx(gd, cash=1e6, rnd=20), HOLD)
     assert rush_at["seen"][-1] == pytest.approx(min(1e6, p75))
-    # his rush already on our field (queued): the rush branch is forked and reported but does not bound L_worst
+    # his rush already on our field (queued): the rush branch is still never plausible
     rush_at["need"] = 1500.0
-    rows = {b.key: b for b in OB.branches(_ctx(gd, cash=2000.0, queue=[NS(remaining_count=4, sender=1)]), HOLD)}
-    assert "rush" in rows and not rows["rush"].plausible and "already on our field" in rows["rush"].note
-    # his cash estimated (hidden): not plausible either
-    rows = {b.key: b for b in OB.branches(_ctx(gd, cash=2000.0, obs_cash=None), HOLD)}
+    rows = {b.key: b for b in OB.branches(_ctx(gd, cash=2000.0, rnd=8, queue=[NS(remaining_count=4, sender=1)]),
+                                          HOLD)}
+    assert "rush" in rows and not rows["rush"].plausible
+    # his cash estimated (hidden): the weight halved, the note says so
+    rows = {b.key: b for b in OB.branches(_ctx(gd, cash=2000.0, rnd=8, obs_cash=None), HOLD)}
     assert "rush" in rows and not rows["rush"].plausible and "estimated" in rows["rush"].note
+    assert rows["rush"].weight == pytest.approx(rate / 2.0)
     # measured cash below the plan (a lattice plan paid only with the payouts / the quantile): no rush branch
     rush_at["always"] = True
     ctx = _ctx(gd, cash=1200.0)

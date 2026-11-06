@@ -15,15 +15,16 @@ joint      the candidate sends, or his sends are queued /       the class's cata
            in flight / spawning on our field                    own reactions (powers / eco sell / abilities)
 takedown   a MOAB-class send of ours and a TAKEDOWN_TOWERS      ``power_bait.P_POWER_ANSWER``
            type in his loadout
-rush       his cash (banks excluded) pays a plan at             0 (enters L_worst only when plausible: his
-           ``min(his cash, rush_profile rounds[r].cost.p75)``   cash MEASURED and paying it alone, and no
-           (measured cash below the plan: no branch)            rush of his on our field / queued; else forked
-                                                                and reported, plausible False)
+rush       his cash (banks excluded) pays a plan at             the pro rush rate of the round (rush_profile.json
+           ``min(his cash, rush_profile rounds[r].cost.p75)``   ``rounds[r].rate``, pooled when the round is
+           (measured cash below the plan: no branch)            missing, at most 1; halved when his cash is
+                                                                estimated); ALWAYS plausible False: an
+                                                                expectation in V, never the survival bound
 ========== ==================================================== =============================================
 
 The pro rows and ``joint`` are renormalised together to at most 1 ("renormalised with joint"); every table branch
-other than ``none`` is then scaled down so that ``none`` keeps at least :data:`NONE_FLOOR`. A branch whose weight is
-0 is not run (it would enter neither the expectation nor L_worst). Every branch carries a one-line ``note`` naming
+other than ``none`` (``rush`` included) is then scaled down so that ``none`` keeps at least :data:`NONE_FLOOR`. A
+branch whose weight is 0 is not run (it would enter neither the expectation nor L_worst). Every branch carries a one-line ``note`` naming
 its source (the share, the delay, the plan).
 
 The delay of a branch is the threat class's p10 first-spend delay of the pro dataset (``human_reactions.json``
@@ -59,7 +60,7 @@ _OP_KIND = {"place": "place", "upgrade": "upgrade", "sell_eco": "sell_eco", "pow
 
 __all__ = ["LEDGER_KEY", "NONE_FLOOR", "OBSERVED_PRIOR", "PRIORITY", "RUSH_KEY", "branches", "his_cash",
            "his_cash_parts", "his_loadout", "his_rush_on_our_field", "joint_reactions", "pro_responses",
-           "rush_plan", "threat_class_of"]
+           "rush_plan", "rush_rate", "threat_class_of"]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -451,7 +452,24 @@ def _rush_plan(ctx: PlanContext, c: float, why: str) -> tuple[Any, str]:
     if not cands:
         return None, f"rush: none affordable at {why}"
     p = min(cands, key=lambda x: (float(x.cost), -int(x.rbe), str(x.key)))
-    return p, f"rush: {p.key} ${float(p.cost):,.0f} (his cheapest full-budget plan at {why}); weight 0"
+    return p, f"rush: {p.key} ${float(p.cost):,.0f} (his cheapest full-budget plan at {why})"
+
+
+def rush_rate(rnd: int) -> tuple[float, str]:
+    """(weight, source) of the rush branch: the pro rushes per player-round of round ``rnd`` (rush_profile.json
+    ``rounds[r].rate`` = rushes / player_rounds; e.g. r8 0.5566), pooled over every round (sum of rushes / sum of
+    player-rounds) when the round is missing; at most 1 (r20 1.0078: more than one rush in some player-rounds)."""
+    from bloonsim.decision.profiles import load_profile
+
+    rounds = getattr(load_profile(), "rounds", None) or {}
+    row = rounds.get(int(rnd)) or rounds.get(str(int(rnd)))
+    if row is not None and row.get("rate") is not None:
+        return min(1.0, float(row["rate"])), f"rush_profile.json r{int(rnd)} rate {float(row['rate']):.4f}"
+    rushes = sum(float(r.get("rushes") or 0) for r in rounds.values())
+    prs = sum(float(r.get("player_rounds") or 0) for r in rounds.values())
+    if prs <= 0:
+        return 0.0, "rush_profile.json: no rounds"
+    return min(1.0, rushes / prs), f"rush_profile.json pooled rate {rushes / prs:.4f} (no r{int(rnd)} row)"
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -479,10 +497,11 @@ def _takedown_type(ctx: PlanContext) -> str | None:
 
 def _weigh(rows: list[Branch]) -> list[Branch]:
     """The weights of the table: the pro rows and ``joint`` together at most 1, every non-``none`` branch then scaled
-    so that ``none`` (= 1 - the others) keeps at least :data:`NONE_FLOOR`; ``rush`` stays at 0."""
+    so that ``none`` (= 1 - the others) keeps at least :data:`NONE_FLOOR` (``rush`` included; it stays not
+    plausible)."""
     from dataclasses import replace
 
-    w = {b.key: float(b.weight) for b in rows if b.key not in ("none", "rush")}
+    w = {b.key: float(b.weight) for b in rows if b.key != "none"}
     group = [k for k in w if k.startswith("pro:") or k == "joint"]
     gs = sum(w[k] for k in group)
     if gs > 1.0:
@@ -499,18 +518,16 @@ def _weigh(rows: list[Branch]) -> list[Branch]:
         if b.key == "none":
             out.append(replace(b, weight=none_w, note=f"{b.note}; weight 1 - others = {none_w:.3f} (floor "
                                                       f"{NONE_FLOOR}, spec §4)"))
-        elif b.key == "rush":
-            out.append(replace(b, weight=0.0))
         else:
             nw = w[b.key]
             note = b.note if abs(nw - b.weight) < 1e-12 else f"{b.note}; renormalised {b.weight:.3f} -> {nw:.3f}"
-            out.append(replace(b, weight=nw, plausible=nw > 0.0, note=note))
+            out.append(replace(b, weight=nw, plausible=b.key != "rush" and nw > 0.0, note=note))
     return out
 
 
 def branches(ctx: PlanContext, candidate: Candidate, *, max_branches: int = 5) -> list[Branch]:
     """The branches ``candidate`` is forked under (module docstring; spec §4), at most ``max_branches`` by
-    :data:`PRIORITY`, weights summing to 1 over the table branches (``rush`` 0), ``none`` first."""
+    :data:`PRIORITY`, weights summing to 1 over every branch (``rush`` included, never plausible), ``none`` first."""
     sending = _sends(candidate)
     cls = threat_class_of(candidate.plan, ctx.gd) if sending else None
     delay = _delay(cls)
@@ -558,22 +575,21 @@ def branches(ctx: PlanContext, candidate: Candidate, *, max_branches: int = 5) -
         plan, rnote = None, f"rush: lattice error {type(e).__name__}: {e}"
         ctx.notes.append(f"opponent_branches: {rnote}")
     if plan is not None:
-        # [owner doctrine: a threat is a reserve, never a pre-emptive buy; m19 t8704] the rush bounds L_worst only when
-        # his MEASURED cash alone pays it (the p75 quantile is only the lattice's cap) and no rush of his is on our
-        # field / queued (the hold fork already carries that one; a second inside the horizon is not plausible).
-        # Measured cash below the plan: no branch. Estimated cash or his rush on the field: forked and reported only.
+        # [owner doctrine: a threat is a reserve, never a pre-emptive buy; m19 t8704, m21 r2: his measured $900 paid
+        # an all-in that kills any one-tower board and the planner sold its farm for two towers] the rush NEVER bounds
+        # survival (plausible False): it enters V as an expectation at the pro rush rate of the round
+        # (:func:`rush_rate`), halved when his cash is estimated. Measured cash below the plan: no branch.
         parts = his_cash_parts(ctx)
         measured = parts["source"] == "observed"
         if measured and float(plan.cost) > float(parts["cash"]) + 1e-6:
             plan, rnote = None, f"{rnote}; dropped: his measured cash ${float(parts['cash']):,.0f} < plan"
         else:
-            on_field = his_rush_on_our_field(ctx)
-            plausible = measured and not on_field
-            why = ("L_worst" if plausible else
-                   "not plausible: " + ", ".join(w for w, on in (("his cash estimated", not measured),
-                                                                  ("his rush already on our field", on_field)) if on))
-            rows["rush"] = Branch(key="rush", weight=0.0, plausible=plausible, his_plan=plan, delay=0,
-                                  note=f"{rnote}; {why}")
+            w, src = rush_rate(int(ctx.round))
+            if not measured:
+                w, src = w / 2.0, f"{src}, halved: his cash estimated"
+            if w > 0.0:
+                rows["rush"] = Branch(key="rush", weight=w, plausible=False, his_plan=plan, delay=0,
+                                      note=f"{rnote}; weight {w:.3f} ({src}); never plausible (an expectation)")
     if plan is None and rnote and "dropped" in rnote:
         ctx.notes.append(f"opponent_branches: {rnote}")
     keep = [k for k in PRIORITY if k in rows][:max(1, int(max_branches))]
