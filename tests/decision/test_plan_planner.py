@@ -164,6 +164,36 @@ def test_fork_all_attack_forks_on_his_field_with_his_reactions(gd, park):
     assert out2 == out
 
 
+@pytest.mark.needs_game_data
+def test_rush_branch_is_answered_by_our_reaction_policy(gd, park):
+    """The rush branch: our reaction policy (a default one armed with the monotone catalogue when the context has
+    none) answers his rush inside the fork (a threat is a reserve); the fork reads without error and loses no more
+    lives than the same rush unanswered. A new tower's chain (the generator's probe id, every action at offset 0) is
+    stamped one tick after its placement (the native engine refuses an unknown id in a placement's tick)."""
+    from bloonsim.decision.plan.forks import our_policy
+    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.decision.vulnfinder import VulnForker
+    from bloonsim.match.actions import UpgradeTower
+
+    me, t = 0, int(park.tick)
+    pol, note = our_policy(_ctx(park, gd))
+    assert pol is not None and pol.armed and "default ReactionPolicy" in note, note
+    lat = lattice_for_state(park, 1 - me, gd, cash=float(park.players[1 - me].cash))
+    plans = sorted(lat.plans(fractions=(1.0,)), key=lambda p: (float(p.cost), str(p.key)))
+    if not plans:
+        pytest.skip("no rush of his on the park position")
+    rush = plans[-1]
+    vf = VulnForker(park, me, gd, sim_s=20.0)
+    vf.plan_lives = tuple(int(p.lives) for p in park.players)
+    bare = vf.run_plan((), rush, (), t + 600, set_key="hold|rush0", me=me)
+    ans = vf.run_plan((), rush, (), t + 600, set_key="hold|rush", me=me, policy=pol)
+    assert not bare.error and not ans.error, (bare.error, ans.error)
+    assert ans.ours.lives >= bare.ours.lives and ans.end_tick >= t + 600
+    tack = _new_tower_action(park, gd, me)
+    rows = vf._plan_ours(((t, tack), (t, UpgradeTower(99_999, 0)), (t + 5, UpgradeTower(99_999, 0))), me, t)
+    assert rows == [(t, tack), (t + 1, UpgradeTower(99_999, 0)), (t + 5, UpgradeTower(99_999, 0))]
+
+
 def _decide_park(park, gd, **kw):
     from bloonsim.decision.plan.planner import decide
 

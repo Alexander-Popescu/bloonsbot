@@ -183,6 +183,12 @@ def decide(ctx: PlanContext) -> Decision:
     errors: list[str] = []
     dropped: tuple = ()
 
+    # our / his defence steps now (value.evaluate prices the steps a candidate adds, not the board it stands on)
+    d_now = (int(VAL.features_at(ctx.state, int(ctx.me), ctx.gd).def_steps),
+             int(VAL.features_at(ctx.state, 1 - int(ctx.me), ctx.gd).def_steps))
+    rush_notes: list[Any] = []
+    rush_skip: list[str] = []
+
     # 1. hold first (the reference; its failure opens the compounds / pairs)
     hc = cached(HOLD)
     if hc is not None:
@@ -193,7 +199,9 @@ def decide(ctx: PlanContext) -> Decision:
         outs = FK.fork_all(ctx, [HOLD], branches_of, H, info=info)
         forks, jobs, ticks = forks + info["forks"], jobs + info["jobs"], ticks + info["ticks"]
         round_h = int(info["round_h"])
-        hold_e = VAL.evaluate(HOLD, outs["hold"], round_h, ctx.gd, lives_now=lives_now)
+        rush_notes.append(info.get("rush_policy"))
+        rush_skip += list(info.get("rush_skipped", ()))
+        hold_e = VAL.evaluate(HOLD, outs["hold"], round_h, ctx.gd, lives_now=lives_now, d_now=d_now, sold_value=0.0)
         cache[("plan.eval", sig, "hold")] = (tick, hold_e, round_h)
         errors += [f"hold|{o.branch.key}: {o.error}" for o in outs["hold"] if o.error]
     fails = hold_fails(hold_e, tol)
@@ -222,6 +230,8 @@ def decide(ctx: PlanContext) -> Decision:
         outs = FK.fork_all(sub, todo, branches_of, H, info=info)
         forks, jobs, ticks = forks + info["forks"], jobs + info["jobs"], ticks + info["ticks"]
         dropped = tuple(info["dropped"])
+        rush_notes.append(info.get("rush_policy"))
+        rush_skip += list(info.get("rush_skipped", ()))
         for c in todo:
             rows = outs.get(c.label)
             if not rows:
@@ -230,7 +240,8 @@ def decide(ctx: PlanContext) -> Decision:
             if bad:
                 errors.append(f"{c.label}|{bad[0].branch.key}: {bad[0].error}")
                 continue
-            e = VAL.evaluate(c, rows, round_h, ctx.gd, lives_now=lives_now)
+            e = VAL.evaluate(c, rows, round_h, ctx.gd, lives_now=lives_now, d_now=d_now,
+                             sold_value=float(c.sales))
             evals.append(e)
             cache[("plan.eval", sig, c.label)] = (tick, e, round_h)
     # 4. invariants, rank, choice
@@ -253,6 +264,10 @@ def decide(ctx: PlanContext) -> Decision:
     lines = [f"plan: {n_gen + (prev is not None)} candidates, {len(evals)} forked, H t{H} ({H - tick}), "
              f"{forks} forks {wall * 1000:.0f} ms" + (f", {hits} cached" if hits else "")
              + (f", over budget {len(dropped)}: {_by_kind(dropped, gen)}" if dropped else "")]
+    rn = next((x for x in rush_notes if x), None)
+    if rn or rush_skip:
+        lines.append(f"plan: rush branch: our reactions = {rn or 'none'}"
+                     + (f"; skipped (no policy of ours) on {len(rush_skip)} forks" if rush_skip else ""))
     for e in VAL.rank(evals)[:12]:
         c = e.candidate
         lines.append(f"plan: cand {c.label} ${_money(c.cost)} V {float(e.V):.4f} worst {e.lives_worst}/"

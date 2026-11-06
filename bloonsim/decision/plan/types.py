@@ -130,6 +130,8 @@ class PlanContext:
     decision_seq: int = 0
     previous: Any = None             # the previous Decision (the remembered plan) or None
     cache: Any = None                # a dict the planner may use across decisions (position-signature -> Evaluation)
+    reaction_policy: Any = None      # our ReactionPolicy (the player's self.reactions): it answers his rush in the
+                                     # "rush" branch (a threat is a reserve); None -> plan.forks builds a default
     notes: list[str] = field(default_factory=list)
 
 

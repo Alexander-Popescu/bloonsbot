@@ -106,6 +106,33 @@ def _plan_actions(plan: Any, state: Any, me: int, gd: Any) -> list[tuple[int, An
     return sorted(out, key=lambda x: x[0])
 
 
+def our_policy(ctx: PlanContext) -> tuple[Any, str]:
+    """(our ReactionPolicy for the ``rush`` branch, how it was made) or (None, why). The player's
+    ``ctx.reaction_policy`` with its armed set when it has one; otherwise (unarmed, or None: the replay tool / tests,
+    a default ``ReactionPolicy(gd, me, ReactionConfig())``) armed now with the monotone catalogue
+    (``vulnfinder.MONOTONE_KINDS``: powers, abilities, sell-and-upgrade, upgrades: the vulnerability finder's
+    ``all`` set). run_plan runs a fork copy per job."""
+    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, reaction_catalogue
+    from bloonsim.decision.vulnfinder import MONOTONE_KINDS
+
+    me = int(ctx.me)
+    pol = ctx.reaction_policy
+    if pol is not None and getattr(pol, "armed", ()):
+        return pol, f"the player's armed set ({len(pol.armed)} reactions)"
+    try:
+        base = pol if pol is not None else ReactionPolicy(ctx.gd, me, ReactionConfig())
+        cat = reaction_catalogue(ctx.state, ctx.gd, me, base.cfg)
+        joint = tuple(r for r in cat if r.kind in MONOTONE_KINDS)
+        if not joint:
+            return None, "no monotone reaction in our catalogue"
+        p = base.fork_copy()
+        p.arm(joint, from_tick=int(ctx.tick))
+    except Exception as e:  # noqa: BLE001 -- no policy: the branch is skipped and the line says so
+        return None, f"no policy ({type(e).__name__}: {e})"
+    src = "the player's policy" if pol is not None else "a default ReactionPolicy"
+    return p, f"{src} armed with the monotone catalogue ({len(joint)}: {'+'.join(sorted({r.kind for r in joint}))})"
+
+
 def n_jobs(c: Candidate, bs: Sequence[Branch]) -> int:
     """The distinct forks of ``c`` under ``bs`` (a reaction set drives his side only when ``c`` sends: on our field
     the branches differ by his plan alone)."""
@@ -170,6 +197,8 @@ def fork_all(ctx: PlanContext, cands: Sequence[Candidate], branches_of: Callable
         return fk
 
     jobs: list[tuple[str, Branch, Any, Any]] = []  # (label, branch, forker, job)
+    pol_box: tuple[Any, str] | None = None
+    skipped: list[str] = []  # rush branches without a policy of ours (not forked)
     for c, bs in rows:
         for b in bs:
             if c.plan is not None and b.reaction_set:
@@ -185,11 +214,20 @@ def fork_all(ctx: PlanContext, cands: Sequence[Candidate], branches_of: Callable
                 job = fk.plan_job(ours, plan, tuple(b.reaction_set), int(H), f"{c.label}|{b.key}",
                                   int(b.delay), me=me)
             else:
+                pol = None
+                if b.his_plan is not None:  # the rush branch: our reaction policy answers it (a threat is a reserve)
+                    if pol_box is None:
+                        pol_box = our_policy(ctx)
+                    pol = pol_box[0]
+                    if pol is None:
+                        skipped.append(f"{c.label}|{b.key}")
+                        continue
                 fk = forker(me)
                 ours = [(tick + int(o), a) for o, a in c.actions]
                 if c.plan is not None and not any(_is_send(a) for _, a in ours):
                     ours += _plan_actions(plan_at(c.plan, tick, c), ctx.state, me, gd)
-                job = fk.plan_job(ours, b.his_plan, (), int(H), f"{c.label}|{b.key}", int(b.delay), me=me)
+                job = fk.plan_job(ours, b.his_plan, (), int(H), f"{c.label}|{b.key}", int(b.delay), me=me,
+                                  policy=pol)
             jobs.append((c.label, b, fk, job))
     # a branch whose fork is another branch's of the same candidate (on our field a reaction set drives nothing:
     # "joint" without a send of ours is "none") runs once; the record is shared (``BranchOutcome.forks`` 0 on the copy)
@@ -244,6 +282,7 @@ def fork_all(ctx: PlanContext, cands: Sequence[Candidate], branches_of: Callable
         for fk in forkers.values():
             fk.close()
     if info is not None:
+        info.update(rush_policy=None if pol_box is None else pol_box[1], rush_skipped=tuple(skipped))
         info.update(forks=n_forks, jobs=len(jobs) - len(same), shared=len(same), ticks=n_ticks, round_h=round_h, dropped=tuple(dropped),
                     wall_s=time.perf_counter() - w0)
     return out

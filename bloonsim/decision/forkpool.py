@@ -189,7 +189,7 @@ def run_job(forker: Any, job: ForkJob) -> Any:
         return forker.run_econ(job.buys, int(job.end_tick), set_key=job.set_key)
     if job.kind == "plan":
         return forker.run_plan(job.ours, job.plan, job.his_reactions, int(job.end_tick), set_key=job.set_key,
-                               me=job.me, his_delay=job.his_delay)
+                               me=job.me, his_delay=job.his_delay, policy=job.policy)
     raise ValueError(f"unknown fork job kind {job.kind!r}")
 
 

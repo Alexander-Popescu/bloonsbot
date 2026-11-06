@@ -867,21 +867,60 @@ class VulnForker(KillFinder):
 
     # ---- [overhaul v2] the planner's candidate x branch fork (bloonsim/decision/plan/forks.py) ----
     def plan_job(self, ours: Sequence[tuple[int, Any]], his_plan: RushPlan | None, his_reactions: Sequence[str],
-                 end_tick: int, set_key: str, his_delay: int = 0, *, me: int | None = None) -> Any:
+                 end_tick: int, set_key: str, his_delay: int = 0, *, me: int | None = None,
+                 policy: ReactionPolicy | None = None) -> Any:
         """The :class:`~.forkpool.ForkJob` of :meth:`run_plan`: ``ours`` = the planner's actions (absolute tick,
         action) on side ``me`` (default this forker's side); ``his_plan`` = the attacker's sends (the attacker is
         ``1 - self.side``: his rush when this forker is on our field, our own attack plan when it is on his);
         ``his_reactions`` = the KillFinder reaction keys driving this forker's side (the defender of the plan);
-        ``end_tick`` = the static horizon H."""
+        ``end_tick`` = the static horizon H; ``policy`` = our ReactionPolicy (a copy is run) answering his plan on
+        our field (the ``rush`` branch: a threat is a reserve, never a pre-emptive buy)."""
         from bloonsim.decision.forkpool import ForkJob
 
-        return ForkJob(kind="plan", plan=his_plan, set_key=str(set_key), end_tick=int(end_tick),
+        return ForkJob(kind="plan", plan=his_plan, set_key=str(set_key), end_tick=int(end_tick), policy=policy,
                        ours=tuple((int(t), a) for t, a in ours), his_reactions=tuple(str(x) for x in his_reactions),
                        me=int(self.side if me is None else me), his_delay=max(0, int(his_delay)))
 
+    def _plan_ours(self, ours: Sequence[tuple[int, Any]], me: int, now: int) -> list[tuple[int, Any]]:
+        """``ours`` sorted by tick (stable: a candidate's sales before its purchases on the same tick), each at least
+        ``now``; an action naming a tower id absent from the fork base (a tower the candidate places: the generator's
+        probe id) one tick after the latest placement at or before it (the native engine refuses an action on an
+        unknown id in the tick of a placement on that field)."""
+        from bloonsim.match.actions import PlaceTower
+
+        base_ids = {int(i) for i in self._ms.sides[me].towers}
+        rows = sorted(((max(int(now), int(t)), a) for t, a in ours), key=lambda x: x[0])
+        out: list[tuple[int, Any]] = []
+        last_place: int | None = None
+        for t, a in rows:
+            if isinstance(a, PlaceTower):
+                last_place = t
+            tid = getattr(a, "tower_id", None)
+            if tid is not None and int(tid) not in base_ids and last_place is not None and t <= last_place:
+                t = last_place + 1
+            out.append((t, a))
+        return sorted(out, key=lambda x: x[0])
+
+    def _restore_lives(self, r: Any) -> None:
+        """Put back the real lives (``plan_lives``) the kill finder's keep_alive raised on the attacker's side."""
+        lives_real = getattr(self, "plan_lives", None)
+        if lives_real is None:
+            return
+        ms = r.state
+        if any(int(ms.players[p].lives) != int(lives_real[p]) for p in (0, 1)):
+            for p in (0, 1):
+                ms.players[p].lives = int(lives_real[p])
+                ms.players[p].game_over = int(lives_real[p]) <= 0
+            r.invalidate()
+
     def run_plan(self, ours: Sequence[tuple[int, Any]], his_plan: RushPlan | None, his_reactions: Sequence[str],
-                 end_tick: int, *, set_key: str = "plan", me: int | None = None, his_delay: int = 0) -> Any:
+                 end_tick: int, *, set_key: str = "plan", me: int | None = None, his_delay: int = 0,
+                 policy: ReactionPolicy | None = None) -> Any:
         """[overhaul v2] One candidate x branch fork of the planner (``plan.forks.PlanOutcome``).
+
+        With ``policy`` (the ``rush`` branch, this forker on our field ``me``): :meth:`run_vuln` of ``his_plan`` with
+        a copy of our reaction policy deciding at the decision ticks (the cash the candidate leaves; no break: the
+        tolerance is lifted for the fork), our actions stamped on the clone, then on to H and T_clear as below.
 
         The fork is :meth:`KillFinder.run` of ``his_plan`` (the attacker ``1 - self.side`` sends it at its purchase
         ticks, boost included; None: no sends) with ``his_reactions`` driving this forker's side through the kill
@@ -901,13 +940,69 @@ class VulnForker(KillFinder):
         reactions = tuple(his_reactions)
         end = int(end_tick)
         cap = max(end, int(self.tick0) + int(timing_knobs()["horizon_max_ticks"]))  # plan_timing.json (econ's cap)
-        lives_real = getattr(self, "plan_lives", None)
         held: list[Any] = []
         depth = [0]
         start_box = [0]
 
         def clear(r: Any) -> bool:
             return all(r.queue_len(s) == 0 and r.inflight_sends(1 - s) == 0 and not r.sent_alive(s) for s in (0, 1))
+
+        def read(r: Any, start: int, ticks: int, death_d: int | None, **kw: Any) -> Any:
+            ms = r.state
+            dt = {}
+            for p in (0, 1):
+                if r.game_over(p):
+                    dt[p] = int(death_d) if p == self.side and death_d is not None else int(r.tick) - 1
+            o = read_side(ms, me, self.gd, start=start, death_tick=dt.get(me))
+            h = read_side(ms, 1 - me, self.gd, start=start, death_tick=dt.get(1 - me))
+            return PlanOutcome(ours=o, his=h, end_tick=int(r.tick), ticks=int(ticks), verdict="plan",
+                               round=int(r.round), set_key=set_key, **kw)
+
+        if policy is not None and his_plan is not None and self.side == me:
+            # [rush branch] our reaction policy answers his rush (run_vuln), our candidate stamped on the clone
+            def prep(r: Any) -> None:
+                held.append(r)
+                start_box[0] = int(r.tick)
+                self._restore_lives(r)
+                for t, a in self._plan_ours(ours, me, int(r.tick)):
+                    r.submit(me, a, at_tick=int(t))
+
+            class _CloneHook:  # run_vuln's base: its one clone gets our candidate (prep), everything else delegated
+                def __init__(self, base: Any) -> None:
+                    self._b = base
+
+                def clone(self) -> Any:
+                    r = self._b.clone()
+                    prep(r)
+                    return r
+
+                def __getattr__(self, k: str) -> Any:
+                    return getattr(self._b, k)
+
+            saved_v = (self.base, self.tolerance, self.allowance, self.lethal_check, self.past_break_ticks)
+            self.base = _CloneHook(self.base)
+            self.tolerance, self.allowance, self.lethal_check, self.past_break_ticks = 10 ** 9, 0, False, 0
+            try:
+                fo = self.run_vuln(his_plan, policy.fork_copy(), set_key=set_key, end_tick=end)
+            finally:
+                self.base, self.tolerance, self.allowance, self.lethal_check, self.past_break_ticks = saved_v
+            if fo.verdict == "error" or not held:
+                return PlanOutcome(ours=None, his=None, end_tick=int(fo.end_tick), ticks=int(fo.ticks),
+                                   verdict="error", error=fo.note or "fork error", set_key=set_key)
+            r = held[0]
+            from bloonsim.fast import NativeRequired
+
+            try:
+                if not r.over and r.tick < end:  # his rush held (or gone) early: the rest of the window
+                    r.step(end - int(r.tick))
+                while not r.over and r.tick < cap and not clear(r):  # T_clear
+                    r.step(min(int(_CHK), cap - int(r.tick)))
+            except NativeRequired as e:
+                return PlanOutcome(ours=None, his=None, end_tick=int(r.tick), ticks=int(r.tick) - start_box[0],
+                                   verdict="error", error=f"NativeRequired: {e}", set_key=set_key)
+            return read(r, start_box[0], int(r.tick) - start_box[0], fo.death_tick, note=fo.note,
+                        choices=tuple(x for _, x in fo.reactions),
+                        leak_tick=fo.leak_tick)
 
         def drive(st: Any, plan: Any, end_: int) -> None:
             if depth[0]:  # a lookahead sub-fork of the defender model: the kill finder's own loop
@@ -917,22 +1012,16 @@ class VulnForker(KillFinder):
             held.append(st)
             r = st.r
             start_box[0] = int(r.tick)
-            if lives_real is not None:
-                ms = r.state
-                if any(int(ms.players[p].lives) != int(lives_real[p]) for p in (0, 1)):
-                    for p in (0, 1):
-                        ms.players[p].lives = int(lives_real[p])
-                        ms.players[p].game_over = int(lives_real[p]) <= 0
-                    r.invalidate()
+            self._restore_lives(r)
             extra = []
             n_send = 0
-            for j, (t, act) in enumerate(sorted(ours, key=lambda x: int(x[0]))):
+            for j, (t, act) in enumerate(self._plan_ours(ours, me, int(r.tick))):
                 if isinstance(act, SendBloons):
                     kind: tuple = ("send", 10_000 + j)
                     n_send += 1
                 else:
                     kind = ("ours", 0)
-                extra.append((max(int(r.tick), int(t)), 10_000 + j, me, act, kind))
+                extra.append((int(t), 10_000 + j, me, act, kind))
             if extra:
                 st.ev = sorted(list(st.ev) + extra, key=lambda e: (e[0], e[1]))
                 st.sent_total += n_send
@@ -955,19 +1044,8 @@ class VulnForker(KillFinder):
             return PlanOutcome(ours=None, his=None, end_tick=int(f.end_tick), ticks=int(f.ticks), verdict="error",
                                error=f.note or "fork error", set_key=set_key)
         st = held[0]
-        r = st.r
-        start = start_box[0]
-        ms = r.state
-        dt = {}
-        for p in (0, 1):
-            if r.game_over(p):
-                dt[p] = int(st.death) if p == self.side and st.death is not None else int(r.tick) - 1
-        o = read_side(ms, me, self.gd, start=start, death_tick=dt.get(me))
-        h = read_side(ms, 1 - me, self.gd, start=start, death_tick=dt.get(1 - me))
-        return PlanOutcome(ours=o, his=h, end_tick=int(r.tick), ticks=int(f.ticks), verdict="plan",
-                           round=int(r.round), subforks=int(f.subforks), sub_ticks=int(f.sub_ticks),
-                           set_key=set_key, note=f.note, choices=tuple(st.choices),
-                           leak_tick=st.leak if self.side == me else None)
+        return read(st.r, start_box[0], int(f.ticks), st.death, subforks=int(f.subforks), sub_ticks=int(f.sub_ticks),
+                    note=f.note, choices=tuple(st.choices), leak_tick=st.leak if self.side == me else None)
 
 
 # ------------------------------------------------------------------------------------------------------------------
