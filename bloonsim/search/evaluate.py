@@ -516,6 +516,18 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
         used += len(bs)
     jobs = [(cands[i], b) for i in order if i in plan for b in plan[i]]
     res = fork_batch(ctx, jobs, H, pool, deadline=w0 + float(budget.wall_s)) if jobs else {}
+    if horizon_tick is None and jobs:
+        # never shorter than the hold fork's first leak + LEAK_TAIL_TICKS (a leak at the window's edge is read whole)
+        from bloonsim.search.horizon import LEAK_TAIL_TICKS, timing_knobs
+
+        hold_ids = {cands[i].id for i in plan if cands[i].kind == "hold"}
+        leaks = [int(o.leak_tick) for (cid, _bk), o in res.items() if cid in hold_ids and o.leak_tick is not None]
+        cap = int(ctx.tick) + int(timing_knobs()["horizon_max_ticks"])
+        need = min(cap, min(leaks) + LEAK_TAIL_TICKS) if leaks else H
+        if need > H:
+            H = need
+            ctx.cache["horizon"] = H
+            res = fork_batch(ctx, jobs, H, pool, deadline=w0 + float(budget.wall_s))
     round_h = int(ctx.round)
     out: dict[int, Evaluation] = {}
     for i in order:

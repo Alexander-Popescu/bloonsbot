@@ -1,6 +1,6 @@
 """The search's static horizon H and timing knobs (moved from the v2 ``decision/plan/horizon.py`` by W10).
 
-    H = min(t + horizon_max, max(t + 2 x payout, t + horizon_ticks, T_blimp))
+    H = min(t + horizon_max, max(t + 2 x payout, t + horizon_ticks, T_clear, T_blimp))
 
 * ``horizon_ticks`` (593): the pro p50 gap between a pro's consecutive decision episodes, ``payout_ticks`` (360):
   the income period, ``horizon_max_ticks`` (4800); all read from ``bloonsim/decision/plan_timing.json`` (its
@@ -9,7 +9,9 @@
   to spawn from a natural wave, or in flight on the network (a ``sent_wave``): the last spawn + the slowest crossing
   of the MOAB-class bloons' trees x (1 + ``CROSS_MARGIN_FRAC``) + ``CROSS_MARGIN_S`` (``analysis.coverage``), per
   side, over what that side's field holds.
-* ``T_clear`` (both fields clear) is read in the fork (``VulnForker.run_plan``), not here.
+* ``T_clear``: the same crossing estimate over every bloon on / toward either field (alive, queued, a natural wave
+  still spawning, in flight): the window reads the bloons that exist at the decision to their end. The fork also
+  runs on while a SENT bloon is alive or queued (``VulnForker.run_plan``).
 """
 
 from __future__ import annotations
@@ -97,28 +99,38 @@ def _bloon_name(gd: Any, type_idx: int) -> str:
     return str(gd.bloon_order[int(type_idx)])
 
 
-def _field_moabs(state: Any, gd: Any, side: int) -> Iterable[tuple[str, str, Any]]:
-    """(source, bloon type, item) of every MOAB-class bloon on / toward ``side``'s field: ``alive`` (the bloon
-    table's index), ``queue`` / ``natural`` (a WaveRuntime with bloons left), ``network`` (a NetMessage)."""
+def _field_moabs(state: Any, gd: Any, side: int, *, moab_only: bool = True) -> Iterable[tuple[str, str, Any]]:
+    """(source, bloon type, item) of every MOAB-class bloon (``moab_only=False``: every bloon; an alive one only the
+    farthest-back of its (type, route), the one that crosses last) on / toward ``side``'s field: ``alive`` (the
+    bloon table's index), ``queue`` / ``natural`` (a WaveRuntime with bloons left), ``network`` (a NetMessage)."""
     sd = state.sides[side]
     bl = sd.bloons
+    back: dict[tuple[str, int], tuple[float, int]] = {}
     for i in range(int(getattr(bl, "n", 0))):
         if bool(bl.alive[i]):
             name = _bloon_name(gd, bl.type_idx[i])
-            if is_moab_name(gd, name):
-                yield "alive", name, i
+            if moab_only:
+                if is_moab_name(gd, name):
+                    yield "alive", name, i
+                continue
+            k = (name, int(bl.route[i]))
+            d = float(bl.distance[i])
+            if k not in back or d < back[k][0]:
+                back[k] = (d, i)
+    for (name, _r), (_d, i) in sorted(back.items()):
+        yield "alive", name, i
     sp = sd.spawner
     for w in getattr(sp, "send_queue", ()):
-        if int(w.remaining_count) > 0 and is_moab_name(gd, w.bloon):
+        if int(w.remaining_count) > 0 and (not moab_only or is_moab_name(gd, w.bloon)):
             yield "queue", str(w.bloon), w
     for w in getattr(sp, "natural_waves", ()):
-        if int(w.remaining_count) > 0 and is_moab_name(gd, w.bloon):
+        if int(w.remaining_count) > 0 and (not moab_only or is_moab_name(gd, w.bloon)):
             yield "natural", str(w.bloon), w
     for m in getattr(state, "network", ()):
         # a sent wave of the OTHER player lands on this field
         if getattr(m, "kind", "") == "sent_wave" and int(getattr(m, "sender", -1)) == 1 - side:
             name = send_bloon(gd, m.payload.get("bloonset", ""))
-            if is_moab_name(gd, name):
+            if not moab_only or is_moab_name(gd, name):
                 yield "network", name, m
 
 
@@ -160,16 +172,25 @@ def _tail_s(cross: float) -> float:
     return float(cross) * (1.0 + CROSS_MARGIN_FRAC) + CROSS_MARGIN_S
 
 
-def blimp_end_tick(state: Any, gd: Any, tick: int) -> int | None:
+def blimp_end_tick(state: Any, gd: Any, tick: int, *, moab_only: bool = True) -> int | None:
     """``T_blimp``: the latest tick a MOAB-class bloon on / toward either field is still crossing it (the last
-    spawn + the slowest crossing x 1.1 + 2 s, per side); None without one."""
+    spawn + the slowest crossing x 1.1 + 2 s, per side); None without one. ``moab_only=False``: ``T_clear``, the same
+    over every bloon (alive, queued, still to spawn from a natural wave, in flight)."""
     from bloonsim.analysis.coverage import sent_route_length
     from bloonsim.constants import DT
 
     now_s = float(getattr(state, "time", int(tick) * float(DT)))
     best: int | None = None
+    cross: dict[tuple[str, float, int], float] = {}
+
+    def tail(name: str, dist: float, rnd: int) -> float:
+        k = (name, round(float(dist), 0), rnd)
+        if k not in cross:
+            cross[k] = _tail_s(_tree_cross_s(gd, name, dist, rnd))
+        return cross[k]
+
     for side in range(len(state.sides)):
-        items = list(_field_moabs(state, gd, side))
+        items = list(_field_moabs(state, gd, side, moab_only=moab_only))
         if not items:
             continue
         sd = state.sides[side]
@@ -191,12 +212,12 @@ def blimp_end_tick(state: Any, gd: Any, tick: int) -> int | None:
                 r = routes.get(int(sd.bloons.route[item]))
                 length = float(r.length) if r is not None else sent_len
                 dist = max(0.0, length - float(sd.bloons.distance[item]))
-                tails.append(_tail_s(_tree_cross_s(gd, name, dist, rnd)))
+                tails.append(tail(name, dist, rnd))
             elif src == "queue":
-                tails.append(q_last[id(item)] + _tail_s(_tree_cross_s(gd, name, sent_len, rnd)))
+                tails.append(q_last[id(item)] + tail(name, sent_len, rnd))
             elif src == "natural":
                 spawn = max(0.0, -float(item.timer)) + max(0, int(item.remaining_count)) * float(item.interval)
-                tails.append(spawn + _tail_s(_tree_cross_s(gd, name, nat_len, rnd)))
+                tails.append(spawn + tail(name, nat_len, rnd))
             else:  # network
                 try:
                     s = gd.send(item.payload.get("bloonset", ""))
@@ -204,7 +225,7 @@ def blimp_end_tick(state: Any, gd: Any, tick: int) -> int | None:
                 except Exception:  # noqa: BLE001
                     span = 0.0
                 net_end = max(net_end, float(item.deliver_at) - now_s) + span
-                tails.append(net_end + _tail_s(_tree_cross_s(gd, name, sent_len, rnd)))
+                tails.append(net_end + tail(name, sent_len, rnd))
         if tails:
             t = max(tails)
             if math.isfinite(t):
@@ -213,19 +234,39 @@ def blimp_end_tick(state: Any, gd: Any, tick: int) -> int | None:
     return best
 
 
+def clear_end_tick(state: Any, gd: Any, tick: int) -> int | None:
+    """``T_clear``: the latest tick a bloon alive, queued, still to spawn from a natural wave or in flight toward
+    either field is still crossing it (:func:`blimp_end_tick` over every bloon); None on two empty fields."""
+    return blimp_end_tick(state, gd, tick, moab_only=False)
+
+
+#: the horizon reaches at least this far past the hold fork's first leak (``evaluate`` re-forks when it does not)
+LEAK_TAIL_TICKS = 120
+
+
 def horizon(state: Any, me: int, gd: Any, tick: int, *, knobs: Any = None) -> int:
-    """The absolute static horizon tick H: ``min(t + horizon_max, max(t + 2 x payout, t + horizon_ticks,
-    T_blimp))``; ``T_blimp`` only when :func:`blimp_on_field` (either field's blimp extends it)."""
+    """The absolute static horizon tick H, the LATER of: ``t + 2 x payout`` / ``t + horizon_ticks``, ``T_clear``
+    (every bloon on / toward either field, natural waves still spawning and queued sends included, has crossed:
+    :func:`clear_end_tick`) and ``T_blimp``; capped at ``t + horizon_max``. (The evaluator also never ends before
+    the hold fork's first leak + :data:`LEAK_TAIL_TICKS`.)"""
     k = timing_knobs(knobs)
     t = int(tick)
     floor = max(t + 2 * int(k["payout_ticks"]), t + int(k["horizon_ticks"]))
     h = floor
-    if state is not None and blimp_on_field(state, gd):
-        tb = blimp_end_tick(state, gd, t)
-        if tb is not None:
-            h = max(h, int(tb))
+    if state is not None:
+        try:
+            tc = clear_end_tick(state, gd, t)
+        except Exception:  # noqa: BLE001 - a stand-in state without the bloon tables: T_blimp alone
+            tc = None
+        if tc is not None:
+            h = max(h, int(tc))
+        if blimp_on_field(state, gd):
+            tb = blimp_end_tick(state, gd, t)
+            if tb is not None:
+                h = max(h, int(tb))
     return min(t + int(k["horizon_max_ticks"]), int(h))
 
 
-__all__ = ["OVERRIDABLE", "TIMING_FILE", "blimp_end_tick", "blimp_on_field", "horizon", "is_moab_name",
+__all__ = ["LEAK_TAIL_TICKS", "OVERRIDABLE", "TIMING_FILE", "blimp_end_tick", "blimp_on_field", "clear_end_tick",
+           "horizon", "is_moab_name",
            "load_timing", "send_bloon", "timing_knobs"]
