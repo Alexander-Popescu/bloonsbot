@@ -4,12 +4,14 @@ A candidate c is forked to the horizon H under his branches b; each branch's end
 (:func:`features_at`). With L_b / L'_b our / his lives, E_b / E'_b the forward economies (:func:`economy`), P / P'
 the powers left and D / D' the defence steps:
 
-    logit(c) = beta_L x (L_worst - EV_b[L'_b]) + beta_E x (EV_b[E_b] - EV_b[E'_b]) + beta_P x (EV_b[P_b] - EV_b[P'_b])
-               - beta_D x (EV_b[D_b] - EV_b[D'_b])
+    logit(c) = beta_L x (EV_w[L_b] - EV_w[L'_b]) + beta_E x (EV_b[E_b] - EV_b[E'_b])
+               + beta_P x (EV_b[P_b] - EV_b[P'_b]) - beta_D x (EV_b[D_b] - EV_b[D'_b])
     V(c)     = 0 when any plausible branch has our side dead, else sigmoid(logit(c))
 
-L_worst = the minimum of our lives over the plausible branches; EV = the weighted mean over the table branches with
-weight > 0, the ``rush`` branch excluded (it bounds survival only). The betas are the pro fit of
+EV_w = the weighted mean over EVERY branch with weight > 0, the ``rush`` branch included (its weight is the pro rush
+probability of the round; it is not plausible, so it never enters the survival bound); EV = the weighted mean over
+the table branches with weight > 0, ``rush`` excluded. L_worst / lives_lost_worst and the survival bound run over
+the plausible branches. The betas are the pro fit of
 ``bloonsim/decision/value_fit.json`` (``tools/fit_value.py``; spec §1.1 row 3): no coefficient is written here.
 Cash enters only through E at the forward-economy rate (beta_E), never with the fit's negative cash coefficient
 (spec §1.1 (iii): unspent cash at a round start is a confound of the dataset; a fork's cash at H is an asset).
@@ -182,7 +184,11 @@ def evaluate(candidate: Candidate, outcomes: Sequence[BranchOutcome], round_h: i
     def ev(fn: Any) -> float:
         return _ev((float(o.branch.weight), float(fn(o))) for o in table)
 
-    his_l = ev(lambda o: o.his.lives)
+    # the lives term: EV over EVERY branch with weight > 0, the rush branch included (its weight = the pro rush
+    # probability of the round); the survival bound and lives_worst stay over the plausible branches
+    lw = [o for o in valid if float(o.branch.weight) > 0] or table
+    ours_l = _ev((float(o.branch.weight), float(o.ours.lives)) for o in lw)
+    his_l = _ev((float(o.branch.weight), float(o.his.lives)) for o in lw)
     e_ours = ev(lambda o: economy(o.ours, round_h, gd)) - float(sold_value or 0.0)
     e_his = ev(lambda o: economy(o.his, round_h, gd))
     p_gap = ev(lambda o: o.ours.powers_left) - ev(lambda o: o.his.powers_left)
@@ -192,7 +198,7 @@ def evaluate(candidate: Candidate, outcomes: Sequence[BranchOutcome], round_h: i
         d0, d0h = int(d_now[0]), int(d_now[1])
         d_gap = (ev(lambda o: max(0, int(o.ours.def_steps) - d0))
                  - ev(lambda o: max(0, int(o.his.def_steps) - d0h)))
-    logit = bL * (l_worst - his_l) + bE * (e_ours - e_his) + bP * p_gap - bD * d_gap
+    logit = bL * (ours_l - his_l) +bE * (e_ours - e_his) + bP * p_gap - bD * d_gap
     return Evaluation(candidate=candidate, outcomes=tuple(outcomes), V=0.0 if die else _sigmoid(logit), logit=logit,
                       lives_worst=l_worst, lives_lost_worst=max(0, ref - l_worst), dead_branches=dead,
                       his_lives_ev=his_l, econ_ours_ev=e_ours, econ_his_ev=e_his, forks=forks, cached=cached)

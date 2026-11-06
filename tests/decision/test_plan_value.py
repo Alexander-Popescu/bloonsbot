@@ -62,11 +62,24 @@ def test_death_in_one_plausible_branch_is_zero(gd):
     assert hold.V > 0.0 and hold.lives_lost_worst == 10 and hold.lives_worst == 140
 
 
-def test_rush_branch_bounds_lives_but_not_expectation(gd):
+def test_rush_branch_in_lives_expectation_not_in_bound(gd):
+    # A3's rush branch: weight = the pro rush probability of the round, plausible False
+    rush = Branch(key="rush", weight=0.25, plausible=False)
     his = side()
-    a = V.evaluate(HOLD, [out(NONE, side(), his), out(RUSH, side(lives=100), his)], 14, gd)
-    b = V.evaluate(HOLD, [out(NONE, side(), his), out(RUSH, side(lives=100, cash=99999.0), his)], 14, gd)
-    assert a.lives_worst == 100 and math.isclose(a.logit, b.logit) and math.isclose(a.econ_ours_ev, b.econ_ours_ev)
+    f = V.load_fit()
+    a = V.evaluate(HOLD, [out(NONE, side(), his), out(rush, side(lives=100), his)], 14, gd, lives_now=150)
+    b = V.evaluate(HOLD, [out(NONE, side(), his), out(rush, side(lives=100, cash=99999.0), his)], 14, gd)
+    calm = V.evaluate(HOLD, [out(NONE, side(), his)], 14, gd)
+    # not in the bound: lives_worst / lives_lost_worst over the plausible branch only
+    assert a.lives_worst == 150 and a.lives_lost_worst == 0
+    # in the lives expectation: (0.6 x 150 + 0.25 x 100) / 0.85 against his 150
+    ev_l = (0.6 * 150 + 0.25 * 100) / 0.85
+    assert math.isclose(a.logit - calm.logit, f["beta_L"] * (ev_l - 150), rel_tol=1e-9)
+    # not in the economy expectation
+    assert math.isclose(a.logit, b.logit) and math.isclose(a.econ_ours_ev, b.econ_ours_ev)
+    # a rush death (not plausible) lowers V but is no survival bound
+    d = V.evaluate(HOLD, [out(NONE, side(), his), out(rush, side(lives=0, dead=True), his)], 14, gd)
+    assert 0.0 < d.V < a.V and d.dead_branches == ("rush",)
 
 
 def test_pressure_raises_value(gd):
