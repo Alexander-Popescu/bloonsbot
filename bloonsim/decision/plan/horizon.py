@@ -1,4 +1,4 @@
-"""The v2 planner's static horizon H (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §2; INTERFACES §2).
+"""The v2 planner's static horizon H.
 
     H = min(t + horizon_max, max(t + 2 x payout, t + horizon_ticks, T_blimp))
 

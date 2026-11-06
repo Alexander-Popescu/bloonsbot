@@ -152,7 +152,7 @@ class BestResponsePlayer(ScriptedBasePlayer):
       plugs in): asked at every decision while no rush is in progress; a plan becomes a ``KillOrder`` (the decision
       player's machinery) and an attempt.
 
-    The exploiter class v0 (killfinder mode only; :mod:`bloonsim.eval.exploit`, ``docs/training/EXPLOITERS.md``):
+    The exploiter class v0 (killfinder mode only; :mod:`bloonsim.eval.exploit`):
     ``genome`` (an :class:`~bloonsim.eval.exploit.ExploiterGenome`: its line attached with ``set_line`` before
     ``reset``, its base, bank, trigger and kill settings), ``bank`` (:class:`~bloonsim.eval.exploit.BankSchedule`)
     and ``trigger`` (:class:`~bloonsim.eval.exploit.TriggerSpec`) override the genome's; explicit ``overrides`` win

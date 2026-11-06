@@ -1,4 +1,4 @@
-"""[t8-aircraft] Aircraft coverage (docs/decision/OVERHAUL_PLAN_2026-11-05.md T8).
+"""Aircraft coverage.
 
 Match 6 placed the Ace at (30, 18), the top-left corner of glacier's left field: ``players.scripted._tower_range``
 read 0.0 (the Ace has no weapon of its own: ``gd.resolved("MonkeyAce").weapons == []``), so

@@ -1,5 +1,4 @@
-"""The behaviour object (``decision/behaviour.py``, branch ``act-behaviour``; ``docs/ACTION_SPACE_SCOPING_2026-10-19.md``
-§2.1 / §2.3 / §2.4, DESIGN.md "Behaviour"):
+"""The behaviour object (``decision/behaviour.py``):
 
 * the default behaviour's hash is pinned and reproduces main: its params equal the ``SearchConfig`` alias defaults,
   its power policy / prices equal the ``ReactionConfig`` defaults of main, ``bounds.json`` keeps only the opponent

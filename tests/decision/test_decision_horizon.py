@@ -1,5 +1,4 @@
-"""Decision layer fixes of docs/review/strategic_review_2.md §2.1 and §2.3: fork horizons from the rush's slowest
-bloon, the unresolved verdict, opponent lives and powers from the Observation only."""
+"""Decision layer: fork horizons from the rush's slowest bloon, the unresolved verdict, opponent lives and powers from the Observation only."""
 
 from __future__ import annotations
 

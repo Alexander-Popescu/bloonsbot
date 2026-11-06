@@ -1,7 +1,6 @@
 """SearchPlayer tunables and presets.
 
-Every number here is a decision-layer parameter, not game behaviour; game numbers come from ``GameData``. Two classes
-(``docs/ACTION_SPACE_SCOPING_2026-10-19.md`` §1.3; branch ``act-behaviour``):
+Every number here is a decision-layer parameter, not game behaviour; game numbers come from ``GameData``. Two classes:
 
 * **compute**: work budgets, periods, caps, horizons, the fork executor, the vote size (``rng_samples``), the trace
   caps. Calibrated, never learned. Work budgets are counted in fork rollouts and simulated ticks, never in wall
@@ -30,8 +29,7 @@ from dataclasses import dataclass, replace
 class SearchConfig:
     name: str = "default"
     #: the player's base config: "none" (``lines.BOT_BASE``) = the decision player's own mechanics
-    #: (``decision/bot_base.json``: no build order, no scheduled rush; owner 2026-11-05 "only the newest strategy
-    #: should ever work", spec §5 (f)). An opponent built on this class (the best-response rusher, the exploiters)
+    #: (``decision/bot_base.json``: no build order, no scheduled rush). An opponent built on this class (the best-response rusher, the exploiters)
     #: names its opponent script here (``"meta"``: ``bloonsim/eval/opponents/meta.json``); scheduled rushes are
     #: never played (kills are the kill finder's)
     base: str = "none"
@@ -43,11 +41,10 @@ class SearchConfig:
     behaviour_overrides: tuple[tuple[str, str], ...] = ()
     #: think results are applied this many ticks after the think started (virtual latency of the async search).
     #: 84 ticks = 1.4 s: the live p95 of a periodic think's result on the real-time replays (8 workers, no game
-    #: running; ``docs/live/results/g3_w1w2_2026-10-22.md`` §3: 30 modelled + 48-54 late at p95; was 30 until
-    #: 2026-10-22, which the harness could not deliver live)
+    #: running: 30 modelled + 48-54 late at p95)
     latency_ticks: int = 84
     #: forks remove the towers of the field not under test (2.4x faster forks, measured; see executor.Rollout.strip).
-    #: Off by default: the win rates in docs/decision/DESIGN.md were measured without it.
+    #: Off by default: the reference win rates were measured without it.
     strip_other: bool = False
 
     # ---- defence: does our board hold what the opponent can afford? ----
@@ -78,11 +75,11 @@ class SearchConfig:
     #: used by the worst_case cash bound and by the kill finder's defender (always: I4, belief.build_belief "kill")
     opp_cash_margin: float = 0.10
     opp_cash_abs: float = 100.0
-    #: the opponent cash model preset (decision/bounds.py, bounds.json; DESIGN.md "Opponent cash model"): the cash
+    #: the opponent cash model preset (decision/bounds.py, bounds.json): the cash
     #: the vulnerability finder's opponent plans and the checkpoint schedule use (the kill finder's defender takes
-    #: the upper bound whatever the preset: the estimate is the optimistic side for a kill, REVIEW_CORRECTNESS I4).
+    #: the upper bound whatever the preset: the estimate is the optimistic side for a kill).
     #: "lenient" = a reasonable estimate with named slack (the bot reacts to a rush in real time);
-    #: "worst_case" = the belief's upper bound x (1 + opp_cash_margin) + opp_cash_abs (before 2026-10-19);
+    #: "worst_case" = the belief's upper bound x (1 + opp_cash_margin) + opp_cash_abs;
     #: "exact_now" = the belief's upper bound now, no margin
     cash_bound: str = "lenient"
 
@@ -93,7 +90,7 @@ class SearchConfig:
     kill_horizon_s: float = 2.0  # rushes we can buy within this many seconds (cash now + at most one payout)
     kill_sim_s: float = 30.0  # minimum, as threat_sim_s (a BFB needs ~80 s to cross Park's sent route)
     kill_min_cash: float = 300.0  # the kill think's cash gate with kill_gate="cash" (and the verdict loop's)
-    #: when a due kill think runs (kill finder only; DESIGN.md "Kill gate"): "cheapest" (default since 2026-10-19:
+    #: when a due kill think runs (kill finder only): "cheapest" (default:
     #: whenever our cash, plus the eco towers' sell value and the payouts up to the next one, reaches the cheapest
     #: plan of the rush lattice not already known to fail against this opponent board; the last thinks' "not a kill"
     #: verdicts are reused until the opponent's board, lives, powers, cash bound bucket or the round change),
@@ -104,7 +101,7 @@ class SearchConfig:
     #: cash is there; dropped when the opponent board changes or after the payout + ``kill_order_s``
     kill_pending_reserve: bool = True
     kill_order_s: float = 15.0
-    #: the kill curve and save-for-kill (DESIGN.md "The spend decision"): when nothing our cash affords now is a
+    #: the kill curve and save-for-kill: when nothing our cash affords now is a
     #: robust kill, the plans affordable only after 1 .. N more payouts are forked (cheapest first, at most
     #: ``kill_curve_plans`` plans and ``kill_curve_forks`` forks per curve think); a robust one is held for (no eco,
     #: no line step from that cash) while the vulnerability report says we survive the hold. 0 = off
@@ -112,23 +109,22 @@ class SearchConfig:
     kill_curve_forks: int = 4
     kill_curve_plans: int = 6
 
-    # ---- kill finder (decision/killfinder.py, DESIGN.md "Kill finder"): the kill check ----
+    # ---- kill finder (decision/killfinder.py): the kill check ----
     #: True: the rush lattice + exact kill finder (native forks, defender reactions); False: no kill thinks
     kill_finder: bool = True
     kill_finder_forks: int = 24  # forks per kill think (budget; never wall time)
     #: simulated ticks per kill think (0 = no tick budget): 60000 ticks = 1000 s of forks, ~1-2 s of one core
-    #: (DESIGN.md "Kill finder" budget policy)
     kill_finder_ticks: int = 60000
     kill_finder_plans: int = 256  # lattice size after the prior ordering
     kill_finder_refine: int = 6  # forks spent refining the first robust kill downwards
     kill_finder_spacings: str = "allout,spaced:2"
-    #: "income" (2026-10-19, dec-fixes): the defender spends its cash and income on upgrades while the rush crosses
+    #: "income": the defender spends its cash and income on upgrades while the rush crosses
     kill_finder_reactions: str = "tower_boost,red_hot_spikes,sell_buy,income"
-    #: the defender model (DESIGN.md "Defender model"): the ``income`` reaction also places the cheapest useful
+    #: the defender model: the ``income`` reaction also places the cheapest useful
     #: tower of their loadout at the best free book / coverage spot; between its options (cheap upgrades, the
     #: dearest affordable upgrades, a placement) the defender chooses by a lookahead of one sub-fork per option, at
     #: most this many sub-forks per reaction fork (counted in the think's fork budget; later choices take the
-    #: cheaper option). 3 = one choice among three options (DIAG_BR fix 4: one big upgrade held a "robust" kill)
+    #: cheaper option). 3 = one choice among three options (without it, one big upgrade held a "robust" kill)
     kill_defender_places: bool = True
     kill_defender_forks: int = 3
     #: the defender's reaction delay: this quantile of the replay dataset's reaction delay
@@ -142,14 +138,14 @@ class SearchConfig:
     kill_finder_pairs: int = 8  # two-variant compositions in the lattice
     kill_trace_max: int = 4000  # evaluated-plan records kept in SearchPlayer.kill_trace
 
-    # ---- belief and checkpoints (decision/belief.py, decision/checkpoints.py, DESIGN.md "Belief and checkpoints") --
+    # ---- belief and checkpoints (decision/belief.py, decision/checkpoints.py) ----
     #: "interval": OpponentBelief (true cash / income intervals from the Observation, send inference from the
     #: bloons on our track); "ledger": the old OpponentModel (sends from Observation.own_field_sends)
     belief: str = "interval"
-    #: belief noise (compute; decision/noise.py, docs/training/NOISE.md): the opponent's cash / income in every
+    #: belief noise (compute; decision/noise.py): the opponent's cash / income in every
     #: scrubbed fork clone x (1 + u), u ~ U[-s, s] per component, keyed by (match seed, tick, side, consumer);
-    #: e.g. "cash:0.1+income:0.05" ("+" inside a preset string). "" = off (byte-equal). Robustness training and B5
-    #: robustness runs only, never a champion's play preset
+    #: e.g. "cash:0.1+income:0.05" ("+" inside a preset string). "" = off (byte-equal). Robustness runs only,
+    #: never a play preset
     belief_noise: str = ""
     #: eco keeps the checkpoint reserve R(t) and the plan steps a checkpoint needs are bought by its deadline
     checkpoint_reserve: bool = False
@@ -158,8 +154,7 @@ class SearchConfig:
     checkpoint_max: int = 2  # checkpoints evaluated with forks per think
     checkpoint_plan_steps: int = 6  # base-plan defence steps offered to the checkpoint evaluation
 
-    # ---- vulnerability finder and reactions (decision/vulnfinder.py, decision/reactions.py; DESIGN.md
-    # "Vulnerability finder and reactions"): the threat check when on ----
+    # ---- vulnerability finder and reactions (decision/vulnfinder.py, decision/reactions.py): the threat check ----
     #: True: the opponent's rush lattice judged by native forks against our board with our reaction policy (the
     #: one the live player runs); False: no threat thinks and no reaction policy (no powers: the scripted
     #: reflexes are not the decision player's; ScriptedBasePlayer keeps them)
@@ -171,31 +166,30 @@ class SearchConfig:
     vuln_pairs: int = 4
     vuln_spacings: str = "allout"
     vuln_reaction_pairs: int = 3  # two-reaction sets tried per plan after the singles
-    #: start offsets (ticks after the plan's own schedule) an opponent plan must hold at (DESIGN.md "Start
-    #: offsets"; the opponent chooses when a rush starts): 6 = the decision cadence, 18 / 36 = the measured start-tick
+    #: start offsets (ticks after the plan's own schedule) an opponent plan must hold at (the opponent chooses
+    #: when a rush starts): 6 = the decision cadence, 18 / 36 = the measured start-tick
     #: sensitivity range. Offset forks run only after the offset-0 fork held; "0" = one start tick (the rule before)
     threat_start_offsets: str = "0,6,18,36"
     #: the threat think's budgets (``vuln_forks`` / ``vuln_ticks``, ``checkpoint_vuln_forks``) x this when the offsets
-    #: go beyond 0: a held plan costs one more fork per offset, so 24 forks left 9 of 12 plans unjudged on the B3
-    #: boards and the counter-rush survive check never completed (DESIGN.md "Start offsets"); 1 = the same budget
+    #: go beyond 0: a held plan costs one more fork per offset, so 24 forks left 9 of 12 plans unjudged on the test
+    #: boards and the counter-rush survive check never completed; 1 = the same budget
     threat_offset_budget: float = 2.5
     #: a rush is held if we lose at most this fraction of our lives (plus the no-rush baseline's natural leaks);
     #: only when ``leak_tolerance_lives`` is empty
     vuln_tolerance_frac: float = 0.10
     #: lives a rush may cost and still count as held, by round bucket ``"from_round:lives,..."`` (plus the no-rush
-    #: baseline's natural leaks; capped by our lives - 1 and ``threat_tolerance_max``). User, 2026-10-19: "it's ok to
-    #: leak some bloons early game to set up better later": generous before round 10, a few lives from 13, none
-    #: from 22. The cheapest reaction set that keeps the loss within it is armed, and no defence is bought for a
+    #: baseline's natural leaks; capped by our lives - 1 and ``threat_tolerance_max``). Early leaks that set up
+    #: a better late game are acceptable: generous before round 10, a few lives from 13, none from 22. The cheapest reaction set that keeps the loss within it is armed, and no defence is bought for a
     #: loss within it (logged as ``accept-leak``). None (default) = the table of ``decision/bounds.json``
-    #: (``leak_tolerance.lives``, the single source: the planner's judge reads the same one, DESIGN.md §9.3); a
-    #: string overrides it (tuning runs, tests); ``""`` = ``vuln_tolerance_frac`` (the rule before 2026-10-19)
+    #: (``leak_tolerance.lives``, the single source: the planner's judge reads the same one); a
+    #: string overrides it (tuning runs, tests); ``""`` = ``vuln_tolerance_frac``
     leak_tolerance_lives: str | None = None
     vuln_fix_forks: int = 14  # forks of the defence-purchase search after a failing think
     vuln_trace_max: int = 4000  # fork records kept in SearchPlayer.vuln_trace
-    #: seconds from the trigger (the decision that sees the rush) to the armed actions. 0 (2026-10-19, real-time
-    #: reaction): the armed set fires on the decision that sees the wave; perception and actuation latency are the
-    #: runner's reaction delay (``react_stamp_ticks``) and the live layer's (Phase E), not a policy pause. The forks
-    #: model the same value (one policy), so the B3 identity holds at any delay.
+    #: seconds from the trigger (the decision that sees the rush) to the armed actions. 0 (real-time reaction):
+    #: the armed set fires on the decision that sees the wave; perception and actuation latency are the runner's
+    #: reaction delay (``react_stamp_ticks``) and the live layer's, not a policy pause. The forks model the same
+    #: value (one policy), so fork and play agree at any delay.
     react_delay_s: float = 0.0
     react_min_rbe: float = 60.0  # RBE of opponent sends started on our field within react_window_s = a rush
     react_window_s: float = 8.0
@@ -208,7 +202,7 @@ class SearchConfig:
     #: the trigger gate of an arming: this fraction of the smallest judged rush's RBE (at least react_min_rbe)
     react_gate_frac: float = 0.5
     #: the arming's trigger kind, chosen per think by the vulnerability finder and used by its forks and the live
-    #: arming alike (reactions.Trigger; DESIGN.md "Reaction triggers"): "class" (default since 2026-10-19: the first
+    #: arming alike (reactions.Trigger): "class" (default: the first
     #: spawn of a wave whose bloon type is in a judged plan, the classes the opponent sent within
     #: ``react_eco_lookback_s`` left out; no class left = the RBE gate), "price" (the window's plain price reaches
     #: the rush detector's threshold), "rbe" (the RBE gate only: the rule before). The RBE gate and the leak trigger
@@ -218,13 +212,13 @@ class SearchConfig:
     react_stamp_ticks: int = 0  # ticks between our decision and its actions (the runner's reaction delay)
     checkpoint_vuln_forks: int = 8  # forks per checkpoint plan prefix when the finder judges checkpoints
 
-    # ---- fork executor and budgets (decision/forkpool.py; DESIGN.md "Fork executor and budgets") ----
+    # ---- fork executor and budgets (decision/forkpool.py) ----
     #: where the finders' forks run: 0 = in the deciding process; N = the shared spawn pool of N workers (same
     #: decisions either way: budgets are counted on the records the search consumes, never on wall time)
     fork_workers: int = 0
-    #: [C10-1b] the kill / threat thinks' forks after their no-rush baseline run with the opponent's field shadowed
-    #: (not stepped) while valid and on both fields otherwise: the same records, less engine time
-    #: (``docs/simulator/C10_PLAN_2026-10-21.md`` §2.2; off by default this wave). A plan forked before its
+    #: the kill / threat thinks' forks after their no-rush baseline run with the opponent's field shadowed
+    #: (not stepped) while valid and on both fields otherwise: the same records, less engine time (off by
+    #: default). A plan forked before its
     #: baseline's record was consumed (pool speculation) runs on both fields
     fork_shadow: bool = False
     #: speculative forks in flight per think on the pool (0 = one per worker)
@@ -239,17 +233,17 @@ class SearchConfig:
     #: each think keeps its own kill_finder_* / vuln_* budget; the fix search counts forks only)
     fork_cycle_forks: int = 0
     fork_cycle_ticks: int = 0
-    #: the vote size of the gate verdicts (``queries.QuerySpec.rng_samples``; DESIGN.md "Queries", "Verdict flip
-    #: rate"): 1 = the reference fork only; K > 1 = the reference plus K - 1 RNG redraws, voted (compute: more forks,
-    #: a stricter verdict; the ``pool`` preset sets 5 per the coordinator's decision of 2026-10-19)
+    #: the vote size of the gate verdicts (``queries.QuerySpec.rng_samples``): 1 = the reference fork only;
+    #: K > 1 = the reference plus K - 1 RNG redraws, voted (compute: more forks, a stricter verdict; the ``pool``
+    #: preset sets 5)
     rng_samples: int = 1
-    #: when a think's side effects happen (``decision/thinks.py``; DESIGN.md "Asynchronous thinks"; compute, not a
+    #: when a think's side effects happen (``decision/thinks.py``; compute, not a
     #: behaviour field): "inline" = every think runs and records inside its launching act (the default: harness,
     #: tests, training); "deferred" = the act preps and submits it, its run goes to the player's think runner and all
     #: of its side effects happen at its ready tick (the live loop's mode)
     think_mode: str = "inline"
 
-    # ---- rush events (DESIGN.md "Rush events and reaction cadence") ----
+    # ---- rush events and reaction cadence ----
     #: which waves seen on our track (``Observation.own_field_sends`` entries flagged new) start the thinks at once
     #: instead of on the timers: "rush" (a cluster of waves, gaps <= ``rush_gap_ticks`` between first spawns, whose
     #: plain price reaches max(``rush_min_cost``, ``rush_income_mult`` x the opponent's income estimate): the replay
@@ -260,9 +254,7 @@ class SearchConfig:
     rush_gap_ticks: int = 180  # = dataset_tables.RUSH_GAP_TICKS
     #: modelled latency of an event think (its result applies this many ticks after the event decision); the
     #: periodic thinks keep ``latency_ticks``. 60 ticks = 1.0 s: the live p95 of an event think's result on the
-    #: real-time replays (``docs/live/results/g3_w1w2_2026-10-22.md`` §3: 12 modelled + 48-49 late at p95; was 12
-    #: = 0.2 s, the event thinks measured on the 15-worker pool, DESIGN.md "Rush events and reaction cadence");
-    #: never a wall-clock wait
+    #: real-time replays (12 modelled + 48-49 late at p95); never a wall-clock wait
     rush_latency_ticks: int = 60
     #: a kill the event's kill think finds is sent as a counter-rush once our defence against the wave on the field
     #: is verified held (never before); it waits at most ``counter_rush_wait_s`` for that verdict
@@ -270,9 +262,9 @@ class SearchConfig:
     counter_rush_wait_s: float = 3.0
     #: a counter-rush also goes out when the field is not held within the leak tolerance but a survival re-check
     #: (tolerance = our lives - this) says every judged plan leaves us at least this many lives (a death or an
-    #: unresolved fork still blocks it). Coordinator, 2026-10-19: leaking is acceptable when it sets up a win
+    #: unresolved fork still blocks it): leaking is acceptable when it sets up a win
     counter_rush_min_lives: int = 20
-    #: counter-rush race (DIAG_BR fix 6; DESIGN.md "Counter-rush race"): when the survive re-check says we die at
+    #: counter-rush race: when the survive re-check says we die at
     #: tick D (its forks' death tick) and the kill's fork says the opponent dies at tick K < D - margin (K shifted by
     #: the delay from the kill think to the send), the kill goes out without a survive verdict; K >= D - margin or
     #: either tick unresolved keeps the no-send rule
@@ -283,14 +275,13 @@ class SearchConfig:
     #: tolerance up to K + margin when their break tick does not already clear the race; at most this many (more:
     #: unresolved, no send). A resolved race runs once per counter-rush
     counter_rush_race_forks: int = 16
-    #: early defence rule (DIAG_BR fix 5; DESIGN.md "Early defence rule"; user: "more eco is preferable", early leaks
-    #: within tolerance are fine): before this round a failing threat think buys a fix only for plans that are beyond
+    #: early defence rule (more eco is preferable; early leaks within tolerance are fine): before this round a failing threat think buys a fix only for plans that are beyond
     #: the leak tolerance (dead / broken) and that the opponent's cash estimate (not the worst case) affords now plus
     #: one payout; a held base-plan step is preferred over a catalogue purchase; every skipped fix is logged. None =
     #: ``decision/bounds.json`` ``spend_policy.early_defence_round``; 0 = off
     early_defence_round: int | None = None
 
-    # ---- verdict cache and the anytime loop (decision/verdicts.py; DESIGN.md "Verdict cache and the anytime loop")
+    # ---- verdict cache and the anytime loop (decision/verdicts.py) ----
     #: keep every kill / threat verdict across decision ticks with a dependency signature (Observation and belief
     #: only) and spend ``tick_forks`` forks per decision tick re-validating and filling them; the periodic thinks
     #: stay as the fallback that refreshes everything
@@ -313,13 +304,12 @@ class SearchConfig:
     #: the line is the map's searched line (decision/plans/<map>.json; else no line prior, ``lines.bot_line``)
     #: through ``planner.Planner``; False = the base config's build order (none for ``base`` "none") and eco policy
     planner: bool = False
-    #: [overhaul v2] the spend decision is the v2 planner (``decision.plan.planner.Planner``;
-    #: docs/decision/OVERHAUL_V2_2026-11-05.md): candidates forked on the engine under his branches, valued, the
+    #: the spend decision is the v2 planner (``decision.plan.planner.Planner``; docs/PLAN.md): candidates forked on the engine under his branches, valued, the
     #: invariants, one choice per decision. The rung arbiter was deleted: False raises at the first spend (the flag
     #: is the log header's record only)
     planner_v2: bool = True
 
-    # ---- the margin and thinks-off self-play (branch train-macro; docs/training/MACRO.md, G4 plan §3.7) ----
+    # ---- the margin and thinks-off self-play ----
     #: when periodic threat thinks run: "periodic" (``threat_period_s``, the skip rule: today's), "checkpoints"
     #: (only at the first decision of every round in ``checkpoint_rounds``, plus the rush events' re-checks as
     #: today: the thinks-off self-play player)
@@ -340,14 +330,14 @@ PRESETS: dict[str, SearchConfig] = {
     "attack_only": SearchConfig(name="attack_only", defence=False),
     "off": SearchConfig(name="off", defence=False, attack=False),
     "fast": SearchConfig(name="fast", strip_other=True),
-    #: the default with the decision rules before 2026-10-19 (worst-case cash, 10 % lives tolerance): comparisons
+    #: the default with worst-case cash and the 10 % lives tolerance: comparisons
     "worst_case": SearchConfig(name="worst_case", cash_bound="worst_case", leak_tolerance_lives=""),
     #: the finders' forks on 15 spawn workers, the gate verdicts voted over 5 RNG samples
     "pool": SearchConfig(name="pool", fork_workers=15, rng_samples=5),
     "planner": SearchConfig(name="planner", planner=True, checkpoint_reserve=True),
     #: the verdict cache and the anytime loop on (decision/verdicts.py): a kill and a threat verdict every tick
     "anytime": SearchConfig(name="anytime", verdict_cache=True),
-    #: [train-macro] the thinks-off self-play player (G4 plan §3.7): threat thinks only at the calendar rounds and
+    #: the thinks-off self-play player: threat thinks only at the calendar rounds and
     #: on rush events, small kill / curve budgets, one start offset, no verdict cache, in-process forks
     "selfplay": SearchConfig(name="selfplay", threat_schedule="checkpoints", vuln_forks=12, threat_start_offsets="0",
                              threat_offset_budget=1.0, kill_period_s=6.0, kill_finder_forks=8, kill_curve_forks=2,

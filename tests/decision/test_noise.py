@@ -1,4 +1,4 @@
-"""Observation and belief noise hooks (branch ``train-noise``; G4 plan §3.4, docs/training/NOISE.md).
+"""Observation and belief noise hooks.
 
 * empty specs are byte-equal: no wrapper, no params, no record key; the 2-game harness run (``search:off`` vs
   ``easy``, park, seed 5, rounds 6) reproduces the records of main ``6c7dbdd`` (``versions`` aside: the compute hash
@@ -329,8 +329,8 @@ def _cfg(**kw):
                                 batch=2, workers=0, sprt_stop=False), **kw})
 
 
-#: the records (``versions`` left out) of ``_cfg()`` on main ``6c7dbdd`` before this branch (scratch run on the
-#: unchanged checkout); re-record only with the engine digests (tests/conformance/golden_digests.json)
+#: the records (``versions`` left out) of ``_cfg()`` on main ``6c7dbdd`` before the noise hooks;
+#: re-record only with the engine digests (tests/conformance/golden_digests.json)
 MAIN_RECORDS_SHA = "07d0bded2d285779"
 MAIN_STATE_HASHES = [8552855621535464161, 1121818619077124472]
 
@@ -345,7 +345,7 @@ def test_empty_specs_byte_equal_harness_run(cgd) -> None:
         for ps in j.players:
             assert not {"obs_noise", "obs_noise_seed"} & {k for k, _ in ps.params}
     s = evaluate(_cfg(), cgd)
-    # the rules stamps (branch eval-pro-opponent, 2026-10-31: mode / ruleset / bot_powers) are left out like
+    # the rules stamps (mode / ruleset / bot_powers) are left out like
     # ``versions``: they describe the config, not the game, and the pinned sha predates them
     skip = {"versions", "mode", "ruleset", "bot_powers"}
     recs = [{k: v for k, v in r.items() if k not in skip} for r in s["records"]]

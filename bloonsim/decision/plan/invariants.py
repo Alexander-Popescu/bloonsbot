@@ -1,5 +1,5 @@
-"""The v2 planner's absolute invariants and the enactor's plan tokens (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md
-§5; INTERFACES §2). Outside V: a candidate a rule refuses is never chosen, whatever its value; one log line each.
+"""The v2 planner's absolute invariants and the enactor's plan tokens. Outside V: a candidate a rule refuses is
+never chosen, whatever its value; one log line each.
 
 (a) farms first: no non-farm placement while our farms / farm tier sum (after the candidate's own eco actions) are
     below max(``farm_curve.json rounds[r].farms.p50``, 1) / ``tiers.p50``, unless the hold's REAL-FIELD outcome
@@ -11,7 +11,7 @@
     that keeps the worst branch within the tolerance; 0 when hold holds). The send penalty (``econ.send_penalty``)
     is shown as information only: V already prices it (income_H x P_rem); counting it again refused the robust
     ZOMG at m15 r26 ($9,000 + $14,539 penalty vs $14,264 free).
-(g) sell only when a rush IS on the field (the owner's standing doctrine): a candidate with a SellTower is refused
+(g) sell only when a rush IS on the field: a candidate with a SellTower is refused
     unless a rush of his is on / queued toward our field now (``opponent_branches.his_rush_on_our_field``) or the
     hold's real-field outcome (branch ``none``) dies in a trusted forecast; the ability cycle and an economy move that sells only farms (sell_fund /
     withdraw: a farm sold for a farm tier) are exempt.

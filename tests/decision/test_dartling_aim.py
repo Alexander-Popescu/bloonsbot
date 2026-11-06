@@ -1,12 +1,11 @@
-"""[dec-aim] Who aims the Dartling Gun: the measurement behind cause B of
-``docs/strategy/results/pro_paired_threat_2026-11-01.md`` and the engine's hand-aim stand-in
-(``MatchConfig.hand_aim``, ``engine.weapons.auto_aim_point``).
+"""Who aims the Dartling Gun: an unaimed Dartling leaks sends, and the engine's hand-aim stand-in
+(``MatchConfig.hand_aim``, ``engine.weapons.auto_aim_point``) fixes it.
 
 The board: park, left side, one 0-0 Dartling Gun at the pro book spot (``bloonsim/maps_ai/book_pro.json``
 ``maps.park.left.DartlingGun[0]`` = (174, 14)), no natural waves in round 1, three ``RedGroup1`` sends (8 Reds each,
 24 bloons; the send queue holds no more at once). Counted: the sent bloons that spawned, leaked, popped.
 
-Measured on 2026-11-01 (Python engine), before the stand-in existed:
+Measured on the Python engine without the stand-in:
 
 * (a) nobody aims (the placement default (x + 1, y): the darts fly due right): 14 popped, 10 leaked of 24;
 * (b) one fixed aim at the nearest track vertex: 24 popped, 0 leaked (the last Red gone at tick 719; 667 with the

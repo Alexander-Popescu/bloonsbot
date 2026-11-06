@@ -1,5 +1,4 @@
-"""Verdict flip rate across round seeds and start offsets (docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md G1 (c),
-docs/REVIEW_PLAN_2026-10-19.md item 8; DESIGN.md "Verdict flip rate across seeds and start offsets").
+"""Verdict flip rate across round seeds and start offsets.
 
 A fork is one sample of the engine's randomness: the real game's tower RNG at the fork point is not what the fork
 assumes, so the same question (same board, same plan, same reaction set) can get another verdict. This tool asks each
@@ -47,7 +46,7 @@ most ``tolerance - m`` lives; kill side: a non-kill counts only if the reference
 and the lives a kill would have to survive in excess, ``kill_lives_needed``) with the smallest ``m`` that leaves no
 flip among the plans it keeps.
 
-    python tools/bench_flips.py --seeds 8 --workers 8 --out docs/decision/results/flips_<commit>
+    python tools/bench_flips.py --seeds 8 --workers 8 --out flips_<commit>
 """
 
 from __future__ import annotations
@@ -116,7 +115,7 @@ def perturb_rng(state: Any, seed: int) -> Any:
     """A copy of ``state`` with the engine's randomness re-drawn from ``seed`` and every input identical (module
     docstring "Seed axis"): each tower object's ``rng_state`` (both fields, in (field, id) order), ``MatchState.rng``
     (``RngStreams(seed)``) and the held round seed. The implementation is ``decision.queries.perturb_rng`` (the
-    ``rng_samples`` vote of the queries uses the same knob and the same seeds, branch ``act-queries``)."""
+    ``rng_samples`` vote of the queries uses the same knob and the same seeds)."""
     from bloonsim.decision.queries import perturb_rng as _knob
 
     return _knob(state, seed)
@@ -473,7 +472,7 @@ def markdown(res: dict) -> str:
          + ("`advance_rng` (each tower's `rng_state` advanced N MINSTD steps for seed N; streams unchanged)"
             if res.get("knob") == "advance" else
             "`perturb_rng` (every tower's `rng_state` and the `MatchState.rng` streams re-drawn)")
-         + "; DESIGN.md \"Verdict flip rate across seeds and start offsets\".", "",
+         + ".", "",
          "| side | board | plans | ref verdicts | flip seeds | flip offsets | flip both | lives margin m (seeds / "
          "offsets / both) | kept at m (both) | kill lives needed (both) | ref mismatch | wall s |",
          "|---|---|---|---|---|---|---|---|---|---|---|---|"]

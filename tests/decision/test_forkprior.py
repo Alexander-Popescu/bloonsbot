@@ -19,7 +19,7 @@ for _p in (Path(__file__).resolve().parent, Path(__file__).resolve().parents[2] 
         sys.path.insert(0, str(_p))
 
 ME = 1
-DEFAULT_HASH = "d67d84f9a3677718eea0cbe8299d9dcdb61f5db0be40f42047767eeae0555989"
+DEFAULT_HASH = "a4dba4d0be6a2d4275e085e050090e6123c5013e6e4d65301f9bb416c4f48c8f"
 
 
 def test_default_prior_is_mains():

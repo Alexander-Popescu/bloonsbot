@@ -1,5 +1,4 @@
-"""Verdict cache and the anytime loop of the SearchPlayer (docs/decision/DESIGN.md "Verdict cache and the anytime
-loop", ROADMAP B11): how often the player reads a fresh kill and threat verdict, what the loop costs, and whether the
+"""Verdict cache and the anytime loop of the SearchPlayer: how often the player reads a fresh kill and threat verdict, what the loop costs, and whether the
 cached verdicts are right.
 
 Per decision tick (``VerdictCache.records``): the age of the kill head and of the threat head (ticks since the state
@@ -24,7 +23,7 @@ Scenarios:
 Usage::
 
     python tools/bench_verdicts.py boards match --workers 0 8 --max-round 22 --check-every 20 \
-        --out docs/decision/results/verdict_cache.json
+        --out verdict_cache.json
 """
 
 from __future__ import annotations

@@ -1,5 +1,4 @@
-"""Native ``rushes.Lattice._build`` (branch ``live-cpp-lattice``, ``docs/live/G3_PLAN_2026-10-21.md`` §3.11;
-``bloonsim/cpp/full/fs_lattice.cpp``, ``_cfull.build_plans``).
+"""Native ``rushes.Lattice._build`` (``bloonsim/cpp/full/fs_lattice.cpp``, ``_cfull.build_plans``).
 
 The native build must return what the Python fast path returns (every field, its type, the tags' iteration order,
 the object sharing a pickle sees) and leave the same plan-cache guards (``_max_cost``, ``_incomplete``,

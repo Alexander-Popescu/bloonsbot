@@ -1,4 +1,4 @@
-"""T4 (docs/decision/OVERHAUL_PLAN_2026-11-05.md): the executor cancels a kill order whole when an input slips > 3 s
+"""The executor cancels a kill order whole when an input slips > 3 s
 (``live.actuate.KillBurstGuard``); the player releases the order and the pending kill on the first ``burst
 cancelled`` result and never re-sends that plan in the same round."""
 

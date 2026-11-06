@@ -1,4 +1,4 @@
-"""The v2 planner's value V (bloonsim/decision/plan/value.py; docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §1)."""
+"""The v2 planner's value V (bloonsim/decision/plan/value.py)."""
 
 from __future__ import annotations
 

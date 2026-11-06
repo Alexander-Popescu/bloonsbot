@@ -123,6 +123,6 @@
   "reserve": true,
   "defender": false,
   "reserve_window_s": 20.0,
-  "note": "counter hooks (decision/counters.py, docs/training/COUNTERS.md): seed_fixes = the table's fix of every prepared plan family ahead of the defence candidates; reserve = a hold of the row fix before a calendar round; defender = the table's fixes in the kill finder's defender model (an opponent-model change)"
+  "note": "counter hooks (decision/counters.py): seed_fixes = the table's fix of every prepared plan family ahead of the defence candidates; reserve = a hold of the row fix before a calendar round; defender = the table's fixes in the kill finder's defender model (an opponent-model change)"
  }
 }

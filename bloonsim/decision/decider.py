@@ -1,12 +1,9 @@
-"""One Decider for the evaluation harness and the live loop (branch ``act-live``; docs/ACTION_SPACE_SCOPING_2026-10-19.md
-§4 row ``act-live`` and §5 "Harness and live loop drive one Decider with one log"; docs/decision/DESIGN.md "One Decider
-for harness and live").
+"""One Decider for the evaluation harness and the live loop: both drive one Decider with one log.
 
 :class:`Decider` ``(behaviour, compute, opponent_model, executor, log_sink)`` is the one description of a decision
 player, immutable for a match:
 
-* ``behaviour``: what decides given the verdicts: the :class:`~bloonsim.decision.behaviour.Behaviour` of branch
-  ``act-behaviour`` (DESIGN "Behaviour"). ``None`` resolves to ``behaviour_for(compute)`` (the file named by
+* ``behaviour``: what decides given the verdicts: the :class:`~bloonsim.decision.behaviour.Behaviour`. ``None`` resolves to ``behaviour_for(compute)`` (the file named by
   ``SearchConfig.behaviour`` with the config's alias / ``b:`` overrides), a name or path to that file (``compute``
   then names it too), a ``Behaviour`` is used as is; any other object with a ``hash`` is kept opaque (tests). The
   player is built with it and its ``hash`` is the records' ``behaviour_hash``;
@@ -180,7 +177,7 @@ class Decider:
         ``sample_every``: the log's ids (``declog.DecisionLogger``). The player carries the Decider as ``decider``
         and its hashes as ``log_versions`` (merged into every record's ``versions`` at ``reset``). ``think_runner``:
         the ``thinks.ThinkRunner`` of ``think_mode="deferred"`` (the live loop's ``ThreadRunner``; None = the
-        player's ``InlineRunner`` at ``reset``; branch ``live-async``)."""
+        player's ``InlineRunner`` at ``reset``)."""
         from bloonsim.decision.behaviour import Behaviour
         from bloonsim.decision.player import SearchPlayer
 

@@ -380,8 +380,8 @@ def test_sent_kills_match_the_played_outcome(gd):
 
 @pytest.mark.slow
 def test_timing_forks_and_plans_per_second(gd):
-    """Forks/s and plans/s of the finder on the round-13 and round-22 boards (printed; the budget policy in
-    docs/decision/DESIGN.md "Kill finder" is derived from these numbers)."""
+    """Forks/s and plans/s of the finder on the round-13 and round-22 boards (printed; the kill finder's budget policy
+    is derived from these numbers)."""
     from bloonsim.analysis._core import prepare_fork
     from bloonsim.fast.rollout import Rollout
 

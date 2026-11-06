@@ -29,7 +29,7 @@ def test_unlock_events_come_from_the_catalogue(gd):
     from bloonsim.decision.checkpoints import unlock_events
 
     ev = unlock_events(gd, 0, 24)
-    # the calendar of docs/strategy/02 (pinks 4, regrow 8, leads 10, camo 12, ceramics 15, MOAB 18, BFB 20, ZOMG 22)
+    # the unlock calendar (pinks 4, regrow 8, leads 10, camo 12, ceramics 15, MOAB 18, BFB 20, ZOMG 22)
     assert "unlock:PinkSpaced1" in ev[4] and "regrow" in ev[8] and "unlock:LeadSpaced1" in ev[10]
     assert "camo" in ev[12] and "regrow" not in ev[12]
     assert "unlock:CeramicSpaced1" in ev[15] and "unlock:MOABSpaced1" in ev[18]
@@ -248,12 +248,10 @@ def test_banking_opponent_breaks_the_base_plan_without_the_reserve_and_not_with_
 
     The base plan is ``ScriptedBasePlayer`` on preset ``off``: the base script with its power reflexes, a checkpoint
     need bought at once (the player of the planner's line under evaluation, ``planner.line_player``, with
-    ``checkpoint_reserve``). Until ``dec-inside-out`` (bf0ade2) this test used ``search:off``, which was the same
-    script; since then the decision player has no scripted reflexes and, without the vulnerability finder's reaction
-    policy (preset ``off``: no thinks), no powers at all (DESIGN "The spend decision"), and the boosted all-out kills
-    it on round 14 with or without R(t) (bisected 2026-10-21, branch ``dec-b2-fix``; with the scripted Tower Boost /
-    Red Hot Spikes reflexes added back it survives with R(t)). Measured 2026-10-21: 45 lives left without R(t), 150
-    with it."""
+    ``checkpoint_reserve``). The decision player has no scripted reflexes and, without the vulnerability finder's
+    reaction policy (preset ``off``: no thinks), no powers at all, so the boosted all-out kills it on round 14 with or
+    without R(t); with the scripted Tower Boost / Red Hot Spikes reflexes it survives with R(t). Measured: 45 lives
+    left without R(t), 150 with it."""
     from bloonsim.decision.arena import make_player
     from bloonsim.decision.config import preset
     from bloonsim.decision.player import ScriptedBasePlayer

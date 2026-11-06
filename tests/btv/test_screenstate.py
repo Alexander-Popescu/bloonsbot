@@ -1,5 +1,4 @@
-"""Battles TV screen states, click map and scene index (branch ``btv-screenstate``; design
-``docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`` section 4).
+"""Battles TV screen states, click map and scene index.
 
 Every screenshot here is synthetic: a textured background with the game's own sprites from ``assets_local/``
 alpha-composited at a planted position and scale, plus noise. Nothing captures the screen, clicks or launches the

@@ -11,7 +11,7 @@ Usage (from the worktree root, through tools/venv_run.py):
                     [--score-round R]
 
 --mode / --ruleset: the rules of every game (Arena / Default for the Arena ladder); default the MatchConfig defaults
-(Assault / FreePowerups_BoostsOnly: every summary before 2026-10-31), except a pro game, which plays its record's own.
+(Assault / FreePowerups_BoostsOnly), except a pro game, which plays its record's own.
 Every game record and the summary header carry the rules played.
 --score-round R: every game record gets "scorecard", both seats' state (alive, lives, cash, income, tower value, towers,
 tiers) at the first tick of round R (a game that ended before R: its final state, ended_before true); the summary and
@@ -24,13 +24,13 @@ for a bot that does not rush (attack=0: preset defence_only, or attack=0 in the 
 uses: TowerPower_Boost, BloonPower_Boost, TrackPower_RedHotSpikes); forcing rules (BoostsOnly) give their set.
                     [--obs-noise SPEC] [--obs-noise-opponent SPEC] [--belief-noise SPEC]
 
---obs-noise / --obs-noise-opponent / --belief-noise (training and robustness runs only; docs/training/NOISE.md):
+--obs-noise / --obs-noise-opponent / --belief-noise (robustness runs only):
 observation noise of the bot's / the opponent's Observations (bloonsim/eval/noise.py, stamped in every game
 record's "noise") and belief noise of a search bot's fork clones (bloonsim/decision/noise.py, put into the bot's
 preset as belief_noise=..., so it is in the compute hash). Empty = off.
 
 --visibility: what both players' Observations show (default memory: the live bot's memory feed, the opponent's
-cash / income / send queue exact; hidden = the screen view of the results before 2026-10-19). Stamped in the
+cash / income / send queue exact; hidden = the screen view). Stamped in the
 summary (config.visibility).
 
 --ablate (decision-player bots): every game is played twice on identical draws, by the bot and by the bot with
@@ -120,7 +120,7 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
                                                    "every game is also played with them; SPRT on the pairs")
     ap.add_argument("--visibility", default="memory", choices=("memory", "hidden", "full"),
                     help="what both players see: memory (default, the live bot's memory feed: opponent cash, income "
-                         "and send queue exact), hidden (the screen view of every result before 2026-10-19), full")
+                         "and send queue exact), hidden (the screen view), full")
     ap.add_argument("--behaviour", default=None,
                     help="behaviour file of the bot (decision/behaviours/<name>.json) when the spec has no @")
     ap.add_argument("--log-dir", default=None, help="write every decision player's decision / fork log here")

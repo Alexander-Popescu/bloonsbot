@@ -1,4 +1,4 @@
-"""Fork executor measurements (decision/forkpool.py; DESIGN.md "Fork executor and budgets").
+"""Fork executor measurements (decision/forkpool.py).
 
     python tools/bench_forkpool.py boards [workers,...]   # forks per 0.1 s and per think, transfer cost
     python tools/bench_forkpool.py match  [workers] [max_round] [map]   # SearchPlayer vs meta, pool off vs on

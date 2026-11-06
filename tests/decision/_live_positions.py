@@ -1,4 +1,4 @@
-"""Named real positions of the E10 live matches (decision overhaul T0, ``docs/decision/OVERHAUL_PLAN_2026-11-05.md``).
+"""Named real positions of the E10 live matches.
 
 ``from tests.decision._live_positions import position, POSITIONS``: ``position("m6:t9804")`` is the
 :class:`bloonsim.trace.position.Position` the live bot held at that engine tick (rebuilt from the session's trace,
@@ -27,7 +27,7 @@ SESSION_FILES: dict[str, tuple[str, str]] = {
     "m11": ("e10_match11", "btdb_20261105_111911_mine_Arena_m1.btrace"),
     "m12": ("e10_match12", "btdb_20261105_131921_battle_sands_Arena_m1.btrace"),
     "m13": ("e10_match13_ceramic", "btdb_20261105_132955_swamp_Arena_m1.btrace"),
-    # overhaul v2 replay set (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §6)
+    # planner replay set
     "m14": ("e10_match14_ceramic", "btdb_20261105_145045_battle_sands_Arena_m1.btrace"),
     "m15": ("e10_match15_ceramic", "btdb_20261105_155657_battle_sands_Arena_m1.btrace"),
     "m16": ("e10_match16_ceramic", "btdb_20261105_172851_riverside_Arena_m1.btrace"),
@@ -68,7 +68,7 @@ def _p(session: str, tick: int, note: str) -> tuple[str, NamedPosition]:
     return name, NamedPosition(name, session, tick, note)
 
 
-#: the plan's named positions (§1 findings, §3 tasks)
+#: named positions (name -> session, tick, what the position shows)
 POSITIONS: dict[str, NamedPosition] = dict([
     _p("m6", 1583, "r2 farm sold by the sell_buy gate against BlueSpaced1 x9 (finding a)"),
     _p("m6", 9804, "r9 fork base of the 20xBlack+4xWhite kill order sent t10046 (finding c)"),
@@ -86,14 +86,14 @@ POSITIONS: dict[str, NamedPosition] = dict([
     _p("m10b", 24714, "r21 threat think 'break:1xMOABGroup1|allout:dead -> no fix' (lethal candidate cap)"),
     _p("m10b", 25160, "r22 $4,527, the survival scan forked '0 purchases' of 13 candidates (scan forks)"),
     _p("m10b", 26390,"r23 cash $487, scan wanted Chipper up + new:Cobra $4,425; ~$18,000 non-farm sale (fix 4)"),
-    # the economy planner (docs/decision/ECONOMY_PLANNER_2026-11-05.md §5 (a))
+    # economy positions (farm now / wait for the next tier / hold)
     _p("m11", 4080, "r4 farm 1-0, cash ~$950, threat reserve $600-850: wait 2-0 with the econ hold"),
     _p("m11", 7740, "r7 $812, income 423: wait 2-0 beats eco (the fork keeps the eco from the farm)"),
     _p("m12", 14100, "r13 $2,415, three 2-0 farms: wait 3-0 with an econ hold of $3,200"),
     _p("m13", 13860, "r13 $3,438, three 2-0 farms, no sends on the field: farm 3-0 now"),
     _p("m13", 17700, "r16 $5,015: farm 3-0 now"),
     _p("m13", 26000, "r19 $9,884, one 3-0: the next 3-0 or wait 4-0, never hold"),
-    # the overhaul v2 acceptance list (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §6)
+    # planner acceptance positions
     _p("m14", 24072, "r20 $2,653, 1xBFB $2,500 'robust' taken down by his Buccaneer: not the BFB, the 3-0 farm"),
     _p("m14", 31475, "r23 $1,718, '0 of 103', 3 BFBs crossing: H = T_blimp, a surviving compound else latest death"),
     _p("m15", 36856, "r26 $14,264, 'dead' on natural rounds, 0 lost in truth: hold alive; 1xZOMG above the 4-0 farm"),

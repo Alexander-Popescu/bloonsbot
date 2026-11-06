@@ -1,12 +1,11 @@
-"""Decision and fork logs (``bloonsim/decision/declog.py``, branch ``act-log``; docs/decision/DESIGN.md "Decision and
-fork logs").
+"""Decision and fork logs (``bloonsim/decision/declog.py``).
 
 * schema round trip (records -> dict -> JSON -> records; plain and gzip JSONL writer / reader; version stamps);
 * every key of the player's in-memory ``kill_trace`` / ``vuln_trace`` / ``spend_trace`` records is a field of the
   log's records (``ForkRecord.to_trace`` rebuilds the legacy dicts exactly; the key sets pin the maps);
 * the fixtures of ``tests/decision/fixtures`` (the B3 boards with the bench rush, the ``test_spend`` boards), recorded
   by ``tools/replay_decisions.py --record``, replay byte-equal on 0 fork workers, on 8 fork workers and in a second
-  process (the determinism rule of ACTION_SPACE_SCOPING §2.3);
+  process (decisions are deterministic: independent of worker count and process);
 * logging changes no decision (orders and traces equal with and without a sink) and costs under 2 % of the planted
   match's wall time (measured and printed);
 * the evaluation harness writes ``<log_dir>/<game>.decisions.jsonl`` for every decision player when

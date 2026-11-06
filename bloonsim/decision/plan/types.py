@@ -1,4 +1,4 @@
-"""Shared types of the v2 planner (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md; the orchestrator's INTERFACES)."""
+"""Shared types of the v2 planner."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field

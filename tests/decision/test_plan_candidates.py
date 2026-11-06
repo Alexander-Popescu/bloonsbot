@@ -1,5 +1,4 @@
-"""The v2 planner's candidate generator (``bloonsim/decision/plan/candidates.py``; spec
-docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §3, §6).
+"""The v2 planner's candidate generator (``bloonsim/decision/plan/candidates.py``).
 
 Real positions (git-ignored sessions, skipped when absent): m21 t26570 (r22, 2xBFBGroup1 on our field, the bot's
 event think said "no fix" and 141 lives were lost) must list the farm-funded Dragon's Breath compounds; m19 t8704

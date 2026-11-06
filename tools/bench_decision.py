@@ -1,30 +1,29 @@
-"""Per-decision Python overhead of the SearchPlayer on moving boards (branch ``act-fast``; scoping doc §2.2 / §3;
-DESIGN.md "Per-decision overhead").
+"""Per-decision Python overhead of the SearchPlayer on moving boards.
 
-Each board is played as a short live match from its snapshot: the B3 boards of ``tests/decision/test_vulnfinder.py``
+Each board is played as a short live match from its snapshot: the planted boards of ``tests/decision/test_vulnfinder.py``
 (meta vs meta on Park at round 10, the SearchPlayer defends as player 1 against a ``PlanSender`` playing the board's
 rush, as ``tools/bench_verdicts.py boards`` does) and the Park round-22 board of ``test_killfinder.py`` (the
 SearchPlayer as player 1 against a ``PlanSender`` playing one MOAB-class plan), ``--seconds`` of game time after the
 rush's first spawn, with both players' cash raised to at least ``--cash`` so a kill lattice exists. Every ``act`` is
 classified from the player's own records:
 
-* ``plain``: no query ran (the decision without a think: the §2.2 target is <= 5 / 10 ms p50 / p95 at Park r22);
+* ``plain``: no query ran (the decision without a think: target <= 5 / 10 ms p50 / p95 at Park r22);
 * ``loop``: only the anytime loop's ANYTIME query ran (preset ``anytime``; target: inside 0.1 s p50 on 8 workers);
 * ``think``: a finder think ran (KILL, THREAT, FIX, ...): its *Python overhead* is the act wall minus the time inside
   the forks (in-process: ``forkpool.run_job``; pool: the parent's blocked wait ``PoolStats.wait_s``) minus the
   forkers' construction (``KillFinder.__init__``: the fork set-up, reported on its own); target <= 8 ms.
 
-Per decision the §3 items are timed through wrappers (exclusive of nothing: the sums overlap the categories above):
+Per decision these items are timed through wrappers (exclusive of nothing: the sums overlap the categories above):
 belief states built (``belief.build_belief``), lattice enumerations (``rushes.Lattice.plans`` misses of the per-lattice
 memo, plus ``minimal_plans`` / ``cheap_plans`` / ``siblings``), reaction catalogues built (``reactions.reaction_catalogue``),
 signatures (``_kill_gate_sig``, ``_skip_threat``, ``_kill_signature``, ``_verdict_sigs``), defence candidates, and on
-the pool the transfer per think decision (branch ``live-resident``): ``bases`` (full forker bases shipped,
+the pool the transfer per think decision: ``bases`` (full forker bases shipped,
 ``PoolStats.base_sends``; 0 on the recipe path), ``belief_pickles`` / ``belief_sends`` (root states pickled / shipped)
 and ``recipes`` (forker recipes shipped, ``PoolStats.recipe_sends``). Measurement only: no
-evaluation, no match result is read (docs/AGENT_RULES.md §1). Best of ``--reps`` (the rep with the lowest think
+evaluation, no match result is read. Best of ``--reps`` (the rep with the lowest think
 overhead p50) is reported per board, preset and worker count; the load average is printed before and after.
 
-    python tools/bench_decision.py --workers 0 8 --reps 3 --out docs/decision/results/bench_decision.json
+    python tools/bench_decision.py --workers 0 8 --reps 3 --out bench_decision.json
 """
 
 from __future__ import annotations

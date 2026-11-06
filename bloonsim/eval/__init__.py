@@ -1,4 +1,4 @@
-"""Adversarial evaluation harness (ROADMAP B5).
+"""Adversarial evaluation harness.
 
 The yardstick for the decision layer is best-response opponents (and, later, human replays); scripted mirrors are
 only a smoke test. Modules:

@@ -1,7 +1,7 @@
-"""Lattice coverage (docs/decision/DESIGN.md "Lattice coverage", branch ``dec-powers``; DIAG_BR_2026-10-19 fix 8).
+"""Lattice coverage.
 
-The vulnerability finder's 12-plan lattice is scaled to the opponent's cash, so the cheap boosted single MOAB / BFB
-that killed games 4 and 18 of the diagnosis was never judged. ``opponent_plans(minimal=True)`` (the live player)
+The vulnerability finder's 12-plan lattice is scaled to the opponent's cash, so a cheap boosted single MOAB / BFB
+would never be judged. ``opponent_plans(minimal=True)`` (the live player)
 always adds one send of each MOAB-class bloon (MOAB, BFB, ZOMG: the cheapest plain unlocked variant), with and
 without Bloon Boost, from the round it unlocks, when the cash estimate (plus the payouts in the horizon) pays it,
 whatever ``max_plans`` cuts. Board: the round-10 Park board of ``test_vulnfinder`` with the attacker's round

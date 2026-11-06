@@ -1,4 +1,4 @@
-"""T0 (``docs/decision/OVERHAUL_PLAN_2026-11-05.md``): the named E10 positions rebuild from their traces in < 10 s,
+"""The named live-match positions rebuild from their traces in < 10 s,
 with the boards the live bot logged at that tick, on a plain-match (native) fork base. Skipped when the git-ignored
 sessions are absent."""
 

@@ -1,4 +1,4 @@
-"""A late-started opponent belief (branch ``train-belief-start``, G4_PLAN §3.1, FEATURE_QUEUE §6).
+"""A late-started opponent belief.
 
 A belief whose first Observation comes after the first payout tick with the opponent's cash hidden used to run its
 ledger from tick 0 at the initial income, subtract the whole visible board and clip to ``hi = 0`` (every threat

@@ -1,5 +1,4 @@
-"""The v2 planner's forks: every (candidate, branch) pair of one decision as one batch on the fork pool
-(docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §1-§4; the orchestrator's INTERFACES §2 "forks.py").
+"""The v2 planner's forks: every (candidate, branch) pair of one decision as one batch on the fork pool.
 
 One fork = ``VulnForker.run_plan`` (``bloonsim/decision/vulnfinder.py``; forkpool job kind ``"plan"``): the base
 cloned, our candidate's actions stamped at their ticks, the attacker's sends played with the kill finder's

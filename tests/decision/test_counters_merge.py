@@ -1,4 +1,4 @@
-"""``CounterTable.merge`` (branch ``train-league``; G4 stages-4/5 plan §3.3 replan step 2): two planted tables,
+"""``CounterTable.merge``: two planted tables,
 hand-checked: the newer row wins a shared key when its ``n`` is at least the base row's, else the base row stays;
 keys of one table only are kept; the kept row's alternatives gain the other row's fix (deduplicated, cut to 3);
 ``keep`` / ``replace`` policies; the merged dict loads back and writes deterministically."""

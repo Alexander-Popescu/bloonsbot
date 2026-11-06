@@ -1,5 +1,5 @@
 """Adversarial evaluation harness: randomised, stratified matches on the strict C++ pool, Elo with confidence
-intervals, SPRT stopping and exploitability summaries.  [ROADMAP B5]
+intervals, SPRT stopping and exploitability summaries.
 
 ``evaluate(EvalConfig(bot="search", opponent="br"))`` plays the evaluated bot against an opponent kind in
 batches of complete map x side blocks on :func:`bloonsim.match.pool.run_matches` (C++ engine, a Python tick fails
@@ -54,8 +54,7 @@ Player specs (bot and opponent, :func:`parse_spec`)
   plane's phase, ``players/pro.py`` rule (i); 0: at the recorded ticks). Every game record carries ``pro_match_id``, ``pro_slot``,
   ``pro_name``, ``pro_rank``, ``pro_side`` and the player's counters (``pro_stats``); the summary's ``pro`` block and
   its markdown line count the distinct records used;
-* ``proline[:<match_id>/<slot>][,k=v...]`` -- the reacting pro (``docs/decision/PRO_OPPONENT_REACTING_2026-10-31.md``):
-  the record is drawn exactly as for ``pro`` (:func:`pro_game`: the seeded candidate of the map and side, the side
+* ``proline[:<match_id>/<slot>][,k=v...]`` -- the reacting pro: the record is drawn exactly as for ``pro`` (:func:`pro_game`: the seeded candidate of the map and side, the side
   swap, the record's rules, loadout and powers; option ``powers=0``: none), and the opponent is the decision player
   ``search:defence_only,line=pro_full:<match_id>/<slot>`` (option ``preset=<name>`` replaces ``defence_only``): the
   slot's full recorded line (``decision.prolines.full_line``: every place / upgrade / sell / target step at its
@@ -207,7 +206,7 @@ class EvalConfig:
     record_actions: bool = False
     #: observation noise (``bloonsim.eval.noise.ObsNoiseSpec``, e.g. ``"cash_lag:0-4,cash_sigma:0.05,tower_lag:0-30"``)
     #: of the evaluated bot's Observations, and of the opponent's: seeded per (match seed, side), stamped in the game
-    #: record's ``noise``; "" = off (byte-equal). Training and robustness runs only (docs/training/NOISE.md)
+    #: record's ``noise``; "" = off (byte-equal). Robustness runs only
     obs_noise: str = ""
     obs_noise_opponent: str = ""
     #: the real-match dataset of ``pro`` opponents (``matches.jsonl`` + ``inputs/``); None = the default dataset

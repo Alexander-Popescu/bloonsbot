@@ -1,5 +1,4 @@
-"""Decision and fork logs (branch ``act-log``; docs/ACTION_SPACE_SCOPING_2026-10-19.md §2.5, docs/decision/DESIGN.md
-"Decision and fork logs"): every decision and every fork of the decision player as versioned JSONL training data.
+"""Decision and fork logs: every decision and every fork of the decision player as versioned JSONL training data.
 
 Three record kinds, one JSONL file per game per player (gzip when the path ends in ``.gz``):
 
@@ -12,24 +11,23 @@ Three record kinds, one JSONL file per game per player (gzip when the path ends 
   ``answer`` / ``order`` / ``context``. Every key of the player's in-memory ``kill_trace`` / ``vuln_trace`` records
   maps to one field (:data:`KILL_MAP`, :data:`VULN_MAP`); :meth:`ForkRecord.to_trace` rebuilds the legacy dict
   exactly. ``question.rng_sample`` / ``question.rng_knob`` carry the RNG perturbation of the fork (0 / "reference"
-  until the ``rng_samples`` ``Query`` parameter of DESIGN "Verdict flip rate" lands), so a vote can be logged;
+  for the reference fork; ``rng_samples`` > 1 redraws), so a vote can be logged;
 * :class:`PositionRecord` (the batch forker's input and the replay tool's position description).
 
 The file starts with a ``header`` record (schema, versions, match ids, position) and ends with a ``summary`` record
-(the complete rush-event records, the spend / kill-gate statistics). [live-log-gaps] A player with a nonzero
+(the complete rush-event records, the spend / kill-gate statistics). A player with a nonzero
 ``ScriptedPlayer.spot_margin`` (the live bot's scored-spot margin, ``players.scripted.SPOT_MARGIN_PX``) adds
 ``spot_margin`` to the header; a margin of 0 (every harness player) writes no such key, so those logs are unchanged.
 :func:`spot_margin_of` reads it back (0.0 when absent) for a replay that must build the player the live run had.
 
-**Determinism rule (§2.3).** A record depends on (Observation, belief, behaviour hash, ComputeConfig, seed) only.
+**Determinism rule.** A record depends on (Observation, belief, behaviour hash, ComputeConfig, seed) only.
 Wall times and worker ids are *volatile* fields (:data:`VOLATILE`): :func:`strip_volatile` nulls them, and the
 fixtures under ``tests/decision/fixtures`` are written with ``volatile=False`` (also without per-record ``versions``,
 whose ``code_commit`` / ``engine`` move with every commit and build). :func:`diff_records` compares two logs field by
 field outside those; the same planted position on 0 and 8 fork workers and in two processes gives equal records.
 
 **Version stamps** (:func:`versions`): ``behaviour_hash`` = hash of the ``SearchConfig`` behaviour fields
-(:data:`BEHAVIOUR_FIELDS`) plus the policy blocks of ``decision/bounds.json`` (:data:`POLICY_BLOCKS`): a placeholder
-until ``act-behaviour`` hashes the behaviour file; ``compute_hash`` = hash of the whole ``SearchConfig``;
+(:data:`BEHAVIOUR_FIELDS`) plus the policy blocks of ``decision/bounds.json`` (:data:`POLICY_BLOCKS`); ``compute_hash`` = hash of the whole ``SearchConfig``;
 ``opponent_model_hash`` = hash of the cash-model presets + fit of ``bounds.json`` and the opponent priors;
 ``engine`` = ``bloonsim.fast.build_info()`` + the ``semantics-v1`` commit; ``code_commit`` = ``HEAD``.
 
@@ -38,7 +36,7 @@ The player side is :class:`DecisionLogger` (``SearchPlayer.log``): the player's 
 (:class:`FileSink`, :class:`MemorySink`) receives the cleaned dict of every record. The decision's ``candidates`` /
 ``choices`` come from the arbiter's rows (``SearchPlayer._record_decision`` keeps the latest decision's row in
 ``_arb_rec``, uncapped) and its ``options`` from the player's option rows (``_option_pending``, drained per record):
-the log reads what the spend decision produced, it derives nothing from state transitions (branch ``act-candidates``).
+the log reads what the spend decision produced, it derives nothing from state transitions.
 """
 
 from __future__ import annotations
@@ -374,7 +372,7 @@ class DecisionRecord:
     spend: dict[str, Any] | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
     orders: list[str] = field(default_factory=list)
-    #: ``think_mode="deferred"`` only (branch ``live-async``): the query ids of the thinks this act launched (their
+    #: ``think_mode="deferred"`` only: the query ids of the thinks this act launched (their
     #: ``thinks`` entries are in the record of the act that finishes them); None (and absent from the dict) inline
     thinks_launched: list[str] | None = None
     #: [train-macro] the margin arbiter's boundary decision (G4 plan §4.4: mode, policy, boundary, options, choice,

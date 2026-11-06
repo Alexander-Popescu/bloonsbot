@@ -1,10 +1,6 @@
 {
   "_doc": [
-    "Bank user (decision belief tests, docs/decision/DESIGN.md 'Belief and checkpoints'): the meta opening",
-    "(Chipper/Wizard defence behind send eco), eco stops at round 11, then a Banana Farm goes to Monkey Bank (0/3)",
-    "and later Banana Investments (0/4); the bank is withdrawn every few rounds and the cash goes into chippers and",
-    "a round-20 MOAB push. Its cash is what an opponent bank looks like to the belief: deposits, interest and",
-    "withdrawals are invisible."
+    "Bank user opponent script for the decision belief tests: the meta opening, then a Monkey Bank withdrawn every few rounds (deposits, interest and withdrawals are invisible to the belief)."
   ],
   "name": "bank_farmer",
   "description": "Meta opening, then a Monkey Bank withdrawn every few rounds; MOAB push on 20.",

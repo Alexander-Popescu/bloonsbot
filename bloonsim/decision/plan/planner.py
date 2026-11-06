@@ -1,6 +1,4 @@
-"""The v2 planner: one decision = candidates -> his branches -> forks on the engine -> V -> invariants -> choice
-(docs/decision/OVERHAUL_V2_2026-11-05.md §2; docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §1-§5; the orchestrator's
-INTERFACES §2 "planner.py").
+"""The v2 planner: one decision = candidates -> his branches -> forks on the engine -> V -> invariants -> choice.
 
 Flow of :func:`decide`: the static horizon H (``plan.horizon``; the forks extend to T_clear themselves); the hold
 candidate forked first under its branches (``hold_fails``: a plausible branch dies or the worst loses more than the

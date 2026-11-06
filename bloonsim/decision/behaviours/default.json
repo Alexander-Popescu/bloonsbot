@@ -1,17 +1,17 @@
 {
  "version": 1,
  "name": "default",
- "doc": "The decision player's behaviour as of main b032ee7 (docs/ACTION_SPACE_SCOPING_2026-10-19.md section 2.1, branch act-behaviour): every parameter that decides what to do given the verdicts. Loaded by decision/behaviour.py into Behaviour.params (nested blocks flattened to dotted keys: 'plan_prior.speed_w'); the SearchConfig fields of the same names are pass-through aliases (behaviour.ALIASES). A weights file default.npz next to this one would hold numpy score functions per hook (none here: the cheap priors). Keys named doc / note are not part of the hash.",
+ "doc": "The default behaviour (champion 0): every parameter that decides what to do given the verdicts, loaded by decision/behaviour.py into Behaviour.params (nested blocks as dotted keys, SearchConfig aliases in behaviour.ALIASES; keys named doc / note are not part of the hash).",
  "plan": {
   "budget_forks": 320,
   "horizon_ticks": 593,
   "enact_ticks": 48,
   "decision_period_ticks": 60,
-  "note": "the v2 planner (decision/plan/planner.py; docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §2 / §3): budget_forks = the spec §3 fork budget per decision (64 candidates x up to 5 branches); horizon_ticks = plan_timing.json horizon_ticks (the pro p50 gap between decision episodes, 285 pro replay matches); enact_ticks = the spec §3 first-step window (later steps at k x enact_ticks); decision_period_ticks = plan_timing.json decision_period_ticks (the re-plan period)"
+  "note": "the v2 planner (decision/plan/planner.py): budget_forks = the fork budget per decision (64 candidates x up to 5 branches); horizon_ticks = plan_timing.json horizon_ticks (the pro p50 gap between decision episodes, 285 pro replay matches); enact_ticks = the first-step window (later steps at k x enact_ticks); decision_period_ticks = plan_timing.json decision_period_ticks (the re-plan period)"
  },
  "arbiter": {
   "kind": "priority",
-  "note": "decision/actions.py ARBITERS: 'priority' = today's seven rungs (DESIGN 'The spend decision')"
+  "note": "decision/actions.py ARBITERS: 'priority' = the seven spend rungs in priority order"
  },
  "spend": {
   "kill_save_payouts": 2,
@@ -31,7 +31,7 @@
   "counter_rush_race_margin_ticks": 60,
   "early_defence_round": 15,
   "kill_defender_delay_q": 0.1,
-  "note": "SearchConfig aliases (spend arbitration, early defence, counter-rush; config.py docstring 'behaviour'). early_defence_round / counter_rush_race_margin_ticks were bounds.json spend_policy before this branch"
+  "note": "SearchConfig aliases (spend arbitration, early defence, counter-rush; config.py docstring 'behaviour')"
  },
  "react": {
   "gate_frac": 0.5,
@@ -47,7 +47,7 @@
  "leak_tolerance": {
   "lives": "0:35,10:15,13:5,22:0",
   "max": 1000,
-  "note": "lives a rush may take at a round (\"from_round:lives,...\", SearchConfig.leak_tolerance_lives alias; the last entry with from_round <= round applies; never lives - 1); natural leaks of the no-rush baseline on top. Hard cap outside the learnable domain (scoping 2.4): the tolerance from round 22 must be 0 (load_behaviour refuses otherwise). Was bounds.json leak_tolerance"
+  "note": "lives a rush may take at a round (\"from_round:lives,...\", SearchConfig.leak_tolerance_lives alias; the last entry with from_round <= round applies; never lives - 1); natural leaks of the no-rush baseline on top. Hard cap: the tolerance from round 22 must be 0 (load_behaviour refuses otherwise)"
  },
  "power_policy": {
   "power_gate": true,
@@ -58,11 +58,11 @@
   "power_reserve_uses": 2,
   "eco_forks": true,
   "eco_window_s": 12.0,
-  "note": "OUR power policy (DESIGN 'Power scarcity'; reactions.power_policy -> ReactionConfig via from_script(live_policy=True)). power_gate: an armed set's power reactions fire only on the judged rush. power_scarcity_price: added to a power reaction's preference price, so a set without a power use is armed whenever one holds. power_reserve_*: before that round the last power_reserve_uses uses of each power are offered only against a plan that kills us without reactions. eco_forks / eco_window_s: every vulnerability fork replays the opponent's eco stream seen in the last eco_window_s. Was bounds.json power_policy"
+  "note": "OUR power policy (reactions.power_policy -> ReactionConfig via from_script(live_policy=True)). power_gate: an armed set's power reactions fire only on the judged rush. power_scarcity_price: added to a power reaction's preference price, so a set without a power use is armed whenever one holds. power_reserve_*: before that round the last power_reserve_uses uses of each power are offered only against a plan that kills us without reactions. eco_forks / eco_window_s: every vulnerability fork replays the opponent's eco stream seen in the last eco_window_s"
  },
  "lattice_policy": {
   "cheap_kills": 4,
-  "note": "the live threat lattice always adds the cheap_kills cheapest single-class plans (rushes.Lattice.cheap_plans) whatever the cash scaling; ordering / coverage only, the lattice stays complete. Was bounds.json lattice_policy"
+  "note": "the live threat lattice always adds the cheap_kills cheapest single-class plans (rushes.Lattice.cheap_plans) whatever the cash scaling; ordering / coverage only, the lattice stays complete"
  },
  "plan_prior": {
   "speed_w": 0.25,
@@ -114,10 +114,10 @@
   "book": "book",
   "targeting": false,
   "kind": "first",
-  "note": "spot_rank hook (scripted._choose_spot): 'book' = maps_ai/book.json spots (the k-th place step of a type takes its k-th book spot), 'simscore' = maps_ai/book_sim.json (the simulated-damage picks of the first line steps on the competitive maps, FEATURE_QUEUE 5); targeting: with simscore picks, set the pick's targeting mode once the tower stands; kind 'first' = the first legal candidate in today's order (explicit position, book spot, SpotPlanner)"
+  "note": "spot_rank hook (scripted._choose_spot): 'book' = maps_ai/book.json spots (the k-th place step of a type takes its k-th book spot), 'simscore' = maps_ai/book_sim.json (the simulated-damage picks of the first line steps on the competitive maps); targeting: with simscore picks, set the pick's targeting mode once the tower stands; kind 'first' = the first legal candidate in today's order (explicit position, book spot, SpotPlanner)"
  },
  "line_proposal": {
   "ops": "reserve,reserve,eco_start,eco_toggle,timing,timing,cash,slot",
-  "note": "offline only: planner.mutate's op distribution (OPS_SMALL); declared here, the planner search is not wired to it on this branch"
+  "note": "offline only: planner.mutate's op distribution (OPS_SMALL); declared here, the planner search is not wired to it"
  }
 }

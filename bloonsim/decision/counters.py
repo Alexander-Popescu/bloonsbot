@@ -1,5 +1,4 @@
-"""The searched counter table (G4 stage 2; ``docs/training/G4_PLAN_2026-10-21.md`` §3.6, §4.7;
-``docs/training/COUNTERS.md``): per (our board family, round bucket, the breaking rush's plan family) the cheapest
+"""The searched counter table: per (our board family, round bucket, the breaking rush's plan family) the cheapest
 defence purchase that held it in every labelled position of the cell, found offline by fix forks
 (:class:`bloonsim.match.forks.FixSpec`) and read in play by three behaviour hooks (seeded fix order, a reserve before
 a calendar round, the kill finder's defender model). Everything here is a pure function of a state, an observation
@@ -26,8 +25,8 @@ by tower id, so one label means the same purchase on every board of a family and
 actions on any board: ``up:<type>:<p1><p2>.<path>`` (one tier on ``path`` of the first tower of that type at those
 tiers), ``up2:...`` (two tiers), ``new:<type>``, ``sell_up``.
 
-**Table** (:class:`CounterTable`; file ``decision/counters/<name>.json.gz``, schema §4.7 plus a ``flagged`` row field
-and a ``built.plan_families`` list): built by :func:`build_table` from fix-fork labels, read by exact keys only
+**Table** (:class:`CounterTable`; file ``decision/counters/<name>.json.gz``; rows carry a ``flagged`` field, ``built``
+a ``plan_families`` list): built by :func:`build_table` from fix-fork labels, read by exact keys only
 (:meth:`CounterTable.lookup`: an unseen family returns None and the live fix search runs as before, never the nearest
 row). ``hash`` = sha16 of the file bytes.
 """
@@ -738,7 +737,7 @@ def plan_family_has(pf: str, prop: str) -> bool:
 
 
 def check_human(table: CounterTable, human: Mapping[str, Any], gd: "GameData | None" = None) -> list[dict[str, Any]]:
-    """Each hand-transcribed counter (``docs/training/counters_human.json``) against the table: ``present`` (a row
+    """Each hand-transcribed counter against the table: ``present`` (a row
     of a matching plan family whose fix or alternative leaves that tower at those tiers or more; with the
     cheapest such price), ``engine_gap`` (the tower is not in the native engine set, or its tier sequence does not
     compile), ``lattice_gap`` (no labelled position forked a plan family of that property: ``built.plan_families``)

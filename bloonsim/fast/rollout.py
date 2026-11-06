@@ -25,7 +25,7 @@ also ``bloonsim.fast.FALLBACK_TICKS`` by kind, process-wide). ``require_native=T
 ``BLOONSIM_REQUIRE_NATIVE``) raises :class:`~bloonsim.fast.NativeRequired` instead of running such a tick (the state
 is left exported and consistent at the tick that would have run on Python).
 
-[C10-1] Shadow attacker field (``docs/simulator/C10_PLAN_2026-10-21.md`` §2.1, ``PERFORMANCE.md`` §10.17): a fork
+Shadow attacker field (``PERFORMANCE.md`` §10.17): a fork
 that reads only the defender's field need not step the attacker's. The no-rush baseline of a base records a
 reference, every other fork of the same base may then run with the attacker's field frozen::
 

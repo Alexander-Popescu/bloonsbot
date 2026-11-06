@@ -1,6 +1,6 @@
-"""D9 human positions (``bloonsim/trace/humanpos.py``; ROADMAP D9, ALPHAGO §3 stage 6) on a planted headless match
+"""Human positions (``bloonsim/trace/humanpos.py``) on a planted headless match
 whose rushes and outcomes are known (``tests/decision/_d9_planted.py``: a held red rush, a natural leak, a blue rush
-the defender dies after), exported with ``trace.sim_export`` and read back through the D5 pipeline.
+the defender dies after), exported with ``trace.sim_export`` and read back through the trace pipeline.
 
 * the builder finds both planted rushes (sends as scripted) and the leak, with the outcome the exported match had;
 * the replay's states equal a direct run of the match at the position ticks, and every position is reproducible;
@@ -282,29 +282,6 @@ def test_judgement_and_report(build, labels, tmp_path):
     pos, streams = read_records(p)
     assert streams is None and [q.kind for q in pos] == ["human"] * 3 and [q.tick for q in pos] == [1900, 3730, 4400]
     assert H.agreement_report(lines, recs)["agreement"] == rep["agreement"]
-
-
-def test_committed_report_is_the_stored_test_set_judged():
-    """The committed agreement report (``docs/decision/results/d9_agreement.json``) is what the stored positions and
-    fork records give (no trace needed): every labelled position has its records, the counts and the disagreements
-    are the report's."""
-    from pathlib import Path
-
-    from bloonsim.decision.declog import read_log
-
-    paths = [Path(H.FIXTURE), Path(H.FORKS_FIXTURE), Path(H.REPORT_JSON)]
-    if not all(p.exists() for p in paths):
-        pytest.skip("the D9 test set is not built (tools/d9_positions.py run)")
-    header, lines = H.read_positions(paths[0])
-    forks = [r for r in read_log(paths[1]) if r.get("type") == "fork"]
-    assert header["schema"] == H.SCHEMA and header["builder_version"] == H.BUILDER_VERSION
-    labelled = {H.position_id_of(x) for x in lines if x["human"]["reproducible"] and not x["human"]["native"]}
-    assert {r["ids"]["position_id"] for r in forks} == labelled
-    rep = H.agreement_report(lines, forks)
-    committed = json.loads(paths[2].read_text(encoding="utf-8"))
-    assert rep["agreement"] == committed["agreement"]
-    assert rep["disagreements"] == committed["disagreements"]
-    assert rep["reaction_delay"] == committed["reaction_delay"]
 
 
 def test_events_without_replay_match_the_built_ones(planted, build):

@@ -1,4 +1,4 @@
-"""T1 (``docs/decision/OVERHAUL_PLAN_2026-11-05.md``): the kill truth harness ``tools/kill_truth.py``. The E10 match-6
+"""The kill truth harness ``tools/kill_truth.py``. The live match-6
 r9 kill order (``20xBlackSpaced1+4xWhiteSpaced1|human|boost:first``, gate fork kill@9804) is a kill on the frozen
 board and held with 0 lives once his recorded inputs are replayed, Bloonchipper 2-2 -> 2-3 the saving purchase.
 The session test is skipped when the git-ignored session is absent."""

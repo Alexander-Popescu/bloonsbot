@@ -1,4 +1,4 @@
-"""T3 lattice width (``docs/decision/OVERHAUL_PLAN_2026-11-05.md``): the wide kill lattice carries the regrow zebra /
+"""Lattice width: the wide kill lattice carries the regrow zebra /
 rainbow / ceramic, camo lead and MOAB + regrow families whatever the Pareto front's reduction keeps; the wide kill
 think forks them big-first, with the near-kill variants unconditional, and logs every forked plan's per-reaction
 verdicts. Real positions skip when the git-ignored sessions are absent."""

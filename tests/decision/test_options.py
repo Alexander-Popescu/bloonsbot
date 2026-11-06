@@ -1,4 +1,4 @@
-"""Margin options (branch ``train-macro``; G4 plan §3.7): the option rows, the mask on planted cash levels, the
+"""Margin options: the option rows, the mask on planted cash levels, the
 payout clock, the priority policy; the arbiter split and the margin arbiter digest-equal on the headless matches;
 the GATE refusal on a planted unsafe build; the ``selfplay`` preset's thinks; the feature vectors."""
 

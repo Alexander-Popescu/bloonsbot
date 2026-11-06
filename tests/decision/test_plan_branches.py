@@ -1,5 +1,4 @@
-"""The v2 planner's opponent branches (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §4;
-bloonsim/decision/plan/opponent_branches.py): the weights, the takedown / observed / pro / joint / rush conditions and
+"""The v2 planner's opponent branches (bloonsim/decision/plan/opponent_branches.py): the weights, the takedown / observed / pro / joint / rush conditions and
 his cash with his banks excluded. Synthetic contexts (no forks, no lattice: the rush plan is stubbed) plus one real
 position (m14 t24072, skipped when the git-ignored session is absent)."""
 

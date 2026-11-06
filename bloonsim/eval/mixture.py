@@ -1,5 +1,4 @@
-"""The weighted opponent mixture, the pool history and the duplicate test by played games (G4 stage 4;
-``docs/training/G4_STAGES45_PLAN_2026-10-23.md`` §3.2, §4.2, §4.3; ``docs/training/MIXTURE.md``; CLI
+"""The weighted opponent mixture, the pool history and the duplicate test by played games (CLI
 ``tools/mixture.py``).
 
 * :class:`Mixture` / :func:`load_mixture` / :func:`save_mixture`: the file ``bloonsim/eval/mixtures/<name>.json``

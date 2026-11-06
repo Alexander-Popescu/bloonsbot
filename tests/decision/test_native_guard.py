@@ -1,5 +1,4 @@
-"""Refused native specs (branch ``dec-native-guard``; docs/simulator/NATIVE_GAPS_2026-10-22.md §5 / §6a, DESIGN.md
-"Refused native specs").
+"""Refused native specs (docs/simulator/NATIVE_GAPS_2026-10-22.md §5 / §6a).
 
 The fork pool runs only the C++ engine, which refused two tower families: Heli Pilot x/4 (its Support Chinook
 aircraft, native since ``sim-heli-chinook``) and Cobra 2/x, x/2 (native since ``sim-cobra``). No loadout tier is refused

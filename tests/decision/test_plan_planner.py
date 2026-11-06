@@ -1,5 +1,4 @@
-"""The v2 planner core (``bloonsim/decision/plan/forks.py`` / ``planner.py``; docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md
-§1-§5): the ``"plan"`` fork recipe (``VulnForker.run_plan``, forkpool job kind ``"plan"``) on a synthetic Park position,
+"""The v2 planner core (``bloonsim/decision/plan/forks.py`` / ``planner.py``): the ``"plan"`` fork recipe (``VulnForker.run_plan``, forkpool job kind ``"plan"``) on a synthetic Park position,
 its determinism through the process pool, ``decide()`` on that position in-process with a tiny budget, and the
 named live position m19:t8704 (skipped without the git-ignored session)."""
 

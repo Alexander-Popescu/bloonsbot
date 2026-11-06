@@ -1,5 +1,4 @@
-"""The board analysis table of docs/backlog/FEATURE_QUEUE.md §3, rendered from a decision log (branch ``act-eval``;
-``bloonsim/decision/declog.py``: a harness log of ``--log-dir`` or a live log of ``run_trace --decision-log``).
+"""The board analysis table, rendered from a decision log (``bloonsim/decision/declog.py``: a harness log of ``--log-dir`` or a live log of ``run_trace --decision-log``).
 
     python tools/analysis_table.py LOG [--format md|text|json] [--from-tick T] [--to-tick T] [--last N]
                                        [--every K] [--width W] [--out FILE]

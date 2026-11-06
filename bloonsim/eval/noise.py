@@ -1,5 +1,4 @@
-"""Observation noise: what a harness player perceives (branch ``train-noise``; G4 plan §3.4,
-``docs/training/NOISE.md``).
+"""Observation noise: what a harness player perceives.
 
 :class:`NoisyPlayer` wraps a player (inside the :class:`~bloonsim.eval.players.Recorder`; ``eval.players.player``
 param ``obs_noise``) and hands it an edited copy of every Observation (``dataclasses.replace``; the match and the

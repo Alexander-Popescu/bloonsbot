@@ -818,7 +818,7 @@ def main(argv: list[str] | None = None) -> int:
                                                     "a behaviour parameter)")
     ap.add_argument("--behaviour", default=None, help="behaviour file of the bot (decision/behaviours/<name>.json)")
     ap.add_argument("--visibility", default="memory", choices=("memory", "hidden", "full"),
-                    help="both players' view (default memory, the live feed; hidden = the runs before 2026-10-19)")
+                    help="both players' view (default memory, the live feed; hidden = the screen view)")
     ap.add_argument("--maps", default="park,the_rift,offside,shipwreck,hydro_dam")
     ap.add_argument("--max-minutes", type=float, default=40.0)
     ap.add_argument("--from-round", type=int, default=15)

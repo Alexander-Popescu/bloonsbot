@@ -1,4 +1,4 @@
-"""The v2 planner's value V (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §1; INTERFACES §2 "value.py").
+"""The v2 planner's value V.
 
 A candidate c is forked to the horizon H under his branches b; each branch's end state is read on both sides
 (:func:`features_at`). With L_b / L'_b our / his lives, E_b / E'_b the forward economies (:func:`economy`), P / P'
@@ -12,9 +12,9 @@ EV_w = the weighted mean over EVERY branch with weight > 0, the ``rush`` branch 
 probability of the round; it is not plausible, so it never enters the survival bound); EV = the weighted mean over
 the table branches with weight > 0, ``rush`` excluded. L_worst / lives_lost_worst and the survival bound run over
 the plausible branches. The betas are the pro fit of
-``bloonsim/decision/value_fit.json`` (``tools/fit_value.py``; spec §1.1 row 3): no coefficient is written here.
+``bloonsim/decision/value_fit.json`` (``tools/fit_value.py``): no coefficient is written here.
 Cash enters only through E at the forward-economy rate (beta_E), never with the fit's negative cash coefficient
-(spec §1.1 (iii): unspent cash at a round start is a confound of the dataset; a fork's cash at H is an asset).
+(unspent cash at a round start is a confound of the dataset; a fork's cash at H is an asset).
 """
 
 from __future__ import annotations

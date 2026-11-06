@@ -1,12 +1,12 @@
-"""Reproduction (docs/decision/DIAG_BR_2026-10-19.md fix 4), inverted by the defender model (branch ``dec-robust``,
-DESIGN.md "Defender model"): a "robust kill" of the kill finder that the real defender holds is no longer robust.
+"""Reproduction, inverted by the defender model: a "robust kill" of the kill finder that the real defender holds is
+no longer robust.
 
 The diagnosis (code of ``afd7465``) found it in game 3 of ``tools/evaluate.py --bot search --opponent br --seed 1``
 (the_rift, the bot on side 1): at tick 19075 ``1xZebraSpaced1+1xMOABSpaced1|allout|boost:first`` was a robust kill
 that one upgrade br really bought (tower 2 path 0, $3399 in hand) held completely; the fork's defender spent its cash
 only on the cheapest tiers. That exact state is gone on the current code (the dec-fixes income reaction and the
 frozen-defender cap changed the bot's earlier decisions; the same plan forked at 19075 is held without reactions),
-so the test replays the same game with the defender model **off** (the rules before ``dec-robust``:
+so the test replays the same game with the defender model **off** (the rules without the defender model:
 ``kill_defender_places=0, kill_defender_forks=0, kill_defender_delay_q=-1``, one start tick for threats) and takes
 the bot's first robust kill think: there the model before calls the kill robust, the bot sends it and br loses no life
 within 60 s; the defender model (income with the dearest upgrades and placements chosen by lookahead, the p10

@@ -1,4 +1,4 @@
-"""[overhaul v2 B2] The swap: ``SearchPlayer._spend`` is the v2 planner (docs/decision/OVERHAUL_V2_2026-11-05.md).
+"""The swap: ``SearchPlayer._spend`` is the v2 planner.
 
 (i) a SearchPlayer on park against the meta opponent to round 4 (decision period 6, a small fork budget so the test
 stays under 60 s): the farm goes out at round 1 before any non-farm placement, every issued PlaceTower /

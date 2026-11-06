@@ -1,7 +1,7 @@
-"""[dec-powers-2] The survival scan's power reserve and the eco policy's Eco Boost, from the pro table
+"""The survival scan's power reserve and the eco policy's Eco Boost, from the pro table
 (``bloonsim/decision/power_use.json``, ``python -m bloonsim.decision.power_use build``: 285 pro matches).
 
-The E10 match-4 dry-chain replay with ``scan.powers`` (branch dec-powers) spent all three Monkey Glue uses in rounds
+The E10 match-4 dry-chain replay with ``scan.powers`` and no reserve spent all three Monkey Glue uses in rounds
 1-3 (t1461, t2223, t3009) and never fired its Eco Boost. The positions are the match-4 trace's own states (the
 importer's fork base); the round-18 rush is planted (10 x ZebraSpaced1 queued onto our side at t18686, the tick of
 the real match's second Glue).

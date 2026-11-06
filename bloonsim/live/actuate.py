@@ -1,17 +1,16 @@
 """Input on the memory feed: the offline guard, memory-exact verification, the toggle tracker, the screen actuator.  [IO]
 
-docs/live/G3_PLAN_2026-10-21.md §3.9 (branch ``live-inputs``) is the design; docs/io/LIVE_CALIBRATION.md §7b the user's
-steps. ``bloonsim.live.run`` is the only module that builds an armed input backend, and only after
+docs/io/LIVE_CALIBRATION.md §7b has the user's steps. ``bloonsim.live.run`` is the only module that builds an armed input backend, and only after
 :meth:`OfflineGuard.check` passed; nothing here posts an event by itself.
 
 * :class:`OfflineGuard`: ``check(header, setups, ...) -> GuardResult``. A match is accepted only when the trace header
   says ``match.live_online`` false and ``match.spectating`` false, the ``match`` record (when given) agrees
   (``spectating`` 0, ``local_slot`` 0 / 1, not ``online_flag`` without ``skip_connection``) and every setup record's
-  ``game_mode_name`` is in ``allow_modes`` (default Training). ``allow_private`` (E5 option b, §7 Q2) additionally
+  ``game_mode_name`` is in ``allow_modes`` (default Training). ``allow_private`` additionally
   accepts a live online match whose recorder note says ``live online private match`` and whose setups carry
   ``Modes/Private.mode``; never anything else. ``Modes/Private.mode`` alone is not a refusal: the offline Training
   practice lobby carries it too (``btdb_20261017_163257_park_Training``; ``trace.setup``: a lobby-only rule).
-  ``allow_online`` (``live.run --online``, ROADMAP E10; ``docs/live/ACCOUNT_SAFETY_2026-11-01.md`` §4.7 item 2)
+  ``allow_online`` (``live.run --online``; ``docs/live/ACCOUNT_SAFETY_2026-11-01.md`` §4.7 item 2)
   accepts a live online **Arena** match only when the dylib's mode file (:data:`DEFAULT_MODE_FILE`) says
   ``matchmaking`` and the typed line :data:`ONLINE_CONFIRM` was given; any other online match is refused as before.
 * :class:`MemoryActionPlanner`: ``screen.actuator.ActionPlanner``'s click steps with every ``verify`` replaced by a
@@ -301,7 +300,7 @@ PRIVATE_NOTE = "live online private match"
 PRIVATE_RULE = "Modes/Private.mode"
 #: ``setup.game_mode`` names (``trace.format.GAME_MODES``)
 KNOWN_MODES = ("Assault", "Defense", "Arena", "CardBattle", "Training", "Sandbox")
-#: actuation row fields (docs/live/G3_PLAN_2026-10-21.md §4.4; ``live.budgets`` reads them)
+#: actuation row fields (``live.budgets`` reads them)
 ACTUATION_FIELDS: dict[str, str] = {
     "seq": "action number (the executor ticket's seq, 1, 2, ...)",
     "decision": "the latency row's seq of the decision that issued it",
@@ -1542,8 +1541,7 @@ class ScreenActuator:
     :class:`MemoryActionPlanner` (its backend is wrapped in :class:`InputGate` here). ``dry_run``: the backend must
     be a ``DryRunBackend`` (checked) and no result is noted to the feed (the actions did not happen); armed
     (``dry_run=False``) needs ``guard`` = an :class:`OfflineGuard` result that passed (else ``ValueError``).
-    Caps (branch live-caps-pro; the old 4/s over 5 s, 20 orders, disarmed the bot inside one pro-paced burst: pros
-    send 9 in 1.33 s, 20 % of pro player-matches exceed 20 sends in some 5 s window): an order is counted when its
+    Caps (pros send 9 in 1.33 s, 20 % of pro player-matches exceed 20 sends in some 5 s window): an order is counted when its
     first input goes out (:class:`InputGate`; dropped / refused / pending orders never are, hovers and aims never
     count), and more than a cap's count within its window, or more than ``max_actions`` orders in all, disarm the
     actuator; the input that would exceed is refused. ``max_rate_s="pro"`` (default): :func:`pro_rate_caps`, the

@@ -1,5 +1,4 @@
-"""The Battles TV navigator (``bloonsim.btv.navigator``; design docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md 1b.4,
-1c, 1f; branch ``btv-navigator``). No game, no capture: a ``FakeDetector`` returns a scripted state sequence (indexed
+"""The Battles TV navigator (``bloonsim.btv.navigator``). No game, no capture: a ``FakeDetector`` returns a scripted state sequence (indexed
 by the number of clicks the ``DryRunBackend`` has logged, or one entry per call) and a fake clock stands in for
 time. Pinned: the happy path's exact click sequence; 3 failed tries -> one back -> the UNKNOWN handling; UNKNOWN never
 clicks; denylisted regions, templates and buttons are refused before the backend; the STOP file stops the next

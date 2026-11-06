@@ -1,4 +1,4 @@
-"""The v2 planner's candidate generator (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §3; INTERFACES §2).
+"""The v2 planner's candidate generator.
 
 :func:`generate` lists every candidate of the decision, never ranked (the forks and V rank them): the existing
 generators called as pure functions on the position (``ctx.state`` is never mutated; the probes run on clones).
@@ -6,7 +6,7 @@ generators called as pure functions on the position (``ctx.state`` is never muta
 * ``hold``: nothing (the reference, always first);
 * ``economy``: ``econ.candidates`` on our farms (farm place at the SpotPlanner "farm" spot anchored on our last farm,
   as ``player._enact_spot`` does; the next tier of each farm level; the bank chain), withdraw (``econ.withdraw_moves``
-  / ``withdraw_cash_move`` on the banks' balances of the state), ``econ.sell_fund`` with ``max_sells`` 4 (spec §3.2);
+  / ``withdraw_cash_move`` on the banks' balances of the state), ``econ.sell_fund`` with ``max_sells`` 4;
   the round-1 opening set: on an empty board in round <= 1 one ``PlaceTower`` per loadout tower at its pro spot (the
   pro line's recorded place step of the type, mirrored to our side by route coordinates, else the pro spot book
   ``maps_ai/book_pro.json``), as separate candidates (data only: the forks judge them);
@@ -18,7 +18,7 @@ generators called as pure functions on the position (``ctx.state`` is never muta
 * ``new``: each loadout type at its best spot (``reactions.placement_candidates``) at 0-0 and as
   ``vulnfinder.new_tower_chains`` (the deepest affordable tier <= 4 per path), and the same at the pro spot when it
   differs;
-* ``compound`` (hold fails only, spec §3.5): for every purchase set P (one or two units: tier chains, new towers)
+* ``compound`` (hold fails only): for every purchase set P (one or two units: tier chains, new towers)
   dearer than the cash, the funding sets S(P) of :func:`sale_set` (farms first / non-farms first, at most 4 sales,
   never the type placed in P, never a tower tiered in P) and the single dearest allowed sale; sales at offset 0, the
   purchases at ``enact_ticks`` (a placed tower's tiers bound on a probe at offset 0 with everything else);
@@ -31,7 +31,7 @@ generators called as pure functions on the position (``ctx.state`` is never muta
   ``penalty`` = ``econ.send_penalty``.
 
 A single purchase the cash does not pay now but the payouts within ``econ.period_ticks`` do gets a ``wait:`` twin
-bought right after that payout (the econ planner's ``wait`` move; spec §6 m19 t7227). Every candidate must be
+bought right after that payout (the econ planner's ``wait`` move). Every candidate must be
 affordable from cash + its sales + the income to its last purchase tick, else it is dropped.
 
 Deleted with v2: the lottery path box (``lottery.stages``) and the sale demotion (``vulnfinder._kind_rank``).
@@ -47,15 +47,15 @@ from typing import Any, Iterable, Sequence
 
 from bloonsim.decision.plan.types import KINDS, Candidate, PlanContext
 
-#: [spec §3.2 / §3.5] the most sales of one funding set (``econ.sell_fund`` max_sells 4 in the spec)
+#: the most sales of one funding set (``econ.sell_fund`` max_sells 4)
 MAX_SALES = 4
-#: [spec §3.7] the targeting rows (``targeting_candidates`` <= 6)
+#: the targeting rows (``targeting_candidates`` <= 6)
 MAX_TARGETING = 6
-#: [spec §3.4] the deepest tier of a new-tower chain / a tier chain (tier <= 4: the game's last tier)
+#: the deepest tier of a new-tower chain / a tier chain (tier <= 4: the game's last tier)
 MAX_TIER = 4
-#: [spec §3] the candidate cap after pruning (K 320 forks / B 5 branches)
+#: the candidate cap after pruning (K 320 forks / B 5 branches)
 CAP = 64
-#: the purchase actions (cash outlays / funding) vs the free ones (dominance, spec §3 pruning)
+#: the purchase actions (cash outlays / funding) vs the free ones (dominance pruning)
 PURCHASES = ("PlaceTower", "UpgradeTower", "SendBloons", "SellTower", "WithdrawBank")
 FREE = ("SetTargeting", "UseAbility")
 #: two spots closer than this are one spot (``players.scripted.SAME_SPOT_PX``)
@@ -153,7 +153,7 @@ def make_env(ctx: PlanContext) -> Env:
         sells = {}
     loadout = _loadout(ctx)
     eco = frozenset(ECO_TOWERS)
-    # the lottery tower: the lobby's fourth (INTERFACES: "lottery tower last"), never an eco tower
+    # the lottery tower: the lobby's fourth (the lottery tower is last), never an eco tower
     lottery = str(loadout[3]) if len(loadout) > 3 and loadout[3] not in eco else ""
     p = st.players[me]
     tick = int(ctx.tick)
@@ -378,7 +378,7 @@ class SaleRow:
 
 
 def sale_order(rows: Sequence[SaleRow], *, farms_first: bool) -> list[SaleRow]:
-    """The lowest-value-per-defence order (spec §3.5): farms lowest tier first then the non-farms when
+    """The lowest-value-per-defence order: farms lowest tier first then the non-farms when
     ``farms_first`` (the hold branch dies), else the non-farms lowest tier first and the farms last; ties by the
     cheaper sale, then the id."""
     def k(r: SaleRow) -> tuple:
@@ -441,7 +441,7 @@ def hold(env: Env) -> list[Candidate]:
 
 def _new_types(env: Env) -> tuple[str, ...]:
     """The loadout types a candidate may place new (``player._new_tower_types``): no eco tower, no manual-aim tower
-    (owner rule 2026-11-03, ``loadouts.MANUAL_AIM_TOWERS``), the lottery tower only when ``lottery.take`` holds it
+    (``loadouts.MANUAL_AIM_TOWERS``), the lottery tower only when ``lottery.take`` holds it
     and ``lottery.skip`` does not (pro.json)."""
     from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS
 
@@ -527,7 +527,7 @@ def economy(env: Env) -> list[Candidate]:
 
 
 def opening(env: Env, farm_type: str | None) -> list[Candidate]:
-    """[spec §3.2] The round-1 opening set: on an empty board in round <= 1, one PlaceTower per loadout tower at its
+    """The round-1 opening set: on an empty board in round <= 1, one PlaceTower per loadout tower at its
     pro spot (the farm at its pro spot too), separate candidates."""
     from bloonsim.match.actions import PlaceTower
 
@@ -680,7 +680,7 @@ def tiers(env: Env, units: Sequence[Unit], *, hold_fails: bool) -> list[Candidat
         w = wait_twin(env, c)
         if w is not None:
             out.append(w)
-    if hold_fails:  # [spec §3.3] two towers' next tier (the same tower's next two is a chain above)
+    if hold_fails:  # two towers' next tier (the same tower's next two is a chain above)
         ones = [u for u in units if len(u.actions) == 1]
         for i, a in enumerate(ones):
             for b in ones[i + 1:]:
@@ -732,7 +732,7 @@ def pair_unit(u: Unit, base_tier: int | None, moab_tier: int) -> bool:
 
 def compounds(env: Env, tier_u: Sequence[Unit], new_u: Sequence[Unit], *,
               orders: Sequence[bool]) -> list[Candidate]:
-    """[spec §3.5] Purchase sets dearer than the cash, funded by sales: S(P) per order of ``orders`` (True = farms
+    """Purchase sets dearer than the cash, funded by sales: S(P) per order of ``orders`` (True = farms
     first) and the single dearest allowed sale. P: every unit alone, and the pairs of :func:`pair_unit` units on two
     towers (a new tower's chain pairs with standing towers' tiers only). Returned in the pruning order: one funding
     set per purchase set first (the first of ``orders``), upgrade-only sets before the ones with a new tower (spec
@@ -880,8 +880,7 @@ def targeting(env: Env, cap: int | None = MAX_TARGETING) -> list[Candidate]:
     return out
 
 
-#: [orchestrator 2026-11-05, spec §6 m19 t8704 "up:Bloonc#534 0->10 + tgt"] the cheapest affordable single tiers
-#: paired with targeting changes, and the most such pairs
+#: the cheapest affordable single tiers paired with targeting changes, and the most such pairs
 TIER_TGT_TIERS = 3
 TIER_TGT_MAX = 6
 
@@ -997,7 +996,7 @@ def powers(env: Env, tier_cands: Sequence[Candidate]) -> list[Candidate]:
 
 
 def attack(env: Env) -> list[Candidate]:
-    """[INTERFACES §0.2] The kill scan's plans (``ctx.kill_plans``) as candidates, plus the boosted twin of a plan
+    """The kill scan's plans (``ctx.kill_plans``) as candidates, plus the boosted twin of a plan
     without a boost when a boost power is held and ready."""
     from bloonsim.decision import econ as E
     from bloonsim.decision.burst import exit_boost_tick
@@ -1050,7 +1049,7 @@ def attack(env: Env) -> list[Candidate]:
 # ------------------------------------------------------------------------------------------------------------------
 
 def generate(ctx: PlanContext, *, hold_fails: bool = False, hold_dead: bool | None = None) -> list[Candidate]:
-    """Every candidate of spec §3 (hold first), each affordable (cash + its sales + the income to its last purchase
+    """Every candidate of the module docstring's generators (hold first), each affordable (cash + its sales + the income to its last purchase
     tick). ``hold_fails``: the hold branch's worst-case loss exceeds the tolerance (pairs and compounds are generated
     then). ``hold_dead`` (optional): the hold branch dies (S(P) sells farms first) / does not (non-farms first);
     None = both orders."""
@@ -1159,7 +1158,7 @@ def prune(cands: Sequence[Candidate], ctx: PlanContext, *, hold_fails: bool, cap
         if c is not None and len(chosen) < int(cap):
             chosen.append(c)
             ids.add(id(c))
-    if hold_fails:  # [orchestrator 2026-11-05] the single targeting changes stay when the hold fails (free holds)
+    if hold_fails:  # the single targeting changes stay when the hold fails (free holds)
         for c in uniq:
             if c.kind == "targeting" and id(c) not in ids and len(chosen) < int(cap):
                 chosen.append(c)

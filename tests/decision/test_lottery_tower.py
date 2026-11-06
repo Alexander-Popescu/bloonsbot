@@ -1,9 +1,8 @@
 """[lottery] The arena's random fourth tower under the fix table (``SearchPlayer._lottery_filter``,
-``vulnfinder.lottery_check``; data docs/decision/LOADOUT_META_2026-11-05.md section 2).
+``vulnfinder.lottery_check``).
 
-E10: every fourth-tower placement came from the scan / threat / kill fixes as the cheapest marginal defence and bought
-copies; the four matches with over 40 % of the tower spend in it lost (m4 six Ninjas $10.9k 45 %, m6 five Darts,
-m8 Sub 60 %, m9b a Bomb pile $14.5k 43 %), the four at 17-28 % with one upgraded copy won. Rule: one copy, a second
+The scan / threat / kill fixes buy the fourth tower as the cheapest marginal defence, so it piles up copies unless
+capped (real matches with over 40 % of the tower spend in it lost). Rule: one copy, a second
 only once the line's main defence stands at its line tier, never a third; its spend under 25 % of the tower spend
 while the line is open; its tiers on the type's pro path; a skipped type never a candidate.
 """

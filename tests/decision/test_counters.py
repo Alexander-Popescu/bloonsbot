@@ -1,5 +1,4 @@
-"""The searched counter table (branch ``train-counter``; ``docs/training/G4_PLAN_2026-10-21.md`` §3.6,
-``docs/training/COUNTERS.md``): ``bloonsim/decision/counters.py``, ``match/forks.py`` ``FixSpec``, the three hooks.
+"""The searched counter table: ``bloonsim/decision/counters.py``, ``match/forks.py`` ``FixSpec``, the three hooks.
 
 * keys: board family / plan family / round bucket strings (hand-computed), equal from a state and from an
   observation of the same tick, both sides;

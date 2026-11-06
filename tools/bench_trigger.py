@@ -1,5 +1,4 @@
-"""Reaction triggers per arming and the kill gate, before / after (docs/decision/DESIGN.md "Reaction triggers",
-"Kill gate"; branch ``dec-trigger``).
+"""Reaction triggers per arming and the kill gate, before / after.
 
 Scenarios:
 
@@ -16,7 +15,7 @@ Scenarios:
 
 Usage::
 
-    python tools/bench_trigger.py forks boards match --max-round 22 --out docs/decision/results/trigger_gate.json
+    python tools/bench_trigger.py forks boards match --max-round 22 --out trigger_gate.json
 """
 
 from __future__ import annotations

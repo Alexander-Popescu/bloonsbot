@@ -1,8 +1,8 @@
 """The batch forker (bloonsim/match/forks.py), the position sampler (bloonsim/decision/positions.py) and the
-forkpool's batched message (branch ``act-batch``; DESIGN "Batch forker and positions").
+forkpool's batched message.
 
 Positions: two meta-vs-meta Park matches recorded inline to round 14 (their action streams), one position each at
-round bucket 13 for player 1, replayed to the tick. The acceptance of the scoping doc (§4 ``act-batch``): 2 positions
+round bucket 13 for player 1, replayed to the tick. Pinned: 2 positions
 x 4 plans x 2 reaction sets inline == pool == the in-match finders' verdicts (``find_kill`` / ``find_vulnerabilities``
 on the same positions); the records validate against ``declog``; the sampler covers every round bucket of a recorded
 stream; the throughput is printed, not asserted.

@@ -1,6 +1,4 @@
-"""The four consumers of the opponent-type posterior (branch ``train-optype-hooks``;
-``docs/training/G4_STAGES45_PLAN_2026-10-23.md`` §3.5, §4.5, §4.6; ``docs/training/OPTYPE.md`` "Hooks"; DESIGN §9.5):
-the typed cash estimate's invariants, the typed threat order under the coverage floor, the ``s2`` features, the typed
+"""The four consumers of the opponent-type posterior: the typed cash estimate's invariants, the typed threat order under the coverage floor, the ``s2`` features, the typed
 kill compute above ``optype.act_floor``, the planted behaviour through ``load_behaviour`` and a headless position whose
 decision records carry the posterior. Every hook off = today's play:
 ``default.json`` has no ``optype`` key and the byte-equal fixtures / digests are the existing tests' (unchanged)."""

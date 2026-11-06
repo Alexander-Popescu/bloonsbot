@@ -75,8 +75,8 @@ SCREEN_PX: tuple[int, int] = (512, 384)
 
 #: Track powers fired with the pre-pw-track WS4 context (``tctx.ref == ()``, ``can_hit_camo`` False, origin = tower
 #: position, no weapon target). Empty: Red Hot Spikes used to be kept here for golden compatibility, but
-#: ``CWeapon::Fire`` gives its pile camo detection like every other track power (0x10036dd7a-0x10036de31; audit
-#: docs/review/python_reference_audit_2026-10-18.md E1), so it now gets the full :func:`power_context`.
+#: ``CWeapon::Fire`` gives its pile camo detection like every other track power (0x10036dd7a-0x10036de31), so it now
+#: gets the full :func:`power_context`.
 LEGACY_CONTEXT_POWERS: frozenset[str] = frozenset()
 
 _LEHMER_UNIT = F32(4.656612873077393e-10)  # @0x100b15710, used by CScreenWipeTask::FireAt 0x10060c6fc

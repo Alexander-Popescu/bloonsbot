@@ -1,4 +1,4 @@
-"""The per-decision Python overhead (branch ``dec-overhead``; docs/decision/DESIGN.md "Per-decision overhead").
+"""The per-decision Python overhead.
 
 Every fast path (``analysis._core.FAST_PATHS``) returns exactly what its reference returns: the dispatch bisection,
 the lattice (``_build`` hoisting, skipped taken keys, the level early stop, ``order_plans``'s key cache, the static

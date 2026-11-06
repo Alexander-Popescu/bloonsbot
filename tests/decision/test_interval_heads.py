@@ -1,8 +1,6 @@
-"""M6 (docs/review/REVIEW_CORRECTNESS_2026-10-19.md; 2026-10-31): an ``Observation.own_field_sends`` head whose first
-tick is unknown (-1: the wave spawns under an interval spawn modifier, Crowded Bloons / Jam Packed, Arena powers).
-
-The reaction policy asserted it away while the target was Boosts Only; the pro yardstick hit the assertion twice on
-2026-10-31 (``(-1, 'LeadGroup1', 'Lead', 2, 4, False)``, ``(-1, 'YellowGroup1', 'Yellow', 1, 5, False)``).
+"""An ``Observation.own_field_sends`` head whose first
+tick is unknown (-1: the wave spawns under an interval spawn modifier, Crowded Bloons / Jam Packed, Arena powers),
+e.g. ``(-1, 'LeadGroup1', 'Lead', 2, 4, False)``, ``(-1, 'YellowGroup1', 'Yellow', 1, 5, False)``.
 Checked: ``reactions.IntervalHeads`` (new once, first tick = the tick before the observation that first lists it, a
 known first tick kept, the finished-wave entry not new a second time), the reaction policy, the rush detector and the
 verdict cache's wave counter on such heads, and a known-tick head read exactly as before.
@@ -150,7 +148,7 @@ def test_verdict_cache_counts_an_interval_head_once(gd):
     assert vc.waves_seen == 1
 
 
-# ---- the other readers (branch dec-interval-readers, 2026-10-31): each owns an IntervalHeads ----
+# ---- the other readers: each owns an IntervalHeads ----
 
 KNOWN = (((1000, "PinkGroup1", "Pink", 1, 1, True), (1001, "LeadGroup1", "Lead", 1, 4, True)),
          ((1001, "LeadGroup1", "Lead", 2, 4, False),),

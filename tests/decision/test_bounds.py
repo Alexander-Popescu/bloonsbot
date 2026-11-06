@@ -1,4 +1,4 @@
-"""Opponent cash model and leak tolerance (decision/bounds.py, decision/bounds.json; DESIGN.md section 9)."""
+"""Opponent cash model and leak tolerance (decision/bounds.py, decision/bounds.json)."""
 
 from __future__ import annotations
 

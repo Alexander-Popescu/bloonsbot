@@ -113,7 +113,7 @@ def test_meta_line_reproduces_the_scripted_player(gd):
 def test_adversary_finds_the_weakness_of_a_bad_line(gd):
     """The checkpoint adversary (rush lattice, kill-finder forks, the opponent's real cash: no bank window) breaks a
     line without defence; the meta line holds the same checkpoints. (Against the default two-round bank of the
-    belief's bound nothing holds round 8 yet: see DESIGN §8.)"""
+    belief's bound nothing holds round 8 yet.)"""
     _native()
     bad, good = evaluate_lines([(bad_line(), "park"), (strategy_line("meta", rushes=False), "park")],
                                EARLY_NOW, workers=0, gd=gd)
@@ -140,13 +140,12 @@ def test_incomplete_checkpoint_is_not_held(gd):
             assert c.complete, c
 
 
-#: the plans directories the stored-lines tests gate: the searched lines and the pro lines (PRO_DATA_TO_DEFAULTS
-#: section 3.4: ``plans/pro/<map>/<loadout key>.json`` and ``plans/pro/_pool/<key>.json``)
+#: the plans directories the stored-lines tests gate: the searched lines and the pro lines
+#: (``plans/pro/<map>/<loadout key>.json`` and ``plans/pro/_pool/<key>.json``)
 PLANS_DIRS = ("plans", "plans/pro")
-#: [pro-openings] 2026-11-01: the stored-lines gates are retired with the searched lines (docs/ROADMAP.md B10,
-#: review §7.8); the pro lines are openings built without ``meta.eval`` (no ``prolines evaluate`` sweep)
-B10_RETIRED = ("ROADMAP B10 retired 2026-11-01: the stored lines are openings without meta.eval "
-               "(docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 3, Review 2026-11-01)")
+#: the stored-lines gates are retired with the searched lines; the pro lines are openings built without
+#: ``meta.eval`` (no ``prolines evaluate`` sweep)
+GATES_RETIRED = "stored-lines gates retired: the stored lines are openings without meta.eval"
 
 
 def stored_lines(plans_dir: str) -> list[tuple[str, "object"]]:
@@ -167,14 +166,14 @@ def stored_lines(plans_dir: str) -> list[tuple[str, "object"]]:
     return out
 
 
-@pytest.mark.skip(reason=B10_RETIRED)
+@pytest.mark.skip(reason=GATES_RETIRED)
 @pytest.mark.slow
 @pytest.mark.needs_game_data
 @pytest.mark.parametrize("plans_dir", PLANS_DIRS)
 def test_stored_lines_pass_the_regression_gate(gd, plans_dir, tmp_path):
     """decision/plans/ and decision/plans/pro/: each stored line re-evaluated under its recorded evaluation config
-    breaks no checkpoint that the recorded evaluation held (``gate``; ``strict=True`` is the D2 criterion, see
-    ROADMAP). A pro line is gated from a one-file plans directory ``<tmp>/<map>.json`` (``gate`` keys by map)."""
+    breaks no checkpoint that the recorded evaluation held (``gate``; ``strict=True`` is the strict
+    criterion). A pro line is gated from a one-file plans directory ``<tmp>/<map>.json`` (``gate`` keys by map)."""
     _native()
     import shutil
 
@@ -199,14 +198,13 @@ def test_stored_lines_pass_the_regression_gate(gd, plans_dir, tmp_path):
                [int(w[0]) for w in rec["worst"] if w[3] == "held"], path
 
 
-@pytest.mark.skip(reason=B10_RETIRED)
+@pytest.mark.skip(reason=GATES_RETIRED)
 @pytest.mark.parametrize("plans_dir", PLANS_DIRS)
 def test_stored_lines_record_the_default_budget(plans_dir):
     """The stored lines were evaluated with the planner's default vulnerability-finder budget, and their recorded
-    evaluation is complete at every held checkpoint (DESIGN §9.5: 128 forks complete every checkpoint, 32 did not;
-    B1: an incomplete report is never a hold). A checkpoint the finder broke before its budget ran out may stay
-    incomplete: the unjudged start offsets could only add breaks (first seen 2026-11-01, one pool line's round 18
-    under the floor build). A pro line written by ``prolines build`` has no ``meta.eval`` until the planner owner
+    evaluation is complete at every held checkpoint (128 forks complete every checkpoint, 32 did not;
+    an incomplete report is never a hold). A checkpoint the finder broke before its budget ran out may stay
+    incomplete: the unjudged start offsets could only add breaks. A pro line written by ``prolines build`` has no ``meta.eval`` until the planner owner
     evaluates it: it fails here, so an unevaluated pro line is never shipped."""
     from bloonsim.decision.lines import load_line
     from bloonsim.decision.planner import eval_config_from_dict
@@ -260,7 +258,7 @@ def test_search_player_uses_the_planner(gd):
 @pytest.mark.needs_game_data
 def test_lines_per_minute_on_the_pool(gd):
     """Throughput of the full evaluation (3 trajectories to round 30, 9 checkpoints) with 8 workers, under the
-    search's config (plain line, belief bound at the checkpoint; R(t) runs ~5x slower: DESIGN.md 8.2)."""
+    search's config (plain line, belief bound at the checkpoint; R(t) runs ~5x slower)."""
     _native()
     rng = SearchRng(3)
     base = strategy_line("meta", rushes=False)

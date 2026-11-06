@@ -1,5 +1,4 @@
-"""His model of the v2 planner: the branches each candidate is forked under (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md
-§4; the orchestrator's INTERFACES §2 "opponent_branches.py").
+"""His model of the v2 planner: the branches each candidate is forked under.
 
 :func:`branches` returns, per candidate, at most ``max_branches`` :class:`~bloonsim.decision.plan.types.Branch` rows:
 
