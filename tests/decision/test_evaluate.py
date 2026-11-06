@@ -110,91 +110,6 @@ def test_parse_spec() -> None:
         parse_spec("nonsense")
 
 
-def test_parse_spec_behaviour_and_b_ablations() -> None:
-    from bloonsim.decision.decider import Decider
-    from bloonsim.eval.harness import variant_spec
-
-    assert parse_spec("search@test_alt") == [("search@test_alt", {"kind": "search",
-                                                                   "preset": "default,behaviour=test_alt"})]
-    assert parse_spec("search:anytime@test_alt")[0][1] == {"kind": "search", "preset": "anytime,behaviour=test_alt"}
-    assert parse_spec("search:default,kill_finder_forks=8@test_alt")[0][1]["preset"] == \
-        "default,kill_finder_forks=8,behaviour=test_alt"
-    assert split_behaviour("search:anytime@test_alt") == ("search:anytime", "test_alt")
-    assert split_behaviour("search") == ("search", None) and split_behaviour("br") == ("br", None)
-    assert with_behaviour("search:anytime", "test_alt") == "search:anytime@test_alt"
-    assert with_behaviour("search", None) == "search"
-    assert EvalConfig(bot="search", behaviour="test_alt").bot_spec == "search@test_alt"
-    assert EvalConfig(bot="search:anytime@test_alt", behaviour="test_alt").bot_spec == "search:anytime@test_alt"
-    with pytest.raises(ValueError):
-        parse_spec("search@no_such_behaviour")
-    with pytest.raises(ValueError):
-        with_behaviour("meta", "test_alt")
-    with pytest.raises(ValueError):
-        with_behaviour("search@default", "test_alt")
-    # --ablate b:<param>: a behaviour parameter (an alias field name resolves to its dotted key), validated now
-    assert variant_spec("search", "b:kill_save_payouts=0") == "search:default,b:spend.kill_save_payouts=0"
-    assert variant_spec("search", "b:spend.kill_save_payouts=0,kill_finder=0") == \
-        "search:default,b:spend.kill_save_payouts=0,kill_finder=0"
-    assert variant_spec("search:off@test_alt", "name=off") == "search:off,name=off@test_alt"
-    with pytest.raises(ValueError):
-        variant_spec("search", "b:nope.x=1")
-    # the b: form and the alias form name the same behaviour (same hash), a different one from the default
-    a = Decider.from_preset(parse_spec(variant_spec("search", "b:kill_save_payouts=0"))[0][1]["preset"])
-    b = Decider.from_preset("default,kill_save_payouts=0")
-    d = Decider.from_preset("default")
-    assert a.hashes["behaviour_hash"] == b.hashes["behaviour_hash"] != d.hashes["behaviour_hash"]
-    assert a.behaviour.params["spend.kill_save_payouts"] == 0 and d.hashes["champion_id"] == 0
-    assert a.hashes["champion_id"] is None
-
-
-def test_version_stamps_and_champion_registry(tmp_path) -> None:
-    from bloonsim.decision import champions as ch
-    from bloonsim.decision.behaviour import load_behaviour
-    from bloonsim.decision.decider import Decider
-
-    d, alt = load_behaviour("default"), load_behaviour("test_alt")
-    s = stamp_spec("search")
-    assert s["behaviour"] == "default" and s["behaviour_hash"] == d.hash and s["champion_id"] == 0
-    assert s["preset"] == "default" and STAMP_KEYS <= set(s)
-    s2 = stamp_spec("search:anytime@test_alt")
-    assert s2["behaviour"] == "test_alt" and s2["behaviour_hash"] == alt.hash and s2["champion_id"] is None
-    assert s2["preset"] == "anytime" and s2["compute_hash"] != s["compute_hash"]
-    assert stamp_spec("br") == {"spec": "br", "kind": "br"} and stamp_spec("exploiters") is None
-    v = versions_of(EvalConfig(bot="search", opponent="br", behaviour="test_alt"))
-    assert v["bot"]["behaviour"] == "test_alt" and v["opponent"]["kind"] == "br"
-    assert v["engine_hash"] and v["code_commit"] and "semantics_v1" in v["engine"]
-    # a game's reaction delay is a compute field: the record's compute hash is that game's, the behaviour's is not
-    gv = game_versions("search", 7)
-    assert set(gv) == STAMP_KEYS and gv["behaviour_hash"] == d.hash and gv["compute_hash"] != s["compute_hash"]
-    assert game_versions("search", 0) == {k: s[k] for k in STAMP_KEYS}
-    assert game_versions("search@test_alt", 3)["behaviour_hash"] == alt.hash
-    assert game_versions("meta", 3) is None
-    # the registry: champion 0 is the default behaviour, bounds and plans of this checkout
-    e0 = ch.lookup(0)
-    assert e0["behaviour"]["hash"] == d.hash and e0["plans"] == dict(d.lines) and e0["bounds"] == ch.bounds_hashes()
-    assert e0["commit"] and e0["weights"] == {} and e0["counter_table"] is None
-    assert ch.lookup(d.hash[:12])["id"] == 0 and ch.lookup("abc") is None and ch.lookup(99) is None
-    assert ch.current()["id"] == 0 and ch.champion_of(d) == 0 and ch.champion_of(d.hash) == 0
-    assert ch.champion_of(alt) is None and ch.current(behaviour="test_alt") is None
-    assert Decider.from_preset("default").hashes["champion_id"] == 0
-    # round trip in a scratch registry
-    reg = tmp_path / "champions.json"
-    e = ch.register(reg, behaviour="test_alt", note="alt", commit="abc1234", date="2026-10-21")
-    assert e["id"] == 0 and e["behaviour"] == {"name": "test_alt", "version": alt.version, "hash": alt.hash}
-    assert set(e["weights"]) == set(alt.fns) and e["date"] == "2026-10-21" and e["commit"] == "abc1234"
-    with pytest.raises(ValueError):
-        ch.register(reg, behaviour="test_alt")  # same data: refused
-    e1 = ch.register(reg, note="the default", commit="abc1234")
-    assert e1["id"] == 1 and ch.lookup(1, reg)["behaviour"]["name"] == "default"
-    assert ch.current(reg)["id"] == 1 and ch.current(reg, "test_alt")["id"] == 0
-    assert ch.champion_of(alt, reg) == 0 and ch.champion_of(d, reg) == 1 and ch.champion_of(alt.hash, reg) == 0
-    saved = json.loads(reg.read_text(encoding="utf-8"))
-    assert saved["schema"] == 1 and [c["note"] for c in saved["champions"]] == ["alt", "the default"]
-    assert ch.load_registry(reg) == saved and ch.champions(reg) == saved["champions"]
-    with pytest.raises(ValueError):
-        ch.register(reg, behaviour="test_alt", champion_id=1, allow_duplicate=True)  # the id is taken
-
-
 def test_analysis_table_renders_every_fixture_decision(tmp_path) -> None:
     import analysis_table as at
 
@@ -270,25 +185,6 @@ def test_key_family() -> None:
     assert key_family("4xZebraGroup1+2xRainbowGroup1|spaced:2|boost:first") == "ZebraGroup+RainbowGroup spaced:2 +boost"
     assert key_family("12xCeramicSpaced1|allout") == "CeramicSpaced"
     assert key_family("ZebraGroup1x4+regrow+boost") == "ZebraGroup regrow +boost"
-
-
-@pytest.mark.needs_game_data
-def test_best_response_modes(gd) -> None:
-    from bloonsim.eval.killfinder import GreedyKillFinder
-    from bloonsim.eval.players import BestResponsePlayer, build_inner
-    from bloonsim.eval.harness import player_spec
-
-    kf = build_inner(player_spec(parse_spec("br,kill_finder_forks=8")[0][1], 6, 0, 0), gd)
-    assert isinstance(kf, BestResponsePlayer) and kf.finder is None and kf.mode == "killfinder"
-    assert kf.scfg.kill_finder and kf.scfg.attack and not kf.scfg.defence and kf.scfg.kill_finder_forks == 8
-    assert not kf.cfg.rushes and not kf.scfg.vuln_finder and kf.scfg.kill_save_payouts == 0
-    from bloonsim.decision.player import ScriptedBasePlayer
-
-    assert isinstance(kf, ScriptedBasePlayer)  # its defence is the base script (unchanged by the spend decision)
-    with pytest.raises(ValueError):
-        build_inner(player_spec(parse_spec("br:legacy")[0][1], 6, 0, 0), gd)  # removed 2026-10-19
-    gr =build_inner(player_spec(parse_spec("br:greedy")[0][1], 6, 0, 0), gd)
-    assert isinstance(gr.finder, GreedyKillFinder) and not gr.scfg.attack
 
 
 @pytest.mark.needs_game_data

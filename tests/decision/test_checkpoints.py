@@ -70,25 +70,6 @@ def test_reserve_at_counts_our_income_until_the_deadline():
     assert reserve_at([cp], 4001, 0.0, pays) == 0.0  # deadline passed
 
 
-@pytest.mark.needs_game_data
-def test_reserve_schedule_from_a_live_belief(gd):
-    from bloonsim.decision.arena import make_player
-    from bloonsim.decision.checkpoints import BotPlan, reserve_schedule
-
-    me = make_player("search:off", gd)
-    m = _short(gd, me, make_player("meta", gd), max_round=9)
-    b = me.model
-    cps = reserve_schedule(b, BotPlan(cash=0.0, income=0.0), horizon_rounds=6, max_checkpoints=6)
-    assert cps and all(cp.round > b.round for cp in cps)
-    assert [cp.round for cp in cps] == sorted(cp.round for cp in cps)
-    assert all(cp.reasons and cp.opp_cash_hi >= b.cash().hi - 1e-6 for cp in cps)
-    assert all(cp.earliest_tick <= cp.tick for cp in cps)
-    assert any(cp.rush is not None for cp in cps)
-    # with forks: an empty plan either holds (needs 0) or cannot be fixed by the plan (needs 1)
-    ev = reserve_schedule(b, BotPlan(cash=0.0, income=0.0), state=me._belief(), evaluate=True, max_checkpoints=1)
-    assert ev[0].held is not None and ev[0].needs in (0, 1) and ev[0].detail
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # [pro-priors] the recorded rush timing in the schedule (pro-data design section 4.3), behind priors=None
 # ------------------------------------------------------------------------------------------------------------------
@@ -239,36 +220,3 @@ def test_first_dt_moves_the_fork_send_tick_only_with_priors(gd):
     assert hot[0].buy_by_tick == next(c for c in plain if c.round == 13).buy_by_tick
 
 
-@pytest.mark.slow
-@pytest.mark.needs_game_data
-def test_banking_opponent_breaks_the_base_plan_without_the_reserve_and_not_with_it(gd):
-    """Roadmap B2: the checkpoint banker (eco until 9, banks for a boosted regrow-zebra all-out on 13) breaks the
-    base plan on shipwreck; with the checkpoint reserve R(t) the same plan keeps the cash for the defence the
-    checkpoints need, buys it (checkpoint fix needs) before the all-out and loses no life to it.
-
-    The base plan is ``ScriptedBasePlayer`` on preset ``off``: the base script with its power reflexes, a checkpoint
-    need bought at once (the player of the planner's line under evaluation, ``planner.line_player``, with
-    ``checkpoint_reserve``). The decision player has no scripted reflexes and, without the vulnerability finder's
-    reaction policy (preset ``off``: no thinks), no powers at all, so the boosted all-out kills it on round 14 with or
-    without R(t); with the scripted Tower Boost / Red Hot Spikes reflexes it survives with R(t). Measured: 45 lives
-    left without R(t), 150 with it."""
-    from bloonsim.decision.arena import make_player
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.player import ScriptedBasePlayer
-
-    base = ScriptedBasePlayer(preset("off"), gd=gd)
-    m0 = _short(gd, base, make_player("checkpoint_banker", gd), map_name="shipwreck", max_round=17)
-    lives0 = m0.state.players[0].lives
-    assert m0.result.winner == 1 or lives0 <= 50, (m0.result, lives0)  # the all-out takes 100+ lives (or all)
-    assert not any("checkpoint" in o for o in base.orders)
-
-    guarded = ScriptedBasePlayer(preset("off,checkpoint_reserve=1"), gd=gd)
-    m1 = _short(gd, guarded, make_player("checkpoint_banker", gd), map_name="shipwreck", max_round=17)
-    lives1 = m1.state.players[0].lives
-    assert m1.result.reason == "limit" and lives1 >= 140, (m1.result, lives1)
-    # R(t) at work: checkpoint fix needs, bought with the cash eco did not spend
-    bought = [r for r in guarded.option_log if r["kind"] == "fix" and r["key"].startswith("fix:checkpoint:")
-              and r["event"] == "end" and (r["cost"] or 0.0) > 0.0]
-    assert sum(r["cost"] for r in bought if r["round"] <= 13) >= 2000.0, bought  # before the round-14 all-out
-    print("without reserve:", m0.result, lives0, "with:", m1.result, lives1,
-          [(r["tick"], r["key"], r["cost"]) for r in bought])

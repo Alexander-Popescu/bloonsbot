@@ -564,9 +564,22 @@ class CheapPrior:
         kind = str(self.b.get("threat_prior.kind", "p_rush_cost"))
         if kind == "cheapest":
             return sorted(plans, key=lambda p: (float(p.cost), p.key))
-        from bloonsim.decision.verdicts import order_threats
+        from bloonsim.trace.dataset_tables import family_of
 
-        return order_threats(plans, gd, dict(p_rush) if p_rush else None)
+        def fams(p: Any) -> set[str]:
+            out = set()
+            for s in p.sends:
+                try:
+                    out.add(family_of(gd.send(s.bloonset).bloon))
+                except KeyError:
+                    continue
+            return out
+
+        def k(p: Any) -> tuple:  # the dataset prior of its most likely family, then cost (strongest first), key
+            pr = max((p_rush.get(f, 0.0) for f in fams(p)), default=0.0) if p_rush else 0.0
+            return (-pr, -float(p.cost), p.key)
+
+        return sorted(plans, key=k)
 
     # ---- reaction_price / power_value ----
     def reaction_config_fields(self) -> dict[str, Any]:

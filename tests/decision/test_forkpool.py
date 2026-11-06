@@ -97,27 +97,6 @@ def test_pool_records_equal_in_process_on_a_fixed_job_set(gd, pools):
     assert out["pool3"] == out["inproc"]
 
 
-def test_finders_identical_on_0_1_3_workers(gd, pools):
-    from bloonsim.decision.forkpool import InProcessExecutor
-    from bloonsim.decision.killfinder import KillBudget, find_kill
-    from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities, opponent_plans
-
-    ms = board(gd)
-    lat, plans = _plans(gd, ms, 24, cash=4000.0)
-    vplans = opponent_plans(ms, 1, gd, cash=2500.0, max_plans=8)
-    res = {}
-    for name, ex in (("inproc", InProcessExecutor()), ("pool1", pools[1]), ("pool3", pools[3])):
-        k = find_kill(ms, 1, plans, KillBudget(max_forks=16, max_ticks=60000), gd=gd, attacker_cash=4000.0,
-                      expand=lat.siblings, executor=ex, escalate=2.0)
-        v = find_vulnerabilities(ms, 1, vplans, _policy(gd), VulnBudget(max_forks=16, max_ticks=60000), gd=gd,
-                                 opp_cash=2500.0, tolerance=10, executor=ex, escalate=2.0)
-        res[name] = (_strip(k.as_dict()), _strip(v.as_dict()), _strip(v.trace))
-    assert res["inproc"][0]["forks"] > 0 and res["inproc"][1]["forks"] > 0
-    assert res["pool1"] == res["inproc"]
-    assert res["pool3"] == res["inproc"]
-    assert pools[3].stats.consumed > 0 and pools[3].stats.jobs >= pools[3].stats.consumed
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # hard failure
 # ------------------------------------------------------------------------------------------------------------------
@@ -238,38 +217,6 @@ def test_cycle_budget_and_priority_rule():
     assert think_order("vuln", kill_hot=True, at_risk=False) == ("threat", "kill")
     with pytest.raises(ValueError):
         think_order("both", kill_hot=False, at_risk=False)
-
-
-def test_player_cycles_share_one_budget(gd):
-    """Both finders' thinks in one act draw on one cycle budget; each think may overshoot by at most its last
-    (ungated) fork, the robust re-check of a kill."""
-    from bloonsim.decision.arena import loadout_towers, make_player
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.match.config import Loadout, MatchConfig
-    from bloonsim.match.match import Match
-    from bloonsim.match.runner import PlayerSlot, drive, start_players
-
-    cap = 10
-    p0 = SearchPlayer(preset(f"default,fork_cycle_forks={cap},kill_period_s=4.0,kill_min_cash=200"), gd=gd)
-    p1 = make_player("meta", gd)
-    cfg = MatchConfig(map_name="park", seed=1, max_round=7, core="cpp_full",
-                      loadouts=(Loadout(loadout_towers(p0)), Loadout(loadout_towers(p1))))
-    m = Match.new(cfg, gd)
-    p0.bind_match(m, 0)
-    slots = (PlayerSlot(p0, 6), PlayerSlot(p1, 6))
-    start_players(m, slots)
-    while m.result is None:
-        drive(m, slots, 600)
-    assert not any("search_error" in o for o in p0.orders), p0.orders[:5]
-    assert p0.cycle_log
-    for _tick, spent in p0.cycle_log:
-        kinds = [k for k, _, _ in spent]
-        total = sum(f for _, f, _ in spent)
-        assert total <= cap + kinds.count("kill"), spent
-        if len(spent) > 1:  # a later think got only what the earlier ones left
-            first = spent[0][1]
-            assert all(f <= max(0, cap - first) + 1 for _, f, _ in spent[1:]), spent
 
 
 # ------------------------------------------------------------------------------------------------------------------

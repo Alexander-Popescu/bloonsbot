@@ -1,18 +1,15 @@
-"""The v2 planner's static horizon H.
+"""The search's static horizon H and timing knobs (moved from the v2 ``decision/plan/horizon.py`` by W10).
 
     H = min(t + horizon_max, max(t + 2 x payout, t + horizon_ticks, T_blimp))
 
 * ``horizon_ticks`` (593): the pro p50 gap between a pro's consecutive decision episodes, ``payout_ticks`` (360):
-  the income period, ``horizon_max_ticks`` (4800): ``econ.horizon_max_ticks``; all read from
-  ``bloonsim/decision/plan_timing.json`` (its ``note`` cites the sources), never a literal here. A behaviour's
-  ``plan.horizon_ticks`` / ``plan.payout_ticks`` / ``plan.horizon_max_ticks`` override the file.
+  the income period, ``horizon_max_ticks`` (4800); all read from ``bloonsim/decision/plan_timing.json`` (its
+  ``note`` cites the sources). A behaviour's ``plan.<key>`` overrides the file.
 * ``T_blimp`` applies when a MOAB-class bloon is alive on either field, queued in either side's send queue, still
-  to spawn from a natural wave, or in flight on the network (a ``sent_wave``): the kill finder's horizon rule
-  (``KillFinder.horizon_end`` -> ``analysis.coverage.rush_tail_s``): the last spawn + the slowest crossing of the
-  MOAB-class bloons' trees x (1 + ``CROSS_MARGIN_FRAC`` 0.10) + ``CROSS_MARGIN_S`` 2 s. ``horizon_end`` needs a
-  RushPlan and a KillFinder, so the rule is recomputed here from the same pieces (``coverage.cross_s`` /
-  ``bloon_tree`` / ``sent_route_length`` and the field's round), per side, over what that side's field holds.
-* ``T_clear`` (both fields clear) is read in the fork (forks.py), not here.
+  to spawn from a natural wave, or in flight on the network (a ``sent_wave``): the last spawn + the slowest crossing
+  of the MOAB-class bloons' trees x (1 + ``CROSS_MARGIN_FRAC``) + ``CROSS_MARGIN_S`` (``analysis.coverage``), per
+  side, over what that side's field holds.
+* ``T_clear`` (both fields clear) is read in the fork (``VulnForker.run_plan``), not here.
 """
 
 from __future__ import annotations
@@ -22,8 +19,8 @@ import math
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-#: plan_timing.json (A4; schema ``plan_timing/1``)
-TIMING_FILE = Path(__file__).resolve().parent.parent / "plan_timing.json"
+#: plan_timing.json (schema ``plan_timing/1``)
+TIMING_FILE = Path(__file__).resolve().parents[1] / "decision" / "plan_timing.json"
 _TIMING: dict[str, Any] | None = None
 
 #: the keys a behaviour may override (``plan.<key>``)
@@ -89,7 +86,7 @@ def is_moab_name(gd: Any, name: str) -> bool:
     return any(m in up for m in MOAB_CLASS)
 
 
-def _send_bloon(gd: Any, bloonset: str) -> str:
+def send_bloon(gd: Any, bloonset: str) -> str:
     try:
         return str(gd.send(bloonset).bloon)
     except Exception:  # noqa: BLE001 - unknown set / no game data: the set name carries the type
@@ -120,7 +117,7 @@ def _field_moabs(state: Any, gd: Any, side: int) -> Iterable[tuple[str, str, Any
     for m in getattr(state, "network", ()):
         # a sent wave of the OTHER player lands on this field
         if getattr(m, "kind", "") == "sent_wave" and int(getattr(m, "sender", -1)) == 1 - side:
-            name = _send_bloon(gd, m.payload.get("bloonset", ""))
+            name = send_bloon(gd, m.payload.get("bloonset", ""))
             if is_moab_name(gd, name):
                 yield "network", name, m
 
@@ -157,8 +154,7 @@ def _tree_cross_s(gd: Any, bloon: str, dist: float, rnd: int) -> float:
 
 
 def _tail_s(cross: float) -> float:
-    """The kill finder's margin on a crossing (``coverage.rush_tail_s`` without its ``sim_s`` floor: the floor of
-    the plan's horizon is ``horizon_ticks``)."""
+    """The kill finder's margin on a crossing (``coverage.rush_tail_s`` without its ``sim_s`` floor)."""
     from bloonsim.analysis.coverage import CROSS_MARGIN_FRAC, CROSS_MARGIN_S
 
     return float(cross) * (1.0 + CROSS_MARGIN_FRAC) + CROSS_MARGIN_S
@@ -218,9 +214,8 @@ def blimp_end_tick(state: Any, gd: Any, tick: int) -> int | None:
 
 
 def horizon(state: Any, me: int, gd: Any, tick: int, *, knobs: Any = None) -> int:
-    """The absolute static horizon tick H (spec §2): ``min(t + horizon_max, max(t + 2 x payout, t + horizon_ticks,
-    T_blimp))``; ``T_blimp`` only when :func:`blimp_on_field`. ``me`` is part of the contract (the horizon is the
-    same for both sides: either field's blimp extends it)."""
+    """The absolute static horizon tick H: ``min(t + horizon_max, max(t + 2 x payout, t + horizon_ticks,
+    T_blimp))``; ``T_blimp`` only when :func:`blimp_on_field` (either field's blimp extends it)."""
     k = timing_knobs(knobs)
     t = int(tick)
     floor = max(t + 2 * int(k["payout_ticks"]), t + int(k["horizon_ticks"]))
@@ -233,4 +228,4 @@ def horizon(state: Any, me: int, gd: Any, tick: int, *, knobs: Any = None) -> in
 
 
 __all__ = ["OVERRIDABLE", "TIMING_FILE", "blimp_end_tick", "blimp_on_field", "horizon", "is_moab_name",
-           "load_timing", "timing_knobs"]
+           "load_timing", "send_bloon", "timing_knobs"]

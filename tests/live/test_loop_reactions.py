@@ -37,15 +37,6 @@ if not MATCH3.is_file():  # a worktree: the session data lives in the main check
 LIVE_PRESET = "default,behaviour=pro"
 
 
-def _stamped(req, actions):
-    """``actions`` stamped with a plan token of decision ``req.seq`` (the planner's; the loop's enactor guard)."""
-    from bloonsim.decision.plan import invariants as inv
-
-    acts = list(actions)
-    inv.stamp(acts, inv.make_token(int(req.seq), "scripted", acts))
-    return acts
-
-
 class _Scripted:
     """A decision side that issues ``actions(req)`` every decision and records the results handed to it."""
 
@@ -71,51 +62,6 @@ def _loop(gd, export, player, enactor, **kw):
     return LiveLoop(feed, player, enactor, clock, realtime=False, warm_up=False, screen_probe=False, **kw)
 
 
-@pytest.mark.needs_game_data
-def test_every_result_reaches_the_player(gd, export):
-    fake = E.FakeEnactor({"SendBloons": ("failed", "verify failed: send_queued"),
-                          "UseAbility": ("refused", "pending: layout 'arena': button 'ability' is pending")},
-                         threaded=False)
-    player = _Scripted(lambda req: _stamped(req, [A.SendBloons("GreenGroup1"),
-                                                  A.PlaceTower("Bloonchipper", 60.0, 100.0), A.UseAbility(3)]))
-    loop = _loop(gd, export, player, fake)
-    loop.run(max_ticks=60)
-    assert len(player.noted) == len(loop.results) == len(fake.submitted)
-    assert {r.status for r in player.noted} == {"ok", "failed", "refused"}
-    assert [r.ticket.id for r in player.noted] == [r.ticket.id for r in loop.results]
-
-
-@pytest.mark.needs_game_data
-def test_disarmed_enactor_stops_the_submissions(gd, export):
-    """The first ``dropped: disarmed`` result: nothing is submitted after it (every later row ``stopped``, one note)."""
-    fake = E.FakeEnactor({"SendBloons": ("dropped", "disarmed: stop file")}, threaded=False)
-    player = _Scripted(lambda req: _stamped(req, [A.SendBloons("GreenGroup1")]))
-    loop = _loop(gd, export, player, fake)
-    summ = loop.run(max_ticks=90)
-    rows = loop.log.rows
-    assert len(fake.submitted) == 1 and len(rows) >= 10
-    assert rows[0]["stopped"] is None and all(r["stopped"].startswith("the enactor is disarmed") for r in rows[1:])
-    assert summ["enact"]["stopped"] == ["the enactor is disarmed: disarmed: stop file"]
-    assert summ["enact"]["stopped_actions"] == len(rows) - 1
-    assert sum(1 for n in loop.result_notes if "stopped submitting" in n) == 1
-
-
-@pytest.mark.needs_game_data
-def test_stop_hook_holds_every_submission(gd, export):
-    fake = E.FakeEnactor(threaded=False)
-    held = {"on": True}
-    player = _Scripted(lambda req: _stamped(req, [A.SendBloons("GreenGroup1")]))
-    loop = _loop(gd, export, player, fake, stop_fn=lambda: "opponent disconnected dialog" if held["on"] else None)
-    loop.run(max_ticks=30)
-    assert fake.submitted == [] and all(r["stopped"] == "stop hook: opponent disconnected dialog"
-                                        for r in loop.log.rows)
-    held["on"] = False
-    loop2 = _loop(gd, export, _Scripted(lambda req: _stamped(req, [A.SendBloons("GreenGroup1")])), fake,
-                  stop_fn=lambda: None)
-    loop2.run(max_ticks=30)
-    assert fake.submitted and all(r["stopped"] is None for r in loop2.log.rows)
-
-
 def test_stop_reason_lives_and_match_over():
     from bloonsim.live.loop import LiveLoop
 
@@ -132,34 +78,6 @@ def test_stop_reason_lives_and_match_over():
     assert loop._stop_reason(obs(opp=None)) is None, "hidden opponent lives: no stop"
     loop.enactor.disarmed = "rate cap"
     assert loop._stop_reason(obs()) == "the enactor is disarmed: rate cap"
-
-
-def test_a_collect_refusal_blocks_neither_the_kind_nor_the_spot():
-    """[e10_match11] a CollectAt refused "not taken after 3 hovers" put ("CollectAt", None) in the loop's hold (every
-    collect of the match held back ~11 decisions, 9 times) and the decision side blocked the spot ~15 decisions;
-    two failures in a row at a spot (t13618) blocked it 20. The cap is per pickup id in the actuator: a new pickup at
-    the same spot is collectable at once. Other kinds keep the hold."""
-    from bloonsim.decision.player import EnactMemory, enact_key
-    from bloonsim.live.loop import LiveLoop
-
-    loop = LiveLoop(SimpleNamespace(clock=lambda: 0.0), SimpleNamespace(), E.FakeEnactor(threaded=False),
-                    realtime=False, warm_up=False, screen_probe=False)
-    col = A.CollectAt(x=31.236175537109375, y=144.01351928710938)
-    place = A.PlaceTower("BananaFarm", 70.0, 98.0)
-    refused = E.ActionResult(E.Ticket(1, col, 17305, 0.0, 404), col, "refused",
-                             "refused: collect: pickup 4294967566 not taken after 3 hovers", 0.0)
-    loop.on_results([refused, E.ActionResult(E.Ticket(2, place, 17305, 0.0, 404), place, "refused",
-                                             "pending: shop card", 0.0)])
-    assert not loop._held_back(A.CollectAt(x=31.2, y=144.0), loop._seq + 1)
-    assert not loop._held_back(col, loop._seq + 1)
-    assert loop._held_back(place, loop._seq + 1), "other kinds keep the hold"
-    m = EnactMemory()
-    m.record(refused, 17305)
-    failed = E.ActionResult(E.Ticket(3, col, 17400, 0.0, 405), col, "failed",
-                            "skipped: no own pickup within 40 of 31.2,144.0 (collected since)", 0.0)
-    m.record(failed, 17400)
-    m.record(failed, 17460)
-    assert not m.is_blocked(enact_key(col)) and not m.log, m.log
 
 
 # ------------------------------------------------------------------------------------------------------------------

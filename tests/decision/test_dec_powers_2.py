@@ -64,20 +64,6 @@ def _with_uses(obs, power, uses_left):
     return replace(obs, me=replace(obs.me, powers=views))
 
 
-def _scan(d, m, gd, obs, *, power_over="player"):
-    from bloonsim.decision.vulnfinder import scan_field, scan_fix
-    from tests.decision.test_field_scan import _horizon
-
-    p = d.p
-    cash = float(obs.me.cash)
-    cands = p._power_candidates(obs, m.state) + list(p._defence_candidates(obs, m.state, cap=cash, limit=24))
-    hz = _horizon(m.state)
-    base = scan_field(m.state, 0, gd, horizon=hz, max_loss=10)
-    po = p._power_over(obs) if power_over == "player" else power_over
-    return base, scan_fix(m.state, 0, gd, cands, horizon=hz, max_loss=10, cash=cash, base=base, max_forks=40,
-                          power_over=po)
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # the table and its rules
 # ------------------------------------------------------------------------------------------------------------------
@@ -101,77 +87,6 @@ def test_power_use_table_rules():
     assert r["answered_with_power"] == pytest.approx(0.3707)
     assert r["by_family"]["Rainbow"]["answered"] == pytest.approx(0.6726)
     assert r["by_family"]["Lead"]["answered"] == pytest.approx(0.5233)
-
-
-# ------------------------------------------------------------------------------------------------------------------
-# rounds 1-3: a cheap tower instead of Glue, the later uses kept
-# ------------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("tick", [T_R2, T_R3])
-def test_match4_rounds_2_3_a_cheap_tower_instead_of_glue(tick):
-    """t2163 (round 2) / t2949 (round 3): the field forecast loses 42 / 23 lives; Glue holds (cost 0) and so does a
-    $500 Ninja Monkey. The rule before (no threshold) uses the Glue; with the reserve the Ninja ($500 <= $688.75,
-    the round 1-5 threshold) is bought and the Glue kept."""
-    _need_trace()
-    d, m, gd = _driver(tick)
-    try:
-        d.p._power_used_tick = None
-        obs = d.obs()
-        assert int(obs.round) in (2, 3)
-        base, before = _scan(d, m, gd, obs, power_over=None)
-        assert base.failing and before.choice.label == "power:MonkeyGlue", before.table
-        _base, after = _scan(d, m, gd, obs)
-        assert after.choice is not None and after.choice.kind != "power", after.table
-        assert after.choice.label == "new:NinjaMon" and after.choice.cost == 500.0 and after.choice_lost <= 10
-    finally:
-        d.close()
-
-
-def test_match4_reserve_keeps_the_second_and_last_glue_in_rounds_1_3():
-    """The schedule and the last use: Glue's 2nd use not before round 3 and its 3rd not before round 4 (the Track
-    pool's p10), its last use kept until round 8 (the median); in round 1 the first use is offered (t1401: cash $360,
-    no purchase holds, Glue does); every use is offered below 60 lives."""
-    _need_trace()
-    d, m, gd = _driver(T_R1)
-    try:
-        p = d.p
-        obs = d.obs()
-        assert int(obs.round) == 1 and int(gd.powers[GLUE].count) == 3
-
-        def offered(o):
-            return "power:MonkeyGlue" in {c.label for c in p._power_candidates(o, m.state)}
-
-        assert offered(obs)
-        base, res = _scan(d, m, gd, obs)
-        assert base.failing and res.choice.label == "power:MonkeyGlue", res.table  # no purchase holds at $360
-        assert not offered(_with_uses(obs, GLUE, 2))  # the 2nd use in round 1 (the pros: round 3 at the earliest)
-        assert not offered(_with_uses(replace(obs, round=3), GLUE, 1))  # the 3rd in round 3 (the pros: round 4)
-        assert not offered(_with_uses(replace(obs, round=6), GLUE, 1))  # the last before round 8
-        assert offered(_with_uses(replace(obs, round=8), GLUE, 1))
-        low = replace(obs, me=replace(obs.me, lives=59))
-        assert offered(_with_uses(low, GLUE, 2)) and p._power_over(low) is None
-        assert any("power reserve: MonkeyGlue kept (use 2 of 3 before round 3" in o for o in p.orders), p.orders
-    finally:
-        d.close()
-
-
-# ------------------------------------------------------------------------------------------------------------------
-# round 18: the rush that needs the Glue
-# ------------------------------------------------------------------------------------------------------------------
-def test_match4_round18_rush_uses_glue():
-    """t18686 (round 18, 116 lives, Glue 2 uses left) with 10 x ZebraSpaced1 queued onto our side: the forecast
-    loses 78 lives, no purchase within the $2,188.70 threshold (round 16-20) holds (the cheapest upgrades still lose
-    30-80), Glue holds without a loss: the scan uses the Glue; its last use is offered too (round 18 >= 8)."""
-    _need_trace()
-    d, m, gd = _driver(T_R18, rush=("ZebraSpaced1", 10))
-    try:
-        obs = d.obs()
-        assert int(obs.round) == 18 and d.p._power_over(obs) == 2188.7
-        base, res = _scan(d, m, gd, obs)
-        assert base.failing and base.lost > 10
-        assert res.choice is not None and res.choice.label == "power:MonkeyGlue" and res.choice_lost == 0, res.table
-        assert "power:MonkeyGlue" in {c.label for c in d.p._power_candidates(_with_uses(obs, GLUE, 1), m.state)}
-    finally:
-        d.close()
 
 
 def test_a_free_scan_need_holds_no_send(gd):

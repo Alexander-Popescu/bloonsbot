@@ -14,17 +14,19 @@
    power while a free targeting change passes P1 with no worse leak).
 
 An unread hold (every fork errored) is retried once, then ``how="hold:unread"`` and no transaction. The plan tokens
-of the enactor guard are ``plan/invariants``'s (one registry: the live loop's guard still imports it until W10).
+of the enactor guard live here (:func:`make_token` / :func:`stamp` / :func:`token_of` / :func:`verify` /
+:func:`clear_tokens`): the live loop's guard (``live/loop.py _guard_verdict``) submits a guarded action only with the
+token of the decision that chose it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
-from bloonsim.decision.plan.invariants import clear_tokens, make_token, stamp, token_of, verify  # noqa: F401
 from bloonsim.rng import Stream
 from bloonsim.search.calibration import Calibration
 from bloonsim.search.candidates import Candidate, Priors, SearchContext, generate, hold_candidate, stream
@@ -78,6 +80,69 @@ class Decision:
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# plan tokens (the enactor guard)
+# ------------------------------------------------------------------------------------------------------------------
+
+#: id(action) -> (token, action): the action is held so its id is never reused while stamped (actions are frozen
+#: slots dataclasses: no attribute can be added and no weak reference taken)
+_TOKENS: dict[int, tuple[str, Any]] = {}
+
+
+def make_token(seq: int, label: str, actions: Sequence[Any]) -> str:
+    """sha1 of (decision seq, candidate label, the actions' reprs), first 12 hex digits."""
+    body = repr((int(seq), str(label), tuple(repr(a) for a in actions)))
+    return hashlib.sha1(body.encode("utf-8")).hexdigest()[:12]
+
+
+def _bare(items: Iterable[Any]) -> Iterator[Any]:
+    for a in items:
+        if isinstance(a, tuple) and len(a) == 2 and isinstance(a[0], int):
+            yield a[1]
+        else:
+            yield a
+
+
+def stamp(actions: Iterable[Any], token: str) -> tuple[Any, ...]:
+    """Stamp each action (or the action of each ``(offset, action)``) with ``token``; returns the actions."""
+    out = tuple(_bare(actions))
+    for a in out:
+        _TOKENS[id(a)] = (str(token), a)
+    return out
+
+
+def token_of(action: Any) -> str | None:
+    hit = _TOKENS.get(id(action))
+    if hit is None or hit[1] is not action:
+        return None
+    return hit[0]
+
+
+def verify(action: Any, token: str) -> bool:
+    """The action is this very object, stamped with ``token``."""
+    t = token_of(action)
+    return t is not None and t == str(token)
+
+
+def clear_tokens(keep: str | None = None) -> None:
+    """Drop every stamp (``keep``: except those of that token), e.g. when a new decision supersedes the last."""
+    for k in [k for k, (t, _) in _TOKENS.items() if keep is None or t != keep]:
+        del _TOKENS[k]
+
+
+def is_farm_action(a: Any, gd: Any = None, towers: Mapping[int, Any] | None = None) -> bool:
+    """A PlaceTower / UpgradeTower of an ``ECO_TOWERS`` type (an UpgradeTower needs ``towers``: id -> tower)."""
+    from bloonsim.decision.reactions import ECO_TOWERS
+
+    k = _name(a)
+    if k == "PlaceTower":
+        return str(a.tower) in ECO_TOWERS
+    if k == "UpgradeTower" and towers is not None:
+        t = towers.get(int(a.tower_id))
+        return t is not None and str(getattr(t, "type_name", "")) in ECO_TOWERS
+    return False
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # invariants
 # ------------------------------------------------------------------------------------------------------------------
 
@@ -89,9 +154,41 @@ def _usable(e: Evaluation) -> bool:
     return e.candidate.kind == "hold" or not (UNUSABLE & set(e.flags))
 
 
+def farm_curve_p50(rnd: int) -> tuple[float, float]:
+    """(farms p50, tiers p50) of ``farm_curve.json`` at ``rnd`` (above the table: its last round; none: (0, 0))."""
+    from bloonsim.decision.econ import load_farm_curve
+
+    rows = load_farm_curve().get("rounds") or {}
+    row = rows.get(str(int(rnd)))
+    if row is None and rows:
+        last = max(int(k) for k in rows)
+        row = rows.get(str(last)) if int(rnd) > last else None
+    if not row:
+        return 0.0, 0.0
+    try:
+        return float(row["farms"]["p50"]), float(row["tiers"]["p50"])
+    except (KeyError, TypeError, ValueError):
+        return 0.0, 0.0
+
+
+def is_moab_send(cand: Candidate, gd: Any = None) -> bool:
+    """A MOAB-class send: the plan's composition (``econ.moab_class``) or a SendBloons of a MOAB-class set."""
+    from bloonsim.decision.econ import moab_class
+    from bloonsim.search.horizon import is_moab_name, send_bloon
+
+    comp = getattr(cand.plan, "composition", None)
+    if comp and moab_class(comp):
+        return True
+    for _o, a in cand.actions:
+        if _name(a) == "SendBloons":
+            name = send_bloon(gd, a.bloonset) if gd is not None else str(a.bloonset)
+            if is_moab_name(gd, name) or moab_class([(a.bloonset, 1)]):
+                return True
+    return False
+
+
 def below_farm_curve(ctx: SearchContext) -> tuple[bool, str]:
     """Our farms / tier sum below ``farm_curve.json`` p50 of the round (farms floored at 1)."""
-    from bloonsim.decision.plan.invariants import farm_curve_p50
     from bloonsim.decision.reactions import ECO_TOWERS
 
     f50, t50 = farm_curve_p50(int(ctx.round))
@@ -107,7 +204,7 @@ def below_farm_curve(ctx: SearchContext) -> tuple[bool, str]:
 def _churn(c: Candidate, ctx: SearchContext, st: RootState) -> str | None:
     if c.choice.startswith(("cycle:", "plant.cycle")):
         return None
-    from bloonsim.decision.plan.horizon import timing_knobs
+    from bloonsim.search.horizon import timing_knobs
 
     towers = ctx.state.sides[int(ctx.me)].towers
     sold = [(int(ctx.tick), str(towers[i].type_name), float(towers[i].x), float(towers[i].y))
@@ -127,8 +224,6 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
                lethal: bool = False) -> tuple[list[Evaluation], list[Refusal]]:
     """The evaluations no invariant refuses, and the refusals (module docstring); ``passing`` = the P1-passing set
     (``inv.farm``'s exemption and ``inv.power``'s targeting alternatives)."""
-    from bloonsim.decision.plan.invariants import is_moab_send
-
     below, why = below_farm_curve(ctx)
     no_new_ok = any(not e.candidate.new_types for e in passing)
     tgts = [e for e in passing if e.candidate.choice.startswith("target:")]
@@ -189,18 +284,12 @@ def regret_mix(evals: list[Evaluation], st: RootState) -> Evaluation:
 # ------------------------------------------------------------------------------------------------------------------
 
 def _transaction(c: Candidate, d: Decision, ctx: SearchContext, token: str) -> Any:
-    """The chosen candidate's steps (``live.transaction.build`` when W8's module exists, else a ``TxStub``); the step
-    actions stamped with the decision's token."""
+    """The chosen candidate's steps (``live.transaction.build``), the step actions stamped with the decision's
+    token."""
+    from bloonsim.live.transaction import build
+
     stamp([a for _o, a in c.actions], token)
-    try:
-        from bloonsim.live.transaction import build  # type: ignore[import-not-found]
-
-        return build(c, d, ctx.obs, {})
-    except ImportError:
-        from bloonsim.search._stubs import TxStub
-
-        return TxStub(id=f"t{int(ctx.tick)}d{int(d.record.get('seq', 0))}", token=token, decision_tick=int(ctx.tick),
-                      steps=tuple(c.actions), source=c.id)
+    return build(c, d, ctx.obs)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -316,4 +405,5 @@ def _finish(ctx: SearchContext, belief: Any, st: RootState, w0: float, chosen: E
 
 
 __all__ = ["Decision", "P3_MIN", "Refusal", "RootState", "V_BAND", "below_farm_curve", "clear_tokens", "decide",
-           "invariants", "make_token", "regret_mix", "stamp", "token_of", "verify"]
+           "farm_curve_p50", "invariants", "is_farm_action", "is_moab_send", "make_token", "regret_mix", "stamp",
+           "token_of", "verify"]

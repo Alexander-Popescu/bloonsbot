@@ -97,36 +97,6 @@ def test_t14703_with_his_pink_groups_on_the_field_buys_as_before(gd):
     assert p.scan_request is None
 
 
-def test_a_natural_leak_launches_the_scan_search_and_logs_the_rule():
-    from types import SimpleNamespace as NS
-
-    from bloonsim.decision.player import SearchPlayer
-
-    launched = []
-    cur = NS(error="", failing=True, lost=15, lives=147, tick=14703, leak_tick=14790, death_tick=None)
-    p = NS(_scan=cur, _scan_on=lambda: True, _scan_busy=False, _need=None, _scan_sig=("sig",),
-           _scan_waiting=lambda sig: [], _own_cash=lambda obs: 2900.0, _scan_param=lambda k, d=None: d,
-           _scan_search_sig=None, _scan_verdict_text=lambda: "no search yet", orders=[], spend_stats={})
-
-    def launch(obs, c, cash):
-        launched.append((c, cash))
-        p._scan_busy = True
-
-    p._scan_launch = launch
-    obs = NS(tick=14703, round=13)
-    SearchPlayer._react_natural_leak(p, obs, 3)
-    assert launched == [(cur, 2900.0)]
-    assert p.orders == ["t14703 r13 react.scan_gated: react: natural leak 3 lives, no send of his: targeting only, "
-                        "scan search launched"]
-    assert p.spend_stats["react.scan_gated"] == 1
-    SearchPlayer._react_natural_leak(p, obs, 1)  # already searching: not launched again
-    assert len(launched) == 1 and p.orders[-1].endswith("scan search running")
-    # the reaction's deadline: the forecast's first lost life
-    assert SearchPlayer._react_deadline_tick(p, obs) == 14790
-    cur.leak_tick = None
-    assert SearchPlayer._react_deadline_tick(p, obs) is None
-
-
 def test_the_plan_with_141_cash_never_asks_a_1600_tier(gd):
     p = ReactionPolicy(gd, 1, ReactionConfig(cash_bound=True, delay_ticks=0, min_rbe=30.0, sell_rush_only=True))
     a1, a2 = UpgradeTower(2, 0), UpgradeTower(3, 1)

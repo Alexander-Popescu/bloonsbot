@@ -300,7 +300,7 @@ def test_the_loop_hands_the_burst_gaps_to_the_enactor():
     loop.clock = lambda: 0.0
     loop.speed = 1.0
     req = SimpleNamespace(obs=SimpleNamespace(tick=6000), seq=7, issued=[], early=0, held=0)
-    from bloonsim.decision.plan import invariants as inv
+    from bloonsim.search import root as inv
 
     inv.stamp(ACTIONS, inv.make_token(7, "send:burst", ACTIONS))  # the planner's (the loop's enactor guard)
     loop.enactor = Enactor()

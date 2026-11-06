@@ -247,7 +247,7 @@ from tests.live.test_loop import _feed, export  # noqa: E402,F401 - the syntheti
 
 def _stamped(req, actions):
     """``actions`` stamped with a plan token of decision ``req.seq`` (the planner's; the loop's enactor guard)."""
-    from bloonsim.decision.plan import invariants as inv
+    from bloonsim.search import root as inv
 
     acts = list(actions)
     inv.stamp(acts, inv.make_token(int(req.seq), "scripted", acts))

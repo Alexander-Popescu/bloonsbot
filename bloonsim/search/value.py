@@ -5,7 +5,7 @@
     lives    = LIFE_VALUE x (lives ours - lives his)              ($50 per life, the owner's price)
     V        = win_curve(lead + lives, round)
 
-``E`` is ``plan/value.economy`` (R_rem / P_rem: the rounds / payouts to the pro p50 game length, ``farm_curve.json``),
+``E`` is :func:`economy` (R_rem / P_rem: the rounds / payouts to the pro p50 game length, ``farm_curve.json``),
 whose resale term is the eco towers' engine sell value (``SellPriceModifier`` x spent: the game's 80 % resale).
 Deviation from SPEC's literal ``win_curve(lead) + 50 x dLives / 150``: the lives are priced in dollars *inside* the
 curve (a life = $50 of lead), so both terms share one scale; P1 decides at the lives boundary, V only away from it.
@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from bloonsim.decision.plan.value import economy as _plan_economy, remaining
+from bloonsim.decision import econ
 
 LIFE_VALUE = 50.0
 COLLECT_RATE = 0.98
@@ -54,9 +54,83 @@ class VComponents:
 ZERO = VComponents(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
+@dataclass(frozen=True)
+class SideRead:
+    """One side of a fork's end state (:func:`features_at`)."""
+    lives: int
+    cash: float
+    income: float
+    uncollected: float = 0.0
+    expired: float = 0.0
+    bank: float = 0.0
+    sell: float = 0.0                # sell-back value of the ECO towers (econ's rule)
+    farm_rate: float = 0.0           # econ.farm_rate of the standing farms ($ per round)
+    def_steps: int = 0               # non-farm tiers + non-farm towers
+    powers_left: int = 0
+    farms: int = 0
+    farm_tiers: int = 0
+    dead: bool = False
+    death_tick: int | None = None
+
+
+def _powers_left(player: Any) -> int:
+    """Uses left over the player's power trackers (max_uses - uses each); 0 when the state carries no trackers."""
+    total = 0
+    for t in getattr(player, "powers", None) or ():
+        try:
+            total += max(0, int(t.max_uses) - int(t.uses))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return total
+
+
+def features_at(state: Any, side: int, gd: Any, *, expired: float = 0.0, death_tick: int | None = None) -> SideRead:
+    """One side of a MatchState: lives, cash, income, the alive bananas (value x money_multiplier, life-giving ones
+    excluded), ``expired`` (the bananas that expired since the fork start, passed in), the banks' balances, the eco
+    towers' sell-back (``reactions.sell_values``), ``econ.farm_rate`` of the eco towers, the defence steps (non-farm
+    tiers + non-farm towers), the farm count / tiers, the powers left and dead (lives <= 0 or game over)."""
+    from bloonsim.decision.reactions import ECO_TOWERS, _towers, sell_values
+    from bloonsim.engine.collectables import collectables_of
+
+    d = int(side)
+    pl = state.players[d]
+    sd = state.sides[d]
+    eco = {t for t in ECO_TOWERS if t in gd.towers}
+    towers = _towers(state, gd, d)
+    farms = [(str(t.type_name), int(t.p1), int(t.p2)) for t in towers if t.type_name in eco]
+    nonfarm = [t for t in towers if t.type_name not in eco]
+    unc = sum(float(c.value) * float(c.money_multiplier) for c in collectables_of(sd, d)
+              if not getattr(c, "gives_lives", False))
+    bank = sum(float(t.bank.balance) for t in sd.towers.values() if getattr(t, "bank", None) is not None)
+    sell = sum(v for _, v in sell_values(state, gd, d))
+    lives = int(pl.lives)
+    return SideRead(lives=lives, cash=float(pl.cash), income=float(pl.income), uncollected=float(unc),
+                    expired=float(expired), bank=float(bank), sell=float(sell),
+                    farm_rate=float(econ.farm_rate(gd, farms)),
+                    def_steps=int(sum(int(t.p1) + int(t.p2) for t in nonfarm) + len(nonfarm)),
+                    powers_left=_powers_left(pl), farms=len(farms), farm_tiers=int(sum(a + b for _, a, b in farms)),
+                    dead=lives <= 0 or bool(getattr(pl, "game_over", False)), death_tick=death_tick)
+
+
+def remaining(round_h: int, gd: Any) -> tuple[int, float]:
+    """(R_rem, P_rem) from round ``round_h``: the rounds to the pro p50 game length (``econ.rem_rounds`` with econ's
+    default knobs and ``farm_curve.json``'s remaining rounds) and the income payouts in them (``econ.rem_payouts``
+    at ``give_cash_timer``)."""
+    k = econ.DEFAULTS
+    r_h = max(1, int(round_h))
+    r_rem = econ.rem_rounds(r_h, int(k["game_len_round"]), int(k["min_rem_rounds"]),
+                            econ.curve_rem_rounds(r_h) if k.get("rem_from_curve", True) else None)
+    period = float(getattr(gd.rules, "give_cash_timer", 6.0) or 6.0)
+    return r_rem, float(econ.rem_payouts(gd, r_h, r_rem, period))
+
+
 def economy(read: Any, round_h: int, gd: Any, *, collect_rate: float = COLLECT_RATE) -> float:
-    """``plan/value.economy`` (the formula in the module docstring)."""
-    return float(_plan_economy(read, int(round_h), gd, collect_rate=float(collect_rate)))
+    """E of the module docstring: cash + (uncollected + expired) x collect_rate + bank + income x P_rem + farm_rate x
+    R_rem x collect_rate + sell."""
+    r_rem, p_rem = remaining(int(round_h), gd)
+    cr = float(collect_rate)
+    return float(float(read.cash) + (float(read.uncollected) + float(read.expired)) * cr + float(read.bank)
+                 + float(read.income) * p_rem + float(read.farm_rate) * float(r_rem) * cr + float(read.sell))
 
 
 def load_win_curve(path: Path | None = None) -> dict[str, Any]:
@@ -156,5 +230,5 @@ def expected(outcomes: Sequence[Any], round_h: int, gd: Any, *, sold_defence: fl
     return ev, min(pool), comp
 
 
-__all__ = ["COLLECT_RATE", "LIFE_VALUE", "VComponents", "e_ref", "economy", "expected", "load_win_curve", "value",
-           "win_curve"]
+__all__ = ["COLLECT_RATE", "LIFE_VALUE", "SideRead", "VComponents", "e_ref", "economy", "expected", "features_at",
+           "load_win_curve", "remaining", "value", "win_curve"]

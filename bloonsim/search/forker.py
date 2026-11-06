@@ -1,23 +1,54 @@
 """The fork drivers of the search (docs/SPEC.md §2.9): ``KillFinder`` / ``VulnForker`` wrapped, not duplicated.
 
-The drivers stay in ``decision/killfinder.py`` / ``decision/vulnfinder.py`` (importable as before) until W10 moves
-their fork methods here and deletes the searches around them; the search imports them only through this module, so
-W10's move is a change of this file alone. What is added here: the forker factory the batch pattern of
-``plan/forks.fork_all`` uses (one forker per side, the real lives put back on the attacker, his loadout on his
-defender model), a RushPlan shifted in time (a P1 fork started at a schedule checkpoint), and the plan -> actions
-expansion of an attack candidate.
+The drivers (``KillFinder.run / _drive / session / fork``, ``VulnForker.run_vuln / run_plan / run_econ``) stay in
+``decision/killfinder.py`` / ``decision/vulnfinder.py`` (their searches are deleted, W10); the search imports them only
+through this module. Here: the record of one ``"plan"`` fork (:class:`PlanOutcome`, read by ``VulnForker.run_plan``
+with :func:`read_side`), the forker factory (one forker per side, the real lives put back on the attacker, his
+loadout on his defender model), a RushPlan shifted in time (a P1 fork started at a schedule checkpoint), and the
+plan -> actions expansion of an attack candidate.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Sequence
 
 from bloonsim.decision.forkpool import ForkPoolError  # noqa: F401  (re-exported)
 from bloonsim.decision.killfinder import KillFinder  # noqa: F401  (re-exported)
-from bloonsim.decision.plan.forks import PlanOutcome, read_side  # noqa: F401  (re-exported)
-from bloonsim.decision.plan.types import SideRead  # noqa: F401  (re-exported)
 from bloonsim.decision.vulnfinder import VulnForker
+from bloonsim.search.value import SideRead, features_at
+
+
+@dataclass
+class PlanOutcome:
+    """The record of one ``"plan"`` fork (``VulnForker.run_plan``). ``verdict`` "error" (with ``error``): the fork
+    failed (a strict pool raises ``ForkPoolError`` on it)."""
+
+    ours: SideRead | None
+    his: SideRead | None
+    end_tick: int
+    ticks: int
+    error: str = ""
+    verdict: str = "plan"
+    round: int = 0
+    subforks: int = 0  # the defender model's lookahead sub-forks inside this fork
+    sub_ticks: int = 0
+    set_key: str = ""
+    note: str = ""
+    choices: tuple = ()  # the defender model's choices (KillFinder _KillRun.choices)
+    leak_tick: int | None = None  # the first leak on OUR field (a forker on our field only; else None)
+
+
+def read_side(ms: Any, side: int, gd: Any, *, start: int, death_tick: int | None = None) -> SideRead:
+    """``value.features_at`` of ``side`` at the fork's end state ``ms``, with the bananas that expired since the fork
+    point ``start`` (the fork's events)."""
+    from bloonsim.match.events import EventKind
+
+    exp = 0.0
+    for e in ms.events.events:
+        if e.tick >= start and e.player == side and e.kind is EventKind.COLLECTABLE_EXPIRED:
+            exp += float(e.data.get("value", 0.0))
+    return features_at(ms, int(side), gd, expired=exp, death_tick=death_tick)
 
 
 def make_forker(state: Any, side: int, gd: Any, *, sim_s: float, executor: Any = None,
@@ -33,7 +64,7 @@ def make_forker(state: Any, side: int, gd: Any, *, sim_s: float, executor: Any =
 
 
 def shift_plan(plan: Any, d: int) -> Any:
-    """``plan`` (a RushPlan) with every tick moved by ``d`` (``plan/forks.plan_at``'s shift)."""
+    """``plan`` (a RushPlan) with every tick moved by ``d``."""
     d = int(d)
     if plan is None or d == 0:
         return plan
@@ -56,10 +87,16 @@ def plan_at_offset(plan: Any, tick: int, offset: int) -> Any:
 
 
 def plan_actions(plan: Any, state: Any, me: int, gd: Any, tick: int) -> list[tuple[int, Any]]:
-    """(offset from ``tick``, action) of ``plan``'s sends and boost (``plan/forks._plan_actions``)."""
-    from bloonsim.decision.plan.forks import _plan_actions
+    """(offset from ``tick``, action) of ``plan``'s sends and its Bloon Boost, by offset."""
+    from bloonsim.analysis._core import BLOON_BOOST
+    from bloonsim.decision.rushes import bloon_boost_power
+    from bloonsim.match.actions import ActivatePower, SendBloons
 
-    return [(int(t) - int(tick), a) for t, a in _plan_actions(plan, state, me, gd)]
+    out = [(int(t) - int(tick), SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow))
+           for so, t in zip(plan.sends, plan.purchase_ticks)]
+    if plan.boost_tick is not None:
+        out.append((int(plan.boost_tick) - int(tick), ActivatePower(bloon_boost_power(state, me, gd) or BLOON_BOOST)))
+    return sorted(out, key=lambda x: x[0])
 
 
 __all__ = ["ForkPoolError", "KillFinder", "PlanOutcome", "SideRead", "VulnForker", "make_forker", "plan_actions",

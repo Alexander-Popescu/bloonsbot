@@ -178,32 +178,6 @@ def test_m11_t4080_waits_for_the_2_0():
 
 # ---- (d) the think: budget, the cache ---------------------------------------------------------------------------
 
-@requires("m13:t13860")
-def test_econ_think_budget_on_8_workers():
-    """``thinks.run_econ`` on the 8-worker pool: at most 6 forks, each within ``horizon_max_ticks``, under 1,000 ms
-    (cap 2,000 ms on a loaded machine: §5 (d)); the verdict equals the inline plan's."""
-    import time
-
-    from bloonsim.decision.forkpool import ForkPool
-    from bloonsim.decision.thinks import ThinkContext, ThinkInput, run_econ
-
-    pos = position("m13:t13860")
-    inp = econ_input(pos)
-    ti = ThinkInput(kind="econ", tick=inp.tick, round=inp.round, state=pos.state, qkind="ECON",
-                    params={"inp": inp}, budget=None, applies_at=inp.tick)
-    with ForkPool(pos.gd, 8) as pool:
-        ctx = ThinkContext(gd=pos.gd, behaviour=None, forks=pool)
-        run_econ(ti, None, ctx)  # warm the workers (the base recipe)
-        t0 = time.perf_counter()
-        out = run_econ(ti, None, ctx)
-        ms = (time.perf_counter() - t0) * 1000.0
-    v = out.answer
-    assert out.forks == v.forks <= 6 and all(mv.outcome is None or mv.outcome.ticks <= 4800 for mv in v.values)
-    assert ms < 2000.0, ms
-    inline, _ = run_plan("m13:t13860")
-    assert v.best.key == inline.best.key and [round(m.value, 3) for m in v.values] == \
-        [round(m.value, 3) for m in inline.values]
-
 
 # ---- the economy rate per side ------------------------------------------------------------------------------------
 

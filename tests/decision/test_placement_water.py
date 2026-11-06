@@ -103,47 +103,11 @@ def test_a_map_without_water_gives_no_sub_spot(gd):
     pytest.skip("no water-free map among the candidates")
 
 
-def _memory(gd):
-    from bloonsim.decision.player import EnactMemory
-
-    m = EnactMemory()
-    m.live = True
-    m.footprints = dict(_geom(gd).footprints)
-    return m
-
-
 def _ghost(m, t, x, y, tick=100):
     a = PlaceTower(t, float(x), float(y))
     m.record(SimpleNamespace(action=a, status="failed", detail={},
                              reason=GHOST.format(t=t, x=x, y=y, gx=x + 16.0)), tick)
     return a
-
-
-def test_ghost_refusal_bans_the_footprint_neighbourhood(gd):
-    """Match 5: Chipper refused at (74,86), retried at (74,102) (16 px); Ace refused at (58,146), retried at (74,146)
-    (16 px). After one ghost refusal neither retry is legal for that tower; a verify failure keeps spot_px."""
-    m = _memory(gd)
-    _ghost(m, "Bloonchipper", 74, 86)
-    assert m.ghost_radius("Bloonchipper") == pytest.approx(16.0)
-    assert m.near_failed("Bloonchipper", (74, 102)) and m.near_failed("Bloonchipper", (84, 96))
-    assert not m.near_failed("Bloonchipper", (74, 110))
-    assert not m.near_failed("BananaFarm", (74, 86)), "per tower type"
-    _ghost(m, "MonkeyAce", 58, 146)
-    assert m.ghost_radius("MonkeyAce") == pytest.approx(41.0)
-    assert m.near_failed("MonkeyAce", (74, 146))
-    assert "ghost refusal 1" in "\n".join(m.log)
-    a = PlaceTower("BananaFarm", 100.0, 200.0)
-    m.record(SimpleNamespace(action=a, status="failed", detail={}, reason="verify failed: tower_placed"), 120)
-    assert m.near_failed("BananaFarm", (100.0, 211.0)) and not m.near_failed("BananaFarm", (100.0, 213.0))
-
-
-def test_two_ghost_refusals_make_the_tower_unplaceable(gd):
-    m = _memory(gd)
-    _ghost(m, "MonkeySub", 158, 74)
-    assert not m.banned_now("MonkeySub") and m.near_failed("MonkeySub", (170, 78))
-    _ghost(m, "MonkeySub", 190, 82)
-    assert m.banned_now("MonkeySub"), m.summary()
-    assert "MonkeySub unplaceable until decision" in "\n".join(m.log)
 
 
 def test_live_player_moves_well_away_after_ghost_refusals(gd):

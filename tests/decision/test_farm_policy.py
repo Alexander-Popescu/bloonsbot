@@ -135,116 +135,10 @@ def test_farm_not_paid_back_is_kept_unless_lethal(gd):
         assert len(_sells(acts)) == sold, (loss, lethal, bananas)
 
 
-@pytest.mark.needs_game_data
-def test_pro_behaviour_sets_the_sale_rules(gd):
-    ms = _state(gd, 1150.0, round_=1, towers=())
-    p = _line_player(gd, ms)
-    assert p.reactions.cfg.sell_min_loss == 25.0 and p.reactions.cfg.farm_sell_before_payback is False
-
-
-@pytest.mark.needs_game_data
-def test_match5_step6_binds_to_the_placed_farm_and_fires_once(gd):
-    """[dec-farm-2] Match 5 round 20: step 6 (place farm t4) issued, no result before the pending timeout, the farm
-    stands 3 px from the issued spot: the step binds to it, is done, and does not reopen (was a second farm at
-    t22282)."""
-    from bloonsim.match.actions import PlaceTower
-    from bloonsim.match.scenario import TowerSpec
-    from bloonsim.players.scripted import PENDING_TIMEOUT_TICKS, _Pending
-
-    second = (89.4, 199.9)
-    ms = _state(gd, 3000.0, round_=6, towers=(TowerSpec("BananaFarm", *FARM, upgrade_seq=(0, 0)),
-                                             TowerSpec("BananaFarm", *second, upgrade_seq=())))
-    p = _line_player(gd, ms)
-    for i in range(6):
-        p._step_done[i] = True
-    obs = _obs(gd, ms)
-    s6 = p.cfg.build[6]
-    assert s6.kind == "place" and s6.tower == "BananaFarm"
-    first = next(t for t in obs.my_board.towers if abs(t.x - FARM[0]) < 1.0)
-    p._refs[p.cfg.build[0].ref] = first.id
-    issue = int(obs.tick) - PENDING_TIMEOUT_TICKS - 100
-    p._pending.append(_Pending(PlaceTower("BananaFarm", second[0] + 3.0, second[1]), issue, "place", cost=1100.0,
-                               step=6, ref=s6.ref))
-    p._tower_seen = {first.id: issue - 1}
-    p._ingest(obs)
-    assert not any(x.kind == "place" for x in p._pending)  # timed out, as live
-    two = next(t for t in obs.my_board.towers if t.id != first.id)
-    assert p._refs[s6.ref] == two.id and p._step_done[6]
-    i, _, _ = p._line_open(obs)
-    assert i != 6
-    p._ingest(obs)
-    assert p._step_done[6] and p._line_open(obs)[0] != 6
-
-
-def _line_player(gd, ms, behaviour="pro"):
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.lines import load_line
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.match.match import match_info
-
-    p = SearchPlayer(preset(f"default,behaviour={behaviour}"), gd=gd)
-    p.set_line(load_line(LINE))
-    p.reset(match_info(ms, gd, 0))
-    p.model = None
-    return p
-
-
 def _obs(gd, ms):
     from bloonsim.match.match import Match
 
     return Match.from_state(ms, gd).observe(0)
-
-
-@pytest.mark.needs_game_data
-def test_match5_round20_farm_step_is_skipped(gd):
-    """Round 20 with step 6 (the second farm) next: past farm.last_place_round 13 it is skipped, no farm placed
-    (match 5 placed two at t21624 / t22282 and never upgraded them). Two farms stand (farm.min_farms 2, E10 match
-    9b: the last round is no skip while fewer eco towers stand)."""
-    from bloonsim.match.scenario import TowerSpec
-
-    ms = _state(gd, 2022.0, round_=20, lives=30, towers=(TowerSpec("BananaFarm", *FARM, upgrade_seq=(0, 0)),
-                                                        TowerSpec("BananaFarm", 89.4, 199.9, upgrade_seq=(0, 0))))
-    p = _line_player(gd, ms)
-    for i in range(6):
-        p._step_done[i] = True
-    i, open_, _ = p._line_open(_obs(gd, ms))
-    assert i is None and p._step_skipped[6]
-
-
-@pytest.mark.needs_game_data
-def test_farm_step_waits_for_the_standing_farm_to_reach_tier_2(gd):
-    """Round 6, step 6 next, farm #1 still 1-0 (its line step 5 lost): the second farm waits; at 2-0 it goes."""
-    from bloonsim.match.scenario import TowerSpec
-
-    for seq, want in (((0,), False), ((0, 0), True)):
-        ms = _state(gd, 1500.0, round_=6, towers=(TowerSpec("BananaFarm", *FARM, upgrade_seq=seq),))
-        p = _line_player(gd, ms)
-        for i in range(6):
-            p._step_done[i] = True
-        i, open_, _ = p._line_open(_obs(gd, ms))
-        assert i == 6 and open_ is want and not p._step_skipped[6]
-
-
-@pytest.mark.needs_game_data
-def test_line_early_farm_step_still_goes(gd):
-    """Round 1: on an empty board the first farm waits behind a defence only when the survival scan fails ([E10
-    match 11]: no forecast yet in rounds <= 2, or a holding one, opens step 0; tests/decision/test_farm_round1.py);
-    with one attack tower standing, step 0 (the first farm) is open."""
-    from bloonsim.decision.vulnfinder import FieldScan
-    from bloonsim.match.scenario import TowerSpec
-
-    ms = _state(gd, 1150.0, round_=1, towers=())
-    p = _line_player(gd, ms)
-    assert p._line_open(_obs(gd, ms))[:2] == (0, True)
-    p._scan = FieldScan(tick=0, lives=150, lost=30, dead=False, death_tick=None, leak_tick=None, horizon=1200,
-                        max_loss=20)
-    i, open_, _ = p._line_open(_obs(gd, ms))
-    assert i != 0 and p.cfg.build[i].kind == "place" and p.cfg.build[i].tower != "BananaFarm"
-    ms = _state(gd, 1150.0, round_=1, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=()),))
-    p = _line_player(gd, ms)
-    i, open_, _ = p._line_open(_obs(gd, ms))
-    assert (i, open_) == (0, True)
-    assert p.reactions is not None and p.reactions.cfg.farm_sell_last and p.reactions.cfg.sale_confirm
 
 
 @pytest.mark.needs_game_data
@@ -262,24 +156,3 @@ def test_m6_t1583_threat_fork_dead_without_the_scan_sells_nothing(gd):
             assert any("no sale" in str(x) for x in pol.log) or any(type(a).__name__ == "UpgradeTower" for a in acts)
 
 
-@pytest.mark.needs_game_data
-def test_sold_farm_steps_reopen_within_the_window_and_drop_after(gd):
-    """[t7-farm] The farm t0 sold in round 2 (match 6): its place step re-opens (round <= farm.last_place_round)
-    and its upgrade steps wait for the new farm instead of staying the open step on a dead ref; in round 15 the
-    upgrade steps on the dead ref are dropped and the line goes on."""
-    from bloonsim.match.scenario import TowerSpec
-
-    ms = _state(gd, 900.0, round_=2, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=()),))
-    p = _line_player(gd, ms)
-    ref = p.cfg.build[0].ref
-    p._step_done[0] = True
-    p._dead_refs[ref] = True
-    i, open_, _ = p._line_open(_obs(gd, ms))
-    assert i == 0 and not p._dead_refs.get(ref) and not p._step_done[0]
-    ms = _state(gd, 900.0, round_=15, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=()),))
-    p = _line_player(gd, ms)
-    p._step_done[0] = True
-    p._dead_refs[ref] = True
-    i, _, _ = p._line_open(_obs(gd, ms))
-    ups = [j for j, s in enumerate(p.cfg.build) if s.ref == ref and s.kind == "upgrade"]
-    assert ups and all(p._step_skipped[j] for j in ups) and i not in ups

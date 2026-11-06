@@ -237,23 +237,6 @@ def test_evaluation_is_deterministic_across_workers(gd):
     assert strip(evaluate_lines(items, ecfg, workers=2, gd=gd)) == inline
 
 
-@pytest.mark.needs_game_data
-def test_search_player_uses_the_planner(gd):
-    """SearchConfig.planner: the player plays the map's line (the prior of its spend decision); off, the base
-    strategy's build order and eco are the line."""
-    _native()
-    from bloonsim.decision.arena import MatchJob, play
-
-    rec = play(MatchJob("park", "search:planner", "meta", seed=1, max_round=9), gd)
-    plan = rec["p0_report"]["plan"]
-    assert plan[0].startswith("line ")
-    assert rec["lives"][0] > 0
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.player import SearchPlayer
-
-    assert SearchPlayer(preset("default"), gd=gd).line_planner is None
-
-
 @pytest.mark.slow
 @pytest.mark.needs_game_data
 def test_lines_per_minute_on_the_pool(gd):

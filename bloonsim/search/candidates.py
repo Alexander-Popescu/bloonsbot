@@ -20,9 +20,8 @@ clones; ``hold`` always first):
   unboosted plan is the ``bait`` and no boosted twin is sent; while his boost runs the boosted twin waits for its
   expiry. Kills and pressure sends are the same objects: the evaluator tells them apart.
 
-The economy, defence and opening helpers of the v2 generator (``decision/plan/candidates.py``: spots, pricing,
-``wait`` twins, tier units, compounds, targeting, abilities, powers) are called through a ``PlanContext`` adapter,
-not copied; W10 moves them here when it deletes ``decision/plan/``.
+The board helpers (spots, pricing, ``wait`` twins, tier units, compounds, targeting, abilities, powers, the
+position signature) live in :mod:`bloonsim.search.moves` (moved from the v2 ``decision/plan/`` package by W10).
 
 Pruning: affordability (cash + sales + the payouts before the last purchase), duplicate action multisets,
 dominance (same purchases and a superset of free actions at no lower cost; off when ``lethal``), then ``cap`` by
@@ -35,10 +34,10 @@ import json
 import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Sequence
 
 from bloonsim.rng import Stream, fnv1a64, splitmix64
+from bloonsim.search import moves as M
 
 KINDS = ("hold", "economy", "defence", "attack")
 CAP = 15
@@ -161,9 +160,8 @@ class Priors:
             return load_income_curve()
 
         def towers() -> dict:
-            from bloonsim.decision.plan.invariants import load_tower_count
-
-            return load_tower_count()
+            p = Path(econ.__file__).with_name("tower_count_curve.json")
+            return json.loads(p.read_text(encoding="utf-8"))
 
         def book() -> dict:
             from bloonsim.maps_ai.book import BOOK_PRO_PATH, load_book
@@ -171,12 +169,9 @@ class Priors:
             return load_book(BOOK_PRO_PATH)
 
         def templates() -> dict:
-            from bloonsim.search import opponent_api
+            from bloonsim.opponent.types import SEND_MODEL_PATH
 
-            if opponent_api.STUBBED:
-                return {}
-            p = Path(opponent_api.__file__).resolve().parents[1] / "opponent" / "send_model.json"
-            return json.loads(p.read_text(encoding="utf-8")).get("templates") or {}
+            return json.loads(SEND_MODEL_PATH.read_text(encoding="utf-8")).get("templates") or {}
 
         return cls(tier_paths=safe(lambda: tier_path_table(dataset)), farm_spots={},
                    rush_templates=safe(templates), eco_bursts=safe(bursts), farm_curve=safe(econ.load_farm_curve),
@@ -257,23 +252,8 @@ def tier_path_table(dataset: Path | None = None) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# the v2 adapter
+# drafts -> candidates
 # ------------------------------------------------------------------------------------------------------------------
-
-def plan_context(ctx: SearchContext) -> Any:
-    """The v2 ``PlanContext`` of this decision (the reused helpers read it)."""
-    from bloonsim.decision.plan.types import PlanContext
-
-    hit = ctx.cache.get("_v2ctx")
-    if hit is not None and hit.tick == ctx.tick:
-        return hit
-    pc = PlanContext(state=ctx.state, obs=ctx.obs, me=int(ctx.me), gd=ctx.gd, tick=int(ctx.tick), round=int(ctx.round),
-                     cash=float(ctx.cash), free=float(ctx.free), income=float(ctx.income), loadout=tuple(ctx.loadout),
-                     his_loadout=tuple(ctx.his_loadout), map_name=str(ctx.map_name), side=str(ctx.side),
-                     enact_ticks=int(ctx.enact_ticks))
-    ctx.cache["_v2ctx"] = pc
-    return pc
-
 
 def _name(a: Any) -> str:
     return type(a).__name__
@@ -287,21 +267,19 @@ def make_id(kind: str, choice: str, variant: str = "") -> str:
     return f"{kind}:{choice}" + (f":{variant}" if variant else "")
 
 
-def from_v2(c2: Any, kind: str, choice: str, variant: str = "", **kw: Any) -> Candidate:
-    """A v2 ``plan.types.Candidate`` as a search candidate."""
+def from_draft(c2: M.Draft, kind: str, choice: str, variant: str = "", **kw: Any) -> Candidate:
+    """A :class:`~bloonsim.search.moves.Draft` as a search candidate."""
     return Candidate(id=make_id(kind, choice, variant), kind=kind, choice=choice, actions=tuple(c2.actions),
-                     cost=float(c2.cost), sales=float(c2.sales), plan=getattr(c2, "plan", None),
+                     cost=float(c2.cost), sales=float(c2.sales), plan=c2.plan,
                      sold_ids=tuple(c2.sold_ids), upgraded_ids=tuple(c2.upgraded_ids), new_types=tuple(c2.new_types),
                      power=c2.power, note=str(c2.note or ""), origin=str(c2.origin or ""), **kw)
 
 
 def _make(env: Any, kind: str, choice: str, variant: str, actions: Iterable[tuple[int, Any]], *, cost: float,
           origin: str, **kw: Any) -> Candidate:
-    from bloonsim.decision.plan import candidates as C2
-
     note = kw.pop("note", "")
-    c2 = C2.make(env, choice, "hold", actions, cost=cost, origin=origin, note=note)
-    return from_v2(c2, kind, choice, variant, **kw)
+    c2 = M.make(env, choice, "hold", actions, cost=cost, origin=origin, note=note)
+    return from_draft(c2, kind, choice, variant, **kw)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -321,25 +299,23 @@ def _farms(env: Any) -> tuple[tuple[int, str, int, int], ...]:
 
 def farm_cluster_spots(env: Any, priors: Priors, tower: str, n: int = 3) -> list[tuple[float, float]]:
     """Up to ``n`` placeable spots of ``tower``: the pro book's BananaFarm spots of (map, side) nearest our last farm
-    (the book order without one), at least 2 x ``SAME_SPOT_PX`` apart; else the v2 SpotPlanner farm spot."""
-    from bloonsim.decision.plan import candidates as C2
-
+    (the book order without one), at least 2 x ``SAME_SPOT_PX`` apart; else the SpotPlanner farm spot."""
     spots = priors.farm_spots_for(env.map_name, env.side) if tower == "BananaFarm" else []
     same = [t for t in env.towers.values() if t.type_name == tower]
     if same and spots:
         last = max(same, key=lambda t: int(t.id))
         spots = sorted(spots, key=lambda p: math.hypot(p[0] - float(last.x), p[1] - float(last.y)))
-    gap = 2.0 * C2._same_spot_px()
+    gap = 2.0 * M._same_spot_px()
     out: list[tuple[float, float]] = []
     for x, y in spots:
         if len(out) >= n:
             break
         if any(math.hypot(x - a, y - b) < gap for a, b in out):
             continue
-        if C2.can_place(env, tower, x, y):
+        if M.can_place(env, tower, x, y):
             out.append((x, y))
     if not out:
-        p = C2.farm_spot(env, tower)
+        p = M.farm_spot(env, tower)
         if p is not None:
             out.append(p)
     return out
@@ -381,7 +357,6 @@ def _payback(gd: Any, before: tuple | None, after: tuple | None, cost: float) ->
 
 def economy(env: Any, ctx: SearchContext, priors: Priors) -> list[Candidate]:
     from bloonsim.decision import econ as E
-    from bloonsim.decision.plan import candidates as C2
     from bloonsim.decision.reactions import sell_values
     from bloonsim.match.actions import PlaceTower
 
@@ -393,7 +368,7 @@ def economy(env: Any, ctx: SearchContext, priors: Priors) -> list[Candidate]:
         spots = farm_cluster_spots(env, priors, tower, n=1)
         if spots:
             act = PlaceTower(tower, spots[0][0], spots[0][1])
-            price = C2._price(env, (act,))
+            price = M.price(env, (act,))
             if price is not None:
                 place = (tower, price, act)
 
@@ -403,7 +378,7 @@ def economy(env: Any, ctx: SearchContext, priors: Priors) -> list[Candidate]:
         except (KeyError, IndexError):
             return None
 
-    moves = list(E.candidates(farms, cost_of=lambda a: C2._price(env, (a,)), place=place,
+    moves = list(E.candidates(farms, cost_of=lambda a: M.price(env, (a,)), place=place,
                               max_farms=int(E.DEFAULTS["farm_cap"]), max_moves=8, bank=True, tier_cost=tier_cost))
     eco_sells = dict(sell_values(env.state, gd, env.me, env.eco))
     sf = E.sell_fund(moves, farms, sell_of=lambda t: eco_sells.get(int(t)), free=env.cash, reserves=0.0,
@@ -419,21 +394,21 @@ def economy(env: Any, ctx: SearchContext, priors: Priors) -> list[Candidate]:
     for m in moves + extra:
         acts = [m.action] + list(m.then)
         funded = any(_name(a) in ("SellTower", "WithdrawBank") for a in acts)
-        price = C2._price(env, acts)
+        price = M.price(env, acts)
         if price is None:
             continue
         rows = [((0 if not funded or _name(a) in ("SellTower", "WithdrawBank") else env.enact), a) for a in acts]
-        c2 = C2.make(env, m.key, "economy", rows, cost=price, origin="econ", note=m.label)
+        c2 = M.make(env, m.key, "economy", rows, cost=price, origin="econ", note=m.label)
         if funded and any(_name(a) == "WithdrawBank" for a in acts):
             got = sum(banks.get(int(a.tower_id), 0.0) for a in acts if _name(a) == "WithdrawBank")
             c2 = replace(c2, sales=float(c2.sales) + got)
         pb = _payback(gd, m.before, m.after, price) if m.kind == "farm" else float("inf")
         prior = 0.0 if not math.isfinite(pb) else 1.0 / (1.0 + pb)
-        for cc in (c2, C2.wait_twin(env, c2)):
+        for cc in (c2, M.wait_twin(env, c2)):
             if cc is None:
                 continue
             choice, variant = _econ_choice(str(cc.label))
-            out.append((pb, from_v2(cc, "economy", choice, variant, prior=prior)))
+            out.append((pb, from_draft(cc, "economy", choice, variant, prior=prior)))
     # the earliest payback first (the farm placement ranks by its own payback)
     out.sort(key=lambda x: (x[0], x[1].id))
     cands = [c for _pb, c in out]
@@ -533,21 +508,20 @@ def opening(env: Any, priors: Priors) -> list[Candidate]:
     """Rounds 1-2 on a board without towers: one PlaceTower per loadout tower at its pro spot (the v2 opening set),
     the prior = the pro line's order of the type (the farm first when the line opens with it)."""
     from bloonsim.decision.loadouts import loadout_key
-    from bloonsim.decision.plan import candidates as C2
 
     if env.round > 2 or env.towers:
         return []
     farm = _farm_type(env)
     main = tuple(t for t in env.loadout if t != env.lottery)
-    order = [t for t, *_ in C2._pro_line_steps(env.map_name, loadout_key(main))] if main else []
+    order = [t for t, *_ in M.pro_line_steps(env.map_name, loadout_key(main))] if main else []
     out = []
-    for c2 in C2.opening(replace(env, round=1), farm):
+    for c2 in M.opening(replace(env, round=1), farm):
         t = str(c2.actions[0][1].tower)
         k = order.index(t) if t in order else len(order) + 1
         if t in env.eco:
-            out.append(from_v2(c2, "economy", "farm.place", "open", prior=1.0 / (1 + k)))
+            out.append(from_draft(c2, "economy", "farm.place", "open", prior=1.0 / (1 + k)))
         else:
-            out.append(from_v2(c2, "defence", f"new:{t}", "open", prior=1.0 / (1 + k)))
+            out.append(from_draft(c2, "defence", f"new:{t}", "open", prior=1.0 / (1 + k)))
     out.sort(key=lambda c: (-c.prior, c.id))
     return out
 
@@ -741,12 +715,11 @@ def eco_model(ctx: SearchContext, priors: Priors, *, n_payouts: int = 6, env: An
     the farm-cluster spots, the modal eco send, our standing farms (tiers on standing farms only)."""
     from bloonsim.analysis.eco import payout_ticks
     from bloonsim.decision import econ as E
-    from bloonsim.decision.plan import candidates as C2
     from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower, WithdrawBank
     from bloonsim.search.value import COLLECT_RATE, remaining
 
     gd = ctx.gd
-    env = env or C2.make_env(plan_context(ctx))
+    env = env or M.make_env(ctx)
     me, tick = int(ctx.me), int(ctx.tick)
     p = ctx.state.players[me]
     period = float(gd.rules.give_cash_timer)
@@ -927,12 +900,11 @@ def _variant_of(label: str) -> str:
 
 
 def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool) -> list[Candidate]:
-    from bloonsim.decision.plan import candidates as C2
     from bloonsim.match.actions import PlaceTower
 
     out: list[Candidate] = []
     try:
-        tier_u = C2.tier_units(env)
+        tier_u = M.tier_units(env)
     except Exception as e:  # noqa: BLE001
         env.notes.append(f"defence tiers: {type(e).__name__}: {e}")
         tier_u = []
@@ -948,14 +920,14 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool) -> li
                            note=str(u.label)))
     tiers.sort(key=lambda c: (-c.prior, len(c.actions), c.cost, c.id))
     out += tiers
-    new_types = C2._new_types(env)
+    new_types = M.new_types(env)
     if lethal or not any(len(c.actions) == 1 for c in tiers):
         for typ in new_types:
-            spot = C2.pro_spot(env, typ) or C2.best_spot(env, typ)
+            spot = M.pro_spot(env, typ) or M.best_spot(env, typ)
             if spot is None:
                 continue
             act = PlaceTower(typ, spot[0], spot[1])
-            price = C2._price(env, (act,))
+            price = M.price(env, (act,))
             if price is not None:
                 out.append(_make(env, "defence", f"new:{typ}", "", [(0, act)], cost=price, origin="pro_spot",
                                  note=f"{typ} at ({spot[0]:.0f}, {spot[1]:.0f})"))
@@ -966,20 +938,20 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool) -> li
             env.notes.append(f"defence {name}: {type(e).__name__}: {e}")
             return []
 
-    out += part("targeting", lambda: [from_v2(c2, "defence", f"target:{int(c2.actions[0][1].tower_id)}:"
-                                                              f"{c2.actions[0][1].mode}")
-                                      for c2 in C2.targeting(env, cap=MAX_TARGETING)])
-    out += part("abilities", lambda: [from_v2(c2, "defence", "ability") for c2 in C2.abilities(env)])
-    out += part("powers", lambda: [from_v2(c2, "defence", f"power:{c2.power}") for c2 in C2.powers(env, ())
+    out += part("targeting", lambda: [from_draft(c2, "defence", f"target:{int(c2.actions[0][1].tower_id)}:"
+                                                                 f"{c2.actions[0][1].mode}")
+                                      for c2 in M.targeting(env, cap=MAX_TARGETING)])
+    out += part("abilities", lambda: [from_draft(c2, "defence", "ability") for c2 in M.abilities(env)])
+    out += part("powers", lambda: [from_draft(c2, "defence", f"power:{c2.power}") for c2 in M.powers(env)
                                    if c2.power])
     out += part("cycle", lambda: cycle(env, ctx))
     if lethal:
-        new_u = C2.new_units(env)
+        new_u = M.new_units(env)
         for u in new_u:
             if len(u.actions) > 1:
                 out.append(_make(env, "defence", f"new:{u.placed}", _variant_of(u.label), [(0, a) for a in u.actions],
                                  cost=u.cost, origin="new_tower_chains", note=str(u.label)))
-        for c2 in C2.compounds(env, tier_u, new_u, orders=(True, False)):
+        for c2 in M.compounds(env, tier_u, new_u, orders=(True, False)):
             buys = {(_name(a), getattr(a, "tower_id", None) if _name(a) == "UpgradeTower" else getattr(a, "tower", None))
                     for _o, a in c2.actions if _name(a) in ("PlaceTower", "UpgradeTower")}
             placed = sum(1 for _o, a in c2.actions if _name(a) == "PlaceTower")
@@ -987,18 +959,17 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool) -> li
                    and int(a.tower_id) in env.towers}
             if len(c2.sold_ids) > 2 or placed + len(ups) > 2 or not buys:
                 continue
-            out.append(from_v2(c2, "defence", "compound", _variant_of(c2.label)))
+            out.append(from_draft(c2, "defence", "compound", _variant_of(c2.label)))
     return out
 
 
 def cycle(env: Any, ctx: SearchContext) -> list[Candidate]:
     """The ability sell-rebuy cycle (``vulnfinder.cycle_candidates``), the spot jittered within 6 px."""
-    from bloonsim.decision.plan import candidates as C2
     from bloonsim.decision.vulnfinder import CYCLE_MAX, CYCLE_MIN_SHIFT, cycle_candidates
 
     try:
-        rows = cycle_candidates(env.state, env.me, env.gd, cap=env.cash + C2.two_dearest(env),
-                                loadout=C2._new_types(env), rng=_Jitter(stream(ctx.seed, f"search.cycle.{ctx.tick}")),
+        rows = cycle_candidates(env.state, env.me, env.gd, cap=env.cash + M.two_dearest(env),
+                                loadout=M.new_types(env), rng=_Jitter(stream(ctx.seed, f"search.cycle.{ctx.tick}")),
                                 min_shift=min(float(CYCLE_MIN_SHIFT), CYCLE_JITTER_PX), max_shift=CYCLE_JITTER_PX,
                                 max_n=int(CYCLE_MAX))
     except Exception as e:  # noqa: BLE001
@@ -1139,9 +1110,7 @@ def generate(ctx: SearchContext, belief: Any, priors: Priors, *, lethal: bool = 
     """Every generator of the module docstring, pruned (:func:`prune`), hold first. ``lethal``: deeper tiers,
     new-tower chains, compounds (sells of every farm tier) and a new tower regardless of tier candidates;
     ``deadline_tick``: purchases after it are dropped (the leak's arrival minus the enact latency)."""
-    from bloonsim.decision.plan import candidates as C2
-
-    env = C2.make_env(plan_context(ctx))
+    env = M.make_env(ctx)
     out: list[Candidate] = [hold_candidate()]
     for gen in (lambda: opening(env, priors), lambda: economy(env, ctx, priors),
                 lambda: defence(env, ctx, priors, lethal=lethal), lambda: attack(env, ctx, belief, priors)):
@@ -1158,10 +1127,8 @@ def generate(ctx: SearchContext, belief: Any, priors: Priors, *, lethal: bool = 
 
 def prune(cands: list[Candidate], ctx: SearchContext, *, cap: int = CAP, lethal: bool = False,
           env: Any = None) -> list[Candidate]:
-    from bloonsim.decision.plan import candidates as C2
-
-    env = env or C2.make_env(plan_context(ctx))
-    rows = [c for c in cands if c.kind == "hold" or c.checkpoints or C2.affordable(env, c)]
+    env = env or M.make_env(ctx)
+    rows = [c for c in cands if c.kind == "hold" or c.checkpoints or M.affordable(env, c)]
     seen: set[tuple] = set()
     uniq: list[Candidate] = []
     ids: set[str] = set()
@@ -1175,9 +1142,9 @@ def prune(cands: list[Candidate], ctx: SearchContext, *, cap: int = CAP, lethal:
     if not lethal:
         by_p: dict[tuple, list[Candidate]] = {}
         for c in uniq:
-            by_p.setdefault(C2._purchases(c), []).append(c)
-        uniq = [c for c in uniq if not any(o is not c and set(C2._frees(o)) < set(C2._frees(c))
-                                           and float(o.cost) <= float(c.cost) + 1e-9 for o in by_p[C2._purchases(c)])]
+            by_p.setdefault(M.purchases(c), []).append(c)
+        uniq = [c for c in uniq if not any(o is not c and set(M.frees(o)) < set(M.frees(c))
+                                           and float(o.cost) <= float(c.cost) + 1e-9 for o in by_p[M.purchases(c)])]
     if len(uniq) <= int(cap):
         return uniq
     queues = {k: [c for c in uniq if c.kind == k] for k in KINDS}
@@ -1191,10 +1158,8 @@ def prune(cands: list[Candidate], ctx: SearchContext, *, cap: int = CAP, lethal:
 
 
 def signature(ctx: SearchContext) -> tuple:
-    """``plan/candidates.signature`` (it reads the Observation only)."""
-    from bloonsim.decision.plan import candidates as C2
-
-    return C2.signature(SimpleNamespace(obs=ctx.obs))
+    """The decision's position signature (``moves.signature``: it reads the Observation only)."""
+    return M.signature(ctx.obs)
 
 
 def counts(cands: Iterable[Candidate]) -> dict[str, int]:

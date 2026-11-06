@@ -38,12 +38,12 @@ def _config(gd):
 def test_search_bot_against_scripted_inline(gd):
     """The decision player built by its one factory plays side 1 against the scripted meta player: ticks advance as
     asked, the bot's own actions are published with their apply tick, the window sees the bot's side."""
-    from bloonsim.decision.player import SearchPlayer
+    from bloonsim.search.player import RootPlayer
     from bloonsim.ui.botgame import bot_match
 
     d = bot_match(gd, opponent="scripted", bot_side=1, workers=0, threaded=False)
     try:
-        assert isinstance(d.players[1], SearchPlayer) and d.players[1].decider is not None
+        assert isinstance(d.players[1], RootPlayer)
         assert d.human_index == 1 and d.observation().player == 1
         for _ in range(30):
             d.advance(20)
@@ -146,9 +146,3 @@ def test_cli_bot_headless(pg, tmp_path):
                "--screenshot", str(shot), "--record", str(tmp_path / "bot.json")])
     assert rc == 0
     assert shot.exists() and (tmp_path / "bot.json").exists()
-
-
-def test_cli_rejects_br_without_bot(pg):
-    from bloonsim.ui.app import main
-
-    assert main(["--opponent", "br", "--frames", "1"]) == 2

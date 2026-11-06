@@ -245,38 +245,6 @@ def test_match4_kill_orders_were_issued_from_round_18_and_every_one_was_refused(
     assert orders
 
 
-@pytest.mark.skipif(not M4_TRACE.exists(), reason="E10 match 4 trace not present (git-ignored)")
-def test_match4_first_kill_position_single_mode_and_the_locked_sets(gd):
-    """The real position at t18383 (round 18: our $3,973 against his board, $303 and 150 lives; the importer's state,
-    his actual board and cash): the kill finder with the pro behaviour's defender model in ``single`` mode finds a
-    robust kill whose every single reaction fork still kills (each one he can afford: Tower Boost with a use left,
-    sell-and-upgrade with his $303, the income model), a Zebra + MOAB rush as the live think found; with the sets
-    the game refused as locked (match 4: Zebra / MOAB / BFB / PinkGroup1) left out, no plan of our lattice uses them.
-    Before t18383 no rush we could afford killed (the offline finder at t12602 .. t17656: every plan held, at most
-    104 of 150 lives at t14434)."""
-    from bloonsim.decision.config import SearchConfig
-    from bloonsim.decision.killfinder import KillBudget, defender_delay, find_kill
-    from bloonsim.decision.rushes import lattice_for_state
-
-    ms = _m4_state(18383)
-    g = ms_gd()
-    cfg = SearchConfig()
-    reactions = tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip())
-    kw = dict(cash=float(ms.players[0].cash), income=float(ms.players[0].income), spacing_options="allout,spaced:2",
-              horizon_s=2.0, max_pairs=8)
-    lat = lattice_for_state(ms, 0, g, **kw)
-    res = find_kill(ms, 1, lat.plans(256), KillBudget(max_forks=40, refine_forks=0), gd=g, sim_s=cfg.kill_sim_s,
-                    reactions=reactions, reaction_delay=defender_delay(None, 0.1)[0], places=True,
-                    defender_forks=cfg.kill_defender_forks, expand=lat.siblings, robust_mode="single")
-    assert res.verdict == "kill" and res.best is not None, res.as_dict()
-    v = res.best
-    assert v.lives_taken >= res.lives and {"ZebraSpaced1", "MOABSpaced1"} <= {s.bloonset for s in v.plan.sends}
-    assert all(v.reactions.get(r) == "kill" for r in ("tower_boost", "sell_buy", "income")), v.reactions
-    locked = frozenset({"ZebraSpaced1", "MOABSpaced1", "MOABGroup1", "BFBSpaced1", "BFBGroup1", "PinkGroup1"})
-    left = lattice_for_state(ms, 0, g, exclude=locked, **kw).plans(256)
-    assert left and not [p.key for p in left if {s.bloonset for s in p.sends} & locked]
-
-
 _M4: dict = {}
 
 

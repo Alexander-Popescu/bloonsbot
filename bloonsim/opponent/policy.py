@@ -7,7 +7,7 @@ plain data: its :class:`~.types.Menu` of actions is precomputed on the belief st
 pickles without a MatchState / GameData (``forkpool.dumps``).
 
 Semantics of :meth:`OpponentPolicy.decide`: the trigger is the first ``view.started`` wave that is not a pure eco set
-(``opponent_branches._eco_wave``) at tick ``t0`` (or ``rush_tick`` when the rush is already on the field at the fork
+(``opponent.belief.eco_wave``) at tick ``t0`` (or ``rush_tick`` when the rush is already on the field at the fork
 point); at the first decision tick ``>= t0 + latency_ticks`` it spends ``spend_fraction x (view.cash + sellable)``:
 its free actions first (Tower Boost / abilities / spikes when the type has them), then purchases down its family
 preference (upgrades covering first, new towers at the pro spot), funded by sells only as far as needed (plantations
@@ -39,9 +39,9 @@ def stream(seed: int, name: str) -> Any:
 
 
 def _eco_name(name: str) -> bool:
-    from bloonsim.decision.plan.opponent_branches import _eco_wave
+    from bloonsim.opponent.belief import eco_wave
 
-    return bool(name) and _eco_wave(name)
+    return bool(name) and eco_wave(name)
 
 
 class OpponentPolicy:

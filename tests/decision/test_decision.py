@@ -71,64 +71,6 @@ def _short_match(gd, p0, p1, max_round, bind=True):
     return m
 
 
-@pytest.mark.needs_game_data
-def test_opponent_model_and_belief(gd):
-    from bloonsim.decision.belief import build_belief
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.players.scripted import ScriptedPlayer, load_strategy
-
-    me = SearchPlayer(preset("off"), gd=gd)
-    opp = ScriptedPlayer(load_strategy("meta"), gd=gd)
-    m = _short_match(gd, me, opp, max_round=4)
-    true = m.state.players[1]
-    model = me.model
-    # the interval belief (decision/belief.py): sends inferred from the bloons on our track, true upper bounds
-    assert model.sends.waves and model.towers
-    assert true.income <= model.income().hi + 1e-6
-    assert true.cash <= model.cash().hi + 1e-6
-    # the opponent's cash in the belief state is the cash model's (SearchConfig.cash_bound, decision/bounds.py):
-    # worst_case = the upper bound with the margins (the expectation before 2026-10-19); the default (lenient) =
-    # its estimate, inside the belief's interval and below the worst case
-    from bloonsim.decision.bounds import live_cash
-
-    worst = model.cash_hi(me.scfg.opp_cash_margin, me.scfg.opp_cash_abs)
-    bw = build_belief(m.state, gd, 0, model, me.scfg.with_(cash_bound="worst_case"))
-    assert bw.players[1].cash == pytest.approx(worst)
-    b = build_belief(m.state, gd, 0, model, me.scfg)
-    assert me.scfg.cash_bound == "lenient"
-    assert b.players[1].cash == pytest.approx(live_cash(model, me.scfg))
-    assert model.cash().lo - 1e-6 <= b.players[1].cash <= min(worst, model.wealth().hi) + 1e-6
-    assert all(a.player == 0 for a in b.pending_actions)
-    assert not any(x.sender == 1 and x.kind in ("sent_wave", "bloon_boost") for x in b.network)
-    assert len(b.sides[0].spawner.send_queue) <= 1
-    assert b.players[0].synced_opponent_cash is None
-    assert m.state.players[1].cash == true.cash  # the true state is untouched
-
-
-@pytest.mark.needs_game_data
-def test_search_player_without_match_is_the_base_strategy(gd):
-    """Unbound (no belief state: nothing threatens, nothing kills), the spend decision plays the line: the base
-    strategy's build order and eco policy, exactly the scripted player's purchases with its reflexes off (no
-    scheduled rushes, no power reflexes, no reactive-defence alert: those are not the decision player's)."""
-    from dataclasses import replace
-
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.players.scripted import DefencePolicy, PowerPolicy, ScriptedPlayer, load_strategy
-
-    def run(p0):
-        return _short_match(gd, p0, ScriptedPlayer(load_strategy("meta"), gd=gd), max_round=4, bind=False)
-
-    sp = SearchPlayer(preset("default"), gd=gd)
-    assert not sp.cfg.rushes and not sp.cfg.rush_schedule  # scripted rushes are off for the search player
-    a = run(sp)
-    line_only = replace(load_strategy("meta"), rushes=(), rush_schedule=(), defence=DefencePolicy(enabled=False),
-                        tower_boost=PowerPolicy(enabled=False), red_hot_spikes=PowerPolicy(enabled=False))
-    b = run(ScriptedPlayer(line_only, gd=gd))
-    assert a.digest() == b.digest()
-    assert sp.stats["by_kind"].get("place") and sp.stats["by_kind"].get("send")  # it built and sent eco
-    assert not sp.stats["by_kind"].get("power")
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # B4a: nothing under bloonsim/decision/ reads the match outside the Observation (static audit + runtime guard)
 # ---------------------------------------------------------------------------------------------------------------

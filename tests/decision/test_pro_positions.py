@@ -254,39 +254,6 @@ def test_fill_waves_queue_model(synth):
     assert (rows[2]["head"], rows[2]["end"]) == (5003, 5100) and "estimated" not in rows[2]
 
 
-def test_score_planted_rushes(synth, built):
-    """Known answers on the planted record (its outcomes come from the same engine, so the replay agrees with them):
-    the Red rush is held (no life lost), the Blue rush kills player 1 at the end of a long leak. The kill finder
-    holds the Red rush and agrees; on the Blue rush its no-reaction fork takes the lives the record lost up to the
-    fork's end (the horizon: last estimated spawn + the crossing tail) but ends before the death: a disagreement whose
-    cause the yardstick names (``horizon_cut``). The vulnerability finder agrees on both (no leak / a break)."""
-    rec, timed = synth
-    lines, _ = built
-    rushes = [x for x in lines if x["kind"] == "rush"]
-    gd = P.game_data(rec)
-    recon = P.replay_record(rec, timed, gd, [x["tick"] for x in rushes])
-    held, lethal = rushes
-    s_l = P.score_position(lethal, recon.states[lethal["tick"]], gd)
-    assert "error" not in s_l, s_l.get("traceback")
-    k = s_l["kill"]
-    assert k["recorded"]["died"] is True and abs(k["replay_lost"] - k["recorded"]["lives_lost"]) <= P.LIVES_TOL
-    assert k["fork_leak"] is not None and abs(int(k["fork_leak"]) - int(lethal["event"]["outcome"]["leak_tick"])) <= 30
-    assert abs(k["lives_error"]) <= 10 and k["lives_taken"] >= 100
-    assert k["predicted_lethal"] is False and k["status"] == "disagree" and k["horizon_cut"] is True
-    assert s_l["vuln"]["predicted_leak"] is True and s_l["vuln"]["status"] == "agree"
-    s_h = P.score_position(held, recon.states[held["tick"]], gd)
-    assert s_h["kill"]["predicted_lethal"] is False and s_h["kill"]["status"] == "agree"
-    assert s_h["vuln"]["status"] == "agree" and s_h["vuln"]["predicted_leak"] is False
-    m = P.metrics([s_l, s_h])
-    assert m["kill"]["lethal"] == {"n": 2, "tp": 0, "fp": 0, "fn": 1, "tn": 1, "precision": None, "recall": 0.0,
-                                   "accuracy": 0.5}
-    assert m["kill"]["horizon_cut"] == 1
-    sys.path.insert(0, str(ROOT / "tools"))
-    import pro_positions as T
-
-    assert "horizon" in T.cause_of(s_l, lethal)
-
-
 def test_state_check_detects_a_stale_summary(synth, built):
     rec, timed = synth
     lines, _ = built
@@ -299,34 +266,3 @@ def test_state_check_detects_a_stale_summary(synth, built):
     assert P.state_check(y, ms) == [f"player 0 cash {x['players'][0]['cash']} != {y['players'][0]['cash']}"]
 
 
-def test_fixture_choose_metrics_and_report():
-    sys.path.insert(0, str(ROOT / "tools"))
-    import pro_positions as T
-
-    header, lines = P.read_positions(FIXTURE)
-    assert header["schema"] == P.SCHEMA and len(lines) == 3
-    chosen = P.choose(lines, 10)
-    assert [x["pid"] for x in chosen] == ["SYN1:place00", "SYN1:rush00"]  # the low-fidelity leak is left out
-    assert [x["pid"] for x in P.choose(lines, 1)] == ["SYN1:rush00"]
-    rows = [{"pid": "SYN1:rush00", "kind": "rush",
-             "kill": {"status": "disagree", "predicted_lethal": True, "lives_taken": 150, "lives_error": 150,
-                      "recorded": {"died": False, "lives_lost": 0, "lives_before": 150}, "replay_lost": 0},
-             "vuln": {"status": "agree", "predicted_leak": False, "predicted_leak_bare": False, "lives_error": 0,
-                      "recorded": {"leaked": False, "lives_lost": 0, "died": False}}},
-            {"pid": "SYN1:place00", "kind": "place",
-             "decision": {"human": {"kind": "place", "tower": "Bloonchipper", "x": 100.0, "y": 120.0, "tick": 900},
-                          "bot": {"kind": "place", "tower": "Bloonchipper", "x": 103.0, "y": 124.0, "tick": 960},
-                          "same_kind": True, "same_tower": True, "timing_delta_s": 1.0, "spot_px": 5.0,
-                          "in_candidates": True, "candidate_rank": 0, "status": "agree",
-                          "candidates_first": [{"kind": "line_step", "key": "line:0:place:Bloonchipper"}]}}]
-    m = P.metrics(rows)
-    assert m["kill"]["lethal"]["fp"] == 1 and m["kill"]["lives_mae"] == 150.0
-    assert m["vuln"]["with_reactions"]["tn"] == 1
-    assert m["place"]["same_tower"] == {"n": 1, "rate": 1.0} and m["place"]["spot_px_median"] == 5.0
-    line_of = {x["pid"]: x for x in lines}
-    rep = T.report(rows, line_of, lines, header=header, behaviour="default", wall_s=1.0, workers=0, max_positions=10,
-                   commit=None)
-    assert rep["fidelity"]["low_fidelity"] == 1 and rep["per_room"]["ZOMG"]["kill"]["lethal"]["n"] == 1
-    assert rep["disagreements"][0]["pid"] == "SYN1:rush00"
-    md = T.markdown(rep)
-    assert "Kill finder" in md and "SYN1:rush00" in md

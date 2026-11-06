@@ -1,0 +1,383 @@
+"""The root as a player (docs/SPEC.md §2.9, PLAN §3E-F, W10): the live loop's and the harness's decision player.
+
+:class:`RootPlayer` decides through :func:`bloonsim.search.root.decide` every decision period (``period_ticks``, 60 =
+1 s) and on any event (a new send of his on our field, a new send of ours on his, a purchase of his, a power of
+either side). Between decisions it only collects bananas and issues the steps of the running candidate that are due.
+
+* The belief (``opponent.Belief`` over ``defender_types.json``) lives here and is updated from every Observation
+  (``opponent.belief.events_from``: his acts with their delay since our rush's first spawn on his field, the
+  silences, his rushes on our field).
+* The fork base is the bound match view's ``state`` (:meth:`bind_match`: the harness's Match / Rollout, the live
+  loop's importer fork); without one nothing can be forked and the player holds.
+* The chosen candidate becomes ``Decision.transaction`` (``live.transaction.build``): :attr:`transaction` for the live
+  loop (``LivePlayer.decide`` hands it to the loop's ``transaction.Runner``). In the harness (``own_schedule``) the
+  player issues the candidate's ``(offset, action)`` rows itself at their ticks. A running candidate is never
+  superseded; a later decision cancels it only when its P1 / P3 verdict flipped (``how`` ``lethal`` / ``p3``), with
+  the reason in :attr:`tx_cancel`.
+* Every decision writes its ``search/1`` row (``search.record``) to ``log_sink`` and its ``search:`` lines to
+  ``echo`` (and :attr:`lines`).
+"""
+
+from __future__ import annotations
+
+import math
+from types import SimpleNamespace
+from typing import Any, Callable, Sequence
+
+from bloonsim.search.evaluate import Budget
+
+#: the decision period (SPEC §2.9: 1 s)
+PERIOD_TICKS = 60
+#: our rush's window on his field: the belief reads his acts as reactions this long after its first spawn
+RUSH_WINDOW_TICKS = 1800
+#: banana collection (``players.scripted.BananaPolicy``'s rule: settled or about to expire)
+SETTLE_PX = 1.5
+EXPIRY_MARGIN_S = 2.0
+RECLICK_TICKS = 30
+CLICK_RADIUS = 12.0
+_HIS_ACTS = ("tower_placed", "tower_upgraded", "tower_sold", "power_activated", "ability_used")
+
+_SHARED: dict[str, Any] = {}
+
+
+def _shared(key: str, fn: Callable[[], Any]) -> Any:
+    """Tables loaded once per process (types, calibration, priors)."""
+    if key not in _SHARED:
+        _SHARED[key] = fn()
+    return _SHARED[key]
+
+
+def _kind(ev: Any) -> str:
+    k = getattr(ev, "kind", "")
+    return str(getattr(k, "value", k))
+
+
+class _SinkLog:
+    """``player.log`` for the owners that close it (``eval.players.Recorder``, ``live.run._close_player``)."""
+
+    def __init__(self, sink: Any) -> None:
+        self.sink = sink
+        self.n_decisions = 0
+
+    def close(self) -> None:
+        close = getattr(self.sink, "close", None)
+        if callable(close):
+            close()
+
+
+class RootPlayer:
+    """The ``Player`` protocol (``players/base.py``) plus the ``LivePlayer`` hooks (``bind_match``, ``warm_up``,
+    ``act(obs, urgent=)``); module docstring."""
+
+    name = "root"
+
+    def __init__(self, gd: Any = None, *, workers: int = 0, pool: Any = None, log_sink: Any = None, seed: int = 1,
+                 echo: Callable[[str], None] | None = None, budget: Budget | None = None,
+                 period_ticks: int = PERIOD_TICKS, towers: Sequence[str] = (), own_schedule: bool = True) -> None:
+        self.gd = gd
+        self.workers = int(workers)
+        self.pool = pool
+        self.log_sink = log_sink
+        self.log = None  # eval.players.Recorder closes ``log`` when set, else the sink
+        self.log_match_id: str | None = None
+        self.log_seed: int | None = None
+        self.seed = int(seed)
+        self.echo = echo
+        self.budget = budget or Budget()
+        self.period_ticks = max(1, int(period_ticks))
+        self.own_schedule = bool(own_schedule)
+        #: ``eval.players.loadout`` reads ``cfg.towers`` (the harness's default loadout of this player)
+        self.cfg = SimpleNamespace(towers=tuple(towers))
+        self.view: Any = None
+        self.index: int | None = None
+        self.info: Any = None
+        self._reset_match()
+
+    # ---- lifecycle ----
+    def _reset_match(self) -> None:
+        from bloonsim.search.root import RootState
+
+        self.state = RootState.new(self.seed)
+        self.belief: Any = None
+        self.types: tuple = ()
+        self.cache: dict = {}
+        self.transaction: Any = None
+        self.tx_cancel: str | None = None
+        self.last_decision: Any = None
+        self.decisions = 0
+        self.lines: tuple[str, ...] = ()
+        self.notes: list[str] = []
+        self._queue: list[tuple[int, Any]] = []  # (absolute tick, action) of the running candidate (own_schedule)
+        self._running: Any = None  # the Evaluation whose steps are queued
+        self._next = 0
+        self._rush_tick: int | None = None
+        self._seen_field: set[tuple] = set()
+        self._seen_his: set[tuple] = set()
+        self._prev_obs: Any = None
+        self._collect_prev: dict[int, tuple[float, float]] = {}
+        self._clicked: dict[int, int] = {}
+
+    def bind_match(self, view: Any, index: int) -> None:
+        """The fork base: ``view.state`` (a Match / Rollout in the harness, the loop's importer fork live)."""
+        self.view = view
+        self.index = int(index)
+
+    def follow_loadout(self, towers: Sequence[str]) -> None:
+        """The harness's ``loadout=map``: the generator reads the match's loadout from the Observation anyway."""
+        self.cfg = SimpleNamespace(towers=tuple(towers))
+
+    def _tables(self) -> tuple[Any, Any, Any]:
+        from bloonsim.search.calibration import Calibration
+        from bloonsim.search.candidates import Priors
+        from bloonsim.search.opponent_api import load_types
+
+        types = _shared("types", load_types)
+        calib = _shared("calib", Calibration.load)
+        priors = _shared("priors", Priors.load)
+        return types, calib, priors
+
+    def reset(self, info: Any) -> None:
+        from bloonsim.search.opponent_api import Belief
+
+        self.info = info
+        self._reset_match()
+        self.log = _SinkLog(self.log_sink) if self.log_sink is not None else None
+        if self.gd is None:
+            from bloonsim.data.gamedata import load_game_data
+
+            self.gd = load_game_data()
+        if self.pool is None and self.workers > 0:
+            from bloonsim.decision.forkpool import executor_for
+
+            self.pool = executor_for(self.workers, self.gd)
+        self.types, _calib, _priors = self._tables()
+        self.belief = Belief(tuple(self.types))
+        if not self.cfg.towers and getattr(info, "my_towers", None):
+            self.cfg = SimpleNamespace(towers=tuple(info.my_towers))
+
+    def warm_up(self, obs: Any) -> None:
+        """Before the live clock starts: the tables (types, calibration, priors) loaded; no fork, no decision."""
+        self._tables()
+
+    # ---- the act ----
+    def _fork_state(self) -> Any:
+        st = getattr(self.view, "state", None)
+        if st is None:
+            return None
+        return st() if callable(st) else st
+
+    def _events(self, obs: Any) -> bool:
+        """Belief update from ``obs`` and whether it holds a decision event."""
+        from bloonsim.search.opponent_api import events_from
+
+        me = int(getattr(obs, "player", self.index or 0))
+        him = 1 - me
+        tick = int(obs.tick)
+        if self._rush_tick is not None and tick - self._rush_tick > RUSH_WINDOW_TICKS:
+            self._rush_tick = None
+        if self.belief is not None:
+            try:
+                self.belief.update_all(events_from(self._prev_obs, obs, rush_first_spawn=self._rush_tick, gd=self.gd))
+            except Exception as e:  # noqa: BLE001 - a belief update never stops the decision (logged)
+                self._note(f"t{tick} belief: {type(e).__name__}: {e}")
+        event = False
+        for row in getattr(obs, "own_field_sends", None) or ():
+            key = (int(row[0]), str(row[1]))
+            if key not in self._seen_field:
+                self._seen_field.add(key)
+                event = True
+        for s in getattr(getattr(obs, "opponent_board", None), "incoming_sends", None) or ():
+            key = (str(getattr(s, "bloonset", "")), int(getattr(s, "queued_tick", 0) or 0))
+            if key not in self._seen_his:
+                self._seen_his.add(key)
+                event = True
+        for e in getattr(obs, "events", None) or ():
+            k = _kind(e)
+            if k == "power_activated" or (k in _HIS_ACTS and getattr(e, "player", None) == him):
+                event = True
+        self._prev_obs = obs
+        return event
+
+    def _bananas(self, obs: Any) -> list[Any]:
+        from bloonsim.match.actions import CollectAt
+
+        cols = getattr(getattr(obs, "my_board", None), "collectables", None) or ()
+        seen: dict[int, tuple[float, float]] = {}
+        clicks: list[tuple[float, float]] = []
+        for c in sorted(cols, key=lambda c: (c.expires_in, c.id)):
+            seen[c.id] = (c.x, c.y)
+            p = self._collect_prev.get(c.id)
+            settled = p is not None and math.hypot(c.x - p[0], c.y - p[1]) <= SETTLE_PX
+            if not (settled or c.expires_in <= EXPIRY_MARGIN_S):
+                continue
+            last = self._clicked.get(c.id)
+            if last is not None and int(obs.tick) - last < RECLICK_TICKS:
+                continue
+            self._clicked[c.id] = int(obs.tick)
+            if any(math.hypot(c.x - x, c.y - y) <= CLICK_RADIUS for x, y in clicks):
+                continue
+            clicks.append((c.x, c.y))
+        self._collect_prev = seen
+        self._clicked = {cid: t for cid, t in self._clicked.items() if cid in seen}
+        return [CollectAt(x, y) for x, y in clicks]
+
+    def _due(self, tick: int) -> list[Any]:
+        out = [a for t, a in self._queue if t <= tick]
+        self._queue = [(t, a) for t, a in self._queue if t > tick]
+        if not self._queue:
+            self._running = None
+        return out
+
+    def _queued_cost(self) -> float:
+        from bloonsim.analysis.eco import step_cost
+
+        acts = [a for _t, a in self._queue if type(a).__name__ in ("PlaceTower", "UpgradeTower")]
+        sends = [a for _t, a in self._queue if type(a).__name__ == "SendBloons"]
+        cost = 0.0
+        st = self._fork_state()
+        if acts and st is not None:
+            try:
+                cost += float(step_cost(st, int(self.index or 0), tuple(acts), self.gd))
+            except Exception:  # noqa: BLE001 - an id gone from the board: not counted
+                pass
+        for s in sends:
+            try:
+                cost += float(self.gd.send(s.bloonset).cost) * float(self.gd.rules.price_modifier)
+            except Exception:  # noqa: BLE001
+                pass
+        return cost
+
+    def act(self, obs: Any, urgent: bool = False) -> Sequence[Any]:
+        if self.info is None:
+            raise RuntimeError("RootPlayer.act called before reset")
+        tick = int(obs.tick)
+        self.transaction = None
+        self.tx_cancel = None
+        out: list[Any] = self._bananas(obs)
+        event = self._events(obs) or bool(urgent)
+        if bool(getattr(obs, "match_over", False)):
+            return out
+        busy = bool(self._queue)
+        if tick >= self._next or event:
+            out += self._decide(obs, busy=busy)
+        if self.own_schedule:
+            out += self._due(tick)
+        return out
+
+    def _decide(self, obs: Any, *, busy: bool) -> list[Any]:
+        from bloonsim.search import root
+        from bloonsim.search.candidates import SearchContext
+
+        tick = int(obs.tick)
+        self._next = tick + self.period_ticks
+        state = self._fork_state()
+        if state is None:
+            self._note(f"t{tick} search: no fork base (unbound player): hold")
+            return []
+        me = int(getattr(obs, "player", self.index or 0))
+        types, calib, priors = self._tables()
+        free = float(obs.me.cash or 0.0) - (self._queued_cost() if busy else 0.0)
+        ctx = SearchContext.from_obs(obs, state, self.gd, me, seed=self.seed, free=max(0.0, free),
+                                     budget_forks=int(self.budget.forks), wall_s=float(self.budget.wall_s),
+                                     cache=self.cache)
+        try:
+            d = root.decide(ctx, self.belief, self.pool, state=self.state, types=types, calib=calib, priors=priors,
+                            budget=self.budget)
+        except Exception as e:  # noqa: BLE001 - a failed decision holds (logged); the match goes on
+            self._note(f"t{tick} search: error {type(e).__name__}: {e}")
+            return []
+        self.decisions += 1
+        self.last_decision = d
+        self.lines = tuple(d.lines)
+        self._log(d)
+        c = d.chosen.candidate if d.chosen is not None else None
+        if c is None or c.kind == "hold" or d.transaction is None:
+            return []
+        if not self.own_schedule:  # live: the loop's Runner holds it behind a running one, or cancels on a flip
+            self.transaction = d.transaction
+            if d.how in ("lethal", "p3"):
+                self.tx_cancel = "p1_flip" if d.how == "lethal" else "p3_flip"
+            if c.plan is not None and getattr(c.plan, "first_spawn_tick", None) is not None:
+                self._rush_tick = int(c.plan.first_spawn_tick)
+            return [a for _o, a in c.actions]
+        if busy:
+            prev = getattr(getattr(self._running, "candidate", None), "id", "?")
+            if d.how in ("lethal", "p3"):
+                self.tx_cancel = "p1_flip" if d.how == "lethal" else "p3_flip"
+                self._note(f"t{tick} tx: cancel {prev} {self.tx_cancel} for {c.id}")
+                self._queue = []
+            else:
+                self._note(f"t{tick} tx: held {d.transaction.id} behind running {prev}")
+                return []
+        self.transaction = d.transaction
+        if c.plan is not None and getattr(c.plan, "first_spawn_tick", None) is not None:
+            self._rush_tick = int(c.plan.first_spawn_tick)
+        self._running = d.chosen
+        self._queue = sorted(((tick + int(o), a) for o, a in c.actions), key=lambda x: x[0])
+        return []
+
+    # ---- logs ----
+    def _note(self, msg: str) -> None:
+        if len(self.notes) < 500:
+            self.notes.append(msg)
+
+    def _log(self, d: Any) -> None:
+        if self.log_sink is not None:
+            try:
+                self.log_sink.write(dict(d.record))
+                if self.log is not None:
+                    self.log.n_decisions += 1
+            except Exception as e:  # noqa: BLE001 - a log failure never stops the match
+                self._note(f"log: {type(e).__name__}: {e}")
+        if self.echo is not None:
+            for line in d.lines:
+                self.echo(line)
+
+    def report(self) -> dict[str, Any]:
+        d = self.last_decision
+        return {"decisions": int(self.decisions), "last": None if d is None else d.record.get("chosen"),
+                "notes": list(self.notes[-20:])}
+
+    def eval_report(self) -> dict[str, Any]:
+        return {"search": self.report()}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# factories
+# ------------------------------------------------------------------------------------------------------------------
+
+def make_root_player(gd: Any, index: int, info: Any, *, workers: int = 8, clock: Any = None, pool: Any = None,
+                     log_sink: Any = None, match_id: str | None = None, seed: int | None = None,
+                     echo: Callable[[str], None] | None = print, budget: Budget | None = None) -> Any:
+    """The live loop's player: a :class:`RootPlayer` (forks on ``pool``, else ``workers`` spawn workers; 0 =
+    in-process; the root's transaction goes to the loop's Runner, ``own_schedule`` off) wrapped in a
+    ``live.loop.LivePlayer`` bound to the loop's match view and reset with ``info``."""
+    import time
+
+    from bloonsim.live.loop import DeadlineForks, LivePlayer
+
+    if pool is None:
+        from bloonsim.decision.forkpool import executor_for
+
+        pool = executor_for(int(workers), gd)
+    forks = DeadlineForks(pool, clock or time.monotonic)
+    p = RootPlayer(gd, workers=int(workers), pool=forks, log_sink=log_sink, seed=int(seed or 1), echo=echo,
+                   budget=budget, own_schedule=False)
+    p.log_match_id = match_id
+    lp = LivePlayer(p, index, forks)
+    lp.echo = echo
+    lp.reset(info)
+    return lp
+
+
+def factory(spec: Any, gd: Any) -> RootPlayer:
+    """``match.pool.PlayerSpec.factory = "bloonsim.search.player:factory"``: ``spec.params`` ``workers``, ``seed``,
+    ``forks`` / ``wall_s`` (the decision budget), ``period`` (decision period ticks)."""
+    p = dict(getattr(spec, "params", ()) or ())
+    b = Budget(forks=int(p.get("forks", Budget.forks)), wall_s=float(p.get("wall_s", Budget.wall_s)))
+    towers = tuple(str(p["towers"]).split("+")) if p.get("towers") else ()
+    return RootPlayer(gd, workers=int(p.get("workers", 0)), seed=int(p.get("seed", 1)), budget=b,
+                      period_ticks=int(p.get("period", PERIOD_TICKS)), towers=towers)
+
+
+__all__ = ["PERIOD_TICKS", "RootPlayer", "factory", "make_root_player"]

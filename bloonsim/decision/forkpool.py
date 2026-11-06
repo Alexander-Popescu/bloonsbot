@@ -311,10 +311,28 @@ def root_of(state: Any) -> tuple[Any, tuple[tuple, ...]]:
     return cur, tuple(reversed(ops))
 
 
+def perturb_rng(state: Any, seed: int) -> Any:
+    """A copy of ``state`` with the engine's randomness re-drawn from ``seed`` and every input identical (knob
+    "redraw" of ``tools/bench_flips.py``): each tower object's ``rng_state`` (both fields, in (field, id) order),
+    ``MatchState.rng`` (``RngStreams(seed)``) and the held round seed. The seed derivation keeps ``bench_flips``'s
+    salt, so sample ``s`` here is sample ``s`` of the stored flip results."""
+    from bloonsim.match.snapshot import clone_state
+    from bloonsim.rng import RngStreams, Stream, fnv1a64, splitmix64
+
+    st = clone_state(state, drop_events=True)
+    g = Stream(state=splitmix64((int(seed) * 0x9E3779B97F4A7C15 ^ fnv1a64("bench_flips")) & ((1 << 64) - 1)))
+    for side in st.sides:
+        for tid in sorted(side.towers):
+            side.towers[tid].rng_state = g.minstd_seed()
+    st.rng = RngStreams(seed=int(g.next_u64() & 0x7FFFFFFFFFFFFFFF))
+    if st.round.round_seed:
+        st.round.round_seed = st.rng.get("host.round_seed").minstd_seed()
+    note_derived(st, state, ("perturb_rng", int(seed)))  # a forker built on ``st`` ships as (state, this op)
+    return st
+
+
 def _derive(state: Any, op: tuple) -> Any:
     if op[0] == "perturb_rng":
-        from bloonsim.decision.queries import perturb_rng
-
         return perturb_rng(state, int(op[1]))
     raise ValueError(f"unknown derive op {op!r}")
 

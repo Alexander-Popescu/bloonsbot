@@ -48,23 +48,15 @@ which frame a decision sees and where a deadline cuts a think depend on wall tim
 send-to-action times. Each row's ``decision_id`` is the ``DecisionRecord`` id of that act in the player's decision log
 (``decision/declog.py``; ``run_trace(decision_log=)``).
 
-**One Decider** (branch ``act-live``, ``decision/decider.py``): :func:`make_search_player` builds the player through
-the same ``Decider`` the evaluation harness uses (``eval.players.build_inner``), adding only :class:`DeadlineForks`
-around its executor and the :class:`LivePlayer` hooks; :meth:`LiveLoop.run` calls the player's ``warm_up`` (exact
-caches, no think) before the clock starts. ``tests/live/test_decider.py`` replays one feed through both paths and
-requires equal records per frame.
-
-**Asynchronous thinks** (branch ``live-async``; docs/io/LIVE_MEMORY.md §10.4; the default ``think_mode="deferred"``):
-the decider thread's act only preps the due thinks and submits them to the player's ``live.thinker.ThreadRunner``
-(one ``LiveLoop-think`` thread; the only user of the fork executor); a think's results (traces, verdicts, its
-``_Due``) apply at the first act at or after its ready tick at which it has finished. No deadline is armed (the act
-never forks: 1-20 ms), a new opponent send dispatches an event decision as soon as the decider is idle, and the event
-act cancels the superseded periodic thinks itself. In lockstep (``realtime=False``) the runner waits for every think
-due by the act's tick, so the replay equals the harness. ``think_mode="inline"`` (``--think-mode inline``) keeps the
-path above: thinks inside the act, the deadlines and the pre-emption.
+**The root decides** (W10, docs/SPEC.md §2.9): :func:`make_search_player` builds ``search.player.RootPlayer`` (the
+harness's ``search`` player too, ``eval.players``) behind :class:`DeadlineForks` and the :class:`LivePlayer` hooks;
+it calls ``search.root.decide`` every ``period_ticks`` (60: 1 s) and on any event, forking on the decider thread (the
+pool's waits release the GIL); the chosen candidate's ``live.transaction.Transaction`` goes to the loop's
+``transaction.Runner`` (``LiveLoop._act``). :meth:`LiveLoop.run` calls the player's ``warm_up`` (its tables) before
+the clock starts.
 
     python -m bloonsim.live.loop replay TRACE [--workers 2] [--speed 1 | --fast] [--log out.jsonl]
-                                       [--decision-log decisions.jsonl] [--think-mode deferred|inline]
+                                       [--decision-log decisions.jsonl]
 """
 
 from __future__ import annotations
@@ -89,9 +81,12 @@ REFUSE_DECISIONS = 10
 #: off the player's records again after the act (:meth:`LivePlayer.decide`). Real fork counts stay far below it.
 DEADLINE_MARK = 1_000_000
 #: [overhaul v2 guard] the action kinds :meth:`LiveLoop._issue` submits only with a valid plan token of the planner
-#: (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5 "Enactor guard"; ``decision.plan.invariants.token_of`` /
+#: (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5 "Enactor guard"; ``search.root.token_of`` /
 #: ``verify``): every cash outlay or board change the planner priced
 GUARDED_KINDS: frozenset[str] = frozenset({"PlaceTower", "UpgradeTower", "SellTower", "SendBloons", "ActivatePower"})
+
+#: the deferred-think kinds of the periodic decisions (the deleted think pipeline's; kept for old latency logs)
+PERIODIC_KINDS = frozenset({"threat", "kill", "curve", "loop", "econ"})
 
 #: the latency log's fields (one JSON row per decision); times in ms on the loop's clock
 LATENCY_FIELDS: dict[str, str] = {
@@ -375,13 +370,8 @@ class LivePlayer:
         self.view = _MatchView()
         self.decider: Any = getattr(player, "decider", None)  # the Decider that built the player (decider.py)
         self.issue: Callable[[Sequence[Any]], None] | None = None  # set by the loop: early actions
-        #: [live-loadout-line] the match's loadout the line follows (:meth:`follow_loadout`; None = not known yet:
-        #: the first observation's ``me.loadout_towers`` then sets it before the first act), the ``MatchInfo`` of the
-        #: last reset, the line picked at that reset (:meth:`_note_line`; ``LiveLoop.summary``'s ``line``) and where
-        #: the pick is printed (None = nowhere)
-        self.loadout: tuple[str, ...] | None = None
+        #: the ``MatchInfo`` of the last reset and where the player's lines are printed (None = nowhere)
         self.info: Any = None
-        self.line_pick: dict[str, Any] | None = None
         self.echo: Callable[[str], None] | None = None
         self._acted = False
         #: [dec-reactions] the enactor's results not handed to the player yet (:meth:`note_results`, loop thread)
@@ -402,149 +392,11 @@ class LivePlayer:
         self.info = info
         self._acted = False
         self.player.reset(info)
-        self._note_line()
-
-    def follow_loadout(self, towers: Sequence[str] | None, map_name: str | None = None) -> bool:
-        """[live-loadout-line] Make the player's line the line of the match's loadout ``towers`` (the memory
-        loadout: ``MatchInfo.my_towers`` of the importer's config, or the observation's ``me.loadout_towers``) on
-        ``map_name`` (default: the last reset's map). The line's key is the first ``loadouts.SELECTABLE`` (3) towers,
-        as in the loadout table and the pro lines: an arena loadout's fourth tower is the lobby's lottery roll,
-        appended last (E10 match 1: Bomb, Spike Factory, Ace + Sniper); the fixes still see the whole loadout
-        (``MatchInfo.my_towers``).
-
-        1. A line of exactly those picks (``<pro>/<map>/<key>.json``, ``<pro>/_pool/<key>.json``, the map's stored
-           line when it brings them): the harness's ``loadout=map`` mechanism, ``decision.loadouts.follow``
-           (``Planner.line_for(map, picks)`` at the next :meth:`reset`).
-        2. Else [live-loadout-line-2] the pro line that shares the most towers with the whole loadout
-           (:func:`nearest_pro_line`: per-map and pooled files; ties: the most games in the loadout table, the pool
-           row first), installed as the Planner's fixed line (``planner.install_line``, no rushes) and retargeted to
-           the loadout at reset (``Planner.line_for``: steps on towers outside it dropped).
-        3. Else (no pro line shares a tower) [live-no-meta]: no line prior (``lines.no_line``: the player's own
-           config with no build step; the planner / farm rules / scan decide) and one ``no pro line for <loadout> on
-           <map>: no line prior`` line on ``echo``. Never the hand-built strategy's build (owner 2026-11-05).
-
-        A player whose own strategy brings the picks follows the pro line too (E10 match 21 played the meta build
-        that way). Empty ``towers``: nothing (not known yet). True = the line follows ``towers``.
-
-        [live-no-manual-aim] A manual-aim tower of the loadout (``loadouts.MANUAL_AIM_TOWERS``, a pick the lobby
-        landed wrong or the lottery's fourth tower) is never placed (owner rule 2026-11-03): one line ``manual-aim
-        tower X in loadout: not placed (owner rule)`` on ``echo``; the line follows the loadout without it (1. only
-        when the picks hold none; 2. :func:`nearest_pro_line` with ``avoid=``: a line whose build never places it
-        first; else the fallback strategy's line retargeted to the rest), so every step on it is dropped
-        (``Planner.line_for``'s retarget) and the player's ``cfg.towers`` leave it out."""
-        towers = tuple(str(t) for t in (towers or ()) if t)
-        if not towers:
-            return False
-        from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS, SELECTABLE
-
-        self.loadout = towers
-        picks = towers[:SELECTABLE]
-        banned = tuple(dict.fromkeys(t for t in towers if t in MANUAL_AIM_TOWERS))
-        play = tuple(t for t in towers if t not in MANUAL_AIM_TOWERS)  # what the line may place
-        safe_picks = tuple(t for t in picks if t not in MANUAL_AIM_TOWERS)
-        if banned and self.echo is not None:
-            self.echo(f"manual-aim tower {', '.join(banned)} in loadout: not placed (owner rule)")
-        p = self.player
-        if map_name is None:
-            map_name = str(getattr(self.info, "map_name", "") or "")
-        lp = getattr(p, "line_planner", None)
-        # [live-no-meta] no "the strategy brings the loadout: left alone" rule any more: E10 match 21 (supermonkey,
-        # Banana / Chipper / Apprentice = the meta strategy's own towers) skipped its pro file this way and played
-        # the hand-built meta build step for step (owner doctrine: pro play first, never the hand-built base)
-        if lp is not None:
-            lp.fixed = None  # a nearest line of an earlier call
-            lp.fixed_source = ""
-        if not hasattr(p, "set_line"):  # a player without a line (a probe / scripted player): its own config
-            return False
-        try:
-            if not map_name or (safe_picks == picks and _exact_line(lp, map_name, picks)):
-                if not safe_picks:
-                    if lp is not None:
-                        lp.towers = None
-                    return False
-                if lp is None:  # loadouts.follow would leave a strategy that brings the picks alone: always a Planner
-                    from bloonsim.decision.planner import Planner
-
-                    lp = Planner(fallback=str(getattr(getattr(p, "scfg", None), "base", "none")))  # 4fa68f7: no hand-built base
-                    p.line_planner = lp
-                lp.towers = safe_picks  # Planner.line_for -> <pro>/<map>/<key>.json, else <pro>/_pool/<key>.json
-                return True
-            near = nearest_pro_line(map_name, play, pro_dir=getattr(lp, "pro_dir", None), avoid=banned)
-            from bloonsim.decision.lines import is_opening, line_from_config, load_line, no_line, with_default_eco
-            from bloonsim.decision.planner import install_line
-
-            own = line_from_config(p.cfg)  # the player's own config: its default eco, never a strategy's build
-            if near is None:  # [live-no-meta] no pro line: no line prior (the planner / farm rules / scan decide)
-                if self.echo is not None:
-                    self.echo(f"no pro line for {'+'.join(play) or '-'} on {map_name}: no line prior")
-                lp = install_line(p, no_line(own, play), source="none", rushes=False)
-                lp.towers = play
-                return True
-            line = load_line(near["path"])
-            if is_opening(line):  # as Planner._loadout_line: the player's own default eco
-                line = with_default_eco(line, own)
-            lp = install_line(p, line, source=f"nearest:{near['where']}/{near['key']}", rushes=False)
-            lp.towers = play  # = towers without a manual-aim tower: Planner.line_for drops its steps
-            return True
-        except ValueError:  # a player without a line (a probe / scripted player): its own config
-            return False
-
-    def _follow_obs(self, obs: Any) -> None:
-        """Before the first act of a match: when the observation's own loadout is known and is not the one the line
-        follows, follow it and reset again (the line decides the build order, so it is attached before the step
-        state: ``SearchPlayer.reset``). Nothing after the first act."""
-        if self._acted or self.info is None:
-            return
-        towers = tuple(str(t) for t in (getattr(getattr(obs, "me", None), "loadout_towers", None) or ()) if t)
-        if not towers:
-            return
-        from bloonsim.decision.loadouts import SELECTABLE, loadout_key
-
-        if self.loadout is not None and \
-                loadout_key(self.loadout[:SELECTABLE]) == loadout_key(towers[:SELECTABLE]):
-            return  # the same picks: the line already follows them
-        followed = self.follow_loadout(towers)
-        if followed or getattr(self.player, "line_planner", None) is not None:
-            self.reset(self.info)
-
-    def _note_line(self) -> None:
-        """The line the last reset attached: ``line_pick`` (map, loadout, line name, ``Planner.source``, the file
-        it came from, its first steps), one printed line (``echo``) and, when the line follows the loadout, one
-        ``{"type": "line"}`` record in the decision log (after the header; a player whose own strategy brings the
-        loadout writes none, so its log is the harness's exactly)."""
-        p = self.player
-        info = self.info
-        lp = getattr(p, "line_planner", None)
-        line = getattr(p, "line", None)
-        if line is None:
-            line = getattr(p, "_line", None)
-        map_name = str(getattr(info, "map_name", "") or "")
-        source = str(getattr(lp, "source", "") or "") if lp is not None else \
-            f"strategy:{getattr(getattr(p, 'scfg', None), 'base', '?')}"
-        followed = lp is not None and getattr(lp, "towers", None) is not None
-        steps = []
-        for i, s in enumerate(getattr(line, "build", ()) or ()):
-            if i >= 6:
-                break
-            steps.append(f"{i}:{s.kind}:{s.tower or s.ref}" + (f":p{s.path}" if s.kind == "upgrade" else ""))
-        pick = {"type": "line", "map": map_name, "loadout": list(self.loadout or ()), "followed": followed,
-                "line": getattr(line, "name", None), "source": source, "file": _line_file(lp, source, map_name),
-                "towers": list(getattr(line, "towers", ()) or ()), "steps": steps}
-        self.line_pick = pick
-        if self.echo is not None:
-            self.echo(f"line: {pick['line']} ({source}) file {pick['file'] or '-'} for loadout "
-                      f"{'+'.join(pick['loadout']) or '?'} on {map_name}; first steps {', '.join(steps) or '-'}")
-        log = getattr(p, "log", None)
-        sink = getattr(log, "sink", None)
-        if followed and sink is not None:
-            sink.write(dict(pick))
 
     def warm_up(self, obs: Any, fork: Any) -> bool:
-        """``SearchPlayer.warm_up`` on ``obs`` with ``fork`` as the match view's state (the importer's state before
-        the loop's clock starts: exact caches only, no think, no order; :meth:`LiveLoop.run` calls it before
-        ``t_start``). False when the player has no ``warm_up``. The observation's loadout is followed first
-        (:meth:`_follow_obs`)."""
-        self._follow_obs(obs)
+        """The player's ``warm_up`` on ``obs`` with ``fork`` as the match view's state (the importer's state before
+        the loop's clock starts: tables only, no fork, no decision; :meth:`LiveLoop.run` calls it before
+        ``t_start``). False when the player has no ``warm_up``."""
         w = getattr(self.player, "warm_up", None)
         if w is None:
             return False
@@ -595,7 +447,6 @@ class LivePlayer:
         enactor's results since the last act go to the player first ([dec-reactions]: :meth:`_hand_results`)."""
         st = req.state
         obs = st.obs
-        self._follow_obs(obs)  # [live-loadout-line] the line of our loadout before the first act
         if not self._acted:
             self._enact_echoed = 0  # the reset of the first act made a new memory
         self._acted = True
@@ -619,6 +470,13 @@ class LivePlayer:
         info: dict[str, Any] = {"thinks": [], "rush_event": len(getattr(p, "rush_events", ()) or ()) > n_ev,
                                 "decision_id": f"t{int(obs.tick)}",
                                 "decision_logged": None if n_log is None else int(log.n_decisions) > n_log}
+        # [W10] the root's decision as one transaction (search.player.RootPlayer.transaction; live.transaction):
+        # the loop's Runner starts it, or holds it behind a running one; ``tx_cancel`` = a P1 / P3 flip
+        tx = getattr(p, "transaction", None)
+        if tx is not None:
+            info["transaction"] = tx
+            if getattr(p, "tx_cancel", None):
+                info["tx_cancel"] = str(p.tx_cancel)
         burst = getattr(p, "burst_out", None)  # [live-caps-pro] this act's kill-burst schedule (dec-powers)
         if burst is None:
             burst = getattr(getattr(p, "player", None), "burst_out", None)
@@ -712,30 +570,20 @@ def _guard_verdict(action: Any, obs: Any) -> str:
       cash outlay, no board change the planner prices), the hand aim, and the rest;
     * ``"farm"``: a PlaceTower / UpgradeTower of an eco type (``reactions.ECO_TOWERS``: farms first, the owner's
       doctrine) without a valid token: submitted (exempt), counted as ``guard_farm``;
-    * ``"ok"``: a guarded action with a valid plan token (``decision.plan.invariants.token_of`` / ``verify``);
+    * ``"ok"``: a guarded action with a valid plan token (``search.root.token_of`` / ``verify``);
     * ``"refused"``: a guarded action without one (or the invariants module missing: the guard is absolute)."""
     kind = type(action).__name__
     if kind not in GUARDED_KINDS:
         return "free"
-    try:
-        from bloonsim.decision.plan import invariants as inv
-    except ImportError:  # no planner: nothing carries a token, only the farm exemption is left
-        inv = None
-    if inv is not None:
-        tok = inv.token_of(action)
-        if tok is not None and inv.verify(action, tok):
-            return "ok"
-        towers = {int(t.id): t for t in (getattr(getattr(obs, "my_board", None), "towers", None) or ())
-                  if getattr(t, "id", None) is not None}
-        if inv.is_farm_action(action, None, towers=towers):
-            return "farm"
-    elif kind in ("PlaceTower", "UpgradeTower"):
-        from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.search import root as inv
 
-        typ = getattr(action, "tower", None) if kind == "PlaceTower" \
-            else _tower_type(obs, getattr(action, "tower_id", None))
-        if typ in ECO_TOWERS:
-            return "farm"
+    tok = inv.token_of(action)
+    if tok is not None and inv.verify(action, tok):
+        return "ok"
+    towers = {int(t.id): t for t in (getattr(getattr(obs, "my_board", None), "towers", None) or ())
+              if getattr(t, "id", None) is not None}
+    if inv.is_farm_action(action, None, towers=towers):
+        return "farm"
     return "refused"
 
 
@@ -766,156 +614,16 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
                        pool: Any = None, decider: Any = None, log_sink: Any = None, match_id: str | None = None,
                        seed: int | None = None, think_mode: str | None = None,
                        echo: Callable[[str], None] | None = print, spot_margin: float = 0.0) -> LivePlayer:
-    """A ``SearchPlayer`` for the loop, built by a ``decision.decider.Decider`` (the same object the evaluation
-    harness builds its player with): ``decider`` as given, else ``Decider.from_preset(preset_name, overrides,
-    workers=workers, pool=pool, shared=False)`` (forks on ``pool``, else an owned ``ForkPool`` of ``workers`` spawn
-    workers; 0 = in-process). The resolved executor goes behind :class:`DeadlineForks` (on ``clock``); ``log_sink``
-    (``declog.LogSink``) / ``match_id`` / ``seed`` are the decision log's; the player is reset with ``info``
-    (``match.match.match_info`` of the importer's state). ``LiveLoop.run`` warms the player up before its clock
-    starts. ``think_mode`` (branch ``live-async``): ``SearchConfig.think_mode`` put into the Decider's compute (None:
-    the given decider's, else ``overrides``', else ``"deferred"``, the loop's default); deferred, the player gets a
-    ``live.thinker.ThreadRunner`` on ``clock`` (``LiveLoop`` binds its lockstep flag and tick clock).
+    """[W10] The loop's player: ``search.player.make_root_player`` (the root decides every decision period and on
+    every event; forks on ``pool``, else ``workers`` spawn workers, 0 = in-process, behind :class:`DeadlineForks` on
+    ``clock``; ``log_sink`` gets one ``search/1`` row per decision, ``echo`` its ``search:`` lines), reset with
+    ``info`` (``match.match.match_info`` of the importer's state). ``preset_name`` / ``overrides`` / ``decider`` /
+    ``think_mode`` / ``spot_margin`` are the deleted decision player's and are ignored (kept so ``live.run`` and the
+    trace replays call it unchanged)."""
+    from bloonsim.search.player import make_root_player
 
-    [live-loadout-line] The line follows our loadout from memory (``info.my_towers``, the importer's match config;
-    when empty there, the first observation's ``me.loadout_towers``, :meth:`LivePlayer._follow_obs`): the pro line of
-    those towers (``plans/pro/<map>/<key>.json``, else ``plans/pro/_pool/<key>.json``), else the fallback strategy's
-    line retargeted to them (``LivePlayer.follow_loadout``, the harness's ``loadout=map``). E10 match 1 played the
-    meta line (Wizard / Bloonchipper steps) with neither tower in hand. The pick is printed on ``echo`` (None:
-    silent) and kept in ``LivePlayer.line_pick``.
-
-    [dec-spot-margin-2] ``spot_margin``: the player's ``ScriptedPlayer.spot_margin`` (the scored spots' mask margin,
-    set before its reset; 0 = the harness's spots); ``live.run`` passes ``players.scripted.SPOT_MARGIN_PX``.
-    [live-log-gaps] A nonzero margin is in the decision log's ``header`` (``spot_margin``, written at that reset) and
-    in :meth:`LiveLoop.summary`; :func:`run_trace` ``from_log=`` builds a replay's player with a logged margin."""
-    from dataclasses import replace
-
-    from bloonsim.decision.decider import Decider
-
-    if decider is None:
-        ov = dict(overrides or {})
-        if think_mode is not None or "think_mode" not in ov:
-            ov["think_mode"] = think_mode or "deferred"
-        decider = Decider.from_preset(preset_name, overrides=ov, workers=workers, pool=pool, shared=False,
-                                      log_sink=log_sink)
-    elif think_mode is not None and think_mode != decider.compute.think_mode:
-        decider = decider.with_(compute=replace(decider.compute, think_mode=think_mode))
-    runner = None
-    if decider.compute.think_mode == "deferred":
-        from bloonsim.live.thinker import ThreadRunner
-
-        runner = ThreadRunner(clock)
-    inner = decider.executor.resolve(gd, decider.compute, lazy=False)
-    forks = DeadlineForks(inner, clock)
-    sp = decider.build(gd, fork_executor=forks, log_sink=log_sink, match_id=match_id, seed=seed, think_runner=runner)
-    if spot_margin and hasattr(sp, "spot_margin"):
-        sp.spot_margin = float(spot_margin)
-    lp = LivePlayer(sp, index, forks)
-    lp.echo = echo
-    lp.follow_loadout(tuple(getattr(info, "my_towers", None) or ()), str(getattr(info, "map_name", "") or ""))
-    lp.reset(info)
-    return lp
-
-
-def _exact_line(planner: Any, map_name: str, picks: Sequence[str]) -> bool:
-    """``Planner.line_for(map, picks)`` has a line of exactly ``picks`` (``Planner._loadout_line``'s order:
-    ``<pro>/<map>/<key>.json``, then ``<pro>/_pool/<key>.json``)."""
-    from pathlib import Path
-
-    from bloonsim.decision.lines import PLANS_DIR
-    from bloonsim.decision.loadouts import loadout_key
-
-    key = loadout_key(picks)
-    pro = getattr(planner, "pro_dir", None)
-    root = Path(pro) if pro is not None else PLANS_DIR / "pro"
-    # [live-no-meta] a pro file only: the map's stored searched line is not a pro line
-    return (root / map_name / f"{key}.json").is_file() or (root / "_pool" / f"{key}.json").is_file()
-
-
-def nearest_pro_line(map_name: str, towers: Sequence[str], *, pro_dir: str | None = None,
-                     table: dict[str, Any] | None = None, avoid: Sequence[str] = ()) -> dict[str, Any] | None:
-    """[live-loadout-line-2] The pro line closest to a loadout that has none of its own: among the files of
-    ``<pro>/<map>/`` and ``<pro>/_pool/`` (``pro`` = ``pro_dir``, default ``decision/plans/pro``), the one whose
-    build places the most towers of ``towers`` (the whole loadout, the lottery roll included; a tower in the key
-    that the line never places does not count: the pro openings are six purchases); ties: the most games
-    (``n`` of its row in the loadout table ``table``, default ``decision/loadouts.json``: the map's rows for a map
-    file, the pooled ``"*"`` rows for a pool file), then the pool file, then the key. None when no line places a
-    tower of the loadout. Returns ``{"path", "where", "key", "shared", "n", "places_avoided"}``.
-
-    [live-no-manual-aim] ``avoid`` (the manual-aim towers of the loadout, ``loadouts.MANUAL_AIM_TOWERS``): they do
-    not count as shared, and a line whose build never places one ranks before every line whose build does (the
-    caller then drops the avoided towers' steps: ``Planner.line_for``'s retarget)."""
-    from pathlib import Path
-
-    from bloonsim.decision.lines import PLANS_DIR
-    from bloonsim.decision import loadouts as L
-
-    root = Path(pro_dir) if pro_dir is not None else PLANS_DIR / "pro"
-    bad = set(avoid)
-    want = set(towers) - bad
-    if table is None:
-        try:
-            table = L.load_table()
-        except (OSError, ValueError):
-            table = {}
-    maps = (table or {}).get("maps", {}) or {}
-
-    def games(where: str, key: str) -> int:
-        entry = maps.get(L.POOL if where == "_pool" else where) or {}
-        best = 0
-        for side in ("any", "left", "right"):
-            for row in entry.get(side, ()) or ():
-                if row.get("key") == key:
-                    best = max(best, int(row.get("n", 0) or 0))
-        return best
-
-    from bloonsim.decision.lines import load_line
-
-    cands = []
-    for where in (map_name, "_pool"):
-        d = root / where
-        if not where or not d.is_dir():
-            continue
-        for f in sorted(d.glob("*.json")):
-            key = f.stem
-            if not want & set(key.split("+")):
-                continue
-            try:
-                placed = {s.tower for s in load_line(f).build if s.kind == "place"}
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-            shared = len(want & placed)  # a six-purchase opening may never place one of its key's towers
-            if shared:
-                cands.append({"path": f, "where": where, "key": key, "shared": shared, "n": games(where, key),
-                              "places_avoided": bool(bad & placed)})
-    if not cands:
-        return None
-    cands.sort(key=lambda c: (c["places_avoided"], -c["shared"], -c["n"], c["where"] != "_pool", c["key"]))
-    return cands[0]
-
-
-def _line_file(planner: Any, source: str, map_name: str) -> str | None:
-    """The file a ``Planner.source`` names: ``pro:<where>/<key>`` -> ``<pro_dir>/<where>/<key>.json``,
-    ``plan:<map>`` -> the stored line of the map; None for a built-in strategy line (``strategy:<name>``) or a
-    fixed ``line=`` line other than a nearest pro line (``line:nearest:<where>/<key>``, :func:`nearest_pro_line`)."""
-    from pathlib import Path
-
-    head = source.split("+loadout:", 1)[0]  # a loadout key itself joins its towers with '+'
-    if head.startswith("line:nearest:"):
-        head = "pro:" + head[len("line:nearest:"):]
-    try:
-        if head.startswith("pro:"):
-            from bloonsim.decision.lines import PLANS_DIR
-
-            pro = getattr(planner, "pro_dir", None)
-            root = Path(pro) if pro is not None else PLANS_DIR / "pro"
-            return str(root / f"{head[4:]}.json")
-        if head.startswith("plan:"):
-            from bloonsim.decision.lines import plan_path
-
-            return str(plan_path(head[5:] or map_name, getattr(planner, "plans_dir", None)))
-    except Exception:  # noqa: BLE001 - a log line, never a failed player
-        return None
-    return None
+    return make_root_player(gd, index, info, workers=workers, clock=clock, pool=pool, log_sink=log_sink,
+                            match_id=match_id, seed=seed, echo=echo)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -962,8 +670,6 @@ class LatencyLog:
                 self._fh = None
 
     def summary(self) -> dict[str, Any]:
-        from bloonsim.decision.thinks import PERIODIC_KINDS
-
         rows = list(self.rows)
         ev = [r for r in rows if r["kind"] == "event"]
         rush = [r for r in ev if r.get("rush_event")]
@@ -1053,7 +759,7 @@ class LiveLoop:
     ``preempt``: a new send cancels a running periodic decision."""
 
     def __init__(self, feed: Any, player: Any, actuator: Any = None, clock: Callable[[], float] | None = None, *,
-                 period_ticks: int = 6, realtime: bool = True, deadline_s: float | None = None,
+                 period_ticks: int = 60, realtime: bool = True, deadline_s: float | None = None,
                  event_deadline_s: float = 0.4, preempt: bool = True, log_path: str | None = None,
                  step_timeout: float = 5.0, fork_config: dict[str, Any] | None = None,
                  warm_up: bool = True, think_mode: str | None = None, aim: Any = None,
@@ -1258,7 +964,7 @@ class LiveLoop:
 
         **The enactor guard** ([overhaul v2], docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5; no knob: absolute):
         a PlaceTower / UpgradeTower / SellTower / SendBloons / ActivatePower is submitted only with a valid plan token
-        of the planner's decision (``decision.plan.invariants.token_of`` / ``verify``: the planner stamps its
+        of the root's decision (``search.root.token_of`` / ``verify``: the root stamps its
         ``Decision.first_step``). Exempt, submitted without one: CollectAt, SetTargeting, TowerCommand, UseAbility
         (free: no cash outlay, nothing the planner prices) and every other unguarded kind (the hand aim), and a
         PlaceTower / UpgradeTower of an eco type (``reactions.ECO_TOWERS``; farms first, the owner's doctrine;
@@ -1773,9 +1479,6 @@ class LiveLoop:
         dec = getattr(self.player, "decider", None)
         if dec is not None:
             out["decider"] = dec.describe()
-        pick = getattr(self.player, "line_pick", None)  # [live-loadout-line] the line of our loadout
-        if isinstance(pick, dict):
-            out["line"] = {k: v for k, v in pick.items() if k != "type"}
         if self.screen_at_first_place is not None:
             out["screen_at_first_place"] = self.screen_at_first_place
         out["enact"] = self.enact_summary()
@@ -1821,31 +1524,19 @@ def replay_feed(path: str, *, player: int | None = None, speed: float = 1.0, fas
 
 def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = False, preset_name: str = "default",
               overrides: dict[str, Any] | None = None, log_path: str | None = None, max_ticks: int | None = None,
-              skip_ticks: int = 0, period_ticks: int = 6, event_deadline_s: float = 0.4,
+              skip_ticks: int = 0, period_ticks: int = 60, event_deadline_s: float = 0.4,
               decision_log: str | None = None, decider: Any = None,
               think_mode: str | None = "deferred", spot_margin: float | None = None,
               from_log: str | None = None) -> dict[str, Any]:
     """One pass of the loop over a recorded trace with a dry-run actuator: the summary (latencies, counts) plus the
-    trace's identity and the machine's load. ``decision_log``: the player's decision / fork log
-    (``declog.FileSink``, ``.jsonl`` or ``.jsonl.gz``; its ``DecisionRecord`` ids are the latency rows'
-    ``decision_id``); ``decider``: the ``Decider`` to build the player with (else from ``preset_name`` /
-    ``overrides`` / ``workers``); ``think_mode``: "deferred" (default since ``live-async``: the act never forks, the
-    thinks run on the think thread) or "inline" (the act runs them under the ``DeadlineForks`` deadlines); None =
-    the decider's.
-
-    [live-log-gaps] ``from_log``: a recorded decision log (a live session's ``dec.jsonl.gz``) whose ``header``
-    ``spot_margin`` the player is built with (``declog.spot_margin_of``: 0 when the header has none), so the replay
-    scores the spots the live run scored; ``spot_margin`` given explicitly wins over the log's; neither = 0 (the
-    harness's spots, as before)."""
+    trace's identity and the machine's load. ``decision_log``: the root's ``search/1`` rows (``declog.FileSink``,
+    ``.jsonl`` or ``.jsonl.gz``). ``preset_name`` / ``overrides`` / ``decider`` / ``think_mode`` / ``spot_margin`` /
+    ``from_log`` are the deleted decision player's (accepted, ignored by the root)."""
     import os
 
     from bloonsim.match.match import match_info
 
     margin = float(spot_margin) if spot_margin is not None else 0.0
-    if spot_margin is None and from_log:
-        from bloonsim.decision.declog import spot_margin_of
-
-        margin = spot_margin_of(from_log)
     feed, clock, slot = replay_feed(path, speed=speed, fast=fast, skip_ticks=skip_ticks)
     gd = feed.importer.gd
     feed_kw = feed.decision_kwargs()
@@ -1874,9 +1565,8 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
     cfg = feed.importer.ctx.config
     out.update(trace=str(path), map=cfg.map_name, mode=str(cfg.mode), player=slot, workers=workers, speed=speed,
                fast=fast, preset=preset_name, fork_config=fork_cfg, decision_log=decision_log, from_log=from_log,
-               think_mode=lp.player.scfg.think_mode if hasattr(lp.player, "scfg") else None,
                load_avg_before=[round(x, 2) for x in load0], load_avg_after=[round(x, 2) for x in os.getloadavg()],
-               player_report={k: v for k, v in lp.player.report().get("thinks", {}).items()})
+               player_report=lp.player.report())
     return out
 
 
@@ -1896,7 +1586,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--summary", default=None, help="write the summary JSON here")
     r.add_argument("--max-ticks", type=int, default=None)
     r.add_argument("--skip-ticks", type=int, default=0)
-    r.add_argument("--period", type=int, default=6)
+    r.add_argument("--period", type=int, default=60)
     r.add_argument("--event-deadline", type=float, default=0.4, help="inline only")
     r.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred",
                    help="deferred (default): thinks on the think thread, results at their ready tick; inline: thinks "

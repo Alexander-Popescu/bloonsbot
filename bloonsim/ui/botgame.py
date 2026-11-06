@@ -43,7 +43,7 @@ REACTION_DELAY_TICKS = 0
 #: the sim's tick budget cap: a think longer than this much sim time slows the sim instead of being caught up
 MAX_BACKLOG_TICKS = 240
 BOT_KINDS = ("search",)
-OPPONENT_KINDS = ("scripted", "br")
+OPPONENT_KINDS = ("scripted",)
 
 
 def native_core(config: "MatchConfig") -> "MatchConfig":
@@ -374,25 +374,23 @@ class BotMatchDriver(ThreadedDriver):
 # --------------------------------------------------------------------------------------------------
 
 def make_bot(kind: str, gd: "GameData", *, workers: int = 4, log_sink: Any = None, preset: str = "default") -> Any:
-    """The decision player of ``kind`` (``search``): ``Decider.from_preset(preset, workers=workers).build(gd)``, the
-    one construction path of the harness and the live loop; ``log_sink`` receives its decision log."""
+    """The decision player of ``kind`` (``search``): :class:`bloonsim.search.player.RootPlayer` with ``workers``
+    fork workers (the preset is ignored); ``log_sink`` receives its ``search/1`` decision records."""
     if kind != "search":
         raise ValueError(f"unknown bot {kind!r} (one of {BOT_KINDS})")
-    from bloonsim.decision.decider import Decider
+    from bloonsim.eval.players import _default_towers
+    from bloonsim.search.player import RootPlayer
 
-    return Decider.from_preset(preset, workers=int(workers)).build(gd, log_sink=log_sink)
+    return RootPlayer(gd, workers=int(workers), log_sink=log_sink, towers=_default_towers())
 
 
 def make_opponent(kind: str, gd: "GameData", *, workers: int = 4, strategy: str = "meta") -> Any:
-    """The harness's players (``bloonsim.eval.players.build_inner``): ``scripted`` = ``ScriptedPlayer(meta)``,
-    ``br`` = ``BestResponsePlayer("killfinder")`` with its forks on the same shared pool of ``workers``."""
+    """The harness's players (``bloonsim.eval.players.build_inner``): ``scripted`` = ``ScriptedPlayer(meta)``."""
     from bloonsim.eval.players import build_inner
     from bloonsim.match.pool import PlayerSpec
 
     if kind == "scripted":
         return build_inner(PlayerSpec(params=(("kind", "scripted"), ("strategy", strategy))), gd)
-    if kind == "br":
-        return build_inner(PlayerSpec(params=(("fork_workers", int(workers)), ("kind", "br"))), gd)
     raise ValueError(f"unknown opponent {kind!r} (one of {OPPONENT_KINDS})")
 
 

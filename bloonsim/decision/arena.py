@@ -5,11 +5,9 @@ Player specs (strings, so jobs pickle and results are self-describing):
 * ``"meta"``, ``"easy"``: a ``ScriptedPlayer`` opponent script (``bloonsim/eval/opponents``); ``"none"``
   (``lines.BOT_BASE``): the decision player's own base config (``decision/bot_base.json``, no build, no rush);
 * ``"pool:<name>"``: a strategy of the regression pool ``tests/ws7/strategies/<name>.json``;
-* ``"search"`` or ``"search:<preset>"``: :class:`bloonsim.decision.player.SearchPlayer` with a preset of
-  :mod:`bloonsim.decision.config` (its analyses run inline in the match process: the decisions depend only on the
-  state and the work budget, never on wall time, so results are reproducible; latency is measured separately with
-  the worker pool, see :mod:`bloonsim.decision.latency`); ``,loadout=map`` in the preset plays the per-map loadout
-  of :mod:`bloonsim.decision.loadouts` (the strategy's tower list when the table has no row for the map).
+* ``"search"`` or ``"search:<preset>"``: :class:`bloonsim.search.player.RootPlayer` (W10; the preset is ignored;
+  forks in-process); ``,loadout=map`` plays the per-map loadout of :mod:`bloonsim.decision.loadouts` (the base
+  config's tower list when the table has no row for the map).
 
 ``play(map, spec0, spec1, seed)`` plays one match (player 0 is the host and has map side ``left``);
 ``tournament(jobs, processes)`` runs many on a fork-start process pool and returns one dict per match.
@@ -69,11 +67,12 @@ def make_player(spec: str, gd: Any) -> Any:
 
     spec, lo = split_loadout(spec)
     if spec == "search" or spec.startswith("search:"):
-        from bloonsim.decision.config import preset
-        from bloonsim.decision.player import SearchPlayer
+        from bloonsim.decision.lines import BOT_BASE
+        from bloonsim.search.player import PERIOD_TICKS, RootPlayer
 
-        name = spec.split(":", 1)[1] if ":" in spec else "default"
-        p = SearchPlayer(preset(name), gd=gd)
+        # [W10] the root player; the preset name is the deleted decision player's (ignored); it decides every
+        # PERIOD_TICKS itself, so the arena's 6-tick act cadence only collects bananas and issues due steps
+        p = RootPlayer(gd, towers=tuple(strategy_config(BOT_BASE).towers), period_ticks=PERIOD_TICKS)
         if lo is not None:
             p.loadout_param = lo
         return p
@@ -166,11 +165,9 @@ def tournament(jobs: Sequence[MatchJob], processes: int | None = None, out_path:
 
     load_game_data()  # inherited by the forked workers
     # imported before the fork, so every worker runs the same code even if the files change during a long run
-    import bloonsim.decision.belief  # noqa: F401
     import bloonsim.decision.executor  # noqa: F401
-    import bloonsim.decision.opponent  # noqa: F401
-    import bloonsim.decision.player  # noqa: F401
-    import bloonsim.decision.search  # noqa: F401
+    import bloonsim.search.player  # noqa: F401
+    import bloonsim.search.root  # noqa: F401
     n = max(1, min(processes or (os.cpu_count() or 1), len(jobs)))
     out: list[dict[str, Any] | None] = [None] * len(jobs)
     fh = open(out_path, "a", encoding="utf-8") if out_path else None

@@ -1496,8 +1496,8 @@ def upcoming_round(plan: RushPlan) -> int | None:
 def board_camo_detection(state: "MatchState", side: int, gd: "GameData") -> str:
     """[dec-powers] Camo detection of ``side``'s board: ``all`` (every tower that pops something sees camo itself:
     a camo flag changes none of its targets), ``some``, ``none`` (no popping tower sees camo; a village's radar is not
-    counted), ``empty`` (no popping tower). From the towers' resolved weapons (``player.tower_damage``)."""
-    from bloonsim.decision.player import tower_damage
+    counted), ``empty`` (no popping tower). From the towers' resolved weapons (``reactions.tower_damage``)."""
+    from bloonsim.decision.reactions import tower_damage
 
     sees = []
     for t in state.sides[int(side)].towers.values():
@@ -1576,8 +1576,8 @@ def warm_caches(state: "MatchState", gd: "GameData") -> None:
     themselves (imports). Exact caches only, so warming never changes an answer; it moves the first think's cold
     start (lattice enumeration, catalogue quotes, imports) out of the first decision."""
     import bloonsim.decision.killfinder  # noqa: F401  (imports of the first think)
-    import bloonsim.decision.verdicts  # noqa: F401
     import bloonsim.decision.vulnfinder  # noqa: F401
+    import bloonsim.search.root  # noqa: F401
     from bloonsim.analysis.coverage import rush_tail_s
 
     for side in (0, 1):
