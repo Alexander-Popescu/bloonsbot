@@ -425,8 +425,61 @@ class Importer:
             except Exception as e:  # noqa: BLE001 - freeplay rounds need the round seed (recorder gap)
                 side.spawner.natural_waves = []
                 self.ctx.notes.append(f"fork: natural waves of round {sr.round} not rebuilt ({type(e).__name__})")
+        self._power_modifiers(fork, ctx)
         self._drop_unforkable(fork)
         return fork
+
+    def _power_modifiers(self, fork: "MatchState", ctx: Any) -> None:
+        """[boost-import] A tower power (Tower / Range / Pop / ... Boost) cast before the fork and still running: its
+        ``TowerModifier`` task (``Duration`` > 0, ``engine.modifiers.fire_tower_modifier``) is re-created on the
+        caster's field with the elapsed time of the game's task.
+
+        The recorder's ``task`` record of a non-projectile (``CApplyTowerModifierTask``) carries only its vtable and
+        pointer, not its elapsed time; the power tracker's ``elapsed`` (``power`` record, reset to 0 by
+        ``tracker.Use`` and counting dt while below the cooldown) is the time since the cast, so the task's elapsed
+        is that value (exact while ``elapsed`` < cooldown, which a running boost always is: Tower Boost Duration
+        12 s < its cooldown). E10 match 17 slot 0, fork at frame 16255 (Boost cast at 16158, tracker elapsed
+        1.617 s): the plane's slots 0 / 4 fire on the game's ticks (49 / 85 boosted, 87 / 152 after the window,
+        which ends on the game's tick 16879), the targeted slot 6 for its first 20 shots (3-tick cadence) and the fork keeps 58 lives to 17155 like the game (8 without the
+        import). The towers placed after the cast are left out (the game applies the modifier to the towers
+        existing at the cast, ModifyNewlySpawnedTowers false). Not covered: a re-cast while the previous window still
+        runs (the tracker shows the last cast only), sabotage / bloon powers' tasks."""
+        from bloonsim.engine.modifiers import fire_tower_modifier
+        from bloonsim.engine.tasks import TaskContext
+        from bloonsim.match.powers import POWER_CATEGORY_TOWER, cooldown_of, power_weapon
+
+        for s, p in enumerate(fork.players):
+            side = fork.sides[s]
+            for tr in p.powers:
+                pd = self.gd.powers.get(tr.power)
+                if pd is None or pd.category != POWER_CATEGORY_TOWER or int(tr.uses) < 1:
+                    continue
+                el = f32(float(tr.elapsed))
+                if not el < f32(float(cooldown_of(fork, self.gd, s, tr.power))):
+                    continue
+                w = power_weapon(self.gd, pd)
+                stack = list(w.tasks) if w is not None else []
+                while stack:
+                    task = stack.pop(0)
+                    stack.extend(task.children)
+                    dur = task.params.get("Duration") if task.type == "TowerModifier" else None
+                    if dur is None or not float(dur) > 0 or not el < f32(float(dur)):
+                        continue
+                    cast = int(fork.tick) - int(round(float(el) / float(DT)))
+                    late = {t.id for t in side.towers.values() if int(getattr(t, "placed_tick", 0) or 0) > cast}
+                    tctx = TaskContext(side=side, gd=self.gd, ctx=ctx, owner_player=s, tower=None, weapon_slot=0,
+                                       origin=(0.0, 0.0), target_point=None, extra={"power": pd.type_name})
+                    mt = fire_tower_modifier(task, tctx)
+                    if mt is None:
+                        continue
+                    mt.elapsed = el
+                    for tid, iid in [x for x in mt.targets if x[0] in late]:
+                        t = side.towers.get(tid)
+                        if t is not None:
+                            t.modifiers = [m for m in t.modifiers if m.insertion_id != iid]
+                    mt.targets = [x for x in mt.targets if x[0] not in late]
+                    self.ctx.notes.append(f"fork: {pd.type_name} of player {s} imported, elapsed {float(el):.3f} s "
+                                          f"of {float(dur):.3f} s on {len(mt.targets)} towers")
 
     def _drop_unforkable(self, fork: "MatchState") -> None:
         """[fork-subtowers] A CreateTower sub-tower (sentry) the C++ engine cannot run (``bridge._tower_reason``)
