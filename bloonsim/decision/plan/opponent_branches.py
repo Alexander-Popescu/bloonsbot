@@ -368,32 +368,61 @@ def _observed_branch(ctx: PlanContext, joint: tuple[str, ...], delay: tuple[int,
 # his rush on our field / the rush branch
 # ------------------------------------------------------------------------------------------------------------------
 
+def _eco_wave(bloonset: Any, camo: Any = False, regrow: Any = False, bloon: Any = "") -> bool:
+    """A pure eco wave by the project's own definition (``reactions.ECO_GROUP_SETS``, no camo / regrow; the
+    eco_stream.json "pure eco" rule): never a rush. First headless run of the v2 planner (2026-11-06, park r2
+    t1864): the meta opponent's RedGroup1 eco stream counted as "a rush on the field", so invariant (g) let the
+    planner SELL ITS ONLY FARM for an Apprentice (hold 129/150 vs the fit's $1,063 per life); farms 0 for two rounds."""
+    from bloonsim.decision.reactions import ECO_GROUP_SETS
+
+    if str(bloonset or "") not in ECO_GROUP_SETS:
+        return False
+    if bool(camo) or bool(regrow):
+        return False
+    b = str(bloon or "")
+    return "Camo" not in b and "Regrow" not in b and "Regen" not in b
+
+
 def his_rush_on_our_field(ctx: PlanContext) -> bool:
-    """His sends against us now: a sent wave of his in our queue with bloons left, a ``sent_wave`` of his in flight,
-    a wave of his first seen on our track in this Observation (``own_field_sends``), or a ``send_started`` of his on
-    our side within the last ``opponent.PROFILE_WINDOW_TICKS`` (his rush still crossing)."""
+    """His RUSH against us now (pure eco waves never count: :func:`_eco_wave`): a sent wave of his in our queue with
+    bloons left, a ``sent_wave`` of his in flight, a wave of his first seen on our track in this Observation
+    (``own_field_sends``), or a ``send_started`` of his on our side within the last ``opponent.PROFILE_WINDOW_TICKS``
+    (his rush still crossing)."""
     from bloonsim.decision.opponent import PROFILE_WINDOW_TICKS
 
     me, him = int(ctx.me), _him(ctx)
     ms = ctx.state
     try:
         for w in ms.sides[me].spawner.send_queue:
-            if int(getattr(w, "remaining_count", 0) or 0) > 0 and getattr(w, "sender", him) in (him, None):
+            if (int(getattr(w, "remaining_count", 0) or 0) > 0 and getattr(w, "sender", him) in (him, None)
+                    and not _eco_wave(getattr(w, "bloonset", ""), getattr(w, "camo", False),
+                                      getattr(w, "regrow", False))):
                 return True
     except (AttributeError, IndexError, TypeError):
         pass
     try:
-        if any(m.kind == "sent_wave" and int(m.sender) == him for m in ms.network):
+        if any(m.kind == "sent_wave" and int(m.sender) == him
+               and not _eco_wave(getattr(m, "bloonset", ""), getattr(m, "camo", False), getattr(m, "regrow", False))
+               for m in ms.network):
             return True
     except (AttributeError, TypeError):
         pass
-    if ctx.obs is not None and getattr(ctx.obs, "own_field_sends", None):
-        return True
+    if ctx.obs is not None:
+        for ent in getattr(ctx.obs, "own_field_sends", None) or ():
+            try:
+                _tick, bloonset, bloon = ent[0], ent[1], ent[2]
+            except (TypeError, IndexError):
+                return True
+            if not _eco_wave(bloonset, False, False, bloon):
+                return True
     try:
         for e in ms.events.since(int(ctx.tick) - int(PROFILE_WINDOW_TICKS)):
             kind = getattr(getattr(e, "kind", None), "value", None)
             if kind == "send_started" and e.side == me and e.player == him:
-                return True
+                data = getattr(e, "data", None) or {}
+                get = data.get if isinstance(data, dict) else (lambda k, d=None: getattr(data, k, d))
+                if not _eco_wave(get("bloonset", ""), get("camo", False), get("regrow", False)):
+                    return True
     except (AttributeError, TypeError):
         pass
     return False

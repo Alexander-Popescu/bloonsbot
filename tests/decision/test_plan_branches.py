@@ -238,7 +238,10 @@ def test_live_m19_t8704_his_greens_on_our_field_make_the_rush_not_plausible(gd):
     ctx = PlanContext(state=pos.state, obs=obs, me=pos.player, gd=pos.gd, tick=int(obs.tick), round=int(obs.round),
                       cash=float(obs.me.cash), free=float(obs.me.cash), income=float(obs.me.income or 0.0),
                       his_loadout=tuple(obs.opponent.loadout_towers or ()), cache={})
-    assert OB.his_rush_on_our_field(ctx)
+    # his Greens are a pure eco stream (GreenGroup1, no camo / regrow): by the project's own definition not a rush,
+    # so invariant (g)'s "a rush IS on the field" does not open (the v2 planner's first headless run sold its only farm
+    # against a RedGroup1 eco stream through that gap); the rush branch stays implausible on his spent cash
+    assert not OB.his_rush_on_our_field(ctx)
     rows = {b.key: b for b in OB.branches(ctx, HOLD)}
     assert "rush" not in rows or not rows["rush"].plausible
     print({k: (round(b.weight, 3), b.plausible, b.note) for k, b in rows.items()})
