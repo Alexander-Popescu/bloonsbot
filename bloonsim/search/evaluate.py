@@ -524,10 +524,12 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
         leaks = [int(o.leak_tick) for (cid, _bk), o in res.items() if cid in hold_ids and o.leak_tick is not None]
         cap = int(ctx.tick) + int(timing_knobs()["horizon_max_ticks"])
         need = min(cap, min(leaks) + LEAK_TAIL_TICKS) if leaks else H
-        if need > H:
-            H = need
-            ctx.cache["horizon"] = H
-            res = fork_batch(ctx, jobs, H, pool, deadline=w0 + float(budget.wall_s))
+        if need > H and time.perf_counter() < w0 + float(budget.wall_s):
+            res2 = fork_batch(ctx, jobs, need, pool, deadline=w0 + float(budget.wall_s))
+            if not any(o.error == "wall" for o in res2.values()):  # a re-fork cut by the wall keeps the first read
+                H = need
+                ctx.cache["horizon"] = H
+                res = res2
     round_h = int(ctx.round)
     out: dict[int, Evaluation] = {}
     for i in order:
