@@ -249,7 +249,8 @@ def _leaked(ms: "MatchState") -> tuple[int, int]:
 
 def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "GameData", want: Iterable[int], *,
                   config: "MatchConfig | None" = None, until: int | None = None,
-                  probes: Iterable[int] = (), resync: bool | None = None) -> Recon:
+                  probes: Iterable[int] = (), resync: bool | None = None,
+                  on_state: Any = None) -> Recon:
     """Play ``actions`` (both players' stored inputs, placement-ordinal references) forward from tick 0 and clone the
     state at every engine tick of ``want`` (before that tick's inputs); stop after the last wanted or probe tick (or
     ``until``). ``samples`` holds the simulator's ledger at the record's ``series`` ticks, ``lives`` both players'
@@ -261,7 +262,11 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
     SetCash (the drift since the previous sample), and ``leaked`` / ``lives`` count each field's own leaks.
     [queue-race] A participant replay retries a send refused as ``queue_full`` on each following tick for up to
     :data:`QUEUE_RETRY_TICKS` (the game accepted it; the sim's queue frees a few ticks later); a retried refusal is
-    not in ``rejected``."""
+    not in ``rejected``.
+
+    [positions-v6] ``on_state(tick, ms)``: called at every wanted tick with the LIVE state instead of cloning it
+    (``states[tick]`` is then None, so :func:`fidelity` still sees the tick as reached); the callback must not change
+    ``ms`` (clone it to fork)."""
     from bloonsim.match import actions as A
     from bloonsim.match.snapshot import clone_state
     from bloonsim.trace import diff as D
@@ -302,7 +307,11 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
         lk = _leaked(ms)
         out.leaked.append(lk)
         if t in wset:
-            out.states[t] = clone_state(ms, drop_events=True)
+            if on_state is not None:
+                on_state(t, ms)
+                out.states[t] = None  # type: ignore[assignment]
+            else:
+                out.states[t] = clone_state(ms, drop_events=True)
         if t in pset:
             out.lives[t] = (-lk[0], -lk[1]) if rs else (int(ms.players[0].lives), int(ms.players[1].lives))
         for s, rt, rcash in sample_at.get(t, ()):

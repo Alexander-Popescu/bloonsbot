@@ -127,7 +127,9 @@ def map_actions(msgs: Iterable[DecodedMessage], dropped: dict[str, int] | None =
             if name is None:
                 continue
             x, y = _local(f["x"], f["y"])
-            i = add(m, A.PlaceTower(name, x, y), tid)
+            # [seeds] extractor v6: the owner's tower RNG (``seed`` -> tower+0x330 on the mirror)
+            seed = f.get("seed")
+            i = add(m, A.PlaceTower(name, x, y, rng_state=None if seed is None else int(seed)), tid)
             tiers = [0, 0]
             st.towers[tid] = _Tower(name, x, y, tiers, i)
             for sub in f.get("subtower_ids", []):

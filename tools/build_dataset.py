@@ -305,6 +305,70 @@ def cmd_validate(ds: Path, traces: Path, ids: list[str], max_ticks: int | None, 
     return 1 if bad else 0
 
 
+#: [v6] where ``--v6`` writes its re-extracted replay records (inside the git-ignored positions_v6 tree, so the main
+#: dataset other workstreams read is left as it is until the coordinator promotes the v6 records)
+V6_SUBDIR = ("positions_v6", "dataset")
+
+
+def _v6_one(path: str) -> tuple[str, dict | None, dict | None, str]:
+    """[v6] One replay file -> (file name, record, inputs JSON, error)."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.replay.parser import load_replay
+
+    p = Path(path)
+    try:
+        rec, inputs_json = RR.extract(load_replay(p), p, load_game_data())
+    except Exception as ex:  # noqa: BLE001 - one bad file must not stop the batch
+        return p.name, None, None, f"{type(ex).__name__}: {ex}"
+    return p.name, rec, inputs_json, ""
+
+
+def cmd_v6(out: Path, replays: list[Path], workers: int, limit: int | None) -> int:
+    """[v6] Re-extract the replay files with the current replay extractor (v6: seeds, bananas) into ``out``
+    (``matches.jsonl``, ``inputs/``, ``manifest.json``; written once at the end, not per record as ``store`` does).
+    No trace ingest and no tables: the positions builder overlays these records on the main dataset."""
+    import multiprocessing as mp
+
+    paths = sorted(p.resolve() for p in replays)[:limit] if limit else sorted(p.resolve() for p in replays)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / DS.INPUTS_DIR).mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    recs: dict[str, dict] = {}
+    man: dict[str, dict] = {}
+    failed: list[str] = []
+    by_name = {p.name: p for p in paths}
+    if workers > 1:
+        ctx = mp.get_context("spawn")
+        with ctx.Pool(workers) as pool:
+            results = pool.imap_unordered(_v6_one, [str(p) for p in paths])
+            done = list(results)
+    else:
+        done = [_v6_one(str(p)) for p in paths]
+    for name, rec, inputs_json, err in sorted(done, key=lambda x: x[0]):
+        if rec is None:
+            failed.append(f"{name}: {err}")
+            print(f"FAILED {name}: {err}")
+            continue
+        mid = rec["match_id"]
+        recs[mid] = rec
+        DS._write_atomic(out / DS.INPUTS_DIR / f"{mid}.json", json.dumps(inputs_json, separators=(",", ":")))
+        p = by_name[name]
+        man[mid] = {"source": str(p), "source_sha256": DS.sha256_file(p), "source_size": p.stat().st_size,
+                    "source_kind": RR.SOURCE_KIND, "extractor_version": RR.REPLAY_EXTRACTOR_VERSION,
+                    "record_sha256": DS.sha256_json(rec), "inputs_sha256": rec["fingerprint"]["inputs_sha256"],
+                    "kind": rec["kind"], "map": rec["map"], "mode": rec["mode"], "ruleset": rec["ruleset"],
+                    "final_round": rec["result"]["final_round"], "sidecar_sha256": _sidecar_sha(p)}
+    DS._write_atomic(out / DS.MATCHES, "".join(DS.canonical_json(recs[k]) + "\n" for k in sorted(recs)))
+    DS._write_atomic(out / DS.MANIFEST, json.dumps({"schema": DS.SCHEMA + "-manifest",
+                                                    "schema_version": DS.SCHEMA_VERSION,
+                                                    "replay_extractor_version": RR.REPLAY_EXTRACTOR_VERSION,
+                                                    "matches": man}, indent=1, sort_keys=True))
+    wall = time.time() - t0
+    print(f"v6: {len(recs)} replay records -> {out} ({len(failed)} failed) in {wall:.1f} s "
+          f"({wall / max(1, len(paths)):.2f} s per file, {workers} workers)")
+    return 1 if failed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tools/build_dataset.py", description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, default=None)
@@ -329,9 +393,17 @@ def main(argv: list[str] | None = None) -> int:
                     help="pro tables: only players ranked at most this on the leaderboard (default: no rank filter; "
                          "the dataset holds pro games only by construction, the auto-recorder's arena-room filter, "
                          "2026-10-29)")
+    ap.add_argument("--v6", action="store_true",
+                    help="re-extract every replay file with the v6 replay extractor into "
+                         "<dataset>/positions_v6/dataset (or --out); no traces, no tables")
+    ap.add_argument("--workers", type=int, default=1, help="--v6: extraction processes")
+    ap.add_argument("--limit", type=int, default=None, help="--v6: only the first N replay files (timing)")
     a = ap.parse_args(argv)
     a.pro_rooms = a.pro_rooms if str(a.pro_rooms or "").strip() else None  # "" = no room filter
     traces = (a.traces or DS.default_traces_root()).resolve()
+    if a.v6:
+        out = (a.out or (traces.parent / "datasets" / "real_matches").joinpath(*V6_SUBDIR)).resolve()
+        return cmd_v6(out, RR.replay_files(a.replays or traces / "replays"), max(1, a.workers), a.limit)
     ds = (a.out or (traces.parent / "datasets" / "real_matches")).resolve()
     if a.check:
         return cmd_check(ds, traces, a.rank_max, a.pro_rooms)

@@ -108,11 +108,13 @@ def test_mirror_inputs_of_a_replay_record(tmp_path):
 
     p = _dump(tmp_path / "replays")
     rec, _ = RR.extract(load_replay(p), p)
-    assert rec["host_schedule"] == [[126, 2, 0]]
+    assert rec["host_schedule"] == [[126, 2, 0, 7]]  # [seeds] v6: the message's round seed as the 4th column
     m = RR.mirror_inputs(rec)
     by = lambda typ: [(a.tick, a.player, a.action) for a in m if isinstance(a.action, typ)]  # noqa: E731
     assert by(A.HostStartRound) == [(126, 0, A.HostStartRound(1))]
-    assert by(A.HostRoundScheduled) == [(126, 0, A.HostRoundScheduled(2))]
+    assert by(A.HostRoundScheduled) == [(126, 0, A.HostRoundScheduled(2, seed=7))]
+    assert [a.action for a in RR.mirror_inputs(rec, seeds=False) if isinstance(a.action, A.HostRoundScheduled)] == [
+        A.HostRoundScheduled(2)]
     want = sorted((t, s, A.SetLives(v)) for s in (0, 1) for t, v in rec["lives"][str(s)][1:])
     assert by(A.SetLives) == want and (804, 1, A.SetLives(120)) in want and (1164, 1, A.SetLives(0)) in want
     cash = by(A.SetCash)

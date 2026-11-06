@@ -21,14 +21,14 @@ def rep():
 
 def test_action_tuples_sorted_and_complete(rep):
     assert rep.action_tuples() == [
-        (150, 0, A.PlaceTower("DartMonkey", 100.0, 190.0)),
-        (150, 1, A.PlaceTower("BananaFarm", 120.0, 160.0)),
+        (150, 0, A.PlaceTower("DartMonkey", 100.0, 190.0, rng_state=12345)),  # [seeds] event 15's seed (synth)
+        (150, 1, A.PlaceTower("BananaFarm", 120.0, 160.0, rng_state=12345)),
         (168, 1, A.UpgradeTower(3, 1)),
         (180, 0, A.UpgradeTower(7, 0)),
         (210, 0, A.UpgradeTower(7, 0)),
         (210, 0, A.UpgradeTower(7, 1)),
         (240, 0, A.SetTargeting(7, "Strong")),
-        (270, 0, A.PlaceTower("MortarTower", 130.0, 120.0)),
+        (270, 0, A.PlaceTower("MortarTower", 130.0, 120.0, rng_state=12345)),
         (282, 0, A.SetAimPoint(9, 135.0, 60.0)),
         (330, 0, A.SendBloons("BlueGroup1", True, False)),
         (360, 0, A.ActivatePower("TowerPower_Boost")),
@@ -48,7 +48,7 @@ def test_place_ref_points_at_the_placement(rep):
     acts = rep.actions
     for a in acts:
         if a.game_tower_id == 7 and not isinstance(a.action, A.PlaceTower):
-            assert acts[a.place_ref].action == A.PlaceTower("DartMonkey", 100.0, 190.0)
+            assert acts[a.place_ref].action == A.PlaceTower("DartMonkey", 100.0, 190.0, rng_state=12345)
     sell = next(a for a in acts if isinstance(a.action, A.SellTower))
     assert sell.place_ref == 0 and sell.event_type == F.EventType.OpponentSoldATower
 
@@ -81,7 +81,7 @@ def test_prebuilt_tiers_subtowers_abilities_and_commands():
     ]
     r = parse_replay(synth.container(msgs))
     acts = [a.action for a in r.per_player()[0]]  # client 1 has no GT, so its ticks use t_rel (earlier)
-    assert acts[:4] == [A.PlaceTower("DartMonkey", 120.0, 160.0), A.UpgradeTower(5, 0), A.UpgradeTower(5, 1),
+    assert acts[:4] == [A.PlaceTower("DartMonkey", 120.0, 160.0, rng_state=12345), A.UpgradeTower(5, 0), A.UpgradeTower(5, 1),
                         A.UpgradeTower(5, 1)]
     assert A.UseAbility(5, 0) in acts and A.UseAbility(5, 1) in acts
     assert A.TowerCommand(5, "flight_mode", ("Patrol",)) in acts

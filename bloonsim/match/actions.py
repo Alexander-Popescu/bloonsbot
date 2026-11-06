@@ -17,6 +17,12 @@ class PlaceTower:
     tower: str  # TypeName from the player's loadout
     x: float
     y: float
+    #: [seeds] A mirror field only (``MatchConfig.spectator``, or [client] the other field of
+    #: ``MatchConfig.local_slot``): the owner's tower RNG carried by the ``SOpponentBuiltATower`` message (network
+    #: event 15, ``seed``): ``HandleEvent(15)`` @0x10021c3dc sets ``tower+0x330`` to it (mod 2^31-1, 0 -> 1); the
+    #: sub-objects get the copy. None = the sim's own seed (``engine.towers.create_tower``). Replay extractor v6.
+    #: Digested only when set (the ``UpgradeTower.rng_state`` precedent).
+    rng_state: int | None = field(default=None, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +173,11 @@ class HostRoundScheduled:
 
     round: int = 0
     threshold: float | None = None
+    #: [seeds] the message's round-factory seed (event 13 ``seed``, ``CRoundFactory::Seed``): on arrival the sim's
+    #: ``RoundState.round_seed`` becomes it, so the next round (and its freeplay generation / bloon adjustments) is
+    #: generated from the host's seed instead of the sim's own draw (a spectator's ``start_round(host=False)`` sets
+    #: no seed of its own). None = keep. Replay extractor v6. Digested only when set.
+    seed: int | None = field(default=None, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)
