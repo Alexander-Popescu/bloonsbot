@@ -60,11 +60,11 @@ HOLD = Candidate(label="hold", kind="hold", actions=(), cost=0.0)
 @pytest.fixture
 def rush_at(monkeypatch):
     """Stub the lattice: his rush plan exists when the rush cash reaches ``need`` (None: never)."""
-    state = {"need": None, "seen": []}
+    state = {"need": None, "seen": [], "always": False}
 
     def fake(ctx, c, why):
         state["seen"].append(c)
-        if state["need"] is None or c < state["need"]:
+        if state["need"] is None or (c < state["need"] and not state["always"]):
             return None, f"rush: none affordable at {why}"
         return NS(key="9xCeramicGroup1|allout", cost=float(state["need"]), rbe=900), f"rush: stub at {why}"
 
@@ -130,6 +130,19 @@ def test_a_non_sending_candidate_without_his_rush_gets_none_plus_rush_when_affor
     p75, _r = pro_rush_cost(20, "p75")
     OB.branches(_ctx(gd, cash=1e6, rnd=20), HOLD)
     assert rush_at["seen"][-1] == pytest.approx(min(1e6, p75))
+    # his rush already on our field (queued): the rush branch is forked and reported but does not bound L_worst
+    rush_at["need"] = 1500.0
+    rows = {b.key: b for b in OB.branches(_ctx(gd, cash=2000.0, queue=[NS(remaining_count=4, sender=1)]), HOLD)}
+    assert "rush" in rows and not rows["rush"].plausible and "already on our field" in rows["rush"].note
+    # his cash estimated (hidden): not plausible either
+    rows = {b.key: b for b in OB.branches(_ctx(gd, cash=2000.0, obs_cash=None), HOLD)}
+    assert "rush" in rows and not rows["rush"].plausible and "estimated" in rows["rush"].note
+    # measured cash below the plan (a lattice plan paid only with the payouts / the quantile): no rush branch
+    rush_at["always"] = True
+    ctx = _ctx(gd, cash=1200.0)
+    assert [b.key for b in OB.branches(ctx, HOLD)] == ["none"]
+    assert any("measured cash $1,200 < plan" in n for n in ctx.notes)
+    rush_at["always"] = False
     # his sends queued on our field: the joint branch, still no pro rows (we do not send)
     rush_at["need"] = None
     rows = OB.branches(_ctx(gd, queue=[NS(remaining_count=4, sender=1)]), HOLD)
@@ -201,6 +214,22 @@ def test_pro_branches_only_for_sending_candidates(gd, rush_at):
     hold = {b.key for b in OB.branches(_ctx(gd, queue=[NS(remaining_count=2, sender=1)]), HOLD)}
     assert not any(k.startswith("pro:") for k in hold)
     assert not any(k.startswith("pro:") for k in (b.key for b in OB.branches(_ctx(gd), HOLD)))
+
+
+def test_live_m19_t8704_his_greens_on_our_field_make_the_rush_not_plausible(gd):
+    """m19 t8704 (r7): his Greens already on our field, his cash just spent; the rush branch bounded survival and
+    pushed two farm sales. It may be forked and reported, never plausible."""
+    from tests.decision._live_positions import position
+
+    pos = position("m19:t8704")
+    obs = pos.obs()
+    ctx = PlanContext(state=pos.state, obs=obs, me=pos.player, gd=pos.gd, tick=int(obs.tick), round=int(obs.round),
+                      cash=float(obs.me.cash), free=float(obs.me.cash), income=float(obs.me.income or 0.0),
+                      his_loadout=tuple(obs.opponent.loadout_towers or ()), cache={})
+    assert OB.his_rush_on_our_field(ctx)
+    rows = {b.key: b for b in OB.branches(ctx, HOLD)}
+    assert "rush" not in rows or not rows["rush"].plausible
+    print({k: (round(b.weight, 3), b.plausible, b.note) for k, b in rows.items()})
 
 
 def test_live_m14_t24072_bfb_against_his_buccaneer(gd):

@@ -15,8 +15,10 @@ joint      the candidate sends, or his sends are queued /       the class's cata
            in flight / spawning on our field                    own reactions (powers / eco sell / abilities)
 takedown   a MOAB-class send of ours and a TAKEDOWN_TOWERS      ``power_bait.P_POWER_ANSWER``
            type in his loadout
-rush       his cash (banks excluded) pays a plan at             0 (enters L_worst only, plausible)
-           ``min(his cash, rush_profile rounds[r].cost.p75)``
+rush       his cash (banks excluded) pays a plan at             0 (enters L_worst only when plausible: his
+           ``min(his cash, rush_profile rounds[r].cost.p75)``   cash MEASURED and paying it alone, and no
+           (measured cash below the plan: no branch)            rush of his on our field / queued; else forked
+                                                                and reported, plausible False)
 ========== ==================================================== =============================================
 
 The pro rows and ``joint`` are renormalised together to at most 1 ("renormalised with joint"); every table branch
@@ -449,7 +451,7 @@ def _rush_plan(ctx: PlanContext, c: float, why: str) -> tuple[Any, str]:
     if not cands:
         return None, f"rush: none affordable at {why}"
     p = min(cands, key=lambda x: (float(x.cost), -int(x.rbe), str(x.key)))
-    return p, f"rush: {p.key} ${float(p.cost):,.0f} (his cheapest full-budget plan at {why}); weight 0, L_worst only"
+    return p, f"rush: {p.key} ${float(p.cost):,.0f} (his cheapest full-budget plan at {why}); weight 0"
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -498,7 +500,7 @@ def _weigh(rows: list[Branch]) -> list[Branch]:
             out.append(replace(b, weight=none_w, note=f"{b.note}; weight 1 - others = {none_w:.3f} (floor "
                                                       f"{NONE_FLOOR}, spec §4)"))
         elif b.key == "rush":
-            out.append(replace(b, weight=0.0, plausible=True))
+            out.append(replace(b, weight=0.0))
         else:
             nw = w[b.key]
             note = b.note if abs(nw - b.weight) < 1e-12 else f"{b.note}; renormalised {b.weight:.3f} -> {nw:.3f}"
@@ -556,6 +558,23 @@ def branches(ctx: PlanContext, candidate: Candidate, *, max_branches: int = 5) -
         plan, rnote = None, f"rush: lattice error {type(e).__name__}: {e}"
         ctx.notes.append(f"opponent_branches: {rnote}")
     if plan is not None:
-        rows["rush"] = Branch(key="rush", weight=0.0, plausible=True, his_plan=plan, delay=0, note=rnote)
+        # [owner doctrine: a threat is a reserve, never a pre-emptive buy; m19 t8704] the rush bounds L_worst only when
+        # his MEASURED cash alone pays it (the p75 quantile is only the lattice's cap) and no rush of his is on our
+        # field / queued (the hold fork already carries that one; a second inside the horizon is not plausible).
+        # Measured cash below the plan: no branch. Estimated cash or his rush on the field: forked and reported only.
+        parts = his_cash_parts(ctx)
+        measured = parts["source"] == "observed"
+        if measured and float(plan.cost) > float(parts["cash"]) + 1e-6:
+            plan, rnote = None, f"{rnote}; dropped: his measured cash ${float(parts['cash']):,.0f} < plan"
+        else:
+            on_field = his_rush_on_our_field(ctx)
+            plausible = measured and not on_field
+            why = ("L_worst" if plausible else
+                   "not plausible: " + ", ".join(w for w, on in (("his cash estimated", not measured),
+                                                                  ("his rush already on our field", on_field)) if on))
+            rows["rush"] = Branch(key="rush", weight=0.0, plausible=plausible, his_plan=plan, delay=0,
+                                  note=f"{rnote}; {why}")
+    if plan is None and rnote and "dropped" in rnote:
+        ctx.notes.append(f"opponent_branches: {rnote}")
     keep = [k for k in PRIORITY if k in rows][:max(1, int(max_branches))]
     return _weigh([rows[k] for k in keep])
