@@ -244,6 +244,22 @@ def test_remembered_plan_shifts_the_later_steps_and_checks_legality(gd, park):
     assert remembered(_ctx(park, gd, previous=NS(tick=t - 60, chosen=NS(candidate=gone)))) is None
 
 
+def test_a_wait_candidate_enacts_nothing_this_decision():
+    """``wait:<move>`` buys after a payout the cash does not hold yet: its first step is empty (nothing emitted, no
+    spend counted: decisions_b3_base t12192 logged ``wait:farm:place`` $1,100 on $1,070 as emitted); the plain
+    candidate enacts its steps at offset <= enact_ticks."""
+    from types import SimpleNamespace as NS
+
+    from bloonsim.decision.plan.planner import enact_now
+    from bloonsim.decision.plan.types import Candidate
+
+    ctx = NS(enact_ticks=48)
+    plain = Candidate(label="farm:place", kind="farm", actions=((0, "place"), (96, "up")), cost=1100.0)
+    assert enact_now(plain, ctx) == ("place",)
+    wait = Candidate(label="wait:farm:place", kind="farm", actions=((31, "place"),), cost=1100.0)
+    assert enact_now(wait, ctx) == ()
+
+
 @pytest.mark.needs_game_data
 @requires("m19:t8704")
 def test_decide_m19_t8704_upgrade_before_the_new_ace(gd):

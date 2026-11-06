@@ -88,6 +88,16 @@ def _price(a: Any, ctx: PlanContext, towers: dict[int, Any]) -> float:
     return 0.0
 
 
+def enact_now(c: Candidate, ctx: PlanContext) -> tuple[Any, ...]:
+    """The actions of ``c`` enacted this decision (``Decision.first_step``): offset <= ``enact_ticks``, except a
+    ``wait:`` candidate, which enacts nothing now (its purchase is bought after a payout the cash does not hold yet:
+    the decision after the payout re-plans it as the plain, affordable candidate; decisions_b3_base t12192 emitted
+    ``wait:farm:place`` $1,100 on $1,070)."""
+    if c.label.startswith("wait:"):
+        return ()
+    return tuple(a for o, a in c.actions if int(o) <= int(ctx.enact_ticks))
+
+
 def remembered(ctx: PlanContext) -> Candidate | None:
     """The previous decision's chosen candidate's remaining steps (offset > its enacted first step), shifted by the
     ticks elapsed, as ``prev:<label>``; None when nothing remains or a step is no longer legal (a tower it names is
@@ -100,7 +110,8 @@ def remembered(ctx: PlanContext) -> Candidate | None:
     if c.kind == "hold":
         return None
     elapsed = max(0, int(ctx.tick) - int(prev.tick))
-    rest = [(max(0, int(o) - elapsed), a) for o, a in c.actions if int(o) > int(ctx.enact_ticks)]
+    wait = c.label.startswith("wait:")  # nothing of a wait was enacted (enact_now): every step remains
+    rest = [(max(0, int(o) - elapsed), a) for o, a in c.actions if wait or int(o) > int(ctx.enact_ticks)]
     if not rest:
         return None
     towers = _towers(ctx)
@@ -254,7 +265,7 @@ def decide(ctx: PlanContext) -> Decision:
         how = "lethal_fewest"
     token, first = "", ()
     if chosen is not None:
-        first = tuple(a for o, a in chosen.candidate.actions if int(o) <= int(ctx.enact_ticks))
+        first = enact_now(chosen.candidate, ctx)
         token = INV.make_token(int(ctx.decision_seq), chosen.candidate.label, first)
         INV.stamp(first, token)
         INV.clear_tokens(keep=token)
@@ -335,4 +346,4 @@ class Planner:
         return d
 
 
-__all__ = ["HOLD", "Planner", "decide", "hold_fails", "remembered"]
+__all__ = ["HOLD", "Planner", "decide", "enact_now", "hold_fails", "remembered"]
