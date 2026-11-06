@@ -245,6 +245,15 @@ def test_recording_enactor_writes_actuation_rows(tmp_path):
 from tests.live.test_loop import _feed, export  # noqa: E402,F401 - the synthetic park trace (module fixture)
 
 
+def _stamped(req, actions):
+    """``actions`` stamped with a plan token of decision ``req.seq`` (the planner's; the loop's enactor guard)."""
+    from bloonsim.decision.plan import invariants as inv
+
+    acts = list(actions)
+    inv.stamp(acts, inv.make_token(int(req.seq), "scripted", acts))
+    return acts
+
+
 class _Scripted:
     """A decision side that issues ``actions(req)`` every decision (no thinks)."""
 
@@ -271,7 +280,8 @@ def test_failing_sends_do_not_delay_the_placements(gd, export):
     """Every send fails (the enactor's verification never sees it); the placements of the same decisions still go
     out at once: submit -> first input under the contract's 100 ms in every latency row that carries them."""
     fake = E.FakeEnactor({"SendBloons": ("failed", "verify failed: send_queued GreenGroup1")})
-    player = _Scripted(lambda req: [A.SendBloons("GreenGroup1"), A.PlaceTower("Bloonchipper", 60.0, 100.0)])
+    player = _Scripted(lambda req: _stamped(req, [A.SendBloons("GreenGroup1"),
+                                                  A.PlaceTower("Bloonchipper", 60.0, 100.0)]))
     loop = _loop(gd, export, player, fake, fast=False)
     summ = loop.run(max_ticks=120)
     fake.close()
@@ -299,8 +309,9 @@ def test_a_refused_target_is_held_back_for_n_decisions(gd, export):
               "ActivatePower": ("refused", "refused by the game rule: power_not_ready: x",
                                 {"rejected": "power_not_ready"})}
     fake = E.FakeEnactor(script, threaded=False)
-    player = _Scripted(lambda req: [A.UseAbility(5), A.UseAbility(6), A.ActivatePower("TrackPower_MonkeyGlue"),
-                                    A.TowerCommand(5, "redeploy")])
+    player = _Scripted(lambda req: _stamped(req, [A.UseAbility(5), A.UseAbility(6),
+                                                  A.ActivatePower("TrackPower_MonkeyGlue"),
+                                                  A.TowerCommand(5, "redeploy")]))
     loop = _loop(gd, export, player, fake, fast=True, refuse_decisions=3)
     loop.run(max_ticks=90)
     n = len(loop.log.rows)

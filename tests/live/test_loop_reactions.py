@@ -37,6 +37,15 @@ if not MATCH3.is_file():  # a worktree: the session data lives in the main check
 LIVE_PRESET = "default,behaviour=pro"
 
 
+def _stamped(req, actions):
+    """``actions`` stamped with a plan token of decision ``req.seq`` (the planner's; the loop's enactor guard)."""
+    from bloonsim.decision.plan import invariants as inv
+
+    acts = list(actions)
+    inv.stamp(acts, inv.make_token(int(req.seq), "scripted", acts))
+    return acts
+
+
 class _Scripted:
     """A decision side that issues ``actions(req)`` every decision and records the results handed to it."""
 
@@ -67,8 +76,8 @@ def test_every_result_reaches_the_player(gd, export):
     fake = E.FakeEnactor({"SendBloons": ("failed", "verify failed: send_queued"),
                           "UseAbility": ("refused", "pending: layout 'arena': button 'ability' is pending")},
                          threaded=False)
-    player = _Scripted(lambda req: [A.SendBloons("GreenGroup1"), A.PlaceTower("Bloonchipper", 60.0, 100.0),
-                                    A.UseAbility(3)])
+    player = _Scripted(lambda req: _stamped(req, [A.SendBloons("GreenGroup1"),
+                                                  A.PlaceTower("Bloonchipper", 60.0, 100.0), A.UseAbility(3)]))
     loop = _loop(gd, export, player, fake)
     loop.run(max_ticks=60)
     assert len(player.noted) == len(loop.results) == len(fake.submitted)
@@ -80,7 +89,7 @@ def test_every_result_reaches_the_player(gd, export):
 def test_disarmed_enactor_stops_the_submissions(gd, export):
     """The first ``dropped: disarmed`` result: nothing is submitted after it (every later row ``stopped``, one note)."""
     fake = E.FakeEnactor({"SendBloons": ("dropped", "disarmed: stop file")}, threaded=False)
-    player = _Scripted(lambda req: [A.SendBloons("GreenGroup1")])
+    player = _Scripted(lambda req: _stamped(req, [A.SendBloons("GreenGroup1")]))
     loop = _loop(gd, export, player, fake)
     summ = loop.run(max_ticks=90)
     rows = loop.log.rows
@@ -95,13 +104,13 @@ def test_disarmed_enactor_stops_the_submissions(gd, export):
 def test_stop_hook_holds_every_submission(gd, export):
     fake = E.FakeEnactor(threaded=False)
     held = {"on": True}
-    player = _Scripted(lambda req: [A.SendBloons("GreenGroup1")])
+    player = _Scripted(lambda req: _stamped(req, [A.SendBloons("GreenGroup1")]))
     loop = _loop(gd, export, player, fake, stop_fn=lambda: "opponent disconnected dialog" if held["on"] else None)
     loop.run(max_ticks=30)
     assert fake.submitted == [] and all(r["stopped"] == "stop hook: opponent disconnected dialog"
                                         for r in loop.log.rows)
     held["on"] = False
-    loop2 = _loop(gd, export, _Scripted(lambda req: [A.SendBloons("GreenGroup1")]), fake,
+    loop2 = _loop(gd, export, _Scripted(lambda req: _stamped(req, [A.SendBloons("GreenGroup1")])), fake,
                   stop_fn=lambda: None)
     loop2.run(max_ticks=30)
     assert fake.submitted and all(r["stopped"] is None for r in loop2.log.rows)
