@@ -163,8 +163,13 @@ income must sit at or above the pro p50 curve at every round, and above his; bot
 **P3 Kill (take every guaranteed kill, press every sure edge).** For every rush we can afford now: fork it with
 his lives unbounded under each response in the opponent belief's support (types x latency samples, plus his
 best affordable response at weight p_inf); the calibrated kill probability is read from the *excess* leak (leak
-minus his lives) and how early he died, not from a leak capped at his lives; if the belief-weighted probability
-is at least 0.9, send it now, boosted as the fork says. If no guaranteed
+minus his lives) and how early he died, not from a leak capped at his lives. Send when the rush kills under every
+modelled response, the calibrated kill probability is at least 0.6, and the expected value is positive counting
+the cash it forces him to spend or sell; a failed rush costs cash, not the game, because P1 keeps us alive.
+(Corrected 2026-11-08: on the pro replays, no fork signal reaches 0.9 certainty, because pros themselves send
+rushes that mostly do not kill outright, 44 of 126 in the sample; kills come from draining, so P3 is a
+drain-and-kill policy, not a certainty gate. Replaying rushes with the humans' real inputs reproduces 40 of 44
+real kills: the engine is right, the defender model is the limit.) If no guaranteed
 kill exists, a *pressure* send is chosen by expected value against the belief (forces his boost or his sells,
 costs him more than us), mixed by regret matching so the timing is not predictable.
 
