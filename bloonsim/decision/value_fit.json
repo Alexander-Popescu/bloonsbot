@@ -1,0 +1,153 @@
+{
+ "schema": "value_fit/1",
+ "manifest_sha": "4697fac498836ef6e2c25968d41b1d8fb08fdc6a4ef7709fab14882b5f47d32f",
+ "dataset_dir": "/Users/alex/Documents/Programming Projects/bloonsBot/game_data/datasets/real_matches",
+ "matches": 285,
+ "matches_with_winner": 284,
+ "n_rows": 10882,
+ "wins": 5441,
+ "rows_by_round": {
+  "1-5": 2824,
+  "6-10": 2696,
+  "11-15": 2240,
+  "16-20": 1498,
+  "21+": 1624
+ },
+ "beta_L": 0.005761,
+ "beta_E": 5.418e-06,
+ "beta_P": 0.02598,
+ "beta_D": 0.006707,
+ "coefficients": {
+  "lives": 0.005761,
+  "rate_x_rrem": 5.418e-06,
+  "cash": -4.59e-06,
+  "powers": 0.02598,
+  "def_steps": -0.006707
+ },
+ "coefficients_refit": {
+  "lives": 0.005761,
+  "rate_x_rrem": 5.418e-06,
+  "cash": -4.59e-06,
+  "powers": 0.02598,
+  "def_steps": -0.006707
+ },
+ "spec_row3": {
+  "lives": 0.00576,
+  "rate_x_rrem": 5.42e-06,
+  "cash": -4.59e-06,
+  "powers": 0.026,
+  "def_steps": -0.00671
+ },
+ "deviation_rel": {
+  "lives": 0.0002,
+  "rate_x_rrem": 0.0004,
+  "cash": 0.0,
+  "powers": 0.0008,
+  "def_steps": 0.0004
+ },
+ "within_tolerance": true,
+ "cv_table": {
+  "1": {
+   "features": [
+    "lives"
+   ],
+   "cv_acc": 0.535,
+   "cv_acc_decisive": 0.567,
+   "decisive_share": 0.389,
+   "cv_auc": 0.558,
+   "cv_auc_by_round": {
+    "1-5": 0.528,
+    "6-10": 0.63,
+    "11-15": 0.598,
+    "16-20": 0.553,
+    "21+": 0.436
+   },
+   "coefficients": {
+    "bias": -3.998e-17,
+    "lives": 0.005158
+   }
+  },
+  "2": {
+   "features": [
+    "lives",
+    "E"
+   ],
+   "cv_acc": 0.525,
+   "cv_acc_decisive": 0.556,
+   "decisive_share": 0.389,
+   "cv_auc": 0.545,
+   "cv_auc_by_round": {
+    "1-5": 0.523,
+    "6-10": 0.627,
+    "11-15": 0.594,
+    "16-20": 0.548,
+    "21+": 0.378
+   },
+   "coefficients": {
+    "bias": 1.685e-17,
+    "lives": 0.005158,
+    "E": 1.404e-07
+   }
+  },
+  "3": {
+   "features": [
+    "lives",
+    "rate_x_rrem",
+    "cash",
+    "powers",
+    "def_steps"
+   ],
+   "cv_acc": 0.545,
+   "cv_acc_decisive": 0.607,
+   "decisive_share": 0.437,
+   "cv_auc": 0.581,
+   "cv_auc_by_round": {
+    "1-5": 0.479,
+    "6-10": 0.629,
+    "11-15": 0.605,
+    "16-20": 0.559,
+    "21+": 0.607
+   },
+   "coefficients": {
+    "bias": 2.505e-17,
+    "lives": 0.005761,
+    "rate_x_rrem": 5.418e-06,
+    "cash": -4.59e-06,
+    "powers": 0.02598,
+    "def_steps": -0.006707
+   }
+  },
+  "4": {
+   "features": [
+    "lives",
+    "E",
+    "powers",
+    "def_steps",
+    "farms"
+   ],
+   "cv_acc": 0.576,
+   "cv_acc_decisive": 0.619,
+   "decisive_share": 0.505,
+   "cv_auc": 0.609,
+   "cv_auc_by_round": {
+    "1-5": 0.517,
+    "6-10": 0.671,
+    "11-15": 0.634,
+    "16-20": 0.58,
+    "21+": 0.618
+   },
+   "coefficients": {
+    "bias": -2.001e-18,
+    "lives": 0.006582,
+    "E": -1.445e-06,
+    "powers": 0.02962,
+    "def_steps": -0.004659,
+    "farms": 0.1956
+   }
+  }
+ },
+ "beta_note": "V (spec \u00a71.2): logit = beta_L x (L_worst - EV L') + beta_E x (EV E - EV E') + beta_P x (P - EV P') - beta_D x (D - EV D'); beta_E is the rate x R_rem coefficient applied to the forward economy E (cash enters only through E: the fitted negative cash coefficient is a dataset confound, never used, spec \u00a71.1 (iii)); beta_D is minus the fitted def-steps coefficient; the intercept is not used (symmetric rows: every row has its mirror).",
+ "source_note": "tools/fit_value.py over propos.select_records(rooms='pro') of the dataset at dataset_dir (manifest sha256 manifest_sha): one row per player-match per round start r1-40 (both round_state rows complete), board from the record's actions; logistic regression, Newton on standardised features, L2 1e-06, 80 iterations, 5-fold CV by match (sorted ids mod 5); every row used (no subsampling). Re-creates the design fit (spec \u00a71.1, scratch v2_extract.py / v2_fit3.py).",
+ "deviation_note": "",
+ "wall_s": 1.5
+}
