@@ -255,24 +255,3 @@ class _Player:
         return None
 
 
-def test_the_player_drops_the_fix_need_its_reaction_bought() -> None:
-    from bloonsim.decision.player import SearchPlayer
-
-    ninja = PlaceTower("NinjaMonkey", 142.0, 98.0)
-    pol = _policy()
-    pol.arm((_buy(key="buy:new:NinjaMonkey", acts=(SellTower(57), ninja), need=0.0),), 0)
-    p = _Player(pol, "new:NinjaMonkey")
-    obs = SimpleNamespace(tick=100, round=2, own_field_sends=(), action_results=(),
-                          me=SimpleNamespace(lives=140, cash=472.0))
-    pol.observe(obs)
-    pol._pending = [(40, "")]  # the wave the policy saw on our track
-    assert SearchPlayer._react(p, obs) == [SellTower(57), ninja]
-    assert p._need is None and p.dropped == ["bought by the reaction buy:new:NinjaMonkey"]
-    # the other way round: a need being bought (a part issued) makes the policy forget the same buy
-    pol = _policy()
-    pol.arm((_buy(key="buy:new:NinjaMonkey", acts=(ninja,), need=0.0),), 0)
-    p = _Player(pol, "new:NinjaMonkey")
-    p._need.done = 1
-    pol.observe(obs)
-    pol._pending = [(40, "")]
-    assert SearchPlayer._react(p, obs) == [] and p.dropped == []

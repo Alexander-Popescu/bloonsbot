@@ -156,6 +156,10 @@ def run_headless_match(config: "MatchConfig", slots: tuple[PlayerSlot, PlayerSlo
     from bloonsim.match.state import MatchResult
 
     match = Match.new(config, gd, **match_options)
+    for i, s in enumerate(slots):  # a player that forks the match (search.player.RootPlayer) binds to its Rollout
+        bind = getattr(s.player, "bind_match", None)
+        if bind is not None:
+            bind(match, i)
     start_players(match, slots)
     while match.result is None:
         n = chunk if max_ticks is None else min(chunk, max_ticks - match.tick)

@@ -224,76 +224,6 @@ def test_default_prior_is_the_lattice_formula_and_alt_reorders_the_same_plans(gd
 
 
 @pytest.mark.needs_game_data
-def test_alt_plan_order_changes_fork_order_not_the_kill_verdict(gd):
-    import test_killfinder as tk
-
-    from bloonsim.decision.queries import Budget, Query, QuerySpec
-    from bloonsim.decision.rushes import lattice_for_state
-
-    ms = tk.boards(gd, "park")[22]
-    d, alt = load_behaviour("default"), load_behaviour("test_alt")
-    out = {}
-    for name, b in (("default", d), ("alt", alt)):
-        lat = lattice_for_state(ms, 0, gd, cash=4000.0, max_variants=4, max_pairs=2, prior=b.plan_prior)
-        plans = lat.plans(16)
-        kw = dict(side=1, plans=plans, attacker_cash=4000.0, expand=lat.siblings,
-                  reactions=("tower_boost", "red_hot_spikes", "sell_buy", "income"), reaction_delay=72, places=True,
-                  defender_forks=3, refine_forks=0)
-        q = Query.run(ms, QuerySpec("KILL", kw, Budget(24, 60000), query_id=f"KILL@{ms.tick}"), gd=gd, behaviour=b)
-        out[name] = ([p.key for p in plans], q, plans)
-        assert all(r.versions["behaviour_hash"] == b.hash for r in q.fork_records)
-    assert out["default"][0] != out["alt"][0] and set(out["default"][0]) != set()
-    assert out["default"][1].answer.verdict == out["alt"][1].answer.verdict
-    # the fork order follows the plan order: the first forked plan (the baseline fork has none) is the first of
-    # each list that is not pruned as a drip (T2: sends spanning longer than the pros' burst window are never
-    # forked; the alt order puts 40xPinkSpaced1 first, a drip)
-    from bloonsim.decision.humanreact import load_responses
-
-    window = int((load_responses() or {}).get("burst_window_ticks") or 0)
-
-    def rush(p):
-        return window <= 0 or len(p.purchase_ticks) < 2 or \
-            int(p.purchase_ticks[-1]) - int(p.purchase_ticks[0]) <= window
-
-    first = {k: next(r.question["plan"]["key"] for r in v[1].fork_records if r.question.get("plan"))
-             for k, v in out.items()}
-    expected = {k: next(p.key for p in v[2] if rush(p)) for k, v in out.items()}
-    assert first == expected
-
-
-@pytest.mark.needs_game_data
-def test_alt_threat_order_keeps_every_threat_verdict(gd):
-    import test_vulnfinder as tv
-
-    from bloonsim.decision.queries import Budget, Query, QuerySpec
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
-    from bloonsim.decision.rushes import lattice_for_state
-
-    ms = tv.board(gd, "base")
-    me = 1
-    d, alt = load_behaviour("default"), load_behaviour("test_alt")
-    kw_lat = dict(cash=1500.0, max_variants=6, max_pairs=4, spacing_options="allout")
-    base_plans = lattice_for_state(ms, 1 - me, gd, prior=d.plan_prior, **kw_lat).plans(12)
-    # the same 12 plans in the alt prior's order (the 12-plan cut of the alt lattice would be another subset: the
-    # truncation follows the order, which is the point of a prior; the verdict question is per plan)
-    alt_rank = {p.key: i for i, p in enumerate(lattice_for_state(ms, 1 - me, gd, prior=alt.plan_prior,
-                                                                 **kw_lat).plans(10000))}
-    lists = {"default": base_plans, "alt": sorted(base_plans, key=lambda p: alt_rank[p.key])}
-    reps = {}
-    for name, b in (("default", d), ("alt", alt)):
-        plans = lists[name]
-        pol = ReactionPolicy(gd, me, ReactionConfig())
-        kw = dict(me=me, plans=plans, policy=pol, opp_cash=1500.0, tolerance=15, sim_s=15.0,
-                  next_decision=ms.tick + 6, period=6, stamp_delay=0, strip_attacker=False, escalate=2.0,
-                  start_offsets="0", max_pairs=3)
-        q = Query.run(ms, QuerySpec("THREAT", kw, Budget(400, None)), gd=gd, behaviour=b)
-        assert q.complete, name
-        reps[name] = ([p.key for p in plans], {v.plan.key: v.verdict for v in q.answer.vulns}, q.answer.safe)
-    assert set(reps["default"][0]) == set(reps["alt"][0]) and reps["default"][0] != reps["alt"][0]
-    assert reps["default"][1] == reps["alt"][1] and reps["default"][2] == reps["alt"][2]
-
-
-@pytest.mark.needs_game_data
 def test_alt_changes_reaction_prices_eco_choice_and_fix_order(gd):
     """(The spot / book-targeting / spend-gate checks went with the bot's hand-built build and its fix-need rung.)"""
     from bloonsim.decision.arena import strategy_config
@@ -329,30 +259,6 @@ def test_alt_changes_reaction_prices_eco_choice_and_fix_order(gd):
 # ------------------------------------------------------------------------------------------------------------------
 # stamps, determinism, static rules
 # ------------------------------------------------------------------------------------------------------------------
-
-@pytest.mark.needs_game_data
-def test_records_stamp_the_behaviour_hash(gd):
-    from bloonsim.decision.declog import MemorySink, versions
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.match.match import match_info
-    from bloonsim.match.scenario import PlayerSpec, Scenario, build_state
-    from bloonsim.match.config import Loadout, MatchConfig
-
-    d = load_behaviour("default")
-    plain = versions(preset("default"))
-    assert len(plain["behaviour_hash"]) == 16  # the placeholder of a bare config (declog)
-    assert versions(preset("default"), behaviour=d)["behaviour_hash"] == DEFAULT_HASH
-    assert versions(preset("default"), behaviour=d)["compute_hash"] == plain["compute_hash"]
-    META = ("Bloonchipper", "BananaFarm", "MonkeyApprentice")
-    cfg = MatchConfig(map_name="park", loadouts=(Loadout(META), Loadout(META)), seed=1)
-    ms = build_state(Scenario(config=cfg, round=5, time_into_round=0.0,
-                              players=(PlayerSpec(cash=0.0, income=300.0, lives=150),
-                                       PlayerSpec(cash=0.0, income=300.0, lives=150)), natural_waves="none"), gd)
-    p = SearchPlayer(preset("default,behaviour=test_alt"), gd=gd)
-    p.log_sink = MemorySink()
-    p.reset(match_info(ms, gd, 0))
-    assert p.log is not None and p.log.versions["behaviour_hash"] == load_behaviour("test_alt").hash
-    assert p.log.versions["behaviour_hash"] != DEFAULT_HASH
 
 
 def test_same_hash_and_hooks_in_a_second_process():

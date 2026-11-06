@@ -837,6 +837,8 @@ RUSH_WINDOW_SLACK_S = 2.0
 #: windows drop a median 50 % of a slot's steps: section 8's "above ~40 % the window is eating the plan"); True: the
 #: design's literal rule (every ``rush_events`` event)
 ECO_RUSHES = False
+#: [proline-eco] the ``Rush.name`` prefix of a line's scheduled eco send (:func:`full_eco_schedule`)
+LINE_ECO_PREFIX = "pro_eco@"
 #: [proline-eco] a scheduled eco send of a full line (:func:`full_eco_schedule`) waits at most this long for cash and
 #: a queue slot once its recorded tick has come, then it is skipped (never queued for later)
 ECO_SEND_MAX_WAIT_S = 3.0
@@ -1022,11 +1024,10 @@ def full_eco_schedule(rec: Mapping[str, Any], slot: int, *, run_ticks: int = 6) 
     one decision of ours would issue together; nothing is merged across a longer gap, so every send keeps its own
     tick. ``round`` = the recorded round (at least 1: the scripted rush machinery waits out round 0), ``delay_s`` =
     the run's first tick less the round's start tick in ``rec["rounds"]`` for the slot (the row's ``dt`` without
-    one), ``name`` = ``decision.player.LINE_ECO_PREFIX`` + the first tick, ``min_cash`` 0, ``max_wait_s`` =
+    one), ``name`` = :data:`LINE_ECO_PREFIX` + the first tick, ``min_cash`` 0, ``max_wait_s`` =
     :data:`ECO_SEND_MAX_WAIT_S` and ``window_s`` = the run's span + :data:`ECO_SEND_MAX_WAIT_S`: a send the pro could
     afford and we cannot (or with the send queue full) is skipped after that wait, never queued for later. Ordered by
     tick."""
-    from bloonsim.decision.player import LINE_ECO_PREFIX
     from bloonsim.players.scripted import Rush, RushSend
     from bloonsim.trace import dataset_tables as DT
 

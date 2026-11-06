@@ -171,7 +171,7 @@ class Jitter:
 @dataclass(frozen=True, slots=True)
 class EvalConfig:
     bot: str = "search"
-    opponent: str = "br"
+    opponent: str = "meta"  # [W10] the best-response kill-finder opponent ("br") was deleted with the kill scans
     maps: tuple[str, ...] = COMPETITIVE_MAPS
     seed: int = 1
     rounds: int | None = None
@@ -1059,18 +1059,10 @@ def stamp_spec(text: str) -> dict[str, Any] | None:
         label, params = cands[0]
         if params.get("kind") != "search":
             out = {"spec": label, "kind": params.get("kind")}
-        else:
-            from bloonsim.decision.decider import Decider
-
-            from bloonsim.decision.thinks import threat_vote
-
-            d = Decider.from_preset(params["preset"])
-            rng = int(getattr(d.compute, "rng_samples", 1) or 1)
-            tk, rule = threat_vote(d.behaviour, rng)  # [dec-threat-classes] the threat verdicts' vote (B9 (d))
-            out = {"spec": label, "kind": "search", "preset": d.compute.name,
-                   "behaviour": getattr(d.behaviour, "name", None),
-                   "behaviour_version": getattr(d.behaviour, "version", None), **d.hashes,
-                   "rng_samples": rng, "threat_rng_samples": tk, "threat_vote": rule}
+        else:  # [W10] the root player (search.player.RootPlayer): no preset / behaviour / Decider hashes
+            out = {"spec": label, "kind": "search", "player": "root", "preset": params.get("preset"),
+                   "behaviour": None, "behaviour_hash": None, "compute_hash": None, "opponent_model_hash": None,
+                   "decider_hash": None, "champion_id": None}
     _STAMPS[text] = out
     return out
 

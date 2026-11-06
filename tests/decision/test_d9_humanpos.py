@@ -172,62 +172,6 @@ def test_reproducibility_rule_on_a_perturbed_replay(gd, planted):
 # the labeller
 # ------------------------------------------------------------------------------------------------------------------
 
-def test_labels_are_batch_fork_records_equal_to_direct_finder_calls(gd, build, labels):
-    from bloonsim.decision.declog import KILL_MAP, VULN_MAP, ForkRecord
-    from bloonsim.decision.forkpool import InProcessExecutor
-    from bloonsim.decision.killfinder import KillBudget, find_kill
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
-    from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities
-
-    recs, errors = labels
-    assert errors == []
-    by_key = {}
-    for r in recs:
-        fr = ForkRecord.from_dict(r)
-        assert fr.to_dict() == r and fr.ids["role"] == "batch" and fr.answer["source"] == "batch"
-        assert set(fr.to_trace()) == set(KILL_MAP if fr.kind == "kill" else VULN_MAP)
-        p = r["question"].get("plan")
-        by_key[(r["ids"]["position_id"], r["kind"], p["key"] if p else "baseline", r["question"]["reaction_set"])] = r
-    assert len(by_key) == len(recs)
-    for eid in ("rush00", "rush01"):
-        line = _line(build, eid)
-        pid, d = H.position_id_of(line), line["human"]["defender"]
-        ms, plan = build.states[pid], build.plans[pid]
-        cash = float(ms.players[1 - d].cash)
-        # the kill finder from the attacker's side
-        res = find_kill(ms, d, [plan], KillBudget(max_forks=10 ** 6, refine_forks=0, stop_at_first_robust=False,
-                                                  prune_margin=None, cost_prune=False),
-                        gd=gd, attacker_cash=cash, executor=InProcessExecutor())
-        (v,) = res.evaluated
-        r = by_key[(pid, "kill", plan.key, "none")]
-        a = r["answer"]
-        assert (a["verdict"], a["lives_taken"], a["leak_tick"], a["death_tick"], a["ticks"]) == \
-            (v.verdict, v.lives_taken, v.leak_tick, v.death_tick, v.ticks)
-        assert r["question"]["side"] == 1 - d and r["question"]["attacker_cash"] == round(cash, 2)
-        for name, verdict in v.reactions.items():
-            if verdict != "kill*":
-                assert by_key[(pid, "kill", plan.key, name)]["answer"]["verdict"] == verdict
-        assert by_key[(pid, "kill", "baseline", "baseline")]["answer"]["leak_tick"] == res.natural_leak
-        # the vulnerability finder from the defender's side
-        tol = int(int(ms.players[d].lives) * 0.10)
-        rep = find_vulnerabilities(ms, d, [plan], ReactionPolicy(gd, d, ReactionConfig()),
-                                   VulnBudget(max_forks=10 ** 6, prune=False), gd=gd, opp_cash=cash, tolerance=tol,
-                                   executor=InProcessExecutor())
-        n = 0
-        for row in rep.trace:
-            if row.get("escalated") or row.get("offset"):
-                continue
-            rr = by_key.get((pid, "vuln", row["plan"], row["set"]))
-            if rr is None:
-                assert row["set"] not in ("none", "baseline"), row
-                continue
-            n += 1
-            a = rr["answer"]
-            assert (a["verdict"], a["lives_lost"], a["leak_tick"], a["death_tick"], a["ticks"]) == \
-                (row["verdict"], row["lives_lost"], row["leak_tick"], row["death_tick"], row["ticks"]), row
-        assert n >= 2
-        assert by_key[(pid, "vuln", "baseline", "baseline")]["answer"]["lives_lost"] == rep.baseline_lost
-
 
 def test_labels_inline_equal_pool(build, labels):
     from bloonsim.decision.declog import strip_volatile

@@ -193,21 +193,63 @@ def upgrades_native(ms: "MatchState", gd: "GameData", side: int, actions: Iterab
     return True
 
 
+def tower_damage(gd: Any, tower: str, p1: int = 0, p2: int = 0) -> tuple[frozenset[str], bool] | None:
+    """(the damage types a tower at tiers ``p1``-``p2`` deals, whether it targets camo) from its resolved active
+    weapons and its aircraft: every ``Damage`` task reachable (a node's ``DisabledTasks`` children skipped: the base
+    Dart's terminate-explosion), ``""`` for a damage-over-time status (``DamageRate`` > 0: the Bloonchipper's shred,
+    typeless). Empty: the tower pops nothing (a farm, a village, the base Glue). None: not resolvable."""
+    try:
+        r = gd.resolved(tower, (0,) * int(p1) + (1,) * int(p2))
+    except Exception:  # noqa: BLE001 - an unknown tower or an illegal combo
+        return None
+    kinds: set[str] = set()
+
+    def walk(tasks: Sequence[Any]) -> None:
+        for t in tasks:
+            if t.type == "Damage":
+                kinds.add(str(t.params.get("DamageType", "") or ""))
+            elif t.type == "StatusEffect" and float(t.params.get("DamageRate", 0) or 0) > 0:
+                kinds.add("")
+            off = {int(i) for i in (t.params.get("DisabledTasks") or ())}
+            walk([c for i, c in enumerate(t.children) if i not in off])
+
+    camo = False
+    for rt in (r, getattr(r, "aircraft", None)):
+        if rt is None:
+            continue
+        camo = camo or bool(rt.can_target_camo)
+        for i, w in enumerate(rt.weapons):
+            if w is not None and (i >= len(rt.active_slots) or rt.active_slots[i]):
+                walk(w.tasks)
+    return frozenset(kinds), camo
+
+
+def pops(damage: tuple[frozenset[str], bool] | None, bloon: Any, camo: bool) -> bool:
+    """Whether a tower of ``damage`` (:func:`tower_damage`) can pop ``bloon`` (a ``BloonDef``; ``camo``: the camo
+    variant): it sees it and one of its damage types is typeless or outside the bloon's immunity. An unresolved tower
+    (None) counts as popping (the rule never fires on a tower it cannot read)."""
+    if damage is None:
+        return True
+    kinds, sees_camo = damage
+    if camo and not sees_camo:
+        return False
+    imm = getattr(bloon, "damage_immunity", frozenset())
+    return any(k == "" or k not in imm for k in kinds)
+
+
 #: [react-field-fit] (id(gd), tower type, path-1 tier, path-2 tier) -> (sees camo, pops lead); None = unresolved
 _POPS: dict[tuple[int, str, int, int], tuple[bool, bool] | None] = {}
 
 
 def tower_pops(gd: "GameData", tower: str, p1: int, p2: int) -> tuple[bool, bool] | None:
     """[react-field-fit] (sees camo, pops lead) of ``tower`` at tiers ``p1-p2`` from the game data's resolved weapons
-    (``player.tower_damage`` / ``player.pops``: a damage type outside the Lead bloon's ``damage_immunity``, the
+    (:func:`tower_damage` / :func:`pops`: a damage type outside the Lead bloon's ``damage_immunity``, the
     tower's or its aircraft's ``can_target_camo``); None when the tower does not resolve (never filtered). E.g. the
     data: Bloonchipper x-0 sees no camo, x-1+ does, every tier pops lead; MonkeyAce sees camo from x-2, pops lead
     from x-1 (path 2) or 4-0."""
     k = (id(gd), str(tower), int(p1), int(p2))
     if k in _POPS:
         return _POPS[k]
-    from bloonsim.decision.player import pops, tower_damage
-
     try:
         d = tower_damage(gd, str(tower), int(p1), int(p2))
     except Exception:  # noqa: BLE001 - an unreadable tier: unknown, never filtered

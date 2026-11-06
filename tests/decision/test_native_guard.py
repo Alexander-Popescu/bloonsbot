@@ -162,125 +162,18 @@ def test_fix_candidates_offer_no_refused_upgrade(gd):
     assert C.resolve_fix("up:HeliPilot:02.1", ms, ME, gd) is not None
 
 
-def test_player_defence_candidates_offer_no_refused_upgrade(gd):
-    """The player's ``_defence_candidates`` step 2 (one upgrade of a defence tower): no Heli 0/3 -> 0/4."""
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.match.match import match_info
-    from bloonsim.match.observation import build_observation
-
-    ms = _board(gd, mine=(("HeliPilot", (1, 1, 1)), ("DartMonkey", ()), ("BananaFarm", (0, 0))),
-                cash=(9000.0, 2000.0))
-    h3 = _ids(ms, ME, "HeliPilot")[0]
-    p = SearchPlayer(replace(preset("default"), fix_candidates=50), gd=gd)
-    p.reset(match_info(ms, gd, ME))
-    obs = build_observation(ms, gd, ME, ms.config.visibility[ME], ms.tick)
-    labels = [c.label for c in p._defence_candidates(obs, ms)]
-    assert not any(lb.startswith(f"up:HeliPi#{h3}.1") for lb in labels), labels
-    assert any(lb.startswith(f"up:HeliPi#{h3}.0") for lb in labels), labels
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # 2. the think-level unsupported outcome
 # ------------------------------------------------------------------------------------------------------------------
-
-def _bound_player(gd, ms):
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.forkpool import CycleBudget, executor_for
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.match.match import Match, match_info
-    from bloonsim.match.observation import build_observation
-    from bloonsim.match.snapshot import clone_state
-
-    m = Match.from_state(clone_state(ms), gd)
-    p = SearchPlayer(preset("default"), gd=gd, fork_executor=executor_for(0, gd))
-    p.bind_match(m, ME)
-    p.reset(match_info(m.state, gd, ME))
-    obs = build_observation(m.state, gd, ME, m.state.config.visibility[ME], m.state.tick)
-    p.model.update(obs)
-    if p.reactions is not None:
-        p.reactions.observe(obs)
-    p._cycle = CycleBudget()
-    return p, obs
 
 
 def _unsupported_lines(p):
     return [o for o in p.orders if "think unsupported" in o]
 
 
-def test_think_on_a_refused_board_is_unsupported(gd):
-    """An opponent Heli 0/4 on the board: the threat and kill thinks are ``unsupported`` before any fork (no query
-    beyond the belief, no fork, no budget, no ``_Due``), the previous verdict is kept, one log line per distinct
-    reason; the same board with a Heli 0/3 is native (the check does not fire)."""
-    ms = _board(gd, mine=(("DartMonkey", (0, 0)), ("BananaFarm", (0, 0))),
-                theirs=(("HeliPilot", HELI_04), ("DartMonkey", ())))
-    p, obs = _bound_player(gd, ms)
-    why = p._native_refusal(p._belief())
-    assert why is not None and why.kind == "spec" and "HeliPilot" in why.detail, why
-    p._threat_safe, p._threat_status = True, "safe"  # the previous verdict
-    assert p._vuln_think(obs) is False
-    assert p._vuln_think(obs) is False
-    p._kill_step(obs)
-    assert p.think_unsupported == {"threat": 2, "kill": 1}
-    assert not p.thinks and not p._due and not p._cycle.spent, (p.thinks, p._due, p._cycle.spent)
-    assert not [q for q in p.queries if q["kind"] in ("THREAT", "KILL", "LATTICE", "CASH_PROJECTION")], p.queries
-    assert p._threat_safe is True and p._threat_status == "safe" and not p._threat_busy and not p._kill_busy
-    assert p._next_kill > obs.tick
-    lines = _unsupported_lines(p)
-    assert len(lines) == 1 and "spec: HeliPilot" in lines[0], p.orders
-    rep = p.report()["thinks"]["unsupported"]
-    assert rep["n"] == 3 and rep["by_kind"] == {"kill": 1, "threat": 2} and rep["soft_errors"] == 0
-    # the native control: a Heli 0/3 on their board
-    ok = _board(gd, mine=(("DartMonkey", (0, 0)), ("BananaFarm", (0, 0))),
-                theirs=(("HeliPilot", (1, 1, 1)), ("DartMonkey", ())))
-    q, _ = _bound_player(gd, ok)
-    assert q._native_refusal(q._belief()) is None
-
-
-def test_pending_refused_upgrade_is_unsupported(gd):
-    """Our own pending UpgradeTower 0/3 -> 0/4 in the belief (the fork's first due action would be refused): an
-    ``action`` reason before any fork."""
-    from bloonsim.match.actions import UpgradeTower
-
-    ms = _board(gd, mine=(("HeliPilot", (1, 1, 1)), ("BananaFarm", (0, 0))), theirs=(("DartMonkey", ()),))
-    p, obs = _bound_player(gd, ms)
-    h3 = _ids(ms, ME, "HeliPilot")[0]
-    assert p._native_refusal(p._belief()) is None
-    p._react_now = ((int(obs.tick) + 1, UpgradeTower(h3, 1)),)  # this decision's reaction, stamped in the belief
-    belief = p._belief()
-    assert any(isinstance(sa.action, UpgradeTower) for sa in belief.pending_actions)
-    why = p._native_refusal(belief)
-    assert why is not None and why.kind == "action" and "UpgradeTower HeliPilot" in why.detail, why
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # 3. the soft think error
 # ------------------------------------------------------------------------------------------------------------------
-
-def _deferred_player(gd):
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.decision.thinks import InlineRunner
-
-    p = SearchPlayer(replace(preset("default"), think_mode="deferred"), gd=gd)
-    p.think_runner = InlineRunner(deferred=True)
-    return p
-
-
-def _fail_think(p, kind, tick, exc):
-    from bloonsim.decision.thinks import ticket
-
-    tk = ticket(kind, tick, tick + 30)
-
-    def boom(_stop):
-        raise exc
-
-    def finish(*_a):  # never reached: the run failed
-        raise AssertionError("finish of a failed think")
-
-    p._think_pending[tk.query_id] = (tk, None, finish)
-    p.think_runner.submit(tk, boom)
-    return tk
 
 
 SPEC_MSG = ("NativeRequired: native C++ engine required at tick 3821, but spec: HeliPilot(1, 1, 1, 1) aircraft: "
@@ -289,40 +182,3 @@ ACTION_MSG = ("NativeRequired: native C++ engine required at tick 3515, but acti
               "does not compile or its lifecycle is not native)")
 
 
-def test_soft_native_error_classifier():
-    from bloonsim.decision.forkpool import ForkPoolError
-    from bloonsim.decision.thinks import soft_native_error
-
-    assert soft_native_error(ForkPoolError("native", SPEC_MSG)).startswith("spec: HeliPilot")
-    assert soft_native_error(ForkPoolError("native", ACTION_MSG)).startswith("action: UpgradeTower")
-    assert soft_native_error(ForkPoolError("native", "NativeRequired: native C++ engine required at tick 9, but "
-                                                     "tower_state: tower store")) is None
-    assert soft_native_error(ForkPoolError("crash", "spec: x")) is None
-    assert soft_native_error(RuntimeError("spec: x")) is None
-
-
-def test_collect_drops_a_refused_spec_error_and_keeps_others_hard(gd):
-    """``_collect``: a ``native`` ForkPoolError of a refused spec / UpgradeTower is dropped (counted, one log line, the
-    busy flag reset, the act alive); a ``crash`` or a ``tower_state`` native error still raises."""
-    from bloonsim.decision.forkpool import ForkPoolError
-
-    p = _deferred_player(gd)
-    obs = SimpleNamespace(tick=200, round=5)
-    p._threat_busy = p._kill_busy = True
-    _fail_think(p, "threat", 100, ForkPoolError("native", SPEC_MSG))
-    _fail_think(p, "kill", 110, ForkPoolError("native", ACTION_MSG))
-    _fail_think(p, "threat", 120, ForkPoolError("native", SPEC_MSG.replace("1566", "1658")))
-    p._collect(obs)  # no raise
-    assert p.think_soft_errors == {"threat": 2, "kill": 1}
-    assert not p._threat_busy and not p._kill_busy and not p._think_pending
-    soft = [o for o in p.orders if "soft error" in o]
-    assert len(soft) == 2, p.orders  # one per distinct reason (tower ids left out)
-    assert len(p.act_finished) == 3
-    assert p.report()["thinks"]["unsupported"]["soft_errors"] == 3
-    for exc in (ForkPoolError("crash", "worker died"),
-                ForkPoolError("native", "NativeRequired: native C++ engine required at tick 9, but tower_state: "
-                                        "tower store")):
-        q = _deferred_player(gd)
-        _fail_think(q, "threat", 100, exc)
-        with pytest.raises(ForkPoolError):
-            q._collect(obs)

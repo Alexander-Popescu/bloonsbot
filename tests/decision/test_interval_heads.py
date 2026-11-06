@@ -139,15 +139,6 @@ def test_rush_detector_clusters_an_interval_head_once(gd):
     assert ev is not None and ev.reason == "any" and ev.first_tick == 299 and ev.waves == ("LeadGroup1",)
 
 
-def test_verdict_cache_counts_an_interval_head_once(gd):
-    from bloonsim.decision.verdicts import VerdictCache
-
-    vc = VerdictCache(gd)
-    for t, s in ((400, 1), (401, 1), (420, 2)):
-        vc.observe(_Obs(t, [_ivl(s)]))
-    assert vc.waves_seen == 1
-
-
 # ---- the other readers: each owns an IntervalHeads ----
 
 KNOWN = (((1000, "PinkGroup1", "Pink", 1, 1, True), (1001, "LeadGroup1", "Lead", 1, 4, True)),
@@ -180,51 +171,6 @@ def test_ledger_belief_records_an_interval_wave_once(gd, seq, waves):
         costs.append(m.send_spend)
     assert m.sends_seen == waves
     assert costs[0] > 0 and costs[0] == costs[-1]  # priced at the first observation only
-
-
-def _player(gd):
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.decision.reactions import RushDetector
-
-    class _Model:
-        last_tick = 0
-
-        def update(self, obs):
-            self.last_tick = int(obs.tick)
-
-        def cash_hi(self, margin, abs_margin):
-            return 1234.0 + self.last_tick
-
-    p = SearchPlayer(preset("default"), gd=gd)
-    p.info = SimpleNamespace(player=0, map_name="park")
-    p._ingest = lambda obs: None
-    p.model, p.rush, p.reactions, p.verdicts = _Model(), RushDetector(gd, mode="any"), None, None
-    p._next_think = 10 ** 9  # observe only: no decision
-    return p
-
-
-@pytest.mark.parametrize("seq", [INTERVAL, KNOWN])
-def test_player_pre_wave_snapshot_once_and_features_keep_the_wave(gd, seq):
-    from bloonsim.decision.features import STATE_FEATURE_NAMES, state_features
-
-    p = _player(gd)
-    snaps, obs = [], None
-    for t, s in zip(TICKS, seq):
-        obs = _full(t, s)
-        p._act(obs)
-        snaps.append(p._pre_wave)
-        p._pre_wave = None  # as _rush_event takes it
-        if seq is KNOWN:
-            assert p.field_sends is obs.own_field_sends  # the observation's own tuple
-    assert snaps == [(1002, 1234.0, -1), None, None]
-    # the margin state's recency filter reads the player's entries: the interval wave is still recent at 1300
-    v = dict(zip(STATE_FEATURE_NAMES, state_features(obs, None, sends=p.field_sends).tolist()))
-    assert v["seen_waves_n"] == pytest.approx(0.1)
-    if seq is KNOWN:  # pin: the observation's own entries give the same vector
-        assert state_features(obs, None, sends=p.field_sends).tobytes() == state_features(obs, None).tobytes()
-    else:  # the raw -1 head falls out of the window
-        assert dict(zip(STATE_FEATURE_NAMES, state_features(obs, None).tolist()))["seen_waves_n"] == 0.0
 
 
 @pytest.mark.parametrize("seq", [INTERVAL, KNOWN])

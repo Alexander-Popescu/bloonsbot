@@ -8,12 +8,12 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from bloonsim.decision.plan.types import SideRead
 from bloonsim.match.actions import ActivatePower, PlaceTower, SellTower, SetTargeting
 from bloonsim.search import opponent_api, root
 from bloonsim.search.calibration import Calibration
 from bloonsim.search.candidates import Candidate, SearchContext, hold_candidate
 from bloonsim.search.evaluate import Budget, Outcome
+from bloonsim.search.value import SideRead
 
 
 def _side(lives: int = 150, cash: float = 1000.0, income: float = 300.0, dead: bool = False) -> SideRead:
@@ -42,7 +42,7 @@ def _ctx(gd, *, rnd: int = 20, towers: dict | None = None, free: float = 1000.0)
 
 
 def _decide(gd, cands, fn, *, ctx=None, st=None):
-    types = opponent_api.load_types() if opponent_api.STUBBED else ()
+    types = opponent_api.load_types()
     belief = opponent_api.Belief(types)
     ctx = ctx or _ctx(gd)
     return root.decide(ctx, belief, StubPool(fn), state=st or root.RootState.new(7), types=types,
@@ -98,7 +98,7 @@ def test_root_lethal_when_nothing_passes(gd):
 
     towers = {9: NS(type_name="Bloonchipper", x=10.0, y=10.0, kind="tower", upgrade_seq=())}
     ctx = _ctx(gd, towers=towers)
-    types = opponent_api.load_types() if opponent_api.STUBBED else ()
+    types = opponent_api.load_types()
     d = root.decide(ctx, opponent_api.Belief(types), StubPool(fn), state=root.RootState.new(1), types=types,
                     calib=Calibration(None), priors=None, candidates=[hold_candidate(), ECO],
                     lethal_candidates=[hold_candidate(), sell], p1=None, horizon_tick=1720)

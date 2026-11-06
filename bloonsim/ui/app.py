@@ -327,8 +327,7 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m bloonsim.ui", description="Play bloonsim in a window, watch a bot "
                                 "play (--bot) or watch a recorded game (--replay).")
     p.add_argument("--map", default="park", help="LevelDefinitions map name (default park)")
-    p.add_argument("--opponent", default="idle", choices=("idle", "scripted", "br"),
-                   help="opponent player (br: the best-response rusher, --bot only)")
+    p.add_argument("--opponent", default="idle", choices=("idle", "scripted"), help="opponent player")
     p.add_argument("--bot", default=None, choices=("search",),
                    help="watch the decision player play (the window is a spectator)")
     p.add_argument("--bot-side", type=int, default=0, choices=(0, 1), help="the bot's player index (--bot)")
@@ -395,9 +394,6 @@ def main(argv: list[str] | None = None) -> int:
         return _main_replay(args)
     if args.bot:
         return _main_bot(args)
-    if args.opponent == "br":
-        print("--opponent br needs --bot (its thinks would stall a human game's frame loop)", file=sys.stderr)
-        return 2
     towers = tuple(t for t in args.towers.split(",") if t)
     if args.opponent_towers:
         opp_towers = tuple(t for t in args.opponent_towers.split(",") if t)

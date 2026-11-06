@@ -1,7 +1,7 @@
 """[overhaul v2] The enactor guard in ``LiveLoop._issue`` (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5).
 
 A PlaceTower / UpgradeTower / SellTower / SendBloons / ActivatePower leaves the loop only with a valid plan token
-(``decision.plan.invariants.make_token`` / ``stamp`` by the planner; ``token_of`` / ``verify`` here); CollectAt /
+(``search.root.make_token`` / ``stamp`` by the root; ``token_of`` / ``verify`` here); CollectAt /
 SetTargeting / TowerCommand / UseAbility are free, and a farm placement / tier is exempt (farms first, counted as
 ``guard_farm``). A refused action is never submitted: the request's ``guard_refused``, the row's key, one note per
 (decision, kind), the summary's total. The early path and the kill burst go through the same check.
@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bloonsim.decision.plan import invariants as inv
+from bloonsim.search import root as inv
 from bloonsim.live import enact as E
 from bloonsim.match import actions as A
 

@@ -165,31 +165,3 @@ def test_op_weights_histogram() -> None:
         mutate_genome(g, SearchRng(1), weights={"line": -1.0})
 
 
-@pytest.mark.needs_game_data
-def test_stage4_members_parse_and_build() -> None:
-    from bloonsim import fast
-    from bloonsim.data.gamedata import load_game_data
-    from bloonsim.eval.exploit import budget_rung, genome_from_spec
-    from bloonsim.eval.harness import exploiter_names, load_exploiter_entries, parse_spec, player_spec
-    from bloonsim.eval.players import BestResponsePlayer, build_inner
-
-    why = fast.extension_problem()
-    if why is not None:
-        pytest.skip(f"C++ extension unavailable: {why.label}")
-    gd = load_game_data()
-    rows = load_exploiter_entries()
-    assert exploiter_names("@stage4") == sorted(STAGE4)
-    for n, (forks, ticks, refine, period, save, bank) in STAGE4.items():
-        assert set(rows[n]["tags"]) == {"stage4", "br"} and "stats" not in rows[n]
-        p = build_inner(player_spec(parse_spec(rows[n]["spec"])[0][1], 6, 0, 0), gd)
-        assert isinstance(p, BestResponsePlayer) and p.mode == "killfinder"
-        s = p.scfg
-        assert (s.kill_finder_forks, s.kill_finder_ticks, s.kill_finder_refine, s.kill_period_s,
-                s.kill_save_payouts) == (forks, ticks, refine, period, save)
-        assert (None if p.bank is None else (p.bank.from_round, p.bank.until_round, p.bank.builds)) == bank
-        assert p.trigger is None and p.exploiting == (bank is not None)
-        g = genome_from_spec(rows[n]["spec"], n)
-        assert budget_rung(dict(g.kill)) == (2 if n == "br_4x" else 3)
-    # br_10x_bank18 = br_10x + the bank: the same kill settings
-    assert dict(genome_from_spec(rows["br_10x_bank18"]["spec"], "a").kill) == \
-        dict(genome_from_spec(rows["br_10x"]["spec"], "a").kill)

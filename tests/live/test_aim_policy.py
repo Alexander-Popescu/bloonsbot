@@ -198,7 +198,7 @@ def test_the_loop_appends_aims_for_a_manual_loadout_only(gd):
     lp._decide(req())
     assert len(act.submitted) == 1 and isinstance(act.submitted[0], A.SetAimPoint) and lp.log.rows[-1]["aims"] == 1
     sell = A.SellTower(99)
-    from bloonsim.decision.plan import invariants as inv
+    from bloonsim.search import root as inv
 
     inv.stamp([sell], inv.make_token(1, "sell:99", [sell]))  # the planner's (the loop's enactor guard)
     lp, act = loop(SimpleNamespace(decide=lambda r: ([sell], {})))

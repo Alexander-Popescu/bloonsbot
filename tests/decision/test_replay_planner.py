@@ -283,27 +283,6 @@ def test_m21_t25741_dragons_breath() -> None:
     _assert_clean(row)
 
 
-@requires("m21:t26570")
-def test_m21_t26570_dragons_breath_compounds() -> None:
-    from bloonsim.decision.plan import candidates as C
-
-    row = _row("m21", 26570)
-    dec = row["decision"]
-    hold = dec.hold
-    hold_fails = hold is not None and not _holds(hold)
-    listed = {e.candidate.label: e.candidate for e in dec.evaluations}
-    for c in C.generate(row["ctx"], hold_fails=hold_fails):
-        listed.setdefault(c.label, c)
-    db_compounds = sorted(lb for lb, c in listed.items()
-                          if any(_kind(a) == "SellTower" for a in _acts(c)) and _db_ids(c, row))
-    assert len(db_compounds) >= 2, _msg(row, f"Dragon's Breath compounds in the candidate list: {db_compounds}")
-    ch = _chosen(row)
-    if any(not e.dead_branches and int(e.lives_worst) > 0 for e in dec.evaluations):
-        assert not ch.dead_branches and int(ch.lives_worst) > 0, \
-            _msg(row, "a candidate survives but the chosen one dies")
-    _assert_clean(row)
-
-
 # ---- the harness itself (no planner) ---------------------------------------------------------------------------
 
 @requires("m19:t2686")

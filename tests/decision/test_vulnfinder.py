@@ -27,8 +27,7 @@ import pytest
 
 from bloonsim.decision.reactions import (PowerReserve, Reaction, ReactionConfig, ReactionPolicy, ReactionView,
                                          power_allowed, reaction_catalogue, reaction_set_key)
-from bloonsim.decision.vulnfinder import (PlanSender, PolicyPlayer, VulnBudget, VulnForker, find_vulnerabilities,
-                                         reaction_sets)
+from bloonsim.decision.vulnfinder import VulnBudget, VulnForker, find_vulnerabilities, reaction_sets
 
 pytestmark = pytest.mark.needs_game_data
 
@@ -137,41 +136,6 @@ def all_singles(vf, pol, plan, cat, tick):
     return out
 
 
-def play(gd, vf, plan, reactions, cfg, end_tick):
-    """The played match from the fork's prepared state: PlanSender attacker (every tick), PolicyPlayer defender
-    (every PERIOD ticks) armed with ``reactions``. Returns (lives lost, first leak tick, issued)."""
-    from bloonsim.match.match import Match
-    from bloonsim.match.runner import PlayerSlot, drive, start_players
-    from bloonsim.match.snapshot import clone_state
-
-    st = clone_state(vf._ms)
-    m = Match.from_state(st, gd)
-    pol = ReactionPolicy(gd, ME, cfg)
-    pol.arm(reactions, st.tick)
-    dp = PolicyPlayer(pol)
-    slots = (PlayerSlot(player=PlanSender(plan), decision_period_ticks=1),
-             PlayerSlot(player=dp, decision_period_ticks=PERIOD))
-    start_players(m, slots)
-    lives0 = m.state.players[ME].lives
-    first = None
-    while m.state.tick < end_tick and m.result is None:
-        drive(m, slots, 1)
-        if first is None and m.state.players[ME].lives < lives0:
-            first = m.state.tick - 1
-    return lives0 - m.state.players[ME].lives, first, tuple(dp.issued)
-
-
-def assert_fork_equals_play(gd, vf, pol, plan, rs):
-    o = vf.run_vuln(plan, pol.fork_copy(rs, vf.tick0), set_key=reaction_set_key(rs))
-    assert o.verdict != "error", o.note
-    lost, leak, issued = play(gd, vf, plan, rs, pol.cfg, o.end_tick)
-    assert (lost, leak) == (o.lives_lost, o.leak_tick), (reaction_set_key(rs), o.as_dict(), lost, leak)
-    assert issued == o.reactions, (issued, o.reactions)
-    played_verdict = "held" if lost <= vf.tolerance + vf.allowance else "broken"
-    assert played_verdict == ("held" if o.held else "broken")
-    return o
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # reactions that hold (and one that does not)
 # ------------------------------------------------------------------------------------------------------------------
@@ -269,25 +233,6 @@ def test_not_held_at_all(gd):
 # ------------------------------------------------------------------------------------------------------------------
 # B3 acceptance: the fork's verdict is the played outcome of the same policy
 # ------------------------------------------------------------------------------------------------------------------
-
-def test_fork_equals_played_match_boost_dependent(gd):
-    ms, pol, vf, cat = setup(gd, "base", 1500.0, min_rbe=60.0)
-    plan, _ = plan_named(gd, ms, 1500.0, "16xPinkGroup1|allout|boost:first")
-    none = assert_fork_equals_play(gd, vf, pol, plan, ())
-    boost = assert_fork_equals_play(gd, vf, pol, plan, (cat["Boost"],))
-    assert not none.held and boost.held  # boost-dependent: broken without it, held with it, in fork and play
-    assert boost.reactions and "TowerPower_Boost" in boost.reactions[0][1]
-
-
-def test_fork_equals_played_match_rhs_and_sell_buy(gd):
-    ms, pol, vf, cat = setup(gd, "rhs", 1100.0, track_fraction=RHS_TRACK)
-    plan, _ = plan_named(gd, ms, 1100.0, "6xWhiteSpaced1+r|allout")
-    assert assert_fork_equals_play(gd, vf, pol, plan, (cat["RedHotSpikes"],)).held
-    assert not assert_fork_equals_play(gd, vf, pol, plan, (cat["target:Strong"],)).held
-    ms, pol, vf, cat = setup(gd, "farms", 1100.0)
-    plan, _ = plan_named(gd, ms, 1100.0, "18xBlackSpaced1|allout|boost:first")
-    o = assert_fork_equals_play(gd, vf, pol, plan, (cat["sell_buy"],))
-    assert o.held and sum("SellTower" in a for _, a in o.reactions) == 4
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -543,56 +488,7 @@ def test_catalogue_and_sets(gd):
     assert "Boost" not in [r.key for r in reaction_catalogue(st, gd, ME, rc)]
 
 
-def test_checkpoint_judge(gd):
-    """The checkpoint evaluation's held verdict from the finder: a small bound holds, a large one does not, and a
-    plan step bought at the fork point is applied (the judge runs on the checkpoint's round unlocks)."""
-    from types import SimpleNamespace
-
-    from bloonsim.decision.vulnfinder import checkpoint_judge
-
-    ms = board(gd, "base")
-    pol = ReactionPolicy(gd, ME, ReactionConfig())
-    # 30 forks: the small bound's plans hold at offset 0 and need their start offsets (and a reaction for the one that
-    # breaks at offset 36); 8 forks judged them at one start tick only (the rule before "Start offsets")
-    judge = checkpoint_judge(gd, ME, pol, max_forks=30, max_plans=4)
-    small = SimpleNamespace(round=10, opp_cash_hi=200.0, opp_income_hi=500.0)
-    big = SimpleNamespace(round=10, opp_cash_hi=6000.0, opp_income_hi=500.0)
-    ok_small, why_small = judge(small, ms, ())
-    ok_big, why_big = judge(big, ms, ())
-    assert ok_small, why_small
-    assert not ok_big and "NOT held" in why_big, why_big
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # the SearchPlayer hook
 # ------------------------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("preset_name", ["default", "worst_case", "default,vuln_finder=0"])
-def test_search_player_hook(gd, preset_name):
-    """The live threat think with the vulnerability finder, under the default cash model (lenient) and the worst
-    case (the cash bound before 2026-10-19: decision/bounds.py); with the finder off no threat think runs (the
-    legacy threat check was removed 2026-10-19)."""
-    from bloonsim.decision.arena import loadout_towers, make_player
-    from bloonsim.match.config import Loadout, MatchConfig
-    from bloonsim.match.match import Match
-    from bloonsim.match.runner import PlayerSlot, drive, start_players
-
-    ps = [make_player(f"search:{preset_name},attack=0", gd), make_player("meta", gd)]
-    cfg = MatchConfig(map_name="park", seed=1, core="cpp_full",
-                      loadouts=(Loadout(loadout_towers(ps[0])), Loadout(loadout_towers(ps[1]))))
-    m = Match.new(cfg, gd)
-    ps[0].bind_match(m, 0)
-    slots = tuple(PlayerSlot(player=p, decision_period_ticks=6) for p in ps)
-    start_players(m, slots)
-    while m.result is None and m.state.round.current < 5:
-        drive(m, slots, 600)
-    p = ps[0]
-    assert not [o for o in p.orders if "error" in o], p.orders
-    threats = [t for t in p.thinks if t.kind == "threat"]
-    assert bool(threats) == (preset_name in ("default", "worst_case"))
-    if preset_name in ("default", "worst_case"):
-        assert p.reactions is not None and p.vuln_trace
-        assert all(t["verdict"] != "error" for t in p.vuln_trace)
-        assert all(t.outcome.startswith("armed ") for t in threats)
-    else:
-        assert p.reactions is None and not p.vuln_trace

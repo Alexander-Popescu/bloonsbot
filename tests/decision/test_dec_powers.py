@@ -65,17 +65,6 @@ def _state(tick: int):
     return clone_state(states[tick], drop_events=True), gd
 
 
-def _find_kill(ms, gd, plans, lat, **kw):
-    from bloonsim.decision.config import SearchConfig
-    from bloonsim.decision.killfinder import KillBudget, defender_delay, find_kill
-
-    cfg = SearchConfig()
-    reactions = tuple(r.strip() for r in cfg.kill_finder_reactions.split(",") if r.strip())
-    return find_kill(ms, 1, plans, KillBudget(max_forks=40, refine_forks=0), gd=gd, sim_s=cfg.kill_sim_s,
-                     reactions=reactions, reaction_delay=defender_delay(None, 0.1)[0], places=True,
-                     defender_forks=cfg.kill_defender_forks, expand=lat.siblings, robust_mode="single", **kw)
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # (b) our Bloon Boost: why it never fired, and the fix
 # ------------------------------------------------------------------------------------------------------------------
@@ -119,42 +108,6 @@ def test_match4_logs_no_kill_order_had_a_boost_and_none_fired():
     acts = [json.loads(x) for x in (M4 / "act.jsonl").read_text().splitlines() if x.strip()]
     powers = [a["action"] for a in acts if a["kind"] == "ActivatePower"]
     assert powers and all("TrackPower_MonkeyGlue" in a for a in powers)
-
-
-def test_match4_round18_pro_kill_moab_first_boost_and_human_gaps():
-    """t18383 with the pro lattice (MOAB-class first, the pros' gaps, our boost): the kill finder's best is a robust
-    kill whose first send is the MOAB, fired with ImprovedBoost just before it (``boost_twin``: kept because the
-    unboosted twin kills later or not at all); its burst (``RushPlan.burst``) is [power, MOAB, Zebra, ...] with gaps
-    that are not all equal; the same position with the rule before (Zebras first, all-out) dies later."""
-    _need_trace()
-    from bloonsim.decision.rushes import lattice_for_state
-
-    ms, gd = _state(T_KILL)
-    cash = float(ms.players[0].cash)
-    lat = lattice_for_state(ms, 0, gd, cash=cash, income=float(ms.players[0].income), **PRO_LATTICE)
-    plans = lat.plans(256)
-    assert len(plans) <= 256
-    res = _find_kill(ms, gd, plans, lat, variants=lat.variant_plans, variant_top=2, boost_twin=True)
-    assert res.verdict == "kill" and res.best is not None, res.as_dict()
-    v = res.best
-    assert v.plan.sends[0].bloonset.startswith("MOAB") and v.plan.spacing == "human", v.plan.key
-    burst = v.plan.burst("BloonPower_ImprovedBoost")
-    if v.plan.boost == "exit":
-        # [boost-exit] the MOAB send first, the boost after it, right before the MOAB comes out of his queue
-        assert burst[0][1] == "send" and burst[0][2].startswith("MOAB"), burst
-        pw = [b for b in burst if b[1] == "power"]
-        assert len(pw) == 1 and pw[0][0] > burst[0][0], burst
-    elif v.plan.boost != "none":
-        assert burst[0][1:] == ("power", "BloonPower_ImprovedBoost") and burst[1][2].startswith("MOAB"), burst
-        assert "boost kept" in v.note, v.note
-    sends = [b for b in burst if b[1] == "send"]
-    gaps = [b[0] - a[0] for a, b in zip(sends, sends[1:5])]
-    assert all(g >= 1 for g in gaps) and len(set(gaps)) > 1, gaps
-    old = lattice_for_state(ms, 0, gd, cash=cash, income=float(ms.players[0].income),
-                            spacing_options="allout,spaced:2", horizon_s=2.0, max_pairs=8)
-    r0 = _find_kill(ms, gd, old.plans(256), old)
-    assert r0.verdict == "kill" and r0.best.plan.sends[0].bloonset.startswith("Zebra")
-    assert v.death_tick is not None and r0.best.death_tick is not None and v.death_tick < r0.best.death_tick
 
 
 @pytest.fixture
@@ -217,114 +170,6 @@ def test_burst_gaps_are_drawn_from_the_pro_distribution():
     assert burst.gaps_for(["ZebraSpaced1"] * 9, "9xZebraSpaced1") == (gaps, lead)
     g2, _ = burst.gaps_for(["MOABSpaced1", "ZebraSpaced1"], "1xMOABSpaced1+1xZebraSpaced1")
     assert change["grid"][0] <= g2[0] <= change["grid"][-1]
-
-
-# ------------------------------------------------------------------------------------------------------------------
-# (a) camo / regrow
-# ------------------------------------------------------------------------------------------------------------------
-def _camo_blind_board(ms, gd):
-    """Match 4's round-12 board with every camo-detecting tower of his replaced by camo-blind Tack and Bomb Towers
-    (2/2, four per land spot; the water tower removed): a board that holds every plain rush our $900 buys."""
-    from bloonsim.decision.player import tower_damage
-    from bloonsim.engine import towers as etowers
-    from bloonsim.engine.phases import StepContext
-
-    ctx = StepContext(ms=ms, gd=gd, tick=ms.tick)
-    sd = ms.sides[1]
-    for t in list(sd.towers.values()):
-        seq = tuple(t.upgrade_seq)
-        d = tower_damage(gd, t.type_name, seq.count(0), seq.count(1)) if t.kind == "tower" else None
-        if d is None or not d[1]:
-            continue
-        x, y, water = t.x, t.y, t.type_name in ("MonkeyBuccaneer", "MonkeySub")
-        etowers.remove_tower(sd, ctx, t.id)
-        if water:
-            continue
-        for i, typ in enumerate(("TackTower", "BombTower", "TackTower", "BombTower")):
-            etowers.create_tower(sd, gd, ctx, typ, x + 14.0 * (i % 2), y + 14.0 * (i // 2), owner=1,
-                                 price_paid=500.0, upgrade_seq=(0, 0, 1, 1))
-
-
-def test_camo_kill_found_against_a_camo_blind_board():
-    """t12602 with the planted camo-blind board and $900: no plain plan kills (at most a few lives), the near-kill
-    step (``Lattice.variant_plans`` from the closest camo+regrow plans) finds a robust camo kill."""
-    _need_trace()
-    from bloonsim.decision.rushes import board_camo_detection, lattice_for_state
-
-    ms, gd = _state(T_CAMO)
-    _camo_blind_board(ms, gd)
-    ms.players[0].cash = 900.0
-    assert board_camo_detection(ms, 1, gd) == "none"
-    lat = lattice_for_state(ms, 0, gd, cash=900.0, income=float(ms.players[0].income), **PRO_LATTICE)
-    plans = lat.plans(256)
-    plain = [p for p in plans if not any(s.camo for s in p.sends)]
-    r0 = _find_kill(ms, gd, plain, lat)
-    assert r0.verdict == "none" and max(v.lives_taken for v in r0.evaluated) < 20
-    res = _find_kill(ms, gd, plans, lat, variants=lat.variant_plans, variant_top=2)
-    assert res.verdict == "kill" and res.variants > 0, res.as_dict()
-    assert all(s.camo for s in res.best.plan.sends) and res.best.robust
-
-
-def test_camo_variants_pruned_against_a_camo_detecting_board_and_the_lattice_is_bounded():
-    """``board_camo``: with his one camo-blind tower removed every popping tower sees camo (``all``): no plan of
-    the lattice has a camo send (they cost more and change no target); without the key camo plans are there. The
-    lattice stays within ``max_plans`` (256) with the human spacing and every boost mode, and a plan's variants are
-    at most 8."""
-    _need_trace()
-    from bloonsim.decision.player import tower_damage
-    from bloonsim.decision.rushes import board_camo_detection, lattice_for_state
-    from bloonsim.engine import towers as etowers
-    from bloonsim.engine.phases import StepContext
-
-    ms, gd = _state(T_KILL)
-    assert board_camo_detection(ms, 1, gd) == "some"  # his Buccaneer 2/1 sees no camo
-    ctx = StepContext(ms=ms, gd=gd, tick=ms.tick)
-    for t in list(ms.sides[1].towers.values()):
-        seq = tuple(t.upgrade_seq)
-        d = tower_damage(gd, t.type_name, seq.count(0), seq.count(1)) if t.kind == "tower" else None
-        if d is not None and d[0] and not d[1]:
-            etowers.remove_tower(ms.sides[1], ctx, t.id)
-    assert board_camo_detection(ms, 1, gd) == "all"
-    kw = dict(PRO_LATTICE, board_camo=False)
-    with_camo = lattice_for_state(ms, 0, gd, cash=float(ms.players[0].cash), **kw).plans(256)
-    pruned = lattice_for_state(ms, 0, gd, cash=float(ms.players[0].cash), **PRO_LATTICE)
-    plans = pruned.plans(256)
-    assert [p for p in with_camo if any(s.camo for s in p.sends)]
-    assert plans and not [p for p in plans if any(s.camo for s in p.sends)]
-    assert len(plans) <= 256 and len(with_camo) <= 256
-    assert all(len(pruned.variant_plans(p)) <= 8 for p in plans[:20])
-
-
-# ------------------------------------------------------------------------------------------------------------------
-# (c) the survival scan's free holds
-# ------------------------------------------------------------------------------------------------------------------
-def test_match4_scan_holds_with_monkey_glue_over_the_upgrades():
-    """t12300 (round 12, 116 lives, Monkey Glue 2 uses left): the no-purchase forecast loses 4 lives; Monkey Glue
-    near the exit holds without a loss and every upgrade that also holds (the Ace's $3,300 2/3 among them) costs
-    cash: the scan chooses the glue (cost 0)."""
-    _need_trace()
-    from bloonsim.decision.reactions import track_point
-    from bloonsim.decision.search import DefenceCandidate
-    from bloonsim.decision.vulnfinder import scan_field, scan_fix
-    from bloonsim.match.actions import ActivatePower
-    from tests.decision.test_field_scan import _horizon, _upgrades
-
-    ms, gd = _state(T_GLUE)
-    glue = next(t for t in ms.players[0].powers if t.power == "TrackPower_MonkeyGlue")
-    assert glue.max_uses - glue.uses == 2
-    sd = ms.sides[0]
-    pt = track_point(gd, sd.map_name, sd.map_side, "TrackPower_MonkeyGlue", 0.85)
-    cands = [DefenceCandidate(actions=(ActivatePower("TrackPower_MonkeyGlue", x=pt[0], y=pt[1]),), cost=0.0,
-                              label="power:MonkeyGlue", kind="power")] + _upgrades(ms, gd)
-    hz = _horizon(ms)
-    base = scan_field(ms, 0, gd, horizon=hz, max_loss=3)
-    assert base.lost == 4 and not base.dead and base.failing
-    res = scan_fix(ms, 0, gd, cands, horizon=hz, max_loss=3, cash=1e9, base=base, max_forks=40)
-    rows = {lb: (c, lost, dead) for lb, c, lost, dead in res.table}
-    assert res.choice is not None and res.choice.label == "power:MonkeyGlue" and res.choice_lost == 0, res.table
-    held = sorted(c for lb, (c, lost, dead) in rows.items() if not dead and lost <= 3 and c > 0)
-    assert held, rows  # upgrades hold too ($300 / $500 ...), and cost cash
-    assert rows["up:Monkey#230.1->13"][0] == 3300.0  # the Ace's $3,300 tier: dearer still
 
 
 def _planted(gd, *, rnd=19, cash=6000.0, elapsed=30.0):

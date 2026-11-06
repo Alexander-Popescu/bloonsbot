@@ -150,6 +150,35 @@ class Belief:
 # events from the observation
 # ------------------------------------------------------------------------------------------------------------------
 
+def eco_wave(bloonset: Any, camo: Any = False, regrow: Any = False, bloon: Any = "") -> bool:
+    """A pure eco wave by the project's own definition (``reactions.ECO_GROUP_SETS``, no camo / regrow; the
+    eco_stream.json "pure eco" rule): never a rush (2026-11-06 park r2: the meta opponent's RedGroup1 eco stream read
+    as a rush on the field made the v2 planner sell its only farm)."""
+    from bloonsim.decision.reactions import ECO_GROUP_SETS
+
+    if str(bloonset or "") not in ECO_GROUP_SETS:
+        return False
+    if bool(camo) or bool(regrow):
+        return False
+    b = str(bloon or "")
+    return "Camo" not in b and "Regrow" not in b and "Regen" not in b
+
+
+def rush_events_from(obs: Any) -> list[tuple[int, str, str]]:
+    """[W2 belief fix 6] His rush waves seen on OUR field in ``obs``: ``(first spawn tick, bloonset, bloon)`` of each
+    ``own_field_sends`` entry that is not a pure eco wave (:func:`eco_wave`). His send messages (``ms.network``
+    ``sent_wave``, the mirror's queue) are never a rush event: a wave counts once its bloons are on our track."""
+    out: list[tuple[int, str, str]] = []
+    for ent in (getattr(obs, "own_field_sends", None) or ()) if obs is not None else ():
+        try:
+            tick, bloonset, bloon = int(ent[0]), str(ent[1]), str(ent[2])
+        except (TypeError, IndexError, ValueError):
+            continue
+        if not eco_wave(bloonset, False, False, bloon):
+            out.append((tick, bloonset, bloon))
+    return out
+
+
 def _kind(ev: Any) -> str:
     k = getattr(ev, "kind", "")
     return str(getattr(k, "value", k))
@@ -173,7 +202,6 @@ def events_from(obs_prev: Any, obs: Any, *, rush_first_spawn: int | None, gd: An
     rush is on and he did nothing in this observation, and one ``rush`` event for the earliest new non-eco wave of
     his on our field (``own_field_sends``). ``obs_prev`` is unused today (the caller passes each observation's own
     events window); kept for the SPEC signature."""
-    from bloonsim.decision.plan.opponent_branches import _eco_wave
     from bloonsim.decision.reactions import ECO_TOWERS
     from bloonsim.trace.dataset_tables import family_of
 
@@ -222,7 +250,7 @@ def events_from(obs_prev: Any, obs: Any, *, rush_first_spawn: int | None, gd: An
         out.append(ObservedEvent(tick=int(obs.tick), kind="silence", delay_ticks=int(obs.tick) - int(rush_first_spawn),
                                  round=rnd))
     new = [row for row in getattr(obs, "own_field_sends", ()) or ()
-           if len(row) >= 6 and row[5] and not _eco_wave(row[1], bloon=row[2])]
+           if len(row) >= 6 and row[5] and not eco_wave(row[1], bloon=row[2])]
     if new:
         row = min(new, key=lambda r: int(r[0]))
         out.append(ObservedEvent(tick=int(row[0]), kind="rush", family=family_of(str(row[2])), round=rnd))

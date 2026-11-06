@@ -405,26 +405,6 @@ def test_worst_case_reproduces_the_old_numbers(gd):
 
 
 @pytest.mark.needs_game_data
-def test_regime_keys_the_kill_gate_and_the_threat_skip(gd):
-    """The regime (without its payout count) is part of the kill gate's and the threat skip's signatures: a switch
-    to "banking" drops the gate's "not a kill" verdicts and makes the vulnerability check due."""
-    _native()
-    from types import SimpleNamespace
-
-    from bloonsim.decision.bounds import live_regime
-    from bloonsim.decision.player import SearchPlayer
-
-    _, b, _ = snapshots(gd)[2]  # round 13
-    eco = SimpleNamespace(model=b, scfg=preset("default"))
-    bank = SimpleNamespace(model=b, scfg=preset("default").with_(
-        cash_bound="lenient:bank_k=0:bank_k_full=0.01:bank_min_round=0"))
-    worst = SimpleNamespace(model=b, scfg=preset("worst_case"))
-    assert SearchPlayer._regime_kind(bank) == "banking" and live_regime(b, bank.scfg).startswith("banking:")
-    assert SearchPlayer._regime_kind(worst) == "bound" and SearchPlayer._regime_kind(eco) in ("eco", "banking")
-    assert SearchPlayer._regime_kind(SimpleNamespace(model=None, scfg=preset("default"))) == "bound"
-
-
-@pytest.mark.needs_game_data
 def test_planner_worst_case_preset_equals_the_old_belief_bound(gd):
     """A planner trajectory with cash_source="model", cash_preset="worst_case" judges every checkpoint against the
     same cash as cash_source="belief", bank_rounds=2 (the old default) and reaches the same verdicts."""

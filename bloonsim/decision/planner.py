@@ -121,7 +121,7 @@ class EvalConfig:
     leak_tolerance: str = "table"
     #: the line's eco keeps the checkpoint reserve R(t) (decision.checkpoints.reserve_schedule, through a
     #: SearchPlayer with checkpoint_reserve; line_player); False = the plain line
-    respect_reserve: bool = True
+    respect_reserve: bool = False  # [W10] True needs the deleted decision player (line_player raises)
     threat_horizon_s: float = 6.0
     threat_sim_s: float = 15.0
     threat_variants: int = 8  # dominant send variants of the adversary's lattice
@@ -516,21 +516,12 @@ class _MatchView:
 
 
 def line_player(line: Line, ecfg: "EvalConfig", gd: "GameData") -> Any:
-    """The player of the line under evaluation: with ``ecfg.respect_reserve`` a ``SearchPlayer`` with its threat /
-    kill thinks off and ``checkpoint_reserve`` on (eco keeps R(t) of ``decision.checkpoints.reserve_schedule`` and a
-    checkpoint the board does not hold makes its line steps a defence order), playing ``line``; else a plain
-    :class:`LinePlayer`. Needs ``bind_match`` when it is a SearchPlayer."""
-    if not ecfg.respect_reserve:
-        return LinePlayer(line, gd=gd)
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.player import ScriptedBasePlayer
-
-    cash_bound = ecfg.cash_preset if ecfg.cash_source == "model" else "worst_case"
-    p = ScriptedBasePlayer(preset("off").with_(checkpoint_reserve=True, cash_bound=cash_bound),
-                           gd=gd, name=f"line:{line.name}")
-    p.set_line(line)
-    p._init_state()
-    return p
+    """The player of the line under evaluation: a plain :class:`LinePlayer`. (``ecfg.respect_reserve``, the
+    checkpoint-reserve decision player, was deleted with the decision player in W10: it raises.)"""
+    if ecfg.respect_reserve:
+        raise PlanError("respect_reserve: the checkpoint-reserve line player was deleted with the decision player "
+                        "(W10)")
+    return LinePlayer(line, gd=gd)
 
 
 def _opponent(line: Line, kind: str, ecfg: EvalConfig, gd: "GameData", factory: Any = None) -> Any:

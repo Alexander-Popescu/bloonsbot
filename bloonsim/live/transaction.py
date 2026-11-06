@@ -29,7 +29,11 @@ import collections
 import inspect
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
+
+if TYPE_CHECKING:
+    from bloonsim.search.candidates import Candidate
+    from bloonsim.search.root import Decision
 
 VERIFY_KINDS = ("tower_placed", "tier", "sold", "targeting", "send_queued", "power_used", "ability_used",
                 "withdrawn", "none")
@@ -172,17 +176,24 @@ def transaction_of(actions: Sequence[Any], tick: int, seq: int, *, gaps: Sequenc
                        source=str(source))
 
 
-def build(candidate: Any, decision: Any, obs: Any, timing: Any = None) -> Transaction:
-    """SPEC §2.6 ``build``: the candidate's actions (``candidate.actions``; ``candidate.burst`` gaps when it carries
-    them) as the decision's transaction (``decision.tick`` / ``decision.seq`` / ``decision.token``, else the
-    Observation's tick)."""
-    acts = list(getattr(candidate, "actions", None) or ())
-    tick = int(getattr(decision, "tick", None) if getattr(decision, "tick", None) is not None else obs.tick)
-    tm = timing if isinstance(timing, Timing) else (Timing(timing) if isinstance(timing, Mapping) else None)
-    return transaction_of(acts, tick, int(getattr(decision, "seq", 0) or 0),
-                          gaps=getattr(candidate, "burst", None), timing=tm,
-                          token=str(getattr(decision, "token", "") or ""),
-                          source=str(getattr(candidate, "id", "") or ""))
+def build(candidate: "Candidate", decision: "Decision", obs: Any, timing: Timing | None = None, *,
+          ticks_per_s: float = 60.0) -> Transaction:
+    """SPEC §2.6 ``build``: the search candidate's ``(offset ticks, action)`` rows as the root decision's
+    transaction (id ``t<decision.tick>d<seq>``, ``decision.token``, source ``candidate.id``). A row whose offset is
+    later than the previous row's carries that gap (``(offset - previous offset) / ticks_per_s``: the plan's send
+    schedule, a purchase keyed to a payout, a compound's buys after its sells); rows at the same offset take the
+    pros' executor gap (``transaction_of``'s rule); the first row at offset 0 goes at once."""
+    rows = sorted(((int(o), a) for o, a in candidate.actions), key=lambda x: x[0])
+    gaps: list[float | None] = []
+    prev = 0
+    for i, (off, _a) in enumerate(rows):
+        d = off - prev
+        gaps.append(d / float(ticks_per_s) if d > 0 else (0.0 if i == 0 else None))
+        prev = off
+    seq = int((decision.record or {}).get("seq", 0) or 0)
+    tick = int(decision.tick if decision.tick is not None else obs.tick)
+    return transaction_of([a for _o, a in rows], tick, seq, gaps=gaps, timing=timing, token=str(decision.token or ""),
+                          source=str(candidate.id), ticks_per_s=float(ticks_per_s))
 
 
 # ------------------------------------------------------------------------------------------------------------------

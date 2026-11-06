@@ -464,6 +464,10 @@ def follow(player: Any, towers: Sequence[str]) -> bool:
     from bloonsim.decision.lines import BOT_BASE
 
     towers = tuple(towers)
+    own = getattr(player, "follow_loadout", None)
+    if callable(own):  # [W10] the root player reads its loadout from the match (search.player.RootPlayer)
+        own(towers)
+        return True
     lp = getattr(player, "line_planner", None)
     if lp is None:
         if not hasattr(player, "set_line"):

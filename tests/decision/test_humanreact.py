@@ -92,55 +92,6 @@ def _native():
         pytest.skip("bloonsim._cfull is not built")
 
 
-def test_class_delay_decides_the_robust_verdict(gd):
-    """The planted lone boosted BFB (park r22, defender $3000, loadout Super Monkey): a defender that reacts only
-    after the rush (a class delay past the horizon) cannot hold it: a robust kill; the pro model's Blimp delay with
-    the pro build (place the Super Monkey, pump it) holds it: fragile. Same plan, same reactions."""
-    _native()
-    from bloonsim.decision.killfinder import KillBudget, find_kill
-
-    from tests.decision.test_robust import BUD, _planted
-
-    ms, plan = _planted(gd)
-    assert HR.threat_class(plan.sends, gd) == "Blimp"
-    kw = dict(gd=gd, attacker_cash=4000.0, reactions=("income",), reaction_delay=0, places=True, focus=True,
-              defender_towers=("SuperMonkey",), pro_responses=False, burst_window=None)  # the class delay alone
-    late = find_kill(ms, 1, [plan], KillBudget(**BUD), delay_by_class=(("Blimp", 6000),), **kw)
-    assert late.verdict == "kill" and late.best.robust and late.best.reaction_delay == 6000, late.as_dict()
-    pro = find_kill(ms, 1, [plan], KillBudget(**BUD), delay_by_class=(("Blimp", 174), ("RBG", 9999)), **kw)
-    v = pro.evaluated[0]
-    assert pro.verdict == "fragile" and v.robust is False and v.reaction_delay == 174, pro.as_dict()
-    assert any(w == "place:SuperMonkey" for _, w in v.defender), v.defender
-    # deterministic: the same call gives the same record
-    again = find_kill(ms, 1, [plan], KillBudget(**BUD), delay_by_class=(("Blimp", 174), ("RBG", 9999)), **kw)
-    a, b = again.as_dict(), pro.as_dict()
-    a.pop("wall_s"), b.pop("wall_s")
-    assert a == b
-
-
-def test_focus_pumps_the_placed_tower(gd):
-    _native()
-    from bloonsim.decision.killfinder import KillBudget, find_kill
-
-    from tests.decision.test_robust import BUD, _planted
-
-    from bloonsim.decision.killfinder import KillFinder, _upgrades_dearest_first
-
-    ms, plan = _planted(gd)
-    kf = KillFinder(ms, 1, gd, reactions=("income",), focus=True)
-    assert kf._new_towers(kf._ms) == [] and kf._recipe.ctor_kwargs["focus"] is True  # nothing placed in a fork yet
-    ids = sorted(t.id for t in ms.sides[1].towers.values() if t.kind == "tower" and t.type_name != "BananaFarm")
-    one = _upgrades_dearest_first(ms, gd, 1, 1e6, only=[ids[0]])
-    assert one and {u.tower_id for u in one} == {ids[0]}  # the focus option spends on that tower only
-    every = _upgrades_dearest_first(ms, gd, 1, 1e6)
-    assert {u.tower_id for u in every} >= {u.tower_id for u in one}
-    # in a fork the defender places the model's tower (the lone BFB: held right after it, no pumping needed)
-    res = find_kill(ms, 1, [plan], KillBudget(**BUD), gd=gd, attacker_cash=4000.0, reactions=("income",),
-                    reaction_delay=0, places=True, defender_forks=0, focus=True,
-                    defender_towers=("SuperMonkey",))
-    assert "place:SuperMonkey" in [x for _, x in res.evaluated[0].defender]
-
-
 def test_powers_and_abilities_availability(gd):
     """``powers`` needs a defensive power besides Tower Boost / Red Hot Spikes; ``abilities`` a tower ability, or
     the income reaction (a purchase may bring one). The legacy reaction set is untouched by them."""

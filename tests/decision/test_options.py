@@ -134,48 +134,6 @@ _A = _actions_helpers()
 
 
 @pytest.mark.needs_game_data
-def test_gate_refuses_a_planted_unsafe_build(gd):
-    """The B3 ``rhs`` board (``test_vulnfinder``): 6 x regrow White Spaced is held only with Red Hot Spikes armed.
-    A report that holds it with that set: the GATE query with no purchase holds (ok); with a planted option that
-    sells our defence at the fork point (the post-option state cannot hold the plan) it refuses with the plan's
-    verdict, within the fork budget."""
-    import importlib.util
-    import pathlib
-
-    from bloonsim.decision.queries import Budget, Query, QuerySpec
-    from bloonsim.decision.vulnfinder import ForkOutcome, RushVuln, VulnReport
-    from bloonsim.match.actions import SellTower
-
-    path = pathlib.Path(__file__).with_name("test_vulnfinder.py")
-    spec = importlib.util.spec_from_file_location("_test_vf_helpers", path)
-    vf_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(vf_mod)
-    ms, pol, vf, cat = vf_mod.setup(gd, "rhs", 1100.0, track_fraction=vf_mod.RHS_TRACK)
-    vf.close()
-    me = vf_mod.ME
-    plan, _ = vf_mod.plan_named(gd, ms, 1100.0, "6xWhiteSpaced1+r|allout")
-    rs = (cat["RedHotSpikes"],)
-    held = RushVuln(plan=plan, outcome=ForkOutcome(verdict="held", set_key="RedHotSpikes"), held_by="RedHotSpikes",
-                    verdict="held")
-    rep = VulnReport(tick=int(ms.tick), me=me, tolerance=0, armed=rs, vulns=[held], plans_total=1,
-                     opp_cash=1100.0, gate_rbe=float(pol.cfg.min_rbe))
-    assert rep.complete and rep.safe
-
-    def gate(actions):
-        params = dict(me=me, report=rep, policy=pol, actions=tuple(actions), plans=[plan], opp_cash=1100.0,
-                      next_decision=int(ms.tick), period=vf_mod.PERIOD, armed_from=int(ms.tick))
-        return Query.run(ms, QuerySpec("GATE", params, Budget(4, None), query_id=f"GATE@{ms.tick}"), gd=gd)
-
-    ok = gate(())
-    assert ok.answer.ok and ok.complete and ok.answer.rows[0][:2] == (plan.key, "held") and ok.forks == 1
-    defence = [t.id for t in ms.sides[me].towers.values() if t.kind == "tower" and t.type_name == "Bloonchipper"]
-    assert defence
-    bad = gate([SellTower(i) for i in defence])
-    assert not bad.answer.ok and bad.answer.rows[0][0] == plan.key and bad.answer.rows[0][1] != "held"
-    assert bad.answer.reason.startswith(plan.key) and bad.forks == 1 and bad.fork_records[0].ids["role"] == "gate"
-
-
-@pytest.mark.needs_game_data
 def test_feature_names_pinned_and_values(gd):
     from bloonsim.decision.features import (F, FEATURES_VERSION, G, OPTION_FEATURE_NAMES, OPTION_FEATURES_VERSION,
                                             STATE_FEATURE_NAMES, TOWER_TYPES_V1, option_features, state_features)
@@ -208,10 +166,3 @@ def test_feature_names_pinned_and_values(gd):
 PINNED_NAMES_SHA = "fe3c3c87e7f2eb9d"  # s1 + o1 names; a change is a new FEATURES_VERSION / OPTION_FEATURES_VERSION
 
 
-@pytest.mark.slow
-@pytest.mark.needs_game_data
-@pytest.mark.parametrize("p0,p1", [("search:default,attack=0", "meta"), ("search:default", "meta"),
-                                   ("search:default", "br"), ("search:planner", "meta")])
-def test_margin_shadow_and_act_digest_equal(gd, p0, p1):
-    row = next(r for r in _A._fixture_rows() if r["p0"] == p0 and r["p1"] == p1)
-    _check_margin(gd, row)

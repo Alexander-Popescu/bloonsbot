@@ -132,30 +132,6 @@ def test_the_draw_is_the_pro_draw_and_the_opponent_a_line_player(cgd, dataset: P
         assert job.config.loadouts[1 - m.bot_side].powers == ()
 
 
-@pytest.mark.needs_game_data
-def test_the_spec_resolves_to_a_search_player_on_the_line(cgd, dataset: Path) -> None:
-    from bloonsim.eval.players import loadout, player
-    from bloonsim.match.pool import PlayerSpec
-
-    PL.ensure_full("PLA", 1, dataset=dataset)
-    line = PL.resolve_line("pro_full:PLA/1")[0]
-    (_, params), = parse_spec("search:defence_only,line=pro_full:PLA/1")
-    spec = PlayerSpec(factory=FACTORY, params=tuple(sorted(params.items())))
-    rec = player(spec, cgd)
-    sp = rec.inner
-    assert type(sp).__name__ == "SearchPlayer" and not sp.scfg.attack
-    lp = sp.line_planner
-    assert lp.fixed == line and lp.rushes and lp.fixed_source == "pro_full:PLA/1"
-    assert sp.cfg.towers == line.towers == tuple(TOWERS)  # its loadout is the line's
-    assert loadout(spec, cgd) == tuple(TOWERS)
-    got = lp.line_for("the_rift", rushes=True)  # every map: the stored line, with its rushes
-    assert got == line and len(got.base.rushes) == 1 and lp.source == "line:pro_full:PLA/1"
-    assert lp.line_for("park").base.rushes == ()
-    with pytest.raises(ValueError):
-        player(PlayerSpec(factory=FACTORY, params=(("kind", "scripted"), ("line", "pro_full:PLA/1"),
-                                                   ("strategy", "meta"))), cgd)
-
-
 # ---------------------------------------------------------------------------------------------------- one game
 
 @pytest.mark.needs_game_data

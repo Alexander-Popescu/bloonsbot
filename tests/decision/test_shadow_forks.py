@@ -216,42 +216,6 @@ def test_run_forks_shadow_on_equals_off_inline_and_pool(gd, positions):
         assert pool.stats.shadow_forks > 0 and st3.forks == st_off.forks
 
 
-def test_in_match_finders_shadow_on_equals_off(gd, positions):
-    from bloonsim.decision.killfinder import KillBudget, find_kill
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
-    from bloonsim.decision.rushes import lattice_for_state
-    from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities, opponent_plans
-
-    used = 0
-    for p, ms in positions[:2]:
-        me = int(p.side)
-        cash = float(ms.players[me].cash)
-        plans = lattice_for_state(ms, me, gd, cash=cash, max_variants=4, max_pairs=2).plans(6)
-        bud = KillBudget(max_forks=10 ** 6, refine_forks=0, stop_at_first_robust=False, prune_margin=None,
-                         cost_prune=False)
-        res = {}
-        for sh in (False, True):
-            ex = InProcessExecutor()
-            r = find_kill(ms, 1 - me, plans, bud, gd=gd, attacker_cash=cash, executor=ex, shadow=sh,
-                          reactions=("tower_boost", "red_hot_spikes", "sell_buy", "income"))
-            res[sh] = {k: v for k, v in r.as_dict().items() if k != "wall_s"}
-            used += ex.stats.shadow_forks + sum(ex.stats.shadow_fallbacks.values())
-        assert res[True] == res[False]
-        opp = float(ms.players[1 - me].cash)
-        vplans = opponent_plans(ms, me, gd, cash=opp, max_plans=4)
-        rep = {}
-        for sh in (False, True):
-            ex = InProcessExecutor()
-            pol = ReactionPolicy(gd, me, ReactionConfig())
-            r = find_vulnerabilities(ms, me, vplans, pol, VulnBudget(max_forks=10 ** 6, prune=False), gd=gd,
-                                     opp_cash=opp, tolerance=int(int(ms.players[me].lives) * 0.1), executor=ex,
-                                     shadow=sh, start_offsets=(0, 6))
-            rep[sh] = ({k: v for k, v in r.as_dict().items() if k != "wall_s"}, r.trace)
-            used += ex.stats.shadow_forks + sum(ex.stats.shadow_fallbacks.values())
-        assert rep[True] == rep[False]
-    assert used > 0
-
-
 # ------------------------------------------------------------------------------------------------------------------
 # the decision fixtures with fork_shadow on
 # ------------------------------------------------------------------------------------------------------------------

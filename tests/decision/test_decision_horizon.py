@@ -78,31 +78,6 @@ class _NoState:
 
 
 @pytest.mark.needs_game_data
-def test_kill_signature_reads_only_the_observation(gd):
-    from bloonsim.decision.player import SearchPlayer
-    from bloonsim.match.match import Match
-    from bloonsim.match.observation import build_observation
-
-    m = Match.new(MatchConfig(map_name="park", seed=1, loadouts=(Loadout(META), Loadout(META))), gd)
-    m.state.players[1].lives = 77
-    obs = build_observation(m.state, gd, 0, m.state.config.visibility[0], 0)
-    assert obs.opponent.lives == 77  # VisibilityConfig default: EXACT (shown in the HUD)
-    p = SearchPlayer(preset("default"), gd=gd)
-    p._match = _NoState()
-    sig = p._kill_signature(obs, 1000.0)
-    assert 77 in sig
-    # hidden lives: the last value the opponent model saw, never the true field
-    from bloonsim.decision.opponent import OpponentModel
-    from bloonsim.match.config import Visibility, VisibilityConfig
-
-    hidden = build_observation(m.state, gd, 0, VisibilityConfig(opponent_lives=Visibility.HIDDEN), 0)
-    assert hidden.opponent.lives is None
-    p.model = OpponentModel(gd, 0)
-    p.model.lives = 120
-    assert 120 in p._kill_signature(hidden, 1000.0)
-
-
-@pytest.mark.needs_game_data
 def test_belief_takes_opponent_lives_and_powers_from_observations(gd):
     from bloonsim.decision.belief import build_belief
     from bloonsim.decision.opponent import OpponentModel

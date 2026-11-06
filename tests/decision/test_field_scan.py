@@ -90,64 +90,6 @@ def _horizon(ms) -> int:
     return int(round(min(60.0, max(10.0, max(0.0, left) + 20.0)) * 60))
 
 
-def test_match4_board_dies_to_the_natural_round():
-    """The no-purchase forecast at t31381: the board dies to round 25 alone (112 lives) within 2 s of the real game
-    over; the threat thinks' no-rush baseline (the same fork stopped at the break: tolerance 8) saw a handful."""
-    _need_trace()
-    from bloonsim.decision.vulnfinder import VulnForker, scan_field
-
-    ms, gd = _bases()[EARLY]
-    assert ms.players[ME].lives == 112 and ms.round.current == 25
-    hz = _horizon(ms)
-    assert hz > DEATH - EARLY  # the round still spawns for 34 s: the forecast reaches the death
-    s = scan_field(ms, ME, gd, horizon=hz, max_loss=10)
-    assert s.dead and s.lost == 112 and s.failing, s
-    assert abs(int(s.death_tick) - DEATH) <= 120, s.death_tick
-    vf = VulnForker(ms, ME, gd, sim_s=hz / 60.0, tolerance=8)
-    try:
-        o = vf.run_vuln(None, None, end_tick=ms.tick + hz)
-    finally:
-        vf.close()
-    # the blind spot: stopped at the first leaks past 8, "natural leaks" of a handful of lives (the live baselines of
-    # round 25: 4-9), never the death
-    assert o.verdict == "broken" and o.death_tick is None and o.lives_lost < 20, o
-
-
-def test_match4_scan_buys_the_ace_upgrade():
-    """The purchase search at t31381 ($8,326): only the Ace's upgrades hold the round; the cheapest that loses
-    nothing is the choice. The threat think's table (its 7 cheapest candidates) holds none of them: every one dies."""
-    _need_trace()
-    from bloonsim.decision.vulnfinder import scan_field, scan_fix
-
-    ms, gd = _bases()[EARLY]
-    cands = _upgrades(ms, gd)
-    hz = _horizon(ms)
-    base = scan_field(ms, ME, gd, horizon=hz, max_loss=10)
-    res = scan_fix(ms, ME, gd, cands, horizon=hz, max_loss=10, cash=float(ms.players[ME].cash), base=base)
-    assert res.choice is not None and not res.choice_dead and res.choice_lost <= 10, res.table
-    assert res.choice.actions[0].tower_id == ACE, res.choice.label
-    rows = {lb: (cost, lost, dead) for lb, cost, lost, dead in res.table}
-    held = [lb for lb, (_c, lost, dead) in rows.items() if not dead and lost <= 10]
-    assert all(f"#{ACE}." in lb for lb in held), held
-    assert res.choice.cost == min(rows[lb][0] for lb in held)
-    cheap7 = [c.label for c in cands[:7]]
-    assert all(rows[lb][2] for lb in cheap7 if lb in rows), {lb: rows.get(lb) for lb in cheap7}
-    assert base.forks == 1 and res.forks == 1 + len(res.table)
-
-
-def test_match4_scan_still_saves_the_board_at_the_last_decisions():
-    """t32459 (4 s before the leak, $9,720): the Ace's 2/3 still holds the round; nothing else does."""
-    _need_trace()
-    from bloonsim.decision.vulnfinder import scan_fix
-
-    ms, gd = _bases()[LATE]
-    res = scan_fix(ms, ME, gd, _upgrades(ms, gd), horizon=_horizon(ms), max_loss=10,
-                   cash=float(ms.players[ME].cash))
-    assert res.dead and res.lost == 112
-    assert res.choice is not None and not res.choice_dead and res.choice_lost <= 10, res.table
-    assert res.choice.actions[0].tower_id == ACE and res.choice.actions[0].path == 1, res.choice.label
-
-
 def _replay(tmp_path, preset, name):
     from bloonsim.live import run as R
 

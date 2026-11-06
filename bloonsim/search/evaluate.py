@@ -9,7 +9,7 @@ Branches per candidate:
 * every other candidate: one ``none`` branch (no send of ours on his field: a defender type has nothing to react
   to, so every type's fork is that one fork);
 * P1: his best affordable rush (``affordable_rushes`` on his belief cash + one payout) on OUR field, our side
-  answered by the ``self`` policy (the v2 armed ReactionPolicy while the opponent package is stubbed); an economy
+  answered by the ``self`` policy (a ReactionPolicy armed with the monotone catalogue without a ``self`` type); an economy
   schedule gets ``p1@k`` instead, the rush started at each of its first three checkpoints.
 
 At most ``per_candidate`` branches (the u draws dropped first, then the third type), at most ``Budget.forks``
@@ -130,8 +130,8 @@ def tolerance(rnd: int) -> int:
 
 
 def horizon(state: Any, me: int, gd: Any, tick: int) -> int:
-    """``plan/horizon.horizon`` (2 payouts | 593 ticks | T_blimp, cap 4,800; T_clear is the fork's)."""
-    from bloonsim.decision.plan.horizon import horizon as _h
+    """``search.horizon.horizon`` (2 payouts | 593 ticks | T_blimp, cap 4,800; T_clear is the fork's)."""
+    from bloonsim.search.horizon import horizon as _h
 
     return int(_h(state, int(me), gd, int(tick)))
 
@@ -169,34 +169,50 @@ def _types_by_name(types: Sequence[Any]) -> dict[str, Any]:
 
 
 def _policy(dtype: Any, ctx: SearchContext, side: int, *, cls: str | None, u_lat: float, u_spend: float,
-            loadout: Sequence[str], priors: Any) -> Any:
+            loadout: Sequence[str], priors: Any, rush_tick: int | None = None) -> Any:
     if dtype is None:
         return None
     try:
         return opponent_api.make_policy(dtype, ctx.state, int(side), ctx.gd, band=opponent_api.band_of(ctx.round),
                                         cls=cls, u_latency=float(u_lat), u_spend=float(u_spend), tick0=int(ctx.tick),
-                                        loadout=tuple(loadout), priors=priors)
+                                        loadout=tuple(loadout), priors=priors, rush_tick=rush_tick)
     except Exception as e:  # noqa: BLE001 - no script: the fork runs the side without a reaction (logged)
         ctx.notes.append(f"policy {getattr(dtype, 'name', '?')}: {type(e).__name__}: {e}")
         return None
 
 
+def our_policy(ctx: SearchContext) -> tuple[Any, str]:
+    """(a default ``ReactionPolicy(gd, me, ReactionConfig())`` armed now with the monotone catalogue
+    (``vulnfinder.MONOTONE_KINDS``: powers, abilities, sell-and-upgrade, upgrades), how it was made) or (None, why).
+    ``run_plan`` runs a fork copy per job."""
+    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, reaction_catalogue
+    from bloonsim.decision.vulnfinder import MONOTONE_KINDS
+
+    me = int(ctx.me)
+    try:
+        base = ReactionPolicy(ctx.gd, me, ReactionConfig())
+        cat = reaction_catalogue(ctx.state, ctx.gd, me, base.cfg)
+        joint = tuple(r for r in cat if r.kind in MONOTONE_KINDS)
+        if not joint:
+            return None, "no monotone reaction in our catalogue"
+        p = base.fork_copy()
+        p.arm(joint, from_tick=int(ctx.tick))
+    except Exception as e:  # noqa: BLE001 -- no policy: the branch is skipped and the line says so
+        return None, f"no policy ({type(e).__name__}: {e})"
+    return p, f"a ReactionPolicy armed with the monotone catalogue ({len(joint)}: " \
+              f"{'+'.join(sorted({r.kind for r in joint}))})"
+
+
 def self_policy(ctx: SearchContext, types: Sequence[Any], rush: Any, priors: Any) -> tuple[Any, str]:
     """Our answer inside a P1 fork: the ``self`` type's OpponentPolicy on our side (latency q 0.9, the full spend),
-    else (stubbed opponent package / no ``self`` type) the v2 ReactionPolicy armed with the monotone catalogue."""
+    else (no ``self`` type in ``defender_types.json``) a ReactionPolicy armed with the monotone catalogue."""
     pol = _policy(_types_by_name(types).get("self"), ctx, int(ctx.me), cls=getattr(rush, "family", None), u_lat=0.9,
                   u_spend=1.0, loadout=ctx.loadout, priors=priors)
     if pol is not None:
         return pol, "self"
-    from bloonsim.decision.plan.forks import our_policy
-    from bloonsim.search.candidates import plan_context
-
     hit = ctx.cache.get(("self_policy", ctx.tick))
     if hit is None:
-        try:
-            hit = our_policy(plan_context(ctx))
-        except Exception as e:  # noqa: BLE001 - no policy: his rush runs unanswered (logged in the branch note)
-            hit = (None, f"no policy ({type(e).__name__}: {e})")
+        hit = our_policy(ctx)
         ctx.cache[("self_policy", ctx.tick)] = hit
     return hit
 
@@ -210,6 +226,10 @@ def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[
         by = _types_by_name(types)
         cls = getattr(c.plan, "family", None)
         band = opponent_api.band_of(ctx.round)
+        # the policy is armed at our rush's first spawn on his field: a pure eco-set rush (which the policy's own
+        # trigger skips) is answered too
+        fs = getattr(c.plan, "first_spawn_tick", None)
+        rush_tick = int(fs) if fs is not None else None
         rows: list[tuple[int, Branch]] = []  # (drop rank, branch)
         for ti, (name, w) in enumerate(belief.support()):
             dt = by.get(str(name))
@@ -222,7 +242,7 @@ def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[
                     lat = int(dt.latency_q(band, cls, float(q))) if dt is not None else 0
                     key, u_lat, u_sp = f"type:{name}@q{q}", float(q), 1.0 - float(q)
                 pol = _policy(dt, ctx, 1 - int(ctx.me), cls=cls, u_lat=u_lat, u_spend=u_sp, loadout=ctx.his_loadout,
-                              priors=priors)
+                              priors=priors, rush_tick=rush_tick)
                 rank = 2 if q == "u" else (1 if ti >= 2 else 0)
                 rows.append((rank, Branch(key, "belief", float(w) * float(dw), str(name), lat, pol, None,
                                           note=f"q {u_lat:.2f} spend {u_sp:.2f}")))
@@ -470,8 +490,6 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
             fl.append("wall" if all(o.error == "wall" for o in outs) else "unread")
         if calib.identity:
             fl.append("calib:identity")
-        if opponent_api.STUBBED:
-            fl.append("opponent:stub")
         v, p1_ok, margin, p3_ok = verdict_of(c, outs, ctx, calib)
         V, score, comp = score_of(c, outs, ctx, round_h, p_inf=p_inf)
         e = Evaluation(candidate=c, outcomes=outs, p1_ok=p1_ok, p1_margin=margin, p3_ok=p3_ok, verdict=v, V=V,

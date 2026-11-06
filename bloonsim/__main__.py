@@ -14,12 +14,15 @@ import argparse
 import sys
 
 DEFAULT_TOWERS = "DartMonkey,TackTower,BombTower"
-PLAYER_KINDS = ("idle", "scripted")
+PLAYER_KINDS = ("idle", "scripted", "search")
 #: sim convention: one hour of game time, so a match that cannot end (e.g. missing phases) still terminates
 SAFETY_MAX_TICKS = 60 * 60 * 60
+#: the ``search`` player's decision budget here (in-process forks: a headless smoke run, not an evaluation)
+SEARCH_FORKS = 24
+SEARCH_WALL_S = 0.5
 
 
-def _make_player(kind: str):  # noqa: ANN202
+def _make_player(kind: str, gd=None, towers: str = DEFAULT_TOWERS):  # noqa: ANN001, ANN202
     if kind == "idle":
         from bloonsim.players.idle import IdlePlayer
 
@@ -28,6 +31,12 @@ def _make_player(kind: str):  # noqa: ANN202
         from bloonsim.players.scripted import ScriptedPlayer
 
         return ScriptedPlayer()
+    if kind == "search":  # [W10] the root player (search.root.decide every decision period and on every event)
+        from bloonsim.search.evaluate import Budget
+        from bloonsim.search.player import RootPlayer
+
+        return RootPlayer(gd, towers=tuple(t for t in towers.split(",") if t),
+                          budget=Budget(forks=SEARCH_FORKS, wall_s=SEARCH_WALL_S))
     raise SystemExit(f"unknown player kind {kind!r} (choose from {', '.join(PLAYER_KINDS)})")
 
 
@@ -92,8 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg = MatchConfig(map_name=args.map, seed=args.seed, max_round=args.max_round, max_ticks=args.max_ticks,
                       loadouts=(Loadout(tuple(args.towers0.split(","))), Loadout(tuple(args.towers1.split(",")))),
                       unknowns=unknowns, data_fingerprint=gd.fingerprint)
-    slots = (PlayerSlot(_make_player(args.p0), decision_period_ticks=args.decision_period),
-             PlayerSlot(_make_player(args.p1), decision_period_ticks=args.decision_period))
+    slots = (PlayerSlot(_make_player(args.p0, gd, args.towers0), decision_period_ticks=args.decision_period),
+             PlayerSlot(_make_player(args.p1, gd, args.towers1), decision_period_ticks=args.decision_period))
     match = run_headless_match(cfg, slots, gd, max_ticks=args.max_ticks,
                                digest_every=60 if args.record else None)
     if args.record:

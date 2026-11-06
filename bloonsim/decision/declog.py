@@ -950,10 +950,8 @@ class DecisionLogger:
     @staticmethod
     def _cancelled(tk: Any) -> dict[str, Any]:
         """A deferred think cancelled by a rush event before it was applied (``thinks.ThinkTicket``)."""
-        from bloonsim.decision.thinks import ROLE
-
         kind = {"event": "threat", "survive": "threat", "counter": "kill"}.get(tk.kind, tk.kind)
-        return {"kind": kind, "role": ROLE.get(tk.kind, tk.kind), "query_id": tk.query_id, "tick": tk.launch_tick,
+        return {"kind": kind, "role": {"counter": "kill"}.get(tk.kind, tk.kind), "query_id": tk.query_id, "tick": tk.launch_tick,
                 "launch_tick": tk.launch_tick, "ready_tick": tk.ready_tick, "finish_tick": None, "late_ticks": None,
                 "cancelled": True}
 

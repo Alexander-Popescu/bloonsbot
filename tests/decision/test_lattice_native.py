@@ -417,19 +417,6 @@ def test_registration_refuses_another_plan_layout():
 # the fixture, the timing
 # ------------------------------------------------------------------------------------------------------------------
 
-def test_short_digest_fixture_replays_with_the_native_build(gd):
-    """``actions_digests.json``'s short match (``search:default,defence=0`` vs ``meta``): digest, orders, spend trace
-    and stats equal to the recorded ones while the native build makes the lattices."""
-    import test_actions as ta
-
-    lib = _lib()
-    row = next(r for r in ta._fixture_rows() if r["p0"] == "search:default,defence=0")
-    with mode("native"):
-        lib.lattice_reset_stats()
-        ta._check_fixture(gd, row)
-        st = lib.lattice_stats()
-    assert st["calls"] > 0 and st["fallbacks"] == 0, st
-
 
 def test_lattice_ms_per_kill_think_printout(gd, capsys):
     """The kill think's enumeration (the kill lattice's ``plans(kill_finder_plans)`` from scratch: what a kill think

@@ -237,34 +237,6 @@ def test_an_ok_placement_the_state_never_shows_is_a_failure(gd):
         d.close()
 
 
-def test_a_late_result_of_a_timed_out_placement_is_not_counted_twice():
-    """E10 match 5: a placement failed by the pending timeout ("no result and not in the State") was counted again
-    when its late result came (MonkeyAce (74,146), MonkeySub (194,54)). Deduped by ticket: a ticket issued before the
-    timeout fired is that placement's; a re-issue after it counts."""
-    from bloonsim.decision.player import EnactMemory
-    from bloonsim.live.enact import ActionResult, Ticket
-
-    m = EnactMemory()
-    a = PlaceTower("MonkeyAce", 74.0, 146.0)
-    m.place_failed(a, "no result and not in the State 400 ticks after it was issued", 1000, timeout=True)
-    assert m.tower_fails.get("MonkeyAce") == 1
-    late = ActionResult(Ticket(1, a, 600, 0.0, 1), a, "failed", "verify failed: tower_placed (late)", 0.0)
-    m.record(late, 1010)
-    assert m.tower_fails.get("MonkeyAce") == 1 and m.place_streak == 1, m.summary()
-    assert "not counted again" in "\n".join(m.log)
-    m.record(late, 1020)  # used up: a second identical result is a new failure
-    assert m.tower_fails.get("MonkeyAce") == 2
-    b = PlaceTower("MonkeySub", 194.0, 54.0)
-    m.place_failed(b, "no result and not in the State 400 ticks after it was issued", 2000, timeout=True)
-    m.record(ActionResult(Ticket(2, b, 2100, 0.0, 2), b, "failed", "verify failed (re-issued)", 0.0), 2110)
-    assert m.tower_fails.get("MonkeySub") == 2, "a re-issue after the timeout is its own failure"
-    c = PlaceTower("Bloonchipper", 100.0, 100.0)
-    m.place_failed(c, "no result and not in the State 400 ticks after it was issued", 3000, timeout=True)
-    m.record(ActionResult(Ticket(3, c, 2600, 0.0, 3), c, "ok", "", 0.0), 3010)
-    assert not any(w[0] is c for w in m.watch), "a late ok is not watched into a second failure"
-    assert m.tower_fails.get("Bloonchipper") == 1
-
-
 def test_fix_need_moves_off_a_failed_spot_substitutes_and_drops(gd):
     """The fix need's placement against the memory (``_enact_patch_need``): a failed spot -> the next-best spot of the
     tower; the tower to substitute -> the fix table's next tower that pops the same bloons; placements paused -> the
@@ -460,29 +432,3 @@ def test_a_live_engine_result_reported_twice_is_taken_once(gd):
         d.close()
 
 
-# ------------------------------------------------------------------------------------------------------------------
-# the harness is unchanged
-# ------------------------------------------------------------------------------------------------------------------
-def test_harness_player_never_activates_the_memory(gd):
-    """A harness player (built by the Decider, no ``LivePlayer``) gets no enactor result: its memory stays inactive and
-    its line / spot choices are the base rules exactly."""
-    from bloonsim.decision.decider import Decider
-    from bloonsim.live.memobs import memory_visibility
-    from bloonsim.match.match import match_info
-    from bloonsim.match.observation import build_observation
-    from bloonsim.players.scripted import ScriptedPlayer
-
-    m = _match(gd)
-    p = Decider.from_preset("default", overrides=dict(QUIET), workers=0).build(gd)
-    p.reset(match_info(m.state, gd, 0))
-    for _ in range(5):
-        obs = build_observation(m.state, gd, 0, memory_visibility(), max(0, int(m.state.tick) - 1))
-        acts = p.act(obs)
-        m.submit(0, list(acts))
-        m.step(6)
-    assert not p.enact.live and not p.enact.active and not p.enact.log
-    obs = build_observation(m.state, gd, 0, memory_visibility(), max(0, int(m.state.tick) - 1))
-    assert p._next_step(obs) == ScriptedPlayer._next_step(p, obs)
-    s = p.cfg.build[0]
-    if s.kind == "place":
-        assert p._choose_spot(obs, s) == ScriptedPlayer._choose_spot(p, obs, s)

@@ -11,17 +11,6 @@ import pytest
 from bloonsim.match.config import Loadout, MatchConfig
 
 
-def test_from_behaviour_reads_the_flattened_pro_block() -> None:
-    from bloonsim.decision.behaviour import load_behaviour
-    from bloonsim.decision.speculate import Speculator
-
-    b = load_behaviour("pro")
-    assert b.get("speculate") is None and b.get("speculate.on") is True  # the shape that hid the knob
-    s = Speculator.from_behaviour(b, workers=8)
-    assert s is not None and s.on and s.rate == 4.0
-    assert s.cache.max_age("kill") == 240
-
-
 @pytest.mark.needs_game_data
 def test_live_player_has_spec_and_writes_the_line(gd) -> None:
     from bloonsim.live.loop import make_search_player
@@ -110,42 +99,3 @@ def test_config_less_state_pack_through_clone_race() -> None:
     assert all(c is not None for c in seen)
 
 
-def test_m11_positions_two_decisions_apart_match() -> None:
-    """Replay of e10_match11's decision stream (dec.jsonl.gz, 453 decisions): how often a kill verdict forked at an
-    earlier decision (<= 240 ticks, the kill max age) is the same position at a later one. Old keying (cash // 250):
-    31 of 452 decisions and none of the 4 send-time re-checks; same_position("kill"): 380 and all 4."""
-    import gzip
-    import json
-    from pathlib import Path
-
-    from bloonsim.decision.speculate import same_position
-
-    path = Path(__file__).resolve().parents[2] / "game_data" / "live_sessions" / "e10_match11" / "dec.jsonl.gz"
-    if not path.exists():
-        pytest.skip("e10_match11 decision log not present")
-    decs = [r for r in (json.loads(x) for x in gzip.open(path, "rt")) if r.get("type") == "decision"]
-
-    def bh(board: list) -> int:
-        return hash(tuple(sorted((str(t[0]), int(t[1]), int(t[2]), int(t[3]), int(t[4])) for t in board or ())))
-
-    def pos(d: dict) -> tuple:
-        s = d["state"]
-        return (int(s["round"]), bh(s["them"]["board"]), float(s["them"]["cash"]), int(s["them"]["lives"]),
-                bh(s["me"]["board"]), float(s["me"]["cash"]))
-
-    def bucket(p: tuple) -> tuple:
-        return (p[0], p[1], int(p[2] // 250), p[3], p[4], int(p[5] // 250))
-
-    old = new = 0
-    rechecks = []
-    for i, d in enumerate(decs):
-        t, p = int(d["ids"]["tick"]), pos(d)
-        prior = [pos(e) for e in decs[max(0, i - 12):i] if t - int(e["ids"]["tick"]) <= 240]
-        if not prior:
-            continue
-        o, w = any(bucket(q) == bucket(p) for q in prior), any(same_position("kill", q, p) for q in prior)
-        old, new = old + o, new + w
-        if any(" kill " in x and ("re-check" in x or "recheck" in x) for x in d["orders"]):
-            rechecks.append((t, o, w))
-    assert len(rechecks) == 4 and not any(o for _t, o, _w in rechecks) and all(w for _t, _o, w in rechecks)
-    assert old < 50 and new > 300, (old, new)
