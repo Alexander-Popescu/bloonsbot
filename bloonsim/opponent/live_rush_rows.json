@@ -1,0 +1,5913 @@
+{
+"schema": "live_rush_rows/1",
+"build": "tools/live_rush_rows.py",
+"sessions": [
+{
+"session": "arena_20261106T040549Z",
+"error": "",
+"local_slot": 1,
+"map": "ink_blot",
+"room": "",
+"group": "Arena/FreePowerups_BoostsOnly",
+"room_class": "other",
+"trace": "btdb_20261105_230724_ink_blot_Arena_m1.btrace",
+"our_sends_trace": 5,
+"our_sends_act": 5,
+"his_sends_trace": 24,
+"final_lives": [
+149,
+0
+],
+"final_round": 4,
+"his_round_cells": {
+"1-5|*|*|*": 4,
+"1-5|<300|500-1500|101-150": 2,
+"1-5|<300|<500|101-150": 1,
+"1-5|<300|<500|51-100": 1
+},
+"wall_s": 0.8,
+"our_rushes": 0,
+"his_rushes": 1
+},
+{
+"session": "arena_20261106T043203Z",
+"error": "",
+"local_slot": 1,
+"map": "farmyard",
+"room": "",
+"group": "Arena/FreePowerups_BoostsOnly",
+"room_class": "other",
+"trace": "btdb_20261105_233254_farmyard_Arena_m1.btrace",
+"our_sends_trace": 57,
+"our_sends_act": 57,
+"his_sends_trace": 48,
+"final_lives": [
+118,
+0
+],
+"final_round": 10,
+"his_round_cells": {
+"1-5|*|*|*": 5,
+"1-5|<300|500-1500|101-150": 2,
+"1-5|<300|500-1500|51-100": 1,
+"1-5|<300|<500|101-150": 2,
+"6-10|*|*|*": 5,
+"6-10|300-500|500-1500|0-50": 1,
+"6-10|300-500|500-1500|51-100": 1,
+"6-10|<300|500-1500|51-100": 2,
+"6-10|<300|<500|51-100": 1
+},
+"wall_s": 3.8,
+"our_rushes": 0,
+"his_rushes": 2
+},
+{
+"session": "arena_20261107T000608Z",
+"error": "",
+"local_slot": 1,
+"map": "volcano",
+"room": "",
+"group": "Arena/FreePowerups_BoostsOnly",
+"room_class": "other",
+"trace": "btdb_20261106_190700_volcano_Arena_m1.btrace",
+"our_sends_trace": 74,
+"our_sends_act": 74,
+"his_sends_trace": 250,
+"final_lives": [
+147,
+0
+],
+"final_round": 34,
+"his_round_cells": {
+"1-5|*|*|*": 5,
+"1-5|<300|1500-4000|101-150": 1,
+"1-5|<300|500-1500|101-150": 3,
+"1-5|<300|<500|101-150": 1,
+"11-15|*|*|*": 5,
+"11-15|<300|1500-4000|0-50": 3,
+"11-15|<300|500-1500|0-50": 2,
+"16-20|*|*|*": 5,
+"16-20|<300|1500-4000|0-50": 3,
+"16-20|<300|500-1500|0-50": 1,
+"16-20|<300|<500|0-50": 1,
+"21-25|*|*|*": 5,
+"21-25|300-500|<500|0-50": 1,
+"21-25|500-800|1500-4000|0-50": 1,
+"21-25|500-800|500-1500|0-50": 1,
+"21-25|800-1200|1500-4000|0-50": 1,
+"21-25|800-1200|>=4000|0-50": 1,
+"26-30|*|*|*": 5,
+"26-30|800-1200|1500-4000|0-50": 2,
+"26-30|800-1200|500-1500|0-50": 1,
+"26-30|800-1200|>=4000|0-50": 2,
+"31-999|*|*|*": 4,
+"31-999|800-1200|>=4000|0-50": 2,
+"31-999|>=1200|>=4000|0-50": 2,
+"6-10|*|*|*": 5,
+"6-10|<300|500-1500|0-50": 3,
+"6-10|<300|500-1500|51-100": 1,
+"6-10|<300|<500|0-50": 1
+},
+"wall_s": 28.2,
+"our_rushes": 4,
+"his_rushes": 10
+},
+{
+"session": "arena_20261107T014730Z",
+"error": "",
+"local_slot": 1,
+"map": "sprinkler",
+"room": "",
+"group": "Arena/FreePowerups_BoostsOnly",
+"room_class": "other",
+"trace": "btdb_20261106_204846_sprinkler_Arena_m1.btrace",
+"our_sends_trace": 167,
+"our_sends_act": 167,
+"his_sends_trace": 291,
+"final_lives": [
+0,
+79
+],
+"final_round": 21,
+"his_round_cells": {
+"1-5|*|*|*": 5,
+"1-5|300-500|<500|101-150": 1,
+"1-5|<300|500-1500|101-150": 4,
+"11-15|*|*|*": 5,
+"11-15|500-800|1500-4000|101-150": 1,
+"11-15|500-800|500-1500|101-150": 1,
+"11-15|500-800|<500|101-150": 3,
+"16-20|*|*|*": 5,
+"16-20|800-1200|500-1500|101-150": 1,
+"16-20|800-1200|<500|101-150": 3,
+"16-20|800-1200|>=4000|101-150": 1,
+"21-25|*|*|*": 1,
+"21-25|800-1200|500-1500|51-100": 1,
+"6-10|*|*|*": 5,
+"6-10|300-500|1500-4000|101-150": 1,
+"6-10|300-500|500-1500|101-150": 2,
+"6-10|500-800|<500|101-150": 2
+},
+"wall_s": 6.3,
+"our_rushes": 13,
+"his_rushes": 14
+},
+{
+"session": "arena_20261107T021257Z",
+"error": "",
+"local_slot": 0,
+"map": "frozen_river",
+"room": "",
+"group": "Arena/FreePowerups_BoostsOnly",
+"room_class": "other",
+"trace": "btdb_20261106_211338_frozen_river_Arena_m1.btrace",
+"our_sends_trace": 73,
+"our_sends_act": 73,
+"his_sends_trace": 151,
+"final_lives": [
+21,
+0
+],
+"final_round": 22,
+"his_round_cells": {
+"1-5|*|*|*": 5,
+"1-5|<300|500-1500|101-150": 2,
+"1-5|<300|500-1500|51-100": 1,
+"1-5|<300|<500|101-150": 2,
+"11-15|*|*|*": 5,
+"11-15|300-500|1500-4000|0-50": 2,
+"11-15|300-500|1500-4000|51-100": 1,
+"11-15|300-500|500-1500|51-100": 1,
+"11-15|500-800|<500|0-50": 1,
+"16-20|*|*|*": 5,
+"16-20|500-800|1500-4000|0-50": 2,
+"16-20|500-800|500-1500|0-50": 2,
+"16-20|500-800|>=4000|0-50": 1,
+"21-25|*|*|*": 2,
+"21-25|500-800|1500-4000|0-50": 2,
+"6-10|*|*|*": 5,
+"6-10|300-500|1500-4000|51-100": 1,
+"6-10|300-500|500-1500|51-100": 2,
+"6-10|<300|500-1500|51-100": 1,
+"6-10|<300|<500|51-100": 1
+},
+"wall_s": 6.0,
+"our_rushes": 6,
+"his_rushes": 12
+},
+{
+"session": "arena_20261107T030143Z",
+"error": "",
+"local_slot": 1,
+"map": "game",
+"room": "",
+"group": "Arena/FreePowerups_BoostsOnly",
+"room_class": "other",
+"trace": "btdb_20261106_220220_game_Arena_m1.btrace",
+"our_sends_trace": 35,
+"our_sends_act": 32,
+"his_sends_trace": 51,
+"final_lives": [
+134,
+0
+],
+"final_round": 14,
+"his_round_cells": {
+"1-5|*|*|*": 5,
+"1-5|<300|500-1500|101-150": 3,
+"1-5|<300|500-1500|51-100": 2,
+"11-15|*|*|*": 4,
+"11-15|300-500|1500-4000|51-100": 2,
+"11-15|300-500|500-1500|51-100": 1,
+"11-15|300-500|>=4000|51-100": 1,
+"6-10|*|*|*": 5,
+"6-10|300-500|500-1500|51-100": 4,
+"6-10|<300|500-1500|51-100": 1
+},
+"wall_s": 4.2,
+"our_rushes": 2,
+"his_rushes": 3
+}
+],
+"rows": [
+{
+"key": "live:arena_20261106T040549Z:0",
+"match_id": "btdb_20261105_230724_ink_blot_Arena_m1",
+"idx": 0,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "ink_blot",
+"round": 3,
+"cls": "RBG",
+"cost": 600.0,
+"composition": {
+"RedGroup1": 24
+},
+"sends": 24,
+"sender_cash": 250.0,
+"sender_income": 250.0,
+"lives_before": 128,
+"lives_lost": 128,
+"died": true,
+"def_cash": 1090.0,
+"def_income": 255.0,
+"sellable": 1200.0,
+"towers": 0,
+"first": "none",
+"delay": null,
+"window": 1385,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 0,
+"first_spawn": 2598,
+"window_end": 3983,
+"response": [],
+"source": "live",
+"session": "arena_20261106T040549Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261106T043203Z:0",
+"match_id": "btdb_20261105_233254_farmyard_Arena_m1",
+"idx": 0,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "farmyard",
+"round": 4,
+"cls": "YP",
+"cost": 420.0,
+"composition": {
+"PinkSpaced1": 10
+},
+"sends": 10,
+"sender_cash": 536.0,
+"sender_income": 271.0,
+"lives_before": 125,
+"lives_lost": 50,
+"died": false,
+"def_cash": 1556.8,
+"def_income": 289.2,
+"sellable": 1200.0,
+"towers": 2,
+"first": "new_tower",
+"delay": 638,
+"window": 2999,
+"spend": 600.0,
+"spend_frac": 0.217644,
+"sold": false,
+"tboost": true,
+"ability": false,
+"spikes": false,
+"used": [
+"boost",
+"new_tower"
+],
+"boosted": false,
+"bursts": 1,
+"burst_gaps": [],
+"new_tiers": [
+0
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 75,
+"first_spawn": 5576,
+"window_end": 8575,
+"response": [
+{
+"dt": 638,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 704,
+"family": "boost",
+"type": "ActivatePower",
+"power": "TowerPower_Boost"
+}
+],
+"source": "live",
+"session": "arena_20261106T043203Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261106T043203Z:1",
+"match_id": "btdb_20261105_233254_farmyard_Arena_m1",
+"idx": 1,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "farmyard",
+"round": 8,
+"cls": "BWZ",
+"cost": 720.0,
+"composition": {
+"BlackSpaced1": 12
+},
+"sends": 12,
+"sender_cash": 214.6,
+"sender_income": 288.0,
+"lives_before": 75,
+"lives_lost": 75,
+"died": true,
+"def_cash": 819.5,
+"def_income": 326.6,
+"sellable": 5680.0,
+"towers": 3,
+"first": "upgrade",
+"delay": 371,
+"window": 1930,
+"spend": 2600.0,
+"spend_frac": 0.400031,
+"sold": true,
+"tboost": true,
+"ability": false,
+"spikes": false,
+"used": [
+"boost",
+"sell_farm",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+975,
+258
+],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 0,
+"first_spawn": 11039,
+"window_end": 12969,
+"response": [
+{
+"dt": 371,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 534,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 631,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 737,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+},
+{
+"dt": 870,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+},
+{
+"dt": 1163,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+},
+{
+"dt": 1282,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+},
+{
+"dt": 1346,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 1381,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 1541,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+},
+{
+"dt": 1604,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 1700,
+"family": "boost",
+"type": "ActivatePower",
+"power": "TowerPower_Boost"
+}
+],
+"source": "live",
+"session": "arena_20261106T043203Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T000608Z:0",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 0,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 4,
+"cls": "RBG",
+"cost": 350.0,
+"composition": {
+"BlueSpaced1": 14
+},
+"sends": 14,
+"sender_cash": 976.0,
+"sender_income": 263.0,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 2300.0,
+"def_income": 250.0,
+"sellable": 0.0,
+"towers": 2,
+"first": "upgrade",
+"delay": 770,
+"window": 3744,
+"spend": 2000.0,
+"spend_frac": 0.869565,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+1108,
+1625
+],
+"new_tiers": [
+3
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 150,
+"first_spawn": 5043,
+"window_end": 8787,
+"response": [
+{
+"dt": 770,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeySub",
+"upgrade": "Advanced Intel"
+},
+{
+"dt": 1878,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 1948,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 1970,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 3503,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 3639,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T000608Z:1",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 1,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 7,
+"cls": "BWZ",
+"cost": 360.0,
+"composition": {
+"BlackSpaced1": 6
+},
+"sends": 6,
+"sender_cash": 1437.6,
+"sender_income": 286.2,
+"lives_before": 150,
+"lives_lost": 1,
+"died": false,
+"def_cash": 1660.0,
+"def_income": 250.0,
+"sellable": 2600.0,
+"towers": 3,
+"first": "upgrade",
+"delay": 595,
+"window": 2662,
+"spend": 750.0,
+"spend_frac": 0.176056,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"upgrade"
+],
+"boosted": false,
+"bursts": 1,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 149,
+"first_spawn": 7951,
+"window_end": 10613,
+"response": [
+{
+"dt": 595,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 731,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T000608Z:2",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 2,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 10,
+"cls": "BWZ",
+"cost": 420.0,
+"composition": {
+"BlackSpaced1": 7
+},
+"sends": 7,
+"sender_cash": 1749.2,
+"sender_income": 336.0,
+"lives_before": 147,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1000.0,
+"def_income": 250.0,
+"sellable": 4000.0,
+"towers": 3,
+"first": "new_tower",
+"delay": 1451,
+"window": 2807,
+"spend": 4200.0,
+"spend_frac": 0.84,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+591,
+698
+],
+"new_tiers": [
+5
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 147,
+"first_spawn": 12395,
+"window_end": 15202,
+"response": [
+{
+"dt": 1451,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyAce"
+},
+{
+"dt": 1578,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Rapid Fire"
+},
+{
+"dt": 1589,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Sharper Darts"
+},
+{
+"dt": 2042,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Neva-Miss Targeting"
+},
+{
+"dt": 2740,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Pineapple Present"
+},
+{
+"dt": 2769,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Spy Plane"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T000608Z:3",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 3,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 12,
+"cls": "BWZ",
+"cost": 625.0,
+"composition": {
+"ZebraSpaced1": 5
+},
+"sends": 5,
+"sender_cash": 4346.0,
+"sender_income": 362.8,
+"lives_before": 147,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1750.0,
+"def_income": 250.0,
+"sellable": 4000.0,
+"towers": 3,
+"first": "new_tower",
+"delay": 183,
+"window": 2449,
+"spend": 4200.0,
+"spend_frac": 0.730435,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+591,
+698
+],
+"new_tiers": [
+5
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 147,
+"first_spawn": 13663,
+"window_end": 16112,
+"response": [
+{
+"dt": 183,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyAce"
+},
+{
+"dt": 310,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Rapid Fire"
+},
+{
+"dt": 321,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Sharper Darts"
+},
+{
+"dt": 774,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Neva-Miss Targeting"
+},
+{
+"dt": 1472,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Pineapple Present"
+},
+{
+"dt": 1501,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Spy Plane"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T000608Z:4",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 4,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 20,
+"cls": "BWZ",
+"cost": 4875.0,
+"composition": {
+"WhiteGroup1": 39
+},
+"sends": 39,
+"sender_cash": 2620.0,
+"sender_income": 250.0,
+"lives_before": 31,
+"lives_lost": 22,
+"died": false,
+"def_cash": 3269.4,
+"def_income": 417.8,
+"sellable": 4800.0,
+"towers": 3,
+"first": "new_tower",
+"delay": 220,
+"window": 2785,
+"spend": 6800.0,
+"spend_frac": 0.84269,
+"sold": true,
+"tboost": true,
+"ability": false,
+"spikes": false,
+"used": [
+"boost",
+"new_tower",
+"sell_farm",
+"upgrade"
+],
+"boosted": false,
+"bursts": 6,
+"burst_gaps": [
+977,
+489,
+444,
+249,
+265
+],
+"new_tiers": [
+0,
+0,
+3
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 9,
+"first_spawn": 23662,
+"window_end": 26447,
+"response": [
+{
+"dt": 220,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 985,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+},
+{
+"dt": 1197,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Tempest Tornado"
+},
+{
+"dt": 1281,
+"family": "boost",
+"type": "ActivatePower",
+"power": "TowerPower_Boost"
+},
+{
+"dt": 1686,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 2130,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 2379,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 2434,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 2644,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T000608Z:5",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 5,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 20,
+"cls": "BWZ",
+"cost": 625.0,
+"composition": {
+"WhiteGroup1": 5
+},
+"sends": 5,
+"sender_cash": 460.0,
+"sender_income": 445.0,
+"lives_before": 31,
+"lives_lost": 22,
+"died": false,
+"def_cash": 6280.6,
+"def_income": 417.8,
+"sellable": 0.0,
+"towers": 4,
+"first": "upgrade",
+"delay": 1,
+"window": 1941,
+"spend": 7050.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": true,
+"ability": false,
+"spikes": false,
+"used": [
+"boost",
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 7,
+"burst_gaps": [
+489,
+444,
+249,
+265,
+204,
+264
+],
+"new_tiers": [
+0,
+1,
+3
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 9,
+"first_spawn": 24858,
+"window_end": 26799,
+"response": [
+{
+"dt": 1,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Tempest Tornado"
+},
+{
+"dt": 85,
+"family": "boost",
+"type": "ActivatePower",
+"power": "TowerPower_Boost"
+},
+{
+"dt": 490,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 934,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 1183,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 1238,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 1448,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 1652,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 1916,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T000608Z:6",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 6,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 21,
+"cls": "BWZ",
+"cost": 500.0,
+"composition": {
+"WhiteGroup1": 4
+},
+"sends": 4,
+"sender_cash": 545.0,
+"sender_income": 470.0,
+"lives_before": 9,
+"lives_lost": 0,
+"died": false,
+"def_cash": 2498.4,
+"def_income": 417.8,
+"sellable": 0.0,
+"towers": 4,
+"first": "new_tower",
+"delay": 129,
+"window": 1898,
+"spend": 3250.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 6,
+"burst_gaps": [
+444,
+249,
+265,
+204,
+264
+],
+"new_tiers": [
+0,
+1,
+4
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 9,
+"first_spawn": 25219,
+"window_end": 27117,
+"response": [
+{
+"dt": 129,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 573,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 822,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 877,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 1087,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 1291,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 1555,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 1666,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T000608Z:7",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 7,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 21,
+"cls": "BWZ",
+"cost": 1000.0,
+"composition": {
+"WhiteGroup1": 8
+},
+"sends": 8,
+"sender_cash": 835.0,
+"sender_income": 490.0,
+"lives_before": 9,
+"lives_lost": 0,
+"died": false,
+"def_cash": 2616.2,
+"def_income": 417.8,
+"sellable": 0.0,
+"towers": 5,
+"first": "upgrade",
+"delay": 165,
+"window": 1998,
+"spend": 3650.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 6,
+"burst_gaps": [
+249,
+265,
+204,
+264,
+356
+],
+"new_tiers": [
+1,
+1
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 9,
+"first_spawn": 25627,
+"window_end": 27625,
+"response": [
+{
+"dt": 165,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 414,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 469,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 679,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 883,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 1147,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 1258,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+},
+{
+"dt": 1503,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 1665,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 1839,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T000608Z:8",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 8,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 21,
+"cls": "BWZ",
+"cost": 1750.0,
+"composition": {
+"WhiteGroup1": 14
+},
+"sends": 14,
+"sender_cash": 785.0,
+"sender_income": 530.0,
+"lives_before": 9,
+"lives_lost": 0,
+"died": false,
+"def_cash": 5134.0,
+"def_income": 417.8,
+"sellable": 0.0,
+"towers": 5,
+"first": "new_tower",
+"delay": 50,
+"window": 2360,
+"spend": 8850.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 7,
+"burst_gaps": [
+265,
+204,
+264,
+356,
+595,
+326
+],
+"new_tiers": [
+0,
+2,
+2
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 9,
+"first_spawn": 25991,
+"window_end": 28351,
+"response": [
+{
+"dt": 50,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 105,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 315,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 519,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 783,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 894,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+},
+{
+"dt": 1139,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 1301,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 1475,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 1734,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 2060,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 2122,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 2260,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Summon Phoenix"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T000608Z:9",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 9,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 21,
+"cls": "BWZ",
+"cost": 1750.0,
+"composition": {
+"WhiteGroup1": 14
+},
+"sends": 14,
+"sender_cash": 680.0,
+"sender_income": 600.0,
+"lives_before": 9,
+"lives_lost": 0,
+"died": false,
+"def_cash": 5299.6,
+"def_income": 417.8,
+"sellable": 0.0,
+"towers": 6,
+"first": "new_tower",
+"delay": 67,
+"window": 2323,
+"spend": 10200.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 6,
+"burst_gaps": [
+356,
+595,
+326,
+418,
+413
+],
+"new_tiers": [
+0,
+3
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 9,
+"first_spawn": 26707,
+"window_end": 29030,
+"response": [
+{
+"dt": 67,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 178,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+},
+{
+"dt": 423,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 585,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 759,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 1018,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 1344,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 1406,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 1544,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Summon Phoenix"
+},
+{
+"dt": 1762,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Dragon's Breath"
+},
+{
+"dt": 2175,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T000608Z:10",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 10,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 22,
+"cls": "BWZ",
+"cost": 1375.0,
+"composition": {
+"WhiteGroup1": 11
+},
+"sends": 11,
+"sender_cash": 410.0,
+"sender_income": 670.0,
+"lives_before": 9,
+"lives_lost": 0,
+"died": false,
+"def_cash": 4487.4,
+"def_income": 417.8,
+"sellable": 0.0,
+"towers": 7,
+"first": "upgrade",
+"delay": 111,
+"window": 2082,
+"spend": 9000.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 7,
+"burst_gaps": [
+259,
+326,
+418,
+413,
+189,
+186
+],
+"new_tiers": [
+1
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 9,
+"first_spawn": 27355,
+"window_end": 29437,
+"response": [
+{
+"dt": 111,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 370,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 696,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 758,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 896,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Summon Phoenix"
+},
+{
+"dt": 1114,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Dragon's Breath"
+},
+{
+"dt": 1527,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 1716,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 1902,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T000608Z:11",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 11,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 22,
+"cls": "BWZ",
+"cost": 2875.0,
+"composition": {
+"WhiteGroup1": 23
+},
+"sends": 23,
+"sender_cash": 1880.0,
+"sender_income": 725.0,
+"lives_before": 9,
+"lives_lost": 0,
+"died": false,
+"def_cash": 6033.0,
+"def_income": 417.8,
+"sellable": 0.0,
+"towers": 7,
+"first": "upgrade",
+"delay": 303,
+"window": 2373,
+"spend": 11750.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 7,
+"burst_gaps": [
+418,
+413,
+189,
+186,
+201,
+308
+],
+"new_tiers": [
+0,
+1
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 9,
+"first_spawn": 27748,
+"window_end": 30121,
+"response": [
+{
+"dt": 303,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 365,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 503,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Summon Phoenix"
+},
+{
+"dt": 721,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Dragon's Breath"
+},
+{
+"dt": 1134,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 1323,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 1509,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 1710,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 2018,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Lightning Bolt"
+},
+{
+"dt": 2124,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Triple Barrel"
+},
+{
+"dt": 2301,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T000608Z:12",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 12,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 31,
+"cls": "BWZ",
+"cost": 4000.0,
+"composition": {
+"WhiteGroup1": 32
+},
+"sends": 32,
+"sender_cash": 8895.0,
+"sender_income": 840.0,
+"lives_before": 9,
+"lives_lost": 0,
+"died": false,
+"def_cash": 6052.6,
+"def_income": 425.0,
+"sellable": 0.0,
+"towers": 16,
+"first": "upgrade",
+"delay": 259,
+"window": 2598,
+"spend": 7550.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 5,
+"burst_gaps": [
+322,
+506,
+373,
+339
+],
+"new_tiers": [
+2
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 9,
+"first_spawn": 43561,
+"window_end": 46159,
+"response": [
+{
+"dt": 259,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Summon Phoenix"
+},
+{
+"dt": 581,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 1087,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Dragon's Breath"
+},
+{
+"dt": 1460,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 1799,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T000608Z:13",
+"match_id": "btdb_20261106_190700_volcano_Arena_m1",
+"idx": 13,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "volcano",
+"round": 32,
+"cls": "BWZ",
+"cost": 12500.0,
+"composition": {
+"WhiteGroup1": 100
+},
+"sends": 100,
+"sender_cash": 11200.0,
+"sender_income": 1000.0,
+"lives_before": 9,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1367.6,
+"def_income": 425.0,
+"sellable": 0.0,
+"towers": 17,
+"first": "upgrade",
+"delay": 261,
+"window": 4298,
+"spend": 3650.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"upgrade"
+],
+"boosted": false,
+"bursts": 4,
+"burst_gaps": [
+339,
+1649,
+416
+],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 9,
+"first_spawn": 44760,
+"window_end": 49058,
+"response": [
+{
+"dt": 261,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 600,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 2249,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Lightning Bolt"
+},
+{
+"dt": 2665,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Summon Whirlwind"
+}
+],
+"source": "live",
+"session": "arena_20261107T000608Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:0",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 0,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 2,
+"cls": "RBG",
+"cost": 625.0,
+"composition": {
+"RedGroup1": 25
+},
+"sends": 25,
+"sender_cash": 1250.0,
+"sender_income": 250.0,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 170.0,
+"def_income": 250.0,
+"sellable": 880.0,
+"towers": 1,
+"first": "sell_farm",
+"delay": 382,
+"window": 3173,
+"spend": 1650.0,
+"spend_frac": 1.0,
+"sold": true,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"sell_farm",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+571
+],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 1778,
+"window_end": 4951,
+"response": [
+{
+"dt": 382,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+},
+{
+"dt": 402,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Fireball"
+},
+{
+"dt": 526,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 973,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Lightning Bolt"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:1",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 1,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 2,
+"cls": "RBG",
+"cost": 300.0,
+"composition": {
+"BlueSpaced1": 3,
+"RedGroup1": 9
+},
+"sends": 12,
+"sender_cash": 1390.0,
+"sender_income": 250.0,
+"lives_before": 150,
+"lives_lost": 37,
+"died": false,
+"def_cash": 1141.0,
+"def_income": 268.0,
+"sellable": 0.0,
+"towers": 1,
+"first": "upgrade",
+"delay": 330,
+"window": 2710,
+"spend": 1800.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+1123,
+328
+],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 113,
+"first_spawn": 2603,
+"window_end": 5313,
+"response": [
+{
+"dt": 330,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Glaive Thrower"
+},
+{
+"dt": 1453,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Sonic Boom"
+},
+{
+"dt": 1467,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Red Hot Rangs"
+},
+{
+"dt": 1781,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Bionic Boomer"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:2",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 2,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 3,
+"cls": "RBG",
+"cost": 785.0,
+"composition": {
+"BlueGroup1": 5,
+"RedGroup1": 23
+},
+"sends": 28,
+"sender_cash": 1309.0,
+"sender_income": 275.0,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 221.0,
+"def_income": 259.0,
+"sellable": 0.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 3279,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 3152,
+"window_end": 6431,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:3",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 3,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 3,
+"cls": "RBG",
+"cost": 484.0,
+"composition": {
+"BlueGroup1": 2,
+"BlueSpaced1": 8,
+"RedGroup1": 8
+},
+"sends": 18,
+"sender_cash": 407.0,
+"sender_income": 262.0,
+"lives_before": 150,
+"lives_lost": 37,
+"died": false,
+"def_cash": 1415.0,
+"def_income": 282.0,
+"sellable": 0.0,
+"towers": 1,
+"first": "upgrade",
+"delay": 542,
+"window": 3437,
+"spend": 1600.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+328
+],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 113,
+"first_spawn": 3514,
+"window_end": 6951,
+"response": [
+{
+"dt": 542,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Sonic Boom"
+},
+{
+"dt": 556,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Red Hot Rangs"
+},
+{
+"dt": 870,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Bionic Boomer"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:4",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 4,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 4,
+"cls": "RBG",
+"cost": 420.0,
+"composition": {
+"BlueGroup1": 10
+},
+"sends": 10,
+"sender_cash": 87.4,
+"sender_income": 306.5,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1019.7,
+"def_income": 281.4,
+"sellable": 0.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 2228,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 4754,
+"window_end": 6982,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:5",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 5,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 5,
+"cls": "RBG",
+"cost": 1026.0,
+"composition": {
+"BlueGroup1": 23,
+"GreenGroup1": 1
+},
+"sends": 24,
+"sender_cash": 441.9,
+"sender_income": 293.3,
+"lives_before": 113,
+"lives_lost": 0,
+"died": false,
+"def_cash": 504.5,
+"def_income": 342.2,
+"sellable": 0.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 2816,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 113,
+"first_spawn": 6181,
+"window_end": 8997,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:6",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 6,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 6,
+"cls": "RBG",
+"cost": 1092.0,
+"composition": {
+"BlueGroup1": 6,
+"GreenGroup1": 14
+},
+"sends": 20,
+"sender_cash": 1531.1,
+"sender_income": 342.2,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 421.2,
+"def_income": 327.3,
+"sellable": 1200.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 2462,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 6856,
+"window_end": 9318,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:7",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 7,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 7,
+"cls": "RBG",
+"cost": 1200.0,
+"composition": {
+"GreenGroup1": 20
+},
+"sends": 20,
+"sender_cash": 368.4,
+"sender_income": 344.4,
+"lives_before": 113,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1970.4,
+"def_income": 386.0,
+"sellable": 0.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 2695,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 113,
+"first_spawn": 8762,
+"window_end": 11457,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:8",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 8,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 7,
+"cls": "YP",
+"cost": 3885.0,
+"composition": {
+"GreenGroup1": 11,
+"YellowGroup1": 33,
+"YellowGroup1+R": 10
+},
+"sends": 54,
+"sender_cash": 2742.4,
+"sender_income": 386.0,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 505.2,
+"def_income": 380.4,
+"sellable": 2400.0,
+"towers": 1,
+"first": "sell_farm",
+"delay": 275,
+"window": 3063,
+"spend": 3100.0,
+"spend_frac": 1.0,
+"sold": true,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"sell_farm",
+"upgrade"
+],
+"boosted": false,
+"bursts": 1,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 9462,
+"window_end": 12525,
+"response": [
+{
+"dt": 275,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+},
+{
+"dt": 528,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 609,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Dragon's Breath"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:9",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 9,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 9,
+"cls": "YP",
+"cost": 600.0,
+"composition": {
+"YellowGroup1": 8
+},
+"sends": 8,
+"sender_cash": 71.0,
+"sender_income": 562.4,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1104.2,
+"def_income": 416.4,
+"sellable": 0.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 1974,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 11193,
+"window_end": 13167,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:10",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 10,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 11,
+"cls": "BWZ",
+"cost": 430.0,
+"composition": {
+"PinkGroup1": 2,
+"WhiteGroup1": 2
+},
+"sends": 4,
+"sender_cash": 1033.4,
+"sender_income": 416.4,
+"lives_before": 113,
+"lives_lost": 20,
+"died": false,
+"def_cash": 1447.6,
+"def_income": 601.4,
+"sellable": 0.0,
+"towers": 1,
+"first": "upgrade",
+"delay": 794,
+"window": 1943,
+"spend": 3600.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": true,
+"used": [
+"new_tower",
+"spikes",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+896
+],
+"new_tiers": [
+0
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 93,
+"first_spawn": 12573,
+"window_end": 14516,
+"response": [
+{
+"dt": 794,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Turbo Charge"
+},
+{
+"dt": 1395,
+"family": "spikes",
+"type": "ActivatePower",
+"power": "TrackPower_RedHotSpikes"
+},
+{
+"dt": 1489,
+"family": "spikes",
+"type": "ActivatePower",
+"power": "TrackPower_RedHotSpikes"
+},
+{
+"dt": 1690,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:11",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 11,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 11,
+"cls": "BWZ",
+"cost": 1000.0,
+"composition": {
+"ZebraSpaced1": 8
+},
+"sends": 8,
+"sender_cash": 1580.6,
+"sender_income": 433.6,
+"lives_before": 113,
+"lives_lost": 29,
+"died": false,
+"def_cash": 2049.0,
+"def_income": 601.4,
+"sellable": 0.0,
+"towers": 1,
+"first": "upgrade",
+"delay": 333,
+"window": 2838,
+"spend": 3600.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": true,
+"used": [
+"new_tower",
+"spikes",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+896
+],
+"new_tiers": [
+0
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 84,
+"first_spawn": 13034,
+"window_end": 15872,
+"response": [
+{
+"dt": 333,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Turbo Charge"
+},
+{
+"dt": 934,
+"family": "spikes",
+"type": "ActivatePower",
+"power": "TrackPower_RedHotSpikes"
+},
+{
+"dt": 1028,
+"family": "spikes",
+"type": "ActivatePower",
+"power": "TrackPower_RedHotSpikes"
+},
+{
+"dt": 1229,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:12",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 12,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 12,
+"cls": "BWZ",
+"cost": 500.0,
+"composition": {
+"ZebraSpaced1": 4
+},
+"sends": 4,
+"sender_cash": 1159.2,
+"sender_income": 473.6,
+"lives_before": 113,
+"lives_lost": 41,
+"died": false,
+"def_cash": 684.2,
+"def_income": 633.8,
+"sellable": 0.0,
+"towers": 1,
+"first": "new_tower",
+"delay": 190,
+"window": 2319,
+"spend": 1375.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+1775
+],
+"new_tiers": [
+0,
+2
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 72,
+"first_spawn": 14073,
+"window_end": 16392,
+"response": [
+{
+"dt": 190,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 1965,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "BoomerangThrower"
+},
+{
+"dt": 2007,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Multi-Target"
+},
+{
+"dt": 2038,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Glaive Thrower"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:13",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 13,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 12,
+"cls": "YP",
+"cost": 630.0,
+"composition": {
+"PinkGroup1": 7
+},
+"sends": 7,
+"sender_cash": 71.8,
+"sender_income": 608.6,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1512.8,
+"def_income": 478.6,
+"sellable": 1200.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 1882,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 13716,
+"window_end": 15598,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:14",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 14,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 13,
+"cls": "BWZ",
+"cost": 625.0,
+"composition": {
+"ZebraSpaced1": 5
+},
+"sends": 5,
+"sender_cash": 1811.4,
+"sender_income": 493.6,
+"lives_before": 93,
+"lives_lost": 21,
+"died": false,
+"def_cash": 718.0,
+"def_income": 633.8,
+"sellable": 0.0,
+"towers": 2,
+"first": "new_tower",
+"delay": 1445,
+"window": 2449,
+"spend": 1425.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+588
+],
+"new_tiers": [
+2
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 72,
+"first_spawn": 14593,
+"window_end": 17042,
+"response": [
+{
+"dt": 1445,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "BoomerangThrower"
+},
+{
+"dt": 1487,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Multi-Target"
+},
+{
+"dt": 1518,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Glaive Thrower"
+},
+{
+"dt": 2033,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 2034,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:15",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 15,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 13,
+"cls": "YP",
+"cost": 1350.0,
+"composition": {
+"PinkGroup1": 15
+},
+"sends": 15,
+"sender_cash": 1351.8,
+"sender_income": 633.8,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 2273.6,
+"def_income": 518.6,
+"sellable": 1200.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 1978,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 14777,
+"window_end": 16755,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:16",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 16,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 14,
+"cls": "BWZ",
+"cost": 875.0,
+"composition": {
+"ZebraSpaced1": 7
+},
+"sends": 7,
+"sender_cash": 2552.2,
+"sender_income": 533.6,
+"lives_before": 93,
+"lives_lost": 21,
+"died": false,
+"def_cash": 63.2,
+"def_income": 713.0,
+"sellable": 0.0,
+"towers": 2,
+"first": "new_tower",
+"delay": 405,
+"window": 2709,
+"spend": 6825.0,
+"spend_frac": 1.0,
+"sold": true,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"sell_farm",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+588,
+1070
+],
+"new_tiers": [
+6
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 72,
+"first_spawn": 15633,
+"window_end": 18342,
+"response": [
+{
+"dt": 405,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "BoomerangThrower"
+},
+{
+"dt": 447,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Multi-Target"
+},
+{
+"dt": 478,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Glaive Thrower"
+},
+{
+"dt": 993,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 994,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+},
+{
+"dt": 2063,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Glaive Riccochet"
+},
+{
+"dt": 2173,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BoomerangThrower"
+},
+{
+"dt": 2189,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Glaive Lord"
+},
+{
+"dt": 2232,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Sonic Boom"
+},
+{
+"dt": 2247,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Red Hot Rangs"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:17",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 17,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 14,
+"cls": "YP",
+"cost": 720.0,
+"composition": {
+"PinkGroup1": 8
+},
+"sends": 8,
+"sender_cash": 63.2,
+"sender_income": 713.0,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 2725.8,
+"def_income": 548.6,
+"sellable": 1200.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 1894,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 15506,
+"window_end": 17400,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:18",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 18,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 14,
+"cls": "BWZ",
+"cost": 625.0,
+"composition": {
+"ZebraSpaced1": 5
+},
+"sends": 5,
+"sender_cash": 3418.0,
+"sender_income": 568.6,
+"lives_before": 72,
+"lives_lost": 0,
+"died": false,
+"def_cash": 44.8,
+"def_income": 770.6,
+"sellable": 0.0,
+"towers": 3,
+"first": "upgrade",
+"delay": 83,
+"window": 2449,
+"spend": 6050.0,
+"spend_frac": 1.0,
+"sold": true,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"sell_farm",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+1070
+],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 72,
+"first_spawn": 16543,
+"window_end": 18992,
+"response": [
+{
+"dt": 83,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 84,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+},
+{
+"dt": 1153,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Glaive Riccochet"
+},
+{
+"dt": 1263,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BoomerangThrower"
+},
+{
+"dt": 1279,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Glaive Lord"
+},
+{
+"dt": 1322,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Sonic Boom"
+},
+{
+"dt": 1337,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "BoomerangThrower",
+"upgrade": "Red Hot Rangs"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:19",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 19,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 15,
+"cls": "YP",
+"cost": 810.0,
+"composition": {
+"PinkGroup1": 9
+},
+"sends": 9,
+"sender_cash": 75.4,
+"sender_income": 774.2,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 3850.2,
+"def_income": 603.6,
+"sellable": 1200.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 1906,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 17006,
+"window_end": 18912,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:20",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 20,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 16,
+"cls": "YP",
+"cost": 1170.0,
+"composition": {
+"PinkGroup1": 13
+},
+"sends": 13,
+"sender_cash": 380.0,
+"sender_income": 813.8,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 4921.0,
+"def_income": 643.6,
+"sellable": 1200.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 1954,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 18036,
+"window_end": 19990,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:21",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 21,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 17,
+"cls": "YP",
+"cost": 900.0,
+"composition": {
+"PinkGroup1": 10
+},
+"sends": 10,
+"sender_cash": 74.4,
+"sender_income": 893.0,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1573.2,
+"def_income": 648.6,
+"sellable": 0.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 1918,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 18747,
+"window_end": 20665,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:22",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 22,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 17,
+"cls": "BWZ",
+"cost": 750.0,
+"composition": {
+"ZebraSpaced1": 6
+},
+"sends": 6,
+"sender_cash": 1573.2,
+"sender_income": 648.6,
+"lives_before": 72,
+"lives_lost": 0,
+"died": false,
+"def_cash": 74.4,
+"def_income": 893.0,
+"sellable": 0.0,
+"towers": 2,
+"first": "new_tower",
+"delay": 1558,
+"window": 2578,
+"spend": 3700.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+540
+],
+"new_tiers": [
+4
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 72,
+"first_spawn": 18836,
+"window_end": 21414,
+"response": [
+{
+"dt": 1558,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "SniperMonkey"
+},
+{
+"dt": 1607,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "SniperMonkey",
+"upgrade": "Full Metal Jacket"
+},
+{
+"dt": 1623,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "SniperMonkey",
+"upgrade": "Faster Firing"
+},
+{
+"dt": 1640,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "SniperMonkey",
+"upgrade": "Night Vision Goggles"
+},
+{
+"dt": 2098,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "SniperMonkey",
+"upgrade": "Semi Automatic Rifle"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:23",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 23,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 17,
+"cls": "YP",
+"cost": 990.0,
+"composition": {
+"PinkGroup1": 11
+},
+"sends": 11,
+"sender_cash": 67.4,
+"sender_income": 929.0,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1501.8,
+"def_income": 678.6,
+"sellable": 0.0,
+"towers": 1,
+"first": "sell_farm",
+"delay": 1862,
+"window": 1930,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": true,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"sell_farm"
+],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 19117,
+"window_end": 21047,
+"response": [
+{
+"dt": 1862,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:24",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 24,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 20,
+"cls": "Blimp",
+"cost": 2500.0,
+"composition": {
+"BFBSpaced1": 1
+},
+"sends": 1,
+"sender_cash": 5383.0,
+"sender_income": 1049.0,
+"lives_before": 147,
+"lives_lost": 68,
+"died": false,
+"def_cash": 10221.4,
+"def_income": 748.6,
+"sellable": 2640.0,
+"towers": 1,
+"first": "none",
+"delay": null,
+"window": 2243,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 79,
+"first_spawn": 23380,
+"window_end": 25623,
+"response": [],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T014730Z:25",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 25,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 20,
+"cls": "Blimp",
+"cost": 7500.0,
+"composition": {
+"BFBSpaced1": 3
+},
+"sends": 3,
+"sender_cash": 10970.0,
+"sender_income": 748.6,
+"lives_before": 72,
+"lives_lost": 72,
+"died": true,
+"def_cash": 2883.0,
+"def_income": 949.0,
+"sellable": 0.0,
+"towers": 3,
+"first": "new_tower",
+"delay": 658,
+"window": 2115,
+"spend": 10350.0,
+"spend_frac": 1.0,
+"sold": true,
+"tboost": true,
+"ability": false,
+"spikes": true,
+"used": [
+"boost",
+"new_tower",
+"sell_farm",
+"spikes",
+"upgrade"
+],
+"boosted": false,
+"bursts": 4,
+"burst_gaps": [
+366,
+351,
+288
+],
+"new_tiers": [
+4,
+5
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 0,
+"first_spawn": 23508,
+"window_end": 25623,
+"response": [
+{
+"dt": 658,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 715,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 720,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+},
+{
+"dt": 742,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Super Wide Funnel"
+},
+{
+"dt": 781,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 1024,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 1065,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 1275,
+"family": "boost",
+"type": "ActivatePower",
+"power": "TowerPower_Boost"
+},
+{
+"dt": 1375,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 1449,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "SniperMonkey"
+},
+{
+"dt": 1465,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Triple Barrel"
+},
+{
+"dt": 1663,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 1700,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 1705,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+},
+{
+"dt": 1716,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 1725,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T014730Z:26",
+"match_id": "btdb_20261106_204846_sprinkler_Arena_m1",
+"idx": 26,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "sprinkler",
+"round": 20,
+"cls": "Blimp",
+"cost": 2500.0,
+"composition": {
+"BFBSpaced1": 1
+},
+"sends": 1,
+"sender_cash": 3978.6,
+"sender_income": 448.6,
+"lives_before": 72,
+"lives_lost": 72,
+"died": true,
+"def_cash": 379.0,
+"def_income": 949.0,
+"sellable": 0.0,
+"towers": 4,
+"first": "sell_farm",
+"delay": 7,
+"window": 673,
+"spend": 3600.0,
+"spend_frac": 1.0,
+"sold": true,
+"tboost": false,
+"ability": false,
+"spikes": true,
+"used": [
+"new_tower",
+"sell_farm",
+"spikes",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+198
+],
+"new_tiers": [
+4
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 0,
+"first_spawn": 24950,
+"window_end": 25623,
+"response": [
+{
+"dt": 7,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "SniperMonkey"
+},
+{
+"dt": 23,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Triple Barrel"
+},
+{
+"dt": 221,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 258,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 263,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Heavy Duty Suction"
+},
+{
+"dt": 274,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 283,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 510,
+"family": "spikes",
+"type": "ActivatePower",
+"power": "TrackPower_RedHotSpikes"
+}
+],
+"source": "live",
+"session": "arena_20261107T014730Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T021257Z:0",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 0,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 3,
+"cls": "RBG",
+"cost": 669.0,
+"composition": {
+"BlueGroup1": 7,
+"RedGroup1": 15
+},
+"sends": 22,
+"sender_cash": 536.0,
+"sender_income": 261.0,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 247.0,
+"def_income": 259.0,
+"sellable": 0.0,
+"towers": 1,
+"first": "upgrade",
+"delay": 2110,
+"window": 2924,
+"spend": 1100.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+432
+],
+"new_tiers": [
+1
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 2789,
+"window_end": 5713,
+"response": [
+{
+"dt": 2110,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "NinjaMonkey",
+"upgrade": "Distraction"
+},
+{
+"dt": 2542,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 2687,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T021257Z:1",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 1,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 4,
+"cls": "YP",
+"cost": 336.0,
+"composition": {
+"PinkSpaced1": 8
+},
+"sends": 8,
+"sender_cash": 626.0,
+"sender_income": 265.0,
+"lives_before": 113,
+"lives_lost": 17,
+"died": false,
+"def_cash": 606.1,
+"def_income": 281.1,
+"sellable": 0.0,
+"towers": 2,
+"first": "upgrade",
+"delay": 236,
+"window": 2759,
+"spend": 1650.0,
+"spend_frac": 1.0,
+"sold": true,
+"tboost": true,
+"ability": false,
+"spikes": true,
+"used": [
+"boost",
+"new_tower",
+"sell_farm",
+"spikes",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+293,
+1744
+],
+"new_tiers": [
+0
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 96,
+"first_spawn": 3604,
+"window_end": 6363,
+"response": [
+{
+"dt": 236,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 329,
+"family": "spikes",
+"type": "ActivatePower",
+"power": "TrackPower_RedHotSpikes"
+},
+{
+"dt": 418,
+"family": "spikes",
+"type": "ActivatePower",
+"power": "TrackPower_RedHotSpikes"
+},
+{
+"dt": 529,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 785,
+"family": "spikes",
+"type": "ActivatePower",
+"power": "TrackPower_RedHotSpikes"
+},
+{
+"dt": 1240,
+"family": "boost",
+"type": "ActivatePower",
+"power": "TowerPower_Boost"
+},
+{
+"dt": 2273,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 2389,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 2612,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "Bloonchipper"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:2",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 2,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 4,
+"cls": "RBG",
+"cost": 420.0,
+"composition": {
+"BlueGroup1": 10
+},
+"sends": 10,
+"sender_cash": 413.9,
+"sender_income": 287.9,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1078.7,
+"def_income": 280.3,
+"sellable": 0.0,
+"towers": 1,
+"first": "upgrade",
+"delay": 436,
+"window": 2256,
+"spend": 2300.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": true,
+"used": [
+"new_tower",
+"spikes",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+432,
+1281
+],
+"new_tiers": [
+2
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 4463,
+"window_end": 6719,
+"response": [
+{
+"dt": 436,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "NinjaMonkey",
+"upgrade": "Distraction"
+},
+{
+"dt": 868,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 1013,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 1685,
+"family": "spikes",
+"type": "ActivatePower",
+"power": "TrackPower_RedHotSpikes"
+},
+{
+"dt": 2149,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Lightning Bolt"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T021257Z:3",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 3,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 8,
+"cls": "BWZ",
+"cost": 540.0,
+"composition": {
+"WhiteSpaced1": 6
+},
+"sends": 6,
+"sender_cash": 1405.3,
+"sender_income": 317.7,
+"lives_before": 96,
+"lives_lost": 30,
+"died": false,
+"def_cash": 815.6,
+"def_income": 321.3,
+"sellable": 1200.0,
+"towers": 1,
+"first": "new_tower",
+"delay": 1507,
+"window": 2699,
+"spend": 600.0,
+"spend_frac": 0.297678,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower"
+],
+"boosted": false,
+"bursts": 1,
+"burst_gaps": [],
+"new_tiers": [
+0
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 66,
+"first_spawn": 8989,
+"window_end": 11688,
+"response": [
+{
+"dt": 1507,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:4",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 4,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 9,
+"cls": "BWZ",
+"cost": 360.0,
+"composition": {
+"WhiteSpaced1": 4
+},
+"sends": 4,
+"sender_cash": 2031.1,
+"sender_income": 341.7,
+"lives_before": 87,
+"lives_lost": 55,
+"died": false,
+"def_cash": 567.8,
+"def_income": 336.3,
+"sellable": 2400.0,
+"towers": 1,
+"first": "new_tower",
+"delay": 224,
+"window": 2398,
+"spend": 3700.0,
+"spend_frac": 1.0,
+"sold": true,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"sell_farm",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+1775
+],
+"new_tiers": [
+0
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 32,
+"first_spawn": 10272,
+"window_end": 12670,
+"response": [
+{
+"dt": 224,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 1742,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+},
+{
+"dt": 1999,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 2144,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Dragon's Breath"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:5",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 5,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 10,
+"cls": "BWZ",
+"cost": 3180.0,
+"composition": {
+"WhiteSpaced1": 2,
+"ZebraSpaced1": 24
+},
+"sends": 26,
+"sender_cash": 1802.2,
+"sender_income": 359.7,
+"lives_before": 66,
+"lives_lost": 34,
+"died": false,
+"def_cash": 1430.3,
+"def_income": 339.9,
+"sellable": 2400.0,
+"towers": 2,
+"first": "sell_farm",
+"delay": 814,
+"window": 5219,
+"spend": 3350.0,
+"spend_frac": 0.874605,
+"sold": true,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"sell_farm",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+2076
+],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 32,
+"first_spawn": 11200,
+"window_end": 16419,
+"response": [
+{
+"dt": 814,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+},
+{
+"dt": 1071,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Monkey Sense"
+},
+{
+"dt": 1216,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Dragon's Breath"
+},
+{
+"dt": 3147,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:6",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 6,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 15,
+"cls": "BWZ",
+"cost": 625.0,
+"composition": {
+"ZebraSpaced1": 5
+},
+"sends": 5,
+"sender_cash": 643.6,
+"sender_income": 520.7,
+"lives_before": 32,
+"lives_lost": 0,
+"died": false,
+"def_cash": 1031.1,
+"def_income": 354.3,
+"sellable": 3600.0,
+"towers": 2,
+"first": "upgrade",
+"delay": 1422,
+"window": 2449,
+"spend": 750.0,
+"spend_frac": 0.161949,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+229
+],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 32,
+"first_spawn": 15750,
+"window_end": 18199,
+"response": [
+{
+"dt": 1422,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 1651,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:7",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 7,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 15,
+"cls": "BWZ",
+"cost": 625.0,
+"composition": {
+"ZebraSpaced1": 5
+},
+"sends": 5,
+"sender_cash": 564.3,
+"sender_income": 545.7,
+"lives_before": 32,
+"lives_lost": 0,
+"died": false,
+"def_cash": 573.3,
+"def_income": 357.9,
+"sellable": 4800.0,
+"towers": 2,
+"first": "upgrade",
+"delay": 772,
+"window": 2449,
+"spend": 1350.0,
+"spend_frac": 0.251242,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+229,
+959
+],
+"new_tiers": [
+0
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 32,
+"first_spawn": 16400,
+"window_end": 18849,
+"response": [
+{
+"dt": 772,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 1001,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 1960,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:8",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 8,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 16,
+"cls": "BWZ",
+"cost": 625.0,
+"composition": {
+"ZebraSpaced1": 5
+},
+"sends": 5,
+"sender_cash": 1070.7,
+"sender_income": 570.7,
+"lives_before": 32,
+"lives_lost": 7,
+"died": false,
+"def_cash": 1029.1,
+"def_income": 357.9,
+"sellable": 5680.0,
+"towers": 2,
+"first": "upgrade",
+"delay": 122,
+"window": 2449,
+"spend": 1350.0,
+"spend_frac": 0.201219,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+229,
+959
+],
+"new_tiers": [
+0
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 25,
+"first_spawn": 17050,
+"window_end": 19499,
+"response": [
+{
+"dt": 122,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 351,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 1310,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:9",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 9,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 17,
+"cls": "BWZ",
+"cost": 1350.0,
+"composition": {
+"BlackGroup1": 9
+},
+"sends": 9,
+"sender_cash": 1747.8,
+"sender_income": 615.7,
+"lives_before": 32,
+"lives_lost": 11,
+"died": false,
+"def_cash": 2372.8,
+"def_income": 357.9,
+"sellable": 5680.0,
+"towers": 2,
+"first": "new_tower",
+"delay": 140,
+"window": 2024,
+"spend": 1150.0,
+"spend_frac": 0.142807,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+1537,
+199
+],
+"new_tiers": [
+2
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 21,
+"first_spawn": 18220,
+"window_end": 20244,
+"response": [
+{
+"dt": 140,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 1677,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 1876,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:10",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 10,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 18,
+"cls": "BWZ",
+"cost": 1150.0,
+"composition": {
+"BlackGroup1": 1,
+"WhiteGroup1": 1,
+"ZebraSpaced1": 7
+},
+"sends": 9,
+"sender_cash": 1701.2,
+"sender_income": 669.7,
+"lives_before": 32,
+"lives_lost": 11,
+"died": false,
+"def_cash": 1730.7,
+"def_income": 357.9,
+"sellable": 6000.0,
+"towers": 3,
+"first": "upgrade",
+"delay": 1372,
+"window": 2758,
+"spend": 2150.0,
+"spend_frac": 0.278112,
+"sold": false,
+"tboost": true,
+"ability": false,
+"spikes": false,
+"used": [
+"boost",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+199,
+204
+],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 21,
+"first_spawn": 18525,
+"window_end": 21283,
+"response": [
+{
+"dt": 1372,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 1571,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 1775,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Triple Barrel"
+},
+{
+"dt": 2537,
+"family": "boost",
+"type": "ActivatePower",
+"power": "TowerPower_Boost"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:11",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 11,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 18,
+"cls": "Blimp",
+"cost": 1500.0,
+"composition": {
+"MOABSpaced1": 1
+},
+"sends": 1,
+"sender_cash": 2448.6,
+"sender_income": 357.9,
+"lives_before": 150,
+"lives_lost": 0,
+"died": false,
+"def_cash": 951.2,
+"def_income": 699.7,
+"sellable": 0.0,
+"towers": 2,
+"first": "boost",
+"delay": 786,
+"window": 2398,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": true,
+"ability": false,
+"spikes": true,
+"used": [
+"boost",
+"spikes"
+],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 150,
+"first_spawn": 18872,
+"window_end": 21270,
+"response": [
+{
+"dt": 786,
+"family": "boost",
+"type": "ActivatePower",
+"power": "TowerPower_Boost"
+},
+{
+"dt": 1235,
+"family": "spikes",
+"type": "ActivatePower",
+"power": "TrackPower_RedHotSpikes"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T021257Z:12",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 12,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 18,
+"cls": "Rainbow",
+"cost": 750.0,
+"composition": {
+"RainbowSpaced1": 5
+},
+"sends": 5,
+"sender_cash": 1966.6,
+"sender_income": 715.7,
+"lives_before": 30,
+"lives_lost": 9,
+"died": false,
+"def_cash": 2096.4,
+"def_income": 333.9,
+"sellable": 6000.0,
+"towers": 3,
+"first": "upgrade",
+"delay": 413,
+"window": 2404,
+"spend": 4200.0,
+"spend_frac": 0.518749,
+"sold": false,
+"tboost": true,
+"ability": false,
+"spikes": false,
+"used": [
+"boost",
+"upgrade"
+],
+"boosted": false,
+"bursts": 5,
+"burst_gaps": [
+199,
+204,
+1027,
+211
+],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 21,
+"first_spawn": 19484,
+"window_end": 21888,
+"response": [
+{
+"dt": 413,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Suckier"
+},
+{
+"dt": 612,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Long Range Suck"
+},
+{
+"dt": 816,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Triple Barrel"
+},
+{
+"dt": 1578,
+"family": "boost",
+"type": "ActivatePower",
+"power": "TowerPower_Boost"
+},
+{
+"dt": 1843,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Faster Shred"
+},
+{
+"dt": 2054,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "Bloonchipper",
+"upgrade": "Triple Barrel"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:13",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 13,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 20,
+"cls": "Blimp",
+"cost": 5000.0,
+"composition": {
+"BFBSpaced1": 2
+},
+"sends": 2,
+"sender_cash": 5282.8,
+"sender_income": 763.7,
+"lives_before": 21,
+"lives_lost": 0,
+"died": false,
+"def_cash": 753.9,
+"def_income": 337.5,
+"sellable": 6000.0,
+"towers": 3,
+"first": "new_tower",
+"delay": 387,
+"window": 2760,
+"spend": 2500.0,
+"spend_frac": 0.370157,
+"sold": true,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"sell_farm",
+"upgrade"
+],
+"boosted": false,
+"bursts": 4,
+"burst_gaps": [
+1086,
+439,
+227
+],
+"new_tiers": [
+0,
+2
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 21,
+"first_spawn": 21565,
+"window_end": 24325,
+"response": [
+{
+"dt": 387,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 572,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+},
+{
+"dt": 905,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "BananaFarm"
+},
+{
+"dt": 1473,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 1912,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Lightning Bolt"
+},
+{
+"dt": 2139,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:14",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 14,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 20,
+"cls": "Rainbow",
+"cost": 1050.0,
+"composition": {
+"RainbowSpaced1": 7
+},
+"sends": 7,
+"sender_cash": 1415.9,
+"sender_income": 587.7,
+"lives_before": 21,
+"lives_lost": 0,
+"died": false,
+"def_cash": 5863.9,
+"def_income": 337.5,
+"sellable": 2400.0,
+"towers": 4,
+"first": "upgrade",
+"delay": 28,
+"window": 2646,
+"spend": 2000.0,
+"spend_frac": 0.242016,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 3,
+"burst_gaps": [
+439,
+227
+],
+"new_tiers": [
+0
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 21,
+"first_spawn": 23010,
+"window_end": 25656,
+"response": [
+{
+"dt": 28,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 467,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Lightning Bolt"
+},
+{
+"dt": 694,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T021257Z:15",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 15,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 20,
+"cls": "Blimp",
+"cost": 2500.0,
+"composition": {
+"BFBSpaced1": 1
+},
+"sends": 1,
+"sender_cash": 6121.4,
+"sender_income": 337.5,
+"lives_before": 150,
+"lives_lost": 25,
+"died": false,
+"def_cash": 1733.3,
+"def_income": 623.7,
+"sellable": 0.0,
+"towers": 2,
+"first": "upgrade",
+"delay": 1026,
+"window": 2279,
+"spend": 3000.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"upgrade"
+],
+"boosted": false,
+"bursts": 1,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 125,
+"first_spawn": 23274,
+"window_end": 25553,
+"response": [
+{
+"dt": 1026,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "NinjaMonkey",
+"upgrade": "Bloonjitsu"
+}
+],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T021257Z:16",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 16,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 21,
+"cls": "Blimp",
+"cost": 2500.0,
+"composition": {
+"BFBSpaced1": 1
+},
+"sends": 1,
+"sender_cash": 2891.4,
+"sender_income": 237.5,
+"lives_before": 125,
+"lives_lost": 125,
+"died": true,
+"def_cash": 1102.1,
+"def_income": 629.7,
+"sellable": 0.0,
+"towers": 2,
+"first": "none",
+"delay": null,
+"window": 1548,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 0,
+"first_spawn": 24541,
+"window_end": 26089,
+"response": [],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T021257Z:17",
+"match_id": "btdb_20261106_211338_frozen_river_Arena_m1",
+"idx": 17,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "frozen_river",
+"round": 21,
+"cls": "BWZ",
+"cost": 735.0,
+"composition": {
+"LeadSpaced1": 4,
+"ZebraSpaced1": 3
+},
+"sends": 7,
+"sender_cash": 588.9,
+"sender_income": 137.5,
+"lives_before": 125,
+"lives_lost": 125,
+"died": true,
+"def_cash": 1731.8,
+"def_income": 629.7,
+"sellable": 0.0,
+"towers": 2,
+"first": "none",
+"delay": null,
+"window": 1068,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": false,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 0,
+"first_spawn": 25021,
+"window_end": 26089,
+"response": [],
+"source": "live",
+"session": "arena_20261107T021257Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T030143Z:0",
+"match_id": "btdb_20261106_220220_game_Arena_m1",
+"idx": 0,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "game",
+"round": 4,
+"cls": "YP",
+"cost": 630.0,
+"composition": {
+"PinkSpaced1": 15
+},
+"sends": 15,
+"sender_cash": 756.0,
+"sender_income": 265.0,
+"lives_before": 78,
+"lives_lost": 7,
+"died": false,
+"def_cash": 1991.0,
+"def_income": 266.0,
+"sellable": 0.0,
+"towers": 1,
+"first": "upgrade",
+"delay": 94,
+"window": 3598,
+"spend": 1650.0,
+"spend_frac": 0.828729,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 1,
+"burst_gaps": [],
+"new_tiers": [
+0,
+0
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 0,
+"defender": 1,
+"lives_after": 71,
+"first_spawn": 4542,
+"window_end": 8140,
+"response": [
+{
+"dt": 94,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyAce",
+"upgrade": "Pineapple Present"
+},
+{
+"dt": 232,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyAce"
+},
+{
+"dt": 350,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "Bloonchipper"
+}
+],
+"source": "live",
+"session": "arena_20261107T030143Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T030143Z:1",
+"match_id": "btdb_20261106_220220_game_Arena_m1",
+"idx": 1,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "game",
+"round": 4,
+"cls": "RBG",
+"cost": 672.0,
+"composition": {
+"BlueGroup1": 16
+},
+"sends": 16,
+"sender_cash": 107.0,
+"sender_income": 266.0,
+"lives_before": 135,
+"lives_lost": 0,
+"died": false,
+"def_cash": 695.2,
+"def_income": 278.6,
+"sellable": 880.0,
+"towers": 1,
+"first": "new_tower",
+"delay": 1558,
+"window": 3367,
+"spend": 1900.0,
+"spend_frac": 1.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"upgrade"
+],
+"boosted": false,
+"bursts": 2,
+"burst_gaps": [
+704
+],
+"new_tiers": [
+2
+],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 135,
+"first_spawn": 4981,
+"window_end": 8348,
+"response": [
+{
+"dt": 1558,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 1622,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Intense Magic"
+},
+{
+"dt": 2262,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Lightning Bolt"
+}
+],
+"source": "live",
+"session": "arena_20261107T030143Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T030143Z:2",
+"match_id": "btdb_20261106_220220_game_Arena_m1",
+"idx": 2,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "game",
+"round": 13,
+"cls": "Rainbow",
+"cost": 1650.0,
+"composition": {
+"RainbowGroup1+R": 3
+},
+"sends": 3,
+"sender_cash": 4930.0,
+"sender_income": 293.2,
+"lives_before": 134,
+"lives_lost": 0,
+"died": false,
+"def_cash": 2804.7,
+"def_income": 315.8,
+"sellable": 7200.0,
+"towers": 2,
+"first": "upgrade",
+"delay": 173,
+"window": 1631,
+"spend": 2600.0,
+"spend_frac": 0.259878,
+"sold": false,
+"tboost": true,
+"ability": false,
+"spikes": false,
+"used": [
+"boost",
+"upgrade"
+],
+"boosted": false,
+"bursts": 1,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "none",
+"boost_lead": null,
+"sender": 1,
+"defender": 0,
+"lives_after": 134,
+"first_spawn": 14964,
+"window_end": 16595,
+"response": [
+{
+"dt": 173,
+"family": "upgrade",
+"type": "UpgradeTower",
+"tower_type": "MonkeyApprentice",
+"upgrade": "Dragon's Breath"
+},
+{
+"dt": 372,
+"family": "boost",
+"type": "ActivatePower",
+"power": "TowerPower_Boost"
+}
+],
+"source": "live",
+"session": "arena_20261107T030143Z",
+"attacker": "us"
+},
+{
+"key": "live:arena_20261107T030143Z:3",
+"match_id": "btdb_20261106_220220_game_Arena_m1",
+"idx": 3,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "game",
+"round": 14,
+"cls": "Lead",
+"cost": 360.0,
+"composition": {
+"LeadSpaced1": 3,
+"PinkGroup1": 1
+},
+"sends": 4,
+"sender_cash": 956.3,
+"sender_income": 315.8,
+"lives_before": 56,
+"lives_lost": 56,
+"died": true,
+"def_cash": 4484.4,
+"def_income": 302.2,
+"sellable": 0.0,
+"towers": 2,
+"first": "sell_farm",
+"delay": 95,
+"window": 981,
+"spend": 1350.0,
+"spend_frac": 0.301044,
+"sold": true,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [
+"new_tower",
+"sell_farm"
+],
+"boosted": true,
+"bursts": 2,
+"burst_gaps": [
+277
+],
+"new_tiers": [
+0,
+0
+],
+"power": false,
+"boost_mode": "after",
+"boost_lead": -611,
+"sender": 0,
+"defender": 1,
+"lives_after": 0,
+"first_spawn": 15614,
+"window_end": 16595,
+"response": [
+{
+"dt": 95,
+"family": "sell_farm",
+"type": "SellTower",
+"tower_type": "Bloonchipper"
+},
+{
+"dt": 200,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyApprentice"
+},
+{
+"dt": 477,
+"family": "new_tower",
+"type": "PlaceTower",
+"tower_type": "MonkeyAce"
+}
+],
+"source": "live",
+"session": "arena_20261107T030143Z",
+"attacker": "him"
+},
+{
+"key": "live:arena_20261107T030143Z:4",
+"match_id": "btdb_20261106_220220_game_Arena_m1",
+"idx": 4,
+"group": "Arena/FreePowerups_BoostsOnly",
+"ruleset": "FreePowerups_BoostsOnly",
+"room": "other",
+"map": "game",
+"round": 14,
+"cls": "Lead",
+"cost": 360.0,
+"composition": {
+"LeadSpaced1": 4
+},
+"sends": 4,
+"sender_cash": 1886.5,
+"sender_income": 330.2,
+"lives_before": 29,
+"lives_lost": 29,
+"died": true,
+"def_cash": 4818.8,
+"def_income": 302.2,
+"sellable": 0.0,
+"towers": 3,
+"first": "none",
+"delay": null,
+"window": 222,
+"spend": 0.0,
+"spend_frac": 0.0,
+"sold": false,
+"tboost": false,
+"ability": false,
+"spikes": false,
+"used": [],
+"boosted": true,
+"bursts": 0,
+"burst_gaps": [],
+"new_tiers": [],
+"power": false,
+"boost_mode": "after",
+"boost_lead": 148,
+"sender": 0,
+"defender": 1,
+"lives_after": 0,
+"first_spawn": 16373,
+"window_end": 16595,
+"response": [],
+"source": "live",
+"session": "arena_20261107T030143Z",
+"attacker": "him"
+}
+]
+}
