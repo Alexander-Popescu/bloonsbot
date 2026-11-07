@@ -1876,7 +1876,7 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
     deadline (``should_stop``) before the no-purchase column leaves no base past the break: no choice unless one
     held."""
     from bloonsim.analysis._core import get_gd
-    from bloonsim.decision.search import DEATH_PENALTY, UNRESOLVED_PENALTY, FixReport
+    from bloonsim.search.moves import DEATH_PENALTY, UNRESOLVED_PENALTY, FixReport
 
     gd = get_gd(gd)
     worst = [v for v in report.failing if v.verdict != "error"][: max(1, threats)]
@@ -2257,7 +2257,7 @@ def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float
     import math
 
     from bloonsim.decision.reactions import placement_candidates, sell_values
-    from bloonsim.decision.search import DefenceCandidate
+    from bloonsim.search.moves import DefenceCandidate
     from bloonsim.engine.abilities import ability_ready
     from bloonsim.engine.placement import can_place
     from bloonsim.match.actions import PlaceTower, SellTower

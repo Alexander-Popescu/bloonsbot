@@ -117,7 +117,7 @@ def test_families_equal_from_state_and_observation(gd, positions):
 def _fix_rows(recs, plan_keys):
     """(label, cost, held all, lost) per candidate over ``plan_keys`` from FixSpec records (fix_with_reactions'
     loss: lives + the death / unresolved penalties)."""
-    from bloonsim.decision.search import DEATH_PENALTY, UNRESOLVED_PENALTY
+    from bloonsim.search.moves import DEATH_PENALTY, UNRESOLVED_PENALTY
 
     by: dict[str, list] = {}
     for r in recs:

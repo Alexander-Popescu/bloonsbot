@@ -123,7 +123,7 @@ def test_reaction_catalogue_offers_no_refused_upgrade(gd):
     """Our Heli 0/3 with the cash for 0/4: neither the ``buy:`` reaction of a 0/4 candidate nor ``sell_buy``'s
     cheapest-first loop steps into 0/4; the native tiers (the Heli's 1/3, the second Heli's 0/3, the Dart's) stay."""
     from bloonsim.decision.reactions import ReactionConfig, reaction_catalogue, sell_buy_actions
-    from bloonsim.decision.search import DefenceCandidate
+    from bloonsim.search.moves import DefenceCandidate
     from bloonsim.match.actions import UpgradeTower
 
     ms = _board(gd, mine=(("HeliPilot", (1, 1, 1)), ("HeliPilot", (1, 1)), ("DartMonkey", ()),

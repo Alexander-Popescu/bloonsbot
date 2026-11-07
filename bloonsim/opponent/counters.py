@@ -309,7 +309,7 @@ def fix_candidates(ms: "MatchState", side: int, gd: "GameData", *, max_n: int = 
     """The fix candidates of a position (module docstring "Fixes"): ``DefenceCandidate``s with portable labels,
     cut to ``max_n`` by (cost, label). Pure on the state (no belief, no player)."""
     from bloonsim.decision.reactions import upgrades_native
-    from bloonsim.decision.search import DefenceCandidate
+    from bloonsim.search.moves import DefenceCandidate
 
     side = int(side)
     out: list[DefenceCandidate] = []
@@ -553,7 +553,7 @@ def seed_fixes(table: CounterTable, family: str, rnd: int, plans: Sequence[Any],
     order, deduplicated, resolved on ``state`` for side ``me``, priced by :func:`fix_price`, at most ``cap``) ahead
     of ``base`` (the player's defence candidates), deduplicated by actions, cut to ``max_n``. Seeded labels are
     ``counter:<label>``. No row for any plan family: ``base`` unchanged."""
-    from bloonsim.decision.search import DefenceCandidate
+    from bloonsim.search.moves import DefenceCandidate
 
     seeds: list[Any] = []
     seen_lb: set[str] = set()
