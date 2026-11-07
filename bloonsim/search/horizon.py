@@ -3,7 +3,7 @@
     H = min(t + horizon_max, max(t + 2 x payout, t + horizon_ticks, T_clear, T_blimp))
 
 * ``horizon_ticks`` (593): the pro p50 gap between a pro's consecutive decision episodes, ``payout_ticks`` (360):
-  the income period, ``horizon_max_ticks`` (4800); all read from ``bloonsim/decision/plan_timing.json`` (its
+  the income period, ``horizon_max_ticks`` (4800); all read from ``bloonsim/search/plan_timing.json`` (its
   ``note`` cites the sources). A behaviour's ``plan.<key>`` overrides the file.
 * ``T_blimp`` applies when a MOAB-class bloon is alive on either field, queued in either side's send queue, still
   to spawn from a natural wave, or in flight on the network (a ``sent_wave``): the last spawn + the slowest crossing
@@ -21,8 +21,8 @@ import math
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-#: plan_timing.json (schema ``plan_timing/1``)
-TIMING_FILE = Path(__file__).resolve().parents[1] / "decision" / "plan_timing.json"
+#: plan_timing.json (schema ``plan_timing/1``; in ``decision/`` until 2026-11-07)
+TIMING_FILE = Path(__file__).resolve().with_name("plan_timing.json")
 _TIMING: dict[str, Any] | None = None
 
 #: the keys a behaviour may override (``plan.<key>``)

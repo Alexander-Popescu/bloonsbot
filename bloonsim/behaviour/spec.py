@@ -2,7 +2,7 @@
 object per match (branch ``act-behaviour``; action space scoping §1.3, §2.1, §2.3, §2.4 (doc removed 2026-11-06);
 DESIGN.md "Behaviour").
 
-    b = load_behaviour("default")            # decision/behaviours/default.json (+ default.npz weights when present)
+    b = load_behaviour("default")            # behaviour/behaviours/default.json (+ default.npz weights when present)
     b.params["plan_prior.speed_w"]           # every block of the file flattened to dotted keys -> scalar
     b.fns.get("plan_prior")                  # a ScoreFn (numpy float32) when the weights file has one, else absent:
                                              # LinearScoreFn (<hook>.w/.b), nets.MLPScoreFn / nets.NetBundle
@@ -78,8 +78,9 @@ from typing import TYPE_CHECKING, Any, Mapping, Protocol, Sequence
 import numpy as np
 
 if TYPE_CHECKING:
-    from bloonsim.decision.config import SearchConfig
+    from bloonsim.behaviour.config import SearchConfig
 
+#: the behaviour files (``behaviour/behaviours``; in ``decision/behaviours`` until 2026-11-07)
 BEHAVIOURS_DIR = Path(__file__).with_name("behaviours")
 #: the stored lines (``loadout/plans``, ``loadout.lines.PLANS_DIR``; in ``decision/plans`` until 2026-11-07)
 PLANS_DIR = Path(__file__).parent.parent / "loadout" / "plans"
@@ -143,8 +144,8 @@ def _fns_from_npz(path: Any) -> tuple[dict[str, Any], bytes]:
     """The score functions of a weights file (a path or a binary file object) and the bytes hashed for them (every
     array sorted by name: name + float32 data, a ``<hook>/__spec__`` array as its uint8 bytes). Legacy ``<hook>.w`` /
     ``<hook>.b`` keys build a :class:`LinearScoreFn`; ``<hook>/<net>/l<i>.w|b`` + ``<hook>/__spec__`` build an
-    ``nets.MLPScoreFn`` (kind ``score``) or an ``nets.NetBundle`` (any other kind; ``decision/nets.py``)."""
-    from bloonsim.decision.nets import net_fns_from_arrays, weights_digest
+    ``nets.MLPScoreFn`` (kind ``score``) or an ``nets.NetBundle`` (any other kind; ``behaviour/nets.py``)."""
+    from bloonsim.behaviour.nets import net_fns_from_arrays, weights_digest
 
     source = Path(path).name if isinstance(path, (str, Path)) else str(getattr(path, "name", "<weights>"))
     with np.load(path, allow_pickle=False) as z:
@@ -152,7 +153,7 @@ def _fns_from_npz(path: Any) -> tuple[dict[str, Any], bytes]:
     digest = weights_digest(arrays)
     out: dict[str, Any] = dict(net_fns_from_arrays(arrays, HOOKS, source=source))
     if "optype" in out:  # [train-optype-hooks] the classify bundle as the posterior's ClassifyFn (plan §4.5)
-        from bloonsim.decision.optype import ClassifyFn
+        from bloonsim.behaviour.optype import ClassifyFn
 
         out["optype"] = ClassifyFn.from_bundle(out["optype"])
     for name, arr in arrays.items():
@@ -178,7 +179,7 @@ class PlanPrior:
     two priors with different weights apart in the lattice memo). ``score(pairs, boost)`` is what
     ``rushes.Lattice`` writes into ``RushPlan.prior``; ``order_plans`` sorts by it under the coverage floor.
 
-    The learned fork order (``train-prior``, ``decision/forkprior.py``, prior notes (doc removed 2026-11-06)): ``mode``
+    The learned fork order (``train-prior``, ``behaviour/forkprior.py``, prior notes (doc removed 2026-11-06)): ``mode``
     ``"formula"`` (main's order: the fields below are at their defaults), ``"learned"`` (``Lattice.plans`` reorders
     the cut list by ``net`` over ``plan_features || ctx`` below the ``floor``) or ``"shadow"`` (the order kept, the
     learned score logged in ``RushPlan.prior``). ``net`` is the learned score function (``fns["plan_prior"]``, an
@@ -396,7 +397,7 @@ def data_get(data: Mapping[str, Any], key: str) -> Any:
 
 
 def _validate(name: str, data: Mapping[str, Any], params: Mapping[str, Any]) -> None:
-    from bloonsim.decision.config import leak_tolerance as parse
+    from bloonsim.behaviour.config import leak_tolerance as parse
 
     v = data.get("version")
     if not isinstance(v, int):
@@ -441,7 +442,7 @@ _LOADED: dict[str, Behaviour] = {}
 
 
 def resolve_path(name: str | Path) -> Path:
-    """``"default"`` -> ``decision/behaviours/default.json``; a path (with a separator or ``.json``) as given."""
+    """``"default"`` -> ``behaviour/behaviours/default.json``; a path (with a separator or ``.json``) as given."""
     s = str(name)
     if s.endswith(".json") or "/" in s or "\\" in s:
         return Path(s)
@@ -493,7 +494,7 @@ def behaviour_source(source: Any = None) -> Behaviour:
 def behaviour_for(scfg: "SearchConfig") -> Behaviour:
     """The behaviour a ``SearchConfig`` names (``scfg.behaviour``) with its alias overrides (every alias field that
     differs from the dataclass default) and its ``b:`` overrides (``scfg.behaviour_overrides``) applied."""
-    from bloonsim.decision.config import SearchConfig
+    from bloonsim.behaviour.config import SearchConfig
 
     b = load_behaviour(getattr(scfg, "behaviour", "default") or "default")
     default = SearchConfig()
@@ -537,7 +538,7 @@ class CheapPrior:
                                         float(b.get("plan_prior.boost_mult", 1.15)),
                                         fn_hash=getattr(fn, "model_hash", "") if fn is not None else "", fn=fn)
         else:
-            from bloonsim.decision.forkprior import MODES, N_FEATURES, floor_slots
+            from bloonsim.behaviour.forkprior import MODES, N_FEATURES, floor_slots
 
             if mode not in MODES:
                 raise ValueError(f"behaviour {b.name!r}: plan_prior.mode {mode!r} (one of {MODES})")
@@ -660,7 +661,7 @@ class CheapPrior:
             return pol
         fn = self.b.fns.get("hold_value")
         if fn is None:
-            from bloonsim.decision.options import PriorityPolicy
+            from bloonsim.behaviour.options import PriorityPolicy
 
             pol = PriorityPolicy()
         elif getattr(fn, "kind", None) == "margin_v1":
@@ -691,12 +692,12 @@ class CheapPrior:
         ops = str(self.b.get("line_proposal.ops", ""))
         return tuple(o.strip() for o in ops.split(",") if o.strip())
 
-    # ---- optype (train-optype-hooks; plan §3.5, decision/optype_hooks.py) ----
+    # ---- optype (train-optype-hooks; plan §3.5, behaviour/optype_hooks.py) ----
     def optype(self, map_name: str | None = None) -> Any:
         """The opponent-type posterior of this behaviour (None when ``optype.enabled`` is off)."""
         if not bool(self.b.get("optype.enabled", False)):
             return None
-        from bloonsim.decision.optype import TypePosterior, optype_fn_of
+        from bloonsim.behaviour.optype import TypePosterior, optype_fn_of
 
         return TypePosterior(optype_fn_of(self.b.fns), alpha=float(self.b.get("optype.alpha", 0.3)),
                              map_name=map_name)
@@ -714,7 +715,7 @@ class CheapPrior:
         None (the untyped estimate)."""
         if posterior is None or not self.optype_on("bounds"):
             return None
-        from bloonsim.decision.optype_hooks import view_of
+        from bloonsim.behaviour.optype_hooks import view_of
 
         return view_of(posterior, self.optype_floor())
 
@@ -724,8 +725,8 @@ class CheapPrior:
         behaviour's ``plan_prior``), so the cut list is the untyped one."""
         if posterior is None or not self.optype_on("order"):
             return None
-        from bloonsim.decision.forkprior import floor_slots
-        from bloonsim.decision.optype_hooks import TypedOrder, tables_sha, typed_ctx
+        from bloonsim.behaviour.forkprior import floor_slots
+        from bloonsim.behaviour.optype_hooks import TypedOrder, tables_sha, typed_ctx
 
         floor = str(self.b.get("optype.order_floor", "tags"))
         floor_slots((), floor)  # validates the spelling
@@ -738,7 +739,7 @@ class CheapPrior:
         """``optype.compute`` as a table (``optype_hooks.compute_table``; {} when off)."""
         if not bool(self.b.get("optype.enabled", False)):
             return {}
-        from bloonsim.decision.optype_hooks import compute_table
+        from bloonsim.behaviour.optype_hooks import compute_table
 
         return compute_table(self.b.get("optype.compute"), self.b.block("optype.compute"))
 

@@ -977,10 +977,10 @@ class ScriptedPlayer:
         cap = self._queue_capacity(obs)
         if cap <= 0:
             return
-        # the ranking (decision/behaviour.py ``rank_eco_options``, the ``eco_choice`` hook): the policy's filter and
+        # the ranking (behaviour/spec.py ``rank_eco_options``, the ``eco_choice`` hook): the policy's filter and
         # order; a decision player's behaviour (``self.behaviour``) may override the choice / ratio / per-decision
         # limit, a plain scripted player has none and ranks exactly by its policy
-        from bloonsim.decision.behaviour import eco_sends_limit, rank_eco_options
+        from bloonsim.behaviour.spec import eco_sends_limit, rank_eco_options
 
         b = getattr(self, "behaviour", None)
         options = rank_eco_options(obs, pol, self.knowledge, behaviour=b)
@@ -1126,7 +1126,7 @@ class ScriptedPlayer:
         """The spot of a place step: the legal candidates in order (the step's explicit position, a sided one only on
         its side and until refused, :meth:`_sided_position`; else its book
         spot: ``maps_ai/book.json``, or ``book_sim.json`` when the decision player's behaviour says
-        ``spot_rank.book = "simscore"``) go through the ``spot_rank`` hook (decision/behaviour.py; the default takes
+        ``spot_rank.book = "simscore"``) go through the ``spot_rank`` hook (behaviour/spec.py; the default takes
         the first, i.e. the rule of main); none legal: the ``SpotPlanner``'s coverage choice, then a finer grid."""
         planner = self.planner
         black = self._blacklist.get(s.tower, [])

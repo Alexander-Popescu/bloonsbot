@@ -445,7 +445,7 @@ class ReactionConfig:
     #: before ``reserve_round`` the last ``reserve_uses`` uses of every power are offered only against a lethal plan
     reserve_round: int = 0
     reserve_uses: int = 0
-    # ---- preference prices (the ``reaction_price`` / ``power_value`` hooks of decision/behaviour.py; the defaults
+    # ---- preference prices (the ``reaction_price`` / ``power_value`` hooks of behaviour/spec.py; the defaults
     # are the literals of main, a behaviour's come through :func:`power_policy` -> :meth:`from_script`) ----
     price_power: float = 10.0  # a power reaction: price_power + its rank + power_scarcity
     price_power_ranks: tuple[float, float, float] = (0.0, 1.0, 2.0)  # Tower Boost, Red Hot Spikes, other
@@ -497,9 +497,9 @@ def power_policy(source: Any = None) -> dict[str, Any]:
     """The ReactionConfig fields of a behaviour's ``power_policy`` block (our policy, opponent-independent; missing
     keys keep the dataclass defaults), its ``reaction_price`` block (the preference prices and target modes:
     ``CheapPrior.reaction_config_fields``) and the eco-send ratio of the lenient cash preset (``bounds.json``, the
-    opponent model). ``source``: None = the default behaviour (``decision/behaviours/default.json``, where the
+    opponent model). ``source``: None = the default behaviour (``behaviour/behaviours/default.json``, where the
     ``bounds.json`` ``power_policy`` block moved), a ``Behaviour``, or a behaviour name / path."""
-    from bloonsim.decision.behaviour import behaviour_source
+    from bloonsim.behaviour.spec import behaviour_source
     from bloonsim.decision.bounds import load_bounds
 
     b = behaviour_source(source)
@@ -1203,7 +1203,7 @@ class ReactionPolicy:
         table = str(getattr(self.cfg, "scan_max_loss_by_round", "") or "")
         rnd = getattr(self, "round", None)
         if table and rnd is not None:
-            from bloonsim.decision.config import leak_tolerance
+            from bloonsim.behaviour.config import leak_tolerance
 
             try:
                 return float(max(0, int(leak_tolerance(table, int(rnd)))))

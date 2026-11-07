@@ -175,7 +175,7 @@ def test_ledger_belief_records_an_interval_wave_once(gd, seq, waves):
 
 @pytest.mark.parametrize("seq", [INTERVAL, KNOWN])
 def test_decision_log_recency_keeps_an_interval_wave(gd, seq):
-    from bloonsim.decision.config import preset
+    from bloonsim.behaviour.config import preset
     from bloonsim.live.declog import DecisionLogger, MemorySink
 
     lg = DecisionLogger(MemorySink(), preset("default"), gd=gd)

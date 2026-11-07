@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from bloonsim.decision.config import SearchConfig, preset
+from bloonsim.behaviour.config import SearchConfig, preset
 from bloonsim.match.config import Loadout, MatchConfig
 
 META = ("Bloonchipper", "BananaFarm", "MonkeyApprentice")

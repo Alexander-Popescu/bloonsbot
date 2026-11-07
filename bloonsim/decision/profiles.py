@@ -141,7 +141,7 @@ def build_profile(recs: Sequence[dict[str, Any]], *, rulesets: Sequence[str] = N
                   modes: Sequence[str] = NORMAL_MODES, manifest_sha256: str | None = None,
                   dataset: str | None = None, commit: str | None = None) -> dict[str, Any]:
     """The profile dict (module docstring) of ``recs`` (every record of the dataset: the filter is applied here)."""
-    from bloonsim.decision.behaviour import TOLERANCE_ZERO_FROM_ROUND
+    from bloonsim.behaviour.spec import TOLERANCE_ZERO_FROM_ROUND
     from bloonsim.trace import dataset_tables as T
 
     kept, skipped = select(recs, rulesets=rulesets, modes=modes)
@@ -274,7 +274,7 @@ class RushProfile:
         per-round ``q`` of the lives pros lost, every round of the profile, 0 from
         ``behaviour.TOLERANCE_ZERO_FROM_ROUND`` on (the behaviour validator's hard rule); a round without data keeps
         the previous round's value."""
-        from bloonsim.decision.behaviour import TOLERANCE_ZERO_FROM_ROUND
+        from bloonsim.behaviour.spec import TOLERANCE_ZERO_FROM_ROUND
 
         parts = []
         prev = 0

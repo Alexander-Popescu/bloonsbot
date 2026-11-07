@@ -33,7 +33,7 @@ cash (the kill finder's near-kill step); :meth:`RushPlan.burst` the plan's sched
 
 Ordering (the cheap prior, :func:`order_plans`): level (coarse before fine: full-cash plans first); within a level
 round-robin over threat tag sets, then over compositions; then the prior score (RBE per $ x speed x sqrt(RBE),
-boosted plans first; the ``plan_prior`` hook of :mod:`bloonsim.decision.behaviour`: ``Lattice(prior=)`` /
+boosted plans first; the ``plan_prior`` hook of :mod:`bloonsim.behaviour.spec`: ``Lattice(prior=)`` /
 ``lattice_for_state(prior=)`` take a behaviour's ``PlanPrior`` and the default is this formula), RBE, cost and key;
 ``max_plans`` truncates the ordered list. The coverage floor (level, tag sets, compositions) is not the prior's:
 a behaviour reorders inside it, the lattice stays complete up to ``max_plans``. The bound before the
@@ -59,7 +59,7 @@ from bloonsim.analysis import _core as acore
 from bloonsim.analysis._core import BLOON_BOOST, SendOrder, secs_to_ticks, ticks_to_secs
 from bloonsim.analysis.sends import Rush, SendVariant, SenderView, dominant_variants, runtime_ticks
 from bloonsim.constants import DT, SEND_QUEUE_SIZE
-from bloonsim.decision.behaviour import PlanPrior
+from bloonsim.behaviour.spec import PlanPrior
 from bloonsim.rush.burst import boost_cfg as _boost_cfg
 from bloonsim.f32 import f32
 
@@ -1146,12 +1146,12 @@ class Lattice:
         pr = self.prior
         mode = getattr(pr, "mode", "formula")
         if mode == "typed" and pr.ctx is not None and pr.net is not None and out:
-            from bloonsim.decision.optype_hooks import typed_order
+            from bloonsim.behaviour.optype_hooks import typed_order
 
             # [train-optype-hooks] the threat lattice's typed order under the floor (the cut list's set unchanged)
             out = typed_order(pr, out, int(self._args[0]))
         elif mode not in ("formula", "typed") and pr.ctx is not None and pr.net is not None and out:
-            from bloonsim.decision.forkprior import apply_prior
+            from bloonsim.behaviour.forkprior import apply_prior
 
             out = apply_prior(pr, out, self.by_key)  # [train-prior] the learned order under the floor
         if fast:

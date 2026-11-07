@@ -22,7 +22,7 @@ import time
 
 import pytest
 
-from bloonsim.decision.config import SearchConfig, leak_tolerance, preset
+from bloonsim.behaviour.config import SearchConfig, leak_tolerance, preset
 from bloonsim.match.config import Loadout, MatchConfig
 
 META = ("Bloonchipper", "BananaFarm", "MonkeyApprentice")

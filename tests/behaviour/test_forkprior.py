@@ -1,4 +1,4 @@
-"""The fork order prior (``decision/forkprior.py``).
+"""The fork order prior (``behaviour/forkprior.py``; ``decision/forkprior.py`` until 2026-11-07).
 
 Checked:
 
@@ -23,7 +23,7 @@ DEFAULT_HASH = "a4dba4d0be6a2d4275e085e050090e6123c5013e6e4d65301f9bb416c4f48c8f
 
 
 def test_default_prior_is_mains():
-    from bloonsim.decision.behaviour import PlanPrior, load_behaviour
+    from bloonsim.behaviour.spec import PlanPrior, load_behaviour
     from bloonsim.rush.lattice import DEFAULT_PRIOR
 
     d = load_behaviour("default")
@@ -40,7 +40,7 @@ def test_context_features_by_hand_on_b3_base(gd):
     from tests.fork import test_vulnfinder as tv
 
     from bloonsim.analysis._core import TOWER_BOOST
-    from bloonsim.decision import forkprior as fp
+    from bloonsim.behaviour import forkprior as fp
     from bloonsim.decision.reactions import RED_HOT_SPIKES
     from bloonsim.match import powers as mp
 
@@ -70,7 +70,7 @@ def test_context_features_by_hand_on_b3_base(gd):
 def test_learned_order_floor_and_ties():
     from types import SimpleNamespace as N
 
-    from bloonsim.decision.forkprior import floor_slots, learned_order
+    from bloonsim.behaviour.forkprior import floor_slots, learned_order
 
     a, b, c = frozenset({"camo"}), frozenset(), frozenset({"regrow"})
     plans = [N(k="p0", level=0, tags=b), N(k="p1", level=0, tags=a), N(k="p2", level=0, tags=c),

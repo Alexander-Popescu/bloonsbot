@@ -452,7 +452,7 @@ def test_opponent_scripts_live_in_players_opponents():
     """[B1 2026-11-05] The hand-built scripts are the headless OPPONENT scripts in ``bloonsim/players/opponents``
     (``players/strategies`` is gone; ``eval/opponents`` until 2026-11-07); the bot's base
     (``decision/bot_base.json``) has no build and no rush."""
-    from bloonsim.decision.config import SearchConfig
+    from bloonsim.behaviour.config import SearchConfig
     from bloonsim.loadout.lines import BOT_BASE, bot_config
     from bloonsim.players import scripted as S
 

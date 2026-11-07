@@ -70,7 +70,7 @@ NET_SYNC_TICKS = int(math.ceil(NET_TICK_INTERVAL_S / float(DT) - 1e-9))
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
-    from bloonsim.decision.config import SearchConfig
+    from bloonsim.behaviour.config import SearchConfig
     from bloonsim.match.observation import Observation
     from bloonsim.match.state import MatchState
 

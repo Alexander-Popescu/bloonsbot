@@ -107,7 +107,7 @@ def load_bounds(path: str | Path | None = None) -> dict[str, Any]:
         if k == p:
             return d
     d = json.loads(Path(p).read_text(encoding="utf-8"))
-    from bloonsim.decision.behaviour import POLICY_BLOCKS, load_behaviour
+    from bloonsim.behaviour.spec import POLICY_BLOCKS, load_behaviour
 
     if any(k not in d for k in POLICY_BLOCKS):
         blocks = load_behaviour("default").policy_blocks()
@@ -274,7 +274,7 @@ class OpponentCashModel:
         posterior or ``floor = 0`` on the measured path = today's, ``eco_rusher`` (an empty entry) = today's. When
         the maximum equals today's estimate, today's object is returned (no type tag); else the result carries
         ``type`` and ``parts`` ``type_floor``."""
-        from bloonsim.decision.optype_hooks import view_of
+        from bloonsim.behaviour.optype_hooks import view_of
 
         if base is None:
             base = self._estimate(belief, end_tick, starts, monkey_town=monkey_town)
@@ -599,7 +599,7 @@ def leak_tolerance(rnd: int, lives: int, *, table: str | None = None, path: str 
     """Lives a rush may take at round ``rnd``: ``table`` (a ``"from_round:lives,..."`` string, e.g.
     ``SearchConfig.leak_tolerance_lives``) else ``bounds.json`` ``leak_tolerance.lives``, parsed by the one parser
     ``config.leak_tolerance``; never more than ``max`` nor than ``lives - 1`` (a death is never tolerated)."""
-    from bloonsim.decision.config import leak_tolerance as parse
+    from bloonsim.behaviour.config import leak_tolerance as parse
 
     t = tolerance_table(path)
     tol = parse(table if table is not None else str(t["lives"]), int(rnd))

@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 
 import numpy as np
 
-from bloonsim.decision.options import MAX_OPTIONS, OPTION_KINDS, Option
+from bloonsim.behaviour.options import MAX_OPTIONS, OPTION_KINDS, Option
 
 if TYPE_CHECKING:
     from bloonsim.match.observation import Observation

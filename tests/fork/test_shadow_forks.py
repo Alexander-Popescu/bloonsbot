@@ -227,7 +227,7 @@ def _replay_shadowed(gd, path, workers, monkeypatch):
 
     import test_declog as td
 
-    from bloonsim.decision import config
+    from bloonsim.behaviour import config
     from bloonsim.fork import pool as forkpool
 
     note = forkpool.PoolStats.note_shadow

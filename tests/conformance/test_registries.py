@@ -349,7 +349,8 @@ def test_no_nondeterministic_imports():
     assert bad == []
     # the behaviour code (act-behaviour: the learnable parameter vector and its numpy score functions) is under the
     # rule like the rest of the decision layer, not exempt and not wall-clock allowed
-    assert "decision/behaviour.py" in scanned and "decision/behaviour.py" not in WALL_CLOCK_ALLOWED
+    # (``behaviour/spec.py``: ``decision/behaviour.py`` until 2026-11-07)
+    assert "behaviour/spec.py" in scanned and "behaviour/spec.py" not in WALL_CLOCK_ALLOWED
 
 
 def _calls_name(node: ast.AST, names: tuple[str, ...]) -> bool:
@@ -393,13 +394,14 @@ def test_the_bot_never_reads_a_hand_built_strategy():
     opponent-script loader except the listed opponent-side readers; the scripts live in ``players/opponents``
     (``eval/opponents`` until 2026-11-07); the decision player's base is ``none`` (``loadout/bot_base.json``: no
     build, no rush)."""
-    from bloonsim.decision.config import SearchConfig
+    from bloonsim.behaviour.config import SearchConfig
     from bloonsim.loadout.lines import BOT_BASE, bot_config
 
     bad = []
     for p in _py_files():
         rel = p.relative_to(PKG).as_posix()
-        if not rel.startswith(("decision/", "live/", "trace/")) or rel in OPPONENT_SCRIPT_READERS:
+        # behaviour/: the behaviour spec and config block (in decision/ until 2026-11-07)
+        if not rel.startswith(("decision/", "behaviour/", "live/", "trace/")) or rel in OPPONENT_SCRIPT_READERS:
             continue
         for node in ast.walk(ast.parse(p.read_text())):
             if isinstance(node, ast.Call):
