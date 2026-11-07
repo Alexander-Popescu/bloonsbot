@@ -6,6 +6,7 @@ the game data or recorded play; nothing else is a plan.
 | Path | What it is |
 |---|---|
 | [PLAN.md](PLAN.md) | The plan: state of the project, research findings, the three properties of "cannot lose", the target architecture, proofs, workstreams, open questions |
+| [HISTORY_2026-11-08.md](HISTORY_2026-11-08.md) | What was tried 11-06..11-08 and its measured effect; the live matches; the `rc-build` branch state and its first task; process lessons |
 | [simulator/engine_semantics.md](simulator/engine_semantics.md) | The engine spec read from the 6.24 binary, with addresses; UNKNOWN list |
 | [simulator/ARCHITECTURE.md](simulator/ARCHITECTURE.md) | `bloonsim` state, tick phases, registries, determinism rules |
 | [simulator/cpp_resync.md](simulator/cpp_resync.md) (+ `_a`, `_b`) | Rule-by-rule spec the C++ full-tick engine mirrors; precision and digest rules |
