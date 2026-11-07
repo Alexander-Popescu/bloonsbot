@@ -5,7 +5,7 @@ plan on one side and a reaction model on the other; its record is a pure functio
 executor only changes the wall time.
 
 * :mod:`~bloonsim.fork.pool`: the executors. :class:`ForkPool` (persistent spawn workers, resident beliefs and
-  forker recipes), :class:`InProcessExecutor`, :func:`executor_for` / :func:`shared_pool` /
+  forker recipes, two lanes: core jobs before lab jobs, ``reserve_core_workers``), :class:`InProcessExecutor`, :func:`executor_for` / :func:`shared_pool` /
   :func:`resolve_executor`, the job types :class:`ForkJob` / :class:`ForkBatch`, :func:`run_job`,
   :class:`PoolStats`, :class:`ForkPoolError`.
 * :mod:`~bloonsim.fork.killfinder`: :class:`KillFinder`, the forker on the opponent's field (does our rush kill him,
