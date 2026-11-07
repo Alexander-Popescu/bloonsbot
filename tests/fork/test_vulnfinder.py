@@ -1,4 +1,4 @@
-"""Vulnerability finder (fork/vulnfinder.py) and the reaction policy (decision/reactions.py), B3.
+"""Vulnerability finder (fork/vulnfinder.py) and the reaction policy (opponent/instant.py), B3.
 
 Boards: the meta strategy against itself on Park, snapshotted at round 10 (full-tick C++ engine, ~6 s), the
 defender is player 1, the attacker (the opponent whose rushes are judged) player 0. Variants of that board:
@@ -25,8 +25,8 @@ import time
 
 import pytest
 
-from bloonsim.decision.reactions import (PowerReserve, Reaction, ReactionConfig, ReactionPolicy, ReactionView,
-                                         power_allowed, reaction_catalogue, reaction_set_key)
+from bloonsim.opponent.instant import (PowerReserve, Reaction, ReactionConfig, ReactionPolicy, ReactionView,
+                                       power_allowed, reaction_catalogue, reaction_set_key)
 from bloonsim.fork.vulnfinder import VulnBudget, VulnForker, find_vulnerabilities, reaction_sets
 
 pytestmark = pytest.mark.needs_game_data

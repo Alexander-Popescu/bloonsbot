@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from bloonsim.decision.bounds import (BOUNDS_PATH, PRESETS, OpponentCashModel, leak_tolerance, live_cash, load_bounds,
+from bloonsim.opponent.cash_model import (BOUNDS_PATH, PRESETS, OpponentCashModel, leak_tolerance, live_cash, load_bounds,
                                       vuln_tolerance)
 from bloonsim.behaviour.config import preset
 
@@ -29,7 +29,7 @@ def snapshots(gd, map_name: str = "park") -> list:
 
     if map_name in _SNAPS:
         return _SNAPS[map_name]
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
     from bloonsim.loadout.lines import LinePlayer, stored_line, strategy_line
     from bloonsim.fast import Rollout
     from bloonsim.match.config import Loadout, MatchConfig
@@ -99,7 +99,7 @@ def test_presets_and_config_defaults():
     with pytest.raises(KeyError):
         OpponentCashModel.preset("nope")
     # tuning overrides in the preset name (SearchConfig.cash_bound / EvalConfig.cash_preset)
-    from bloonsim.decision.bounds import model_for
+    from bloonsim.opponent.cash_model import model_for
 
     tuned = model_for("lenient:slack_frac=0.3:reserve_cap_rounds=none:sends_seen_lower=0")
     assert tuned.slack_frac == pytest.approx(0.3) and tuned.reserve_cap_rounds is None
@@ -132,7 +132,7 @@ def test_from_priors_sets_the_parameters():
     a synthetic group with the documented shape) fill rush_income_mult (p75 of cash_before / income_before at the
     rush: what they HAD), bank_k (median payouts since the last eco send) and bank_frac (median banked share);
     nothing else is fitted (bounds.FITTED)."""
-    from bloonsim.decision.bounds import FITTED
+    from bloonsim.opponent.cash_model import FITTED
     from bloonsim.trace.dataset import default_dataset_dir
     from bloonsim.trace.dataset_tables import OpponentPriors
 
@@ -265,7 +265,7 @@ def test_loo_fit_scores_a_hand_built_fold_against_the_synthetic_priors():
     for f in res["folds"] + [{"params": res["fit"]}]:
         assert f["params"] == {"rush_income_mult": 4.6, "bank_k": 3.0, "bank_k_full": 6.0, "bank_frac": 0.7}
     assert res["spread"] == {"rush_income_mult": 0.0, "bank_k": 0.0, "bank_k_full": 0.0, "bank_frac": 0.0}
-    from bloonsim.decision.bounds import loo_verdict
+    from bloonsim.opponent.cash_model import loo_verdict
 
     assert loo_verdict(res) == ["coverage 0.667 < 0.850"]
     assert loo_verdict(res, min_coverage=0.6) == []
@@ -280,7 +280,7 @@ def test_loo_fit_end_to_end_through_the_tables():
     """The default fold: build_tables / build_priors on the other matches. Cash over income at the rushes 4.667,
     6.667, 3.0: each fold's rush_income_mult is numpy's p75 of the other two (5.75, 4.25, 6.167), so the 2000-dollar
     rush is not covered by 4.25 x 300 x 1.15 = 1466; the fold spread (6.167 - 4.25) / 5.75 = 0.333 refuses --write."""
-    from bloonsim.decision.bounds import loo_verdict
+    from bloonsim.opponent.cash_model import loo_verdict
     from bloonsim.trace.dataset_tables import loo_fit
 
     recs = [_loo_record("a", 1400.0), _loo_record("b", 2000.0), _loo_record("c", 900.0, eco_cash=1000.0)]
@@ -297,7 +297,7 @@ def test_bounds_fit_loo_cli_refuses_and_writes(tmp_path, monkeypatch, capsys):
     """``bounds fit --loo`` prints the table; ``--write`` refuses an Arena group and a fit below the thresholds
     (exit 2, bounds.json untouched) and writes a passing Assault / Boosts Only fit with the thresholds in
     fit.source."""
-    import bloonsim.decision.bounds as bd
+    import bloonsim.opponent.cash_model as bd
     from bloonsim.trace import dataset as DS
 
     def dataset(name, recs):
@@ -436,7 +436,7 @@ class _CashProbe:
         self.flat = self.lenient.with_(banking=False)
 
     def reset(self, info):
-        from bloonsim.decision.belief import OpponentBelief
+        from bloonsim.opponent.interval_belief import OpponentBelief
 
         self.inner.reset(info)
         self.b = OpponentBelief(self.gd, info.player, map_name=info.map_name, map_side=info.my_map_side)
@@ -628,7 +628,7 @@ def test_measured_cash_is_the_primary_path(gd):
         assert a.regime == "exact" and "banked" not in dict(a.parts)
     # an aged value (the memory mirror updates every 2 s): + the income of the payouts in the age, lo 0. The age of
     # an unchanged value is capped at one net-tick period (a sync re-sends the same cash); the view latency adds
-    from bloonsim.decision.belief import NET_SYNC_TICKS
+    from bloonsim.opponent.interval_belief import NET_SYNC_TICKS
 
     b = probe.b
     seen, inc = b.cash_seen, b.income().hi

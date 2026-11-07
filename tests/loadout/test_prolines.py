@@ -1,4 +1,4 @@
-"""Pro lines from purchase sequences (decision/prolines.py, brief B3 of PRO_DATA_TO_DEFAULTS_2026-10-25 section 3).
+"""Pro lines from purchase sequences (loadout/prolines.py, brief B3 of PRO_DATA_TO_DEFAULTS_2026-10-25 section 3).
 
 Synthetic ``sequences`` rows in the column shape of ``trace.dataset_tables.SEQUENCE_COLUMNS`` (never traces)."""
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from bloonsim.decision import prolines as PL
+from bloonsim.loadout import prolines as PL
 from bloonsim.loadout.lines import ensure_steps_match, load_line
 from bloonsim.players.scripted import EcoPolicy
 

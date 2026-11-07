@@ -167,7 +167,7 @@ def test_dry_run_rows_are_rejections_not_plan_errors(window):
 
 
 def test_armed_rejection_is_noted_like_the_engines_and_retried(window):
-    from bloonsim.decision.reactions import RETRY_REASONS
+    from bloonsim.opponent.instant import RETRY_REASONS
     from bloonsim.match.actions import ActivatePower, RejectReason
 
     rows, imp = window

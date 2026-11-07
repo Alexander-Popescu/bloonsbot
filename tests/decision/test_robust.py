@@ -85,7 +85,7 @@ def test_broken_plan_gets_no_offset_fork(gd):
 
 def _held_everywhere(gd):
     """16 x Pink boosted against the round-10 base board: held at offsets 0 / 6 / 18 / 36 with no reaction."""
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
+    from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy
     from bloonsim.fork.vulnfinder import opponent_plans
 
     ms = tv.board(gd, "base")
@@ -111,7 +111,7 @@ def test_unjudged_offsets_make_the_report_unresolved(gd):
 
 def test_offset_forks_wait_for_later_plans_offset_zero(gd):
     """Phase 1 gives every plan its offset-0 fork before the offsets of earlier plans spend the budget (phase 1b)."""
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
+    from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy
     from bloonsim.fork.vulnfinder import opponent_plans
 
     ms = tv.board(gd, "base")
@@ -126,7 +126,7 @@ def test_offset_forks_wait_for_later_plans_offset_zero(gd):
 
 def test_offsets_deterministic_across_workers(gd):
     from bloonsim.fork.pool import ForkPool, InProcessExecutor
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
+    from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy
     from bloonsim.fork.vulnfinder import opponent_plans
 
     ms = tv.board(gd, "base")

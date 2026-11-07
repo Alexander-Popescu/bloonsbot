@@ -26,7 +26,7 @@ _OBS: dict = {}
 @pytest.fixture(scope="module")
 def park_match(gd):
     """A Park match driven to round 3: one Dart on both boards (the reactions' placement rule)."""
-    from bloonsim.decision.reactions import placement_candidates
+    from bloonsim.maps_ai.placement import placement_candidates
     from bloonsim.match.match import Match
 
     cfg = MatchConfig(map_name="park", seed=7, core="cpp_full", loadouts=(Loadout(TOWERS), Loadout(TOWERS)))
@@ -41,7 +41,7 @@ def park_match(gd):
 
 
 def _new_tower_action(state, gd, me):
-    from bloonsim.decision.reactions import placement_candidates
+    from bloonsim.maps_ai.placement import placement_candidates
 
     c = placement_candidates(state, gd, me, ("TackTower",))
     assert c

@@ -64,7 +64,7 @@ class Watcher:
         self.jump_first = None
 
     def reset(self, info):
-        from bloonsim.decision.belief import OpponentBelief
+        from bloonsim.opponent.interval_belief import OpponentBelief
 
         self.inner.reset(info)
         self.info = info
@@ -73,13 +73,13 @@ class Watcher:
             self.jump = OpponentBelief(self.gd, info.player, map_name=info.map_name, map_side=info.my_map_side)
 
     def _new(self):
-        from bloonsim.decision.belief import OpponentBelief
+        from bloonsim.opponent.interval_belief import OpponentBelief
 
         i = self.info
         return OpponentBelief(self.gd, i.player, map_name=i.map_name, map_side=i.my_map_side)
 
     def act(self, obs):
-        from bloonsim.decision.bounds import OpponentCashModel
+        from bloonsim.opponent.cash_model import OpponentCashModel
 
         b = self.belief
         b.update(obs)
@@ -229,7 +229,7 @@ def test_feature_queue_6_regression(gd):
 @pytest.mark.needs_game_data
 def test_late_start_bounds_pure(gd):
     from bloonsim.analysis.eco import payout_ticks
-    from bloonsim.decision.belief import late_start_bounds
+    from bloonsim.opponent.interval_belief import late_start_bounds
 
     pays = payout_ticks(0.0, 0, 60 * 3600, period=float(gd.rules.give_cash_timer))
     a = late_start_bounds(gd, 4000, 8, pays, monkey_town=False, max_income=float(gd.rules.max_give_cash_amount))
@@ -248,8 +248,8 @@ def test_b3_board_belief_starts_late(gd):
     import sys
     from pathlib import Path
 
-    from bloonsim.decision.belief import OpponentBelief
-    from bloonsim.decision.bounds import OpponentCashModel
+    from bloonsim.opponent.interval_belief import OpponentBelief
+    from bloonsim.opponent.cash_model import OpponentCashModel
     from bloonsim.match.match import match_info
     from bloonsim.match.observation import build_observation
 

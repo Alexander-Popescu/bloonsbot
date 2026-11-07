@@ -52,7 +52,7 @@ def _plans(gd, ms, n=12, cash=2500.0):
 
 
 def _policy(gd, me=1):
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
+    from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy
 
     return ReactionPolicy(gd, me, ReactionConfig())
 
@@ -176,7 +176,7 @@ def test_unresolved_fork_escalates_once_within_budget(gd, pools):
         assert rb.verdict == "unresolved" and "not escalated" in rb.escalated and kb.forks == 1
         # the vulnerability finder's forks escalate the same way, with the policy as armed for the job (the first
         # run's policy memory must not leak into the re-run: regression, in-process runs used the mutated copy)
-        from bloonsim.decision.reactions import reaction_catalogue
+        from bloonsim.opponent.instant import reaction_catalogue
 
         vf = VulnForker(ms, 1, gd, attacker_cash=2500.0, tolerance=10 ** 6, executor=ex, escalate=40.0)
         pol = _policy(gd)

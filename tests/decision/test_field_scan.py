@@ -65,7 +65,7 @@ def _bases() -> dict:
 def _upgrades(ms, gd) -> list:
     """Every next-tier upgrade of our towers (the scan table's upgrade rows), cheapest first."""
     from bloonsim.analysis.eco import step_cost
-    from bloonsim.decision.search import DefenceCandidate
+    from bloonsim.search.moves import DefenceCandidate
     from bloonsim.match.actions import UpgradeTower
 
     out = []

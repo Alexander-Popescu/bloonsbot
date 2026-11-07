@@ -11,7 +11,7 @@ record and the derived inputs), then:
 
 * *rush positions*: every D5 rush event (:func:`bloonsim.trace.dataset_tables.rush_events`); the position is the
   state just before the rush's first send (the send's stamp tick ``S``: the state after every tick before ``S``, as
-  :func:`bloonsim.decision.positions.replay_to_tick` defines a position); the plan is the rush's sends as recorded
+  :func:`bloonsim.trace.position_records.replay_to_tick` defines a position); the plan is the rush's sends as recorded
   (the sender's ``SendBloons`` of the cluster at their stamps, with the receiver's queue head / end ticks) plus a
   Bloon Boost the sender fired inside it;
 * *leak positions*: every leak episode (lives drops of one field less than :data:`LEAK_GAP_TICKS` apart) that does not
@@ -75,7 +75,7 @@ input (``killfinder.defender_delay`` reads the same quantity from ``OpponentPrio
 **Files.** The test set (``tests/decision/fixtures/d9_human_positions.jsonl``): a ``header`` line (schema, builder
 version, parameters, the traces with size and sha256, the rebuild command), then one ``position`` line per position: a
 :class:`~bloonsim.live.declog.PositionRecord` (``kind = "human"``) plus its ``human`` group (event, sides, sends,
-outcome, reaction, reproducibility). ``read_positions`` of :mod:`bloonsim.decision.positions` reads the lines as
+outcome, reaction, reproducibility). ``read_positions`` of :mod:`bloonsim.trace.position_records` reads the lines as
 position records. The traces are git-ignored: the file stores positions + outcomes only; rebuilding the states needs the
 traces (``docs/ground_truth/RUNBOOK.md`` §10; :data:`DEFAULT_TRACES`).
 """
@@ -457,7 +457,7 @@ def compact_config(config: Any) -> dict[str, Any]:
     every other ``MatchConfig`` field (and every sub-field of ``unknowns`` / ``visibility``) only where it differs
     from the default (the state is rebuilt from the trace, not from this; the full form repeated per position was
     60 % of the file)."""
-    from bloonsim.decision.positions import config_dict
+    from bloonsim.trace.position_records import config_dict
 
     full = config_dict(config)
     base = config_dict(type(config)(map_name=config.map_name, loadouts=config.loadouts))
@@ -581,7 +581,7 @@ def build_trace(path: str | Path, key: str | None = None, *, rel: str | None = N
     """The positions of one trace (module docstring "Builder", "Re-sync rule"). ``replay=False``: events and outcomes
     only (no simulator run; every position's ``reproducible`` is None). ``actions``: replay these instead of the
     trace's derived inputs (a perturbed replay; the events still come from the trace)."""
-    from bloonsim.decision.positions import config_dict, position_id
+    from bloonsim.trace.position_records import config_dict, position_id
     from bloonsim.live.declog import PositionRecord
     from bloonsim.trace import dataset as DS
     from bloonsim.trace import inputs as I
@@ -745,7 +745,7 @@ def _human_units(plans: dict[str, Any]) -> Iterator[None]:
     """``forks._units`` yielding the human units for :class:`HumanKillSpec` / :class:`HumanVulnSpec` (the plan of
     each position from ``plans`` by position id) and the batch forker's own units for any other spec; restored on
     exit."""
-    from bloonsim.decision.positions import position_id
+    from bloonsim.trace.position_records import position_id
     from bloonsim.match import forks as FK
 
     kill_cls, vuln_cls = _unit_classes()
@@ -780,7 +780,7 @@ def label_positions(build: TraceBuild, specs: Sequence[Any] | None = None, *, wo
     summary per position)."""
     from bloonsim.live.declog import MemorySink
     from bloonsim.fork.pool import ForkPool, InProcessExecutor
-    from bloonsim.decision.positions import position_id
+    from bloonsim.trace.position_records import position_id
     from bloonsim.match.forks import run_forks
 
     specs = list(specs) if specs is not None else default_specs()
@@ -1041,7 +1041,7 @@ def judge(line: dict[str, Any], forks: Sequence[dict[str, Any]]) -> dict[str, An
 
 def position_id_of(line: dict[str, Any]) -> str:
     from bloonsim.live.declog import PositionRecord
-    from bloonsim.decision.positions import position_id
+    from bloonsim.trace.position_records import position_id
 
     return position_id(PositionRecord.from_dict(line))
 

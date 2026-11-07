@@ -46,7 +46,7 @@ def test_dataset_rush_definition_is_reused():
 def test_leak_tolerance_table():
     # the default table is decision/bounds.json's (dec-bound, 2026-10-19: the single source, "0:35,10:15,13:5,22:0";
     # this branch's local default before the merge was "0:25,10:10,13:4,22:0"); a config string overrides it
-    from bloonsim.decision.bounds import tolerance_table
+    from bloonsim.opponent.cash_model import tolerance_table
 
     t = SearchConfig().leak_tolerance_lives
     assert t is None and tolerance_table()["lives"] == "0:35,10:15,13:5,22:0"
@@ -78,7 +78,7 @@ class _Obs:
 
 @pytest.mark.needs_game_data
 def test_rush_detector_clusters_and_thresholds(gd):
-    from bloonsim.decision.reactions import RushDetector
+    from bloonsim.opponent.instant import RushDetector
 
     det = RushDetector(gd, min_cost=250.0, income_mult=1.0, gap_ticks=180)
     price = det._price(_Obs(0, ()), "PinkGroup1")
@@ -112,7 +112,7 @@ def test_rush_detector_clusters_and_thresholds(gd):
 
 @pytest.mark.needs_game_data
 def test_rearming_during_a_response_keeps_the_trigger_and_skips_fired_reactions(gd):
-    from bloonsim.decision.reactions import Reaction, ReactionConfig, ReactionPolicy, ReactionView
+    from bloonsim.opponent.instant import Reaction, ReactionConfig, ReactionPolicy, ReactionView
     from bloonsim.match.actions import ActivatePower, UpgradeTower
 
     boost = Reaction("Boost", "power", (ActivatePower("TowerPower_Boost"),), 10.0, power="TowerPower_Boost")

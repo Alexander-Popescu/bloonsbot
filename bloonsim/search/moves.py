@@ -15,7 +15,39 @@ import json
 import math
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import Any, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Sequence
+
+if TYPE_CHECKING:
+    from bloonsim.match.actions import Action
+
+
+# ---- defence-purchase types (``decision/search.py`` until 2026-11-07) ----
+# shared by the vulnerability finder's fix search (``vulnfinder.fix_with_reactions``), the counter table's fixes
+# (``opponent/counters.py``) and the upgrade / new-tower / targeting rows below
+
+@dataclass(frozen=True, slots=True)
+class DefenceCandidate:
+    actions: tuple["Action", ...]
+    cost: float
+    label: str
+    kind: str = "extra"  # "plan" (steps of the base build order) | "extra"
+    steps: tuple[int, ...] = ()  # base build-order step indices (kind "plan")
+
+
+@dataclass(slots=True)
+class FixReport:
+    choice: DefenceCandidate | None
+    held_all: bool
+    lives_lost: int  # of the choice, summed over the tested threats
+    baseline_lost: int
+    table: list[tuple[str, float, bool, int]] = field(default_factory=list)  # (label, cost, held_all, lost)
+    #: [E10 match 9b fix 8] label -> the earliest death tick of its forks (absent: none died); "-" = no purchase
+    deaths: dict[str, int] = field(default_factory=dict)
+
+
+#: score of an unresolved fork in the fix search (between any real leak and a death)
+UNRESOLVED_PENALTY = 1000
+DEATH_PENALTY = 10_000
 
 #: the most sales of one funding set (``econ.sell_fund`` max_sells 4)
 MAX_SALES = 4
@@ -401,11 +433,10 @@ def path_chains(state: Any, me: int, gd: Any, *, cap: float, exclude: Iterable[s
                 blocked: Any = None) -> list[Any]:
     """Every 1..``max_steps`` tier purchase of one path of each of our towers (``exclude``: the economy towers) the
     tower's legal combos allow, priced tier by tier (``analysis.eco.step_cost``), within ``cap``:
-    ``decision.search.DefenceCandidate`` rows labelled ``up:<type6>#<id>.<path>-><p1><p2>``. ``blocked(tower_id,
+    :class:`DefenceCandidate` rows labelled ``up:<type6>#<id>.<path>-><p1><p2>``. ``blocked(tower_id,
     path)``: refusals (skipped)."""
     from bloonsim.analysis.eco import step_cost
     from bloonsim.opponent.instant import upgrades_native
-    from bloonsim.decision.search import DefenceCandidate
     from bloonsim.match.actions import UpgradeTower
 
     econ = set(exclude)
@@ -448,10 +479,9 @@ def new_tower_chains(state: Any, me: int, gd: Any, *, cap: float, loadout: Itera
     ``new:<type>-><p1><p2>`` rows, deepest first, at most ``max_n``. The tiers name the placed tower by the clone's
     id."""
     from bloonsim.maps_ai.placement import placement_candidates
-    from bloonsim.decision.search import DefenceCandidate
     from bloonsim.fork.vulnfinder import _probe_cycle
 
-    pm = float(gd.rules.price_modifier)
+    pm =float(gd.rules.price_modifier)
     ex = set(exclude)
     rows: list[tuple[int, float, Any]] = []
     for typ in loadout:
@@ -489,7 +519,6 @@ def targeting_candidates(state: Any, me: int, gd: Any, *, exclude: Iterable[str]
     """Zero-cost ``SetTargeting(tower, mode)`` candidates for each allowed mode other than the current one
     (``targeting.tower_options``) of our ``max_towers`` popping towers with the most spent (base price + bought
     tiers; ``exclude``: the economy towers). Labelled ``tgt:<type6>#<id>-><mode>``."""
-    from bloonsim.decision.search import DefenceCandidate
     from bloonsim.loadout.targeting import NO_TARGET_TYPES, tower_options
     from bloonsim.match.actions import SetTargeting
 

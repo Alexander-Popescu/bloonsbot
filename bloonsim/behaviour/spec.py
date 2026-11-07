@@ -763,7 +763,7 @@ class NetPolicy:
     name = "net"
 
     def __init__(self, bundle: Any, *, s2: bool = False) -> None:
-        from bloonsim.decision.features import F, F2, FEATURES_VERSION, FEATURES_VERSION_S2, G, OPTION_FEATURES_VERSION
+        from bloonsim.fork.features import F, F2, FEATURES_VERSION, FEATURES_VERSION_S2, G, OPTION_FEATURES_VERSION
 
         sv, f = (FEATURES_VERSION_S2, F2) if s2 else (FEATURES_VERSION, F)
         want = f"{sv}/{OPTION_FEATURES_VERSION}"

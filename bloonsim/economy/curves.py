@@ -1,7 +1,7 @@
 """The pro income curve: the eco floor's income target (behaviour key ``eco.target``;
 ``docs/decision/ECO_INCOME_TARGET_2026-11-01.md`` §2-§4).
 
-Table (``bloonsim/economy/income_curve.json``, written by ``python -m bloonsim.decision.prolines income_curve``)::
+Table (``bloonsim/economy/income_curve.json``, written by ``python -m bloonsim.loadout.prolines income_curve``)::
 
     {"version": 1,
      "meta": {"dataset": {"dir", "manifest_sha256"}, "matches", "slots", "min_slots", "flat_from_round",

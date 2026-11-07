@@ -531,7 +531,7 @@ def _invested(gd: Any, t: Any) -> float:
 def board_of(ms: Any, gd: Any, side: int) -> tuple[list[str], str | None]:
     """(the non-eco towers ``Type:a-b`` dearest first, the family of the dearest: its type name)."""
     from bloonsim.data.upgrades import tiers_of
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
 
     rows = []
     for t in ms.sides[int(side)].towers.values():
@@ -547,7 +547,7 @@ def response_kinds(acts: Sequence[Any], d: int, t0: int, t1: int, ord_info: dict
         -> tuple[dict[str, int], list[str]]:
     """The defender's recorded actions in [t0, t1] as response kinds (counts) and a short list. ``ord_info``: his
     placement ordinal -> (tower type, placement tick)."""
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.trace.inputs import ref_ordinal
 
     def info(tid: Any) -> tuple[str | None, int | None]:

@@ -81,7 +81,7 @@ Section 3.2, as implemented:
 * ``base`` = the ``meta`` line's base (reactions, boosts, no scheduled rushes) with ``towers`` = the loadout key's
   towers, validated through ``line_from_dict`` -> ``to_config``.
 
-Builder: ``python -m bloonsim.decision.prolines build [--dataset DIR | --table FILE] [--group G] [--out DIR]
+Builder: ``python -m bloonsim.loadout.prolines build [--dataset DIR | --table FILE] [--group G] [--out DIR]
 [--maps ...] [--report] [--k N --k0 N --max-edit N] [--min-rounds 10] [--opening-k 6]
 [--opening-min-cash | --no-opening-min-cash] [--boss-rooms WORDS | --keep-boss-rooms]`` (with ``--table``, the rooms come from the rows, or from ``--dataset`` when it is given too).
 
@@ -97,7 +97,7 @@ sell / target step at its recorded round, never urgent, ``min_cash`` = the recor
 :data:`MIN_CASH_CAP` x its price, the recorded spot and side, the recorded targeting mode; the steps inside the
 opponent's rush windows dropped as reactions (``meta.pro.reactive_steps``); the one-row eco windows; one scheduled
 rush per rush event of the slot. Rush events made of eco sends only are not rushes (:data:`ECO_RUSHES`). Builder:
-``python -m bloonsim.decision.prolines full --match <id> --slot <k> [--out DIR] [--dataset DIR] [--dry]`` or
+``python -m bloonsim.loadout.prolines full --match <id> --slot <k> [--out DIR] [--dataset DIR] [--dry]`` or
 ``full --all`` -> ``loadout/plans/pro_full/<match>_<slot>.json``; ``prolines evaluate`` is not run on them (they are
 opponents, not candidates).
 """
@@ -1185,7 +1185,7 @@ def _main_income_curve(a: argparse.Namespace) -> int:
 
 
 def _main(argv: Sequence[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m bloonsim.decision.prolines")
+    ap = argparse.ArgumentParser(prog="python -m bloonsim.loadout.prolines")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="cluster the sequences and write plans/pro/<map>/<key>.json")
     b.add_argument("--dataset", default=None, help="dataset directory (reads pro_tables.json)")

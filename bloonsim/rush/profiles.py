@@ -1,9 +1,9 @@
 """The pro rush profile (ROADMAP B9 forward plan (a) / (b); ``docs/data/PRO_DATA_TO_DEFAULTS.md`` §3b):
 per round, what pros actually send and lose, from the real-match dataset's rush events.
 
-    python3 -I "<repo>/tools/venv_run.py" "<repo>" -m bloonsim.decision.profiles build [--dataset DIR] [--out FILE]
+    python3 -I "<repo>/tools/venv_run.py" "<repo>" -m bloonsim.rush.profiles build [--dataset DIR] [--out FILE]
         [--rulesets Default,...] [--modes Arena]
-    python3 -I "<repo>/tools/venv_run.py" "<repo>" -m bloonsim.decision.profiles show [--file FILE]
+    python3 -I "<repo>/tools/venv_run.py" "<repo>" -m bloonsim.rush.profiles show [--file FILE]
 
 **Records** (:func:`select`): the records of ``matches.jsonl`` that are pro data and played under normal rules (owner
 decision 2026-11-01, ROADMAP decisions log "All top arenas, normal rules"):

@@ -191,7 +191,7 @@ def _fake_gd():
 
 
 def test_report_on_a_planted_log_set(tmp_path):
-    from bloonsim.decision.humanreact import load_model
+    from bloonsim.opponent.humanreact import load_model
 
     T = _tool()
     sid = _plant(tmp_path / "logs")

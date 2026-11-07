@@ -63,9 +63,9 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 from bloonsim.fork.killfinder import CHECK_TICKS, KillFinder
-from bloonsim.decision.reactions import (Reaction, ReactionPolicy, ReactionView, Trigger, make_trigger, plan_classes,
-                                         reaction_catalogue, reaction_catalogue_cached, reaction_set_key,
-                                         rush_classes, send_rbe)
+from bloonsim.opponent.instant import (Reaction, ReactionPolicy, ReactionView, Trigger, make_trigger, plan_classes,
+                                       reaction_catalogue, reaction_catalogue_cached, reaction_set_key,
+                                       rush_classes, send_rbe)
 from bloonsim.rush.lattice import RushPlan
 
 if TYPE_CHECKING:
@@ -81,7 +81,7 @@ UNBOUNDED_LIVES = 1_000_000
 def field_rbe(ms: Any, side: int, gd: Any) -> float:
     """The RBE alive on, queued for, still to spawn on (natural waves) and in flight toward ``side``'s field
     (``features.bloon_rbe`` per bloon name; a send in flight at its set's RBE)."""
-    from bloonsim.decision.features import bloon_rbe
+    from bloonsim.fork.features import bloon_rbe
 
     sd = ms.sides[int(side)]
     bl = sd.bloons
@@ -882,7 +882,7 @@ class VulnForker(KillFinder):
                 elif e.kind is EventKind.COLLECTED:
                     col += float(e.data.get("amount", 0.0))
             bank = sum(float(t.bank.balance) for t in side.towers.values() if getattr(t, "bank", None) is not None)
-            from bloonsim.decision.reactions import sell_values
+            from bloonsim.economy.sells import sell_values
 
             # the eco towers' sell-back (the kill finder's / sell_to_defend's rule: engine.towers.sell_value)
             sell = sum(v for _, v in sell_values(ms, self.gd, d))
@@ -1876,7 +1876,7 @@ def fix_with_reactions(state: "MatchState", me: int, report: VulnReport, policy:
     deadline (``should_stop``) before the no-purchase column leaves no base past the break: no choice unless one
     held."""
     from bloonsim.analysis._core import get_gd
-    from bloonsim.decision.search import DEATH_PENALTY, UNRESOLVED_PENALTY, FixReport
+    from bloonsim.search.moves import DEATH_PENALTY, UNRESOLVED_PENALTY, FixReport
 
     gd = get_gd(gd)
     worst = [v for v in report.failing if v.verdict != "error"][: max(1, threats)]
@@ -2013,7 +2013,7 @@ def power_avail_from_belief(belief: Any, tick: int, mode: str = "earliest", *, v
 def family_shares(round_: int, profile: Any = None, min_rushes: int = 20) -> dict[str, float]:
     """The pro rush profile's family shares (%) of ``round_`` (pooled with its neighbours to ``min_rushes``,
     :meth:`.profiles.RushProfile.pooled`); {} when the profile has too few rushes."""
-    from bloonsim.decision.profiles import load_profile
+    from bloonsim.rush.profiles import load_profile
 
     prof = profile if profile is not None else load_profile(None)
     p = prof.pooled(int(round_), int(min_rushes))
@@ -2059,7 +2059,7 @@ def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float,
     plans = lat.plans(max_plans)
     if minimal:
         if cheap is None:
-            from bloonsim.decision.bounds import load_bounds
+            from bloonsim.opponent.cash_model import load_bounds
 
             cheap = int((load_bounds().get("lattice_policy") or {}).get("cheap_kills", 4))
         have = {p.key for p in plans}
@@ -2256,8 +2256,9 @@ def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float
     At most ``max_n`` rows (``scan.cycle_max``). The forks apply them at the fork point like any candidate."""
     import math
 
-    from bloonsim.decision.reactions import placement_candidates, sell_values
-    from bloonsim.decision.search import DefenceCandidate
+    from bloonsim.economy.sells import sell_values
+    from bloonsim.maps_ai.placement import placement_candidates
+    from bloonsim.search.moves import DefenceCandidate
     from bloonsim.engine.abilities import ability_ready
     from bloonsim.engine.placement import can_place
     from bloonsim.match.actions import PlaceTower, SellTower

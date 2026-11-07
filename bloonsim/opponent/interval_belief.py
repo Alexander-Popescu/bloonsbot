@@ -252,7 +252,7 @@ class OpponentBelief:
                  latency_s: float = 0.0, queue_visible: bool = False, opponent_powers: tuple[str, ...] | None = None
                  ) -> None:
         from bloonsim.analysis.eco import payout_ticks
-        from bloonsim.decision.sendinfer import SendInference
+        from bloonsim.opponent.sendinfer import SendInference
 
         self.gd = gd
         self.me = me
@@ -394,7 +394,7 @@ class OpponentBelief:
         if towers is None:
             monkey_town = True  # board hidden: the larger eco
         else:
-            from bloonsim.decision.sendinfer import _monkey_town_upgrade
+            from bloonsim.opponent.sendinfer import _monkey_town_upgrade
 
             tt, path, tier = _monkey_town_upgrade()
             monkey_town = any(t.type_name == tt and (t.p1 if path == 0 else t.p2) >= tier for t in towers)
@@ -847,7 +847,7 @@ def _eco_rule_defaults(min_ratio: float | None, bank_k: float | None, min_round:
                        ) -> tuple[float, float, int]:
     if min_ratio is not None and bank_k is not None and min_round is not None:
         return float(min_ratio), float(bank_k), int(min_round)
-    from bloonsim.decision.bounds import OpponentCashModel
+    from bloonsim.opponent.cash_model import OpponentCashModel
 
     m = OpponentCashModel.preset("lenient")
     return (float(m.eco_send_min_ratio if min_ratio is None else min_ratio),
@@ -952,7 +952,7 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "Se
     the plans' bound anyway) gets the cash model's estimate (``bounds.live_cash``: lower = lenient for a threat);
     "kill" (the kill finder, where the opponent is the *defender* whose sell-and-upgrade / income reactions spend
     it) gets the upper bound ``model.cash_hi(opp_cash_margin, opp_cash_abs)`` whatever the preset or regime."""
-    from bloonsim.decision.bounds import live_cash
+    from bloonsim.opponent.cash_model import live_cash
     from bloonsim.match.snapshot import clone_state
 
     opp = 1 - me
@@ -1007,7 +1007,7 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "Se
     b.action_results = []
     noise = getattr(cfg, "belief_noise", "")
     if noise:  # train-noise (decision/noise.py): robustness runs only; "" = off, byte-equal
-        from bloonsim.decision.noise import perturb_belief
+        from bloonsim.opponent.belief_noise import perturb_belief
 
         perturb_belief(b, me, noise, (int(ms.config.seed), int(ms.tick), int(me), str(consumer)))
     return b

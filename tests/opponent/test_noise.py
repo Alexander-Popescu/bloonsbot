@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from bloonsim.decision.noise import BeliefNoiseSpec, canonical, draws, entropy, parse_belief_noise, perturb_belief
+from bloonsim.opponent.belief_noise import BeliefNoiseSpec, canonical, draws, entropy, parse_belief_noise, perturb_belief
 
 
 # ---------------------------------------------------------------------------------------------------------------- specs
@@ -67,7 +67,7 @@ class _Believer:
         self.inner, self.gd, self.belief = inner, gd, None
 
     def reset(self, info) -> None:
-        from bloonsim.decision.belief import OpponentBelief
+        from bloonsim.opponent.interval_belief import OpponentBelief
 
         self.inner.reset(info)
         self.belief = OpponentBelief(self.gd, info.player, map_name=info.map_name, map_side=info.my_map_side)
@@ -99,7 +99,7 @@ def believed(gd):
 @pytest.mark.needs_game_data
 @pytest.mark.parametrize("consumer", ["vuln", "kill"])
 def test_build_belief_noise_changes_only_the_opponent_economy(gd, believed, consumer) -> None:
-    from bloonsim.decision.belief import build_belief
+    from bloonsim.opponent.interval_belief import build_belief
     from bloonsim.behaviour.config import preset
     from bloonsim.match.snapshot import state_digest
 

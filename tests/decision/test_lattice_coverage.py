@@ -71,7 +71,7 @@ def test_cheap_single_class_kills_survive_a_large_cash(gd):
     is scaled to 40 sends a plan and the $125 1xZebraSpaced1 / $250 2xZebraSpaced1 that killed the bot at low lives
     were never judged. ``opponent_plans(minimal=True)`` keeps the 4 cheapest single-class plans (bounds.json
     ``lattice_policy.cheap_kills``) of the tagged, undominated front variants whatever the cash."""
-    from bloonsim.decision.bounds import load_bounds
+    from bloonsim.opponent.cash_model import load_bounds
     from bloonsim.fork.vulnfinder import opponent_plans
 
     assert load_bounds()["lattice_policy"]["cheap_kills"] == 4

@@ -123,7 +123,7 @@ def test_planted_behaviour_loads_through_load_behaviour():
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_bounds_by_type_block_keeps_the_preset_hashes():
-    from bloonsim.decision.bounds import BOUNDS_PATH, by_type, load_bounds
+    from bloonsim.opponent.cash_model import BOUNDS_PATH, by_type, load_bounds
     from bloonsim.behaviour.optype import TYPES
 
     raw = json.loads(BOUNDS_PATH.read_text())
@@ -143,7 +143,7 @@ def _beliefs(gd):
     """(round, measured belief, hidden-cash belief) at rounds 4, 8, 13, 18 of the park line vs meta
     (``test_bounds.snapshots``): the measured one shows their true cash at the belief's tick (memory visibility,
     the design of record), the hidden one has no shown cash (the interval side)."""
-    from tests.decision import test_bounds as tb  # (a sibling module until this file left tests/decision)
+    from tests.opponent import test_bounds as tb  # (tests/decision/test_bounds.py until 2026-11-07)
 
     out = []
     for rnd, b, true_cash in tb.snapshots(gd, "park"):
@@ -163,7 +163,7 @@ POSTERIORS = (_p(), _p(farmer=0.9), _p(banker=0.9), _p(heavy_rusher=0.9), _p(ear
 
 @pytest.mark.needs_game_data
 def test_typed_estimate_invariants(gd):
-    from bloonsim.decision.bounds import OpponentCashModel
+    from bloonsim.opponent.cash_model import OpponentCashModel
     from bloonsim.behaviour.optype_hooks import TypeView
 
     _native_or_skip()
@@ -213,7 +213,7 @@ def test_typed_estimate_invariants(gd):
 
                     r0 = max(int(b.round), 0)
                     starts = round_start_ticks(b.gd, b.last_tick, r0, b.sends.round_starts.get(r0), r0 + 2)
-                    from bloonsim.decision.bounds import by_type
+                    from bloonsim.opponent.cash_model import by_type
 
                     ref = cm._estimate(b, starts[r0 + 2][1], starts,
                                        measured_frac=by_type("lenient")["farmer"]["bank_frac"])
@@ -224,7 +224,7 @@ def test_typed_estimate_invariants(gd):
 
 @pytest.mark.needs_game_data
 def test_typed_estimate_equals_today_when_every_entry_is_todays(gd, monkeypatch):
-    import bloonsim.decision.bounds as bd
+    import bloonsim.opponent.cash_model as bd
     from bloonsim.behaviour.optype_hooks import TypeView
 
     _native_or_skip()
@@ -253,7 +253,7 @@ def test_type_view_plausible_set():
 
 @pytest.mark.needs_game_data
 def test_live_estimate_and_checkpoint_model_read_the_view(gd):
-    from bloonsim.decision.bounds import (OpponentCashModel, TypedCashModel, live_cash, live_estimate,
+    from bloonsim.opponent.cash_model import (OpponentCashModel, TypedCashModel, live_cash, live_estimate,
                                           live_regime)
     from bloonsim.behaviour.config import preset
     from bloonsim.behaviour.optype_hooks import TypeView
@@ -284,7 +284,7 @@ def test_live_estimate_and_checkpoint_model_read_the_view(gd):
 @pytest.mark.needs_game_data
 def test_typed_order_keeps_the_set_and_the_floor(gd):
     from bloonsim.behaviour.spec import PlanPrior
-    from bloonsim.decision.counters import plan_family
+    from bloonsim.opponent.counters import plan_family
     from bloonsim.behaviour.forkprior import floor_slots
     from bloonsim.behaviour.optype import TypePosterior
     from bloonsim.behaviour.optype_hooks import family_key
@@ -339,7 +339,7 @@ def _snapshot_state(gd):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_s2_names_pinned_and_s1_prefix_unchanged():
-    from bloonsim.decision import features as fe
+    from bloonsim.fork import features as fe
     from bloonsim.behaviour.optype import TYPES, TypePosterior
 
     assert (fe.FEATURES_VERSION, fe.FEATURES_VERSION_S2, fe.F, fe.F2) == ("s1", "s2", 206, 214)

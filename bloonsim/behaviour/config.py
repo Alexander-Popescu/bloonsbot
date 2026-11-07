@@ -350,7 +350,7 @@ def leak_tolerance(table: str | None, round_: int) -> int:
     None = the table of ``decision/bounds.json``): the entry with the largest ``from_round`` <= ``round_`` (0 before
     the first entry). The one parser of the table (``bounds.leak_tolerance`` and the planner's judge call it)."""
     if table is None:
-        from bloonsim.decision.bounds import tolerance_table
+        from bloonsim.opponent.cash_model import tolerance_table
 
         table = str(tolerance_table()["lives"])
     best: tuple[int, int] | None = None

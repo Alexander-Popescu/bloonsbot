@@ -577,7 +577,7 @@ round-trips through `line_from_dict` / `to_config` and plays `LinePlayer` to rou
 without a rejected action, the shape of `test_meta_line_reproduces_the_scripted_player`
 (`test_planner.py:90-101`).
 
-**2026-10-31 (branch `pro-lines-eval`): step (2) is a command.** `python -m bloonsim.decision.prolines evaluate
+**2026-10-31 (branch `pro-lines-eval`): step (2) is a command.** `python -m bloonsim.loadout.prolines evaluate
 [--plans-dir DIR] [--maps a,b] [--pool-only | --no-pool] [--pool-map park] [--min-members N] [--workers 8]
 [--batch 8] [--limit N] [--dry] [--report PATH]` (plus the planner `eval` command's EvalConfig flags
 `--max-round`, `--vuln-forks`, `--bank-rounds`, `--cash-source`, `--cash-preset`, `--leak-tolerance`,
@@ -804,7 +804,7 @@ the park / mine book built from the 34 real placements (slow, when traces presen
 `spot_rank.book = "pro"` makes `_choose_spot` return the pro spot (the shape of `test_behaviour.py:323-333`).
 Measured: `build --pro` wall time on the three traces without the scorer.
 
-**B3 `pro-lines` (starts now; real lines wait for volume).** Files: new `bloonsim/decision/prolines.py`,
+**B3 `pro-lines` (starts now; real lines wait for volume).** Files: new `bloonsim/loadout/prolines.py`,
 `tests/decision/test_prolines.py`, `tests/decision/test_planner.py` (the two stored-lines tests take a plans dir;
 `gate` already does, `planner.py:1026`; B3 does not edit `planner.py`, B0 owns its `Planner` class). Depends on B1's
 `sequences` shape and B0's path layout `plans/pro/<map>/<loadout key>.json` (agree the key spelling: the sorted

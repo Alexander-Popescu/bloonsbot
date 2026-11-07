@@ -83,7 +83,7 @@ def _plans(gd, ms, side, cash, n=6):
 
 
 def _policy(gd):
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
+    from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy
 
     return ReactionPolicy(gd, ME, ReactionConfig())
 

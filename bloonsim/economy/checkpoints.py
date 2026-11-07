@@ -15,7 +15,7 @@ each checkpoint within the horizon :func:`reserve_schedule` gives
 ``reserve_at(checkpoints, tick, income)`` is the reserve R(t) the eco decision keeps: for every checkpoint not yet
 reached, its reserve minus our own income until its deadline.
 
-With a cash model (``cash_model=``, :mod:`bloonsim.decision.bounds`, the default of ``SearchConfig.cash_bound``)
+With a cash model (``cash_model=``, :mod:`bloonsim.opponent.cash_model`, the default of ``SearchConfig.cash_bound``)
 the opponent's cash at a checkpoint is the model's estimate instead of the upper bound, each reserve is capped
 (``reserve_cap_frac`` of the plan's cost, ``reserve_cap_rounds`` rounds of our income) and a checkpoint that not
 even the whole plan holds keeps no reserve (``Checkpoint.unheld``). Without one: the upper bound, uncapped.
@@ -45,7 +45,7 @@ from bloonsim.constants import DT
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
     from bloonsim.match.state import MatchState
 
 
@@ -267,11 +267,11 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
                      tolerance_frac: float = 0.30, sim_s: float = 15.0, judge: Any = None,
                      cash_model: Any = None, priors: Any = None) -> list["Checkpoint"]:
     """Upcoming checkpoints within ``horizon_rounds`` rounds, with the opponent's bound there and (``evaluate``,
-    needs ``state``: the belief ``MatchState`` of :func:`bloonsim.decision.belief.build_belief`) whether our board
+    needs ``state``: the belief ``MatchState`` of :func:`bloonsim.opponent.interval_belief.build_belief`) whether our board
     holds, the plan steps it needs and their reserve. See the module docstring. ``judge(cp, state, steps) ->
     (held, detail)`` replaces the built-in single-family forks (the vulnerability finder's
     ``vulnfinder.checkpoint_judge``: the opponent's rush lattice at the checkpoint, our full reaction set).
-    ``cash_model``: a :class:`bloonsim.decision.bounds.OpponentCashModel` whose estimate replaces the upper bound
+    ``cash_model``: a :class:`bloonsim.opponent.cash_model.OpponentCashModel` whose estimate replaces the upper bound
     (None = the upper bound, :func:`opponent_bound_at`); a model with a reserve cap also skips the reserve of a
     checkpoint that not even the whole plan holds (``unheld``).
 

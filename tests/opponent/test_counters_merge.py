@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from bloonsim.decision.counters import CounterTable, cover_fix, write_table
+from bloonsim.opponent.counters import CounterTable, cover_fix, write_table
 
 
 def _row(family, rnd, pf, n, label, cost, frac=1.0, alts=()):

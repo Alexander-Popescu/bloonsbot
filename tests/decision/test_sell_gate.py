@@ -57,7 +57,7 @@ def _farm_id(ms):
 
 
 def _policy(gd, ms, cash, *, candidates=(), kind="sell_buy"):
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, Trigger, reaction_catalogue
+    from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy, Trigger, reaction_catalogue
 
     cfg = ReactionConfig(delay_ticks=0, sell_rush_only=True)
     cat = reaction_catalogue(ms, gd, 0, cfg, candidates=candidates)
@@ -65,7 +65,7 @@ def _policy(gd, ms, cash, *, candidates=(), kind="sell_buy"):
     pol = ReactionPolicy(gd, 0, cfg)
     t0 = int(ms.tick)
     pol.arm((r,), t0, Trigger("rbe", 60.0))
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
 
     assert pol.decide(ReactionView(tick=t0, lives=130, cash=cash)) == []  # nothing on the field yet
     return pol, r, t0
@@ -78,7 +78,7 @@ def _sells(acts):
 @pytest.mark.needs_game_data
 def test_match4_t2911_leak_trigger_never_sells_the_farm(gd):
     """t2911: the possible-rush arming fires on a life lost to the round: the upgrades the cash covers, no sale."""
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
 
     ms = _state(gd, 739.0)
     pol, r, t0 = _policy(gd, ms, 739.0)
@@ -92,7 +92,7 @@ def test_match4_t2911_leak_trigger_never_sells_the_farm(gd):
 @pytest.mark.needs_game_data
 def test_rush_on_the_field_and_cash_short_sells_to_fund_the_fix(gd):
     """The same position with an opponent wave on our track (RBE over the gate) and $739: the farm goes first."""
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
 
     ms = _state(gd, 739.0)
     pol, r, t0 = _policy(gd, ms, 739.0)
@@ -104,7 +104,7 @@ def test_rush_on_the_field_and_cash_short_sells_to_fund_the_fix(gd):
 @pytest.mark.needs_game_data
 def test_match4_t18686_rush_with_the_cash_there_keeps_the_farm(gd):
     """t18686: the rush is on the field but the cash ($3,973) covers the purchases: no sale."""
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
 
     ms = _state(gd, 739.0)
     pol, r, t0 = _policy(gd, ms, 739.0)
@@ -120,7 +120,7 @@ def test_possible_rush_buy_with_eco_sell_waits_without_a_rush(gd):
     with the rush on the field and the cash short, the farm is sold for it."""
     from types import SimpleNamespace
 
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
     from bloonsim.match.actions import PlaceTower
 
     ms = _state(gd, 300.0)
@@ -136,7 +136,7 @@ def test_possible_rush_buy_with_eco_sell_waits_without_a_rush(gd):
 def test_gate_off_keeps_the_rule_before(gd):
     from dataclasses import replace
 
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
 
     ms = _state(gd, 739.0)
     pol, r, t0 = _policy(gd, ms, 739.0)
@@ -149,7 +149,7 @@ def test_gate_off_keeps_the_rule_before(gd):
 def test_finder_arms_the_sale_only_when_the_cash_upgrades_fail(gd):
     """t18686's armed set was the joint ``abilities+MonkeyGlue+sell_buy``: under the gate the joint set buys the
     upgrades from the cash (``upgrades``); the selling joint is the first rescue set, no cheaper set sells."""
-    from bloonsim.decision.reactions import ReactionConfig, reaction_catalogue
+    from bloonsim.opponent.instant import ReactionConfig, reaction_catalogue
     from bloonsim.fork.vulnfinder import reaction_sets
 
     ms = _state(gd, 739.0)

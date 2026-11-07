@@ -50,7 +50,7 @@ The bot reacts in real time to a rush (upgrades, towers, powers, a counter rush)
 
 Every :class:`CashEstimate` carries the preset that produced it. Presets live in ``bounds.json`` next to this module
 (loaded once; no ``hash()``); :meth:`OpponentCashModel.from_priors` fills ``rush_income_mult``, ``bank_k`` and
-``bank_frac`` (:data:`FITTED`) from the real-match priors (``bloonsim.trace.dataset_tables.OpponentPriors``), and ``python -m bloonsim.decision.bounds fit``
+``bank_frac`` (:data:`FITTED`) from the real-match priors (``bloonsim.trace.dataset_tables.OpponentPriors``), and ``python -m bloonsim.opponent.cash_model fit``
 writes them into ``bounds.json`` (the fit procedure is in DESIGN section 9). [pro-priors] ``fit --loo`` prints the
 leave-one-match-out table (``dataset_tables.loo_fit``); ``fit --write`` runs it first and writes only for an Assault /
 Boosts Only group with coverage >= :data:`LOO_MIN_COVERAGE` and fold spread <= :data:`LOO_MAX_SPREAD`
@@ -77,7 +77,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 if TYPE_CHECKING:
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
 
 BOUNDS_PATH = Path(__file__).with_name("bounds.json")
 PRESETS = ("worst_case", "lenient", "exact_now")
@@ -535,7 +535,7 @@ def model_for(name: str | None) -> OpponentCashModel:
 def live_estimate(model: Any, cfg: Any) -> CashEstimate | None:
     """The estimate behind :func:`live_cash` (regime and source for the think traces); None for ``worst_case`` or
     the old ledger model (their cash is the margin bound)."""
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
 
     from bloonsim.analysis import _core
 
@@ -623,7 +623,7 @@ def vuln_tolerance(cfg: Any, rnd: int, lives: int) -> int:
 def _main(argv: Sequence[str] | None = None) -> int:
     import argparse
 
-    ap = argparse.ArgumentParser(prog="python -m bloonsim.decision.bounds")
+    ap = argparse.ArgumentParser(prog="python -m bloonsim.opponent.cash_model")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("show", help="print the presets and the leak tolerance table")
     f = sub.add_parser("fit", help="fit the lenient preset from the real-match pro priors (pro_priors.json)")

@@ -217,7 +217,7 @@ def test_judgement_and_report(build, labels, tmp_path):
     md = H.report_markdown(rep)
     assert "## Disagreements" in md and "horizon" in md and "## Recorded human reaction delays" in md
     # the test-set file: header + position lines; decision.positions reads the lines as position records
-    from bloonsim.decision.positions import read_positions as read_records
+    from bloonsim.trace.position_records import read_positions as read_records
 
     p = H.write_positions(tmp_path / "d9.positions.jsonl", H.file_header([build]), build.lines)
     header, lines = H.read_positions(p)

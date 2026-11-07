@@ -3,7 +3,7 @@ noise notes (doc removed 2026-11-06)).
 
 ``SearchConfig.belief_noise`` (a compute field, so it is in ``compute_hash``; ``""`` = off, byte-equal) is a spec
 such as ``"cash:0.10+income:0.05"``: :func:`perturb_belief`, called once at the end of
-:func:`bloonsim.decision.belief.build_belief`, multiplies the opponent's cash and income in the scrubbed clone by
+:func:`bloonsim.opponent.interval_belief.build_belief`, multiplies the opponent's cash and income in the scrubbed clone by
 ``1 + u``, ``u ~ U[-s, s]`` per component, drawn from ``Generator(PCG64(SeedSequence(...)))`` keyed by
 ``(match seed, tick, our side, consumer)``. Nothing else of the clone changes (towers, lives, powers, queues, our own
 side). The same key gives the same draw in every process and on any fork-worker count (the clone is built in the
