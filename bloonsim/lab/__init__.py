@@ -14,7 +14,20 @@ from (``base_tick``) and a confidence.
   (:class:`~.answers.AnswerSpec`, :func:`~.answers.enumerate_answers`), :func:`~.answers.apply_answer` (one answer
   applied at enact latency on a clone for the DefenceLab's forks), the board signature that lets answers with the
   same post-apply board share forks, and the first cut of the pro targeting priors (:data:`~.answers.TARGETING_PRIORS`).
-* The OffenceLab / DefenceLab (T5 / T6) build their rows on these three.
+* :mod:`~bloonsim.lab.common`: what both labs share: the calibrated kill probability with the bin count behind it,
+  branch weights renormalised over the branches that returned, his strongest defence type (the calibration's
+  defender-family key).
+* :mod:`~bloonsim.lab.offence` (T5): the RUSH table. :class:`~.offence.OffenceLab` enumerates every rush we could
+  send now from our ECO row's funding tiers (L0 / L1 / L1b / L2:k, shortest-prefix sells) and forks each on his field
+  under his belief types x latency draws, the instant responder and no reaction; a row carries cost, funding,
+  ``eco_delta``, calibrated ``p_kill`` / ``p_kill_worst``, E[his lives lost], E[his forced spend], first leak,
+  confidence and ``rank``; :func:`~.offence.rows_for_core` is the core's read.
+* :mod:`~bloonsim.lab.defence` (T6): the THREAT and ANSWER tables. :class:`~.defence.DefenceLab` forks the hold and
+  every answer (``refresh(extra_answers=)``: the economy moves too, T7) against his p-weighted rushes now / +1 / +2 on
+  our field; THREAT rows carry P(death | hold) and the best answer, ANSWER rows ``p_death_expected`` (P1),
+  ``passes_p1``, ``eco_delta`` and the survive-now / survive-rush / net-eco ranks; :func:`~.defence.rows_for_core`
+  is the core's read.
+* The decision core that reads them is ``bloonsim.decision_core`` (T7).
 
 **Lanes contract** (``bloonsim/fork/pool.py`` "Lanes"): labs fork only through sessions opened with
 ``lane="lab"``; the core's forks use the default ``lane="core"``. The pool dispatches every queued core job before any
@@ -24,5 +37,6 @@ the pool (``session.ready`` polls) and keep at most ``max_inflight`` forks queue
 the pool's FIFO, decide what runs next. Lanes change when a fork runs, never its record nor what the core consumes:
 core results and budgets are identical with labs on or off.
 
-Nothing in the live bot calls the labs yet (T7 wires the core to the store, T9 swaps the live loop).
+Nothing in the live bot calls the labs yet: ``decision_core.runner.LabRunner`` (T7) drives them offline
+(``tools/replay_session.py --core tables``); T9 swaps the live loop.
 """
