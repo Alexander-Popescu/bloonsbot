@@ -12,3 +12,7 @@ deleted. Nothing here is imported, packaged (`pyproject.toml` `packages.find.exc
 - `learned_value/`: `bloonsim/search/value_model.{py,json,pkl}`, `tools/build_value_rows.py`, `tools/train_value.py`:
   GBM value V=P(win) on positions_v6 + live sessions, AUC 0.69; rc-build 33fa5588 (never merged: the paired test
   went 2-2 against main's 4-0); revive by restoring search/value.py from that branch.
+- `docs/simulator/PERFORMANCE.md`: the 292 KB C++ port and benchmark log (2026-10-13..10-23: what is native, every
+  wave's numbers, bridge, CI diffs, toolchain pin); last current in bbeff39a; its build / exactness / pin / fork-cost
+  essentials live on in `docs/BUILD.md`; code comments citing "PERFORMANCE.md §N" refer to this file; revive by moving
+  it back when a new engine performance wave needs its history.
