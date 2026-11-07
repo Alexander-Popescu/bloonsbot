@@ -28,7 +28,7 @@ from bloonsim.live.declog import MemorySink, strip_volatile
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools"
 TESTS = Path(__file__).resolve().parent
-FIXTURES = TESTS / "fixtures"
+FIXTURES = ROOT / "tests" / "fixtures" / "decision"
 for p in (TOOLS, TESTS):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))

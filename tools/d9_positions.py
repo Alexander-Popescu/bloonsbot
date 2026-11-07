@@ -11,8 +11,8 @@ Run from any checkout (``<repo>`` = the checkout root)::
   under the traces root ``--root``, default ``game_data/traces`` of the first checkout above that has one; a registry
   key or a path; a missing trace is skipped and noted) the match-record extraction, the rush and leak events, one replay with
   the re-sync rule, and the labels (``run_forks`` on ``--workers`` fork workers, 0 = in-process); writes the positions
-  (``--positions``, default the fixture ``tests/decision/fixtures/d9_human_positions.jsonl``), the fork records
-  (``--forks``, default ``tests/decision/fixtures/d9_human_forks.jsonl.gz``) and the report (``--report-json`` /
+  (``--positions``, default the fixture ``tests/fixtures/decision/d9_human_positions.jsonl``), the fork records
+  (``--forks``, default ``tests/fixtures/decision/d9_human_forks.jsonl.gz``) and the report (``--report-json`` /
   ``--report-md``, default ``humanpos.REPORT_JSON`` / ``REPORT_MD``). ``--no-label`` stops after the
   positions. Minutes, not an evaluation: one Python replay per trace (about 40-60 s each) and a few forks per
   position.

@@ -46,7 +46,7 @@ def _memory_match(gd):
     from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
-    from tests.decision._players import loadout_towers, make_player
+    from tests.helpers._players import loadout_towers, make_player
 
     cfg = preset("default")
     rows: list[tuple] = []

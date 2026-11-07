@@ -1,5 +1,5 @@
 """Human positions (``bloonsim/trace/humanpos.py``) on a planted headless match
-whose rushes and outcomes are known (``tests/decision/_d9_planted.py``: a held red rush, a natural leak, a blue rush
+whose rushes and outcomes are known (``tests/helpers/_d9_planted.py``: a held red rush, a natural leak, a blue rush
 the defender dies after), exported with ``trace.sim_export`` and read back through the trace pipeline.
 
 * the builder finds both planted rushes (sends as scripted) and the leak, with the outcome the exported match had;
@@ -20,7 +20,7 @@ import json
 import pytest
 
 from bloonsim.trace import humanpos as H
-from tests.decision import _d9_planted as P
+from tests.helpers import _d9_planted as P
 
 pytestmark = pytest.mark.needs_game_data
 

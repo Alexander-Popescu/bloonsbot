@@ -122,7 +122,7 @@ class Watcher:
 
 
 def play_watch(gd, map_name, obs_spec, opp, max_round, attach_rounds=(), jump_round=None, keep_alive=False):
-    from tests.decision._players import loadout_towers, make_player
+    from tests.helpers._players import loadout_towers, make_player
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players

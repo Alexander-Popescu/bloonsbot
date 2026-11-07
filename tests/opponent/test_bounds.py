@@ -428,7 +428,7 @@ class _CashProbe:
     name = "probe"
 
     def __init__(self, gd, ref, sample=6, extra=None):
-        from tests.decision._players import make_player
+        from tests.helpers._players import make_player
 
         self.inner, self.gd, self.ref, self.sample, self.extra = make_player("meta", gd), gd, ref, sample, extra
         self.rows: list[tuple] = []
@@ -456,7 +456,7 @@ def _cash_match(gd, opp, max_round, *, period=1, visibility=None, sample=6, extr
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
-    from tests.decision._players import loadout_towers
+    from tests.helpers._players import loadout_towers
 
     ref = [None]
     me = _CashProbe(gd, ref, sample=sample, extra=extra)
@@ -554,7 +554,7 @@ def test_banking_regime_tracks_a_banker(gd):
     banking regime takes the estimate to the worst case (the interval's upper bound, which holds the true cash),
     while the lenient model alone stays at its rush cap far below the true cash."""
     _native()
-    from tests.decision._players import make_player
+    from tests.helpers._players import make_player
 
     m, probe = _cash_match(gd, make_player("checkpoint_banker", gd), 22, period=6, sample=60)
     rows = [r for r in probe.rows if r[1] >= 19]
@@ -605,7 +605,7 @@ def test_measured_cash_is_the_primary_path(gd):
     behaviour prior still shapes the projection ahead; an aged value adds at most the income since its age."""
     _native()
     from bloonsim.match.config import VisibilityConfig, Visibility
-    from tests.decision._players import make_player
+    from tests.helpers._players import make_player
 
     vis = (VisibilityConfig(opponent_cash=Visibility.EXACT, opponent_income=Visibility.EXACT), VisibilityConfig())
     aheads: list[tuple] = []

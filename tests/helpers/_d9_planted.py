@@ -1,4 +1,4 @@
-"""The planted headless match of the D9 tests (``tests/decision/test_d9_humanpos.py``): a fresh park match from tick 0
+"""The planted headless match of the D9 tests (``tests/trace/test_d9_humanpos.py``): a fresh park match from tick 0
 exported with ``trace.sim_export`` as the recorder writes it, with setup records so ``trace.dataset.open_context``
 rebuilds its configuration (seed 0, Assault / FreePowerups_BoostsOnly).
 

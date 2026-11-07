@@ -1,5 +1,5 @@
 """The pro yardstick (``bloonsim.trace.propos``, ``tools/pro_positions.py``) on synthetic data only: a replay-kind
-record made by playing the planted D9 script (``tests/decision/_d9_planted.py``) in the simulator, and the committed
+record made by playing the planted D9 script (``tests/helpers/_d9_planted.py``) in the simulator, and the committed
 fixture of three made-up positions (``fixtures/pro_positions_synthetic.jsonl``). No real match data.
 
 * build: the synthetic record's positions (the held Red rush, the lethal Blue rush, the placements) are rebuilt by the
@@ -20,12 +20,12 @@ from pathlib import Path
 import pytest
 
 from bloonsim.trace import propos as P
-from tests.decision import _d9_planted as D9
+from tests.helpers import _d9_planted as D9
 
 pytestmark = pytest.mark.needs_game_data
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE = ROOT / "tests" / "decision" / "fixtures" / "pro_positions_synthetic.jsonl"
+FIXTURE = ROOT / "tests" / "fixtures" / "decision" / "pro_positions_synthetic.jsonl"
 SERIES_EVERY = 120
 
 

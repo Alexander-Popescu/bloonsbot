@@ -147,7 +147,7 @@ def test_scripted_module_never_touches_match_state():
 
 def test_spot_planner_prefers_path_coverage_and_respects_mask_and_overlap():
     k = h.knowledge()
-    sp = SpotPlanner(k.geometry, grid_step=4.0, margin=0.0)  # the scores alone (margin rule: tests/decision)
+    sp = SpotPlanner(k.geometry, grid_step=4.0, margin=0.0)  # the scores alone (margin rule: tests/players/test_spot_margin.py)
     p = sp.choose("Bloonchipper", "coverage", 110.0)
     assert p is not None and h.fake_allows("Bloonchipper", *p)
     assert 14.0 < abs(p[0] - h.PATH_X) <= 30.0  # hugs the path

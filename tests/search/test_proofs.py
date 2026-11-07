@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from tests.decision._live_positions import SESSIONS, position
+from tests.helpers._live_positions import SESSIONS, position
 
 BUDGET_FORKS = 60
 WALL_S = 600.0

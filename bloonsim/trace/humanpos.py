@@ -42,7 +42,7 @@ side (:class:`HumanKillSpec`: baseline, no reaction, the joint robustness sets, 
 vulnerability finder's unit from the defender's side (:class:`HumanVulnSpec`: baseline, no reaction, the joint
 monotone set, the first catalogue reaction alone): the records are ``declog.ForkRecord`` with ``ids.role = "batch"``,
 the same schema and verdict semantics as play, and equal to a direct ``find_kill`` / ``find_vulnerabilities`` call on
-the same (plan, reaction set) (``tests/decision/test_d9_humanpos.py``). ``forks.py`` has no hook for a given plan list,
+the same (plan, reaction set) (``tests/trace/test_d9_humanpos.py``). ``forks.py`` has no hook for a given plan list,
 so the two unit classes here replace its lattice step by the recorded plan (:func:`_human_units`, installed only for
 the call); everything else (jobs, phases, the frozen-defender cap, the records) is the batch forker's own code.
 
@@ -72,7 +72,7 @@ with causes; per finder agree / disagree / unjudged; every disagreement with its
 delays (first defensive action after a rush's first spawn) as a distribution, the B8 opponent reaction-delay model
 input (``killfinder.defender_delay`` reads the same quantity from ``OpponentPriors``).
 
-**Files.** The test set (``tests/decision/fixtures/d9_human_positions.jsonl``): a ``header`` line (schema, builder
+**Files.** The test set (``tests/fixtures/decision/d9_human_positions.jsonl``): a ``header`` line (schema, builder
 version, parameters, the traces with size and sha256, the rebuild command), then one ``position`` line per position: a
 :class:`~bloonsim.live.declog.PositionRecord` (``kind = "human"``) plus its ``human`` group (event, sides, sends,
 outcome, reaction, reproducibility). ``read_positions`` of :mod:`bloonsim.trace.position_records` reads the lines as
@@ -128,8 +128,8 @@ DEFAULT_TRACES: dict[str, str] = {
     "tv_swamp_speed_bananza": "battles_tv/btdb_20261017_164552_swamp_Arena_m1.btrace",
     "private_wattle_P1": "validation/btdb_20261021_163615_wattle_resorts_Assault_m1.btrace",
 }
-FIXTURE = "tests/decision/fixtures/d9_human_positions.jsonl"
-FORKS_FIXTURE = "tests/decision/fixtures/d9_human_forks.jsonl.gz"
+FIXTURE = "tests/fixtures/decision/d9_human_positions.jsonl"
+FORKS_FIXTURE = "tests/fixtures/decision/d9_human_forks.jsonl.gz"
 REPORT_JSON = "docs/decision/results/d9_agreement.json"
 REPORT_MD = "docs/decision/results/d9_agreement.md"
 REBUILD = ('python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/d9_positions.py run  (the traces under '

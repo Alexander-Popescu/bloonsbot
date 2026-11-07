@@ -1,5 +1,5 @@
 """D9 human positions on the recorded human traces (``bloonsim/trace/humanpos.py``; the test set
-``tests/decision/fixtures/d9_human_positions.jsonl`` and its labels ``d9_human_forks.jsonl.gz``, built by
+``tests/fixtures/decision/d9_human_positions.jsonl`` and its labels ``d9_human_forks.jsonl.gz``, built by
 ``tools/d9_positions.py run``). Each test skips by registry key when its trace is absent (the traces are git-ignored).
 
 * the builder's default traces are the registry's entries;

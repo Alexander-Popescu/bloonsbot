@@ -13,7 +13,7 @@ from dataclasses import replace
 
 import pytest
 
-from tests.decision.test_dec_powers import M4_TRACE, _need_trace, _planted, _pro_driver
+from tests.rush.test_dec_powers import M4_TRACE, _need_trace, _planted, _pro_driver
 
 pytestmark = pytest.mark.needs_game_data
 

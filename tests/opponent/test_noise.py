@@ -82,7 +82,7 @@ def believed(gd):
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
-    from tests.decision._players import loadout_towers, make_player
+    from tests.helpers._players import loadout_towers, make_player
 
     me = _Believer(make_player("meta", gd), gd)
     opp = make_player("meta", gd)

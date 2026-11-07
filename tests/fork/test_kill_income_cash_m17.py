@@ -30,7 +30,7 @@ def m17():
     from bloonsim.live.declog import read_log, typed
     from bloonsim.fork.killfinder import KillFinder
     from bloonsim.trace.position import positions_at
-    from tests.decision import _kill_plans as kt
+    from tests.helpers import _kill_plans as kt
 
     ks, pd = kt.best_plan_at(typed(read_log(SESSION / "dec.jsonl.gz")), TICK)
     assert ks["best"] == PLAN and abs(float(ks["opp_cash"]) - MEASURED) < 0.1

@@ -56,7 +56,7 @@ def test_inline_and_pool_executors_agree(gd):
 def _short_match(gd, p0, p1, max_round, bind=True):
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
-    from tests.decision._players import loadout_towers
+    from tests.helpers._players import loadout_towers
 
     cfg = MatchConfig(map_name="park", seed=1, max_round=max_round,
                       loadouts=(Loadout(loadout_towers(p0)), Loadout(loadout_towers(p1))))
@@ -171,7 +171,7 @@ def test_b4a_headless_match_reads_only_observations(gd):
     base (``RootPlayer._fork_state``); the root decided, without an error, from Observations."""
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
-    from tests.decision._players import loadout_towers, make_player
+    from tests.helpers._players import loadout_towers, make_player
 
     ps = [make_player("search", gd), make_player("meta", gd)]
     cfg = MatchConfig(map_name="park", seed=1, core="cpp_full",

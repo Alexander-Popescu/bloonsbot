@@ -21,7 +21,7 @@ GATE = 32252
 def test_m9_zomg_save_holds() -> None:
     from bloonsim.fork.killfinder import KillFinder
     from bloonsim.trace.position import position_at
-    from tests.decision._kill_plans import plan_from_dict
+    from tests.helpers._kill_plans import plan_from_dict
 
     pos = position_at(TRACE, GATE)
     plan = plan_from_dict({"key": "1xZOMGSpaced1|human|boost:first", "composition": [["ZOMGSpaced1", 1]],

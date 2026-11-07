@@ -1,6 +1,6 @@
 """Named real positions of the E10 live matches.
 
-``from tests.decision._live_positions import position, POSITIONS``: ``position("m6:t9804")`` is the
+``from tests.helpers._live_positions import position, POSITIONS``: ``position("m6:t9804")`` is the
 :class:`bloonsim.trace.position.Position` the live bot held at that engine tick (rebuilt from the session's trace,
 cached per process); ``decision_at(name)`` the decision log's record at that tick. The sessions are git-ignored
 (``game_data/live_sessions``): ``position`` / ``decision_at`` skip the calling test when the session is absent, and

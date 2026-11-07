@@ -143,7 +143,7 @@ def test_income_reaction_never_upgrades_into_a_refused_tier(gd, monkeypatch):
     only (monkeypatch restores the untouched original afterwards, so no verdict leaks in or out)."""
     import weakref
 
-    from tests.decision import test_native_guard as ng
+    from tests.fork import test_native_guard as ng
 
     from bloonsim.fork.killfinder import KillFinder, _cheapest_upgrade, _upgrades_dearest_first
     from bloonsim.rush.lattice import lattice_for_state

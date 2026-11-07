@@ -16,7 +16,7 @@ GATE = 24072
 
 
 def _plan():  # noqa: ANN202
-    from tests.decision._kill_plans import plan_from_dict
+    from tests.helpers._kill_plans import plan_from_dict
 
     return plan_from_dict({"key": "1xBFBSpaced1|human|boost:first", "composition": [["BFBSpaced1", 1]],
                            "purchase_ticks": [GATE], "boost_tick": GATE, "first_spawn_tick": GATE,
@@ -25,7 +25,7 @@ def _plan():  # noqa: ANN202
 
 def test_plan_from_dict_rebuilds_the_logged_plan() -> None:
     """(from tests/decision/test_kill_truth.py at bbeff39a; the tool is archived, the helper is _kill_plans)"""
-    from tests.decision._kill_plans import plan_from_dict
+    from tests.helpers._kill_plans import plan_from_dict
 
     pl = {"key": "2xBlackSpaced1+1xZebraSpaced1+c+r|human|boost:first", "boost": "first", "boost_tick": 100,
           "composition": [["BlackSpaced1", 2], ["ZebraSpaced1+c+r", 1]], "cost": 300.0, "first_spawn_tick": 150,

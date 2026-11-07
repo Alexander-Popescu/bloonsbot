@@ -59,7 +59,7 @@ class Probe:
 
 
 def play_probe(gd, map_name, obs_spec, opp_spec, max_round):
-    from tests.decision._players import loadout_towers, make_player
+    from tests.helpers._players import loadout_towers, make_player
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players

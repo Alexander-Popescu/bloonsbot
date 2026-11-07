@@ -38,7 +38,7 @@ _BOARDS: dict[str, object] = {}
 
 def _base(gd):
     if "base" not in _BOARDS:
-        from tests.decision._players import loadout_towers, make_player
+        from tests.helpers._players import loadout_towers, make_player
         from bloonsim.match.config import Loadout, MatchConfig
         from bloonsim.match.match import Match
         from bloonsim.match.runner import PlayerSlot, drive, start_players
@@ -162,7 +162,7 @@ def test_held_only_with_red_hot_spikes(gd):
     assert v.held_by == "RedHotSpikes" and v.verdict == "held" and rep.armed_key == "RedHotSpikes", rep.as_dict()
     assert rep.safe
     # over the default start offsets (DESIGN.md "Start offsets") the hold is not robust: started 6-24 ticks later the
-    # same rush breaks with Red Hot Spikes (tests/decision/test_robust.py)
+    # same rush breaks with Red Hot Spikes (tests/fork/test_robust.py)
     from bloonsim.fork.vulnfinder import DEFAULT_START_OFFSETS
 
     rep = find_vulnerabilities(ms, ME, [plan], pol, VulnBudget(max_forks=50, max_ticks=None, baseline=False), gd=gd,
@@ -478,7 +478,7 @@ def test_catalogue_and_sets(gd):
     # the scripted keep-last rule reaches the catalogue: with one Tower Boost use left before round 14, it is not
     # offered (meta.json tower_boost keep_one_until_round 14)
     from bloonsim.match.snapshot import clone_state
-    from tests.decision._players import strategy_config
+    from tests.helpers._players import strategy_config
 
     st = clone_state(ms, drop_events=True)
     for t in st.players[ME].powers:
