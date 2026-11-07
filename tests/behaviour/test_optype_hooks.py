@@ -284,7 +284,7 @@ def test_live_estimate_and_checkpoint_model_read_the_view(gd):
 @pytest.mark.needs_game_data
 def test_typed_order_keeps_the_set_and_the_floor(gd):
     from bloonsim.behaviour.spec import PlanPrior
-    from bloonsim.decision.counters import plan_family
+    from bloonsim.opponent.counters import plan_family
     from bloonsim.behaviour.forkprior import floor_slots
     from bloonsim.behaviour.optype import TypePosterior
     from bloonsim.behaviour.optype_hooks import family_key

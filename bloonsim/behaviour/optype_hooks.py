@@ -133,7 +133,7 @@ class TypedOrder:
     tables: Mapping[str, Any] = field(default_factory=dict)
 
     def scores(self, plans: Sequence[Any], rnd: int) -> list[float]:
-        from bloonsim.decision.counters import plan_family
+        from bloonsim.opponent.counters import plan_family
 
         freqs = [family_freqs(self.tables, t, rnd) for t in TYPES]
         out = []

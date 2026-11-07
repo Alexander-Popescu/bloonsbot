@@ -976,7 +976,7 @@ class KillFinder:
         ``cash`` pays (``counters.resolve_fix`` / ``fix_price``): ``(label, actions)``, else None. Bought: in
         ``st.choices``, or read from the board (an upgrade's source tower moved on, a ``new:<type>`` has more towers
         of its type than the fork point: a lookahead sub-fork records no choice)."""
-        from bloonsim.decision.counters import fix_price, parse_fix, resolve_fix
+        from bloonsim.opponent.counters import fix_price, parse_fix, resolve_fix
 
         done = {w[4:] for _, w in st.choices if w.startswith("fix:")}
         for lb, _ in self.defender_fixes:

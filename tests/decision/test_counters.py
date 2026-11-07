@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bloonsim.decision import counters as C
+from bloonsim.opponent import counters as C
 from bloonsim.live.declog import MemorySink, strip_volatile
 
 ROOT = Path(__file__).resolve().parents[2]

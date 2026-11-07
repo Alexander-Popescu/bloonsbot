@@ -26,8 +26,7 @@ exclude = ["archive*"]
 
 [tool.setuptools.package-data]
 "bloonsim.players" = ["opponents/*.json"]
-"bloonsim.decision" = ["counters/*.json.gz"]
-"bloonsim.opponent" = ["bounds.json"]
+"bloonsim.opponent" = ["bounds.json", "counters/*.json.gz"]
 "bloonsim.loadout" = ["plans/*.json", "bot_base.json"]
 "bloonsim.live" = ["budgets.json"]
 

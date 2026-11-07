@@ -390,7 +390,7 @@ class CounterRow:
 
 
 def table_path(name: str) -> Path:
-    """``v1`` -> ``decision/counters/v1.json.gz``; a path (a separator or a ``.json`` / ``.json.gz`` suffix) as
+    """``v1`` -> ``opponent/counters/v1.json.gz``; a path (a separator or a ``.json`` / ``.json.gz`` suffix) as
     given, relative paths against the repository root."""
     s = str(name)
     if "/" in s or "\\" in s or s.endswith(".json") or s.endswith(".json.gz"):

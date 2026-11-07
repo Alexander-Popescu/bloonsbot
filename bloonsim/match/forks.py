@@ -619,7 +619,7 @@ class _FixUnit(_VulnUnit):
             return self.of[job.key].result(job)
 
     def start(self) -> list[Any]:
-        from bloonsim.decision.counters import board_family, fix_candidates, towers_of_state
+        from bloonsim.opponent.counters import board_family, fix_candidates, towers_of_state
 
         jobs = super().start()
         self.family = board_family(towers_of_state(self.ms, self.me), self.gd)
@@ -701,7 +701,7 @@ class _FixUnit(_VulnUnit):
             vf.close()
 
     def records(self, fork_id0: int, versions: dict[str, Any]) -> list[ForkRecord]:
-        from bloonsim.decision.counters import action_row, fix_kind, plan_family, round_bucket
+        from bloonsim.opponent.counters import action_row, fix_kind, plan_family, round_bucket
 
         out = super().records(fork_id0, versions)
         meta = {id(it): c for it, c in self.fix_meta}
