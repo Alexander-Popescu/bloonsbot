@@ -14,7 +14,6 @@ import argparse
 import gzip
 import json
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +49,8 @@ def old_row(r: dict[str, Any] | None) -> dict[str, Any]:
             "cash": round(float(r["cash"]), 1), "round": r["round"]}
 
 
-def decide_at(trace: Path, tick: int, *, forks: int, wall: float) -> dict[str, Any]:
+def decision_at(trace: Path, tick: int, *, forks: int, wall: float) -> Any:
+    """``search.root.decide`` on the position the live loop held at ``tick`` (the :class:`root.Decision`)."""
     from bloonsim.search import root
     from bloonsim.search.calibration import Calibration
     from bloonsim.search.candidates import Priors, SearchContext
@@ -62,9 +62,12 @@ def decide_at(trace: Path, tick: int, *, forks: int, wall: float) -> dict[str, A
     ctx = SearchContext.from_obs(pos.obs(), pos.fork(), pos.gd, pos.player, seed=1, cache={}, budget_forks=forks,
                                  wall_s=wall)
     types = tuple(load_types())
-    t0 = time.perf_counter()
-    d = root.decide(ctx, Belief(types), None, state=root.RootState.new(1), types=types, calib=Calibration.load(),
-                    priors=Priors.load(), budget=Budget(forks=forks, wall_s=wall))
+    return root.decide(ctx, Belief(types), None, state=root.RootState.new(1), types=types, calib=Calibration.load(),
+                       priors=Priors.load(), budget=Budget(forks=forks, wall_s=wall))
+
+
+def decide_at(trace: Path, tick: int, *, forks: int, wall: float) -> dict[str, Any]:
+    d = decision_at(trace, tick, forks=forks, wall=wall)
     e = d.chosen
     v = e.verdict if e is not None else None
     return {"chosen": e.candidate.id if e is not None else None, "how": d.how,
@@ -76,7 +79,7 @@ def decide_at(trace: Path, tick: int, *, forks: int, wall: float) -> dict[str, A
             "commit": d.record.get("commit"), "attack": d.record.get("attack"),
             "attack_reserve": d.record.get("attack_reserve"), "blimp_lookahead": d.record.get("blimp_lookahead"),
             "threat": (d.record.get("threat") or {}).get("why"),
-            "refusals": sorted({r.rule for r in d.refusals}), "wall_s": round(time.perf_counter() - t0, 1)}
+            "refusals": sorted({r.rule for r in d.refusals}), "wall_s": round(float(d.wall_s), 1)}
 
 
 def main(argv: list[str] | None = None) -> int:
