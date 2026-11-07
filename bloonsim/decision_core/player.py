@@ -1,6 +1,6 @@
 """The table core as a player (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.8 T9): :class:`TablesPlayer`, the
 ``RootPlayer`` protocol (``reset`` / ``act(obs, urgent=)`` / ``bind_match`` / ``warm_up`` / ``log`` / ``transaction``
-/ ``tx_cancel`` / ``rush_events`` / ``report``) deciding with :class:`~.rules.RuleCore` over the status tables a
+/ ``tx_cancel`` / ``rush_events`` / ``report``) deciding with :class:`~.rules.RuleCoreV2` over the status tables a
 :class:`~.runner.LabRunner` keeps current, instead of ``search.root.decide``.
 
 **What it inherits from RootPlayer** (a subclass: the code is imported, not copied): the belief over the defender
@@ -65,7 +65,8 @@ RECORD_TOP_N = 20
 class TablesPlayer(RootPlayer):
     """The table-core player (module docstring). ``workers``: the lab pool (0 = in process, N, or ``"all"``);
     ``background``: the scheduler's thread (live) instead of a stepped budget (headless); ``lab_budget_s``: that
-    budget; ``core``: the decision core (default ``RuleCore(max_staleness_ticks=max_staleness_ticks)``);
+    budget; ``core``: the decision core (default ``RuleCoreV2(max_staleness_ticks=max_staleness_ticks)``, reset
+    with the match; its ``inherit_on_fail`` False reaches the DefenceLab, rule R10);
     ``runner_kw``: extra ``LabRunner`` arguments (``offence_kw``, ``defence_kw``, ``rebase_ticks``, ...);
     ``executor``: a fork executor the runner uses instead of its own pool (not closed by :meth:`close`)."""
 
@@ -86,9 +87,9 @@ class TablesPlayer(RootPlayer):
         self.max_staleness_ticks = int(max_staleness_ticks)
         self.falling_window_ticks = int(falling_window_ticks)
         if core is None:
-            from bloonsim.decision_core.rules import RuleCore
+            from bloonsim.decision_core.rules import RuleCoreV2
 
-            core = RuleCore(max_staleness_ticks=self.max_staleness_ticks)
+            core = RuleCoreV2(max_staleness_ticks=self.max_staleness_ticks)
         self.core = core
         self.runner_kw = dict(runner_kw or {})
         self.executor = executor
@@ -116,6 +117,9 @@ class TablesPlayer(RootPlayer):
         finally:
             self.log_sink = sink
         self._t_reset()
+        core_reset = getattr(self.core, "reset", None)
+        if callable(core_reset):
+            core_reset()  # the core's per-match state (RuleCoreV2: opening, anti-churn, power and attack memory)
         self.log = _SinkLog(sink) if sink is not None else None
         if sink is not None:
             from bloonsim.decision_core.record import SCHEMA
@@ -143,6 +147,11 @@ class TablesPlayer(RootPlayer):
             kw["workers"] = self.lab_workers or None
             kw["reserve_core_workers"] = 0  # the rule core forks nothing: every worker is the labs'
         kw.update(self.runner_kw)
+        if getattr(self.core, "inherit_on_fail", True) is False:
+            # R10: a failing hold's readings are not inherited by the answers (the lethal picks read their own forks)
+            dk = dict(kw.get("defence_kw") or {})
+            dk.setdefault("inherit_on_fail", False)
+            kw["defence_kw"] = dk
         self.runner = LabRunner(self.gd, **kw)
 
     def _close_runner(self) -> None:
@@ -222,6 +231,7 @@ class TablesPlayer(RootPlayer):
         held: str | None = None
         d = None
         ctx = runner.context(seq=self.decisions + 1)
+        ctx.bad_spots = tuple(runner.bad_spots)  # the opening's spots skip the placements the game refused
         try:
             if hold is None:
                 held = "no hold row"
@@ -299,6 +309,9 @@ class TablesPlayer(RootPlayer):
                 self._queue = []
             else:
                 self._note(f"t{tick} tx: held {d.id} behind running {prev}")
+                drop = getattr(self.core, "drop", None)
+                if callable(drop):
+                    drop(d)  # not enacted: the core's memory of it (anti-churn, last action) is undone
                 return []
         self.transaction = d.transaction(obs)
         self._running = d

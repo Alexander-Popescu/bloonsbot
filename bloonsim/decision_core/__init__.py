@@ -6,9 +6,13 @@ Named ``decision_core`` because ``bloonsim/core.py`` is the engine's core select
   actions, cost, sells, reason, P1 / P3 / P2 readings, flags, the table versions read; ``transaction(obs)`` =
   ``live.transaction.build``), :class:`~.interface.CoreContext` and the :class:`~.interface.DecisionCore` protocol
   ``decide(tables, *, eco, belief, obs, state, me, tick, ctx) -> Decision | None``.
-* :mod:`~bloonsim.decision_core.rules`: :class:`~.rules.RuleCore`, today's root rules ported onto the tables (P1 by the
-  hold row and the ANSWER table, P3 by the RUSH table with the boosted forced-spend rule, P2 by the economy moves'
-  ``eco_value``), its approximations listed in the module docstring.
+* :mod:`~bloonsim.decision_core.rules`: :class:`~.rules.RuleCoreV2` (the player's core: the owner's rules R0-R10,
+  opening / survival / no sells outside the emergency / guaranteed kills / boost only under R7 / anti-churn) and
+  :class:`~.rules.RuleCoreV1` (alias ``RuleCore``, the offline tools' core), today's root rules ported onto the tables
+  (P1 by the hold row and the ANSWER table, P3 by the RUSH table with the boosted forced-spend rule, P2 by the economy
+  moves' ``eco_value``), its approximations listed in the module docstring.
+* :mod:`~bloonsim.decision_core.opening`: RuleCoreV2's opening (R0): Red Hot Spikes at the exit, then the pro line's
+  first purchases for the map and loadout.
 * :mod:`~bloonsim.decision_core.runner`: :class:`~.runner.LabRunner`, the store, scheduler, both labs and the economy
   enumeration behind one ``on_state`` / ``stats``. Offline (``incremental=False``) every state re-bases both labs and
   ``run_until_idle`` waits for them; in incremental mode (the player) ``on_state`` publishes the ECO pair and the
@@ -16,7 +20,7 @@ Named ``decision_core`` because ``bloonsim/core.py`` is the engine's core select
   ``step(budget_s)`` applies.
 * :mod:`~bloonsim.decision_core.player`: :class:`~.player.TablesPlayer`, the ``RootPlayer`` protocol (a subclass:
   belief, bananas, decision period / events, refused spots, ability block and the harness issue inherited) deciding
-  with RuleCore over a LabRunner; a decision is held back while the hold row is missing, older than 600 ticks (unless
+  with RuleCoreV2 over a LabRunner; a decision is held back while the hold row is missing, older than 600 ticks (unless
   our lives are falling) or older than our last action; every decision writes a ``tables/1`` record.
 * :mod:`~bloonsim.decision_core.record`: the ``tables/1`` decision record (the decision with the top rows of every
   table it read), through the decision log's sinks; ``tools/tables_log.py`` summarises a log.

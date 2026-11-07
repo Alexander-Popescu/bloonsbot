@@ -504,7 +504,7 @@ class DefenceLab:
                  calibration: Any = None, p_floor: float = P_FLOOR, horizons: Sequence[str] = HORIZONS,
                  max_threats: int = MAX_THREATS, max_answers: int = MAX_ANSWERS, self_policy: bool = True,
                  fork_mode: str = "stamp", inherit_eps: float = INHERIT_EPS, validate_answers: bool = True,
-                 calib_family: str = "evaluate", seed: int = 1) -> None:
+                 calib_family: str = "evaluate", seed: int = 1, inherit_on_fail: bool = True) -> None:
         if fork_mode not in ("stamp", "applied"):
             raise ValueError(f"fork_mode {fork_mode!r}: 'stamp' or 'applied'")
         if calib_family not in ("evaluate", "send_model"):
@@ -530,6 +530,9 @@ class DefenceLab:
         self.self_policy = bool(self_policy)
         self.fork_mode = fork_mode
         self.inherit_eps = float(inherit_eps)
+        #: False (RuleCoreV2's R10): when the hold fails P1 no answer inherits the hold's readings (every answer
+        #: forks every THREAT row: the inherited reads made "hold" win lethal picks headless)
+        self.inherit_on_fail = bool(inherit_on_fail)
         self.validate_answers = bool(validate_answers)
         self.seed = int(seed)
         self._lock = threading.RLock()
@@ -727,6 +730,8 @@ class DefenceLab:
                 else:
                     g.sigs.setdefault(sig, key)
         hold = g.hold if key != "hold" else None
+        if hold is not None and not self.inherit_on_fail and not hold.get("passes_p1"):
+            hold = None  # R10: a failing hold's readings are not reused (every THREAT row forked)
         towers = g.state.sides[g.me].towers
         mono = _monotone(spec, g.eco_types, towers)  # type: ignore[attr-defined]
         for t in g.threats:
