@@ -8,7 +8,6 @@ Modules:
   whole-match fork; ``coverage_table`` over the affordable rushes on a fork pool, worst first.
 * :mod:`bloonsim.analysis.weakness`: the same search against the opponent's board: cheapest lethal (or
   max-damage) rush within our cash/income horizon, with "send now" / "bank until t".
-* :mod:`bloonsim.analysis.selective_pop`: normal targeting vs. leaving bloon type X alone, scored by who dies first.
 * :mod:`bloonsim.analysis.eco`: exact cash/income projection (float32 payout ticks, send eco, farm/bank flows from
   a fork), ``max_cash_at`` under a reserve, and ``latest_safe_buy`` for a defence step.
 
@@ -27,7 +26,6 @@ from bloonsim.analysis._core import BatchStats, ForkJob, ForkResult, SendOrder, 
 from bloonsim.analysis.coverage import CoverageTable, HoldReport, coverage_table, holds
 from bloonsim.analysis.eco import (EcoAction, EcoPlan, Inflow, Projection, SafeBuyReport, engine_inflows,
                                    latest_safe_buy, max_cash_at, payout_ticks, project, project_state)
-from bloonsim.analysis.selective_pop import SelectivePopReport, should_avoid_popping
 from bloonsim.analysis.sends import (Rush, RushOption, SendVariant, affordable_rushes, catalogue,
                                      catalogue_for_round, dominant_variants, plan_dispatch, queue_free,
                                      rush_option, sender_view)
@@ -38,7 +36,6 @@ __all__ = [
     "CoverageTable", "HoldReport", "coverage_table", "holds",
     "EcoAction", "EcoPlan", "Inflow", "Projection", "SafeBuyReport", "engine_inflows", "latest_safe_buy",
     "max_cash_at", "payout_ticks", "project", "project_state",
-    "SelectivePopReport", "should_avoid_popping",
     "Rush", "RushOption", "SendVariant", "affordable_rushes", "catalogue", "catalogue_for_round",
     "dominant_variants", "plan_dispatch", "queue_free", "rush_option", "sender_view",
     "WeaknessReport", "find_weakness", "search_cheapest",

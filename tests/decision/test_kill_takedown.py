@@ -16,11 +16,27 @@ GATE = 24072
 
 
 def _plan():  # noqa: ANN202
-    from tools.kill_truth import plan_from_dict
+    from tests.decision._kill_plans import plan_from_dict
 
     return plan_from_dict({"key": "1xBFBSpaced1|human|boost:first", "composition": [["BFBSpaced1", 1]],
                            "purchase_ticks": [GATE], "boost_tick": GATE, "first_spawn_tick": GATE,
                            "boost": "first", "spacing": "human", "tick0": GATE, "cost": 2500.0})
+
+
+def test_plan_from_dict_rebuilds_the_logged_plan() -> None:
+    """(from tests/decision/test_kill_truth.py at bbeff39a; the tool is archived, the helper is _kill_plans)"""
+    from tests.decision._kill_plans import plan_from_dict
+
+    pl = {"key": "2xBlackSpaced1+1xZebraSpaced1+c+r|human|boost:first", "boost": "first", "boost_tick": 100,
+          "composition": [["BlackSpaced1", 2], ["ZebraSpaced1+c+r", 1]], "cost": 300.0, "first_spawn_tick": 150,
+          "fraction": 1.0, "level": 0, "purchase_ticks": [101, 112, 123], "rbe": 99, "spacing": "human",
+          "tick0": 100}
+    p = plan_from_dict(pl)
+    assert p.key == pl["key"]
+    assert [s.key for s in p.sends] == ["BlackSpaced1", "BlackSpaced1", "ZebraSpaced1+c+r"]
+    assert p.purchase_ticks == (101, 112, 123) and p.boost_tick == 100 and p.tick0 == 100
+    with pytest.raises(ValueError):
+        plan_from_dict({**pl, "purchase_ticks": [101]})
 
 
 def test_takedown_sets_need_the_tower() -> None:

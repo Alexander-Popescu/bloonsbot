@@ -276,7 +276,6 @@ FORBIDDEN_MODULES = {"random", "time", "uuid", "datetime", "secrets"}
 WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main__.py",
                       # analysis only reports query latency; results never depend on the clock
                       "analysis/_core.py", "analysis/coverage.py", "analysis/weakness.py", "analysis/eco.py",
-                      "analysis/selective_pop.py",
                       # the pro yardstick only reports build / score wall time (propos.wall_s); positions, scores
                       # and fidelity never read the clock
                       "trace/propos.py",

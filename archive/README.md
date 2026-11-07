@@ -18,3 +18,11 @@ exclude`). One line per feature: what it was, the last commit it ran in, what wo
   wave's numbers, bridge, CI diffs, toolchain pin); last current in bbeff39a; its build / exactness / pin / fork-cost
   essentials live on in `docs/BUILD.md`; code comments citing "PERFORMANCE.md §N" refer to this file; revive by moving
   it back when a new engine performance wave needs its history.
+
+## orphans (archived from bbeff39a: unreachable from `bloonsim/live/run.py`, `bloonsim/__main__.py`, `tools/proof.py`, `tools/replay_session.py`, `tools/build_*.py`)
+
+- `bloonsim/decision/actions.py` + `tests/decision/test_actions.py`, the actions half of `tests/decision/test_boost_exit.py`, the fix-need stub of `tests/decision/test_react_cash.py`: the old player's action objects (`SendPlanAction`, `KillOrder`, `FixNeed`, `Actuation`) of the deleted `SearchPlayer`; last ran at bbeff39a; revive only with a player that issues multi-step orders through them.
+- `bloonsim/decision/champions.py` + `champions.json` + the registry half of `tests/decision/test_optype_hooks.py`: the champion registry (behaviour hashes per registered champion id); nothing stamps it any more; last ran at bbeff39a; revive when evaluation registers champions again.
+- `bloonsim/live/lobby.py` + `tests/live/test_lobby.py` + `tests/live/fixtures/lobby_happy|lobby_disconnect|lobby_table.json`, `tools/take_lobby_shots.py` + `tests/tools/test_take_lobby_shots.py`: the screenshot-click-map lobby state machine and its reference-shot tool; the live run navigates with `bloonsim/live/practice.py` (extracted from `take_lobby_shots.py`) instead; last ran at bbeff39a; revive only if the lobby must be driven from screenshots again.
+- `bloonsim/analysis/selective_pop.py` + `tests/analysis/test_analysis_selective_pop.py` (from `test_analysis_weakness.py`): normal targeting vs leaving a bloon type alone, scored by who dies first; last ran at bbeff39a; revive (and re-export from `bloonsim/analysis/__init__.py`) for a selective-popping decision.
+- `tools/kill_truth.py` + `tests/decision/test_kill_truth.py`: the per-session kill-order re-fork report, superseded by `tools/proof.py kill-truth`; its `plan_from_dict` / `best_plan_at` live on in `tests/decision/_kill_plans.py`; last ran at bbeff39a; revive for a single-session kill-order replay with the defender's recorded inputs.

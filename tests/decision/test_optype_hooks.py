@@ -123,7 +123,6 @@ def test_planted_behaviour_loads_through_load_behaviour():
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_bounds_by_type_block_keeps_the_preset_hashes():
-    from bloonsim.decision import champions as ch
     from bloonsim.decision.bounds import BOUNDS_PATH, by_type, load_bounds
     from bloonsim.decision.optype import TYPES
 
@@ -135,9 +134,8 @@ def test_bounds_by_type_block_keeps_the_preset_hashes():
     # duration lands in bank_k_full (bounds.json by_type note)
     assert t["farmer"] == {"rush_income_mult": 2.70319, "bank_frac": 0.049127, "bank_k": 3.0, "bank_k_full": 51.0}
     assert by_type("lenient:slack_frac=0.3") == t and by_type("worst_case") == {} and by_type("exact_now") == {}
-    # the presets' hashes are version 3's: champion 0's registry entry still matches this checkout's bounds
-    zero = next(e for e in ch.champions() if int(e["id"]) == 0)
-    assert ch.bounds_hashes() == zero["bounds"]
+    # (champion 0's registry entry against this checkout's bounds hashes is archived with decision.champions:
+    # archive/orphans/tests/decision/test_optype_hooks.py)
     assert load_bounds()["presets"]["lenient"]["bank_frac"] == 0.6
 
 
