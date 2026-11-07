@@ -38,6 +38,20 @@ Reports (markdown + json under ``<dataset>/reports/`` (git-ignored), the pass li
 calibration, kill-truth and safety-truth replay ``--workers`` matches in parallel (spawn processes), each forking
 in-process; replay-decisions replays one match at a time and forks on the pool. A run is capped by ``--limit``
 matches and ``--per-match`` points per match; the report states the projected full-run wall.
+
+T8, the proofs over the lab tables (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.7.2), ``--sample N`` recorded
+rushes (default 64), ``--workers`` (8), ``--seed``, ``--budget`` s (a match job past it stops; its points are counted
+as skipped), ``--from-report`` (rescore the last run's forks with the current tables, no new forks), ``--reading``:
+
+* ``tables-kill-truth``: the OffenceLab's RUSH row of each recorded rush (its own branch set: belief support x latency
+  q0.1 / 0.5 / 0.9 + the instant responder) vs the recorded kill: precision / recall of ``p >= t`` (t 0.3 .. 0.6),
+  10-bin calibration curves for p_kill / p_kill_worst under the packaged, identity and refit lab tables, the raw
+  branch death fraction and the W1 frozen-defender fork; which branch best matched the real loss.
+* ``tables-safety-truth``: the DefenceLab's hold fork against each recorded rush (one THREAT row, p 1) with the
+  ``evaluate`` (the tuple family: the pooled row) and ``send_model`` family keys: survived-pass, died-flagged,
+  P(death | hold) curves, lives-lost p50 MedAE.
+* ``tables-calibration [--fit]``: both sides on a uniform sample; ``--fit`` writes ``bloonsim/lab/calibration_tables.json``
+  (``lab_calibration/1``, ``bloonsim.lab.calibration_tables``) and the report gives the 2-fold held-out metrics.
 """
 
 from __future__ import annotations
@@ -54,7 +68,8 @@ from typing import Any, Callable, Iterable, Sequence
 
 print = functools.partial(print, flush=True)  # noqa: A001
 
-REPORTS = ("calibration", "kill-truth", "safety-truth", "replay-decisions", "overkill")
+REPORTS = ("calibration", "kill-truth", "safety-truth", "replay-decisions", "overkill", "tables-kill-truth",
+           "tables-safety-truth", "tables-calibration")
 PASS_BIAS = 5.0
 PASS_COVER = 0.75
 PASS_PRECISION = 0.9
@@ -1361,6 +1376,850 @@ def report_decisions(results: list[dict[str, Any]], meta: dict[str, Any]) -> tup
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# T8: the proofs over the lab tables (tables-kill-truth, tables-safety-truth, tables-calibration)
+# ------------------------------------------------------------------------------------------------------------------
+
+TABLE_REPORTS = ("tables-kill-truth", "tables-safety-truth", "tables-calibration")
+THRESHOLDS = (0.3, 0.4, 0.5, 0.6)
+CURVE_BINS = 10
+TABLES_SAMPLE = 64
+TABLES_PER_MATCH = {"tables-kill-truth": 4, "tables-safety-truth": 4, "tables-calibration": 8}
+#: a run's wall budget: a match job past it stops (its remaining points are counted as skipped)
+TABLES_BUDGET_S = 540.0
+#: the replay calls back at least this often (so a job can stop at the budget)
+CHECK_TICKS = 1800
+#: P1's floor (``lab.defence.P_FLOOR``)
+P1_FLOOR = 0.02
+#: PLAN §4.2 (corrected 2026-11-08): precision >= 0.7 and recall >= 0.25 at the 0.5 threshold; §4.3: survived-pass 0.9
+TABLE_PASS_PRECISION = 0.7
+TABLE_PASS_RECALL = 0.25
+
+
+class _Deadline(Exception):
+    pass
+
+
+def tuple_family_plan(plan: Any) -> Any:
+    """``plan`` (a recorded RushPlan) with a ``RushPlan.family`` 4-tuple ((variant keys), (count shares),
+    "recorded", boost), the shape every lab-side plan carries (``rush.enumerate._plan_to_dict`` unpacks it; the
+    DefenceLab's ``calib_family="evaluate"`` passes it to the calibration as ``search.evaluate`` does)."""
+    keys: list[str] = []
+    counts: list[int] = []
+    for k, n in plan.composition:
+        if k in keys:
+            counts[keys.index(k)] += int(n)
+        else:
+            keys.append(str(k))
+            counts.append(int(n))
+    tot = float(sum(counts) or 1)
+    return replace(plan, family=(tuple(keys), tuple(round(c / tot, 6) for c in counts), "recorded",
+                                 str(plan.boost)))
+
+
+def recorded_spec(plan4: Any, family: str, cash: float) -> Any:
+    """The RushSpec of the recorded sends (``plan4``: :func:`tuple_family_plan`'s): funded from L0 (the attacker's
+    state at the first send already holds whatever he sold), ``family`` the record's (the calibration family, the
+    defender types' latency class), the dominant variant's bloonset."""
+    from bloonsim.rush.enumerate import RushSpec
+
+    keys, shares = plan4.family[0], plan4.family[1]
+    top = keys[max(range(len(keys)), key=lambda i: (shares[i], -i))] if keys else None
+
+    def key_of(so: Any) -> str:
+        return so.bloonset + ("+c" if so.camo else "") + ("+r" if so.regrow else "")
+
+    so = next((s for s in plan4.sends if key_of(s) == top), plan4.sends[0])
+    return RushSpec(plan=plan4, funding_tier="L0", funding_amount=float(cash), cost=float(plan4.cost),
+                    eco_cost=-float(plan4.eco), rbe=int(plan4.rbe), family=str(family), count=len(plan4.sends),
+                    bloonset=str(so.bloonset), camo=bool(so.camo), regrow=bool(so.regrow), fraction=1.0,
+                    spacing="recorded", boost="none" if plan4.boost_tick is None else "recorded", bait=False,
+                    key=f"{plan4.key}|recorded")
+
+
+def _drain(sch: Any, limit: int = 100_000) -> None:
+    n = 0
+    while sch.queued() or sch.stats()["running"]:
+        sch.run_once()
+        n += 1
+        if n > limit:
+            raise RuntimeError("the lab scheduler did not drain")
+
+
+def kill_point(fs: Any, gd: Any, attacker: int, plan: Any, family: str, end_tick: int, belief: Any,
+               calib: Any) -> dict[str, Any]:
+    """The OffenceLab's row of the recorded rush at the attacker's fork base ``fs``: a fresh lab (in-process
+    executor) refreshed on ``fs`` (its enumeration is only checked for a spec with the recorded composition; none is
+    forked), its hold job, then the recorded sends as a RushSpec (:func:`recorded_spec`) through ``OffenceLab._job``
+    with the lab's branch set (``belief`` support x latency q0.1 / 0.5 / 0.9, the instant responder, no reaction),
+    H = the rush window's end (``end_tick``; the forks run on to T_clear). Returns the row's numbers under
+    ``calib`` and every branch's raw reading (rescored by the reports under any table)."""
+    from collections import Counter
+
+    from bloonsim.fork.pool import InProcessExecutor
+    from bloonsim.lab.offence import OffenceLab
+    from bloonsim.lab.scheduler import LabScheduler
+    from bloonsim.lab.store import TableStore, thaw
+
+    a = int(attacker)
+    tick = int(fs.tick)
+    store = TableStore()
+    sch = LabScheduler(InProcessExecutor(strict=False), store)
+    lab = OffenceLab(gd, store, sch, belief_fn=lambda _s, _m, _t: belief, calibration=calib)
+    want: Counter = Counter()
+    for k, n in plan.composition:
+        want[str(k)] += int(n)
+    seen = {"specs": 0, "exact": 0}
+
+    def only(s: Any) -> bool:
+        seen["specs"] += 1
+        c: Counter = Counter()
+        for k, n in s.plan.composition:
+            c[str(k)] += int(n)
+        seen["exact"] += int(c == want)
+        return False
+
+    lab.refresh(fs, a, tick, None, only=only)
+    base = lab.base
+    base.H = max(int(end_tick), tick + 1)
+    spec = recorded_spec(tuple_family_plan(plan), family, float(fs.players[a].cash))
+    job = lab._job(base, spec, lab.deps_signature(base, spec), 5.0)
+    orig = job.on_result
+    cap: dict[str, Any] = {}
+
+    def on_result(recs: Any) -> Any:
+        cap["recs"] = recs
+        return orig(recs)
+
+    job.on_result = on_result
+    sch.submit(job)
+    _drain(sch)
+    row = store.latest().row("rush", spec.key)
+    if row is None:
+        raise RuntimeError(f"no RUSH row: {sch.stats().get('last_error')}")
+    row = thaw(dict(row))
+    keep = ("key", "weight", "weight_norm", "latency", "his_lives_lost", "excess", "death_frac", "error", "truncated",
+            "p_kill")
+    return {"p_kill": row["p_kill"], "p_kill_worst": row["p_kill_worst"], "e_his_lives_lost": row["e_his_lives_lost"],
+            "e_his_lives_lost_net": row["e_his_lives_lost_net"], "his_lives": int(row["his_lives"]),
+            "hold_lost": int(row["hold"]["his_lives_lost"]), "hold_known": bool(row["hold"]["known"]),
+            "dfam": base.dfam, "round": int(base.rnd), "H": int(base.H), "cost": float(row["cost"]),
+            "first_leak_tick": row.get("first_leak_tick"), "support": [list(x) for x in base.support],
+            "branches": [{k: b.get(k) for k in keep} for b in row["branches"]], "enum": dict(seen),
+            "confidence": dict(row["confidence"]), "notes": list(row.get("notes") or ())[:6],
+            "sch_errors": int(sch.stats().get("errors", 0))}
+
+
+def survive_point(fs: Any, gd: Any, defender: int, plan: Any, family: str, end_tick: int,
+                  calib: Any) -> dict[str, Any]:
+    """The DefenceLab's hold fork against the recorded rush at the defender's fork base ``fs``: one THREAT (the
+    recorded sends, p 1, horizon ``now``, end = the rush window's end) on a lab root built as ``DefenceLab.refresh``
+    builds it (root forker on our field, our self policy ``evaluate.our_policy``), the hold job through
+    ``DefenceLab._build`` and its row through ``DefenceLab._answer_row`` (``calib``, ``calib_family="evaluate"``).
+    Returns the raw fork leak (rescored by the reports per table and family key) and the lab's own numbers."""
+    from bloonsim.economy.sells import ECO_TOWERS
+    from bloonsim.fork.forker import make_forker
+    from bloonsim.fork.pool import InProcessExecutor
+    from bloonsim.lab import answers as A
+    from bloonsim.lab import defence as D
+    from bloonsim.lab.scheduler import LabJob, LabScheduler
+    from bloonsim.lab.store import TableStore
+
+    d = int(defender)
+    tick = int(fs.tick)
+    store = TableStore()
+    sch = LabScheduler(InProcessExecutor(strict=False), store)
+    lab = D.DefenceLab(gd, store, sch, calibration=calib, horizons=("now",), max_threats=1, max_answers=1)
+    rnd = int(fs.round.current or fs.sides[d].round.round or 1)
+    lives0 = int(fs.players[d].lives)
+    try:
+        loadout = tuple(fs.config.loadouts[d].towers)
+        his_loadout = tuple(fs.config.loadouts[1 - d].towers)
+    except (AttributeError, IndexError):
+        loadout, his_loadout = (), ()
+    notes: list[str] = []
+    policy, pnote = lab._our_policy(fs, d, tick, rnd, loadout, his_loadout, notes)
+    end = max(int(end_tick), tick + 1)
+    forker = make_forker(fs, d, gd, sim_s=max(1, end - tick) / 60.0, executor=None, his_loadout=his_loadout, me=d)
+    plan4 = tuple_family_plan(plan)
+    cand = D._Cand(plan4, "recorded", str(family), "now", 0, p=1.0, p_family=1.0, moab=str(family) == "Blimp",
+                   cal_family=plan4.family)
+    th = D._Threat(key=f"{plan4.key}|now", plan=plan4, cand=cand, end_tick=end)
+    g = D._Gen(gen=1, state=fs, me=d, tick=tick, rnd=rnd, lives0=lives0, need=D.lives_need(lives0), threats=[th],
+               hinfo={"now": {"p_none": 0.0, "p_drop": 0.0, "p_rows": 1.0}}, specs={"hold": A.HOLD},
+               order=["hold"], forker=forker, policy=policy, policy_note=pnote, nat_end=end, H=end, eco_ours=None,
+               his_type=None, notes=notes, t_start=time.perf_counter(),
+               eco_types=frozenset(t for t in ECO_TOWERS if t in gd.towers))
+    bx = D._Build()
+    cap: dict[str, Any] = {}
+
+    def on_result(recs: Any) -> None:
+        cap["recs"] = list(recs) if isinstance(recs, (list, tuple)) else [recs]
+        return None
+
+    sch.submit(LabJob("answer", "hold", None, 9.0, build=lambda: lab._build(g, "hold", bx), on_result=on_result,
+                      base_tick=tick, kind="answer"))
+    _drain(sch)
+    if "recs" not in cap:
+        raise RuntimeError(f"no hold forks: {sch.stats().get('last_error')}")
+    row = lab._answer_row(g, "hold", A.HOLD, bx, cap["recs"])
+    v = (row.get("per_threat") or {}).get(th.key) or {}
+    rec = cap["recs"][0] if cap["recs"] else None
+    return {"fork_lost": v.get("lives_lost"), "natural_lost": (row.get("natural_lives_lost") or {}).get("fork"),
+            "lives0": lives0, "need": int(g.need), "round": rnd, "lab_p_death": float(v.get("p_death", 1.0)),
+            "lab_lives_p50": v.get("lives_p50"), "lab_passes": bool(row.get("passes_p1")), "policy": pnote,
+            "family_keys": list(plan4.family[0]), "family_shares": list(plan4.family[1]),
+            "boost": str(plan4.family[3]), "fork_error": str(getattr(rec, "error", "") or "")[:160],
+            "notes": notes[:4]}
+
+
+def rescore_kill(k: dict[str, Any], cal: Any, family: str | None) -> tuple[float, float]:
+    """(p_kill, p_kill_worst) of a :func:`kill_point` reading under ``cal``: ``OffenceLab.row_from``'s rules on the
+    stored branches (the weighted mean of ``calibrated_kill``; 0 when no weighted branch drains a life beyond the
+    hold; ``p_kill_all`` at the smallest excess when every weighted branch kills)."""
+    from bloonsim.lab.common import calibrated_kill
+
+    brs = k["branches"]
+    rnd, his0, dfam, hold_lost = int(k["round"]), int(k["his_lives"]), k.get("dfam"), int(k["hold_lost"])
+    vals: dict[int, float] = {}
+    for i, b in enumerate(brs):
+        if not b.get("error") and b.get("excess") is not None:
+            vals[i] = float(calibrated_kill(cal, rnd, float(b["excess"]), his_lives=his0, family=family,
+                                            defender_family=dfam)[0])
+    live = [(i, float(b.get("weight_norm") or 0.0)) for i, b in enumerate(brs)
+            if float(b.get("weight_norm") or 0.0) > 0 and i in vals]
+    if not live:
+        return 0.0, 0.0
+    pk = sum(vals[i] * w for i, w in live)
+    pw = min(vals.values())
+    if not any(int(brs[i]["his_lives_lost"]) > hold_lost for i, _w in live):
+        return 0.0, 0.0
+    if all(not b.get("error") for b in brs if float(b.get("weight") or 0.0) > 0):
+        mins = min(int(brs[i]["excess"]) for i, _w in live)
+        if mins >= 0:
+            pa = cal.p_kill_all(rnd, mins, dfam)
+            if pa is not None:
+                pk = pw = float(pa)
+    return float(pk), float(min(pw, pk))
+
+
+def rescore_survive(s: dict[str, Any], cal: Any, mode: str, family: str | None) -> tuple[float, float | None]:
+    """(P(death | hold), the calibrated lives-lost p50) of a :func:`survive_point` reading under ``cal`` with the
+    DefenceLab's family key ``mode``: "evaluate" (the ``RushPlan.family`` tuple, as ``search.evaluate`` passes it)
+    or "send_model" (the record's family)."""
+    from bloonsim.lab.defence import p_death_of
+
+    fam: Any = family
+    if mode == "evaluate":
+        fam = (tuple(s["family_keys"]), tuple(s["family_shares"]), "recorded", str(s["boost"]))
+    f = s.get("fork_lost")
+    pd = p_death_of(cal, int(s["round"]), fam, f, int(s["need"]))
+    l50 = None if f is None else float(cal.p50("survive", int(s["round"]), fam, int(f)))
+    return float(pd), l50
+
+
+def pr_at(preds: Sequence[float], labels: Sequence[bool], t: float) -> dict[str, Any]:
+    tp = sum(1 for p, y in zip(preds, labels) if p >= t and y)
+    fp = sum(1 for p, y in zip(preds, labels) if p >= t and not y)
+    fn = sum(1 for p, y in zip(preds, labels) if p < t and y)
+    return {"t": t, "tp": tp, "fp": fp, "fn": fn, "precision": round(tp / (tp + fp), 4) if tp + fp else None,
+            "recall": round(tp / (tp + fn), 4) if tp + fn else None}
+
+
+def curve(preds: Sequence[float], labels: Sequence[bool], bins: int = CURVE_BINS) -> list[dict[str, Any]]:
+    """The calibration curve: ``bins`` equal predicted-probability bins ([0, 0.1) ... [0.9, 1]): n, mean predicted,
+    real frequency (the bins' n sum to the sample)."""
+    out = []
+    for i in range(bins):
+        lo, hi = i / bins, (i + 1) / bins
+        xs = [(p, y) for p, y in zip(preds, labels) if (lo <= p < hi) or (i == bins - 1 and p >= hi)]
+        n = len(xs)
+        out.append({"lo": round(lo, 2), "hi": round(hi, 2), "n": n,
+                    "mean_pred": round(sum(p for p, _ in xs) / n, 4) if n else None,
+                    "real": round(sum(1 for _, y in xs if y) / n, 4) if n else None})
+    return out
+
+
+def brier(preds: Sequence[float], labels: Sequence[bool]) -> float | None:
+    return round(sum((p - float(y)) ** 2 for p, y in zip(preds, labels)) / len(preds), 4) if preds else None
+
+
+def _pr_text(prs: Sequence[dict[str, Any]]) -> str:
+    def f(x: Any) -> str:
+        return "-" if x is None else f"{x:.2f}"
+
+    return ", ".join(f"t{d['t']:g} {f(d['precision'])}/{f(d['recall'])}" for d in prs)
+
+
+def _curve_text(cv: Sequence[dict[str, Any]]) -> str:
+    return " ".join(f"[{c['lo']:.1f}: {c['n']} {c['mean_pred']:.2f}->{c['real']:.2f}]" for c in cv if c["n"])
+
+
+def branch_agreement(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Per branch key (and per type, per latency q): how often it was the branch whose his-lives-lost was closest to
+    the real lives lost (ties split), its kill agreement ((excess >= 0) == the real kill) and its mean |error|."""
+    acc: dict[str, dict[str, float]] = {}
+    for r in rows:
+        k = r["kill"]
+        real = min(int(r["real"]), int(k["his_lives"]))
+        died = bool(r["died"])
+        vb = [b for b in k["branches"] if not b.get("error") and b.get("his_lives_lost") is not None]
+        if not vb:
+            continue
+        errs = {b["key"]: abs(int(b["his_lives_lost"]) - real) for b in vb}
+        best = min(errs.values())
+        ties = [key for key, e in errs.items() if e == best]
+        for b in vb:
+            for name in {b["key"], _group(b["key"], "type"), _group(b["key"], "q")}:
+                if name is None:
+                    continue
+                a = acc.setdefault(name, {"n": 0, "best": 0.0, "kill_agree": 0, "abs_err": 0.0})
+                a["n"] += 1
+                a["kill_agree"] += int((int(b["excess"]) >= 0) == died) if b.get("excess") is not None else 0
+                a["abs_err"] += errs[b["key"]]
+                if b["key"] in ties:
+                    a["best"] += 1.0 / len(ties)
+    out = {}
+    for name, a in acc.items():
+        n = max(1, int(a["n"]))
+        out[name] = {"n": int(a["n"]), "best": round(a["best"], 2), "best_share": round(a["best"] / n, 3),
+                     "kill_agree": round(a["kill_agree"] / n, 3), "mae": round(a["abs_err"] / n, 2)}
+    return out
+
+
+def _group(key: str, how: str) -> str | None:
+    if not key.startswith("type:") or "@q" not in key:
+        return None
+    name, q = key[5:].split("@q", 1)
+    return f"type={name}" if how == "type" else f"q={q}"
+
+
+def table_calibs(lab_path: Path | None = None, *, with_lab: bool = True) -> dict[str, Any]:
+    """The tables the reports rescore with: ``packaged`` (``search/calibration.json``, the live table), ``identity``
+    (real = fork), ``lab`` (``lab/calibration_tables.json`` when it exists)."""
+    from bloonsim.lab.calibration_tables import TABLE_PATH, LabCalibration
+    from bloonsim.search.calibration import Calibration
+
+    out: dict[str, Any] = {"packaged": Calibration.load(), "identity": Calibration(None)}
+    p = Path(lab_path) if lab_path is not None else TABLE_PATH
+    if with_lab and p.is_file():
+        out["lab"] = LabCalibration.load(p)
+    return out
+
+
+def _kill_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [dict(r, match_id=res["match_id"]) for res in results for r in res["rows"]
+            if not r.get("error") and r.get("kill") and r.get("died") is not None]
+
+
+def _survive_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [dict(r, match_id=res["match_id"]) for res in results for r in res["rows"]
+            if not r.get("error") and r.get("survive") and r.get("died") is not None]
+
+
+def kill_predictions(rows: Sequence[dict[str, Any]], calibs: dict[str, Any]) -> dict[str, list[float]]:
+    """Per predictor name the predicted P(kill) of every row: ``<table>`` / ``<table>:worst`` (the lab's p_kill /
+    p_kill_worst rescored under each table), ``raw`` (the weighted branch death fraction), ``lab:rush`` (the lab
+    table's rush-level death-fraction row), ``frozen`` (the W1 frozen-defender fork kills: 1 / 0)."""
+    from bloonsim.lab.calibration_tables import death_fraction
+
+    out: dict[str, list[float]] = {}
+    for name, cal in calibs.items():
+        sc = [rescore_kill(r["kill"], cal, r.get("family")) for r in rows]
+        out[name] = [x[0] for x in sc]
+        out[name + ":worst"] = [x[1] for x in sc]
+    out["raw"] = [float(death_fraction(r["kill"]["branches"]) or 0.0) for r in rows]
+    if "lab" in calibs:
+        out["lab:rush"] = [float(calibs["lab"].p_kill_rush(int(r["kill"]["round"]), f, r.get("family")) or 0.0)
+                           for r, f in zip(rows, out["raw"])]
+    out["frozen"] = [1.0 if r.get("fork_kill") is not None and int(r["fork_kill"]) >= int(r["kill"]["his_lives"])
+                     else 0.0 for r in rows]
+    return out
+
+
+def kill_metrics(preds: dict[str, list[float]], labels: list[bool]) -> dict[str, Any]:
+    return {name: {"pr": [pr_at(p, labels, t) for t in THRESHOLDS], "curve": curve(p, labels),
+                   "brier": brier(p, labels)} for name, p in preds.items()}
+
+
+def report_tables_kill(results: list[dict[str, Any]], meta: dict[str, Any],
+                       calibs: dict[str, Any] | None = None) -> tuple[str, dict[str, Any], bool]:
+    calibs = table_calibs() if calibs is None else calibs
+    rows = _kill_rows(results)
+    errs = [f"{res['match_id']}:{r.get('id')}: {r['error']}" for res in results for r in res["rows"] if r.get("error")]
+    labels = [bool(r["died"]) for r in rows]
+    preds = kill_predictions(rows, calibs)
+    met = kill_metrics(preds, labels)
+    mism_rows = [(f"{r['match_id']}:{r['id']}", round(p, 6), r["kill"]["p_kill"], r["kill"].get("notes"))
+                 for r, p in zip(rows, preds.get("packaged", ())) if abs(p - float(r["kill"]["p_kill"])) > 1e-5]
+    mism = len(mism_rows) if "packaged" in calibs else None
+    real = [min(int(r["real"]), int(r["kill"]["his_lives"])) for r in rows]
+    el = [float(r["kill"]["e_his_lives_lost"]) for r in rows]
+    e_mae = round(sum(abs(a - b) for a, b in zip(el, real)) / len(rows), 2) if rows else None
+    e_bias = round(sum(a - b for a, b in zip(el, real)) / len(rows), 2) if rows else None
+    ag = branch_agreement(rows)
+    enum_exact = sum(1 for r in rows if (r["kill"].get("enum") or {}).get("exact"))
+    pos = sum(labels)
+    main = "lab" if "lab" in calibs else "packaged"
+    p5 = next(d for d in met[main]["pr"] if d["t"] == 0.5)
+    ok = bool(p5["precision"] is not None and p5["recall"] is not None and p5["precision"] >= TABLE_PASS_PRECISION
+              and p5["recall"] >= TABLE_PASS_RECALL)
+    overlap = None
+    if "lab" in calibs:
+        fit_m = set((calibs["lab"].lab_doc or {}).get("matches") or ())
+        overlap = len({r["match_id"] for r in rows} & fit_m)
+    br_top = sorted(((k, v) for k, v in ag.items() if not k.startswith(("type=", "q="))),
+                    key=lambda kv: -kv[1]["best_share"])
+    order = [n for n in ("packaged", "packaged:worst", "identity", "raw", "lab", "lab:worst", "lab:rush", "frozen")
+             if n in met]
+    summary = [f"tables-kill-truth: {len(rows)} rushes ({pos} killed) from {len({r['match_id'] for r in rows})} "
+               f"matches, {len(errs)} point errors, {meta.get('skipped', 0)} skipped, wall {meta['wall_s']:.0f} s"]
+    for n in order[:8]:
+        summary.append(f"  {n:<15} P/R {_pr_text(met[n]['pr'])}; brier {met[n]['brier']}")
+    summary.append(f"  e_his_lives_lost vs real: MAE {e_mae}, bias {e_bias}; best-matching branch "
+                   + ", ".join(f"{k} {v['best_share']:.2f}" for k, v in br_top[:3])
+                   + f"; rescore mismatches {mism}")
+    summary = summary[:10]
+    L = ["# Proof 2 over tables: kill truth (OffenceLab RUSH row vs the recorded outcome)", "",
+         "## Results", "", f"Run {meta['started']}: {meta['line']}", ""]
+    L += [f"    {x}" for x in summary]
+    if meta.get("reading"):
+        L += ["", "**Reading.** " + str(meta["reading"])]
+    L += ["", "## Method", "",
+          "Each sampled recorded rush (positions_v6 calib rows, fidelity-ok, `died` = the defender died in the rush "
+          "window, `real` = the lives the window cost him) is rebuilt at its first send (the resync replay's state, "
+          "`propos.fork_base`), and the OffenceLab forks the recorded sends (`recorded_spec`, funded from L0) on his "
+          "field with its own branch set: the within-match belief's support types x latency q0.1 / 0.5 / 0.9 (weights "
+          "0.25 / 0.5 / 0.25 x type weight), the instant responder (weight 0.1), no reaction (weight 0); H = the "
+          "window's end, forks to T_clear, his lives unbounded. The forks are calibration-free; each table rescores "
+          "the same branches with `OffenceLab.row_from`'s rules (`rescore_kill`; the packaged rescoring is checked "
+          "against the lab's own row: mismatches above). `raw` = the weighted share of branches whose fork kills (the "
+          "identity table without the kill_all / no-drain rules); `lab:rush` = the refit table's rush-level "
+          "P(kill | raw death fraction); `frozen` = the W1 frozen-defender fork of the same rush (calib `fork_kill` >= "
+          f"his lives). PLAN §4.2 (corrected): precision >= {TABLE_PASS_PRECISION}, recall >= {TABLE_PASS_RECALL} at "
+          f"0.5. Sampling: {meta.get('sampling')}.", "",
+          f"* rushes {len(rows)}, killed {pos} ({pos / max(1, len(rows)):.3f}); errors {len(errs)}"
+          + (f" (first: {errs[0]})" if errs else ""),
+          f"* the enumeration held a spec with the recorded composition for {enum_exact} / {len(rows)}",
+          f"* rescoring (packaged) vs the lab's own row: {mism} mismatches" + (f": {mism_rows[:3]}" if mism_rows else ""),
+          f"* matches shared with the lab table's fit: {overlap}" if overlap is not None else "* no lab table",
+          f"* **{'PASS' if ok else 'FAIL'}** ({main} p_kill at 0.5: precision {p5['precision']}, recall "
+          f"{p5['recall']})", "", "## Precision / recall of `p >= t`", "",
+          "| predictor | " + " | ".join(f"t {t}: P / R (tp/fp/fn)" for t in THRESHOLDS) + " | Brier |",
+          "|---|" + "---|" * (len(THRESHOLDS) + 1)]
+    for n in order:
+        L.append(f"| {n} | " + " | ".join(f"{d['precision']} / {d['recall']} ({d['tp']}/{d['fp']}/{d['fn']})"
+                                          for d in met[n]["pr"]) + f" | {met[n]['brier']} |")
+    L += ["", "## Calibration curves (bin: n, mean predicted -> real kill frequency)", ""]
+    for n in order:
+        L.append(f"* {n}: {_curve_text(met[n]['curve'])}")
+    L += ["", "## Branch agreement (best-matching branch = closest his-lives-lost to the real loss, ties split)", "",
+          "| branch | n | best | best share | kill agreement | MAE lives |", "|---|---|---|---|---|---|"]
+    for k, v in sorted(ag.items(), key=lambda kv: (kv[0].startswith(("type=", "q=")), -kv[1]["best_share"])):
+        L.append(f"| {k} | {v['n']} | {v['best']} | {v['best_share']} | {v['kill_agree']} | {v['mae']} |")
+    lab_n = "lab" if "lab" in preds else "packaged"
+    L += ["", "## Rows", "", f"| match | rush | round | family | died | real | his lives | {lab_n} p_kill / worst | "
+          "raw | packaged p_kill / worst | identity | frozen | e lost | branches lost |", "|" + "---|" * 14]
+    for r, *ps in zip(rows, preds[lab_n], preds[lab_n + ":worst"], preds["raw"], preds["packaged"],
+                      preds["packaged:worst"], preds["identity"], preds["frozen"]):
+        k = r["kill"]
+        L.append(f"| {r['match_id']} | {r['id']} | {r['round']} | {r['family']} | {r['died']} | {r['real']} | "
+                 f"{k['his_lives']} | {ps[0]:.3f} / {ps[1]:.3f} | {ps[2]:.2f} | {ps[3]:.3f} / {ps[4]:.3f} | "
+                 f"{ps[5]:.2f} | {ps[6]:.0f} | {k['e_his_lives_lost']:.0f} | "
+                 f"{[b['his_lives_lost'] for b in k['branches']]} |")
+    doc = {"n": len(rows), "positives": pos, "metrics": met, "branch_agreement": ag, "e_lives": {"mae": e_mae,
+           "bias": e_bias}, "rescore_mismatch": mism, "enum_exact": enum_exact, "overlap_with_fit": overlap,
+           "errors": errs[:50], "pass": ok, "summary": summary, "line": summary[0]}
+    return "\n".join(L) + "\n", doc, ok
+
+
+SAFETY_VARIANTS = (("packaged", "evaluate"), ("packaged", "send_model"), ("identity", "send_model"),
+                   ("lab", "send_model"), ("lab", "evaluate"))
+
+
+def safety_predictions(rows: Sequence[dict[str, Any]], calibs: dict[str, Any]) -> dict[str, dict[str, list]]:
+    """Per (table, family key) variant: P(death | hold) and the calibrated lives p50 of every row; plus ``frozen``
+    (the W1 frozen-defender leak, no response, >= the lives need: 1 / 0) and ``oracle`` (the resync replay with his
+    recorded inputs, calib ``fork_survive``)."""
+    out: dict[str, dict[str, list]] = {}
+    for cname, mode in SAFETY_VARIANTS:
+        if cname not in calibs:
+            continue
+        sc = [rescore_survive(r["survive"], calibs[cname], mode, r.get("family")) for r in rows]
+        out[f"{cname}/{mode}"] = {"pd": [x[0] for x in sc], "l50": [x[1] for x in sc]}
+    for name, col in (("frozen", "fork_kill"), ("oracle", "fork_survive")):
+        out[name] = {"pd": [1.0 if r.get(col) is not None and int(r[col]) >= int(r["survive"]["need"]) else 0.0
+                            for r in rows],
+                     "l50": [None if r.get(col) is None else float(r[col]) for r in rows]}
+    return out
+
+
+def safety_metrics(preds: dict[str, dict[str, list]], rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    died = [bool(r["died"]) for r in rows]
+    real = [min(int(r["real"]), int(r["survive"]["lives0"])) for r in rows]
+    out = {}
+    for name, v in preds.items():
+        pd = v["pd"]
+        passes = [p <= P1_FLOOR + 1e-12 for p in pd]
+        ns, nd = sum(1 for y in died if not y), sum(1 for y in died if y)
+        sp = sum(1 for p, y in zip(passes, died) if p and not y)
+        df = sum(1 for p, y in zip(passes, died) if not p and y)
+        errs = [abs(float(l) - x) for l, x in zip(v["l50"], real) if l is not None]
+        out[name] = {"survived": ns, "died": nd, "survived_pass": sp, "died_flagged": df,
+                     "survived_pass_rate": round(sp / ns, 4) if ns else None,
+                     "died_flagged_rate": round(df / nd, 4) if nd else None,
+                     "curve": curve(pd, died), "brier": brier(pd, died),
+                     "lives_medae": pct(errs, 0.5), "lives_mae": round(sum(errs) / len(errs), 2) if errs else None}
+    return out
+
+
+def report_tables_safety(results: list[dict[str, Any]], meta: dict[str, Any],
+                         calibs: dict[str, Any] | None = None) -> tuple[str, dict[str, Any], bool]:
+    calibs = table_calibs() if calibs is None else calibs
+    rows = _survive_rows(results)
+    errs = [f"{res['match_id']}:{r.get('id')}: {r['error']}" for res in results for r in res["rows"] if r.get("error")]
+    preds = safety_predictions(rows, calibs)
+    met = safety_metrics(preds, rows)
+    mism = sum(1 for r, p in zip(rows, preds["packaged/evaluate"]["pd"])
+               if abs(p - float(r["survive"]["lab_p_death"])) > 1e-6) if "packaged/evaluate" in preds else None
+    real = [min(int(r["real"]), int(r["survive"]["lives0"])) for r in rows]
+    raw_err = [abs(int(r["survive"]["fork_lost"]) - x) for r, x in zip(rows, real)
+               if r["survive"].get("fork_lost") is not None]
+    raw_medae = pct(raw_err, 0.5)
+    main = "lab/send_model" if "lab/send_model" in met else "packaged/evaluate"
+    m = met[main]
+    ok = bool(m["survived_pass_rate"] is not None and m["survived_pass_rate"] >= PASS_SURVIVE)
+    nd = sum(1 for r in rows if r["died"])
+    summary = [f"tables-safety-truth: {len(rows)} rushes ({nd} deaths) from {len({r['match_id'] for r in rows})} "
+               f"matches, {len(errs)} point errors, {meta.get('skipped', 0)} skipped, wall {meta['wall_s']:.0f} s"]
+    for name in [n for n in ("packaged/evaluate", "packaged/send_model", "identity/send_model", "lab/send_model",
+                             "lab/evaluate", "frozen", "oracle") if n in met][:7]:
+        v = met[name]
+        summary.append(f"  {name:<20} survived-pass {v['survived_pass_rate']} ({v['survived_pass']}/{v['survived']}), "
+                       f"died-flagged {v['died_flagged_rate']} ({v['died_flagged']}/{v['died']}), brier {v['brier']}, "
+                       f"lives MedAE {v['lives_medae']}")
+    summary.append(f"  raw hold-fork lives MedAE {raw_medae}; rescore mismatches {mism}")
+    summary = summary[:10]
+    L = ["# Proof 3 over tables: safety truth (DefenceLab hold row vs recorded survivals and deaths)", "",
+         "## Results", "", f"Run {meta['started']}: {meta['line']}", ""]
+    L += [f"    {x}" for x in summary]
+    if meta.get("reading"):
+        L += ["", "**Reading.** " + str(meta["reading"])]
+    L += ["", "## Method", "",
+          "Each sampled recorded rush (positions_v6 calib rows, fidelity-ok; `died` = the defender died in the window, "
+          "`real` = his recorded lives lost) is rebuilt at its first send on the DEFENDER's side (`propos.fork_base`) "
+          "and the DefenceLab's hold job runs with the recorded sends as its one THREAT row (p 1, horizon `now`, end = "
+          "the window's end): the root forker on his field, our self policy answering (`evaluate.our_policy`), "
+          "`DefenceLab._build` / `_answer_row`. The raw fork leak is rescored per table and family key: `evaluate` = "
+          "the `RushPlan.family` tuple (what `search.evaluate` passes: the packaged table reads its pooled row), "
+          "`send_model` = the record's family cell; the refit `lab` table maps the tuple to its dominant family, so "
+          "its two keys agree. P1 passes iff P(death | hold) <= 0.02. `frozen` = the W1 frozen-defender leak (no "
+          "response) >= the lives need; `oracle` = the resync replay with his recorded inputs (the engine on a known "
+          f"answer). PLAN §4.3: survived-pass >= {PASS_SURVIVE}. Sampling: {meta.get('sampling')}.", "",
+          f"* rows {len(rows)}, deaths {nd}; errors {len(errs)}" + (f" (first: {errs[0]})" if errs else ""),
+          f"* **{'PASS' if ok else 'FAIL'}** ({main}: survived-pass {m['survived_pass_rate']})", "",
+          "| variant | survived-pass | died-flagged | Brier | lives MedAE | lives MAE |", "|---|---|---|---|---|---|"]
+    for name, v in met.items():
+        L.append(f"| {name} | {share(v['survived_pass'], v['survived'])} | {share(v['died_flagged'], v['died'])} | "
+                 f"{v['brier']} | {v['lives_medae']} | {v['lives_mae']} |")
+    L += ["", f"Raw hold-fork lives lost vs real: MedAE {raw_medae}.", "",
+          "## Calibration curves of P(death | hold) (bin: n, mean predicted -> real death frequency)", ""]
+    for name, v in met.items():
+        L.append(f"* {name}: {_curve_text(v['curve'])}")
+    L += ["", "## Rows", "", "| match | rush | round | family | died | real | lives | need | hold fork | frozen | "
+          "oracle | pd packaged/evaluate | pd packaged/send_model | pd lab |", "|" + "---|" * 14]
+    lab_pd = preds.get("lab/send_model", {}).get("pd") or [None] * len(rows)
+    for i, r in enumerate(rows):
+        s = r["survive"]
+        lp = lab_pd[i]
+        L.append(f"| {r['match_id']} | {r['id']} | {r['round']} | {r['family']} | {r['died']} | {r['real']} | "
+                 f"{s['lives0']} | {s['need']} | {s['fork_lost']} | {r.get('fork_kill')} | {r.get('fork_survive')} | "
+                 f"{preds['packaged/evaluate']['pd'][i]:.3f} | {preds['packaged/send_model']['pd'][i]:.3f} | "
+                 f"{'-' if lp is None else f'{lp:.3f}'} |")
+    doc = {"n": len(rows), "deaths": nd, "metrics": met, "raw_medae": raw_medae, "rescore_mismatch": mism,
+           "errors": errs[:50], "pass": ok, "summary": summary, "line": summary[0]}
+    return "\n".join(L) + "\n", doc, ok
+
+
+def lab_fit_rows(results: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(kill rows, survive rows) of :func:`bloonsim.lab.calibration_tables.fit_tables` from a run's results."""
+    ks = [{"match_id": r["match_id"], "id": r["id"], "round": int(r["kill"]["round"]), "family": r.get("family"),
+           "died": bool(r["died"]), "branches": r["kill"]["branches"]} for r in _kill_rows(results)]
+    ss = [{"match_id": r["match_id"], "id": r["id"], "round": int(r["survive"]["round"]), "family": r.get("family"),
+           "fork": r["survive"].get("fork_lost"), "real": min(int(r["real"]), int(r["survive"]["lives0"]))}
+          for r in _survive_rows(results)]
+    return ks, ss
+
+
+def report_tables_calibration(results: list[dict[str, Any]], meta: dict[str, Any], *, fit: bool,
+                              path: Path | None = None) -> tuple[str, dict[str, Any], bool]:
+    """``tables-calibration``: the lab tables fitted on this run (``--fit`` writes them to
+    ``lab/calibration_tables.json``), their shape, and the 2-fold held-out (by match) kill / safety metrics of the
+    refit table vs the packaged one on the same forks."""
+    from bloonsim.lab.calibration_tables import TABLE_PATH, LabCalibration, fit_tables
+    from bloonsim.search.calibration import Calibration, _fold
+
+    packaged = Calibration.load()
+    ks, ss = lab_fit_rows(results)
+    doc = fit_tables(ks, ss, packaged=packaged, meta={"build": "tools/proof.py tables-calibration --fit",
+                                                      "started": meta.get("started"), "wall_s": meta.get("wall_s"),
+                                                      "sampling": meta.get("sampling")})
+    p = Path(path) if path is not None else TABLE_PATH
+    if fit:
+        p.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    krows, srows = _kill_rows(results), _survive_rows(results)
+    # held-out: fit on the other fold, score this one
+    ho_k: dict[str, list[float]] = {"packaged": [], "lab": [], "lab:rush": []}
+    ho_kl: list[bool] = []
+    ho_s: dict[str, list[float]] = {"packaged/evaluate": [], "lab/send_model": []}
+    ho_rows: list[dict[str, Any]] = []
+    for fold in (0, 1):
+        tr = [r for r in results if _fold(r["match_id"]) != fold]
+        te_k = [r for r in krows if _fold(r["match_id"]) == fold]
+        te_s = [r for r in srows if _fold(r["match_id"]) == fold]
+        k2, s2 = lab_fit_rows(tr)
+        cal = LabCalibration(fit_tables(k2, s2, packaged=packaged))
+        pk = kill_predictions(te_k, {"packaged": packaged, "lab": cal})
+        for n in ho_k:
+            ho_k[n] += pk[n]
+        ho_kl += [bool(r["died"]) for r in te_k]
+        ps = safety_predictions(te_s, {"packaged": packaged, "lab": cal})
+        for n in ho_s:
+            ho_s[n] += ps[n]["pd"]
+        ho_rows += te_s
+    in_k = kill_metrics(kill_predictions(krows, {"packaged": packaged, "lab": LabCalibration(doc)}),
+                        [bool(r["died"]) for r in krows])
+    ho_km = kill_metrics(ho_k, ho_kl)
+    ho_sm = safety_metrics({n: {"pd": v, "l50": [None] * len(v)} for n, v in ho_s.items()}, ho_rows)
+    kt = doc["kill"]
+
+    def shape(tab: dict[str, Any]) -> str:
+        own = sum(1 for c in tab["cells"].values() if c["fallback"] is None)
+        return (f"pooled n {tab['pooled']['n']}; bands {len(tab['bands'])} ("
+                + ", ".join(f"{b} {c['n']}{'*' if c['fallback'] else ''}" for b, c in sorted(
+                    tab["bands"].items(), key=lambda kv: int(kv[0].split('-')[0]))) + f"); cells {len(tab['cells'])} "
+                f"({own} own, {len(tab['cells']) - own} fall back)")
+
+    sv = doc["survive"]
+    sv_own = sum(1 for c in sv["cells"].values() if c["fallback"] is None)
+    summary = [f"tables-calibration: {doc['n_kill_rushes']} kill rushes ({doc['n_kill_kills']} kills), "
+               f"{doc['n_survive_rushes']} survive rushes, {len(doc['matches'])} matches, wall {meta['wall_s']:.0f} s"
+               + (f" -> {p}" if fit else " (not written: no --fit)"),
+               f"  kill.excess: {shape(kt['excess'])}", f"  kill.death_frac: {shape(kt['death_frac'])}",
+               f"  kill.kill_all: {shape(kt['kill_all'])}",
+               f"  survive: cells {len(sv['cells'])} ({sv_own} own), bands {len(sv['bands'])}, fallbacks "
+               f"{len(sv['fallbacks'])}"]
+    for n in ("packaged", "lab", "lab:rush"):
+        summary.append(f"  held-out kill {n:<9} P/R {_pr_text(ho_km[n]['pr'])}; brier {ho_km[n]['brier']}")
+    for n in ("packaged/evaluate", "lab/send_model"):
+        v = ho_sm[n]
+        summary.append(f"  held-out survive {n}: survived-pass {v['survived_pass_rate']}, died-flagged "
+                       f"{v['died_flagged_rate']}")
+    summary = summary[:10]
+    L = ["# Lab calibration tables (lab_calibration/1)", "", "## Results", "", f"Run {meta['started']}: "
+         f"{meta['line']}", ""] + [f"    {x}" for x in summary]
+    if meta.get("reading"):
+        L += ["", "**Reading.** " + str(meta["reading"])]
+    L += ["", "## Method", "", "Kill side: the OffenceLab's branches of each recorded rush (as `tables-kill-truth`); "
+          "survive side: the DefenceLab's hold fork (as `tables-safety-truth`), keyed by the real family. Cells with "
+          "n < 20 rushes fall back to the band's pooled cell, a band under 20 to the pooled row (`*` above). Held-out "
+          "= 2-fold by match id (`search.calibration._fold`): each fold scored by the table fitted on the other. "
+          f"Sampling: {meta.get('sampling')}.", "", "## In-sample kill", ""]
+    for n, v in in_k.items():
+        L.append(f"* {n}: P/R {_pr_text(v['pr'])}; brier {v['brier']}; curve {_curve_text(v['curve'])}")
+    L += ["", "## Held-out kill", ""]
+    for n, v in ho_km.items():
+        L.append(f"* {n}: P/R {_pr_text(v['pr'])}; brier {v['brier']}; curve {_curve_text(v['curve'])}")
+    L += ["", "## Held-out survive", ""]
+    for n, v in ho_sm.items():
+        L.append(f"* {n}: survived-pass {share(v['survived_pass'], v['survived'])}, died-flagged "
+                 f"{share(v['died_flagged'], v['died'])}, brier {v['brier']}; curve {_curve_text(v['curve'])}")
+    L += ["", "## Tables", ""]
+    for t in ("excess", "death_frac", "kill_all"):
+        tab = kt[t]
+        L += [f"### kill.{t}", "", "| row | n | fallback | " + " | ".join(tab["labels"]) + " |",
+              "|---|---|---|" + "---|" * len(tab["labels"])]
+        for name, row in [("pooled", tab["pooled"])] + sorted(tab["bands"].items()) + sorted(tab["cells"].items()):
+            L.append(f"| {name} | {row['n']} | {row['fallback']} | " + " | ".join(
+                f"{pp:.2f} ({kk:.1f}/{nn:.1f})" for pp, kk, nn in zip(row["p"], row["k_bin"], row["n_bin"])) + " |")
+        L.append("")
+    L += ["### survive", "", "| cell | n | fallback | bias | MAE | cover80 | bias_cal |", "|---|---|---|---|---|---|---|"]
+    for name, c in sorted(sv["pooled"].items()) + sorted(sv["bands"].items()) + sorted(sv["cells"].items()):
+        L.append(f"| {name} | {c.get('n')} | {c.get('fallback')} | {c.get('bias')} | {c.get('mae')} | "
+                 f"{c.get('cover80')} | {c.get('bias_cal')} |")
+    out = {"table": {"path": str(p), "written": bool(fit), "n_kill": doc["n_kill_rushes"],
+                     "n_survive": doc["n_survive_rushes"], "fallbacks": doc["fallbacks"]},
+           "in_sample_kill": in_k, "held_out_kill": ho_km, "held_out_survive": ho_sm, "summary": summary,
+           "line": summary[0]}
+    return "\n".join(L) + "\n", out, True
+
+
+def table_sample(mids: Sequence[str], pos: Path, n: int, per_match: int | None, seed: int,
+                 stratified: bool) -> list[tuple[str, list[str], int]]:
+    """(match id, rush ids, the last tick) of a sample of ``n`` recorded rushes (fidelity-ok calib rush rows with a
+    known outcome): matches in a seeded random order; ``stratified`` (the truth reports): the matches with a death
+    first and per match up to half its picks from the rushes that killed, the rest spread over the others;
+    otherwise (the fit) the picks spread over every rush of the match. ``per_match`` picks per match at most."""
+    import random
+
+    rng = random.Random(int(seed))
+    order = sorted(mids)
+    rng.shuffle(order)
+    rows = {m: sorted((r for r in calib_rows(pos, m) if r.get("kind") == "rush" and r.get("fidelity_ok") is True
+                       and r.get("real") is not None and r.get("died") is not None),
+                      key=lambda r: (int(r["tick"]), r["id"])) for m in order}
+    if stratified:
+        order = [m for m in order if any(r["died"] for r in rows[m])] + \
+                [m for m in order if not any(r["died"] for r in rows[m])]
+    out: list[tuple[str, list[str], int]] = []
+    left = int(n)
+    for m in order:
+        if left <= 0:
+            break
+        rs = rows[m]
+        if not rs:
+            continue
+        k = len(rs) if per_match is None else int(per_match)
+        if stratified:
+            died = spread([r for r in rs if r["died"]], max(1, k // 2))
+            pick = died + spread([r for r in rs if not r["died"]], max(0, k - len(died)))
+        else:
+            pick = spread(rs, k)
+        pick = sorted(pick, key=lambda r: (int(r["tick"]), r["id"]))[:left]
+        if pick:
+            out.append((m, [r["id"] for r in pick], max(int(r["tick"]) for r in pick)))
+            left -= len(pick)
+    return out
+
+
+def job_tables(args: tuple) -> dict[str, Any]:
+    """One match of the table proofs: the resync replay to its sampled rushes; at each, :func:`kill_point` (the
+    attacker's side, the within-match belief) and / or :func:`survive_point` (the defender's side), each on its own
+    ``propos.fork_base`` of the live state, the packaged table in the labs."""
+    mid, rec, where, pos, ids, seed, sides, deadline = args
+    t0 = time.perf_counter()
+    out: dict[str, Any] = {"match_id": mid, "rows": [], "error": "", "points": len(ids), "skipped": 0}
+    done: set[str] = set()
+    try:
+        if time.time() > float(deadline):
+            raise _Deadline()
+        from bloonsim.trace import propos as PP
+        from bloonsim.trace.propos import fork_base
+
+        types, calib, _priors = tables()
+        gd = PP.game_data(rec)
+        evs = rush_events(rec)
+        want = set(ids)
+        pts = [r for r in calib_rows(Path(pos), mid) if r["id"] in want]
+        for r in pts:
+            if r["id"] not in evs:
+                out["rows"].append({"id": r["id"], "error": "no rush event"})
+                done.add(r["id"])
+        pts = [r for r in pts if r["id"] in evs]
+        by: dict[int, list[dict[str, Any]]] = {}
+        for p in pts:
+            by.setdefault(int(p["tick"]), []).append(p)
+        last = max(by) if by else 0
+        mb = MatchBeliefs(rec, gd, types) if "kill" in sides else None
+        ticks = set(by) | set(range(CHECK_TICKS, last, CHECK_TICKS))
+        if mb is not None:
+            ticks |= {t for t in mb.ticks() if t <= last}
+
+        def on_state(t: int, ms: Any) -> None:
+            if mb is not None:
+                mb.on_state(t, ms)
+            if time.time() > float(deadline):
+                raise _Deadline()
+            for p in by.get(t, ()):
+                row = {k: p.get(k) for k in ("id", "tick", "end_tick", "round", "band", "family", "real", "died",
+                                             "fork_kill", "fork_survive", "attacker", "defender", "cost")}
+                try:
+                    plan = recorded_plan(evs[p["id"]], ms, gd)
+                    if plan is None:
+                        raise ValueError("no plan")
+                    a, d = int(p["attacker"]), int(p["defender"])
+                    if "kill" in sides:
+                        w0 = time.perf_counter()
+                        row["kill"] = kill_point(fork_base(ms), gd, a, plan, str(p["family"]), int(p["end_tick"]),
+                                                 mb.belief(a), calib)
+                        row["kill"]["wall_s"] = round(time.perf_counter() - w0, 2)
+                    if "survive" in sides:
+                        w0 = time.perf_counter()
+                        row["survive"] = survive_point(fork_base(ms), gd, d, plan, str(p["family"]),
+                                                       int(p["end_tick"]), calib)
+                        row["survive"]["wall_s"] = round(time.perf_counter() - w0, 2)
+                except Exception as e:  # noqa: BLE001 - one bad point is a row with the reason
+                    row["error"] = f"{type(e).__name__}: {e}"[:200]
+                row["wall_s"] = round(sum(float((row.get(s) or {}).get("wall_s") or 0.0) for s in ("kill", "survive")),
+                                      2)
+                out["rows"].append(row)
+                done.add(p["id"])
+
+        if by:
+            replay(rec, where, ticks, on_state, gd)
+    except _Deadline:
+        out["error"] = "deadline"
+    except Exception as e:  # noqa: BLE001
+        import traceback
+
+        out["error"] = f"{type(e).__name__}: {e} | {traceback.format_exc(limit=4)[-600:]}"
+    out["skipped"] = len(set(ids) - done)
+    out["wall_s"] = round(time.perf_counter() - t0, 2)
+    return out
+
+
+def main_tables(a: Any, ds: Path, pos: Path, out: Path, started: str, t0: float) -> int:
+    name = a.report
+    side_of = {"tables-kill-truth": ("kill",), "tables-safety-truth": ("survive",),
+               "tables-calibration": ("kill", "survive")}[name]
+    if a.from_report:
+        prev = json.loads((out / f"{name}.json").read_text(encoding="utf-8"))
+        results, meta = prev["results"], dict(prev["meta"])
+        meta["reading"] = a.reading or meta.get("reading")
+        meta["rescored"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    else:
+        sel, where, avail = _select(ds, pos, a, None)
+        recs = {r["match_id"]: r for r in sel}
+        per = a.per_match if a.per_match is not None else TABLES_PER_MATCH[name]
+        strat = name != "tables-calibration"
+        picks = table_sample(list(recs), pos, int(a.sample), per, int(a.seed), strat)
+        if strat:
+            picks.sort(key=lambda x: -x[2])  # the longest replays first (the truth samples fit the budget)
+        # the fit keeps the seeded random match order: a budget cut then drops a random set of matches, not the
+        # short ones (longest-first left a fit of 52 long late-game matches, 2026-11-07)
+        deadline = time.time() + float(a.budget)
+        jobs = [(m, recs[m], str(where[m]), str(pos), ids, int(a.seed), side_of, deadline) for m, ids, _t in picks]
+        print(f"proof {name}: {sum(len(j[4]) for j in jobs)} rushes in {len(jobs)} of {avail} matches, workers "
+              f"{a.workers}, budget {a.budget:.0f} s")
+        results = _run_pool(job_tables, jobs, int(a.workers))
+        sampling = (f"{'stratified (matches with a death first; per match up to half its picks from the rushes that '
+                    f'killed)' if strat else 'uniform (matches in seeded random order, picks spread over the match)'}"
+                    f", --sample {a.sample}, --per-match {per}, --seed {a.seed}")
+        meta = {"started": started, "matches": len(results), "available": avail, "sample": int(a.sample),
+                "per_match": per, "seed": int(a.seed), "workers": int(a.workers), "budget_s": float(a.budget),
+                "points": sum(len(r["rows"]) for r in results), "skipped": sum(int(r.get("skipped", 0)) for r in results),
+                "deadline_jobs": sum(1 for r in results if r["error"] == "deadline"),
+                "match_errors": [f"{r['match_id']}: {r['error'][:160]}" for r in results
+                                 if r["error"] and r["error"] != "deadline"][:5],
+                "wall_s": time.time() - t0, "sampling": sampling, "reading": a.reading}
+    meta["line"] = (f"{meta['points']} points in {meta['matches']} matches ({meta.get('skipped', 0)} skipped at the "
+                    f"budget, {meta.get('deadline_jobs', 0)} jobs cut), {meta['workers']} workers, wall "
+                    f"{meta['wall_s']:.0f} s; match errors {meta.get('match_errors')}")
+    if name == "tables-kill-truth":
+        md, doc, _ok = report_tables_kill(results, meta)
+    elif name == "tables-safety-truth":
+        md, doc, _ok = report_tables_safety(results, meta)
+    else:
+        md, doc, _ok = report_tables_calibration(results, meta, fit=bool(a.fit))
+    (out / f"{name}.md").write_text(md, encoding="utf-8")
+    (out / f"{name}.json").write_text(json.dumps({"meta": meta, **doc, "results": results}, default=str,
+                                                 sort_keys=True), encoding="utf-8")
+    print(f"report: {out / (name + '.md')}")
+    for x in doc["summary"]:
+        print(x)
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # driver
 # ------------------------------------------------------------------------------------------------------------------
 
@@ -1441,6 +2300,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fit-kill-all", action="store_true",
                     help="calibration: fit only the rush-level kill_all table from the last calibration report's "
                          "forks (no new run) into search/calibration.json")
+    ap.add_argument("--sample", type=int, default=TABLES_SAMPLE, help="tables-*: recorded rushes sampled")
+    ap.add_argument("--budget", type=float, default=TABLES_BUDGET_S,
+                    help="tables-*: wall budget in s (a match job past it stops, its points counted as skipped)")
+    ap.add_argument("--reading", type=str, default=None,
+                    help="tables-*: a reading paragraph put into the report's Results section")
     a = ap.parse_args(argv)
     ds = (a.dataset or Path(DS.default_dataset_dir())).resolve()
     pos = (a.positions or ds / POS.POSITIONS_V6).resolve()
@@ -1453,6 +2317,8 @@ def main(argv: list[str] | None = None) -> int:
         return (0 if any(c.get("died") and c.get("kind") == "rush" and c.get("fidelity_ok")
                          for c in calib_rows(pos, r["match_id"])) else 1, r["match_id"])
 
+    if a.report in TABLE_REPORTS:
+        return main_tables(a, ds, pos, out, started, t0)
     if a.report == "calibration" and a.fit_kill_all:
         prev = json.loads((out / "calibration.json").read_text(encoding="utf-8"))
         ka = fit_kill_all_from(prev["results"])
