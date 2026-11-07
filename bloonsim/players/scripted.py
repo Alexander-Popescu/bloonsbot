@@ -15,8 +15,9 @@ A simple, deterministic, data-driven opponent (docs/strategy/02_base_behavior.md
   stopper or insurance, keeping the last use of each until a configured round;
 * **collects its own bananas** with ``CollectAt`` once they have settled.
 
-Strategies are OPPONENT scripts: JSON files in ``bloonsim/eval/opponents/`` (:func:`opponent_script`,
-:func:`load_strategy`; moved there from ``players/strategies`` on 2026-11-05: the decision player never loads one,
+Strategies are OPPONENT scripts: JSON files in ``bloonsim/players/opponents/`` (:func:`opponent_script`,
+:func:`load_strategy`; moved from ``players/strategies`` to ``eval/opponents`` on 2026-11-05 and here on 2026-11-07
+when the evaluation harness was archived: the decision player never loads one,
 ``docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md`` §5 (f); its own base is ``decision/bot_base.json``,
 ``decision.lines.bot_config``). The player sees only its
 ``MatchInfo`` and ``Observation``s and never a ``MatchState`` (it imports neither ``match.state`` nor
@@ -51,11 +52,12 @@ if TYPE_CHECKING:
 
 #: the hand-built OPPONENT scripts (meta, easy, bank_farmer, checkpoint_banker): the headless evaluation's scripted
 #: opponents only (owner 2026-11-05: "only the newest strategy should ever work"; the bot never reads this directory)
-OPPONENT_DIR = Path(__file__).resolve().parents[1] / "eval" / "opponents"
+#: (in ``bloonsim/eval/opponents`` until the evaluation harness was archived, 2026-11-07)
+OPPONENT_DIR = Path(__file__).resolve().parent / "opponents"
 
 
 def opponent_script(name: str) -> Path:
-    """The JSON file of the opponent script ``name`` (``bloonsim/eval/opponents/<name>.json``)."""
+    """The JSON file of the opponent script ``name`` (``bloonsim/players/opponents/<name>.json``)."""
     return OPPONENT_DIR / f"{name}.json"
 
 

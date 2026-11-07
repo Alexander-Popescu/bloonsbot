@@ -35,7 +35,7 @@ def _sha(obj) -> str:
 # ------------------------------------------------------------------------------------------------------------------
 
 def _play_fixture_match(gd, row):
-    from bloonsim.decision.arena import loadout_towers, make_player
+    from tests.decision._players import loadout_towers, make_player
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
 

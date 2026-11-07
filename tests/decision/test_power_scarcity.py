@@ -166,7 +166,7 @@ def test_reserved_power_only_against_lethal_plan(gd):
 
 
 def test_power_policy_from_bounds(gd):
-    from bloonsim.decision.arena import strategy_config
+    from tests.decision._players import strategy_config
 
     pp = power_policy()
     assert pp["power_gate"] is True and pp["reserve_round"] == 17 and pp["reserve_uses"] == 2

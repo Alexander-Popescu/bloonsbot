@@ -18,17 +18,12 @@ def _native():
         pytest.skip("C++ extension not built")
 
 
-def test_harness_default_is_the_memory_view(gd):
-    from bloonsim.decision.arena import MatchJob
-    from bloonsim.eval.harness import EvalConfig, _config_dict, build_jobs
+def test_visibility_presets(gd):
+    """(The harness-default half, ``eval.harness`` / ``decision.arena``: archive/eval_harness/tests/decision/
+    test_visible_cash.py.)"""
     from bloonsim.match.config import VisibilityConfig, visibility_preset
 
-    assert EvalConfig().visibility == "memory" and MatchJob("park", "meta", "meta").visibility == "memory"
-    jobs, _ = build_jobs(EvalConfig(bot="meta", opponent="meta", maps=("park",)), gd, 0, 1)
-    assert jobs[0].config.visibility == (VisibilityConfig.memory(), VisibilityConfig.memory())
-    jobs, _ = build_jobs(EvalConfig(bot="meta", opponent="meta", maps=("park",), visibility="hidden"), gd, 0, 1)
-    assert jobs[0].config.visibility == (VisibilityConfig(), VisibilityConfig())
-    assert _config_dict(EvalConfig())["visibility"] == "memory"  # stamped in every summary
+    assert visibility_preset("memory") == (VisibilityConfig.memory(), VisibilityConfig.memory())
     assert visibility_preset("full")[0] == VisibilityConfig.full()
     with pytest.raises(ValueError):
         visibility_preset("nope")
@@ -45,13 +40,13 @@ def _memory_match(gd):
         return _RUN["run"]
     import copy
 
-    from bloonsim.decision.arena import loadout_towers, make_player
     from bloonsim.decision.belief import OpponentBelief
     from bloonsim.decision.bounds import OpponentCashModel, live_cash
     from bloonsim.decision.config import preset
     from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
+    from tests.decision._players import loadout_towers, make_player
 
     cfg = preset("default")
     rows: list[tuple] = []

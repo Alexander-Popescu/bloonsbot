@@ -212,11 +212,17 @@ def test_a_second_power_waits_out_the_global_power_cooldown() -> None:
 
 @pytest.mark.needs_game_data
 def test_the_rules_global_power_cooldown(gd) -> None:
-    from bloonsim.eval.harness import game_data_for
+    from bloonsim.data.gamedata import load_game_data
 
-    arena = ReactionPolicy(game_data_for(gd, "Arena", "Default"), ME)
+    def game_data_for(mode: str, ruleset: str):  # the archived eval.harness.game_data_for, without its cache
+        r = gd.rules
+        if r.mode == mode and r.ruleset == ruleset:
+            return gd
+        return load_game_data(gd.root, mode, ruleset)
+
+    arena = ReactionPolicy(game_data_for("Arena", "Default"), ME)
     assert arena._power_gap() > 0
-    assert ReactionPolicy(game_data_for(gd, "Assault", "FreePowerups_BoostsOnly"), ME)._power_gap() == 0
+    assert ReactionPolicy(game_data_for("Assault", "FreePowerups_BoostsOnly"), ME)._power_gap() == 0
 
 
 # ------------------------------------------------------------------------------------------------- the fix need

@@ -46,11 +46,10 @@ map has one) when that row itself has ``n >= row_min_n`` players (a table withou
 fixed loadout (the strategy's tower list: today's behaviour). A chosen row with the fixed loadout's towers returns
 the fixed loadout itself (its order), so a player whose strategy already brings that loadout is not touched.
 
-Plumbing: a ``search`` player spec with ``loadout=map`` (``search:default,behaviour=pro,loadout=map``; parsed by
-:func:`split_loadout`) gets the chosen loadout in the harness (``eval.harness.build_jobs``, ``eval.players.loadout``)
-and the arena (``decision.arena``), and :func:`follow` makes the decision player play it: the ``Planner`` resolves
-the line of ``(map, loadout)`` (``Planner.line_for(map, towers)``: ``plans/pro/<map>/<key>.json``, then
-``plans/pro/_pool/<key>.json``, then the fallback line with ``base.towers`` replaced, :func:`retarget_line`).
+Plumbing: a ``search`` player spec with ``loadout=map`` (``search:default,behaviour=pro,loadout=map``) is parsed by
+:func:`split_loadout`; :func:`retarget_line` gives a line ``base.towers`` replaced. The headless harness that played
+such specs (``eval.harness``, ``decision.arena``) and ``follow`` (the line ``Planner``'s hook) are archived under
+``archive/eval_harness/`` since 2026-11-07.
 """
 
 from __future__ import annotations
@@ -455,39 +454,13 @@ def retarget_line(line: Any, towers: Sequence[str]) -> Any:
     return out
 
 
-def follow(player: Any, towers: Sequence[str]) -> bool:
-    """Make the decision ``player`` play ``towers`` (call before its ``reset``): its ``Planner`` resolves the line
-    of ``(map, towers)`` at ``reset`` (the pro line, else no line prior). A player without a line (no ``set_line``)
-    whose config already brings that loadout is left as it is (False); a decision player always gets a ``Planner``,
-    also when its base brings the loadout (B1 2026-11-05, as ``live.loop.LivePlayer.follow_loadout`` since
-    da12aa7: the base config carries no build, the pro line does). True = following."""
-    from bloonsim.decision.lines import BOT_BASE
-
-    towers = tuple(towers)
-    own = getattr(player, "follow_loadout", None)
-    if callable(own):  # [W10] the root player reads its loadout from the match (search.player.RootPlayer)
-        own(towers)
-        return True
-    lp = getattr(player, "line_planner", None)
-    if lp is None:
-        if not hasattr(player, "set_line"):
-            cfg = getattr(player, "cfg", None)
-            if cfg is not None and loadout_key(cfg.towers) == loadout_key(towers):
-                return False
-            raise ValueError(f"loadout=map: player {getattr(player, 'name', player)!r} plays no line (a decision "
-                             f"player spec is needed)")
-        from bloonsim.decision.planner import Planner
-
-        scfg = getattr(player, "scfg", None)
-        lp = Planner(fallback=str(getattr(scfg, "base", BOT_BASE)))
-        player.line_planner = lp
-    lp.towers = towers
-    return True
-
-
 # ----------------------------------------------------------------------------------------------------------------
 # CLI
 # ----------------------------------------------------------------------------------------------------------------
+
+#: ``show`` without maps: the five competitive maps (the archived ``eval.harness.COMPETITIVE_MAPS``)
+SHOW_MAPS = ("park", "the_rift", "offside", "shipwreck", "hydro_dam")
+
 
 def _sha256_file(p: Path) -> str | None:
     return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
@@ -539,9 +512,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
                   f"{len([m for m in table['maps'] if m != POOL])} maps; not counted: {dr['boss_room_matches']} "
                   f"boss-room matches, {dr['short_players']} players of games shorter than {a.min_rounds} rounds")
         return 0
-    from bloonsim.eval.harness import COMPETITIVE_MAPS
-
-    for m in a.maps or COMPETITIVE_MAPS:
+    for m in a.maps or SHOW_MAPS:
         for side in SIDES:
             c = choice(m, side, exclude=MANUAL_AIM_TOWERS if a.live else ())
             print(f"{m} {side}: " + (f"{loadout_key(c['towers'])} ({c['source']})" if c else "fixed (strategy)"))

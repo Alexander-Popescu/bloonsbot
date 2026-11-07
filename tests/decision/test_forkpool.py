@@ -16,7 +16,7 @@ _BOARD: dict[str, object] = {}
 def board(gd, rnd: int = 13):
     key = f"park{rnd}"
     if key not in _BOARD:
-        from bloonsim.decision.arena import loadout_towers, make_player
+        from tests.decision._players import loadout_towers, make_player
         from bloonsim.match.config import Loadout, MatchConfig
         from bloonsim.match.match import Match
         from bloonsim.match.runner import PlayerSlot, drive, start_players

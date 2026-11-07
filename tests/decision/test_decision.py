@@ -54,9 +54,9 @@ def test_inline_and_pool_executors_agree(gd):
 
 
 def _short_match(gd, p0, p1, max_round, bind=True):
-    from bloonsim.decision.arena import loadout_towers
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
+    from tests.decision._players import loadout_towers
 
     cfg = MatchConfig(map_name="park", seed=1, max_round=max_round,
                       loadouts=(Loadout(loadout_towers(p0)), Loadout(loadout_towers(p1))))
@@ -152,9 +152,9 @@ def test_b4a_headless_match_reads_only_observations(gd):
     """A headless match ([W10] the root player, against the meta strategy) with a guarded match handle: nothing under
     ``bloonsim/decision``, ``bloonsim/search`` or ``bloonsim/opponent`` reads the match but the root player's fork
     base (``RootPlayer._fork_state``); the root decided, without an error, from Observations."""
-    from bloonsim.decision.arena import loadout_towers, make_player
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
+    from tests.decision._players import loadout_towers, make_player
 
     ps = [make_player("search", gd), make_player("meta", gd)]
     cfg = MatchConfig(map_name="park", seed=1, core="cpp_full",
@@ -170,16 +170,3 @@ def test_b4a_headless_match_reads_only_observations(gd):
     assert not guard.violations, guard.violations[:5]
     assert not [n for n in p.notes if "error" in n], p.notes
     assert guard.reads > 0 and p.decisions > 0  # the fork base was read: the root forked and decided
-
-
-def test_arena_summary():
-    from bloonsim.decision.arena import format_summary, head_to_head_jobs, summarize
-
-    jobs = head_to_head_jobs("search", ("meta",), maps=("park",), seeds=(1,))
-    assert [(j.p0, j.p1) for j in jobs] == [("search", "meta"), ("meta", "search")]
-    recs = [{"map": "park", "p0": "search", "p1": "meta", "seed": 1, "winner": 0},
-            {"map": "park", "p0": "meta", "p1": "search", "seed": 1, "winner": None},
-            {"map": "park", "p0": "meta", "p1": "search", "seed": 1, "error": "x"}]
-    s = summarize(recs, "search")
-    assert s["by_opponent"]["meta"] == [1, 0, 1] and s["errors"] == 1
-    assert "75%" in format_summary(s)

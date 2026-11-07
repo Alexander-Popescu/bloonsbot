@@ -138,17 +138,12 @@ def test_rank_eco_default_is_the_rule_of_main():
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_preset_overrides_and_b_params_reach_the_behaviour():
-    from bloonsim.eval.harness import variant_spec
-
     d = load_behaviour("default")
     cfg = preset("default,kill_save_payouts=0")
     b = behaviour_for(cfg)
     assert b.params["spend.kill_save_payouts"] == 0 and b.hash != d.hash and "kill_save_payouts=0" in b.name
     assert apply_behaviour(cfg, b).kill_save_payouts == 0
-    # the harness ablation goes through preset(): the same path
-    assert variant_spec("search:default", "kill_save_payouts=0") == "search:default,kill_save_payouts=0"
-    bb = behaviour_for(preset(variant_spec("search:default", "kill_save_payouts=0").split(":", 1)[1]))
-    assert bb.hash == b.hash
+    # (the harness-ablation half, eval.harness.variant_spec: archive/eval_harness/tests/decision/test_behaviour.py)
     # a behaviour parameter without an alias
     cfg2 = preset("default,b:plan_prior.speed_w=0.5,b:eco_choice.choice=cheapest")
     assert cfg2.behaviour_overrides == (("plan_prior.speed_w", "0.5"), ("eco_choice.choice", "cheapest"))

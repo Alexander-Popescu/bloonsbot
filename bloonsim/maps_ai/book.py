@@ -79,6 +79,9 @@ BOOK_SIM_PATH = Path(__file__).with_name("book_sim.json")
 BOOK_PRO_PATH = Path(__file__).with_name("book_pro.json")
 BOOK_VERSION = 1
 SIDES = ("left", "right")
+#: [place-sim] ``build --simscore`` default maps: the five competitive maps (the archived
+#: ``eval.harness.COMPETITIVE_MAPS``)
+COMPETITIVE_MAPS = ("park", "the_rift", "offside", "shipwreck", "hydro_dam")
 
 #: [strategy2] score parameters of the packaged book. With the 0.625 range scale (ES §1.5) the meta's ranges are
 #: 69-103 px, so placement matters again: the cone term (spots closest to the most track) and real weapon reach
@@ -161,7 +164,6 @@ def _sim_main(gd: "GameData", argv: Sequence[str]) -> int:
     """``build --simscore [--maps a,b] [--steps N] [--workers N]``: write :data:`BOOK_SIM_PATH` (module docstring)."""
     import argparse
 
-    from bloonsim.eval.harness import COMPETITIVE_MAPS
     from bloonsim.maps_ai import simscore
     from bloonsim.players.scripted import load_strategy
 

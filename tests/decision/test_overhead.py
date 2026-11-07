@@ -265,13 +265,13 @@ def test_live_estimate_memo_follows_belief_updates(gd):
     """One estimate per belief update: the same object while the belief is unchanged, a new one (equal to the
     reference computation) after ``update``."""
     from bloonsim.analysis import _core
-    from bloonsim.decision.arena import loadout_towers, make_player
     from bloonsim.decision.belief import OpponentBelief
     from bloonsim.decision.bounds import live_estimate
     from bloonsim.decision.config import SearchConfig
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
+    from tests.decision._players import loadout_towers, make_player
 
     class Recorder:
         name = "recorder"

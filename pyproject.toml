@@ -25,13 +25,15 @@ bloonsim-ui = "bloonsim.ui.app:main"
 include = ["bloonsim*"]
 
 [tool.setuptools.package-data]
-"bloonsim.eval" = ["opponents/*.json"]
+"bloonsim.players" = ["opponents/*.json"]
 "bloonsim.decision" = ["plans/*.json", "bounds.json", "bot_base.json", "counters/*.json.gz"]
 "bloonsim.live" = ["budgets.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# archived features (archive/README.md) are never collected, also when pytest is pointed at the repo root
+norecursedirs = ["archive", ".*", "*.egg", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}"]
 markers = [
     "needs_game_data: requires the decrypted game_data/ (skipped when absent)",
     "conformance: checks a number from research/ against the simulator",
