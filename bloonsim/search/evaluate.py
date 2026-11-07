@@ -188,7 +188,7 @@ def tolerance(rnd: int) -> int:
     if int(rnd) >= LATE_ROUND:
         return 0
     if _PROFILE is None:
-        from bloonsim.decision.profiles import PROFILE_PATH
+        from bloonsim.rush.profiles import PROFILE_PATH
 
         try:
             _PROFILE = json.loads(Path(PROFILE_PATH).read_text(encoding="utf-8"))

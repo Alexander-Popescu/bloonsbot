@@ -2013,7 +2013,7 @@ def power_avail_from_belief(belief: Any, tick: int, mode: str = "earliest", *, v
 def family_shares(round_: int, profile: Any = None, min_rushes: int = 20) -> dict[str, float]:
     """The pro rush profile's family shares (%) of ``round_`` (pooled with its neighbours to ``min_rushes``,
     :meth:`.profiles.RushProfile.pooled`); {} when the profile has too few rushes."""
-    from bloonsim.decision.profiles import load_profile
+    from bloonsim.rush.profiles import load_profile
 
     prof = profile if profile is not None else load_profile(None)
     p = prof.pooled(int(round_), int(min_rushes))
