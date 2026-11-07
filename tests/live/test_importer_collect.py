@@ -193,7 +193,7 @@ def test_live_player_collects_the_settled_pickup_once(farm, gd):
     """The live player (``make_search_player``, the live preset) on the live Observation: the settled pickup gets
     one ``CollectAt`` at its position (the sim policy, ``ScriptedPlayer._bananas``), not again within the policy's
     reclick window; before this branch the live Observation had no pickup, so no ``CollectAt`` was ever made."""
-    from bloonsim.decision.declog import MemorySink
+    from bloonsim.live.declog import MemorySink
     from bloonsim.live.loop import DecisionRequest, make_search_player
     from bloonsim.match.match import match_info
 

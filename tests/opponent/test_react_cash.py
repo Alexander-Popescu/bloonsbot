@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bloonsim.decision.reactions import Reaction, ReactionConfig, ReactionPolicy, ReactionView
+from bloonsim.opponent.instant import Reaction, ReactionConfig, ReactionPolicy, ReactionView
 from bloonsim.match.actions import ActivatePower, PlaceTower, SellTower, UpgradeTower
 
 ME = 0
@@ -137,7 +137,7 @@ def test_a_sell_buy_never_sells_when_the_purchase_is_not_affordable_after_the_sa
 def test_the_catalogue_prices_cash_need(gd) -> None:
     """``cash_need`` of the catalogue's buy (its price less the eco sells it carries) and sell_buy (its upgrades
     less the sell values) on a planted board: a farm, a dart, 100 cash."""
-    from bloonsim.decision.reactions import reaction_catalogue, sell_buy_actions, sell_values
+    from bloonsim.opponent.instant import reaction_catalogue, sell_buy_actions, sell_values
     from bloonsim.maps_ai.book import load_book, side_spots
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state

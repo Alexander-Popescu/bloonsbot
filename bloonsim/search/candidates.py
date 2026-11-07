@@ -539,7 +539,7 @@ def eco_chain(env: Any, ctx: SearchContext, priors: Priors) -> list[Candidate]:
 def opening(env: Any, priors: Priors) -> list[Candidate]:
     """Rounds 1-2 on a board without towers: one PlaceTower per loadout tower at its pro spot (the v2 opening set),
     the prior = the pro line's order of the type (the farm first when the line opens with it)."""
-    from bloonsim.decision.loadouts import loadout_key
+    from bloonsim.loadout.loadouts import loadout_key
 
     if env.round > 2 or env.towers:
         return []

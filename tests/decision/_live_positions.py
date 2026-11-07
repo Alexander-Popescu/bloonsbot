@@ -154,7 +154,7 @@ def position(name: str) -> Any:
 
 @lru_cache(maxsize=None)
 def _decisions(session: str) -> tuple[dict[str, Any], ...]:
-    from bloonsim.decision.declog import read_log
+    from bloonsim.live.declog import read_log
 
     np = next(p for p in POSITIONS.values() if p.session == session)
     return tuple(r for r in read_log(np.declog) if r.get("type") == "decision")

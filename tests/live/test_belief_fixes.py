@@ -108,7 +108,7 @@ def _view(kind: str, typ: str, x: float = 10.0):
 
 
 def test_aircraft_are_never_tower_rows():
-    from bloonsim.decision.declog import _board
+    from bloonsim.live.declog import _board
     from bloonsim.search.moves import board_hash
 
     bv = NS(towers=(_view("tower", "MonkeyAce"), _view("aircraft", "AcePlane")))

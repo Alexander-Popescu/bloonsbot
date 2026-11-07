@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from bloonsim.decision.declog import MemorySink, PositionRecord, diff_records, read_log, strip_volatile
+from bloonsim.live.declog import MemorySink, PositionRecord, diff_records, read_log, strip_volatile
 from bloonsim.decision.forkpool import InProcessExecutor
 
 pytestmark = pytest.mark.needs_game_data

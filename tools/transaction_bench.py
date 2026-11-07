@@ -214,7 +214,7 @@ _ABILITY_RE = re.compile(r"UseAbility\(tower_id=(\d+), slot=(\w+)")
 
 
 def belief_session(sd: Path, *, every: int = 1200, max_s: float | None = None) -> dict[str, Any]:
-    from bloonsim.decision.declog import _board
+    from bloonsim.live.declog import _board
     from bloonsim.engine import aircraft as air
     from bloonsim.live.importer import Importer, LiveContext, snapshots_of
     from bloonsim.live.state import state_from_importer

@@ -66,7 +66,7 @@ def build(ds: Path, out: Path, *, rooms: str = "pro", tag: str = "pro", per_matc
           inputs: dict[str, Any] | None = None, resync: bool = P.RESYNC) -> dict[str, Any]:
     """The build command (module docstring); ``recs`` / ``inputs`` (match id -> timed actions) replace the dataset
     (tests); ``resync`` False: replay records as participant matches (``propos.is_resync``)."""
-    from bloonsim.decision.declog import git_ref
+    from bloonsim.live.declog import git_ref
     from bloonsim.trace import dataset as DS
 
     t0 = time.perf_counter()

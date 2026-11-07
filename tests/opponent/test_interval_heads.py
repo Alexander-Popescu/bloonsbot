@@ -44,7 +44,7 @@ def test_the_builder_lists_an_off_recurrence_head_with_first_tick_minus_one(gd):
 
 
 def test_interval_head_new_once_with_the_observation_tick_estimate(gd):
-    from bloonsim.decision.reactions import IntervalHeads
+    from bloonsim.opponent.instant import IntervalHeads
 
     h = IntervalHeads(gd)
     assert h.entries(_Obs(100, [_ivl(1)])) == ((99, "LeadGroup1", "Lead", 1, 4, True),)
@@ -63,7 +63,7 @@ def test_interval_head_new_once_with_the_observation_tick_estimate(gd):
 
 
 def test_known_tick_entries_pass_unchanged(gd):
-    from bloonsim.decision.reactions import IntervalHeads
+    from bloonsim.opponent.instant import IntervalHeads
 
     h = IntervalHeads(gd)
     sends = ((80, "PinkGroup1", "Pink", 1, 1, True), (95, "LeadGroup1", "Lead", 1, 4, True))
@@ -74,7 +74,7 @@ def test_known_tick_entries_pass_unchanged(gd):
 
 
 def test_finished_interval_wave_not_new_a_second_time(gd):
-    from bloonsim.decision.reactions import IntervalHeads
+    from bloonsim.opponent.instant import IntervalHeads
     from bloonsim.match.observation import sent_first_delay, sent_start, sent_step
 
     d = gd.send("LeadGroup1")
@@ -98,7 +98,7 @@ def test_finished_interval_wave_not_new_a_second_time(gd):
 
 
 def test_reaction_policy_reads_an_interval_head_once(gd):
-    from bloonsim.decision.reactions import ReactionPolicy, send_rbe
+    from bloonsim.opponent.instant import ReactionPolicy, send_rbe
 
     pol = ReactionPolicy(gd, 0)
     pol.observe(_Obs(200, [(-1, "LeadGroup1", "Lead", 2, 4, False)]))  # an AssertionError before 2026-10-31
@@ -117,7 +117,7 @@ def test_reaction_policy_reads_an_interval_head_once(gd):
 
 def test_reaction_policy_known_tick_head_unchanged(gd):
     # pin: a known-tick wave is read exactly as before the M6 change
-    from bloonsim.decision.reactions import ReactionPolicy, send_rbe
+    from bloonsim.opponent.instant import ReactionPolicy, send_rbe
 
     pol = ReactionPolicy(gd, 0)
     pol.observe(_Obs(200, [(180, "PinkGroup1", "Pink", 1, 1, True), (195, "LeadGroup1", "Lead", 1, 4, True)]))
@@ -128,7 +128,7 @@ def test_reaction_policy_known_tick_head_unchanged(gd):
 
 
 def test_rush_detector_clusters_an_interval_head_once(gd):
-    from bloonsim.decision.reactions import RushDetector
+    from bloonsim.opponent.instant import RushDetector
 
     det = RushDetector(gd, mode="any")
     det.observe(_Obs(300, [_ivl(1)]))
@@ -176,7 +176,7 @@ def test_ledger_belief_records_an_interval_wave_once(gd, seq, waves):
 @pytest.mark.parametrize("seq", [INTERVAL, KNOWN])
 def test_decision_log_recency_keeps_an_interval_wave(gd, seq):
     from bloonsim.decision.config import preset
-    from bloonsim.decision.declog import DecisionLogger, MemorySink
+    from bloonsim.live.declog import DecisionLogger, MemorySink
 
     lg = DecisionLogger(MemorySink(), preset("default"), gd=gd)
     p = SimpleNamespace(_spend_tick=None, _next_think=-1, cfg=SimpleNamespace(think_every_ticks=6), thinks=[],

@@ -894,7 +894,7 @@ class PickLoadout(Goal):
     ends_on_disconnect = True
 
     def __init__(self, nav: "Navigator2", towers: Sequence[str], powers: Sequence[str] = ()) -> None:
-        from bloonsim.decision.loadouts import check_powers
+        from bloonsim.loadout.loadouts import check_powers
 
         #: [t9-powers-loadout] the powers wanted (read back only: the arena lobby builds no power picker, the
         #: powers loadout is the profile's, set in POWERS & TOWERS; :meth:`_read_powers`)
@@ -1319,7 +1319,7 @@ class Navigator2:
         """Pick ``towers`` by name with read-back, then READY; ``powers`` (default ``loadouts.LIVE_POWERS``) are read
         back from the lobby's power slots into the result's detail (``powers_*``), never clicked."""
         if powers is None:
-            from bloonsim.decision.loadouts import LIVE_POWERS
+            from bloonsim.loadout.loadouts import LIVE_POWERS
 
             powers = LIVE_POWERS
         self.last_loadout, self.last_powers = tuple(towers), tuple(powers)  # wait_match_start re-picks after a map skip

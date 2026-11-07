@@ -11,7 +11,7 @@ rows at the rushes the bot saw and at the runs of lives drops of its decision ro
 (perception is not checkable; actuation and verdict from the logs) come out, the class marked "(from logs only)".
 
 Input: the live runner's session folder (``bloonsim.live.run``: ``summary.json``, whose ``trace`` / ``session`` block
-names the trace and the logs, ``lat.jsonl``, ``dec.jsonl.gz`` = the decision log of ``bloonsim/decision/declog.py``,
+names the trace and the logs, ``lat.jsonl``, ``dec.jsonl.gz`` = the decision log of ``bloonsim/live/declog.py``,
 ``act.jsonl`` = the actuation rows of ``bloonsim/live/actuate.py ACTUATION_FIELDS``) and the recorder's ``.btrace`` of
 the match (relative paths are looked up from the working directory, the session folder's parents and the repo roots).
 Without a session the bot-side sections say "no session logs" and the reading follows the loser (else the side that
@@ -196,7 +196,7 @@ def load_session(session: str | Path) -> dict[str, Any]:
     summ = s.get("summary") or {}
     block = s.get("block") or {}
     trace_name = summ.get("trace") or block.get("trace")
-    from bloonsim.decision.declog import read_log
+    from bloonsim.live.declog import read_log
 
     dec_path = s["paths"].get("decision")
     dec = read_log(dec_path) if dec_path else list(s.get("decision") or [])

@@ -18,7 +18,7 @@ POOL_DIR = Path(__file__).resolve().parents[1] / "ws7" / "strategies"
 def strategy_config(spec: str) -> Any:
     """The ``ScriptConfig`` of ``spec``: ``"none"`` = the decision player's own base (``lines.bot_config``),
     ``"pool:<name>"`` a regression-pool script, else an opponent script or a JSON path."""
-    from bloonsim.decision.lines import BOT_BASE, bot_config
+    from bloonsim.loadout.lines import BOT_BASE, bot_config
     from bloonsim.players.scripted import load_strategy
 
     if spec == BOT_BASE:
@@ -31,7 +31,7 @@ def strategy_config(spec: str) -> Any:
 def make_player(spec: str, gd: Any) -> Any:
     """A fresh player for ``spec`` (module docstring)."""
     if spec == "search" or spec.startswith("search:"):
-        from bloonsim.decision.lines import BOT_BASE
+        from bloonsim.loadout.lines import BOT_BASE
         from bloonsim.search.player import PERIOD_TICKS, RootPlayer
 
         return RootPlayer(gd, towers=tuple(strategy_config(BOT_BASE).towers), period_ticks=PERIOD_TICKS)

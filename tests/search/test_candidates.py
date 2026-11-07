@@ -36,7 +36,7 @@ def _placed(c: C.Candidate) -> list:
 
 
 def test_opening_then_planted_board_kinds(gd):
-    from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS
+    from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
     from bloonsim.match.scenario import TowerSpec
 
     pri = C.Priors.load()

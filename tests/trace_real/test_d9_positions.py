@@ -65,7 +65,7 @@ def test_events_from_the_trace_equal_the_stored_positions(key):
 def test_rebuild_gives_the_stored_verdicts_and_labels(key):
     from pathlib import Path
 
-    from bloonsim.decision.declog import read_log, strip_volatile
+    from bloonsim.live.declog import read_log, strip_volatile
 
     _header, lines = _fixture()
     stored = _of(lines, key)

@@ -143,7 +143,7 @@ def play_watch(gd, map_name, obs_spec, opp, max_round, attach_rounds=(), jump_ro
 
 
 def _eco_greedy(gd):
-    from bloonsim.decision.lines import LinePlayer, eco_greedy_line
+    from bloonsim.loadout.lines import LinePlayer, eco_greedy_line
 
     return LinePlayer(eco_greedy_line(), gd=gd)
 

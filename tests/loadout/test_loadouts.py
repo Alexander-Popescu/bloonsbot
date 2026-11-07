@@ -1,4 +1,4 @@
-"""The per-map loadout table (``bloonsim/decision/loadouts.py``, design PRO_DATA_TO_DEFAULTS section 1A, brief B0):
+"""The per-map loadout table (``bloonsim/loadout/loadouts.py``, design PRO_DATA_TO_DEFAULTS section 1A, brief B0):
 builder on synthetic dataset records, weights, the per-side split rule, ``playable`` from the compile verdicts, the
 choice with its fallbacks, the spec param and the line retarget. No game data, no engine."""
 
@@ -8,8 +8,8 @@ import json
 
 import pytest
 
-from bloonsim.decision import loadouts as L
-from bloonsim.decision.lines import strategy_line
+from bloonsim.loadout import loadouts as L
+from bloonsim.loadout.lines import strategy_line
 
 NINJA = ["NinjaMonkey", "BananaFarm", "BoomerangThrower"]
 GLUE = ["GlueGunner", "BananaFarm", "DartlingGun"]

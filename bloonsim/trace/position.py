@@ -69,7 +69,7 @@ class Position:
     def boards(self) -> dict[str, list[list[Any]]]:
         """Both boards in the decision log's form (``declog._board``: type, p1, p2, x, y rounded to 0.1, targeting),
         ``me`` from our Observation's ``my_board`` and ``them`` from its ``opponent_board``."""
-        from bloonsim.decision.declog import _board
+        from bloonsim.live.declog import _board
 
         o = self.obs()
         return {"me": _board(o.my_board) or [], "them": _board(o.opponent_board) or []}

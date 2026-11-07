@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bloonsim.decision.reactions import (Reaction, ReactionConfig, ReactionPolicy, ReactionView, field_fit,
+from bloonsim.opponent.instant import (Reaction, ReactionConfig, ReactionPolicy, ReactionView, field_fit,
                                          pop_props, tower_pops)
 from bloonsim.match.actions import UpgradeTower
 

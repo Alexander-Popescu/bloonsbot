@@ -352,7 +352,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     if a.cmd == "show":
         print(show(json.loads(Path(a.file).read_text(encoding="utf-8"))))
         return 0
-    from bloonsim.decision.declog import git_ref
+    from bloonsim.live.declog import git_ref
     from bloonsim.trace import dataset as DS
 
     ds = Path(a.dataset).expanduser().resolve() if a.dataset else DS.default_dataset_dir()

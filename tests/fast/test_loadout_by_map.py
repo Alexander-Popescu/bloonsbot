@@ -1,5 +1,5 @@
 """[loadout-by-map] loadouts.best_for_map: per-map best win rate with n >= 3, manual-aim banned, line required."""
-from bloonsim.decision import loadouts as LO
+from bloonsim.loadout import loadouts as LO
 
 
 def _row(towers, n, w, l):

@@ -1497,7 +1497,7 @@ def board_camo_detection(state: "MatchState", side: int, gd: "GameData") -> str:
     """[dec-powers] Camo detection of ``side``'s board: ``all`` (every tower that pops something sees camo itself:
     a camo flag changes none of its targets), ``some``, ``none`` (no popping tower sees camo; a village's radar is not
     counted), ``empty`` (no popping tower). From the towers' resolved weapons (``reactions.tower_damage``)."""
-    from bloonsim.decision.reactions import tower_damage
+    from bloonsim.opponent.instant import tower_damage
 
     sees = []
     for t in state.sides[int(side)].towers.values():

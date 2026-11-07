@@ -17,7 +17,7 @@ def _logs() -> list[Path]:
 
 
 def _read(path: Path) -> list[dict]:
-    from bloonsim.decision.declog import read_log
+    from bloonsim.live.declog import read_log
 
     return read_log(path)
 
@@ -119,7 +119,7 @@ def test_timeline_source_follows_the_clock_and_seeks_back():
 
 
 def test_ui_log_sink_keeps_decisions_and_writes_the_file(tmp_path):
-    from bloonsim.decision.declog import read_log
+    from bloonsim.live.declog import read_log
 
     path = tmp_path / "game.decisions.jsonl"
     sink = UiLogSink(path, maxlen=3)

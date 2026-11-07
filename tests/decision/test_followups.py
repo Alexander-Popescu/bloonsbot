@@ -28,7 +28,7 @@ def _short_row() -> dict:
 
 
 def _copy_plans(dst: Path, change_park: bool = False) -> Path:
-    from bloonsim.decision.lines import PLANS_DIR
+    from bloonsim.loadout.lines import PLANS_DIR
 
     dst.mkdir(parents=True)
     for p in sorted(PLANS_DIR.glob("*.json")):

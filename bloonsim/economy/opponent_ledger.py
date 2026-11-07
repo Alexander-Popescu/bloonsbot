@@ -133,7 +133,7 @@ class OpponentModel:
         #    a head of unknown first tick (an interval spawn modifier, M6) is new once (reactions.IntervalHeads)
         if obs.tick > self.last_tick:
             if self.heads is None:
-                from bloonsim.decision.reactions import IntervalHeads
+                from bloonsim.opponent.instant import IntervalHeads
 
                 self.heads = IntervalHeads(gd)
             for e in self.heads.entries(obs):
@@ -334,7 +334,7 @@ class ResponseProfile:
                   min_cost=float(k.get("min_cost", PROFILE_MIN_COST)),
                   min_windows=int(k.get("min_windows", PROFILE_MIN_WINDOWS)), eco_max_rbe=float(eco_max_rbe or 0.0))
         if gd is not None:
-            from bloonsim.decision.reactions import send_rbe
+            from bloonsim.opponent.instant import send_rbe
 
             def rbe_of(name: str) -> float:
                 try:

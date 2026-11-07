@@ -362,7 +362,9 @@ def _imports(path: Path) -> set[str]:
 
 def test_the_decision_side_imports_no_enactment_module():
     root = Path(E.__file__).resolve().parents[1]
-    files = [root / "live" / "loop.py", root / "live" / "state.py"] + sorted((root / "decision").rglob("*.py"))
+    files = [root / "live" / "loop.py", root / "live" / "state.py", root / "live" / "declog.py",
+             root / "opponent" / "instant.py", root / "maps_ai" / "placement.py"] + \
+        sorted((root / "decision").rglob("*.py")) + sorted((root / "loadout").rglob("*.py"))
     bad = {str(f.relative_to(root)): sorted(m for m in _imports(f) if m.startswith(ENACTMENT_MODULES))
            for f in files}
     assert not {k: v for k, v in bad.items() if v}
