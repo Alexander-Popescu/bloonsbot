@@ -46,7 +46,7 @@ def _sells(acts):
 
 
 def _armed(gd, ms, cash, **cfg_kw):
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, ReactionView, Trigger, reaction_catalogue
+    from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy, ReactionView, Trigger, reaction_catalogue
 
     cfg = ReactionConfig(delay_ticks=0, sell_rush_only=True, farm_sell_last=True, **cfg_kw)
     r = next(x for x in reaction_catalogue(ms, gd, 0, cfg) if x.kind == "sell_buy")
@@ -63,7 +63,7 @@ def test_match5_t3419_sale_is_the_last_resort_under_the_rule(gd):
     so no other sale covers the $817 the upgrades lack: under the rule (rush on the field + cash short + no
     non-economy sale covers it) the farm sale still goes with the forecast unknown (a fork's policy); the live
     arming's forecast stops it (dec-farm-2: test_match5_t3419_no_sale_for_a_5_life_leak)."""
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
     from bloonsim.match.scenario import TowerSpec
 
     ms = _state(gd, 433.0, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=(0,)),
@@ -80,7 +80,7 @@ def test_a_non_economy_sale_that_covers_the_shortfall_keeps_the_farm(gd):
     the purchases go out as the cash allows."""
     from dataclasses import replace
 
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
     from bloonsim.match.scenario import TowerSpec
 
     ms = _state(gd, 433.0, towers=(TowerSpec("MonkeySub", *SUB, upgrade_seq=(0,)),
@@ -103,7 +103,7 @@ def _t3419(gd, **cfg_kw):
 
 
 def _fire(pol, r, t0, loss, lethal, collected=None):
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
 
     pol.arm((r,), t0, pol.trigger, loss=loss, lethal=lethal)
     if collected:

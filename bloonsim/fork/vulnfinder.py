@@ -63,9 +63,9 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 from bloonsim.fork.killfinder import CHECK_TICKS, KillFinder
-from bloonsim.decision.reactions import (Reaction, ReactionPolicy, ReactionView, Trigger, make_trigger, plan_classes,
-                                         reaction_catalogue, reaction_catalogue_cached, reaction_set_key,
-                                         rush_classes, send_rbe)
+from bloonsim.opponent.instant import (Reaction, ReactionPolicy, ReactionView, Trigger, make_trigger, plan_classes,
+                                       reaction_catalogue, reaction_catalogue_cached, reaction_set_key,
+                                       rush_classes, send_rbe)
 from bloonsim.rush.lattice import RushPlan
 
 if TYPE_CHECKING:
@@ -882,7 +882,7 @@ class VulnForker(KillFinder):
                 elif e.kind is EventKind.COLLECTED:
                     col += float(e.data.get("amount", 0.0))
             bank = sum(float(t.bank.balance) for t in side.towers.values() if getattr(t, "bank", None) is not None)
-            from bloonsim.decision.reactions import sell_values
+            from bloonsim.economy.sells import sell_values
 
             # the eco towers' sell-back (the kill finder's / sell_to_defend's rule: engine.towers.sell_value)
             sell = sum(v for _, v in sell_values(ms, self.gd, d))
@@ -2256,7 +2256,8 @@ def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float
     At most ``max_n`` rows (``scan.cycle_max``). The forks apply them at the fork point like any candidate."""
     import math
 
-    from bloonsim.decision.reactions import placement_candidates, sell_values
+    from bloonsim.economy.sells import sell_values
+    from bloonsim.maps_ai.placement import placement_candidates
     from bloonsim.search.moves import DefenceCandidate
     from bloonsim.engine.abilities import ability_ready
     from bloonsim.engine.placement import can_place

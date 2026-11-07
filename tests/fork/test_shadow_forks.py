@@ -58,7 +58,7 @@ def _baseline(vf, pol, tick, cases):
 
 
 def test_b3_vuln_forks_shadow_equals_two_field(gd):
-    from bloonsim.decision.reactions import reaction_set_key
+    from bloonsim.opponent.instant import reaction_set_key
 
     n = valid = 0
     seen: dict[str, int] = {}

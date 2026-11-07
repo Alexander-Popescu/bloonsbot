@@ -122,7 +122,7 @@ def test_upgrade_native_matches_the_refused_tiers(gd):
 def test_reaction_catalogue_offers_no_refused_upgrade(gd):
     """Our Heli 0/3 with the cash for 0/4: neither the ``buy:`` reaction of a 0/4 candidate nor ``sell_buy``'s
     cheapest-first loop steps into 0/4; the native tiers (the Heli's 1/3, the second Heli's 0/3, the Dart's) stay."""
-    from bloonsim.decision.reactions import ReactionConfig, reaction_catalogue, sell_buy_actions
+    from bloonsim.opponent.instant import ReactionConfig, reaction_catalogue, sell_buy_actions
     from bloonsim.search.moves import DefenceCandidate
     from bloonsim.match.actions import UpgradeTower
 

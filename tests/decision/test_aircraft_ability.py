@@ -23,7 +23,7 @@ def _state(gd):
 
 
 def test_catalogue_lists_the_aircraft_abilities(gd):
-    from bloonsim.decision.reactions import ReactionConfig, reaction_catalogue
+    from bloonsim.opponent.instant import ReactionConfig, reaction_catalogue
 
     ms = _state(gd)
     side = ms.sides[ME]

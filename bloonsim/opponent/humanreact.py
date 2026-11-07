@@ -278,7 +278,7 @@ def placement_order(model: HumanReactionModel, cls: str | None, loadout: Sequenc
     """The defender's loadout towers the model places against class ``cls``: the attack towers (not eco, with a
     targeting range when ``gd`` is given) by the share of the class's rushes in which pros placed that type, highest
     first (ties: loadout order); the first is what the kill finder's ``income`` reaction places."""
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
 
     placed = model.row(cls).get("placed") or {}
     cand = [t for t in dict.fromkeys(str(x) for x in loadout) if t not in ECO_TOWERS and t not in ECO_SELL_TYPES]

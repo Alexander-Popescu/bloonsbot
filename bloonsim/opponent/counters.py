@@ -240,7 +240,7 @@ def fix_price(ms: "MatchState", side: int, actions: Sequence[Any], gd: "GameData
     buys = [a for a in actions if not isinstance(a, SellTower)]
     cost = float(step_cost(ms, int(side), buys, gd)) if buys else 0.0
     if sells:
-        from bloonsim.decision.reactions import sell_values
+        from bloonsim.economy.sells import sell_values
 
         cost -= sum(v for tid, v in sell_values(ms, gd, int(side)) if tid in sells)
     return max(0.0, cost)
@@ -248,7 +248,8 @@ def fix_price(ms: "MatchState", side: int, actions: Sequence[Any], gd: "GameData
 
 def _sell_up(ms: "MatchState", side: int, gd: "GameData", cash: float | None) -> tuple[Any, ...] | None:
     from bloonsim.fork.killfinder import _upgrades_dearest_first
-    from bloonsim.decision.reactions import sell_values, upgrades_native
+    from bloonsim.economy.sells import sell_values
+    from bloonsim.opponent.instant import upgrades_native
     from bloonsim.match.actions import SellTower
 
     sells = sell_values(ms, gd, int(side))
@@ -272,7 +273,7 @@ def resolve_fix(label: str, ms: "MatchState", side: int, gd: "GameData", *,
     if f["op"] == "sell_up":
         return _sell_up(ms, side, gd, cash)
     if f["op"] == "new":
-        from bloonsim.decision.reactions import placement_candidates
+        from bloonsim.maps_ai.placement import placement_candidates
 
         typ = str(f["type"])
         if typ not in ms.players[int(side)].loadout.towers or typ in ECO_TYPES:
@@ -283,7 +284,7 @@ def resolve_fix(label: str, ms: "MatchState", side: int, gd: "GameData", *,
     if not _legal_steps(gd, typ, a, b, path, n):
         return None
     sd = ms.sides[int(side)]
-    from bloonsim.decision.reactions import upgrades_native
+    from bloonsim.opponent.instant import upgrades_native
 
     for t in sorted(sd.towers.values(), key=lambda x: x.id):
         if t.kind == "tower" and t.type_name == typ and int(t.p1) == a and int(t.p2) == b:
@@ -308,7 +309,7 @@ def fix_applicable(label: str, towers: Iterable[Sequence[Any]] | None) -> bool:
 def fix_candidates(ms: "MatchState", side: int, gd: "GameData", *, max_n: int = 10) -> list[Any]:
     """The fix candidates of a position (module docstring "Fixes"): ``DefenceCandidate``s with portable labels,
     cut to ``max_n`` by (cost, label). Pure on the state (no belief, no player)."""
-    from bloonsim.decision.reactions import upgrades_native
+    from bloonsim.opponent.instant import upgrades_native
     from bloonsim.search.moves import DefenceCandidate
 
     side = int(side)

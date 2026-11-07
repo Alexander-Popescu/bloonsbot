@@ -88,7 +88,7 @@ def test_aliases_agree_with_search_config_defaults():
 
 def test_bounds_json_keeps_only_the_opponent_model():
     from bloonsim.opponent.cash_model import BOUNDS_PATH, load_bounds, tolerance_table
-    from bloonsim.decision.reactions import ReactionConfig, power_policy
+    from bloonsim.opponent.instant import ReactionConfig, power_policy
 
     raw = json.loads(BOUNDS_PATH.read_text())
     assert not (set(POLICY_BLOCKS) & set(raw)) and {"presets", "fit", "default_preset"} <= set(raw)
@@ -202,7 +202,7 @@ def test_same_hash_and_hooks_in_a_second_process():
         "import json, sys\n"
         "from types import SimpleNamespace as N\n"
         "from bloonsim.behaviour.spec import load_behaviour, rank_eco_options\n"
-        "from bloonsim.decision.reactions import power_policy\n"
+        "from bloonsim.opponent.instant import power_policy\n"
         "d, a = load_behaviour('default'), load_behaviour('test_alt')\n"
         "menu = [N(bloonset='Red', cost=25.0, income_change=1.0, unlocked=True),"
         " N(bloonset='Blue', cost=40.0, income_change=1.5, unlocked=True),"
@@ -215,7 +215,7 @@ def test_same_hash_and_hooks_in_a_second_process():
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=str(REPO), timeout=120)
     assert r.returncode == 0, r.stderr
     got = json.loads(r.stdout.strip().splitlines()[-1])
-    from bloonsim.decision.reactions import power_policy
+    from bloonsim.opponent.instant import power_policy
 
     a = load_behaviour("test_alt")
     menu = [SimpleNamespace(bloonset="Red", cost=25.0, income_change=1.0, unlocked=True),

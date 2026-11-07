@@ -31,7 +31,7 @@ def tower_value(gd, typ: str, p0: int, p1: int) -> float:
 
 def main(argv: list[str] | None = None) -> int:
     from bloonsim.data.gamedata import load_game_data
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.opponent.fit import dataset_dir
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])

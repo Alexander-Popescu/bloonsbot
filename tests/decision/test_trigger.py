@@ -23,8 +23,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from bloonsim.decision.reactions import (Reaction, ReactionConfig, ReactionPolicy, ReactionView, Trigger,
-                                         make_trigger, plan_classes, reaction_catalogue)
+from bloonsim.opponent.instant import (Reaction, ReactionConfig, ReactionPolicy, ReactionView, Trigger,
+                                       make_trigger, plan_classes, reaction_catalogue)
 
 pytestmark = pytest.mark.needs_game_data
 

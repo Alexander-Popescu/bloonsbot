@@ -75,9 +75,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 from bloonsim.analysis._core import BLOON_BOOST, TOWER_BOOST, prepare_fork, secs_to_ticks
-# the reaction helpers are shared with the vulnerability finder's reaction policy (decision/reactions.py)
-from bloonsim.decision.reactions import ECO_TOWERS, RED_HOT_SPIKES, RHS_FRACTION, power_ready_tick, rhs_point
-from bloonsim.decision.reactions import placement_candidates, sell_buy_actions
+from bloonsim.economy.sells import ECO_TOWERS
+from bloonsim.maps_ai.placement import placement_candidates
+# the reaction helpers are shared with the vulnerability finder's reaction policy (opponent/instant.py)
+from bloonsim.opponent.instant import RED_HOT_SPIKES, RHS_FRACTION, power_ready_tick, rhs_point
+from bloonsim.opponent.instant import sell_buy_actions
 from bloonsim.rush.lattice import RushPlan
 
 if TYPE_CHECKING:
@@ -485,7 +487,7 @@ class KillFinder:
         from bloonsim.fast.powers import native_power
         from bloonsim.match.actions import ActivatePower
 
-        from bloonsim.decision.reactions import DEFENSIVE_CATEGORIES, ReactionConfig, track_point
+        from bloonsim.opponent.instant import DEFENSIVE_CATEGORIES, ReactionConfig, track_point
 
         d = self.side
         sd = ms.sides[d]

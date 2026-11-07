@@ -143,7 +143,6 @@ class Priors:
 
     @classmethod
     def load(cls, *, dataset: Path | None = None) -> "Priors":
-        from bloonsim import decision
         from bloonsim.economy import curves
         from bloonsim.economy import ledger as econ
 

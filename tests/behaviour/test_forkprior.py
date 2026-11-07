@@ -41,7 +41,7 @@ def test_context_features_by_hand_on_b3_base(gd):
 
     from bloonsim.analysis._core import TOWER_BOOST
     from bloonsim.behaviour import forkprior as fp
-    from bloonsim.decision.reactions import RED_HOT_SPIKES
+    from bloonsim.opponent.instant import RED_HOT_SPIKES
     from bloonsim.match import powers as mp
 
     assert (fp.TOWER_BOOST, fp.RED_HOT_SPIKES) == (TOWER_BOOST, RED_HOT_SPIKES)
