@@ -847,7 +847,7 @@ def _eco_rule_defaults(min_ratio: float | None, bank_k: float | None, min_round:
                        ) -> tuple[float, float, int]:
     if min_ratio is not None and bank_k is not None and min_round is not None:
         return float(min_ratio), float(bank_k), int(min_round)
-    from bloonsim.decision.bounds import OpponentCashModel
+    from bloonsim.opponent.cash_model import OpponentCashModel
 
     m = OpponentCashModel.preset("lenient")
     return (float(m.eco_send_min_ratio if min_ratio is None else min_ratio),
@@ -952,7 +952,7 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "Se
     the plans' bound anyway) gets the cash model's estimate (``bounds.live_cash``: lower = lenient for a threat);
     "kill" (the kill finder, where the opponent is the *defender* whose sell-and-upgrade / income reactions spend
     it) gets the upper bound ``model.cash_hi(opp_cash_margin, opp_cash_abs)`` whatever the preset or regime."""
-    from bloonsim.decision.bounds import live_cash
+    from bloonsim.opponent.cash_model import live_cash
     from bloonsim.match.snapshot import clone_state
 
     opp = 1 - me

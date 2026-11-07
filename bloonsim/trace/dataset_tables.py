@@ -1175,7 +1175,7 @@ def loo_fit(recs: Sequence[dict[str, Any]], group: str | None = None, *, base: A
     scored / covered counts)}``. Deterministic: no RNG, fold order by match id."""
     params_ = ("rush_income_mult", "bank_k", "bank_k_full", "bank_frac")  # decision.bounds.FITTED
     if base is None or fit is None:
-        from bloonsim.decision.bounds import OpponentCashModel
+        from bloonsim.opponent.cash_model import OpponentCashModel
 
         if base is None:
             base = OpponentCashModel.preset("lenient")

@@ -202,7 +202,7 @@ def priors_holdout(recs: Sequence[dict[str, Any]], *, rank_max: int | None = Non
     """Check 3 (module docstring): ``{group: loo_fit result + "verdict" (the refusal reasons, [] = accepted)}`` over
     the kept matches, one fit per group (never pooled); ``loo_kw`` goes to ``dataset_tables.loo_fit`` (``base`` /
     ``fit`` / ``priors_of`` in tests)."""
-    from bloonsim.decision.bounds import loo_verdict
+    from bloonsim.opponent.cash_model import loo_verdict
 
     rs, _ = kept_matches(recs, rank_max, None, pro_rooms)
     names = sorted({DT.group_of(r) for r in rs}) if groups is None else list(groups)
@@ -255,7 +255,7 @@ def _stat_row(label: str, s: Mapping[str, Any]) -> str:
 
 def markdown(rep: Mapping[str, Any]) -> str:
     """The markdown report."""
-    from bloonsim.decision.bounds import loo_table
+    from bloonsim.opponent.cash_model import loo_table
 
     b, flt, pl = rep["book"], rep["filter"], rep["players"]
     tol = b["tolerance"]

@@ -123,7 +123,7 @@ def test_planted_behaviour_loads_through_load_behaviour():
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_bounds_by_type_block_keeps_the_preset_hashes():
-    from bloonsim.decision.bounds import BOUNDS_PATH, by_type, load_bounds
+    from bloonsim.opponent.cash_model import BOUNDS_PATH, by_type, load_bounds
     from bloonsim.behaviour.optype import TYPES
 
     raw = json.loads(BOUNDS_PATH.read_text())
@@ -163,7 +163,7 @@ POSTERIORS = (_p(), _p(farmer=0.9), _p(banker=0.9), _p(heavy_rusher=0.9), _p(ear
 
 @pytest.mark.needs_game_data
 def test_typed_estimate_invariants(gd):
-    from bloonsim.decision.bounds import OpponentCashModel
+    from bloonsim.opponent.cash_model import OpponentCashModel
     from bloonsim.behaviour.optype_hooks import TypeView
 
     _native_or_skip()
@@ -213,7 +213,7 @@ def test_typed_estimate_invariants(gd):
 
                     r0 = max(int(b.round), 0)
                     starts = round_start_ticks(b.gd, b.last_tick, r0, b.sends.round_starts.get(r0), r0 + 2)
-                    from bloonsim.decision.bounds import by_type
+                    from bloonsim.opponent.cash_model import by_type
 
                     ref = cm._estimate(b, starts[r0 + 2][1], starts,
                                        measured_frac=by_type("lenient")["farmer"]["bank_frac"])
@@ -224,7 +224,7 @@ def test_typed_estimate_invariants(gd):
 
 @pytest.mark.needs_game_data
 def test_typed_estimate_equals_today_when_every_entry_is_todays(gd, monkeypatch):
-    import bloonsim.decision.bounds as bd
+    import bloonsim.opponent.cash_model as bd
     from bloonsim.behaviour.optype_hooks import TypeView
 
     _native_or_skip()
@@ -253,7 +253,7 @@ def test_type_view_plausible_set():
 
 @pytest.mark.needs_game_data
 def test_live_estimate_and_checkpoint_model_read_the_view(gd):
-    from bloonsim.decision.bounds import (OpponentCashModel, TypedCashModel, live_cash, live_estimate,
+    from bloonsim.opponent.cash_model import (OpponentCashModel, TypedCashModel, live_cash, live_estimate,
                                           live_regime)
     from bloonsim.behaviour.config import preset
     from bloonsim.behaviour.optype_hooks import TypeView

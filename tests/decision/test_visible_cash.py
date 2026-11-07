@@ -41,7 +41,7 @@ def _memory_match(gd):
     import copy
 
     from bloonsim.decision.belief import OpponentBelief
-    from bloonsim.decision.bounds import OpponentCashModel, live_cash
+    from bloonsim.opponent.cash_model import OpponentCashModel, live_cash
     from bloonsim.behaviour.config import preset
     from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
     from bloonsim.match.match import Match
@@ -109,7 +109,7 @@ def test_projection_over_two_payouts(gd):
     """Ahead of now the measured path is the exact value plus income x payouts (plus the visible farms' bananas at
     a round start in between): no bank fraction, no rush cap, no slack."""
     _native()
-    from bloonsim.decision.bounds import OpponentCashModel
+    from bloonsim.opponent.cash_model import OpponentCashModel
     from bloonsim.economy.checkpoints import round_start_ticks
 
     _, b = _memory_match(gd)

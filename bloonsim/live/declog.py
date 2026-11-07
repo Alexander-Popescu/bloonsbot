@@ -157,7 +157,7 @@ def behaviour_hash(scfg: Any) -> str:
     """Placeholder behaviour hash for a bare ``SearchConfig`` (no :class:`~bloonsim.behaviour.spec.Behaviour`
     at hand): the behaviour fields of the config + the policy blocks ``bounds.load_bounds`` serves (the default
     behaviour's). A player stamps its real ``Behaviour.hash`` (:func:`versions` with ``behaviour=``)."""
-    from bloonsim.decision.bounds import load_bounds
+    from bloonsim.opponent.cash_model import load_bounds
 
     b = load_bounds()
     return sha({"scfg": {k: getattr(scfg, k, None) for k in BEHAVIOUR_FIELDS},
@@ -172,7 +172,7 @@ def compute_hash(scfg: Any) -> str:
 def opponent_model_hash(priors: Any = None) -> str:
     """Hash of the opponent cash-model presets + fit (``bounds.json``) and the opponent priors (``OpponentPriors``
     data when the player has one)."""
-    from bloonsim.decision.bounds import load_bounds
+    from bloonsim.opponent.cash_model import load_bounds
 
     b = load_bounds()
     pri = getattr(priors, "data", priors)
@@ -902,7 +902,7 @@ class DecisionLogger:
         model = getattr(p, "model", None)
         if model is not None:
             try:
-                from bloonsim.decision.bounds import live_estimate
+                from bloonsim.opponent.cash_model import live_estimate
 
                 e = live_estimate(model, p.scfg)
                 if e is not None:

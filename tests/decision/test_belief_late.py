@@ -79,7 +79,7 @@ class Watcher:
         return OpponentBelief(self.gd, i.player, map_name=i.map_name, map_side=i.my_map_side)
 
     def act(self, obs):
-        from bloonsim.decision.bounds import OpponentCashModel
+        from bloonsim.opponent.cash_model import OpponentCashModel
 
         b = self.belief
         b.update(obs)
@@ -249,7 +249,7 @@ def test_b3_board_belief_starts_late(gd):
     from pathlib import Path
 
     from bloonsim.decision.belief import OpponentBelief
-    from bloonsim.decision.bounds import OpponentCashModel
+    from bloonsim.opponent.cash_model import OpponentCashModel
     from bloonsim.match.match import match_info
     from bloonsim.match.observation import build_observation
 

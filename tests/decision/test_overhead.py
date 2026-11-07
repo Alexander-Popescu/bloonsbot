@@ -266,7 +266,7 @@ def test_live_estimate_memo_follows_belief_updates(gd):
     reference computation) after ``update``."""
     from bloonsim.analysis import _core
     from bloonsim.decision.belief import OpponentBelief
-    from bloonsim.decision.bounds import live_estimate
+    from bloonsim.opponent.cash_model import live_estimate
     from bloonsim.behaviour.config import SearchConfig
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match

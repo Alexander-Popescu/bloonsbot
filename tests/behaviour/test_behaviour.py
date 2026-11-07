@@ -87,7 +87,7 @@ def test_aliases_agree_with_search_config_defaults():
 
 
 def test_bounds_json_keeps_only_the_opponent_model():
-    from bloonsim.decision.bounds import BOUNDS_PATH, load_bounds, tolerance_table
+    from bloonsim.opponent.cash_model import BOUNDS_PATH, load_bounds, tolerance_table
     from bloonsim.decision.reactions import ReactionConfig, power_policy
 
     raw = json.loads(BOUNDS_PATH.read_text())

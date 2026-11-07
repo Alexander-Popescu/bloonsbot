@@ -2059,7 +2059,7 @@ def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float,
     plans = lat.plans(max_plans)
     if minimal:
         if cheap is None:
-            from bloonsim.decision.bounds import load_bounds
+            from bloonsim.opponent.cash_model import load_bounds
 
             cheap = int((load_bounds().get("lattice_policy") or {}).get("cheap_kills", 4))
         have = {p.key for p in plans}

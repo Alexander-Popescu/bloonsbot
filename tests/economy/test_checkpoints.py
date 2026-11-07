@@ -157,7 +157,7 @@ def test_reserve_schedule_without_priors_is_todays_and_a_round13_prior_picks_13_
     a prefix-stable, time-ordered list, identical with priors=None); a prior that puts all rush mass on round 13
     keeps round 13 alone and first (the other rounds: P(none) = 1 > 0.95, no fork budget) and orders its
     rushes by p x rbe."""
-    from bloonsim.decision.bounds import OpponentCashModel
+    from bloonsim.opponent.cash_model import OpponentCashModel
     from bloonsim.economy.checkpoints import PRIOR_NEVER_RUSH, BotPlan, expected_threat, reserve_schedule
 
     b = _planted(gd)

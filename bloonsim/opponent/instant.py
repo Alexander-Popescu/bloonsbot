@@ -500,7 +500,7 @@ def power_policy(source: Any = None) -> dict[str, Any]:
     opponent model). ``source``: None = the default behaviour (``behaviour/behaviours/default.json``, where the
     ``bounds.json`` ``power_policy`` block moved), a ``Behaviour``, or a behaviour name / path."""
     from bloonsim.behaviour.spec import behaviour_source
-    from bloonsim.decision.bounds import load_bounds
+    from bloonsim.opponent.cash_model import load_bounds
 
     b = behaviour_source(source)
     pp = b.block("power_policy")
