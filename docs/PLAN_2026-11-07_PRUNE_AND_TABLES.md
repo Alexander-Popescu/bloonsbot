@@ -379,8 +379,24 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
   first cut; 35 / 55 / 71 rows at r5 / r13 / r25). T4 merged: two-lane `fork/pool.py` (core before lab, reserve
   workers, `workers="all"`; core determinism unchanged), `lab/store.py` (TableSet / TableStore, schema tables/1),
   `lab/scheduler.py` (LabJob / LabScheduler, dirty > uncomputed > overdue > boundary > stale; measured with 2
-  workers: 57 lab forks/s, a core batch pre-empts within 35 ms). T5 (OffenceLab), T6 (DefenceLab) and C3 (delete
-  `decision/`, dissolve `tests/decision`, docs package map) in progress.
+  workers: 57 lab forks/s, a core batch pre-empts within 35 ms).
+- **2026-11-07 Job 1 complete (C3 merged):** `bloonsim/decision/` deleted, `tests/decision/` dissolved into the
+  package test dirs (helpers in `tests/helpers/`, fixtures in `tests/fixtures/decision/`), `docs/README.md` is the
+  package map, `PLAN.md` §5 / §7 point here, SPEC and PRO_DATA_TO_DEFAULTS paths updated. Not done from §1.4:
+  C2 (tools/ by purpose; `tools/README.md` documents them instead), test renames (Q7).
+- **2026-11-07 T5 and T6 merged.** `lab/offence.py` (OffenceLab: RUSH rows with p_kill / p_kill_worst /
+  e_his_lives_lost / e_his_forced_spend / eco_delta over belief types x latency q0.1/0.5/0.9 + instant responder;
+  measured 400 rows x 11 forks in 25 s with 2 workers, 179 forks/s), `lab/defence.py` (DefenceLab: THREAT rows
+  from plausible / template / his-dump rushes at now/+1/+2 with the send-model mass split by size; ANSWER rows with
+  p_death_natural, p_death_expected = P1, three ranks; measured 12 THREAT x 58 ANSWER rows, 559 forks, 5 s with 2
+  workers), `lab/common.py`. **Two findings for T8:** (1) the shipped kill calibration caps per-branch P(kill) at
+  0.31 in rounds 11-15 (0.48 for kill_all), so no RUSH row can read >= 0.5 there until the table is refit on the
+  labs' branch set; (2) `search/evaluate.py` passes `RushPlan.family` (a tuple) as the calibration family, so the
+  live P1 always reads the pooled survive row (0.15 vs 0.02 for a Blimp death at r16-20); the labs reproduce it
+  under `calib_family="evaluate"` and read the real cell under `"send_model"`. **Limitation:** forks on our field
+  have one policy slot (ours), so his Tower Boost is not modelled in the THREAT / ANSWER forks (strict xfail).
+  T7 (core interface, rule adapter, LabRunner, tables/1 record, replay over tables) and T8 (proofs over tables,
+  lab calibration refit to a new file) in progress.
 
 ## 4. Rules of work for this plan
 
