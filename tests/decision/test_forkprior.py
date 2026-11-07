@@ -37,7 +37,7 @@ def test_default_prior_is_mains():
 
 @pytest.mark.needs_game_data
 def test_context_features_by_hand_on_b3_base(gd):
-    import test_vulnfinder as tv
+    from tests.fork import test_vulnfinder as tv
 
     from bloonsim.analysis._core import TOWER_BOOST
     from bloonsim.decision import forkprior as fp

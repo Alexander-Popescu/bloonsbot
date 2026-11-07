@@ -17,7 +17,7 @@ ME = 1
 
 
 def _state(gd, rnd, boost_uses_left=None):
-    import test_vulnfinder as tv
+    from tests.fork import test_vulnfinder as tv
     from bloonsim.match.snapshot import clone_state
 
     ms = clone_state(tv.board(gd, "base"), drop_events=True)
@@ -35,7 +35,7 @@ def _keys(plans):
 
 
 def test_minimal_moab_class_plans(gd):
-    from bloonsim.decision.vulnfinder import opponent_plans
+    from bloonsim.fork.vulnfinder import opponent_plans
 
     kw = dict(max_plans=3, horizon_s=0.5)
     ms = _state(gd, 22, boost_uses_left=1)
@@ -72,7 +72,7 @@ def test_cheap_single_class_kills_survive_a_large_cash(gd):
     were never judged. ``opponent_plans(minimal=True)`` keeps the 4 cheapest single-class plans (bounds.json
     ``lattice_policy.cheap_kills``) of the tagged, undominated front variants whatever the cash."""
     from bloonsim.decision.bounds import load_bounds
-    from bloonsim.decision.vulnfinder import opponent_plans
+    from bloonsim.fork.vulnfinder import opponent_plans
 
     assert load_bounds()["lattice_policy"]["cheap_kills"] == 4
     ms = _state(gd, 12, boost_uses_left=1)

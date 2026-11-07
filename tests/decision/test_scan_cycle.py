@@ -27,7 +27,7 @@ def _fired(gd, towers, loadout):  # noqa: ANN001, ANN202
 
 
 def test_ace_cycle_row(gd) -> None:  # noqa: ANN001
-    from bloonsim.decision.vulnfinder import cycle_ability, cycle_candidates
+    from bloonsim.fork.vulnfinder import cycle_ability, cycle_candidates
 
     assert cycle_ability(gd, "MonkeyAce") == (1, 4, 5)
     assert cycle_ability(gd, "MonkeyBuccaneer") == (1, 4, 3)
@@ -53,7 +53,7 @@ def test_ace_cycle_row(gd) -> None:  # noqa: ANN001
 
 
 def test_no_ability_tower_no_cycle(gd) -> None:  # noqa: ANN001
-    from bloonsim.decision.vulnfinder import cycle_candidates
+    from bloonsim.fork.vulnfinder import cycle_candidates
 
     ms = _fired(gd, ("DartMonkey",), ("DartMonkey", "TackTower"))
     assert cycle_candidates(ms, ME, gd, cap=60000.0, loadout=("DartMonkey", "TackTower")) == []

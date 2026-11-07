@@ -40,7 +40,7 @@ def test_preset_overrides():
 def test_inline_and_pool_executors_agree(gd):
     from bloonsim.analysis.coverage import rush_job
     from bloonsim.analysis.sends import Rush
-    from bloonsim.decision.executor import InlineExecutor, PoolExecutor, Rollout
+    from bloonsim.fork.inline import InlineExecutor, PoolExecutor, Rollout
 
     ms = _scenario_state(gd)
     jobs = [Rollout(rush_job(Rush.homogeneous("RedGroup1", n), 0, gd, sim_s=6.0)) for n in (1, 3)]

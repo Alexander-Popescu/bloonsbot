@@ -125,7 +125,7 @@ def test_response_entry_ops():
 
 
 def test_insert_event_keeps_the_pending_part_sorted():
-    from bloonsim.decision.killfinder import _insert_event
+    from bloonsim.fork.killfinder import _insert_event
 
     ev = [(5, 0, 0, None, "a"), (10, 1, 0, None, "b"), (30, 2, 0, None, "c")]
     _insert_event(ev, 1, (20, 9, 0, None, "x"))
@@ -135,7 +135,7 @@ def test_insert_event_keeps_the_pending_part_sorted():
 def test_drip_rule_and_pro_sets_without_a_base():
     from types import SimpleNamespace
 
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
 
     kf = KillFinder.__new__(KillFinder)
     kf.burst_window = 1922
@@ -168,7 +168,7 @@ def test_m6_kill_orders_are_not_robust_against_the_pro_responses(name, key, drip
     except Exception as e:  # noqa: BLE001 - the session is absent on this machine
         pytest.skip(f"{name}: {e}")
     from bloonsim.analysis._core import get_gd
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
     from bloonsim.rush.lattice import lattice_for_state
 
     fork, gd = pos.state, (getattr(pos, "gd", None) or get_gd(None))  # the match's own game data (ruleset)

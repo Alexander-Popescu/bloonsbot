@@ -434,7 +434,7 @@ def plantation_cycle(env: Any, farms: Sequence[tuple[int, str, int, int]],
     """The sell-and-rebuy of the plantation at its upgrade: the earliest-payback single-path tier of a plantation
     (tiers <= 2 on one path) as SellTower + PlaceTower at the same spot + the tiers to the upgraded level, bound on a
     probe of the rebuilt tower (``vulnfinder._probe_cycle``), all at offset 0."""
-    from bloonsim.decision.vulnfinder import _probe_cycle
+    from bloonsim.fork.vulnfinder import _probe_cycle
     from bloonsim.match.actions import PlaceTower, SellTower
 
     for _pb, c in moves:
@@ -1161,7 +1161,7 @@ def blimp_plausible(ctx: SearchContext) -> bool:
 
 def cycle(env: Any, ctx: SearchContext) -> list[Candidate]:
     """The ability sell-rebuy cycle (``vulnfinder.cycle_candidates``), the spot jittered within 6 px."""
-    from bloonsim.decision.vulnfinder import CYCLE_MAX, CYCLE_MIN_SHIFT, cycle_candidates
+    from bloonsim.fork.vulnfinder import CYCLE_MAX, CYCLE_MIN_SHIFT, cycle_candidates
 
     try:
         rows = cycle_candidates(env.state, env.me, env.gd, cap=env.cash + M.two_dearest(env),
@@ -1230,7 +1230,7 @@ def attack(env: Any, ctx: SearchContext, belief: Any, priors: Priors) -> list[Ca
     from bloonsim.rush.lattice import boost_power_of_names
     from bloonsim.match.actions import SellTower
     from bloonsim.search import opponent_api
-    from bloonsim.search.forker import plan_actions, plan_at_offset
+    from bloonsim.fork.forker import plan_actions, plan_at_offset
 
     obs, gd, me, tick = ctx.obs, ctx.gd, int(ctx.me), int(ctx.tick)
     views = tuple(getattr(getattr(obs, "me", None), "powers", None) or ())

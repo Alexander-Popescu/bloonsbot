@@ -247,7 +247,7 @@ def fix_price(ms: "MatchState", side: int, actions: Sequence[Any], gd: "GameData
 
 
 def _sell_up(ms: "MatchState", side: int, gd: "GameData", cash: float | None) -> tuple[Any, ...] | None:
-    from bloonsim.decision.killfinder import _upgrades_dearest_first
+    from bloonsim.fork.killfinder import _upgrades_dearest_first
     from bloonsim.decision.reactions import sell_values, upgrades_native
     from bloonsim.match.actions import SellTower
 

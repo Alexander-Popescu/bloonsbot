@@ -62,7 +62,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
-from bloonsim.decision.killfinder import CHECK_TICKS, KillFinder
+from bloonsim.fork.killfinder import CHECK_TICKS, KillFinder
 from bloonsim.decision.reactions import (Reaction, ReactionPolicy, ReactionView, Trigger, make_trigger, plan_classes,
                                          reaction_catalogue, reaction_catalogue_cached, reaction_set_key,
                                          rush_classes, send_rbe)
@@ -463,7 +463,7 @@ class VulnForker(KillFinder):
                  attacker_cash: float | None = None, tolerance: int = 0, next_decision: int | None = None,
                  period: int = 6, stamp_delay: int = 0, strip_attacker: bool = False, require_native: bool = True,
                  defender_cash_bonus: float = 0.0, executor: Any = None, escalate: float = 0.0) -> None:
-        from bloonsim.decision.forkpool import seal_recipe
+        from bloonsim.fork.pool import seal_recipe
 
         super().__init__(state, me, gd, sim_s=sim_s, reactions=(), strip_attacker=strip_attacker,
                          require_native=require_native, attacker_cash=attacker_cash, executor=executor,
@@ -514,7 +514,7 @@ class VulnForker(KillFinder):
         refusal retried on the next tick. The attacker gets their plain price as extra cash (eco is paid from income,
         not from the cash the plans were built for). Call it before the first fork (the pool ships the forker then).
         Recorded in the recipe (``("eco_stream", rows)``): a worker replays it on the rebuilt forker."""
-        from bloonsim.decision.forkpool import recipe_op
+        from bloonsim.fork.pool import recipe_op
 
         assert self._session is None, "set_eco_stream before the first fork"
         rows = tuple(sorted((int(t), str(b)) for t, b in rows))
@@ -547,7 +547,7 @@ class VulnForker(KillFinder):
                  end_tick: int | None = None, allowance: int | None = None) -> Any:
         """The :class:`~.forkpool.ForkJob` of :meth:`run_vuln` (``policy``: a fork copy; ``allowance``: default
         the forker's current one)."""
-        from bloonsim.decision.forkpool import ForkJob
+        from bloonsim.fork.pool import ForkJob
 
         return ForkJob(kind="vuln", plan=plan, policy=policy, set_key=set_key, end_tick=end_tick,
                        allowance=int(self.allowance if allowance is None else allowance), **self._shadow_fields(plan))
@@ -565,7 +565,7 @@ class VulnForker(KillFinder):
         from bloonsim.fast.rollout import StopWhen
         from bloonsim.match.actions import ActivatePower, SendBloons
         from bloonsim.analysis._core import BLOON_BOOST
-        from bloonsim.decision.killfinder import (_ShadowStop, check_shadow, shadow_learned, shadow_note,
+        from bloonsim.fork.killfinder import (_ShadowStop, check_shadow, shadow_learned, shadow_note,
                                                   shadow_rollout)
 
         d, a = self.side, self.attacker
@@ -806,7 +806,7 @@ class VulnForker(KillFinder):
     def econ_job(self, buys: Sequence[tuple[int, Any]], end_tick: int, set_key: str = "econ") -> Any:
         """The :class:`~.forkpool.ForkJob` of :meth:`run_econ` (the economy planner's fork: no rush, our purchases
         ``buys`` = (absolute tick, action) applied at their ticks, read back at ``end_tick``)."""
-        from bloonsim.decision.forkpool import ForkJob
+        from bloonsim.fork.pool import ForkJob
 
         return ForkJob(kind="econ", plan=None, set_key=str(set_key), end_tick=int(end_tick),
                        buys=tuple((int(t), a) for t, a in buys))
@@ -911,7 +911,7 @@ class VulnForker(KillFinder):
         ``end_tick`` = the static horizon H; ``policy`` = our ReactionPolicy (a copy is run) answering his plan on
         our field (the ``rush`` branch: a threat is a reserve, never a pre-emptive buy); ``unbounded`` /
         ``tick_cap``: :meth:`run_plan`."""
-        from bloonsim.decision.forkpool import ForkJob
+        from bloonsim.fork.pool import ForkJob
 
         return ForkJob(kind="plan", plan=his_plan, set_key=str(set_key), end_tick=int(end_tick), policy=policy,
                        ours=tuple((int(t), a) for t, a in ours), his_reactions=tuple(str(x) for x in his_reactions),
@@ -984,9 +984,9 @@ class VulnForker(KillFinder):
         first spawn) when he died. ``tick_cap``: the fork stops at the fork point + ``tick_cap`` ticks at the latest
         (the wall); a fork the cap cut before H / T_clear reports ``truncated`` and the RBE still on / toward this
         forker side's field (``rem_rbe``)."""
-        from bloonsim.decision.killfinder import CHECK_TICKS as _CHK
+        from bloonsim.fork.killfinder import CHECK_TICKS as _CHK
         from bloonsim.fast.rollout import StopWhen
-        from bloonsim.search.forker import PlanOutcome, read_side
+        from bloonsim.fork.forker import PlanOutcome, read_side
         from bloonsim.search.horizon import timing_knobs
         from bloonsim.match.actions import SendBloons
 

@@ -213,7 +213,7 @@ class HumanReactionModel:
         """The finder reactions of the model for threat class ``cls``: each catalogue kind with a share >= min_freq
         (:data:`KIND_REACTIONS`), Tower Boost / Red Hot Spikes by their own shares and ``powers`` when the other
         defensive powers together reach it. Order: :data:`killfinder.KNOWN_REACTIONS`."""
-        from bloonsim.decision.killfinder import KNOWN_REACTIONS
+        from bloonsim.fork.killfinder import KNOWN_REACTIONS
 
         got: set[str] = set()
         row = self.row(cls)
@@ -298,7 +298,7 @@ def finder_kwargs(model: HumanReactionModel, *, cls: str | None = None, classes:
     another class reacts at its class's delay), placements, the lookahead and the pro build (``focus``: pump the
     tower it placed) on; with ``loadout`` the defender places the type pros place most against ``cls``
     (:func:`placement_order`, ``defender_towers``)."""
-    from bloonsim.decision.killfinder import DEFENDER_FORKS, KNOWN_REACTIONS
+    from bloonsim.fork.killfinder import DEFENDER_FORKS, KNOWN_REACTIONS
 
     cl = [cls] + [c for c in classes if c != cls]
     got: set[str] = set()

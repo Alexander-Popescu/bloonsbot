@@ -109,7 +109,7 @@ class SearchConfig:
     kill_curve_forks: int = 4
     kill_curve_plans: int = 6
 
-    # ---- kill finder (decision/killfinder.py): the kill check ----
+    # ---- kill finder (fork/killfinder.py): the kill check ----
     #: True: the rush lattice + exact kill finder (native forks, defender reactions); False: no kill thinks
     kill_finder: bool = True
     kill_finder_forks: int = 24  # forks per kill think (budget; never wall time)
@@ -154,7 +154,7 @@ class SearchConfig:
     checkpoint_max: int = 2  # checkpoints evaluated with forks per think
     checkpoint_plan_steps: int = 6  # base-plan defence steps offered to the checkpoint evaluation
 
-    # ---- vulnerability finder and reactions (decision/vulnfinder.py, decision/reactions.py): the threat check ----
+    # ---- vulnerability finder and reactions (fork/vulnfinder.py, decision/reactions.py): the threat check ----
     #: True: the opponent's rush lattice judged by native forks against our board with our reaction policy (the
     #: one the live player runs); False: no threat thinks and no reaction policy (no powers: the scripted
     #: reflexes are not the decision player's; ScriptedBasePlayer keeps them)
@@ -212,7 +212,7 @@ class SearchConfig:
     react_stamp_ticks: int = 0  # ticks between our decision and its actions (the runner's reaction delay)
     checkpoint_vuln_forks: int = 8  # forks per checkpoint plan prefix when the finder judges checkpoints
 
-    # ---- fork executor and budgets (decision/forkpool.py) ----
+    # ---- fork executor and budgets (fork/pool.py) ----
     #: where the finders' forks run: 0 = in the deciding process; N = the shared spawn pool of N workers (same
     #: decisions either way: budgets are counted on the records the search consumes, never on wall time)
     fork_workers: int = 0

@@ -360,7 +360,7 @@ def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[
     """The candidate's branches (module docstring): the belief branches, then one ``p1:<i>`` branch per P1 rush
     (``p1_rushes`` = [(plan, p_i)], weight p_i; ``p1_rush`` alone = one rush at p 1); an economy schedule's rushes
     each at its first checkpoints (3 // the rush count, at least 1: ``p1:<i>@<k>``)."""
-    from bloonsim.search.forker import plan_at_offset
+    from bloonsim.fork.forker import plan_at_offset
 
     rushes = list(p1_rushes) if p1_rushes is not None else ([(p1_rush, 1.0)] if p1_rush is not None else [])
     out: list[Branch] = []
@@ -536,7 +536,7 @@ def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple
     if ck in ctx.cache:
         return ctx.cache[ck]
     from bloonsim.analysis._core import BLOON_BOOST
-    from bloonsim.search.forker import plan_at_offset
+    from bloonsim.fork.forker import plan_at_offset
     from bloonsim.search.horizon import timing_knobs
 
     out: list[tuple[str, Any, float, int]] = []
@@ -774,7 +774,7 @@ def fork_batch(ctx: SearchContext, jobs: list[tuple[Candidate, Branch]], H: int,
     with ``error="wall"``."""
     if hasattr(pool, "run_jobs"):
         return pool.run_jobs(ctx, jobs, H)
-    from bloonsim.search.forker import ForkPoolError, make_forker, plan_actions
+    from bloonsim.fork.forker import ForkPoolError, make_forker, plan_actions
 
     me, him, gd, tick = int(ctx.me), 1 - int(ctx.me), ctx.gd, int(ctx.tick)
     sim_s = max(1, int(H) - tick) / 60.0

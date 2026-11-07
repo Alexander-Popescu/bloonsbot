@@ -150,7 +150,7 @@ def test_finder_arms_the_sale_only_when_the_cash_upgrades_fail(gd):
     """t18686's armed set was the joint ``abilities+MonkeyGlue+sell_buy``: under the gate the joint set buys the
     upgrades from the cash (``upgrades``); the selling joint is the first rescue set, no cheaper set sells."""
     from bloonsim.decision.reactions import ReactionConfig, reaction_catalogue
-    from bloonsim.decision.vulnfinder import reaction_sets
+    from bloonsim.fork.vulnfinder import reaction_sets
 
     ms = _state(gd, 739.0)
     cat = reaction_catalogue(ms, gd, 0, ReactionConfig(sell_rush_only=True))

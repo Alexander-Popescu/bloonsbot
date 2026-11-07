@@ -20,7 +20,7 @@ from __future__ import annotations
 import pytest
 
 from bloonsim.decision.declog import MemorySink, PositionRecord, diff_records, read_log, strip_volatile
-from bloonsim.decision.forkpool import InProcessExecutor
+from bloonsim.fork.pool import InProcessExecutor
 
 pytestmark = pytest.mark.needs_game_data
 
@@ -117,7 +117,7 @@ def test_planted_fallbacks_give_the_two_field_record(gd, monkeypatch):
     o2 = vf.run_vuln(plan, pol.fork_copy(rs, ms.tick), shadow_ref=ref)
     assert o2.shadow == "skip:LEARNED" and o2.as_dict() == want
     # the kill finder: the same mark, the same two-field record
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
     from bloonsim.rush.lattice import lattice_for_state
 
     kf = KillFinder(ms, 1 - ME, gd, reactions=("tower_boost", "sell_buy", "income"))
@@ -143,9 +143,9 @@ def test_income_reaction_never_upgrades_into_a_refused_tier(gd, monkeypatch):
     only (monkeypatch restores the untouched original afterwards, so no verdict leaks in or out)."""
     import weakref
 
-    import test_native_guard as ng
+    from tests.decision import test_native_guard as ng
 
-    from bloonsim.decision.killfinder import KillFinder, _cheapest_upgrade, _upgrades_dearest_first
+    from bloonsim.fork.killfinder import KillFinder, _cheapest_upgrade, _upgrades_dearest_first
     from bloonsim.rush.lattice import lattice_for_state
     from bloonsim.fast import bridge
     from tests.fast.helpers import refuse_tiers
@@ -190,7 +190,7 @@ def _specs():
 
 
 def test_run_forks_shadow_on_equals_off_inline_and_pool(gd, positions):
-    from bloonsim.decision.forkpool import ForkPool
+    from bloonsim.fork.pool import ForkPool
     from bloonsim.match.forks import run_forks
 
     pos = [p for p, _ in positions]
@@ -227,7 +227,8 @@ def _replay_shadowed(gd, path, workers, monkeypatch):
 
     import test_declog as td
 
-    from bloonsim.decision import config, forkpool
+    from bloonsim.decision import config
+    from bloonsim.fork import pool as forkpool
 
     note = forkpool.PoolStats.note_shadow
     seen = []

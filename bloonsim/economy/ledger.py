@@ -777,7 +777,7 @@ def fork_plan(move: EconMove, tick: int, latency: int) -> tuple[tuple[int, Any],
 def plan(state: Any, gd: Any, inp: EconInput, *, executor: Any = None, strip_attacker: bool = False) -> EconVerdict:
     """Fork the baseline (to the cap: the round starts and the cash trajectory), then the hold / farm / wait forks
     to H at once, and value every move (module docstring)."""
-    from bloonsim.decision.vulnfinder import _scan_forker
+    from bloonsim.fork.vulnfinder import _scan_forker
 
     w0 = time.perf_counter()
     k = {**DEFAULTS, **inp.knobs}

@@ -327,7 +327,7 @@ class KillFinder:
                  delay_by_class: Sequence[tuple[str, int]] = (), focus: bool = False,
                  robust_mode: str = "joint", pro_responses: Any = "auto",
                  burst_window: int | None | str = "auto", observed_profile: Mapping[str, Any] | None = None) -> None:
-        from bloonsim.decision.forkpool import Recipe, root_of, seal_recipe
+        from bloonsim.fork.pool import Recipe, root_of, seal_recipe
         from bloonsim.fast.rollout import Rollout
 
         if robust_mode not in ROBUST_MODES:
@@ -450,7 +450,7 @@ class KillFinder:
         """Stamp ``action`` into the base (every fork starts with it pending), recorded in the recipe so a worker
         rebuilds the same base (``("submit", player, action)``). The only way to edit a base after construction
         besides ``VulnForker.set_eco_stream``; a direct ``base.submit`` ships the full base."""
-        from bloonsim.decision.forkpool import recipe_op
+        from bloonsim.fork.pool import recipe_op
 
         with recipe_op(self, ("submit", int(player), action)):
             return self.base.submit(player, action)
@@ -699,11 +699,11 @@ class KillFinder:
             tail = memo[key] = rush_tail_s(plan.rush, self.gd, sim_s=self.sim_s, state=self._ms, defender=self.side)
         return max(plan.last_pop_tick, plan.purchase_ticks[-1]) + secs_to_ticks(tail)
 
-    # ---- fork execution (decision/forkpool.py) ----
+    # ---- fork execution (fork/pool.py) ----
     def session(self) -> Any:
         """The executor session of this finder's base (opened on first use)."""
         if self._session is None:
-            from bloonsim.decision.forkpool import resolve_executor
+            from bloonsim.fork.pool import resolve_executor
 
             self._session = resolve_executor(self.executor).open(self)
         return self._session
@@ -725,7 +725,7 @@ class KillFinder:
 
     def kill_job(self, plan: RushPlan | None, reactions: Sequence[str] = (), *, leak_hint: int | None = None,
                  end_tick: int | None = None) -> Any:
-        from bloonsim.decision.forkpool import ForkJob
+        from bloonsim.fork.pool import ForkJob
 
         return ForkJob(kind="kill", plan=plan, reactions=tuple(reactions), leak_hint=leak_hint, end_tick=end_tick,
                        **self._shadow_fields(plan))
@@ -744,7 +744,7 @@ class KillFinder:
         ``unresolved`` record is re-run once with the horizon x ``escalate`` when ``room`` allows it; the record
         then says so (``escalated``; both runs are counted). [C10-1b] A baseline's reference is kept for the jobs
         made after it (``shadow``)."""
-        from bloonsim.decision.forkpool import escalated_job
+        from bloonsim.fork.pool import escalated_job
 
         s = self.session()
         rec = s.result(job)

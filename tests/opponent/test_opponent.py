@@ -284,7 +284,7 @@ def test_policy_in_fork_on_his_field(gd, park_match):
     """Our attack on his field (forker side = him, ``me`` = us): the no-reaction policy's fork equals the fork with
     ``his_reactions=()``; an upgrading type acts after its latency (his board gains tiers); one whose latency is past
     the horizon equals the no-reaction fork."""
-    from bloonsim.decision.vulnfinder import VulnForker
+    from bloonsim.fork.vulnfinder import VulnForker
     from bloonsim.opponent.policy import make_policy, menu_for
 
     park = park_match.state

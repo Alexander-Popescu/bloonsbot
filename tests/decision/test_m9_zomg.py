@@ -19,7 +19,7 @@ GATE = 32252
                    "up1 leaks at t34965; the pro's hold also needed the Sniper 2-3 he built in the 840-tick "
                    "gate-to-send delay (the send-time re-check, not done yet)")
 def test_m9_zomg_save_holds() -> None:
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
     from bloonsim.trace.position import position_at
     from tests.decision._kill_plans import plan_from_dict
 

@@ -392,7 +392,7 @@ def menu_for(state: Any, side: int, gd: Any, *, loadout: tuple[str, ...], priors
     spot (``priors``: a mapping with ``"book"``, a loaded book for ``reactions.placement_candidates``; else the
     shipped book / coverage spot), its eco sells (farms first, cheapest first, never tier 3+), its ready abilities,
     Tower Boost, Red Hot Spikes and other defensive powers with a use left."""
-    from bloonsim.decision.killfinder import _ability_actions
+    from bloonsim.fork.killfinder import _ability_actions
     from bloonsim.decision.reactions import placement_candidates
     from bloonsim.economy.sells import ECO_TOWERS
 

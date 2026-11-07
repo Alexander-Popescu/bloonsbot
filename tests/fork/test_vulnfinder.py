@@ -1,4 +1,4 @@
-"""Vulnerability finder (decision/vulnfinder.py) and the reaction policy (decision/reactions.py), B3.
+"""Vulnerability finder (fork/vulnfinder.py) and the reaction policy (decision/reactions.py), B3.
 
 Boards: the meta strategy against itself on Park, snapshotted at round 10 (full-tick C++ engine, ~6 s), the
 defender is player 1, the attacker (the opponent whose rushes are judged) player 0. Variants of that board:
@@ -27,7 +27,7 @@ import pytest
 
 from bloonsim.decision.reactions import (PowerReserve, Reaction, ReactionConfig, ReactionPolicy, ReactionView,
                                          power_allowed, reaction_catalogue, reaction_set_key)
-from bloonsim.decision.vulnfinder import VulnBudget, VulnForker, find_vulnerabilities, reaction_sets
+from bloonsim.fork.vulnfinder import VulnBudget, VulnForker, find_vulnerabilities, reaction_sets
 
 pytestmark = pytest.mark.needs_game_data
 
@@ -163,7 +163,7 @@ def test_held_only_with_red_hot_spikes(gd):
     assert rep.safe
     # over the default start offsets (DESIGN.md "Start offsets") the hold is not robust: started 6-24 ticks later the
     # same rush breaks with Red Hot Spikes (tests/decision/test_robust.py)
-    from bloonsim.decision.vulnfinder import DEFAULT_START_OFFSETS
+    from bloonsim.fork.vulnfinder import DEFAULT_START_OFFSETS
 
     rep = find_vulnerabilities(ms, ME, [plan], pol, VulnBudget(max_forks=50, max_ticks=None, baseline=False), gd=gd,
                                opp_cash=1100.0, tolerance=0, next_decision=ms.tick, period=PERIOD, gate_frac=0.0,
@@ -242,7 +242,7 @@ def test_not_held_at_all(gd):
 def _export_head_pred(gd, ms, side):
     """The head-wave predicate as run_vuln.head_spawned computed it before C10-7, from an exported state: (first
     bloon spawned, ticks to the first spawn or None)."""
-    from bloonsim.decision.vulnfinder import _first_spawned, _ticks_to_first_spawn
+    from bloonsim.fork.vulnfinder import _first_spawned, _ticks_to_first_spawn
 
     w = ms.sides[side].spawner.send_queue[0]
     if _first_spawned(gd, w):
@@ -276,7 +276,7 @@ def test_queue_head_accessor_equals_export(gd, monkeypatch):
     predicate of the code before C10-7; the fork outcomes equal those of forks reading the head from the export. Not
     vacuous: both predicate values and predicted spawn ticks occur, planted wrong tuples disagree, and a planted wrong
     accessor changes fork outcomes."""
-    from bloonsim.decision.vulnfinder import _head_state
+    from bloonsim.fork.vulnfinder import _head_state
     from bloonsim.fast.rollout import Rollout, queue_head_of
 
     def outcomes(forks):

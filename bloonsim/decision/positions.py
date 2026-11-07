@@ -227,7 +227,7 @@ def _round_starts_job(config: Any, actions: Any, step: int, gd: "GameData") -> t
 
 
 def _replay_job(config: Any, actions: Any, ticks: tuple[int, ...], gd: "GameData") -> bytes:
-    from bloonsim.decision.forkpool import dumps
+    from bloonsim.fork.pool import dumps
 
     return dumps(_replay_ticks(config, actions, ticks, gd), gd)
 
@@ -300,7 +300,7 @@ def replay_positions(positions: Sequence[PositionRecord], streams: Sequence[Stre
     """``(position, state)`` for every position in the given order: one replay per match on ``workers`` processes
     (inline with 0), exporting every wanted tick of it; ``window`` matches are replayed ahead of the consumer."""
     from bloonsim.analysis._core import get_gd
-    from bloonsim.decision.forkpool import loads
+    from bloonsim.fork.pool import loads
 
     gd = get_gd(gd)
     by_match: dict[int, list[int]] = {}

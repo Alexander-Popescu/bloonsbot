@@ -165,7 +165,7 @@ def recorded_plan(ev: dict[str, Any], ms: Any, gd: Any) -> Any:
 def recorded_candidate(plan: Any, ctx: Any) -> Any:
     """The attack candidate equal to the recorded sends (and the recorded Bloon Boost)."""
     from bloonsim.search.candidates import Candidate
-    from bloonsim.search.forker import plan_actions
+    from bloonsim.fork.forker import plan_actions
 
     acts = tuple((max(0, int(o)), a) for o, a in plan_actions(plan, ctx.state, ctx.me, ctx.gd, ctx.tick))
     fam = str(plan.family)
@@ -1185,7 +1185,7 @@ def _econ(read: Any, rnd: int, gd: Any) -> float:
 
 
 def run_decisions(sel: list[dict[str, Any]], where: dict[str, Path], pos: Path, a: Any) -> tuple[list, float]:
-    from bloonsim.decision.forkpool import executor_for
+    from bloonsim.fork.pool import executor_for
     from bloonsim.opponent.belief import Belief
     from bloonsim.search import root
     from bloonsim.search.evaluate import Budget

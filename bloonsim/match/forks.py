@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
 
 from bloonsim.decision.declog import (SCHEMA, ForkRecord, JsonlWriter, MemorySink, PositionRecord, engine_stamp,
                                       git_ref, opponent_model_hash, sha)
-from bloonsim.decision.forkpool import BATCH_MAX
+from bloonsim.fork.pool import BATCH_MAX
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -259,8 +259,8 @@ class _KillUnit(_Unit):
     kind = "kill"
 
     def start(self) -> list[Any]:
-        from bloonsim.decision import killfinder
-        from bloonsim.decision.killfinder import KillFinder
+        from bloonsim.fork import killfinder
+        from bloonsim.fork.killfinder import KillFinder
         from bloonsim.rush.lattice import lattice_for_state
 
         ms, me, spec = self.ms, self.me, self.spec
@@ -414,8 +414,8 @@ class _VulnUnit(_Unit):
 
     def start(self) -> list[Any]:
         from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, reaction_catalogue
-        from bloonsim.decision.vulnfinder import (VulnForker, _Triggers, eco_stream, opponent_plans, plain_prices,
-                                                  reaction_sets)
+        from bloonsim.fork.vulnfinder import (VulnForker, _Triggers, eco_stream, opponent_plans, plain_prices,
+                                              reaction_sets)
 
         ms, me, spec, gd = self.ms, self.me, self.spec, self.gd
         self.cash = float(ms.players[1 - me].cash) if self.level == LEVEL_CASH else float(self.level)
@@ -506,7 +506,7 @@ class _VulnUnit(_Unit):
         return self._queue([self._item(p, name, rs, key) for p in self.plans for name, rs, key in sets])
 
     def step(self, recs: Sequence[Any]) -> list[Any]:
-        from bloonsim.decision.vulnfinder import HELD
+        from bloonsim.fork.vulnfinder import HELD
 
         self._attach(self.pending, recs)
         if self.phase == "baseline":
@@ -648,7 +648,7 @@ class _FixUnit(_VulnUnit):
 
     def _fix_phase(self) -> list[Any]:
         from bloonsim.decision.reactions import reaction_set_key
-        from bloonsim.decision.vulnfinder import VulnForker, eco_stream, shift_plan
+        from bloonsim.fork.vulnfinder import VulnForker, eco_stream, shift_plan
 
         ms, me, gd, spec = self.ms, self.me, self.gd, self.spec
         joint = tuple(self.joint)
@@ -932,7 +932,7 @@ def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers
     (the records are the two-field records either way; ``BatchStats.pool`` counts the shadow forks, fallbacks by
     reason and shadowed ticks)."""
     from bloonsim.analysis._core import get_gd
-    from bloonsim.decision.forkpool import ForkPool, InProcessExecutor
+    from bloonsim.fork.pool import ForkPool, InProcessExecutor
     from bloonsim.decision.positions import replay_positions
 
     gd = get_gd(gd)

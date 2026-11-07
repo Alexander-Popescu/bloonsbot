@@ -256,7 +256,7 @@ def test_b3_board_belief_starts_late(gd):
     here = str(Path(__file__).resolve().parent)
     if here not in sys.path:
         sys.path.insert(0, here)
-    import test_vulnfinder as tv
+    from tests.fork import test_vulnfinder as tv
 
     ms = tv.board(gd, "base")
     info = match_info(ms, gd, 1)

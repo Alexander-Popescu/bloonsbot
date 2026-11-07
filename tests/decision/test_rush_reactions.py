@@ -57,7 +57,7 @@ def test_leak_tolerance_table():
 
 
 def test_rush_event_puts_the_vulnerability_think_first():
-    from bloonsim.decision.forkpool import think_order
+    from bloonsim.fork.pool import think_order
 
     assert think_order("auto", kill_hot=True, at_risk=False, rush_event=True) == ("threat", "kill")
     assert think_order("auto", kill_hot=True, at_risk=False) == ("kill", "threat")
@@ -188,7 +188,7 @@ class _SlowExecutor:
     workers = 0
 
     def __init__(self):
-        from bloonsim.decision.forkpool import InProcessExecutor
+        from bloonsim.fork.pool import InProcessExecutor
 
         self.inner = InProcessExecutor()
         self.stats = self.inner.stats
