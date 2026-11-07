@@ -64,8 +64,9 @@ request finds a free worker at once, or (no reserve) waits at most for the short
 is never interrupted. Lanes change only *when* a job runs, never its record (a pure function of base and job, as
 above) nor what the finders consume, so core results and budgets are identical with or without lab work.
 ``PoolStats`` counts per lane: jobs dispatched (``lane_jobs``), records back (``lane_done``), the time jobs sat in
-their queue (``lane_queue_s`` / ``lane_queue_max_s``) and the parent's blocked time (``lane_wait_s``). A lab caller
-polls without blocking (``session.ready(jobs)``); the pool lock is never held across a lab wait.
+their queue (``lane_queue_s`` / ``lane_queue_max_s``), the workers' run time (``lane_fork_s``) and the parent's
+blocked time (``lane_wait_s``). A lab caller polls without blocking (``session.ready(jobs)``); the pool lock is
+never held across a lab wait.
 """
 
 from __future__ import annotations
@@ -561,6 +562,7 @@ class PoolStats:
     lane_queue_s: dict[str, float] = field(default_factory=lambda: {k: 0.0 for k in LANES})
     lane_queue_max_s: dict[str, float] = field(default_factory=lambda: {k: 0.0 for k in LANES})
     lane_wait_s: dict[str, float] = field(default_factory=lambda: {k: 0.0 for k in LANES})
+    lane_fork_s: dict[str, float] = field(default_factory=lambda: {k: 0.0 for k in LANES})  # worker run time
 
     def note_queued(self, lane: str, n: int, waited_s: float) -> None:
         """``n`` jobs of ``lane`` dispatched after ``waited_s`` seconds in their queue."""
@@ -625,7 +627,9 @@ class _InProcessSession:
         st.note_queued(self.lane, 1, 0.0)
         st.lane_done[self.lane] = st.lane_done.get(self.lane, 0) + 1
         st.ticks += int(rec.ticks)
-        st.fork_s += time.perf_counter() - w0
+        dt = time.perf_counter() - w0
+        st.fork_s += dt
+        st.lane_fork_s[self.lane] = st.lane_fork_s.get(self.lane, 0.0) + dt
         st.note_shadow(rec)
         if self.ex.strict:
             why = _native_failure(rec)
@@ -1228,6 +1232,7 @@ class ForkPool:
             room -= 1
 
     def _send(self, idle: list[_Worker], s: _PoolSession, job: Any, spec: bool, t_enq: float) -> None:
+        waited = time.perf_counter() - t_enq  # the queue wait ends at dispatch (shipping is transfer, not queueing)
         # a worker that already holds this base, else the first idle one
         w = next((x for x in idle if s.key in x.bases), idle[0])
         idle.remove(w)
@@ -1248,7 +1253,7 @@ class ForkPool:
         w.busy = (self._seq, s, job, spec)
         n = len(job.jobs) if isinstance(job, ForkBatch) else 1
         self.stats.jobs += n
-        self.stats.note_queued(s.lane, n, time.perf_counter() - t_enq)
+        self.stats.note_queued(s.lane, n, waited)
 
     @_locked
     def _pump(self, block: bool) -> None:
@@ -1288,6 +1293,7 @@ class ForkPool:
                         if r[0] == "ok":
                             self.stats.ticks += int(r[1].ticks)
                             self.stats.fork_s += float(r[2])
+                            self.stats.lane_fork_s[s.lane] = self.stats.lane_fork_s.get(s.lane, 0.0) + float(r[2])
                             self.stats.note_shadow(r[1])
                             if not s.closed:
                                 s.done[j.key] = ("ok", r[1])
@@ -1298,6 +1304,7 @@ class ForkPool:
                     rec, fork_s = msg[2], msg[3]
                     self.stats.ticks += int(rec.ticks)
                     self.stats.fork_s += float(fork_s)
+                    self.stats.lane_fork_s[s.lane] = self.stats.lane_fork_s.get(s.lane, 0.0) + float(fork_s)
                     self.stats.note_shadow(rec)
                     if not s.closed:
                         s.done[job.key] = ("ok", rec)
