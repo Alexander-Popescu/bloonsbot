@@ -36,7 +36,7 @@ pytestmark = pytest.mark.needs_game_data
 
 ME = 1
 PERIOD = 6
-FIXTURES = Path(__file__).resolve().parents[1] / "decision" / "fixtures"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "decision"
 
 
 # ------------------------------------------------------------------------------------------------------------------

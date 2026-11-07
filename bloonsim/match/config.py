@@ -80,7 +80,7 @@ class VisibilityConfig:
 
 
 #: the visibility of evaluation matches (bloonsim/eval harness, decision/arena.py, tools/evaluate.py,
-#: tools/diagnose_*.py): "memory" (default since 2026-10-19: the live bot reads the opponent's cash, income and send
+#: tools/diagnose_*.py; all archived at archive/eval_harness/): "memory" (default since 2026-10-19: the live bot reads the opponent's cash, income and send
 #: queue from the client's memory, so the harness measures it the way it plays), "hidden" (the screen-only view of
 #: ``VisibilityConfig()``: the comparisons before that date), "full" (debugging)
 VISIBILITY_PRESETS = ("memory", "hidden", "full")

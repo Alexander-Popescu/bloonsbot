@@ -1,6 +1,6 @@
 """Numpy MLP inference for the behaviour's score functions (branch ``train-infer``; G4 plan
 §3.2, §4.5 and the inference notes (doc removed 2026-11-06)). Numpy float32 only: torch trains (``bloonsim/train/``), this module
-plays, and nothing under ``bloonsim/decision/`` imports torch (tested).
+plays, and nothing in the decision packages imports torch.
 
     net = MLP((Dense(w0, b0), Dense(w1, b1)), act="relu", out_act="sigmoid")
     net(x)                                   # float32[n, in] -> float32[n, out]: x @ w + b, act between layers

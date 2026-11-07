@@ -251,7 +251,7 @@ _SAME = object()
 # ------------------------------------------------------------------------------------------------------------------
 
 #: SEND_STARTED events this many ticks before ``since_tick`` are scanned: at least the longest first-spawn delay of any
-#: send plus one (719 + 1 in the game data: ZOMGSpaced1; tests/decision/test_decision.py checks the bound)
+#: send plus one (719 + 1 in the game data: ZOMGSpaced1; tests/search/test_decision.py checks the bound)
 OWN_SEND_LOOKBACK_TICKS = 1800
 
 

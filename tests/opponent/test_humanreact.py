@@ -162,7 +162,7 @@ def test_m6_kill_orders_are_not_robust_against_the_pro_responses(name, key, drip
     """E10 match 6: both kill orders were 'robust' against the catalogue reactions and took 0 lives. Against the
     recorded pro responses at least one of the 4 holds (t9804's plan is also a drip: 2736 ticks > 1922)."""
     _native()
-    lp = pytest.importorskip("tests.decision._live_positions")
+    lp = pytest.importorskip("tests.helpers._live_positions")
     try:
         pos = lp.position(name)
     except Exception as e:  # noqa: BLE001 - the session is absent on this machine

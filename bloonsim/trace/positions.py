@@ -64,7 +64,7 @@ CALIB_DIR = "calib"
 FIDELITY_MD = "fidelity.md"
 #: natural-round baseline: no sends against the field from this many ticks before the round start
 NATURAL_QUIET_TICKS = 1800
-#: eco tower types (``decision.reactions.ECO_TOWERS``)
+#: eco tower types (``economy.sells.ECO_TOWERS``)
 ECO_TOWERS = ("BananaFarm", "MonkeyBank")
 DEFENSIVE_POWER_CATEGORIES = ("Tower", "Track")
 

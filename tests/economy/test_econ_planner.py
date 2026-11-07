@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from bloonsim.fork import vulnfinder as V
-from tests.decision._live_positions import position, requires
+from tests.helpers._live_positions import position, requires
 
 
 def _farms(st, me):

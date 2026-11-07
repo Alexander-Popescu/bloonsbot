@@ -16,7 +16,7 @@ visible (``age`` in seconds). The row dict also carries ``candidates`` (the deci
 ``*`` = open, with each gate; in the ``json`` output, not a table column).
 
 :func:`rows` builds the row dicts, :func:`render` formats them (``md`` = a markdown table, ``text`` = aligned
-columns cut at ``width``, ``json`` = the rows). ``tests/decision/test_evaluate.py`` renders every fixture log.
+columns cut at ``width``, ``json`` = the rows). ``test_evaluate.py`` (archive/eval_harness) rendered every fixture log.
 """
 
 from __future__ import annotations

@@ -73,7 +73,7 @@ KINDS = ("field", "kill", "threat", "belief")
 #: mirror sync inputs)
 FIELD_ACTIONS = frozenset({"PlaceTower", "UpgradeTower", "SellTower", "SetTargeting", "ActivatePower", "UseAbility",
                            "SetAimPoint", "TowerCommand"})
-#: towers whose placement / upgrade / sale never changes lives (``decision.reactions.ECO_TOWERS``)
+#: towers whose placement / upgrade / sale never changes lives (``economy.sells.ECO_TOWERS``)
 ECO_TOWERS = ("BananaFarm", "MonkeyBank")
 TICKS_PER_S = 60.0
 

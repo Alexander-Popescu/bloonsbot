@@ -7,9 +7,9 @@ screen_calibration/
 # Battles TV replays captured locally (tools/replay/capture.py) — never committed or uploaded
 replayDumps/
 bloonsim/maps_ai/cache/
-# the reacting pro opponent's full recorded lines (python -m bloonsim.decision.prolines full; built on demand from the
+# the reacting pro opponent's full recorded lines (python -m bloonsim.loadout.prolines full; built on demand from the
 # local dataset by the harness's proline opponent): generated, never committed
-bloonsim/decision/plans/pro_full/
+bloonsim/loadout/plans/pro_full/
 
 # C++ core build artifacts (tools/build_core.py)
 bloonsim/_ccore*.so

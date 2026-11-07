@@ -9,7 +9,7 @@ from pathlib import Path
 from bloonsim.ui.table import (ROW_KEYS, LiveSource, TableModel, TableRow, TimelineSource, UiLogSink,
                                analysis_table, record_tick)
 
-FIXTURES = Path(__file__).resolve().parents[1] / "decision" / "fixtures"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "decision"
 
 
 def _logs() -> list[Path]:

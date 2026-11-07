@@ -7,7 +7,7 @@ Moved verbatim on 2026-11-07 (the module SPEC named and nobody created):
   (:func:`_tower_range`, :func:`_aircraft_reach`), the route sampling (:func:`_sample_routes`), the coverage spot
   planner (:class:`SpotPlanner`) and its constants (:data:`SAME_SPOT_PX`, :data:`SPOT_MARGIN_PX`,
   :data:`ROUTE_SAMPLE_STEP_PX`, :data:`FARM_PATH_CLEARANCE_PX`, :data:`FARM_CLUSTER_WEIGHT`);
-* out of ``decision/reactions.py`` (re-exported there): the "new tower at the best spot" candidates
+* out of ``decision/reactions.py`` (removed 2026-11-07): the "new tower at the best spot" candidates
   (:func:`placement_candidates`) and their cached planner (:func:`_place_planner`);
 * out of ``search/moves.py`` (re-exported there): the search's spots (:func:`pro_spots` / :func:`pro_spot`: the
   pro line's recorded place steps, mirrored by route coordinates, then the pro book; :func:`best_spot`: the

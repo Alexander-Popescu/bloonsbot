@@ -1,6 +1,6 @@
 """``tools/match_reading.py`` (ROADMAP E10: read one real match and classify the loss).
 
-Planted match: ``tests/decision/_d9_planted.py`` (Park, a held red rush by slot 1, a natural leak of slot 1, then slot
+Planted match: ``tests/helpers/_d9_planted.py`` (Park, a held red rush by slot 1, a natural leak of slot 1, then slot
 0's 12 x BlueGroup1 rush that slot 1 dies to, 137 lives at round 4). The reading side is slot 1 (the loser). Session
 folders are planted next to the trace (``summary.json`` naming the trace by a relative path, a decision log whose
 states are the trace's own values at their ticks, an actuation log):
@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.decision import _d9_planted as P
+from tests.helpers import _d9_planted as P
 
 pytestmark = pytest.mark.needs_game_data
 

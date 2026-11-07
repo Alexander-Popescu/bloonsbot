@@ -10,7 +10,7 @@ from dataclasses import replace
 import pytest
 
 from bloonsim.match.config import Loadout, MatchConfig
-from tests.decision._live_positions import requires
+from tests.helpers._live_positions import requires
 
 TOWERS = ("DartMonkey", "BananaFarm", "TackTower")
 

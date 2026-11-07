@@ -34,7 +34,21 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SUITES = ["tests/test_smoke.py", "tests/fast", "tests/conformance", "tests/decision", "tests/analysis",
+#: the former ``tests/decision`` suite, dissolved 2026-11-07 into its subjects' test dirs (the files in tests/fast and
+#: tests/analysis run with those dirs)
+DECISION_TESTS = [f"tests/fork/{n}.py" for n in (
+    "test_robust", "test_kill_income_cash_m17", "test_kill_takedown", "test_m9_zomg", "test_field_scan",
+    "test_scan_cycle", "test_native_guard", "test_lattice_coverage")] + \
+    [f"tests/opponent/{n}.py" for n in (
+        "test_aircraft_ability", "test_counters", "test_farm_policy", "test_sell_gate", "test_power_scarcity",
+        "test_rush_reactions", "test_trigger")] + \
+    [f"tests/rush/{n}.py" for n in (
+        "test_dec_powers", "test_dec_powers_2", "test_dec_rush", "test_human_timing", "test_lattice_native")] + \
+    [f"tests/search/{n}.py" for n in ("test_decision", "test_decision_horizon", "test_live_positions")] + \
+    [f"tests/players/{n}.py" for n in (
+        "test_line_step_bound_m19", "test_pro_spots_side_m17", "test_placement_water", "test_spot_margin")] + \
+    ["tests/match/test_own_field_sends.py", "tests/match/test_dartling_aim.py", "tests/maps_ai/test_aircraft_spots.py"]
+SUITES = ["tests/test_smoke.py", "tests/fast", "tests/conformance", *DECISION_TESTS, "tests/analysis",
           "tests/trace", "tests/verify", "tests/trace_real", "tests/ci"]
 #: [H4] the stored golden digests and the real-trace suite their regeneration must pass
 GOLDENS = "tests/conformance/golden_digests.json"

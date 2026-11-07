@@ -280,13 +280,11 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
                       # and fidelity never read the clock
                       "trace/propos.py",
                       # the decision layer only measures/reports latency; decisions depend on work budgets, not time
-                      "decision/arena.py", "fork/inline.py", "decision/latency.py", "decision/player.py",
-                      "decision/queries.py",  # QueryResult.wall_s: reporting only (budgets are forks / ticks)
+                      # (decision/arena, latency, player, queries, planner: archived or gone by 2026-11-07)
+                      "fork/inline.py",
                       # the finders and the fork executor report wall time per think (`wall_s`, pool stats); their
                       # budgets are forks and simulated ticks, and verdicts are identical on any worker count
                       "fork/killfinder.py", "fork/vulnfinder.py", "fork/pool.py",
-                      # the planner reports evaluation and search wall time; its search is seeded
-                      "decision/planner.py",
                       # [pro-lines-eval] `prolines evaluate` prints the batch progress wall time and the report's wall
                       # seconds; the written evaluations are evaluate_lines' (worker-count independent)
                       "loadout/prolines.py",
@@ -391,10 +389,13 @@ OPPONENT_SCRIPT_LOADERS = ("strategy_line", "load_strategy", "opponent_script", 
 OPPONENT_SCRIPT_READERS = {
     "loadout/lines.py": "defines strategy_line / eco_greedy_line; line_player_factory builds an opponent LinePlayer",
 }
+#: the bot-side packages the rule scans
+BOT_SIDE_DIRS = ("behaviour/", "live/", "trace/", "opponent/", "fork/", "rush/", "loadout/", "economy/", "search/",
+                 "lab/")
 
 
 def test_the_bot_never_reads_a_hand_built_strategy():
-    """[B1 2026-11-05] "only the newest strategy should ever work": no decision / live / trace module calls an
+    """[B1 2026-11-05] "only the newest strategy should ever work": no bot-side module (``BOT_SIDE_DIRS``) calls an
     opponent-script loader except the listed opponent-side readers; the scripts live in ``players/opponents``
     (``eval/opponents`` until 2026-11-07); the decision player's base is ``none`` (``loadout/bot_base.json``: no
     build, no rush)."""
@@ -404,8 +405,8 @@ def test_the_bot_never_reads_a_hand_built_strategy():
     bad = []
     for p in _py_files():
         rel = p.relative_to(PKG).as_posix()
-        # behaviour/: the behaviour spec and config block (in decision/ until 2026-11-07)
-        if not rel.startswith(("decision/", "behaviour/", "live/", "trace/")) or rel in OPPONENT_SCRIPT_READERS:
+        # the bot side: the former decision/ package, dissolved 2026-11-07 into the packages below
+        if not rel.startswith(BOT_SIDE_DIRS) or rel in OPPONENT_SCRIPT_READERS:
             continue
         for node in ast.walk(ast.parse(p.read_text())):
             if isinstance(node, ast.Call):

@@ -271,7 +271,7 @@ def test_live_estimate_memo_follows_belief_updates(gd):
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
-    from tests.decision._players import loadout_towers, make_player
+    from tests.helpers._players import loadout_towers, make_player
 
     class Recorder:
         name = "recorder"

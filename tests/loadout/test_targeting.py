@@ -10,7 +10,7 @@ import pytest
 from bloonsim.loadout import targeting as TG
 from bloonsim.match.actions import PlaceTower, SetTargeting, TowerCommand
 from bloonsim.players import scripted as S
-from tests.decision._live_positions import position, requires
+from tests.helpers._live_positions import position, requires
 
 TOWERS = ("MonkeyAce", "BananaFarm", "Bloonchipper", "DartMonkey")
 

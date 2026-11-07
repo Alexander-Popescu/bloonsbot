@@ -33,7 +33,7 @@ Every left-out record is counted by reason in the file's ``skipped``.
 
 The file also stamps the dataset's ``manifest.json`` sha256, the filter, the rush definition and the build commit.
 
-**Consumers** (:class:`RushProfile`, behaviour keys in ``decision/behaviour.py``): the threat classes' *watch* test
+**Consumers** (:class:`RushProfile`, behaviour keys in ``behaviour/spec.py``): the threat classes' *watch* test
 (:meth:`RushProfile.outside`: a plan whose family or size fewer than ``pct`` % of the round's pro rushes reach) and
 the leak tolerance from the profile (:meth:`RushProfile.tolerance_table`: the per-round p75 of the lives pros lost,
 0 from ``behaviour.TOLERANCE_ZERO_FROM_ROUND``). A round with fewer than ``min_rushes`` rushes is pooled with its

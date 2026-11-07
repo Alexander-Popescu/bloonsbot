@@ -15,7 +15,7 @@ executor only changes the wall time.
   sell-rebuy cycle.
 * :mod:`~bloonsim.fork.forker`: the search's view of the forkers: the outcome type :class:`PlanOutcome` with
   :func:`read_side`, :func:`make_forker`, :func:`shift_plan` / :func:`plan_at_offset`, :func:`plan_actions`.
-* :mod:`~bloonsim.fork.inline`: :class:`InlineExecutor`, the rollout executor of ``decision.checkpoints``.
+* :mod:`~bloonsim.fork.inline`: :class:`InlineExecutor`, the rollout executor of ``economy.checkpoints``.
 
 The names below resolve lazily (``bloonsim.fork.KillFinder`` imports ``fork.killfinder`` on first use), so importing
 the package costs nothing and never changes when the finders' imports run.

@@ -47,7 +47,7 @@ bucket, cash bucket) to (round bucket, income bucket) to (round bucket) to all r
 in units of the sender's income and of its cash; ``cash_over_income`` = the sender's cash at the rush over its
 income; ``bank_payouts`` / ``bank_rate`` = the bank-up before the rush, extracted from the match record's sends by
 :func:`_bank_up`: payouts since the sender's last eco send and the share of income banked over them; read by
-``decision.bounds.OpponentCashModel.from_priors``),``reaction_delay`` (empirical quantiles plus a log-normal fit) and
+``opponent.cash_model.OpponentCashModel.from_priors``),``reaction_delay`` (empirical quantiles plus a log-normal fit) and
 ``opening_clusters`` (smoothed frequencies per map). Consumers: the belief / opponent model and the priced
 insurance rule (ROADMAP B6) read ``p_rush`` and ``rush_size``; evaluation and rollouts sample ``reaction_delay``.
 """
@@ -94,7 +94,7 @@ ROUND_BUCKETS = ((1, 5), (6, 10), (11, 15), (16, 20), (21, 25), (26, 30), (31, 9
 INCOME_EDGES = (300.0, 500.0, 800.0, 1200.0)
 CASH_EDGES = (500.0, 1500.0, 4000.0)
 QUANTILES = (0.1, 0.25, 0.5, 0.75, 0.9)
-#: maps the decision layer plays (decision/arena.py MAPS) plus the other competitive maps (tools/diff_streams.py)
+#: maps the decision layer plays (decision/arena.py MAPS, archived at archive/eval_harness/) plus the other competitive maps (tools/diff_streams.py)
 COVERAGE_MAPS = ("park", "the_rift", "offside", "shipwreck", "hydro_dam", "cards", "temple", "swamp", "inlets",
                  "airfield", "mine", "interchange")
 #: player kinds that are real humans (``battles_tv_replay``: a record built from a Battles TV replay file,
@@ -110,7 +110,7 @@ REPLAY_KIND = "battles_tv_replay"
 #: 2026-10-29); a record without a room (traces before recorder v8) is left out and counted as "room unknown"
 PRO_ROOM_WORDS = "boss,zomg,bfb,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament"
 #: [pro-openings] the boss arenas among the pro rooms (boss rounds the sim does not model): left out of everything
-#: economic, the pro openings (``decision.prolines build``) and the loadout table (``decision.loadouts build``); owner
+#: economic, the pro openings (``loadout.prolines build``) and the loadout table (``loadout.loadouts build``); owner
 #: decision 2026-11-01 (normal rules), the boss exclusion being the coordinator's reading of it, to confirm. Matched
 #: as :data:`PRO_ROOM_WORDS` is (:func:`room_is_pro` with these words)
 BOSS_ROOM_WORDS = "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos"
@@ -1154,7 +1154,7 @@ def coverage(recs: Sequence[dict[str, Any]], tables: dict[str, Any]) -> dict[str
 # [pro-priors] the leave-one-match-out fit (docs/data/PRO_DATA_TO_DEFAULTS.md section 4.2)
 def loo_fit(recs: Sequence[dict[str, Any]], group: str | None = None, *, base: Any = None, fit: Any = None,
             priors_of: Any = None, tables_kw: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Leave-one-match-out fit of the opponent cash model (DESIGN §9.4; ``decision.bounds.FITTED``).
+    """Leave-one-match-out fit of the opponent cash model (DESIGN §9.4; ``opponent.cash_model.FITTED``).
 
     For each human match ``m`` of ``group`` (sorted by ``match_id``): the priors of every other match of the group
     (``priors_of(train) -> group dict | None``; default :func:`build_tables` (with ``tables_kw``) then
@@ -1173,7 +1173,7 @@ def loo_fit(recs: Sequence[dict[str, Any]], group: str | None = None, *, base: A
     match of the group), "spread" ({param: (max - min) / |median| over the folds that had training priors; None
     with fewer than two such folds or a zero median}), "folds" (per held-out match: its parameters, training rushes,
     scored / covered counts)}``. Deterministic: no RNG, fold order by match id."""
-    params_ = ("rush_income_mult", "bank_k", "bank_k_full", "bank_frac")  # decision.bounds.FITTED
+    params_ = ("rush_income_mult", "bank_k", "bank_k_full", "bank_frac")  # opponent.cash_model.FITTED
     if base is None or fit is None:
         from bloonsim.opponent.cash_model import OpponentCashModel
 

@@ -12,24 +12,24 @@ every map (`bloonsim/players/strategies/meta.json:30`, "loadout rank 1" `meta.js
 path-coverage formula (`bloonsim/maps_ai/spots.py`, `book.json`), the simulated-damage book is opt-in
 (`maps_ai/simscore.py`, `book_sim.json`, behaviour `behaviours/place_sim.json`), the lines are the hand-written
 `meta` strategy plus two searched lines
-(`bloonsim/players/strategies/meta.json`, `bloonsim/decision/plans/{park,the_rift}.json`), and the opponent model's
-priors are defaults (`bloonsim/decision/bounds.json:61-63`: `"fit": {"source": "defaults (no recorded Assault / Boosts
+(`bloonsim/players/opponents/meta.json`, `bloonsim/loadout/plans/{park,the_rift}.json`), and the opponent model's
+priors are defaults (`bloonsim/opponent/bounds.json:61-63`: `"fit": {"source": "defaults (no recorded Assault / Boosts
 Only match yet)"}`). The real-match pipeline exists (ROADMAP D5, `docs/ROADMAP.md:871-893`) and is read today only by
-the kill finder's defender delay (`bloonsim/decision/killfinder.py:109-115`) and the anytime loop's threat order
-(`bloonsim/decision/player.py:2644-2658`, `verdicts.py:430-437`), both only when a `SearchPlayer.priors` object is
+the kill finder's defender delay (`bloonsim/fork/killfinder.py:109-115`) and the anytime loop's threat order
+(`decision/player.py:2644-2658`, `verdicts.py:430-437`, both deleted 2026-11-06), both only when a `SearchPlayer.priors` object is
 attached (`player.py:196-198`); no default behaviour attaches one, and no book or line comes from the data.
 
 This document designs the path from recorded matches to **champion-candidate defaults**: a pro spot book
-(`book_pro.json`), pro opening lines (`decision/plans/pro/<map>.json`), and fitted opponent priors, each validated
+(`book_pro.json`), pro opening lines (`loadout/plans/pro/<map>.json`), and fitted opponent priors, each validated
 against held-out matches, then one paired evaluation (pro defaults vs today's defaults) run by the coordinator
 (`docs/AGENT_RULES.md` §1). Recording itself (the Battles TV auto-recorder) is another agent's design
 (`docs/live/BATTLES_TV_AUTORECORD_2026-10-25.md`) and is not covered here.
 
-One rule shapes everything below: `decision/behaviours/default.json` is champion 0 and is never edited
+One rule shapes everything below: `behaviour/behaviours/default.json` is champion 0 and is never edited
 (`bloonsim/train/behaviours.py:15-17, 40, 96-97`). "Default" therefore means: a new behaviour file written with
 `write_behaviour` (`train/behaviours.py:88-107`) that names the pro book, the pro plans directory and the fitted
 preset, evaluated once against champion 0 in a paired run, and registered in `decision/champions.json` when it wins
-(`bloonsim/decision/champions.py:34, 65, 171`). Nothing here edits `default.json`, `book.json` or `meta.json`.
+(`decision/champions.py:34, 65, 171`; both archived at `archive/orphans/bloonsim/decision/`). Nothing here edits `default.json`, `book.json` or `meta.json`.
 
 ## 0. Findings in one screen
 
@@ -52,10 +52,11 @@ preset, evaluated once against champion 0 in a paired run, and registered in `de
    players (frequency x result), the book / lines / priors follow it, and the native engine's per-tier compile
    verdicts gate which table entries are playable (today: every loadout tower at every tier, `tests/fast/
    sweep_verdicts.json`).
-4. **Every output plugs into an existing hook**: the book through `spot_rank.book` (`bloonsim/decision/behaviour.py:
+4. **Every output plugs into an existing hook**: the book through `spot_rank.book` (`bloonsim/behaviour/spec.py:
    356-364, 397-398`; `bloonsim/players/scripted.py:1243-1269`), the lines through `plans.suffix`
-   (`bloonsim/decision/player.py:200-217`; `planner.Planner.line_for`, `planner.py:1103-1112`), the priors through
-   `OpponentCashModel.from_priors` / `bounds fit --write` (`bloonsim/decision/bounds.py:197-230, 613-651`) and
+   (`decision/player.py:200-217`, deleted; `planner.Planner.line_for`, `planner.py:1103-1112`, archived at
+   `archive/eval_harness/`), the priors through
+   `OpponentCashModel.from_priors` / `cash_model fit --write` (`bloonsim/opponent/cash_model.py:197-230, 613-651`) and
    `SearchPlayer.priors`. The work is extraction, clustering, generalisation and validation, not new wiring.
 5. **Rules mismatch**: Battles TV is `Arena` + `FreePowerups` (section 1.2: every trace's `rules` list), the target is
    `Assault` + `FreePowerups_BoostsOnly` (`bloonsim/constants.py:209-210`). Placements, tower choice and opening
@@ -192,7 +193,7 @@ and a new `placements` table in `dataset_tables` (branch `pro-extract`, section 
 types), `round_state` cash per round start. Missing: (a) the **merged purchase sequence** (place and upgrade
 interleaved in purchase order, as a `BuildStep` list is, `bloonsim/players/scripted.py:78-98`); today's `openings[]`
 separates placements from upgrades and caps both; (b) cash and income at each purchase (the line's `min_cash` gate,
-`bloonsim/decision/lines.py:63-66, 348-357`); (c) the eco behaviour alongside the build (which sends, from which
+`bloonsim/loadout/lines.py:63-66, 348-357`); (c) the eco behaviour alongside the build (which sends, from which
 round, how much cash kept back: the `EcoWindow` fields, `lines.py:52-58`); `send_timing` and `eco[map][round]` have
 the aggregate, not the per-player sequence; (d) N beyond 5 placements (a line runs to round 22+; `meta.json` has 44+
 steps). All derivable from `actions` + `series` + `sends` once (a) of the placements gap lands.
@@ -218,12 +219,12 @@ note in §8 that said not to raise it: the review's reading is that a 1-2 game r
 * The loadout is a property of the **scripted strategy**, not of the map: `ScriptConfig.towers` from the strategy
   JSON (`meta.json:30` Bloonchipper / BananaFarm / MonkeyApprentice; `bank_farmer.json:11` and
   `checkpoint_banker.json:10` the same; `easy.json:12` DartMonkey / TackTower / BananaFarm).
-* The decision player inherits it: `SearchConfig.base = "meta"` (`bloonsim/decision/config.py:34`) ->
+* The decision player inherits it: `SearchConfig.base = "meta"` (`bloonsim/behaviour/config.py:34`) ->
   `Planner(fallback=self.scfg.base)` (`player.py:215-217`) -> `Line.towers = base.towers` (`lines.py:116-118`) ->
   `set_line` makes `cfg = line.to_config()` (`lines.py:286-291`); a stored line's `base.towers` is the meta loadout
   (`plans/park.json`). The planner's `evaluate_lines` builds the match from `p.cfg.towers` (`planner.py:571-572`).
 * The match setup takes the loadout **from the player, whatever the map**: `arena.loadout_towers(player) =
-  cfg.towers` -> `MatchConfig(loadouts=...)` (`bloonsim/decision/arena.py:70-72, 84-87`; `latency.py:40-49`); the
+  cfg.towers` -> `MatchConfig(loadouts=...)` (`decision/arena.py:70-72, 84-87`, archived at `archive/eval_harness/`; `latency.py:40-49`, deleted); the
   harness `build_jobs` draws the map per game (`eval/harness.py:413`) but takes the towers from
   `eval.players.loadout(spec)` = the strategy's tower list, cached by the player params alone
   (`harness.py:403-407, 430-431`; `eval/players.py:463-470`). `Loadout(towers, powers)` is three towers (+1 with the
@@ -238,7 +239,7 @@ note in §8 that said not to raise it: the review's reading is that a 1-2 game r
 
 ### 1A.2 The loadout table
 
-New file `bloonsim/decision/loadouts.json`, built by `python -m bloonsim.decision.loadouts build [--dataset DIR]`
+New file `bloonsim/loadout/loadouts.json`, built by `python -m bloonsim.loadout.loadouts build [--dataset DIR]`
 from the pro dataset (section 1.3 filter), read by the decision layer, the arena and the harness:
 
 ```
@@ -274,7 +275,7 @@ from the pro dataset (section 1.3 filter), read by the decision layer, the arena
 
 **Plumbing.** `eval.players.loadout(spec, gd)` gains a `map_name` (and side) argument and the harness's cache key
 includes it (`harness.py:403-407`); `arena.loadout_towers(player)` likewise takes the job's map; both ask
-`decision/loadouts.py:choose(map_name, side)` when the bot spec carries `loadout=map` (a `PlayerSpec` param next to
+`loadout/loadouts.py:choose(map_name, side)` when the bot spec carries `loadout=map` (a `PlayerSpec` param next to
 `behaviour=`, so an arm is `search:default,behaviour=pro,loadout=map` and champion 0's arm is unchanged). The
 `SearchPlayer` then needs `cfg.towers` to be the chosen loadout before `reset`: `Planner.line_for(map_name, towers)`
 picks the pro line of that `(map, loadout)` (3.3) whose `base.towers` are those towers; without one, the fallback
@@ -318,7 +319,7 @@ skipped by the choice rule, so a future engine regression or a new tower demotes
 * **Book** (section 2): per `(map, side, tower)` already; the clustering covers whatever the T100 players placed, so
   the table's loadout towers have data by construction (they are the towers those players placed). The generaliser
   of 2.3 is for towers of a chosen loadout that one side lacks.
-* **Lines** (section 3): per `(map, loadout)`, stored as `decision/plans/pro/<map>/<loadout key>.json`; the pooled
+* **Lines** (section 3): per `(map, loadout)`, stored as `loadout/plans/pro/<map>/<loadout key>.json`; the pooled
   `(loadout)` line as `plans/pro/_pool/<loadout key>.json`; `Planner.line_for(map, towers)` resolves map + key, then
   pool, then the fallback.
 * **Priors** (section 4): about the opponent, loadout-independent; the `held` / `lives_lost` outcomes per rush are
@@ -540,7 +541,7 @@ send price) shifts by more than 1 payout of income; `reserve` = that median; `po
 with an eco send; `choice` stays `throughput` unless the members' bloonset mix says `list` with a `prefer` order
 (`EcoPolicy` fields in `plans/park.json:8-18`). `base` = the `meta` line's base (reactions, boosts; `lines.py:197-200`)
 with `towers` replaced by the cluster's loadout; the result is validated through `line_from_dict` -> `to_config`
-(`lines.py:238-249`) and saved as `decision/plans/pro/<map>.json` (or `plans/pro/_loadout_<key>.json` for the pooled
+(`lines.py:238-249`) and saved as `loadout/plans/pro/<map>.json` (or `plans/pro/_loadout_<key>.json` for the pooled
 fallback) with `meta = {"pro": {cluster id, members, weights, dataset manifest sha256}}`.
 
 Round numbers: the record's `r` is the acting player's round at that tick (`dataset.py:364-371`; HUD rounds, as the
@@ -548,8 +549,8 @@ Observation's, `meta.json:17`), the same convention as `min_round`.
 
 ### 3.3 How the planner holds a pro line
 
-`SearchPlayer` attaches the map's stored line from `decision/plans/` or, when the behaviour names `plans.suffix`,
-from `decision/plans/<suffix>/` (`player.py:200-217`; `Planner.line_for`, `planner.py:1103-1112`; a map without a file
+`SearchPlayer` attaches the map's stored line from `loadout/plans/` or, when the behaviour names `plans.suffix`,
+from `loadout/plans/<suffix>/` (`player.py:200-217`; `Planner.line_for`, `planner.py:1103-1112`; a map without a file
 plays the fallback strategy's line). So `pro.json` says `"plans": {"suffix": "pro"}` and champion 0 is untouched.
 The line's steps become `LineStepAction` candidates of the spend decision with their gates (`lines.py:361-403`), the
 eco windows `EcoSendAction`s (`lines.py:405-424`), exactly as for the searched lines.
@@ -563,7 +564,7 @@ strict native engine, the adversary's best response searched at each checkpoint 
 `meta["eval"]["best"]` with the recorded `eval_config` (`search_lines` writes it, `planner.py:984-989`), and the
 regression gate `planner.gate` re-evaluates every stored line under its recorded config and fails when a checkpoint
 recorded held is broken, when more checkpoints are broken, or when a report is incomplete (`planner.py:1026-1080`);
-the test `test_stored_lines_pass_the_regression_gate` runs it on `PLANS_DIR` (`tests/decision/test_planner.py:
+the test `test_stored_lines_pass_the_regression_gate` runs it on `PLANS_DIR` (`archive/eval_harness/tests/decision/test_planner.py:
 147-167`) and `test_stored_lines_record_the_default_budget` checks the budget (`:170-183`).
 
 For the pro lines: (1) the builder (3.2) writes the line **without** `meta.eval`; (2) the planner owner runs
@@ -641,12 +642,12 @@ need no model.
 income_before` at rushes, `bank_k` = median `payouts_since_eco_send`, `bank_frac` = median `bank_rate`, `bank_k_full`
 moving with `bank_k`; `bounds.FITTED = ("rush_income_mult", "bank_k", "bank_k_full", "bank_frac")` (`bounds.py:91`),
 implemented in `OpponentCashModel.from_priors` (`bounds.py:197-230`, reads `priors.rush_size` =
-`dataset_tables.build_priors` lines 501-520) and written by `python -m bloonsim.decision.bounds fit --write` into the
+`dataset_tables.build_priors` lines 501-520) and written by `python -m bloonsim.opponent.cash_model fit --write` into the
 `lenient` preset with `fit.source` (`bounds.py:619-651`). The group default is the first `Assault/*` group, else the
 first group (`bounds.py:636-637`). Not identifiable and never fitted: `income_pos`, `slack_frac`, `horizon_rounds`,
 `powers`, `reserve_cap_*`, `eco_send_min_ratio`, `bank_min_round` (`bounds.json:11`; DESIGN §9.4
 `DESIGN.md:3260-3265`). Per-type overrides use the same keys (`bounds.json:64-75`; `optype_hooks.BY_TYPE_KEYS`,
-`bloonsim/decision/optype_hooks.py:37`; types `optype.TYPES`, `optype.py:62`) and today come from pool games
+`bloonsim/behaviour/optype_hooks.py:37`; types `optype.TYPES`, `optype.py:62`) and today come from pool games
 (`bounds.json:73`); with volume they come from recordings, per type labelled by `optype` on the recorded opponent's
 features.
 
@@ -733,7 +734,7 @@ evidence).
    bloonsim.maps_ai.book validate --pro --holdout` (reads `pro.clusters` and the dataset).
 2. **Pro lines survive the finders.** Every shipped pro line has a complete `meta.eval` under the default
    `EvalConfig` (`planner.py:97-146`) with no checkpoint broken that the pro held (`gate`, `planner.py:1026-1080`),
-   and the D9 human positions (`bloonsim/trace/humanpos.py:1-60`; fixture `tests/decision/fixtures/d9_human_positions.jsonl`,
+   and the D9 human positions (`bloonsim/trace/humanpos.py:1-60`; fixture `tests/fixtures/decision/d9_human_positions.jsonl`,
    `DESIGN.md:2772-2775`) of the held-out match replayed with the pro line's board (the finders' agreement rate,
    `DESIGN.md:2777-2786`) does not fall below today's.
 3. **Priors predict held-out rush cash.** The leave-one-match-out coverage of 4.2 (about 90 %), fold spread <= 20 %,
@@ -757,13 +758,13 @@ Each brief: 3 h cap, Opus implementation, unit tests on synthetic fixtures (`tes
 71-74` keys `tv_mine_arena`, `tv_park_arena`, `tv_swamp_speed_bananza`; slow marker as `test_dataset_real.py:16`).
 File sets are disjoint.
 
-**B0 `pro-loadout` (starts now).** Files: new `bloonsim/decision/loadouts.py` + `bloonsim/decision/loadouts.json`,
+**B0 `pro-loadout` (starts now).** Files: new `bloonsim/loadout/loadouts.py` + `bloonsim/loadout/loadouts.json`,
 `bloonsim/eval/players.py` (`loadout(spec, gd, map_name=None, side=None)`), `bloonsim/eval/harness.py`
-(`build_jobs` towers cache keyed by map / side, `loadout=map` PlayerSpec param), `bloonsim/decision/arena.py`
-(`loadout_towers(player, map_name)`), `bloonsim/decision/planner.py` **only** the `Planner` class (`line_for(map,
+(`build_jobs` towers cache keyed by map / side, `loadout=map` PlayerSpec param), `decision/arena.py`
+(`loadout_towers(player, map_name)`), `decision/planner.py` **only** the `Planner` class (`line_for(map,
 towers)` resolving `plans/pro/<map>/<key>.json`, then `plans/pro/_pool/<key>.json`, then the fallback with
-`base.towers` replaced; B3 does not touch `planner.py`), `tests/decision/test_loadouts.py`, `tests/eval/
-test_loadout_choice.py`. Work: 1A.2 table builder from the dataset records (synthetic `_record`s with `players[slot].
+`base.towers` replaced; B3 does not touch `planner.py`), `tests/loadout/test_loadouts.py`, `tests/eval/
+test_loadout_choice.py` (`eval/`, `arena.py`, `planner.py` and the eval tests archived under `archive/eval_harness/`). Work: 1A.2 table builder from the dataset records (synthetic `_record`s with `players[slot].
 rank`, `result.winner`, a 4-tower lottery loadout), weights, the per-side split rule, `playable` from
 `tests/fast/sweep_verdicts.json` (injectable dict in tests), `choose(map, side)` with the `MIN_N` / pooled / fixed
 fallbacks, the harness and arena plumbing. Done when: the synthetic dataset gives the hand-computed rows, weights and
@@ -791,8 +792,8 @@ section 1.2 with the right weights (no winner: 0.5 / 0.5), `sequences` for park 
 present without the filter) and a synthetic session log joined by match id and slot.
 
 **B2 `pro-book` (starts now; real clusters wait for volume).** Files: `bloonsim/maps_ai/book.py`, new
-`bloonsim/maps_ai/probook.py`, `bloonsim/decision/behaviour.py` (lines 356-364 and 397-398 only), `tests/maps_ai/
-test_probook.py`, `tests/decision/test_behaviour.py` (one test). Depends on B1's `placements` table **shape** only
+`bloonsim/maps_ai/probook.py`, `bloonsim/behaviour/spec.py` (lines 356-364 and 397-398 only), `tests/maps_ai/
+test_probook.py`, `tests/behaviour/test_behaviour.py` (one test). Depends on B1's `placements` table **shape** only
 (agree the column names in the brief; B2 builds from a JSON table, not from traces). Work: route-relative coordinates
 (`spots.route_samples`), the weighted clustering of 2.2, the side transfer and the fallbacks of 2.3 with the scorer
 behind an injectable callable (tests pass a stub; no engine forks in unit tests), `book_pro.json` writer / reader in
@@ -805,7 +806,7 @@ the park / mine book built from the 34 real placements (slow, when traces presen
 Measured: `build --pro` wall time on the three traces without the scorer.
 
 **B3 `pro-lines` (starts now; real lines wait for volume).** Files: new `bloonsim/loadout/prolines.py`,
-`tests/decision/test_prolines.py`, `tests/decision/test_planner.py` (the two stored-lines tests take a plans dir;
+`tests/loadout/test_prolines.py`, `archive/eval_harness/tests/decision/test_planner.py` (the two stored-lines tests take a plans dir;
 `gate` already does, `planner.py:1026`; B3 does not edit `planner.py`, B0 owns its `Planner` class). Depends on B1's
 `sequences` shape and B0's path layout `plans/pro/<map>/<loadout key>.json` (agree the key spelling: the sorted
 tower names joined by `+`). Work: the sequence clustering of 3.2 per `(map, loadout)`, medoid, gates from quantiles,
@@ -817,11 +818,11 @@ the synthetic two-player sequences produce a validated `Line` whose `describe()`
 cluster, and a `LinePlayer` on the generated line plays to round 6 on park in a headless match with 0 rejected actions
 (`needs_game_data`). The slow `evaluate_lines` on real pro lines is the planner owner's step, not this branch.
 
-**B4 `pro-priors` (starts now; `--write` waits for Assault data).** Files: `bloonsim/decision/bounds.py` (CLI and a
+**B4 `pro-priors` (starts now; `--write` waits for Assault data).** Files: `bloonsim/opponent/cash_model.py` (CLI and a
 new `loo_fit` caller), `bloonsim/trace/dataset_tables.py` **only** the new function `loo_fit` (coordinate with B1:
-B1 owns the rest of the file; B4 appends one function at the end), `bloonsim/decision/checkpoints.py`
-(`reserve_schedule(..., priors=None)`, `strongest_rushes(..., p_rush=None)`), `tests/decision/test_bounds.py`,
-`tests/decision/test_checkpoints.py`. Work: 4.2 and 4.3 behind `priors=None` defaults (byte-equal schedule without
+B1 owns the rest of the file; B4 appends one function at the end), `bloonsim/economy/checkpoints.py`
+(`reserve_schedule(..., priors=None)`, `strongest_rushes(..., p_rush=None)`), `tests/opponent/test_bounds.py`,
+`tests/economy/test_checkpoints.py`. Work: 4.2 and 4.3 behind `priors=None` defaults (byte-equal schedule without
 priors: a test pins it on a planted belief), `bounds fit --loo` table and refusal thresholds. Done when: the synthetic
 priors group of `test_bounds.py:155-159` yields the documented coverage on a hand-built fold, the schedule with a
 prior that puts all mass on round 13 picks round 13 first on a planted belief, and `first_dt` moves the fork's send
@@ -857,7 +858,7 @@ harvested headlessly from Battles TV (285 matches on 2026-10-31), whose records 
 Crucible are below pro level; Card Battle / Defense and roomless records never count; the user's arena order of
 2026-10-29), both players of the match, result weights unchanged. One helper decides it everywhere,
 `dataset_tables.pro_slots(rec, rank_max=None, pro_rooms=PRO_ROOM_WORDS)`; the leaderboard rank stays an optional extra
-(`--rank-max N`, default off) in `decision.loadouts`, `maps_ai.book build --pro` (`probook.pro_rows`),
+(`--rank-max N`, default off) in `loadout.loadouts`, `maps_ai.book build --pro` (`probook.pro_rows`),
 `tools/pro_holdout.py`. The loadout table and the spot book pool the two Arena groups by default
 (`--group Arena/Default,Arena/FreePowerups_BoostsOnly`: a loadout and a spot are rule-neutral); the book reads
 `<dataset>/pro_tables.json` (already room-filtered). Pro lines (`prolines build`, default `Arena/Default`) and the
@@ -963,7 +964,7 @@ Still open:
   lost every paired Arena run on income (frozen at $299 by round 9 without the floor; $381 at round 17 with it,
   rusher $634). If the floor build's run (`pro_paired_2026-11-01.md`) still loses to champion 0, the eco floor's
   licence becomes the deficit against the pro income curve's p50 at the next round's start (behaviour key
-  `eco.target`, flat past round 22; curve in `bloonsim/decision/income_curve.json`), Opus branch `dec-eco-target`,
+  `eco.target`, flat past round 22; curve in `bloonsim/economy/income_curve.json`), Opus branch `dec-eco-target`,
   judged by the same paired run.
 * **Game-length gate for line members and loadout rows** (found 2026-11-01, `pro_paired_2026-11-01.md`
   Reading): the line builder clusters every pro sequence whatever its length, and a one-member cluster wins the

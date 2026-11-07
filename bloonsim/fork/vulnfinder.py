@@ -193,7 +193,7 @@ class ForkOutcome:
 
 @dataclass(slots=True)
 class EconOutcome:
-    """One economy fork of our field (:meth:`VulnForker.run_econ`; the economy planner, ``decision.econ``,
+    """One economy fork of our field (:meth:`VulnForker.run_econ`; the economy planner, ``economy.ledger``,
     economy planner spec (doc removed 2026-11-06) §1.1): the no-rush fork with our purchase schedule ``buys``, read back
     at ``end_tick``. The fork does not collect (``collected`` 0 unless the engine auto-collects): our bananas are
     ``uncollected`` (alive at the end: value x MoneyMultiplier) plus ``expired`` (COLLECTABLE_EXPIRED values of ours),

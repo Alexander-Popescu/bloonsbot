@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.decision._live_positions import POSITIONS, decision_at, position
+from tests.helpers._live_positions import POSITIONS, decision_at, position
 
 
 def _sorted(board):
