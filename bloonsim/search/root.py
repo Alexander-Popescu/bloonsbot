@@ -248,8 +248,9 @@ def _eco_types() -> frozenset:
     return frozenset(ECO_TOWERS)
 
 
-def farm_sales(c: Candidate, ctx: SearchContext) -> list[tuple[int, float]]:
-    """(tower id, sell value) of our eco towers (farms, banks) the candidate sells; [] for none."""
+def farm_sales(c: Candidate, ctx: SearchContext, *, any_tower: bool = False) -> list[tuple[int, float]]:
+    """(tower id, sell value) of our eco towers (farms, banks; ``any_tower``: every tower) the candidate sells; [] for
+    none."""
     out = []
     try:
         towers = ctx.state.sides[int(ctx.me)].towers
@@ -261,8 +262,16 @@ def farm_sales(c: Candidate, ctx: SearchContext) -> list[tuple[int, float]]:
     for _o, a in c.actions:
         if _name(a) == "SellTower":
             t = towers.get(int(a.tower_id))
-            if t is not None and t.type_name in _eco_types():
-                out.append((int(a.tower_id), float(sv.get(int(a.tower_id), 0.0) or 0.0)))
+            if t is not None and (any_tower or t.type_name in _eco_types()):
+                v = sv.get(int(a.tower_id))
+                if v is None:
+                    try:
+                        from bloonsim.match.towers import sell_value
+
+                        v = sell_value(t, ctx.gd)
+                    except Exception:  # noqa: BLE001 - no sell read: the sale counts at 0
+                        v = 0.0
+                out.append((int(a.tower_id), float(v or 0.0)))
     return out
 
 
@@ -273,22 +282,24 @@ def sale_refusal(e: Evaluation, fs: list[tuple[int, float]], evals: Sequence[Eva
     candidate does, and no P1-passing sale of fewer dollars exists (a plantation before a republic, never the bank
     when a cheaper sale suffices); the refusal names the best cash-funded alternative's P1 numbers."""
     pd = float(e.verdict.p_death)
-    cash = [t for t in evals if t is not e and t.verdict is not NO_VERDICT and not farm_sales(t.candidate, ctx)
-            and t.candidate.kind != "attack"]
+    cash = [t for t in evals if t is not e and t.verdict is not NO_VERDICT
+            and not farm_sales(t.candidate, ctx, any_tower=True) and t.candidate.kind != "attack"]
     best = min(cash, key=lambda t: (float(t.verdict.p_death), -float(t.score)), default=None)
     alt = ("none" if best is None else
            f"{best.candidate.id} P(death) {float(best.verdict.p_death):.4f} future {float(best.verdict.p_death_future):.4f}")
     sold = "+".join(f"{tid} (${v:,.0f})" for tid, v in fs)
     if best is not None and float(best.verdict.p_death) <= P1_MAX_DEATH + 1e-12:
         return "inv.sale", f"sells {sold} while a cash-funded candidate passes P1: {alt}"
-    if pd > P1_MAX_DEATH + 1e-12:
-        return "inv.sale", f"sells {sold} and still fails P1 (P(death) {pd:.4f}); best cash-funded: {alt}"
+    if pd > P1_MAX_DEATH + 1e-12 and (best is None or float(best.verdict.p_death) <= pd + 1e-9):
+        # still failing P1 and no lower death than the cash-funded answers buy (t6104: S(P) 2 sales $1,400 at the
+        # hold's own 0.1434)
+        return "inv.sale", f"sells {sold}, still fails P1 (P(death) {pd:.4f}) and buys nothing over: {alt}"
     mine = sum(v for _t, v in fs)
     for t in evals:
         if t is e or t.verdict is NO_VERDICT or float(t.verdict.p_death) > P1_MAX_DEATH + 1e-12:
             continue
-        other = farm_sales(t.candidate, ctx)
-        if other and sum(v for _t, v in other) < mine - 1e-6:
+        other = farm_sales(t.candidate, ctx, any_tower=True)
+        if t.candidate.kind == "defence" and other and sum(v for _t, v in other) < mine - 1e-6:
             return "inv.sale", f"sells {sold} while {t.candidate.id} passes P1 selling less"
     return None
 
@@ -359,7 +370,10 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
                 # 2026-11-07 (arena_20261107T014730Z, owner: "wtf tower boost there at the beginning?"): a power only
                 # when the hold fails P1 (t926-t1201, r1: Spikes x3 and the Boost at hold P(death) 0.000)
                 r = ("inv.power_hold", f"{c.power} while the hold passes P1 (P(death) {hold_pd:.4f})")
-            if r is None and c.kind == "defence" and (fs := farm_sales(c, ctx)):
+            # 2026-11-07 (arena_20261107T021257Z, owner: "selling like crazy for no reason"): the rule holds for every
+            # tower a defence candidate sells (the lethal compounds sold a $2,880 Bloonchipper at t8281 while a
+            # targeting change passed P1, and the Bloonchipper placed at t7588 at t7798), the sell-rebuy cycle included
+            if r is None and c.kind == "defence" and (fs := farm_sales(c, ctx, any_tower=True)):
                 r = sale_refusal(e, fs, evals, ctx)
         if r is None:
             kept.append(e)

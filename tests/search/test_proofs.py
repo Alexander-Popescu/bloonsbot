@@ -281,6 +281,42 @@ def test_sprinkler_t13732_zebra_drain_is_net_of_the_hold() -> None:
         assert len(d.commit) == len(d.chosen.candidate.actions), d.commit
 
 
+#: the frozen_river arena win (owner: "selling like crazy for no reason")
+FROZEN = ("arena_20261107T021257Z", "btdb_20261106_211338_frozen_river_Arena_m1.btrace")
+
+
+def _frozen(tick: int) -> Any:
+    folder = Path(SESSIONS) / FROZEN[0]
+    trace = folder / "traces" / "validation" / FROZEN[1]
+    if not (trace.is_file() and (folder / "dec.jsonl.gz").is_file()):
+        pytest.skip(f"frozen_river: live session absent (git-ignored): {trace}")
+    from bloonsim.trace.position import position_at
+
+    return position_at(trace, tick)
+
+
+def _sells_any(e: Any, ctx: Any) -> bool:
+    from bloonsim.search.root import farm_sales
+
+    return e.candidate.kind == "defence" and bool(farm_sales(e.candidate, ctx, any_tower=True))
+
+
+def test_frozen_t8281_no_tower_sale_while_a_cash_answer_passes() -> None:
+    """r7: the live root sold the $2,880 Bloonchipper (S(P) 1 for $3,100) while a targeting change passed P1."""
+    ctx = _ctx(_frozen(8281))
+    d = _decide(ctx)
+    assert not _sells_any(d.chosen, ctx), d.lines
+
+
+def test_frozen_t6104_no_sale_that_buys_nothing() -> None:
+    """r6 lethal: the live root sold two towers ($1,400) for a compound at the hold's own P(death) 0.1434."""
+    ctx = _ctx(_frozen(6104))
+    d = _decide(ctx)
+    if _sells_any(d.chosen, ctx):
+        hold = next(e for e in d.evaluations if e.candidate.kind == "hold")
+        assert d.chosen.verdict.p_death < hold.verdict.p_death - 1e-9, d.lines
+
+
 def test_ceramic_t17393_moab_tier_offered_while_a_blimp_is_plausible() -> None:
     """r16, the Blimp family at p 0.19: the chain of a standing tower to its MOAB-class tier (the Bloonchipper's
     Super Wide Funnel) is generated and listed before the other tiers."""
