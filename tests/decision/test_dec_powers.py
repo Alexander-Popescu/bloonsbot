@@ -73,7 +73,7 @@ def test_match4_improved_boost_was_invisible_to_the_lattice():
     the lattice has no boosted plan; ``boost_variants`` finds BloonPower_ImprovedBoost, the lattice offers the boost
     modes, and the kill fork fires that power (``KillFinder.boost_power``)."""
     _need_trace()
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
     from bloonsim.decision.rushes import PowerAvail, lattice_for_state
 
     ms, gd = _state(T_KILL)

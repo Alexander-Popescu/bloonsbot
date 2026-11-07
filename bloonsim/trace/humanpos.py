@@ -662,8 +662,8 @@ def _unit_classes() -> tuple[type, type]:
             self.recorded = plan
 
         def start(self) -> list[Any]:
-            from bloonsim.decision import killfinder
-            from bloonsim.decision.killfinder import KillFinder
+            from bloonsim.fork import killfinder
+            from bloonsim.fork.killfinder import KillFinder
 
             ms, me, spec = self.ms, self.me, self.spec
             self.cash = float(ms.players[me].cash) if self.level == FK.LEVEL_CASH else float(self.level)
@@ -695,8 +695,8 @@ def _unit_classes() -> tuple[type, type]:
 
         def start(self) -> list[Any]:
             from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, reaction_catalogue
-            from bloonsim.decision.vulnfinder import (VulnForker, _Triggers, eco_stream, plain_prices,
-                                                      reaction_sets)
+            from bloonsim.fork.vulnfinder import (VulnForker, _Triggers, eco_stream, plain_prices,
+                                                  reaction_sets)
 
             ms, me, spec, gd = self.ms, self.me, self.spec, self.gd
             self.cash = float(ms.players[1 - me].cash) if self.level == FK.LEVEL_CASH else float(self.level)
@@ -779,7 +779,7 @@ def label_positions(build: TraceBuild, specs: Sequence[Any] | None = None, *, wo
     dicts in position order, ``[{position_id, error}]``). ``sink``: also receives every record (header / forks /
     summary per position)."""
     from bloonsim.decision.declog import MemorySink
-    from bloonsim.decision.forkpool import ForkPool, InProcessExecutor
+    from bloonsim.fork.pool import ForkPool, InProcessExecutor
     from bloonsim.decision.positions import position_id
     from bloonsim.match.forks import run_forks
 

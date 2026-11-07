@@ -15,7 +15,7 @@ import time
 import pytest
 
 from bloonsim.decision.declog import (KILL_MAP, VULN_MAP, ForkRecord, MemorySink, canonical_json, strip_volatile)
-from bloonsim.decision.forkpool import ForkPool, ForkPoolError, InProcessExecutor
+from bloonsim.fork.pool import ForkPool, ForkPoolError, InProcessExecutor
 from bloonsim.decision.positions import (read_positions, record_streams, replay_positions, replay_to_tick,
                                          sample_positions, write_positions)
 from bloonsim.match.forks import KillSpec, VulnSpec, run_forks
@@ -111,7 +111,7 @@ def test_sampler_covers_every_round_bucket_and_replays_to_the_tick(gd, streams, 
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_batched_message_equals_single_jobs(gd, positions, pool):
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
     from bloonsim.decision.rushes import lattice_for_state
     from bloonsim.match.actions import SetLives
 

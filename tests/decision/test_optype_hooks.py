@@ -288,7 +288,7 @@ def test_typed_order_keeps_the_set_and_the_floor(gd):
     from bloonsim.decision.forkprior import floor_slots
     from bloonsim.decision.optype import TypePosterior
     from bloonsim.decision.optype_hooks import family_key
-    from bloonsim.decision.vulnfinder import opponent_plans
+    from bloonsim.fork.vulnfinder import opponent_plans
 
     _native_or_skip()
     _, b, _ = _beliefs(gd)[-1]

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from bloonsim.decision import vulnfinder as V
+from bloonsim.fork import vulnfinder as V
 from tests.decision._live_positions import position, requires
 
 

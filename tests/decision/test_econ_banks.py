@@ -64,7 +64,7 @@ def test_r8_bank_0_3_beats_wait_place():
     is a candidate and, valued by V (the fork's cash / income at H, the bank's deposits under its cap and the
     compounding +30), beats the wait-place / place / hold moves."""
     from bloonsim.decision import econ as E
-    from bloonsim.decision import vulnfinder as V
+    from bloonsim.fork import vulnfinder as V
 
     gd = _gd()
     price = {(5, 1): 2800.0}
@@ -219,7 +219,7 @@ def test_a_farm_fork_dying_while_hold_survives_is_not_excluded(monkeypatch):
     changes no defence (§1 (c)), the move is valued (a note says the fork diverged); with hold failing too, or a
     defence tower's tier dying, the move stays excluded."""
     from bloonsim.decision import econ as E
-    from bloonsim.decision import vulnfinder as V
+    from bloonsim.fork import vulnfinder as V
     from bloonsim.match.actions import UpgradeTower
 
     gd = _gd()

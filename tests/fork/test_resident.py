@@ -30,13 +30,13 @@ for _p in (Path(__file__).resolve().parent, Path(__file__).resolve().parents[2] 
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from bloonsim.decision import forkpool  # noqa: E402
+from bloonsim.fork import pool as forkpool  # noqa: E402
 
 pytestmark = pytest.mark.needs_game_data
 
 ME = 1
 PERIOD = 6
-FIXTURES = Path(__file__).with_name("fixtures")
+FIXTURES = Path(__file__).resolve().parents[1] / "decision" / "fixtures"
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -89,7 +89,7 @@ def _policy(gd):
 
 
 def _eco_rows(gd, ms):
-    from bloonsim.decision.vulnfinder import plain_prices
+    from bloonsim.fork.vulnfinder import plain_prices
 
     prices = plain_prices(ms, 1 - ME, gd)
     bs = min(prices, key=lambda b: (prices[b], b))
@@ -128,7 +128,7 @@ def _verified_shared_pool(gd, workers):
 
 
 def test_recipe_mismatch_fails_with_kind_recipe(gd, pool2):
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
 
     ms = _board(gd)
     kf = KillFinder(ms, 1 - ME, gd, attacker_cash=3000.0, executor=pool2)
@@ -165,8 +165,8 @@ def _unrecorded_ops():
 
 
 def test_unrecorded_edit_falls_back_to_the_full_base(gd, pool2):
-    from bloonsim.decision.forkpool import InProcessExecutor
-    from bloonsim.decision.vulnfinder import VulnForker
+    from bloonsim.fork.pool import InProcessExecutor
+    from bloonsim.fork.vulnfinder import VulnForker
 
     ms = _board(gd)
     pol = _policy(gd)
@@ -198,7 +198,7 @@ def test_unrecorded_edit_falls_back_to_the_full_base(gd, pool2):
         assert d["recipe_fallbacks"] == 1 and d["base_sends"] >= 1 and d["recipe_sends"] == 0, (how, d)
         assert vf._recipe_ok is False
     # a direct base.submit (no submit_base) is caught the same way, and the recorded path is not
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
     from bloonsim.match.actions import SellTower
 
     tid = sorted(t.id for t in ms.sides[ME].towers.values() if t.kind == "tower")[0]
@@ -216,8 +216,8 @@ def test_unrecorded_edit_falls_back_to_the_full_base(gd, pool2):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_five_roots_evict_the_first_on_both_sides(gd):
-    from bloonsim.decision.forkpool import BELIEFS_KEPT, ForkPool, InProcessExecutor
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.pool import BELIEFS_KEPT, ForkPool, InProcessExecutor
+    from bloonsim.fork.killfinder import KillFinder
     from bloonsim.match.snapshot import clone_state
 
     assert BELIEFS_KEPT == 4

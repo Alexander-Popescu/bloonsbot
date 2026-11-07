@@ -17,10 +17,10 @@ from __future__ import annotations
 
 import pytest
 
-from bloonsim.decision.vulnfinder import (DEFAULT_START_OFFSETS, VulnBudget, find_vulnerabilities, parse_offsets,
-                                          shift_plan)
+from bloonsim.fork.vulnfinder import (DEFAULT_START_OFFSETS, VulnBudget, find_vulnerabilities, parse_offsets,
+                                      shift_plan)
 
-from tests.decision import test_vulnfinder as tv
+from tests.fork import test_vulnfinder as tv
 
 pytestmark = pytest.mark.needs_game_data
 
@@ -86,7 +86,7 @@ def test_broken_plan_gets_no_offset_fork(gd):
 def _held_everywhere(gd):
     """16 x Pink boosted against the round-10 base board: held at offsets 0 / 6 / 18 / 36 with no reaction."""
     from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
-    from bloonsim.decision.vulnfinder import opponent_plans
+    from bloonsim.fork.vulnfinder import opponent_plans
 
     ms = tv.board(gd, "base")
     pol = ReactionPolicy(gd, ME, ReactionConfig())
@@ -112,7 +112,7 @@ def test_unjudged_offsets_make_the_report_unresolved(gd):
 def test_offset_forks_wait_for_later_plans_offset_zero(gd):
     """Phase 1 gives every plan its offset-0 fork before the offsets of earlier plans spend the budget (phase 1b)."""
     from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
-    from bloonsim.decision.vulnfinder import opponent_plans
+    from bloonsim.fork.vulnfinder import opponent_plans
 
     ms = tv.board(gd, "base")
     pol = ReactionPolicy(gd, ME, ReactionConfig())
@@ -125,9 +125,9 @@ def test_offset_forks_wait_for_later_plans_offset_zero(gd):
 
 
 def test_offsets_deterministic_across_workers(gd):
-    from bloonsim.decision.forkpool import ForkPool, InProcessExecutor
+    from bloonsim.fork.pool import ForkPool, InProcessExecutor
     from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
-    from bloonsim.decision.vulnfinder import opponent_plans
+    from bloonsim.fork.vulnfinder import opponent_plans
 
     ms = tv.board(gd, "base")
     plans = opponent_plans(ms, ME, gd, cash=1500.0, income=500.0, max_plans=6)

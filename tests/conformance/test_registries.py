@@ -280,11 +280,11 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
                       # and fidelity never read the clock
                       "trace/propos.py",
                       # the decision layer only measures/reports latency; decisions depend on work budgets, not time
-                      "decision/arena.py", "decision/executor.py", "decision/latency.py", "decision/player.py",
+                      "decision/arena.py", "fork/inline.py", "decision/latency.py", "decision/player.py",
                       "decision/queries.py",  # QueryResult.wall_s: reporting only (budgets are forks / ticks)
                       # the finders and the fork executor report wall time per think (`wall_s`, pool stats); their
                       # budgets are forks and simulated ticks, and verdicts are identical on any worker count
-                      "decision/killfinder.py", "decision/vulnfinder.py", "decision/forkpool.py",
+                      "fork/killfinder.py", "fork/vulnfinder.py", "fork/pool.py",
                       # the planner reports evaluation and search wall time; its search is seeded
                       "decision/planner.py",
                       # [pro-lines-eval] `prolines evaluate` prints the batch progress wall time and the report's wall
@@ -297,7 +297,7 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
                       # depend on the clock
                       "match/pool.py",
                       # the batch forker (act-batch) reports forks/s and per-unit wall times; its records are the
-                      # finders' verdicts, equal inline and on the pool (tests/decision/test_batch_forks.py)
+                      # finders' verdicts, equal inline and on the pool (tests/fork/test_batch_forks.py)
                       "match/forks.py",
                       # reporting only: the econ think's and the targeting choice's wall_s / wall_ms, the position
                       # builders' build seconds (trace/position.py, trace/positions.py); no result reads them

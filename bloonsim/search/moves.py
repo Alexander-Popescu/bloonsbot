@@ -573,7 +573,7 @@ def new_tower_chains(state: Any, me: int, gd: Any, *, cap: float, loadout: Itera
     id."""
     from bloonsim.decision.reactions import placement_candidates
     from bloonsim.decision.search import DefenceCandidate
-    from bloonsim.decision.vulnfinder import _probe_cycle
+    from bloonsim.fork.vulnfinder import _probe_cycle
 
     pm = float(gd.rules.price_modifier)
     ex = set(exclude)
@@ -667,7 +667,7 @@ def tier_units(env: Env) -> list[Unit]:
 
 def new_units(env: Env) -> list[Unit]:
     """0-0 placements and the deepest affordable tier <= 4 per path, at the best spot and at the pro spot."""
-    from bloonsim.decision.vulnfinder import _probe_cycle
+    from bloonsim.fork.vulnfinder import _probe_cycle
     from bloonsim.match.actions import PlaceTower
 
     gd = env.gd
@@ -721,7 +721,7 @@ def new_units(env: Env) -> list[Unit]:
 def _bind(env: Env, pre: Sequence[Any], u: Unit, grant: float) -> tuple[Any, ...] | None:
     """A new tower's chain behind ``pre`` (the compound's sales and other purchases at the same tick): placed,
     tiered by the probe's id (``vulnfinder._probe_cycle``)."""
-    from bloonsim.decision.vulnfinder import _probe_cycle
+    from bloonsim.fork.vulnfinder import _probe_cycle
 
     place = u.actions[0]
     return _probe_cycle(env.state, env.me, env.gd, tuple(pre) + (place,), str(u.placed), int(u.path), int(u.top),

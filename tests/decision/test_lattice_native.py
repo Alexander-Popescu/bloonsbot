@@ -113,7 +113,7 @@ def _compare(build, n: int = 256, what: object = "", fractions: tuple | None = N
 
 def _boards(gd):
     import test_killfinder as tk
-    import test_vulnfinder as tv
+    from tests.fork import test_vulnfinder as tv
 
     from bloonsim.match.snapshot import clone_state
 

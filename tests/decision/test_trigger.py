@@ -87,7 +87,7 @@ def cheap_plan(gd, ms, *, count: int = 6, bloonset: str = "PinkSpaced1", spacing
 
 
 def b3_board(gd, kind):
-    import test_vulnfinder as tv
+    from tests.fork import test_vulnfinder as tv
 
     return tv.board(gd, kind)
 
@@ -163,7 +163,7 @@ def test_plan_classes(gd):
 def test_finder_records_the_trigger(gd):
     """find_vulnerabilities gives each fork its plan's class trigger and the live arming the classes of the plans it
     judged with a reaction set: a plan held without reactions adds nothing; an eco class is left out."""
-    from bloonsim.decision.vulnfinder import VulnBudget, VulnForker, find_vulnerabilities
+    from bloonsim.fork.vulnfinder import VulnBudget, VulnForker, find_vulnerabilities
 
     ms = cheap_board(gd)
     plan = cheap_plan(gd, ms)  # breaks without a reaction: judged with reaction sets

@@ -56,8 +56,8 @@ def _towers(read_state, me, typ):
 def test_run_plan_places_our_tower_and_reads_both_sides(gd, park):
     """(i) one PlaceTower at t + 48: the fork's end board has it, both SideReads populated, no error; the same job
     through a 2-worker pool gives an equal record (determinism)."""
-    from bloonsim.decision.forkpool import ForkPool
-    from bloonsim.decision.vulnfinder import VulnForker
+    from bloonsim.fork.pool import ForkPool
+    from bloonsim.fork.vulnfinder import VulnForker
 
     me, t = 0, int(park.tick)
     tack = _new_tower_action(park, gd, me)

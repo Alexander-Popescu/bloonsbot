@@ -452,7 +452,7 @@ def _evaluate(cp: Checkpoint, belief: "OpponentBelief", plan: BotPlan, state: "M
     from bloonsim.analysis.coverage import rush_job
     from bloonsim.analysis.sends import Rush
     from bloonsim.analysis._core import SendOrder
-    from bloonsim.decision.executor import InlineExecutor, Rollout
+    from bloonsim.fork.inline import InlineExecutor, Rollout
     from bloonsim.match.snapshot import clone_state
 
     if not cp.rushes and judge is None:

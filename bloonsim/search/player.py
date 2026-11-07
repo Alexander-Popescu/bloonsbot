@@ -216,7 +216,7 @@ class RootPlayer:
 
             self.gd = load_game_data()
         if self.pool is None and self.workers > 0:
-            from bloonsim.decision.forkpool import executor_for
+            from bloonsim.fork.pool import executor_for
 
             self.pool = executor_for(self.workers, self.gd)
         self.types, _calib, _priors = self._tables()
@@ -597,7 +597,7 @@ def make_root_player(gd: Any, index: int, info: Any, *, workers: int = 8, clock:
     from bloonsim.live.loop import DeadlineForks, LivePlayer
 
     if pool is None:
-        from bloonsim.decision.forkpool import executor_for
+        from bloonsim.fork.pool import executor_for
 
         pool = executor_for(int(workers), gd)
     forks = DeadlineForks(pool, clock or time.monotonic)

@@ -1,7 +1,7 @@
 """The fork drivers of the search (docs/SPEC.md §2.9): ``KillFinder`` / ``VulnForker`` wrapped, not duplicated.
 
 The drivers (``KillFinder.run / _drive / session / fork``, ``VulnForker.run_vuln / run_plan / run_econ``) stay in
-``decision/killfinder.py`` / ``decision/vulnfinder.py`` (their searches are deleted, W10); the search imports them only
+``fork/killfinder.py`` / ``fork/vulnfinder.py`` (their searches are deleted, W10); the search imports them only
 through this module. Here: the record of one ``"plan"`` fork (:class:`PlanOutcome`, read by ``VulnForker.run_plan``
 with :func:`read_side`), the forker factory (one forker per side, the real lives put back on the attacker, his
 loadout on his defender model), a RushPlan shifted in time (a P1 fork started at a schedule checkpoint), and the
@@ -13,9 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any, Sequence
 
-from bloonsim.decision.forkpool import ForkPoolError  # noqa: F401  (re-exported)
-from bloonsim.decision.killfinder import KillFinder  # noqa: F401  (re-exported)
-from bloonsim.decision.vulnfinder import VulnForker
+from bloonsim.fork.pool import ForkPoolError  # noqa: F401  (re-exported)
+from bloonsim.fork.killfinder import KillFinder  # noqa: F401  (re-exported)
+from bloonsim.fork.vulnfinder import VulnForker
 from bloonsim.search.value import SideRead, features_at
 
 

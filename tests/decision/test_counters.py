@@ -134,9 +134,9 @@ def _fix_rows(recs, plan_keys):
 
 @pytest.mark.needs_game_data
 def test_fix_spec_records_equal_fix_with_reactions_inline_and_on_three_workers(gd, positions):
-    from bloonsim.decision.forkpool import ForkPool, InProcessExecutor
+    from bloonsim.fork.pool import ForkPool, InProcessExecutor
     from bloonsim.decision.positions import position_id
-    from bloonsim.decision.vulnfinder import RushVuln, VulnReport, fix_with_reactions
+    from bloonsim.fork.vulnfinder import RushVuln, VulnReport, fix_with_reactions
     from bloonsim.match.forks import FixSpec, iter_forks, run_forks
 
     spec = FixSpec(levels=(LEVEL,), max_plans=6, candidates=3)
@@ -304,8 +304,8 @@ def _planted_table(gd, path):
     """The planted table: player 1's B3 base family at round 10 with SEED_FIX for every plan family of the
     opponent lattice at four cash levels (the threat thinks' plan families), player 0's family with DEFENDER_FIX,
     and the empty board ('F0', the spend boards) at calendar round 20 with RESERVE_FIX."""
-    import test_vulnfinder as tv
-    from bloonsim.decision.vulnfinder import opponent_plans
+    from tests.fork import test_vulnfinder as tv
+    from bloonsim.fork.vulnfinder import opponent_plans
 
     ms = tv.board(gd, "base")
     f1 = C.board_family(C.towers_of_state(ms, 1), gd)

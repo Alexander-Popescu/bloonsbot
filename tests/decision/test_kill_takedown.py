@@ -42,7 +42,7 @@ def test_plan_from_dict_rebuilds_the_logged_plan() -> None:
 def test_takedown_sets_need_the_tower() -> None:
     from types import SimpleNamespace
 
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
 
     kf = KillFinder.__new__(KillFinder)
     kf.gd = SimpleNamespace(towers={"MonkeyBuccaneer": 1, "MonkeyApprentice": 1})
@@ -55,7 +55,7 @@ def test_takedown_sets_need_the_tower() -> None:
 
 @pytest.mark.skipif(not TRACE.is_file(), reason="live session e10_match14_ceramic absent (git-ignored)")
 def test_takedown_holds_t24072_bfb() -> None:
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
     from bloonsim.trace.position import position_at
 
     pos = position_at(TRACE, GATE)

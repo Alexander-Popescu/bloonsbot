@@ -1,4 +1,4 @@
-"""The shared fork executor (decision/forkpool.py): the kill finder's and the vulnerability finder's forks in-process
+"""The shared fork executor (fork/pool.py): the kill finder's and the vulnerability finder's forks in-process
 or on spawn workers, with identical results, hard failures, escalation and the shared cycle budget.
 
 Board: meta vs meta on Park at round 13 (attacker player 0, defender player 1), built once on the C++ engine.
@@ -36,7 +36,7 @@ def board(gd, rnd: int = 13):
 
 @pytest.fixture(scope="module")
 def pools(gd):
-    from bloonsim.decision.forkpool import ForkPool
+    from bloonsim.fork.pool import ForkPool
 
     ps = {1: ForkPool(gd, 1), 3: ForkPool(gd, 3)}
     yield ps
@@ -70,9 +70,9 @@ def _strip(d):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_pool_records_equal_in_process_on_a_fixed_job_set(gd, pools):
-    from bloonsim.decision.forkpool import InProcessExecutor
-    from bloonsim.decision.killfinder import KillFinder
-    from bloonsim.decision.vulnfinder import VulnForker
+    from bloonsim.fork.pool import InProcessExecutor
+    from bloonsim.fork.killfinder import KillFinder
+    from bloonsim.fork.vulnfinder import VulnForker
 
     ms = board(gd)
     _, plans = _plans(gd, ms, 6)
@@ -102,8 +102,8 @@ def test_pool_records_equal_in_process_on_a_fixed_job_set(gd, pools):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_python_tick_in_a_fork_fails_hard(gd, pools):
-    from bloonsim.decision.forkpool import ForkPoolError, InProcessExecutor
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.pool import ForkPoolError, InProcessExecutor
+    from bloonsim.fork.killfinder import KillFinder
     from bloonsim.match.actions import SetLives
 
     ms = board(gd)
@@ -123,7 +123,7 @@ def test_python_tick_in_a_fork_fails_hard(gd, pools):
 
 def test_stale_extension_refused_before_any_worker(gd, monkeypatch):
     from bloonsim import fast
-    from bloonsim.decision.forkpool import ForkPool, ForkPoolError
+    from bloonsim.fork.pool import ForkPool, ForkPoolError
 
     monkeypatch.setattr(fast, "extension_problem", lambda: fast.FallbackReason("extension", "stale build (test)"))
     with pytest.raises(ForkPoolError) as ei:
@@ -132,8 +132,8 @@ def test_stale_extension_refused_before_any_worker(gd, monkeypatch):
 
 
 def test_worker_crash_is_a_hard_failure(gd):
-    from bloonsim.decision.forkpool import ForkPool, ForkPoolError
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.pool import ForkPool, ForkPoolError
+    from bloonsim.fork.killfinder import KillFinder
 
     ms = board(gd)
     _, plans = _plans(gd, ms, 2)
@@ -153,9 +153,9 @@ def test_worker_crash_is_a_hard_failure(gd):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_unresolved_fork_escalates_once_within_budget(gd, pools):
-    from bloonsim.decision.forkpool import InProcessExecutor
-    from bloonsim.decision.killfinder import KillFinder
-    from bloonsim.decision.vulnfinder import VulnForker
+    from bloonsim.fork.pool import InProcessExecutor
+    from bloonsim.fork.killfinder import KillFinder
+    from bloonsim.fork.vulnfinder import VulnForker
 
     ms = board(gd)
     _, plans = _plans(gd, ms, 8, cash=600.0)
@@ -199,7 +199,7 @@ def test_unresolved_fork_escalates_once_within_budget(gd, pools):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_cycle_budget_and_priority_rule():
-    from bloonsim.decision.forkpool import CycleBudget, think_order
+    from bloonsim.fork.pool import CycleBudget, think_order
 
     c = CycleBudget(max_forks=30, max_ticks=50000)
     assert c.grant(24, 60000) == (24, 50000)
@@ -228,7 +228,7 @@ def test_16_workers_measurement(gd):
     import importlib.util
     import os
 
-    from bloonsim.decision.forkpool import ForkPool, InProcessExecutor
+    from bloonsim.fork.pool import ForkPool, InProcessExecutor
 
     spec = importlib.util.spec_from_file_location("bench_forkpool", os.path.join("tools", "bench_forkpool.py"))
     bench = importlib.util.module_from_spec(spec)

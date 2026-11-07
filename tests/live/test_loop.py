@@ -159,7 +159,7 @@ def test_latency_log_fields(fast_run):
 def test_send_preempts_a_running_periodic_think(gd, export):
     """Real time: a periodic think that would run until its (long) deadline is cancelled by the frame that shows a
     new opponent send; the next decision is the event's and sees the wave."""
-    from bloonsim.decision.forkpool import InProcessExecutor
+    from bloonsim.fork.pool import InProcessExecutor
     from bloonsim.live.loop import DeadlineForks, DryRunActuator, LiveLoop
 
     class SlowThinker:
@@ -205,7 +205,7 @@ class _SecondPerFork:
     """An in-process executor whose every fork takes one second on a fake clock."""
 
     def __init__(self, clock: _FakeClock) -> None:
-        from bloonsim.decision.forkpool import InProcessExecutor
+        from bloonsim.fork.pool import InProcessExecutor
 
         self.inner = InProcessExecutor()
         self.clock = clock

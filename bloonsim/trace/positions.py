@@ -390,7 +390,7 @@ def _band(rnd: int) -> str:
 def _frozen_fork(ms: "MatchState", gd: "GameData", defender: int, plan: Any, end_tick: int) -> dict[str, Any]:
     """The native fork of ``plan`` (None: no rush) against the frozen defender from ``ms`` to ``end_tick``:
     {"leak", "verdict", "end", "error"}."""
-    from bloonsim.decision.killfinder import KillFinder
+    from bloonsim.fork.killfinder import KillFinder
     from bloonsim.trace.propos import fork_base
 
     try:

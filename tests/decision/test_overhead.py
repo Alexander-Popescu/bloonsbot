@@ -42,7 +42,7 @@ def _plan_fields(p):
 
 
 def _board(gd, kind="base"):
-    import test_vulnfinder as tv
+    from tests.fork import test_vulnfinder as tv
 
     return tv.board(gd, kind)
 

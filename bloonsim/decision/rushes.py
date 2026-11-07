@@ -1575,8 +1575,8 @@ def warm_caches(state: "MatchState", gd: "GameData") -> None:
     payout-timer trajectories, the bloon-tree / crossing-time tables of the horizon, and the decision modules
     themselves (imports). Exact caches only, so warming never changes an answer; it moves the first think's cold
     start (lattice enumeration, catalogue quotes, imports) out of the first decision."""
-    import bloonsim.decision.killfinder  # noqa: F401  (imports of the first think)
-    import bloonsim.decision.vulnfinder  # noqa: F401
+    import bloonsim.fork.killfinder  # noqa: F401  (imports of the first think)
+    import bloonsim.fork.vulnfinder  # noqa: F401
     import bloonsim.search.root  # noqa: F401
     from bloonsim.analysis.coverage import rush_tail_s
 

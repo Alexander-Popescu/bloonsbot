@@ -100,7 +100,7 @@ def test_rush_classes(gd):
 
 
 def _board(gd, boost_left=3, rhs_left=None):
-    import test_vulnfinder as tv
+    from tests.fork import test_vulnfinder as tv
     from bloonsim.match.snapshot import clone_state
 
     ms = clone_state(tv.board(gd, "base"), drop_events=True)
@@ -113,7 +113,7 @@ def _board(gd, boost_left=3, rhs_left=None):
 
 
 def test_catalogue_reserve_and_scarcity_order(gd):
-    from bloonsim.decision.vulnfinder import reaction_sets
+    from bloonsim.fork.vulnfinder import reaction_sets
 
     ms = _board(gd, boost_left=3, rhs_left=2)
     assert int(ms.round.current) < 17
@@ -140,8 +140,8 @@ def test_reserved_power_only_against_lethal_plan(gd):
     """16 x PinkGroup1 boosted breaks the round-10 board unless Tower Boost goes out (B3). With two Tower Boost
     uses left before round 17 the use is reserved: not armed for a plan merely over the tolerance, armed when the
     plan kills us (here: one life left)."""
-    import test_vulnfinder as tv
-    from bloonsim.decision.vulnfinder import VulnBudget, find_vulnerabilities
+    from tests.fork import test_vulnfinder as tv
+    from bloonsim.fork.vulnfinder import VulnBudget, find_vulnerabilities
 
     ms = _board(gd, boost_left=2, rhs_left=0)
     plan, _ = tv.plan_named(gd, ms, 1500.0, "16xPinkGroup1|allout|boost:first")
