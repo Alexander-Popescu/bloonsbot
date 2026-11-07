@@ -72,27 +72,38 @@ def _short_match(gd, p0, p1, max_round, bind=True):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# B4a: nothing under bloonsim/decision/ reads the match outside the Observation (static audit + runtime guard)
+# B4a: no decision module reads the match outside the Observation (static audit + runtime guard)
 # ---------------------------------------------------------------------------------------------------------------
+
+# The decision code the audit scans (the former ``bloonsim/decision/`` package, dissolved 2026-11-07): the belief and
+# its privileged gateways, the opponent cash model, the instant reaction policy, the forkers, the search, the lab.
+_AUDITED = ("opponent/interval_belief.py", "opponent/cash_model.py", "opponent/instant.py",
+            "fork/vulnfinder.py", "fork/killfinder.py", "search/*.py", "lab/*.py")
+
 
 def _decision_sources():
     import pathlib
 
-    import bloonsim.decision as pkg
+    import bloonsim as pkg
 
     root = pathlib.Path(pkg.__file__).parent
-    return sorted(root.glob("*.py"))
+    return sorted({p for pat in _AUDITED for p in root.glob(pat)})
 
 
 def test_b4a_static_audit():
     """No ``x._match.<attr>`` anywhere, no ``.events.since`` (the match's EventLog API: decisions read
-    ``Observation.events``), and ``match.state`` only inside the privileged gateways of :mod:`.belief`."""
+    ``Observation.events``), and ``match.state`` only inside the privileged gateways of
+    :mod:`bloonsim.opponent.interval_belief`. Not vacuous: the scope holds the belief and the gateways' own reads are
+    seen."""
     import ast
 
     from bloonsim.opponent.interval_belief import PRIVILEGED_READERS
 
-    bad = []
-    for path in _decision_sources():
+    sources = _decision_sources()
+    names = {f"{p.parent.name}/{p.name}" for p in sources}
+    assert {"opponent/interval_belief.py", "fork/vulnfinder.py", "search/player.py"} <= names, names
+    bad, gateway_reads = [], 0
+    for path in sources:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         func_of: dict[int, str] = {}
         for fn in ast.walk(tree):
@@ -108,15 +119,19 @@ def test_b4a_static_audit():
                 bad.append(f"{where}: ._match.{n.attr}")
             if n.attr == "since" and isinstance(v, ast.Attribute) and v.attr == "events":
                 bad.append(f"{where}: .events.since")
-            if n.attr == "state" and isinstance(v, ast.Name) and v.id in ("match", "_match") and \
-                    func_of.get(id(n)) not in PRIVILEGED_READERS:
-                bad.append(f"{where}: {v.id}.state outside {PRIVILEGED_READERS}")
+            if n.attr == "state" and isinstance(v, ast.Name) and v.id in ("match", "_match"):
+                if func_of.get(id(n)) in PRIVILEGED_READERS:
+                    gateway_reads += 1
+                else:
+                    bad.append(f"{where}: {v.id}.state outside {PRIVILEGED_READERS}")
     assert not bad, bad
+    assert gateway_reads >= len(PRIVILEGED_READERS), gateway_reads  # the gateways were scanned
 
 
 class _GuardedMatch:
-    """The bound match of a headless game: any attribute read from a frame under ``bloonsim/decision/`` other than
-    the privileged gateways (``belief.PRIVILEGED_READERS``) is recorded (the player swallows exceptions in its search,
+    """The bound match of a headless game: any attribute read from a frame under a decision package (search,
+    opponent, loadout, fork, economy, rush, behaviour, lab) other than the privileged gateways
+    (``interval_belief.PRIVILEGED_READERS``) is recorded (the player swallows exceptions in its search,
     so the guard records instead of only raising)."""
 
     def __init__(self, match):
@@ -134,10 +149,12 @@ class _GuardedMatch:
 
         f = sys._getframe(1)
         code = f.f_code
-        dirs = [os.sep + os.path.join("bloonsim", d) + os.sep for d in ("decision", "search", "opponent", "loadout")]
+        dirs = [os.sep + os.path.join("bloonsim", d) + os.sep
+                for d in ("search", "opponent", "loadout", "fork", "economy", "rush", "behaviour", "lab")]
         if any(d in code.co_filename for d in dirs):
             # the gateways: the belief's privileged readers, the root player's fork base (search/player.py)
-            if (code.co_name in PRIVILEGED_READERS and code.co_filename.endswith("belief.py")) or \
+            if (code.co_name in PRIVILEGED_READERS and
+                    code.co_filename.endswith(os.path.join("opponent", "interval_belief.py"))) or \
                     (code.co_name == "_fork_state" and code.co_filename.endswith(os.path.join("search", "player.py"))):
                 object.__setattr__(self, "reads", object.__getattribute__(self, "reads") + 1)
             else:
@@ -150,7 +167,7 @@ class _GuardedMatch:
 @pytest.mark.needs_game_data
 def test_b4a_headless_match_reads_only_observations(gd):
     """A headless match ([W10] the root player, against the meta strategy) with a guarded match handle: nothing under
-    ``bloonsim/decision``, ``bloonsim/search`` or ``bloonsim/opponent`` reads the match but the root player's fork
+    a decision package (``bloonsim/search``, ``opponent``, ``fork``, ...) reads the match but the root player's fork
     base (``RootPlayer._fork_state``); the root decided, without an error, from Observations."""
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players

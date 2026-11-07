@@ -22,26 +22,23 @@ needs the owner's go every time. Retired tools are under `archive/` (see `archiv
 | `conformance_report.py` | Per tower x purchase sequence: unimplemented task types and UNKNOWN fallbacks the simulator reaches | `run conformance_report.py [--dynamic] [--towers A,B]` |
 | `d9_positions.py` | Human positions test set from recorded traces, labelled by the batch forker, with an agreement report | `run d9_positions.py run [--traces ...]` |
 | `decode_mask.py` | Decodes the game's map `.mask` files and reproduces the tower-placement mask test (stdlib only) | `python3 -I tools/decode_mask.py export\|info <map> <side>\|check <map> <side> <tower> <x> <y>` |
-| `diagnose_game.py` | Oracle timeline of one evaluation game: both players' thoughts and actions at every decision, privileged reads outside `decision/` | `run diagnose_game.py --index I --seed S ...` |
 | `diff_engines.py` | Python reference vs C++ full-tick engine on the same inputs; prints the first divergent tick / entity / field | `run diff_engines.py --zoo NAME [--ticks N] [--strict]` |
 | `diff_streams.py` | Bot-shaped action streams recorded on Python, replayed on C++; digests must match on every sampled tick | `run diff_streams.py --preset fast\|slow` |
 | `enact_bench.py` | **[game]** Enactment bench: one scripted action per kind on the real client, each verified by memory; offline `tx\|replay\|belief` modes delegate to `transaction_bench.py` | `python3 -I tools/venv_run.py <worktree> -m tools.enact_bench --armed --session-dir DIR` |
-| `evaluate.py` | Headless adversarial evaluation: bot vs an opponent kind, stratified, Elo with 95 % CI, SPRT stop (coordinator only) | `run evaluate.py [--bot search] [--opponent br] [--workers 8] [--maps ...]` |
 | `extract_assets.py` | Extracts the game's art into PNGs plus a manifest (`docs/simulator/assets.md`) | `run extract_assets.py [extract\|debug <maps>\|jpng <in> <out>]` |
 | `extract_jet.py` | Decrypts the ZipCrypto `data.jet` archive with the runtime password into a directory | `python3 -I tools/extract_jet.py <data.jet> <password> <outdir> [prefix ...]` |
 | `farm_timing_stats.py` | Pro farm timing per round (farms, tier sums, purchase timing) behind `economy/farm_curve.json` | `run farm_timing_stats.py [--dataset DIR] [--out FILE]` |
-| `kill_truth.py` | Re-forks a logged kill order on the real position, frozen and with the defender's recorded inputs, vs the real outcome | `run kill_truth.py SESSION_DIR [--trace T] [--plan KEY] [--out R.json]` |
 | `live_rush_rows.py` | Rush rows of the live arena sessions in the `opponent.fit.rush_rows` shape -> `opponent/live_rush_rows.json` | `run live_rush_rows.py [--sessions DIR ...] [--out PATH] \| --replay` |
 | `live_session_report.py` | Timing report of live sessions (account-safety timing, what to log for a flag) | `run live_session_report.py <summary.json\|log dir> [--md out.md]` |
 | `match_reading.py` | Reads one real match: the loss replayed in the sim and classified perception / actuation / verdict / strategy | `run match_reading.py --session DIR [--trace F] [--md out.md]` |
 | `pro_holdout.py` | Held-out validation of the pro defaults (checks 1 and 3 of `docs/data/PRO_DATA_TO_DEFAULTS.md` §6) | `run pro_holdout.py [--dataset DIR] [--pro-rooms W]` |
 | `pro_positions.py` | Pro positions yardstick over real pro matches (`bloonsim.trace.propos`) | `run pro_positions.py build\|... [--dataset DIR]` |
 | `proof.py` | The W9 proof reports over positions_v6 (calibration, win curve, ...; markdown + json under `<dataset>/reports/`) | `run proof.py <report> [--workers 8] [--limit N]` |
+| `prune_gate.py` | The prune's behaviour gate: re-decides the recorded live sessions' search ticks at a fixed fork budget; `compare` diffs two labels (exit 1 on any difference) | `run prune_gate.py run --label L` / `run prune_gate.py compare A B` |
 | `record_frames.py` | **[game]** Records the game window to disk with timestamps; read-only, sends no input | `run record_frames.py ...` |
 | `replay_session.py` | Re-decides a live session's positions with the current root and diffs against the recorded choice (the pruning behaviour gate) | `run replay_session.py <session dir> <tick> [...] [--forks N] [--out X.jsonl]` |
 | `sweep_towers.py` | All-tower exactness sweep of `_cfull` vs the Python reference (compile verdict, diff per upgrade sequence) | `run sweep_towers.py ...` |
-| `take_lobby_shots.py` | **[game]** Opens the game, walks to the lobby / HUD screens, screenshots each, quits | `run take_lobby_shots.py [--arena] [--guided] [--no-launch] [--list]` |
-| `timing_tables.py` | Pro timing tables for the human-timing layer -> `decision/human_timing.json` | `run timing_tables.py [--dataset DIR] [--out FILE]` |
+| `timing_tables.py` | Pro timing tables for the human-timing layer -> `rush/human_timing.json` | `run timing_tables.py [--dataset DIR] [--out FILE]` |
 | `transaction_bench.py` | Offline W2 / W8 benches over recorded live sessions: recorded enactor, the Runner's scheduler, belief vs trace | `run transaction_bench.py acts\|replay\|belief [--sessions ...]` |
 
 ## tools/bench/ (imported by `bench_sim.py`)
