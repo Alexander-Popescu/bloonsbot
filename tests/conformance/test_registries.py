@@ -310,7 +310,13 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
                       # are current by design (PLAN 2026-11-07 §2.1) and replays re-run the labs from snapshots
                       "lab/scheduler.py",
                       # [T6] the DefenceLab records its measured refresh wall for the docstring / stats only
-                      "lab/defence.py"}
+                      "lab/defence.py",
+                      # [T9] the lab runner paces the headless lab budget (--lab-budget-s) and the tables player
+                      # records decide / refresh walls in tables/1; the rows decided on are pure functions of the
+                      # base state and jobs, the budget only bounds how many are current
+                      "decision_core/runner.py", "decision_core/player.py",
+                      # [T9] OffenceLab.refresh reports base / enumerate / submit timings in its return value
+                      "lab/offence.py"}
 # the screen I/O layer (bloonsim/screen) is outside the simulation: it times captures and input on the wall clock
 # and seeds numpy RNGs for synthetic test noise; nothing in the simulator imports it
 # the evaluation harness (bloonsim/eval) is outside the simulation too: it stamps reports with the date and commit,
