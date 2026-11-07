@@ -173,7 +173,7 @@ def test_income_reaction_never_upgrades_into_a_refused_tier(gd, monkeypatch):
 
 @pytest.fixture(scope="module")
 def positions(gd):
-    from bloonsim.decision.positions import record_streams, replay_positions, sample_positions
+    from bloonsim.trace.position_records import record_streams, replay_positions, sample_positions
     from bloonsim.match.pool import meta_jobs
 
     streams = record_streams(meta_jobs(2, maps=("park",), max_round=14, seed=1), workers=0, gd=gd)

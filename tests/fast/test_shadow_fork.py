@@ -44,7 +44,7 @@ def gd() -> Any:
 @pytest.fixture(scope="module")
 def meta(gd: Any) -> list[Any]:
     """12 replayed meta-vs-meta positions on Park: 2 matches x rounds 13 / 22 / 26 x 2 ticks."""
-    from bloonsim.decision.positions import record_streams, replay_positions, sample_positions
+    from bloonsim.trace.position_records import record_streams, replay_positions, sample_positions
     from bloonsim.match.pool import meta_jobs
 
     streams = record_streams(meta_jobs(2, maps=("park",), max_round=27, seed=1), workers=0, gd=gd)

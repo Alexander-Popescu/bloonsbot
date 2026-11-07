@@ -75,7 +75,7 @@ def test_keys_hand_computed():
 
 @pytest.fixture(scope="module")
 def streams(gd):
-    from bloonsim.decision.positions import record_streams
+    from bloonsim.trace.position_records import record_streams
     from bloonsim.match.pool import meta_jobs
 
     return record_streams(meta_jobs(2, maps=("park",), max_round=BUCKET + 1, seed=1), workers=0, gd=gd)
@@ -83,7 +83,7 @@ def streams(gd):
 
 @pytest.fixture(scope="module")
 def positions(gd, streams):
-    from bloonsim.decision.positions import replay_positions, sample_positions
+    from bloonsim.trace.position_records import replay_positions, sample_positions
 
     pos = sample_positions(streams, buckets=(BUCKET,), per_bucket=1, sides=(ME,), seed=1, workers=0, gd=gd)
     pairs = list(replay_positions(pos, streams, workers=0, gd=gd))
@@ -135,7 +135,7 @@ def _fix_rows(recs, plan_keys):
 @pytest.mark.needs_game_data
 def test_fix_spec_records_equal_fix_with_reactions_inline_and_on_three_workers(gd, positions):
     from bloonsim.fork.pool import ForkPool, InProcessExecutor
-    from bloonsim.decision.positions import position_id
+    from bloonsim.trace.position_records import position_id
     from bloonsim.fork.vulnfinder import RushVuln, VulnReport, fix_with_reactions
     from bloonsim.match.forks import FixSpec, iter_forks, run_forks
 

@@ -10,7 +10,7 @@ Battle or Defense); ``--all-rooms`` takes every human record that is not Card Ba
 the duplicate twins (``dataset_tables.duplicates``); ``--rooms WORD`` the records whose room text holds WORD.
 
 **Positions** (:func:`find_positions`), each at an engine tick ``S`` (the state after every tick before ``S``: an
-action stamped at ``S`` is the decision taken there, ``decision.positions.replay_to_tick``'s rule):
+action stamped at ``S`` is the decision taken there, ``trace.position_records.replay_to_tick``'s rule):
 
 * ``rush``: every D5 rush event (``dataset_tables.rush_events``) on either side; ``S`` = the first send's stamp; the
   human action is the rush (its sends, cost, Bloon Boost) and the outcome its D5 window (``humanpos.find_events``);

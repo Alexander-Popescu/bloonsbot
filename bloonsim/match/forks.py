@@ -6,7 +6,7 @@ same verdict semantics as play, at pool scale.
     stats = run_forks(positions, [KillSpec(), VulnSpec()], workers=16, batch=48, streams=streams, out="forks.jsonl.gz")
 
 Every position (:class:`~bloonsim.live.declog.PositionRecord` + its state, replayed from its stream by
-:mod:`bloonsim.decision.positions`) becomes one *unit* per (spec, cash level); a unit builds the finder's forker and
+:mod:`bloonsim.trace.position_records`) becomes one *unit* per (spec, cash level); a unit builds the finder's forker and
 the fork jobs exactly as the in-match finder does, runs them in phases on the executor as :class:`~.forkpool.ForkBatch`
 messages of up to ``batch`` jobs, and writes one ``declog.ForkRecord`` per fork (``ids.role = "batch"``,
 ``answer.source = "batch"``, ``KILL_MAP`` / ``VULN_MAP`` complete). The one code path rule holds: a fork is
@@ -231,7 +231,7 @@ class _Unit:
 
     @property
     def query_id(self) -> str:
-        from bloonsim.decision.positions import position_id
+        from bloonsim.trace.position_records import position_id
 
         return f"batch:{self.kind}:{self.level_key}@{position_id(self.pos)}"
 
@@ -244,7 +244,7 @@ class _Unit:
             it.wall_ms = None if w is None else round(float(w) * 1000.0, 3)
 
     def _ids(self, fork_id: int) -> dict[str, Any]:
-        from bloonsim.decision.positions import position_id
+        from bloonsim.trace.position_records import position_id
 
         return {"fork_id": fork_id, "query_id": self.query_id, "decision_id": None,
                 "position_id": position_id(self.pos), "role": "batch",
@@ -923,7 +923,7 @@ def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers
     """Label ``positions`` with ``specs`` on ``workers`` fork workers (0 = in-process) in batches of ``batch`` jobs,
     writing ``ForkRecord`` JSONL to ``out`` (``.gz`` compressed) or to ``sink`` (a ``declog`` sink; e.g.
     ``MemorySink``). The states come from ``states`` (``(position, MatchState)`` pairs, e.g. planted boards) or are
-    replayed from ``streams`` (:func:`bloonsim.decision.positions.replay_positions`, on ``replay_workers`` processes,
+    replayed from ``streams`` (:func:`bloonsim.trace.position_records.replay_positions`, on ``replay_workers`` processes,
     default = ``workers``). ``executor``: a ready executor (else a ``ForkPool`` / ``InProcessExecutor`` is made and
     closed here). The file starts with a ``header`` (versions, specs, counts) and ends with a ``summary`` (the
     :class:`BatchStats`). ``behaviour``: the ``Behaviour`` (None = the default file; a name / path; the object) whose
@@ -933,7 +933,7 @@ def run_forks(positions: Sequence[PositionRecord], specs: Sequence[Any], workers
     reason and shadowed ticks)."""
     from bloonsim.analysis._core import get_gd
     from bloonsim.fork.pool import ForkPool, InProcessExecutor
-    from bloonsim.decision.positions import replay_positions
+    from bloonsim.trace.position_records import replay_positions
 
     gd = get_gd(gd)
     specs = list(specs)
@@ -1066,7 +1066,7 @@ def resume_positions(positions: Sequence[PositionRecord], out: str | Path) -> tu
                                                                                       dict[str, Any] | None]:
     """The label tools' ``--resume``: with an existing ``out``, the positions not yet labelled in it, the append sink
     for :func:`run_forks` and what was kept (:func:`resume_fork_file`); else ``(positions, None, None)``."""
-    from bloonsim.decision.positions import position_id
+    from bloonsim.trace.position_records import position_id
 
     if not Path(out).exists():
         return list(positions), None, None

@@ -1,4 +1,4 @@
-"""The batch forker (bloonsim/match/forks.py), the position sampler (bloonsim/decision/positions.py) and the
+"""The batch forker (bloonsim/match/forks.py), the position sampler (bloonsim/trace/position_records.py) and the
 forkpool's batched message.
 
 Positions: two meta-vs-meta Park matches recorded inline to round 14 (their action streams), one position each at
@@ -16,7 +16,7 @@ import pytest
 
 from bloonsim.live.declog import (KILL_MAP, VULN_MAP, ForkRecord, MemorySink, canonical_json, strip_volatile)
 from bloonsim.fork.pool import ForkPool, ForkPoolError, InProcessExecutor
-from bloonsim.decision.positions import (read_positions, record_streams, replay_positions, replay_to_tick,
+from bloonsim.trace.position_records import (read_positions, record_streams, replay_positions, replay_to_tick,
                                          sample_positions, write_positions)
 from bloonsim.match.forks import KillSpec, VulnSpec, run_forks
 
