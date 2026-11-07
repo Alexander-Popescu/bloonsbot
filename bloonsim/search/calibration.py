@@ -454,7 +454,11 @@ class Calibration:
             return 1.0 if float(fork_leak) >= float(L) - 1e-9 else 0.0
         c = self.cell(side, round, family)
         i = bin_of(fork_leak)
-        p = self._p_ge_table(c, i, L)
+        # 2026-11-07 (g1 interchange r7 t6931): monotone in the fork leak (a fork that loses more never reads a
+        # smaller P(real leak >= L)): the sparse high bins of the natural r6-10 cell read a fork where we die (leak
+        # 120) at 0.131 against 0.307 for a 4-life fork leak, and the lethal pick sold our main tower for a $600
+        # placement whose every fork died
+        p = max(self._p_ge_table(c, j, L) for j in range(i + 1))
         if self._identity_bin(side, family, c, i):
             # a bin no sample reached (own nor pooled): the identity at the fork leak itself (the table's row holds
             # the bin's lower edge, which reads a 140-life fork leak in the 81.. bin as 81), never below the row

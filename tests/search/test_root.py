@@ -226,6 +226,34 @@ def test_a_send_he_absorbs_forces_nothing_and_kills_nothing(gd):
     assert r["ev"] == pytest.approx(dollars_to_v(-800.0, 20, gd)) and r["ev"] < 0
 
 
+def test_p_real_ge_is_monotone_in_the_fork_leak():
+    """g1 interchange r7 t6931: a sparse high bin read a fork where we die (leak 120) at 0.131 against 0.307 for a
+    4-life leak; P(real leak >= L | fork leak) never falls as the fork leak grows."""
+    from bloonsim.search.calibration import FORK_BINS, L_GRID
+
+    row = [0.0, 0.1, 0.307, 0.2, 0.2, 0.2, 0.2, 0.131, 0.131]
+    cell = {"n": 100, "bins": list(FORK_BINS), "n_bin": [10] * len(FORK_BINS),
+            "p_ge": {str(L): list(row) for L in L_GRID},
+            "q10": list(FORK_BINS), "q50": list(FORK_BINS), "q90": list(FORK_BINS), "bias": 0.0}
+    cal = Calibration({"schema": "calibration/1", "cells": {}, "pooled": {"survive": cell, "survive|natural": cell,
+                                                                        "kill": cell}})
+    ps = [cal.p_real_ge("survive", 7, "natural", f, 96) for f in (0, 1, 4, 10, 50, 120)]
+    assert ps == sorted(ps) and ps[-1] >= 0.307
+
+
+def test_attack_best_says_why_the_best_attack_was_not_sent(gd):
+    """2026-11-07: the record's ``attack`` column (P3 never fired): the best attack's P(kill), EV and the reason."""
+    atk = _rush()
+
+    def fn(c, b):  # the rush drains nothing: no kill on any branch
+        return _side(), _side()
+
+    d = _decide(gd, [hold_candidate(), atk], fn)
+    row = d.record["attack"]
+    assert row["id"] == atk.id and row["p_kill"] == 0.0 and not row["p3_ok"]
+    assert row["why"] == "not every belief branch kills"
+
+
 def test_committed_rows_are_the_rows_due_now(gd):
     """arena_20261107T000608Z (owner: "hoarding money at the beginning"): a decision commits the rows due within the
     enact latency + COMMIT_TICKS (a kill: every row); a wait twin commits nothing, so the live Runner is never held

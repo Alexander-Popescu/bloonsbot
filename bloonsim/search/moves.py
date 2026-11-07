@@ -788,6 +788,10 @@ def compounds(env: Env, tier_u: Sequence[Unit], new_u: Sequence[Unit], *, orders
             options.append(d)
         rep = True  # the first funding set of this purchase set (the first pass of the pruning order)
         for S in options:
+            if any(not r.farm and float(r.value) > float(cost) + 1e-9 for r in S):
+                # 2026-11-07 (g1 interchange r7 t6931): never sell a defence tower worth more than the purchase it
+                # funds (the dearest-sale set sold the $1,720 main tower for a $600 Bloonchipper: defence traded down)
+                continue
             key = (tuple(sorted(r.tid for r in S)), tuple(u.label for u in P))
             if key in seen:
                 continue

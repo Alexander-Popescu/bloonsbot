@@ -102,6 +102,34 @@ def affordable_rushes(obs: Any, state: Any, gd: Any, *, him: int, cash_hi: float
     return out[:max(0, int(max_plans))]
 
 
+#: the rounds the pros rush at (the owner, 2026-11-07: "you cant win if you dont rush"): the round's pro templates
+#: become explicit attack candidates there (``template_rushes``)
+PRO_RUSH_ROUNDS = (8, 13, 18, 20, 23)
+
+
+def template_rushes(obs: Any, state: Any, gd: Any, *, him: int, cash_hi: float, income: float, boost_ready: bool,
+                    round: int, max_templates: int = 3,  # noqa: A002
+                    send_model: Mapping[str, Any] | None = None) -> list[RushPlan]:
+    """The round's ``max_templates`` most frequent pro templates (``templates(round)``) as rushes sized to
+    ``cash_hi``: per template, the highest-RBE plan of :func:`affordable_rushes` (all its plans) whose bloonsets are
+    the template's; one plan per template, the first template first."""
+    tm = templates(int(round), send_model)[: max(0, int(max_templates))]
+    if not tm:
+        return []
+    plans = affordable_rushes(obs, state, gd, him=him, cash_hi=cash_hi, income=income, boost_ready=boost_ready,
+                              max_plans=1 << 10, send_model=send_model)
+    out: list[RushPlan] = []
+    seen: set[str] = set()
+    for t in tm:
+        sets = {so.bloonset for so in t.sends}
+        fit = [p for p in plans if _base_sets(p) <= sets and p.key not in seen]
+        if fit:
+            best = max(fit, key=lambda p: (int(p.rbe), -float(p.cost), p.key))
+            seen.add(best.key)
+            out.append(best)
+    return out
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # the plausible worst case (P1's rush set)
 # ------------------------------------------------------------------------------------------------------------------

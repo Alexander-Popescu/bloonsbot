@@ -382,15 +382,18 @@ def is_free_answer(c: Candidate) -> bool:
 
 def _lethal_rank(c: Candidate) -> int:
     """arena_20261107T000608Z (owner: "didnt use tower boost or powers on the bfbs, just spams stupid towers"): at
-    equal death probability and lives kept, an ability / power first (instant: it lands before any purchase's enact
-    latency, no cash), then targeting, then an upgrade of a standing tower, then a new tower, then the rest, attacks
-    last."""
-    if is_free_answer(c):
+    equal death probability and lives kept, a ready ability / power first (instant: it lands before any purchase's
+    enact latency, no cash), then an upgrade of a standing tower, then a new tower, then targeting, then the rest
+    (a power still cooling down among them), attacks last."""
+    # 2026-11-07 (g1 interchange r7): a power still cooling down (its row at its ready tick: nothing is enacted now)
+    # and a targeting flip rank after the purchases: with every fork dying and $1,312-$2,002 on hand the decision
+    # chose a flip or a not-yet-ready Boost each tick and bought nothing
+    if is_free_answer(c) and all(int(o) <= 0 for o, _a in c.actions):
         return 0
-    if c.kind == "defence" and str(c.choice).startswith("target:"):
-        return 1
     if is_fix(c):
-        return 3 if c.new_types else 2
+        return 2 if c.new_types else 1
+    if c.kind == "defence" and str(c.choice).startswith("target:"):
+        return 3
     if c.kind == "defence":
         return 4
     return 6 if c.kind == "attack" else 5
@@ -470,6 +473,45 @@ def threat_reserve(kept: list[Evaluation], evals: Sequence[Evaluation], ctx: Sea
                        "pdf_fix": round(float(fix.verdict.p_death_future), 4)}
 
 
+def attack_best(evals: Sequence[Evaluation], chosen: Evaluation | None, refusals: Sequence[Refusal], how: str,
+                ctx: SearchContext) -> dict[str, Any] | None:
+    """The decision's best attack (P3 first, then the EV) and why it was not sent (2026-11-07: "P3 never fires":
+    the record's ``attack`` column); None without an attack candidate."""
+    from bloonsim.search.evaluate import PRESSURE_MIN_EV, p3_min
+
+    atks = [e for e in evals if e.candidate.kind == "attack"]
+    if not atks:
+        return None
+    read = [e for e in atks if _usable(e) and e.verdict is not NO_VERDICT]
+    best = max(read or atks, key=lambda e: (bool(e.p3_ok), float(e.verdict.ev), e.candidate.id))
+    v = best.verdict
+    refused = {r.candidate_id: r.rule for r in refusals}
+    pmin = p3_min(ctx)
+    if chosen is not None and chosen.candidate.id == best.candidate.id:
+        why = "sent (p3)" if how == "p3" else f"sent ({how})"
+    elif not read:
+        why = "unread: " + ",".join(sorted(set(best.flags) & UNUSABLE) or ["no verdict"])
+    elif not best.p1_ok:
+        why = f"fails P1 (death {float(v.p_death):.3f})"
+    elif best.candidate.id in refused:
+        why = f"refused {refused[best.candidate.id]}"
+    elif not v.all_kill:
+        why = "not every belief branch kills"
+    elif float(v.p_kill_ev) < pmin:
+        why = f"P(kill) {float(v.p_kill_ev):.3f} < {pmin}"
+    elif float(v.ev) <= 0.0:
+        why = f"EV {float(v.ev):.3f} <= 0"
+    elif how == "lethal":
+        why = "lethal state (P1 first)"
+    elif float(v.ev) <= PRESSURE_MIN_EV:
+        why = f"pressure EV {float(v.ev):.3f} <= {PRESSURE_MIN_EV}"
+    else:
+        why = "a higher score chosen"
+    return {"id": best.candidate.id, "origin": best.candidate.origin, "p_kill": round(float(v.p_kill_ev), 4),
+            "ev": round(float(v.ev), 4), "all_kill": bool(v.all_kill), "drain": round(float(v.drain), 1),
+            "p3_ok": bool(best.p3_ok), "why": why}
+
+
 def belief_support(belief: Any, tick: int) -> int | None:
     """The defender types holding at least ``evaluate.BELIEF_SUPPORT_P`` of the belief (P3's narrow threshold reads
     it), None without a belief row."""
@@ -506,6 +548,7 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
     ctx.cache["wall_split"] = {}
     ctx.cache["future_forked"] = []
     ctx.cache["threat"] = None
+    ctx.cache["attack_best"] = None
     ctx.cache["belief_support"] = belief_support(belief, int(ctx.tick))
     cands = list(candidates) if candidates is not None else generate(ctx, belief, pri)
     _stamp(ctx, "generate", w0)
@@ -626,6 +669,7 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
                     st.last_mix = {}
     if any("wall" in e.flags for e in all_evals):  # C: the best so far at the wall
         flags.append("wall")
+    ctx.cache["attack_best"] = attack_best(all_evals, chosen, refusals, how, ctx)
     d = _finish(ctx, belief, st, w0, chosen, tuple(all_evals), tuple(refusals), how, lethal, chosen,
                 flags=tuple(flags))
     if chosen is not None:
@@ -666,7 +710,8 @@ def _finish(ctx: SearchContext, belief: Any, st: RootState, w0: float, chosen: E
     row = {**row, "wall_split": ws, "p1_future": ctx.cache.get("p1_future"),
            "p_death_future": None if chosen is None else round(float(chosen.verdict.p_death_future), 4),
            "threat": ctx.cache.get("threat"),
-           "commit": None if c is None else [len(d.commit), len(c.actions)]}
+           "commit": None if c is None else [len(d.commit), len(c.actions)],
+           "attack": ctx.cache.get("attack_best")}
     if flags:
         row = {**row, "flags": list(flags)}
     d = replace(d, record=row)

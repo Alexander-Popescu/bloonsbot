@@ -1101,6 +1101,8 @@ def attack(env: Any, ctx: SearchContext, belief: Any, priors: Priors) -> list[Ca
         levels.append((free + sum(v for v, _ in plants), tuple(plants)))
     out: list[Candidate] = []
     seen: set[str] = set()
+    from bloonsim.opponent.sends import PRO_RUSH_ROUNDS, template_rushes
+
     for level, sellable in levels:
         try:
             plans = opponent_api.affordable_rushes(obs, ctx.state, gd, him=me, cash_hi=level, income=float(ctx.income),
@@ -1108,6 +1110,19 @@ def attack(env: Any, ctx: SearchContext, belief: Any, priors: Priors) -> list[Ca
         except Exception as e:  # noqa: BLE001
             env.notes.append(f"attack: {type(e).__name__}: {e}")
             plans = []
+        tkeys: set[str] = set()
+        if int(ctx.round) in PRO_RUSH_ROUNDS:
+            # 2026-11-07 (owner: "you cant win if you dont rush"): at the pros' rush rounds the round's pro templates,
+            # sized to this cash level (the plantation sales included), are explicit attack candidates
+            try:
+                tp = template_rushes(obs, ctx.state, gd, him=me, cash_hi=level, income=float(ctx.income),
+                                     boost_ready=boost is not None, round=int(ctx.round))
+            except Exception as e:  # noqa: BLE001
+                env.notes.append(f"attack templates: {type(e).__name__}: {e}")
+                tp = []
+            have = {p.key for p in plans}
+            tkeys = {p.key for p in tp}
+            plans = [p for p in tp if p.key not in have] + list(plans)
         for plan in plans:
             if eco_set_plan(plan):
                 continue  # step 1 (2026-11-09): eco-set sends belong to the economy eco-chain candidate only
@@ -1149,7 +1164,8 @@ def attack(env: Any, ctx: SearchContext, belief: Any, priors: Priors) -> list[Ca
                     continue
                 seen.add(cid)
                 rows = [(0, SellTower(tid)) for _v, tid in sells] + plan_actions(p2, ctx.state, me, gd, tick)
-                c = _make(env, "attack", f"rush:{fam}", "", rows, cost=float(p.cost), origin="affordable_rushes",
+                c = _make(env, "attack", f"rush:{fam}", "", rows, cost=float(p.cost),
+                          origin="pro_template" if plan.key in tkeys else "affordable_rushes",
                           note=f"{p.key} ${float(p.cost):,.0f} rbe {float(p.rbe):,.0f}" +
                                (f" sells {len(sells)}" if sells else "") + (f" wait {delay}t" if delay else ""))
                 out.append(replace(c, id=cid, plan=p2, boost="bait" if variant == "bait" else
