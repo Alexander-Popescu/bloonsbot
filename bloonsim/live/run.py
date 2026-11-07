@@ -1,7 +1,7 @@
 """The live bot on the real client, offline: ``live`` (E4), ``practice`` (E4 without hands), ``probe`` (E1 / E6) and
 ``replay`` (the dry-run chain).  [IO]
 
-docs/live/G3_PLAN_2026-10-21.md §3.9 is the design, docs/io/LIVE_CALIBRATION.md §7b the user's steps. **This is the
+The G3 plan §3.9 (doc removed 2026-11-06) is the design, docs/io/LIVE_CALIBRATION.md §7b the user's steps. **This is the
 only module that constructs the bot's armed input backend** (the in-process ring, ``btv.inproc.InProcBackend`` behind
 :class:`WindowInput`, in :func:`_input_backend`), and only after :meth:`actuate.OfflineGuard.check` passed for the
 match being played. The other ``InProcBackend`` of ``bloonsim/live`` is ``practice.real_world``'s, behind

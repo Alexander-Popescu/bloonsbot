@@ -1,4 +1,4 @@
-"""The pro rush profile (ROADMAP B9 forward plan (a) / (b); ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` §3b):
+"""The pro rush profile (ROADMAP B9 forward plan (a) / (b); ``docs/data/PRO_DATA_TO_DEFAULTS.md`` §3b):
 per round, what pros actually send and lose, from the real-match dataset's rush events.
 
     python3 -I "<repo>/tools/venv_run.py" "<repo>" -m bloonsim.decision.profiles build [--dataset DIR] [--out FILE]

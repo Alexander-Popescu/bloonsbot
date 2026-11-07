@@ -9,7 +9,7 @@ trajectories per (line, map), each a whole match on the C++ engine (strict: a Py
 reported as :class:`PlanError`), the line as player ``side``:
 
 * ``adversary``: line vs the reference opponent (``meta``, with its scheduled rushes). At every checkpoint round of
-  the rush calendar (docs/strategy/02: 4, 8, 10, 12, 13, 15, 18, 20, 22) the opponent's best response is searched:
+  the rush calendar ((doc removed 2026-11-06): 4, 8, 10, 12, 13, 15, 18, 20, 22) the opponent's best response is searched:
   its cash is the opponent cash model's value on our ``decision.belief.OpponentBelief`` (fed with our Observations;
   ``cash_source="model"``, ``cash_preset`` of ``decision/bounds.json``: "lenient" by default, "worst_case" = the
   belief's spending-power bound projected from ``bank_rounds`` rounds before with
@@ -64,7 +64,7 @@ if TYPE_CHECKING:
     from bloonsim.match.observation import Observation
     from bloonsim.match.state import MatchState
 
-#: the rush calendar of docs/strategy/02 (HUD rounds): unlock rounds and the classic round-13 all-out
+#: the rush calendar (doc removed 2026-11-06) (HUD rounds): unlock rounds and the classic round-13 all-out
 CHECKPOINTS = (4, 8, 10, 12, 13, 15, 18, 20, 22)
 PROBES = (13, 22, 30)
 KINDS = ("adversary", "mirror", "eco")

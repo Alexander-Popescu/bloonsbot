@@ -18,7 +18,7 @@ Engine rules used (``match.economy``, ``match.sends``; research/economy_and_rule
 Planners:
 
 * :func:`max_cash_at`: the eco-send schedule that maximises cash at time T while cash never drops below a
-  reserve (a constant or a function of time, e.g. the coverage reserve R(t) of docs/strategy/04). Greedy over the
+  reserve (a constant or a function of time, e.g. the coverage reserve R(t) of the coverage invariant (doc removed 2026-11-06)). Greedy over the
   exact projection: at every decision tick it buys the send with the largest net gain by T that keeps every
   future cash point above the reserve and fits the receiver's 5-slot queue.
 * :func:`max_cash_bound`: a true upper bound of the cash at T without a game state (divisible eco at the best eco

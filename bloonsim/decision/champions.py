@@ -1,5 +1,5 @@
-"""Champion registry (branch ``act-eval``; ``docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md`` §4 "Champion registry",
-``docs/PLAN_2026-10-19_ACTIONS_AND_TRAINING.md`` G2): ``decision/champions.json`` names every behaviour the bot
+"""Champion registry (branch ``act-eval``; AlphaGo methods scoping §4 "Champion registry",
+actions-and-training plan G2 (doc removed 2026-11-06)): ``decision/champions.json`` names every behaviour the bot
 has played as a champion, so a result, a decision log or a training run can say *which* bot produced it.
 
     python -m bloonsim.decision.champions show                 # the registry

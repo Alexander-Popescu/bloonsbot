@@ -1,5 +1,5 @@
-"""Human positions as a test set (ROADMAP D9; ``docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md`` §2f, §3 stage 6, §4 "D9
-builder"; DESIGN "Human positions (D9)"): positions just before every human rush and every human leak of a recorded
+"""Human positions as a test set (ROADMAP D9; AlphaGo methods scoping §2f, §3 stage 6, §4 "D9
+builder" (doc removed 2026-11-06); DESIGN "Human positions (D9)"): positions just before every human rush and every human leak of a recorded
 real match, the recorded outcome, the kill / vulnerability finders' verdicts on the same position, and how often they
 agree. Human data is a test set here, never policy training data (§2f).
 

@@ -30,7 +30,7 @@ With recorded opponent priors (``priors=``, pro-priors; ``dataset_tables.Opponen
 ``send_timing``; None = all of the above exactly) the candidate rounds are ranked by the expected threat
 ``sum_f p_rush[f] x cost_f``, the first rush family is the largest ``p_rush x rbe`` and the built-in fork sends its
 rush at the recorded p25 of the round's first-send dt (:func:`reserve_schedule`;
-docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 4.3). No default behaviour passes priors.
+docs/data/PRO_DATA_TO_DEFAULTS.md section 4.3). No default behaviour passes priors.
 
 The planner and the vulnerability finder call this module; it calls neither.
 """
@@ -220,7 +220,7 @@ def strongest_rushes(gd: "GameData", round_index: int, cash: float, *, boost: bo
     (``dataset_tables.OpponentPriors.p_rush``: ``{"none": .., "RBG": .., "BWZ": .., ...}``, the families of
     ``dataset_tables.FAMILIES`` keyed by the bloon a set carries, ``family_of``); the first family is then the one
     with the largest ``p_rush[family] x rbe`` (ties: the largest RBE first, as without priors), the tag coverage
-    after it unchanged (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 4.3 item 2)."""
+    after it unchanged (docs/data/PRO_DATA_TO_DEFAULTS.md section 4.3 item 2)."""
     from bloonsim.analysis.sends import catalogue_for_round
 
     fams: list[RushFamily] = []
@@ -279,7 +279,7 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
     an object with ``p_rush(round, income, cash) -> {"none": p, <family>: p, ...}``
     (``dataset_tables.OpponentPriors``) and optionally the group's ``send_timing`` table (``tables.json`` ->
     group -> ``send_timing``, as an attribute ``send_timing`` or the key ``data["send_timing"]``). Then
-    (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 4.3):
+    (docs/data/PRO_DATA_TO_DEFAULTS.md section 4.3):
 
     1. every round of the horizon with a reason (the same unlock / afford reasons) is a candidate, ranked by the
        expected threat :func:`expected_threat` (``sum_f p_rush[f] x cost_f(cash)``, ties: the earlier round); a
@@ -357,7 +357,7 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# [pro-priors] the recorded rush timing (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 4.3)
+# [pro-priors] the recorded rush timing (docs/data/PRO_DATA_TO_DEFAULTS.md section 4.3)
 # ------------------------------------------------------------------------------------------------------------------
 
 #: a candidate round whose recorded P(no rush) exceeds this is not a checkpoint when priors are given

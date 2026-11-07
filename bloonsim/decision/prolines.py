@@ -1,5 +1,5 @@
 """Pro openings from recorded pro players' purchase sequences (branch ``pro-lines``, brief B3 of
-``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 3; openings since 2026-11-01, branch ``pro-openings``).
+``docs/data/PRO_DATA_TO_DEFAULTS.md`` section 3; openings since 2026-11-01, branch ``pro-openings``).
 
 Input: the ``sequences`` table of ``trace.dataset_tables`` (one row per player; columns
 ``dataset_tables.SEQUENCE_COLUMNS`` / ``STEP_COLUMNS`` / ``ECO_SEND_COLUMNS``), read only through :func:`seq_row`
@@ -1418,7 +1418,7 @@ def _main(argv: Sequence[str] | None = None, *, evaluate: Callable[..., Any] | N
     b.add_argument("--report", action="store_true", help="print the clusters; write nothing")
     # [pro-openings] 2026-10-31: on the real pro sequences (330 in Arena/Default) the defaults K=12 / K0=6 / E=2 put
     # 621 of 636 clusters at one member (pros agree on the first 4-6 purchases, then diverge); K=6 / K0=3 / E=2 gives
-    # clusters of 11 in the pooled loadouts (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 8)
+    # clusters of 11 in the pooled loadouts (docs/data/PRO_DATA_TO_DEFAULTS.md section 8)
     b.add_argument("--k", type=int, default=None, help=f"purchases in the purchase key (default {K})")
     b.add_argument("--k0", type=int, default=None, help=f"prefix that must agree (default {K0})")
     b.add_argument("--max-edit", type=int, default=None, help=f"edit distance allowed inside a cluster (default {MAX_EDIT})")

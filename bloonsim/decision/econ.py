@@ -1,4 +1,4 @@
-"""The economy planner: farm investment futures (docs/decision/ECONOMY_PLANNER_2026-11-05.md).
+"""The economy planner: farm investment futures (doc removed 2026-11-06).
 
 Owner, E10 matches 12 / 13: "are you not simulating futures with banana farm investments? there are optimal play
 methods for banana farms". Among the economy moves affordable now or within one round, which one leaves us the most

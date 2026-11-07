@@ -1,6 +1,6 @@
 """[pro-book] The pro spot book: tower centres clustered from pro matches' recorded placements.  [MAPS]
 
-Design: ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 2 (brief B2). Input is the ``placements`` table
+Design: ``docs/data/PRO_DATA_TO_DEFAULTS.md`` section 2 (brief B2). Input is the ``placements`` table
 of the real-match dataset (section 2.2; built by ``bloonsim.trace.dataset_tables``, branch ``pro-extract``): one row
 per recorded ``PlaceTower`` of a Default-rules human match with ``map, side, slot, tower, x, y, r, dt, cash_before,
 stage_tiers_by_round, sold_round, kept, final_tiers, targeting_modes, weight`` and the player's leaderboard ``rank``.

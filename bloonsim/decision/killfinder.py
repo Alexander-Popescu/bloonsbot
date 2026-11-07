@@ -51,7 +51,7 @@ first; ``defender_towers`` = the type pros place most against the class). Measur
 "robust kills"): 10 were held by the human's reaction, 5 the fork disagrees with the replay of the human's own inputs,
 4 the engine (the replay with the human's inputs dies too), 3 the record's window; the model takes precision 0.043 ->
 0.059: what is missing is the reactions' execution (heli ``move_target`` onto the rush, Dartling aim, where a track
-power lands, the tower a pro picks), not their delay (``PRO_YARDSTICK_2026-10-30.md`` §10).
+power lands, the tower a pro picks), not their delay (pro yardstick §10, doc removed 2026-11-06).
 
 The plan search over these forks (``find_kill``, the kill gate) was deleted with the old decision player (W10):
 ``search.evaluate`` drives the forks through :meth:`KillFinder.run` / :meth:`KillFinder.fork`.

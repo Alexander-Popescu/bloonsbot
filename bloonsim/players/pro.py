@@ -2,7 +2,7 @@
 :mod:`bloonsim.eval.harness`).
 
 The yardstick ``br`` searches for kills against the bot; pro openings are built for human play and lose to it
-(``docs/strategy/results/pro_paired_2026-10-31.md``). :class:`ProReplayPlayer` is the second yardstick: one slot of a
+(pro paired results, doc removed 2026-11-06). :class:`ProReplayPlayer` is the second yardstick: one slot of a
 recorded pro match (``bloonsim.trace.dataset``: ``matches.jsonl`` + ``inputs/<id>.json``, both players' inputs) plays
 its recorded inputs at their recorded ticks against the bot, so the question is whether the bot's economy and
 defence hold against a real pro's send schedule and build.
@@ -45,7 +45,7 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
 * (e) open loop, by design;
 * (f) per-tower order: an ability, a bank withdrawal, a targeting mode beyond First / Last / Close / Strong or a
   flight mode on tower k waits while an earlier upgrade of k is still waiting (or has no result yet): the upgrade
-  may grant the ability slot / mode it uses (``docs/strategy/results/pro_replay_fidelity_2026-10-31.md``); it waits
+  may grant the ability slot / mode it uses (pro replay fidelity results, doc removed 2026-11-06); it waits
   under the same cap (``dropped_by["order"]``);
 * (g) a sale supersedes: when the ``SellTower`` of k is submitted, the earlier inputs on k still waiting (an upgrade
   the pro bought just before selling and the player could not afford here) are dropped (``dropped_by["sold"]``), and
@@ -56,7 +56,7 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   gone (``dropped_by["subtower"]``);
 * (i) [ace-phase] phase-locked Ace re-path (option ``ace_phase``, default on): the Ace's path-button micro is a burst
   of ``TowerCommand flight_path`` presses (presses of one tower at most :data:`ACE_BURST_GAP_TICKS` apart) each time
-  the plane reaches the same point of its loop (``docs/strategy/results/replay_ace_modes_2026-10-31.md``: DUDOAVB
+  the plane reaches the same point of its loop (replay Ace modes results, doc removed 2026-11-06: DUDOAVB
   slot 1, path 0 at about (-57, -45) from the tower, a burst every ~254 ticks). Replayed at the recorded ticks the
   bursts drift out of phase with the sim's plane. The records carry no plane position, so the phase is the sim's:
   the first burst of a series (bursts at most :data:`ACE_SERIES_GAP_TICKS` apart) keeps its recorded tick, and the

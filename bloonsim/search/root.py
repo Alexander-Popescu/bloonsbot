@@ -33,6 +33,7 @@ token of the decision that chose it.
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import time
 from dataclasses import dataclass, field, replace
@@ -43,6 +44,8 @@ from bloonsim.search.calibration import Calibration
 from bloonsim.search.candidates import Candidate, Priors, SearchContext, generate, hold_candidate, stream
 from bloonsim.search.evaluate import (NO_VERDICT, P1_MAX_DEATH, P3_MIN, PRESSURE_MIN_EV, Budget,  # noqa: F401
                                       Evaluation, evaluate, is_fix)  # (P3_MIN re-exported)
+
+_log = logging.getLogger(__name__)
 
 #: 2026-11-09: a threat = the hold's future-death risk above this, or a rush of his on our field
 THREAT_PDF = 0.02
@@ -264,12 +267,15 @@ def farm_sales(c: Candidate, ctx: SearchContext, *, any_tower: bool = False) -> 
             t = towers.get(int(a.tower_id))
             if t is not None and (any_tower or t.type_name in _eco_types()):
                 v = sv.get(int(a.tower_id))
-                if v is None:
+                if v is None:  # a non-eco tower (any_tower): the engine's rule, as reactions.sell_values reads it
                     try:
-                        from bloonsim.match.towers import sell_value
+                        from bloonsim.engine.towers import sell_value
 
-                        v = sell_value(t, ctx.gd)
-                    except Exception:  # noqa: BLE001 - no sell read: the sale counts at 0
+                        v = float(sell_value(t, ctx.gd, int(ctx.state.sides[int(ctx.me)].round.round),
+                                             unknowns=ctx.state.config.unknowns))
+                    except Exception as exc:  # noqa: BLE001 - no sell read: the sale counts at 0, logged
+                        _log.warning("farm_sales: no sell value for tower %s (%s): %r; the sale counts at 0",
+                                     int(a.tower_id), getattr(t, "type_name", "?"), exc)
                         v = 0.0
                 out.append((int(a.tower_id), float(v or 0.0)))
     return out

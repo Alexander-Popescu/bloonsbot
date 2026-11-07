@@ -1,4 +1,4 @@
-"""The E5 prediction diff (branch ``live-predict``; docs/live/G3_PLAN_2026-10-21.md §3.6): the bot's predicted outcome
+"""The E5 prediction diff (branch ``live-predict``; G3 plan §3.6, doc removed 2026-11-06): the bot's predicted outcome
 of every judged decision against what the recorded match did.
 
     python -m bloonsim.live.predict TRACE --decisions D.jsonl[.gz] [--guest G.btrace] --out R.json [--md R.md]

@@ -5,7 +5,7 @@ every >= 1 s after a 500 ms writer wait). The recorder (``tools/trace/recorder.c
 copies every ``commit_frame`` buffer (the uncompressed records of one slot's frame plus any metadata records emitted
 before it: the bytes the file channel compresses) into a POSIX shared-memory ring; this module reads it.
 
-Layout (docs/live/G3_PLAN_2026-10-21.md §4.1, shared byte for byte with ``recorder.cpp``; all little endian):
+Layout (G3 plan §4.1, doc removed 2026-11-06; shared byte for byte with ``recorder.cpp``; all little endian):
 
 =====================  ===========  ==========================================================================
 offset                 size         field

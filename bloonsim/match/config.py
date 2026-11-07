@@ -31,7 +31,7 @@ class Visibility(enum.Enum):
 class VisibilityConfig:
     """What an Observation reveals beyond the observer's own state (ARCHITECTURE §10).
 
-    Defaults are conservative. UNKNOWN items are HIDDEN until docs/strategy/10_open_questions.md #1 is answered;
+    Defaults are conservative. UNKNOWN items are HIDDEN until open question #1 (doc removed 2026-11-06) is answered;
     the opponent's lives are EXACT (the HUD shows both lives bars; verify in-game).
     The client does *hold* the opponent's cash and income (2 s sync); a bot that reads memory instead of the screen
     would use ``NET_SYNCED``.

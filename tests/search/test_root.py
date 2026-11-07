@@ -477,6 +477,20 @@ def test_invariants_refuse_the_planted_violations(gd):
     assert {r["rule"] for r in d.record["refusals"]} >= {"inv.moab_cash", "inv.churn", "inv.power"}
 
 
+def test_farm_sales_prices_a_non_eco_sale_through_engine_towers(gd):
+    """A candidate selling a non-eco tower (``any_tower``) reads the engine's sell value (``engine.towers.sell_value``:
+    trunc(total spent x SellPriceModifier)), not 0: the old ``match.towers`` import never existed and priced it at 0."""
+    dart = NS(id=7, kind="tower", type_name="DartMonkey", total_spent=200.0, x=100.0, y=100.0, upgrade_seq=())
+    farm = NS(id=8, kind="tower", type_name="BananaFarm", total_spent=1000.0, x=150.0, y=100.0, upgrade_seq=())
+    ctx = _ctx(gd, towers={7: dart, 8: farm})
+    ctx.state.sides[0].round = NS(round=20)
+    ctx.state.config = NS(unknowns=None)
+    sale = _c("defence:compound:sell", "defence", "compound", [(0, SellTower(7)), (0, SellTower(8))], 0.0,
+              sold_ids=(7, 8))
+    assert root.farm_sales(sale, ctx, any_tower=True) == [(7, 160.0), (8, 800.0)]
+    assert root.farm_sales(sale, ctx) == [(8, 800.0)]
+
+
 def test_p1_death_probability_weights_the_rushes(gd):
     """P1 (proof_fixes2 B): sum_i p_i x P(death_i) + p_none x P(death | no rush) <= 0.02, death = lives below
     max(25, 0.2 x lives); identity calibration."""

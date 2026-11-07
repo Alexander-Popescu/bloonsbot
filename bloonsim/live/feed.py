@@ -7,7 +7,7 @@ Channels. Both decode the same record stream with :class:`RecordStream` (records
   the header, then decodes every *complete* zlib chunk past its offset (a chunk being written is left for the next
   poll). The recorder flushes a chunk when 1 MiB is pending or 1 s passed (its writer thread waits on a 500 ms
   condition), so a tick reaches the reader 0.5-1.5 s after the client computed it.
-* ring: ``ring.RingReader`` reads the recorder's shared-memory ring (docs/live/G3_PLAN_2026-10-21.md §4.1): one slot
+* ring: ``ring.RingReader`` reads the recorder's shared-memory ring (G3 plan §4.1, doc removed 2026-11-06): one slot
   per committed frame, so a tick is readable as soon as the client committed it. :class:`FallbackReader` wraps it:
   on an overrun or an oversized frame it switches to the file of the same match (no tick lost, none repeated).
   :func:`open_live` picks the channel (``auto``: the ring when it is recording the newest trace's match).

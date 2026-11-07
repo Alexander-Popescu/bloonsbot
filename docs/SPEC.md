@@ -90,20 +90,20 @@ NET_SYNCED (2 s cadence), everything else exact. The live state object is `live.
   `econ_job(buys, end_tick, set_key)` :772 / `run_econ(...) -> EconOutcome(cash, income, uncollected, expired,
   bank, sell, lives_lost, dead, payouts, cash_at_payouts, round_starts, ...)` :780; `set_eco_stream(rows)` :482.
   `PlanOutcome(ours: SideRead|None, his: SideRead|None, end_tick, ticks, error, verdict, round, subforks,
-  sub_ticks, set_key, note, choices, leak_tick)` (`decision/plan/forks.py:30`); `read_side(ms, side, gd, *, start,
-  death_tick)` :49 -> `SideRead(lives, cash, income, uncollected, expired, bank, sell, farm_rate, def_steps,
-  powers_left, farms, farm_tiers, dead, death_tick)` (`plan/types.py:51`). `fork_all(ctx, cands, branches_of, H, *,
-  info=None)` (`plan/forks.py:169`) is the batch pattern to copy (one `VulnForker` per side, `prefetch_batches`,
+  sub_ticks, set_key, note, choices, leak_tick)` (now `search/forker.py:23`); `read_side(ms, side, gd, *, start,
+  death_tick)` (now `search/forker.py:50`) -> `SideRead(lives, cash, income, uncollected, expired, bank, sell, farm_rate, def_steps,
+  powers_left, farms, farm_tiers, dead, death_tick)` (now `search/value.py:58`). `fork_all(ctx, cands, branches_of, H, *,
+  info=None)` (`plan/forks.py`, deleted 2026-11-06; its successor is `search/evaluate.fork_batch` :767) is the batch pattern to copy (one `VulnForker` per side, `prefetch_batches`,
   then `fork(job)` per pair).
 * Fork budget facts (PLAN §0): clone 12 us, 720-tick fork 5-20 ms, 3,600-tick blimp fork 35-90 ms, 8 workers.
 
 ### 1.4 How an opponent is plugged into a fork today
 
 * Branch table: `opponent_branches.branches(ctx, candidate, *, max_branches=5) -> list[Branch]`
-  (`decision/plan/opponent_branches.py:556`); `Branch(key, weight, plausible, his_plan: RushPlan|None,
-  reaction_set: tuple[str,...], his_sells, delay, note)` (`plan/types.py:39`). A `reaction_set` is a tuple of
+  (`decision/plan/opponent_branches.py`, deleted 2026-11-06; now `search/evaluate.branches_for` :356); `Branch(key, weight, plausible, his_plan: RushPlan|None,
+  reaction_set: tuple[str,...], his_sells, delay, note)` (now `search/evaluate.py:89`). A `reaction_set` is a tuple of
   `KNOWN_REACTIONS` names driven by `KillFinder._drive` inside `run_plan`; `his_delay` sets the forker's
-  `reaction_delay` for that fork only (`vulnfinder.py:1034-1036`). `pro_responses(ctx)` :244 -> `{threat class:
+  `reaction_delay` for that fork only (`vulnfinder.py:1034-1036`). `pro_responses(ctx)` (opponent_branches, deleted 2026-11-06) -> `{threat class:
   ((entry, ...), ...)}` with entry `[dt, op, tower_type, path, power]` (`humanreact.py:359`).
 * Our side inside a fork: the `policy` slot. `run_vuln` calls `policy.decide(ReactionView(tick, lives, started,
   results, names, cash))` at the decision ticks `next_decision + k * period` and submits the returned actions at
@@ -137,8 +137,8 @@ NET_SYNCED (2 s cadence), everything else exact. The live state object is `live.
   log_sink, match_id, seed, think_mode, echo=print, spot_margin=0.0) -> LivePlayer` :762 is built by
   `live/run.py` (the `live` / `practice` / `arena` commands) and by `run_trace`.
 * Enactor guard: `_guard_verdict(action, obs)` :706 submits PlaceTower / UpgradeTower / SellTower / SendBloons /
-  ActivatePower only with a plan token (`decision/plan/invariants.py`: `make_token(seq, label, actions)` :523,
-  `stamp(actions, token)` :537, `token_of(action)` :545, `verify(action, token)` :552, `clear_tokens(keep)` :558;
+  ActivatePower only with a plan token (now `search/root.py`: `make_token(seq, label, actions)` :116,
+  `stamp(actions, token)` :130, `token_of(action)` :138, `verify(action, token)` :145, `clear_tokens(keep)` :151;
   eco-type placements / tiers exempt).
 * Enactor protocol (`live/enact.py:221`): `submit(action, *, tick, obs=None, decision=0, early=False) -> Ticket`
   (`MemoryEnactor.submit` also takes `gap_s: float | None` :652), `observe(frame)`, `poll() -> list[ActionResult]`,
@@ -212,9 +212,9 @@ NET_SYNCED (2 s cadence), everything else exact. The live state object is `live.
 | `decision/human_reactions.json` | `humanreact.load_model() -> HumanReactionModel` `:249`; `.row(cls)`, `.delay(cls, q)`, `.freq`, `.reactions(cls, min_freq)` | `classes[family].{n, responded, delay_samples, kinds, powers, placed, died, power_given_held}`, `all` |
 | `decision/human_responses.json` | `humanreact.load_responses()`, `response_sets(table, cash, loadout)` | per class the recorded response sequences `[dt, op, tower_type, path, power]` |
 | `decision/rush_burst.json` | `burst.gaps_for`, `boost_lead`, `exit_boost_tick` | `gaps.{same, change}.grid`, `boost.lead.{grid, p50=68}`, `order.moab_first_share` |
-| `decision/plan_timing.json` (`plan_timing/1`) | `plan.horizon.load_timing()` `:33` | `horizon_ticks 593, payout_ticks 360, horizon_max_ticks 4800, decision_period_ticks 60, churn_ticks 600` |
-| `decision/tower_count_curve.json` | `plan.invariants.pro_tower_count(r)` `:63` | `p75_by_round` |
-| `decision/value_fit.json` (`value_fit/1`) | `plan.value.load_fit()` `:40` | `beta_L, beta_E, beta_P, beta_D` (kept for reference only) |
+| `decision/plan_timing.json` (`plan_timing/1`) | `search.horizon.load_timing()` `:32` | `horizon_ticks 593, payout_ticks 360, horizon_max_ticks 4800, decision_period_ticks 60, churn_ticks 600` |
+| `decision/tower_count_curve.json` | `plan.invariants.pro_tower_count(r)` (deleted 2026-11-06; now read in `search/candidates.py:164`) | `p75_by_round` |
+| `decision/value_fit.json` (`value_fit/1`; archived at `archive/dead_tables/`) | `plan.value.load_fit()` (deleted 2026-11-06) | `beta_L, beta_E, beta_P, beta_D` (kept for reference only) |
 
 Economy generators to reuse (`decision/econ.py`): `candidates(farms: [(id, type, p1, p2)], *, cost_of, place,
 max_farms, max_moves, bank=False, tier_cost=None, sell_of=None, free=None, reserves=None) -> list[EconMove]` :583,
@@ -224,7 +224,7 @@ typ, p1, p2) -> (deposits/round, cap, income change)` :330, `bank_round` :359, `
 `farm_rate(gd, farms)` :247, `economy_parts(board, income, gd, rnd)` :254, `rem_rounds` :173, `rem_payouts` :211,
 `eco_value(n, *, cost, income_change, payouts, p_rem)` :153, `eco_chain(free, reserves, cost, quota)` :158,
 `BankLedger` :428. Payout ticks: `analysis.eco.payout_ticks(timer, t0, t1, period=gd.rules.give_cash_timer)`
-(`analysis/eco.py:53-77`; used as in `plan/candidates.py:165`). Kill lattice plan enumeration = §1.4
+(`analysis/eco.py:53-77`; used as in `plan/candidates.py`, deleted 2026-11-06). Kill lattice plan enumeration = §1.4
 `lattice_for_state` (the whole of `decision/rushes.py` stays). Board helpers the type scripts need:
 `reactions.sell_values(ms, gd, side, types)` :110, `sell_buy_actions(ms, gd, side, *, eco_types, cash, sell,
 with_cost)` :121, `placement_candidates(ms, gd, side, types)`, `rhs_point(gd, map, side)` :98,
@@ -346,7 +346,7 @@ def menu_for(state, side: int, gd, *, loadout: tuple[str, ...], priors) -> Menu
 def make_policy(dtype, state, side, gd, *, band, cls, u_latency: float, u_spend: float, tick0, loadout, priors) -> OpponentPolicy
 ```
 Semantics of `decide`: trigger = the first `view.started` wave whose `names` entry is not a pure eco set
-(`opponent_branches._eco_wave` rule :370) at tick `t0`; at the first decision tick `>= t0 + latency_ticks` spend
+(the `opponent_branches._eco_wave` rule, deleted 2026-11-06; now `opponent/belief.eco_wave` :153) at tick `t0`; at the first decision tick `>= t0 + latency_ticks` spend
 `spend_fraction x (view.cash + sellable)` down the family preference: `boost` / `abilities` / `spikes` first when the
 type has them (free), then sells (only as far as needed), then upgrades (covering first), then new towers; one burst,
 then `idle = True`; a refused action (`view.results`) is retried once at the next decision. The `"self"` type (our own
@@ -429,7 +429,7 @@ class Priors:            # the tables of §1.7, loaded once
 def generate(ctx: SearchContext, belief: Belief, priors: Priors, *, lethal: bool = False, deadline_tick: int | None = None) -> list[Candidate]
 def economy_schedules(ctx: SearchContext, priors: Priors, *, n_payouts: int = 6, top: int = 3) -> list[Candidate]
 def prune(cands: list[Candidate], ctx: SearchContext, *, cap: int = 15) -> list[Candidate]
-def signature(ctx: SearchContext) -> tuple      # plan/candidates.signature :1184 moved verbatim
+def signature(ctx: SearchContext) -> tuple      # plan/candidates.signature moved verbatim (now search/candidates.signature :1397)
 ```
 Generators (each a pure function of ctx + priors; `hold` always first):
 * economy: `econ.candidates(...)` moves (farm place at the farm-cluster spot = `priors.farm_spots[map][side]`,
@@ -489,9 +489,9 @@ class Evaluation:
 @dataclass(frozen=True)
 class Budget: forks: int = 150; wall_s: float = 1.5; per_candidate: int = 12
 def branches_for(c: Candidate, ctx, belief: Belief, types, *, p1_rush: RushPlan | None, seed: int) -> list[Branch]
-def horizon(state, me, gd, tick) -> int           # plan/horizon.horizon :220 moved verbatim (2 payouts | 593 | T_blimp, cap 4800)
+def horizon(state, me, gd, tick) -> int           # plan/horizon.horizon moved verbatim (now search/horizon.horizon :247) (2 payouts | 593 | T_blimp, cap 4800)
 def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Belief, pool, budget: Budget, *, types, calib: "Calibration", priors: Priors, p_inf: float = 0.1) -> list[Evaluation]
-def fork_batch(ctx, jobs: list[tuple[Candidate, Branch]], H: int, pool) -> dict[tuple[str, str], Outcome]   # the plan/forks.fork_all pattern: VulnForker(state, him) for attack candidates, VulnForker(state, me) otherwise; set_key = f"{c.id}|{b.key}" (ForkJob.key ignores policy)
+def fork_batch(ctx, jobs: list[tuple[Candidate, Branch]], H: int, pool) -> dict[tuple[str, str], Outcome]   # the plan/forks.fork_all pattern (deleted 2026-11-06): VulnForker(state, him) for attack candidates, VulnForker(state, me) otherwise; set_key = f"{c.id}|{b.key}" (ForkJob.key ignores policy)
 ```
 Rules: branches per candidate = support types x 3 draws (q = 0.1, 0.5 and one seeded u) + the P1 branch (his best
 affordable rush from `affordable_rushes`, our side answered by the `"self"` policy), capped at `per_candidate`
@@ -529,7 +529,7 @@ of its side. Built by W4 (`tools/proof.py calibration --fit`): for every positio
 LIFE_VALUE = 50.0
 @dataclass(frozen=True)
 class VComponents: econ_ours: float; econ_his: float; lead: float; win_scale: float; lives_term: float; resale_ours: float; resale_his: float
-def economy(read: SideRead, round_h: int, gd, *, collect_rate: float = 0.98) -> float   # plan/value.economy :126 formula; resale at 0.8 of sell value
+def economy(read: SideRead, round_h: int, gd, *, collect_rate: float = 0.98) -> float   # plan/value.economy formula (now search/value.economy :153); resale at 0.8 of sell value
 def win_curve(lead: float, round: int) -> float       # bloonsim/search/win_curve.json {"schema": "win_curve/1", "rounds": {"<band>": {"k", "x0", "n"}}}: logistic P(win | lead)
 def value(ours: SideRead, his: SideRead, round_h: int, gd) -> tuple[float, VComponents]   # V = win_curve(econ_ours - econ_his) + LIFE_VALUE x (ours.lives - his.lives) / 150
 def expected(outcomes: list[Outcome], round_h, gd) -> tuple[float, float, VComponents]   # (E_belief[V], V_worst, components of the EV)
@@ -569,7 +569,7 @@ placement while farms / tier sum < `farm_curve.rounds[r].{farms,tiers}.p50` floo
 P1-passing candidate without it exists), `inv.moab_cash` (a MOAB-class send above free cash), `inv.churn` (sell
 type X and place X within 12 px within `churn_ticks`), `inv.power` (a power while a free targeting change
 candidate passes P1 with the same `leak_p90`). Tokens: `make_token / stamp / token_of / verify / clear_tokens`
-move from `plan/invariants.py:523-561` to `root.py` unchanged; the transaction's step actions are stamped.
+move from `plan/invariants.py` (deleted 2026-11-06) to `root.py` unchanged; the transaction's step actions are stamped.
 An unread hold (every fork errored) is retried once, then `how="hold:unread"` and no transaction.
 
 ```python
@@ -625,7 +625,7 @@ from `RushPlan.burst()` (ticks / 60). The root cancels the active transaction on
 verdict flipped (`cancel_on`), with the reason in `record.refusals`-style lines `tx: cancel <id> <reason>`.
 
 Replaces: `LiveLoop._issue` for every action of a decision (the loop keeps `_issue` for aims and collects); the
-`order_key` supersede path is bypassed by `gap_s`; `SearchPlayer.early_submit`, the 3 s slip rule and the serial
+`order_key` supersede path is bypassed by `gap_s`; `SearchPlayer.early_submit` (`decision/player.py`, deleted 2026-11-06), the 3 s slip rule and the serial
 executor lanes are not used (deleted in W10).
 
 Bench `tools/transaction_bench.py [--sessions e10_match2 ...] [--replay]`: over `act.jsonl` of the 20 sessions,
@@ -642,10 +642,10 @@ predicates on synthetic Observations, `gap_s` passed on every submit.
 |---|---|---|---|
 | 1 | his board whole | `live/importer.py` `Importer.update` tower import for the mirror slot (sold towers dropped only on `removed`); `decision/declog._board` reads `opponent_board.towers` | `test_belief_board_all_sessions.py`: for every session of §1.6 and every round start, `positions_at(trace, ticks)[t].obs().opponent_board.towers` type counts == the trace frame's live slot-1 towers (the `test_opp_board_m15.py:30-49` pattern), diff rows = 0 |
 | 2 | AcePlane never a tower | every count of `opponent_board.towers` without `kind == "tower"`: `speculate.board_hash`, `declog._board`, `decision/opponent.OpponentModel.towers`, `decision/belief.py` `_Tower` build; keep `reactions._towers` :104 as the rule | `test_belief_no_aircraft_rows.py` on m5-m9: no `AcePlane` row in `record["state"]["them"]["board"]` at any tick |
-| 3 | his cash = mirror + known purchases | `decision/belief.py` `OpponentBelief.measured_cash` (:25-26) and `opponent_branches.his_cash_parts` :122: cash_est = `synced_opponent_cash` + payouts since the net tick (`memobs.ages()` age, `payout_ticks`) - prices of his `tower_placed` / `tower_upgraded` events since + his `tower_sold` refunds | `test_belief_his_cash_v6.py` on positions_v6 (both players observed): `|cash_est - series sample| <= 100` at >= 95 % of rows (PLAN §3A) |
-| 4 | bank balances by model | his side: `econ.BankLedger` :428 applied in `value.features_at` (`plan/value.py:99` reads `t.bank.balance`, empty on an import) and in the new `read_side` | `test_belief_bank_model.py`: m15 his 0-3 at r8, 1-4 at r13: ledger balance within the cap at each round start of the trace |
+| 3 | his cash = mirror + known purchases | `decision/belief.py` `OpponentBelief.measured_cash` (:25-26) and `opponent_branches.his_cash_parts` (deleted 2026-11-06): cash_est = `synced_opponent_cash` + payouts since the net tick (`memobs.ages()` age, `payout_ticks`) - prices of his `tower_placed` / `tower_upgraded` events since + his `tower_sold` refunds | `test_belief_his_cash_v6.py` on positions_v6 (both players observed): `|cash_est - series sample| <= 100` at >= 95 % of rows (PLAN §3A) |
+| 4 | bank balances by model | his side: `econ.BankLedger` :428 applied in `value.features_at` (`plan/value.py`, deleted 2026-11-06, read `t.bank.balance`, empty on an import) and in the new `read_side` | `test_belief_bank_model.py`: m15 his 0-3 at r8, 1-4 at r13: ledger balance within the cap at each round start of the trace |
 | 5 | `ability_ready` from the tower | `live/importer.py`: ability timers of both slots -> `TowerState` so `observation._tower_views` :424-429 returns real `(slot, seconds_left)` for own towers; add the opponent's (today `None`) | `test_belief_ability_ready.py` on m17 / m20 at the ticks of each `UseAbility` in act.jsonl: `ready_in == 0` before, > 0 after |
-| 6 | rush events from our field | `opponent/belief.events_from` reads `own_field_sends` only; `opponent_branches.his_rush_on_our_field` :385 (kept until W10) | `test_belief_rush_events.py` on m5, m8, m17, v2-1: one `ObservedEvent` rush per recorded rush within 12 ticks of its first spawn |
+| 6 | rush events from our field | `opponent/belief.events_from` reads `own_field_sends` only; `opponent_branches.his_rush_on_our_field` (kept until W10; deleted 2026-11-06) | `test_belief_rush_events.py` on m5, m8, m17, v2-1: one `ObservedEvent` rush per recorded rush within 12 ticks of its first spawn |
 | 7 | aircraft flight state on import | `live/importer.py` `restore_flight` (the v4 aircraft record -> `engine.aircraft.state(c).mode / path_index`) | `test_belief_flight_state.py` on m5-m9: `TowerView.flight_path` of our Ace equals the frame's record at every decision tick |
 
 Acceptance (PLAN §3A): belief-vs-trace diff on tower rows = 0 over all 20 recorded matches; his cash within $100
@@ -708,7 +708,7 @@ removed (the root forks on the decider thread; pool waits release the GIL); `bud
 (100 ms) replaced by `root_wall` (p95 1500 ms), `tx_submit_to_input` (p95 1000 ms), `tx_burst_10` (2500 ms).
 
 Delete after the §2.8 proofs pass: `decision/player.py`, `decision/thinks.py`, `live/thinker.py`,
-`decision/reactions.py` (except the board helpers of §1.7, moved to `search/boardops.py`),
+`decision/reactions.py` (except the board helpers of §1.7; `search/boardops.py` was never created, they stay in `decision/reactions.py`),
 `decision/opponent.py`, `decision/belief.py` (the interval belief; the memory importer is the belief),
 `decision/plan/` (whole package), `decision/econ.py:plan/EconInput/EconVerdict` (keep `candidates`, `next_tier`,
 `sell_fund`, `withdraw_*`, `bank_*`, `farm_rate`, `economy_parts`, `rem_*`, `eco_value`, `eco_chain`, `BankLedger`),
@@ -748,7 +748,7 @@ evaluator forks with; W10 moves them to `bloonsim/search/forker.py` unchanged an
   rows every decision; a refusal is one line, never silent.
 * **JSON data.** Git-tracked, rebuilt by builders: `bloonsim/decision/*.json` (§1.7), `bloonsim/opponent/
   defender_types.json`, `send_model.json`, `bloonsim/search/calibration.json`, `win_curve.json`; every file carries
-  `schema`, `manifest_sha` (the dataset manifest `sha256`, `value_fit.json:3` precedent) and the build command.
+  `schema`, `manifest_sha` (the dataset manifest `sha256`, `value_fit.json:3` precedent, now `archive/dead_tables/bloonsim/decision/value_fit.json`) and the build command.
   Git-ignored derived data: `game_data/datasets/real_matches/positions_v6/`, `.../reports/`.
 * **Tests.** `tests/opponent/`, `tests/search/`, `tests/live/` (plus `tests/replay/` for the extractor); run with
   `python3 -I tools/venv_run.py . -m pytest tests/search -q`; a test that needs a git-ignored session or trace skips
@@ -757,6 +757,6 @@ evaluator forks with; W10 moves them to `bloonsim/search/forker.py` unchanged an
 * **No evaluation runs by fix agents** (PLAN §8): unit tests and the `tools/proof.py` reports only; the one
   8-worker headless run per wave is the coordinator's; nothing else runs matches beside it; never open the game.
 * **Workstream ownership of shared files.** W1 owns `replay/`, `trace/positions.py`, `match/actions.py` (the two
-  seed fields); W3 owns `opponent/` and the one guard in `vulnfinder.py:961`; W5-W7 own `search/` and
-  `search/boardops.py`; W2+W8 own `live/importer.py`, `live/transaction.py`, `live/loop.py` (W10's swap lands
+  seed fields); W3 owns `opponent/` and the one guard in `vulnfinder.py:961`; W5-W7 own `search/` (`search/boardops.py` was
+  never created); W2+W8 own `live/importer.py`, `live/transaction.py`, `live/loop.py` (W10's swap lands
   last). A module not in this list is read-only for everyone until W10.

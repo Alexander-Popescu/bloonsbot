@@ -54,7 +54,7 @@ Every :class:`CashEstimate` carries the preset that produced it. Presets live in
 writes them into ``bounds.json`` (the fit procedure is in DESIGN section 9). [pro-priors] ``fit --loo`` prints the
 leave-one-match-out table (``dataset_tables.loo_fit``); ``fit --write`` runs it first and writes only for an Assault /
 Boosts Only group with coverage >= :data:`LOO_MIN_COVERAGE` and fold spread <= :data:`LOO_MAX_SPREAD`
-(docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md sections 4.2 and 5). [pro-rooms] Both read the pro arena rooms'
+(docs/data/PRO_DATA_TO_DEFAULTS.md sections 4.2 and 5). [pro-rooms] Both read the pro arena rooms'
 matches by default (``pro_priors.json``; ``--loo`` over :func:`pro_room_matches`); ``--all-rooms`` reads every human
 match (``priors.json``).
 
@@ -670,7 +670,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-#: [pro-priors] the leave-one-match-out gate of ``bounds fit --write`` (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md
+#: [pro-priors] the leave-one-match-out gate of ``bounds fit --write`` (docs/data/PRO_DATA_TO_DEFAULTS.md
 #: section 4.2): pooled held-out coverage at least this (the ``slack_frac`` rule targets about 90 %)
 LOO_MIN_COVERAGE = 0.85
 #: ... and the fitted parameter's relative spread over the folds ((max - min) / median) at most this

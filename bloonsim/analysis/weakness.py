@@ -1,4 +1,4 @@
-"""The coverage check pointed at the other board (docs/strategy/05): the cheapest rush that kills, or the most
+"""The coverage check pointed at the other board (doc removed 2026-11-06): the cheapest rush that kills, or the most
 damaging one, within the attacker's cash-and-income horizon, with its timing.
 
 :func:`search_cheapest` is the shared search (also used by ``eco.latest_safe_buy`` with ``criterion="leak"``):

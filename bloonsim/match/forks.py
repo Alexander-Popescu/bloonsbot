@@ -1,6 +1,6 @@
-"""Pool-level batch forker (branch ``act-batch``; ``docs/ACTION_SPACE_SCOPING_2026-10-19.md`` §3 "Batch forker", §4
-``act-batch``, §5 fifth goal; ``docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md`` §2 data generation, §4 "Pool-level batch
-forker"; DESIGN "Batch forker and positions"): label stored positions with the same forks, the same records and the
+"""Pool-level batch forker (branch ``act-batch``; action space scoping §3 "Batch forker", §4
+``act-batch``, §5 fifth goal; AlphaGo methods scoping §2 data generation, §4 "Pool-level batch
+forker" (doc removed 2026-11-06); DESIGN "Batch forker and positions"): label stored positions with the same forks, the same records and the
 same verdict semantics as play, at pool scale.
 
     stats = run_forks(positions, [KillSpec(), VulnSpec()], workers=16, batch=48, streams=streams, out="forks.jsonl.gz")
@@ -126,7 +126,7 @@ class VulnSpec:
 
 @dataclass(frozen=True)
 class FixSpec(VulnSpec):
-    """The fix lattice of a position (G4 plan §3.6, ``docs/training/COUNTERS.md``; the counter table's labels): phase
+    """The fix lattice of a position (G4 plan §3.6, counters notes (doc removed 2026-11-06); the counter table's labels): phase
     1 = :class:`VulnSpec`'s no-rush baseline and every (plan, joint) fork (``sets`` must hold ``"joint"``); phase 2 =
     for every plan not held under the joint set (``dead`` / ``broken`` / ``unresolved``; ``error`` forks are left
     out, as ``vulnfinder.fix_with_reactions`` leaves them out), every candidate of

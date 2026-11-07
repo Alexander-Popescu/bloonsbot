@@ -11,7 +11,7 @@ the game data or recorded play; nothing else is a plan.
 | [simulator/ARCHITECTURE.md](simulator/ARCHITECTURE.md) | `bloonsim` state, tick phases, registries, determinism rules |
 | [simulator/cpp_resync.md](simulator/cpp_resync.md) (+ `_a`, `_b`) | Rule-by-rule spec the C++ full-tick engine mirrors; precision and digest rules |
 | [simulator/CONFORMANCE.md](simulator/CONFORMANCE.md) | Test-to-spec traceability, golden regeneration policy, open gaps |
-| [simulator/PERFORMANCE.md](simulator/PERFORMANCE.md) | C++ build, exactness / FMA rules, toolchain pin, benchmarks (to be folded into a short BUILD.md) |
+| [BUILD.md](BUILD.md) | C++ build (also in a worktree), exactness / FMA rules, toolchain pin, measured fork costs; the full performance history is archived at `archive/docs/simulator/PERFORMANCE.md` |
 | [simulator/NATIVE_GAPS_2026-10-22.md](simulator/NATIVE_GAPS_2026-10-22.md) | Tower tiers the native full-tick engine refuses |
 | [simulator/assets.md](simulator/assets.md) | Art formats, sprite assembly, map coordinates |
 | [simulator/powers/](simulator/powers/) | Per-category binary evidence for the 65 usable powers |

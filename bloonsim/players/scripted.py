@@ -1,6 +1,6 @@
 """Baseline scripted AI adversary.  [WS7]
 
-A simple, deterministic, data-driven opponent (docs/strategy/02_base_behavior.md, 07_micro_optimizations.md):
+A simple, deterministic, data-driven opponent (base behaviour and micro optimisations, doc removed 2026-11-06):
 * plays an explicit **build order**: towers, positions and upgrades in purchase order. Each step has an earliest
   round (``min_round``) and a deadline (``by_round``). From its deadline on, a step is *urgent*: eco stops until
   the step is bought. Positions come from the map masks through the data layer's placement test
@@ -17,7 +17,7 @@ A simple, deterministic, data-driven opponent (docs/strategy/02_base_behavior.md
 
 Strategies are OPPONENT scripts: JSON files in ``bloonsim/eval/opponents/`` (:func:`opponent_script`,
 :func:`load_strategy`; moved there from ``players/strategies`` on 2026-11-05: the decision player never loads one,
-``docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md`` §5 (f); its own base is ``decision/bot_base.json``,
+overhaul v2 spec §5 (f), doc removed 2026-11-06; its own base is ``decision/bot_base.json``,
 ``decision.lines.bot_config``). The player sees only its
 ``MatchInfo`` and ``Observation``s and never a ``MatchState`` (it imports neither ``match.state`` nor
 ``match.match``). Static game knowledge (prices, ranges, map geometry) comes from ``GameData`` through

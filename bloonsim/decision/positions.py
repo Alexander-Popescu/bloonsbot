@@ -1,5 +1,5 @@
-"""Position dataset (branch ``act-batch``; ``docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md`` §4 "Position dataset",
-``docs/ACTION_SPACE_SCOPING_2026-10-19.md`` §2.5 ``PositionRecord``; DESIGN "Batch forker and positions").
+"""Position dataset (branch ``act-batch``; AlphaGo methods scoping §4 "Position dataset",
+action space scoping §2.5 ``PositionRecord`` (doc removed 2026-11-06); DESIGN "Batch forker and positions").
 
 A *position* is a match state at a tick, described by what reproduces it: a recorded match (``MatchJob`` config +
 the action stream ``pool.run_matches`` records with ``record_actions=True``) and the tick. The description is a

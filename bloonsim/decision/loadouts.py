@@ -1,6 +1,6 @@
 """The per-map loadout table: which three towers the bot brings to a map, from the recorded pro matches.
 
-Design: ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 1A (branch ``pro-loadout``, brief B0); the pro
+Design: ``docs/data/PRO_DATA_TO_DEFAULTS.md`` section 1A (branch ``pro-loadout``, brief B0); the pro
 gate is the arena room since 2026-10-31 (section 8). Since 2026-11-01 (review §7.6, branch ``pro-openings``) the
 counted games are those of ``prolines build``: the normal-rules group only (:data:`GROUP` = ``Arena/Default``), no
 boss-arena room (:data:`EXCLUDE_ROOMS`), no game that ended before round :data:`MIN_ROUNDS` = 10; a per-map row
@@ -104,7 +104,7 @@ MODES = ("map",)
 #: everything with a parked hover aim). The live loadout choice skips rows holding one (``choice(exclude=)``, the
 #: ``live.run`` practice / arena default) and the live line never places one (``live.loop.LivePlayer.follow_loadout``)
 MANUAL_AIM_TOWERS = ("DartlingGun", "MortarTower")
-#: [t9-powers-loadout] the live power triple (``docs/decision/OVERHAUL_PLAN_2026-11-05.md`` T9; E10 match 6 lost
+#: [t9-powers-loadout] the live power triple (overhaul plan T9, doc removed 2026-11-06; E10 match 6 lost
 #: r18 with Monkey Glue / Eco Boost / Improved Boost: no power that pops a MOAB). One per category (MaximumPowers 3,
 #: one per category): Tower = Tower Boost (the MOAB answer; pro data ``power_use.json``: 205 holders, 268 uses);
 #: Track = Red Hot Spikes (the most used defensive power: 206 holders, 440 uses; Lightning Bolts 177 / 422 is the
