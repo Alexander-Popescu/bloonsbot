@@ -363,8 +363,12 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
   `compare base_bbeff39a waveB_all`: 0 differences.
 - **2026-11-07 Wave B5a merged:** `bloonsim/behaviour/` (spec, config, nets, optype, optype_hooks, forkprior,
   options + behaviours/); `plan_timing.json` to `search/`. Every module proved live-reachable; nothing archived.
-  B5b (bounds, belief, sendinfer, humanreact, counters, noise, features, profiles, positions, prolines, search.py,
-  reactions shim) in progress after one stalled attempt was stopped and restarted with per-module commits.
+- **2026-11-07 Wave B5b merged (13 commits, one per module):** `opponent/{cash_model (+bounds.json),
+  interval_belief, belief_noise, sendinfer, humanreact (+json), counters (+counters/)}`, `fork/features`,
+  `rush/profiles`, `trace/position_records`, `loadout/prolines`, `DefenceCandidate` into `search/moves`, the
+  `reactions` shim removed. Every module proved live-reachable; nothing archived. `bloonsim/decision/` is down to
+  one docstring (C3 deletes it). Gate `compare base_bbeff39a waveB5_all`: 0 differences. (The first B5b attempt
+  stalled for an hour with no commit and was stopped; the retry committed per module.)
 - **2026-11-07 Job 2 started in parallel.** T1 merged: `economy/eco_table.py` (EcoRow, eco_row/eco_rows,
   eco_delta; closed form within 1.4 % of hold forks at +1/+2/+3 on 8 boards x 2 sides; gaps documented: fork
   read_side counts expired bananas without the multiplier, CLEAR_S, SHOT_LAG_TICKS). T2 merged:
