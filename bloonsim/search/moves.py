@@ -263,9 +263,26 @@ def _occupied(env: Env, sp: Any) -> list[tuple[Any, tuple[float, float]]]:
             for t in env.towers.values()]
 
 
+#: a spot the game refused within this many px (the player's ``bad_spots``) is not offered again this match
+BAD_SPOT_PX = 12.0
+
+
+def bad_spot(ctx: Any, x: float, y: float) -> bool:
+    """Whether (x, y) is within :data:`BAD_SPOT_PX` of a placement the game refused this match (arena_20261107T030143Z:
+    the farm at (20, 20), under the HUD's Power_10 widget, refused 71 times and re-issued every decision)."""
+    import math as _m
+
+    for _t, bx, by in (getattr(ctx, "cache", None) or {}).get("bad_spots") or ():
+        if _m.hypot(float(x) - float(bx), float(y) - float(by)) <= BAD_SPOT_PX:
+            return True
+    return False
+
+
 def can_place(env: Env, tower: str, x: float, y: float) -> bool:
     from bloonsim.engine.placement import can_place as _cp
 
+    if bad_spot(getattr(env, "ctx", None), x, y):
+        return False
     try:
         return bool(_cp(env.state.sides[env.me], env.gd, env.map_name, tower, float(x), float(y)).ok)
     except Exception:  # noqa: BLE001

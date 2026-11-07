@@ -324,6 +324,35 @@ def test_frozen_t5740_chipper_tier_over_a_third_chipper() -> None:
     assert d.chosen.candidate.choice != "new:Bloonchipper", d.lines
 
 
+#: the "game" map arena loss (owner: "you hoarded cash all game")
+HUD = ("arena_20261107T030143Z", None)
+
+
+def _hud(tick: int) -> Any:
+    folder = Path(SESSIONS) / HUD[0]
+    hits = sorted((folder / "traces" / "validation").glob("*.btrace")) if folder.is_dir() else []
+    if not (hits and (folder / "dec.jsonl.gz").is_file()):
+        pytest.skip(f"hud: live session absent (git-ignored): {folder}")
+    from bloonsim.trace.position import position_at
+
+    return position_at(hits[-1], tick)
+
+
+def test_hud_t1933_farm_takes_another_spot_after_a_refusal() -> None:
+    """r2: the farm at the cluster spot (20, 20), under the HUD's Power_10 widget, was refused 71 times and re-issued
+    every decision; after one refusal (``bad_spots``) no candidate places at that spot."""
+    import math
+
+    ctx = _ctx(_hud(1933))
+    ctx.cache["bad_spots"] = frozenset({("BananaFarm", 20.0, 20.0)})
+    from bloonsim.search.candidates import generate
+
+    for c in generate(ctx, _belief(), _tables()[2]):
+        for _o, a in c.actions:
+            if type(a).__name__ == "PlaceTower":
+                assert math.hypot(float(a.x) - 20.0, float(a.y) - 20.0) > 12.0, (c.id, a)
+
+
 def test_ceramic_t17393_moab_tier_offered_while_a_blimp_is_plausible() -> None:
     """r16, the Blimp family at p 0.19: the chain of a standing tower to its MOAB-class tier (the Bloonchipper's
     Super Wide Funnel) is generated and listed before the other tiers."""

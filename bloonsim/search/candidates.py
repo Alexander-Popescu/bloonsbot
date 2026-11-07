@@ -317,7 +317,7 @@ def farm_cluster_spots(env: Any, priors: Priors, tower: str, n: int = 3) -> list
             out.append((x, y))
     if not out:
         p = M.farm_spot(env, tower)
-        if p is not None:
+        if p is not None and not M.bad_spot(getattr(env, "ctx", None), p[0], p[1]):
             out.append(p)
     return out
 

@@ -336,6 +336,11 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
     hold_e = next((e for e in evals if e.candidate.kind == "hold"), None)
     hold_pd = float(hold_e.verdict.p_death) if hold_e is not None and hold_e.verdict is not NO_VERDICT else 1.0
     hold_ok = hold_e is not None and hold_e.verdict is not NO_VERDICT and hold_pd <= P1_MAX_DEATH + 1e-12
+    try:
+        n_def = sum(1 for t in ctx.state.sides[int(ctx.me)].towers.values()
+                    if t.type_name not in _eco_types() and getattr(t, "kind", "tower") == "tower")
+    except (AttributeError, IndexError, KeyError, TypeError):
+        n_def = 0
     kept, refs = [], []
     for e in evals:
         c = e.candidate
@@ -366,6 +371,12 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
                 # inv.e: a new tower only when no upgrade of a standing tower keeps as many lives at no higher death
                 # probability (arena_20261107T000608Z: 12 Apprentices placed, lethal ties went to the new tower)
                 r = ("inv.e", f"places {'+'.join(c.new_types)} while an upgrade keeps as many lives")
+            if r is None and c.kind == "defence" and c.new_types and int(ctx.round) < EARLY_ROUNDS \
+                    and not any(t in _eco_types() for t in c.new_types) and n_def >= EARLY_MAX_TOWERS \
+                    and (hold_ok or any(t.verdict.p_death <= P1_MAX_DEATH + 1e-12 for t in ups)):
+                # 2026-11-07 (arena_20261107T030143Z, owner: "one tower maybe 2 max for early game is more than
+                # enough"): the pros stand 1-2 non-farm towers r1-5; a third only when the hold and every upgrade fail P1
+                r = ("inv.early", f"places {'+'.join(c.new_types)} as non-farm tower {n_def + 1} before r{EARLY_ROUNDS}")
             if r is None and c.power and c.choice.startswith("power:") and hold_ok:
                 # 2026-11-07 (arena_20261107T014730Z, owner: "wtf tower boost there at the beginning?"): a power only
                 # when the hold fails P1 (t926-t1201, r1: Spikes x3 and the Boost at hold P(death) 0.000)
@@ -423,6 +434,9 @@ def regret_mix(evals: list[Evaluation], st: RootState) -> Evaluation:
 #: held the live Runner (t2640: a pressure send's 19 sends held t2640-t4830, 35 decisions' farm tier / farm / defence
 #: tier "held" and never issued while $542-$2,153 sat unspent)
 COMMIT_TICKS = 60
+#: inv.early: before this round at most EARLY_MAX_TOWERS non-farm towers unless P1 demands a third
+EARLY_ROUNDS = 6
+EARLY_MAX_TOWERS = 2
 #: the lethal pick's lives tie width (P1's mean lives kept, bucketed): within it the main tower's pro tier wins
 LETHAL_LIVES_TIE = 5
 

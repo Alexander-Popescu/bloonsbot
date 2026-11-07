@@ -161,6 +161,10 @@ class RootPlayer:
         #: (tower id, slot) of an ability we used or the match refused: not used again until the observation shows
         #: it cooling down (seconds left > 0), then ready again (``ability_block`` in the cache for ``moves``)
         self._ab_block: set[tuple[int, int]] = set()
+        #: (tower, x, y) of placements the game refused as invalid this match (``bad_spots`` in the cache)
+        self._bad_spots: set[tuple[str, float, float]] = set()
+        #: one record per rush of his opening on our field (the live loop's ``rush_events`` count)
+        self.rush_events: list[dict] = []
         #: (first tick, bloonset) of his last non-eco wave seen on our track (``rush_on_field``)
         self._field_rush: tuple[int, str] | None = None
         #: (first tick, bloonset) of his waves on our track within STREAM_WINDOW_TICKS (``his_stream``)
@@ -255,6 +259,10 @@ class RootPlayer:
                 self._his_sends.append(key)
                 event = True
                 if str(row[1]) not in ECO_GROUP_SETS:  # a rush wave of his on our track (not an eco send)
+                    # 2026-11-07 (arena_20261107T030143Z: rush_events 0 all match): a new rush opens a rush-event
+                    # record (the live loop counts ``player.rush_events``; the search player never appended one)
+                    if self._field_rush is None or tick - int(self._field_rush[0]) > FIELD_RUSH_TICKS:
+                        self.rush_events.append({"tick": int(row[0]), "bloonset": str(row[1]), "seen": int(tick)})
                     self._field_rush = (int(row[0]), str(row[1]))
         fr = self._field_rush
         self.cache["rush_on_field"] = (f"{fr[1]} at t{fr[0]}" if fr is not None
@@ -410,6 +418,21 @@ class RootPlayer:
         except Exception:  # noqa: BLE001 - a stand-in state
             return None
 
+    def _placements_seen(self, obs: Any) -> None:
+        """A placement the game refused as invalid (a spot under the HUD, off the map's grid) marks its spot bad for
+        the match (``bad_spots`` in the cache: ``moves.can_place`` skips it, the generators take the next spot)."""
+        me = int(getattr(obs, "player", self.index or 0))
+        for r in getattr(obs, "action_results", None) or ():
+            a = getattr(r, "action", None)
+            if type(a).__name__ != "PlaceTower" or bool(getattr(r, "accepted", True)) \
+                    or int(getattr(r, "player", me)) != me:
+                continue
+            why = str(getattr(r, "reason", "") or "")
+            if "cash" in why:  # an unaffordable placement is no bad spot
+                continue
+            self._bad_spots.add((str(a.tower), round(float(a.x), 1), round(float(a.y), 1)))
+        self.cache["bad_spots"] = frozenset(self._bad_spots)
+
     def _abilities_seen(self, obs: Any) -> None:
         """Refused abilities join the block; a blocked ability leaves it once the observation shows it cooling
         down (it really fired: ready again later) or its tower is gone."""
@@ -458,6 +481,7 @@ class RootPlayer:
         if bool(getattr(obs, "match_over", False)):
             return out
         self._abilities_seen(obs)
+        self._placements_seen(obs)
         busy = bool(self._queue)
         if tick >= self._next or event:
             out += self._decide(obs, busy=busy)
