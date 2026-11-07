@@ -40,7 +40,7 @@ def _memory_match(gd):
         return _RUN["run"]
     import copy
 
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
     from bloonsim.opponent.cash_model import OpponentCashModel, live_cash
     from bloonsim.behaviour.config import preset
     from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
@@ -87,7 +87,7 @@ def test_memory_view_gives_the_finders_the_exact_cash(gd):
     synced value: exact at every decision where the sync is fresh (planned == the opponent's true cash), never below
     the synced value, at most one payout above it, from the measured source with no behaviour regime."""
     _native()
-    from bloonsim.decision.belief import NET_SYNC_TICKS
+    from bloonsim.opponent.interval_belief import NET_SYNC_TICKS
 
     rows, b = _memory_match(gd)
     assert b.queue_visible  # the send queue on our field is part of the memory view

@@ -1007,7 +1007,7 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "Se
     b.action_results = []
     noise = getattr(cfg, "belief_noise", "")
     if noise:  # train-noise (decision/noise.py): robustness runs only; "" = off, byte-equal
-        from bloonsim.decision.noise import perturb_belief
+        from bloonsim.opponent.belief_noise import perturb_belief
 
         perturb_belief(b, me, noise, (int(ms.config.seed), int(ms.tick), int(me), str(consumer)))
     return b

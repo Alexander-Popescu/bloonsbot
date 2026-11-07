@@ -192,7 +192,7 @@ def test_belief_interval_from_the_live_feed_equals_the_harness(gd, run, export, 
     """``OpponentBelief`` (decision code unchanged) fed the live Observations gives the harness belief's cash and
     income intervals and cash age at every decision tick (with a view latency too: the payouts the mirror already
     paid are not added a second time)."""
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
 
     _h, _rows, _planted, harness, _truth = run
     _imp, live = _live(gd, export, me)

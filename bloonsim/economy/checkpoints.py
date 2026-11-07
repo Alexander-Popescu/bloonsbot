@@ -45,7 +45,7 @@ from bloonsim.constants import DT
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
     from bloonsim.match.state import MatchState
 
 
@@ -267,7 +267,7 @@ def reserve_schedule(belief: "OpponentBelief", bot_plan: BotPlan, *, state: "Mat
                      tolerance_frac: float = 0.30, sim_s: float = 15.0, judge: Any = None,
                      cash_model: Any = None, priors: Any = None) -> list["Checkpoint"]:
     """Upcoming checkpoints within ``horizon_rounds`` rounds, with the opponent's bound there and (``evaluate``,
-    needs ``state``: the belief ``MatchState`` of :func:`bloonsim.decision.belief.build_belief`) whether our board
+    needs ``state``: the belief ``MatchState`` of :func:`bloonsim.opponent.interval_belief.build_belief`) whether our board
     holds, the plan steps it needs and their reserve. See the module docstring. ``judge(cp, state, steps) ->
     (held, detail)`` replaces the built-in single-family forks (the vulnerability finder's
     ``vulnfinder.checkpoint_judge``: the opponent's rush lattice at the checkpoint, our full reaction set).

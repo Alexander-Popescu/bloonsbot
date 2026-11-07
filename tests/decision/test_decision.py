@@ -89,7 +89,7 @@ def test_b4a_static_audit():
     ``Observation.events``), and ``match.state`` only inside the privileged gateways of :mod:`.belief`."""
     import ast
 
-    from bloonsim.decision.belief import PRIVILEGED_READERS
+    from bloonsim.opponent.interval_belief import PRIVILEGED_READERS
 
     bad = []
     for path in _decision_sources():
@@ -130,7 +130,7 @@ class _GuardedMatch:
         import os
         import sys
 
-        from bloonsim.decision.belief import PRIVILEGED_READERS
+        from bloonsim.opponent.interval_belief import PRIVILEGED_READERS
 
         f = sys._getframe(1)
         code = f.f_code

@@ -29,7 +29,7 @@ def snapshots(gd, map_name: str = "park") -> list:
 
     if map_name in _SNAPS:
         return _SNAPS[map_name]
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
     from bloonsim.loadout.lines import LinePlayer, stored_line, strategy_line
     from bloonsim.fast import Rollout
     from bloonsim.match.config import Loadout, MatchConfig
@@ -436,7 +436,7 @@ class _CashProbe:
         self.flat = self.lenient.with_(banking=False)
 
     def reset(self, info):
-        from bloonsim.decision.belief import OpponentBelief
+        from bloonsim.opponent.interval_belief import OpponentBelief
 
         self.inner.reset(info)
         self.b = OpponentBelief(self.gd, info.player, map_name=info.map_name, map_side=info.my_map_side)
@@ -628,7 +628,7 @@ def test_measured_cash_is_the_primary_path(gd):
         assert a.regime == "exact" and "banked" not in dict(a.parts)
     # an aged value (the memory mirror updates every 2 s): + the income of the payouts in the age, lo 0. The age of
     # an unchanged value is capped at one net-tick period (a sync re-sends the same cash); the view latency adds
-    from bloonsim.decision.belief import NET_SYNC_TICKS
+    from bloonsim.opponent.interval_belief import NET_SYNC_TICKS
 
     b = probe.b
     seen, inc = b.cash_seen, b.income().hi

@@ -27,7 +27,7 @@ class Probe:
         self.power_bad: list[tuple] = []
 
     def reset(self, info):
-        from bloonsim.decision.belief import OpponentBelief
+        from bloonsim.opponent.interval_belief import OpponentBelief
 
         self.inner.reset(info)
         self.belief = OpponentBelief(self.gd, info.player, map_name=info.map_name, map_side=info.my_map_side)
@@ -124,7 +124,7 @@ def test_send_inference_and_power_tracking(gd):
 
 
 def test_price_bounds_and_econ(gd):
-    from bloonsim.decision.belief import price_bounds, tower_econ
+    from bloonsim.opponent.interval_belief import price_bounds, tower_econ
 
     lo, hi = price_bounds(gd, "BananaFarm", 0, 0, 0, 3, new=True)
     assert lo == hi == 1100 + 250 + 3500 + 2800

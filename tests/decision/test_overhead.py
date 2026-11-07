@@ -148,7 +148,7 @@ def test_payout_trajectory_equals_recurrence():
 
 def test_power_elapsed_table_equals_loop(gd):
     from bloonsim.analysis import _core
-    from bloonsim.decision.belief import _elapsed
+    from bloonsim.opponent.interval_belief import _elapsed
 
     rng = random.Random(5)
     pds = list(gd.powers.values())
@@ -265,7 +265,7 @@ def test_live_estimate_memo_follows_belief_updates(gd):
     """One estimate per belief update: the same object while the belief is unchanged, a new one (equal to the
     reference computation) after ``update``."""
     from bloonsim.analysis import _core
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
     from bloonsim.opponent.cash_model import live_estimate
     from bloonsim.behaviour.config import SearchConfig
     from bloonsim.match.config import Loadout, MatchConfig

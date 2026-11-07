@@ -77,7 +77,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 if TYPE_CHECKING:
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
 
 BOUNDS_PATH = Path(__file__).with_name("bounds.json")
 PRESETS = ("worst_case", "lenient", "exact_now")
@@ -535,7 +535,7 @@ def model_for(name: str | None) -> OpponentCashModel:
 def live_estimate(model: Any, cfg: Any) -> CashEstimate | None:
     """The estimate behind :func:`live_cash` (regime and source for the think traces); None for ``worst_case`` or
     the old ledger model (their cash is the margin bound)."""
-    from bloonsim.decision.belief import OpponentBelief
+    from bloonsim.opponent.interval_belief import OpponentBelief
 
     from bloonsim.analysis import _core
 
