@@ -542,10 +542,13 @@ class DefenceLab:
 
     # ---- refresh ----
     def refresh(self, state: Any, me: int, tick: int, eco_rows: Sequence[Any] | None = None, *,
-                loadout: Sequence[str], his_loadout: Sequence[str] | None = None) -> dict[str, Any]:
+                loadout: Sequence[str], his_loadout: Sequence[str] | None = None,
+                extra_answers: Sequence[Any] = ()) -> dict[str, Any]:
         """A new root: enumerate the THREAT rows (published at once, their fork fields kept from the previous root
         for keys that persist) and the ANSWER specs, build the root forker and our self policy, submit the hold job
-        (the answers follow when it lands). Returns the refresh summary."""
+        (the answers follow when it lands). ``extra_answers``: further AnswerSpec rows forked like the enumerated
+        ones (T7: the economy moves, ``economy.moves.EconomyMove.as_answer``, kind "economy"), appended after them
+        (a key already enumerated is skipped; not counted against ``max_answers``). Returns the refresh summary."""
         from bloonsim.economy.eco_table import eco_rows as _eco_rows
         from bloonsim.economy.sells import ECO_TOWERS
         from bloonsim.fork.forker import make_forker, plan_at_offset
@@ -586,6 +589,12 @@ class DefenceLab:
             specs = [A.HOLD]
         if not specs or specs[0].key != "hold":
             specs = [A.HOLD] + [s for s in specs if s.key != "hold"]
+        if extra_answers:
+            have = {s.key for s in specs}
+            for s in extra_answers:
+                if s.key not in have:
+                    have.add(s.key)
+                    specs.append(s)
         if his_loadout is None:
             try:
                 his_loadout = tuple(state.config.loadouts[1 - me].towers)
@@ -703,6 +712,9 @@ class DefenceLab:
             abil = tuple(sorted((int(a.tower_id), int(a.slot or 0)) for _o, a in spec.actions
                                 if type(a).__name__ == "UseAbility"))
             sig = (A.board_signature(applied, g.me), spec.power, abil)
+            if spec.kind == "economy":
+                # an eco send or a withdraw leaves the board as it is but not the cash: its own forks (T7)
+                sig = sig + (spec.key,)
             with self._lock:
                 lead = g.sigs.get(sig)
                 if lead is not None and lead != key:

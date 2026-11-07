@@ -6,6 +6,12 @@ Each tick is rebuilt from the session's trace exactly as the live loop held it (
 importer's Observation of our slot and its fork base) and decided by ``search.root.decide`` (forks in-process). One
 line per tick: the recorded choice (``dec.jsonl.gz``, the decision row at that tick) against the new one, with P1's
 death probability, P3 and the EV, the committed rows and the best attack's reason (the record's ``attack`` column).
+
+``--core tables [--workers N]`` (T7): the same positions through the status-table pipeline instead
+(``decision_core.runner.LabRunner``: the ECO rows, the economy moves, both labs refreshed and run until idle, in
+process or on N pool workers; ``decision_core.rules.RuleCore`` decides). One line per tick: the recorded choice
+against the table decision, the hold row's P1, the best RUSH row's P(kill) and the top ANSWER rows; ``--out`` appends
+``tables/1`` records (``decision_core.record``; gzip for ``.gz``). The default mode is unchanged.
 """
 
 from __future__ import annotations
@@ -14,6 +20,7 @@ import argparse
 import gzip
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +89,60 @@ def decide_at(trace: Path, tick: int, *, forks: int, wall: float) -> dict[str, A
             "refusals": sorted({r.rule for r in d.refusals}), "wall_s": round(float(d.wall_s), 1)}
 
 
+def tables_at(trace: Path, tick: int, *, workers: int | None = None, offence_kw: dict | None = None,
+              defence_kw: dict | None = None, timeout_s: float = 900.0) -> tuple[Any, Any, dict[str, Any]]:
+    """``--core tables``: the position the live loop held at ``tick`` through ``decision_core.runner.LabRunner``
+    (``on_state`` + ``run_until_idle``, in process or on ``workers`` pool workers) and decided by
+    ``decision_core.rules.RuleCore``. Returns (the runner, the Decision or None, the ``tables/1`` record)."""
+    from bloonsim.decision_core.record import record as tables_record
+    from bloonsim.decision_core.rules import RuleCore
+    from bloonsim.decision_core.runner import LabRunner
+    from bloonsim.search.opponent_api import Belief, load_types
+    from bloonsim.trace.position import position_at
+
+    pos = position_at(trace, int(tick))
+    st, me, gd, obs = pos.fork(), pos.player, pos.gd, pos.obs()
+    loadout = tuple(getattr(obs.me, "loadout_towers", None) or ())
+    if not loadout:
+        try:
+            loadout = tuple(st.config.loadouts[me].towers)
+        except (AttributeError, IndexError):
+            loadout = ()
+    belief = Belief(tuple(load_types()))
+    runner = LabRunner(gd, workers=workers, loadout=loadout, offence_kw=offence_kw, defence_kw=defence_kw)
+    t0 = time.perf_counter()
+    runner.on_state(st, me, int(st.tick), belief)
+    runner.run_until_idle(timeout_s=timeout_s)
+    refresh = time.perf_counter() - t0
+    t1 = time.perf_counter()
+    d = RuleCore().decide(runner.latest(), eco=runner.latest().eco, belief=belief, obs=obs, state=st, me=me,
+                          tick=int(st.tick), ctx=runner.context())
+    decide = time.perf_counter() - t1
+    timings = {"refresh_wall_s": round(refresh, 3), "decide_wall_s": round(decide, 4), **runner.timings}
+    rec = tables_record(d, runner.latest(), state=st, me=me, tick=int(tick), belief=belief,
+                        economy_moves=runner.economy_moves, eco_row=runner.latest().eco[0], timings=timings,
+                        lab_stats=runner.stats())
+    return runner, d, rec
+
+
+def tables_row(rec: dict[str, Any], d: Any) -> dict[str, Any]:
+    """The printed comparison of one ``--core tables`` tick (the table decision's side)."""
+    hold = rec.get("hold") or {}
+    rush = (rec["tables"].get("rush") or [None])[0]
+    answers = sorted((r for r in rec["tables"].get("answer") or ()), key=lambda r: (r.get("rank_survive_rush") or 1e9))
+    return {"chosen": None if d is None else d.id, "how": None if d is None else d.how,
+            "reason": None if d is None else d.reason,
+            "hold_p1": {"p_death": hold.get("p_death_expected"), "passes": hold.get("passes_p1"),
+                        "by_horizon": hold.get("p_death_by_horizon")},
+            "best_rush": None if rush is None else {"key": rush["key"], "p_kill": rush.get("p_kill"),
+                                                    "p_kill_worst": rush.get("p_kill_worst"),
+                                                    "e_his_lives_lost": rush.get("e_his_lives_lost"),
+                                                    "cost": rush.get("cost")},
+            "top_answers": [{"key": r["key"], "p_death": r.get("p_death_expected"), "eco_delta": r.get("eco_delta"),
+                             "cost": r.get("cost")} for r in answers[:5]],
+            "counts": rec["tables"].get("counts"), "timings": rec.get("timings")}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("session", type=Path)
@@ -89,9 +150,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--forks", type=int, default=60)
     ap.add_argument("--wall", type=float, default=600.0)
     ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--core", choices=("search", "tables"), default="search",
+                    help="search: search.root.decide (the default); tables: the labs + decision_core.RuleCore, "
+                         "--out writes tables/1 records")
+    ap.add_argument("--workers", type=int, default=None, help="--core tables: lab pool workers (default in process)")
     a = ap.parse_args(argv)
     rec = recorded(a.session)
     trace = trace_of(a.session)
+    if a.core == "tables":
+        return _main_tables(a, rec, trace)
     for tick in a.ticks:
         row = {"tick": int(tick), "old": old_row(rec.get(int(tick))),
                "new": decide_at(trace, int(tick), forks=a.forks, wall=a.wall)}
@@ -101,6 +168,21 @@ def main(argv: list[str] | None = None) -> int:
             a.out.parent.mkdir(parents=True, exist_ok=True)
             with a.out.open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
+    return 0
+
+
+def _main_tables(a: Any, rec: dict[int, dict[str, Any]], trace: Path) -> int:
+    from bloonsim.decision_core.record import write
+
+    for tick in a.ticks:
+        runner, d, trow = tables_at(trace, int(tick), workers=a.workers)
+        try:
+            row = {"tick": int(tick), "old": old_row(rec.get(int(tick))), "tables": tables_row(trow, d)}
+            print(json.dumps(row, default=str), flush=True)
+            if a.out is not None:
+                write([trow], a.out, append=a.out.exists())
+        finally:
+            runner.close()
     return 0
 
 
