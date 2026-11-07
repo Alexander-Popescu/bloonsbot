@@ -188,6 +188,72 @@ def test_m21_t26570_compound_sell_and_two_upgrades_generated() -> None:
     assert comp, f"no sell + 2 upgrades compound among {[c.id for c in cands]}"
 
 
+#: the Ceramic arena match on volcano the owner judged "horrific" (reading.md §8 / §9)
+CERAMIC = ("arena_20261107T000608Z", "btdb_20261106_190700_volcano_Arena_m1.btrace")
+
+
+def _ceramic(tick: int) -> Any:
+    folder = Path(SESSIONS) / CERAMIC[0]
+    trace = folder / "traces" / "validation" / CERAMIC[1]
+    if not (trace.is_file() and (folder / "dec.jsonl.gz").is_file()):
+        pytest.skip(f"ceramic: live session absent (git-ignored): {trace}")
+    from bloonsim.trace.position import position_at
+
+    return position_at(trace, tick)
+
+
+def test_ceramic_t2640_no_pressure_send_that_drains_nothing() -> None:
+    """r3 $400: the live root sent 19 BlueSpaced1 (a pressure send whose transaction held the Runner to t4830); none
+    of its belief branches takes a life, so its EV is negative and the decision buys defence / economy instead."""
+    d = _decide(_ctx(_ceramic(2640)))
+    assert d.chosen.candidate.kind != "attack", d.lines
+    assert d.record["attack"]["ev"] < 0 and d.record["attack"]["p_kill"] == 0.0, d.record["attack"]
+
+
+def test_ceramic_t7881_no_black_spam() -> None:
+    """r7 35 lives vs 150: the live root sent 28 BlackSpaced1 at EV +0.26 while his lives stayed 150 on every
+    branch; now P(kill) 0, no forced spend, EV < 0: not sent."""
+    d = _decide(_ctx(_ceramic(7881)))
+    assert d.chosen.candidate.kind != "attack", d.lines
+    a = d.record["attack"]
+    assert a["p_kill"] == 0.0 and a["ev"] < 0 and a["drain"] == 0.0, a
+
+
+def test_ceramic_t25080_no_new_tower_while_an_upgrade_keeps_the_lives() -> None:
+    """r21 lethal, 11 lives: the live root placed a new Bloonchipper; inv.e refuses it (an upgrade keeps as many
+    lives at no higher death probability)."""
+    d = _decide(_ctx(_ceramic(25080)))
+    assert not d.chosen.candidate.new_types, d.lines
+    assert any(r.rule == "inv.e" for r in d.refusals), [r.line for r in d.refusals]
+
+
+def test_ceramic_t30033_ability_fires_on_the_lethal_tie() -> None:
+    """r23 lethal, 9 lives: the abilities tied the new Apprentice on P(death) 0.0265 and lives; the live root placed
+    the tower; the abilities are forked first and win the tie (instant, free)."""
+    d = _decide(_ctx(_ceramic(30033)))
+    assert d.chosen.candidate.choice == "ability", d.lines
+    assert any(type(a).__name__ == "UseAbility" for _o, a in d.commit), d.commit
+
+
+def test_ceramic_t17393_moab_tier_offered_while_a_blimp_is_plausible() -> None:
+    """r16, the Blimp family at p 0.19: the chain of a standing tower to its MOAB-class tier (the Bloonchipper's
+    Super Wide Funnel) is generated and listed before the other tiers."""
+    from bloonsim.search import moves as M
+    from bloonsim.search.candidates import blimp_plausible, generate
+
+    ctx = _ctx(_ceramic(17393))
+    ctx.cache["p1_info"] = {"probs": {"Blimp": 0.1917}}
+    assert blimp_plausible(ctx)
+    cands = generate(ctx, _belief(), _tables()[2])
+    towers = ctx.state.sides[int(ctx.me)].towers
+    moab = [c for c in cands if c.choice.startswith("tier:") and c.prior >= 1.0]
+    assert moab, f"no MOAB-tier chain among {[c.id for c in cands]}"
+    for c in moab:
+        a = c.actions[-1][1]
+        t = towers[int(a.tower_id)]
+        assert t.upgrade_seq.count(int(a.path)) + len(c.actions) >= M.SCAN_MOAB_TIER
+
+
 def test_v2_1_r1_hold_judged_over_the_future_death() -> None:
     """v2-1 (ink_blot) r1 t776 $1,150: the real match died early (0 vs 149 lives by r4, 24 grouped Reds) after the
     bot placed only a farm. Under P1 ("does not die" at H, proof_fixes2 B) the hold's 130 / 150 lives at H is no
