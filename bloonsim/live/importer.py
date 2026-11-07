@@ -346,7 +346,7 @@ class Importer:
         self.payouts: list[list[tuple[int, float]]] = [[], []]
         #: [W2] per mirror slot: the payout lag :meth:`cash_estimate` uses (ticks) and each candidate's summed error
         self.cash_lag: list[int] = [0, 0]
-        from bloonsim.decision.econ import BankLedger
+        from bloonsim.economy.ledger import BankLedger
 
         #: [W2 fix 4] per field: the bank balance model (:meth:`_banks`)
         self.banks: list[Any] = [BankLedger(), BankLedger()]
@@ -378,12 +378,12 @@ class Importer:
 
     def _banks(self, s: int) -> None:
         """[W2 belief fix 4] The bank balances of field ``s`` by model (the recorder reads no balance): the
-        :class:`decision.econ.BankLedger` over its x-3+ farms from their tiers and the round (deposits for every
+        :class:`economy.ledger.BankLedger` over its x-3+ farms from their tiers and the round (deposits for every
         round a tower was a bank from its start, interest at each round start, both capped at MaxMoney; a lower
         bound: a withdrawal of the opponent is not visible, ours empties it, :meth:`note_results`), written to each
         bank's ``TowerState.bank`` (``balance`` / ``max_money`` / ``interest_multiplier``), so the fork base, the
         value features (``plan/value.py`` reads ``t.bank.balance``) and ``read_side`` see it."""
-        from bloonsim.decision.econ import bank_interest, bank_params
+        from bloonsim.economy.ledger import bank_interest, bank_params
         from bloonsim.engine.collectables import BankState
 
         side = self.ms.sides[s]

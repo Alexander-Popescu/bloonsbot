@@ -331,7 +331,7 @@ class OpponentCashModel:
                   monkey_town: bool | None = None, measured_frac: float | None = None) -> CashEstimate:
         """Today's estimate (the module docstring); ``measured_frac`` (typed only): the share of every payout until
         ``end_tick`` the measured projection adds (None = all of it, today's)."""
-        from bloonsim.decision.checkpoints import opponent_bound_at
+        from bloonsim.economy.checkpoints import opponent_bound_at
 
         now = int(belief.last_tick)
         end = now if end_tick is None else int(end_tick)
@@ -442,7 +442,7 @@ class OpponentCashModel:
     def estimate_at_round(self, belief: "OpponentBelief", rnd: int, *, type_posterior: Any = None) -> CashEstimate:
         """At the latest start of round ``rnd`` (the convention of the checkpoint schedule); ``rnd`` <= the belief's
         round: now."""
-        from bloonsim.decision.checkpoints import round_start_ticks
+        from bloonsim.economy.checkpoints import round_start_ticks
 
         now_round = max(int(belief.round), 0)
         if rnd <= now_round:

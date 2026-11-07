@@ -250,7 +250,7 @@ class RootPlayer:
             except Exception as e:  # noqa: BLE001 - a belief update never stops the decision (logged)
                 self._note(f"t{tick} belief: {type(e).__name__}: {e}")
         event = False
-        from bloonsim.decision.reactions import ECO_GROUP_SETS
+        from bloonsim.economy.sells import ECO_GROUP_SETS
 
         for row in getattr(obs, "own_field_sends", None) or ():
             key = (int(row[0]), str(row[1]))

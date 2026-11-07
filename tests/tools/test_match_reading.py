@@ -488,10 +488,10 @@ def test_real_e10_match6_verdicts_when_present():
 
 
 def test_economy_columns_and_the_econ_think_line():
-    """[econ] the per-round economy (income x payouts + farm bananas, ``decision.econ.economy_rate``) from the
+    """[econ] the per-round economy (income x payouts + farm bananas, ``economy.ledger.economy_rate``) from the
     reading's board strings, and the econ think's line (best move, margins, both economies)."""
-    from bloonsim.decision import econ as E
-    from bloonsim.decision.opponent import _farm_value_per_round
+    from bloonsim.economy import ledger as E
+    from bloonsim.economy.opponent_ledger import _farm_value_per_round
 
     MR.economy_of([], 0.0, 10)  # loads the game data once
     gd = MR._GD[0]

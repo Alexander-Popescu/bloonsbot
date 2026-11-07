@@ -851,7 +851,7 @@ BANANA_TOWERS = ("BananaFarm", "MonkeyBank")
 def banana_drop(gd: "GameData", typ: str, p1: int, p2: int) -> tuple[float, float]:
     """[bananas] (bananas dropped per round, their $ value) of an eco tower at tiers (p1, p2): per weapon holding a
     ``Collectable`` and no ``MaxMoney`` (a bank's deposits are never collected by hand), ``MaxShots`` x the mean of
-    ``MoneyRange`` x ``MoneyMultiplier`` (``decision.opponent._farm_value_uncached``'s rule)."""
+    ``MoneyRange`` x ``MoneyMultiplier`` (``economy.opponent_ledger._farm_value_uncached``'s rule)."""
     try:
         rt = gd.resolved(typ, (0,) * int(p1) + (1,) * int(p2))
     except Exception:  # noqa: BLE001 - illegal / unknown combo: no bananas

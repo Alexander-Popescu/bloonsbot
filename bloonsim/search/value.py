@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from bloonsim.decision import econ
+from bloonsim.economy import ledger as econ
 
 LIFE_VALUE = 50.0
 COLLECT_RATE = 0.98
@@ -91,7 +91,7 @@ def features_at(state: Any, side: int, gd: Any, *, expired: float = 0.0, death_t
     excluded), ``expired`` (the bananas that expired since the fork start, passed in), the banks' balances, the eco
     towers' sell-back (``reactions.sell_values``), ``econ.farm_rate`` of the eco towers, the defence steps (non-farm
     tiers + non-farm towers), the farm count / tiers, the powers left and dead (lives <= 0 or game over)."""
-    from bloonsim.decision.reactions import ECO_TOWERS, _towers, sell_values
+    from bloonsim.economy.sells import ECO_TOWERS, _towers, sell_values
     from bloonsim.engine.collectables import collectables_of
 
     d = int(side)
@@ -184,7 +184,7 @@ def e_ref(rnd: int, gd: Any = None) -> float:
         return hit
     inc = 250.0
     try:
-        from bloonsim.decision.income_curve import load_income_curve, target_income
+        from bloonsim.economy.curves import load_income_curve, target_income
 
         inc = float(target_income(load_income_curve(), "p50", r) or inc)
     except Exception:  # noqa: BLE001 - no curve: the starting income

@@ -154,7 +154,7 @@ def eco_wave(bloonset: Any, camo: Any = False, regrow: Any = False, bloon: Any =
     """A pure eco wave by the project's own definition (``reactions.ECO_GROUP_SETS``, no camo / regrow; the
     eco_stream.json "pure eco" rule): never a rush (2026-11-06 park r2: the meta opponent's RedGroup1 eco stream read
     as a rush on the field made the v2 planner sell its only farm)."""
-    from bloonsim.decision.reactions import ECO_GROUP_SETS
+    from bloonsim.economy.sells import ECO_GROUP_SETS
 
     if str(bloonset or "") not in ECO_GROUP_SETS:
         return False
@@ -202,7 +202,7 @@ def events_from(obs_prev: Any, obs: Any, *, rush_first_spawn: int | None, gd: An
     rush is on and he did nothing in this observation, and one ``rush`` event for the earliest new non-eco wave of
     his on our field (``own_field_sends``). ``obs_prev`` is unused today (the caller passes each observation's own
     events window); kept for the SPEC signature."""
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.trace.dataset_tables import family_of
 
     him = int(getattr(getattr(obs, "opponent", None), "index", 1 - int(getattr(obs, "player", 0))))

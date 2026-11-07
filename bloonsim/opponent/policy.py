@@ -297,7 +297,7 @@ def _new_chain(gd: Any, typ: str, steps: int = MENU_NEW_TIERS) -> tuple[tuple[fl
 
 def _upgrade_menu(state: Any, side: int, gd: Any) -> tuple[tuple[int, float, Any], ...]:
     from bloonsim.data.upgrades import is_legal_combo, tiers_of
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.fast.bridge import upgrade_native
     from bloonsim.match.actions import UpgradeTower
 
@@ -336,7 +336,7 @@ def _upgrade_menu(state: Any, side: int, gd: Any) -> tuple[tuple[int, float, Any
 
 def _sell_menu(state: Any, side: int, gd: Any) -> tuple[tuple[float, Any], ...]:
     from bloonsim.data.upgrades import tiers_of
-    from bloonsim.decision.reactions import ECO_TOWERS, sell_values
+    from bloonsim.economy.sells import ECO_TOWERS, sell_values
     from bloonsim.match.actions import SellTower
 
     towers = state.sides[side].towers
@@ -393,7 +393,8 @@ def menu_for(state: Any, side: int, gd: Any, *, loadout: tuple[str, ...], priors
     shipped book / coverage spot), its eco sells (farms first, cheapest first, never tier 3+), its ready abilities,
     Tower Boost, Red Hot Spikes and other defensive powers with a use left."""
     from bloonsim.decision.killfinder import _ability_actions
-    from bloonsim.decision.reactions import ECO_TOWERS, placement_candidates
+    from bloonsim.decision.reactions import placement_candidates
+    from bloonsim.economy.sells import ECO_TOWERS
 
     side = int(side)
     book = priors.get("book") if isinstance(priors, Mapping) else None

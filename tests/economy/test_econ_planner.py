@@ -1,5 +1,5 @@
 """The economy planner (docs/decision/ECONOMY_PLANNER_2026-11-05.md §5): the econ fork (``VulnForker.econ_job``,
-``EconOutcome``), the pure values of ``decision.econ``, the think and the rung."""
+``EconOutcome``), the pure values of ``economy.ledger``, the think and the rung."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def test_econ_job_is_deterministic_across_fresh_forkers():
 def test_analytic_eco_equals_the_engine_income():
     """An eco send bought in the fork: cash at H differs from the baseline by n x (income_change x payouts after the
     send - cost), within $1 (``econ.eco_value`` with P_rem 0)."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
     from bloonsim.match.actions import SendBloons
 
     pos = position("m13:t13860")
@@ -69,7 +69,7 @@ def test_analytic_eco_equals_the_engine_income():
 def test_a_tier_bought_before_the_round_start_pays_the_full_round():
     """The 3-0 bought one tick before a round start: the bananas of that round (to the next round start) grow by the
     game data's per-round value difference (MaxShots x MoneyRange x MoneyMultiplier, 3-0 vs 2-0)."""
-    from bloonsim.decision.opponent import _farm_value_per_round
+    from bloonsim.economy.opponent_ledger import _farm_value_per_round
     from bloonsim.match.actions import UpgradeTower
 
     pos = position("m13:t13860")
@@ -100,7 +100,7 @@ def econ_input(pos, *, reserves: float = 0.0, quota: int = 5, knobs=None, place:
     window-off floor's fallback), ``quota`` sends."""
     from bloonsim.analysis.eco import step_cost
     from bloonsim.analysis.sends import catalogue
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     st, me, gd = pos.state, pos.player, pos.gd
     pl = st.players[me]
@@ -123,7 +123,7 @@ def econ_input(pos, *, reserves: float = 0.0, quota: int = 5, knobs=None, place:
 
 
 def run_plan(name: str, **kw):
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     pos = position(name)
     inp = econ_input(pos, **kw)
@@ -186,7 +186,7 @@ def test_economy_rate_m13_t26000_his_farms_outpace_ours():
     """r19 of match 13 (t26000): three farms each, his at higher tiers (farms $4,485 vs our $1,740 per round; nine
     farms at 2-4 only by r25); his rate above ours, so ``econ.match_his_farms`` lifts the candidates' farm count to
     his (capped by ``econ.farm_cap``)."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     pos = position("m13:t26000")
     st, me, gd = pos.state, pos.player, pos.gd
@@ -212,8 +212,8 @@ def test_economy_rate_planted_board():
 
     from bloonsim.constants import DT
     from bloonsim.data.gamedata import load_game_data
-    from bloonsim.decision import econ as E
-    from bloonsim.decision.opponent import _farm_value_per_round
+    from bloonsim.economy import ledger as E
+    from bloonsim.economy.opponent_ledger import _farm_value_per_round
 
     gd = load_game_data()
     board = [NS(type_name="BananaFarm", p1=2, p2=0, kind="tower"), NS(type_name="BananaFarm", p1=2, p2=0,
@@ -239,7 +239,7 @@ def _o(cash=0.0, income=0.0, unc=0.0, exp=0.0, lost=0, dead=False):
 
 
 def test_eco_value_and_chain():
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     assert E.eco_value(2, cost=100, income_change=5, payouts=4, p_rem=36) == 2 * (5 * 40 - 100)
     assert E.eco_chain(1000, 300, 100, 10) == 7 and E.eco_chain(1000, 300, 100, 3) == 3
@@ -248,7 +248,7 @@ def test_eco_value_and_chain():
 
 
 def test_terminal_value_counts_the_rate_for_the_rest():
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     o = _o(cash=1000, income=300, unc=100, exp=200)
     v = E.terminal_value(o, rate=180, r_rem=10, p_rem=50, collect_rate=0.5)
@@ -259,7 +259,7 @@ def test_terminal_value_counts_the_rate_for_the_rest():
 
 
 def test_candidates_dedupe_levels_and_order_by_cost():
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     farms = [(7, "BananaFarm", 2, 0), (3, "BananaFarm", 2, 0), (9, "BananaFarm", 1, 0)]
     price = {(3, 0): 3200.0, (9, 0): 1500.0}
@@ -273,7 +273,7 @@ def test_candidates_dedupe_levels_and_order_by_cost():
 
 
 def test_reserve_constraint_splits_now_and_wait():
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     m1 = E.EconMove("farm", "farm:up:1:0", 1500.0)
     m2 = E.EconMove("farm", "farm:up:2:0", 3200.0)
@@ -287,7 +287,7 @@ def test_reserve_constraint_splits_now_and_wait():
 
 
 def test_choose_orders_farm_eco_hold_and_drops_unsafe():
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     hold = E.MoveValue(E.EconMove("hold", "hold"), 1000.0)
     eco = E.MoveValue(E.EconMove("eco", "eco"), 980.0)

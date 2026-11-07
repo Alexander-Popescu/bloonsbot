@@ -1167,8 +1167,8 @@ def load_rooms(dataset: str | Path | None = None) -> dict[str, str | None] | Non
 
 def _main_income_curve(a: argparse.Namespace) -> int:
     """[dec-eco-target] ``income_curve``: the pro income curve of the dataset's match records
-    (``decision.income_curve.build_income_curve``), written to ``--out`` (default the checked-in file)."""
-    from bloonsim.decision import income_curve as IC
+    (``economy.curves.build_income_curve``), written to ``--out`` (default the checked-in file)."""
+    from bloonsim.economy import curves as IC
     from bloonsim.trace import dataset as DS
 
     ds = _dataset_dir(a.dataset)
@@ -1223,11 +1223,11 @@ def _main(argv: Sequence[str] | None = None) -> int:
                                                    "dataset)")
     f.add_argument("--out", default=None, help=f"output directory (default {PRO_FULL_DIR})")
     f.add_argument("--dry", action="store_true", help="print the summaries; write nothing")
-    ic = sub.add_parser("income_curve", help="the pro income curve by round (decision/income_curve.json: the eco "
+    ic = sub.add_parser("income_curve", help="the pro income curve by round (economy/income_curve.json: the eco "
                                              "floor's target, behaviour key eco.target)")
     ic.add_argument("--dataset", default=None, help="dataset directory (matches.jsonl; default the real-match "
                                                     "dataset)")
-    ic.add_argument("--out", default=None, help="output path (default bloonsim/decision/income_curve.json)")
+    ic.add_argument("--out", default=None, help="output path (default bloonsim/economy/income_curve.json)")
     ic.add_argument("--min-slots", type=int, default=None, help="the curve is flat from the first round with fewer "
                                                                 "alive slots (default 200)")
     a = ap.parse_args(argv)

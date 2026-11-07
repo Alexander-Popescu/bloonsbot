@@ -140,8 +140,8 @@ def _loadout(ctx: Any) -> tuple[str, ...]:
 def make_env(ctx: Any) -> Env:
     """The :class:`Env` of a ``search.candidates.SearchContext`` (cached on ``ctx.cache`` for its tick)."""
     from bloonsim.analysis.eco import payout_ticks
-    from bloonsim.decision import econ as E
-    from bloonsim.decision.reactions import ECO_TOWERS, sell_values
+    from bloonsim.economy import ledger as E
+    from bloonsim.economy.sells import ECO_TOWERS, sell_values
 
     cache = getattr(ctx, "cache", None)
     hit = cache.get("_env") if isinstance(cache, dict) else None

@@ -1,4 +1,4 @@
-"""Checkpoint reasoning (decision/checkpoints.py) and the R(t) eco hook (SearchConfig.checkpoint_reserve)."""
+"""Checkpoint reasoning (economy/checkpoints.py) and the R(t) eco hook (SearchConfig.checkpoint_reserve)."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _short(gd, p0, p1, map_name="park", max_round=6):
 
 @pytest.mark.needs_game_data
 def test_unlock_events_come_from_the_catalogue(gd):
-    from bloonsim.decision.checkpoints import unlock_events
+    from bloonsim.economy.checkpoints import unlock_events
 
     ev = unlock_events(gd, 0, 24)
     # the unlock calendar (pinks 4, regrow 8, leads 10, camo 12, ceramics 15, MOAB 18, BFB 20, ZOMG 22)
@@ -59,7 +59,7 @@ def test_max_cash_bound_bounds_the_eco_planner(gd):
 
 
 def test_reserve_at_counts_our_income_until_the_deadline():
-    from bloonsim.decision.checkpoints import Checkpoint, reserve_at
+    from bloonsim.economy.checkpoints import Checkpoint, reserve_at
 
     pays = [359 + 360 * k for k in range(100)]
     cp = Checkpoint(round=13, tick=5000, earliest_tick=4000, reasons=("unlock:LeadGroup1",), opp_cash_hi=4000.0,
@@ -114,7 +114,7 @@ def _planted(gd):
 
     if fast.extension_problem() is not None:
         pytest.skip("C++ extension not built")
-    import test_bounds as tb
+    from tests.decision import test_bounds as tb
 
     rnd, b, _ = tb.snapshots(gd, "park")[1]
     assert rnd == 8
@@ -131,7 +131,7 @@ def _fresh_state(gd):
 
 @pytest.mark.needs_game_data
 def test_strongest_rushes_prior_orders_the_first_family(gd):
-    from bloonsim.decision.checkpoints import strongest_rushes
+    from bloonsim.economy.checkpoints import strongest_rushes
     from bloonsim.trace.dataset_tables import family_of
 
     today = strongest_rushes(gd, 13, 3000.0, top=3)
@@ -158,7 +158,7 @@ def test_reserve_schedule_without_priors_is_todays_and_a_round13_prior_picks_13_
     keeps round 13 alone and first (the other rounds: P(none) = 1 > 0.95, no fork budget) and orders its
     rushes by p x rbe."""
     from bloonsim.decision.bounds import OpponentCashModel
-    from bloonsim.decision.checkpoints import PRIOR_NEVER_RUSH, BotPlan, expected_threat, reserve_schedule
+    from bloonsim.economy.checkpoints import PRIOR_NEVER_RUSH, BotPlan, expected_threat, reserve_schedule
 
     b = _planted(gd)
     plan = BotPlan(cash=0.0, income=0.0)
@@ -190,7 +190,7 @@ def test_first_dt_moves_the_fork_send_tick_only_with_priors(gd):
     send's dt (the map's cell, else "*") after it with them; the deadline stays the earliest round start."""
     from types import SimpleNamespace
 
-    from bloonsim.decision.checkpoints import BotPlan, Checkpoint, RushFamily, _evaluate, prior_send_delay, \
+    from bloonsim.economy.checkpoints import BotPlan, Checkpoint, RushFamily, _evaluate, prior_send_delay, \
         reserve_schedule
 
     st = _fresh_state(gd)

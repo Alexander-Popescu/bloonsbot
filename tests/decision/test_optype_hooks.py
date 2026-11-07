@@ -209,7 +209,7 @@ def test_typed_estimate_invariants(gd):
                     assert ef.cash < today.cash and ef.type == "farmer"
                     seen_lower += 1
                     # the measured fast path equals the full estimate with the farmer's banked share
-                    from bloonsim.decision.checkpoints import round_start_ticks
+                    from bloonsim.economy.checkpoints import round_start_ticks
 
                     r0 = max(int(b.round), 0)
                     starts = round_start_ticks(b.gd, b.last_tick, r0, b.sends.round_starts.get(r0), r0 + 2)

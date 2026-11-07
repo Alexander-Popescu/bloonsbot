@@ -110,7 +110,7 @@ def test_projection_over_two_payouts(gd):
     a round start in between): no bank fraction, no rush cap, no slack."""
     _native()
     from bloonsim.decision.bounds import OpponentCashModel
-    from bloonsim.decision.checkpoints import round_start_ticks
+    from bloonsim.economy.checkpoints import round_start_ticks
 
     _, b = _memory_match(gd)
     now = int(b.last_tick)

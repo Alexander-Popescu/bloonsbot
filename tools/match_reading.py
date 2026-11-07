@@ -347,14 +347,14 @@ _GD: list[Any] = []
 
 
 def economy_of(towers: list[str] | None, income: Any, rnd: int) -> float | None:
-    """[econ] One side's economy per round (``decision.econ.economy_rate``: income x the round's payouts + the
+    """[econ] One side's economy per round (``economy.ledger.economy_rate``: income x the round's payouts + the
     farms' bananas from the tier data) from the reading's board strings ("<type> <p0>-<p1>"); None when unknown."""
     if income is None:
         return None
     try:
         from types import SimpleNamespace as NS
 
-        from bloonsim.decision.econ import economy_rate
+        from bloonsim.economy.ledger import economy_rate
 
         if not _GD:
             from bloonsim.data.gamedata import load_game_data

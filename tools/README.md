@@ -29,7 +29,7 @@ needs the owner's go every time. Retired tools are under `archive/` (see `archiv
 | `evaluate.py` | Headless adversarial evaluation: bot vs an opponent kind, stratified, Elo with 95 % CI, SPRT stop (coordinator only) | `run evaluate.py [--bot search] [--opponent br] [--workers 8] [--maps ...]` |
 | `extract_assets.py` | Extracts the game's art into PNGs plus a manifest (`docs/simulator/assets.md`) | `run extract_assets.py [extract\|debug <maps>\|jpng <in> <out>]` |
 | `extract_jet.py` | Decrypts the ZipCrypto `data.jet` archive with the runtime password into a directory | `python3 -I tools/extract_jet.py <data.jet> <password> <outdir> [prefix ...]` |
-| `farm_timing_stats.py` | Pro farm timing per round (farms, tier sums, purchase timing) behind `decision/farm_curve.json` | `run farm_timing_stats.py [--dataset DIR] [--out FILE]` |
+| `farm_timing_stats.py` | Pro farm timing per round (farms, tier sums, purchase timing) behind `economy/farm_curve.json` | `run farm_timing_stats.py [--dataset DIR] [--out FILE]` |
 | `kill_truth.py` | Re-forks a logged kill order on the real position, frozen and with the defender's recorded inputs, vs the real outcome | `run kill_truth.py SESSION_DIR [--trace T] [--plan KEY] [--out R.json]` |
 | `live_rush_rows.py` | Rush rows of the live arena sessions in the `opponent.fit.rush_rows` shape -> `opponent/live_rush_rows.json` | `run live_rush_rows.py [--sessions DIR ...] [--out PATH] \| --replay` |
 | `live_session_report.py` | Timing report of live sessions (account-safety timing, what to log for a flag) | `run live_session_report.py <summary.json\|log dir> [--md out.md]` |

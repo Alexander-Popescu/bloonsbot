@@ -143,7 +143,9 @@ class Priors:
 
     @classmethod
     def load(cls, *, dataset: Path | None = None) -> "Priors":
-        from bloonsim.decision import econ
+        from bloonsim import decision
+        from bloonsim.economy import curves
+        from bloonsim.economy import ledger as econ
 
         def safe(fn: Callable[[], Any]) -> dict:
             try:
@@ -152,16 +154,16 @@ class Priors:
                 return {}
 
         def bursts() -> dict:
-            p = Path(econ.__file__).with_name("rush_burst.json")
+            p = Path(decision.__file__).with_name("rush_burst.json")
             return json.loads(p.read_text(encoding="utf-8")).get("gaps") or {}
 
         def income() -> dict:
-            from bloonsim.decision.income_curve import load_income_curve
+            from bloonsim.economy.curves import load_income_curve
 
             return load_income_curve()
 
         def towers() -> dict:
-            p = Path(econ.__file__).with_name("tower_count_curve.json")
+            p = Path(curves.__file__).with_name("tower_count_curve.json")
             return json.loads(p.read_text(encoding="utf-8"))
 
         def book() -> dict:
@@ -343,7 +345,7 @@ def _econ_choice(key: str) -> tuple[str, str]:
 
 def _payback(gd: Any, before: tuple | None, after: tuple | None, cost: float) -> float:
     """Rounds for a farm move to pay back its cost from the banana / bank-deposit rate it adds (inf: none)."""
-    from bloonsim.decision import econ
+    from bloonsim.economy import ledger as econ
 
     def rate(lv: tuple | None) -> float:
         if lv is None:
@@ -357,8 +359,8 @@ def _payback(gd: Any, before: tuple | None, after: tuple | None, cost: float) ->
 
 
 def economy(env: Any, ctx: SearchContext, priors: Priors) -> list[Candidate]:
-    from bloonsim.decision import econ as E
-    from bloonsim.decision.reactions import sell_values
+    from bloonsim.economy import ledger as E
+    from bloonsim.economy.sells import sell_values
     from bloonsim.match.actions import PlaceTower
 
     gd = env.gd
@@ -467,7 +469,7 @@ def _eco_variant(env: Any, ctx: SearchContext, priors: Priors) -> Any:
     """The catalogue variant of the round's modal eco send (``income_curve.eco_send``), else the best income per
     dollar (the v2 rule); None when no eco send is unlocked."""
     from bloonsim.analysis.sends import catalogue
-    from bloonsim.decision.income_curve import eco_send
+    from bloonsim.economy.curves import eco_send
 
     try:
         cat = catalogue(env.state, env.me, env.gd)
@@ -506,7 +508,7 @@ def pro_burst_size() -> int:
 
 def eco_chain(env: Any, ctx: SearchContext, priors: Priors) -> list[Candidate]:
     from bloonsim.analysis.sends import queue_free
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
     from bloonsim.match.actions import SendBloons
     from bloonsim.players.scripted import EcoPolicy
 
@@ -744,7 +746,7 @@ def eco_model(ctx: SearchContext, priors: Priors, *, n_payouts: int = 6, env: An
     round spread over the round's payouts, banks by ``econ.bank_params`` (deposit, cap; the interest is left out),
     the farm-cluster spots, the modal eco send, our standing farms (tiers on standing farms only)."""
     from bloonsim.analysis.eco import payout_ticks
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
     from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower, WithdrawBank
     from bloonsim.search.value import COLLECT_RATE, remaining
 
@@ -855,7 +857,7 @@ def eco_model(ctx: SearchContext, priors: Priors, *, n_payouts: int = 6, env: An
         uni.append(EcoMove("eco", float(eco.cost), float(eco.eco), float(eco.eco), 0.0))
     farms = _farms(env)
     try:
-        from bloonsim.decision.reactions import sell_values
+        from bloonsim.economy.sells import sell_values
 
         resale0 = sum(v for _t, v in sell_values(ctx.state, gd, me, env.eco))
     except Exception:  # noqa: BLE001
@@ -1045,7 +1047,7 @@ def defence_plan(env: Any, ctx: SearchContext, out: list[Candidate]) -> list[Can
     p50 non-farm value, else the new tower at the pro spot; their bonus = the gap closed x dollars_to_v x
     :data:`PLAN_GAP_SHARE` (applied by ``evaluate`` with no threat)."""
     from bloonsim.data.upgrades import tiers_of
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.search.root import below_farm_curve
     from bloonsim.search.value import dollars_to_v
 
@@ -1108,7 +1110,7 @@ def pro_tier_choices(ctx: SearchContext) -> frozenset[str]:
     """The ``tier:<tid>:<path>`` choices on the pro path of our main tower (the most invested non-eco tower): the
     paths where its tier is below the defence curve's most common tiers for its type at this round."""
     from bloonsim.data.upgrades import tiers_of
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
 
     cur = defence_curve()
     try:
@@ -1144,7 +1146,7 @@ def _tower_value(gd: Any, typ: str, p0: int, p1: int) -> float:
 def blimp_plausible(ctx: SearchContext) -> bool:
     """A MOAB-class rush of his is plausible: the send model's Blimp family at or above ``sends.P_PLAUSIBLE`` in the
     last P1 read (``ctx.cache["p1_info"]``), or a MOAB-class wave of his on our field (``rush_on_field``)."""
-    from bloonsim.decision.econ import MOAB_CLASS
+    from bloonsim.economy.ledger import MOAB_CLASS
     from bloonsim.opponent.sends import P_PLAUSIBLE
 
     info = ctx.cache.get("p1_info") or {}
@@ -1214,7 +1216,7 @@ def _plantations(env: Any) -> list[tuple[float, int]]:
 def eco_set_plan(plan: Any) -> bool:
     """Every send of ``plan`` is an eco set (``reactions.ECO_GROUP_SETS``, no camo / regrow): an eco-chain send, never
     an attack or pressure candidate."""
-    from bloonsim.decision.reactions import ECO_GROUP_SETS
+    from bloonsim.economy.sells import ECO_GROUP_SETS
 
     sends = tuple(getattr(plan, "sends", ()) or ())
     return bool(sends) and all(str(so.bloonset) in ECO_GROUP_SETS and not getattr(so, "camo", False)
@@ -1223,7 +1225,7 @@ def eco_set_plan(plan: Any) -> bool:
 
 def attack(env: Any, ctx: SearchContext, belief: Any, priors: Priors) -> list[Candidate]:
     from bloonsim.decision.burst import exit_boost_tick
-    from bloonsim.decision.econ import MOAB_CLASS
+    from bloonsim.economy.ledger import MOAB_CLASS
     from bloonsim.decision.rushes import boost_power_of_names
     from bloonsim.match.actions import SellTower
     from bloonsim.search import opponent_api
