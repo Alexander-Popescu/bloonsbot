@@ -248,11 +248,26 @@ def _eco_types() -> frozenset:
     return frozenset(ECO_TOWERS)
 
 
+def hold_nat_dies(evals: Sequence[Evaluation]) -> bool:
+    """Whether the hold's every read no-rush fork (the belief branches and the ``p1f:<k>:n`` ones) ends with our
+    lives at 0."""
+    hold = next((e for e in evals if e.candidate.kind == "hold"), None)
+    if hold is None:
+        return False
+    nat = [o for o in hold.outcomes if not o.error and o.ours is not None
+           and (o.branch.kind == "belief" or (o.branch.kind == "p1f" and o.branch.key.endswith(":n")))]
+    return bool(nat) and all(int(o.ours.lives) <= 0 for o in nat)
+
+
 def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *, passing: Sequence[Evaluation],
                lethal: bool = False) -> tuple[list[Evaluation], list[Refusal]]:
     """The evaluations no invariant refuses, and the refusals (module docstring); ``passing`` = the P1-passing set
     (``inv.farm``'s exemption and ``inv.power``'s targeting alternatives)."""
     below, why = below_farm_curve(ctx)
+    # 2026-11-07 (g3 yellow_brick t3975: a $500 Apprentice refused "below the farm curve" while every no-rush hold
+    # fork died): the farm curve yields when P1 demands it, i.e. the hold dies on its no-rush branches
+    if below and hold_nat_dies(evals):
+        below, why = False, why + "; the hold dies with no rush"
     # a power is no alternative to a placement (inv.power refuses it while the placement passes): without this the
     # two rules refused each other's candidates and the failing hold was chosen
     no_new_ok = any(not e.candidate.new_types and not e.candidate.power for e in passing)

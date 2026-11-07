@@ -57,9 +57,9 @@ STREAM_GAP_TICKS = 300
 STREAM_MIN_SENDS = 3
 
 
-def his_stream(rows: Sequence[tuple[int, str]], tick: int) -> tuple[str, int, int] | None:
-    """(bloonset, p50 gap ticks, last tick) of his periodic stream among ``rows`` ((tick, bloonset) of his waves on our
-    track), the set with the most sends first; None without one."""
+def his_stream(rows: Sequence[tuple[int, str]], tick: int) -> tuple[str, int, int, int] | None:
+    """(bloonset, p50 gap ticks, last tick, first tick in the window) of his periodic stream among ``rows`` ((tick,
+    bloonset) of his waves on our track), the set with the most sends first; None without one."""
     by: dict[str, list[int]] = {}
     for t, s in rows:
         if int(tick) - int(t) <= STREAM_WINDOW_TICKS:
@@ -71,7 +71,7 @@ def his_stream(rows: Sequence[tuple[int, str]], tick: int) -> tuple[str, int, in
         gaps = sorted(b - a for a, b in zip(ts, ts[1:]))
         g = gaps[len(gaps) // 2]
         if 0 < g < STREAM_GAP_TICKS and int(tick) - ts[-1] <= 2 * g:
-            return s, int(g), int(ts[-1])
+            return s, int(g), int(ts[-1]), int(ts[0])
     return None
 
 

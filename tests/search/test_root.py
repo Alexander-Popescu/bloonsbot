@@ -261,14 +261,23 @@ def test_his_stream_is_read_and_continued_in_the_no_rush_fork(gd):
     from bloonsim.search.player import his_stream
 
     rows = [(t, "BlackSpaced1") for t in (5994, 6138, 6282, 6426)] + [(6000, "RedGroup1")]
-    assert his_stream(rows, 6500) == ("BlackSpaced1", 144, 6426)
+    assert his_stream(rows, 6500) == ("BlackSpaced1", 144, 6426, 5994)
     assert his_stream(rows, 7200) is None  # the stream stopped (last one more than two gaps ago)
     ctx = _ctx(gd)
     ctx.tick = 6500
-    ctx.cache["his_stream"] = ("BlackSpaced1", 144, 6426)
+    ctx.cache["his_stream"] = ("BlackSpaced1", 144, 6426, 5994)
+    cost = float(gd.send("BlackSpaced1").cost) * float(gd.rules.price_modifier)
+    object.__setattr__(ctx, "obs", NS(opponent=NS(cash=100.0 * cost, income=0.0, powers=()), me=NS(powers=())))
     sp = E.stream_plan(ctx, 7000)
     assert sp is not None and sp.purchase_ticks[0] == 6570 and all(
         b - a == 144 for a, b in zip(sp.purchase_ticks, sp.purchase_ticks[1:]))
+    # 2026-11-07 (g3 yellow_brick r4): bounded by the observed duration (432 ticks -> the 600-tick minimum past the
+    # last send) and by H + 600, never 3,000 ticks past H
+    assert sp.purchase_ticks[-1] <= 6426 + E.STREAM_TAIL_MIN_TICKS
+    # and by his cash: two sends' worth stops it after two
+    object.__setattr__(ctx, "obs", NS(opponent=NS(cash=2.0 * cost, income=0.0, powers=()), me=NS(powers=())))
+    assert len(E.stream_plan(ctx, 7000).purchase_ticks) == 2
+    object.__setattr__(ctx, "obs", NS(opponent=NS(cash=100.0 * cost, income=0.0, powers=()), me=NS(powers=())))
     ctx.cache["stream_plan"] = sp
     br = E.branches_for(hold_candidate(), ctx, opponent_api.Belief(opponent_api.load_types()), (), seed=7)
     assert br[0].key == "none" and br[0].his_plan is sp

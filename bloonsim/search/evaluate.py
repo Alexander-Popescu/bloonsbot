@@ -518,6 +518,14 @@ def is_fix(c: Candidate) -> bool:
     return c.kind == "defence" and str(c.choice).startswith(FIX_CHOICES)
 
 
+#: the defence choices with no future forks of their own that carry the hold's future death
+HOLD_FUTURE_CHOICES = ("target:", "power:", "ability", "cycle:")
+
+
+def inherits_hold_future(c: Candidate) -> bool:
+    return c.kind == "defence" and str(c.choice).startswith(HOLD_FUTURE_CHOICES)
+
+
 def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple[str, Any, float, int]]:
     """[(key ``p1f:<k>:<i>``, the i-th most probable family's worst plan at his cash + k payouts shifted to its
     first send at tick + k x payout, the family's probability p_i there, the fork's end H + k x payout)] for k in
@@ -660,28 +668,49 @@ def blimp_lookahead(ctx: SearchContext, H: int, pay: int, *, him: int, cash: flo
     return ("p1f:b:0", plan, pb, int(H) + (t - int(ctx.tick)))
 
 
-#: his ongoing stream continues this many ticks past H (the future-payout forks end later)
-STREAM_TAIL_TICKS = 3000
+#: 2026-11-07 (g3 yellow_brick r4: the stream continued 3,000 ticks past H, unbounded by his cash, so every early
+#: hold fork died): his stream continues past its last observed send for the observed stream duration so far,
+#: clamped to [STREAM_TAIL_MIN_TICKS, STREAM_TAIL_MAX_TICKS] (10-30 s), never past H + STREAM_PAST_H_TICKS, and only
+#: while his projected cash (cash + income accrual - each send's cost) stays >= 0
+STREAM_TAIL_MIN_TICKS = 600
+STREAM_TAIL_MAX_TICKS = 1800
+STREAM_PAST_H_TICKS = 600
 
 
 def stream_plan(ctx: SearchContext, H: int) -> Any:
-    """His ongoing periodic stream (``ctx.cache["his_stream"]`` = (bloonset, gap ticks, last seen tick), the
-    player's: the same set at a p50 gap < ``player.STREAM_GAP_TICKS`` in the last 30 s) as a ``RushPlan`` sending it on
-    at that gap from the next beat to H + :data:`STREAM_TAIL_TICKS`; None without a stream."""
+    """His ongoing periodic stream (``ctx.cache["his_stream"]`` = (bloonset, gap ticks, last seen tick[, first seen
+    tick]), the player's: the same set at a p50 gap < ``player.STREAM_GAP_TICKS`` in the last 30 s) as a ``RushPlan``
+    sending it on at that gap from the next beat, bounded as :data:`STREAM_TAIL_MIN_TICKS` says; None without a
+    stream (or none he can pay)."""
     s = ctx.cache.get("his_stream")
     if not s:
         return None
     from bloonsim.analysis._core import SendOrder
     from bloonsim.decision.rushes import RushPlan
+    from bloonsim.search.horizon import timing_knobs
 
     bs, gap, last = str(s[0]), max(1, int(s[1])), int(s[2])
+    first = int(s[3]) if len(s) > 3 else last - 2 * gap
     try:
         cost = float(ctx.gd.send(bs).cost) * float(ctx.gd.rules.price_modifier)
     except Exception:  # noqa: BLE001 - an unknown set: no stream
         return None
+    tail = min(STREAM_TAIL_MAX_TICKS, max(STREAM_TAIL_MIN_TICKS, last - first))
+    end = min(last + tail, int(H) + STREAM_PAST_H_TICKS)
+    o = getattr(ctx.obs, "opponent", None)
+    cash = float(getattr(o, "cash", 0.0) or 0.0)
+    inc = float(getattr(o, "income", 0.0) or 0.0)
+    try:
+        pay = max(1, int(timing_knobs()["payout_ticks"]))
+    except Exception:  # noqa: BLE001 - a stand-in: one payout every 6 s
+        pay = 360
     t = max(int(ctx.tick) + 1, last + gap)
     ticks: list[int] = []
-    while t <= int(H) + STREAM_TAIL_TICKS and len(ticks) < 200:
+    while t <= end and len(ticks) < 200:
+        # his projected cash at t: the payouts up to t, minus every stream send so far and this one
+        have = cash + inc * ((t - int(ctx.tick)) // pay) - cost * (len(ticks) + 1)
+        if have < 0.0:
+            break
         ticks.append(t)
         t += gap
     if not ticks:
@@ -1407,6 +1436,20 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
         if sig is not None and not ({"wall", "unread"} & set(fl)):
             ctx.cache[("eval", sig, c.id)] = (int(ctx.tick), e)
     hold = next((out[i] for i in out if cands[i].kind == "hold"), None)
+    # 2026-11-07 (g3 yellow_brick r4: ~30 targeting flips in a row while lives drained; every targeting / power /
+    # ability candidate read future-death 0.0 for want of future forks, the hold 0.03-0.84): a targeting, power,
+    # ability or cycle candidate without a read future fork carries the hold's future death (economy and tower
+    # answers keep their own forks)
+    if hold is not None and any(o.branch.kind == "p1f" and not o.error for o in hold.outcomes):
+        h_pdf = float(hold.verdict.p_death_future)
+        for i, e in list(out.items()):
+            if not inherits_hold_future(e.candidate) or any(o.branch.kind == "p1f" and not o.error
+                                                           for o in e.outcomes):
+                continue
+            d = h_pdf - float(e.verdict.p_death_future)
+            if d > 0.0:
+                out[i] = replace(e, verdict=replace(e.verdict, p_death_future=h_pdf), score=float(e.score)
+                                 - DEATH_COST * d, flags=tuple(e.flags) + ("pdf:hold",))
     if hold is not None and not ({"wall", "unread"} & set(hold.flags)):
         ctx.cache[("hold_score", int(ctx.tick))] = float(hold.score)
     h_score = ctx.cache.get(("hold_score", int(ctx.tick)))
