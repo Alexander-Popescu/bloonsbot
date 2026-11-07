@@ -1313,7 +1313,7 @@ class ReactionPolicy:
         Boost + Red Hot Spikes at r4 beside two upgrades while the scan's own forecast of the real field held
         ("loses 11 of 150 -> holds"); real lives lost r4-r6: 0.
 
-        The pros (``power_use.json``, 285 pro matches, :mod:`.power_use`): Tower Boost, 205 holders, 268 uses = 1.31
+        The pros (``power_use.json``, 285 pro matches, :mod:`bloonsim.rush.powers`): Tower Boost, 205 holders, 268 uses = 1.31
         per holder (of 3); the first use at round p10 7 / p25 8 / p50 13 (all uses p10 8 / p50 16); 4 of its 235
         in-rush uses in rounds 1-5; every holder still has a use left at round 10 (``use_left_share`` 1.0) and 96 % at
         round 20; 88 % of uses inside a rush against them, at lives p50 73. The pooled rushes: 37 % answered with a

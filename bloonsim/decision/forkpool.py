@@ -73,7 +73,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Sequence
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
-    from bloonsim.decision.rushes import RushPlan
+    from bloonsim.rush.lattice import RushPlan
 
 #: bases (forkers built from a recipe or shipped whole) a worker keeps; the parent mirrors the same LRU
 BASES_KEPT = 6

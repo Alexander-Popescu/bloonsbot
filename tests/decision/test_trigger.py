@@ -76,7 +76,7 @@ def cheap_board(gd):
 def cheap_plan(gd, ms, *, count: int = 6, bloonset: str = "PinkSpaced1", spacing: str = "allout",
                cash: float = 1000.0):
     """``count`` x ``bloonset`` (plain) for the attacker (player 0) on ``ms`` as a ``RushPlan``."""
-    from bloonsim.decision.rushes import SpacingOption, lattice_for_state
+    from bloonsim.rush.lattice import SpacingOption, lattice_for_state
 
     lat = lattice_for_state(ms, 1 - ME, gd, cash=cash, spacing_options=spacing)
     v = next(x for x in lat.by_key.values() if x.bloonset == bloonset and not x.order.camo and not x.order.regrow)

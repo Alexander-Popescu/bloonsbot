@@ -67,7 +67,7 @@ from bloonsim.trace import dataset_tables as DT
 
 SCHEMA = "bloonsim-human-timing"
 VERSION = 2
-OUT_FILE = Path(__file__).resolve().parents[1] / "bloonsim" / "decision" / "human_timing.json"
+OUT_FILE = Path(__file__).resolve().parents[1] / "bloonsim" / "rush" / "human_timing.json"
 TICKS_PER_S = 60.0
 #: two eco sends closer than this are a burst
 BURST_S = 0.5

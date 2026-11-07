@@ -93,7 +93,7 @@ def positions(gd, streams):
 
 @pytest.mark.needs_game_data
 def test_families_equal_from_state_and_observation(gd, positions):
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
     from bloonsim.match.observation import build_observation
 
     for _, ms in positions:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from bloonsim.decision import burst
+from bloonsim.rush import burst
 
 
 def test_exit_tick_is_spawn_minus_margin_clamped_after_the_anchor_send():
@@ -39,7 +39,7 @@ def test_pro_json_sets_exit_and_the_override_restores_it():
 
 def _plan(boost_tick, purchases=(100, 112, 400)):
     from bloonsim.analysis._core import SendOrder
-    from bloonsim.decision.rushes import RushPlan
+    from bloonsim.rush.lattice import RushPlan
 
     sends = (SendOrder("MOABSpaced1"), SendOrder("ZebraSpaced1"), SendOrder("ZebraSpaced1"))
     return RushPlan(sends=sends, purchase_ticks=tuple(purchases), wave_starts=(), wave_pops=(),

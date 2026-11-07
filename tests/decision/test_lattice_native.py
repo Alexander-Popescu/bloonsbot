@@ -46,7 +46,7 @@ SPACING_POOL = ("allout", "spaced:1", "spaced:2", "spaced:3.5", "spaced:0.5", "d
 
 def _lib():
     from bloonsim import fast
-    from bloonsim.decision import rushes
+    from bloonsim.rush import lattice as rushes
 
     if rushes._native_build() is None:
         pytest.skip("bloonsim._cfull has no build_plans (run tools/build_core.py --only full)")
@@ -57,7 +57,7 @@ def _lib():
 def mode(kind: str):
     """``native`` (the extension), ``python`` (the Python fast path), ``reference`` (``FAST_PATHS = False``)."""
     from bloonsim.analysis import _core
-    from bloonsim.decision import rushes
+    from bloonsim.rush import lattice as rushes
 
     old = (_core.FAST_PATHS, rushes.NATIVE_LATTICE)
     _core.FAST_PATHS = kind != "reference"
@@ -145,7 +145,7 @@ def _catalogue(gd, rnd: int, mt: bool):
 def _random_inputs(gd, seed: int) -> dict:
     from bloonsim.analysis.sends import SenderView
     from bloonsim.decision.behaviour import PlanPrior
-    from bloonsim.decision.rushes import BOOST_MODES, FRACTIONS, PowerAvail
+    from bloonsim.rush.lattice import BOOST_MODES, FRACTIONS, PowerAvail
     from bloonsim.f32 import f32
 
     rng = random.Random(seed)
@@ -189,7 +189,7 @@ def _random_inputs(gd, seed: int) -> dict:
 
 
 def _lattice(inp: dict):
-    from bloonsim.decision.rushes import Lattice
+    from bloonsim.rush.lattice import Lattice
 
     return Lattice(inp["rnd"], inp["cash"], inp["view"], inp["cat"], inp["powers"], inp["spacings"],
                    horizon_s=inp["horizon_s"], max_variants=inp["max_variants"], max_pairs=inp["max_pairs"],
@@ -282,7 +282,7 @@ def test_registration_refuses_another_plan_layout():
                               "PlanPrior": PlanPrior, "union": frozenset().union, "dt": 1.0 / 60.0,
                               "window_ticks": 10800, "queue_size": 5})
     # the refused registration left the registered layout in place
-    from bloonsim.decision import rushes
+    from bloonsim.rush import lattice as rushes
 
     assert rushes._native_build() is lib.build_plans
 

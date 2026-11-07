@@ -23,7 +23,7 @@ ME = 1
 @contextmanager
 def reference_paths():
     from bloonsim.analysis import _core
-    from bloonsim.decision import rushes
+    from bloonsim.rush import lattice as rushes
 
     old = _core.FAST_PATHS
     _core.FAST_PATHS = False
@@ -55,7 +55,7 @@ def test_dispatch_bisection_equals_linear(gd):
     from dataclasses import replace
 
     from bloonsim.analysis.sends import catalogue, sender_view
-    from bloonsim.decision.rushes import _dispatch_linear, dispatch
+    from bloonsim.rush.lattice import _dispatch_linear, dispatch
 
     ms = _board(gd)
     rng = random.Random(7)
@@ -77,7 +77,7 @@ def test_lattice_fast_equals_reference(gd):
     """The kill and threat lattices on the B3 boards, with and without Bloon Boost, several cash levels, spacings,
     pair counts and truncations: the same plans (every field) in the same order, the same siblings and minimal
     plans, with the fast paths on and off."""
-    from bloonsim.decision.rushes import PowerAvail, lattice_for_state
+    from bloonsim.rush.lattice import PowerAvail, lattice_for_state
 
     cases = []
     for kind in ("base", "rhs", "farms"):
@@ -113,7 +113,7 @@ def test_lattice_fast_equals_reference(gd):
 
 
 def test_order_plans_equals_reference(gd):
-    from bloonsim.decision.rushes import _order_plans_ref, lattice_for_state, order_plans
+    from bloonsim.rush.lattice import _order_plans_ref, lattice_for_state, order_plans
 
     ms = _board(gd)
     plans = lattice_for_state(ms, ME, gd, cash=2500.0, spacing_options="allout,spaced:2", max_pairs=8).plans(400)
@@ -175,8 +175,8 @@ def test_lattice_memo_hits_and_invalidation(gd):
     Any input of the key changed: a new lattice equal to a fresh build. Covers the round (the sender's round
     counter), the loadout pricing (a Monkey Town, a spawn modifier with a cost multiplier), the cash (any change,
     not a band), the tick and the powers."""
-    from bloonsim.decision import rushes
-    from bloonsim.decision.rushes import LATTICE_STATS, PowerAvail, catalogue_key, lattice_for_state
+    from bloonsim.rush import lattice as rushes
+    from bloonsim.rush.lattice import LATTICE_STATS, PowerAvail, catalogue_key, lattice_for_state
     from bloonsim.match.snapshot import clone_state
 
     rushes.clear_caches()
@@ -229,8 +229,8 @@ def test_lattice_memo_hits_and_invalidation(gd):
 
 def test_catalogue_cache_returns_the_catalogue(gd):
     from bloonsim.analysis.sends import catalogue
-    from bloonsim.decision import rushes
-    from bloonsim.decision.rushes import LATTICE_STATS, catalogue_cached
+    from bloonsim.rush import lattice as rushes
+    from bloonsim.rush.lattice import LATTICE_STATS, catalogue_cached
     from bloonsim.match.snapshot import clone_state
 
     rushes.clear_caches()
@@ -248,8 +248,8 @@ def test_catalogue_cache_returns_the_catalogue(gd):
 
 
 def test_warm_caches_fills_the_catalogues(gd):
-    from bloonsim.decision import rushes
-    from bloonsim.decision.rushes import LATTICE_STATS, catalogue_cached, warm_caches
+    from bloonsim.rush import lattice as rushes
+    from bloonsim.rush.lattice import LATTICE_STATS, catalogue_cached, warm_caches
 
     rushes.clear_caches()
     ms = _board(gd)

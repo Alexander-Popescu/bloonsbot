@@ -51,7 +51,7 @@ sends pushed every later order 3-11 s back. The rules now:
 Human input timing (branch live-human-timing; owner 2026-11-04: "every input needs this treatment, bruh half a second
 between each send is not human at all ... you literally have real data"; earlier "dont send everything on the same
 tick"): every input an executor posts is spaced from the one before it by a gap sampled from the pro tables
-(``decision/human_timing.json`` key ``executor``, built by ``tools/timing_tables.py`` from the 285 pro replay matches;
+(``rush/human_timing.json`` key ``executor``, built by ``tools/timing_tables.py`` from the 285 pro replay matches;
 :class:`HumanGaps`), never a fixed constant:
 
 * each input ``Step`` names the gap before it (``Step.gap``: ``hud_field`` card -> field / select -> panel button /
@@ -153,7 +153,7 @@ class Timing:
 # human input timing (module docstring)
 # ---------------------------------------------------------------------------------------------------------------
 #: the pro timing tables (``tools/timing_tables.py``; key ``executor``)
-HUMAN_TIMING_FILE = Path(__file__).resolve().parents[1] / "decision" / "human_timing.json"
+HUMAN_TIMING_FILE = Path(__file__).resolve().parents[1] / "rush" / "human_timing.json"
 #: the quantile grid of an executor table (p5 .. p95 every 5 points)
 GAP_GRID: tuple[float, ...] = tuple(round(0.05 * i, 2) for i in range(1, 20))
 #: one client tick (the replay's net tick, 60 per second)

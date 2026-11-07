@@ -1,5 +1,5 @@
 """The survival scan's power reserve and the eco policy's Eco Boost, from the pro table
-(``bloonsim/decision/power_use.json``, ``python -m bloonsim.decision.power_use build``: 285 pro matches).
+(``bloonsim/rush/power_use.json``, ``python -m bloonsim.rush.powers build``: 285 pro matches).
 
 The E10 match-4 dry-chain replay with ``scan.powers`` and no reserve spent all three Monkey Glue uses in rounds
 1-3 (t1461, t2223, t3009) and never fired its Eco Boost. The positions are the match-4 trace's own states (the
@@ -72,7 +72,7 @@ def test_power_use_table_rules():
     rounds 1 / 3 / 4, the pros' p10; the last kept to round 8, their median); Red Hot Spikes has its own row (440
     uses); the purchase threshold is the pros' cash on hand at a rush-answering power use (p75 by round bucket); the
     Eco Boost rounds are the pros' p50 per use (4 / 7 / 10); 37% of pro rushes were answered with a power."""
-    from bloonsim.decision import power_use as PU
+    from bloonsim.rush import powers as PU
 
     t = PU.table()
     assert t["meta"]["matches"] == 285 and "TrackPower_MonkeyGlue" not in t["defensive"]["powers"]

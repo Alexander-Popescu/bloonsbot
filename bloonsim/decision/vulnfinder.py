@@ -66,7 +66,7 @@ from bloonsim.decision.killfinder import CHECK_TICKS, KillFinder
 from bloonsim.decision.reactions import (Reaction, ReactionPolicy, ReactionView, Trigger, make_trigger, plan_classes,
                                          reaction_catalogue, reaction_catalogue_cached, reaction_set_key,
                                          rush_classes, send_rbe)
-from bloonsim.decision.rushes import RushPlan
+from bloonsim.rush.lattice import RushPlan
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -1997,7 +1997,7 @@ def power_avail_from_belief(belief: Any, tick: int, mode: str = "earliest", *, v
     once it is surely off cooldown: ``bounds.OpponentCashModel.powers``); None when the belief has no power view
     (the state's trackers are used). ``variants`` [dec-powers]: a boost variant of his loadout counts too
     (``rushes.BOOST_POWERS``: BloonPower_ImprovedBoost); False = BloonPower_Boost only (the rule before)."""
-    from bloonsim.decision.rushes import BOOST_POWERS, PowerAvail
+    from bloonsim.rush.lattice import BOOST_POWERS, PowerAvail
 
     if belief is None or not hasattr(belief, "powers") or not callable(belief.powers):
         return None
@@ -2047,7 +2047,7 @@ def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float,
     ``lattice_policy.cheap_kills``, 4): the $125 1xZebraSpaced1 / $250 2xZebraSpaced1 kills a lattice scaled to a
     large cash drops. ``prior``: a behaviour's ``PlanPrior`` (the ``plan_prior`` hook; None = the default order).
     ``boost_variants`` [dec-powers]: his Bloon Boost variant counts as his boost (:func:`power_avail_from_belief`)."""
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     extra_kw: dict[str, Any] = {"prior": prior} if prior is not None else {}
     if boost_variants:
@@ -2065,7 +2065,7 @@ def opponent_plans(state: "MatchState", me: int, gd: "GameData", *, cash: float,
         have = {p.key for p in plans}
         extra = []
         # [T6] the next round's MOAB-class plans whose family the pro profile of that round rushes with >= 10 %
-        from bloonsim.decision.rushes import upcoming_threat_plans
+        from bloonsim.rush.lattice import upcoming_threat_plans
 
         due = due_families(int(state.sides[1 - me].round.round) + 1)
         nxt = upcoming_threat_plans(state, 1 - me, gd, cash=cash, income=income, powers=lat.powers, families=due,

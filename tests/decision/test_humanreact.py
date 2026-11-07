@@ -169,7 +169,7 @@ def test_m6_kill_orders_are_not_robust_against_the_pro_responses(name, key, drip
         pytest.skip(f"{name}: {e}")
     from bloonsim.analysis._core import get_gd
     from bloonsim.decision.killfinder import KillFinder
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     fork, gd = pos.state, (getattr(pos, "gd", None) or get_gd(None))  # the match's own game data (ruleset)
     cash, income = float(fork.players[0].cash), float(fork.players[0].income)

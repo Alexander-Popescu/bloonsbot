@@ -156,7 +156,7 @@ def _planted(gd):
     whose cheapest useful tower is a Super Monkey ($1700): no upgrade of its board stops a lone boosted BFB, a Super
     Monkey placed while the BFB crosses does (the frozen-defender diagnosis: meta held a lone BFB by placing and
     upgrading with the income of the crossing)."""
-    from bloonsim.decision.rushes import PowerAvail, lattice_for_state
+    from bloonsim.rush.lattice import PowerAvail, lattice_for_state
     from bloonsim.match.snapshot import clone_state
 
     from tests.decision import test_killfinder as tk

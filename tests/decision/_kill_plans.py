@@ -11,7 +11,7 @@ def plan_from_dict(pl: dict[str, Any]) -> Any:
     """A ``RushPlan`` from a fork record's ``question.plan`` (``queries.plan_dict``): the sends from the composition,
     the logged purchase / boost / first-spawn ticks (wave starts / pops are not logged: the horizon is the fork's)."""
     from bloonsim.analysis._core import SendOrder
-    from bloonsim.decision.rushes import RushPlan
+    from bloonsim.rush.lattice import RushPlan
 
     sends = []
     for key, n in pl.get("composition") or ():

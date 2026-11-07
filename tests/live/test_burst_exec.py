@@ -2,7 +2,7 @@
 a kill order's sends are never superseded or stale-dropped; a slip over 3 s cancels the order whole; eco sends keep
 the superseded rule. E10 match 6: r9 lost 7 Black + 2 White sends as superseded, r14 4 of 6 zebras as stale."""
 
-from bloonsim.decision import burst as B
+from bloonsim.rush import burst as B
 from bloonsim.live.actuate import KillBurstGuard, is_kill_order
 from bloonsim.match.actions import ActivatePower, SendBloons
 from bloonsim.screen.actuator import AsyncExecutor, Urgency

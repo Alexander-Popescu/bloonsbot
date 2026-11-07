@@ -6,7 +6,7 @@ Owner, 2026-11-04 (on branch dec-powers' ``scan.powers``, which spent all three 
 E10 match-4 replay): the scan must keep powers for the rushes they answer; and "it should always know current powers
 and have a decision on when to use them" (Eco Boost was never fired in match 4).
 
-``python -m bloonsim.decision.power_use build`` (the pro rooms of ``trace.propos.select_records``; a rush =
+``python -m bloonsim.rush.powers build`` (the pro rooms of ``trace.propos.select_records``; a rush =
 ``dataset_tables.rush_events``, its window first spawn .. ``window_end``):
 
 * ``defensive``: per defensive power (category Tower / Track, self-targeted) and pooled: holders (player-matches with
@@ -207,7 +207,7 @@ def build(recs: Sequence[dict[str, Any]], gd: Any = None) -> dict[str, Any]:
     eco_uses = eco["uses"]
     return {
         "schema": "bloonsim-power-use", "version": 1,
-        "meta": {"matches": len(recs), "rooms": "pro", "tool": "python -m bloonsim.decision.power_use build",
+        "meta": {"matches": len(recs), "rooms": "pro", "tool": "python -m bloonsim.rush.powers build",
                  "units": "rounds; cash / income in $; lives; gaps in seconds"},
         "defensive": {"pooled": summary(pooled), "by_category": {c: summary(d) for c, d in sorted(cats.items())},
                       "powers": {n: summary(d) for n, d in sorted(per.items(), key=lambda x: -len(x[1]["uses"]))}},

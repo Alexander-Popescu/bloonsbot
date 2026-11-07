@@ -188,10 +188,10 @@ def tolerance(rnd: int) -> int:
     if int(rnd) >= LATE_ROUND:
         return 0
     if _PROFILE is None:
-        from bloonsim.decision import econ
+        from bloonsim.decision.profiles import PROFILE_PATH
 
         try:
-            _PROFILE = json.loads(Path(econ.__file__).with_name("rush_profile.json").read_text(encoding="utf-8"))
+            _PROFILE = json.loads(Path(PROFILE_PATH).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             _PROFILE = {}
     row = (_PROFILE.get("rounds") or {}).get(str(int(rnd))) or {}
@@ -605,7 +605,7 @@ def blimp_lookahead(ctx: SearchContext, H: int, pay: int, *, him: int, cash: flo
     at the family's probability); None otherwise."""
     from bloonsim.analysis._core import SendOrder
     from bloonsim.decision.econ import MOAB_CLASS
-    from bloonsim.decision.rushes import RushPlan
+    from bloonsim.rush.lattice import RushPlan
 
     info = ctx.cache.get("p1_info") or {}
     try:
@@ -686,7 +686,7 @@ def stream_plan(ctx: SearchContext, H: int) -> Any:
     if not s:
         return None
     from bloonsim.analysis._core import SendOrder
-    from bloonsim.decision.rushes import RushPlan
+    from bloonsim.rush.lattice import RushPlan
     from bloonsim.search.horizon import timing_knobs
 
     bs, gap, last = str(s[0]), max(1, int(s[1])), int(s[2])

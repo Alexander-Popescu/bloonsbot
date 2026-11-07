@@ -108,7 +108,7 @@ def board(gd, kind: str):
 
 
 def plan_named(gd, ms, cash, key, n=16):
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     plans = lattice_for_state(ms, 1 - ME, gd, cash=cash, max_variants=6, max_pairs=2,
                               spacing_options="allout").plans(n)
@@ -356,7 +356,7 @@ def test_queue_head_accessor_equals_export(gd, monkeypatch):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_finder_native_report_and_timing(gd):
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     ms = board(gd, "base")
     pol = ReactionPolicy(gd, ME, ReactionConfig())
@@ -389,7 +389,7 @@ def test_finder_native_report_and_timing(gd):
 
 
 def test_budget_is_respected(gd):
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     ms = board(gd, "base")
     pol = ReactionPolicy(gd, ME, ReactionConfig())
@@ -405,7 +405,7 @@ def test_exhausted_report_is_not_safe(gd):
     """B1 (REVIEW_CORRECTNESS_2026-10-19): a report the budget cut before every plan was judged is never safe (it was
     ``safe=True`` with 0 plans judged at ``max_forks=1``), and every plan's no-reaction fork comes before any
     reaction set, so a budget of baseline + one fork per plan judges (or infers) every plan."""
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     ms = board(gd, "base")
     pol = ReactionPolicy(gd, ME, ReactionConfig())

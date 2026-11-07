@@ -112,7 +112,7 @@ def test_sampler_covers_every_round_bucket_and_replays_to_the_tick(gd, streams, 
 
 def test_batched_message_equals_single_jobs(gd, positions, pool):
     from bloonsim.decision.killfinder import KillFinder
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
     from bloonsim.match.actions import SetLives
 
     _, ms = positions[0]

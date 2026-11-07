@@ -110,7 +110,7 @@ TOWER_PANEL_CLASSES = r"^CTowerUpgradeScreen|^CManualTargetScreen$"
 #: layout keys the panel must not cover (Escape first) / keys of the panel itself (refused when it is not up)
 GUARD_FREE_PREFIXES = ("send:", "send_page_", "toggle:", "shop:", "power:", "income_boost:")
 GUARD_PANEL_KEYS = ("up:0", "up:1", "sell", "target", "aim", "tower_help")
-#: [live-caps-pro] the rate caps (``ScreenActuator``): a cap is the pro p99 (``decision/human_timing.json`` key
+#: [live-caps-pro] the rate caps (``ScreenActuator``): a cap is the pro p99 (``rush/human_timing.json`` key
 #: ``rate_caps``, ``tools/timing_tables.py``) times this margin, rounded up
 RATE_CAP_MARGIN = 1.25
 #: the per-second cap is never under the pro burst peak: 9 sends in 1.33 s (``send_bursts.nine_sends_s`` p50) -> 8/s
@@ -193,9 +193,9 @@ class KillBurstGuard:
       later ticket of the same order (the decision side re-issuing its sends one decision at a time). The
       burst's schedule: its first input at its paced time (``InputPacer.due``), each later input the previous one's
       scheduled time + the decision's gap (``gap_s``: the fitted burst) or, for a send a later decision added (no
-      ``gap_s``), the pros' median in-rush gap (``decision.burst.human_gap_s``, same set / another set).
+      ``gap_s``), the pros' median in-rush gap (``rush.burst.human_gap_s``, same set / another set).
     * Slip = (the input's projected time: now, or its paced time when later) - its scheduled time. A slip over
-      ``slip_s`` (``decision.burst.SLIP_CANCEL_S``, 3 s) cancels the order whole: that ticket and every later
+      ``slip_s`` (``rush.burst.SLIP_CANCEL_S``, 3 s) cancels the order whole: that ticket and every later
       ticket of the burst are dropped ``"dropped: burst cancelled: ..."`` with no input (a cooldown drip, a jammed
       queue). The sends already out stay out."""
 
@@ -203,7 +203,7 @@ class KillBurstGuard:
                  ticks_per_s: float = 60.0) -> None:
         # [W8] the 3 s slip rule is removed (PLAN §3F: a transaction is committed whole, only an explicit cancel with
         # a reason ends it): by default no slip cancels a burst; an explicit ``slip_s`` keeps the old rule
-        from bloonsim.decision import burst as B
+        from bloonsim.rush import burst as B
 
         self.slip_s = math.inf if slip_s is None else float(slip_s)
         #: the slip allowed per input issued (the live enactor's pace, E10 match 7: frame to input ~0.67 s)

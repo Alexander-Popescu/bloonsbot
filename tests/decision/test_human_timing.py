@@ -1,5 +1,5 @@
 """The pro timing tables of the live bot's human-timing layer (``tools/timing_tables.py`` ->
-``bloonsim/decision/human_timing.json``, ``docs/strategy/results/pro_timing_2026-11-01.md``): each table's
+``bloonsim/rush/human_timing.json``, ``docs/strategy/results/pro_timing_2026-11-01.md``): each table's
 quantiles on a hand-built record, and the committed file's schema."""
 
 from __future__ import annotations

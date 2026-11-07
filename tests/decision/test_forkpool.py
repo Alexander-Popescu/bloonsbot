@@ -45,7 +45,7 @@ def pools(gd):
 
 
 def _plans(gd, ms, n=12, cash=2500.0):
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     lat = lattice_for_state(ms, 0, gd, cash=cash, max_variants=4, max_pairs=2)
     return lat, lat.plans(n)
