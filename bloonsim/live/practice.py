@@ -12,7 +12,7 @@ that tool's Training route and ``python -m bloonsim.live.run practice`` both use
   (``bloonsim.btv.memscreen``: the classes of the top screen's subtree) with fixed waits; buttons are found by the
   game's own art (``screenstate.Detector.locate``) or are fixed points of the 1089 x 770 window (:data:`REF_WINDOW`,
   scaled per axis to the real window). Input goes only through the dylib's in-process ring (``InProcBackend`` behind
-  ``btv.session.GuardedBackend``: the stop file, pacing, a click cap); never a global OS event.
+  ``live.session.GuardedBackend``: the stop file, pacing, a click cap); never a global OS event.
 
 The route (classes seen on the real client, runs 3-17)::
 
@@ -1411,7 +1411,7 @@ def real_world(proc: Any, *, stop_file: Path, log: Any, max_clicks: int = 80,
     ``live.run._input_backend``), the art detector, the trace probe."""
     from bloonsim.btv import memscreen as M
     from bloonsim.btv.inproc import InProcBackend
-    from bloonsim.btv.session import GuardedBackend, StopSwitch
+    from bloonsim.live.session import GuardedBackend, StopSwitch
     from bloonsim.screen import backends as B
 
     holder: dict[str, Any] = {}
@@ -1703,7 +1703,7 @@ class PracticeGame:
 
 
 def _session_log(out: Path) -> Any:
-    from bloonsim.btv.session import SessionLog
+    from bloonsim.live.session import SessionLog
 
     Path(out).mkdir(parents=True, exist_ok=True)
     return SessionLog(Path(out) / "nav.jsonl", echo=None)

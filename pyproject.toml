@@ -23,6 +23,7 @@ bloonsim-ui = "bloonsim.ui.app:main"
 
 [tool.setuptools.packages.find]
 include = ["bloonsim*"]
+exclude = ["archive*"]
 
 [tool.setuptools.package-data]
 "bloonsim.eval" = ["opponents/*.json"]
@@ -31,6 +32,8 @@ include = ["bloonsim*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# archive/: retired features with their tests, never collected (archive/README.md)
+norecursedirs = ["archive", ".*", "build", "dist", "*.egg", "venv", "node_modules"]
 pythonpath = ["."]
 markers = [
     "needs_game_data: requires the decrypted game_data/ (skipped when absent)",

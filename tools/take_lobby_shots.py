@@ -533,7 +533,7 @@ def _point(s: str | None) -> tuple[float, float] | None:
 
 
 def autonomous(a: argparse.Namespace, wanted: list[str]) -> int:
-    from bloonsim.btv.session import SessionLog
+    from bloonsim.live.session import SessionLog
 
     out: Path = a.out
     out.mkdir(parents=True, exist_ok=True)

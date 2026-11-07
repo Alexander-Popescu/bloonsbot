@@ -32,7 +32,7 @@ from typing import Callable
 
 import pytest
 
-from bloonsim.btv import session as S
+from bloonsim.btv import session_recorder as S  # [archive 2026-11-07] was bloonsim.btv.session
 from bloonsim.btv.__main__ import main as cli_main
 from bloonsim.live import ring as R
 from bloonsim.screen.actuator import DryRunBackend
@@ -1350,3 +1350,15 @@ def test_replay_nav_compares_logged_states(tmp_path):
     res = S.replay_nav(tmp_path, lambda b: b.decode(), lambda p: Path(p).read_bytes(), log_path=log)
     assert res["shots"] == 2 and res["mismatches"] == [{"shot": "002_b.png", "logged": "LEADERBOARD",
                                                         "detected": "REPLAY_LIST"}]
+
+
+def test_session_config_makes_the_trace_dir_absolute(tmp_path, monkeypatch):
+    """[archive 2026-11-07] the session-config half of tests/btv/test_process.py's
+    ``test_relative_trace_dir_is_made_absolute`` (bbeff39a), moved here with the recorder."""
+    work = tmp_path / "repo"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    want = str(work / "game_data" / "traces")
+    cfg = S.SessionConfig(traces=Path("game_data/traces"), stop_file=Path("STOP2"))
+    assert cfg.traces == Path(want) and cfg.stop_path() == work / "STOP2"
+    assert S.SessionConfig(traces=Path("game_data/traces")).stop_path() == Path(want) / S.STOP_NAME
