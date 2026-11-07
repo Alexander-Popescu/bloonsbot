@@ -24,7 +24,7 @@ DEFAULT_HASH = "a4dba4d0be6a2d4275e085e050090e6123c5013e6e4d65301f9bb416c4f48c8f
 
 def test_default_prior_is_mains():
     from bloonsim.decision.behaviour import PlanPrior, load_behaviour
-    from bloonsim.decision.rushes import DEFAULT_PRIOR
+    from bloonsim.rush.lattice import DEFAULT_PRIOR
 
     d = load_behaviour("default")
     assert d.hash == DEFAULT_HASH

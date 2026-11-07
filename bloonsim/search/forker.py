@@ -97,7 +97,7 @@ def plan_at_offset(plan: Any, tick: int, offset: int) -> Any:
 def plan_actions(plan: Any, state: Any, me: int, gd: Any, tick: int) -> list[tuple[int, Any]]:
     """(offset from ``tick``, action) of ``plan``'s sends and its Bloon Boost, by offset."""
     from bloonsim.analysis._core import BLOON_BOOST
-    from bloonsim.decision.rushes import bloon_boost_power
+    from bloonsim.rush.lattice import bloon_boost_power
     from bloonsim.match.actions import ActivatePower, SendBloons
 
     out = [(int(t) - int(tick), SendBloons(so.bloonset, camo=so.camo, regrow=so.regrow))

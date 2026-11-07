@@ -261,7 +261,7 @@ class _KillUnit(_Unit):
     def start(self) -> list[Any]:
         from bloonsim.decision import killfinder
         from bloonsim.decision.killfinder import KillFinder
-        from bloonsim.decision.rushes import lattice_for_state
+        from bloonsim.rush.lattice import lattice_for_state
 
         ms, me, spec = self.ms, self.me, self.spec
         self.cash = float(ms.players[me].cash) if self.level == LEVEL_CASH else float(self.level)

@@ -26,7 +26,7 @@ all of that comes out of the real projectile code with no extra modelling.
 
 Measured per fork (:class:`ProbeResult`): lives lost, RBE sent, RBE leaked, pops, bloons leaked, ticks to the clear.
 
-**Probes** (:data:`PROBES`): the threat classes the rush lattice (``decision/rushes.py``) orders its plans by, as
+**Probes** (:data:`PROBES`): the threat classes the rush lattice (``rush/lattice.py``) orders its plans by, as
 fixed compositions of the send catalogue, plus two natural rounds:
 
 ==============  =====  ===========================================================================  ======

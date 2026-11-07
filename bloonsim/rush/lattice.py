@@ -26,7 +26,7 @@ vulnerability finder's candidate set).
 the rules above): ``boost_variants`` (the sender's Bloon Boost whatever its name, :func:`bloon_boost_power`: E10
 match 4's BloonPower_ImprovedBoost, invisible before, so no boosted plan was ever built; its readiness includes the
 rules' global power lock), ``order="pro"`` (a pair with a MOAB-class variant buys it first: the pros' order), the
-``human`` spacing (each gap drawn from the pros' send-to-send gaps, ``decision.burst``; the boost a drawn lead before
+``human`` spacing (each gap drawn from the pros' send-to-send gaps, ``rush.burst``; the boost a drawn lead before
 the first send), ``board_camo`` (no camo variant against a board whose every popping tower sees camo:
 :func:`board_camo_detection`). :meth:`Lattice.variant_plans` gives a plan's boost / regrow / camo variants on the same
 cash (the kill finder's near-kill step); :meth:`RushPlan.burst` the plan's schedule as data.
@@ -60,7 +60,7 @@ from bloonsim.analysis._core import BLOON_BOOST, SendOrder, secs_to_ticks, ticks
 from bloonsim.analysis.sends import Rush, SendVariant, SenderView, dominant_variants, runtime_ticks
 from bloonsim.constants import DT, SEND_QUEUE_SIZE
 from bloonsim.decision.behaviour import PlanPrior
-from bloonsim.decision.burst import boost_cfg as _boost_cfg
+from bloonsim.rush.burst import boost_cfg as _boost_cfg
 from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
@@ -159,7 +159,7 @@ class SpacingOption:
     name: str
     start_delay_s: float = 0.0
     gap_s: float = 0.0
-    #: [dec-powers] ``human``: each gap drawn from the pros' send-to-send gaps (``decision.burst``: the same set
+    #: [dec-powers] ``human``: each gap drawn from the pros' send-to-send gaps (``rush.burst``: the same set
     #: again / a set change), the Bloon Boost ``lead`` ticks before the first send; a seeded draw per composition
     human: bool = False
 
@@ -630,7 +630,7 @@ _STATIC_SIZE = 64
 
 
 #: [dec-powers] the purchase order of a two-variant composition: "lattice" (the better RBE per $ first: the rule
-#: before) or "pro" (a MOAB-class variant first: the pros' order of a mixed rush, ``decision.burst``: 83 of 92 mixed
+#: before) or "pro" (a MOAB-class variant first: the pros' order of a mixed rush, ``rush.burst``: 83 of 92 mixed
 #: pro rushes start with the MOAB-class send; E10 match 4's kill order sent its 8 Zebras before the MOAB)
 ORDERS: tuple[str, ...] = ("lattice", "pro")
 
@@ -942,7 +942,7 @@ class Lattice:
         gap after the previous one (``burst.gaps_for``: the same set again / a set change; one seeded draw per
         composition), as soon as the queue and the cash allow. ``first`` boost: the Bloon Boost ``lead`` ticks
         before the first send (the first send waits that long); ``mid``: with the middle send."""
-        from bloonsim.decision import burst
+        from bloonsim.rush import burst
 
         view, powers = self.view, self.powers
         seq = [v for v, c in zip(comp, counts) for _ in range(c)]

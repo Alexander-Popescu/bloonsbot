@@ -2129,7 +2129,7 @@ def _run_many(rig, actions, timeout=15.0):
 def test_a_nine_send_burst_is_paced_like_the_pros_and_logged(rig_factory):
     from bloonsim.screen.actuator import HumanGaps
 
-    pro = json.loads((Path(__file__).resolve().parents[2] / "bloonsim" / "decision" / "human_timing.json")
+    pro = json.loads((Path(__file__).resolve().parents[2] / "bloonsim" / "rush" / "human_timing.json")
                      .read_text())["send_bursts"]["nine_sends_s"]
     h = HumanGaps.load()
     rig = rig_factory(human=h)

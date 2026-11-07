@@ -907,7 +907,7 @@ def abilities(env: Env) -> list[Draft]:
 def powers(env: Env) -> list[Draft]:
     """Each held defensive power alone; the Eco Boost family when the round reaches the pros' round of its next use
     (``power_use.eco_boost_round``, p50)."""
-    from bloonsim.decision import power_use
+    from bloonsim.rush import powers as power_use
     from bloonsim.decision.reactions import DEFENSIVE_CATEGORIES, ReactionConfig, track_point
     from bloonsim.fast.powers import native_power
     from bloonsim.match.actions import ActivatePower
@@ -964,7 +964,7 @@ def powers(env: Env) -> list[Draft]:
 # ------------------------------------------------------------------------------------------------------------------
 
 def _defensive_power(a: Any) -> bool:
-    from bloonsim.decision import power_use
+    from bloonsim.rush import powers as power_use
 
     return str(getattr(a, "power", "")) not in power_use.ECO_BOOST_PER_ROUND
 

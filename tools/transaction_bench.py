@@ -12,7 +12,7 @@ game; everything reads the session's ``act.jsonl`` / ``dec.jsonl.gz`` / ``traces
 * ``replay``: the same decisions' actions (the act log's rows grouped by decision, in submit order) as one
   :class:`bloonsim.live.transaction.Transaction` each, driven through :class:`~bloonsim.live.transaction.Runner`
   over a :class:`~bloonsim.live.enact.FakeEnactor` on a virtual clock (input 0.05 s, work 0.1 s per step; the
-  recorded decisions' submit times; send gaps from ``decision.burst.human_gap_s``, others from the executor
+  recorded decisions' submit times; send gaps from ``rush.burst.human_gap_s``, others from the executor
   table's median): steps dropped, p50 / p95 submit-to-input, the 10-send burst completion time.
 * ``belief`` (PLAN §3A acceptance): the live importer over the whole trace; at every round start and every
   ``--every`` ticks both boards as the decision log writes them (``declog._board``) against the trace frame's live

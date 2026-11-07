@@ -78,7 +78,7 @@ from bloonsim.analysis._core import BLOON_BOOST, TOWER_BOOST, prepare_fork, secs
 # the reaction helpers are shared with the vulnerability finder's reaction policy (decision/reactions.py)
 from bloonsim.decision.reactions import ECO_TOWERS, RED_HOT_SPIKES, RHS_FRACTION, power_ready_tick, rhs_point
 from bloonsim.decision.reactions import placement_candidates, sell_buy_actions
-from bloonsim.decision.rushes import RushPlan
+from bloonsim.rush.lattice import RushPlan
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -434,7 +434,7 @@ class KillFinder:
         # [dec-powers] the attacker's Bloon Boost power (its loadout's: BloonPower_Boost or a variant such as
         # BloonPower_ImprovedBoost; ActivatePower(BloonPower_Boost) was refused NOT_IN_LOADOUT in every boosted fork
         # of a loadout without it)
-        from bloonsim.decision.rushes import bloon_boost_power
+        from bloonsim.rush.lattice import bloon_boost_power
 
         self.boost_power = bloon_boost_power(ms, a, gd) or BLOON_BOOST
         self._ms = ms  # read-only template: the base Rollout adopts it but is never stepped (only cloned)

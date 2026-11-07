@@ -152,7 +152,8 @@ class Priors:
                 return {}
 
         def bursts() -> dict:
-            p = Path(econ.__file__).with_name("rush_burst.json")
+            from bloonsim.rush.burst import DATA_FILE as p
+
             return json.loads(p.read_text(encoding="utf-8")).get("gaps") or {}
 
         def income() -> dict:
@@ -492,7 +493,7 @@ PRO_BURST_DEFAULT = 5
 
 @lru_cache(maxsize=1)
 def pro_burst_size() -> int:
-    """The pro send burst size: the p90 run length of consecutive same-set sends (``decision/human_timing.json``
+    """The pro send burst size: the p90 run length of consecutive same-set sends (``rush/human_timing.json``
     ``send_bursts.run_length``: p50 1, mean 3.0, p90 5 over 32,358 runs of 285 pro matches); the eco chain's cap of
     sends per decision."""
     from bloonsim.screen.actuator import HUMAN_TIMING_FILE
@@ -1222,9 +1223,9 @@ def eco_set_plan(plan: Any) -> bool:
 
 
 def attack(env: Any, ctx: SearchContext, belief: Any, priors: Priors) -> list[Candidate]:
-    from bloonsim.decision.burst import exit_boost_tick
+    from bloonsim.rush.burst import exit_boost_tick
     from bloonsim.decision.econ import MOAB_CLASS
-    from bloonsim.decision.rushes import boost_power_of_names
+    from bloonsim.rush.lattice import boost_power_of_names
     from bloonsim.match.actions import SellTower
     from bloonsim.search import opponent_api
     from bloonsim.search.forker import plan_actions, plan_at_offset

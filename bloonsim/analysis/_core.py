@@ -114,7 +114,7 @@ class LRU:
 RESULTS = LRU(8192)
 
 #: [dec-overhead] the exact fast paths of the per-decision Python (the lattice memo and caches, the dispatch
-#: bisection, the payout / power-tracker trajectory tables: ``decision.rushes``, ``analysis.eco``, ``decision.belief``)
+#: bisection, the payout / power-tracker trajectory tables: ``rush.lattice``, ``analysis.eco``, ``decision.belief``)
 #: on; False = the reference computations they replace. Every fast path returns what its reference returns; the
 #: verdict-identity check runs the bench tools both ways (``BLOONSIM_REFERENCE_PATHS=1`` in the environment, read at
 #: import, or this flag set at run time).

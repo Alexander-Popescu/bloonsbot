@@ -117,7 +117,7 @@ def kind_of(action: Any) -> str:
 
 def is_bloon_boost(power: Any) -> bool:
     """[enact-burst-prepage] A Bloon Boost power (``BloonPower_Boost`` / ``BloonPower_ImprovedBoost``: the speed boost a
-    kill burst fires ``boost_lead`` ticks before its first MOAB-class send, ``decision.burst``); not the Eco Boost."""
+    kill burst fires ``boost_lead`` ticks before its first MOAB-class send, ``rush.burst``); not the Eco Boost."""
     p = str(power or "")
     return p.startswith("BloonPower_") and p.endswith("Boost")
 

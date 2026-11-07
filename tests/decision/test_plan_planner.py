@@ -86,7 +86,7 @@ def test_run_plan_places_our_tower_and_reads_both_sides(gd, park):
 
 
 def _our_plan(park, gd, me=0):
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     lat = lattice_for_state(park, me, gd, cash=float(park.players[me].cash) + 300.0)
     plans = sorted(lat.plans(), key=lambda p: (float(p.cost), str(p.key)))

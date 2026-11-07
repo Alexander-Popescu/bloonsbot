@@ -2,7 +2,7 @@
 
 A decision's actions become one :class:`Transaction`: ordered :class:`Step` s, each with its input, the gap before
 it (commit to commit: the burst's schedule for sends, ``RushPlan.burst()``; the pro executor table's median of the
-pair otherwise, ``decision/human_timing.json`` key ``executor``), a deadline (ticks from the decision tick: the
+pair otherwise, ``rush/human_timing.json`` key ``executor``), a deadline (ticks from the decision tick: the
 step's offset + the p95 of its gap kind + 60) and a verify predicate on the memory feed (:func:`verify_predicate`).
 
 :class:`Runner` holds one active transaction (a new one queues behind it) and
@@ -89,7 +89,7 @@ class StepResult:
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# timing (decision/human_timing.json, key "executor")
+# timing (rush/human_timing.json, key "executor")
 # ------------------------------------------------------------------------------------------------------------------
 class Timing:
     """The pro executor gap tables as medians / p95s: ``gap(prev, action)`` -> (p50 s, p95 s) of the pair's table
@@ -147,9 +147,9 @@ def transaction_of(actions: Sequence[Any], tick: int, seq: int, *, gaps: Sequenc
                    ticks_per_s: float = 60.0) -> Transaction:
     """One decision's paced actions as a transaction (id ``t<tick>d<seq>``). ``gaps``: the decision's own schedule per
     action (``live.enact.burst_gaps`` of its kill burst; None entries and no ``gaps``: the pros' median in-rush
-    send gap between consecutive sends, ``decision.burst.human_gap_s``, else the executor table's median of the
+    send gap between consecutive sends, ``rush.burst.human_gap_s``, else the executor table's median of the
     pair). The offsets accumulate the gaps; each deadline is the offset + the p95 of the step's gap kind + 60."""
-    from bloonsim.decision.burst import human_gap_s
+    from bloonsim.rush.burst import human_gap_s
 
     tm = timing or default_timing()
     steps: list[Step] = []

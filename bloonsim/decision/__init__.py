@@ -10,4 +10,5 @@ See ``docs/decision/DESIGN.md`` for the architecture. Modules:
 * :mod:`~bloonsim.decision.player`: :class:`SearchPlayer`, the scripted plan plus the search overlays;
 
 (The head-to-head arena and the line planner are archived: ``archive/eval_harness/``, 2026-11-07.)
+(``rushes`` / ``burst`` / ``power_use`` moved to :mod:`bloonsim.rush` as ``lattice`` / ``burst`` / ``powers``, 2026-11-07.)
 """

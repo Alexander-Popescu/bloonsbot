@@ -175,7 +175,7 @@ def _board(gd, rnd, *, my_cash, opp_cash, opp_lives=150, my_income=300.0, defend
 
 
 def _plan(gd, ms, cash, delay_s=6):
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     plans = lattice_for_state(ms, OPP, gd, cash=cash, max_variants=6, max_pairs=0,
                               spacing_options=f"delay:{delay_s}").plans(64)

@@ -272,7 +272,7 @@ def park_match(gd):
 
 
 def _our_plan(state, gd, me=0):
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     lat = lattice_for_state(state, me, gd, cash=float(state.players[me].cash))
     plans = sorted(lat.plans(fractions=(1.0,)), key=lambda p: (float(p.cost), str(p.key)))

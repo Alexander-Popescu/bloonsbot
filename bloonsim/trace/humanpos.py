@@ -97,7 +97,7 @@ from bloonsim.match.forks import KillSpec, VulnSpec
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
     from bloonsim.decision.declog import PositionRecord
-    from bloonsim.decision.rushes import RushPlan
+    from bloonsim.rush.lattice import RushPlan
     from bloonsim.match.state import MatchState
     from bloonsim.trace.dataset import TraceContext
     from bloonsim.trace.inputs import TimedAction
@@ -499,13 +499,13 @@ def native_reason(ms: "MatchState", gd: "GameData") -> str | None:
 # ------------------------------------------------------------------------------------------------------------------
 
 def recorded_plan(human: dict[str, Any], ms: "MatchState", gd: "GameData") -> "RushPlan | None":
-    """The recorded sends as a :class:`~bloonsim.decision.rushes.RushPlan` relative to ``ms`` (the attacker's
+    """The recorded sends as a :class:`~bloonsim.rush.lattice.RushPlan` relative to ``ms`` (the attacker's
     sends at their stamps, the waves' recorded head / end ticks, the recorded Bloon Boost; priced by the engine quote
     of the attacker's catalogue at the position). None without sends."""
     from bloonsim.analysis._core import SendOrder
     from bloonsim.analysis.sends import catalogue
     from bloonsim.decision.reactions import send_rbe
-    from bloonsim.decision.rushes import RushPlan
+    from bloonsim.rush.lattice import RushPlan
 
     rows = list(human.get("sends") or ())
     if not rows:

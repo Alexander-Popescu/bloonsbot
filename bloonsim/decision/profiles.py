@@ -53,7 +53,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-PROFILE_PATH = Path(__file__).with_name("rush_profile.json")
+PROFILE_PATH = Path(__file__).resolve().parents[1] / "rush" / "rush_profile.json"
 SCHEMA = "bloonsim-rush-profile"
 VERSION = 1
 #: room words of the boss arenas (special rules: boss rounds), never in the profile

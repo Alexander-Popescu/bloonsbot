@@ -43,7 +43,7 @@ if str(ROOT) not in sys.path:
 
 TICKS_PER_S = 60.0
 QS = (0.1, 0.5, 0.9)
-HUMAN_TIMING = ROOT / "bloonsim" / "decision" / "human_timing.json"
+HUMAN_TIMING = ROOT / "bloonsim" / "rush" / "human_timing.json"
 DEFENSIVE_POWER_PREFIXES = ("TowerPower_", "TrackPower_")
 
 
@@ -433,7 +433,7 @@ def main(argv: Sequence[str] | None = None, *, gd: Any = ..., out: Any = print) 
     ap.add_argument("target", help="a run.py summary JSON or a directory of summaries / logs")
     ap.add_argument("--md", default=None, help="also write the markdown here")
     ap.add_argument("--human-reactions", default=None, help="default bloonsim/decision/human_reactions.json")
-    ap.add_argument("--human-timing", default=None, help="default bloonsim/decision/human_timing.json (optional)")
+    ap.add_argument("--human-timing", default=None, help="default bloonsim/rush/human_timing.json (optional)")
     ap.add_argument("--no-classes", action="store_true", help="pooled reaction only (no game data load)")
     a = ap.parse_args(argv)
     from bloonsim.decision.humanreact import load_model

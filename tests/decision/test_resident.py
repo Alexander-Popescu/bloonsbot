@@ -77,7 +77,7 @@ def _delta(stats, before):
 
 
 def _plans(gd, ms, side, cash, n=6):
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     return lattice_for_state(ms, side, gd, cash=cash, max_variants=4, max_pairs=2).plans(n)
 

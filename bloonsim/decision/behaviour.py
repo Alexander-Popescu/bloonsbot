@@ -48,7 +48,7 @@ rule exactly, so the default behaviour changes no decision):
 | ``threat.react_margin_ticks`` | ``threats.classify``: the react window's margin over ``SearchConfig.latency_ticks`` | 60 |
 | ``threat.profile_pct`` | ``threats.classify`` -> ``profiles.RushProfile.outside``: *watch* when fewer than this % of the round's pro rushes are of the plan's family or reach its size (cost / opponent income) | 10.0 |
 | ``threat.profile_min_rushes`` | ``profiles.RushProfile.pooled``: a round with fewer pro rushes is pooled with its neighbours; never enough = never *watch* | 20 |
-| ``threat.profile`` | ``profiles.load_profile``: the rush profile file (``""`` = ``decision/rush_profile.json``) | "" |
+| ``threat.profile`` | ``profiles.load_profile``: the rush profile file (``""`` = ``rush/rush_profile.json``) | "" |
 | ``leak_tolerance.source`` | ``player._tolerance``, ``propos.score_vuln``: ``"profile"`` = the per-round p75 of the lives pros lose (``RushProfile.tolerance_table``, 0 from round 22) replaces ``leak_tolerance.lives`` | "table" |
 | ``threat.rng_samples`` | ``thinks.run_query`` (THREAT / THREAT_EVENT / SURVIVE), ``propos.score_vuln``, the harness ``versions`` stamp: the threat verdicts' vote size; 0 = the compute preset's ``rng_samples`` | 0 |
 | ``threat.vote`` | ``queries._vote_threat``: ``"strict"`` (a hold holds in K - 1 of K samples and dies in none) or ``"majority"`` (held / not held by the majority, the failing plans re-forked too) | "strict" |

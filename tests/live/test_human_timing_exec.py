@@ -5,7 +5,7 @@ Owner 2026-11-04: "every input needs this treatment, bruh half a second between 
 incredibly slow you literally have real data"; "placements should have minor spacing randomness compared to the
 hardcoded placements, so it doesnt repeat identically each game and gets flagged serverside".
 
-* the executor tables (``decision/human_timing.json`` key ``executor``, ``tools/timing_tables.py``) are there and are
+* the executor tables (``rush/human_timing.json`` key ``executor``, ``tools/timing_tables.py``) are there and are
   quantile grids; sampled gaps lie inside each table's p5 .. p95 and vary; two sessions draw different gaps;
 * a nine-send burst through the pacer lasts what the pros' nine-send runs last (``send_bursts.nine_sends_s`` p50);
 * an order's between-actions gap is the pair's table, less its pre-sampled lead sub-step; a decision's gap replaces

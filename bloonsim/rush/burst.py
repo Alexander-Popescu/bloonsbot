@@ -3,7 +3,7 @@
 
 Owner, 2026-11-04: "dont send everything on the same tick remember somewhat human behavior"; "half a second between
 each send is not human at all thats incredibly slow you literally have real data"; "moab was first right". What the
-pro recordings say (``python -m bloonsim.decision.burst build``; the pro rooms of ``trace.propos.select_records``,
+pro recordings say (``python -m bloonsim.rush.burst build``; the pro rooms of ``trace.propos.select_records``,
 a rush = ``dataset_tables.rush_events``, its sends the cluster of one player's sends at most ``RUSH_GAP_TICKS``
 apart):
 
@@ -135,7 +135,7 @@ def build(recs: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "schema": "bloonsim-rush-burst", "version": 1,
         "meta": {"matches": len(recs), "rushes": rushes, "window_ticks": WINDOW_TICKS,
                  "rush_gap_ticks": int(DT.RUSH_GAP_TICKS), "grid_percent": list(GRID), "units": "ticks (1/60 s)",
-                 "tool": "python -m bloonsim.decision.burst build", "rooms": "pro"},
+                 "tool": "python -m bloonsim.rush.burst build", "rooms": "pro"},
         "gaps": {"same": _summary(same), "change": _summary(change)},
         "boost": {"lead": _summary(lead), "boosted_rushes": boosted,
                   "after_share": round(after / boosted, 4) if boosted else None},
@@ -248,7 +248,8 @@ _BOOST_CFG: list[tuple[str, int]] = []
 
 def _pro_powers() -> dict[str, Any]:
     try:
-        d = json.loads(Path(__file__).with_name("behaviours").joinpath("pro.json").read_text(encoding="utf-8"))
+        d = json.loads((Path(__file__).resolve().parents[1] / "decision" / "behaviours" / "pro.json")
+                       .read_text(encoding="utf-8"))
         return dict(d.get("powers") or {})
     except (OSError, ValueError, AttributeError):
         return {}

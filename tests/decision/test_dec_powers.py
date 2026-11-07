@@ -74,7 +74,7 @@ def test_match4_improved_boost_was_invisible_to_the_lattice():
     modes, and the kill fork fires that power (``KillFinder.boost_power``)."""
     _need_trace()
     from bloonsim.decision.killfinder import KillFinder
-    from bloonsim.decision.rushes import PowerAvail, lattice_for_state
+    from bloonsim.rush.lattice import PowerAvail, lattice_for_state
 
     ms, gd = _state(T_KILL)
     assert {t.power for t in ms.players[0].powers} == {"TrackPower_MonkeyGlue", "EconomyPower_EcoBoost",
@@ -114,7 +114,7 @@ def test_match4_logs_no_kill_order_had_a_boost_and_none_fired():
 def lead_timing():
     """The lead boost timing (``powers.boost_timing`` "first"): pro.json's "exit" times every human boost after its
     anchor send ([boost-exit], a boost after the last send included), so the lead-timing tests force it."""
-    from bloonsim.decision import burst
+    from bloonsim.rush import burst
 
     burst.set_boost_timing("first")
     yield
@@ -126,8 +126,8 @@ def test_match4_round18_boost_sits_right_before_the_moab_send(lead_timing):
     the plan's first MOAB-class send (the pros' p10 under the cover cap), after every send before it (the lattice
     order: Zebras first), and right before the first send of a no-blimp plan."""
     _need_trace()
-    from bloonsim.decision import burst
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush import burst
+    from bloonsim.rush.lattice import lattice_for_state
 
     ms, gd = _state(T_KILL)
     seen = {"moab_first": 0, "moab_later": 0, "no_blimp": 0}
@@ -146,10 +146,10 @@ def test_match4_round18_boost_sits_right_before_the_moab_send(lead_timing):
 
 
 def test_burst_gaps_are_drawn_from_the_pro_distribution():
-    """``decision.burst``: a 9-send burst of one set has 8 gaps, each within the pros' same-set distribution
+    """``rush.burst``: a 9-send burst of one set has 8 gaps, each within the pros' same-set distribution
     (``rush_burst.json``: p0 .. p100), not all equal, at least one tick; a set change draws from the set-change
     distribution; the draw is a pure function of the plan (the same schedule in every think)."""
-    from bloonsim.decision import burst
+    from bloonsim.rush import burst
 
     t = burst.table()
     same, change = t["gaps"]["same"], t["gaps"]["change"]
@@ -203,7 +203,7 @@ def _pro_driver(gd, m):
 # the kill order as one burst
 # ------------------------------------------------------------------------------------------------------------------
 def _boosted_mixed_plan(m, gd):
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     lat = lattice_for_state(m.state, 0, gd, cash=6000.0, **PRO_LATTICE)
     plans = [p for p in lat.plans(256) if p.boost == "first" and p.spacing == "human"

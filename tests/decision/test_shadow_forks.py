@@ -118,7 +118,7 @@ def test_planted_fallbacks_give_the_two_field_record(gd, monkeypatch):
     assert o2.shadow == "skip:LEARNED" and o2.as_dict() == want
     # the kill finder: the same mark, the same two-field record
     from bloonsim.decision.killfinder import KillFinder
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
 
     kf = KillFinder(ms, 1 - ME, gd, reactions=("tower_boost", "sell_buy", "income"))
     kplan = lattice_for_state(ms, ME, gd, cash=float(ms.players[ME].cash), max_variants=4, max_pairs=2).plans(1)[0]
@@ -146,7 +146,7 @@ def test_income_reaction_never_upgrades_into_a_refused_tier(gd, monkeypatch):
     import test_native_guard as ng
 
     from bloonsim.decision.killfinder import KillFinder, _cheapest_upgrade, _upgrades_dearest_first
-    from bloonsim.decision.rushes import lattice_for_state
+    from bloonsim.rush.lattice import lattice_for_state
     from bloonsim.fast import bridge
     from tests.fast.helpers import refuse_tiers
 
