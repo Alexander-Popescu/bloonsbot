@@ -164,22 +164,23 @@ def test_kill_all_table_is_the_p3_probability_when_every_branch_kills(gd):
 
 
 def test_pressure_send_ranks_by_ev_and_never_sells(gd):
-    """A rush that does not kill under every branch (his fastest q 0.1 draws survive) is no P3; it enters the P2
-    ranking at the hold's score + EV when EV > 0; the same rush funded by a farm sale is refused."""
+    """A rush whose belief-weighted P(kill) is below P3_MIN (only his slowest q 0.1 draws die; 2026-11-07: P3 no longer
+    needs every branch to kill, it needs P(kill) >= p3_min) is no P3; it enters the P2 ranking at the hold's score +
+    EV when EV > 0; the same rush funded by a farm sale is refused."""
     atk = _rush()
     sold = _rush("attack:rush:Rainbow:planteds", actions=[(0, SellTower(7))], sold_ids=(7,))
 
     def fn(c, b):
-        if c.kind == "attack" and not b.key.endswith("@q0.1"):
+        if c.kind == "attack" and b.key.endswith("@q0.1"):
             return _side(), _side(lives=0, dead=True)
-        return _side(), _side()
+        return _side(), _side(lives=90)
 
     farm = NS(type_name="BananaFarm", x=100.0, y=100.0, kind="tower", upgrade_seq=())
     d = _decide(gd, [hold_candidate(), atk, sold], fn, ctx=_ctx(gd, towers={7: farm}))
     by = {e.candidate.id: e for e in d.evaluations}
     hold = by["hold"]
     e = by[atk.id]
-    assert not e.verdict.all_kill and not e.p3_ok and 0.0 < e.verdict.p_kill_ev < 1.0
+    assert not e.verdict.all_kill and not e.p3_ok and 0.0 < e.verdict.p_kill_ev < root.P3_MIN
     assert e.score == pytest.approx(hold.score + e.verdict.ev)
     assert d.how != "p3" and d.chosen.candidate.id == atk.id, d.lines
     assert any(r.rule == "inv.pressure_sell" and r.candidate_id == sold.id for r in d.refusals)
@@ -251,7 +252,26 @@ def test_attack_best_says_why_the_best_attack_was_not_sent(gd):
     d = _decide(gd, [hold_candidate(), atk], fn)
     row = d.record["attack"]
     assert row["id"] == atk.id and row["p_kill"] == 0.0 and not row["p3_ok"]
-    assert row["why"] == "not every belief branch kills"
+    assert row["why"].startswith("P(kill) 0.000 <") and not row["all_kill"]
+
+
+def test_his_stream_is_read_and_continued_in_the_no_rush_fork(gd):
+    """g1 interchange r6-7: one BlackSpaced1 every 144 ticks; the no-rush branch continues it at that gap to H."""
+    from bloonsim.search import evaluate as E
+    from bloonsim.search.player import his_stream
+
+    rows = [(t, "BlackSpaced1") for t in (5994, 6138, 6282, 6426)] + [(6000, "RedGroup1")]
+    assert his_stream(rows, 6500) == ("BlackSpaced1", 144, 6426)
+    assert his_stream(rows, 7200) is None  # the stream stopped (last one more than two gaps ago)
+    ctx = _ctx(gd)
+    ctx.tick = 6500
+    ctx.cache["his_stream"] = ("BlackSpaced1", 144, 6426)
+    sp = E.stream_plan(ctx, 7000)
+    assert sp is not None and sp.purchase_ticks[0] == 6570 and all(
+        b - a == 144 for a, b in zip(sp.purchase_ticks, sp.purchase_ticks[1:]))
+    ctx.cache["stream_plan"] = sp
+    br = E.branches_for(hold_candidate(), ctx, opponent_api.Belief(opponent_api.load_types()), (), seed=7)
+    assert br[0].key == "none" and br[0].his_plan is sp
 
 
 def test_committed_rows_are_the_rows_due_now(gd):

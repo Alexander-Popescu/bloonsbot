@@ -6,8 +6,9 @@
    sum_i p_i x P(death_i), then the fewest calibrated expected lives lost; ``how="lethal"``); the regeneration forks only the unseen candidates within what is left of
    :data:`LETHAL_BUDGET_X` x the decision budget (forks and wall), the best so far chosen when it is cut
    (``Decision.flags`` ``lethal:no_budget`` / ``lethal:wall`` / ``lethal:budget``);
-2. an attack candidate with ``p3_ok`` (drain-and-kill: his lives <= 0 at H under every belief branch, the p_inf
-   worst case included; calibrated P(kill) >= ``P3_MIN`` (0.5, the rush-level table); EV > 0) is sent now, the best EV such, with its boost schedule
+2. a P1-passing attack candidate with ``p3_ok`` (drain-and-kill: the belief-weighted calibrated P(kill) >=
+   ``evaluate.p3_min`` (0.5; 0.4 with 1-2 defender types); EV > 0; every branch killing is a logged flag) is sent
+   now, the best EV such, with its boost schedule
    (``how="p3"``);
 3. otherwise the best ``score`` among the P1-passing candidates; attack candidates (pressure sends) enter with score
    = the hold's + their EV, only when EV > ``PRESSURE_MIN_EV`` (0.02), and never when they sell farms (``inv.pressure_sell``); candidates
@@ -495,8 +496,6 @@ def attack_best(evals: Sequence[Evaluation], chosen: Evaluation | None, refusals
         why = f"fails P1 (death {float(v.p_death):.3f})"
     elif best.candidate.id in refused:
         why = f"refused {refused[best.candidate.id]}"
-    elif not v.all_kill:
-        why = "not every belief branch kills"
     elif float(v.p_kill_ev) < pmin:
         why = f"P(kill) {float(v.p_kill_ev):.3f} < {pmin}"
     elif float(v.ev) <= 0.0:

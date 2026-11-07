@@ -118,11 +118,23 @@ def template_rushes(obs: Any, state: Any, gd: Any, *, him: int, cash_hi: float, 
         return []
     plans = affordable_rushes(obs, state, gd, him=him, cash_hi=cash_hi, income=income, boost_ready=boost_ready,
                               max_plans=1 << 10, send_model=send_model)
+    # 2026-11-07 (g9 park r13: nothing ever matched): the templates name the pros' sets (PinkGroup1, WhiteGroup1,
+    # RainbowGroup1) while the lattice prices its own spacing variants (PinkSpaced1, WhiteSpaced1): a template matches
+    # a plan by the bloon types, never by the set name
+    def bloons(names: Any) -> set[str]:
+        out_: set[str] = set()
+        for n in names:
+            try:
+                out_.add(str(gd.send(str(n)).bloon))
+            except KeyError:
+                out_.add(str(n))
+        return out_
+
     out: list[RushPlan] = []
     seen: set[str] = set()
     for t in tm:
-        sets = {so.bloonset for so in t.sends}
-        fit = [p for p in plans if _base_sets(p) <= sets and p.key not in seen]
+        sets = bloons({so.bloonset for so in t.sends})
+        fit = [p for p in plans if bloons(_base_sets(p)) <= sets and p.key not in seen]
         if fit:
             best = max(fit, key=lambda p: (int(p.rbe), -float(p.cost), p.key))
             seen.add(best.key)

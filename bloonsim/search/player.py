@@ -49,6 +49,32 @@ INFLIGHT_TICKS = 120
 _ID_ROWS = ("UpgradeTower", "SellTower", "UseAbility", "SetTargeting")
 _HIS_ACTS = ("tower_placed", "tower_upgraded", "tower_sold", "power_activated", "ability_used")
 
+#: his ongoing stream (2026-11-07, g1 interchange: one BlackSpaced1 every 144 ticks): the same set seen at least
+#: STREAM_MIN_SENDS times on our track within STREAM_WINDOW_TICKS (30 s) at a p50 gap below STREAM_GAP_TICKS, the last
+#: one within two gaps; the no-rush forks continue it (``evaluate.stream_plan``)
+STREAM_WINDOW_TICKS = 1800
+STREAM_GAP_TICKS = 300
+STREAM_MIN_SENDS = 3
+
+
+def his_stream(rows: Sequence[tuple[int, str]], tick: int) -> tuple[str, int, int] | None:
+    """(bloonset, p50 gap ticks, last tick) of his periodic stream among ``rows`` ((tick, bloonset) of his waves on our
+    track), the set with the most sends first; None without one."""
+    by: dict[str, list[int]] = {}
+    for t, s in rows:
+        if int(tick) - int(t) <= STREAM_WINDOW_TICKS:
+            by.setdefault(str(s), []).append(int(t))
+    for s, ts in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        ts = sorted(set(ts))
+        if len(ts) < STREAM_MIN_SENDS:
+            continue
+        gaps = sorted(b - a for a, b in zip(ts, ts[1:]))
+        g = gaps[len(gaps) // 2]
+        if 0 < g < STREAM_GAP_TICKS and int(tick) - ts[-1] <= 2 * g:
+            return s, int(g), int(ts[-1])
+    return None
+
+
 _SHARED: dict[str, Any] = {}
 
 
@@ -137,6 +163,8 @@ class RootPlayer:
         self._ab_block: set[tuple[int, int]] = set()
         #: (first tick, bloonset) of his last non-eco wave seen on our track (``rush_on_field``)
         self._field_rush: tuple[int, str] | None = None
+        #: (first tick, bloonset) of his waves on our track within STREAM_WINDOW_TICKS (``his_stream``)
+        self._his_sends: list[tuple[int, str]] = []
         self._next = 0
         self._rush_tick: int | None = None
         self._seen_field: set[tuple] = set()
@@ -224,12 +252,15 @@ class RootPlayer:
             key = (int(row[0]), str(row[1]))
             if key not in self._seen_field:
                 self._seen_field.add(key)
+                self._his_sends.append(key)
                 event = True
                 if str(row[1]) not in ECO_GROUP_SETS:  # a rush wave of his on our track (not an eco send)
                     self._field_rush = (int(row[0]), str(row[1]))
         fr = self._field_rush
         self.cache["rush_on_field"] = (f"{fr[1]} at t{fr[0]}" if fr is not None
                                        and tick - int(fr[0]) <= FIELD_RUSH_TICKS else None)
+        self._his_sends = [x for x in self._his_sends if tick - x[0] <= STREAM_WINDOW_TICKS]
+        self.cache["his_stream"] = his_stream(self._his_sends, tick)
         for s in getattr(getattr(obs, "opponent_board", None), "incoming_sends", None) or ():
             key = (str(getattr(s, "bloonset", "")), int(getattr(s, "queued_tick", 0) or 0))
             if key not in self._seen_his:

@@ -22,10 +22,11 @@ Verdicts (proof_fixes2): our leak F = lives at the decision - lives at the fork'
 = sum_i p_i x P(death_i) + p_none x P(death | no rush) (+ the dropped families at the worst read), P(death) of a fork
 = P(real lives < :func:`lives_floor` | F) of the calibrated survive table; P1 passes at <= :data:`P1_MAX_DEATH`
 (:func:`death_prob`; the pro p75 per-round tolerance is a diagnostic only, ``p_over_tol``). The attack forks run
-with his lives unbounded (``run_plan(unbounded=True)``): P3 (drain-and-kill, PLAN §2 P3 2026-11-08) holds when (a)
-every belief branch's excess >= 0 (his lives <= 0 at H under every type x latency draw, the p_inf draws included),
-(b) the belief-weighted mean of P(his real death | the fork's excess bin) (``Calibration.p_kill``, the family
-discount included) is >= ``P3_MIN`` (0.6) and (c) the EV of :func:`attack_ev` is > 0; an attack's V per branch =
+with his lives unbounded (``run_plan(unbounded=True)``): P3 (drain-and-kill, 2026-11-07) holds when (a) the
+belief-weighted mean of P(his real death | the fork's excess bin) (``Calibration.p_kill``, the family discount
+included; the rush-level ``kill_all`` row when every branch kills) is >= :func:`p3_min` (``P3_MIN`` 0.5,
+``P3_MIN_NARROW`` 0.4 with 1-2 defender types) and (b) the EV of :func:`attack_ev` is > 0; every belief branch
+killing (``all_kill``) is a logged flag; the root keeps P3 among the P1-passing candidates; an attack's V per branch =
 p_kill + (1 - p_kill) x V, its score = the hold's score + its EV (kills and pressure sends rank on the same EV).
 Otherwise ``score = (1 - p_inf) x E_belief[V] + p_inf x V_worst``, p_inf 0.3 for a
 candidate that sells or sends >= 50 % of free cash, else 0.1. Every fork carries a tick cap from the remaining wall
@@ -396,7 +397,11 @@ def branches_for(c: Candidate, ctx: SearchContext, belief: Any, types: Sequence[
         tot = sum(b.weight for b in out) or 1.0
         out = [replace(b, weight=b.weight / tot) for b in out]
     else:
-        out = [Branch("none", "belief", 1.0, None, 0, None, None, note="no send of ours: no type reacts")]
+        # 2026-11-07 (g1 interchange r6-7: one BlackSpaced1 every 144 ticks for 30 s, the no-rush fork sent nothing):
+        # his ongoing periodic stream continues at its gap to H (``stream_plan``)
+        sp = ctx.cache.get("stream_plan")
+        out = [Branch("none", "belief", 1.0, None, 0, None, sp,
+                      note="no send of ours: no type reacts" + (f"; his stream {sp.key}" if sp is not None else ""))]
     n_cp = max(1, 3 // max(1, len(rushes)))
     for i, (rush, p) in enumerate(rushes):
         pol, how = self_policy(ctx, types, rush, priors)
@@ -418,9 +423,10 @@ def future_branches(ctx: SearchContext, types: Sequence[Any], priors: Any,
                     future: Sequence[tuple[str, Any, float, int]]) -> list[Branch]:
     """The ``p1f:<k>`` branches of :func:`future_rushes` (our ``self`` answer, the fork's own end)."""
     out = []
+    sp = ctx.cache.get("stream_plan")
     for key, rush, mass, end in future:
-        if rush is None:  # the no-rush mass: the natural rounds to the fork's end, no answer needed
-            out.append(Branch(key, "p1f", float(mass), None, 0, None, None, note=f"no rush mass {mass:.3f}",
+        if rush is None:  # the no-rush mass: the natural rounds to the fork's end (his ongoing stream too)
+            out.append(Branch(key, "p1f", float(mass), None, 0, None, sp, note=f"no rush mass {mass:.3f}",
                               end_tick=int(end)))
             continue
         pol, how = self_policy(ctx, types, rush, priors)
@@ -568,6 +574,39 @@ def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple
         out = []
     ctx.cache[ck] = out
     return out
+
+
+#: his ongoing stream continues this many ticks past H (the future-payout forks end later)
+STREAM_TAIL_TICKS = 3000
+
+
+def stream_plan(ctx: SearchContext, H: int) -> Any:
+    """His ongoing periodic stream (``ctx.cache["his_stream"]`` = (bloonset, gap ticks, last seen tick), the
+    player's: the same set at a p50 gap < ``player.STREAM_GAP_TICKS`` in the last 30 s) as a ``RushPlan`` sending it on
+    at that gap from the next beat to H + :data:`STREAM_TAIL_TICKS`; None without a stream."""
+    s = ctx.cache.get("his_stream")
+    if not s:
+        return None
+    from bloonsim.analysis._core import SendOrder
+    from bloonsim.decision.rushes import RushPlan
+
+    bs, gap, last = str(s[0]), max(1, int(s[1])), int(s[2])
+    try:
+        cost = float(ctx.gd.send(bs).cost) * float(ctx.gd.rules.price_modifier)
+    except Exception:  # noqa: BLE001 - an unknown set: no stream
+        return None
+    t = max(int(ctx.tick) + 1, last + gap)
+    ticks: list[int] = []
+    while t <= int(H) + STREAM_TAIL_TICKS and len(ticks) < 200:
+        ticks.append(t)
+        t += gap
+    if not ticks:
+        return None
+    return RushPlan(sends=tuple(SendOrder(bs, camo=False, regrow=False) for _ in ticks), purchase_ticks=tuple(ticks),
+                    wave_starts=tuple(ticks), wave_pops=tuple(x + 60 for x in ticks), first_spawn_tick=ticks[0],
+                    boost_tick=None, composition=((bs, len(ticks)),), spacing="stream", boost="none", fraction=1.0,
+                    level=0, cost=cost * len(ticks), eco=0.0, rbe=0, prior=0.0, tick0=int(ctx.tick),
+                    tags=frozenset({"his_stream"}))
 
 
 def future_death(outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration) -> float:
@@ -875,7 +914,10 @@ def verdict_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib:
     # q 0.1 draws included) leaves his lives <= 0 at H, (b) the calibrated P(kill) (the belief-weighted mean of the
     # band row with the defender-family discount) >= P3_MIN, (c) EV > 0
     atk = attack_ev(c, outs, ctx, calib, p_ev) if kills else {}
-    p3_ok = bool(kills) and bool(atk.get("all_kill")) and p_ev >= p3_min(ctx) and float(atk.get("ev", 0.0)) > 0.0
+    # 2026-11-07 (P3 never fired: "not every belief branch kills" in 1,420 decisions): P3 = the belief-weighted
+    # calibrated P(kill) >= p3_min AND EV > 0 (the root adds P1 of the position after the send); every branch killing
+    # is a logged flag only (``all_kill``)
+    p3_ok = bool(kills) and p_ev >= p3_min(ctx) and float(atk.get("ev", 0.0)) > 0.0
     p_death, rows = death_prob(valid, ctx, calib, attack=c.plan is not None)
     p1_ok = p_death <= P1_MAX_DEATH + 1e-12
     v = Verdict(p_over_tol=float(max(povers)), leak_p50=float(max(p50s)), leak_p90=leak90, p_kill_ev=p_ev,
@@ -1143,6 +1185,11 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     ctx.cache["p1_dist"] = {"p_none": float(info.get("p_none", 0.0)), "p_drop": float(info.get("p_drop", 0.0)),
                             "keys": {f"p1:{i}": float(p) for i, (_r, p) in enumerate(rushes)}}
     ctx.cache["horizon"] = H
+    try:
+        ctx.cache["stream_plan"] = stream_plan(ctx, H)
+    except Exception as e:  # noqa: BLE001 - no stream this decision (logged)
+        ctx.notes.append(f"his stream: {type(e).__name__}: {e}")
+        ctx.cache["stream_plan"] = None
     fr = ctx.cache.get("p1_future_rounds") or {}
     ctx.cache["p1_future"] = [[k, getattr(r, "key", None), round(m, 4),
                                fr.get(int(k.split(":")[1]), int(ctx.round)) if k.count(":") >= 2 else None]
