@@ -221,7 +221,7 @@ def best_mode(state: "MatchState", tower_id: int, horizon_s: float = HORIZON_S, 
         ch.wall_ms = (time.perf_counter() - t0) * 1000.0
         return ch
     ticks = max(1, int(round(float(horizon_s) * 60.0)))
-    from bloonsim.decision.features import bloon_rbe
+    from bloonsim.fork.features import bloon_rbe
 
     base = Rollout(state, gd, require_native=False)
     lives0 = int(base.lives(me))

@@ -81,7 +81,7 @@ UNBOUNDED_LIVES = 1_000_000
 def field_rbe(ms: Any, side: int, gd: Any) -> float:
     """The RBE alive on, queued for, still to spawn on (natural waves) and in flight toward ``side``'s field
     (``features.bloon_rbe`` per bloon name; a send in flight at its set's RBE)."""
-    from bloonsim.decision.features import bloon_rbe
+    from bloonsim.fork.features import bloon_rbe
 
     sd = ms.sides[int(side)]
     bl = sd.bloons

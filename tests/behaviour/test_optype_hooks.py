@@ -339,7 +339,7 @@ def _snapshot_state(gd):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_s2_names_pinned_and_s1_prefix_unchanged():
-    from bloonsim.decision import features as fe
+    from bloonsim.fork import features as fe
     from bloonsim.behaviour.optype import TYPES, TypePosterior
 
     assert (fe.FEATURES_VERSION, fe.FEATURES_VERSION_S2, fe.F, fe.F2) == ("s1", "s2", 206, 214)
