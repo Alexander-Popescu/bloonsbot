@@ -356,8 +356,12 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
   `search/forker.py` gone), `bloonsim/economy/` (ledger, curves, sells, checkpoints, opponent_ledger + farm /
   income / tower-count curves), `bloonsim/rush/` (lattice, burst, powers + rush_profile / rush_burst /
   human_timing / power_use tables). `match/parallel.py` and `match/pool.py` kept (analysis and positions use them).
-  Gate `compare base_bbeff39a waveB_fork_econ_rush`: 0 differences. B4 (opponent/instant, maps_ai/placement,
-  loadout/, live/declog) in progress.
+  Gate `compare base_bbeff39a waveB_fork_econ_rush`: 0 differences.
+- **2026-11-07 Wave B4 merged.** `bloonsim/opponent/instant.py` (the instant ReactionPolicy, out of
+  `decision/reactions.py`), `bloonsim/maps_ai/placement.py` (placement candidates, spot planner, pro / farm / bad
+  spots), `bloonsim/loadout/` (loadouts, lines + plans/, bot_base, targeting), `bloonsim/live/declog.py`. Gate
+  `compare base_bbeff39a waveB_all`: 0 differences. B5a (behaviour/ package) and B5b (opponent legacy modules,
+  reactions shim removal) in progress.
 
 ## 4. Rules of work for this plan
 
