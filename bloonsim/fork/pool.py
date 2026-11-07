@@ -54,6 +54,18 @@ one ``("batch", seq, key, blob)`` message; the worker runs each through :func:`r
 ``("batch", seq, [("ok", rec, fork_s) | ("fail", kind, message, detail), ...])``; the parent files every record under
 its job's key, so ``result(job)`` reads it as a single job's. Batches are never speculative, never followed up and
 never consumed by the finders' thinks, whose per-job path is unchanged.
+
+**Lanes** (T4, ``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.5): every session belongs to a lane,
+``pool.open(forker, lane="core")`` (the default: every existing caller) or ``lane="lab"`` (the background labs of
+``bloonsim/lab``). Each lane has its own FIFO queue; the dispatcher hands every queued core job to a free worker
+before any lab job, and a lab job runs only while fewer than ``workers - reserve_core_workers`` workers are busy with
+lab work (``reserve_core_workers``: default 2 when ``workers >= 4``, else 0; at most ``workers - 1``), so a core
+request finds a free worker at once, or (no reserve) waits at most for the shortest running lab fork. A running fork
+is never interrupted. Lanes change only *when* a job runs, never its record (a pure function of base and job, as
+above) nor what the finders consume, so core results and budgets are identical with or without lab work.
+``PoolStats`` counts per lane: jobs dispatched (``lane_jobs``), records back (``lane_done``), the time jobs sat in
+their queue (``lane_queue_s`` / ``lane_queue_max_s``) and the parent's blocked time (``lane_wait_s``). A lab caller
+polls without blocking (``session.ready(jobs)``); the pool lock is never held across a lab wait.
 """
 
 from __future__ import annotations
@@ -85,6 +97,21 @@ DERIVED_KEPT = 16
 _LOCAL_ATTRS = frozenset({"gd", "base", "executor", "_session", "room", "followups", "forks", "ticks",
                           "_tail_memo", "should_stop", "_recipe", "_recipe_ok", "_recipe_fp"})
 ERROR_KINDS = ("extension", "init", "native", "error", "crash", "timeout", "closed", "recipe")
+#: the pool's lanes (module docstring "Lanes"): core jobs are dispatched before any lab job
+LANES = ("core", "lab")
+
+
+def resolve_workers(workers: "int | str | None") -> int:
+    """A worker count: ``"all"`` (or None) = ``os.cpu_count()``, else the int (the owner allows every core live,
+    PLAN 2026-11-07 §3 Q4; the live default is switched by the T9 swap, not here)."""
+    if workers is None or (isinstance(workers, str) and workers.strip().lower() == "all"):
+        return max(1, int(os.cpu_count() or 2))
+    return int(workers)
+
+
+def default_reserve(workers: int) -> int:
+    """Workers kept free of lab work by default: 2 on a pool of 4 or more, else 0."""
+    return 2 if int(workers) >= 4 else 0
 
 
 class ForkPoolError(RuntimeError):
@@ -527,6 +554,19 @@ class PoolStats:
     shadow_fallbacks: dict[str, int] = field(default_factory=dict)
     #: [C10-1b] ticks simulated with the attacker shadowed (valid runs and discarded attempts)
     shadow_ticks: int = 0
+    #: [T4 lanes] per lane ("core" / "lab"): jobs dispatched to a worker, records (or failures) back, the seconds
+    #: jobs sat in their lane's queue (enqueue -> dispatch; sum and max) and the parent's blocked time in ``result``
+    lane_jobs: dict[str, int] = field(default_factory=lambda: {k: 0 for k in LANES})
+    lane_done: dict[str, int] = field(default_factory=lambda: {k: 0 for k in LANES})
+    lane_queue_s: dict[str, float] = field(default_factory=lambda: {k: 0.0 for k in LANES})
+    lane_queue_max_s: dict[str, float] = field(default_factory=lambda: {k: 0.0 for k in LANES})
+    lane_wait_s: dict[str, float] = field(default_factory=lambda: {k: 0.0 for k in LANES})
+
+    def note_queued(self, lane: str, n: int, waited_s: float) -> None:
+        """``n`` jobs of ``lane`` dispatched after ``waited_s`` seconds in their queue."""
+        self.lane_jobs[lane] = self.lane_jobs.get(lane, 0) + int(n)
+        self.lane_queue_s[lane] = self.lane_queue_s.get(lane, 0.0) + float(waited_s) * int(n)
+        self.lane_queue_max_s[lane] = max(self.lane_queue_max_s.get(lane, 0.0), float(waited_s))
 
     def note_shadow(self, rec: Any) -> None:
         """Count a record's shadow status (``_Fork.shadow`` / ``ForkOutcome.shadow``)."""
@@ -541,8 +581,11 @@ class PoolStats:
             self.shadow_fallbacks[why] = self.shadow_fallbacks.get(why, 0) + 1
 
     def as_dict(self) -> dict[str, Any]:
-        return {k: (round(getattr(self, k), 4) if isinstance(getattr(self, k), float)
-                    else dict(getattr(self, k)) if isinstance(getattr(self, k), dict) else getattr(self, k))
+        def rnd(v: Any) -> Any:
+            return round(v, 4) if isinstance(v, float) else v
+
+        return {k: (rnd(getattr(self, k)) if not isinstance(getattr(self, k), dict)
+                    else {a: rnd(b) for a, b in getattr(self, k).items()})
                 for k in self.__slots__}  # type: ignore[attr-defined]
 
 
@@ -553,12 +596,20 @@ class PoolStats:
 class _InProcessSession:
     lookahead = 0
 
-    def __init__(self, ex: "InProcessExecutor", forker: Any) -> None:
+    def __init__(self, ex: "InProcessExecutor", forker: Any, lane: str = "core") -> None:
         self.ex = ex
         self.forker = forker
+        self.lane = lane
 
     def prefetch(self, jobs: Iterable[ForkJob]) -> None:  # noqa: ARG002 - nothing to overlap with
         return None
+
+    def prefetch_all(self, jobs: Iterable[ForkJob]) -> None:  # noqa: ARG002 - nothing to overlap with
+        return None
+
+    def ready(self, jobs: Iterable[ForkJob] = ()) -> bool:  # noqa: ARG002
+        """Always True: ``result`` runs the fork now (the lab scheduler's poll on the in-process executor)."""
+        return True
 
     def result(self, job: ForkJob) -> Any:
         f = self.forker
@@ -571,6 +622,8 @@ class _InProcessSession:
         st = self.ex.stats
         st.jobs += 1
         st.consumed += 1
+        st.note_queued(self.lane, 1, 0.0)
+        st.lane_done[self.lane] = st.lane_done.get(self.lane, 0) + 1
         st.ticks += int(rec.ticks)
         st.fork_s += time.perf_counter() - w0
         st.note_shadow(rec)
@@ -600,13 +653,17 @@ class InProcessExecutor:
     ``error``, as the finders always did)."""
 
     workers = 0
+    reserve_core = 0
+    lab_capacity = 0
 
     def __init__(self, strict: bool = False) -> None:
         self.strict = bool(strict)
         self.stats = PoolStats()
 
-    def open(self, forker: Any) -> _InProcessSession:
-        return _InProcessSession(self, forker)
+    def open(self, forker: Any, *, lane: str = "core") -> _InProcessSession:
+        if lane not in LANES:
+            raise ValueError(f"lane must be one of {LANES}, got {lane!r}")
+        return _InProcessSession(self, forker, lane)
 
     def close(self) -> None:
         return None
@@ -767,9 +824,10 @@ def _locked(fn: Callable) -> Callable:
 class _PoolSession:
     """One think's forks on the pool (one base)."""
 
-    def __init__(self, pool: "ForkPool", forker: Any) -> None:
+    def __init__(self, pool: "ForkPool", forker: Any, lane: str = "core") -> None:
         self.pool = pool
         self.forker = forker
+        self.lane = lane  # "core" | "lab" (module docstring "Lanes")
         pool._key += 1
         self.key = pool._key
         self.lookahead = pool.lookahead
@@ -827,7 +885,10 @@ class _PoolSession:
             t0 = time.perf_counter()
             while k not in self.done:
                 self.pool._pump(block=True)
-            self.pool.stats.wait_s += time.perf_counter() - t0
+            dt = time.perf_counter() - t0
+            self.pool.stats.wait_s += dt
+            lw = self.pool.stats.lane_wait_s
+            lw[self.lane] = lw.get(self.lane, 0.0) + dt
         rec = self.done[k]
         if k not in self.consumed:
             self.consumed.add(k)
@@ -845,6 +906,16 @@ class _PoolSession:
         """Records of ``jobs`` (all started at once), in the given order."""
         self.prefetch_all(jobs)
         return [self.result(j) for j in jobs]
+
+    @_locked
+    def ready(self, jobs: Iterable[ForkJob] = ()) -> bool:
+        """Never blocks: dispatch queued jobs and collect finished ones once, then True when every job of ``jobs``
+        has its record (or failure) here, so ``result`` returns at once (the lab scheduler's poll). A broken or closed
+        pool answers True: ``result`` then raises its :class:`ForkPoolError`."""
+        if self.pool.broken is not None or not self.pool._w:
+            return True
+        self.pool._pump(block=False)
+        return all(j.key in self.done for j in jobs)
 
     @_locked
     def prefetch_all(self, jobs: Iterable[ForkJob]) -> None:
@@ -888,11 +959,13 @@ class ForkPool:
     session (default: ``workers``). ``strict``: raise on a fork that needed the Python engine (default on).
     ``recipes``: ship forkers as recipes over resident roots (default on; off = every forker ships its full base, the
     path before ``live-resident``). ``verify_recipes``: every recipe carries the parent base's native state hash and
-    the worker checks the rebuilt one (kind ``"recipe"`` on a mismatch; on in every test, off in play)."""
+    the worker checks the rebuilt one (kind ``"recipe"`` on a mismatch; on in every test, off in play).
+    ``workers="all"``: ``os.cpu_count()``. ``reserve_core_workers``: workers never given lab-lane work (module
+    docstring "Lanes"; default :func:`default_reserve`, at most ``workers - 1``)."""
 
-    def __init__(self, gd: "GameData", workers: int | None = None, *, lookahead: int | None = None,
+    def __init__(self, gd: "GameData", workers: int | str | None = None, *, lookahead: int | None = None,
                  strict: bool = True, timeout: float | None = None, recipes: bool = True,
-                 verify_recipes: bool = False) -> None:
+                 verify_recipes: bool = False, reserve_core_workers: int | None = None) -> None:
         import multiprocessing as mp
 
         from bloonsim import fast
@@ -901,7 +974,9 @@ class ForkPool:
         if why is not None:
             raise ForkPoolError("extension", why.label)
         self.gd = gd
-        self.workers = max(1, int(workers or (os.cpu_count() or 2)))
+        self.workers = max(1, resolve_workers(workers or None))
+        rc = default_reserve(self.workers) if reserve_core_workers is None else int(reserve_core_workers)
+        self.reserve_core = max(0, min(rc, self.workers - 1))
         self.lookahead = max(0, int(self.workers if lookahead is None else lookahead))
         self.strict = bool(strict)
         self.timeout = timeout
@@ -920,7 +995,9 @@ class ForkPool:
         self._bkey = 0
         self._roots: OrderedDict[int, _Root] = OrderedDict()  # registered roots (LRU of BELIEFS_KEPT)
         self._root_ids: dict[int, int] = {}  # id(root) -> its key in ``_roots``
-        self._queue: deque[tuple[_PoolSession, ForkJob, bool]] = deque()
+        # (session, job or batch, speculative, enqueue perf_counter): the core lane's queue and the lab lane's
+        self._queue: deque[tuple[_PoolSession, Any, bool, float]] = deque()
+        self._lab_queue: deque[tuple[_PoolSession, Any, bool, float]] = deque()
         self._sessions: dict[int, _PoolSession] = {}
         self._w: list[_Worker] = []
         t0 = time.perf_counter()
@@ -973,8 +1050,15 @@ class ForkPool:
         self._terminate()
         raise ForkPoolError("crash", why)
 
+    @property
+    def lab_capacity(self) -> int:
+        """Workers lab-lane jobs may occupy at once (``workers - reserve_core``)."""
+        return max(0, self.workers - self.reserve_core)
+
     @_locked
-    def open(self, forker: Any) -> _PoolSession:
+    def open(self, forker: Any, *, lane: str = "core") -> _PoolSession:
+        if lane not in LANES:
+            raise ValueError(f"lane must be one of {LANES}, got {lane!r}")
         if self.broken is not None:
             raise ForkPoolError("crash", f"pool unusable: {self.broken}")
         if not self._w:
@@ -985,31 +1069,36 @@ class ForkPool:
             # fork natively ("config mode/ruleset differs from GameData"), so refuse the forker outright
             raise ForkPoolError("init", f"forker GameData {data_identity(fgd)[1:]} differs from the pool's "
                                         f"{data_identity(self.gd)[1:]}")
-        s = _PoolSession(self, forker)
+        s = _PoolSession(self, forker, lane)
         self._sessions[s.key] = s
         return s
+
+    def _lane_queue(self, s: _PoolSession) -> "deque[tuple[_PoolSession, Any, bool, float]]":
+        return self._lab_queue if s.lane == "lab" else self._queue
 
     @_locked
     def _enqueue(self, s: _PoolSession, job: ForkJob, *, speculative: bool, front: bool = True) -> None:
         k = job.key
+        q = self._lane_queue(s)
         if k in s.wanted:
-            if not speculative:  # needed now: move it to the front if it is still queued
-                for i, (qs, qj, spec) in enumerate(self._queue):
+            if not speculative:  # needed now: move it to the front (of its lane) if it is still queued
+                for i, (qs, qj, spec, t) in enumerate(q):
                     if qs is s and qj.key == k:
-                        del self._queue[i]
+                        del q[i]
                         if spec:
                             s.spec_open -= 1
-                        self._queue.appendleft((s, qj, False))
+                        q.appendleft((s, qj, False, t))
                         break
             return
         s.wanted.add(k)
+        now = time.perf_counter()
         if speculative:
             s.spec_open += 1
-            self._queue.append((s, job, True))
+            q.append((s, job, True, now))
         elif front:
-            self._queue.appendleft((s, job, False))
+            q.appendleft((s, job, False, now))
         else:
-            self._queue.append((s, job, False))
+            q.append((s, job, False, now))
 
     @_locked
     def _enqueue_batch(self, s: _PoolSession, b: ForkBatch, *, front: bool) -> None:
@@ -1018,10 +1107,11 @@ class ForkPool:
             return
         for j in b.jobs:
             s.wanted.add(j.key)
+        q = self._lane_queue(s)
         if front:
-            self._queue.appendleft((s, b, False))
+            q.appendleft((s, b, False, time.perf_counter()))
         else:
-            self._queue.append((s, b, False))
+            q.append((s, b, False, time.perf_counter()))
 
     # ---- resident roots and recipes ----
     def _root_entry(self, root: Any) -> _Root:
@@ -1119,30 +1209,46 @@ class ForkPool:
         return out
 
     def _dispatch(self) -> None:
+        """Hand queued jobs to idle workers: every core-lane job first, then lab-lane jobs while fewer than
+        :attr:`lab_capacity` workers run lab work (module docstring "Lanes"). Running forks are never interrupted."""
         idle = [w for w in self._w if w.busy is None]
         while idle and self._queue:
-            s, job, spec = self._queue.popleft()
+            s, job, spec, t = self._queue.popleft()
             if s.closed:
                 continue
-            # a worker that already holds this base, else the first idle one
-            w = next((x for x in idle if s.key in x.bases), idle[0])
-            idle.remove(w)
-            if not w.proc.is_alive():
-                self._crash(f"worker {w.pid} died (exit code {w.proc.exitcode})")
-            try:
-                if s.key not in w.bases:
-                    self._ship(s, w)
-                else:
-                    w.bases.move_to_end(s.key)
-                self._seq += 1
-                if isinstance(job, ForkBatch):
-                    w.conn.send(("batch", self._seq, s.key, dumps(job.jobs, self.gd)))
-                else:
-                    w.conn.send(("job", self._seq, s.key, dumps(job, self.gd)))
-            except (OSError, ValueError) as e:
-                self._crash(f"worker {w.pid} unreachable ({type(e).__name__}: {e})")
-            w.busy = (self._seq, s, job, spec)
-            self.stats.jobs += len(job.jobs) if isinstance(job, ForkBatch) else 1
+            self._send(idle, s, job, spec, t)
+        if not (idle and self._lab_queue):
+            return
+        room = self.lab_capacity - sum(1 for w in self._w if w.busy is not None and w.busy[1].lane == "lab")
+        while idle and room > 0 and self._lab_queue:
+            s, job, spec, t = self._lab_queue.popleft()
+            if s.closed:
+                continue
+            self._send(idle, s, job, spec, t)
+            room -= 1
+
+    def _send(self, idle: list[_Worker], s: _PoolSession, job: Any, spec: bool, t_enq: float) -> None:
+        # a worker that already holds this base, else the first idle one
+        w = next((x for x in idle if s.key in x.bases), idle[0])
+        idle.remove(w)
+        if not w.proc.is_alive():
+            self._crash(f"worker {w.pid} died (exit code {w.proc.exitcode})")
+        try:
+            if s.key not in w.bases:
+                self._ship(s, w)
+            else:
+                w.bases.move_to_end(s.key)
+            self._seq += 1
+            if isinstance(job, ForkBatch):
+                w.conn.send(("batch", self._seq, s.key, dumps(job.jobs, self.gd)))
+            else:
+                w.conn.send(("job", self._seq, s.key, dumps(job, self.gd)))
+        except (OSError, ValueError) as e:
+            self._crash(f"worker {w.pid} unreachable ({type(e).__name__}: {e})")
+        w.busy = (self._seq, s, job, spec)
+        n = len(job.jobs) if isinstance(job, ForkBatch) else 1
+        self.stats.jobs += n
+        self.stats.note_queued(s.lane, n, time.perf_counter() - t_enq)
 
     @_locked
     def _pump(self, block: bool) -> None:
@@ -1171,6 +1277,8 @@ class ForkPool:
                     self._crash(f"worker {w.pid} pipe closed ({e})")
                 seq, s, job, spec = w.busy  # type: ignore[misc]
                 w.busy = None
+                ld = self.stats.lane_done
+                ld[s.lane] = ld.get(s.lane, 0) + (len(job.jobs) if isinstance(job, ForkBatch) else 1)
                 if spec:
                     s.spec_open -= 1
                 if s.closed:
@@ -1221,6 +1329,7 @@ class ForkPool:
     def _close_session(self, s: _PoolSession) -> None:
         self._sessions.pop(s.key, None)
         self._queue = deque(x for x in self._queue if x[0] is not s)
+        self._lab_queue = deque(x for x in self._lab_queue if x[0] is not s)
         self.stats.speculative_wasted += sum(1 for k, v in s.done.items() if k not in s.consumed)
         for w in self._w:
             if s.key in w.bases:
@@ -1310,25 +1419,33 @@ def data_identity(gd: Any) -> tuple:
     return (getattr(gd, "fingerprint", None), getattr(rules, "mode", None), getattr(rules, "ruleset", None))
 
 
-def shared_pool(workers: int, gd: "GameData", *, lookahead: int | None = None) -> ForkPool:
+def shared_pool(workers: int | str, gd: "GameData", *, lookahead: int | None = None,
+                reserve_core_workers: int | None = None) -> ForkPool:
     """The process-wide pool of ``workers`` workers for ``gd`` (created on first use, reused by every player and
-    think; a different worker count or GameData (:func:`data_identity`: files, mode, ruleset) replaces it)."""
+    think; a different worker count, GameData (:func:`data_identity`: files, mode, ruleset) or an explicit other
+    ``reserve_core_workers`` replaces it). ``workers="all"``: ``os.cpu_count()``."""
+    n = resolve_workers(workers)
     p = _DEFAULT.get("pool")
-    if (p is not None and p._w and p.broken is None and p.workers == int(workers)
-            and data_identity(p.gd) == data_identity(gd) and (lookahead is None or p.lookahead == lookahead)):
+    if (p is not None and p._w and p.broken is None and p.workers == n
+            and data_identity(p.gd) == data_identity(gd) and (lookahead is None or p.lookahead == lookahead)
+            and (reserve_core_workers is None
+                 or p.reserve_core == max(0, min(int(reserve_core_workers), n - 1)))):
         return p
     if p is not None:
         p.close()
-    p = ForkPool(gd, workers, lookahead=lookahead)
+    p = ForkPool(gd, n, lookahead=lookahead, reserve_core_workers=reserve_core_workers)
     _DEFAULT["pool"] = p
     return p
 
 
-def executor_for(workers: int, gd: "GameData", *, lookahead: int | None = None) -> Any:
-    """``SearchConfig.fork_workers``: 0 = in-process, N = the shared pool of N workers."""
-    if int(workers) <= 0:
+def executor_for(workers: int | str, gd: "GameData", *, lookahead: int | None = None,
+                 reserve_core_workers: int | None = None) -> Any:
+    """``SearchConfig.fork_workers``: 0 = in-process, N = the shared pool of N workers, ``"all"`` = the shared pool
+    of ``os.cpu_count()`` workers."""
+    n = resolve_workers(workers)
+    if n <= 0:
         return InProcessExecutor()
-    return shared_pool(int(workers), gd, lookahead=lookahead or None)
+    return shared_pool(n, gd, lookahead=lookahead or None, reserve_core_workers=reserve_core_workers)
 
 
 def set_default(executor: Any) -> None:
@@ -1406,7 +1523,8 @@ def think_order(priority: str, *, kill_hot: bool, at_risk: bool, rush_event: boo
 
 
 __all__ = ["BASES_KEPT", "BATCH_MAX", "BELIEFS_KEPT", "CycleBudget", "ERROR_KINDS", "ForkBatch", "ForkJob",
-           "ForkPool", "ForkPoolError", "InProcessExecutor", "PRIORITIES", "PoolStats", "Recipe", "RecipeMismatch",
-           "base_fingerprint", "data_identity", "escalated_job", "executor_for", "forker_from_recipe", "forker_from_spec",
-           "forker_recipe", "forker_spec", "note_derived", "recipe_intact", "recipe_op", "resolve_executor", "root_of",
-           "run_job", "seal_recipe", "set_default", "shared_pool", "think_order"]
+           "ForkPool", "ForkPoolError", "InProcessExecutor", "LANES", "PRIORITIES", "PoolStats", "Recipe",
+           "RecipeMismatch", "base_fingerprint", "data_identity", "default_reserve", "escalated_job", "executor_for",
+           "forker_from_recipe", "forker_from_spec", "forker_recipe", "forker_spec", "note_derived", "recipe_intact",
+           "recipe_op", "resolve_executor", "resolve_workers", "root_of", "run_job", "seal_recipe", "set_default",
+           "shared_pool", "think_order"]
