@@ -24,7 +24,7 @@ inventory, the methods survey (24 searches, 16 papers/pages), the pro-strategy s
 | Engine fidelity | 60 % of pro positions high-fidelity in resync mode (63 % through r25), 31 % in participant mode; first divergence at median tick ~3,960 | known gaps: no seeds (dropped by the extractor), banana values, Ace flight modes, PlayWithFire, sentries, `timers[0].threshold` |
 | Live harness | memory feed via the injected dylib (`/btdb_input` ring, UI tree from memory), in-process input, lobby navigation, overlay | 20 matches played end to end; submit-to-input p50 0.2-0.6 s, p95 1.8-3.4 s, max 11-13 s |
 | Pro replay dataset | 310 Battles TV replays + 10 traced playbacks = 320 records, 285 in ZOMG / BFB / tournament rooms; both players' full command streams (237k actions, 130k sends), cash/income/lives every ~2 s, lives at every change, results | one harvest week of v6.24; 51 maps at 1-18 matches; no player rank; farm players' cash 57 % exact |
-| Mined pro tables | loadout win rates per map, 589-spot pro book, income / farm / tower-count curves per round, 1,981 + 1,188 rush events with the defender's response and delay, human timing tables | `bloonsim/decision/*.json`, `maps_ai/book_pro.json` |
+| Mined pro tables | loadout win rates per map, 589-spot pro book, income / farm / tower-count curves per round, 1,981 + 1,188 rush events with the defender's response and delay, human timing tables | `bloonsim/loadout/loadouts.json`, `economy/*_curve.json`, `opponent/*.json`, `rush/human_timing.json` / `rush_burst.json` / `power_use.json`, `maps_ai/book_pro.json` |
 | Harvester | headless Battles TV harvest through the client's own replay functions | ~70 matches per awake hour |
 
 **The record.** Matches 2-21 on the owner's account: 7 wins, 13 losses, 1 abandoned (false game-over flag). The
@@ -210,7 +210,7 @@ scale) are replaced; the think pipeline, the rungs' leftovers and the serial kil
                    F. Enactor: transactional plans, pro-speed bursts, verified by the memory feed
 ```
 
-### A. Belief (`bloonsim/live/importer`, `belief`)
+### A. Belief (`bloonsim/live/importer`, `live/state`, `opponent/interval_belief`)
 
 Exact state of both sides from memory every act tick. Required fixes (each is a pinned test against a recorded
 trace): his board whole (m9 Sniper, m15 3 of 8 farms), AcePlane entries never counted as towers, his cash from
@@ -245,7 +245,7 @@ Acceptance (offline): replay each recorded rush in the engine with the real defe
 the sampled leak distribution covers the real leak within one life bucket for >= 80 % of rushes; the type with
 the highest posterior after the first observable act matches the hand label on a 100-rush held-out set >= 70 %.
 
-### C. Candidate generator (`bloonsim/plan/candidates`)
+### C. Candidate generator (`bloonsim/search/candidates`)
 
 Macro moves, not clicks. Each is a short script with explicit choice points, generated from the current belief
 and the pro data; the search chooses among them. Per decision 5-15 candidates:
@@ -269,7 +269,7 @@ Pruning by cheap bounds: affordability, dominance (a tier dominated by a cheaper
 duplicates. The opening of rounds 1-2 is the same generator with the pro opening priors; there is no separate
 "line".
 
-### D. Evaluator (`bloonsim/plan/evaluate`)
+### D. Evaluator (`bloonsim/search/evaluate`)
 
 For each candidate: fork the exact engine from the belief to horizon H (the later of: field clear, next two
 payouts, the blimp crossing when a blimp is on either field; 720-4,800 ticks) under a sample of opponent
@@ -290,7 +290,7 @@ round from the 285 matches, plus a lives term priced at the owner's $50 per life
 from P1's boundary; at the boundary P1 decides). V is logged per candidate with its components so a flat V is
 visible immediately. Phase 2 replaces the hand terms with an Expert Iteration value head (§6).
 
-### E. Root (`bloonsim/plan/root`)
+### E. Root (`bloonsim/search/root`)
 
 1. Drop every candidate that fails P1 (no enactable response to his affordable rushes within the latency budget).
    If *none* passes, the candidate set is re-generated with sells enabled and the deadline relaxed, and the one
@@ -308,7 +308,7 @@ visible immediately. Phase 2 replaces the hand terms with an Expert Iteration va
 
 Decision period 1 s, re-decided on any event (a send seen on either field, a purchase of his, a power).
 
-### F. Enactor (`bloonsim/live/enact`)
+### F. Enactor (`bloonsim/live/transaction`, `live/enact`)
 
 A chosen candidate becomes a *transaction*: an ordered list of inputs with per-step deadlines, committed as a
 whole. The next decision does not re-issue or supersede a running transaction; it may *cancel* it explicitly
@@ -358,83 +358,9 @@ the owner's go.
 
 ## 5. Workstreams
 
-Ordered by dependency. Each has an owner type (design = Fable, implementation = Opus), a deliverable, an
-acceptance test and a rough size. Sizes are engineering days of one agent on an 8-core budget; nothing runs
-matches except W9.
-
-| # | Workstream | Delivers | Depends on | Size |
-|---|---|---|---|---|
-| W0 | Repo shrink, phase 2 | delete the superseded code in §7; one `docs/README.md`; fix stale doc pointers in docstrings | - | 1 |
-| W1 | State-keyed decision dataset | resync replay of all 285 matches at every decision tick: both boards, ledgers, field sends, powers, the pro's next action and timing, fidelity flag; extractor v6 keeps per-round and per-tower seeds and computes banana values | - | 3 |
-| W2 | Belief fixes | the A-layer acceptance tests pass on the 20 recorded live matches | - | 2 |
-| W3 | Opponent model | defender types + latency fits, send model, online belief, type scripts in the engine's opponent slot; acceptance in §3B | W1 | 4 |
-| W4 | Calibration tables | kill / survival fork calibration (§4.1) as JSON read by the evaluator; bias and interval per round band and family | W1, W3 | 2 |
-| W5 | Candidate generator | §3C with the pro priors (tier paths per loadout, farm cluster spots, rush templates, eco burst shapes, BOSS-style economy schedules) | W1 | 3 |
-| W6 | Evaluator + V | §3D on the existing fork pool; V components logged; horizon rules; cache and speculation | W3, W4, W5 | 3 |
-| W7 | Root | P1 filter, P3 trigger, regret-matched choice, the four invariants, lethal-state regeneration | W6 | 2 |
-| W8 | Transactional enactor | §3F; bench on the recorded sessions' act logs; pro-speed bursts | W2 | 3 |
-| W9 | Proofs | §4 reports 1-4 as tools, pinned regressions, the 20-match headless run, the paired gate | W3-W8 | 2 |
-| W10 | Live loop swap | the loop calls root every 1 s / on event; the old think pipeline, kill gates, reaction policy, scans and rungs deleted (not disabled) | W7, W8, W9 | 2 |
-| W11 | First real match wave | one match on the owner's go; a fresh analysis agent reads it against P1 / P2 / P3; fixes land in the layer that failed, never as a gate | W10 | per match |
-| W12 | Phase 2: Expert Iteration | search labels on W1's states and on self-play; small CPU policy (candidate proposer) and value heads (leak risk, economy lead, terminal); DAgger relabelling; V's hand terms replaced when the net beats them on §4.4 | W9 | 8+ |
-| W13 | Phase 2: exploiters | PSRO-style search-bot exploiters feeding the type set; the paired gate run per population update | W9 | 4+ |
-| W14 | Loadout and lobby | per-map loadout from the pro table (Heli / Boomerang / Dartling lines where the map's pro row supports them); the lobby's map label read from the UI tree | - | 1 |
-
-Critical path: W1 -> W3 -> W4 -> W6 -> W7 -> W9 -> W10 -> W11, about three weeks of agent time with W2, W5, W8
-in parallel. W0 and W14 fit anywhere.
-
-### Workstream details
-
-**W1 State-keyed dataset.** `tools/build_positions.py` runs the resync replay (spectator mode with SetCash /
-SetLives mirrors) for every record and writes one row per decision tick of each player: tick, round, both
-boards (type, tiers, spot, targeting), cash, income, lives, bank balance model, sends on each field, powers and
-abilities left, the player's next action class and its tick, the fidelity flag of the position (within tolerance
-of the recorded samples). Extractor v6 reads events 13 and 15 for the seeds and derives banana values from the
-farm's tier and collect counts; a first-divergence report per match replaces the 12-match fidelity number with a
-285-match one. Output: `game_data/datasets/real_matches/positions_v6/`, git-ignored, rebuilt by one command.
-
-**W3 Opponent model.** Inputs: the rush rows (defender's cash, income, towers, lives, the response actions and
-delays, the outcome). Fit: latency log-normal per (round band, threat class); spend fraction per type; type
-assignment by k-means over (delay, spend fraction, family of first response, sold anything) with hand-checked
-labels; priors per arena room. Scripts: each type as an `OpponentPolicy` the engine's opponent slot runs inside
-a fork with the sampled parameters; the send model as a table P(family, size, boost | round, income band, cash
-band, our lives band). Belief update: multiply by the type's likelihood of the observed act (or of silence past
-the sampled latency), raise to a temperature 0.5, mix 10 % toward the prior. Tests: the acceptance numbers in
-§3B on a held-out 20 % of rushes.
-
-**W4 Calibration.** For each recorded rush: fork the engine from the W1 position with the real sends and (a) the
-frozen defender, (b) the type sampler; record predicted vs real leak. Tables: P(real >= L | predicted = F) binned
-by round band and family, for both sides. Also the natural-round baseline (the m15 failure class): predicted vs
-real leak on every natural round in the dataset with no sends in flight.
-
-**W5 Candidate generator.** Priors from the dataset: tier-path progression per (loadout tower, round) from
-`placements.stage_tiers_by_round` aggregated; farm cluster spots per (map, side); rush templates per round from
-the rush rows (family, count, modifiers, boost lead p50 68 ticks); eco burst shapes from `human_timing.json`.
-Economy schedules: enumerate farm / tier / bank / withdraw / eco sequences over the next 6 payouts with the
-closed-form income bound, keep the top 3 by forward economy that pass P1 at every checkpoint.
-
-**W6 Evaluator.** Fork plan per candidate: branches = belief support types x latency draws + p_inf best response
-+ P1 best rush, capped at 12 per candidate; horizon rules as §3D; calibrated outcome mapping; V with components
-(forward economy ours, his, lives term, resale term) logged in the decision record. Budget: 150 forks per
-decision at 8 workers; a decision that exceeds 1.5 s wall returns the best-so-far with a flag.
-
-**W7 Root.** As §3E. The regret-matching state is per match, keyed by candidate class; the mix applies only
-inside a V band (0.02) and never to P1 / P3 outcomes. The lethal-state regeneration enables sells of every farm
-tier and relaxes the deadline to the leak's arrival tick minus the enact latency.
-
-**W8 Enactor.** Transaction object: steps with (input, deadline tick, verify predicate on the memory feed); a
-runner thread that issues steps at pro cadence and verifies each from the feed; cancel API with reason; a bench
-over the 20 recorded act logs reporting steps dropped, p50 / p95 latency, burst completion time. The 3 s slip
-rule, "superseded" drops and the serial executor lanes are deleted.
-
-**W9 Proofs.** Four tools, one `tools/proof.py` driver, each producing a markdown report under
-`game_data/datasets/real_matches/reports/` (git-ignored) with the numbers of §4; the pinned regressions as unit
-tests in `tests/plan/`.
-
-**W10 Swap.** The live loop's decision call becomes root; `decision/player.py` (7,296 lines), `vulnfinder.py`,
-`killfinder.py`, `reactions.py`, `rushes.py`, the scan / threat / kill thinks, the economy planner's own
-purchase path and the v2 `plan/` package are deleted once W9's proofs pass on the new stack; the kill finder's
-plan enumeration and the economy planner's candidate code survive only as generators inside W5.
+W0-W10 are built and merged (status in §4). The current work (the prune, then the status-table decision core) is
+planned and logged in `docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md` (§1 prune waves, §2 Job 2 workstreams, §3b
+progress log); the W0-W14 table and its details are in this file's git history (before 2026-11-07).
 
 ---
 
@@ -460,25 +386,9 @@ Only after W9's proofs pass and the bot has a winning live record at Yellow Stad
 
 ## 7. Repository shrink (done and remaining)
 
-**Done 2026-11-06 (commit 1a51f68 and the dead-code commit after it).** Purged: every plan, roadmap, review,
-rules, training and strategy doc; 248 run-result files (19 MB); `scratch/` (120 MB); 21 merged worktrees and
-226 merged branches; 10.6 GB of git-ignored sim-generated training data; caches; the training stack
-(`bloonsim/train`, `tools/train_*`, league / selfplay / mixture / exploitability tools, their tests); dead
-modules and unreferenced tools. Tracked files 1,996 -> ~1,600. Kept: all engine / binary fact docs, the pro-data
-derivation notes (`docs/data/`), `research/`, all code on the live path, game data, real recordings (the 6.5 GB
-of Battles TV traces included), calibration files, the pro dataset.
-
-**Remaining (W0, when the new stack lands so nothing on the live path breaks).**
-
-| Target | Lines | Why it can go |
-|---|---|---|
-| `bloonsim/screen/` perception path (estimator, sends, synth, readers/*, bench, evaluate, `__main__`) | ~4,800 | the memory feed is the only live input; keep `layout`, `calibrate`, `geometry`, `art`, `actuate` |
-| `bloonsim/ui/` pygame app (app, hud, human, botgame, dev, replay) | ~2,700 | `catalog`, `assets`, `overlay`, `render`, `table` stay (live imports them) |
-| `bloonsim/btv/` menu-walking recorder (navigator, picker, screenstate, clickmap, templates_index, memscreen) | ~4,800 | the headless harvester is the data path; split `session.py` first (live imports process / inproc / screenstate) |
-| SearchPlayer-era benches and diagnosis (`tools/bench_*`, `analysis_table`, `diagnose_game`, `replay_decisions`) | ~5,200 | replaced by W9's proof tools |
-| `bloonsim/decision/` after W10 | ~35,000 of 43,000 | replaced by `opponent/`, `plan/`, the enactor |
-| `docs/simulator/PERFORMANCE.md` (298 KB) | - | fold the build / exactness rules into a 2-page `docs/BUILD.md`; drop the benchmark history |
-| `tests/ws1..ws9`, `re_*`, `verify`, `trace_real` | - | rename by behaviour (engine, powers, conformance, traces); contents stay |
+Done: the 2026-11-06 purge (commit 1a51f68) and the 2026-11-07 prune (Waves A-C: `bloonsim/decision/` dissolved
+into `fork/`, `economy/`, `rush/`, `opponent/`, `loadout/`, `behaviour/`, `maps_ai/placement`, `live/declog`;
+unused features under `archive/`). Plan, gate and per-wave log: `docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md` §1, §3b.
 
 ---
 
