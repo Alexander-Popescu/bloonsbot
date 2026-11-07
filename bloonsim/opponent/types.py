@@ -149,6 +149,10 @@ class DefenderType:
 
     def fires_boost(self, rush_rbe: float) -> bool:
         """Whether this type fires a held Tower Boost at a rush of ``rush_rbe``."""
+        import os
+
+        if os.environ.get("BTDB_NO_BOOST_RBE"):  # attribution switch: the thresholds off (the pre-2026-11-07 model)
+            return bool(self.boosts)
         return bool(self.boosts) or (self.boost_rbe is not None and float(rush_rbe) >= float(self.boost_rbe))
 
 

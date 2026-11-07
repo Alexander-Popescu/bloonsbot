@@ -423,6 +423,8 @@ def regret_mix(evals: list[Evaluation], st: RootState) -> Evaluation:
 #: held the live Runner (t2640: a pressure send's 19 sends held t2640-t4830, 35 decisions' farm tier / farm / defence
 #: tier "held" and never issued while $542-$2,153 sat unspent)
 COMMIT_TICKS = 60
+#: the lethal pick's lives tie width (P1's mean lives kept, bucketed): within it the main tower's pro tier wins
+LETHAL_LIVES_TIE = 5
 
 
 def committed(c: Candidate, how: str, ctx: SearchContext) -> tuple[tuple[int, Any], ...]:
@@ -715,8 +717,16 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
             # 2026-11-09 (g1 interchange r6: every candidate read P(death) 0.0439, the leak bins tied at 80, and the
             # best score was a $384 send): ties go to the most lives our P1 forks keep, then a tower answer, then
             # a free defence, then the rest, attacks last
-            chosen = min(kept, key=lambda e: (round(float(e.verdict.p_death), 4), -_p1_lives(e),
-                                              _lethal_rank(e.candidate), float(e.verdict.leak_p50),
+            # 2026-11-07 (frozen_river t5740: a third 0-0 Bloonchipper over the main one's tier at the same P(death)):
+            # lives within LETHAL_LIVES_TIE tie, and the tie goes to the main tower's pro-path tier first
+            from bloonsim.search.candidates import pro_tier_choices
+
+            pro = pro_tier_choices(ctx)
+            chosen = min(kept, key=lambda e: (round(float(e.verdict.p_death), 4),
+                                              -int(_p1_lives(e) // LETHAL_LIVES_TIE),
+                                              (0 if _lethal_rank(e.candidate) == 0
+                                               else 1 if e.candidate.choice in pro else 2),
+                                              _lethal_rank(e.candidate), -_p1_lives(e), float(e.verdict.leak_p50),
                                               float(e.verdict.leak_p90), -float(e.score), e.candidate.id))
         else:
             chosen = hold

@@ -317,6 +317,13 @@ def test_frozen_t6104_no_sale_that_buys_nothing() -> None:
         assert d.chosen.verdict.p_death < hold.verdict.p_death - 1e-9, d.lines
 
 
+def test_frozen_t5740_chipper_tier_over_a_third_chipper() -> None:
+    """r6 lethal: the live root placed a third 0-0 Bloonchipper at the same P(death) 0.143 as the main one's tier;
+    within LETHAL_LIVES_TIE lives the main tower's pro-path tier wins."""
+    d = _decide(_ctx(_frozen(5740)))
+    assert d.chosen.candidate.choice != "new:Bloonchipper", d.lines
+
+
 def test_ceramic_t17393_moab_tier_offered_while_a_blimp_is_plausible() -> None:
     """r16, the Blimp family at p 0.19: the chain of a standing tower to its MOAB-class tier (the Bloonchipper's
     Super Wide Funnel) is generated and listed before the other tiers."""

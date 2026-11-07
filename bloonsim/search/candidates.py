@@ -1049,8 +1049,10 @@ def defence_plan(env: Any, ctx: SearchContext, out: list[Candidate]) -> list[Can
     from bloonsim.search.root import below_farm_curve
     from bloonsim.search.value import dollars_to_v
 
+    import os
+
     cur = defence_curve()
-    if cur.get("missing"):
+    if cur.get("missing") or os.environ.get("BTDB_NO_PLAN"):  # (attribution switch: no plan candidates)
         return out
     below, _why = below_farm_curve(ctx)
     gd = env.gd
@@ -1100,6 +1102,32 @@ def defence_plan(env: Any, ctx: SearchContext, out: list[Candidate]) -> list[Can
                         note=f"{c.note} [plan: board ${ours:,.0f} vs pro p50 ${target:,.0f}]")
         res.append(c)
     return res
+
+
+def pro_tier_choices(ctx: SearchContext) -> frozenset[str]:
+    """The ``tier:<tid>:<path>`` choices on the pro path of our main tower (the most invested non-eco tower): the
+    paths where its tier is below the defence curve's most common tiers for its type at this round."""
+    from bloonsim.data.upgrades import tiers_of
+    from bloonsim.decision.reactions import ECO_TOWERS
+
+    cur = defence_curve()
+    try:
+        towers = ctx.state.sides[int(ctx.me)].towers
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return frozenset()
+    rows = []
+    for tid, t in towers.items():
+        if t.type_name in ECO_TOWERS or getattr(t, "kind", "tower") != "tower":
+            continue
+        p = tiers_of(tuple(t.upgrade_seq))
+        rows.append((_tower_value(ctx.gd, t.type_name, p[0], p[1]), int(tid), str(t.type_name), p))
+    if not rows or cur.get("missing"):
+        return frozenset()
+    _v, tid, typ, p = max(rows)
+    want = _curve_at((cur.get("main_tiers") or {}).get(typ) or {}, int(ctx.round))
+    if want is None:
+        return frozenset()
+    return frozenset(f"tier:{tid}:{q}" for q in (0, 1) if int(p[q]) < int(want[q]))
 
 
 def _tower_value(gd: Any, typ: str, p0: int, p1: int) -> float:

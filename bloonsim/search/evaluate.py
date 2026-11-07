@@ -1475,8 +1475,11 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     # no rush on our field) a plan candidate (candidates.defence_plan) gains the pro-curve gap it closes on V's scale
     plan = ctx.cache.get("plan_bonus") or {}
     if plan and hold is not None and float(hold.verdict.p_death_future) <= 0.02 and not ctx.cache.get("rush_on_field"):
+        # 2026-11-07 (the g1 / g3 attribution: the plan term on lost g1 r10's win and g3's lives): the bonus never
+        # exceeds the best economy candidate's own V gain over the hold (the farms keep priority)
+        econ_gain = max([float(e.V) - float(hold.V) for e in out.values() if e.candidate.kind == "economy"] or [0.0])
         for i, e in list(out.items()):
-            b = float(plan.get(e.candidate.id, 0.0) or 0.0)
+            b = min(float(plan.get(e.candidate.id, 0.0) or 0.0), max(0.0, econ_gain))
             if b > 0.0 and e.p1_ok:
                 out[i] = replace(e, score=float(e.score) + b, flags=tuple(e.flags) + ("plan",))
     if hold is not None and not ({"wall", "unread"} & set(hold.flags)):
