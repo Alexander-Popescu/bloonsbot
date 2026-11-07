@@ -14,7 +14,7 @@ separate. well define the interfaces between the bot decision logic and the enac
   (:func:`state_from_sim`). The decision code reads only this (``docs/decision/DESIGN.md`` rule B4a).
 * ``base``: the fork base, a ``MatchState`` clone with a plain-match config (:func:`fork_base`: the client-only
   fields cleared). The finders' forks ("the future analysis": rush vulnerabilities on both sides, kills, fixes)
-  start from it, and it is read only through the two B4a gateways ``decision.belief.belief_from_match`` /
+  start from it, and it is read only through the two B4a gateways ``opponent.interval_belief.belief_from_match`` /
   ``audit_from_match``, which scrub what a player cannot see (the opponent's cash replaced by the belief's bound,
   the hidden queue dropped, ...). None: no fork base (a player that acts on ``obs`` alone).
 

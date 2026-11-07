@@ -844,7 +844,7 @@ def strip_seeds(actions: Sequence[Any]) -> list[Any]:
     return out
 
 
-#: [bananas] the eco tower types whose bananas the player collects (``decision.reactions.ECO_TOWERS``)
+#: [bananas] the eco tower types whose bananas the player collects (``economy.sells.ECO_TOWERS``)
 BANANA_TOWERS = ("BananaFarm", "MonkeyBank")
 
 

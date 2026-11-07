@@ -27,7 +27,7 @@ Run from any checkout (``<repo>`` = the checkout root)::
   cover. Placements of a type without a spot on that side are counted as ``uncovered``.
 * **Check 3, the priors predict held-out rush cash** (section 6 item 3, the leave-one-match-out fit of 4.2):
   ``dataset_tables.loo_fit`` per ``mode/ruleset`` group of the kept matches (never pooled) with the same rank filter
-  for the training tables, the pooled coverage, the fold spread and ``decision.bounds.loo_verdict`` (coverage >= 0.85,
+  for the training tables, the pooled coverage, the fold spread and ``opponent.cash_model.loo_verdict`` (coverage >= 0.85,
   ``rush_income_mult`` spread <= 0.20). ``loo_fit`` scores every rush of the held-out match, whoever sent it.
 
 Output: the markdown report on stdout and in ``--md`` (default ``DIR/pro_holdout.md``), the JSON report in ``--json``

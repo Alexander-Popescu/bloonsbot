@@ -2302,7 +2302,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
                         _verify(), self._escape_after("targeting", int(tv.id))]
 
     def _plan_TowerCommand(self, a: TowerCommand, est: Any) -> list[Any]:
-        """``TowerCommand(tower, "flight_path", (delta,))`` (decision.targeting: the Ace's path change): the tower's
+        """``TowerCommand(tower, "flight_path", (delta,))`` (loadout.targeting: the Ace's path change): the tower's
         panel -> the path arrow clicked until the plane's ``path_index`` in memory is (current + delta) mod 3 ->
         Escape; the memory predicate is the Observation's ``flight_path``. Any other command: unsupported."""
         if str(a.command) not in UI_TOWER_COMMANDS:
@@ -2323,7 +2323,7 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
         return steps + [UIStep(f"flight path {want}", lambda io: self._run_flight_path(io, tv, want, N_FLIGHT_PATHS)),
                         _verify(), self._escape_after("flight path", int(tv.id))]
 
-    #: a bank: a BananaFarm with path 2 at this tier or more (decision.counters / optype: ``p2 >= 3``)
+    #: a bank: a BananaFarm with path 2 at this tier or more (opponent.counters / optype: ``p2 >= 3``)
     BANK_TIER = 3
 
     def _plan_WithdrawBank(self, a: WithdrawBank, est: Any) -> list[Any]:

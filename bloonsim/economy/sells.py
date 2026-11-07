@@ -1,5 +1,5 @@
 """The eco towers, their sell-back and the plain eco send groups (moved verbatim out of ``decision/reactions.py``,
-which re-exports them for its importers).
+2026-11-07; the re-export shim is gone).
 
 * :data:`ECO_TOWERS`: the tower types a defender sells for cash under pressure;
 * :func:`sell_values`: (tower id, sell value) of a side's towers of those types, the engine's rule

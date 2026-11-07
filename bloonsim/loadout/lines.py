@@ -1,4 +1,5 @@
-"""Eco/build lines: the parametrised plan the planner searches over (``decision/planner.py``).
+"""Eco/build lines: the parametrised plan the planner searches over (``decision/planner.py``, archived at
+``archive/eval_harness/``).
 
 A :class:`Line` is what a scripted strategy encodes, made explicit and searchable:
 
@@ -277,7 +278,7 @@ def load_line(path: str | Path) -> Line:
     return line_from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
-#: [pro-openings] ``meta.pro.eco`` of a pro opening (``decision.prolines build``, 2026-11-01): the line carries no
+#: [pro-openings] ``meta.pro.eco`` of a pro opening (``loadout.prolines build``, 2026-11-01): the line carries no
 #: eco of its own; its one window is a placeholder (the builder's base line's), and the player plays its own default
 #: eco policy, the eco of :func:`bot_line` (``planner.Planner._loadout_line``: :func:`with_default_eco`)
 OPENING_ECO = "default"

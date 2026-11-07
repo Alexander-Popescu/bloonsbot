@@ -99,7 +99,7 @@ class Checkpoint:
     reserve: float = 0.0  # cash those steps cost
     buy_by_tick: int | None = None
     detail: tuple[str, ...] = ()
-    #: the cash model preset that produced ``opp_cash_hi`` (decision.bounds; "worst_case" = the upper bound)
+    #: the cash model preset that produced ``opp_cash_hi`` (opponent.cash_model; "worst_case" = the upper bound)
     cash_model: str = "worst_case"
     #: not even the whole plan holds: with a capped model the reserve is skipped (eco is not frozen for a defence
     #: that cannot buy the hold) and the checkpoint is reported "unheld"

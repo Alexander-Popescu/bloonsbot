@@ -3,7 +3,7 @@
 The live bot reads the running client's memory (the read-only recorder dylib, ``tools/trace/recorder.cpp``) and
 imports each snapshot into an engine ``MatchState`` (:mod:`bloonsim.live.importer`); the Observation is the engine's
 own ``build_observation`` on that state (:mod:`bloonsim.live.memobs`), under ``VisibilityConfig.memory()``, and the
-finders fork from the same state. Nothing under ``bloonsim/decision/`` reads memory (rule B4a).
+finders fork from the same state. No decision package (``search``, ``fork``, ``opponent``, ...) reads memory (rule B4a).
 
 * :mod:`bloonsim.live.memstate`: what memory gives (the snapshot, its fields, sources, cadences, latencies) and the
   recorder gaps with the hooks that would close them;

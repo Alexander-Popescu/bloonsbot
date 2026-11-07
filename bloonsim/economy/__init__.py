@@ -10,14 +10,14 @@ Modules:
   (forks through ``VulnForker.run_econ``);
 * :mod:`~bloonsim.economy.curves` (was ``decision/income_curve.py``): the pro income curve (``income_curve.json``:
   ``load_income_curve``, ``target_income``, ``eco_send``) and, beside it, ``tower_count_curve.json``;
-* :mod:`~bloonsim.economy.sells` (out of ``decision/reactions.py``, which re-exports them): ``ECO_TOWERS``,
+* :mod:`~bloonsim.economy.sells` (out of ``decision/reactions.py``): ``ECO_TOWERS``,
   ``ECO_GROUP_SETS``, ``sell_values``;
 * :mod:`~bloonsim.economy.opponent_ledger` (was ``decision/opponent.py``): the farm value per round
   (``_farm_value_per_round``, behind ``ledger.farm_rate``) and the old observable-facts opponent cash ledger
   (``OpponentModel``);
 * :mod:`~bloonsim.economy.checkpoints` (was ``decision/checkpoints.py``): the round windows behind
   ``ledger.round_ticks``, the round-start projection and opponent cash bound (``round_start_ticks``,
-  ``opponent_bound_at``, read by ``decision.bounds``) and the checkpoint reserve schedule R(t).
+  ``opponent_bound_at``, read by ``opponent.cash_model``) and the checkpoint reserve schedule R(t).
 
 The ECO table (:mod:`~bloonsim.economy.eco_table`, PLAN_2026-11-07 §2.2; input 1 of the decision core, not called
 by the live bot yet):

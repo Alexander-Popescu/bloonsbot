@@ -1,6 +1,6 @@
 """Feature vectors of the margin policy (branch ``train-macro``; G4 plan §4.3): ``s1`` (the state) and ``o1`` (one
 option). Observation and belief only (B4a); numpy float32; the tower-type list is a frozen literal (never
-``bridge.NATIVE_TOWER_TYPES``, which grows). The names are pinned by ``tests/decision/test_options.py``; any change is
+``bridge.NATIVE_TOWER_TYPES``, which grows). The names are pinned by ``tests/behaviour/test_options.py`` (archived at ``archive/orphans/``); any change is
 a new version string (``FEATURES_VERSION`` / ``OPTION_FEATURES_VERSION``) and a new pinned list.
 
 ``s1`` (``F = len(STATE_FEATURE_NAMES)``): time (round / 30, phase one-hot PRE_GAME / ROUND / BETWEEN / other,

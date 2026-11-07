@@ -59,8 +59,8 @@ matches by default (``pro_priors.json``; ``--loo`` over :func:`pro_room_matches`
 match (``priors.json``).
 
 The leak tolerance (lives a rush may take at a round before a checkpoint counts as broken) is **ours**, not the
-opponent's: since branch ``act-behaviour`` it lives in the behaviour file (``decision/behaviours/default.json``
-``leak_tolerance``, :mod:`bloonsim.decision.behaviour`) with the other policy blocks that used to be in
+opponent's: since branch ``act-behaviour`` it lives in the behaviour file (``behaviour/behaviours/default.json``
+``leak_tolerance``, :mod:`bloonsim.behaviour.spec`) with the other policy blocks that used to be in
 ``bounds.json`` (``spend_policy``, ``power_policy``, ``lattice_policy``). :func:`load_bounds` keeps serving those four
 keys from the default behaviour, so :func:`leak_tolerance` / :func:`tolerance_table` (the planner's judge, the live
 vulnerability finder) read as before; a non-default behaviour reaches the live player through the
@@ -269,7 +269,7 @@ class OpponentCashModel:
         ``by_type[t]``'s overrides of ``rush_income_mult`` / ``bank_frac`` / ``bank_k`` / ``bank_k_full`` (hidden
         cash: the whole estimate moves; measured cash: "now" is the shown value, only the projection ahead moves:
         ``bank_frac`` x every payout until then, at most every payout, today's measured projection); the result is
-        their maximum. Invariants (``tests/decision/test_optype_hooks.py``): never below the belief's ``lo`` nor the
+        their maximum. Invariants (``tests/behaviour/test_optype_hooks.py``): never below the belief's ``lo`` nor the
         measured cash, never above the worst case (every per-type estimate is clipped as today's), a uniform
         posterior or ``floor = 0`` on the measured path = today's, ``eco_rusher`` (an empty entry) = today's. When
         the maximum equals today's estimate, today's object is returned (no type tag); else the result carries

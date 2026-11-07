@@ -348,7 +348,7 @@ class KillFinder:
             escalate=escalate, reaction_delay=reaction_delay, places=places, defender_forks=defender_forks,
             defender_towers=None if defender_towers is None else tuple(defender_towers)))
         #: [train-counter] the counter table's fixes for the defender's board (``counter.defender``; (label, portable
-        #: actions), ``decision/counters.py``): offered to the ``income`` reaction's purchase choice ahead of the
+        #: actions), ``opponent/counters.py``): offered to the ``income`` reaction's purchase choice ahead of the
         #: cheapest upgrade (:meth:`_fix_option`); empty = the defender model before (and no recipe entry)
         self.defender_fixes: tuple[tuple[str, tuple[Any, ...]], ...] = tuple(
             (str(lb), tuple(tuple(x) if isinstance(x, (list, tuple)) else x for x in acts))

@@ -7,12 +7,12 @@ same verdict semantics as play, at pool scale.
 
 Every position (:class:`~bloonsim.live.declog.PositionRecord` + its state, replayed from its stream by
 :mod:`bloonsim.trace.position_records`) becomes one *unit* per (spec, cash level); a unit builds the finder's forker and
-the fork jobs exactly as the in-match finder does, runs them in phases on the executor as :class:`~.forkpool.ForkBatch`
-messages of up to ``batch`` jobs, and writes one ``declog.ForkRecord`` per fork (``ids.role = "batch"``,
+the fork jobs exactly as the in-match finder does, runs them in phases on the executor as
+:class:`~bloonsim.fork.pool.ForkBatch` messages of up to ``batch`` jobs, and writes one ``declog.ForkRecord`` per fork (``ids.role = "batch"``,
 ``answer.source = "batch"``, ``KILL_MAP`` / ``VULN_MAP`` complete). The one code path rule holds: a fork is
 ``forkpool.run_job(forker, job)`` in a worker or in-process, so a record is a pure function of (position, spec), the
 same inline and on any worker count, and equal to the in-match finder's record of the same (plan, reaction set)
-(``tests/decision/test_batch_forks.py``).
+(``tests/fork/test_batch_forks.py``).
 
 **Kill lattice** (:class:`KillSpec`; the position's player ``side`` attacks the opponent): per cash level (``"cash"``
 = the attacker's cash in the position, or fixed levels such as 1 000 / 2 000 / 4 000) the lattice's first

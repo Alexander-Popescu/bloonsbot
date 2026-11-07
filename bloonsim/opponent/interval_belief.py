@@ -42,7 +42,7 @@ worst case honestly:
 * **staleness**: ``latency_s`` (``UnknownsConfig.network_latency_s``, 0 in the simulator today) is how old our view
   of their board is; with a positive latency ``hi`` also covers towers sold within that window.
 
-The test ``tests/decision/test_belief.py`` plays headless matches and checks the true cash against the interval at
+The test ``tests/opponent/test_belief.py`` plays headless matches and checks the true cash against the interval at
 every income tick for a bank user, a farm user and a pure-eco opponent.
 
 :func:`build_belief` is the in-simulator shortcut that turns the true ``MatchState`` into a simulatable belief state
@@ -245,7 +245,7 @@ def _refund(spent: float, gd: "GameData") -> float:
 class OpponentBelief:
     """Interval belief about the opponent, updated from each :class:`Observation` (see the module docstring).
 
-    Drop-in for the old ``decision.opponent.OpponentModel`` (``update``, ``cash_hi``, ``income_hi``,
+    Drop-in for the old ``decision.opponent.OpponentModel`` (now ``economy.opponent_ledger``) (``update``, ``cash_hi``, ``income_hi``,
     ``income_est``, ``lives``, ``activations``, ``power_state``, ``audit``, ``error_summary``)."""
 
     def __init__(self, gd: "GameData", me: int, *, map_name: str | None = None, map_side: str | None = None,
@@ -616,7 +616,7 @@ class OpponentBelief:
         inc = self.income_seen if self.income_seen is not None else self._clamp(self.inc_hi)
         return Bound(0.0, seen + max(0.0, float(inc)) * n)
 
-    # ---- the eco rule of the cash model (decision/bounds.py: sends_seen_lower, the banking regime) ----
+    # ---- the eco rule of the cash model (opponent/cash_model.py: sends_seen_lower, the banking regime) ----
     def _cluster_of(self, tick: int) -> Any:
         """The RushDetector cluster whose waves' first spawns span ``tick`` (+- the inference tolerance)."""
         tol = int(self.sends._tol) + 2
@@ -1006,15 +1006,15 @@ def build_belief(ms: "MatchState", gd: "GameData", me: int, model: Any, cfg: "Se
             bisect.insort(b.pending_actions, sa, key=lambda s: (s.tick, s.player, s.seq))
     b.action_results = []
     noise = getattr(cfg, "belief_noise", "")
-    if noise:  # train-noise (decision/noise.py): robustness runs only; "" = off, byte-equal
+    if noise:  # train-noise (opponent/belief_noise.py): robustness runs only; "" = off, byte-equal
         from bloonsim.opponent.belief_noise import perturb_belief
 
         perturb_belief(b, me, noise, (int(ms.config.seed), int(ms.tick), int(me), str(consumer)))
     return b
 
 
-#: B4a: the only functions under ``bloonsim/decision/`` that read the bound match (``SearchPlayer.bind_match``); the
-#: guard in tests/decision/test_decision.py refuses any other read from a decision frame
+#: B4a: the only functions of the decision packages that read the bound match (``SearchPlayer.bind_match``); the
+#: static audit and the guard in tests/search/test_decision.py refuse any other read from a decision frame
 PRIVILEGED_READERS: tuple[str, ...] = ("belief_from_match", "audit_from_match")
 
 

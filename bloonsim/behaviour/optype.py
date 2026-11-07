@@ -403,7 +403,7 @@ class ClassifyFn:
 
     @property
     def w(self) -> np.ndarray:
-        """The first layer's weights (float32): ``tests/decision/test_behaviour.py`` reads ``fn.w.dtype`` of every
+        """The first layer's weights (float32): ``tests/behaviour/test_behaviour.py`` reads ``fn.w.dtype`` of every
         behaviour's functions."""
         return self.net.layers[0].w
 

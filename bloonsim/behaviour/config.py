@@ -5,7 +5,7 @@ Every number here is a decision-layer parameter, not game behaviour; game number
 * **compute**: work budgets, periods, caps, horizons, the fork executor, the vote size (``rng_samples``), the trace
   caps. Calibrated, never learned. Work budgets are counted in fork rollouts and simulated ticks, never in wall
   time, so a decision depends only on the state and the configuration (reproducible); the wall-clock latency of a
-  think on the worker pool is measured by :mod:`bloonsim.decision.latency`.
+  think on the worker pool was measured by ``decision/latency.py`` (deleted).
 * **behaviour**: what to do given the verdicts (the spend arbitration scalars ``kill_save_payouts`` /
   ``kill_curve_plans`` / ``fix_*`` / ``defence_order_s`` / ``kill_order_s`` / ``kill_pending_reserve``, the early
   defence and counter-rush rules, ``kill_defender_delay_q``, the ``react_*`` gates and trigger, the leak tolerance
@@ -16,7 +16,7 @@ Every number here is a decision-layer parameter, not game behaviour; game number
   hash is stamped in every decision record. ``preset("default,b:plan_prior.speed_w=0.5")`` overrides a behaviour
   parameter that has no alias.
 
-The opponent model (``decision/bounds.json`` presets + fit) and the exact semantics (engine, verdict rules, gates) are
+The opponent model (``opponent/bounds.json`` presets + fit) and the exact semantics (engine, verdict rules, gates) are
 neither.
 """
 
@@ -75,7 +75,7 @@ class SearchConfig:
     #: used by the worst_case cash bound and by the kill finder's defender (always: I4, belief.build_belief "kill")
     opp_cash_margin: float = 0.10
     opp_cash_abs: float = 100.0
-    #: the opponent cash model preset (decision/bounds.py, bounds.json): the cash
+    #: the opponent cash model preset (opponent/cash_model.py, bounds.json): the cash
     #: the vulnerability finder's opponent plans and the checkpoint schedule use (the kill finder's defender takes
     #: the upper bound whatever the preset: the estimate is the optimistic side for a kill).
     #: "lenient" = a reasonable estimate with named slack (the bot reacts to a rush in real time);
@@ -138,11 +138,11 @@ class SearchConfig:
     kill_finder_pairs: int = 8  # two-variant compositions in the lattice
     kill_trace_max: int = 4000  # evaluated-plan records kept in SearchPlayer.kill_trace
 
-    # ---- belief and checkpoints (decision/belief.py, decision/checkpoints.py) ----
+    # ---- belief and checkpoints (opponent/interval_belief.py, economy/checkpoints.py) ----
     #: "interval": OpponentBelief (true cash / income intervals from the Observation, send inference from the
     #: bloons on our track); "ledger": the old OpponentModel (sends from Observation.own_field_sends)
     belief: str = "interval"
-    #: belief noise (compute; decision/noise.py): the opponent's cash / income in every
+    #: belief noise (compute; opponent/belief_noise.py): the opponent's cash / income in every
     #: scrubbed fork clone x (1 + u), u ~ U[-s, s] per component, keyed by (match seed, tick, side, consumer);
     #: e.g. "cash:0.1+income:0.05" ("+" inside a preset string). "" = off (byte-equal). Robustness runs only,
     #: never a play preset
@@ -154,7 +154,7 @@ class SearchConfig:
     checkpoint_max: int = 2  # checkpoints evaluated with forks per think
     checkpoint_plan_steps: int = 6  # base-plan defence steps offered to the checkpoint evaluation
 
-    # ---- vulnerability finder and reactions (fork/vulnfinder.py, decision/reactions.py): the threat check ----
+    # ---- vulnerability finder and reactions (fork/vulnfinder.py, opponent/instant.py): the threat check ----
     #: True: the opponent's rush lattice judged by native forks against our board with our reaction policy (the
     #: one the live player runs); False: no threat thinks and no reaction policy (no powers: the scripted
     #: reflexes are not the decision player's; ScriptedBasePlayer keeps them)
@@ -180,7 +180,7 @@ class SearchConfig:
     #: lives a rush may cost and still count as held, by round bucket ``"from_round:lives,..."`` (plus the no-rush
     #: baseline's natural leaks; capped by our lives - 1 and ``threat_tolerance_max``). Early leaks that set up
     #: a better late game are acceptable: generous before round 10, a few lives from 13, none from 22. The cheapest reaction set that keeps the loss within it is armed, and no defence is bought for a
-    #: loss within it (logged as ``accept-leak``). None (default) = the table of ``decision/bounds.json``
+    #: loss within it (logged as ``accept-leak``). None (default) = the table of ``opponent/bounds.json``
     #: (``leak_tolerance.lives``, the single source: the planner's judge reads the same one); a
     #: string overrides it (tuning runs, tests); ``""`` = ``vuln_tolerance_frac``
     leak_tolerance_lives: str | None = None
@@ -269,7 +269,7 @@ class SearchConfig:
     #: the delay from the kill think to the send), the kill goes out without a survive verdict; K >= D - margin or
     #: either tick unresolved keeps the no-send rule
     counter_rush_race: bool = True
-    #: the race margin in ticks; None = ``decision/bounds.json`` ``spend_policy.counter_rush_race_margin_ticks``
+    #: the race margin in ticks; None = ``opponent/bounds.json`` ``spend_policy.counter_rush_race_margin_ticks``
     counter_rush_race_margin_ticks: int | None = None
     #: survive plans that broke (fewer than ``counter_rush_min_lives`` left) before dying are re-forked without
     #: tolerance up to K + margin when their break tick does not already clear the race; at most this many (more:
@@ -278,7 +278,7 @@ class SearchConfig:
     #: early defence rule (more eco is preferable; early leaks within tolerance are fine): before this round a failing threat think buys a fix only for plans that are beyond
     #: the leak tolerance (dead / broken) and that the opponent's cash estimate (not the worst case) affords now plus
     #: one payout; a held base-plan step is preferred over a catalogue purchase; every skipped fix is logged. None =
-    #: ``decision/bounds.json`` ``spend_policy.early_defence_round``; 0 = off
+    #: ``opponent/bounds.json`` ``spend_policy.early_defence_round``; 0 = off
     early_defence_round: int | None = None
 
     # ---- verdict cache and the anytime loop (decision/verdicts.py) ----
@@ -347,7 +347,7 @@ PRESETS: dict[str, SearchConfig] = {
 
 def leak_tolerance(table: str | None, round_: int) -> int:
     """Lives tolerated at ``round_`` from a ``"from_round:lives,..."`` table (``SearchConfig.leak_tolerance_lives``;
-    None = the table of ``decision/bounds.json``): the entry with the largest ``from_round`` <= ``round_`` (0 before
+    None = the table of ``opponent/bounds.json``): the entry with the largest ``from_round`` <= ``round_`` (0 before
     the first entry). The one parser of the table (``bounds.leak_tolerance`` and the planner's judge call it)."""
     if table is None:
         from bloonsim.opponent.cash_model import tolerance_table

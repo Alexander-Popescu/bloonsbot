@@ -24,12 +24,12 @@ The file starts with a ``header`` record (schema, versions, match ids, position)
 
 **Determinism rule.** A record depends on (Observation, belief, behaviour hash, ComputeConfig, seed) only.
 Wall times and worker ids are *volatile* fields (:data:`VOLATILE`): :func:`strip_volatile` nulls them, and the
-fixtures under ``tests/decision/fixtures`` are written with ``volatile=False`` (also without per-record ``versions``,
+fixtures under ``tests/fixtures/decision`` are written with ``volatile=False`` (also without per-record ``versions``,
 whose ``code_commit`` / ``engine`` move with every commit and build). :func:`diff_records` compares two logs field by
 field outside those; the same planted position on 0 and 8 fork workers and in two processes gives equal records.
 
 **Version stamps** (:func:`versions`): ``behaviour_hash`` = hash of the ``SearchConfig`` behaviour fields
-(:data:`BEHAVIOUR_FIELDS`) plus the policy blocks of ``decision/bounds.json`` (:data:`POLICY_BLOCKS`); ``compute_hash`` = hash of the whole ``SearchConfig``;
+(:data:`BEHAVIOUR_FIELDS`) plus the policy blocks of ``opponent/bounds.json`` (:data:`POLICY_BLOCKS`); ``compute_hash`` = hash of the whole ``SearchConfig``;
 ``opponent_model_hash`` = hash of the cash-model presets + fit of ``bounds.json`` and the opponent priors;
 ``engine`` = ``bloonsim.fast.build_info()`` + the ``semantics-v1`` commit; ``code_commit`` = ``HEAD``.
 
@@ -70,7 +70,7 @@ BEHAVIOUR_FIELDS = (
     "react_min_rbe", "react_window_s", "react_on_leak", "react_kinds", "react_default", "react_trigger",
     "react_eco_lookback_s", "leak_tolerance_lives", "vuln_tolerance_frac", "kill_defender_delay_q", "cash_bound",
 )
-#: ``decision/bounds.json`` blocks that are behaviour (the presets and the fit are the opponent model)
+#: ``opponent/bounds.json`` blocks that are behaviour (the presets and the fit are the opponent model)
 POLICY_BLOCKS = ("spend_policy", "power_policy", "lattice_policy", "leak_tolerance")
 
 
@@ -421,7 +421,7 @@ class DecisionRecord:
 @dataclass(slots=True)
 class PositionRecord:
     """A position the batch forker labels or the replay tool re-plays (§2.5): ``kind`` ("b3": a B3 board of
-    ``tests/decision/test_vulnfinder.py`` with the bench rush; "spend": a ``test_spend.py`` planted board; "match": a
+    ``tests/fork/test_vulnfinder.py`` with the bench rush; "spend": a ``test_spend.py`` planted board; "match": a
     ``MatchJob`` action stream at a tick), ``params`` (kind-specific), ``config`` (the match configuration),
     ``source`` (action stream path or ``(match_id, tick)``), ``spec_hash`` (the belief snapshot blob,
     ``forker_spec``, when captured) and the ``behaviour_hash`` of the player that reached it."""

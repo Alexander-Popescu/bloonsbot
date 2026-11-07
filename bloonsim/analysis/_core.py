@@ -114,7 +114,7 @@ class LRU:
 RESULTS = LRU(8192)
 
 #: [dec-overhead] the exact fast paths of the per-decision Python (the lattice memo and caches, the dispatch
-#: bisection, the payout / power-tracker trajectory tables: ``rush.lattice``, ``analysis.eco``, ``decision.belief``)
+#: bisection, the payout / power-tracker trajectory tables: ``rush.lattice``, ``analysis.eco``, ``opponent.interval_belief``)
 #: on; False = the reference computations they replace. Every fast path returns what its reference returns; the
 #: verdict-identity check runs the bench tools both ways (``BLOONSIM_REFERENCE_PATHS=1`` in the environment, read at
 #: import, or this flag set at run time).
@@ -259,7 +259,7 @@ class ForkResult:
     #: the answer is known at the end of the run: the stop condition was reached (``decided``: leak, death,
     #: cleared, match over) or, at the horizon, every send was bought and no rush bloon (or child) is queued, in
     #: flight or alive on the defender's field. False = the horizon cut the rush short: lives lost so far are a
-    #: lower bound, not a hold (``decision.search`` treats an unresolved threat as failing). A job without sends
+    #: lower bound, not a hold (``search.moves`` treats an unresolved threat as failing). A job without sends
     #: is resolved by definition (there is no rush to wait for).
     resolved: bool = True
 

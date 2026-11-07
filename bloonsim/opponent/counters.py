@@ -25,7 +25,7 @@ by tower id, so one label means the same purchase on every board of a family and
 actions on any board: ``up:<type>:<p1><p2>.<path>`` (one tier on ``path`` of the first tower of that type at those
 tiers), ``up2:...`` (two tiers), ``new:<type>``, ``sell_up``.
 
-**Table** (:class:`CounterTable`; file ``decision/counters/<name>.json.gz``; rows carry a ``flagged`` field, ``built``
+**Table** (:class:`CounterTable`; file ``opponent/counters/<name>.json.gz``; rows carry a ``flagged`` field, ``built``
 a ``plan_families`` list): built by :func:`build_table` from fix-fork labels, read by exact keys only
 (:meth:`CounterTable.lookup`: an unseen family returns None and the live fix search runs as before, never the nearest
 row). ``hash`` = sha16 of the file bytes.

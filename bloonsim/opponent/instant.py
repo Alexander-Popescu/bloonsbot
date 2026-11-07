@@ -1,7 +1,7 @@
 """The defender's reactions to a rush, and the one reaction policy shared by the forks and the live player (B3).
 
-The instant reaction policy (moved verbatim out of ``decision/reactions.py``, 2026-11-07; that module re-exports
-these names). The placement candidates (``placement_candidates``, ``_place_planner``) moved to
+The instant reaction policy (moved verbatim out of ``decision/reactions.py``, 2026-11-07; that shim is gone, importers
+use this module). The placement candidates (``placement_candidates``, ``_place_planner``) moved to
 :mod:`bloonsim.maps_ai.placement`; the eco towers and their sell-back live in :mod:`bloonsim.economy.sells`.
 
 Two parts:
