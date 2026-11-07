@@ -252,7 +252,7 @@ class OpponentBelief:
                  latency_s: float = 0.0, queue_visible: bool = False, opponent_powers: tuple[str, ...] | None = None
                  ) -> None:
         from bloonsim.analysis.eco import payout_ticks
-        from bloonsim.decision.sendinfer import SendInference
+        from bloonsim.opponent.sendinfer import SendInference
 
         self.gd = gd
         self.me = me
@@ -394,7 +394,7 @@ class OpponentBelief:
         if towers is None:
             monkey_town = True  # board hidden: the larger eco
         else:
-            from bloonsim.decision.sendinfer import _monkey_town_upgrade
+            from bloonsim.opponent.sendinfer import _monkey_town_upgrade
 
             tt, path, tier = _monkey_town_upgrade()
             monkey_town = any(t.type_name == tt and (t.p1 if path == 0 else t.p2) >= tier for t in towers)

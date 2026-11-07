@@ -184,7 +184,7 @@ class OpponentModel:
         """Price and eco of the plain ``name`` for the opponent: the send menu rules at the observed round, Monkey
         Town from their visible board (``analysis.sends.catalogue_for_round``)."""
         from bloonsim.analysis.sends import catalogue_for_round
-        from bloonsim.decision.sendinfer import _monkey_town_upgrade
+        from bloonsim.opponent.sendinfer import _monkey_town_upgrade
 
         tt, path, tier = _monkey_town_upgrade()
         mt = any(t.type_name == tt and (t.p1 if path == 0 else t.p2) >= tier

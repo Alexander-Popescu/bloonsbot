@@ -137,7 +137,7 @@ def test_price_bounds_and_econ(gd):
 
 
 def test_send_timing_helpers():
-    from bloonsim.decision.sendinfer import first_delay_ticks, gaps, spawn_offsets
+    from bloonsim.opponent.sendinfer import first_delay_ticks, gaps, spawn_offsets
 
     offs = spawn_offsets(8, 0.1)  # RedGroup1
     assert len(offs) == 8 and set(gaps(8, 0.1)) <= {5, 6, 7}

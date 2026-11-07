@@ -2114,7 +2114,7 @@ class RushDetector:
 
     def _price(self, obs: "Observation", bloonset: str) -> float:
         from bloonsim.analysis.sends import catalogue_for_round
-        from bloonsim.decision.sendinfer import _monkey_town_upgrade
+        from bloonsim.opponent.sendinfer import _monkey_town_upgrade
 
         tt, path, tier = _monkey_town_upgrade()
         mt = any(t.type_name == tt and (t.p1 if path == 0 else t.p2) >= tier
@@ -2129,7 +2129,7 @@ class RushDetector:
         """The plain price of every send at the observation's round (the table :meth:`observe` prices waves with;
         a price trigger's ``prices``)."""
         self._price(obs, "")
-        from bloonsim.decision.sendinfer import _monkey_town_upgrade
+        from bloonsim.opponent.sendinfer import _monkey_town_upgrade
 
         tt, path, tier = _monkey_town_upgrade()
         mt = any(t.type_name == tt and (t.p1 if path == 0 else t.p2) >= tier
