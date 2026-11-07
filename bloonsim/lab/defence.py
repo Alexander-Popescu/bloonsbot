@@ -1,0 +1,1019 @@
+"""The DefenceLab (T6, ``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.4, owner answers Q5 / Q6): keeps the THREAT
+table (his rushes at us) and the ANSWER table (our priced defensive moves) of the :class:`~.store.TableStore` current,
+forking every (answer, threat) pair on OUR field through the :class:`~.scheduler.LabScheduler`.
+
+THREAT rows (``kind`` "threat", one per (his rush plan, horizon))
+-----------------------------------------------------------------
+
+``key`` = ``"<RushPlan.key>|<horizon>"``; ``base_tick``; ``plan`` = {key, family (the send model's / calibration's
+family: RBG, YP, BWZ, Lead, Rainbow, Ceramic, Blimp), size (sends), rbe, boost, cost (to him), composition,
+first_send_tick, source (``plausible`` / ``template`` / ``dump:L0`` / ``dump:L1``)}; ``family``; ``moab``; ``p`` (his
+probability, below); ``p_family`` (the family's send-model probability at the horizon's cell); ``horizon`` (``now``,
+``+1``, ``+2``: the rush's first send right after his k-th income payout from now, his cash the ECO row's projection
+``cash + k x income x multiplier``, the bound ``cash_hi + (k + 1) payouts`` as ``search.evaluate.his_cash_hi``);
+``p_death_hold`` (calibrated, our hold answered by the instant self policy as today); ``lives_lost_hold`` = {fork (raw
+fork leak), lo, p50, hi (the survive table's q10 / q50 / q90)}; ``p_death_best`` / ``best_answer_key`` (the lowest
+P(death) any computed answer of this root reads against the row; ties: the cheaper priced cost, then the key);
+``his_type`` (the belief's top defender type) and ``his_policy`` (the status line below); ``confidence`` = {forks,
+calib_n, answers}; ``boundary`` = ``|p x p_death_hold - p_floor|``; ``rank`` = ``p x p_death_hold`` (higher first).
+
+The rows come from his side (``opponent.sends``): per horizon the worst plausible plan of every family
+(``rush_distribution``), the round's pro templates at :data:`~bloonsim.opponent.sends.PRO_RUSH_ROUNDS`
+(``template_rushes``) and his complete dump at his liquid tiers (``rush.enumerate.enumerate_rushes`` on his ECO row:
+``L0`` = his cash bound, ``L1`` = + his eco sells; per (family, tier) the full count of the highest RBE, boosted when
+his Bloon Boost is up). **p**: a family's send-model mass ``p_f`` (``family_probs``) is split over its rows by the
+cell's size distribution (``size_over_income`` quantiles, linear between them, extrapolated on the last slope to 1): a
+rush of size s is charged to the largest row at most s, the family's plausible row also takes every size below it (so
+with no bigger row it carries ``p_f`` exactly as today's P1), and the largest row, the dump, takes the tail
+``p_f x P(size >= its cost)``: its all-in probability. Sizes below a non-plausible family's smallest row stay in
+``p_none``. Selection: per horizon the most probable MOAB-class row first (kept whenever legal, even at p 0), then the
+rest by p (then RBE) up to ``max_threats`` in all; the mass of the rows dropped is that horizon's ``p_drop``, charged
+the worst P(death) read (as ``evaluate.death_prob``); ``p_none_h = 1 - sum of the horizon's masses``.
+
+ANSWER rows (``kind`` "answer", one per :class:`~.answers.AnswerSpec`)
+--------------------------------------------------------------------
+
+``key`` = ``AnswerSpec.key``; ``base_tick``; ``spec`` (``to_dict``); ``answer_kind``; ``cost``; ``sells``;
+``net_cash``; ``power`` / ``power_price``; ``priced_cost`` = cost + power_price; ``eco_delta`` =
+``economy.eco_table.eco_delta(ours, spend=cost + power_price, sells=the spec's sells)`` (forward economy at +3 payouts:
+a power use is spend at its priced future value, never free); ``p_death_natural`` / ``natural_lives_lost`` (no rush:
+the natural rounds to the last horizon's end on the board the answer leaves, the m15 class); ``per_threat`` = {threat
+key: {p_death, lives_lost (raw fork leak), lives_p50 (calibrated), inherited}}; ``p_death_by_horizon`` = per horizon
+``pd_h = sum_i p_i P(death | answer, rush_i) + p_none_h x p_death_natural + p_drop_h x the worst read``;
+``p_death_expected`` = ``max_h pd_h`` (P1 of the answer: the round's rush mass comes once and its timing is unknown, so
+P1 charges the worst timing; with ``horizons=("now",)`` it is today's ``evaluate.death_prob`` exactly);
+``e_lives_lost`` (the calibrated p50 lives, the same weights, at the worst horizon); ``passes_p1`` =
+``p_death_expected <= p_floor``; ``rank_survive_now`` (position by p_death_natural, then priced cost, then key; 1 =
+best), ``rank_survive_rush`` (by p_death_expected, then priced cost, then key), ``rank_eco`` (P1-passing rows first by
+eco_delta descending, then every row above the floor by p_death_expected; then priced cost, key); ``rank`` =
+``-rank_survive_rush`` (the store's ``top`` sorts higher first); ``boundary`` = ``|p_death_expected - p_floor|``;
+``confidence`` = {forks (readings the row rests on), own_forks, inherited, shared, threats, calib_n}; ``refused`` (the
+engine refused an action of the answer on a clone: no forks, P(death) 1); ``shared_with`` (the answer whose forks it
+reuses: same post-apply board signature, power and abilities); ``monotone``; ``notes``. Ranks are recomputed over
+every row whenever one lands (rows are rebuilt and republished, never mutated in the store).
+
+Calibration: each fork's lives lost F maps to P(death) = ``Calibration.p_real_ge("survive", round, family, F,
+need)``, ``need = lives - evaluate.lives_floor(lives) + 1`` (``evaluate.lives_floor`` imported, the formula
+re-implemented here as :func:`p_death_of`, the packaged ``calibration.json`` by default, the same table and bins); a
+failed fork reads 1; rows carry the raw fork leak beside it. The family key (``calib_family``): ``"evaluate"`` (the
+default) passes what ``evaluate.death_prob`` passes, ``RushPlan.family``, which is a tuple (variant keys, shares,
+spacing, boost), so no family cell ever matches and the pooled rush row is read (an empty tuple reads the band's
+``natural`` cell); ``"send_model"`` reads the family's own cell (``survive|<band>|Blimp`` ...) when it holds enough
+samples. The difference is large: at r16-20 and 150 lives a dead fork (F = 150) reads 0.152 on the pooled row and
+0.018 on the Blimp cell, so the fitted table passes P1 against rushes whose fork kills us (a calibration question
+for the coordinator; the row's ``calib_cell`` names the cell read). The natural forks read the ``natural`` cell.
+
+Forks and scheduling
+--------------------
+
+One root forker per :meth:`DefenceLab.refresh` (``fork.forker.make_forker`` on our field). Each LabJob is one ANSWER
+row: its ``build`` returns one ``plan`` ForkJob per (answer, threat) pair plus the natural-round (no rush) fork, the
+answer's actions stamped at ``tick + offset`` (enact latency, the spec's own offsets: the fork plays the answer and the
+rush on one timeline, PLAN §2.4) with the self policy (``evaluate.our_policy``: a ReactionPolicy armed with the
+monotone catalogue, as today's P1 forks) answering each rush. Before forking, the answer is applied once on a clone
+(``answers.apply_answer``): a refused answer gets a row without forks, the new tower of a ``place_chain`` row is bound
+to its real id, and an answer whose real post-apply board signature (plus power and abilities) equals one already
+computed at this root reuses that row's readings (``shared_with``). ``fork_mode="applied"`` instead builds each
+answer's forker from the applied clone (the instruction's literal form; it costs one forker / pool session per answer
+and starts the rush's earlier sends late, at the clone's tick).
+
+Order (explicit priorities on the scheduler's tiers): (1) the hold x every THREAT row plus its natural fork
+(:data:`PRIO_HOLD`, above every default tier: it is P1 of doing nothing); when it lands the THREAT rows are rebuilt and
+the answers are submitted: (2) when the hold fails P1, every answer by priced cost ascending (the cheapest first) in the
+dirty tier (:data:`PRIO_ANSWER_URGENT` 4.0-4.9), (3) otherwise by priced cost ascending between the overdue and the
+never-computed tier (3.0-3.85; the value of information of an answer when the hold passes is whether it is cheap enough
+to matter). A monotone answer (no defence tower sold, no targeting change) inherits the hold's reading of every THREAT
+row the hold survives (P(death) <= :data:`INHERIT_EPS`); the others fork every row.
+
+His side: **his defender types' policies are not run in these forks.** ``VulnForker.run_plan`` has one policy slot,
+the forker side's (ours); his rush (sends, spacing, his Bloon Boost tick) is played exactly, his towers and natural
+rounds run natively, but his own reactions (his Tower Boost, his purchases) are not. His Tower Boost acts on his field
+only, where nothing of ours is sent in a THREAT fork, so the lives we lose do not depend on it; the rows carry the
+belief's top type for the record (``his_type``). ``tests/lab/test_defence.py`` pins this as an xfail.
+
+Limits: the future horizons keep this round's send model cell and unlocks (no next-round view as
+``evaluate.future_rushes`` takes at a round start); his ongoing eco stream is not replayed; the natural fork runs no
+policy (the self policy answers rushes only); a ``place_chain`` row's tiers name the id its placement got on the
+clone, so a self-policy placement landing first in the fork makes those tiers refused there (the row reads weaker);
+the self policy is armed on the root board, so in an answer's fork it may spend the cash the answer already spent
+(its purchases are then refused for cash).
+
+The labs must be refreshed at least every ``max_age_ticks`` of the scheduler (600): its overdue re-queue re-runs a
+row's last job, which forks the root that job was built on.
+
+Measured 2026-11-07 (``tests/lab/test_defence.py::test_r20_refresh_two_workers``: 2-worker ForkPool, the defaults (3
+horizons, 12 threats, 300 answers, self policy on, the packaged calibration), synthetic volcano r20 board: BananaFarm
+2-0 + two Bloonchipper 2-0, our cash $4,500, his $5,000 at $600 income, natural waves off): a full refresh (hold,
+then every answer) in 5.1 s wall (the hold's 13 forks in 0.69 s, the enumeration 0.55 s), 12 THREAT rows, 58 ANSWER
+rows (the whole enumeration on this board), 559 forks run plus 195 readings inherited from the hold, 124 forks/s,
+13.3 ms mean fork; 9 of the 58 rows pass P1. :data:`MEASURED` holds the same numbers.
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+from bloonsim.lab.scheduler import TIER_DIRTY, LabJob
+from bloonsim.lab.store import Row, TableStore
+
+THREAT_SCHEMA = "threat_row/1"
+ANSWER_SCHEMA = "answer_row/1"
+#: P1's floor (``search.evaluate.P1_MAX_DEATH``)
+P_FLOOR = 0.02
+HORIZONS: tuple[str, ...] = ("now", "+1", "+2")
+MAX_THREATS = 12
+MAX_ANSWERS = 300
+#: a THREAT row the hold survives at P(death) at most this is inherited by monotone answers (no fork of their own)
+INHERIT_EPS = 1e-3
+#: the hold's priority (above every default tier of the scheduler: P1 of doing nothing first)
+PRIO_HOLD = TIER_DIRTY + 0.99
+#: the answers' priority band when the hold fails P1 (dirty tier, cheapest first) / when it passes
+PRIO_ANSWER_URGENT = (4.0, 4.9)
+PRIO_ANSWER = (3.0, 3.85)
+#: the measured refresh of the r20 board (module docstring; ``test_r20_refresh_two_workers``, 2026-11-07)
+MEASURED: dict[str, Any] = {"date": "2026-11-07", "workers": 2, "board": "volcano r20 synthetic", "wall_s": 5.1,
+                            "hold_s": 0.69, "enumerate_s": 0.55, "threat_rows": 12, "answer_rows": 58, "forks": 559,
+                            "inherited": 195, "forks_per_s": 124.5, "mean_fork_ms": 13.3, "p1_passing": 9}
+#: the refresh summaries kept (``DefenceLab.history``)
+HISTORY_KEPT = 50
+
+_TABLE_THREAT = "threat"
+_TABLE_ANSWER = "answer"
+_KEEP_DUMP_FRACTION = 1.0
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# calibration (the evaluator's formula)
+# ------------------------------------------------------------------------------------------------------------------
+
+def lives_need(lives: int) -> int:
+    """The real leak that leaves fewer lives than ``evaluate.lives_floor``: ``max(1, lives - floor + 1)``."""
+    from bloonsim.search.evaluate import lives_floor
+
+    L = int(lives)
+    return max(1, L - lives_floor(L) + 1)
+
+
+def p_death_of(calib: Any, rnd: int, family: str | None, fork_lost: int | None, need: int) -> float:
+    """P(death) of one fork reading (module docstring "Calibration"); a failed fork (None) reads 1."""
+    if fork_lost is None:
+        return 1.0
+    return float(min(1.0, max(0.0, calib.p_real_ge("survive", int(rnd), family, int(fork_lost), int(need)))))
+
+
+def lives_interval(calib: Any, rnd: int, family: str | None, fork_lost: int | None) -> dict[str, Any]:
+    """{fork, lo, p50, hi} of the real lives lost given the fork's (the survive table's q10 / q50 / q90)."""
+    if fork_lost is None:
+        return {"fork": None, "lo": None, "p50": None, "hi": None}
+    lo, hi = calib.interval("survive", int(rnd), family, int(fork_lost))
+    return {"fork": int(fork_lost), "lo": int(lo), "p50": float(calib.p50("survive", int(rnd), family,
+                                                                             int(fork_lost))), "hi": int(hi)}
+
+
+def _calib_n(calib: Any, rnd: int, family: Any) -> int:
+    try:
+        return int(calib.cell("survive", int(rnd), family).get("n", 0) or 0)
+    except Exception:  # noqa: BLE001 - an identity table
+        return 0
+
+
+def _cell_name(rnd: int, family: Any) -> str:
+    """The survive cell key a lookup names (a tuple family names no cell: the pooled row is read)."""
+    from bloonsim.search.calibration import cell_key
+
+    if family is None or isinstance(family, str) or not family:
+        return cell_key("survive", int(rnd), family or None)
+    return cell_key("survive", int(rnd), "<RushPlan.family tuple>") + " -> pooled"
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# his rushes: the THREAT candidates
+# ------------------------------------------------------------------------------------------------------------------
+
+def horizon_payouts(h: str) -> int:
+    """``now`` -> 0, ``+k`` -> k."""
+    if h == "now":
+        return 0
+    if isinstance(h, str) and h.startswith("+"):
+        return int(h[1:])
+    raise ValueError(f"horizon {h!r}: 'now' or '+k'")
+
+
+def size_cdf(cell: Mapping[str, Any] | None) -> Callable[[float], float]:
+    """P(rush size / income <= x) from a send-model cell's ``size_over_income`` quantiles (p25 / p50 / p75 / p90),
+    linear from (0, 0) through them, past p90 on the last segment's slope up to 1; no quantiles: 0 everywhere (every
+    size counts as at least any row: the largest row takes the mass)."""
+    q = (cell or {}).get("size_over_income") or None
+    if not q:
+        return lambda x: 0.0
+    pts: list[tuple[float, float]] = [(0.0, 0.0)]
+    for name, pr in (("p25", 0.25), ("p50", 0.5), ("p75", 0.75), ("p90", 0.9)):
+        v = q.get(name)
+        if v is None:
+            continue
+        x = max(float(v), pts[-1][0])
+        if x <= pts[-1][0] + 1e-12:
+            pts[-1] = (pts[-1][0], max(pts[-1][1], pr))
+        else:
+            pts.append((x, pr))
+    if len(pts) < 2:
+        return lambda x: 0.0
+    (xa, pa), (xb, pb) = pts[-2], pts[-1]
+    slope = (pb - pa) / (xb - xa) if xb > xa else math.inf
+
+    def F(x: float) -> float:
+        x = float(x)
+        if not math.isfinite(x):
+            return 1.0 if x > 0 else 0.0
+        if x <= 0.0:
+            return 0.0
+        for (x0, p0), (x1, p1) in zip(pts, pts[1:]):
+            if x <= x1:
+                return p0 + (p1 - p0) * (x - x0) / (x1 - x0)
+        return min(1.0, pb + slope * (x - xb)) if math.isfinite(slope) else 1.0
+
+    return F
+
+
+@dataclass
+class _Cand:
+    plan: Any
+    source: str
+    family: str
+    horizon: str
+    offset: int
+    p: float = 0.0
+    p_family: float = 0.0
+    moab: bool = False
+    #: the family key the calibration is read with (``DefenceLab.calib_family``)
+    cal_family: Any = None
+
+
+def partition(rows: Sequence[_Cand], p_f: float, F: Callable[[float], float], income: float,
+              base_key: str | None) -> dict[str, float]:
+    """The family mass ``p_f`` split over its ``rows`` (module docstring "p"): plan key -> mass."""
+    rs = sorted(rows, key=lambda c: (float(c.plan.cost), c.plan.key))
+    if not rs:
+        return {}
+    inc = float(income)
+    xs = [(float(c.plan.cost) / inc) if inc > 0 else math.inf for c in rs]
+    Fx = [F(x) if inc > 0 else 0.0 for x in xs]
+    out: dict[str, float] = {}
+    b = next((i for i, c in enumerate(rs) if c.plan.key == base_key), None)
+    for j, c in enumerate(rs):
+        upper = Fx[j + 1] if j + 1 < len(rs) else 1.0
+        if b is not None and j < b:
+            m = 0.0
+        elif b is not None and j == b:
+            m = upper
+        else:
+            m = max(0.0, upper - Fx[j])
+        out[c.plan.key] = float(p_f) * max(0.0, min(1.0, m))
+    return out
+
+
+def _plan_family(plan: Any, gd: Any) -> str:
+    from bloonsim.opponent.sends import _plan_family as pf
+
+    return str(pf(plan, gd) or "RBG")
+
+
+def _is_moab(plan: Any) -> bool:
+    from bloonsim.economy.ledger import moab_class
+
+    try:
+        return bool(moab_class(plan.composition))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def threat_candidates(state: Any, me: int, gd: Any, his_row: Any, *, tick: int, horizons: Sequence[str],
+                      max_threats: int, our_lives: float, notes: list[str]) -> tuple[list[_Cand], dict[str, Any]]:
+    """His rushes at us per horizon with their masses (module docstring "THREAT rows"); returns (the kept rows in
+    selection order, per horizon {p_none, p_drop, cell, probs})."""
+    from bloonsim.analysis._core import BLOON_BOOST
+    from bloonsim.match import powers as mp
+    from bloonsim.opponent import sends as S
+    from bloonsim.rush.enumerate import FundingTiers, enumerate_rushes
+    from bloonsim.trace.dataset_tables import family_of as ds_family
+
+    me = int(me)
+    him = 1 - me
+    rnd = int(state.round.current or state.sides[me].round.round or 1)
+    obs = SimpleNamespace(round=rnd)
+    inc = float(his_row.income)
+    inc_eff = inc * float(his_row.income_multiplier or 1.0)
+    hi0 = float(his_row.cash_interval[1]) if his_row.cash_interval else float(his_row.cash)
+    try:
+        boost_ready = bool(mp.is_ready(state, gd, him, BLOON_BOOST))
+    except Exception:  # noqa: BLE001 - no tracker
+        boost_ready = False
+    reads = list(his_row.horizon_ticks)
+    by_h: dict[str, list[_Cand]] = {}
+    info: dict[str, Any] = {}
+    for h in horizons:
+        k = horizon_payouts(h)
+        cash = float(his_row.cash) + k * inc_eff
+        cash_hi = hi0 + (k + 1) * inc_eff
+        offset = 0 if k == 0 else (int(reads[k - 1]) - int(tick) if k - 1 < len(reads) else k * 360)
+        cands: list[_Cand] = []
+        base: dict[str, str] = {}
+        try:
+            dist, dinfo = S.rush_distribution(obs, state, gd, him=him, cash=cash, cash_hi=cash_hi, income=inc,
+                                              boost_ready=boost_ready, our_lives=our_lives, max_rushes=10 ** 6)
+        except Exception as e:  # noqa: BLE001 - no plausible rows this horizon (noted)
+            notes.append(f"{h}: rush_distribution: {type(e).__name__}: {e}")
+            dist, dinfo = [], {}
+        for plan, _p in dist:
+            fam = _plan_family(plan, gd)
+            cands.append(_Cand(plan, "plausible", fam, h, offset))
+            base.setdefault(fam, plan.key)
+        if rnd in S.PRO_RUSH_ROUNDS:
+            try:
+                for plan in S.template_rushes(obs, state, gd, him=him, cash_hi=cash_hi, income=inc,
+                                              boost_ready=boost_ready, round=rnd):
+                    cands.append(_Cand(plan, "template", _plan_family(plan, gd), h, offset))
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"{h}: template_rushes: {type(e).__name__}: {e}")
+        try:
+            specs = enumerate_rushes(state, him, gd, FundingTiers(L0=cash_hi, L1=cash_hi + float(his_row.sellable_eco)),
+                                     his_boost_ready=False)
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"{h}: enumerate_rushes: {type(e).__name__}: {e}")
+            specs = []
+        best: dict[tuple[str, str], Any] = {}
+        for s in specs:
+            if s.bait or abs(float(s.fraction) - _KEEP_DUMP_FRACTION) > 1e-9:
+                continue
+            fam = str(ds_family(str(s.bloon)))
+            kk = (fam, s.funding_tier)
+            cur = best.get(kk)
+            score = (int(s.rbe), s.boost != "none", -float(s.cost), s.key)
+            if cur is None or score > cur[0]:
+                best[kk] = (score, s)
+        for (fam, tier), (_sc, s) in sorted(best.items()):
+            cands.append(_Cand(s.plan, f"dump:{tier}", fam, h, offset))
+        # one row per plan (the first source wins: plausible, template, dump)
+        seen: dict[str, _Cand] = {}
+        for c in cands:
+            seen.setdefault(c.plan.key, c)
+        cands = list(seen.values())
+        key, cell = S.send_cell(rnd, inc, cash, our_lives)
+        probs = S.family_probs(rnd, inc, cash, our_lives)
+        F = size_cdf(cell)
+        fams: dict[str, list[_Cand]] = {}
+        for c in cands:
+            c.moab = _is_moab(c.plan)
+            fams.setdefault(c.family, []).append(c)
+        for fam, rows in fams.items():
+            pf = float(probs.get(fam, 0.0))
+            mass = partition(rows, pf, F, inc, base.get(fam))
+            for c in rows:
+                c.p = mass.get(c.plan.key, 0.0)
+                c.p_family = pf
+        by_h[h] = cands
+        info[h] = {"cell": key, "probs": {f: round(v, 4) for f, v in sorted(probs.items())},
+                   "offset": int(offset), "cash": round(cash, 1), "cash_hi": round(cash_hi, 1),
+                   "candidates": len(cands), "p_rows": 0.0, "p_drop": 0.0, "p_none": 1.0}
+    # the selection: per horizon its most probable MOAB-class row first, then by p
+    kept: list[_Cand] = []
+    first = []
+    for h in horizons:
+        m = sorted((c for c in by_h.get(h, ()) if c.moab), key=lambda c: (-c.p, -int(c.plan.rbe), c.plan.key))
+        if m:
+            first.append(m[0])
+    rest = sorted((c for h in horizons for c in by_h.get(h, ()) if not any(c is f for f in first)),
+                  key=lambda c: (-c.p, -int(c.plan.rbe), horizons.index(c.horizon), c.plan.key))
+    for c in first + rest:
+        if len(kept) >= max(1, int(max_threats)):
+            break
+        if c.p <= 0.0 and not c.moab:
+            continue
+        kept.append(c)
+    kept_ids = {id(c) for c in kept}
+    for h in horizons:
+        rows = by_h.get(h, ())
+        p_rows = sum(c.p for c in rows if id(c) in kept_ids)
+        p_drop = sum(c.p for c in rows if id(c) not in kept_ids)
+        info[h]["p_rows"] = round(p_rows, 6)
+        info[h]["p_drop"] = round(p_drop, 6)
+        info[h]["p_none"] = round(max(0.0, 1.0 - p_rows - p_drop), 6)
+    order = {h: i for i, h in enumerate(horizons)}
+    kept.sort(key=lambda c: (order[c.horizon], -c.p, c.plan.key))
+    return kept, info
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the lab's per-root context
+# ------------------------------------------------------------------------------------------------------------------
+
+@dataclass
+class _Threat:
+    key: str
+    plan: Any  # the RushPlan as forked (shifted to its horizon)
+    cand: _Cand
+    end_tick: int
+
+
+@dataclass
+class _Gen:
+    gen: int
+    state: Any
+    me: int
+    tick: int
+    rnd: int
+    lives0: int
+    need: int
+    threats: list[_Threat]
+    hinfo: dict[str, Any]
+    specs: dict[str, Any]
+    order: list[str]
+    forker: Any
+    policy: Any
+    policy_note: str
+    nat_end: int
+    H: int
+    eco_ours: Any
+    his_type: str | None
+    notes: list[str]
+    t_start: float
+    eco_types: frozenset[str] = frozenset()
+    hold: dict[str, Any] | None = None
+    dying: frozenset[str] = frozenset()
+    pending: set[str] = field(default_factory=set)
+    sigs: dict[tuple, str] = field(default_factory=dict)
+    forks: int = 0
+    t_hold: float | None = None
+    t_done: float | None = None
+    submitted: int = 0
+
+
+@dataclass
+class _Build:
+    """What a job's ``build`` decided (read by its ``on_result``)."""
+
+    tkeys: list[str] = field(default_factory=list)
+    natural: bool = False
+    inherited: list[str] = field(default_factory=list)
+    refused: str = ""
+    shared_with: str | None = None
+    notes: list[str] = field(default_factory=list)
+
+
+HIS_POLICY = ("not modelled: run_plan has one policy slot (ours); his rush and Bloon Boost are played, his own "
+              "reactions (Tower Boost, purchases) are not; they act on his field only")
+
+
+def _monotone(spec: Any, eco_types: frozenset[str], towers: Mapping[int, Any]) -> bool:
+    """No defence tower sold and no targeting / flight path change: an answer that can only add defence."""
+    for _o, a in spec.actions:
+        n = type(a).__name__
+        if n in ("SetTargeting", "TowerCommand"):
+            return False
+        if n == "SellTower":
+            t = towers.get(int(a.tower_id))
+            if t is None or str(t.type_name) not in eco_types:
+                return False
+    return True
+
+
+def _num(x: Any, default: float = math.inf) -> float:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the lab
+# ------------------------------------------------------------------------------------------------------------------
+
+class DefenceLab:
+    """The THREAT and ANSWER tables' lab (module docstring). ``belief_fn()``: the opponent Belief (its top type is
+    recorded; None: no belief); ``calibration``: a ``search.calibration.Calibration`` (default the packaged table);
+    ``self_policy``: our reaction policy answers each rush in the forks (as today's P1; False: a pure hold);
+    ``fork_mode``: ``"stamp"`` (default) or ``"applied"`` (module docstring)."""
+
+    def __init__(self, gd: Any, store: TableStore, scheduler: Any, *, belief_fn: Callable[[], Any] | None = None,
+                 calibration: Any = None, p_floor: float = P_FLOOR, horizons: Sequence[str] = HORIZONS,
+                 max_threats: int = MAX_THREATS, max_answers: int = MAX_ANSWERS, self_policy: bool = True,
+                 fork_mode: str = "stamp", inherit_eps: float = INHERIT_EPS, validate_answers: bool = True,
+                 calib_family: str = "evaluate", seed: int = 1) -> None:
+        if fork_mode not in ("stamp", "applied"):
+            raise ValueError(f"fork_mode {fork_mode!r}: 'stamp' or 'applied'")
+        if calib_family not in ("evaluate", "send_model"):
+            raise ValueError(f"calib_family {calib_family!r}: 'evaluate' or 'send_model'")
+        #: "evaluate": the survive cell read exactly as ``evaluate.death_prob`` reads it (``RushPlan.family``, a
+        #: tuple: the pooled rush row; an empty one: the band's natural cell); "send_model": the family's own cell
+        self.calib_family = calib_family
+        for h in horizons:
+            horizon_payouts(h)
+        self.gd = gd
+        self.store = store
+        self.scheduler = scheduler
+        self.belief_fn = belief_fn
+        if calibration is None:
+            from bloonsim.search.calibration import Calibration
+
+            calibration = Calibration.load()
+        self.calib = calibration
+        self.p_floor = float(p_floor)
+        self.horizons = tuple(horizons)
+        self.max_threats = max(1, int(max_threats))
+        self.max_answers = max(1, int(max_answers))
+        self.self_policy = bool(self_policy)
+        self.fork_mode = fork_mode
+        self.inherit_eps = float(inherit_eps)
+        self.validate_answers = bool(validate_answers)
+        self.seed = int(seed)
+        self._lock = threading.RLock()
+        self._gen_n = 0
+        self._g: _Gen | None = None
+        #: answer key -> its row dict (the rows as published; ranks updated in place, then republished)
+        self._answers: dict[str, dict[str, Any]] = {}
+        self._answer_gen: dict[str, int] = {}
+        self.history: list[dict[str, Any]] = []
+
+    # ---- refresh ----
+    def refresh(self, state: Any, me: int, tick: int, eco_rows: Sequence[Any] | None = None, *,
+                loadout: Sequence[str], his_loadout: Sequence[str] | None = None) -> dict[str, Any]:
+        """A new root: enumerate the THREAT rows (published at once, their fork fields kept from the previous root
+        for keys that persist) and the ANSWER specs, build the root forker and our self policy, submit the hold job
+        (the answers follow when it lands). Returns the refresh summary."""
+        from bloonsim.economy.eco_table import eco_rows as _eco_rows
+        from bloonsim.economy.sells import ECO_TOWERS
+        from bloonsim.fork.forker import make_forker, plan_at_offset
+        from bloonsim.lab import answers as A
+        from bloonsim.search.evaluate import horizon as _horizon
+
+        t0 = time.perf_counter()
+        me = int(me)
+        tick = int(tick)
+        gd = self.gd
+        notes: list[str] = []
+        if eco_rows is None:
+            eco_rows = _eco_rows(state, gd, me=me)
+        ours, his = eco_rows[0], eco_rows[1]
+        rnd = int(state.round.current or state.sides[me].round.round or 1)
+        lives0 = int(state.players[me].lives)
+        his_type = None
+        if self.belief_fn is not None:
+            try:
+                b = self.belief_fn()
+                his_type = None if b is None else str(b.top())
+            except Exception as e:  # noqa: BLE001 - no belief this root
+                notes.append(f"belief: {type(e).__name__}: {e}")
+        cands, hinfo = threat_candidates(state, me, gd, his, tick=tick, horizons=self.horizons,
+                                         max_threats=self.max_threats, our_lives=float(lives0), notes=notes)
+        H = int(_horizon(state, me, gd, tick))
+        threats: list[_Threat] = []
+        for c in cands:
+            plan = plan_at_offset(c.plan, tick, c.offset) if c.offset else c.plan
+            c.cal_family = getattr(plan, "family", None) if self.calib_family == "evaluate" else c.family
+            threats.append(_Threat(key=f"{c.plan.key}|{c.horizon}", plan=plan, cand=c, end_tick=H + int(c.offset)))
+        nat_end = max([H] + [t.end_tick for t in threats])
+        try:
+            specs = A.enumerate_answers(state, me, gd, loadout=tuple(loadout), round=rnd,
+                                        max_specs=self.max_answers, notes=notes)
+        except Exception as e:  # noqa: BLE001 - the hold alone
+            notes.append(f"enumerate_answers: {type(e).__name__}: {e}")
+            specs = [A.HOLD]
+        if not specs or specs[0].key != "hold":
+            specs = [A.HOLD] + [s for s in specs if s.key != "hold"]
+        if his_loadout is None:
+            try:
+                his_loadout = tuple(state.config.loadouts[1 - me].towers)
+            except (AttributeError, IndexError):
+                his_loadout = ()
+        ex = getattr(self.scheduler, "executor", None)
+        forker = make_forker(state, me, gd, sim_s=max(1, nat_end - tick) / 60.0, executor=ex,
+                             his_loadout=tuple(his_loadout), me=me)
+        policy, pnote = None, "self policy off"
+        if self.self_policy:
+            policy, pnote = self._our_policy(state, me, tick, rnd, loadout, his_loadout, notes)
+        with self._lock:
+            self._gen_n += 1
+            g = _Gen(gen=self._gen_n, state=state, me=me, tick=tick, rnd=rnd, lives0=lives0, need=lives_need(lives0),
+                     threats=threats, hinfo=hinfo, specs={s.key: s for s in specs}, order=[s.key for s in specs],
+                     forker=forker, policy=policy, policy_note=pnote, nat_end=int(nat_end), H=H, eco_ours=ours,
+                     his_type=his_type, notes=notes, t_start=t0,
+                     eco_types=frozenset(t for t in ECO_TOWERS if t in gd.towers))
+            old = self._g
+            self._g = g
+            keep = set(g.specs)
+            gone = [k for k in self._answers if k not in keep]
+            for k in gone:
+                self._answers.pop(k, None)
+                self._answer_gen.pop(k, None)
+            # the previous root's queued answers are dropped (this root's hold submits them again)
+            for k in set(gone) | (set(old.pending) if old is not None else set()):
+                try:
+                    self.scheduler.forget(_TABLE_ANSWER, k)
+                except Exception:  # noqa: BLE001 - a scheduler without forget
+                    pass
+            tkeys = {t.key for t in threats}
+            rows = [self._threat_row(g, t) for t in threats]
+
+            def mut(d: Any) -> None:
+                prev = {r["key"]: r for r in d.base.rows(_TABLE_THREAT)}
+                d.retain(_TABLE_THREAT, lambda r: r["key"] in tkeys)
+                d.retain(_TABLE_ANSWER, lambda r: r["key"] in keep)
+                for r in rows:
+                    if r["key"] in prev and (prev[r["key"]].get("confidence") or {}).get("forks", 0):
+                        continue  # the previous root's reading stays until this root's hold lands
+                    d.put(_TABLE_THREAT, r)
+                meta = dict(d.meta.get("defence") or {})
+                meta.update(self._meta(g))
+                d.meta["defence"] = meta
+
+            self.store.publish(mut, tick=tick)
+            g.pending = {"hold"}
+            self.scheduler.submit(self._job(g, "hold", PRIO_HOLD))
+        out = {"gen": g.gen, "tick": tick, "round": rnd, "threats": len(threats), "answers": len(specs),
+               "H": H, "nat_end": nat_end, "policy": pnote, "notes": list(notes),
+               "enumerate_s": round(time.perf_counter() - t0, 4), "horizons": hinfo}
+        return out
+
+    def _our_policy(self, state: Any, me: int, tick: int, rnd: int, loadout: Sequence[str],
+                    his_loadout: Sequence[str], notes: list[str]) -> tuple[Any, str]:
+        from bloonsim.search.candidates import SearchContext
+        from bloonsim.search.evaluate import our_policy
+
+        sd = state.sides[me]
+        pl = state.players[me]
+        try:
+            ctx = SearchContext(obs=SimpleNamespace(round=rnd, opponent=None, me=None, tick=tick), state=state,
+                                gd=self.gd, me=me, tick=tick, round=rnd, map_name=str(sd.map_name),
+                                side=str(sd.map_side), loadout=tuple(loadout), his_loadout=tuple(his_loadout),
+                                cash=float(pl.cash), free=float(pl.cash), income=float(pl.income), seed=self.seed)
+            pol, how = our_policy(ctx)
+            notes.extend(ctx.notes)
+            return pol, how
+        except Exception as e:  # noqa: BLE001 - no policy: a pure hold (noted)
+            notes.append(f"self policy: {type(e).__name__}: {e}")
+            return None, f"no policy ({type(e).__name__})"
+
+    def _meta(self, g: _Gen) -> dict[str, Any]:
+        return {"tick": g.tick, "round": g.rnd, "H": g.H, "nat_end": g.nat_end, "lives": g.lives0,
+                "need": g.need, "p_floor": self.p_floor, "horizons": list(self.horizons),
+                "per_horizon": {h: {k: v for k, v in d.items() if k in ("cell", "p_rows", "p_drop", "p_none",
+                                                                      "offset", "cash_hi")}
+                                for h, d in g.hinfo.items()},
+                "threats": len(g.threats), "answers": len(g.specs), "policy": g.policy_note,
+                "his_type": g.his_type, "his_policy": HIS_POLICY, "fork_mode": self.fork_mode,
+                "notes": list(g.notes)[:20]}
+
+    # ---- jobs ----
+    def _job(self, g: _Gen, key: str, prio: float) -> LabJob:
+        bx = _Build()
+        return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio),
+                      build=lambda: self._build(g, key, bx), on_result=lambda recs: self._on_result(g, key, bx, recs),
+                      base_tick=int(g.tick), kind="answer")
+
+    def _build(self, g: _Gen, key: str, bx: _Build) -> Any:
+        from bloonsim.lab import answers as A
+
+        spec = g.specs[key]
+        bx.tkeys, bx.inherited, bx.refused, bx.shared_with, bx.notes = [], [], "", None, []
+        fk = g.forker
+        ours = tuple((g.tick + int(o), a) for o, a in spec.actions)
+        applied = None
+        if spec.actions and (self.validate_answers or self.fork_mode == "applied"
+                             or any(getattr(a, "tower_id", None) == A.NEW_TOWER for _o, a in spec.actions)):
+            try:
+                applied = A.apply_answer(g.state, g.me, self.gd, spec)
+            except A.AnswerRefused as e:
+                bx.refused = str(e)[:200]
+                return (None, [])
+            except Exception as e:  # noqa: BLE001 - an answer the clone cannot play: refused
+                bx.refused = f"{type(e).__name__}: {e}"[:200]
+                return (None, [])
+            new = [int(t) for t, v in applied.sides[g.me].towers.items()
+                   if int(t) not in g.state.sides[g.me].towers and getattr(v, "kind", "tower") == "tower"]
+            if new:
+                nid = min(new)
+                ours = tuple((t, replace(a, tower_id=nid) if getattr(a, "tower_id", None) == A.NEW_TOWER else a)
+                             for t, a in ours)
+            abil = tuple(sorted((int(a.tower_id), int(a.slot or 0)) for _o, a in spec.actions
+                                if type(a).__name__ == "UseAbility"))
+            sig = (A.board_signature(applied, g.me), spec.power, abil)
+            with self._lock:
+                lead = g.sigs.get(sig)
+                if lead is not None and lead != key:
+                    row = self._answers.get(lead)
+                    if row is not None and self._answer_gen.get(lead) == g.gen:
+                        bx.shared_with = lead
+                        return (None, [])
+                else:
+                    g.sigs.setdefault(sig, key)
+        hold = g.hold if key != "hold" else None
+        towers = g.state.sides[g.me].towers
+        mono = _monotone(spec, g.eco_types, towers)  # type: ignore[attr-defined]
+        for t in g.threats:
+            if hold is not None and mono and t.key not in g.dying and t.key in (hold.get("per_threat") or {}):
+                bx.inherited.append(t.key)
+                continue
+            bx.tkeys.append(t.key)
+        bx.natural = True
+        if self.fork_mode == "applied" and applied is not None:
+            from bloonsim.fork.forker import make_forker
+
+            fk = make_forker(applied, g.me, self.gd, sim_s=max(1, g.nat_end - int(applied.tick)) / 60.0,
+                             executor=getattr(self.scheduler, "executor", None), me=g.me)
+            ours = ()
+        by = {t.key: t for t in g.threats}
+        sk = f"def|g{g.gen}|{key}"
+        jobs = [fk.plan_job(ours, by[tk].plan, (), by[tk].end_tick, f"{sk}|{tk}", 0, me=g.me, policy=g.policy)
+                for tk in bx.tkeys]
+        jobs.append(fk.plan_job(ours, None, (), g.nat_end, f"{sk}|natural", 0, me=g.me))
+        return (fk, jobs)
+
+    # ---- results ----
+    def _read(self, g: _Gen, rec: Any) -> int | None:
+        if rec is None or getattr(rec, "verdict", "") == "error" or getattr(rec, "ours", None) is None:
+            return None
+        return max(0, int(g.lives0) - int(rec.ours.lives))
+
+    def _on_result(self, g: _Gen, key: str, bx: _Build, recs: Any) -> dict[str, Any] | None:
+        recs = list(recs) if isinstance(recs, (list, tuple)) else [recs]
+        with self._lock:
+            if self._answer_gen.get(key, 0) > g.gen:
+                return None  # a newer root's row is in already
+            spec = g.specs[key]
+            row = self._answer_row(g, key, spec, bx, recs)
+            g.forks += len(recs)
+            self._answers[key] = row
+            self._answer_gen[key] = g.gen
+            g.pending.discard(key)
+            changed = self._rerank()
+            threat_rows = []
+            if g is self._g:
+                if key == "hold":
+                    g.hold = row
+                    g.t_hold = time.perf_counter()
+                    g.dying = frozenset(tk for tk, v in (row.get("per_threat") or {}).items()
+                                        if _num(v.get("p_death"), 1.0) > self.inherit_eps)
+                threat_rows = [self._threat_row(g, t) for t in g.threats]
+            others = [dict(r) for k, r in self._answers.items() if k in changed and k != key]
+
+            def mut(d: Any) -> None:
+                for r in others:
+                    d.put(_TABLE_ANSWER, r)
+                for r in threat_rows:
+                    d.put(_TABLE_THREAT, r)
+
+            if others or threat_rows:
+                self.store.publish(mut, tick=int(g.tick))
+            if g is self._g and key == "hold":
+                self._submit_answers(g, row)
+            if g is self._g and not g.pending and g.t_done is None:
+                g.t_done = time.perf_counter()
+                self.history.append(self._summary(g))
+                del self.history[:-HISTORY_KEPT]
+            return row
+
+    def _submit_answers(self, g: _Gen, hold: Mapping[str, Any]) -> None:
+        urgent = not bool(hold.get("passes_p1"))
+        keys = [k for k in g.order if k != "hold"]
+        keys.sort(key=lambda k: (float(g.specs[k].cost) + float(g.specs[k].power_price), k))
+        lo, hi = PRIO_ANSWER_URGENT if urgent else PRIO_ANSWER
+        n = max(1, len(keys))
+        for i, k in enumerate(keys):
+            prio = hi - (hi - lo) * (i / n)
+            g.pending.add(k)
+            self.scheduler.submit(self._job(g, k, prio))
+            g.submitted += 1
+
+    def _answer_row(self, g: _Gen, key: str, spec: Any, bx: _Build, recs: list) -> dict[str, Any]:
+        from bloonsim.economy.eco_table import eco_delta
+
+        calib, rnd, need = self.calib, g.rnd, g.need
+        notes = list(bx.notes)
+        shared = None
+        if bx.shared_with is not None:
+            shared = self._answers.get(bx.shared_with)
+        per: dict[str, dict[str, Any]] = {}
+        nat: dict[str, Any] = {"p_death": 1.0, "lives": None, "lives_p50": None}
+        own = 0
+        cal_n: list[int] = []
+        by = {t.key: t for t in g.threats}
+        if bx.refused:
+            notes.append(f"refused: {bx.refused}")
+            for t in g.threats:
+                per[t.key] = {"p_death": 1.0, "lives_lost": None, "lives_p50": None, "inherited": False}
+        elif shared is not None:
+            notes.append(f"forks shared with {bx.shared_with} (same post-apply board)")
+            per = {k: dict(v) for k, v in (shared.get("per_threat") or {}).items()}
+            nat = {"p_death": shared.get("p_death_natural", 1.0),
+                   "lives": (shared.get("natural_lives_lost") or {}).get("fork"),
+                   "lives_p50": (shared.get("natural_lives_lost") or {}).get("p50")}
+        else:
+            for tk, rec in zip(bx.tkeys, recs):
+                fam = by[tk].cand.cal_family
+                f = self._read(g, rec)
+                own += 1
+                cal_n.append(_calib_n(calib, rnd, fam))
+                li = lives_interval(calib, rnd, fam, f)
+                per[tk] = {"p_death": p_death_of(calib, rnd, fam, f, need), "lives_lost": f,
+                           "lives_p50": li["p50"], "inherited": False}
+                if f is None:
+                    notes.append(f"fork failed vs {tk}: {getattr(rec, 'error', '') or getattr(rec, 'note', '')}"[:160])
+            hold = g.hold or {}
+            for tk in bx.inherited:
+                v = dict((hold.get("per_threat") or {}).get(tk) or {})
+                v["inherited"] = True
+                per[tk] = v
+            if bx.natural and len(recs) > len(bx.tkeys):
+                rec = recs[len(bx.tkeys)]
+                f = self._read(g, rec)
+                own += 1
+                cal_n.append(_calib_n(calib, rnd, "natural"))
+                li = lives_interval(calib, rnd, "natural", f)
+                nat = {"p_death": p_death_of(calib, rnd, "natural", f, need), "lives": f, "lives_p50": li["p50"]}
+        nat_li = lives_interval(calib, rnd, "natural", nat["lives"]) if nat["lives"] is not None else \
+            {"fork": None, "lo": None, "p50": None, "hi": None}
+        p_nat = float(nat["p_death"])
+        l_nat = _num(nat["lives_p50"], float(g.lives0))
+        by_h: dict[str, float] = {}
+        el_h: dict[str, float] = {}
+        for h in self.horizons:
+            hi = g.hinfo.get(h) or {}
+            rows = [(by[t.key].cand.p, per.get(t.key) or {}) for t in g.threats if t.cand.horizon == h]
+            pds = [_num(v.get("p_death"), 1.0) for _p, v in rows]
+            lvs = [_num(v.get("lives_p50"), float(g.lives0)) for _p, v in rows]
+            worst = max(pds + [p_nat])
+            worst_l = max(lvs + [l_nat])
+            p_none = float(hi.get("p_none", 1.0))
+            p_drop = float(hi.get("p_drop", 0.0))
+            by_h[h] = min(1.0, sum(p * d for (p, _v), d in zip(rows, pds)) + p_none * p_nat + p_drop * worst)
+            el_h[h] = sum(p * l for (p, _v), l in zip(rows, lvs)) + p_none * l_nat + p_drop * worst_l
+        hstar = max(self.horizons, key=lambda h: (by_h[h], -self.horizons.index(h)))
+        pde = float(by_h[hstar])
+        priced = float(spec.cost) + float(spec.power_price)
+        try:
+            ed = float(eco_delta(g.eco_ours, spend=priced, sells=[int(t) for t, _v in spec.sells]))
+        except Exception as e:  # noqa: BLE001 - a sale the ECO row does not know
+            ed = None
+            notes.append(f"eco_delta: {type(e).__name__}: {e}")
+        n_inh = len(bx.inherited)
+        forks = own + n_inh
+        if shared is not None:
+            forks = int((shared.get("confidence") or {}).get("forks", 0) or 0)
+        mono = _monotone(spec, g.eco_types, g.state.sides[g.me].towers)  # type: ignore[attr-defined]
+        if spec.power:
+            notes.append(f"power {spec.power} priced ${float(spec.power_price):,.0f} (never free)")
+        if spec.note:
+            notes.append(spec.note)
+        return {
+            "schema": ANSWER_SCHEMA, "key": key, "base_tick": int(g.tick), "kind": "answer",
+            "spec": spec.to_dict(), "answer_kind": spec.kind, "cost": float(spec.cost),
+            "sells": [[int(t), float(v)] for t, v in spec.sells], "net_cash": float(spec.net_cash),
+            "power": spec.power, "power_price": float(spec.power_price), "priced_cost": priced, "eco_delta": ed,
+            "p_death_natural": p_nat, "natural_lives_lost": nat_li, "per_threat": per,
+            "p_death_by_horizon": {h: float(v) for h, v in by_h.items()}, "worst_horizon": hstar,
+            "p_death_expected": pde, "e_lives_lost": float(el_h[hstar]), "passes_p1": bool(pde <= self.p_floor),
+            "rank_survive_now": None, "rank_survive_rush": None, "rank_eco": None, "rank": None,
+            "boundary": abs(pde - self.p_floor), "refused": bool(bx.refused), "shared_with": bx.shared_with,
+            "monotone": bool(mono),
+            "confidence": {"forks": int(forks), "own_forks": int(own), "inherited": int(n_inh),
+                           "shared": bx.shared_with is not None, "threats": len(g.threats),
+                           "calib_n": int(min(cal_n)) if cal_n else 0},
+            "notes": notes[:12], "deps_signature": None,
+        }
+
+    def _rerank(self) -> set[str]:
+        """Recompute the three ranks (and ``rank``) of every answer row in place; the keys whose ranks changed."""
+        rows = list(self._answers.values())
+
+        def pos(key_fn: Callable[[dict], tuple]) -> dict[str, int]:
+            return {r["key"]: i + 1 for i, r in enumerate(sorted(rows, key=key_fn))}
+
+        now = pos(lambda r: (_num(r.get("p_death_natural"), 1.0), _num(r.get("priced_cost")), r["key"]))
+        rush = pos(lambda r: (_num(r.get("p_death_expected"), 1.0), _num(r.get("priced_cost")), r["key"]))
+        eco = pos(lambda r: (0 if r.get("passes_p1") else 1,
+                             -_num(r.get("eco_delta"), -math.inf) if r.get("passes_p1") else
+                             _num(r.get("p_death_expected"), 1.0),
+                             _num(r.get("priced_cost")), r["key"]))
+        changed: set[str] = set()
+        for r in rows:
+            k = r["key"]
+            new = (now[k], rush[k], eco[k], -float(rush[k]))
+            if (r.get("rank_survive_now"), r.get("rank_survive_rush"), r.get("rank_eco"), r.get("rank")) != new:
+                r["rank_survive_now"], r["rank_survive_rush"], r["rank_eco"], r["rank"] = new
+                changed.add(k)
+        return changed
+
+    def _threat_row(self, g: _Gen, t: _Threat) -> dict[str, Any]:
+        c = t.cand
+        hold = g.hold or (self._answers.get("hold") if self._answer_gen.get("hold") == g.gen else None)
+        hv = ((hold or {}).get("per_threat") or {}).get(t.key) if hold else None
+        pdh = None if hv is None else _num(hv.get("p_death"), 1.0)
+        lh = lives_interval(self.calib, g.rnd, c.cal_family, hv.get("lives_lost")) if hv else \
+            {"fork": None, "lo": None, "p50": None, "hi": None}
+        best_p, best_k, n_ans = None, None, 0
+        for k, r in self._answers.items():
+            if self._answer_gen.get(k) != g.gen:
+                continue
+            v = (r.get("per_threat") or {}).get(t.key)
+            if v is None:
+                continue
+            n_ans += 1
+            p = _num(v.get("p_death"), 1.0)
+            cand = (p, _num(r.get("priced_cost")), k)
+            if best_p is None or cand < (best_p, _num(self._answers[best_k].get("priced_cost")), best_k):
+                best_p, best_k = p, k
+        plan = c.plan
+        return {
+            "schema": THREAT_SCHEMA, "key": t.key, "base_tick": int(g.tick), "kind": "threat",
+            "plan": {"key": str(plan.key), "family": c.family, "size": len(plan.sends), "rbe": int(plan.rbe),
+                     "boost": str(plan.boost), "cost": float(plan.cost),
+                     "composition": [[str(k), int(n)] for k, n in plan.composition],
+                     "first_send_tick": int(t.plan.purchase_ticks[0]) if t.plan.purchase_ticks else None,
+                     "source": c.source},
+            "family": c.family, "moab": bool(c.moab), "p": float(c.p), "p_family": float(c.p_family),
+            "horizon": c.horizon, "end_tick": int(t.end_tick), "p_death_hold": pdh, "lives_lost_hold": lh,
+            "p_death_best": best_p, "best_answer_key": best_k, "his_type": g.his_type, "his_policy": HIS_POLICY,
+            "confidence": {"forks": 0 if hv is None else 1, "failed": bool(hv is not None and
+                                                                           hv.get("lives_lost") is None),
+                           "calib_n": _calib_n(self.calib, g.rnd, c.cal_family), "answers": n_ans},
+            "calib_cell": _cell_name(g.rnd, c.cal_family),
+            "boundary": None if pdh is None else abs(float(c.p) * pdh - self.p_floor),
+            "rank": None if pdh is None else float(c.p) * pdh,
+        }
+
+    # ---- running ----
+    def run_until_idle(self, *, timeout_s: float = 600.0, sleep_s: float = 0.002) -> dict[str, Any]:
+        """Step the scheduler until nothing is queued or running (tests and offline replays; the live loop runs the
+        scheduler's thread instead). Returns the latest root's summary."""
+        t0 = time.perf_counter()
+        sch = self.scheduler
+        while time.perf_counter() - t0 < float(timeout_s):
+            sch.run_once()
+            st = sch.stats()
+            if st["queued"] == 0 and st["running"] == 0:
+                break
+            if getattr(sch.executor, "workers", 0):
+                time.sleep(float(sleep_s))
+        with self._lock:
+            g = self._g
+            return {} if g is None else self._summary(g)
+
+    def _summary(self, g: _Gen) -> dict[str, Any]:
+        end = g.t_done if g.t_done is not None else time.perf_counter()
+        return {"gen": g.gen, "tick": g.tick, "round": g.rnd, "threats": len(g.threats), "answers": len(g.specs),
+                "answers_done": sum(1 for k in g.specs if self._answer_gen.get(k) == g.gen),
+                "forks": g.forks, "pending": len(g.pending),
+                "hold_s": None if g.t_hold is None else round(g.t_hold - g.t_start, 3),
+                "refresh_s": round(end - g.t_start, 3), "done": g.t_done is not None}
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {} if self._g is None else self._summary(self._g)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the core adapter's read (T7)
+# ------------------------------------------------------------------------------------------------------------------
+
+def _forks_of(r: Mapping[str, Any]) -> int:
+    c = r.get("confidence")
+    if isinstance(c, Mapping):
+        try:
+            return int(c.get("forks", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+    return int(c or 0)
+
+
+def rows_for_core(store: TableStore, *, min_confidence_forks: int = 1, max_staleness_ticks: int = 600,
+                  now_tick: int | None = None) -> tuple[tuple[Row, ...], tuple[Row, ...]]:
+    """(THREAT rows by rank, highest first; ANSWER rows by ``rank_survive_rush``, best first) of the latest snapshot
+    that rest on at least ``min_confidence_forks`` fork readings and whose ``base_tick`` is at most
+    ``max_staleness_ticks`` before ``now_tick`` (default: the snapshot's ``published_tick``, else the newest row's)."""
+    snap = store.latest()
+    rows_t = [r for r in snap.threat if r.get("kind") == "threat"]
+    rows_a = [r for r in snap.answer if r.get("kind") == "answer"]
+    if now_tick is None:
+        now_tick = snap.published_tick
+    if now_tick is None:
+        now_tick = max([int(r["base_tick"]) for r in rows_t + rows_a] or [0])
+
+    def ok(r: Mapping[str, Any]) -> bool:
+        return _forks_of(r) >= int(min_confidence_forks) and int(now_tick) - int(r["base_tick"]) <= int(
+            max_staleness_ticks)
+
+    th = sorted((r for r in rows_t if ok(r)), key=lambda r: (-_num(r.get("rank"), -math.inf), repr(r["key"])))
+    an = sorted((r for r in rows_a if ok(r)), key=lambda r: (_num(r.get("rank_survive_rush")), repr(r["key"])))
+    return tuple(th), tuple(an)
+
+
+__all__ = ["ANSWER_SCHEMA", "DefenceLab", "HIS_POLICY", "HORIZONS", "INHERIT_EPS", "MAX_ANSWERS", "MAX_THREATS",
+           "MEASURED", "PRIO_ANSWER", "PRIO_ANSWER_URGENT", "PRIO_HOLD", "P_FLOOR", "THREAT_SCHEMA",
+           "horizon_payouts", "lives_interval", "lives_need", "p_death_of", "partition", "rows_for_core",
+           "size_cdf", "threat_candidates"]
