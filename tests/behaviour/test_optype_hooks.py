@@ -143,7 +143,7 @@ def _beliefs(gd):
     """(round, measured belief, hidden-cash belief) at rounds 4, 8, 13, 18 of the park line vs meta
     (``test_bounds.snapshots``): the measured one shows their true cash at the belief's tick (memory visibility,
     the design of record), the hidden one has no shown cash (the interval side)."""
-    from tests.decision import test_bounds as tb  # (a sibling module until this file left tests/decision)
+    from tests.opponent import test_bounds as tb  # (tests/decision/test_bounds.py until 2026-11-07)
 
     out = []
     for rnd, b, true_cash in tb.snapshots(gd, "park"):

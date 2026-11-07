@@ -114,7 +114,7 @@ def _planted(gd):
 
     if fast.extension_problem() is not None:
         pytest.skip("C++ extension not built")
-    from tests.decision import test_bounds as tb
+    from tests.opponent import test_bounds as tb
 
     rnd, b, _ = tb.snapshots(gd, "park")[1]
     assert rnd == 8
