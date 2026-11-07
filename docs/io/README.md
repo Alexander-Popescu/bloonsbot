@@ -15,8 +15,8 @@ Input reaches the game only through the in-process ring (`btv.inproc.InProcBacke
 event unless armed. [LIVE_CALIBRATION.md](LIVE_CALIBRATION.md) is the runbook of the live steps.
 
 **Archived:** the screen-*reading* path (frames -> Observation: `estimator`, `readers/{field,towers,hud,pursuit}`,
-`sends`, `workers`, the synthetic frames `synth`, `bench`, `evaluate`, `annotate` and the `python -m bloonsim.screen`
-CLI) is in [`archive/screen_perception/`](../../archive/screen_perception/), with its tests and this file's former
+`sends`, `workers`, the synthetic frames `synth`, `bench`, `evaluate`, `annotate` and the CLI's perception commands)
+is in [`archive/screen_perception/`](../../archive/screen_perception/), with its tests and this file's former
 sections on the estimator, bloon perception, send inference and the benchmarks (git history of this file at
 bbeff39a). [`archive/README.md`](../../archive/README.md) says what would revive it.
 
@@ -33,6 +33,7 @@ bbeff39a). [`archive/README.md`](../../archive/README.md) says what would revive
 | `art.py` | Access to `assets_local/`: map side art and props layers, tower and bloon sprites, BMFont glyphs. |
 | `imaging.py`, `templates.py` | PNG load / save, crop / resize / gray; masked normalised cross-correlation through FFT, local refinement, peaks with non-maximum suppression (calibration, `btv.screenstate`). |
 | `readers/text.py` | OCR with the game's own BMFont glyphs (`oetztype_*`), `parse_int` / `parse_signed`; used by the lobby picker (`btv.picker`) and `btv.screenstate`. |
+| `__main__.py` | CLI: `calibrate` (offline: frame -> calibration JSON), `doctor`, `capture` (these touch the system and are never run by tests). |
 | `tools/record_frames.py` | Read-only timestamped recording of the game window to disk. |
 
 ## Coordinate frames
@@ -58,19 +59,14 @@ A calibration file is `Calibration.to_json()`: `geometry` (`FrameGeometry`: `k`,
 `window` = `WindowInfo` with its backing scale), `layout` (the whole `HudLayout`), `map_name`, `my_map_side`,
 `field_scores`, `anchor_pos`, `anchor_scores`. It is built from one in-match frame:
 
-```python
-from bloonsim.screen.calibrate import calibrate
-from bloonsim.screen.geometry import WindowInfo
-from bloonsim.screen.imaging import load_png
-from bloonsim.screen.layout import tablet_layout
-
-frame = load_png("screen_calibration/lobby/in_match.png")
-h, w = frame.shape[:2]
-cal = calibrate(frame, "mondrian", tablet_layout(), my_map_side="left", window=WindowInfo(0.0, 0.0, w / 2, h / 2, 2.0))
-cal.save("screen_calibration/calib_tablet.json")
+```
+python -m bloonsim.screen calibrate --frame screen_calibration/lobby/in_match.png --map mondrian --layout tablet \
+    --side left --backing-scale 2 --out screen_calibration/calib_tablet.json
 ```
 
-(The former `python -m bloonsim.screen calibrate` CLI did this; it is archived with the perception path.)
+`python -m bloonsim.screen` keeps `calibrate`, `doctor` (permissions, the game window) and `capture` (one screenshot
+of the game window); its `annotate`, `read`, `dryrun`, `live` and `bench` commands and `calibrate --overlay` needed
+the archived perception modules and are archived with them.
 
 `live.run --calib` loads it (`load_calibration`; `synthetic` = `sim_ui_geometry` + `sim_ui_layout`). `{map}` /
 `{side}` in the spec are filled from the match; a missing per-map file falls back to `calib_tablet.json` beside it,

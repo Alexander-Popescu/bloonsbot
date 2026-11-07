@@ -1,6 +1,6 @@
 """Screen layer, pure parts: coordinate frames, layouts, template matching, text parsing, backend helpers.
 No pygame, no game data (except where a fixture says so), never the real screen or input. The estimator / reader /
-CLI tests are archived in archive/screen_perception/tests/screen/test_screen_units.py."""
+``parse_action`` tests are archived in archive/screen_perception/tests/screen/test_screen_units.py."""
 
 from __future__ import annotations
 
@@ -113,6 +113,7 @@ def test_quartz_backend_refuses_unless_armed():
 def test_game_window_is_matched_by_owner_or_pid_never_by_title():
     """2026-10-26: a terminal window titled after this project must never be the "game window" (cherry-picked from
     btv-window-guard)."""
+    from bloonsim.screen.__main__ import doctor_window_lines
     from bloonsim.screen.backends import is_game_window, pick_window
 
     wins = [{"id": 1, "owner": "iTerm2", "title": "Bloons TD Battles plan", "layer": 0, "pid": 10,
@@ -124,7 +125,12 @@ def test_game_window_is_matched_by_owner_or_pid_never_by_title():
     assert pick_window(wins, pid=20)["id"] == 2 and pick_window(wins, pid=10)["id"] == 1
     assert pick_window(wins, pid=99) is None and pick_window(wins, pid=30) is None  # layer 25 never
     assert is_game_window(wins[1]) and not is_game_window(wins[0]) and not is_game_window(None)
-    # (the doctor's window lines, ``python -m bloonsim.screen doctor``, are archived in archive/screen_perception/)
+    # doctor: only the game window by default; --all-windows never prints a non-game window's title
+    assert doctor_window_lines(wins) == []
+    assert doctor_window_lines(wins[:1])[0].startswith("    (no game window on screen")
+    lines = doctor_window_lines(wins, all_windows=True)
+    assert lines[0] == "    other 'iTerm2' 1728x1084" and "plan" not in "".join(lines)
+    assert lines[1].startswith("    game  'BTDB-Steam' 1089x770") and lines[2] == "    other 'Control Center' 40x33"
 
 
 def test_backend_pure_helpers():

@@ -10,9 +10,10 @@ Modules (docs/io/README.md):
 * ``live``       -- the stamped-observation loop pieces (freshness log, async executor wiring).
 * ``backends``   -- macOS capture / input via CoreGraphics (ctypes); never used by the tests.
 * ``art`` / ``imaging`` / ``templates`` -- extracted art, image helpers, normalised cross-correlation.
+* ``__main__``   -- ``python -m bloonsim.screen`` (calibrate, doctor, capture).
 
 The game state comes from the memory feed (``bloonsim.live``); the old screen-perception path (estimator, field /
-tower / HUD readers, synthetic frames, bench, ``python -m bloonsim.screen``) is archived in
+tower / HUD readers, synthetic frames, bench, the annotate / read / dryrun / live / bench commands) is archived in
 ``archive/screen_perception/``.
 
 Importing this package never imports pygame and never touches the screen.
