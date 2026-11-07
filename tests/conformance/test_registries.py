@@ -280,7 +280,6 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/huma
                       "ui/botgame.py",
                       # analysis only reports query latency; results never depend on the clock
                       "analysis/_core.py", "analysis/coverage.py", "analysis/weakness.py", "analysis/eco.py",
-                      "analysis/selective_pop.py",
                       # the pro yardstick only reports build / score wall time (propos.wall_s); positions, scores
                       # and fidelity never read the clock
                       "trace/propos.py",

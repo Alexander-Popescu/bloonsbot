@@ -1,10 +1,11 @@
-"""Weakness search (``analysis.weakness``) and selective popping (``analysis.selective_pop``)."""
+"""Weakness search (``analysis.weakness``). The selective-popping test (``analysis.selective_pop``) is archived:
+archive/orphans/tests/analysis/test_analysis_selective_pop.py."""
 
 from __future__ import annotations
 
 import pytest
 
-from bloonsim.analysis import ForkJob, find_weakness, run_fork, should_avoid_popping
+from bloonsim.analysis import ForkJob, find_weakness, run_fork
 from bloonsim.analysis.coverage import rush_job
 
 pytestmark = pytest.mark.needs_game_data
@@ -34,18 +35,3 @@ def test_weakness_reports_max_damage_when_nothing_kills(gd, scenario):
     ms.players[1].lives = 10_000  # far too many lives to kill in 10 s
     rep = find_weakness(ms, 0, horizon_s=5.0, sim_s=20.0, gd=gd, workers=0)
     assert not rep.lethal and rep.best is rep.max_damage and rep.best.lives_lost > 0
-
-
-def test_selective_pop_immune_reds_leak_more(gd, scenario, wizard_22):
-    ms = scenario(towers0=(wizard_22,))
-    from bloonsim.analysis import Rush
-
-    # horizon 32 s (was 20): BaseSpeed x9/14 at load (CBloonFactory::Create 0x100082bb3) -- reds reach the exit later
-    rep = should_avoid_popping(ms, 0, "Red", gd, horizon_s=32.0, mode="immune",
-                               rush=Rush.homogeneous("RedGroup1", 3), workers=0)
-    assert rep.excluded.our_lives_lost > rep.normal.our_lives_lost
-    assert rep.avoid is False and rep.normal.score > rep.excluded.score
-    # targeting-only exclusion is a different (weaker) experiment; the caller's state never carries the hook
-    rep2 = should_avoid_popping(ms, 0, "Red", gd, horizon_s=20.0, mode="target", workers=0)
-    assert rep2.normal.result.lives_end[0] >= rep2.excluded.result.lives_end[0]
-    assert all(not s.target_exclude_types and not s.damage_exclude_types for s in ms.sides)

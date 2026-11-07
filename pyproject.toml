@@ -32,6 +32,8 @@ include = ["bloonsim*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# archive/: unused features kept with their tests, never collected (archive/README.md)
+norecursedirs = ["*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "archive"]
 markers = [
     "needs_game_data: requires the decrypted game_data/ (skipped when absent)",
     "conformance: checks a number from research/ against the simulator",

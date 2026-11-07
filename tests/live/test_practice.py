@@ -62,8 +62,11 @@ def test_picker_table_matches_the_real_shots():
     assert page["MonkeyVillage"] == (2, 1, 1) and page["HeliPilot"] == (2, 2, 1) and page["MonkeySub"] == (2, 3, 1)
     assert page["Bloonchipper"] == (3, 3, 0)  # the last page moved one column only
     assert PR.picker_page_start(3) == 7 and PR.picker_page_start(9) == 7
-    from bloonsim.live.lobby import TOWERS
-
+    # the lobby's tower list (``bloonsim.live.lobby.TOWERS`` at bbeff39a, archived: archive/orphans/bloonsim/live/lobby.py)
+    TOWERS = ("BananaFarm", "Bloonchipper", "BombTower", "BoomerangThrower", "CobraMonkey", "DartMonkey", "DartlingGun",
+              "GlueGunner", "HeliPilot", "IceTower", "MonkeyAce", "MonkeyApprentice", "MonkeyBuccaneer",
+              "MonkeyEngineer", "MonkeySub", "MonkeyVillage", "MortarTower", "NinjaMonkey", "SniperMonkey",
+              "SpikeFactory", "SuperMonkey", "TackTower")
     assert len(P) == 21 and set(P) <= set(TOWERS) and set(TOWERS) - set(P) == {"CobraMonkey"}
 
 

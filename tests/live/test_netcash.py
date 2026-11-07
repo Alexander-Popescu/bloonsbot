@@ -9,8 +9,7 @@ record's, else the mirror's values in the frame of the detected net tick.
 * A headless match exported with ``sim_export`` (both slots), with ``nettick`` records planted on the engine's own
   net-tick deliveries: at every decision tick the live Observation's ``opponent.cash`` / ``.income`` equal the harness
   Observation's (``build_observation`` with ``VisibilityConfig.memory()``), both observers, and ``OpponentBelief`` fed
-  from the live feed gives the harness belief's cash / income intervals (with and without a view latency); the gate
-  compares the two fields there (0 builder, 0 sim, not documented for the observer whose opponent is a mirror).
+  from the live feed gives the harness belief's cash / income intervals (with and without a view latency).
 * v1-v5 (no records): the synced value is the mirror's in the frame of the detected net tick, not its later payouts.
 """
 
@@ -212,28 +211,8 @@ def test_belief_interval_from_the_live_feed_equals_the_harness(gd, run, export, 
     assert widened > 0  # the measured cash aged across payouts on some ticks (the case the double count hit)
 
 
-def test_gate_compares_the_opponent_cash_exactly(export):
-    """``live.gate`` on the export: the observer whose opponent is a mirror with records (player 0) has
-    ``opponent.cash`` / ``.income`` compared, 0 builder and 0 sim; the other observer (their view of our local slot,
-    not in memory) stays documented; 0 builder overall."""
-    from bloonsim.live.gate import run_gate
-
-    seen = {"p0": 0}
-
-    def on_tick(_t, imp, _ms):
-        seen["p0"] += bool(imp.net_exact(1))
-
-    rep = run_gate(export, every=EVERY, on_tick=on_tick)
-    assert rep.round_end_flag and rep.first_sim_divergence is None, rep.format()
-    assert rep.builder_mismatches == 0, rep.format()
-    assert rep.net_records[0] == 0 and rep.net_records[1] >= 14  # slot 0 is local: its records are not a mirror's
-    for name in ("opponent.cash", "opponent.income"):
-        st = rep.fields.get(name)
-        if st is None:
-            continue
-        assert (st.builder, st.sim) == (0, 0), (name, st)
-        assert st.documented <= rep.observations // 2  # observer 1 only
-    assert seen["p0"] > 1500
+# the gate's exact comparison of the opponent cash on the export is archived with live.gate:
+# archive/orphans/tests/live/test_netcash.py
 
 
 # ------------------------------------------------------------------------------------------------------------------

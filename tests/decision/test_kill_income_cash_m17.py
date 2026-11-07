@@ -9,16 +9,12 @@ The session is git-ignored: the real-position test skips when it is absent."""
 
 from __future__ import annotations
 
-import importlib.util
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from tests.conftest import game_data_path
 
-ROOT = Path(__file__).resolve().parents[2]
 SESSION = game_data_path("live_sessions") / "e10_match17_ceramic"
 TRACE = SESSION / "traces" / "validation" / "btdb_20261105_180624_cards_Arena_m1.btrace"
 TICK = 7565
@@ -29,23 +25,13 @@ pytestmark = pytest.mark.skipif(not (TRACE.is_file() and (SESSION / "dec.jsonl.g
                                 reason="e10_match17_ceramic session absent (git-ignored)")
 
 
-def _tool():
-    if "kill_truth" in sys.modules:
-        return sys.modules["kill_truth"]
-    spec = importlib.util.spec_from_file_location("kill_truth", ROOT / "tools" / "kill_truth.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["kill_truth"] = mod  # dataclasses resolve their annotations through sys.modules
-    spec.loader.exec_module(mod)
-    return mod
-
-
 @pytest.fixture(scope="module")
 def m17():
     from bloonsim.decision.declog import read_log, typed
     from bloonsim.decision.killfinder import KillFinder
     from bloonsim.trace.position import positions_at
+    from tests.decision import _kill_plans as kt
 
-    kt = _tool()
     ks, pd = kt.best_plan_at(typed(read_log(SESSION / "dec.jsonl.gz")), TICK)
     assert ks["best"] == PLAN and abs(float(ks["opp_cash"]) - MEASURED) < 0.1
     pos = positions_at(TRACE, [int(pd["tick0"])])[int(pd["tick0"])]
