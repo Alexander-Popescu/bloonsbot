@@ -360,8 +360,17 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
 - **2026-11-07 Wave B4 merged.** `bloonsim/opponent/instant.py` (the instant ReactionPolicy, out of
   `decision/reactions.py`), `bloonsim/maps_ai/placement.py` (placement candidates, spot planner, pro / farm / bad
   spots), `bloonsim/loadout/` (loadouts, lines + plans/, bot_base, targeting), `bloonsim/live/declog.py`. Gate
-  `compare base_bbeff39a waveB_all`: 0 differences. B5a (behaviour/ package) and B5b (opponent legacy modules,
-  reactions shim removal) in progress.
+  `compare base_bbeff39a waveB_all`: 0 differences.
+- **2026-11-07 Wave B5a merged:** `bloonsim/behaviour/` (spec, config, nets, optype, optype_hooks, forkprior,
+  options + behaviours/); `plan_timing.json` to `search/`. Every module proved live-reachable; nothing archived.
+  B5b (bounds, belief, sendinfer, humanreact, counters, noise, features, profiles, positions, prolines, search.py,
+  reactions shim) in progress after one stalled attempt was stopped and restarted with per-module commits.
+- **2026-11-07 Job 2 started in parallel.** T1 merged: `economy/eco_table.py` (EcoRow, eco_row/eco_rows,
+  eco_delta; closed form within 1.4 % of hold forks at +1/+2/+3 on 8 boards x 2 sides; gaps documented: fork
+  read_side counts expired bananas without the multiplier, CLEAR_S, SHOT_LAG_TICKS). T2 merged:
+  `rush/enumerate.py` (RushSpec, FundingTiers, enumerate_rushes; 36 / 400 / 400 rows at r5 / r13 / r25; on the
+  recorded "game" match at r13 it contains the 32 x regrow-Yellow $4,320 dump; MOAB-class from the first legal
+  round). T3 (lab/answers.py) and T4 (lab/store.py, lab/scheduler.py, two-lane pool) in progress.
 
 ## 4. Rules of work for this plan
 
