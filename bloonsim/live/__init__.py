@@ -12,7 +12,8 @@ finders fork from the same state. Nothing under ``bloonsim/decision/`` reads mem
 * :mod:`bloonsim.live.memobs`: ``build_observation_from_snapshot``;
 * :mod:`bloonsim.live.feed`: ``MemoryFeed`` (growing recorder file) and ``ReplayFeed`` (a recorded trace in real
   time), with the screen loop's interface (``step()``, ``FreshnessLog``, ``slot_kwargs()``);
-* (the equality gate against the spectator replay, ``live.gate``, is archived: archive/orphans/bloonsim/live/gate.py);
+* :mod:`bloonsim.live.gate`: the equality gate against the spectator replay of recorded traces, and the
+  fork-from-live digest check;
 * :mod:`bloonsim.live.loop`: the real-time decision loop (``LiveLoop``: feed -> Observation -> the decision player
   under wall-clock deadlines -> actuator; rush pre-emption; latency log), on the live feed or a replay in real time
   or as fast as possible.
