@@ -275,11 +275,12 @@ def _is_bank_level(gd: Any, typ: str, p1: int, p2: int) -> bool:
 
 def enumerate_economy_moves(state: Any, me: int, gd: Any, eco_row: Any = None, *, loadout: Sequence[str],
                             round: int | None = None, enact_ticks: int | None = None,  # noqa: A002
-                            notes: list[str] | None = None) -> list[EconomyMove]:
+                            notes: list[str] | None = None, bad_spots: Sequence[Any] = ()) -> list[EconomyMove]:
     """Every economy move of ``me`` on ``state`` (module docstring), in generation order (placement, tiers, bank
     chains, withdrawals, the eco chain). ``eco_row``: our ``EcoRow`` (default computed); ``round``: the round the
     horizons read (default the state's); ``enact_ticks``: the purchases' offset (default the search's enact
-    latency, ``lab.answers.ENACT_TICKS``); ``notes`` receives a line per family that could not be read."""
+    latency, ``lab.answers.ENACT_TICKS``); ``notes`` receives a line per family that could not be read;
+    ``bad_spots``: (type, x, y) placements the game refused this match (the farm spot skips them, T9)."""
     from bloonsim.economy import ledger as L
     from bloonsim.economy.eco_table import eco_row as _eco_row
     from bloonsim.lab.answers import ENACT_TICKS, _spot_env, price_actions
@@ -301,7 +302,7 @@ def enumerate_economy_moves(state: Any, me: int, gd: Any, eco_row: Any = None, *
         try:
             from bloonsim.maps_ai.placement import can_place, farm_spot
 
-            env = _spot_env(state, me, gd, loadout)
+            env = _spot_env(state, me, gd, loadout, bad_spots)
             p = farm_spot(env, typ)
             notes.extend(env.notes)
             if p is not None and can_place(env, typ, p[0], p[1]):

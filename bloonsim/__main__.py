@@ -14,7 +14,7 @@ import argparse
 import sys
 
 DEFAULT_TOWERS = "DartMonkey,TackTower,BombTower"
-PLAYER_KINDS = ("idle", "scripted", "search")
+PLAYER_KINDS = ("idle", "scripted", "search", "tables")
 #: sim convention: one hour of game time, so a match that cannot end (e.g. missing phases) still terminates
 SAFETY_MAX_TICKS = 60 * 60 * 60
 #: the ``search`` player's decision budget here (in-process forks: a headless smoke run, not an evaluation)
@@ -22,7 +22,18 @@ SEARCH_FORKS = 24
 SEARCH_WALL_S = 0.5
 
 
-def _make_player(kind: str, gd=None, towers: str = DEFAULT_TOWERS):  # noqa: ANN001, ANN202
+def _make_player(kind: str, gd=None, towers: str = DEFAULT_TOWERS, *, workers: int = 0,  # noqa: ANN001, ANN202
+                 lab_budget_s: float = 1.0, record_tables: str | None = None):
+    if kind == "tables":  # [T9] the table core (decision_core.player.TablesPlayer): labs stepped inside each decision
+        from bloonsim.decision_core.player import TablesPlayer
+
+        sink = None
+        if record_tables:
+            from bloonsim.live.declog import JsonlWriter
+
+            sink = JsonlWriter(record_tables)
+        return TablesPlayer(gd, workers=int(workers), log_sink=sink, towers=tuple(t for t in towers.split(",") if t),
+                            lab_budget_s=float(lab_budget_s), background=False)
     if kind == "idle":
         from bloonsim.players.idle import IdlePlayer
 
@@ -56,6 +67,11 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--record", default=None)
     ap.add_argument("--replay", default=None)
     ap.add_argument("--game-data", default=None)
+    ap.add_argument("--workers", type=int, default=0,
+                    help="the tables player's lab pool (0 = in process; the labs run inside each decision either way)")
+    ap.add_argument("--lab-budget-s", type=float, default=1.0,
+                    help="the tables player's lab time per decision (s)")
+    ap.add_argument("--record-tables", default=None, help="the tables player's tables/1 decision log (.jsonl[.gz])")
     return ap
 
 
@@ -101,14 +117,32 @@ def main(argv: list[str] | None = None) -> int:
     cfg = MatchConfig(map_name=args.map, seed=args.seed, max_round=args.max_round, max_ticks=args.max_ticks,
                       loadouts=(Loadout(tuple(args.towers0.split(","))), Loadout(tuple(args.towers1.split(",")))),
                       unknowns=unknowns, data_fingerprint=gd.fingerprint)
-    slots = (PlayerSlot(_make_player(args.p0, gd, args.towers0), decision_period_ticks=args.decision_period),
-             PlayerSlot(_make_player(args.p1, gd, args.towers1), decision_period_ticks=args.decision_period))
-    match = run_headless_match(cfg, slots, gd, max_ticks=args.max_ticks,
-                               digest_every=60 if args.record else None)
+    tkw = {"workers": args.workers, "lab_budget_s": args.lab_budget_s}
+    slots = (PlayerSlot(_make_player(args.p0, gd, args.towers0, record_tables=args.record_tables, **tkw),
+                        decision_period_ticks=args.decision_period),
+             PlayerSlot(_make_player(args.p1, gd, args.towers1,
+                                     record_tables=None if args.p0 == "tables" else args.record_tables, **tkw),
+                        decision_period_ticks=args.decision_period))
+    import time
+
+    t0 = time.perf_counter()
+    try:
+        match = run_headless_match(cfg, slots, gd, max_ticks=args.max_ticks,
+                                   digest_every=60 if args.record else None)
+    finally:
+        for s in slots:  # the tables player's labs (pool, log)
+            close = getattr(s.player, "close", None)
+            if callable(close):
+                close()
+    wall = time.perf_counter() - t0
     if args.record:
         ReplayLog.from_match(match).save(Path(args.record))
         print(f"replay written to {args.record}")
     print(_summary(match))
+    for i, s in enumerate(slots):
+        rep = getattr(s.player, "report", None)
+        if getattr(s.player, "name", "") == "tables" and callable(rep):
+            print(f"tables p{i}: wall {wall:.1f} s; {rep()}")
     return 0
 
 

@@ -543,12 +543,14 @@ class DefenceLab:
     # ---- refresh ----
     def refresh(self, state: Any, me: int, tick: int, eco_rows: Sequence[Any] | None = None, *,
                 loadout: Sequence[str], his_loadout: Sequence[str] | None = None,
-                extra_answers: Sequence[Any] = ()) -> dict[str, Any]:
+                extra_answers: Sequence[Any] = (), bad_spots: Sequence[Any] = ()) -> dict[str, Any]:
         """A new root: enumerate the THREAT rows (published at once, their fork fields kept from the previous root
         for keys that persist) and the ANSWER specs, build the root forker and our self policy, submit the hold job
         (the answers follow when it lands). ``extra_answers``: further AnswerSpec rows forked like the enumerated
         ones (T7: the economy moves, ``economy.moves.EconomyMove.as_answer``, kind "economy"), appended after them
-        (a key already enumerated is skipped; not counted against ``max_answers``). Returns the refresh summary."""
+        (a key already enumerated is skipped; not counted against ``max_answers``); ``bad_spots``: (type, x, y)
+        placements the game refused this match (``enumerate_answers(bad_spots=)``, T9). Returns the refresh
+        summary."""
         from bloonsim.economy.eco_table import eco_rows as _eco_rows
         from bloonsim.economy.sells import ECO_TOWERS
         from bloonsim.fork.forker import make_forker, plan_at_offset
@@ -583,7 +585,7 @@ class DefenceLab:
         nat_end = max([H] + [t.end_tick for t in threats])
         try:
             specs = A.enumerate_answers(state, me, gd, loadout=tuple(loadout), round=rnd,
-                                        max_specs=self.max_answers, notes=notes)
+                                        max_specs=self.max_answers, notes=notes, bad_spots=tuple(bad_spots or ()))
         except Exception as e:  # noqa: BLE001 - the hold alone
             notes.append(f"enumerate_answers: {type(e).__name__}: {e}")
             specs = [A.HOLD]

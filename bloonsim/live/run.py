@@ -1052,6 +1052,17 @@ def _write_json(path: str | None, obj: Any) -> None:
         Path(path).write_text(json.dumps(obj, indent=1, default=str) + "\n", encoding="utf-8")
 
 
+#: the decision cores ``--core`` picks (``loop.make_search_player(core=)``): the search root (default) or the table
+#: core (T9)
+CORES = ("search", "tables")
+
+
+def core_workers(core: str, workers: Any) -> Any:
+    """The fork workers of a live session's player: the table core's lab pool takes every core (``"all"``, owner
+    answer Q4); the search core keeps ``--workers``."""
+    return "all" if core == "tables" else workers
+
+
 def _close_player(lp: Any) -> None:
     forks = getattr(lp, "forks", None)
     if forks is not None:
@@ -1268,10 +1279,11 @@ def _play(a: Any, reader: Any, imp: Any, slot: int, feed: Any, act: Any, enactor
 
             sink = SessionSink(FileSink(a.decision_log), a.session)
         ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
-        lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
-                                clock=feed.clock, overrides=ov, log_sink=sink,
+        core = getattr(a, "core", "search") or "search"
+        lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset,
+                                workers=core_workers(core, a.workers), clock=feed.clock, overrides=ov, log_sink=sink,
                                 match_id=Path(str(getattr(reader, "path", "live"))).name, think_mode=a.think_mode,
-                                spot_margin=SPOT_MARGIN_PX)
+                                spot_margin=SPOT_MARGIN_PX, core=core)
     until = (lambda: lp.finished and act.idle()) if probe else None
     rfeed = RunFeed(feed, stop_file=stop_file, idle_s=a.idle_s, actuator=act, until=until)
     loop = LiveLoop(rfeed, lp, enactor, feed.clock, realtime=True, log_path=a.latency_log, warm_up=not probe,
@@ -1852,9 +1864,10 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
 
         sink = SessionSink(FileSink(a.decision_log), a.session)
     ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
+    core = getattr(a, "core", "search") or "search"
     lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
                             clock=clock, overrides=ov, log_sink=sink, match_id=Path(a.trace).name,
-                            think_mode=a.think_mode, spot_margin=SPOT_MARGIN_PX)
+                            think_mode=a.think_mode, spot_margin=SPOT_MARGIN_PX, core=core)
     # the fork bases are plain matches (spectator / sandbox / local_slot cleared: state.fork_base). The replay keeps
     # the live enactor (MemoryEnactor over the dry-run ScreenActuator): its purpose is to plan every click of the
     # decided actions on the layout (plan errors = exit 4), which a FakeEnactor would not do
@@ -1940,8 +1953,11 @@ def _session_args(p: Any, *, probe: bool) -> None:
                                                                       "place -> target -> sell)")
         p.add_argument("--interval-s", type=float, default=2.0)
         p.set_defaults(workers=0, preset="default", think_mode=None, decision_log=None, allow_private=False,
-                       online=False)
+                       online=False, core="search")
     else:
+        p.add_argument("--core", choices=CORES, default="search",
+                       help="the decision core: 'search' (the root, default) or 'tables' (T9: the table core, its "
+                            "labs on every core in the background; --workers is the search core's)")
         p.add_argument("--workers", type=int, default=8)
         p.add_argument("--preset", default="default")
         p.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred")
@@ -2057,6 +2073,8 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     r.add_argument("--fast", action="store_true", help="the trace's tick clock, lockstep")
     r.add_argument("--speed", type=float, default=1.0)
     r.add_argument("--workers", type=int, default=0)
+    r.add_argument("--core", choices=CORES, default="search",
+                   help="the decision core: 'search' (default) or 'tables' (its labs on --workers, background)")
     r.add_argument("--preset", default="default")
     r.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred")
     r.add_argument("--decision-log", default=None)

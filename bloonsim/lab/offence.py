@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
@@ -379,11 +380,14 @@ class OffenceLab:
 
         me = int(me)
         tick = int(tick)
+        t0 = time.perf_counter()
         if getattr(self.scheduler, "tick_fn", None) is None and hasattr(self.scheduler, "set_tick"):
             self.scheduler.set_tick(tick)
         base = self._base(state, me, tick, eco_rows)
+        t_base = time.perf_counter()
         specs = enumerate_rushes(state, me, self.gd, base.funding.tiers, powers=powers,
                                  his_boost_ready=his_boost_ready, max_specs=self.max_rows, round=round)
+        t_enum = time.perf_counter()
         if only is not None:
             specs = [s for s in specs if only(s)]
         with self._lock:
@@ -410,7 +414,10 @@ class OffenceLab:
             dirty = row is not None and row.get("deps_signature") != freeze(deps)
             n_dirty += int(dirty)
             self.scheduler.submit(self._job(base, s, deps, self._priority(row, now, dirty, s)))
-        return {"specs": len(specs), "dirty": n_dirty, "dropped": len(gone), "base_tick": tick}
+        t_end = time.perf_counter()
+        return {"specs": len(specs), "dirty": n_dirty, "dropped": len(gone), "base_tick": tick,
+                "base_s": float(f"{t_base - t0:.4f}"), "enumerate_s": float(f"{t_enum - t_base:.4f}"),
+                "submit_s": float(f"{t_end - t_enum:.4f}")}
 
     def deps_signature(self, base: _Base, spec: Any) -> tuple:
         """(his board signature, our funding in send-price steps, the round, his belief support ids)."""

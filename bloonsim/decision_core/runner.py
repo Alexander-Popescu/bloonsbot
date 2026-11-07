@@ -12,15 +12,42 @@ starts the scheduler's thread instead, ``scheduler.start()``). :meth:`context` i
 with. :meth:`stats` gives the scheduler's counters, both labs' refresh summaries and the timings.
 
 Executors: ``executor`` (an ``InProcessExecutor`` by default; ``workers=N`` opens a ``fork.pool.ForkPool`` of N
-workers that :meth:`close` closes).
+workers that :meth:`close` closes; ``workers="all"``: ``os.cpu_count()``; ``reserve_core_workers``: the pool's
+reserve, default the pool's, 0 for the table player whose core forks nothing).
+
+**Incremental mode** (``incremental=True``, T9: the table player, live and headless). ``on_state`` never waits for
+the labs and does not restart them on every state: it publishes the ECO pair and enumerates the economy moves (every
+call), then re-bases a lab only when its inputs changed (:meth:`_due`):
+
+* the OffenceLab (``OffenceLab.refresh``: re-enumerates the specs, marks the rows whose deps changed dirty, the
+  rest keep their rows and are resubmitted at their stale priority) on a *major* change (the round, his board, his
+  lives, the belief's support), on a *minor* one (his cash in $50 steps, our L0 cash in $100 steps) once
+  ``min_rebase_ticks`` passed since its last base, and at least every ``rebase_ticks``;
+* the DefenceLab (``DefenceLab.refresh``: a new generation, its hold first; the previous generation's queued answers
+  are dropped) on a major change (the round, our board, our lives, his board), on a minor one (his cash in $250
+  steps, the affordable economy moves) only once the current generation has finished, and at least every
+  ``rebase_ticks``. A generation restarted every second never finishes its answers, which is why the minor changes
+  wait for the generation.
+
+The forks themselves run when the scheduler steps: its background thread (:meth:`start`, the live loop) or
+:meth:`step` (a time budget, the headless player) or :meth:`run_until_idle` (the offline tools, which use the full
+re-base of every state, ``incremental=False``, the default). :attr:`last` says which lab was re-based and why.
 """
 
 from __future__ import annotations
 
+import math
+import threading
 import time
 from typing import Any, Callable, Mapping, Sequence
 
 from bloonsim.decision_core.interface import CoreContext
+
+#: incremental mode: a lab is re-based at least this often (ticks since its base; below the core's 600-tick
+#: staleness so the hold row of a quiet board never ages out)
+REBASE_TICKS = 300
+#: incremental mode: a minor input change re-bases the OffenceLab at most this often
+MIN_REBASE_TICKS = 60
 
 
 class LabRunner:
@@ -33,7 +60,8 @@ class LabRunner:
                  belief_fn: Callable[..., Any] | None = None, loadout: Sequence[str] = (), p_floor: float = 0.02,
                  calibration: Any = None, offence_kw: Mapping[str, Any] | None = None,
                  defence_kw: Mapping[str, Any] | None = None, scheduler_kw: Mapping[str, Any] | None = None,
-                 economy: bool = True) -> None:
+                 economy: bool = True, incremental: bool = False, rebase_ticks: int = REBASE_TICKS,
+                 min_rebase_ticks: int = MIN_REBASE_TICKS, reserve_core_workers: int | None = None) -> None:
         from bloonsim.lab.defence import DefenceLab
         from bloonsim.lab.offence import OffenceLab
         from bloonsim.lab.scheduler import LabScheduler
@@ -45,7 +73,7 @@ class LabRunner:
             if workers:
                 from bloonsim.fork.pool import ForkPool
 
-                executor = self._own_pool = ForkPool(gd, workers)
+                executor = self._own_pool = ForkPool(gd, workers, reserve_core_workers=reserve_core_workers)
             else:
                 from bloonsim.fork.pool import InProcessExecutor
 
@@ -74,6 +102,25 @@ class LabRunner:
         self.me: int | None = None
         self.state: Any = None
         self._warmed = False
+        self.incremental = bool(incremental)
+        self.rebase_ticks = max(1, int(rebase_ticks))
+        self.min_rebase_ticks = max(0, int(min_rebase_ticks))
+        #: (type, x, y) placements the game refused this match (the player's ``_bad_spots``): the answers and the
+        #: farm spot skip them
+        self.bad_spots: tuple = ()
+        #: incremental mode: per lab (major signature, minor signature, base tick) of its last re-base
+        self._bases: dict[str, tuple[Any, Any, int]] = {}
+        self.rebases = {"offence": 0, "defence": 0}
+        self.states = 0
+        #: incremental mode: lab -> the re-base ``on_state`` queued (applied by the lab thread / :meth:`step`)
+        self._pending: dict[str, tuple] = {}
+        self._applying: set[str] = set()
+        self._pending_lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self.period_s = 0.01
+        self.errors = 0
+        self.last_error = ""
 
     def _offence_belief(self, state: Any, me: int, tick: int) -> Any:
         if self._belief is None:
@@ -82,6 +129,15 @@ class LabRunner:
 
             self._belief = Belief(tuple(load_types()))
         return self._belief
+
+    def warm(self, state: Any) -> None:
+        """Warm the own pool's workers on ``state`` once (a cold pool is slower, not wrong)."""
+        if self._own_pool is not None and not self._warmed:
+            try:
+                self._own_pool.warm(state)
+            except Exception:  # noqa: BLE001 - a cold pool is slower, not wrong
+                pass
+            self._warmed = True
 
     # ---- one state ----
     def on_state(self, state: Any, me: int, tick: int, belief: Any = None) -> Any:
@@ -95,12 +151,7 @@ class LabRunner:
             belief = self.belief_fn(state, me, tick)
         self._belief = belief
         self.tick, self.me, self.state = tick, me, state
-        if self._own_pool is not None and not self._warmed:
-            try:
-                self._own_pool.warm(state)
-            except Exception:  # noqa: BLE001 - a cold pool is slower, not wrong
-                pass
-            self._warmed = True
+        self.warm(state)
         if hasattr(self.scheduler, "set_tick"):
             self.scheduler.set_tick(tick)
         eco = tuple(eco_rows(state, self.gd, me=me))
@@ -113,22 +164,43 @@ class LabRunner:
 
             try:
                 moves = enumerate_economy_moves(state, me, self.gd, eco[0], loadout=self.loadout, round=rnd,
-                                                notes=notes)
+                                                notes=notes, bad_spots=self.bad_spots)
             except Exception as e:  # noqa: BLE001 - no economy moves this state (noted)
                 notes.append(f"economy moves: {type(e).__name__}: {e}")
         self.economy_moves, self.economy_notes = moves, notes
         t_moves = time.perf_counter()
+        self.states += 1
 
         def mut(d: Any) -> None:
             d.eco = eco
             d.meta["economy"] = {"tick": tick, "moves": [m.key for m in moves], "notes": notes[:10]}
 
         self.store.publish(mut, tick=tick)
-        off = self.offence.refresh(state, me, tick, eco, round=rnd)
-        t_off = time.perf_counter()
         cash = float(state.players[me].cash)
+        affordable = [m for m in moves if m.net_cash <= cash + 1e-6]
+        if self.incremental:
+            why_off = self._due("offence", *self._offence_sigs(state, me, rnd, eco, belief), tick)
+            why_def = self._due("defence", *self._defence_sigs(state, me, rnd, eco, affordable), tick,
+                                minor_waits=not self._defence_done())
+            with self._pending_lock:
+                if why_off:
+                    self._pending["offence"] = (why_off, state, me, tick, eco, rnd)
+                if why_def:
+                    self._pending["defence"] = (why_def, state, me, tick, eco, tuple(affordable), self.bad_spots)
+            t_end = time.perf_counter()
+            self.timings = dict(self.timings, eco_s=round(t_eco - t0, 4), moves_s=round(t_moves - t_eco, 4),
+                                on_state_s=round(t_end - t0, 4), queued_rebase=[x for x in (
+                                    why_off and f"offence:{why_off}", why_def and f"defence:{why_def}") if x])
+            self.last = dict(self.last, economy=len(moves))
+            if why_off or why_def:
+                self._t_state = t0
+            return self.store.latest()
+        off = self.offence.refresh(state, me, tick, eco, round=rnd)
+        self.rebases["offence"] += 1
+        t_off = time.perf_counter()
         dfn = self.defence.refresh(state, me, tick, eco, loadout=self.loadout,
-                                   extra_answers=[m.as_answer() for m in moves if m.net_cash <= cash + 1e-6])
+                                   extra_answers=[m.as_answer() for m in affordable], bad_spots=self.bad_spots)
+        self.rebases["defence"] += 1
         t_def = time.perf_counter()
         self.timings = {"eco_s": round(t_eco - t0, 4), "moves_s": round(t_moves - t_eco, 4),
                         "offence_submit_s": round(t_off - t_moves, 4), "defence_submit_s": round(t_def - t_off, 4),
@@ -137,6 +209,160 @@ class LabRunner:
                      "economy": len(moves)}
         self._t_state = t0
         return self.store.latest()
+
+    def pending(self) -> tuple[str, ...]:
+        """The labs with a re-base queued by ``on_state`` and not yet applied (incremental mode)."""
+        with self._pending_lock:
+            return tuple(sorted(set(self._pending) | self._applying))
+
+    def apply_pending(self) -> dict[str, Any]:
+        """Apply the queued re-bases (incremental mode; the lab thread or :meth:`step` calls it, never the
+        decision): ``OffenceLab.refresh`` / ``DefenceLab.refresh`` on the newest state each was queued with. Returns
+        what was applied with each lab's refresh summary (also in :attr:`last`)."""
+        with self._pending_lock:
+            todo, self._pending = self._pending, {}
+            self._applying = set(todo)
+        try:
+            return self._apply(todo)
+        finally:
+            with self._pending_lock:
+                self._applying = set()
+
+    def _apply(self, todo: Mapping[str, tuple]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        t0 = time.perf_counter()
+        if "offence" in todo:
+            why, state, me, tick, eco, rnd = todo["offence"]
+            off = dict(self.offence.refresh(state, me, tick, eco, round=rnd), rebased=why)
+            self.rebases["offence"] += 1
+            out["offence"] = off
+            self.last = dict(self.last, offence=off)
+        t_off = time.perf_counter()
+        if "defence" in todo:
+            why, state, me, tick, eco, affordable, bad = todo["defence"]
+            dfn = self.defence.refresh(state, me, tick, eco, loadout=self.loadout,
+                                       extra_answers=[m.as_answer() for m in affordable], bad_spots=bad)
+            self.rebases["defence"] += 1
+            out["defence"] = {k: v for k, v in dict(dfn, rebased=why).items() if k != "horizons"}
+            self.last = dict(self.last, defence=out["defence"])
+        if todo:  # a new dict (the decision thread copies it while this one runs)
+            self.timings = dict(self.timings, offence_rebase_s=round(t_off - t0, 4),
+                                defence_rebase_s=round(time.perf_counter() - t_off, 4))
+        return out
+
+    # ---- incremental mode: when a lab is re-based ----
+    def _due(self, lab: str, major: Any, minor: Any, tick: int, *, minor_waits: bool = False) -> str:
+        """Why ``lab`` is re-based on this state ("" = it is not): ``first``, ``major`` (its major signature
+        changed), ``minor`` (the minor one changed, ``min_rebase_ticks`` after the last base, unless
+        ``minor_waits``), ``age`` (``rebase_ticks`` since the last base). Records the new base."""
+        prev = self._bases.get(lab)
+        why = ""
+        if prev is None:
+            why = "first"
+        elif major != prev[0]:
+            why = "major"
+        elif int(tick) - int(prev[2]) >= self.rebase_ticks:
+            why = "age"
+        elif minor != prev[1] and not minor_waits and int(tick) - int(prev[2]) >= self.min_rebase_ticks:
+            why = "minor"
+        if why:
+            self._bases[lab] = (major, minor, int(tick))
+        return why
+
+    @staticmethod
+    def _support(belief: Any) -> tuple:
+        try:
+            return tuple(sorted(str(n) for n, _w in belief.support()))
+        except Exception:  # noqa: BLE001 - no belief / a stand-in
+            return ()
+
+    def _offence_sigs(self, state: Any, me: int, rnd: int, eco: Any, belief: Any) -> tuple[tuple, tuple]:
+        from bloonsim.lab.answers import board_signature
+
+        him = 1 - int(me)
+        hp = state.players[him]
+        major = (int(rnd), board_signature(state, him), int(hp.lives), self._support(belief))
+        minor = (int(math.floor(float(hp.cash) / 50.0)), int(math.floor(float(state.players[me].cash) / 100.0)))
+        return major, minor
+
+    def _defence_sigs(self, state: Any, me: int, rnd: int, eco: Any, affordable: Sequence[Any]) -> tuple[tuple, tuple]:
+        from bloonsim.lab.answers import board_signature
+
+        him = 1 - int(me)
+        major = (int(rnd), board_signature(state, int(me)), int(state.players[me].lives), board_signature(state, him))
+        minor = (int(math.floor(float(state.players[him].cash) / 250.0)), tuple(sorted(m.key for m in affordable)))
+        return major, minor
+
+    def _defence_done(self) -> bool:
+        try:
+            return bool(self.defence.stats().get("done"))
+        except Exception:  # noqa: BLE001
+            return True
+
+    # ---- stepping ----
+    def start(self, period_s: float | None = None) -> None:
+        """The labs' background thread (the live loop): every ``period_s`` it applies the queued re-bases
+        (:meth:`apply_pending`) and steps the scheduler (``run_once``) on the pool's lab lane; an exception in a step
+        is counted (:attr:`errors`) and the thread goes on."""
+        if period_s is not None:
+            self.period_s = float(period_s)
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="lab-runner", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.apply_pending()
+                self.scheduler.run_once()
+            except Exception as ex:  # noqa: BLE001 - never leave the game: log and go on
+                self.errors += 1
+                self.last_error = f"{type(ex).__name__}: {ex}"[:300]
+            self._stop.wait(max(0.0, self.period_s))
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def stop(self, timeout: float = 10.0) -> bool:
+        """Stop the labs' thread (the step in progress finishes). True when it has ended."""
+        self._stop.set()
+        t = self._thread
+        if t is not None:
+            t.join(timeout)
+            if t.is_alive():
+                return False
+        self._thread = None
+        return True
+
+    def step(self, budget_s: float, *, sleep_s: float = 0.002) -> dict[str, Any]:
+        """Apply the queued re-bases, then step the scheduler for the rest of ``budget_s`` seconds or until it is
+        idle (the headless table player: the match waits while the labs run). In process one job per step, so a
+        budget is not overrun by a whole queue (one job can still overrun it: its forks run in the collect).
+        Returns (``steps``, ``wall_s``, ``idle``, ``rows``: rows written, ``rebased``: the labs re-based)."""
+        t0 = time.perf_counter()
+        rebased = sorted(self.apply_pending())
+        sch = self.scheduler
+        pooled = bool(getattr(sch.executor, "workers", 0))
+        steps = rows = 0
+        idle = False
+        while True:
+            out = sch.run_once(None if pooled else 1)
+            steps += 1
+            rows += int(out.get("written", 0))
+            st = sch.stats()
+            if st["queued"] == 0 and st["running"] == 0:
+                idle = True
+                break
+            if time.perf_counter() - t0 >= float(budget_s):
+                break
+            if pooled:
+                time.sleep(float(sleep_s))
+        wall = time.perf_counter() - t0
+        self.timings["step_s"] = round(wall, 4)
+        return {"steps": steps, "wall_s": round(wall, 4), "idle": idle, "rows": rows, "rebased": rebased}
 
     def run_until_idle(self, *, timeout_s: float = 600.0, sleep_s: float = 0.002) -> dict[str, Any]:
         """Step the scheduler until nothing is queued or running (offline; the DefenceLab submits its answers when
@@ -169,10 +395,14 @@ class LabRunner:
                 "offence": {"refreshes": self.offence.refreshes, "specs": len(self.offence.keys)},
                 "rows": {t: len(snap.rows(t)) for t in ("rush", "threat", "answer")},
                 "economy_moves": len(self.economy_moves), "timings": dict(self.timings),
+                **({"rebases": dict(self.rebases), "states": int(self.states), "pending": list(self.pending()),
+                    "thread_errors": int(self.errors), "thread_last_error": self.last_error}
+                   if self.incremental else {}),
                 "store": {"version": int(snap.version), "publishes": int(self.store.publishes)}}
 
     def close(self) -> None:
         try:
+            self.stop()
             self.scheduler.close()
         finally:
             if self._own_pool is not None:
