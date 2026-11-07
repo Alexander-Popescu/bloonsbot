@@ -156,7 +156,7 @@ def clear_tokens(keep: str | None = None) -> None:
 
 def is_farm_action(a: Any, gd: Any = None, towers: Mapping[int, Any] | None = None) -> bool:
     """A PlaceTower / UpgradeTower of an ``ECO_TOWERS`` type (an UpgradeTower needs ``towers``: id -> tower)."""
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
 
     k = _name(a)
     if k == "PlaceTower":
@@ -181,7 +181,7 @@ def _usable(e: Evaluation) -> bool:
 
 def farm_curve_p50(rnd: int) -> tuple[float, float]:
     """(farms p50, tiers p50) of ``farm_curve.json`` at ``rnd`` (above the table: its last round; none: (0, 0))."""
-    from bloonsim.decision.econ import load_farm_curve
+    from bloonsim.economy.ledger import load_farm_curve
 
     rows = load_farm_curve().get("rounds") or {}
     row = rows.get(str(int(rnd)))
@@ -198,7 +198,7 @@ def farm_curve_p50(rnd: int) -> tuple[float, float]:
 
 def is_moab_send(cand: Candidate, gd: Any = None) -> bool:
     """A MOAB-class send: the plan's composition (``econ.moab_class``) or a SendBloons of a MOAB-class set."""
-    from bloonsim.decision.econ import moab_class
+    from bloonsim.economy.ledger import moab_class
     from bloonsim.search.horizon import is_moab_name, send_bloon
 
     comp = getattr(cand.plan, "composition", None)
@@ -214,7 +214,7 @@ def is_moab_send(cand: Candidate, gd: Any = None) -> bool:
 
 def below_farm_curve(ctx: SearchContext) -> tuple[bool, str]:
     """Our farms / tier sum below ``farm_curve.json`` p50 of the round (farms floored at 1)."""
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
 
     f50, t50 = farm_curve_p50(int(ctx.round))
     towers = [t for t in ctx.state.sides[int(ctx.me)].towers.values()
@@ -246,7 +246,7 @@ def _churn(c: Candidate, ctx: SearchContext, st: RootState) -> str | None:
 
 
 def _eco_types() -> frozenset:
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
 
     return frozenset(ECO_TOWERS)
 
@@ -257,7 +257,7 @@ def farm_sales(c: Candidate, ctx: SearchContext, *, any_tower: bool = False) -> 
     out = []
     try:
         towers = ctx.state.sides[int(ctx.me)].towers
-        from bloonsim.decision.reactions import sell_values
+        from bloonsim.economy.sells import sell_values
 
         sv = dict(sell_values(ctx.state, ctx.gd, int(ctx.me), _eco_types()))
     except Exception:  # noqa: BLE001 - a stand-in state: no sale read
@@ -524,7 +524,7 @@ def threat_of(hold: Evaluation | None, ctx: SearchContext) -> dict[str, Any]:
 def _pro_income_p50(rnd: int) -> float | None:
     """The pros' p50 income at round ``rnd`` (``income_curve.json``), None without the curve."""
     try:
-        from bloonsim.decision.income_curve import load_income_curve, target_income
+        from bloonsim.economy.curves import load_income_curve, target_income
 
         v = target_income(load_income_curve(), "p50", int(rnd))
         return None if v is None else float(v)

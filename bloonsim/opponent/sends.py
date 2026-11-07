@@ -202,7 +202,7 @@ def plausible_rushes(obs: Any, state: Any, gd: Any, *, him: int, cash: float, ca
     enters at probability >= :data:`P_PLAUSIBLE_MOAB` when he can afford it outright (cost <= ``cash_hi``). RBE
     descending (the first is the worst case), at most ``max_plans``; with (cell key, family probabilities, cap,
     dropped counts)."""
-    from bloonsim.decision.econ import moab_class
+    from bloonsim.economy.ledger import moab_class
 
     rnd = int(getattr(obs, "round", 0) or state.sides[int(him)].round.round)
     rows = affordable_rushes(obs, state, gd, him=him, cash_hi=cash_hi, income=income, boost_ready=boost_ready,

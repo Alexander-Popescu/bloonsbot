@@ -162,7 +162,7 @@ def _full(tick, sends):
 
 @pytest.mark.parametrize("seq,waves", [(INTERVAL, 1), (KNOWN, 2)])
 def test_ledger_belief_records_an_interval_wave_once(gd, seq, waves):
-    from bloonsim.decision.opponent import OpponentModel
+    from bloonsim.economy.opponent_ledger import OpponentModel
 
     m = OpponentModel(gd, 0)
     costs = []

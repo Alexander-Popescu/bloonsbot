@@ -1,4 +1,4 @@
-"""Pro farm timing: the data behind the economy planner's references (``bloonsim/decision/farm_curve.json``;
+"""Pro farm timing: the data behind the economy planner's references (``bloonsim/economy/farm_curve.json``;
 economy planner spec §3, doc removed 2026-11-06).
 
 For every pro player-match of the real-match dataset (``propos.select_records(rooms="pro")``): per round, the number
@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-OUT = REPO / "bloonsim" / "decision" / "farm_curve.json"
+OUT = REPO / "bloonsim" / "economy" / "farm_curve.json"
 FARM = "BananaFarm"
 QS = (0.25, 0.5, 0.75, 0.9)
 MAX_ROUND = 40

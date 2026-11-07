@@ -69,7 +69,7 @@ def timing_knobs(knobs: Any = None) -> dict[str, Any]:
 def is_moab_name(gd: Any, name: str) -> bool:
     """A MOAB-class bloon type: the engine's ``is_moab`` flag (``engine.bloons.tables``), else the names of
     ``econ.MOAB_CLASS`` (MOAB / BFB / ZOMG / DDT)."""
-    from bloonsim.decision.econ import MOAB_CLASS
+    from bloonsim.economy.ledger import MOAB_CLASS
 
     n = str(name)
     if n.endswith(".bloon"):

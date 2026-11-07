@@ -1,4 +1,4 @@
-"""The pro income curve (``decision/income_curve.json``; ``docs/decision/ECO_INCOME_TARGET_2026-11-01.md``): the
+"""The pro income curve (``economy/income_curve.json``; ``docs/decision/ECO_INCOME_TARGET_2026-11-01.md``): the
 checked-in table, the flat tail, the builder."""
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ import pytest
 
 
 def _curve():
-    from bloonsim.decision.income_curve import load_income_curve
+    from bloonsim.economy.curves import load_income_curve
 
     return load_income_curve()
 
@@ -20,7 +20,7 @@ def _by_round():
 # ------------------------------------------------------------------------------------------------- the curve file
 
 def test_checked_in_curve_matches_the_design_table():
-    from bloonsim.decision.income_curve import eco_send
+    from bloonsim.economy.curves import eco_send
 
     c = _curve()
     by = _by_round()
@@ -38,7 +38,7 @@ def test_checked_in_curve_matches_the_design_table():
 
 
 def test_target_income_is_flat_from_the_cut_off_round():
-    from bloonsim.decision.income_curve import target_income
+    from bloonsim.economy.curves import target_income
 
     c = _curve()
     by = _by_round()
@@ -54,7 +54,7 @@ def test_target_income_is_flat_from_the_cut_off_round():
 def test_builder_quantiles_alive_slots_and_modal_send():
     """Synthetic records: the sample at or before the round's start tick, a dead slot and a record without the
     round left out, numpy-linear quantiles, the modal send per round, the flat round from ``min_slots``."""
-    from bloonsim.decision.income_curve import build_income_curve, eco_send, target_income
+    from bloonsim.economy.curves import build_income_curve, eco_send, target_income
 
     recs = [
         {"rounds": [{"round": 1, "start": [100, 100]}, {"round": 2, "start": [200, 200]}],

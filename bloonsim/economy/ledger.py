@@ -165,7 +165,7 @@ def eco_chain(free: float, reserves: float, cost: float, quota: int) -> int:
 def round_ticks(gd: Any, rnd: int) -> int:
     """A round's length in ticks: its spawn window + the both-complete gap (``checkpoints.round_windows``)."""
     from bloonsim.constants import DT, NEXT_ROUND_BOTH_COMPLETE_HOST_LAST_S
-    from bloonsim.decision.checkpoints import round_windows
+    from bloonsim.economy.checkpoints import round_windows
 
     return int(math.ceil((round_windows(gd, int(rnd)) + NEXT_ROUND_BOTH_COMPLETE_HOST_LAST_S) / DT))
 
@@ -182,7 +182,7 @@ FARM_CURVE = None
 
 
 def load_farm_curve() -> dict[str, Any]:
-    """``bloonsim/decision/farm_curve.json`` (``tools/farm_timing_stats.py``), cached; {} when absent."""
+    """``bloonsim/economy/farm_curve.json`` (``tools/farm_timing_stats.py``), cached; {} when absent."""
     global FARM_CURVE
     if FARM_CURVE is None:
         import json
@@ -246,7 +246,7 @@ def send_penalty(eco: float, rnd: int, b: Any = None, gd: Any = None, payouts: f
 
 def farm_rate(gd: Any, farms: Iterable[tuple[str, int, int]]) -> float:
     """Bananas per round of ``farms`` ((type, p1, p2)): MaxShots x MoneyRange x MoneyMultiplier from the game data."""
-    from bloonsim.decision.opponent import _farm_value_per_round
+    from bloonsim.economy.opponent_ledger import _farm_value_per_round
 
     return sum(_farm_value_per_round(id(gd), gd, str(t), int(a), int(b)) for t, a, b in farms)
 
@@ -261,7 +261,7 @@ def economy_parts(board: Iterable[Any] | None, income: float | None, gd: Any, rn
     MaxMoney; a view without balances counts 0). ``board``: towers with ``type_name`` / ``p1`` / ``p2`` (an
     Observation's ``TowerView`` or the engine's ``TowerState``); None (hidden) counts no towers."""
     from bloonsim.constants import DT
-    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.economy.sells import ECO_TOWERS
 
     eco = {t for t in ECO_TOWERS if t in gd.towers}
     towers = [t for t in (board or ()) if getattr(t, "type_name", "") in eco

@@ -604,7 +604,7 @@ def blimp_lookahead(ctx: SearchContext, H: int, pay: int, *, him: int, cash: flo
     :data:`BLIMP_AHEAD_ROUNDS` rounds), that send at the payout his income pays it (``future_death`` prices its death
     at the family's probability); None otherwise."""
     from bloonsim.analysis._core import SendOrder
-    from bloonsim.decision.econ import MOAB_CLASS
+    from bloonsim.economy.ledger import MOAB_CLASS
     from bloonsim.rush.lattice import RushPlan
 
     info = ctx.cache.get("p1_info") or {}
@@ -950,7 +950,7 @@ def defender_family(ctx: SearchContext) -> str | None:
     best, fam = -1.0, None
     try:
         from bloonsim.data.upgrades import tiers_of
-        from bloonsim.decision.reactions import ECO_TOWERS
+        from bloonsim.economy.sells import ECO_TOWERS
 
         gd = ctx.gd
         for t in ctx.state.sides[1 - int(ctx.me)].towers.values():
@@ -1242,7 +1242,7 @@ def _defence_sold(c: Candidate, ctx: SearchContext) -> float:
     """Sale proceeds of the non-eco towers ``c`` sells (taken off our economy: a sale is no new economy)."""
     if not c.sold_ids:
         return 0.0
-    from bloonsim.decision.reactions import ECO_TOWERS, sell_values
+    from bloonsim.economy.sells import ECO_TOWERS, sell_values
 
     towers = ctx.state.sides[int(ctx.me)].towers
     sold = [int(i) for i in c.sold_ids if int(i) in towers]

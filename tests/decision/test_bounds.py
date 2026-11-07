@@ -372,7 +372,7 @@ def test_worst_case_reproduces_the_old_numbers(gd):
     reserve schedule without a model is the worst case. (worst_case = the planner's ``_belief_bound``:
     archive/eval_harness/tests/decision/test_bounds.py.)"""
     _native()
-    from bloonsim.decision.checkpoints import BotPlan, reserve_schedule
+    from bloonsim.economy.checkpoints import BotPlan, reserve_schedule
 
     wc = OpponentCashModel.preset("worst_case")
     now = OpponentCashModel.preset("exact_now")
@@ -401,7 +401,7 @@ def test_worst_case_reproduces_the_old_numbers(gd):
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_reserve_at_is_capped_by_the_model():
-    from bloonsim.decision.checkpoints import Checkpoint, reserve_at
+    from bloonsim.economy.checkpoints import Checkpoint, reserve_at
 
     cp = Checkpoint(round=13, tick=50_000, earliest_tick=40_000, reasons=("unlock:x",), opp_cash_hi=5000.0,
                     opp_income_hi=600.0, rush=None, held=False, needs=3, reserve=4000.0, buy_by_tick=40_000,

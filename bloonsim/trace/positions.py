@@ -16,7 +16,7 @@ and each rush's first spawn give a row for both players. ``boards`` rows are ``[
 (``kind == "tower"`` only, so AcePlane / sentries never count; the trailing engine id is what ``bank`` /
 ``abilities`` name). ``sends.on_me`` / ``on_them`` = the send queue of that field ``[queued tick, bloonset, camo,
 regrow, bloons left]``, ``in_flight`` = sent waves still on the network ``[posted tick, bloonset, camo, regrow,
-bloons, "on_me" | "on_them"]``. ``bank`` = ``decision.econ.BankLedger`` over the board history of the match (no
+bloons, "on_me" | "on_them"]``. ``bank`` = ``economy.ledger.BankLedger`` over the board history of the match (no
 withdrawal is on a replay's wire: a lower bound past the first withdraw). ``farm_rate`` = ``econ.farm_rate`` of the
 eco towers ($/round, bank deposits included); ``banana_value`` = the non-bank bananas' $/round x the round's
 collected share (``record.bananas``) + the bank deposits. ``next`` = the player's first decision action at or after
@@ -245,7 +245,7 @@ def _eco(ms: "MatchState", side: int) -> list[tuple[int, str, int, int]]:
 
 def _farm_parts(gd: "GameData", eco: Sequence[tuple[int, str, int, int]], share: float | None) -> tuple[float, float]:
     """(farm_rate, banana_value) of one side's eco towers (module docstring)."""
-    from bloonsim.decision import econ
+    from bloonsim.economy import ledger as econ
     from bloonsim.replay.record import banana_drop
 
     farms = [(t, a, b) for _i, t, a, b in eco]
@@ -264,7 +264,7 @@ class _Ctx:
     """Per-match row context: the record's actions per player, rushes, bananas, bank ledgers."""
 
     def __init__(self, rec: dict[str, Any], gd: "GameData") -> None:
-        from bloonsim.decision.econ import BankLedger
+        from bloonsim.economy.ledger import BankLedger
         from bloonsim.replay.record import banana_table
 
         self.rec, self.gd = rec, gd

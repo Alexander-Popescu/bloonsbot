@@ -13,7 +13,7 @@ def _gd():
 
 
 def test_ledger_counts_full_rounds_interest_first_and_stops_at_the_cap():
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     gd = _gd()
     dep, cap, _ic = E.bank_params(gd, "BananaFarm", 0, 3)
@@ -39,7 +39,7 @@ def test_ledger_counts_full_rounds_interest_first_and_stops_at_the_cap():
 def test_planner_withdraw_candidate():
     """Farm #7's x-4 ($5,700) with $3,000 free and Bank #64 holding $4,000: the candidate 'withdraw:64:farm:up:7:1'
     (net $1,700) withdraws then buys at the same fork tick. A full bank held at H is worth no further deposits."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
     from bloonsim.match.actions import UpgradeTower, WithdrawBank
 
     up = E.EconMove("farm", "farm:up:7:1", 5700.0, UpgradeTower(7, 1), "BananaFarm#7 2-4",
@@ -62,7 +62,7 @@ def test_planner_withdraw_candidate():
 def test_withdraw_at_any_time_candidate():
     """Owner 2026-11-05 "able to withdraw at any time": 'withdraw:64+65:cash' exists whenever a bank holds a
     balance (no buy, no cap, no need)."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
     from bloonsim.match.actions import WithdrawBank
 
     assert E.withdraw_cash_move({64: 0.0}) is None

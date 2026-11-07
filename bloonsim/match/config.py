@@ -48,7 +48,7 @@ class VisibilityConfig:
     opponent_send_queue: Visibility = Visibility.HIDDEN  # UNKNOWN
     opponent_power_activations: Visibility = Visibility.EXACT  # banners exist; side UNVERIFIED (powers.md §9)
     #: activations show as banners (above), cooldowns are not displayed: a player derives them from the activations
-    #: and the known cooldown rules (decision.opponent.OpponentModel.power_trackers)
+    #: and the known cooldown rules (economy.opponent_ledger.OpponentModel.power_trackers)
     opponent_power_state: Visibility = Visibility.HIDDEN
     opponent_loadout: Visibility = Visibility.HIDDEN  # LobbyRules.ShouldShowOpponentsTowers false (meaning inferred)
     opponent_collectables: Visibility = Visibility.HIDDEN  # UNKNOWN

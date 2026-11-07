@@ -23,7 +23,7 @@ Planners:
   future cash point above the reserve and fits the receiver's 5-slot queue.
 * :func:`max_cash_bound`: a true upper bound of the cash at T without a game state (divisible eco at the best eco
   per dollar, no queue limit: the relaxation's optimum is greedy and bounds every real plan); the opponent belief's
-  checkpoint projections (``decision.checkpoints``) use it.
+  checkpoint projections (``economy.checkpoints``) use it.
 * :func:`latest_safe_buy`: the latest tick at which a defence step can still be bought before the earliest
   opponent rush the current board does not hold (found with ``analysis.weakness.search_cheapest``), given the
   eco plan; optionally verified by a fork that buys the step at that tick and receives the rush.

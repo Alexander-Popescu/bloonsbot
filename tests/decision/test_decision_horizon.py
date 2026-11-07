@@ -80,7 +80,7 @@ class _NoState:
 @pytest.mark.needs_game_data
 def test_belief_takes_opponent_lives_and_powers_from_observations(gd):
     from bloonsim.decision.belief import build_belief
-    from bloonsim.decision.opponent import OpponentModel
+    from bloonsim.economy.opponent_ledger import OpponentModel
     from bloonsim.match.actions import ActivatePower
     from bloonsim.match.match import Match
 

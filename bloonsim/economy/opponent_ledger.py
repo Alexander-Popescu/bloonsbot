@@ -353,7 +353,7 @@ class ResponseProfile:
         cap), i.e. a rush. The rule off (cap 0): True."""
         if self.eco_max_rbe <= 0.0:
             return True
-        from bloonsim.decision.reactions import ECO_GROUP_SETS
+        from bloonsim.economy.sells import ECO_GROUP_SETS
 
         for name, camo, regrow in sends:
             eco = str(name) in ECO_GROUP_SETS and not camo and not regrow

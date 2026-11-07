@@ -16,7 +16,7 @@ def _gd():
 def test_bank_params_from_the_tier_data():
     """research/towers/banana_farm.md: 0-3 45 x $15 = 675 / cap 5,000 / +30; 0-4 100 x $15 / 20,000 / +80;
     2-3 63 deposits = 945; a 2-0 farm has no bank."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     gd = _gd()
     assert E.bank_params(gd, "BananaFarm", 0, 3) == (675.0, 5000.0, 30.0)
@@ -32,7 +32,7 @@ def test_bank_compounding_matches_the_engine_order():
     """The ledger and bank_split compound in the engine's order (tests/ws4/test_ws4_farm_bank: deposit, then
     interest trunc(f32(balance) x f32(1.1)), cap): a 0-3 from $0: 742, 1558, 2456, 3444, 4530, 5000 (cap); a 0-4
     the same with its 1,500 / 20,000 and its own InterestMultiplier; the engine's own functions agree."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
     from bloonsim.engine import collectables as col
 
     gd = _gd()
@@ -63,7 +63,7 @@ def test_r8_bank_0_3_beats_wait_place():
     """A planted r8 position, $3,000, one 0-2 farm (his #1484 line: 0-3 at r8): the 0-3 Bank ($2,800, affordable)
     is a candidate and, valued by V (the fork's cash / income at H, the bank's deposits under its cap and the
     compounding +30), beats the wait-place / place / hold moves."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
     from bloonsim.decision import vulnfinder as V
 
     gd = _gd()
@@ -101,7 +101,7 @@ def test_r8_bank_0_3_beats_wait_place():
 def test_bank_chain_and_sell_to_fund_candidates():
     """The bank chain of a 2-0 farm (2-1 + 2-2 + 2-3 at once, $6,550) and his cycle: farm C's x-4 ($5,700) not
     affordable with $3,000 is funded by selling the 2-0 and the 2-1 (tier sum <= 3): the fork sells then buys."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
     from bloonsim.match.actions import SellTower, UpgradeTower
 
     tiers = {0: 250.0, 1: 3500.0, 2: 2800.0, 3: 5700.0}
@@ -125,7 +125,7 @@ def test_bank_chain_and_sell_to_fund_candidates():
 def test_max_farms_per_round_and_the_rate_gap():
     """The current round's pro p90 (farm_curve.json: r20 3, r25 7, r30 15, under farm_cap 9); his rate >= 2x ours:
     one farm more than ours each round, past the count and the cap (match 15: 29 farms vs our 5)."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     k = dict(E.DEFAULTS)
     assert (E.curve_farms_p90(20), E.curve_farms_p90(25), E.curve_farms_p90(30)) == (3, 7, 15)
@@ -140,7 +140,7 @@ def test_max_farms_per_round_and_the_rate_gap():
 
 
 def _v_4_0(tick, fresh=None):
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
     from bloonsim.match.actions import UpgradeTower
 
     m = E.EconMove("farm", "farm:up:1022:0", 12500.0, UpgradeTower(1022, 0), "BananaFarm#1022 4-0",
@@ -156,7 +156,7 @@ def test_bank_growth_with_withdraw_continues_past_the_cap():
     """[e10_match16] econ.withdraw (pro.json on; bank_rung withdraws a full bank, enact_ui enacts it): a 2-3 from $0
     (945 / x1.1 / cap 5,000) 1039, 2182, 3439, 4822, then 5,000 cashed out and 1039 again: 6 rounds 6,039 (5,000
     without the withdrawal, the cap stopping the deposits)."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     seq = [E.bank_growth(0.0, 945.0, 1.1, 5000.0, n, withdraw=True) for n in range(1, 9)]
     assert seq == [1039.0, 2182.0, 3439.0, 4822.0, 5000.0, 6039.0, 7182.0, 8439.0]
@@ -168,7 +168,7 @@ def test_t19409_values_past_h():
     the bank holding 2,182 at H: the part of V past H (bananas x R_rem x 0.98 + bank_split). The cap under-counted
     the sell-fund 2-3 by 1,039 (5,239.4 -> 6,278.4 with the withdrawal); the 3-0 (+480/round for $3,200) still
     beats selling two 2-0s (-840/round) for a 2-3 on these terms, the direct chain (no sale) beats the 3-0."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
 
     gd = _gd()
     F = "BananaFarm"
@@ -218,7 +218,7 @@ def test_a_farm_fork_dying_while_hold_survives_is_not_excluded(monkeypatch):
     """[e10_match16 t21301] 'wait:farm:bank:1539 46583 x dies t25003' with hold 43214 alive at the same H: a farm
     changes no defence (§1 (c)), the move is valued (a note says the fork diverged); with hold failing too, or a
     defence tower's tier dying, the move stays excluded."""
-    from bloonsim.decision import econ as E
+    from bloonsim.economy import ledger as E
     from bloonsim.decision import vulnfinder as V
     from bloonsim.match.actions import UpgradeTower
 
