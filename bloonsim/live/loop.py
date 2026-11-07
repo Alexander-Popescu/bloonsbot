@@ -616,13 +616,26 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
                        clock: Callable[[], float] = time.monotonic, overrides: dict[str, Any] | None = None,
                        pool: Any = None, decider: Any = None, log_sink: Any = None, match_id: str | None = None,
                        seed: int | None = None, think_mode: str | None = None,
-                       echo: Callable[[str], None] | None = print, spot_margin: float = 0.0) -> LivePlayer:
+                       echo: Callable[[str], None] | None = print, spot_margin: float = 0.0,
+                       core: str = "search") -> LivePlayer:
     """[W10] The loop's player: ``search.player.make_root_player`` (the root decides every decision period and on
     every event; forks on ``pool``, else ``workers`` spawn workers, 0 = in-process, behind :class:`DeadlineForks` on
     ``clock``; ``log_sink`` gets one ``search/1`` row per decision, ``echo`` its ``search:`` lines), reset with
     ``info`` (``match.match.match_info`` of the importer's state). ``preset_name`` / ``overrides`` / ``decider`` /
     ``think_mode`` / ``spot_margin`` are the deleted decision player's and are ignored (kept so ``live.run`` and the
-    trace replays call it unchanged)."""
+    trace replays call it unchanged).
+
+    ``core="tables"`` (T9): ``decision_core.player.make_tables_player`` instead: the table core over a lab pool of
+    ``workers`` (``"all"`` = ``os.cpu_count()``; the caller passes it) with the scheduler's background thread,
+    ``log_sink`` getting one ``tables/1`` row per decision; ``pool`` / ``clock`` unused (it forks nothing on the
+    decider thread)."""
+    if core == "tables":
+        from bloonsim.decision_core.player import make_tables_player
+
+        return make_tables_player(gd, index, info, workers=workers, log_sink=log_sink, match_id=match_id, seed=seed,
+                                  echo=echo)
+    if core != "search":
+        raise ValueError(f"core must be 'search' or 'tables', got {core!r}")
     from bloonsim.search.player import make_root_player
 
     return make_root_player(gd, index, info, workers=workers, clock=clock, pool=pool, log_sink=log_sink,

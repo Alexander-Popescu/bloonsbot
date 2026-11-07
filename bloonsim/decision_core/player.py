@@ -1,0 +1,427 @@
+"""The table core as a player (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.8 T9): :class:`TablesPlayer`, the
+``RootPlayer`` protocol (``reset`` / ``act(obs, urgent=)`` / ``bind_match`` / ``warm_up`` / ``log`` / ``transaction``
+/ ``tx_cancel`` / ``rush_events`` / ``report``) deciding with :class:`~.rules.RuleCore` over the status tables a
+:class:`~.runner.LabRunner` keeps current, instead of ``search.root.decide``.
+
+**What it inherits from RootPlayer** (a subclass: the code is imported, not copied): the belief over the defender
+types and its update from every Observation (``RootPlayer._events``: his acts against our rush window, his rushes on
+our field, the field-rush / stream caches, ``rush_events``, the decision events), banana collection, the decision
+period (60 ticks, 120 from round 25) and the event trigger (``act``), the refused-placement memory
+(``_placements_seen`` -> ``_bad_spots``: handed to the runner, so the ANSWER enumeration and the economy farm spot
+skip them), the ability block (``_abilities_seen``), and in the harness (``own_schedule``) the scheduled issue of a
+decision's rows with the in-flight cash, the send-queue and the unknown-id holds and the stall drop (``_due``).
+
+**One decision** (:meth:`_decide`, every period or on an event): the fork base is cloned
+(``match.snapshot.clone_state``: the labs keep it past this tick), the runner gets it (``LabRunner.on_state`` in
+incremental mode: the ECO pair and the economy moves every time, a lab re-based only when its inputs changed;
+never a wait for the forks), then
+
+* ``background`` (live): the scheduler's thread runs continuously on the pool's lab lane (``workers="all"``,
+  started with the first state); the decision reads whatever rows are current;
+* not ``background`` (headless, any ``workers``): the scheduler is stepped inside the decision for at most
+  ``lab_budget_s`` (default 1 s; ``LabRunner.step``), so a headless game finishes and its tables advance with the
+  match clock.
+
+The core decides from the latest ``TableSet``. A decision is **held back** (no action, the record says why) when the
+ANSWER table's hold row is missing or older than ``max_staleness_ticks`` (600) — unless our lives fell within
+``falling_window_ticks`` (300), then the freshest rows decide (the core's staleness limit lifted, flag
+``stale_rows_lives_falling``). It is also held back while the hold row is not newer than our last enacted decision
+(plus, live, the enact latency ``lab.answers.ENACT_TICKS``): rows computed before an action do not know it and would
+choose it again (an upgrade bought twice); after every action both labs are re-based on the next state
+(``LabRunner.invalidate``). A chosen row's actions are stamped with the decision's token (``search.root.stamp``:
+the live enactor guard) and become ``Decision.transaction`` (live: :attr:`transaction`, the loop's Runner; a P1 answer
+sets ``tx_cancel`` ``p1_flip``, a kill ``p3_flip``) or, in the harness, the queue ``_due`` issues. A running queue is
+pre-empted by a P1 answer (``how`` ``p1`` / ``lethal``) or a kill (``p3``); any other choice waits behind it.
+
+Every decision writes one ``tables/1`` row (``decision_core.record``) to ``log_sink`` (after a ``header`` row of
+schema ``tables/1``), with the extra fields ``held_back`` (None or the reason), ``hold_age_ticks``, ``lives_falling``
+and ``timings`` (``on_state_s``, ``step_s``, ``decide_wall_s``, the runner's split); ``echo`` gets its line.
+
+**Not ported from RootPlayer / root**: the root's committed-rows cut (the whole row is enacted; the next decision
+re-decides), the threat pre-emption by "a rush of his on our field" (here only a failing hold, P1, pre-empts), the
+unread-hold retry (a missing hold row holds back instead), the regret mixing and the root invariants (``rules``
+docstring), the search budget (``Budget``: the labs' budget is ``lab_budget_s`` or the background thread). The ability
+block reaches only the harness issue (``_due`` drops a blocked ability); the ANSWER enumeration does not read it.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import replace
+from typing import Any, Callable, Mapping, Sequence
+
+from bloonsim.search.player import LATE_PERIOD_TICKS, LATE_ROUND, PERIOD_TICKS, RootPlayer, _SinkLog
+
+#: a decision is held back when the hold row is older than this (ticks), unless lives are falling
+MAX_STALENESS_TICKS = 600
+#: lives lost within this many ticks = lives falling (the freshest rows decide whatever their age)
+FALLING_WINDOW_TICKS = 300
+#: the headless scheduler budget per decision (s)
+LAB_BUDGET_S = 1.0
+#: the decision record's top rows per table
+RECORD_TOP_N = 20
+
+
+class TablesPlayer(RootPlayer):
+    """The table-core player (module docstring). ``workers``: the lab pool (0 = in process, N, or ``"all"``);
+    ``background``: the scheduler's thread (live) instead of a stepped budget (headless); ``lab_budget_s``: that
+    budget; ``core``: the decision core (default ``RuleCore(max_staleness_ticks=max_staleness_ticks)``);
+    ``runner_kw``: extra ``LabRunner`` arguments (``offence_kw``, ``defence_kw``, ``rebase_ticks``, ...);
+    ``executor``: a fork executor the runner uses instead of its own pool (not closed by :meth:`close`)."""
+
+    name = "tables"
+
+    def __init__(self, gd: Any = None, *, workers: int | str = 0, log_sink: Any = None, seed: int = 1,
+                 echo: Callable[[str], None] | None = None, period_ticks: int = PERIOD_TICKS,
+                 towers: Sequence[str] = (), own_schedule: bool = True, background: bool = False,
+                 lab_budget_s: float = LAB_BUDGET_S, max_staleness_ticks: int = MAX_STALENESS_TICKS,
+                 falling_window_ticks: int = FALLING_WINDOW_TICKS, core: Any = None,
+                 runner_kw: Mapping[str, Any] | None = None, executor: Any = None,
+                 record_top_n: int = RECORD_TOP_N) -> None:
+        super().__init__(gd, workers=0, log_sink=log_sink, seed=seed, echo=echo, period_ticks=period_ticks,
+                         towers=towers, own_schedule=own_schedule)
+        self.lab_workers: int | str = workers
+        self.background = bool(background)
+        self.lab_budget_s = max(0.0, float(lab_budget_s))
+        self.max_staleness_ticks = int(max_staleness_ticks)
+        self.falling_window_ticks = int(falling_window_ticks)
+        if core is None:
+            from bloonsim.decision_core.rules import RuleCore
+
+            core = RuleCore(max_staleness_ticks=self.max_staleness_ticks)
+        self.core = core
+        self.runner_kw = dict(runner_kw or {})
+        self.executor = executor
+        self.record_top_n = int(record_top_n)
+        self.runner: Any = None
+        self.final_stats: dict[str, Any] | None = None  # the runner's stats when it was closed
+        self._t_reset()
+
+    def _t_reset(self) -> None:
+        self.held_back = 0
+        self.records: list[dict[str, Any]] = []  # the last decisions' summaries (report)
+        self.decide_wall_s: list[float] = []
+        self.hold_ages: list[int] = []
+        self._lives_seen: list[tuple[int, int]] = []
+        self.last_record: dict[str, Any] | None = None
+        #: the tick of our last enacted decision: the next decision waits for a hold row newer than it
+        self._acted_tick: int | None = None
+
+    # ---- lifecycle ----
+    def reset(self, info: Any) -> None:
+        sink = self.log_sink
+        self.log_sink = None  # RootPlayer.reset writes a search/1 header: ours is tables/1
+        try:
+            super().reset(info)
+        finally:
+            self.log_sink = sink
+        self._t_reset()
+        self.log = _SinkLog(sink) if sink is not None else None
+        if sink is not None:
+            from bloonsim.decision_core.record import SCHEMA
+
+            try:
+                sink.write({"type": "header", "schema": SCHEMA, "player": self.name,
+                            "match": {"match_id": self.log_match_id, "side": getattr(info, "player", None),
+                                      "map": getattr(info, "map_name", None), "seed": self.seed},
+                            "labs": {"workers": self.lab_workers, "background": self.background,
+                                     "lab_budget_s": self.lab_budget_s,
+                                     "max_staleness_ticks": self.max_staleness_ticks}})
+            except Exception as e:  # noqa: BLE001 - a log failure never stops the match
+                self._note(f"log header: {type(e).__name__}: {e}")
+        self._new_runner()
+
+    def _new_runner(self) -> None:
+        from bloonsim.decision_core.runner import LabRunner
+
+        self._close_runner()
+        kw: dict[str, Any] = {"incremental": True, "loadout": tuple(self.cfg.towers),
+                              "p_floor": float(getattr(self.core, "p_floor", 0.02))}
+        if self.executor is not None:
+            kw["executor"] = self.executor
+        else:
+            kw["workers"] = self.lab_workers or None
+            kw["reserve_core_workers"] = 0  # the rule core forks nothing: every worker is the labs'
+        kw.update(self.runner_kw)
+        self.runner = LabRunner(self.gd, **kw)
+
+    def _close_runner(self) -> None:
+        r, self.runner = self.runner, None
+        if r is not None:
+            try:
+                self.final_stats = r.stats()
+                r.close()
+            except Exception as e:  # noqa: BLE001 - best effort
+                self._note(f"runner close: {type(e).__name__}: {e}")
+
+    def close(self) -> None:
+        """Stop the labs (the scheduler thread, the own pool) and close the log (its ``summary`` row)."""
+        self._close_runner()
+        if self.log is not None:
+            self.log.close()
+
+    def warm_up(self, obs: Any) -> None:
+        """Before the live clock: the tables loaded and the lab pool's workers warmed on the fork base."""
+        super().warm_up(obs)
+        st = self._fork_state()
+        if self.runner is not None and st is not None:
+            self.runner.warm(st)
+
+    # ---- the decision ----
+    def _lives_falling(self, tick: int, lives: int) -> bool:
+        self._lives_seen = [(t, v) for t, v in self._lives_seen if tick - t <= self.falling_window_ticks]
+        falling = any(int(v) > int(lives) for _t, v in self._lives_seen)
+        self._lives_seen.append((int(tick), int(lives)))
+        return falling
+
+    def _decide(self, obs: Any, *, busy: bool) -> list[Any]:
+        from bloonsim.decision_core.record import line, record
+        from bloonsim.match.snapshot import clone_state
+
+        t0 = time.perf_counter()
+        tick = int(obs.tick)
+        late = int(getattr(obs, "round", 0) or 0) >= LATE_ROUND
+        self._next = tick + (max(self.period_ticks, LATE_PERIOD_TICKS) if late else self.period_ticks)
+        base = self._fork_state()
+        if base is None:
+            self._note(f"t{tick} tables: no fork base (unbound player): hold")
+            return []
+        if self.runner is None:
+            self._new_runner()
+        runner = self.runner
+        me = int(getattr(obs, "player", self.index or 0))
+        try:
+            st = clone_state(base)
+        except Exception:  # noqa: BLE001 - a stand-in state: forked as is
+            st = base
+        runner.bad_spots = tuple(sorted(self._bad_spots))
+        timings: dict[str, Any] = {}
+        after = self._fresh_after()
+        if after is not None:
+            h0 = runner.latest().row("answer", "hold")
+            if h0 is None or int(h0["base_tick"]) <= after:
+                runner.invalidate()  # rows that know our last action: both labs re-based on this state
+        try:
+            runner.on_state(st, me, tick, self.belief)
+            timings["on_state_s"] = round(time.perf_counter() - t0, 4)
+            if self.background:
+                if not runner.running:
+                    runner.start()
+            elif self.lab_budget_s > 0:
+                rem = self.lab_budget_s - (time.perf_counter() - t0)
+                timings["step"] = runner.step(max(0.0, rem))
+        except Exception as e:  # noqa: BLE001 - a failed lab step holds (logged); the match goes on
+            self._note(f"t{tick} tables: labs error {type(e).__name__}: {e}")
+            return []
+        t1 = time.perf_counter()
+        snap = runner.latest()
+        lives = int(getattr(obs.me, "lives", st.players[me].lives) or 0)
+        falling = self._lives_falling(tick, lives)
+        hold = snap.row("answer", "hold")
+        age = None if hold is None else max(0, tick - int(hold["base_tick"]))
+        held: str | None = None
+        d = None
+        ctx = runner.context(seq=self.decisions + 1)
+        try:
+            if hold is None:
+                held = "no hold row"
+            elif after is not None and int(hold["base_tick"]) <= after:
+                held = f"tables predate our last action (t{self._acted_tick}; hold row t{int(hold['base_tick'])})"
+            elif age is not None and age > self.max_staleness_ticks and not falling:
+                held = f"hold row {age} ticks old (> {self.max_staleness_ticks})"
+            else:
+                core = self.core
+                if age is not None and age > self.max_staleness_ticks:
+                    core = replace(core, max_staleness_ticks=10 ** 9)
+                d = core.decide(snap, eco=snap.eco, belief=self.belief, obs=obs, state=st, me=me, tick=tick, ctx=ctx)
+                if d is not None and core is not self.core:
+                    d = replace(d, flags=tuple(d.flags) + ("stale_rows_lives_falling",))
+                if d is None:
+                    held = "the core had nothing to decide on (no hold row it reads)"
+        except Exception as e:  # noqa: BLE001 - a failed decision holds (logged); the match goes on
+            self._note(f"t{tick} tables: core error {type(e).__name__}: {e}")
+            d, held = None, f"core error {type(e).__name__}"
+        t2 = time.perf_counter()
+        timings.update(lab=dict(runner.timings), core_s=round(t2 - t1, 4), decide_wall_s=round(t2 - t0, 4))
+        self.decide_wall_s.append(t2 - t0)
+        if age is not None:
+            self.hold_ages.append(int(age))
+        if d is not None:
+            self.decisions += 1
+            self.last_decision = d
+        else:
+            self.held_back += 1
+        self._log(d, snap, st, me, tick, ctx, timings, held=held, age=age, falling=falling, record_fn=record,
+                  line_fn=line)
+        if hold is not None and after is not None and int(hold["base_tick"]) > after:
+            self._acted_tick = None  # the tables know the last action now
+        if d is None or d.kind == "hold" or not d.actions:
+            return []
+        out = self._enact(d, obs, snap, tick, busy=busy)
+        if self.transaction is not None:  # enacted (queued or handed to the loop): the next rows must know it
+            self._acted_tick = tick
+            runner.invalidate()
+        return out
+
+    def _fresh_after(self) -> int | None:
+        """The tick a hold row must be newer than to be read (our last action plus, live, the enact latency the
+        game takes to show it); None: no action waits to be seen."""
+        if self._acted_tick is None:
+            return None
+        lag = 0
+        if not self.own_schedule:
+            from bloonsim.lab.answers import ENACT_TICKS
+
+            lag = int(ENACT_TICKS)
+        return int(self._acted_tick) + lag
+
+    def _enact(self, d: Any, obs: Any, snap: Any, tick: int, *, busy: bool) -> list[Any]:
+        from bloonsim.search.root import stamp
+
+        acts = tuple(d.actions)
+        stamp([a for _o, a in acts], d.token)
+        urgent = d.how in ("p1", "lethal")
+        kill = str(d.how).startswith("p3") and d.kind == "rush" and bool((d.p3 or {}).get("kills"))
+        if d.kind == "rush":
+            self._rush_tick = self._rush_first_spawn(d, snap, tick)
+        if not self.own_schedule:  # live: the loop's Runner holds it behind a running one, or cancels on a flip
+            self.transaction = d.transaction(obs)
+            if urgent:
+                self.tx_cancel = "p1_flip"
+            elif kill:
+                self.tx_cancel = "p3_flip"
+            return [a for _o, a in acts]
+        if busy:
+            prev = getattr(self._running, "id", "?")
+            if urgent or kill:
+                self.tx_cancel = "p1_flip" if urgent else "p3_flip"
+                self._note(f"t{tick} tx: cancel {prev} {self.tx_cancel} for {d.id}")
+                self._queue = []
+            else:
+                self._note(f"t{tick} tx: held {d.id} behind running {prev}")
+                return []
+        self.transaction = d.transaction(obs)
+        self._running = d
+        self._queue = sorted(((tick + int(o), a) for o, a in acts), key=lambda x: x[0])
+        return []
+
+    @staticmethod
+    def _rush_first_spawn(d: Any, snap: Any, tick: int) -> int:
+        """Our rush's first spawn on his field (the belief's reaction window), from its RUSH row's plan."""
+        try:
+            from bloonsim.lab.store import thaw
+            from bloonsim.rush.enumerate import _plan_from_dict
+
+            row = snap.row("rush", d.keys.get("rush"))
+            plan = _plan_from_dict(thaw(row["spec"])["plan"])
+            return int(tick) + max(0, int(plan.first_spawn_tick) - int(row["base_tick"]))
+        except Exception:  # noqa: BLE001 - no plan: the rush starts now
+            return int(tick)
+
+    # ---- logs ----
+    def _log(self, d: Any, snap: Any, st: Any, me: int, tick: int, ctx: Any, timings: Mapping[str, Any], *,
+             held: str | None, age: int | None, falling: bool, record_fn: Any, line_fn: Any) -> None:
+        runner = self.runner
+        try:
+            rec = record_fn(d, snap, state=st, me=me, tick=tick, belief=self.belief,
+                            economy_moves=runner.economy_moves, eco_row=snap.eco[0] if snap.eco else None,
+                            timings=timings, lab_stats=runner.stats(), seq=self.decisions + self.held_back,
+                            top_n=self.record_top_n)
+            rec.update(player=self.name, held_back=held, hold_age_ticks=age, lives_falling=bool(falling),
+                       notes=list(ctx.notes)[:20])
+        except Exception as e:  # noqa: BLE001 - a record failure never stops the match
+            self._note(f"t{tick} tables record: {type(e).__name__}: {e}")
+            return
+        self.last_record = rec
+        lab = rec.get("lab") or {}
+        self.records.append({"tick": tick, "round": rec.get("round"), "id": (rec.get("decision") or {}).get("id"),
+                             "held_back": held, "hold_age_ticks": age,
+                             "decide_wall_s": timings.get("decide_wall_s"),
+                             "forks_run": (lab.get("scheduler") or {}).get("forks_run")})
+        del self.records[:-5000]
+        if self.log_sink is not None:
+            try:
+                self.log_sink.write(rec)
+                if self.log is not None:
+                    self.log.n_decisions += 1
+            except Exception as e:  # noqa: BLE001 - a log failure never stops the match
+                self._note(f"log: {type(e).__name__}: {e}")
+        if self.echo is not None:
+            self.echo(line_fn(rec) + (f" [held back: {held}]" if held else ""))
+
+    def report(self) -> dict[str, Any]:
+        d = self.last_decision
+        walls = sorted(self.decide_wall_s)
+        p95 = walls[max(0, int(0.95 * len(walls) + 0.999) - 1)] if walls else None
+        sch = (self.runner.scheduler.stats() if self.runner is not None
+               else (getattr(self, "final_stats", None) or {}).get("scheduler") or {})
+        by: dict[str, int] = {}
+        for r in self.records:
+            k = str(r.get("id") or "held")
+            k = k.split(":", 1)[0] if k != "hold" else k
+            by[k] = by.get(k, 0) + 1
+        return {"decisions": int(self.decisions), "held_back": int(self.held_back), "by_kind": by,
+                "last": None if d is None else d.id,
+                "decide_wall_s": {"n": len(walls), "mean": round(sum(walls) / len(walls), 4) if walls else None,
+                                  "p95": None if p95 is None else round(p95, 4)},
+                "hold_age_ticks_mean": round(sum(self.hold_ages) / len(self.hold_ages), 1) if self.hold_ages
+                else None, "forks_run": sch.get("forks_run"), "notes": list(self.notes[-20:])}
+
+    def eval_report(self) -> dict[str, Any]:
+        return {"tables": self.report()}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the live loop's player
+# ------------------------------------------------------------------------------------------------------------------
+
+class _LabForks:
+    """What ``live.loop.LivePlayer`` / ``LiveLoop`` / ``live.run._close_player`` read from a player's ``forks``: the
+    table player forks nothing on the decider thread (no deadline to arm), and ``close`` stops its labs."""
+
+    def __init__(self, player: TablesPlayer) -> None:
+        self.player = player
+        self.on_expire: Callable[[], None] | None = None
+        self.stops = 0
+
+    @property
+    def workers(self) -> int:
+        r = self.player.runner
+        return int(getattr(getattr(r, "executor", None), "workers", 0) or 0) if r is not None else 0
+
+    def arm(self, deadline: float | None) -> int:
+        return 0
+
+    def disarm(self) -> None:
+        pass
+
+    def cancel(self, token: int) -> bool:
+        return False
+
+    def expired(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        self.player._close_runner()
+
+
+def make_tables_player(gd: Any, index: int, info: Any, *, workers: int | str = "all", log_sink: Any = None,
+                       match_id: str | None = None, seed: int | None = None,
+                       echo: Callable[[str], None] | None = print, background: bool = True,
+                       runner_kw: Mapping[str, Any] | None = None, executor: Any = None) -> Any:
+    """The live loop's table player (``live.loop.make_search_player(core="tables")``): a :class:`TablesPlayer` on a
+    lab pool of ``workers`` (default ``"all"``: ``os.cpu_count()``, owner answer Q4) with the scheduler's background
+    thread, its transaction handed to the loop's Runner (``own_schedule`` off), wrapped in a ``live.loop.LivePlayer``
+    bound to the loop's match view and reset with ``info``. The pool is opened by the reset (the match start)."""
+    from bloonsim.live.loop import LivePlayer
+
+    p = TablesPlayer(gd, workers=workers, log_sink=log_sink, seed=int(seed or 1), echo=echo, own_schedule=False,
+                     background=background, runner_kw=runner_kw, executor=executor)
+    p.log_match_id = match_id
+    lp = LivePlayer(p, index, _LabForks(p))
+    lp.echo = echo
+    lp.reset(info)
+    return lp
+
+
+__all__ = ["FALLING_WINDOW_TICKS", "LAB_BUDGET_S", "MAX_STALENESS_TICKS", "TablesPlayer", "make_tables_player"]
