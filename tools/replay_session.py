@@ -177,7 +177,12 @@ def _main_tables(a: Any, rec: dict[int, dict[str, Any]], trace: Path) -> int:
     for tick in a.ticks:
         runner, d, trow = tables_at(trace, int(tick), workers=a.workers)
         try:
-            row = {"tick": int(tick), "old": old_row(rec.get(int(tick))), "tables": tables_row(trow, d)}
+            # the recorded decision at the tick, else the last one before it (its tick shown)
+            near = max((t for t in rec if t <= int(tick)), default=None)
+            old = old_row(rec.get(near)) if near is not None else {}
+            if old:
+                old["tick"] = int(near)
+            row = {"tick": int(tick), "old": old, "tables": tables_row(trow, d)}
             print(json.dumps(row, default=str), flush=True)
             if a.out is not None:
                 write([trow], a.out, append=a.out.exists())

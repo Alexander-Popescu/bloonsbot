@@ -72,6 +72,7 @@ class LabRunner:
         self.last: dict[str, Any] = {}
         self.tick: int | None = None
         self.me: int | None = None
+        self.state: Any = None
         self._warmed = False
 
     def _offence_belief(self, state: Any, me: int, tick: int) -> Any:
@@ -93,7 +94,7 @@ class LabRunner:
         if belief is None and self.belief_fn is not None:
             belief = self.belief_fn(state, me, tick)
         self._belief = belief
-        self.tick, self.me = tick, me
+        self.tick, self.me, self.state = tick, me, state
         if self._own_pool is not None and not self._warmed:
             try:
                 self._own_pool.warm(state)
