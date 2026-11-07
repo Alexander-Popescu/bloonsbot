@@ -569,11 +569,95 @@ def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple
                 out.append((f"p1f:{k}:n", None, p_none, int(H) + k * pay))
         ctx.cache[("p1_future_drop", int(ctx.tick))] = drops
         ctx.cache["p1_future_rounds"] = rounds
+        bl = blimp_lookahead(ctx, int(H), pay, him=him, cash=now, income=inc, ready=ready)
+        ctx.cache["blimp_lookahead"] = None if bl is None else {"key": bl[1].key, "p": round(bl[2], 4),
+                                                                "tick": int(bl[1].first_spawn_tick)}
+        if bl is not None:
+            out.append(bl)
     except Exception as e:  # noqa: BLE001 - no future term this decision (logged)
         ctx.notes.append(f"future rushes: {type(e).__name__}: {e}")
         out = []
     ctx.cache[ck] = out
     return out
+
+
+#: the blimp look-ahead (2026-11-07, the owner: "didnt put down a single moab bloonchipper upgrade"): a Blimp family
+#: at or above this send-model probability whose cheapest send his cash does not cover yet is forked at the tick his
+#: income pays it, at most BLIMP_AHEAD_ROUNDS rounds ahead
+BLIMP_P_MIN = 0.1
+BLIMP_AHEAD_ROUNDS = 2
+ROUND_TICKS_DEFAULT = 1200
+
+
+def blimp_lookahead(ctx: SearchContext, H: int, pay: int, *, him: int, cash: float, income: float,
+                    ready: bool) -> tuple[str, Any, float, int] | None:
+    """The ``p1f:b:0`` future branch: while the last P1 read's Blimp family is at or above :data:`BLIMP_P_MIN` and his
+    cash does not cover the cheapest MOAB-class send (``Lattice.minimal_plans`` at his cash + the payouts of
+    :data:`BLIMP_AHEAD_ROUNDS` rounds), that send at the payout his income pays it (``future_death`` prices its death
+    at the family's probability); None otherwise."""
+    from bloonsim.analysis._core import SendOrder
+    from bloonsim.decision.econ import MOAB_CLASS
+    from bloonsim.decision.rushes import RushPlan
+
+    info = ctx.cache.get("p1_info") or {}
+    try:
+        pb = float((info.get("probs") or {}).get("Blimp", 0.0) or 0.0)
+    except (TypeError, ValueError, AttributeError):
+        pb = 0.0
+    if pb < BLIMP_P_MIN or float(income) <= 0.0:
+        return None
+    from bloonsim.match import sends as msends
+
+    rnd = int(ctx.round)
+    rt = int(round_ticks().get(rnd) or ROUND_TICKS_DEFAULT)
+    # his round counter and unlock reducers (the arena ruleset offsets / scales the file's UnlockRound:
+    # ``msends.unlock_round``, the client's CalculateUnlockRound, is the round the quote unlocks the send at)
+    try:
+        hrnd = int(ctx.state.sides[him].round.round)
+        reducers = int(ctx.state.players[him].send_unlock_reducers)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        hrnd, reducers = rnd, 0
+    # the cheapest MOAB-class send unlocked within BLIMP_AHEAD_ROUNDS rounds (a send the fork's round has not
+    # unlocked is refused there: the branch then reads no rush)
+    defs = getattr(ctx.gd, "sends", None) or {}
+    rows = list(defs.values()) if isinstance(defs, dict) else list(defs)
+    moab = {str(m).upper() for m in MOAB_CLASS}
+    opts = []
+    for s in rows:
+        if str(getattr(s, "bloon", "")).upper() not in moab:
+            continue
+        try:
+            u = int(msends.unlock_round(ctx.gd, s, reducers))
+        except (AttributeError, TypeError, ValueError):
+            u = int(getattr(s, "unlock_round_file", 0) or 0)
+        if u <= hrnd + BLIMP_AHEAD_ROUNDS:
+            opts.append((float(s.cost), u, str(s.name), s))
+    if not opts:
+        return None
+    _c, unlock, _n, s = min(opts, key=lambda x: x[:3])
+    cost = float(s.cost) * float(ctx.gd.rules.price_modifier)
+    need = cost - float(cash)
+    rnd = hrnd
+    if need <= 0.0 and unlock <= rnd:
+        return None  # he can send it now: P1's rush distribution holds it
+    k = max(1, int(math.ceil(max(0.0, need) / float(income))))
+    t = int(ctx.tick) + k * int(pay)
+    # the round starts ahead: the next round's start (the pending timer, else the round's p50 length), then the
+    # dataset's p50 lengths; the send goes a second into its unlock round (the fork refuses it before)
+    rts = round_ticks()
+    nrs = next_round_start(ctx)
+    starts = {rnd + 1: int(nrs) if nrs is not None else int(ctx.tick) + rt}
+    for r in range(rnd + 2, rnd + BLIMP_AHEAD_ROUNDS + 2):
+        starts[r] = starts[r - 1] + int(rts.get(r - 1) or ROUND_TICKS_DEFAULT)
+    if unlock > rnd:
+        t = max(t, starts[unlock] + 60)
+    if t > starts[rnd + BLIMP_AHEAD_ROUNDS + 1]:
+        return None  # past the end of the second round ahead
+    plan = RushPlan(sends=(SendOrder(str(s.name), camo=False, regrow=False),), purchase_ticks=(t,), wave_starts=(t,),
+                    wave_pops=(t + 60,), first_spawn_tick=t, boost_tick=None, composition=((str(s.name), 1),),
+                    spacing="human", boost="none", fraction=1.0, level=0, cost=cost, eco=float(s.income_change),
+                    rbe=0, prior=0.0, tick0=int(ctx.tick), tags=frozenset({"blimp_lookahead"}))
+    return ("p1f:b:0", plan, pb, int(H) + (t - int(ctx.tick)))
 
 
 #: his ongoing stream continues this many ticks past H (the future-payout forks end later)
@@ -1156,6 +1240,25 @@ def score_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, round_h:
 # the API
 # ------------------------------------------------------------------------------------------------------------------
 
+#: the attack fork reserve (2026-11-07): from this round, ATTACK_TOP attacks hold this share of the fork budget
+ATTACK_RESERVE_ROUND = 8
+ATTACK_RESERVE = 0.25
+ATTACK_TOP = 3
+
+
+def top_attacks(cands: Sequence[Candidate], order: Sequence[int], n: int = ATTACK_TOP) -> list[int]:
+    """The indices of the ``n`` attack candidates the fork reserve covers: the pro templates (``origin
+    "pro_template"``) first, then the highest RBE per dollar, the cheaper on a tie."""
+    def key(i: int) -> tuple:
+        c = cands[i]
+        rbe = float(getattr(c.plan, "rbe", 0) or 0)
+        cost = max(1.0, float(c.cost))
+        return (0 if c.origin == "pro_template" else 1, -rbe / cost, cost, c.id)
+
+    atk = [i for i in order if cands[i].kind == "attack" and cands[i].plan is not None]
+    return sorted(atk, key=key)[: max(0, int(n))]
+
+
 def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any, budget: Budget, *, types: Any,
              calib: Calibration, priors: Priors | None, p_inf: float = P_INF_LOW, p1: Any = "auto",
              horizon_tick: int | None = None, started: float | None = None) -> list[Evaluation]:
@@ -1192,7 +1295,8 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
         ctx.cache["stream_plan"] = None
     fr = ctx.cache.get("p1_future_rounds") or {}
     ctx.cache["p1_future"] = [[k, getattr(r, "key", None), round(m, 4),
-                               fr.get(int(k.split(":")[1]), int(ctx.round)) if k.count(":") >= 2 else None]
+                               fr.get(int(k.split(":")[1]), int(ctx.round))
+                               if k.count(":") >= 2 and k.split(":")[1].isdigit() else None]
                               for k, r, m, _e in future]
     _stamp(ctx, "p1_rushes", t_p1)
     t_br = time.perf_counter()
@@ -1209,7 +1313,15 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
     used = 0
     # the candidates' own forks stop short of the reserve (the hold always forks)
     main_cap = int(budget.forks) - (reserve if future else 0)
-    for i in order:
+    # 2026-11-07 (every pro-round attack read "unread: budget"): from round ATTACK_RESERVE_ROUND the top
+    # ATTACK_TOP attack candidates (the pro templates first, then the most RBE per dollar) hold ATTACK_RESERVE of the
+    # forks; the other candidates stop short of it, the top attacks fork first after the hold
+    top_atk = top_attacks(cands, order) if int(ctx.round) >= ATTACK_RESERVE_ROUND else []
+    atk_res = int(math.ceil(ATTACK_RESERVE * int(budget.forks))) if top_atk else 0
+    if top_atk:
+        ctx.cache["attack_reserve"] = {"forks": atk_res, "top": [cands[i].id for i in top_atk]}
+    rest = [i for i in order if i not in top_atk]
+    for i in rest + top_atk:
         c = cands[i]
         hit = ctx.cache.get(("eval", sig, c.id)) if sig is not None else None
         if hit is not None and int(ctx.tick) - int(hit[0]) <= period * 10:
@@ -1217,11 +1329,15 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
             continue
         bs = branches_for(c, ctx, belief, types, p1_rushes=rushes, seed=int(ctx.seed), priors=priors,
                           per_candidate=int(budget.per_candidate))
-        if used + len(bs) > main_cap and c.kind != "hold":
+        cap_i = main_cap if i in top_atk else main_cap - atk_res
+        if used + len(bs) > cap_i and c.kind != "hold":
             flags[i] = ("budget",)
             continue
         plan[i] = bs
         used += len(bs)
+    if top_atk:  # the fork jobs: the hold, the reserved attacks, then the rest (the wall cuts the tail)
+        order = [i for i in order if cands[i].kind == "hold"] + top_atk + [
+            i for i in order if cands[i].kind != "hold" and i not in top_atk]
     # step 2: the future-payout rushes fork first on the reserve for the hold and the first FUTURE_TOP economy
     # candidates, then on the forks left for the other economy candidates
     if future:

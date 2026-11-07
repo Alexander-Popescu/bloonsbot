@@ -71,7 +71,10 @@ def decide_at(trace: Path, tick: int, *, forks: int, wall: float) -> dict[str, A
             "p_death": None if v is None else round(float(v.p_death), 4),
             "p3": None if e is None else bool(e.p3_ok), "p_kill": None if v is None else round(float(v.p_kill_ev), 4),
             "ev": None if v is None else round(float(v.ev), 4), "V": None if e is None else round(float(e.V), 4),
+            "pdf": None if v is None else round(float(v.p_death_future), 4),
+            "hold_pdf": (d.record.get("threat") or {}).get("pdf"),
             "commit": d.record.get("commit"), "attack": d.record.get("attack"),
+            "attack_reserve": d.record.get("attack_reserve"), "blimp_lookahead": d.record.get("blimp_lookahead"),
             "threat": (d.record.get("threat") or {}).get("why"),
             "refusals": sorted({r.rule for r in d.refusals}), "wall_s": round(time.perf_counter() - t0, 1)}
 

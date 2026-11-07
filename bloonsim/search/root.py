@@ -548,6 +548,8 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
     ctx.cache["future_forked"] = []
     ctx.cache["threat"] = None
     ctx.cache["attack_best"] = None
+    ctx.cache["attack_reserve"] = None
+    ctx.cache["blimp_lookahead"] = None
     ctx.cache["belief_support"] = belief_support(belief, int(ctx.tick))
     cands = list(candidates) if candidates is not None else generate(ctx, belief, pri)
     _stamp(ctx, "generate", w0)
@@ -710,7 +712,8 @@ def _finish(ctx: SearchContext, belief: Any, st: RootState, w0: float, chosen: E
            "p_death_future": None if chosen is None else round(float(chosen.verdict.p_death_future), 4),
            "threat": ctx.cache.get("threat"),
            "commit": None if c is None else [len(d.commit), len(c.actions)],
-           "attack": ctx.cache.get("attack_best")}
+           "attack": ctx.cache.get("attack_best"), "attack_reserve": ctx.cache.get("attack_reserve"),
+           "blimp_lookahead": ctx.cache.get("blimp_lookahead")}
     if flags:
         row = {**row, "flags": list(flags)}
     d = replace(d, record=row)
