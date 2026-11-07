@@ -2,7 +2,7 @@
 results: pro timing results, doc removed 2026-11-06).
 
 From the real-match dataset only (the pro rooms of ``propos.select_records``, the records the reaction model
-``bloonsim/decision/humanreact.py`` is fitted on), in seconds (record ticks / :data:`TICKS_PER_S`):
+``bloonsim/opponent/humanreact.py`` is fitted on), in seconds (record ticks / :data:`TICKS_PER_S`):
 
 * ``spend_gaps_in_rush``: the gap between consecutive spending actions (``humanreact.SPEND_TYPES``, defensive
   powers only) of the defender inside a rush reaction window (``dataset_tables.rush_events``: first spawn to 30 s
@@ -62,7 +62,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import numpy as np
 
-from bloonsim.decision.humanreact import SPEND_TYPES, _defensive_power
+from bloonsim.opponent.humanreact import SPEND_TYPES, _defensive_power
 from bloonsim.trace import dataset_tables as DT
 
 SCHEMA = "bloonsim-human-timing"

@@ -22,8 +22,8 @@ reactions (:data:`KIND_REACTIONS`): building (placements and upgrades: ``income`
 the eco sell (``sell_buy``), Tower Boost / Red Hot Spikes, the other defensive powers (``powers``), the towers'
 abilities (``abilities``). The verdict stays an exact fork; the model only picks the reaction set and its delay.
 
-    python -m bloonsim.decision.humanreact fit [--dataset DIR] [--out FILE] [--holdout MATCH_ID ...]
-    python -m bloonsim.decision.humanreact show [FILE]
+    python -m bloonsim.opponent.humanreact fit [--dataset DIR] [--out FILE] [--holdout MATCH_ID ...]
+    python -m bloonsim.opponent.humanreact show [FILE]
 
 The committed fit is :data:`MODEL_FILE` (``human_reactions.json`` next to this module).
 """

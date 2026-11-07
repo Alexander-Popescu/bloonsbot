@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from bloonsim.decision import humanreact as HR
+from bloonsim.opponent import humanreact as HR
 
 
 def _rec(mid, actions, *, family_bloon="MOAB", defender_powers=("TowerPower_Boost",), sends=None):

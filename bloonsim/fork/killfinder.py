@@ -368,7 +368,7 @@ class KillFinder:
         # nearest the defender's cash and loadout) and the pros' burst window (a plan whose sends span longer is a
         # drip, not a rush). "auto": from the committed table (none when it is absent); False / None / 0: off.
         # Resolved once here and shipped resolved in the recipe (the workers never read the table)
-        from bloonsim.decision import humanreact as HR
+        from bloonsim.opponent import humanreact as HR
 
         # "auto" is the building defender's (``income`` requested: the player's SearchConfig.kill_finder_reactions);
         # a finder with the legacy catalogue alone keeps the rule before
@@ -600,7 +600,7 @@ class KillFinder:
         key = tuple(s.bloonset for s in plan.sends)
         cls = memo.get(key)
         if cls is None:
-            from bloonsim.decision.humanreact import threat_class
+            from bloonsim.opponent.humanreact import threat_class
 
             cls = memo[key] = threat_class(plan.sends, self.gd) or ""
         seqs = self.pro_responses.get(cls) or self.pro_responses.get("") or ()
@@ -951,7 +951,7 @@ class KillFinder:
         key = tuple(s.bloonset for s in plan.sends)
         cls = memo.get(key)
         if cls is None:
-            from bloonsim.decision.humanreact import threat_class
+            from bloonsim.opponent.humanreact import threat_class
 
             cls = memo[key] = threat_class(plan.sends, self.gd) or ""
         return int(dict(self.delay_by_class).get(cls, self.reaction_delay))

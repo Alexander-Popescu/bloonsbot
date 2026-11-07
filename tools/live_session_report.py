@@ -188,7 +188,7 @@ def sent(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _spend(r: dict[str, Any]) -> bool:
-    from bloonsim.decision.humanreact import SPEND_TYPES
+    from bloonsim.opponent.humanreact import SPEND_TYPES
 
     if r.get("kind") not in SPEND_TYPES:
         return False
@@ -216,7 +216,7 @@ def reaction_delays(decision: Sequence[dict[str, Any]], actuation: Sequence[dict
         cls = None
         if gd is not None and c["waves"]:
             try:
-                from bloonsim.decision.humanreact import threat_class
+                from bloonsim.opponent.humanreact import threat_class
 
                 cls = threat_class(c["waves"], gd)
             except Exception:  # noqa: BLE001 - an unknown bloonset: pooled only
@@ -432,11 +432,11 @@ def main(argv: Sequence[str] | None = None, *, gd: Any = ..., out: Any = print) 
     ap = argparse.ArgumentParser(description="per-session action counts and timing vs the pro numbers")
     ap.add_argument("target", help="a run.py summary JSON or a directory of summaries / logs")
     ap.add_argument("--md", default=None, help="also write the markdown here")
-    ap.add_argument("--human-reactions", default=None, help="default bloonsim/decision/human_reactions.json")
+    ap.add_argument("--human-reactions", default=None, help="default bloonsim/opponent/human_reactions.json")
     ap.add_argument("--human-timing", default=None, help="default bloonsim/rush/human_timing.json (optional)")
     ap.add_argument("--no-classes", action="store_true", help="pooled reaction only (no game data load)")
     a = ap.parse_args(argv)
-    from bloonsim.decision.humanreact import load_model
+    from bloonsim.opponent.humanreact import load_model
 
     model = load_model(a.human_reactions)
     timing, meta = load_human_timing(a.human_timing)
