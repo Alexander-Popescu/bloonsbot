@@ -383,7 +383,9 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
 - **2026-11-07 Job 1 complete (C3 merged):** `bloonsim/decision/` deleted, `tests/decision/` dissolved into the
   package test dirs (helpers in `tests/helpers/`, fixtures in `tests/fixtures/decision/`), `docs/README.md` is the
   package map, `PLAN.md` §5 / §7 point here, SPEC and PRO_DATA_TO_DEFAULTS paths updated. Not done from §1.4:
-  C2 (tools/ by purpose; `tools/README.md` documents them instead), test renames (Q7).
+  C2 (tools/ by purpose; `tools/README.md` documents them instead), test renames (Q7). Final checks:
+  `tools/ci_local.py` 2,286 passed (one wall-clock allow-list entry added for `lab/defence.py`); gate
+  `compare base_bbeff39a job1_final`: 0 differences.
 - **2026-11-07 T5 and T6 merged.** `lab/offence.py` (OffenceLab: RUSH rows with p_kill / p_kill_worst /
   e_his_lives_lost / e_his_forced_spend / eco_delta over belief types x latency q0.1/0.5/0.9 + instant responder;
   measured 400 rows x 11 forks in 25 s with 2 workers, 179 forks/s), `lab/defence.py` (DefenceLab: THREAT rows
