@@ -634,7 +634,7 @@ def preconditions(recorder: bool = True, *, stop_file: str | None = None, ps_tex
     the game binary exists, the dylib is built (``recorder=True`` or any ``features``: every Battles TV posture loads
     it), Steam runs, no other ``BTDB-Steam`` runs, the stop file is absent. No Accessibility permission is needed
     (input is delivered inside the game process, design 1g); Screen Recording (the window capture) is the session's
-    check (``python -m bloonsim.screen doctor``)."""
+    check (the former ``python -m bloonsim.screen doctor``, archived in ``archive/screen_perception/``)."""
     lt = launcher()
     problems = []
     if not os.path.exists(lt.app_bin()):

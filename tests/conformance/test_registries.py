@@ -273,11 +273,7 @@ def test_live_kinds_registered():
 # ---------------------------------------------------------------------------------------------------------------
 
 FORBIDDEN_MODULES = {"random", "time", "uuid", "datetime", "secrets"}
-WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/app.py", "ui/__main__.py", "ui/human.py", "ui/render.py", "ui/hud.py",
-                      "ui/assets.py", "__main__.py",
-                      # the pygame window's bot sim thread paces frames and times thinks for the status line; the
-                      # match state it steps never reads the clock
-                      "ui/botgame.py",
+WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main__.py",
                       # analysis only reports query latency; results never depend on the clock
                       "analysis/_core.py", "analysis/coverage.py", "analysis/weakness.py", "analysis/eco.py",
                       "analysis/selective_pop.py",

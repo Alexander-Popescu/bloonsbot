@@ -1,5 +1,6 @@
-"""The UI renders only from Observations: ``ui/render.py`` and ``ui/hud.py`` never import ``bloonsim.match.state``
-(directly or through other bloonsim modules), and nothing in ``bloonsim.ui`` imports pygame at import time."""
+"""The UI renders only from Observations: ``ui/render.py`` never imports ``bloonsim.match.state`` (directly or
+through other bloonsim modules), and nothing in ``bloonsim.ui`` imports pygame at import time. (The same checks on
+the archived app modules -- hud, app, human, dev -- went with them to archive/pygame_app/.)"""
 
 from __future__ import annotations
 
@@ -84,23 +85,23 @@ def _closure(start: str) -> set[str]:
     return seen
 
 
-def test_render_and_hud_never_import_match_state():
-    for mod in ("bloonsim.ui.render", "bloonsim.ui.hud"):
+def test_render_never_imports_match_state():
+    for mod in ("bloonsim.ui.render",):
         reached = _closure(mod)
         assert "bloonsim.match.state" not in reached, f"{mod} reaches bloonsim.match.state"
         assert "bloonsim.match.match" not in reached, f"{mod} reaches the Match"
 
 
-def test_render_and_hud_source_has_no_state_access():
-    for f in ("render.py", "hud.py"):
+def test_render_source_has_no_state_access():
+    for f in ("render.py",):
         src = (PKG_ROOT / "ui" / f).read_text()
         assert "MatchState" not in src
         assert ".state." not in src  # no reach-through like match.state.players
 
 
 def test_ui_modules_never_import_pygame_at_module_level():
-    for name in ("bloonsim.ui.app", "bloonsim.ui.assets", "bloonsim.ui.render", "bloonsim.ui.hud",
-                 "bloonsim.ui.human", "bloonsim.ui.catalog", "bloonsim.ui.dev"):
+    for name in ("bloonsim.ui.assets", "bloonsim.ui.render", "bloonsim.ui.catalog", "bloonsim.ui.overlay",
+                 "bloonsim.ui.table"):
         importlib.import_module(name)
         tree = ast.parse(_module_file(name).read_text())
         top = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]

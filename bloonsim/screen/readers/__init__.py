@@ -1,1 +1,4 @@
-"""Screen readers: text (HUD numbers), field (bloons, towers), HUD widgets.  [IO]"""
+"""Screen readers: ``text`` (bitmap-font OCR).  [IO]
+
+The field, tower, HUD and pursuit readers are archived in ``archive/screen_perception/``.
+"""
