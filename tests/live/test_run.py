@@ -94,7 +94,7 @@ def test_armed_backend_is_the_inproc_ring_only_in_run_after_the_guard():
     found = {k: v for k, v in found.items() if v}
     assert set(found) == {"run.py", "practice.py"}, found
     # [live-practice] the practice navigation's menu / lobby / Quit?-flag clicks: one ring backend, built in
-    # real_world and only behind btv.session.GuardedBackend (stop file, pacing, click cap)
+    # real_world and only behind live.session.GuardedBackend (stop file, pacing, click cap)
     assert [fn for _, fn in found["practice.py"]] == ["real_world"], found["practice.py"]
     psrc = (LIVE / "practice.py").read_text(encoding="utf-8")
     assert "GuardedBackend(InProcBackend(" in psrc

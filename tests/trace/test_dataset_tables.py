@@ -358,10 +358,11 @@ def test_session_log_join_by_match_id_and_slot(tmp_path):
     PK.write_sidecar(a, _pick("ProGuy", 7, opponent="someone"))
     log = SS.SessionLog(root / "session_20261025_120000.jsonl")
     pb = _pick("Top1", 1, opponent="Top3", opponent_rank=3, picked_via="C", session_id="s2")
-    log.row("pick", **SS.pick_row(pb))  # no trace yet: ignored
-    log.row("match", **SS.pick_row(pb), trace=str(root / "btdb_B.btrace"), result={"outcome": "finished"})
+    # the archived recorder's session.pick_row(pick) was pick.to_dict() for a picker.Pick (archive/btv_recorder/)
+    log.row("pick", **pb.to_dict())  # no trace yet: ignored
+    log.row("match", **pb.to_dict(), trace=str(root / "btdb_B.btrace"), result={"outcome": "finished"})
     # a log row for A too: the sidecar wins
-    log.row("match", **SS.pick_row(_pick("ProGuy", 50)), trace=str(a), result={"outcome": "finished"})
+    log.row("match", **_pick("ProGuy", 50).to_dict(), trace=str(a), result={"outcome": "finished"})
     log.close()
     ent = DS.session_entries(root)
     assert sorted(ent) == ["btdb_A", "btdb_B"]

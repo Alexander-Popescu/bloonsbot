@@ -277,9 +277,8 @@ def test_relative_trace_dir_is_made_absolute(lt, stub, tmp_path, monkeypatch):
     """Dry run 1 (2026-10-27): ``--traces game_data/traces`` went to the game as a relative ``BTDB_TRACE_DIR``; the
     game's cwd is the app bundle's MacOS directory, so recorder.log landed there while the session tailed the repo's
     copy. The launcher, the GameProcess, its RecorderLog and the session config all carry the absolute path now.
-    Nothing is spawned (``_spawn`` is a fake)."""
-    from bloonsim.btv import session as S
-
+    Nothing is spawned (``_spawn`` is a fake). (The recorder session config's half of this test was archived with
+    it: ``archive/btv_recorder/``, bbeff39a.)"""
     work = tmp_path / "repo"
     work.mkdir()
     monkeypatch.chdir(work)
@@ -305,9 +304,6 @@ def test_relative_trace_dir_is_made_absolute(lt, stub, tmp_path, monkeypatch):
     assert gp.log.path == os.path.join(want, "recorder.log") and os.path.isabs(gp.log.path)
     assert os.path.isdir(want)
     assert lt.build_env("rel/dir", 1, "btdb_live", True, base={})["BTDB_TRACE_DIR"] == str(work / "rel" / "dir")
-    cfg = S.SessionConfig(traces=Path("game_data/traces"), stop_file=Path("STOP2"))
-    assert cfg.traces == Path(want) and cfg.stop_path() == work / "STOP2"
-    assert S.SessionConfig(traces=Path("game_data/traces")).stop_path() == Path(want) / S.STOP_NAME
 
 
 def test_launch_errors_start_nothing(lt, spawned, tmp_path, capsys, stub, monkeypatch):

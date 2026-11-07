@@ -61,7 +61,7 @@ from types import SimpleNamespace
 from bloonsim.screen.backends import KEYCODES
 
 try:  # the session's handled exception types (stdlib-only module; it imports this one lazily, so no cycle)
-    from bloonsim.btv import session as _S
+    from bloonsim.live import session as _S  # [archive 2026-11-07] was bloonsim.btv.session (bbeff39a)
 
     _StopBase, _RefuseBase, _DisarmBase, _HumanBase = (_S.StopRequested, _S.ClickRefused, _S.Disarmed,
                                                        _S.HumanNeeded)

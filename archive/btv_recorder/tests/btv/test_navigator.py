@@ -23,7 +23,7 @@ import pytest
 
 from bloonsim.btv import navigator as N
 from bloonsim.btv import picker as P
-from bloonsim.btv import session as S
+from bloonsim.btv import session_recorder as S  # [archive 2026-11-07] was bloonsim.btv.session
 from bloonsim.screen.actuator import DryRunBackend
 from bloonsim.screen.backends import KEYCODES
 

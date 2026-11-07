@@ -5,7 +5,7 @@ The G3 plan §3.9 (doc removed 2026-11-06) is the design, docs/io/LIVE_CALIBRATI
 only module that constructs the bot's armed input backend** (the in-process ring, ``btv.inproc.InProcBackend`` behind
 :class:`WindowInput`, in :func:`_input_backend`), and only after :meth:`actuate.OfflineGuard.check` passed for the
 match being played. The other ``InProcBackend`` of ``bloonsim/live`` is ``practice.real_world``'s, behind
-``btv.session.GuardedBackend``: the menu / lobby / Quit?-flag clicks of the ``practice`` navigation, never a bot
+``live.session.GuardedBackend``: the menu / lobby / Quit?-flag clicks of the ``practice`` navigation, never a bot
 action. No global OS event is posted (owner rule 2026-10-26: input goes through the dylib's ``/btdb_input`` ring);
 ``QuartzBackend`` is not used here. A dry run is the default: the ``DryRunBackend`` prints every click and nothing
 reaches the game.

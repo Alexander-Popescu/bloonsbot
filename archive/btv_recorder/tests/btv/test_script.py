@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from bloonsim.btv import __main__ as M
-from bloonsim.btv import session as S
+from bloonsim.btv import session_recorder as S  # [archive 2026-11-07] was bloonsim.btv.session
 
 from tests.btv.test_session import mine, rig_factory, swamp  # noqa: F401  (fixtures)
 
