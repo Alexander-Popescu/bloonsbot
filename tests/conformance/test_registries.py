@@ -308,7 +308,9 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
                       # [T4] the lab scheduler measures lab latency / rows per second and paces its thread; each row
                       # is a pure function of its base state and jobs (fork/pool.py), the tables hold whatever rows
                       # are current by design (PLAN 2026-11-07 §2.1) and replays re-run the labs from snapshots
-                      "lab/scheduler.py"}
+                      "lab/scheduler.py",
+                      # [T6] the DefenceLab records its measured refresh wall for the docstring / stats only
+                      "lab/defence.py"}
 # the screen I/O layer (bloonsim/screen) is outside the simulation: it times captures and input on the wall clock
 # and seeds numpy RNGs for synthetic test noise; nothing in the simulator imports it
 # the evaluation harness (bloonsim/eval) is outside the simulation too: it stamps reports with the date and commit,
