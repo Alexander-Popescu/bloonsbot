@@ -25,7 +25,10 @@ never a wait for the forks), then
 The core decides from the latest ``TableSet``. A decision is **held back** (no action, the record says why) when the
 ANSWER table's hold row is missing or older than ``max_staleness_ticks`` (600) — unless our lives fell within
 ``falling_window_ticks`` (300), then the freshest rows decide (the core's staleness limit lifted, flag
-``stale_rows_lives_falling``). A chosen row's actions are stamped with the decision's token (``search.root.stamp``:
+``stale_rows_lives_falling``). It is also held back while the hold row is not newer than our last enacted decision
+(plus, live, the enact latency ``lab.answers.ENACT_TICKS``): rows computed before an action do not know it and would
+choose it again (an upgrade bought twice); after every action both labs are re-based on the next state
+(``LabRunner.invalidate``). A chosen row's actions are stamped with the decision's token (``search.root.stamp``:
 the live enactor guard) and become ``Decision.transaction`` (live: :attr:`transaction`, the loop's Runner; a P1 answer
 sets ``tx_cancel`` ``p1_flip``, a kill ``p3_flip``) or, in the harness, the queue ``_due`` issues. A running queue is
 pre-empted by a P1 answer (``how`` ``p1`` / ``lethal``) or a kill (``p3``); any other choice waits behind it.
@@ -101,6 +104,8 @@ class TablesPlayer(RootPlayer):
         self.hold_ages: list[int] = []
         self._lives_seen: list[tuple[int, int]] = []
         self.last_record: dict[str, Any] | None = None
+        #: the tick of our last enacted decision: the next decision waits for a hold row newer than it
+        self._acted_tick: int | None = None
 
     # ---- lifecycle ----
     def reset(self, info: Any) -> None:
@@ -191,6 +196,11 @@ class TablesPlayer(RootPlayer):
             st = base
         runner.bad_spots = tuple(sorted(self._bad_spots))
         timings: dict[str, Any] = {}
+        after = self._fresh_after()
+        if after is not None:
+            h0 = runner.latest().row("answer", "hold")
+            if h0 is None or int(h0["base_tick"]) <= after:
+                runner.invalidate()  # rows that know our last action: both labs re-based on this state
         try:
             runner.on_state(st, me, tick, self.belief)
             timings["on_state_s"] = round(time.perf_counter() - t0, 4)
@@ -215,6 +225,8 @@ class TablesPlayer(RootPlayer):
         try:
             if hold is None:
                 held = "no hold row"
+            elif after is not None and int(hold["base_tick"]) <= after:
+                held = f"tables predate our last action (t{self._acted_tick}; hold row t{int(hold['base_tick'])})"
             elif age is not None and age > self.max_staleness_ticks and not falling:
                 held = f"hold row {age} ticks old (> {self.max_staleness_ticks})"
             else:
@@ -241,9 +253,27 @@ class TablesPlayer(RootPlayer):
             self.held_back += 1
         self._log(d, snap, st, me, tick, ctx, timings, held=held, age=age, falling=falling, record_fn=record,
                   line_fn=line)
+        if hold is not None and after is not None and int(hold["base_tick"]) > after:
+            self._acted_tick = None  # the tables know the last action now
         if d is None or d.kind == "hold" or not d.actions:
             return []
-        return self._enact(d, obs, snap, tick, busy=busy)
+        out = self._enact(d, obs, snap, tick, busy=busy)
+        if self.transaction is not None:  # enacted (queued or handed to the loop): the next rows must know it
+            self._acted_tick = tick
+            runner.invalidate()
+        return out
+
+    def _fresh_after(self) -> int | None:
+        """The tick a hold row must be newer than to be read (our last action plus, live, the enact latency the
+        game takes to show it); None: no action waits to be seen."""
+        if self._acted_tick is None:
+            return None
+        lag = 0
+        if not self.own_schedule:
+            from bloonsim.lab.answers import ENACT_TICKS
+
+            lag = int(ENACT_TICKS)
+        return int(self._acted_tick) + lag
 
     def _enact(self, d: Any, obs: Any, snap: Any, tick: int, *, busy: bool) -> list[Any]:
         from bloonsim.search.root import stamp
@@ -308,7 +338,7 @@ class TablesPlayer(RootPlayer):
                              "held_back": held, "hold_age_ticks": age,
                              "decide_wall_s": timings.get("decide_wall_s"),
                              "forks_run": (lab.get("scheduler") or {}).get("forks_run")})
-        del self.records[:-200]
+        del self.records[:-5000]
         if self.log_sink is not None:
             try:
                 self.log_sink.write(rec)
@@ -325,7 +355,12 @@ class TablesPlayer(RootPlayer):
         p95 = walls[max(0, int(0.95 * len(walls) + 0.999) - 1)] if walls else None
         sch = (self.runner.scheduler.stats() if self.runner is not None
                else (getattr(self, "final_stats", None) or {}).get("scheduler") or {})
-        return {"decisions": int(self.decisions), "held_back": int(self.held_back),
+        by: dict[str, int] = {}
+        for r in self.records:
+            k = str(r.get("id") or "held")
+            k = k.split(":", 1)[0] if k != "hold" else k
+            by[k] = by.get(k, 0) + 1
+        return {"decisions": int(self.decisions), "held_back": int(self.held_back), "by_kind": by,
                 "last": None if d is None else d.id,
                 "decide_wall_s": {"n": len(walls), "mean": round(sum(walls) / len(walls), 4) if walls else None,
                                   "p95": None if p95 is None else round(p95, 4)},

@@ -1,6 +1,6 @@
 """The lab runner (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.1 / §2.5, T7): one object that owns the table
-store, the lab scheduler, both labs and the economy enumeration, so a caller (the replay tool now, the live loop in
-T9) hands it each state and reads the tables back.
+store, the lab scheduler, both labs and the economy enumeration, so a caller (the replay tool; the table player,
+``decision_core.player``, T9) hands it each state and reads the tables back.
 
 ``on_state(state, me, tick, belief)``: publishes the ECO pair (``economy.eco_table.eco_rows``), enumerates our
 economy moves (``economy.moves.enumerate_economy_moves``; kept as :attr:`LabRunner.economy_moves`), refreshes the
@@ -17,21 +17,24 @@ reserve, default the pool's, 0 for the table player whose core forks nothing).
 
 **Incremental mode** (``incremental=True``, T9: the table player, live and headless). ``on_state`` never waits for
 the labs and does not restart them on every state: it publishes the ECO pair and enumerates the economy moves (every
-call), then re-bases a lab only when its inputs changed (:meth:`_due`):
+call), then decides which lab to re-base (:meth:`_due`) and only *queues* that re-base (the enumeration of a RUSH
+table alone is ~150 ms at r13): the labs' thread (:meth:`start`, live) or :meth:`step` (headless, inside the
+decision's lab budget) applies it (:meth:`apply_pending`, the newest state per lab). A lab is re-based:
 
 * the OffenceLab (``OffenceLab.refresh``: re-enumerates the specs, marks the rows whose deps changed dirty, the
   rest keep their rows and are resubmitted at their stale priority) on a *major* change (the round, his board, his
-  lives, the belief's support), on a *minor* one (his cash in $50 steps, our L0 cash in $100 steps) once
-  ``min_rebase_ticks`` passed since its last base, and at least every ``rebase_ticks``;
+  lives in steps of :data:`LIVES_STEP`, the belief's support), on a *minor* one (his cash in $50 steps, our L0
+  cash in $100 steps, his exact lives) once ``min_rebase_ticks`` passed since its last base, and at least every
+  ``rebase_ticks``;
 * the DefenceLab (``DefenceLab.refresh``: a new generation, its hold first; the previous generation's queued answers
-  are dropped) on a major change (the round, our board, our lives, his board), on a minor one (his cash in $250
-  steps, the affordable economy moves) only once the current generation has finished, and at least every
-  ``rebase_ticks``. A generation restarted every second never finishes its answers, which is why the minor changes
-  wait for the generation.
+  are dropped) on a major change (the round, our board, our lives in steps of :data:`LIVES_STEP`, his board), on a
+  minor one (his cash in $250 steps, the affordable economy moves, our exact lives) only once the current
+  generation has finished, and at least every ``rebase_ticks``. A generation restarted every second never finishes
+  its answers, which is why the minor changes wait for the generation.
 
-The forks themselves run when the scheduler steps: its background thread (:meth:`start`, the live loop) or
-:meth:`step` (a time budget, the headless player) or :meth:`run_until_idle` (the offline tools, which use the full
-re-base of every state, ``incremental=False``, the default). :attr:`last` says which lab was re-based and why.
+The forks run when the scheduler steps: the labs' thread, :meth:`step`, or :meth:`run_until_idle` (the offline tools,
+which re-base both labs synchronously on every state, ``incremental=False``, the default). :attr:`last` says which
+lab was re-based and why; :meth:`pending` what is queued.
 """
 
 from __future__ import annotations
@@ -48,6 +51,9 @@ from bloonsim.decision_core.interface import CoreContext
 REBASE_TICKS = 300
 #: incremental mode: a minor input change re-bases the OffenceLab at most this often
 MIN_REBASE_TICKS = 60
+#: incremental mode: lives in steps of this many are a major change (each life lost is a minor one: a leaking
+#: round re-based the DefenceLab on every decision and its answers never finished, park 2026-11-07)
+LIVES_STEP = 10
 
 
 class LabRunner:
@@ -110,6 +116,7 @@ class LabRunner:
         self.bad_spots: tuple = ()
         #: incremental mode: per lab (major signature, minor signature, base tick) of its last re-base
         self._bases: dict[str, tuple[Any, Any, int]] = {}
+        self._forced: set[str] = set()
         self.rebases = {"offence": 0, "defence": 0}
         self.states = 0
         #: incremental mode: lab -> the re-base ``on_state`` queued (applied by the lab thread / :meth:`step`)
@@ -141,8 +148,9 @@ class LabRunner:
 
     # ---- one state ----
     def on_state(self, state: Any, me: int, tick: int, belief: Any = None) -> Any:
-        """Publish the ECO pair, enumerate the economy moves, refresh both labs on ``state``; returns the latest
-        ``TableSet`` (the labs' rows land as the scheduler runs)."""
+        """Publish the ECO pair, enumerate the economy moves, refresh both labs on ``state`` (incremental mode: queue
+        the re-base of the labs whose inputs changed, module docstring); returns the latest ``TableSet`` (the labs'
+        rows land as the scheduler runs)."""
         from bloonsim.economy.eco_table import eco_rows
 
         me, tick = int(me), int(tick)
@@ -252,12 +260,16 @@ class LabRunner:
 
     # ---- incremental mode: when a lab is re-based ----
     def _due(self, lab: str, major: Any, minor: Any, tick: int, *, minor_waits: bool = False) -> str:
-        """Why ``lab`` is re-based on this state ("" = it is not): ``first``, ``major`` (its major signature
+        """Why ``lab`` is re-based on this state ("" = it is not): ``forced`` (:meth:`invalidate`), ``first``,
+        ``major`` (its major signature
         changed), ``minor`` (the minor one changed, ``min_rebase_ticks`` after the last base, unless
         ``minor_waits``), ``age`` (``rebase_ticks`` since the last base). Records the new base."""
         prev = self._bases.get(lab)
         why = ""
-        if prev is None:
+        if lab in self._forced:
+            self._forced.discard(lab)
+            why = "forced"
+        elif prev is None:
             why = "first"
         elif major != prev[0]:
             why = "major"
@@ -268,6 +280,11 @@ class LabRunner:
         if why:
             self._bases[lab] = (major, minor, int(tick))
         return why
+
+    def invalidate(self, labs: Sequence[str] = ("offence", "defence")) -> None:
+        """Re-base ``labs`` on the next state whatever changed (``forced``): the table player calls it after it
+        acted, so the next decision reads rows that know the action (its own cash and board)."""
+        self._forced |= set(labs)
 
     @staticmethod
     def _support(belief: Any) -> tuple:
@@ -281,16 +298,19 @@ class LabRunner:
 
         him = 1 - int(me)
         hp = state.players[him]
-        major = (int(rnd), board_signature(state, him), int(hp.lives), self._support(belief))
-        minor = (int(math.floor(float(hp.cash) / 50.0)), int(math.floor(float(state.players[me].cash) / 100.0)))
+        major = (int(rnd), board_signature(state, him), int(hp.lives) // LIVES_STEP, self._support(belief))
+        minor = (int(math.floor(float(hp.cash) / 50.0)), int(math.floor(float(state.players[me].cash) / 100.0)),
+                 int(hp.lives))
         return major, minor
 
     def _defence_sigs(self, state: Any, me: int, rnd: int, eco: Any, affordable: Sequence[Any]) -> tuple[tuple, tuple]:
         from bloonsim.lab.answers import board_signature
 
         him = 1 - int(me)
-        major = (int(rnd), board_signature(state, int(me)), int(state.players[me].lives), board_signature(state, him))
-        minor = (int(math.floor(float(state.players[him].cash) / 250.0)), tuple(sorted(m.key for m in affordable)))
+        lives = int(state.players[me].lives)
+        major = (int(rnd), board_signature(state, int(me)), lives // LIVES_STEP, board_signature(state, him))
+        minor = (int(math.floor(float(state.players[him].cash) / 250.0)), tuple(sorted(m.key for m in affordable)),
+                 lives)
         return major, minor
 
     def _defence_done(self) -> bool:
@@ -313,10 +333,13 @@ class LabRunner:
         self._thread.start()
 
     def _loop(self) -> None:
+        # in process one job per step (its forks run in the collect): a whole queue in one step would starve the
+        # hold row behind every queued rush row
+        pooled = bool(getattr(self.scheduler.executor, "workers", 0))
         while not self._stop.is_set():
             try:
                 self.apply_pending()
-                self.scheduler.run_once()
+                self.scheduler.run_once(None if pooled else 1)
             except Exception as ex:  # noqa: BLE001 - never leave the game: log and go on
                 self.errors += 1
                 self.last_error = f"{type(ex).__name__}: {ex}"[:300]

@@ -1,0 +1,88 @@
+"""Summarise a ``tables/1`` decision log (``python -m bloonsim --p0 tables --record-tables PATH``, the live table
+core's ``--decision-log``): one line per decision and the match totals.
+
+    python tools/tables_log.py PATH [--every N] [--rows]
+
+Per decision: tick, round, our cash and lives / his lives, the decision id and rule (or why it was held back), the
+hold row's P(death) and age, the worst threat, the best P(kill) row, the decide wall and the forks run so far.
+Totals: decisions and held back, by kind, decide wall mean / p95, the hold row's mean age, forks run.
+``--rows``: also the top three ANSWER rows of every decision.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def _f(x, nd=3):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return "-"
+    return f"{v:.{nd}f}" if math.isfinite(v) else "-"
+
+
+def summary(rows):
+    walls = sorted(float((r.get("timings") or {}).get("decide_wall_s") or 0.0) for r in rows)
+    ages = [int(r["hold_age_ticks"]) for r in rows if r.get("hold_age_ticks") is not None]
+    by: dict[str, int] = {}
+    for r in rows:
+        d = r.get("decision") or {}
+        k = "held" if not d else str(d.get("kind"))
+        by[k] = by.get(k, 0) + 1
+    forks = max([int(((r.get("lab") or {}).get("scheduler") or {}).get("forks_run") or 0) for r in rows] or [0])
+    p95 = walls[max(0, int(math.ceil(0.95 * len(walls))) - 1)] if walls else None
+    return {"records": len(rows), "decisions": sum(1 for r in rows if r.get("decision")),
+            "held_back": sum(1 for r in rows if not r.get("decision")), "by_kind": by,
+            "decide_wall_mean_s": round(sum(walls) / len(walls), 4) if walls else None,
+            "decide_wall_p95_s": None if p95 is None else round(p95, 4),
+            "hold_age_mean_ticks": round(sum(ages) / len(ages), 1) if ages else None, "forks_run": forks}
+
+
+def main(argv=None) -> int:
+    from bloonsim.decision_core.record import read
+
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("path")
+    ap.add_argument("--every", type=int, default=1, help="print every N-th decision line (non-hold ones always)")
+    ap.add_argument("--rows", action="store_true", help="the top three ANSWER rows of every printed decision")
+    ap.add_argument("--kind", default=None, help="print only the decisions of this kind (answer / rush / economy / "
+                                                 "hold / held)")
+    a = ap.parse_args(argv)
+    rows = read(a.path)
+    for i, r in enumerate(rows):
+        d = r.get("decision") or {}
+        hold = r.get("hold") or {}
+        if a.kind is not None:
+            if (d.get("kind") if d else "held") != a.kind:
+                continue
+        elif d.get("kind") in (None, "hold") and i % max(1, a.every):
+            continue
+        p1 = d.get("p1") or {}
+        wt = p1.get("worst_threat") or {}
+        p3 = (d.get("p3") or {}).get("best_p_kill") or {}
+        lab = (r.get("lab") or {}).get("scheduler") or {}
+        lives = r.get("lives") or [None, None]
+        what = f"{d.get('id')} ({d.get('how')})" if d else f"HELD: {r.get('held_back')}"
+        print(f"t{r.get('tick')} r{r.get('round')} ${_f(r.get('cash'), 0)} lives {lives[0]}/{lives[1]} | {what} | "
+              f"hold P(death) {_f(hold.get('p_death_expected'))} age {r.get('hold_age_ticks')} | worst threat "
+              f"{wt.get('key')} p {_f(wt.get('p'))} pd {_f(wt.get('p_death_hold'))} | best kill {p3.get('key')} "
+              f"{_f(p3.get('p_kill'))} | wall {_f((r.get('timings') or {}).get('decide_wall_s'), 2)} s, forks "
+              f"{lab.get('forks_run')}")
+        if a.rows:
+            for x in ((r.get("tables") or {}).get("answer") or [])[:3]:
+                print(f"    answer {x.get('key')} pd {_f(x.get('p_death_expected'))} cost {_f(x.get('cost'), 0)} "
+                      f"forks {(x.get('confidence') or {}).get('forks')}")
+    print(summary(rows))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

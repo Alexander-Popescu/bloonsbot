@@ -1,5 +1,5 @@
-"""The decision core over the status tables (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.6, T7). Named
-``decision_core`` because ``bloonsim/core.py`` is the engine's core selection (Python / C++), which a
+"""The decision core over the status tables (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.6, T7; the player, T9).
+Named ``decision_core`` because ``bloonsim/core.py`` is the engine's core selection (Python / C++), which a
 ``bloonsim/core/`` package would shadow.
 
 * :mod:`~bloonsim.decision_core.interface`: :class:`~.interface.Decision` (the row keys chosen per table, kind, rule,
@@ -10,10 +10,26 @@
   hold row and the ANSWER table, P3 by the RUSH table with the boosted forced-spend rule, P2 by the economy moves'
   ``eco_value``), its approximations listed in the module docstring.
 * :mod:`~bloonsim.decision_core.runner`: :class:`~.runner.LabRunner`, the store, scheduler, both labs and the economy
-  enumeration behind one ``on_state`` / ``run_until_idle`` / ``stats``.
+  enumeration behind one ``on_state`` / ``stats``. Offline (``incremental=False``) every state re-bases both labs and
+  ``run_until_idle`` waits for them; in incremental mode (the player) ``on_state`` publishes the ECO pair and the
+  economy moves and only queues a lab's re-base when its inputs changed, which the labs' thread (``start``) or
+  ``step(budget_s)`` applies.
+* :mod:`~bloonsim.decision_core.player`: :class:`~.player.TablesPlayer`, the ``RootPlayer`` protocol (a subclass:
+  belief, bananas, decision period / events, refused spots, ability block and the harness issue inherited) deciding
+  with RuleCore over a LabRunner; a decision is held back while the hold row is missing, older than 600 ticks (unless
+  our lives are falling) or older than our last action; every decision writes a ``tables/1`` record.
 * :mod:`~bloonsim.decision_core.record`: the ``tables/1`` decision record (the decision with the top rows of every
-  table it read), through the decision log's sinks.
+  table it read), through the decision log's sinks; ``tools/tables_log.py`` summarises a log.
 
-Nothing in the live bot calls it yet (T9 swaps the live loop); ``tools/replay_session.py --core tables`` runs it on a
-recorded session.
+**The two modes** (the search stack stays; the default everywhere is still the search core):
+
+* *headless*: ``python -m bloonsim --p0 tables [--workers N] [--lab-budget-s 1.0] [--record-tables PATH]``: the labs
+  run inside each decision for at most the budget (in process with ``--workers 0``, else on an N-worker pool), so the
+  tables advance with the match clock and a game finishes;
+* *live*: ``python -m bloonsim.live.run live|practice|arena --core tables`` (``replay --core tables`` for a trace):
+  ``live.loop.make_search_player(core="tables")`` builds the player with a lab pool on every core (``workers="all"``,
+  owner answer Q4, no core reserve) and the labs' background thread; the decision reads whatever rows are current and
+  hands its transaction to the loop's Runner.
+
+``tools/replay_session.py --core tables`` runs the core offline on a recorded session.
 """

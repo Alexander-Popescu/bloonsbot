@@ -190,6 +190,7 @@ class _StubRunner:
         self.bad_spots = ()
         self.states = []
         self.steps = []
+        self.invalidated = []
         self.running = False
 
     def on_state(self, state, me, tick, belief=None):
@@ -211,6 +212,9 @@ class _StubRunner:
     def stats(self):
         return {"scheduler": {"forks_run": 0}}
 
+    def invalidate(self, labs=("offence", "defence")):
+        self.invalidated.append(len(self.states))
+
     def close(self):
         pass
 
@@ -220,11 +224,17 @@ class _StubCore:
     max_staleness_ticks: int = 600
     p_floor: float = 0.02
     calls: list = field(default_factory=list)
+    act: bool = False
 
     def decide(self, tables, *, eco, belief, obs, state, me, tick, ctx):
         from bloonsim.decision_core.interface import Decision
+        from bloonsim.match.actions import SendBloons
 
         self.calls.append(self.max_staleness_ticks)
+        if self.act:
+            return Decision(tick=int(tick), round=1, kind="economy", how="p2", keys={"economy": "eco:x"},
+                            actions=((0, SendBloons("RedGroup1")),), cost=25.0, sells=(), reason="stub", p1={},
+                            p3={}, table_versions={}, tables_version=0, token="tok")
         return Decision(tick=int(tick), round=1, kind="hold", how="hold", keys={}, actions=(), cost=0.0, sells=(),
                         reason="stub", p1={}, p3={}, table_versions={}, tables_version=0)
 
@@ -268,3 +278,18 @@ def test_stale_hold_row_holds_back_unless_lives_fall():
     assert "stale_rows_lives_falling" in p.last_record["decision"]["flags"] and p.last_record["lives_falling"]
     p._decide(_obs(1300, lives=140), busy=False)  # no loss in the last 300 ticks: held back again
     assert p.held_back == 2 and p.decisions == 2
+
+
+def test_after_an_action_the_next_decision_waits_for_rows_that_know_it():
+    p, core = _stub_player(_snap(100))
+    core.act = True
+    p._decide(_obs(160), busy=False)  # acts: queued (the harness issue), both labs re-based on the next state
+    assert p.decisions == 1 and p._queue and p.transaction is not None
+    assert p.runner.invalidated == [1] and p._acted_tick == 160
+    p._queue = []
+    p._decide(_obs(220), busy=False)  # the hold row (t100) predates the action at t160: held back, re-base asked
+    assert p.decisions == 1 and p.held_back == 1 and p.last_record["held_back"].startswith("tables predate")
+    assert p.runner.invalidated == [1, 1]
+    p.runner.snap = _snap(220)  # the re-based hold row
+    p._decide(_obs(280), busy=False)
+    assert p.decisions == 2 and p.last_record["held_back"] is None
