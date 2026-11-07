@@ -352,6 +352,12 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
   `sell_value` import (`search/root.py`), pinned. Gate: `tools/prune_gate.py` (10 ticks x 5 sessions, 48 forks,
   deterministic; two sessions of 2026-11-06 have no search rows) -> `compare base_bbeff39a waveA_main`: 0
   differences.
+- **2026-11-07 Wave B1-B3 merged.** New packages: `bloonsim/fork/` (pool, vulnfinder, killfinder, forker, inline;
+  `search/forker.py` gone), `bloonsim/economy/` (ledger, curves, sells, checkpoints, opponent_ledger + farm /
+  income / tower-count curves), `bloonsim/rush/` (lattice, burst, powers + rush_profile / rush_burst /
+  human_timing / power_use tables). `match/parallel.py` and `match/pool.py` kept (analysis and positions use them).
+  Gate `compare base_bbeff39a waveB_fork_econ_rush`: 0 differences. B4 (opponent/instant, maps_ai/placement,
+  loadout/, live/declog) in progress.
 
 ## 4. Rules of work for this plan
 
