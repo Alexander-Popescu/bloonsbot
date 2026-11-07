@@ -1471,6 +1471,14 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
             if d > 0.0:
                 out[i] = replace(e, verdict=replace(e.verdict, p_death_future=h_pdf), score=float(e.score)
                                  - DEATH_COST * d, flags=tuple(e.flags) + ("pdf:hold",))
+    # 2026-11-07 (owner: "no overall vision game plan for defence"): with no threat (the hold's future death <= 0.02,
+    # no rush on our field) a plan candidate (candidates.defence_plan) gains the pro-curve gap it closes on V's scale
+    plan = ctx.cache.get("plan_bonus") or {}
+    if plan and hold is not None and float(hold.verdict.p_death_future) <= 0.02 and not ctx.cache.get("rush_on_field"):
+        for i, e in list(out.items()):
+            b = float(plan.get(e.candidate.id, 0.0) or 0.0)
+            if b > 0.0 and e.p1_ok:
+                out[i] = replace(e, score=float(e.score) + b, flags=tuple(e.flags) + ("plan",))
     if hold is not None and not ({"wall", "unread"} & set(hold.flags)):
         ctx.cache[("hold_score", int(ctx.tick))] = float(hold.score)
     h_score = ctx.cache.get(("hold_score", int(ctx.tick)))

@@ -102,6 +102,10 @@ class DefenderType:
     new_tiers: int = 0
     #: [overkill MODEL] uses the defensive track / tower powers (Pineapples, Lightning, Acid, ...) beside the spikes
     powers: bool = False
+    #: 2026-11-07 (arena_20261107T021257Z, owner: "doesn't predict opponent tower boost as rush defence"): the rush RBE
+    #: at or above which this type fires a Tower Boost it holds (the q25 RBE of its members' boosted rushes); None:
+    #: never (``boosts``: at once, whatever the RBE)
+    boost_rbe: float | None = None
 
     def latency_of(self, band: int, cls: str | None) -> Latency:
         """The cell for (band, class): exact, else the band pooled over classes, else the class pooled over bands,
@@ -130,7 +134,7 @@ class DefenderType:
                 "spend_fraction": self.spend_fraction.to_dict(), "family": list(self.family),
                 "sells": self.sells, "boosts": self.boosts, "abilities": self.abilities, "spikes": self.spikes,
                 "centroid": dict(self.centroid), "rebursts": self.rebursts, "reburst_ticks": self.reburst_ticks,
-                "new_tiers": self.new_tiers, "powers": self.powers}
+                "new_tiers": self.new_tiers, "powers": self.powers, "boost_rbe": self.boost_rbe}
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "DefenderType":
@@ -140,7 +144,12 @@ class DefenderType:
                    sells=bool(d["sells"]), boosts=bool(d["boosts"]), abilities=bool(d["abilities"]),
                    spikes=bool(d["spikes"]), centroid={str(k): float(v) for k, v in (d.get("centroid") or {}).items()},
                    rebursts=int(d.get("rebursts", 0) or 0), reburst_ticks=int(d.get("reburst_ticks", 0) or 0),
-                   new_tiers=int(d.get("new_tiers", 0) or 0), powers=bool(d.get("powers", False)))
+                   new_tiers=int(d.get("new_tiers", 0) or 0), powers=bool(d.get("powers", False)),
+                   boost_rbe=None if d.get("boost_rbe") is None else float(d["boost_rbe"]))
+
+    def fires_boost(self, rush_rbe: float) -> bool:
+        """Whether this type fires a held Tower Boost at a rush of ``rush_rbe``."""
+        return bool(self.boosts) or (self.boost_rbe is not None and float(rush_rbe) >= float(self.boost_rbe))
 
 
 @dataclass(frozen=True)

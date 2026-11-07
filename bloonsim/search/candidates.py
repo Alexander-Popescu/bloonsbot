@@ -35,7 +35,7 @@ import math
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from bloonsim.rng import Stream, fnv1a64, splitmix64
 from bloonsim.search import moves as M
@@ -1005,7 +1005,112 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool, threa
             if len(c2.sold_ids) > 2 or placed + len(ups) > 2 or not buys:
                 continue
             out.append(from_draft(c2, "defence", "compound", _variant_of(c2.label)))
+    try:
+        out = defence_plan(env, ctx, out)
+    except Exception as e:  # noqa: BLE001 - no plan this decision (logged)
+        env.notes.append(f"defence plan: {type(e).__name__}: {e}")
     return out
+
+
+#: 2026-11-07 (owner: "no overall vision game plan for defence, which it should have"): the pro winners' standing
+#: defence per round (``tools/build_defence_curve.py``); a plan candidate's score gains the gap it closes x
+#: dollars_to_v x PLAN_GAP_SHARE (with no threat, beside its own future-death reduction)
+DEFENCE_CURVE_PATH = Path(__file__).with_name("defence_curve.json")
+PLAN_GAP_SHARE = 0.5
+_CURVE: dict = {}
+
+
+def defence_curve() -> dict:
+    if not _CURVE:
+        try:
+            _CURVE.update(json.loads(DEFENCE_CURVE_PATH.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            _CURVE["missing"] = True
+    return _CURVE
+
+
+def _curve_at(table: Mapping[str, Any], rnd: int) -> Any:
+    """The entry at ``rnd``: the nearest round at or below it, else the first one."""
+    keys = sorted(int(k) for k in table)
+    if not keys:
+        return None
+    below = [k for k in keys if k <= int(rnd)]
+    return table[str(below[-1] if below else keys[0])]
+
+
+def defence_plan(env: Any, ctx: SearchContext, out: list[Candidate]) -> list[Candidate]:
+    """Mark the plan candidates (origin ``defence_plan``, prior + 1, ``ctx.cache["plan_bonus"]``): with the farms at
+    the pro curve (the economy keeps priority below it) and free cash above the next farm's cost, the next tier on
+    the pro path of our main tower (the curve's most common tiers for its type) while our board is under the pro
+    p50 non-farm value, else the new tower at the pro spot; their bonus = the gap closed x dollars_to_v x
+    :data:`PLAN_GAP_SHARE` (applied by ``evaluate`` with no threat)."""
+    from bloonsim.data.upgrades import tiers_of
+    from bloonsim.decision.reactions import ECO_TOWERS
+    from bloonsim.search.root import below_farm_curve
+    from bloonsim.search.value import dollars_to_v
+
+    cur = defence_curve()
+    if cur.get("missing"):
+        return out
+    below, _why = below_farm_curve(ctx)
+    gd = env.gd
+    try:
+        farm_cost = float(gd.towers["BananaFarm"].base_cost) * float(gd.rules.price_modifier)
+    except (KeyError, AttributeError):
+        farm_cost = 0.0
+    if below or float(ctx.free) < farm_cost:
+        return out
+    target = float(_curve_at(cur.get("value_p50_by_round") or {}, int(ctx.round)) or 0.0)
+    rows = []
+    for tid, t in env.towers.items():
+        if t.type_name in ECO_TOWERS or getattr(t, "kind", "tower") != "tower":
+            continue
+        p = tiers_of(tuple(t.upgrade_seq))
+        rows.append((float(_tower_value(gd, t.type_name, p[0], p[1])), int(tid), str(t.type_name), p))
+    ours = sum(r[0] for r in rows)
+    gap = target - ours
+    if gap <= 0:
+        return out
+    marks: dict[str, float] = {}
+    if rows:
+        _v, tid, typ, p = max(rows)
+        want = _curve_at((cur.get("main_tiers") or {}).get(typ) or {}, int(ctx.round))
+        if want is not None:
+            for path in sorted((0, 1), key=lambda q: -(int(want[q]) - int(p[q]))):
+                if int(p[path]) < int(want[path]):
+                    c = next((c for c in out if c.choice == f"tier:{tid}:{path}" and len(c.actions) == 1), None)
+                    if c is not None:
+                        marks[c.id] = min(gap, float(c.cost))
+                        break
+    if not marks:
+        c = next((c for c in out if c.choice.startswith("new:") and c.origin == "pro_spot"), None)
+        if c is not None:
+            marks[c.id] = min(gap, float(c.cost))
+    if not marks:
+        return out
+    bonus = ctx.cache.setdefault("plan_bonus", {})
+    res = []
+    for c in out:
+        if c.id in marks:
+            try:
+                bonus[c.id] = float(dollars_to_v(marks[c.id], int(ctx.round), gd)) * PLAN_GAP_SHARE
+            except Exception:  # noqa: BLE001 - no value scale: no bonus
+                bonus[c.id] = 0.0
+            c = replace(c, origin="defence_plan", prior=float(c.prior) + 1.0,
+                        note=f"{c.note} [plan: board ${ours:,.0f} vs pro p50 ${target:,.0f}]")
+        res.append(c)
+    return res
+
+
+def _tower_value(gd: Any, typ: str, p0: int, p1: int) -> float:
+    td = gd.towers.get(typ)
+    if td is None:
+        return 0.0
+    v = float(td.base_cost)
+    for path, n in ((0, p0), (1, p1)):
+        prices = td.upgrade_prices[path] if path < len(td.upgrade_prices) else ()
+        v += sum(float(x) for x in prices[: int(n)])
+    return v
 
 
 def blimp_plausible(ctx: SearchContext) -> bool:

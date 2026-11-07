@@ -74,6 +74,8 @@ class OpponentPolicy:
         #: new-tower types placed and waiting for their id (their chain follows), the ids already known
         self.pending_new: tuple[str, ...] = ()
         self.known_ids: frozenset[int] = frozenset(menu.base_ids)
+        #: the RBE of the rush's non-eco waves seen on his field so far (the boost threshold reads it)
+        self.rush_rbe = 0.0
         self.idle: bool = self._never_acts()
 
     @property
@@ -95,7 +97,8 @@ class OpponentPolicy:
         t = self.dtype
         if tuple(t.family)[:1] == ("none",):
             return True
-        free = (t.boosts and self.menu.boost is not None) or (t.abilities and bool(self.menu.abilities)) or (
+        free = ((t.boosts or t.boost_rbe is not None) and self.menu.boost is not None) or (
+            t.abilities and bool(self.menu.abilities)) or (
             t.spikes and self.menu.spikes is not None)
         return not free and self.spend_fraction <= 0.0
 
@@ -110,16 +113,19 @@ class OpponentPolicy:
         if self.idle:
             return []
         now = int(view.tick)
-        if self.trigger is None:
-            names = list(getattr(view, "names", ()) or ())
-            for i, _rbe in enumerate(getattr(view, "started", ()) or ()):
-                if _eco_name(str(names[i]) if i < len(names) else ""):
-                    continue
+        names = list(getattr(view, "names", ()) or ())
+        for i, rbe in enumerate(getattr(view, "started", ()) or ()):
+            if _eco_name(str(names[i]) if i < len(names) else ""):
+                continue
+            try:
+                self.rush_rbe += float(rbe)
+            except (TypeError, ValueError):
+                pass
+            if self.trigger is None:
                 self.trigger = now
                 self.log.append((now, "trigger"))
-                break
-            if self.trigger is None:
-                return []
+        if self.trigger is None:
+            return []
         if not self.fired:
             if now < self.trigger + self.latency_ticks:
                 return []
@@ -194,7 +200,7 @@ class OpponentPolicy:
         budget = self.spend_fraction * (max(0.0, cash) + sellable)
         free: list[Any] = []
         if first:
-            if t.boosts and m.boost is not None:
+            if m.boost is not None and t.fires_boost(self.rush_rbe):
                 free.append(m.boost)
             if t.abilities:
                 free.extend(m.abilities)

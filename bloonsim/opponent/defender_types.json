@@ -803,7 +803,8 @@
    "rebursts": 1,
    "reburst_ticks": 530,
    "new_tiers": 3,
-   "powers": true
+   "powers": true,
+   "boost_rbe": 440.0
   },
   {
    "name": "new_tower_panic",
@@ -1016,7 +1017,8 @@
    "rebursts": 1,
    "reburst_ticks": 502,
    "new_tiers": 3,
-   "powers": true
+   "powers": true,
+   "boost_rbe": 497.0
   },
   {
    "name": "sell_farms",
@@ -1230,7 +1232,8 @@
    "rebursts": 1,
    "reburst_ticks": 461,
    "new_tiers": 4,
-   "powers": true
+   "powers": true,
+   "boost_rbe": 957.0
   },
   {
    "name": "ability_first",
@@ -1445,7 +1448,8 @@
    "rebursts": 1,
    "reburst_ticks": 472,
    "new_tiers": 4,
-   "powers": true
+   "powers": true,
+   "boost_rbe": 198.0
   },
   {
    "name": "boost_first",
@@ -1659,7 +1663,8 @@
    "rebursts": 0,
    "reburst_ticks": 526,
    "new_tiers": 1,
-   "powers": false
+   "powers": false,
+   "boost_rbe": 368.0
   },
   {
    "name": "no_reaction",
@@ -1871,7 +1876,8 @@
    "rebursts": 0,
    "reburst_ticks": 0,
    "new_tiers": 0,
-   "powers": false
+   "powers": false,
+   "boost_rbe": null
   }
  ],
  "groups": {

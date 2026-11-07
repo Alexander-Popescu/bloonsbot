@@ -29,7 +29,7 @@ import json
 import math
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from bloonsim.opponent.types import (FAMILY_PREFS, ROUND_BANDS, SCHEMA, DefenderType, Latency, band_key, band_of)
 from bloonsim.trace import dataset_tables as DT
@@ -410,6 +410,38 @@ def burst_params(mem: Sequence[dict]) -> tuple[int, int, int, bool]:
     return rb, gap, nt, bool(pw)
 
 
+#: a type fires its Tower Boost at a rush of RBE >= the BOOST_RBE_Q quantile of its members' boosted rushes (at least
+#: BOOST_MIN_MEMBERS boosted rushes, else never)
+BOOST_RBE_Q = 0.25
+BOOST_MIN_MEMBERS = 3
+
+
+def rush_rbe(row: Mapping[str, Any], gd: Any = None) -> float:
+    """The RBE of a rush row's composition ({bloonset: sends}): sends x the set's quantity x the bloon's RBE; the
+    rush's cost without game data."""
+    try:
+        if gd is None:
+            from bloonsim.data.gamedata import load_game_data
+
+            gd = load_game_data()
+        tot = 0.0
+        for bs, n in (row.get("composition") or {}).items():
+            s = gd.send(str(bs))
+            tot += float(n) * float(s.quantity) * float(gd.bloons[s.bloon].rbe)
+        return tot if tot > 0 else float(row.get("cost") or 0.0)
+    except Exception:  # noqa: BLE001 - an unknown set: the cost stands in
+        return float(row.get("cost") or 0.0)
+
+
+def boost_threshold(mem: Sequence[Mapping[str, Any]], gd: Any = None) -> float | None:
+    """The :data:`BOOST_RBE_Q` RBE quantile of the members' rushes that drew a Tower Boost; None under
+    :data:`BOOST_MIN_MEMBERS`."""
+    xs = sorted(rush_rbe(r, gd) for r in mem if "boost" in (r.get("used") or ()) or r.get("tboost"))
+    if len(xs) < BOOST_MIN_MEMBERS:
+        return None
+    return round(float(xs[min(len(xs) - 1, int(BOOST_RBE_Q * (len(xs) - 1) + 0.5))]), 1)
+
+
 def fit_types(rows: Sequence[dict], *, k: int = 6, seed: int = 1) -> tuple[tuple[DefenderType, ...], dict]:
     """(types, model): k-means over the standardised features of ``rows`` (module docstring) and the types built
     from the clusters; ``model`` = {"mean", "std", "centroids" (standardised), "names", "labels" by row key}."""
@@ -456,7 +488,8 @@ def fit_types(rows: Sequence[dict], *, k: int = 6, seed: int = 1) -> tuple[tuple
             spend_fraction=spend, family=fam, sells=react and used["sell_farm"] >= 0.25,
             boosts=react and used["boost"] >= 0.25, abilities=react and used["ability"] >= 0.25,
             spikes=react and used["spikes"] >= 0.10, centroid={kk: round(v, 4) for kk, v in cen.items()},
-            rebursts=rb, reburst_ticks=gap, new_tiers=nt, powers=pw))
+            rebursts=rb, reburst_ticks=gap, new_tiers=nt, powers=pw,
+            boost_rbe=boost_threshold(mem) if react else None))
     model = {"mean": [round(float(x), 6) for x in mu], "std": [round(float(x), 6) for x in sd],
              "centroids": [[round(float(x), 6) for x in c] for c in C], "names": names,
              "labels": {r["key"]: names[int(j)] for r, j in zip(rows, lab)}}

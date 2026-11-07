@@ -636,6 +636,7 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
     ctx.cache["attack_best"] = None
     ctx.cache["attack_reserve"] = None
     ctx.cache["blimp_lookahead"] = None
+    ctx.cache["plan_bonus"] = {}
     ctx.cache["belief_support"] = belief_support(belief, int(ctx.tick))
     cands = list(candidates) if candidates is not None else generate(ctx, belief, pri)
     _stamp(ctx, "generate", w0)
