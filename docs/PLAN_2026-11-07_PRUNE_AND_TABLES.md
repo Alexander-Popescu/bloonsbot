@@ -407,8 +407,24 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
   0.008, chosen by the core (the owner's m-volcano verdict reproduced); game t14200 r13: the regrow-Yellow dump
   exists but reads p_kill 0.07 under the shipped calibration (rank 85 of 400). Full refresh in process: 101 s at
   r13, so the live mode must run the labs continuously on the pool (T9). Gate t7_check: 0 differences.
-  T8 (proofs over tables, calibration refit) and T9 (switchable `--core tables` mode: TablesPlayer, `--p0
-  tables`, headless measurement) in progress.
+- **2026-11-07 T8 merged** (`tools/proof.py tables-kill-truth | tables-safety-truth | tables-calibration --fit`,
+  `lab/calibration_tables.{py,json}`, 256-rush samples at 8 workers, ~3 min each). **Findings that decide the
+  core's design (T10):**
+  - Kill side: the labs' RAW branch death fraction is the best kill predictor (precision 0.72 / recall 0.62 at
+    0.5, Brier 0.18) against the old frozen-defender fork (0.52 / 0.77, Brier 0.32). Every calibrated table
+    destroys recall: packaged 0.02, refit 0.05 (a rush whose every branch kills really kills 26 % of the time on a
+    uniform sample, 44 % at r11-15). The lab's no-drain rule alone cuts recall 0.62 -> 0.30. The refit rush-level
+    row is well calibrated held-out (0.43 -> 0.41, Brier 0.06) but reaches 0.5 rarely. Branch agreement is flat
+    (instant responder 0.13 best; latency q0.9 worst). Lives taken: MAE 23.8, bias +1.
+  - Safety side: the DefenceLab hold fork with our self policy reads within a median of 5 lives of the real loss;
+    packaged table survived-pass 0.845 / died-flagged 0.716 (tuple-family key) and 0.810 / 0.761 (real family);
+    the refit table 0.51 / 0.94 (too strict); the oracle (engine with his recorded inputs) 0.92 / 0.94: the
+    remaining error is our self policy vs his actual answer, not the engine.
+  - Consequence for RuleCore: P3 on the calibrated p_kill at 0.5 never fires; the honest signal is the raw death
+    fraction plus the expected lives taken, priced by eco_delta (a drain-and-kill rule, as PLAN §2 P3 says), with
+    the calibrated row as a confidence, not a gate. P1 should keep the packaged survive table keyed by the real
+    family (the tuple-key defect) until a better self-policy model exists.
+  T9 (switchable `--core tables` mode: TablesPlayer, `--p0 tables`, headless measurement) in progress.
 
 ## 4. Rules of work for this plan
 
