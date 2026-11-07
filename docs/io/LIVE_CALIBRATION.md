@@ -11,6 +11,11 @@ Run every command from the repository root with the project's venv Python, writt
 .venv/bin/python -m bloonsim.screen <command> ...
 ```
 
+`python -m bloonsim.screen` has `calibrate`, `doctor` and `capture`. The screen-reading commands this runbook used
+to have (`annotate`, `calibrate --overlay`, `read`, `dryrun`, `live`, `bench`) ran the screen estimator, which the
+memory feed replaced; they are archived with it in `archive/screen_perception/` (bbeff39a). Reading and dry runs are
+now `bloonsim.live.run` on the memory feed (§7b).
+
 Keep everything you produce in `screen_calibration/` (git-ignored: screenshots and layouts of the real client stay
 local).
 
@@ -67,7 +72,7 @@ Replace `park` with the map you're on (the `assets_local/maps/<name>` folder nam
 
 ```
 python -m bloonsim.screen calibrate --frame screen_calibration/shot1.png --map park --layout tablet \
-    --backing-scale 2 --out screen_calibration/calib.json --overlay screen_calibration/overlay1.png
+    --backing-scale 2 --out screen_calibration/calib.json
 ```
 
 `--backing-scale` is the frame's px per window point (2 on a Retina screen). It is stored in the calibration's
@@ -83,9 +88,11 @@ Check the printed JSON:
   right edge lies on the frame centre to 0.4 px, and the mirrored track lines follow the dark track under the tape).
 * `px_per_unit`: should be the same for both fields (calibration refuses if they differ by more than 2 %).
 
-Then check `overlay1.png`. The two field rectangles (yellow) must sit exactly on the playfields, and the route
-lines (cyan) must follow the track. Anchors are green when found and red when not; text boxes are orange and
-buttons blue. An offset of even 2–3 px here means misplaced clicks later.
+* `anchors_found` / `anchor_scores`: every anchor of the layout found, scores above about 0.85.
+
+(The overlay image of field rectangles, routes, anchors, text boxes and buttons, `--overlay`, is archived with
+`annotate.py` in `archive/screen_perception/`.) An offset of even 2–3 px means misplaced clicks later: hover a few
+points of the `live.run --dry-run` output (§7b) to check.
 
 **Which side is ours.** By default the bot's side is the **screen-left** field. If the client shows our field on
 the right, pass `--side right` (the map side we play, not the screen position). `my_map_side` in the output must be
@@ -118,7 +125,9 @@ The rects are written in that reference frame's px in the code, so they can be c
 Anchors: the centre panel's `hourglass_icon` (sprite scale 1.2, NCC 0.92), `cash_icon` (1.45, 0.90) and
 `quit_flag` (0.5, 0.92); the bottom row moves with them, the top row (lives, round, powers) with the field. Texts
 read with `oetztype_30_black_stroke` at size 0.75 (Sell at 0.65) and the words ("Set Target", "Income Boost") with `oetztype_22_black_stroke` at 1.0: on the three in-match frames cash, income, lives, round,
-timer, sell value and the targeting word all read right (`tests/screen/test_screen_tablet.py`). The upgrade panel
+timer, sell value and the targeting word all read right (the HUD-reader test, archived in
+`archive/screen_perception/tests/screen/test_screen_tablet.py`; `tests/screen/test_screen_tablet.py` keeps the
+calibration, anchor, shop / Set Target and send-panel point checks on the same frames). The upgrade panel
 counts as closed while the "Income Boost" title is visible (`upgrade_closed_probe`). Options: `place_mode` click
 (shop card, then the field: the practice route placed its Mortar so), `use_hotkeys` false (unconfirmed),
 `deselect` escape (the practice route: Escape deselects; the aim screen closes on a field click).
@@ -170,52 +179,26 @@ from `tablet`, and edit a copy:
        `empty_point`.
      * `toggle_label`, `power_overlay_redness`: probe tuning for the toggles and the cooldown overlay.
    * Set `provisional` to false once everything is confirmed.
-3. Recalibrate with the edited layout and check the overlay again; every text box and button is drawn on it:
+3. Recalibrate with the edited layout:
    ```
    python -m bloonsim.screen calibrate --frame screen_calibration/shot1.png --map park \
-       --layout screen_calibration/layout_live.json --out screen_calibration/calib.json \
-       --overlay screen_calibration/overlay2.png
+       --layout screen_calibration/layout_live.json --out screen_calibration/calib.json
    ```
-4. Check the readers on the screenshot (fill in your real loadout):
-   ```
-   python -m bloonsim.screen read --calib screen_calibration/calib.json --frame screen_calibration/shot1.png \
-       --loadout DartMonkey,TackTower,BananaFarm
-   ```
-   Round, cash, income and lives must match the screen. Repeat with screenshots that have a tower selected (upgrade
-   panel open), a power on cooldown, and the send menu open.
+4. Check the button points with a dry run on the memory feed (§7b, E1 / E6 step 1): hover the printed points.
+   (The screen readers' `read` check of the HUD numbers is archived with the perception path.)
 
 ## 5. Dry run (no input)
 
-This prints the exact clicks and keys (screen points) that would be sent, without sending anything:
-
-```
-python -m bloonsim.screen dryrun --calib screen_calibration/calib.json --frame screen_calibration/shot1.png \
-    --loadout DartMonkey,TackTower,BananaFarm \
-    --action PlaceTower:DartMonkey:60:200 --action SendBloons:RedGroup1 --action UpgradeTower:1:0
-```
-
-Field coordinates are side units (0–240 × 0–320 of our field). To check a point, hover the mouse there: the
-screen point (in macOS points, origin at the top-left of the main display) must land on the intended button or
-field spot.
+`python -m bloonsim.screen dryrun` (planned clicks on a screenshot through the screen estimator) is archived. The dry
+run is now `bloonsim.live.run live --calib ... --dry-run` on the memory feed (§7b, E1 / E6 step 1): it prints every
+click and key it would send. Field coordinates are side units (0–240 × 0–320 of our field); hover a printed point:
+it must land on the intended button or field spot.
 
 ## 6. Live reading (no input)
 
-```
-python -m bloonsim.screen live --calib screen_calibration/calib.json --loadout DartMonkey,TackTower,BananaFarm \
-    --seconds 60
-```
-
-This runs the estimator at 10 Hz for 60 s and prints a summary every second: round, cash, lives, bloon counts per
-side, opponent towers, opponent cash and income bounds, powers, per-stage timings and flags. It ends with the
-loop rate, the observation latency (capture → Observation: mean, p50, p90, p95, max per stage) and the
-`reaction_delay_ticks` it implies. Add `--latency-log screen_calibration/latency_<map>.jsonl` to keep one line per
-frame. The command only reads (`live.py` pipeline, capture on its own thread, no executor).
-
-* `timings ms`: the total should stay under 100. The first frames are slower while the worker processes start.
-* `age ... ms` on each line is the latency of that frame. On the synthetic loop it is about 110–140 ms.
-* `side_mismatch`: if true, recheck step 3 (`--side`).
-* `cash_disagreements`: if it climbs, the cash box or OCR size is off.
-* If the window size changed since calibration, the command refuses: recalibrate.
+`python -m bloonsim.screen live` (the screen estimator at 10 Hz) is archived. The live bot reads the match from
+memory (`bloonsim/live/`, [LIVE_MEMORY.md](LIVE_MEMORY.md)); its observation latency and `reaction_delay_ticks` come
+from the memory feed's `FreshnessLog` (`live.run ... --latency-log`, §7b).
 
 ## 6b. Recording plan (read-only)
 
@@ -255,28 +238,21 @@ field, normally `left`). Note the round and anything unusual in `--label`.
 That is about 500 saved frames per map, about 1.5 GB of PNG (full window, Retina). For the three first maps it
 is about 4.5 GB, all in `screen_calibration/` (git-ignored, never uploaded).
 
-**Then, on the same replay or match** (read-only), measure the real observation latency for one minute per map:
-
-```
-python -m bloonsim.screen live --calib screen_calibration/calib_<map>.json --loadout <loadout> --seconds 60 \
-    --latency-log screen_calibration/latency_<map>.jsonl
-```
-
-The `reaction_delay_ticks` it prints is what the decision layer's simulated reaction delay should be set to
-(`FreshnessLog.reaction_delay_ticks()`; add the decision time and the input latency once those are measured).
+**Observation latency** on the real client is the memory feed's (`live.run ... --latency-log`, §7b); the screen
+estimator's `live` latency run is archived.
 
 **Offline afterwards** (no game needed; done in the repository):
 
 1. Calibrate on `s1_idle` of each map and fix `layout_live.json` with `s1`–`s5` (step 4).
-2. Label every 10th frame of `c1`–`c4`: bloon centre, type, camo, regrow. That is 10 frames per clip and 40 per
-   map.
-3. Score the detector on the labels with `evaluate.score_bloons`, under the same protocols as the synthetic bench
-   (visible fraction estimated from the labels).
-4. Compare `capture_ms` and the `live` latency log with the synthetic numbers in [README.md](README.md).
+2. Compare `capture_ms` in `index.jsonl` across clips (capture time, maximum capture rate).
+
+(Labelling `c1`–`c4` and scoring the screen bloon detector, `evaluate.score_bloons`, belong to the archived
+perception path: `archive/screen_perception/`.)
 
 ## 6c. Send inference clip (read-only)
 
-The bot rebuilds `Observation.own_field_sends` (the opponent's waves on our track) from the bloons entering our
+**Archived** with the screen-perception path (`archive/screen_perception/bloonsim/screen/sends.py`; the memory feed
+reads the send queue directly). Kept for reference: the screen bot rebuilt `Observation.own_field_sends` (the opponent's waves on our track) from the bloons entering our
 field (README "Send inference"). Synthetic numbers exist; these clips check it on the real client. Record them from
 **your own private or offline match against your second account or a friend** (the sender must log what they send),
 or from a Battles TV replay whose send log is known (a recorded real match with its trace: `trace/`).
@@ -293,7 +269,7 @@ Use the competitive maps with one entrance first (`the_rift`), then `park` (sepa
 and the natural route leaves through the send entrance). Keep the HUD round number on screen at every round start
 (the natural schedule is anchored on it). Then, offline:
 
-1. Run the clip through the estimator (`--calib`, `--loadout`, as in step 6) and log `own_field_sends` per frame.
+1. Run the clip through the (archived) screen estimator and log `own_field_sends` per frame.
 2. Against the send log: per wave, the right bloon type and set, `first_tick` against the moment the first bloon
    appears at the entrance (frame-accurate in the clip: count frames from the round start), the delay to the frame
    that lists it `new`, and the waves listed that were never sent (natural bloons, children, blimp pieces).
@@ -304,44 +280,9 @@ and the natural route leaves through the send entrance). Keep the HUD round numb
 
 ## 7. First real input: offline only
 
-This step is the only one that moves the mouse. Do it in the **tutorial** or an **offline** match, keep the game
-window in front, and keep a hand on the mouse: moving the mouse to a screen corner doesn't stop it, so press
-Ctrl-C in the terminal to stop. Start with one action per run:
-
-```python
-# screen_calibration/first_input.py -- run with: .venv/bin/python screen_calibration/first_input.py
-import time
-from bloonsim.data.gamedata import load_game_data
-from bloonsim.data.locate import find_game_data_root
-from bloonsim.match.actions import PlaceTower
-from bloonsim.screen import backends as B
-from bloonsim.screen.actuator import ActionPlanner, Executor
-from bloonsim.screen.calibrate import Calibration
-from bloonsim.screen.estimator import StateEstimator
-
-gd = load_game_data(find_game_data_root())
-cal = Calibration.load("screen_calibration/calib.json")
-win = B.find_game_window()
-cap = B.QuartzCapture(win["id"])          # or B.ScreencaptureCapture(win["id"])
-frame, info = cap.grab()
-cal.geometry = cal.geometry.with_window(info)
-loadout = ["DartMonkey", "TackTower", "BananaFarm"]
-est = StateEstimator(gd, cal, loadout, parallel=False)
-t0 = time.monotonic()
-
-def read():
-    f, _ = cap.grab()
-    return est.update(f, time.monotonic() - t0, full=True)
-
-ex = Executor(B.QuartzBackend(armed=True), ActionPlanner(cal, gd, loadout, est.powers), read=read, estimator=est)
-print(ex.execute(PlaceTower("DartMonkey", 60.0, 200.0), read()))   # a legal spot on your map
-est.close()
-```
-
-Expected: the result has `ok=True` and the tower appears where intended. If verification fails (`verify failed:
-...`), the action may still have happened, so look at the screen before retrying. Then try, one at a time:
-upgrade (both paths), targeting, sell, a send, a power. In the notes, write down which hotkeys work, how long the
-client needs between clicks (`Timing` in `actuator.py`), and whether Escape deselects.
+The first-input script of this step (the screen estimator verifying a `QuartzBackend` click) is archived with the
+perception path. Real input goes only through the in-process ring and is verified in memory: the E1 / E6 probe of
+§7b (`live.run probe --armed`, Training only).
 
 ## 7b. First inputs on the memory feed (E1 / E6, E4)
 
@@ -562,12 +503,10 @@ the pro p10 is flagged **below pro p10**. Hold times are "not logged" until the 
 
 * Whether `CGWindowListCreateImage` works or only `--cli` does.
 * The final `layout_live.json`, and the `calibrate` output for 2–3 maps.
-* `read` results against the true values on the screenshots: number errors, upgrade panel, powers, send menu.
-* `live` timings and flags, the observation latency summary and `reaction_delay_ticks` per map, and the
-  `--latency-log` files.
+* The memory feed's `--latency-log` files and `reaction_delay_ticks` per map (§7b).
 * The recordings of step 6b (they stay in `screen_calibration/`; tell us where they are and what each `--label`
   says), including the `t1_timing` capture rate.
-* For step 7: which actions verified, and any that needed different timing or hotkeys.
+* For the probe (§7b): which actions verified, and any that needed different timing or hotkeys.
 * For every match the bot played (E4 / E5 / E10): the session folder (`summary.json`, `lat.jsonl`, `dec.jsonl.gz`,
   `act.jsonl`) and its reading, written offline with no game:
 

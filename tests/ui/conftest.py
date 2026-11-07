@@ -1,4 +1,5 @@
-"""tests/ui: the spectator UI (bot games, cursor overlay, analysis table, replay viewer), headless.
+"""tests/ui: the surviving UI pieces (cursor model, analysis table, render transform, asset store), headless. The
+pygame app's tests (bot games, replay viewer, clicks, prices) are archived in archive/pygame_app/tests/.
 
 ``pg``: pygame on the SDL dummy video driver, set inside the fixture (never in the shell); pygame is dropped from
 ``sys.modules`` again on teardown, so ``tests/test_smoke.py::test_ui_does_not_import_pygame_eagerly`` holds

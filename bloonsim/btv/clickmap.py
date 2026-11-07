@@ -18,7 +18,7 @@ button's rectangle in **window points relative to the window's top-left** (frame
 scale, ``backends.py:222-224``); the navigator adds the window's current origin when it clicks
 (:meth:`ClickEntry.to_screen`), so a moved window needs no rediscovery, a resized one does: :func:`load` refuses a
 map whose ``frame_size`` differs from the current capture (the same rule as ``bloonsim/live/run.py:124`` /
-``bloonsim/screen/__main__.py:194-197``).
+the archived ``archive/screen_perception/bloonsim/screen/__main__.py:194-197``).
 
 ``approved`` is written by the user only (gate 2, design section 7): nothing in this module sets it. The armed
 backend is refused unless :attr:`ClickMap.approved` (``approved`` true **and** a non-empty ``approved_by`` line).

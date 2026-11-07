@@ -34,8 +34,7 @@ EXPECTED_MODULES = {
     "bloonsim.match.powers", "bloonsim.match.match", "bloonsim.match.observation", "bloonsim.match.snapshot",
     "bloonsim.match.scenario", "bloonsim.match.parallel", "bloonsim.match.runner",
     "bloonsim.players.base", "bloonsim.players.idle", "bloonsim.players.replay", "bloonsim.players.scripted",
-    "bloonsim.ui.app", "bloonsim.ui.assets", "bloonsim.ui.render", "bloonsim.ui.hud", "bloonsim.ui.human",
-    "bloonsim.ui.__main__",
+    "bloonsim.ui.assets", "bloonsim.ui.render",
 }
 
 
@@ -136,18 +135,13 @@ def test_named_streams_are_independent_and_reproducible():
 
 
 def test_player_protocol():
-    from bloonsim.match.actions import SendBloons
     from bloonsim.players.base import Player
     from bloonsim.players.idle import IdlePlayer
     from bloonsim.players.scripted import ScriptedPlayer
-    from bloonsim.ui.human import HumanPlayer
 
-    for p in (IdlePlayer(), HumanPlayer(), ScriptedPlayer()):
+    # (the pygame app's HumanPlayer, checked here before, is archived in archive/pygame_app/)
+    for p in (IdlePlayer(), ScriptedPlayer()):
         assert isinstance(p, Player), type(p)
-    h = HumanPlayer()
-    h.push(SendBloons("RedGroup1"))
-    assert h.act(None) == (SendBloons("RedGroup1"),)  # type: ignore[arg-type]
-    assert h.act(None) == ()  # type: ignore[arg-type]
 
 
 def test_configs_construct():

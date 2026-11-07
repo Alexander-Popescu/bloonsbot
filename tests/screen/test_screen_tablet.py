@@ -5,7 +5,8 @@ real-client screenshots of 2026-11-02 in the main checkout's ``screen_calibratio
 when absent) and check what was measured: anchors, the field match, the calibration's JSON round trip, the Set
 Target and shop card centres against the points the practice route clicked (take_lobby_shots runs 15-17). The
 arena's send panel: the page table (data order + the binary's paging), the planner's send plans (paging there and
-back, toggles), and on ``in_match_arena.png`` the cells / chevrons / toggles measured from the pixels and the reads.
+back, toggles), and on ``in_match_arena.png`` the cells / chevrons / toggles measured from the pixels. The HUD reads
+on these frames are archived with the HUD reader (archive/screen_perception/tests/screen/test_screen_tablet.py).
 """
 
 from __future__ import annotations
@@ -289,9 +290,10 @@ def test_real_frame_calibration_finds_the_field_and_the_anchors(real_cal, tmp_pa
         assert _frame_px(back, f"shop:{i}") == pytest.approx((2 * pt[0], 2 * pt[1]), abs=10.0)
 
 
-def test_real_mortar_panel_set_target_and_hud_reads(art):
-    from bloonsim.screen.calibrate import calibrate, to_canon
-    from bloonsim.screen.readers.hud import HudReader
+def test_real_mortar_panel_set_target(art):
+    """The Set Target button on the mortar panel frame (the HUD reads of this frame are archived with the HUD reader
+    in archive/screen_perception/tests/screen/test_screen_tablet.py)."""
+    from bloonsim.screen.calibrate import calibrate
 
     frame = _png("in_match_mortar_target.png")
     h, w = frame.shape[:2]
@@ -299,18 +301,6 @@ def test_real_mortar_panel_set_target_and_hud_reads(art):
                     window=WindowInfo(0.0, 0.0, w / 2.0, h / 2.0, 2.0))
     assert set(cal.anchor_pos) == set(cal.layout.anchors)
     assert _frame_px(cal, "aim") == pytest.approx((2 * SET_TARGET_PT[0], 2 * SET_TARGET_PT[1]), abs=10.0)
-    canon = to_canon(frame, cal.geometry)
-    hud = HudReader(cal.resolved)
-    nums = {k: v.value for k, v in hud.numbers(canon).items()}
-    assert nums == {"cash": 800, "income": 75, "lives": 86, "round": 4}
-    up = hud.upgrade_panel(canon)
-    assert up.open and up.tiers == (0, 0) and up.sell_value == 600 and up.targeting == "Set Target"
-    # nothing selected (in_match.png): the Income Boost title says the panel is closed
-    frame0 = _png("in_match.png")
-    canon0 = to_canon(frame0, cal.geometry)
-    assert not hud.upgrade_panel(canon0).open
-    assert {k: v.value for k, v in hud.numbers(canon0).items()} == {"cash": 650, "income": 75, "lives": 150,
-                                                                    "round": None}
 
 
 def _bbox_centre(mask: np.ndarray, x0: int, y0: int, x1: int, y1: int, frac: float = 0.0) -> tuple[float, float]:
@@ -322,16 +312,16 @@ def _bbox_centre(mask: np.ndarray, x0: int, y0: int, x1: int, y1: int, frac: flo
     return x0 + (cols.min() + cols.max()) / 2.0, y0 + (rows.min() + rows.max()) / 2.0
 
 
-def test_real_arena_send_panel_cells_chevrons_toggles_and_reads(art):
+def test_real_arena_send_panel_cells_chevrons_toggles(art):
     """in_match_arena.png: arena match 2's first HUD frame (frozen_river, round 1, 00:06 on the timer, the rules popup
     already closed; every send cell still locked: padlocks 2 / 4 / 6 / 8 on both rows). It replaced match 1's dimmed
     pregame frame the layout was first measured on; the panel sits within 2 px of that measurement. The practice
     frame's geometry is used (same window, same HUD) and the centre panel's anchors must be where they were in
     practice. Every element is measured again here from the pixels: the cells' light grey boxes, the chevrons' blue,
     the toggles' green labels over their badges. A frame without the send panel (another screen saved under the
-    name) is skipped with the reason."""
+    name) is skipped with the reason. (The HUD reads of this frame, and the Camo-label gate, are archived with the
+    HUD reader in archive/screen_perception/tests/screen/test_screen_tablet.py.)"""
     from bloonsim.screen.calibrate import find_anchors, to_canon
-    from bloonsim.screen.readers.hud import HudReader
 
     frame = _png("in_match_arena.png")
     assert frame.shape[:2] == (TABLET_REF_FRAME[1], TABLET_REF_FRAME[0])
@@ -342,10 +332,9 @@ def test_real_arena_send_panel_cells_chevrons_toggles_and_reads(art):
     # the locked cells' boxes: a warm light grey (205, 180, 171) on the undimmed HUD
     grey = np.abs(a - np.array([205, 180, 171])).max(axis=2) < 25
     blue = (a[..., 2] > a[..., 0] + 40) & (a[..., 2] > 90)
-    hud0 = HudReader(Calibration(base.geometry, base.layout, "patch", "left", {}, pos, scores).resolved)
-    if hud0.word(canon, "send_camo_label")[0] != "Camo" or grey[1318:1416, 1352:1452].mean() < 0.3:
-        pytest.skip("in_match_arena.png does not show the arena's send panel (no Camo label / no cell box at the "
-                    "top-left cell): not the frame this test measures")
+    if grey[1318:1416, 1352:1452].mean() < 0.3:
+        pytest.skip("in_match_arena.png does not show the arena's send panel (no cell box at the top-left cell): not "
+                    "the frame this test measures")
     for name in ("hourglass", "cash_icon", "quit_flag"):
         assert scores[name] > 0.85 and pos[name] == pytest.approx(base.layout.anchors[name].pos, abs=2.0), name
     cal = Calibration(base.geometry, base.layout, "patch", "left", {}, pos, scores)
@@ -373,9 +362,3 @@ def test_real_arena_send_panel_cells_chevrons_toggles_and_reads(art):
     for key, xy in measured.items():
         assert xy == pytest.approx(ARENA_PX[key], abs=8.0), (key, xy)
         assert _frame_px(cal, key) == pytest.approx(ARENA_PX[key], abs=1.5), key
-    # the reads: our HUD and the opponent's lives; nothing selected: the camo label says the tower panel is closed
-    hud = HudReader(cal.resolved)
-    nums = {k: v.value for k, v in hud.numbers(canon, ("cash", "income", "lives", "opp_lives")).items()}
-    assert nums == {"cash": 900, "income": 250, "lives": 150, "opp_lives": 150}
-    assert hud.word(canon, "send_camo_label")[0] == "Camo"
-    assert not hud.upgrade_panel(canon).open

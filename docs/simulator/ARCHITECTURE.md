@@ -67,7 +67,7 @@ bloonsim/
   players/  base.py idle.py [WS0]  replay.py [WS5]  scripted.py bot_adapter.py [WS7]
   maps_ai/  spots.py (legal grids + path coverage, .npz cache) layout.py (greedy build-order layout)
             book.py + book.json (opening book, 66 maps x 2 sides, used by ScriptedPlayer) [MAPS]
-  ui/       app.py assets.py render.py hud.py human.py __main__.py (pygame imported lazily) [WS6]
+  ui/       assets.py render.py catalog.py overlay.py table.py (pygame imported lazily; the app: archive/pygame_app/) [WS6]
 tests/
   conftest.py test_smoke.py [WS0];  data/ engine/ match/ players/ ui/ [owners];  conformance/ [WS8]
 ```
@@ -278,13 +278,8 @@ The UI renders the human's Observation. Its debug overlay of the full state is a
 ## 11. Headless and rendered modes
 
 - **Headless:** `runner.run_headless` steps ticks back to back, without pygame. It serves training, tests and the CLI.
-- **Rendered:** `ui.app.run_ui`. Each frame it:
-  1. drains input into `HumanPlayer`;
-  2. asks `RealtimePacer(speed)` for the ticks due (the game's ≤ 6 ticks/frame clamp at 1×, scaled at higher sim-only speeds);
-  3. runs `runner.drive`;
-  4. draws the latest Observation.
-
-  Speed and pauses never change results.
+- **Rendered (archived):** the WS6 pygame app (`ui/app.py`, `botgame.py`, `human.py`, `replay.py`, `dev.py`, `hud.py`, `python -m bloonsim.ui`) and its tests are archived in `archive/pygame_app/` (last run at bbeff39a; `archive/README.md`).
+  `ui/` keeps `catalog.py`, `overlay.py`, `table.py`, `render.py` and `assets.py`, which the live bot and `screen/layout.py` import.
 - **Art:** `game_data` has only the sprite definitions (JSON). WS6 extracts the textures read-only with `tools/extract_jet.py` into the git-ignored `assets_local/`, and falls back to vector shapes until then. The atlas format is UNKNOWN until inspected.
 
 ## 12. Boosts Only power rules (ES §9; data)
