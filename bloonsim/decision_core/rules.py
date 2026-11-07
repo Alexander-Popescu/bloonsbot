@@ -29,7 +29,9 @@ passes P1, and the cheapest P1-passing ANSWER row other than the hold and the ec
 its sells, at least 0) is still affordable from the cash the spend leaves (cash + the move's own sell proceeds -
 its cost); no such row: the hold's pass alone. It reads "if a rush comes after this spend, a passing answer is still
 in reach"; it is lenient (a free targeting row that passes makes every affordable spend pass), and it does not see
-what the hold's own forks spent through the self policy.
+what the hold's own forks spent through the self policy. It prices liquidity only, so a RUSH row funded by selling a
+defence tower (an L2 tier: our board changes, no fork of ours reads it) is refused (flag ``p3_defence_sell:<key>``;
+observed on the "game" session at r13: a boosted 7-Rainbow L2:2 row was the best forced-spend send).
 
 Not ported (the tables or the runner hold them, or they belong to the live loop): the regret mixing of near-equal
 P2 scores (one deterministic best), the five root invariants (``inv.farm`` / ``inv.churn`` / ``inv.power`` /
@@ -192,6 +194,7 @@ class RuleCore:
         rows = offence_rows(store, min_confidence_forks=self.min_rush_forks,
                             max_staleness_ticks=self.max_staleness_ticks, now_tick=now)
         proceeds = _proceeds(ours)
+        defence_ids = {int(x.tower_id) for x in getattr(ours, "defence", ()) or ()} if ours is not None else set()
         allowed: list[tuple[tuple, Any, bool, str]] = []
         best_seen = None
         for r in rows:
@@ -207,6 +210,10 @@ class RuleCore:
             if not (kills or forcing):
                 continue
             got = sum(proceeds.get(int(t), 0.0) for t in r.get("sells") or ())
+            if any(int(t) in defence_ids for t in r.get("sells") or ()):
+                # a sold defence tower changes our board: the liquidity approximation cannot price it (no fork)
+                flags.append(f"p3_defence_sell:{r['key']}")
+                continue
             ok, mode = spend_passes(None, cash + got - _num(r.get("cost"), 0.0))
             if not ok:
                 flags.append(f"p3_p1_refused:{r['key']}")

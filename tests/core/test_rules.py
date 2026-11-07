@@ -181,6 +181,13 @@ def test_rush_needs_p1_of_its_spend():
     assert d2.kind == "rush"
 
 
+def test_rush_selling_a_defence_tower_is_refused():
+    ours = _ours(cash=500.0, defence=(SimpleNamespace(tower_id=11, sell_value=800.0),))
+    rows = [_rush("r:l2", 0.1, 0.05, eco_delta=-500.0, forced=3000.0, boost="exit", cost=1200.0, sells=(11,))]
+    d = _decide(_tables(answers=_SAFE, rushes=rows, ours=ours))
+    assert d.kind == "hold" and "p3_defence_sell:r:l2" in d.flags
+
+
 def test_rushes_below_the_fork_count_are_not_read():
     d = _decide(_tables(answers=_SAFE, rushes=[_rush("r:y", 0.9, 0.9, forks=2)]))
     assert d.kind == "hold" and d.p3["rows"] == 0
