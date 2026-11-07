@@ -52,6 +52,24 @@ from bloonsim.search.value import ZERO, VComponents, expected
 #: EV > 0); no fork signal on the pro replays reaches 0.9. 2026-11-09: 0.5 on the rush-level table (``kill_all``:
 #: P(kill | every branch kills), whose best cell is 0.57; 0.6 never fired)
 P3_MIN = 0.5
+#: arena_20261107T000608Z (owner: "never even rushed the opponent"): P3's threshold when the belief is narrow (at
+#: most BELIEF_NARROW_TYPES defender types hold BELIEF_SUPPORT_P each: his reaction is known, the forks read it)
+P3_MIN_NARROW = 0.4
+BELIEF_SUPPORT_P = 0.1
+BELIEF_NARROW_TYPES = 2
+
+
+def p3_min(ctx: Any) -> float:
+    """P3's P(kill) threshold: :data:`P3_MIN_NARROW` when ``ctx.cache["belief_support"]`` (the defender types at or
+    above :data:`BELIEF_SUPPORT_P`, the root's) is 1-2, else :data:`P3_MIN`."""
+    n = getattr(ctx, "cache", {}).get("belief_support")
+    return P3_MIN_NARROW if n is not None and 1 <= int(n) <= BELIEF_NARROW_TYPES else P3_MIN
+
+
+def his_lost(o: Any, his0: int) -> int:
+    """His lives lost over a fork (0 without a read)."""
+    his = getattr(o, "his", None)
+    return 0 if his is None else max(0, int(his0) - int(his.lives))
 #: a kill on V's scale (V is P(win))
 WIN_VALUE = 1.0
 #: his forced farm sales count at this share of their proceeds in the EV (the resale he gets back is not lost)
@@ -127,6 +145,7 @@ class Verdict:
     send_cost: float = 0.0
     eco_penalty: float = 0.0
     gross_spend: float = 0.0  # his spend under the send before the hold's own spend is netted out
+    drain: float = 0.0  # his lives the send takes, in dollars (value.LIFE_VALUE each), belief-weighted
 
 
 @dataclass(frozen=True)
@@ -836,6 +855,10 @@ def verdict_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib:
         p_min = min(p for _, p in kills)
     else:
         p_ev = p_min = 0.0
+    if kills and not any(his_lost(o, his0) > 0 for o in valid if o.branch.kind == "belief" and o.his is not None):
+        # arena_20261107T000608Z (owner: "spamming blacks when they arent leaking at all"): a send no belief branch
+        # drains a life from kills nothing (the table's floor bin read 0.032 for 28 Blacks he absorbed at 150 lives)
+        p_ev = p_min = 0.0
     if kills:
         # step 3 (2026-11-09): when every belief branch kills, the rush-level table P(kill | all branches kill,
         # smallest excess, band, his strongest tower) replaces the per-branch mean (a branch-level bin pools the
@@ -852,7 +875,7 @@ def verdict_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib:
     # q 0.1 draws included) leaves his lives <= 0 at H, (b) the calibrated P(kill) (the belief-weighted mean of the
     # band row with the defender-family discount) >= P3_MIN, (c) EV > 0
     atk = attack_ev(c, outs, ctx, calib, p_ev) if kills else {}
-    p3_ok = bool(kills) and bool(atk.get("all_kill")) and p_ev >= P3_MIN and float(atk.get("ev", 0.0)) > 0.0
+    p3_ok = bool(kills) and bool(atk.get("all_kill")) and p_ev >= p3_min(ctx) and float(atk.get("ev", 0.0)) > 0.0
     p_death, rows = death_prob(valid, ctx, calib, attack=c.plan is not None)
     p1_ok = p_death <= P1_MAX_DEATH + 1e-12
     v = Verdict(p_over_tol=float(max(povers)), leak_p50=float(max(p50s)), leak_p90=leak90, p_kill_ev=p_ev,
@@ -910,9 +933,15 @@ def attack_ev(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: 
     all_kill = bool(bel) and len(bel) == len(bel_all) and all(excess_of(o, his0) >= 0 for o in bel)
     _o0, h0 = start_reads(ctx)
     tw = sum(max(0.0, float(o.branch.weight)) for o in bel) or 1.0
-    spend = sales = 0.0
+    spend = sales = drained = 0.0
+    for o in bel:
+        drained += max(0.0, float(o.branch.weight)) / tw * his_lost(o, his0)
     if h0 is not None:
         for o in bel:
+            if his_lost(o, his0) <= 0:
+                # arena_20261107T000608Z: a branch where he leaks nothing forced nothing (the type script's
+                # reaction spend under 28 Blacks he absorbed at 150 lives made the send EV +0.23)
+                continue
             w = max(0.0, float(o.branch.weight)) / tw
             spend += w * max(0.0, float(getattr(o.his, "def_value", 0.0)) - float(h0.def_value))
             sales += w * max(0.0, float(h0.sell) - float(getattr(o.his, "sell", h0.sell)))
@@ -930,7 +959,12 @@ def attack_ev(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: 
     gross = spend
     spend = max(0.0, spend - float(ctx.cache.get(("hold_his_spend", int(ctx.tick)), 0.0) or 0.0))
     forced = min(spend + FORCED_SALE_SHARE * sales, FORCED_CAP_X * max(0.0, cost))
-    dollars = forced - cost - penalty
+    # the drain (arena_20261107T000608Z, "you cant win if you dont rush"): his lives the send takes, at V's price of a
+    # life (value.LIFE_VALUE dollars), belief-weighted
+    from bloonsim.search.value import LIFE_VALUE
+
+    drain = float(LIFE_VALUE) * drained
+    dollars = forced + drain - cost - penalty
     try:
         dv = dollars_to_v(dollars, int(ctx.round), ctx.gd)
     except Exception:  # noqa: BLE001 - a stand-in game data: the linear default's floor
@@ -940,7 +974,7 @@ def attack_ev(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: 
     pk = max(0.0, min(1.0, float(p_kill)))
     ev = pk * WIN_VALUE + (1.0 - pk) * dv
     return {"all_kill": all_kill, "ev": float(ev), "forced_spend": float(spend), "forced_sales": float(sales),
-            "send_cost": cost, "eco_penalty": float(penalty), "gross_spend": float(gross)}
+            "send_cost": cost, "eco_penalty": float(penalty), "gross_spend": float(gross), "drain": float(drain)}
 
 
 def lives_floor(lives: int) -> int:

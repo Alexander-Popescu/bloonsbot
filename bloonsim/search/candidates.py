@@ -923,14 +923,31 @@ def _variant_of(label: str) -> str:
 
 
 def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool, threat: bool = False) -> list[Candidate]:
-    """Tiers on standing towers, a new tower at the pro spot, targeting, abilities, the sell-rebuy cycle, the
-    sale-funded compounds (lethal / ``threat``: the farm sales are allowed only then), the held powers last.
-    ``threat`` (2026-11-09: the hold's future-death risk > 0.02 or a rush on our field): the lethal set without its
-    deadline (multi-tier chains, the new tower beside the tiers, the compounds)."""
+    """The abilities, the ability sell-rebuy cycle and the held powers first (2026-11-07), then tiers on standing
+    towers (the chain to the MOAB-class tier first while a blimp is plausible, :func:`blimp_plausible`), a new tower at
+    the pro spot, targeting, the sale-funded compounds (lethal / ``threat`` / a plausible blimp: the farm sales are
+    allowed only then). ``threat`` (2026-11-09: the hold's future-death risk > 0.02 or a rush on our field): the
+    lethal set without its deadline (multi-tier chains, the new tower beside the tiers, the compounds)."""
     from bloonsim.match.actions import PlaceTower
 
     deep = bool(lethal or threat)
+    blimp = blimp_plausible(ctx)
     out: list[Candidate] = []
+
+    def part(name: str, fn: Callable[[], list[Candidate]]) -> list[Candidate]:
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 - one sub-generator failing keeps the others (logged)
+            env.notes.append(f"defence {name}: {type(e).__name__}: {e}")
+            return []
+
+    # arena_20261107T000608Z (owner: "didnt use tower boost or powers on the bfbs"): the abilities, the ability
+    # sell-rebuy cycle and the held powers first: they fork before the purchases (the 70 ability candidates of that
+    # match came after 16-28 others and 55 were cut by the wall), and the root's ties go to them (lives kept first)
+    out += part("abilities", lambda: [from_draft(c2, "defence", "ability") for c2 in M.abilities(env)])
+    out += part("cycle", lambda: cycle(env, ctx))
+    out += part("powers", lambda: [from_draft(c2, "defence", f"power:{c2.power}") for c2 in M.powers(env)
+                                   if c2.power])
     try:
         tier_u = M.tier_units(env)
     except Exception as e:  # noqa: BLE001
@@ -938,14 +955,18 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool, threa
         tier_u = []
     tiers: list[Candidate] = []
     for u in tier_u:
-        if len(u.actions) != 1 and not deep:
+        # arena_20261107T000608Z (owner: "didnt put down a single moab bloonchipper upgrade"): while a blimp is
+        # plausible, the chain of a standing tower to its MOAB-class tier (moves.SCAN_MOAB_TIER) is offered in every
+        # mode and ranked first (it never reached the cap's cut outside the threat set before)
+        moab = blimp and int(u.top) >= int(M.SCAN_MOAB_TIER)
+        if len(u.actions) != 1 and not deep and not moab:
             continue
         t = env.towers.get(int(u.tid))
         typ = str(t.type_name) if t is not None else ""
         variant = "" if len(u.actions) == 1 else f"x{len(u.actions)}"
+        prior = priors.tier_share(typ, ctx.round, u.path) + (1.0 if moab else 0.0)
         tiers.append(_make(env, "defence", f"tier:{u.tid}:{u.path}", variant, [(0, a) for a in u.actions],
-                           cost=u.cost, origin="path_chains", prior=priors.tier_share(typ, ctx.round, u.path),
-                           note=str(u.label)))
+                           cost=u.cost, origin="path_chains", prior=prior, note=str(u.label)))
     tiers.sort(key=lambda c: (-c.prior, len(c.actions), c.cost, c.id))
     out += tiers
     new_types = M.new_types(env)
@@ -959,19 +980,10 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool, threa
             if price is not None:
                 out.append(_make(env, "defence", f"new:{typ}", "", [(0, act)], cost=price, origin="pro_spot",
                                  note=f"{typ} at ({spot[0]:.0f}, {spot[1]:.0f})"))
-    def part(name: str, fn: Callable[[], list[Candidate]]) -> list[Candidate]:
-        try:
-            return fn()
-        except Exception as e:  # noqa: BLE001 - one sub-generator failing keeps the others (logged)
-            env.notes.append(f"defence {name}: {type(e).__name__}: {e}")
-            return []
-
     out += part("targeting", lambda: [from_draft(c2, "defence", f"target:{int(c2.actions[0][1].tower_id)}:"
                                                                  f"{c2.actions[0][1].mode}")
                                       for c2 in M.targeting(env, cap=MAX_TARGETING)])
-    out += part("abilities", lambda: [from_draft(c2, "defence", "ability") for c2 in M.abilities(env)])
-    out += part("cycle", lambda: cycle(env, ctx))
-    if deep:
+    if deep or blimp:
         new_u = M.new_units(env)
         for u in new_u:
             if len(u.actions) > 1:
@@ -986,10 +998,22 @@ def defence(env: Any, ctx: SearchContext, priors: Priors, *, lethal: bool, threa
             if len(c2.sold_ids) > 2 or placed + len(ups) > 2 or not buys:
                 continue
             out.append(from_draft(c2, "defence", "compound", _variant_of(c2.label)))
-    # the held powers last (2026-11-09): a tower answer is tried first
-    out += part("powers", lambda: [from_draft(c2, "defence", f"power:{c2.power}") for c2 in M.powers(env)
-                                   if c2.power])
     return out
+
+
+def blimp_plausible(ctx: SearchContext) -> bool:
+    """A MOAB-class rush of his is plausible: the send model's Blimp family at or above ``sends.P_PLAUSIBLE`` in the
+    last P1 read (``ctx.cache["p1_info"]``), or a MOAB-class wave of his on our field (``rush_on_field``)."""
+    from bloonsim.decision.econ import MOAB_CLASS
+    from bloonsim.opponent.sends import P_PLAUSIBLE
+
+    info = ctx.cache.get("p1_info") or {}
+    try:
+        p = float((info.get("probs") or {}).get("Blimp", 0.0) or 0.0)
+    except (TypeError, ValueError, AttributeError):
+        p = 0.0
+    field_ = str(ctx.cache.get("rush_on_field") or "").upper()
+    return p >= float(P_PLAUSIBLE) or any(str(m).upper() in field_ for m in MOAB_CLASS)
 
 
 def cycle(env: Any, ctx: SearchContext) -> list[Candidate]:
@@ -1199,8 +1223,10 @@ def prune(cands: list[Candidate], ctx: SearchContext, *, cap: int = CAP, lethal:
                                            and float(o.cost) <= float(c.cost) + 1e-9 for o in by_p[M.purchases(c)])]
     if len(uniq) <= int(cap):
         return uniq
-    # a held defensive power is never capped away (a free, decisive answer; at most one candidate per power)
-    keep = [c for c in uniq if c.choice.startswith("power:") and c.kind == "defence"]
+    # a held defensive power, the abilities and the ability cycle are never capped away (free, decisive answers; at
+    # most one candidate per power)
+    keep = [c for c in uniq if c.kind == "defence" and (c.choice.startswith(("power:", "cycle:"))
+                                                        or c.choice == "ability")]
     order = {c.id: i for i, c in enumerate(uniq)}  # candidate ids are unique here (deduplicated above)
     uniq = [c for c in uniq if c not in keep]
     queues = {k: [c for c in uniq if c.kind == k] for k in KINDS}

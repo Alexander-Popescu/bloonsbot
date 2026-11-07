@@ -12,11 +12,16 @@
 3. otherwise the best ``score`` among the P1-passing candidates; attack candidates (pressure sends) enter with score
    = the hold's + their EV, only when EV > ``PRESSURE_MIN_EV`` (0.02), and never when they sell farms (``inv.pressure_sell``); candidates
    within :data:`V_BAND` of the best are mixed by regret matching (``how="p2:mixed"``);
-4. four invariants, each refusal logged: ``inv.farm`` (a non-farm placement while below the pro farm curve, unless
+4. five invariants, each refusal logged: ``inv.farm`` (a non-farm placement while below the pro farm curve, unless
    every P1-passing candidate places one), ``inv.moab_cash`` (a MOAB-class send above free cash), ``inv.churn``
    (sell type X and place X within 12 px within ``churn_ticks``; the sell-rebuy cycles exempt), ``inv.power`` (a
-   power while a free targeting change passes P1 with no worse leak, or, outside the lethal state, while any
-   candidate without a power passes P1: a use is scarce and V does not price it).
+   power while a free targeting change passes P1 with no worse leak, or, outside the lethal state, while a
+   candidate without a power keeps as many lives in P1's forks at no higher death probability: a use is scarce and
+   V does not price it), ``inv.e`` (a new non-farm tower while an upgrade of a standing tower keeps as many lives at
+   no higher death probability).
+
+The chosen candidate's transaction holds only its committed rows (:func:`committed`: a kill's whole burst, else the
+rows due within the enact latency + :data:`COMMIT_TICKS`); the next decision re-decides the rest.
 
 An unread hold (every fork errored) is retried once, then ``how="hold:unread"`` and no transaction. The plan tokens
 of the enactor guard live here (:func:`make_token` / :func:`stamp` / :func:`token_of` / :func:`verify` /
@@ -90,6 +95,9 @@ class Decision:
     #: ``lethal:no_budget`` / ``lethal:wall`` / ``lethal:budget``: the regeneration was skipped or cut and the
     #: choice is the best so far
     flags: tuple[str, ...] = ()
+    #: the chosen candidate's committed ``(offset, action)`` rows (:func:`committed`): what the transaction enacts;
+    #: the later rows are re-decided by the next decision
+    commit: tuple = ()
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -233,6 +241,12 @@ def _churn(c: Candidate, ctx: SearchContext, st: RootState) -> str | None:
     return None
 
 
+def _eco_types() -> frozenset:
+    from bloonsim.decision.reactions import ECO_TOWERS
+
+    return frozenset(ECO_TOWERS)
+
+
 def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *, passing: Sequence[Evaluation],
                lethal: bool = False) -> tuple[list[Evaluation], list[Refusal]]:
     """The evaluations no invariant refuses, and the refusals (module docstring); ``passing`` = the P1-passing set
@@ -241,13 +255,19 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
     # a power is no alternative to a placement (inv.power refuses it while the placement passes): without this the
     # two rules refused each other's candidates and the failing hold was chosen
     no_new_ok = any(not e.candidate.new_types and not e.candidate.power for e in passing)
-    no_power_ok = any(not e.candidate.power for e in passing)
     tgts = [e for e in passing if e.candidate.choice.startswith("target:")]
+    # arena_20261107T000608Z: the alternatives a power / a new tower is measured against, by lives kept (P1's forks)
+    # and death probability: the P1-passing set, in the lethal state every read candidate
+    ref = list(passing) if not lethal else [e for e in evals if e.verdict is not NO_VERDICT and _usable(e)]
+    ups = [t for t in ref if is_fix(t.candidate) and not t.candidate.new_types and not t.candidate.power
+           and any(_name(a) == "UpgradeTower" for _o, a in t.candidate.actions)]
     kept, refs = [], []
     for e in evals:
         c = e.candidate
         r: tuple[str, str] | None = None
         if c.kind != "hold":
+            pd = round(float(e.verdict.p_death), 4)
+            lives = _p1_lives(e)
             if not lethal and c.new_types and below and no_new_ok:
                 r = ("inv.farm", f"places {'+'.join(c.new_types)} below the farm curve ({why})")
             elif is_moab_send(c, ctx.gd) and float(c.cost) > float(ctx.free) + 1e-6:
@@ -258,9 +278,19 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
                     t.verdict.p_death <= e.verdict.p_death + 1e-9 and t.verdict.leak_p90 <= e.verdict.leak_p90 + 1e-9
                     for t in tgts):
                 r = ("inv.power", f"{c.power} while a free targeting change passes P1 with no worse leak")
-            elif c.power and c.choice.startswith("power:") and not lethal and no_power_ok:
-                # a power use is scarce (V does not price it): the last resort, only when nothing else passes P1
-                r = ("inv.power", f"{c.power} while a candidate without a power passes P1")
+            elif c.power and c.choice.startswith("power:") and not lethal and any(
+                    not t.candidate.power and t.candidate.kind != "hold" and round(float(t.verdict.p_death), 4) <= pd
+                    and _p1_lives(t) >= lives - 1e-9 and t.verdict.leak_p90 <= e.verdict.leak_p90 + 1e-9
+                    for t in ref):
+                # a power use is scarce (V does not price it): refused only while a candidate without one keeps as
+                # many lives in P1's forks at no higher death probability and no worse leak (2026-11-07: before, any
+                # P1-passing candidate refused it, even one that lost the lives the Boost kept)
+                r = ("inv.power", f"{c.power} while a candidate without a power keeps as many lives")
+            elif c.kind == "defence" and c.new_types and not any(t in _eco_types() for t in c.new_types) and any(
+                    round(float(t.verdict.p_death), 4) <= pd and _p1_lives(t) >= lives - 1e-9 for t in ups):
+                # inv.e: a new tower only when no upgrade of a standing tower keeps as many lives at no higher death
+                # probability (arena_20261107T000608Z: 12 Apprentices placed, lethal ties went to the new tower)
+                r = ("inv.e", f"places {'+'.join(c.new_types)} while an upgrade keeps as many lives")
         if r is None:
             kept.append(e)
         else:
@@ -303,13 +333,35 @@ def regret_mix(evals: list[Evaluation], st: RootState) -> Evaluation:
 # transaction
 # ------------------------------------------------------------------------------------------------------------------
 
+#: arena_20261107T000608Z (owner: "hoarding money at the beginning instead of upgrading the farm"): a decision
+#: commits only the rows of its candidate due within this many ticks after the enact latency; a BOSS schedule's later
+#: payout steps, a wait twin's purchase after the payout and a pressure send's later sends were one transaction that
+#: held the live Runner (t2640: a pressure send's 19 sends held t2640-t4830, 35 decisions' farm tier / farm / defence
+#: tier "held" and never issued while $542-$2,153 sat unspent)
+COMMIT_TICKS = 60
+
+
+def committed(c: Candidate, how: str, ctx: SearchContext) -> tuple[tuple[int, Any], ...]:
+    """The rows of ``c`` this decision enacts: every row of a drain-and-kill (``how == "p3"``: the burst is the kill);
+    otherwise the rows at offsets <= ``ctx.enact_ticks`` + :data:`COMMIT_TICKS` (a compound's buys after its sells, the
+    pro burst of a send; one planner every tick re-decides the rest). () when every row is later (a wait twin: the
+    cash is kept for the next decision)."""
+    rows = tuple(sorted(((int(o), a) for o, a in c.actions), key=lambda x: x[0]))
+    if how == "p3":
+        return rows
+    lim = int(ctx.enact_ticks) + COMMIT_TICKS
+    return tuple(r for r in rows if r[0] <= lim)
+
+
 def _transaction(c: Candidate, d: Decision, ctx: SearchContext, token: str) -> Any:
-    """The chosen candidate's steps (``live.transaction.build``), the step actions stamped with the decision's
-    token."""
+    """The chosen candidate's committed steps (``live.transaction.build`` of :attr:`Decision.commit`), the step actions
+    stamped with the decision's token; None when nothing is committed."""
     from bloonsim.live.transaction import build
 
-    stamp([a for _o, a in c.actions], token)
-    return build(c, d, ctx.obs)
+    if c.actions and not d.commit:
+        return None
+    stamp([a for _o, a in d.commit], token)
+    return build(replace(c, actions=tuple(d.commit)), d, ctx.obs)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -322,12 +374,26 @@ def _p1_lives(e: Evaluation) -> float:
     return float(sum(xs)) / len(xs) if xs else 0.0
 
 
+def is_free_answer(c: Candidate) -> bool:
+    """A tower ability (all ready together, or the sell-rebuy cycle) or a held power: lands at once, costs no cash."""
+    ch = str(c.choice)
+    return c.kind == "defence" and (ch == "ability" or ch.startswith(("power:", "cycle:")))
+
+
 def _lethal_rank(c: Candidate) -> int:
-    if is_fix(c):
+    """arena_20261107T000608Z (owner: "didnt use tower boost or powers on the bfbs, just spams stupid towers"): at
+    equal death probability and lives kept, an ability / power first (instant: it lands before any purchase's enact
+    latency, no cash), then targeting, then an upgrade of a standing tower, then a new tower, then the rest, attacks
+    last."""
+    if is_free_answer(c):
         return 0
-    if c.kind == "defence":
+    if c.kind == "defence" and str(c.choice).startswith("target:"):
         return 1
-    return 3 if c.kind == "attack" else 2
+    if is_fix(c):
+        return 3 if c.new_types else 2
+    if c.kind == "defence":
+        return 4
+    return 6 if c.kind == "attack" else 5
 
 
 def threat_of(hold: Evaluation | None, ctx: SearchContext) -> dict[str, Any]:
@@ -343,18 +409,43 @@ def threat_of(hold: Evaluation | None, ctx: SearchContext) -> dict[str, Any]:
     return {"on": bool(why), "pdf": round(pdf, 4), "field": bool(field_), "why": "; ".join(why)}
 
 
+def _pro_income_p50(rnd: int) -> float | None:
+    """The pros' p50 income at round ``rnd`` (``income_curve.json``), None without the curve."""
+    try:
+        from bloonsim.decision.income_curve import load_income_curve, target_income
+
+        v = target_income(load_income_curve(), "p50", int(rnd))
+        return None if v is None else float(v)
+    except Exception:  # noqa: BLE001 - no curve: no income stop
+        return None
+
+
 def threat_reserve(kept: list[Evaluation], evals: Sequence[Evaluation], ctx: SearchContext,
                    threat: Mapping[str, Any]) -> tuple[list[Evaluation], list[Refusal], dict[str, Any] | None]:
     """The threat reserve (2026-11-09, the only form of it): while the hold's future-death risk > THREAT_PDF, an
     economy candidate may not leave free cash below the cheapest P1-passing fix (a tower answer whose own future
     death is <= THREAT_PDF; none: the one that lowers it most, the cheaper on a tie). Returns (kept, refusals,
-    the fix row or None)."""
+    the fix row or None). Under any threat, an eco-chain send is refused once our income is at or above the pros'
+    p50 income of the round (arena_20261107T000608Z, the owner: eco sends stop when we are not behind)."""
+    eco_refs: list[Refusal] = []
+    if threat.get("on"):
+        p50 = _pro_income_p50(int(ctx.round))
+        if p50 is not None and float(ctx.income) >= p50:
+            keep = []
+            for e in kept:
+                if e.candidate.kind == "economy" and str(e.candidate.choice).startswith("eco.chain"):
+                    eco_refs.append(Refusal("inv.threat_reserve", e.candidate.id,
+                                            f"search: inv.threat_reserve refused {e.candidate.id}: income "
+                                            f"{float(ctx.income):.0f} >= the pro p50 {p50:.0f} under a threat"))
+                    continue
+                keep.append(e)
+            kept = keep
     if float(threat.get("pdf") or 0.0) <= THREAT_PDF:
-        return kept, [], None
+        return kept, eco_refs, None
     forked = set(ctx.cache.get("future_forked") or ())
     fx = [e for e in evals if is_fix(e.candidate) and e.p1_ok and _usable(e) and e.candidate.id in forked]
     if not fx:
-        return kept, [], None
+        return kept, eco_refs, None
     ok = [e for e in fx if float(e.verdict.p_death_future) <= THREAT_PDF]
     pdf_h = float(threat.get("pdf") or 0.0)
     if ok:
@@ -362,10 +453,10 @@ def threat_reserve(kept: list[Evaluation], evals: Sequence[Evaluation], ctx: Sea
     else:
         better = [e for e in fx if float(e.verdict.p_death_future) < pdf_h - 1e-9]
         if not better:
-            return kept, [], None
+            return kept, eco_refs, None
         fix = min(better, key=lambda e: (float(e.verdict.p_death_future), float(e.candidate.cost), e.candidate.id))
     need = float(fix.candidate.cost)
-    out, refs = [], []
+    out, refs = [], list(eco_refs)
     for e in kept:
         c = e.candidate
         if c.kind == "economy" and float(ctx.free) - float(c.cost) < need - 1e-6:
@@ -377,6 +468,18 @@ def threat_reserve(kept: list[Evaluation], evals: Sequence[Evaluation], ctx: Sea
         out.append(e)
     return out, refs, {"fix": fix.candidate.id, "cost": round(need, 1),
                        "pdf_fix": round(float(fix.verdict.p_death_future), 4)}
+
+
+def belief_support(belief: Any, tick: int) -> int | None:
+    """The defender types holding at least ``evaluate.BELIEF_SUPPORT_P`` of the belief (P3's narrow threshold reads
+    it), None without a belief row."""
+    from bloonsim.search.evaluate import BELIEF_SUPPORT_P
+
+    try:
+        p = (belief.row(int(tick)) or {}).get("p") or {}
+    except Exception:  # noqa: BLE001 - a stand-in belief
+        return None
+    return sum(1 for v in p.values() if float(v) >= BELIEF_SUPPORT_P) if p else None
 
 
 def _leak_deadline(hold: Evaluation | None, ctx: SearchContext) -> int | None:
@@ -403,6 +506,7 @@ def decide(ctx: SearchContext, belief: Any, pool: Any, *, state: RootState, type
     ctx.cache["wall_split"] = {}
     ctx.cache["future_forked"] = []
     ctx.cache["threat"] = None
+    ctx.cache["belief_support"] = belief_support(belief, int(ctx.tick))
     cands = list(candidates) if candidates is not None else generate(ctx, belief, pri)
     _stamp(ctx, "generate", w0)
     if not any(c.kind == "hold" for c in cands):
@@ -551,6 +655,7 @@ def _finish(ctx: SearchContext, belief: Any, st: RootState, w0: float, chosen: E
                  token=token, transaction=None, belief_row=brow, lines=(), record={"seq": st.seq},
                  flags=tuple(flags))
     if c is not None:
+        d = replace(d, commit=committed(c, how, ctx))
         d = replace(d, transaction=_transaction(c, d, ctx, token))
     row = R.record(d, ctx, belief, mix=st.last_mix if how == "p2:mixed" else {}, seq=st.seq)
     # Part 3: the decision's wall per stage (generate / p1_rushes / branches / batch_submit / batch_wait / verdict;
@@ -560,7 +665,8 @@ def _finish(ctx: SearchContext, belief: Any, st: RootState, w0: float, chosen: E
     ctx.cache["wall_split"] = ws
     row = {**row, "wall_split": ws, "p1_future": ctx.cache.get("p1_future"),
            "p_death_future": None if chosen is None else round(float(chosen.verdict.p_death_future), 4),
-           "threat": ctx.cache.get("threat")}
+           "threat": ctx.cache.get("threat"),
+           "commit": None if c is None else [len(d.commit), len(c.actions)]}
     if flags:
         row = {**row, "flags": list(flags)}
     d = replace(d, record=row)

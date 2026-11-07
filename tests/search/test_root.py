@@ -127,8 +127,12 @@ def test_p3_drain_and_kill_needs_the_calibrated_p3_min(gd, pk, want):
     assert e.verdict.all_kill and abs(e.verdict.p_kill_ev - pk) < 1e-9
     from bloonsim.search.value import dollars_to_v
 
-    # no start reading on the stand-in state: forced spend / sales 0, the send's $800 the only dollar term
-    assert e.verdict.ev == pytest.approx(pk + (1 - pk) * dollars_to_v(-800.0, 20, gd))
+    # no start reading on the stand-in state: forced spend / sales 0; the dollar terms are the drain (his lives the
+    # send takes at value.LIFE_VALUE each, 2026-11-07) and the send's $800
+    from bloonsim.search.value import LIFE_VALUE
+
+    assert e.verdict.drain == pytest.approx(LIFE_VALUE * 150)
+    assert e.verdict.ev == pytest.approx(pk + (1 - pk) * dollars_to_v(e.verdict.drain - 800.0, 20, gd))
     assert e.verdict.send_cost == 800.0 and e.verdict.ev > 0
     assert e.p3_ok is want
     assert (d.how == "p3") is want, d.lines
@@ -192,15 +196,60 @@ def test_forced_spend_nets_the_hold_and_caps_at_3x_cost(gd):
                                         SideRead(lives=150, cash=0.0, income=300.0, def_value=0.0))
     atk = _rush()
     br = E.Branch("type:x@q0.5", "belief", 1.0, "x", 0, None, None)
-    outs = (Outcome(br, _side(), SideRead(lives=150, cash=0.0, income=300.0, def_value=5000.0), 1720, 720, None),)
+    # the branch drains 10 of his lives (2026-11-07: a branch without a drain forces nothing; the drain is $50 a life)
+    outs = (Outcome(br, _side(), SideRead(lives=140, cash=0.0, income=300.0, def_value=5000.0), 1720, 720, None),)
     ctx.cache[("hold_his_spend", 1000)] = 1000.0
     r = E.attack_ev(atk, outs, ctx, Calibration(None), 0.0)
     assert r["gross_spend"] == pytest.approx(5000.0) and r["forced_spend"] == pytest.approx(4000.0)
-    assert r["ev"] == pytest.approx(dollars_to_v(3 * 800.0 - 800.0, 20, gd))  # capped at 3 x $800
+    assert r["drain"] == pytest.approx(500.0)
+    assert r["ev"] == pytest.approx(dollars_to_v(3 * 800.0 + 500.0 - 800.0, 20, gd))  # capped at 3 x $800
     ctx.cache[("hold_his_spend", 1000)] = 4500.0
     r = E.attack_ev(atk, outs, ctx, Calibration(None), 0.0)
     assert r["forced_spend"] == pytest.approx(500.0)
-    assert r["ev"] == pytest.approx(dollars_to_v(500.0 - 800.0, 20, gd))
+    assert r["ev"] == pytest.approx(dollars_to_v(500.0 + 500.0 - 800.0, 20, gd))
+
+
+def test_a_send_he_absorbs_forces_nothing_and_kills_nothing(gd):
+    """arena_20261107T000608Z (28 Blacks at 150 lives, EV +0.23): no belief branch drains a life -> no forced spend,
+    no drain, P(kill) 0: the EV is the send's cost alone (negative)."""
+    from bloonsim.search import evaluate as E
+    from bloonsim.search.value import dollars_to_v
+
+    ctx = _ctx(gd)
+    ctx.cache[("start_reads", 1000)] = (SideRead(lives=150, cash=0.0, income=300.0),
+                                        SideRead(lives=150, cash=0.0, income=300.0, def_value=0.0))
+    atk = _rush()
+    br = E.Branch("type:x@q0.5", "belief", 1.0, "x", 0, None, None)
+    outs = (Outcome(br, _side(), SideRead(lives=150, cash=0.0, income=300.0, def_value=5000.0), 1720, 720, None),)
+    r = E.attack_ev(atk, outs, ctx, Calibration(None), 0.0)
+    assert r["forced_spend"] == 0.0 and r["drain"] == 0.0
+    assert r["ev"] == pytest.approx(dollars_to_v(-800.0, 20, gd)) and r["ev"] < 0
+
+
+def test_committed_rows_are_the_rows_due_now(gd):
+    """arena_20261107T000608Z (owner: "hoarding money at the beginning"): a decision commits the rows due within the
+    enact latency + COMMIT_TICKS (a kill: every row); a wait twin commits nothing, so the live Runner is never held
+    by a schedule's later payout steps."""
+    ctx = _ctx(gd)
+    lim = int(ctx.enact_ticks) + root.COMMIT_TICKS
+    now, later = PlaceTower("BananaFarm", 50.0, 60.0), PlaceTower("BananaFarm", 90.0, 60.0)
+    sched = _c("economy:sched:0", "economy", "sched:0", [(0, now), (lim + 600, later)], 2200.0)
+    assert root.committed(sched, "p2", ctx) == ((0, now),)
+    assert root.committed(sched, "p3", ctx) == ((0, now), (lim + 600, later))
+    wait = _c("economy:farm.place:wait", "economy", "farm.place", [(lim + 1, later)], 1100.0)
+    assert root.committed(wait, "p2", ctx) == ()
+
+
+def test_lethal_ties_go_to_abilities_then_upgrades_then_new_towers():
+    """arena_20261107T000608Z (owner: "didnt use tower boost or powers on the bfbs, just spams stupid towers"): at
+    equal death probability and lives kept, a power / ability first, an upgrade before a new tower."""
+    power = _c("defence:power:TowerPower_Boost", "defence", "power:TowerPower_Boost", power="TowerPower_Boost")
+    ability = _c("defence:ability", "defence", "ability")
+    up = _c("defence:tier:3:0", "defence", "tier:3:0", upgraded_ids=(3,))
+    new = _c("defence:new:MonkeyApprentice", "defence", "new:MonkeyApprentice", new_types=("MonkeyApprentice",))
+    eco = _c("economy:farm.place", "economy", "farm.place")
+    ranks = [root._lethal_rank(c) for c in (power, ability, up, new, eco)]
+    assert ranks[0] == ranks[1] == 0 and ranks[0] < ranks[2] < ranks[3] < ranks[4]
 
 
 @pytest.mark.parametrize("nri,want", [(3.0, [21, 21]), (10.0, [20, 21]), (None, [20, 20])])

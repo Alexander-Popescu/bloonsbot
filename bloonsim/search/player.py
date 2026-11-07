@@ -483,7 +483,7 @@ class RootPlayer:
                 self.tx_cancel = "threat"
             if c.plan is not None and getattr(c.plan, "first_spawn_tick", None) is not None:
                 self._rush_tick = int(c.plan.first_spawn_tick)
-            return [a for _o, a in c.actions]
+            return [a for _o, a in d.commit]
         if busy:
             prev = getattr(getattr(self._running, "candidate", None), "id", "?")
             if d.how in ("lethal", "p3"):
@@ -497,7 +497,8 @@ class RootPlayer:
         if c.plan is not None and getattr(c.plan, "first_spawn_tick", None) is not None:
             self._rush_tick = int(c.plan.first_spawn_tick)
         self._running = d.chosen
-        self._queue = sorted(((tick + int(o), a) for o, a in c.actions), key=lambda x: x[0])
+        # arena_20261107T000608Z: only the committed rows (root.committed); the later ones are the next decision's
+        self._queue = sorted(((tick + int(o), a) for o, a in d.commit), key=lambda x: x[0])
         return []
 
     # ---- logs ----
