@@ -424,7 +424,41 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
     fraction plus the expected lives taken, priced by eco_delta (a drain-and-kill rule, as PLAN §2 P3 says), with
     the calibrated row as a confidence, not a gate. P1 should keep the packaged survive table keyed by the real
     family (the tuple-key defect) until a better self-policy model exists.
-  T9 (switchable `--core tables` mode: TablesPlayer, `--p0 tables`, headless measurement) in progress.
+- **2026-11-07 T9 merged.** `decision_core/player.py` (TablesPlayer, a RootPlayer subclass: belief, bananas,
+  cadence and events inherited; LabRunner incremental mode with a background lab thread on `workers="all"`
+  live and a 1 s lab budget per decision headless; held back on a missing / stale hold row unless lives are
+  falling; rows older than the last action never decide), `python -m bloonsim --p0 tables --workers N
+  --lab-budget-s S --record-tables PATH`, `bloonsim.live.run ... --core tables` (default stays `search`),
+  `tools/tables_log.py`. Search mode byte-identical: gate t9_check 0 differences. **Headless, 4 workers, 15
+  rounds, scripted opponent:** park L r3, interchange W r4, yellow_brick L r3, offside W r3 (the search core:
+  4-0 at r3). Cause, for T10: RuleCore buys no defence while the hold passes the 2 % floor (park: zero towers
+  all match; by r3 the lives drain and add-only answers inherit the hold's reading, so "hold" wins the lethal
+  pick); boosted forced-spend rushes already at r2; a stalled send queue held eco sends 1,000 ticks; power
+  answers re-chosen on consecutive ticks. Not ported: committed-rows cut, threat pre-emption on his send, the
+  unread-hold retry, regret mixing, invariants.
+
+### 3c. State at the end of the unattended session and what the owner decides next
+
+Built and merged, all gate-neutral for the search core: the prune (Job 1), the four tables and both labs, the
+scheduler and two-lane pool, the rule-port core, the tables/1 record, the offline replay, the proofs and the
+switchable tables mode. The live bot still runs the search core by default; the tables core has never played a
+real match.
+
+Open for the owner (T10, the core's design, which the owner kept TBD):
+1. **Defence under the floor.** The rule port spends on defence only when the hold fails P1 = 2 %. The headless
+   losses show the floor is met with zero towers early and then lost in one round. The ANSWER table already
+   carries p_death_natural, e_lives_lost and the three ranks; the core needs a rule for *pre-emptive* defence
+   priced by eco_delta (e.g. buy when the cheapest answer's eco cost is below the expected lives lost x the
+   lives price, or follow the pro tower-count curve as a prior), not a gate.
+2. **The kill signal.** T8: the raw branch death fraction (Brier 0.18) beats every calibrated table; the no-drain
+   rule and the packaged caps kill recall. P3 should read the raw fraction plus E[his lives lost] and the forced
+   spend, with the calibrated row as confidence.
+3. **His reactions in our-field forks.** One policy slot per fork; his Tower Boost is not modelled in the THREAT
+   / ANSWER forks. Needs a two-policy fork (engine work) or a scripted boost injected into the rush plan.
+4. **Live run.** `bloonsim.live.run arena --core tables` on the owner's go, one match, a fresh analysis agent on
+   its tables/1 log (`tools/tables_log.py`) and `tools/replay_session.py --core tables` on its ticks.
+5. **Deletion of the search stack** (`search/candidates`, `evaluate`, `root`, `player`) only after the tables
+   core beats it on the paired headless set and the owner's live verdict.
 
 ## 4. Rules of work for this plan
 
