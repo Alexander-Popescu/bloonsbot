@@ -361,6 +361,37 @@ def test_no_trace_flag_and_the_live_runs_reading(planted, offset):
     assert "Class: **actuation** (from logs only)." in text and "## 3. The bot's actions" in text
 
 
+def test_a_tables_decision_log_is_read_without_its_decision_rows(planted, offset):
+    """The live default core writes ``tables/1`` rows, not ``search/1`` decision rows: the reading (with the trace and
+    from the logs alone, through ``live.run.write_reading``) does not fail and says so in one line."""
+    import shutil
+
+    from bloonsim.live import run as RUN
+
+    def tables_log(sd):
+        rows = [{"type": "header", "schema": "tables/1", "player": "tables", "match": {"side": US, "map": "park"}}]
+        rows += [{"type": "tables", "schema": "tables/1", "tick": t, "round": 2, "seq": i, "cash": 500.0,
+                  "income": 250.0, "lives": [150, 150], "belief": None, "tables": {}, "hold": None,
+                  "decision": None, "economy_moves": [], "timings": {}, "lab": {}}
+                 for i, t in enumerate((1000, 2000, 3000))]
+        with gzip.open(sd / "dec.jsonl.gz", "wt", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r) + "\n")
+        return sd
+
+    sd = tables_log(_session(planted, offset, "tables_trace"))
+    v = sd / "traces" / "validation"
+    v.mkdir(parents=True)
+    shutil.copyfile(planted[1], v / planted[1].name)
+    res = RUN.write_reading(sd, session="planted", sim=False)
+    assert res["error"] is None, res
+    assert "3 `tables/1` rows (the table core)" in (sd / "reading.md").read_text()
+    sd2 = tables_log(_drop_trace(_session(planted, offset, "tables_logs_only")))
+    res2 = RUN.write_reading(sd2, session="planted", sim=False)
+    assert res2["error"] is None, res2
+    assert "3 `tables/1` rows (the table core)" in (sd2 / "reading.md").read_text()
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # real folders (skipped when absent)
 # ------------------------------------------------------------------------------------------------------------------

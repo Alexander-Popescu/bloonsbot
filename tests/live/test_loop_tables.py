@@ -4,8 +4,9 @@
 * the live session's player is a ``TablesPlayer`` with the labs' background thread, the transaction handed to the
   loop (``own_schedule`` off) and its lab pool on every core (``workers="all"``, no core reserve: the rule core
   forks nothing), the pool replaced by a fake that records how it was built; ``_close_player`` closes it;
-* ``replay --core tables`` on the synthetic trace of ``test_loop.py`` (the dry-run chain, in-process labs on their
-  thread): exit 0, no plan error, the decision log in ``tables/1``. The default stays the search core.
+* ``replay`` without ``--core`` (the default is the table core; ``--core search`` the search root) on the synthetic
+  trace of ``test_loop.py`` (the dry-run chain, in-process labs on their thread): exit 0, no plan error, the decision
+  log in ``tables/1``.
 """
 
 from __future__ import annotations
@@ -50,13 +51,14 @@ def test_core_tables_builds_a_tables_player_on_every_core_without_opening_a_pool
     import bloonsim.fork.pool as P
     from bloonsim.decision_core.player import TablesPlayer
     from bloonsim.live.loop import LivePlayer, make_search_player
-    from bloonsim.live.run import CORES, _close_player, core_workers
+    from bloonsim.live.run import CORES, DEFAULT_CORE, _close_player, core_workers
     from bloonsim.match.match import match_info
 
     _FakePool.made = []
     monkeypatch.setattr(P, "ForkPool", _FakePool)
     m = tl._match(gd)
     assert CORES == ("search", "tables") and core_workers("search", 8) == 8 and core_workers("tables", 8) == "all"
+    assert DEFAULT_CORE == "tables"
     lp = make_search_player(gd, 0, match_info(m.state, gd, 0), workers=core_workers("tables", 8), core="tables",
                             echo=None)
     assert isinstance(lp, LivePlayer) and isinstance(lp.player, TablesPlayer)
@@ -90,7 +92,7 @@ def test_replay_core_tables_on_the_synthetic_match(no_quartz, gd, tmp_path):  # 
     path = export_match(m, tmp_path / "synthetic.btrace", tl.TICKS, before_step=before)
     lines = []
     # in real time (9 s of trace): the labs' thread needs the wall clock a fast replay does not give it
-    rc = no_quartz.main(["replay", str(path), "--calib", "synthetic", "--workers", "0", "--core", "tables",
+    rc = no_quartz.main(["replay", str(path), "--calib", "synthetic", "--workers", "0",
                          "--actuation-log", str(tmp_path / "act.jsonl"), "--latency-log", str(tmp_path / "lat.jsonl"),
                          "--decision-log", str(tmp_path / "dec.jsonl"), "--summary", str(tmp_path / "sum.json")],
                         out=lines.append)

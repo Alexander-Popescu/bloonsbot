@@ -178,6 +178,18 @@ def send_label(s: dict[str, Any]) -> str:
     return f"{s.get('bloonset')}" + ("+C" if s.get("camo") else "") + ("+R" if s.get("regen") else "")
 
 
+def tables_note(sess: dict[str, Any] | None) -> str | None:
+    """One line when the session's decision log is the table core's (``tables/1`` rows, ``decision_core.record``):
+    this reading reads ``search/1`` decision rows only, so its decision-row parts are empty (``tools/tables_log.py``
+    summarises that log)."""
+    dec = (sess or {}).get("decision") or ()
+    n = sum(1 for r in dec if isinstance(r, dict) and r.get("type") == "tables")
+    if not n:
+        return None
+    return (f"* The decision log holds {n} `tables/1` rows (the table core): this reading reads `search/1` decision "
+            "rows only, so its decision-row parts are empty; `tools/tables_log.py` summarises that log.")
+
+
 def counts_text(c: Counter, sep: str = ", ") -> str:
     return sep.join(f"{k} x{n}" if n > 1 else str(k) for k, n in sorted(c.items(), key=lambda kv: (-kv[1], kv[0])))
 
@@ -1551,6 +1563,8 @@ def markdown(R: dict[str, Any]) -> str:
         L.append(f"* Session `{sess['id']}` ({b.get('cmd')}), {'armed' if sess.get('armed') else 'not armed'}"
                  f"{', dry run' if sess.get('dry_run') else ''}, stop: {b.get('stop')}; logs: "
                  + ", ".join(f"{k} `{Path(v).name}`" for k, v in sess["paths"].items() if v) + ".")
+        if tables_note(sess):
+            L.append(tables_note(sess))
     else:
         L.append("* No session logs: the bot-side sections (3, 4 decisions, 6 perception / actuation / verdict) are "
                  f"empty; the reading follows slot {slot} (" + ("the loser" if res["winner"] is not None else
@@ -1754,6 +1768,8 @@ def markdown_logs(R: dict[str, Any]) -> str:
     L.append(f"* Session `{sess['id']}` ({b.get('cmd')}), {'armed' if sess.get('armed') else 'not armed'}"
              f"{', dry run' if sess.get('dry_run') else ''}, stop: {b.get('stop')}; logs: "
              + ", ".join(f"{k} `{Path(v).name}`" for k, v in sess["paths"].items() if v) + ".")
+    if tables_note(sess):
+        L.append(tables_note(sess))
     L.append("* The opponent's board and loadout: no trace.")
     L.append("")
     L += ["## 2. Round by round", "", "No trace: the round-by-round table of both players needs the recorder's trace.",

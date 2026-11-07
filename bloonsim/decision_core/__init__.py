@@ -21,13 +21,14 @@ Named ``decision_core`` because ``bloonsim/core.py`` is the engine's core select
 * :mod:`~bloonsim.decision_core.record`: the ``tables/1`` decision record (the decision with the top rows of every
   table it read), through the decision log's sinks; ``tools/tables_log.py`` summarises a log.
 
-**The two modes** (the search stack stays; the default everywhere is still the search core):
+**The two modes** (the search stack stays: the live bot's default is the table core, ``--core search`` the search
+core; headless ``--p0`` stays ``scripted``):
 
 * *headless*: ``python -m bloonsim --p0 tables [--workers N] [--lab-budget-s 1.0] [--record-tables PATH]``: the labs
   run inside each decision for at most the budget (in process with ``--workers 0``, else on an N-worker pool), so the
   tables advance with the match clock and a game finishes;
-* *live*: ``python -m bloonsim.live.run live|practice|arena --core tables`` (``replay --core tables`` for a trace):
-  ``live.loop.make_search_player(core="tables")`` builds the player with a lab pool on every core (``workers="all"``,
+* *live*: ``python -m bloonsim.live.run live|practice|arena`` (the default ``--core tables``; ``replay`` for a
+  trace): ``live.loop.make_search_player(core="tables")`` builds the player with a lab pool on every core (``workers="all"``,
   owner answer Q4, no core reserve) and the labs' background thread; the decision reads whatever rows are current and
   hands its transaction to the loop's Runner.
 

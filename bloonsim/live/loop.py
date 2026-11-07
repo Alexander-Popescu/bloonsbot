@@ -1543,10 +1543,11 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
               skip_ticks: int = 0, period_ticks: int = 60, event_deadline_s: float = 0.4,
               decision_log: str | None = None, decider: Any = None,
               think_mode: str | None = "deferred", spot_margin: float | None = None,
-              from_log: str | None = None) -> dict[str, Any]:
+              from_log: str | None = None, core: str = "tables") -> dict[str, Any]:
     """One pass of the loop over a recorded trace with a dry-run actuator: the summary (latencies, counts) plus the
-    trace's identity and the machine's load. ``decision_log``: the root's ``search/1`` rows (``declog.FileSink``,
-    ``.jsonl`` or ``.jsonl.gz``). ``preset_name`` / ``overrides`` / ``decider`` / ``think_mode`` / ``spot_margin`` /
+    trace's identity and the machine's load. ``core``: :func:`make_search_player`'s (the table core by default, its
+    labs on ``workers``; ``"search"`` the root). ``decision_log``: the player's ``tables/1`` (or the root's
+    ``search/1``) rows (``declog.FileSink``, ``.jsonl`` or ``.jsonl.gz``). ``preset_name`` / ``overrides`` / ``decider`` / ``think_mode`` / ``spot_margin`` /
     ``from_log`` are the deleted decision player's (accepted, ignored by the root)."""
     import os
 
@@ -1564,7 +1565,8 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
         sink = FileSink(decision_log)
     lp = make_search_player(gd, slot, match_info(feed.importer.ms, gd, slot), preset_name=preset_name,
                             workers=workers, clock=clock, overrides=ov, decider=decider, log_sink=sink,
-                            match_id=os.path.basename(str(path)), think_mode=think_mode, spot_margin=margin)
+                            match_id=os.path.basename(str(path)), think_mode=think_mode, spot_margin=margin,
+                            core=core)
     load0 = os.getloadavg()
     # the fork base of a Battles TV (both fields mirrors), Sandbox or guest (local_slot) trace runs as a plain match
     # (LiveLoop does it: fork_base); reported
@@ -1594,6 +1596,8 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("replay")
     r.add_argument("trace")
     r.add_argument("--workers", type=int, default=2)
+    r.add_argument("--core", choices=("search", "tables"), default="tables",
+                   help="the decision core: 'tables' (the default; its labs on --workers) or 'search' (the root)")
     r.add_argument("--speed", type=float, default=1.0)
     r.add_argument("--fast", action="store_true", help="the trace's tick clock, lockstep, no deadline")
     r.add_argument("--preset", default="default")
@@ -1616,7 +1620,7 @@ def main(argv: list[str] | None = None) -> int:
     out = run_trace(a.trace, workers=a.workers, speed=a.speed, fast=a.fast, preset_name=a.preset, log_path=a.log,
                     max_ticks=a.max_ticks, skip_ticks=a.skip_ticks, period_ticks=a.period,
                     event_deadline_s=a.event_deadline, decision_log=a.decision_log, think_mode=a.think_mode,
-                    spot_margin=a.spot_margin, from_log=a.from_log)
+                    spot_margin=a.spot_margin, from_log=a.from_log, core=a.core)
     txt = json.dumps(out, indent=1, default=str)
     if a.summary:
         with open(a.summary, "w", encoding="utf-8") as fh:

@@ -52,8 +52,8 @@ sheet derived from the game binary, the game data or recorded play.
 
 | What | Command |
 |---|---|
-| Live bot | `run -m bloonsim.live.run practice\|arena\|live` (every real match needs the owner's go) |
-| Headless match | `run -m bloonsim --map park --p0 scripted --p1 idle --seed 1` |
+| Live bot | `run -m bloonsim.live.run practice\|arena\|live` (the table core by default, labs on every core; `--core search` for the search core; every real match needs the owner's go) |
+| Headless match | `run -m bloonsim --map park --p0 scripted --p1 idle --seed 1` (`--p0 tables --workers 4` for the table core) |
 | Replay harvest | `run -m bloonsim.btv harvest` |
 | Build | `run tools/build_core.py` (C++ core), `run tools/trace/build.py` (recorder dylib) |
 | CI | `run tools/ci_local.py` |
