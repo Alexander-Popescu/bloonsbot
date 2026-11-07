@@ -2182,7 +2182,10 @@ def main_tables(a: Any, ds: Path, pos: Path, out: Path, started: str, t0: float)
         per = a.per_match if a.per_match is not None else TABLES_PER_MATCH[name]
         strat = name != "tables-calibration"
         picks = table_sample(list(recs), pos, int(a.sample), per, int(a.seed), strat)
-        picks.sort(key=lambda x: -x[2])  # the longest replays first
+        if strat:
+            picks.sort(key=lambda x: -x[2])  # the longest replays first (the truth samples fit the budget)
+        # the fit keeps the seeded random match order: a budget cut then drops a random set of matches, not the
+        # short ones (longest-first left a fit of 52 long late-game matches, 2026-11-07)
         deadline = time.time() + float(a.budget)
         jobs = [(m, recs[m], str(where[m]), str(pos), ids, int(a.seed), side_of, deadline) for m, ids, _t in picks]
         print(f"proof {name}: {sum(len(j[4]) for j in jobs)} rushes in {len(jobs)} of {avail} matches, workers "
