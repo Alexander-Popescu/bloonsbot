@@ -20,7 +20,7 @@ from bloonsim.decision.noise import BeliefNoiseSpec, canonical, draws, entropy, 
 
 def test_belief_spec_parse_and_config_field() -> None:
     from bloonsim.decision.config import SearchConfig, preset
-    from bloonsim.decision.declog import BEHAVIOUR_FIELDS, compute_hash
+    from bloonsim.live.declog import BEHAVIOUR_FIELDS, compute_hash
 
     assert parse_belief_noise("cash:0.10,income:0.05") == BeliefNoiseSpec(cash=0.1, income=0.05)
     for text in ("cash:0.1+income:0.05", "cash:0.1;income:0.05", "income:0.05 cash:0.1", "cash:0.1/income:0.05"):

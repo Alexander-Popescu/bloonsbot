@@ -322,7 +322,7 @@ def our_policy(ctx: SearchContext) -> tuple[Any, str]:
     :data:`P1_KINDS`: powers, abilities, tiers from the cash, the farm / plantation sales (only while a rush is on
     the field and only as far as the cash lacks, cheapest eco first: the sell gate) funding tiers or a new tower at
     the pro spot (:func:`pro_spot_buys`), how it was made) or (None, why). ``run_plan`` runs a fork copy per job."""
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, reaction_catalogue
+    from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy, reaction_catalogue
 
     me = int(ctx.me)
     try:

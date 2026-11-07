@@ -766,7 +766,7 @@ def test_default_loadout_has_no_manual_aim_tower(tmp_path, mode_file):
     table's pooled choice with the Dartling / Mortar rows skipped (owner rule 2026-11-03), not the harness's
     pooled row; the arena block records it."""
     import bloonsim.live.run as R
-    from bloonsim.decision import loadouts as Lo
+    from bloonsim.loadout import loadouts as Lo
 
     lo = R.default_live_loadout()
     assert not set(lo) & set(Lo.MANUAL_AIM_TOWERS) and len(lo) == Lo.SELECTABLE

@@ -1,5 +1,7 @@
 """Decision and fork logs: every decision and every fork of the decision player as versioned JSONL training data.
 
+(Moved from ``decision/declog.py`` to ``live/declog.py``, 2026-11-07.)
+
 Three record kinds, one JSONL file per game per player (gzip when the path ends in ``.gz``):
 
 * :class:`DecisionRecord` (one per decision that thought, held or bought; cheap decisions sampled with
@@ -830,7 +832,7 @@ class DecisionLogger:
     def _decision(self, p: Any, obs: Any, out: Sequence[Any], dt: float) -> None:
         now = int(obs.tick)
         if self._heads is None:
-            from bloonsim.decision.reactions import IntervalHeads
+            from bloonsim.opponent.instant import IntervalHeads
 
             self._heads = IntervalHeads(self.gd if self.gd is not None else getattr(p, "_gd", None))
         self._sends = self._heads.entries(obs) if hasattr(obs, "own_field_sends") else ()  # every act, tick order

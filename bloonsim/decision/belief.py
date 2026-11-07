@@ -280,10 +280,10 @@ class OpponentBelief:
         self.cash_seen: float | None = None
         self.cash_seen_tick: int | None = None  # the observation tick of ``cash_seen`` (its age: now - this + latency)
         self.income_seen: float | None = None
-        # clusters of the waves seen on our track: RushDetector's grouping (reactions.py, the replay dataset's
+        # clusters of the waves seen on our track: RushDetector's grouping (opponent/instant.py, the replay dataset's
         # RUSH_* gap rule), fed with every observation; each entry is the detector's cluster list (first tick, end
         # tick, bloonset, cost, rbe) per wave
-        from bloonsim.decision.reactions import RushDetector
+        from bloonsim.opponent.instant import RushDetector
 
         self._rush = RushDetector(gd, mode="rush")
         self.rush_clusters: list[list[Any]] = []

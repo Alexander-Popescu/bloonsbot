@@ -50,7 +50,7 @@ def _resolve(items: list[str], root: Path) -> list[tuple[str, Path, str]]:
 
 
 def _write_forks(path: Path, recs: list[dict], specs: list) -> None:
-    from bloonsim.decision.declog import JsonlWriter, git_ref
+    from bloonsim.live.declog import JsonlWriter, git_ref
     from bloonsim.match.forks import spec_dict
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,13 +62,13 @@ def _write_forks(path: Path, recs: list[dict], specs: list) -> None:
 
 
 def _read_forks(path: Path) -> list[dict]:
-    from bloonsim.decision.declog import read_log
+    from bloonsim.live.declog import read_log
 
     return [r for r in read_log(path) if r.get("type") == "fork"]
 
 
 def _report(lines: list[dict], forks: list[dict], header: dict, errors: list, a: argparse.Namespace) -> dict:
-    from bloonsim.decision.declog import git_ref
+    from bloonsim.live.declog import git_ref
 
     rep = H.agreement_report(lines, forks, header={**{k: header.get(k) for k in ("schema", "builder_version",
                                                                                   "params", "traces")},

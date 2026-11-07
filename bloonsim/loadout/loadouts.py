@@ -8,7 +8,7 @@ decides only on a map with ``n >= min_n`` = 10 players (:data:`MIN_N`, was 5) an
 players of its own (:data:`ROW_MIN_N`; below either the pooled row) and a per-side split needs
 both sides' top rows at ``>= split_top_min_n`` = 3 players (:data:`SPLIT_TOP_MIN_N`).
 
-Table (``bloonsim/decision/loadouts.json``, written by ``python -m bloonsim.decision.loadouts build [--group G]
+Table (``bloonsim/loadout/loadouts.json``, written by ``python -m bloonsim.loadout.loadouts build [--group G]
 [--min-rounds 10] [--exclude-rooms WORDS | --keep-boss-rooms] ...``)::
 
     {"version": 1,
@@ -467,7 +467,7 @@ def _sha256_file(p: Path) -> str | None:
 
 
 def _main(argv: Sequence[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m bloonsim.decision.loadouts")
+    ap = argparse.ArgumentParser(prog="python -m bloonsim.loadout.loadouts")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help=f"build the table from the dataset (writes {LOADOUTS_PATH.name})")
     b.add_argument("--dataset", type=Path, default=None, help="dataset directory (default game_data/datasets/"

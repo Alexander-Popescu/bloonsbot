@@ -9,7 +9,7 @@ are judged over three logs:
 * the **latency log** (``live/loop.py`` ``LatencyLog``, one row per decision, :data:`bloonsim.live.loop.LATENCY_FIELDS`
   plus the G3 additions of §4.3: ``round``, ``think_mode``, ``send_t_source``, ``thinks_launched``,
   ``thinks_finished``, ``pool``);
-* the **decision log** (``decision/declog.py``: ``DecisionRecord`` lines, joined to a latency row by
+* the **decision log** (``live/declog.py``: ``DecisionRecord`` lines, joined to a latency row by
   ``decision_id``);
 * the **actuation log** (``live/actuate.py``, §4.4: one row per action with ``decision`` = the latency row's ``seq``,
   ``t_submit``, ``t_verified``, ``verify_source_t``, ``ok``, ``dry_run``, ...).
@@ -210,7 +210,7 @@ def search_record(row: dict[str, Any]) -> Any:
     """A ``search/1`` row (``search.record``, the root player's decision log) as a ``DecisionRecord`` the windows
     join by ``decision_id`` (``t<tick>``, the latency row's id): tick and round only (the row carries no emitted
     choices, so its cash is not judged by the ``records`` windows)."""
-    from bloonsim.decision.declog import DecisionRecord
+    from bloonsim.live.declog import DecisionRecord
 
     tick = int(row.get("tick") or 0)
     return DecisionRecord(ids={"decision_id": f"t{tick}", "tick": tick, "schema": row.get("schema")},
@@ -224,7 +224,7 @@ def read_logs(latency_path: str | Path, decisions_path: str | Path | None = None
     decs: list[Any] = []
     header = None
     if decisions_path is not None:
-        from bloonsim.decision.declog import read_log, typed
+        from bloonsim.live.declog import read_log, typed
 
         raw = read_log(decisions_path)
         t = typed(raw)

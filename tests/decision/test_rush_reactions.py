@@ -216,7 +216,7 @@ def no_power_policy(monkeypatch):
     """The insurance arming (``react_default=Boost``) on the first wave, as before ``dec-powers``: the power gate
     (bounds.json ``power_policy``) would hold Tower Boost until the planted rush's price shows, and these tests time
     the reaction path, not the power policy (``test_power_scarcity`` / ``test_eco_forks`` test that)."""
-    import bloonsim.decision.reactions as rx
+    import bloonsim.opponent.instant as rx
 
     monkeypatch.setattr(rx, "power_policy", lambda path=None: {})
 

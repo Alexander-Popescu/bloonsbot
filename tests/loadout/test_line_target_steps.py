@@ -7,11 +7,11 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from bloonsim.decision.lines import LinePlayer, load_line
+from bloonsim.loadout.lines import LinePlayer, load_line
 from bloonsim.match.actions import SetTargeting
 from bloonsim.players.scripted import _Budget
 
-LINE = (Path(__file__).resolve().parents[2] / "bloonsim" / "decision" / "plans" / "pro" / "_pool"
+LINE = (Path(__file__).resolve().parents[2] / "bloonsim" / "loadout" / "plans" / "pro" / "_pool"
         / "BananaFarm+Bloonchipper+MonkeyAce.json")
 
 

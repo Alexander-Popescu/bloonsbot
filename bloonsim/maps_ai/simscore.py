@@ -66,7 +66,7 @@ so no two are closer than 20 px (in coverage order), plus ``include`` spots (the
 best :data:`REFINE_TOP` spots get their 8 px neighbours scored too, and the best :data:`TARGET_TOP` spots (and the
 book spot) every targeting mode of :data:`TARGETINGS` the tower allows. A spot's score is its best mode's.
 
-**Lines** (:func:`compare`, :func:`sim_line`): the k-th defence placement of a line (``decision/plans/<map>.json``,
+**Lines** (:func:`compare`, :func:`sim_line`): the k-th defence placement of a line (``loadout/plans/<map>.json``,
 else the meta build) is scored with the line's earlier placements standing, each with the upgrades the build buys
 before the k-th place step, so synergy and competition for ground count.
 
@@ -890,11 +890,11 @@ def book_spot(book: Mapping[str, Any], map_name: str, side: str, step: LineStep)
 
 
 def line_for(map_name: str, strategy: str = "meta") -> tuple[str, Sequence[Any]]:
-    """(name, build) of the stored line of ``map_name`` (``decision/plans``), else the strategy's build."""
+    """(name, build) of the stored line of ``map_name`` (``loadout/plans``), else the strategy's build."""
     from bloonsim.players.scripted import load_strategy
 
     try:
-        from bloonsim.decision.lines import stored_line
+        from bloonsim.loadout.lines import stored_line
 
         line = stored_line(map_name)
     except Exception:  # noqa: BLE001 - an unreadable stored line falls back to the strategy

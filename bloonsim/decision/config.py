@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 class SearchConfig:
     name: str = "default"
     #: the player's base config: "none" (``lines.BOT_BASE``) = the decision player's own mechanics
-    #: (``decision/bot_base.json``: no build order, no scheduled rush). An opponent built on this class (the best-response rusher, the exploiters)
+    #: (``loadout/bot_base.json``: no build order, no scheduled rush). An opponent built on this class (the best-response rusher, the exploiters)
     #: names its opponent script here (``"meta"``: ``bloonsim/players/opponents/meta.json``); scheduled rushes are
     #: never played (kills are the kill finder's)
     base: str = "none"
@@ -301,7 +301,7 @@ class SearchConfig:
     verdict_wave_min_rbe: float = 0.0
 
     # ---- planner: the eco/build line between threats (decision/planner.py) ----
-    #: the line is the map's searched line (decision/plans/<map>.json; else no line prior, ``lines.bot_line``)
+    #: the line is the map's searched line (loadout/plans/<map>.json; else no line prior, ``lines.bot_line``)
     #: through ``planner.Planner``; False = the base config's build order (none for ``base`` "none") and eco policy
     planner: bool = False
     #: the spend decision is the v2 planner (``decision.plan.planner.Planner``; docs/PLAN.md): candidates forked on the engine under his branches, valued, the

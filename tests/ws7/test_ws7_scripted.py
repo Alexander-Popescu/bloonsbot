@@ -461,7 +461,7 @@ def test_eco_respects_reserve_and_visible_queue():
 def _quota_line_player():
     """[pro-eco-rate] A line: no eco before round 2, a window of 1.5 sends per round from round 2, one of 1.0 from
     round 4 (RedGroup1 is the only eco send unlocked in rounds 2-3 of the fixture menu)."""
-    from bloonsim.decision.lines import EcoWindow, Line, LinePlayer
+    from bloonsim.loadout.lines import EcoWindow, Line, LinePlayer
 
     line = Line(name="quota", build=(), base=ScriptConfig(towers=("DartMonkey",)),
                 eco=(EcoWindow(0, EcoPolicy(enabled=False)), EcoWindow(2, EcoPolicy(sends_per_round=1.5)),

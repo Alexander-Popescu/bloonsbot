@@ -10,7 +10,7 @@ import pytest
 
 
 def _reaction(sells, prices):
-    from bloonsim.decision.reactions import Reaction
+    from bloonsim.opponent.instant import Reaction
     from bloonsim.match.actions import SellTower, UpgradeTower
 
     ups = tuple(UpgradeTower(2714, 1) for _ in prices)
@@ -21,7 +21,7 @@ def _reaction(sells, prices):
 
 
 def _policy(gd, **kw):
-    from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy
+    from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy
 
     pol = ReactionPolicy(gd, 0, ReactionConfig(delay_ticks=0, sell_rush_only=True, **kw))
     pol.rush_on_field = lambda: True  # the rush is on our field (the gate's precondition)
@@ -54,7 +54,7 @@ def test_one_sale_funds_the_purchase(gd):
 
 @pytest.mark.needs_game_data
 def test_scan_fix_sale_and_gone_tower_not_sold_again(gd):
-    from bloonsim.decision.reactions import ReactionView, Trigger
+    from bloonsim.opponent.instant import ReactionView, Trigger
     from bloonsim.match.actions import SellTower, UpgradeTower
 
     pol = _policy(gd)

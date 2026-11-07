@@ -172,7 +172,7 @@ def _menu():
 
 
 def _view(tick, *, started=(), names=(), results=(), cash=300.0):
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
 
     return ReactionView(tick=tick, lives=150, started=list(started), results=list(results), names=list(names),
                         cash=cash)
@@ -222,7 +222,7 @@ def test_policy_rebursts_and_new_tower_chain():
 
     from bloonsim.match.actions import PlaceTower, UpgradeTower
 
-    from bloonsim.decision.reactions import ReactionView
+    from bloonsim.opponent.instant import ReactionView
 
     t = dataclasses.replace(_toy_types()[0], rebursts=1, reburst_ticks=300, new_tiers=2)
     m = dataclasses.replace(_menu(), new_chains=(("TackTower", ((100.0, 0), (150.0, 0), (400.0, 1))),),
@@ -257,7 +257,7 @@ def test_policy_no_reaction_is_idle():
 @pytest.fixture(scope="module")
 def park_match(gd):
     """A Park match driven to round 3: one Dart on both boards (as tests/decision/test_plan_planner.py)."""
-    from bloonsim.decision.reactions import placement_candidates
+    from bloonsim.maps_ai.placement import placement_candidates
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
 

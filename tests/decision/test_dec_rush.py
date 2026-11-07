@@ -63,7 +63,7 @@ def _sends(acts):
 # ------------------------------------------------------------------------------------------------------------------
 def test_kill_scan_row_reaches_the_decision_log():
     """``DecisionRecord.kill_scan`` is written only when set (other behaviours' records are unchanged)."""
-    from bloonsim.decision.declog import DecisionRecord
+    from bloonsim.live.declog import DecisionRecord
 
     assert "kill_scan" not in DecisionRecord().to_dict()
     row = {"tick": 5, "verdict": "kill", "best": "1xBFBGroup1|allout"}

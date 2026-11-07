@@ -307,7 +307,7 @@ def plan_path(map_name: str, plans_dir: str | Path | None = None) -> Path:
 
 
 def stored_line(map_name: str, plans_dir: str | Path | None = None) -> Line | None:
-    """The searched line for ``map_name`` (``decision/plans/<map>.json``), None when there is none."""
+    """The searched line for ``map_name`` (``loadout/plans/<map>.json``), None when there is none."""
     p = plan_path(map_name, plans_dir)
     return load_line(p) if p.is_file() else None
 
@@ -442,7 +442,7 @@ class LineMixin:
         """[eco-first] The line continuation (behaviour key ``line.tier4_continuation``): ``(tower_id, path, price)``
         of the next tier toward tier 4 of our main defence tower (:func:`tier4_target`), once our income is at least
         the tier-4 price / 3; None otherwise."""
-        from bloonsim.decision.reactions import ECO_TOWERS
+        from bloonsim.economy.sells import ECO_TOWERS
 
         k = getattr(self, "knowledge", None)
         if k is None:

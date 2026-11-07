@@ -3,8 +3,8 @@
 
 Input: the ``sequences`` table of ``trace.dataset_tables`` (one row per player; columns
 ``dataset_tables.SEQUENCE_COLUMNS`` / ``STEP_COLUMNS`` / ``ECO_SEND_COLUMNS``), read only through :func:`seq_row`
-so a column rename lands in one place. Output: one :class:`~bloonsim.decision.lines.Line` per ``(map, loadout)``
-cluster, written to ``decision/plans/pro/<map>/<loadout key>.json`` (the pooled fallback per loadout to
+so a column rename lands in one place. Output: one :class:`~bloonsim.loadout.lines.Line` per ``(map, loadout)``
+cluster, written to ``loadout/plans/pro/<map>/<loadout key>.json`` (the pooled fallback per loadout to
 ``plans/pro/_pool/<key>.json``), the layout ``planner.Planner.line_for(map, towers)`` resolves (branch
 ``pro-loadout``). Lines carry ``meta.pro`` provenance and **no** ``meta.eval`` (ROADMAP B10 retired: no stored-lines
 gate, no ``prolines evaluate`` sweep).
@@ -98,7 +98,7 @@ sell / target step at its recorded round, never urgent, ``min_cash`` = the recor
 opponent's rush windows dropped as reactions (``meta.pro.reactive_steps``); the one-row eco windows; one scheduled
 rush per rush event of the slot. Rush events made of eco sends only are not rushes (:data:`ECO_RUSHES`). Builder:
 ``python -m bloonsim.decision.prolines full --match <id> --slot <k> [--out DIR] [--dataset DIR] [--dry]`` or
-``full --all`` -> ``decision/plans/pro_full/<match>_<slot>.json``; ``prolines evaluate`` is not run on them (they are
+``full --all`` -> ``loadout/plans/pro_full/<match>_<slot>.json``; ``prolines evaluate`` is not run on them (they are
 opponents, not candidates).
 """
 
@@ -113,7 +113,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from bloonsim.decision.lines import OPENING_ECO, PLANS_DIR, EcoWindow, Line, LineStep, line_from_dict, line_to_dict, \
+from bloonsim.loadout.lines import OPENING_ECO, PLANS_DIR, EcoWindow, Line, LineStep, line_from_dict, line_to_dict, \
     bot_line, save_line
 from bloonsim.trace.dataset_tables import BOSS_ROOM_WORDS
 
@@ -148,7 +148,7 @@ PriceFn = Callable[[str, str, int, int], "float | None"]
 
 
 def loadout_key(towers: Iterable[str]) -> str:
-    """The sorted tower names joined by ``+`` (``decision.loadouts.loadout_key``)."""
+    """The sorted tower names joined by ``+`` (``loadout.loadouts.loadout_key``)."""
     return "+".join(sorted(towers))
 
 
@@ -1055,7 +1055,7 @@ def _has_eco_schedule(p: Path) -> bool:
 def resolve_line(ref: str, *, dataset: str | Path | None = None) -> tuple[Line, str]:
     """The line a ``line=`` player param names: ``pro_full:<match>/<slot>`` (the stored full line, built on demand
     from the dataset when missing) or a line JSON path. Returns ``(line, source label)``."""
-    from bloonsim.decision.lines import load_line
+    from bloonsim.loadout.lines import load_line
 
     ref = str(ref).strip()
     if ref.startswith(FULL_REF):

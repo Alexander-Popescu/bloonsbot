@@ -174,7 +174,7 @@ def test_reproducibility_rule_on_a_perturbed_replay(gd, planted):
 
 
 def test_labels_inline_equal_pool(build, labels):
-    from bloonsim.decision.declog import strip_volatile
+    from bloonsim.live.declog import strip_volatile
 
     inline, _ = labels
     pooled, errors = H.label_positions(build, workers=2)

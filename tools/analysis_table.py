@@ -1,4 +1,4 @@
-"""The board analysis table, rendered from a decision log (``bloonsim/decision/declog.py``: a harness log of ``--log-dir`` or a live log of ``run_trace --decision-log``).
+"""The board analysis table, rendered from a decision log (``bloonsim/live/declog.py``: a harness log of ``--log-dir`` or a live log of ``run_trace --decision-log``).
 
     python tools/analysis_table.py LOG [--format md|text|json] [--from-tick T] [--to-tick T] [--last N]
                                        [--every K] [--width W] [--out FILE]
@@ -299,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--width", type=int, default=60, help="cell width (md / text)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
-    from bloonsim.decision.declog import read_log
+    from bloonsim.live.declog import read_log
 
     recs = read_log(a.log)
     head = next((r for r in recs if r.get("type") == "header"), None)

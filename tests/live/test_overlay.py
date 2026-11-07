@@ -448,7 +448,7 @@ def test_session_dir_names_first_and_explicit_paths_override(tmp_path):
     for name in ("lat.jsonl", "act.jsonl", "summary.json", "newer_latency.jsonl", "other_actuation.jsonl"):
         (tmp_path / name).write_text('{"seq": 1}\n' if name.endswith("jsonl") else '{"ended": "x"}')
     os.utime(tmp_path / "lat.jsonl", (1, 1))  # older than the glob match: the exact name still wins
-    from bloonsim.decision.declog import JsonlWriter
+    from bloonsim.live.declog import JsonlWriter
 
     with JsonlWriter(tmp_path / "dec.jsonl.gz") as w:
         w.write({"type": "header", "compute": {}})
@@ -464,7 +464,7 @@ def test_session_dir_names_first_and_explicit_paths_override(tmp_path):
 
 
 def test_gzip_decision_log_is_tailed_while_the_run_writes_it(tmp_path):
-    from bloonsim.decision.declog import JsonlWriter
+    from bloonsim.live.declog import JsonlWriter
 
     p = tmp_path / "dec.jsonl.gz"
     t = O.JsonlTail(p)

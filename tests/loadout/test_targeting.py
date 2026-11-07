@@ -1,4 +1,4 @@
-"""[T11] Targeting modes and flight paths by the engine's forks (``bloonsim.decision.targeting``; owner 2026-11-05:
+"""[T11] Targeting modes and flight paths by the engine's forks (``bloonsim.loadout.targeting``; owner 2026-11-05:
 "you take into account best targeting modes for each tower in its placement / type / upgrades right including
 pathing for ace?")."""
 
@@ -7,7 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from bloonsim.decision import targeting as TG
+from bloonsim.loadout import targeting as TG
 from bloonsim.match.actions import PlaceTower, SetTargeting, TowerCommand
 from bloonsim.players import scripted as S
 from tests.decision._live_positions import position, requires

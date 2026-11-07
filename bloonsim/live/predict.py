@@ -6,7 +6,7 @@ of every judged decision against what the recorded match did.
 
 The trace is read with :mod:`bloonsim.trace` (read-only: :class:`~bloonsim.trace.reader.Trace` for the frames,
 :func:`bloonsim.trace.inputs.derive_actions` for both players' actual actions and the opponent's actual sends); the
-decision log with :mod:`bloonsim.decision.declog`. Nothing is simulated: every predicted number is read from the log,
+decision log with :mod:`bloonsim.live.declog`. Nothing is simulated: every predicted number is read from the log,
 every recorded number from the frames.
 
 **Ticks.** A log tick is an engine state tick (``Observation.tick``, ``RushPlan.tick0``, a fork's start); the state at
@@ -17,7 +17,7 @@ tick is the frame its wave first appears in our sent queue.
 
 Row kinds (§3.6 table):
 
-* ``field`` (field verdict): every :class:`~bloonsim.decision.declog.ForkRecord` with role ``event`` whose plan has
+* ``field`` (field verdict): every :class:`~bloonsim.live.declog.ForkRecord` with role ``event`` whose plan has
   spacing ``seen`` (the rush on the field, ``SearchPlayer._field_plan``). Predicted ``answer.lives_lost`` over the
   fork's window; recorded: our lives (local slot, exact) at the window's first frame minus at its last. Flags
   (``contaminated``): ``opponent_wave`` (an opponent wave the fork did not have put its first bloon on our track
@@ -668,7 +668,7 @@ def _rushes(rec: Recorded, gd: Any, pad: int, min_rbe: float) -> list[_Rush]:
     """The opponent's actual sends (``trace.inputs.derive_actions``: a new wave in our sent queue, stamped with the
     frame it appears in) grouped by gaps of at most ``pad`` ticks; a group with at least ``min_rbe`` RBE is a rush.
     Each send keeps its wave record (first-spawn frame) so the rush's own waves are not "other" waves of its fork."""
-    from bloonsim.decision.reactions import send_rbe
+    from bloonsim.opponent.instant import send_rbe
 
     free = [w for w in rec.waves if w.slot == rec.me]
     sends: list[tuple[int, str, _Wave | None]] = []
@@ -861,7 +861,7 @@ def predict_diff(trace_path: str | Path, decisions_path: str | Path, *, player: 
     slack of the rush grouping and of the threat plans' purchase windows; ``gd``: the game data (default
     ``load_game_data()``); ``min_rush_rbe``: the RBE a group of sends needs to count as a rush; ``tol``: the
     misprediction tolerance in lives."""
-    from bloonsim.decision.declog import read_log, typed
+    from bloonsim.live.declog import read_log, typed
 
     if guest_trace is not None:
         require_guest_mode()

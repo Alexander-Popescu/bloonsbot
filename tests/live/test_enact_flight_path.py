@@ -91,7 +91,7 @@ def test_tower_command_is_a_ui_kind_and_other_commands_are_unsupported():
 
 def test_live_targeting_ranks_the_paths(monkeypatch):
     """The live player (``early_submit`` set) ranks the flight paths and emits the path TowerCommand."""
-    from bloonsim.decision import targeting as TG
+    from bloonsim.loadout import targeting as TG
 
     calls = []
 

@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from bloonsim.decision.declog import (KILL_MAP, VULN_MAP, ForkRecord, MemorySink, canonical_json, strip_volatile)
+from bloonsim.live.declog import (KILL_MAP, VULN_MAP, ForkRecord, MemorySink, canonical_json, strip_volatile)
 from bloonsim.fork.pool import ForkPool, ForkPoolError, InProcessExecutor
 from bloonsim.decision.positions import (read_positions, record_streams, replay_positions, replay_to_tick,
                                          sample_positions, write_positions)

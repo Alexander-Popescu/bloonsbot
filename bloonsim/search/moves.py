@@ -1,7 +1,8 @@
 """The board helpers of the candidate generator (moved from the v2 ``decision/plan/candidates.py`` by W10): the
 decision's environment (:class:`Env`: our towers, sell values, payouts, the behaviour's knobs), the draft move
 (:class:`Draft`, priced, its derived fields filled by :func:`make`), the ``wait`` twin, spots (the pro line's recorded
-place steps mirrored by route coordinates, the pro book, the SpotPlanner farm spot, the coverage spot), the opening
+place steps mirrored by route coordinates, the pro book, the SpotPlanner farm spot, the coverage spot: defined in
+:mod:`bloonsim.maps_ai.placement` since 2026-11-07, re-exported here), the opening
 set, tier / new-tower units and the funded compounds (sale sets), targeting rows, abilities, defensive powers, the
 dominance keys and the position signature. ``search/candidates.py`` turns drafts into search candidates.
 
@@ -31,10 +32,10 @@ _SAME_SPOT = None
 
 
 def _same_spot_px() -> float:
-    """Two spots closer than this are one spot (``players.scripted.SAME_SPOT_PX``)."""
+    """Two spots closer than this are one spot (``maps_ai.placement.SAME_SPOT_PX``)."""
     global _SAME_SPOT
     if _SAME_SPOT is None:
-        from bloonsim.players.scripted import SAME_SPOT_PX
+        from bloonsim.maps_ai.placement import SAME_SPOT_PX
 
         _SAME_SPOT = float(SAME_SPOT_PX)
     return _SAME_SPOT
@@ -229,7 +230,7 @@ def price(env: Env, actions: Sequence[Any]) -> float | None:
 
 
 def _native(env: Env, actions: Sequence[Any]) -> bool:
-    from bloonsim.decision.reactions import upgrades_native
+    from bloonsim.opponent.instant import upgrades_native
 
     try:
         return bool(upgrades_native(env.state, env.gd, env.me, actions))
@@ -253,136 +254,11 @@ def wait_twin(env: Env, c: Draft) -> Draft | None:
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# spots
+# spots: maps_ai.placement (moved 2026-11-07; re-exported here, ``moves.pro_spot`` etc. keep working)
 # ------------------------------------------------------------------------------------------------------------------
 
-def _occupied(env: Env, sp: Any) -> list[tuple[Any, tuple[float, float]]]:
-    from bloonsim.players.scripted import footprint_for
-
-    return [(sp.geom.footprints.get(t.type_name) or footprint_for(env.gd, t.type_name), (float(t.x), float(t.y)))
-            for t in env.towers.values()]
-
-
-#: a spot the game refused within this many px (the player's ``bad_spots``) is not offered again this match
-BAD_SPOT_PX = 12.0
-
-
-def bad_spot(ctx: Any, x: float, y: float) -> bool:
-    """Whether (x, y) is within :data:`BAD_SPOT_PX` of a placement the game refused this match (arena_20261107T030143Z:
-    the farm at (20, 20), under the HUD's Power_10 widget, refused 71 times and re-issued every decision)."""
-    import math as _m
-
-    for _t, bx, by in (getattr(ctx, "cache", None) or {}).get("bad_spots") or ():
-        if _m.hypot(float(x) - float(bx), float(y) - float(by)) <= BAD_SPOT_PX:
-            return True
-    return False
-
-
-def can_place(env: Env, tower: str, x: float, y: float) -> bool:
-    from bloonsim.engine.placement import can_place as _cp
-
-    if bad_spot(getattr(env, "ctx", None), x, y):
-        return False
-    try:
-        return bool(_cp(env.state.sides[env.me], env.gd, env.map_name, tower, float(x), float(y)).ok)
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def farm_spot(env: Env, tower: str) -> tuple[float, float] | None:
-    """The SpotPlanner's "farm" spot anchored on our last placed tower of the type, else the pro spot."""
-    from bloonsim.decision.reactions import _place_planner
-    from bloonsim.players.scripted import _tower_range
-
-    try:
-        types = tuple(sorted({tower} | {t.type_name for t in env.towers.values()}))
-        sp = _place_planner(env.gd, env.map_name, env.side, types, 8.0)
-        same = [t for t in env.towers.values() if t.type_name == tower]
-        last = max(same, key=lambda t: int(t.id)) if same else None
-        anchor = None if last is None else (float(last.x), float(last.y))
-        p = sp.choose(tower, "farm", _tower_range(env.gd, tower), _occupied(env, sp), (), anchor=anchor)
-        if p is not None:
-            return float(p[0]), float(p[1])
-    except Exception as e:  # noqa: BLE001 - no planner for this map side: the pro spot
-        env.notes.append(f"farm spot: {type(e).__name__}: {e}")
-    return pro_spot(env, tower)
-
-
-def best_spot(env: Env, tower: str) -> tuple[float, float] | None:
-    from bloonsim.decision.reactions import placement_candidates
-
-    try:
-        pc = placement_candidates(env.state, env.gd, env.me, (tower,))
-    except Exception:  # noqa: BLE001
-        pc = []
-    if pc:
-        return float(pc[0][1].x), float(pc[0][1].y)
-    return None
-
-
-@lru_cache(maxsize=None)
-def pro_line_steps(map_name: str, key: str) -> tuple[tuple[str, float, float, str], ...]:
-    """(tower, x, y, side) of the place steps with a recorded spot in the pro line of (map, loadout key)
-    (``decision/plans/pro/<map>/<key>.json``; read as data, never as a strategy)."""
-    from bloonsim.decision.lines import PLANS_DIR
-
-    p = PLANS_DIR / "pro" / map_name / f"{key}.json"
-    try:
-        d = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ()
-    out = []
-    for s in d.get("build") or ():
-        pos = s.get("position")
-        if s.get("kind") == "place" and s.get("tower") and pos and s.get("position_side"):
-            out.append((str(s["tower"]), float(pos[0]), float(pos[1]), str(s["position_side"])))
-    return tuple(out)
-
-
-_GEO: dict[int, Any] = {}
-
-
-def _mirror(env: Env, x: float, y: float, src: str) -> tuple[float, float] | None:
-    """The point ``(x, y)`` of ``src`` side on our side: the same route kind / fraction / offset
-    (``maps_ai.probook.mirror_point``)."""
-    from bloonsim.maps_ai.probook import GameGeometry, mirror_point, route_coords
-
-    geo = _GEO.get(id(env.gd))
-    if geo is None:
-        geo = _GEO[id(env.gd)] = GameGeometry(env.gd)
-    try:
-        rc = route_coords(geo.routes(env.map_name, src), x, y)
-        return None if rc is None else mirror_point(geo, env.map_name, src, env.map_name, env.side, rc)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def pro_spots(env: Env, tower: str) -> list[tuple[float, float]]:
-    """The pro spots of ``tower`` on our side, in order: the pro line's recorded place steps of the type (mirrored
-    when recorded on the other side), then the pro spot book (``maps_ai/book_pro.json``)."""
-    from bloonsim.decision.loadouts import loadout_key
-    from bloonsim.maps_ai.book import BOOK_PRO_PATH, load_book, side_spots
-
-    main = tuple(t for t in env.loadout if t != env.lottery)
-    out: list[tuple[float, float]] = []
-    for t, x, y, s in pro_line_steps(env.map_name, loadout_key(main)) if main else ():
-        if t != tower:
-            continue
-        p = (x, y) if s == env.side else _mirror(env, x, y, s)
-        if p is not None:
-            out.append((float(p[0]), float(p[1])))
-    try:
-        out += list(side_spots(load_book(BOOK_PRO_PATH), env.map_name, env.side).get(tower, ()))
-    except Exception:  # noqa: BLE001 - no pro book
-        pass
-    return out
-
-
-def pro_spot(env: Env, tower: str) -> tuple[float, float] | None:
-    for x, y in pro_spots(env, tower):
-        if can_place(env, tower, x, y):
-            return float(x), float(y)
-    return None
+from bloonsim.maps_ai.placement import (BAD_SPOT_PX, _GEO, _mirror, _occupied, bad_spot, best_spot,  # noqa: E402,F401
+                                        can_place, farm_spot, pro_line_steps, pro_spot, pro_spots)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -458,7 +334,7 @@ def two_dearest(env: Env) -> float:
 def new_types(env: Env) -> tuple[str, ...]:
     """The loadout types a candidate may place new: no eco tower, no manual-aim tower (``loadouts.MANUAL_AIM_TOWERS``),
     the lottery tower only when ``lottery.take`` holds it and ``lottery.skip`` does not (pro.json)."""
-    from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS
+    from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
 
     out = []
     for t in env.loadout:
@@ -528,7 +404,7 @@ def path_chains(state: Any, me: int, gd: Any, *, cap: float, exclude: Iterable[s
     ``decision.search.DefenceCandidate`` rows labelled ``up:<type6>#<id>.<path>-><p1><p2>``. ``blocked(tower_id,
     path)``: refusals (skipped)."""
     from bloonsim.analysis.eco import step_cost
-    from bloonsim.decision.reactions import upgrades_native
+    from bloonsim.opponent.instant import upgrades_native
     from bloonsim.decision.search import DefenceCandidate
     from bloonsim.match.actions import UpgradeTower
 
@@ -567,11 +443,11 @@ def path_chains(state: Any, me: int, gd: Any, *, cap: float, exclude: Iterable[s
 def new_tower_chains(state: Any, me: int, gd: Any, *, cap: float, loadout: Iterable[str] = (),
                      exclude: Iterable[str] = (), max_tier: int = 4, max_n: int = 8) -> list[Any]:
     """New-tower tier chains: each loadout tower type not in ``exclude`` placed at its best spot
-    (``reactions.placement_candidates``) and tiered on one path to its deepest legal tier <= ``max_tier`` within
+    (``placement.placement_candidates``) and tiered on one path to its deepest legal tier <= ``max_tier`` within
     ``cap`` (place + tiers at the game's prices), probed on a clone (``vulnfinder._probe_cycle``, no ability);
     ``new:<type>-><p1><p2>`` rows, deepest first, at most ``max_n``. The tiers name the placed tower by the clone's
     id."""
-    from bloonsim.decision.reactions import placement_candidates
+    from bloonsim.maps_ai.placement import placement_candidates
     from bloonsim.decision.search import DefenceCandidate
     from bloonsim.fork.vulnfinder import _probe_cycle
 
@@ -614,7 +490,7 @@ def targeting_candidates(state: Any, me: int, gd: Any, *, exclude: Iterable[str]
     (``targeting.tower_options``) of our ``max_towers`` popping towers with the most spent (base price + bought
     tiers; ``exclude``: the economy towers). Labelled ``tgt:<type6>#<id>-><mode>``."""
     from bloonsim.decision.search import DefenceCandidate
-    from bloonsim.decision.targeting import NO_TARGET_TYPES, tower_options
+    from bloonsim.loadout.targeting import NO_TARGET_TYPES, tower_options
     from bloonsim.match.actions import SetTargeting
 
     econ = set(exclude) | set(NO_TARGET_TYPES)
@@ -908,7 +784,7 @@ def powers(env: Env) -> list[Draft]:
     """Each held defensive power alone; the Eco Boost family when the round reaches the pros' round of its next use
     (``power_use.eco_boost_round``, p50)."""
     from bloonsim.rush import powers as power_use
-    from bloonsim.decision.reactions import DEFENSIVE_CATEGORIES, ReactionConfig, track_point
+    from bloonsim.opponent.instant import DEFENSIVE_CATEGORIES, ReactionConfig, track_point
     from bloonsim.fast.powers import native_power
     from bloonsim.match.actions import ActivatePower
 

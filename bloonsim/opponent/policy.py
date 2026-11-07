@@ -351,7 +351,7 @@ def _sell_menu(state: Any, side: int, gd: Any) -> tuple[tuple[float, Any], ...]:
 
 
 def _power_menu(state: Any, side: int, gd: Any) -> tuple[Any, Any, tuple[Any, ...]]:
-    from bloonsim.decision.reactions import DEFENSIVE_CATEGORIES, ReactionConfig, rhs_point, track_point
+    from bloonsim.opponent.instant import DEFENSIVE_CATEGORIES, ReactionConfig, rhs_point, track_point
     from bloonsim.fast.powers import native_power
     from bloonsim.match.actions import ActivatePower
 
@@ -389,11 +389,11 @@ def _power_menu(state: Any, side: int, gd: Any) -> tuple[Any, Any, tuple[Any, ..
 def menu_for(state: Any, side: int, gd: Any, *, loadout: tuple[str, ...], priors: Any = None) -> Menu:
     """The :class:`Menu` of ``side`` on ``state``: the next tiers of its non-eco towers (most invested first, up to
     :data:`MENU_TIERS_PER_TOWER` each, legal and native), a new tower of each loadout type at its first free pro book
-    spot (``priors``: a mapping with ``"book"``, a loaded book for ``reactions.placement_candidates``; else the
+    spot (``priors``: a mapping with ``"book"``, a loaded book for ``placement.placement_candidates``; else the
     shipped book / coverage spot), its eco sells (farms first, cheapest first, never tier 3+), its ready abilities,
     Tower Boost, Red Hot Spikes and other defensive powers with a use left."""
     from bloonsim.fork.killfinder import _ability_actions
-    from bloonsim.decision.reactions import placement_candidates
+    from bloonsim.maps_ai.placement import placement_candidates
     from bloonsim.economy.sells import ECO_TOWERS
 
     side = int(side)

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from bloonsim.decision.declog import DecisionRecord
+from bloonsim.live.declog import DecisionRecord
 from bloonsim.live import budgets as B
 
 #: §4.3: the latency row fields ``live-async`` adds
@@ -174,7 +174,7 @@ class Planted:
     def write(self, d: Path, *, actuation: bool = True) -> tuple[Path, Path, Path]:
         lat, dec, act = d / "lat.jsonl", d / "dec.jsonl.gz", d / "act.jsonl"
         lat.write_text("".join(json.dumps(r) + "\n" for r in self.rows), encoding="utf-8")
-        from bloonsim.decision.declog import JsonlWriter
+        from bloonsim.live.declog import JsonlWriter
 
         with JsonlWriter(dec) as w:
             w.write({"type": "header", "schema": 1, "match": {"map": "park"}})
@@ -549,7 +549,7 @@ def _synthetic_match(gd):
 
 @pytest.mark.needs_game_data
 def test_end_to_end_on_the_synthetic_loop_logs(gd, tmp_path, capsys):
-    from bloonsim.decision.declog import FileSink
+    from bloonsim.live.declog import FileSink
     from bloonsim.live.feed import ReplayFeed
     from bloonsim.live.importer import Importer, LiveContext, snapshots_of
     from bloonsim.live.loop import DryRunActuator, LiveLoop, TickClock, make_search_player

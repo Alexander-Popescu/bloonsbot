@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from bloonsim.decision.reactions import Reaction, ReactionConfig, ReactionPolicy, ReactionView, send_rbe
+from bloonsim.opponent.instant import Reaction, ReactionConfig, ReactionPolicy, ReactionView, send_rbe
 from bloonsim.match.actions import SetTargeting, UpgradeTower
 
 pytestmark = pytest.mark.needs_game_data

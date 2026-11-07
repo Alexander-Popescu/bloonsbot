@@ -5,7 +5,7 @@ same verdict semantics as play, at pool scale.
 
     stats = run_forks(positions, [KillSpec(), VulnSpec()], workers=16, batch=48, streams=streams, out="forks.jsonl.gz")
 
-Every position (:class:`~bloonsim.decision.declog.PositionRecord` + its state, replayed from its stream by
+Every position (:class:`~bloonsim.live.declog.PositionRecord` + its state, replayed from its stream by
 :mod:`bloonsim.decision.positions`) becomes one *unit* per (spec, cash level); a unit builds the finder's forker and
 the fork jobs exactly as the in-match finder does, runs them in phases on the executor as :class:`~.forkpool.ForkBatch`
 messages of up to ``batch`` jobs, and writes one ``declog.ForkRecord`` per fork (``ids.role = "batch"``,
@@ -50,7 +50,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
 
-from bloonsim.decision.declog import (SCHEMA, ForkRecord, JsonlWriter, MemorySink, PositionRecord, engine_stamp,
+from bloonsim.live.declog import (SCHEMA, ForkRecord, JsonlWriter, MemorySink, PositionRecord, engine_stamp,
                                       git_ref, opponent_model_hash, sha)
 from bloonsim.fork.pool import BATCH_MAX
 
@@ -413,7 +413,7 @@ class _VulnUnit(_Unit):
     kind = "vuln"
 
     def start(self) -> list[Any]:
-        from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, reaction_catalogue
+        from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy, reaction_catalogue
         from bloonsim.fork.vulnfinder import (VulnForker, _Triggers, eco_stream, opponent_plans, plain_prices,
                                               reaction_sets)
 
@@ -463,7 +463,7 @@ class _VulnUnit(_Unit):
         return [it.job for it in new]
 
     def _sets(self) -> list[tuple[str, tuple[Any, ...], str]]:
-        from bloonsim.decision.reactions import reaction_set_key
+        from bloonsim.opponent.instant import reaction_set_key
 
         cat, joint = self.catalogue, self.joint
         out: list[tuple[str, tuple[Any, ...], str]] = []
@@ -647,7 +647,7 @@ class _FixUnit(_VulnUnit):
                 and it.verdict in ("dead", "broken", "unresolved")]
 
     def _fix_phase(self) -> list[Any]:
-        from bloonsim.decision.reactions import reaction_set_key
+        from bloonsim.opponent.instant import reaction_set_key
         from bloonsim.fork.vulnfinder import VulnForker, eco_stream, shift_plan
 
         ms, me, gd, spec = self.ms, self.me, self.gd, self.spec

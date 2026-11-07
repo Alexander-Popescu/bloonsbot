@@ -63,7 +63,7 @@ def test_session_id_shape_and_uniqueness():
 def test_replay_dry_run_logs_carry_the_session(no_quartz, gd, tmp_path):  # noqa: F811
     import test_loop as tl
 
-    from bloonsim.decision.declog import read_log
+    from bloonsim.live.declog import read_log
     from bloonsim.trace.sim_export import export_match
 
     m = tl._match(gd)

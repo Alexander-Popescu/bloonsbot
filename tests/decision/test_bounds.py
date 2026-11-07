@@ -30,7 +30,7 @@ def snapshots(gd, map_name: str = "park") -> list:
     if map_name in _SNAPS:
         return _SNAPS[map_name]
     from bloonsim.decision.belief import OpponentBelief
-    from bloonsim.decision.lines import LinePlayer, stored_line, strategy_line
+    from bloonsim.loadout.lines import LinePlayer, stored_line, strategy_line
     from bloonsim.fast import Rollout
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import match_info, new_state
@@ -578,7 +578,7 @@ def test_meta_stays_in_the_eco_regime(gd):
     saving for upgrades), so the measured quantity is the false-positive rate: ticks flagged "banking" while the
     opponent holds less than bank_k payouts of cash are <= 5 % of all ticks (measured: 0.1 % and 0.3 %)."""
     _native()
-    from bloonsim.decision.lines import LinePlayer, strategy_line
+    from bloonsim.loadout.lines import LinePlayer, strategy_line
     from bloonsim.players.scripted import ScriptedPlayer, load_strategy
 
     k = OpponentCashModel.preset("lenient").bank_k

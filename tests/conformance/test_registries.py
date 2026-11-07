@@ -292,7 +292,7 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
                       "decision/prolines.py",
                       # the decision log measures its own overhead; wall times are volatile fields the replay never
                       # compares (tests/decision/test_declog.py: equal records on 0 / 8 workers and across processes)
-                      "decision/declog.py",
+                      "live/declog.py",
                       # [C5] the training pool reports match wall time and enforces a run timeout; outcomes never
                       # depend on the clock
                       "match/pool.py",
@@ -301,7 +301,7 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
                       "match/forks.py",
                       # reporting only: the econ think's and the targeting choice's wall_s / wall_ms, the position
                       # builders' build seconds (trace/position.py, trace/positions.py); no result reads them
-                      "economy/ledger.py", "decision/targeting.py", "trace/position.py", "trace/positions.py",
+                      "economy/ledger.py", "loadout/targeting.py", "trace/position.py", "trace/positions.py",
                       # [W10] the root (SPEC 2.9): wall_s reported per decision; the evaluator's wall budget
                       # (Budget.wall_s, 1.5 s live) flags the candidates past it "wall" -- the live loop's one
                       # clock-bound rule; harness / test runs pass budgets the forks never reach (tests/search use a
@@ -384,17 +384,17 @@ OPPONENT_SCRIPT_LOADERS = ("strategy_line", "load_strategy", "opponent_script", 
 #: the bot-side modules allowed to call one, and why (owner 2026-11-05, spec §5 (f); B1); ``decision/arena.py`` and
 #: ``decision/planner.py`` were readers until they were archived (archive/eval_harness, 2026-11-07)
 OPPONENT_SCRIPT_READERS = {
-    "decision/lines.py": "defines strategy_line / eco_greedy_line; line_player_factory builds an opponent LinePlayer",
+    "loadout/lines.py": "defines strategy_line / eco_greedy_line; line_player_factory builds an opponent LinePlayer",
 }
 
 
 def test_the_bot_never_reads_a_hand_built_strategy():
     """[B1 2026-11-05] "only the newest strategy should ever work": no decision / live / trace module calls an
     opponent-script loader except the listed opponent-side readers; the scripts live in ``players/opponents``
-    (``eval/opponents`` until 2026-11-07); the decision player's base is ``none`` (``decision/bot_base.json``: no
+    (``eval/opponents`` until 2026-11-07); the decision player's base is ``none`` (``loadout/bot_base.json``: no
     build, no rush)."""
     from bloonsim.decision.config import SearchConfig
-    from bloonsim.decision.lines import BOT_BASE, bot_config
+    from bloonsim.loadout.lines import BOT_BASE, bot_config
 
     bad = []
     for p in _py_files():

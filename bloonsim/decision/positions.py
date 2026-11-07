@@ -3,7 +3,7 @@ action space scoping §2.5 ``PositionRecord`` (doc removed 2026-11-06); DESIGN "
 
 A *position* is a match state at a tick, described by what reproduces it: a recorded match (``MatchJob`` config +
 the action stream ``pool.run_matches`` records with ``record_actions=True``) and the tick. The description is a
-:class:`~.declog.PositionRecord` (``kind="match"``) in a JSONL file; the streams live next to it in a pickle (the
+:class:`~bloonsim.live.declog.PositionRecord` (``kind="match"``) in a JSONL file; the streams live next to it in a pickle (the
 ``Action`` objects and the ``MatchConfig`` are dataclasses, pickled as they are). Replaying the stream on the C++
 engine up to the tick rebuilds the state exactly (the stream replays are digest-identical to the played match:
 ``tools/train_smoke.py --replay``), on any worker count.
@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
 
-from bloonsim.decision.declog import PositionRecord, clean
+from bloonsim.live.declog import PositionRecord, clean
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -331,7 +331,7 @@ def write_positions(path: str | Path, positions: Sequence[PositionRecord],
                     streams: Sequence[Stream] | None = None) -> tuple[Path, Path | None]:
     """``<path>.positions.jsonl`` (one ``PositionRecord`` per line) and, with ``streams``, ``<path>.streams.pkl``;
     every record's ``source.streams`` is set to the pickle's name."""
-    from bloonsim.decision.declog import JsonlWriter
+    from bloonsim.live.declog import JsonlWriter
 
     base = Path(path)
     pj = base.with_name(base.name + POSITIONS_SUFFIX)
@@ -350,7 +350,7 @@ def write_positions(path: str | Path, positions: Sequence[PositionRecord],
 def read_positions(path: str | Path) -> tuple[list[PositionRecord], list[Stream] | None]:
     """The positions of ``<path>.positions.jsonl`` (or the file itself) and the streams their ``source`` names
     (looked up next to the file; None when absent)."""
-    from bloonsim.decision.declog import read_log
+    from bloonsim.live.declog import read_log
 
     p = Path(path)
     if not p.name.endswith(POSITIONS_SUFFIX) and not p.exists():

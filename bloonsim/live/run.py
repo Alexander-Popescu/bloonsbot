@@ -1264,7 +1264,7 @@ def _play(a: Any, reader: Any, imp: Any, slot: int, feed: Any, act: Any, enactor
                               count=a.count, interval_ticks=int(round(a.interval_s * 60)), ready=act.idle)
     else:
         if a.decision_log:
-            from bloonsim.decision.declog import FileSink
+            from bloonsim.live.declog import FileSink
 
             sink = SessionSink(FileSink(a.decision_log), a.session)
         ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
@@ -1848,7 +1848,7 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
                          sleep=(lambda s: None) if a.fast else time.sleep, session=a.session)
     sink = None
     if a.decision_log:
-        from bloonsim.decision.declog import FileSink
+        from bloonsim.live.declog import FileSink
 
         sink = SessionSink(FileSink(a.decision_log), a.session)
     ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
@@ -1969,7 +1969,7 @@ def _live_loadout_arg(s: str) -> tuple[str, ...]:
     (the bot cannot aim it live; owner rule 2026-11-03) is refused at the command line, before any lock or launch."""
     import argparse
 
-    from bloonsim.decision.loadouts import MANUAL_AIM_TOWERS
+    from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
 
     towers = _loadout_arg(s)
     banned = [t for t in towers if t in MANUAL_AIM_TOWERS]
@@ -1985,7 +1985,7 @@ def default_live_loadout() -> tuple[str, ...]:
     """The practice / arena ``--loadout`` default: the loadout table's choice (no table row for ``practice``: the
     pooled row) with the manual-aim towers' rows skipped ([live-no-manual-aim] ``loadouts.MANUAL_AIM_TOWERS``,
     owner rule 2026-11-03)."""
-    from bloonsim.decision import loadouts
+    from bloonsim.loadout import loadouts
 
     return tuple(loadouts.choice("practice", "left", exclude=loadouts.MANUAL_AIM_TOWERS)["towers"])
 
@@ -2008,7 +2008,7 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     _session_args(pr, probe=False)
     pr.add_argument("--loadout", type=_loadout_arg, default=None,
                     help="up to three towers picked in the practice lobby (default: the bot's own loadout table, "
-                         "decision.loadouts.choice: the pooled pro row the bot has openings for, rows with a "
+                         "loadout.loadouts.choice: the pooled pro row the bot has openings for, rows with a "
                          "manual-aim tower skipped)")
     pr.add_argument("--max-ticks", type=int, default=None, help="end the bot's run after this many engine ticks")
     pr.add_argument("--nav-dir", default=None, help="the navigation's log and shots (default <trace dir>/practice_nav)")

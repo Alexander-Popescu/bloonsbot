@@ -20,7 +20,7 @@ import pytest
 from bloonsim.maps_ai import spots as SP
 from bloonsim.players import scripted as S
 
-LOADOUTS = Path(S.__file__).resolve().parents[1] / "decision" / "loadouts.json"
+LOADOUTS = Path(S.__file__).resolve().parents[1] / "loadout" / "loadouts.json"
 #: match 6's Ace spot (left field, side-local) and the live margin
 M6_ACE = (30.0, 18.0)
 TOWERS = ("MonkeyAce", "BananaFarm", "Bloonchipper", "HeliPilot")

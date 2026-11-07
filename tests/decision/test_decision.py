@@ -134,7 +134,7 @@ class _GuardedMatch:
 
         f = sys._getframe(1)
         code = f.f_code
-        dirs = [os.sep + os.path.join("bloonsim", d) + os.sep for d in ("decision", "search", "opponent")]
+        dirs = [os.sep + os.path.join("bloonsim", d) + os.sep for d in ("decision", "search", "opponent", "loadout")]
         if any(d in code.co_filename for d in dirs):
             # the gateways: the belief's privileged readers, the root player's fork base (search/player.py)
             if (code.co_name in PRIVILEGED_READERS and code.co_filename.endswith("belief.py")) or \

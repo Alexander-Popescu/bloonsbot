@@ -9,7 +9,7 @@ DESIGN.md "Behaviour").
                                              # (<hook>/<net>/l<i>.w|b + <hook>/__spec__; doc removed 2026-11-06)
     b.hash                                   # sha256 of the canonical JSON (doc / note keys dropped) + weight bytes
     b.hooks.fix_rank(candidates)             # the nine hooks (CheapPrior): today's rules unless a param / fn says else
-    b.lines                                  # map -> hash of decision/plans/<map>.json (stamped, not in b.hash)
+    b.lines                                  # map -> hash of loadout/plans/<map>.json (stamped, not in b.hash)
 
 **What is a behaviour** (scoping §1.3 classes): the *behaviour* parameters, i.e. what the player does given the
 verdicts: the spend arbitration scalars, the early defence / counter-rush rules, the leak tolerance table, the
@@ -81,7 +81,8 @@ if TYPE_CHECKING:
     from bloonsim.decision.config import SearchConfig
 
 BEHAVIOURS_DIR = Path(__file__).with_name("behaviours")
-PLANS_DIR = Path(__file__).with_name("plans")
+#: the stored lines (``loadout/plans``, ``loadout.lines.PLANS_DIR``; in ``decision/plans`` until 2026-11-07)
+PLANS_DIR = Path(__file__).parent.parent / "loadout" / "plans"
 HOOKS: tuple[str, ...] = ("plan_prior", "threat_prior", "reaction_price", "fix_rank", "eco_choice", "hold_value",
                           "power_value", "spot_rank", "line_proposal", "optype")
 #: keys of the JSON that are documentation, not behaviour (dropped from the hash)
@@ -427,7 +428,7 @@ def _build(name: str, data: Mapping[str, Any], fns: Mapping[str, Any], weights: 
 
 
 def line_hashes(plans_dir: Path = PLANS_DIR) -> dict[str, str]:
-    """map -> sha256[:16] of ``decision/plans/<map>.json`` (the stored lines a behaviour plays; stamped in the
+    """map -> sha256[:16] of ``loadout/plans/<map>.json`` (the stored lines a behaviour plays; stamped in the
     records, not part of the behaviour hash: a re-searched line is a different line, not a different behaviour)."""
     out: dict[str, str] = {}
     if plans_dir.is_dir():
@@ -621,7 +622,7 @@ class CheapPrior:
     def power_value(self, power: str, *, scarcity: float | None = None) -> float:
         """The shadow price of a power use: the catalogue price (power + rank + the scarcity price)."""
         from bloonsim.analysis._core import TOWER_BOOST
-        from bloonsim.decision.reactions import RED_HOT_SPIKES
+        from bloonsim.opponent.instant import RED_HOT_SPIKES
 
         f = self.reaction_config_fields()
         rank = f["price_power_ranks"][0 if power == TOWER_BOOST else 1 if power == RED_HOT_SPIKES else 2]

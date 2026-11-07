@@ -46,7 +46,7 @@ which frame a decision sees and where a deadline cuts a think depend on wall tim
 **Latency log** (:class:`LatencyLog`, JSON lines, one row per decision; fields :data:`LATENCY_FIELDS`) and a summary
 (``LiveLoop.summary``): frame age at decision, think wall time, action issue delay, send-to-decision and
 send-to-action times. Each row's ``decision_id`` is the ``DecisionRecord`` id of that act in the player's decision log
-(``decision/declog.py``; ``run_trace(decision_log=)``).
+(``live/declog.py``; ``run_trace(decision_log=)``).
 
 **The root decides** (W10, docs/SPEC.md §2.9): :func:`make_search_player` builds ``search.player.RootPlayer`` (the
 harness's ``search`` player too, ``eval.players``) behind :class:`DeadlineForks` and the :class:`LivePlayer` hooks;
@@ -1312,7 +1312,7 @@ class LiveLoop:
                 self.tx_steps.extend(self.tx_runner.on_frame(obs, polled))
                 self.tx_steps.extend(self.tx_runner.poll())
         if self._heads is None:  # a head of unknown first tick (an interval spawn modifier, M6) is new once
-            from bloonsim.decision.reactions import IntervalHeads
+            from bloonsim.opponent.instant import IntervalHeads
 
             self._heads = IntervalHeads(self.feed.importer.gd)
         new = [(int(e[0]), str(e[1])) for e in self._heads.entries(obs) if e[5]]
@@ -1546,7 +1546,7 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
     ov = {"react_stamp_ticks": int(feed_kw["react_stamp_ticks"]), **(overrides or {})}
     sink = None
     if decision_log:
-        from bloonsim.decision.declog import FileSink
+        from bloonsim.live.declog import FileSink
 
         sink = FileSink(decision_log)
     lp = make_search_player(gd, slot, match_info(feed.importer.ms, gd, slot), preset_name=preset_name,

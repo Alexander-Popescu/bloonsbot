@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from bloonsim.decision import prolines as PL
-from bloonsim.decision.lines import ensure_steps_match, load_line
+from bloonsim.loadout.lines import ensure_steps_match, load_line
 from bloonsim.players.scripted import EcoPolicy
 
 LOADOUT = ["NinjaMonkey", "BananaFarm", "BoomerangThrower"]
@@ -109,7 +109,7 @@ def test_opening_shape_gates_and_describe():
     eco window from round 0 holding the base line's default eco (``meta.pro.eco`` = ``default``: the Planner plays
     the player's own eco). Before 2026-11-01 the line carried the members' eco windows (off to r3, a 2.0 quota, a
     0.17 quota from r6)."""
-    from bloonsim.decision.lines import OPENING_ECO, is_opening
+    from bloonsim.loadout.lines import OPENING_ECO, is_opening
 
     c, line, _ = _top([player_a(), player_b(), player_other()])
     assert line.towers == tuple(KEY.split("+")) and line.map_name == "park"
@@ -325,7 +325,7 @@ def test_eco_rate_round_trips_through_the_stored_line(tmp_path):
     """``sends_per_round`` is written to and read from the line JSON (``EcoWindow.policy``); a policy without it
     (None) writes no key, so every line stored before it serialises unchanged. [pro-openings] A stored opening has
     one eco window without a quota (before: the members' windows, ``[None, 2.0, 0.17]``)."""
-    from bloonsim.decision.lines import is_opening, line_from_dict, line_to_dict, strategy_line
+    from bloonsim.loadout.lines import is_opening, line_from_dict, line_to_dict, strategy_line
     from bloonsim.players.scripted import config_from_dict
 
     built = PL.build_all([player_a(), player_b()], price=price)
@@ -380,7 +380,7 @@ def test_place_steps_carry_the_medoids_spot_and_side():
 def test_position_side_round_trips_and_is_omitted_while_none(tmp_path):
     """``position_side`` is written while set and read back; a step without it writes no key, so every line stored
     before it (and the meta strategy's line) serialises unchanged."""
-    from bloonsim.decision.lines import line_from_dict, line_to_dict, strategy_line
+    from bloonsim.loadout.lines import line_from_dict, line_to_dict, strategy_line
 
     a = _with_spots(player_a(), [(30.0, 40.0), (55.5, 60.0), (5.0, 5.0)])
     PL.write_lines(PL.build_all([a, player_b()], price=price), tmp_path)
@@ -453,7 +453,7 @@ def test_opponent_scripts_live_in_players_opponents():
     (``players/strategies`` is gone; ``eval/opponents`` until 2026-11-07); the bot's base
     (``decision/bot_base.json``) has no build and no rush."""
     from bloonsim.decision.config import SearchConfig
-    from bloonsim.decision.lines import BOT_BASE, bot_config
+    from bloonsim.loadout.lines import BOT_BASE, bot_config
     from bloonsim.players import scripted as S
 
     assert S.OPPONENT_DIR.parts[-2:] == ("players", "opponents")
@@ -538,7 +538,7 @@ def test_line_player_plays_the_pro_line_to_round_6(gd, tmp_path):
     job = meta_jobs(1, maps=("park",), max_round=6, seed=3)[0]
     lo = Loadout(tuple(line.towers))
     cfg = replace(job.config, loadouts=(lo, lo))
-    spec = PlayerSpec(strategy=str(path), factory="bloonsim.decision.lines:line_player_factory")
+    spec = PlayerSpec(strategy=str(path), factory="bloonsim.loadout.lines:line_player_factory")
     out = play_match(replace(job, config=cfg, players=(spec, spec), record_actions=True), gd)
     assert out.end_round >= 6, out
     assert out.actions > 0 and out.rejected == 0, out

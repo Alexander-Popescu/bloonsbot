@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(not (TRACE.is_file() and (SESSION / "dec.jsonl.g
 
 @pytest.fixture(scope="module")
 def m17():
-    from bloonsim.decision.declog import read_log, typed
+    from bloonsim.live.declog import read_log, typed
     from bloonsim.fork.killfinder import KillFinder
     from bloonsim.trace.position import positions_at
     from tests.decision import _kill_plans as kt

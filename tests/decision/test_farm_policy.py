@@ -21,7 +21,7 @@ import pytest
 
 from bloonsim.match.config import Loadout, MatchConfig
 
-LINE = (Path(__file__).resolve().parents[2] / "bloonsim" / "decision" / "plans" / "pro" / "ying_yang"
+LINE = (Path(__file__).resolve().parents[2] / "bloonsim" / "loadout" / "plans" / "pro" / "ying_yang"
         / "BananaFarm+Bloonchipper+MonkeyAce.json")
 US = ("BananaFarm", "Bloonchipper", "MonkeyAce", "MonkeySub")
 THEM = ("Bloonchipper", "MonkeyApprentice", "SuperMonkey", "NinjaMonkey")

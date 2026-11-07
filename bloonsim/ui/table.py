@@ -1,7 +1,7 @@
 """The corner analysis table (docs/backlog/FEATURE_QUEUE.md §3, simulator part).
 
 A small always-on table over the opponent's field (``t`` toggles) that shows what the bot computed, refreshed as
-it thinks. The data is the bot's decision log (``bloonsim/decision/declog.py``: the ``DecisionRecord`` its
+it thinks. The data is the bot's decision log (``bloonsim/live/declog.py``: the ``DecisionRecord`` its
 ``DecisionLogger`` writes after every decision that thought, held or bought; logging changes no decision) and the
 cells are the row builders of ``tools/analysis_table.py`` (the same text as the offline table); nothing is
 simulated for the table.
@@ -346,12 +346,12 @@ class UiLogSink:
         self.path = Path(path) if path is not None else None
         self._writer: Any = None
         if self.path is not None:
-            from bloonsim.decision.declog import JsonlWriter
+            from bloonsim.live.declog import JsonlWriter
 
             self._writer = JsonlWriter(self.path)
 
     def write(self, record: dict[str, Any]) -> None:
-        from bloonsim.decision.declog import clean
+        from bloonsim.live.declog import clean
 
         kind = record.get("type")
         if kind == "fork":
@@ -415,7 +415,7 @@ class TimelineSource:
 
     @classmethod
     def load(cls, path: str | Path) -> "TimelineSource":
-        from bloonsim.decision.declog import read_log
+        from bloonsim.live.declog import read_log
 
         return cls(read_log(path))
 

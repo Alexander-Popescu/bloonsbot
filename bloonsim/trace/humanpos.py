@@ -74,7 +74,7 @@ input (``killfinder.defender_delay`` reads the same quantity from ``OpponentPrio
 
 **Files.** The test set (``tests/decision/fixtures/d9_human_positions.jsonl``): a ``header`` line (schema, builder
 version, parameters, the traces with size and sha256, the rebuild command), then one ``position`` line per position: a
-:class:`~bloonsim.decision.declog.PositionRecord` (``kind = "human"``) plus its ``human`` group (event, sides, sends,
+:class:`~bloonsim.live.declog.PositionRecord` (``kind = "human"``) plus its ``human`` group (event, sides, sends,
 outcome, reaction, reproducibility). ``read_positions`` of :mod:`bloonsim.decision.positions` reads the lines as
 position records. The traces are git-ignored: the file stores positions + outcomes only; rebuilding the states needs the
 traces (``docs/ground_truth/RUNBOOK.md`` §10; :data:`DEFAULT_TRACES`).
@@ -96,7 +96,7 @@ from bloonsim.match.forks import KillSpec, VulnSpec
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
-    from bloonsim.decision.declog import PositionRecord
+    from bloonsim.live.declog import PositionRecord
     from bloonsim.rush.lattice import RushPlan
     from bloonsim.match.state import MatchState
     from bloonsim.trace.dataset import TraceContext
@@ -504,7 +504,7 @@ def recorded_plan(human: dict[str, Any], ms: "MatchState", gd: "GameData") -> "R
     of the attacker's catalogue at the position). None without sends."""
     from bloonsim.analysis._core import SendOrder
     from bloonsim.analysis.sends import catalogue
-    from bloonsim.decision.reactions import send_rbe
+    from bloonsim.opponent.instant import send_rbe
     from bloonsim.rush.lattice import RushPlan
 
     rows = list(human.get("sends") or ())
@@ -564,7 +564,7 @@ class TraceBuild:
     info: dict[str, Any] = field(default_factory=dict)
 
     def positions(self) -> list["PositionRecord"]:
-        from bloonsim.decision.declog import PositionRecord
+        from bloonsim.live.declog import PositionRecord
 
         return [PositionRecord.from_dict(x) for x in self.lines]
 
@@ -582,7 +582,7 @@ def build_trace(path: str | Path, key: str | None = None, *, rel: str | None = N
     only (no simulator run; every position's ``reproducible`` is None). ``actions``: replay these instead of the
     trace's derived inputs (a perturbed replay; the events still come from the trace)."""
     from bloonsim.decision.positions import config_dict, position_id
-    from bloonsim.decision.declog import PositionRecord
+    from bloonsim.live.declog import PositionRecord
     from bloonsim.trace import dataset as DS
     from bloonsim.trace import inputs as I
 
@@ -694,7 +694,7 @@ def _unit_classes() -> tuple[type, type]:
             self.recorded = plan
 
         def start(self) -> list[Any]:
-            from bloonsim.decision.reactions import ReactionConfig, ReactionPolicy, reaction_catalogue
+            from bloonsim.opponent.instant import ReactionConfig, ReactionPolicy, reaction_catalogue
             from bloonsim.fork.vulnfinder import (VulnForker, _Triggers, eco_stream, plain_prices,
                                                   reaction_sets)
 
@@ -778,7 +778,7 @@ def label_positions(build: TraceBuild, specs: Sequence[Any] | None = None, *, wo
     one ``run_forks`` call per position (a failing position is recorded, the others go on). Returns (fork record
     dicts in position order, ``[{position_id, error}]``). ``sink``: also receives every record (header / forks /
     summary per position)."""
-    from bloonsim.decision.declog import MemorySink
+    from bloonsim.live.declog import MemorySink
     from bloonsim.fork.pool import ForkPool, InProcessExecutor
     from bloonsim.decision.positions import position_id
     from bloonsim.match.forks import run_forks
@@ -1040,7 +1040,7 @@ def judge(line: dict[str, Any], forks: Sequence[dict[str, Any]]) -> dict[str, An
 
 
 def position_id_of(line: dict[str, Any]) -> str:
-    from bloonsim.decision.declog import PositionRecord
+    from bloonsim.live.declog import PositionRecord
     from bloonsim.decision.positions import position_id
 
     return position_id(PositionRecord.from_dict(line))
@@ -1295,7 +1295,7 @@ def report_markdown(rep: dict[str, Any]) -> str:
 # ------------------------------------------------------------------------------------------------------------------
 
 def file_header(builds: Sequence[TraceBuild], *, params: dict[str, Any] | None = None) -> dict[str, Any]:
-    from bloonsim.decision.declog import git_ref
+    from bloonsim.live.declog import git_ref
 
     return {"type": "header", "schema": SCHEMA, "schema_version": SCHEMA_VERSION,
             "builder_version": BUILDER_VERSION, "code_commit": git_ref("HEAD", short=True),
@@ -1308,7 +1308,7 @@ def file_header(builds: Sequence[TraceBuild], *, params: dict[str, Any] | None =
 
 
 def write_positions(path: str | Path, header: dict[str, Any], lines: Sequence[dict[str, Any]]) -> Path:
-    from bloonsim.decision.declog import canonical_json
+    from bloonsim.live.declog import canonical_json
 
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)

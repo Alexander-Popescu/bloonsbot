@@ -2152,7 +2152,7 @@ def _lobby_frame(filled: list[str], cards: list[str], powers: list[str] | None, 
 
 
 def _lobby_walk(powers_shown: list[str] | None) -> tuple[N.GoalResult, list]:
-    from bloonsim.decision.loadouts import LIVE_POWERS
+    from bloonsim.loadout.loadouts import LIVE_POWERS
 
     towers = ["BananaFarm", "Bloonchipper", "MonkeyAce"]
     cards = towers + ["DartMonkey"]
@@ -2165,7 +2165,7 @@ def _lobby_walk(powers_shown: list[str] | None) -> tuple[N.GoalResult, list]:
 
 
 def test_live_powers_are_tower_boost_red_hot_spikes_and_the_bloon_boost():
-    from bloonsim.decision.loadouts import LIVE_POWERS, check_powers
+    from bloonsim.loadout.loadouts import LIVE_POWERS, check_powers
 
     assert LIVE_POWERS == ("TowerPower_Boost", "TrackPower_RedHotSpikes", "BloonPower_ImprovedBoost")
     assert check_powers(LIVE_POWERS) == LIVE_POWERS
@@ -2174,7 +2174,7 @@ def test_live_powers_are_tower_boost_red_hot_spikes_and_the_bloon_boost():
 def test_the_lobby_walk_picks_the_towers_and_reads_back_the_three_configured_powers():
     """The dry run of T9: the lobby's power slots show Tower Boost / Red Hot Spikes / Improved Bloon Boost; the walk
     picks the three towers, presses READY and reads the three powers back (no click on a power slot)."""
-    from bloonsim.decision.loadouts import LIVE_POWERS
+    from bloonsim.loadout.loadouts import LIVE_POWERS
 
     r, clicks = _lobby_walk(list(LIVE_POWERS))
     assert r.ok, r.why
@@ -2200,7 +2200,7 @@ def test_a_lobby_without_power_slot_widgets_notes_the_profile_level_loadout():
 
 
 def test_a_power_loadout_with_two_of_one_category_is_refused():
-    from bloonsim.decision.loadouts import check_powers
+    from bloonsim.loadout.loadouts import check_powers
 
     with pytest.raises(ValueError, match="category"):
         check_powers(["TrackPower_RedHotSpikes", "TrackPower_LightningBolts"])
