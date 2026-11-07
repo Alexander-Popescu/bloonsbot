@@ -38,7 +38,7 @@ _BOARDS: dict[str, object] = {}
 
 def _base(gd):
     if "base" not in _BOARDS:
-        from bloonsim.decision.arena import loadout_towers, make_player
+        from tests.decision._players import loadout_towers, make_player
         from bloonsim.match.config import Loadout, MatchConfig
         from bloonsim.match.match import Match
         from bloonsim.match.runner import PlayerSlot, drive, start_players
@@ -477,8 +477,8 @@ def test_catalogue_and_sets(gd):
     assert any(any(r.kind == "target" for r in s) for s in rescue)
     # the scripted keep-last rule reaches the catalogue: with one Tower Boost use left before round 14, it is not
     # offered (meta.json tower_boost keep_one_until_round 14)
-    from bloonsim.decision.arena import strategy_config
     from bloonsim.match.snapshot import clone_state
+    from tests.decision._players import strategy_config
 
     st = clone_state(ms, drop_events=True)
     for t in st.players[ME].powers:

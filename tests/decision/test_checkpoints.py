@@ -6,10 +6,10 @@ import pytest
 
 
 def _short(gd, p0, p1, map_name="park", max_round=6):
-    from bloonsim.decision.arena import loadout_towers
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
+    from tests.decision._players import loadout_towers
 
     cfg = MatchConfig(map_name=map_name, seed=1, max_round=max_round,
                       loadouts=(Loadout(loadout_towers(p0)), Loadout(loadout_towers(p1))))
@@ -43,7 +43,7 @@ def test_max_cash_bound_bounds_the_eco_planner(gd):
     """The relaxed bound is never below what the greedy eco planner (a feasible plan) reaches."""
     from bloonsim.analysis.eco import best_eco_ratio, eco_variants, max_cash_at, max_cash_bound
     from bloonsim.analysis._core import secs_to_ticks
-    from bloonsim.decision.arena import make_player
+    from tests.decision._players import make_player
 
     m = _short(gd, make_player("meta", gd), make_player("meta", gd), max_round=7)
     ms = m.state

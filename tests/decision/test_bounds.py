@@ -110,12 +110,7 @@ def test_presets_and_config_defaults():
     assert preset("default").cash_bound == "lenient" and preset("default").leak_tolerance_lives is None
     for name in ("worst_case",):
         assert preset(name).cash_bound == "worst_case" and preset(name).leak_tolerance_lives == ""
-    from bloonsim.decision.planner import EvalConfig, eval_config_from_dict
-
-    assert EvalConfig().cash_source == "model" and EvalConfig().cash_preset == "lenient"
-    # an evaluation config recorded before the cash model keeps its meaning
-    old = eval_config_from_dict({"bank_rounds": 0, "tolerance_frac": 0.1})
-    assert old.cash_source == "belief" and old.leak_tolerance == "frac"
+    # (the planner's EvalConfig half: archive/eval_harness/tests/decision/test_bounds.py)
 
 
 def test_leak_tolerance_table_and_live_finder_agree():
@@ -129,10 +124,7 @@ def test_leak_tolerance_table_and_live_finder_agree():
     over = cfg.with_(leak_tolerance_lives="0:25,10:10,13:4,22:0")
     assert [vuln_tolerance(over, r, 150) for r in (5, 10, 13, 22)] == [25, 10, 4, 0]
     assert leak_tolerance(5, 150, table="0:25,10:10") == 25
-    from bloonsim.decision.planner import EvalConfig, _tolerance
-
-    assert _tolerance(150, EvalConfig(), 8) == 35 and _tolerance(150, EvalConfig(), 22) == 0
-    assert _tolerance(150, EvalConfig(leak_tolerance="frac"), 22) == 15
+    # (the planner's _tolerance half: archive/eval_harness/tests/decision/test_bounds.py)
 
 
 def test_from_priors_sets_the_parameters():
@@ -376,20 +368,17 @@ def test_lenient_inside_the_interval_and_below_the_worst_case(gd):
 
 @pytest.mark.needs_game_data
 def test_worst_case_reproduces_the_old_numbers(gd):
-    """worst_case = planner._belief_bound / checkpoints.opponent_bound_at exactly; exact_now = the cash upper bound
-    now; the live worst case = cash_hi with the SearchConfig margins; the reserve schedule without a model is the
-    worst case."""
+    """exact_now = the cash upper bound now; the live worst case = cash_hi with the SearchConfig margins; the
+    reserve schedule without a model is the worst case. (worst_case = the planner's ``_belief_bound``:
+    archive/eval_harness/tests/decision/test_bounds.py.)"""
     _native()
     from bloonsim.decision.checkpoints import BotPlan, reserve_schedule
-    from bloonsim.decision.planner import _belief_bound
 
     wc = OpponentCashModel.preset("worst_case")
     now = OpponentCashModel.preset("exact_now")
     cfg = preset("worst_case")
     for rnd, b, _ in snapshots(gd):
         cur = max(int(b.round), 0)
-        for target in (cur, cur + 1, cur + 2):
-            assert wc.estimate_at_round(b, target).cash == _belief_bound(b, gd, target)
         assert now.estimate_at_round(b, cur + 2).cash == b.cash().hi
         assert live_cash(b, cfg) == b.cash_hi(cfg.opp_cash_margin, cfg.opp_cash_abs)
         plan = BotPlan(cash=0.0, income=0.0)
@@ -404,38 +393,7 @@ def test_worst_case_reproduces_the_old_numbers(gd):
         assert all(c.opp_cash_hi <= hi_by_round.get(c.round, float("inf")) + 1e-6 for c in low)
 
 
-@pytest.mark.needs_game_data
-def test_planner_worst_case_preset_equals_the_old_belief_bound(gd):
-    """A planner trajectory with cash_source="model", cash_preset="worst_case" judges every checkpoint against the
-    same cash as cash_source="belief", bank_rounds=2 (the old default) and reaches the same verdicts."""
-    _native()
-    from bloonsim.decision.lines import strategy_line
-    from bloonsim.decision.planner import EvalConfig, play_trajectory
-
-    base = EvalConfig(checkpoints=(4, 8), probes=(8,), kinds=("adversary",), max_round=9, respect_reserve=False)
-    line = strategy_line("meta", rushes=False)
-    old = play_trajectory(line, "park", "adversary", base.with_(cash_source="belief", bank_rounds=2), gd)
-    new = play_trajectory(line, "park", "adversary", base.with_(cash_source="model", cash_preset="worst_case"), gd)
-    assert [(c.round, c.cash_bound, c.held, c.worst, c.worst_lost) for c in old.checkpoints] == \
-           [(c.round, c.cash_bound, c.held, c.worst, c.worst_lost) for c in new.checkpoints]
-    assert all(c.cash_preset == "worst_case" for c in new.checkpoints)
-    len_ = play_trajectory(line, "park", "adversary", base, gd)  # the default: lenient, judged at the checkpoint
-    assert all(c.cash_preset == "lenient" for c in len_.checkpoints)
-    assert all(a.cash_bound <= b.cash_bound + 1e-6 for a, b in zip(len_.checkpoints, old.checkpoints))
-
-
-@pytest.mark.needs_game_data
-@pytest.mark.parametrize("cash_preset", ["lenient", "worst_case"])
-def test_planner_gate_runs_under_both_presets(gd, cash_preset):
-    """``planner.gate(..., cash_preset=)`` re-checks the stored line under either preset (small budget: two early
-    checkpoints, the adversary trajectory; another preset than the recorded one is a report, not a regression)."""
-    _native()
-    from bloonsim.decision.planner import EvalConfig, gate
-
-    small = EvalConfig(checkpoints=(4, 8), probes=(8,), kinds=("adversary",), max_round=9, respect_reserve=False)
-    evs = gate(["park"], ecfg=small, cash_preset=cash_preset, workers=0, gd=gd)
-    cps = evs["park"].checkpoints
-    assert [c.round for c in cps] == [4, 8] and all(c.cash_preset == cash_preset for c in cps)
+# (the planner trajectory / gate tests under the cash presets: archive/eval_harness/tests/decision/test_bounds.py)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -470,7 +428,7 @@ class _CashProbe:
     name = "probe"
 
     def __init__(self, gd, ref, sample=6, extra=None):
-        from bloonsim.decision.arena import make_player
+        from tests.decision._players import make_player
 
         self.inner, self.gd, self.ref, self.sample, self.extra = make_player("meta", gd), gd, ref, sample, extra
         self.rows: list[tuple] = []
@@ -495,10 +453,10 @@ class _CashProbe:
 
 
 def _cash_match(gd, opp, max_round, *, period=1, visibility=None, sample=6, extra=None):
-    from bloonsim.decision.arena import loadout_towers
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
+    from tests.decision._players import loadout_towers
 
     ref = [None]
     me = _CashProbe(gd, ref, sample=sample, extra=extra)
@@ -596,7 +554,7 @@ def test_banking_regime_tracks_a_banker(gd):
     banking regime takes the estimate to the worst case (the interval's upper bound, which holds the true cash),
     while the lenient model alone stays at its rush cap far below the true cash."""
     _native()
-    from bloonsim.decision.arena import make_player
+    from tests.decision._players import make_player
 
     m, probe = _cash_match(gd, make_player("checkpoint_banker", gd), 22, period=6, sample=60)
     rows = [r for r in probe.rows if r[1] >= 19]
@@ -646,8 +604,8 @@ def test_measured_cash_is_the_primary_path(gd):
     estimate now is the true cash (no rush cap, no eco cap, no slack), the source is "measured", and the
     behaviour prior still shapes the projection ahead; an aged value adds at most the income since its age."""
     _native()
-    from bloonsim.decision.arena import make_player
     from bloonsim.match.config import VisibilityConfig, Visibility
+    from tests.decision._players import make_player
 
     vis = (VisibilityConfig(opponent_cash=Visibility.EXACT, opponent_income=Visibility.EXACT), VisibilityConfig())
     aheads: list[tuple] = []

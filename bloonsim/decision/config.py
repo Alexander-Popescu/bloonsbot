@@ -30,7 +30,7 @@ class SearchConfig:
     name: str = "default"
     #: the player's base config: "none" (``lines.BOT_BASE``) = the decision player's own mechanics
     #: (``decision/bot_base.json``: no build order, no scheduled rush). An opponent built on this class (the best-response rusher, the exploiters)
-    #: names its opponent script here (``"meta"``: ``bloonsim/eval/opponents/meta.json``); scheduled rushes are
+    #: names its opponent script here (``"meta"``: ``bloonsim/players/opponents/meta.json``); scheduled rushes are
     #: never played (kills are the kill finder's)
     base: str = "none"
     #: the behaviour file (``decision/behaviours/<name>.json``, or a path; :mod:`bloonsim.decision.behaviour`): the

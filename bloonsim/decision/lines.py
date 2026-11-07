@@ -18,7 +18,7 @@ A :class:`Line` is what a scripted strategy encodes, made explicit and searchabl
   :attr:`Line.base`. The planner's lines carry no scheduled rushes: kills are the kill finder's job.
 
 Every scripted strategy is a line (:func:`line_from_config`): ``line_from_config(load_strategy("meta")).to_config()
-== load_strategy("meta")``. The hand-built scripts are OPPONENT scripts (``bloonsim/eval/opponents``,
+== load_strategy("meta")``. The hand-built scripts are OPPONENT scripts (``bloonsim/players/opponents``,
 :func:`strategy_line`); the decision player never plays one (owner 2026-11-05, spec §5 (f)): its base is
 :func:`bot_config` (no build, no rush) and a map / loadout without a pro line plays :func:`bot_line` (no line prior).
 
@@ -190,7 +190,7 @@ def line_from_config(cfg: ScriptConfig, *, name: str | None = None, map_name: st
 
 def strategy_line(name: str = "meta", *, rushes: bool = True) -> Line:
     """``line_from_config(load_strategy(name))``; ``rushes=False`` drops the scheduled rushes. An OPPONENT script's
-    line (``bloonsim/eval/opponents``: the headless opponents, the exploiters' screen, the offline tests); the
+    line (``bloonsim/players/opponents``: the headless opponents, the exploiters' screen, the offline tests); the
     decision player never reads one (:func:`bot_line`)."""
     line = line_from_config(load_strategy(name))
     return line if rushes else line.without_rushes()

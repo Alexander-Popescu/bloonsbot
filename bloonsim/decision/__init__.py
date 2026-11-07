@@ -8,5 +8,6 @@ See ``docs/decision/DESIGN.md`` for the architecture. Modules:
 * :mod:`~bloonsim.decision.executor`: inline / persistent fork-pool execution of rollout jobs;
 * :mod:`~bloonsim.decision.search`: candidate generation and fork-rollout evaluation (threats, fixes, kills);
 * :mod:`~bloonsim.decision.player`: :class:`SearchPlayer`, the scripted plan plus the search overlays;
-* :mod:`~bloonsim.decision.arena`: head-to-head tournaments;
+
+(The head-to-head arena and the line planner are archived: ``archive/eval_harness/``, 2026-11-07.)
 """
