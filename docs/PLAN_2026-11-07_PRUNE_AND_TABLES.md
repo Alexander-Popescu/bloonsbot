@@ -374,7 +374,13 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
   read_side counts expired bananas without the multiplier, CLEAR_S, SHOT_LAG_TICKS). T2 merged:
   `rush/enumerate.py` (RushSpec, FundingTiers, enumerate_rushes; 36 / 400 / 400 rows at r5 / r13 / r25; on the
   recorded "game" match at r13 it contains the 32 x regrow-Yellow $4,320 dump; MOAB-class from the first legal
-  round). T3 (lab/answers.py) and T4 (lab/store.py, lab/scheduler.py, two-lane pool) in progress.
+  round). T3 merged: `lab/answers.py` (AnswerSpec, enumerate_answers, apply_answer, board_signature, power
+  pricing = pro cash-on-hand at a power use x max_uses / uses_left so the last use is dearest, TARGETING_PRIORS
+  first cut; 35 / 55 / 71 rows at r5 / r13 / r25). T4 merged: two-lane `fork/pool.py` (core before lab, reserve
+  workers, `workers="all"`; core determinism unchanged), `lab/store.py` (TableSet / TableStore, schema tables/1),
+  `lab/scheduler.py` (LabJob / LabScheduler, dirty > uncomputed > overdue > boundary > stale; measured with 2
+  workers: 57 lab forks/s, a core batch pre-empts within 35 ms). T5 (OffenceLab), T6 (DefenceLab) and C3 (delete
+  `decision/`, dissolve `tests/decision`, docs package map) in progress.
 
 ## 4. Rules of work for this plan
 
