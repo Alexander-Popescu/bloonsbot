@@ -392,7 +392,14 @@ def economy(env: Any, ctx: SearchContext, priors: Priors) -> list[Candidate]:
     if wc is not None:
         extra.append(wc)
     out: list[tuple[float, Candidate]] = []
+    p2_of = {int(f[0]): int(f[3]) for f in farms}
     for m in moves + extra:
+        k = str(m.key)
+        k = k[5:] if k.startswith("wait:") else k
+        if k.startswith("farm:up:") and k.split(":")[3] == "1" and p2_of.get(int(k.split(":")[2]), 0) <= 0:
+            # 2026-11-07 (arena_20261107T014730Z, owner: "when not going for a bank you have to upgrade ... left
+            # side"): a right-side farm tier only on a farm whose bank line has begun (the bank.chain move opens it)
+            continue
         acts = [m.action] + list(m.then)
         funded = any(_name(a) in ("SellTower", "WithdrawBank") for a in acts)
         price = M.price(env, acts)

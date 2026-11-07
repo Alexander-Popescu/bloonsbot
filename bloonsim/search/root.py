@@ -41,8 +41,8 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 from bloonsim.rng import Stream
 from bloonsim.search.calibration import Calibration
 from bloonsim.search.candidates import Candidate, Priors, SearchContext, generate, hold_candidate, stream
-from bloonsim.search.evaluate import (NO_VERDICT, P3_MIN, PRESSURE_MIN_EV, Budget, Evaluation,  # noqa: F401
-                                      evaluate, is_fix)  # (P3_MIN re-exported)
+from bloonsim.search.evaluate import (NO_VERDICT, P1_MAX_DEATH, P3_MIN, PRESSURE_MIN_EV, Budget,  # noqa: F401
+                                      Evaluation, evaluate, is_fix)  # (P3_MIN re-exported)
 
 #: 2026-11-09: a threat = the hold's future-death risk above this, or a rush of his on our field
 THREAT_PDF = 0.02
@@ -248,6 +248,51 @@ def _eco_types() -> frozenset:
     return frozenset(ECO_TOWERS)
 
 
+def farm_sales(c: Candidate, ctx: SearchContext) -> list[tuple[int, float]]:
+    """(tower id, sell value) of our eco towers (farms, banks) the candidate sells; [] for none."""
+    out = []
+    try:
+        towers = ctx.state.sides[int(ctx.me)].towers
+        from bloonsim.decision.reactions import sell_values
+
+        sv = dict(sell_values(ctx.state, ctx.gd, int(ctx.me), _eco_types()))
+    except Exception:  # noqa: BLE001 - a stand-in state: no sale read
+        return []
+    for _o, a in c.actions:
+        if _name(a) == "SellTower":
+            t = towers.get(int(a.tower_id))
+            if t is not None and t.type_name in _eco_types():
+                out.append((int(a.tower_id), float(sv.get(int(a.tower_id), 0.0) or 0.0)))
+    return out
+
+
+def sale_refusal(e: Evaluation, fs: list[tuple[int, float]], evals: Sequence[Evaluation],
+                 ctx: SearchContext) -> tuple[str, str] | None:
+    """PLAN §2 (2026-11-07, arena_20261107T014730Z, owner: "you keep selling banana farms, most of those you did not
+    need to sell"): a farm sale only when no cash-funded candidate (the hold included) passes P1 and the sale's
+    candidate does, and no P1-passing sale of fewer dollars exists (a plantation before a republic, never the bank
+    when a cheaper sale suffices); the refusal names the best cash-funded alternative's P1 numbers."""
+    pd = float(e.verdict.p_death)
+    cash = [t for t in evals if t is not e and t.verdict is not NO_VERDICT and not farm_sales(t.candidate, ctx)
+            and t.candidate.kind != "attack"]
+    best = min(cash, key=lambda t: (float(t.verdict.p_death), -float(t.score)), default=None)
+    alt = ("none" if best is None else
+           f"{best.candidate.id} P(death) {float(best.verdict.p_death):.4f} future {float(best.verdict.p_death_future):.4f}")
+    sold = "+".join(f"{tid} (${v:,.0f})" for tid, v in fs)
+    if best is not None and float(best.verdict.p_death) <= P1_MAX_DEATH + 1e-12:
+        return "inv.sale", f"sells {sold} while a cash-funded candidate passes P1: {alt}"
+    if pd > P1_MAX_DEATH + 1e-12:
+        return "inv.sale", f"sells {sold} and still fails P1 (P(death) {pd:.4f}); best cash-funded: {alt}"
+    mine = sum(v for _t, v in fs)
+    for t in evals:
+        if t is e or t.verdict is NO_VERDICT or float(t.verdict.p_death) > P1_MAX_DEATH + 1e-12:
+            continue
+        other = farm_sales(t.candidate, ctx)
+        if other and sum(v for _t, v in other) < mine - 1e-6:
+            return "inv.sale", f"sells {sold} while {t.candidate.id} passes P1 selling less"
+    return None
+
+
 def hold_nat_dies(evals: Sequence[Evaluation]) -> bool:
     """Whether the hold's every read no-rush fork (the belief branches and the ``p1f:<k>:n`` ones) ends with our
     lives at 0."""
@@ -277,6 +322,9 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
     ref = list(passing) if not lethal else [e for e in evals if e.verdict is not NO_VERDICT and _usable(e)]
     ups = [t for t in ref if is_fix(t.candidate) and not t.candidate.new_types and not t.candidate.power
            and any(_name(a) == "UpgradeTower" for _o, a in t.candidate.actions)]
+    hold_e = next((e for e in evals if e.candidate.kind == "hold"), None)
+    hold_pd = float(hold_e.verdict.p_death) if hold_e is not None and hold_e.verdict is not NO_VERDICT else 1.0
+    hold_ok = hold_e is not None and hold_e.verdict is not NO_VERDICT and hold_pd <= P1_MAX_DEATH + 1e-12
     kept, refs = [], []
     for e in evals:
         c = e.candidate
@@ -307,6 +355,12 @@ def invariants(evals: Sequence[Evaluation], ctx: SearchContext, st: RootState, *
                 # inv.e: a new tower only when no upgrade of a standing tower keeps as many lives at no higher death
                 # probability (arena_20261107T000608Z: 12 Apprentices placed, lethal ties went to the new tower)
                 r = ("inv.e", f"places {'+'.join(c.new_types)} while an upgrade keeps as many lives")
+            if r is None and c.power and c.choice.startswith("power:") and hold_ok:
+                # 2026-11-07 (arena_20261107T014730Z, owner: "wtf tower boost there at the beginning?"): a power only
+                # when the hold fails P1 (t926-t1201, r1: Spikes x3 and the Boost at hold P(death) 0.000)
+                r = ("inv.power_hold", f"{c.power} while the hold passes P1 (P(death) {hold_pd:.4f})")
+            if r is None and c.kind == "defence" and (fs := farm_sales(c, ctx)):
+                r = sale_refusal(e, fs, evals, ctx)
         if r is None:
             kept.append(e)
         else:
@@ -363,7 +417,10 @@ def committed(c: Candidate, how: str, ctx: SearchContext) -> tuple[tuple[int, An
     pro burst of a send; one planner every tick re-decides the rest). () when every row is later (a wait twin: the
     cash is kept for the next decision)."""
     rows = tuple(sorted(((int(o), a) for o, a in c.actions), key=lambda x: x[0]))
-    if how == "p3":
+    # 2026-11-07 (arena_20261107T014730Z, owner: "the strangest zebra sending behavior I've ever seen"): a pressure
+    # send was priced as its whole 15-29-send rush (the forks' drain) but committed one ZebraSpaced1 per decision, a
+    # dribble over r11-r20 that never took the lives it was credited; an attack commits the rush its forks priced
+    if how == "p3" or c.kind == "attack":
         return rows
     lim = int(ctx.enact_ticks) + COMMIT_TICKS
     return tuple(r for r in rows if r[0] <= lim)

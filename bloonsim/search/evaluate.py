@@ -1007,7 +1007,7 @@ def verdict_of(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib:
         p_min = min(p for _, p in kills)
     else:
         p_ev = p_min = 0.0
-    if kills and not any(his_lost(o, his0) > 0 for o in valid if o.branch.kind == "belief" and o.his is not None):
+    if kills and not any(net_lost(o, his0, ctx) > 0 for o in valid if o.branch.kind == "belief" and o.his is not None):
         # arena_20261107T000608Z (owner: "spamming blacks when they arent leaking at all"): a send no belief branch
         # drains a life from kills nothing (the table's floor bin read 0.032 for 28 Blacks he absorbed at 150 lives)
         p_ev = p_min = 0.0
@@ -1072,6 +1072,26 @@ def hold_his_spend(outs: Sequence[Outcome], ctx: SearchContext) -> float:
                      * max(0.0, float(getattr(o.his, "def_value", 0.0)) - float(h0.def_value)) for o in bel))
 
 
+def hold_his_lost(outs: Sequence[Outcome], ctx: SearchContext) -> float:
+    """His lives lost in the hold's no-send forks (the 'none' / belief branches: no send of ours), weight-averaged; 0
+    without a read fork."""
+    his0 = _lives_now(ctx)[1]
+    rows = [o for o in outs if o is not None and not o.error and o.his is not None
+            and (o.branch.kind == "belief" or o.branch.key == "none")]
+    if not rows:
+        return 0.0
+    tw = sum(max(0.0, float(o.branch.weight)) for o in rows) or 1.0
+    return float(sum(max(0.0, float(o.branch.weight)) / tw * his_lost(o, his0) for o in rows))
+
+
+def net_lost(o: Any, his0: int, ctx: Any) -> float:
+    """His lives a send's fork takes beyond the hold's no-send forks (``hold_his_lost``; 2026-11-07,
+    arena_20261107T014730Z "the strangest zebra sending behavior ... it wasn't killing him": the hold forks read him
+    losing 21-70 lives to his own rounds, every Zebra send was credited those lives)."""
+    base = float(getattr(ctx, "cache", {}).get(("hold_his_lost", int(getattr(ctx, "tick", 0))), 0.0) or 0.0)
+    return max(0.0, float(his_lost(o, his0)) - base)
+
+
 def attack_ev(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: Calibration, p_kill: float) \
         -> dict[str, Any]:
     """P3's drain-and-kill terms of an attack candidate (PLAN §2 P3): ``all_kill`` = every belief branch of the
@@ -1090,10 +1110,10 @@ def attack_ev(c: Candidate, outs: Sequence[Outcome], ctx: SearchContext, calib: 
     tw = sum(max(0.0, float(o.branch.weight)) for o in bel) or 1.0
     spend = sales = drained = 0.0
     for o in bel:
-        drained += max(0.0, float(o.branch.weight)) / tw * his_lost(o, his0)
+        drained += max(0.0, float(o.branch.weight)) / tw * net_lost(o, his0, ctx)
     if h0 is not None:
         for o in bel:
-            if his_lost(o, his0) <= 0:
+            if net_lost(o, his0, ctx) <= 0:
                 # arena_20261107T000608Z: a branch where he leaks nothing forced nothing (the type script's
                 # reaction spend under 28 Blacks he absorbed at 150 lives made the send EV +0.23)
                 continue
@@ -1408,6 +1428,7 @@ def evaluate(cands: list[Candidate], ctx: SearchContext, belief: Any, pool: Any,
                 res.get((cands[i].id, b.key)) or Outcome(b, None, None, int(ctx.tick), 0, None, error="missing")
                 for b in plan.get(i, ()))
             ctx.cache[("hold_his_spend", int(ctx.tick))] = hold_his_spend(h_outs, ctx)
+            ctx.cache[("hold_his_lost", int(ctx.tick))] = hold_his_lost(h_outs, ctx)
             pn = natural_death([o for o in h_outs if o is not None and not o.error], ctx, calib)
             if pn is not None:
                 ctx.cache[("hold_p_nat", int(ctx.tick))] = float(pn)

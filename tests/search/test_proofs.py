@@ -235,6 +235,52 @@ def test_ceramic_t30033_ability_fires_on_the_lethal_tie() -> None:
     assert any(type(a).__name__ == "UseAbility" for _o, a in d.commit), d.commit
 
 
+#: the sprinkler arena win the owner judged "win not deserved" (reading.md §8)
+SPRINKLER = ("arena_20261107T014730Z", "btdb_20261106_204846_sprinkler_Arena_m1.btrace")
+
+
+def _sprinkler(tick: int) -> Any:
+    folder = Path(SESSIONS) / SPRINKLER[0]
+    trace = folder / "traces" / "validation" / SPRINKLER[1]
+    if not (trace.is_file() and (folder / "dec.jsonl.gz").is_file()):
+        pytest.skip(f"sprinkler: live session absent (git-ignored): {trace}")
+    from bloonsim.trace.position import position_at
+
+    return position_at(trace, tick)
+
+
+def _sells_farm(e: Any, ctx: Any) -> bool:
+    from bloonsim.search.root import farm_sales
+
+    return bool(farm_sales(e.candidate, ctx))
+
+
+def test_sprinkler_t1201_no_tower_boost_on_a_holding_field() -> None:
+    """r1, hold P(death) 0.000: the live root fired Tower Boost (and Red Hot Spikes at t926-t1095); a power only when
+    the hold fails P1."""
+    d = _decide(_ctx(_sprinkler(1201)))
+    assert not d.chosen.candidate.choice.startswith("power:"), d.lines
+
+
+def test_sprinkler_t22933_no_farm_sale_while_the_hold_passes_p1() -> None:
+    """r19, hold P(death) 0.012: the live root sold the bank ($6,120) for a compound; a farm sale only when no
+    cash-funded candidate passes P1."""
+    ctx = _ctx(_sprinkler(22933))
+    d = _decide(ctx)
+    assert not _sells_farm(d.chosen, ctx), d.lines
+
+
+def test_sprinkler_t13732_zebra_drain_is_net_of_the_hold() -> None:
+    """r12, his 113 lives: the hold's forks read him losing 66 to his own rounds; the live root credited a single
+    ZebraSpaced1 send with all 113 (drain 5,650, EV +0.61) and dribbled one set per decision. The drain now counts
+    only the lives beyond the hold, and an attack commits its whole rush."""
+    d = _decide(_ctx(_sprinkler(13732)))
+    a = d.record["attack"]
+    assert a is None or a["drain"] < 5650.0, a
+    if d.chosen.candidate.kind == "attack":
+        assert len(d.commit) == len(d.chosen.candidate.actions), d.commit
+
+
 def test_ceramic_t17393_moab_tier_offered_while_a_blimp_is_plausible() -> None:
     """r16, the Blimp family at p 0.19: the chain of a standing tower to its MOAB-class tier (the Bloonchipper's
     Super Wide Funnel) is generated and listed before the other tiers."""
