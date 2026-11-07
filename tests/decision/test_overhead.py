@@ -267,7 +267,7 @@ def test_live_estimate_memo_follows_belief_updates(gd):
     from bloonsim.analysis import _core
     from bloonsim.decision.belief import OpponentBelief
     from bloonsim.decision.bounds import live_estimate
-    from bloonsim.decision.config import SearchConfig
+    from bloonsim.behaviour.config import SearchConfig
     from bloonsim.match.config import Loadout, MatchConfig
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players

@@ -1,4 +1,4 @@
-"""The behaviour object (``decision/behaviour.py``):
+"""The behaviour object (``behaviour/spec.py``; ``decision/behaviour.py`` until 2026-11-07):
 
 * the default behaviour's hash is pinned and reproduces main: its params equal the ``SearchConfig`` alias defaults,
   its power policy / prices equal the ``ReactionConfig`` defaults of main, ``bounds.json`` keeps only the opponent
@@ -23,15 +23,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from bloonsim.decision.behaviour import (ALIASES, HOOKS, POLICY_BLOCKS, Behaviour, CheapPrior, PlanPrior,
-                                         apply_behaviour, available, behaviour_for, load_behaviour,
-                                         rank_eco_options)
-from bloonsim.decision.config import SearchConfig, preset
+from bloonsim.behaviour.config import SearchConfig, preset
+from bloonsim.behaviour.spec import (ALIASES, HOOKS, POLICY_BLOCKS, Behaviour, CheapPrior, PlanPrior,
+                                     apply_behaviour, available, behaviour_for, load_behaviour, rank_eco_options)
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-#: sha256 of decision/behaviours/default.json (doc / note keys dropped; no weights): today's decisions
+#: sha256 of behaviour/behaviours/default.json (doc / note keys dropped; no weights): today's decisions
 # re-pinned 2026-11-05: default.json gained the overhaul v2 ``plan`` block in d406605 (the swap); no knob removed since
 DEFAULT_HASH = "a4dba4d0be6a2d4275e085e050090e6123c5013e6e4d65301f9bb416c4f48c8f"
 
@@ -202,7 +201,7 @@ def test_same_hash_and_hooks_in_a_second_process():
     code = (
         "import json, sys\n"
         "from types import SimpleNamespace as N\n"
-        "from bloonsim.decision.behaviour import load_behaviour, rank_eco_options\n"
+        "from bloonsim.behaviour.spec import load_behaviour, rank_eco_options\n"
         "from bloonsim.decision.reactions import power_policy\n"
         "d, a = load_behaviour('default'), load_behaviour('test_alt')\n"
         "menu = [N(bloonset='Red', cost=25.0, income_change=1.0, unlocked=True),"
@@ -235,7 +234,7 @@ def test_behaviour_code_has_no_nondeterministic_imports_or_hash_calls():
     """The static rule of ``tests/conformance/test_registries.py`` (which scans this file too) spelled out for the
     behaviour code: no ``random`` / ``time`` / ``uuid`` / ``datetime`` / ``secrets``, no ``numpy.random``, no
     builtin ``hash()`` (salted per process)."""
-    src = REPO / "bloonsim" / "decision" / "behaviour.py"
+    src = REPO / "bloonsim" / "behaviour" / "spec.py"
     tree = ast.parse(src.read_text())
     bad = []
     for node in ast.walk(tree):
@@ -269,7 +268,7 @@ def test_behaviour_code_has_no_nondeterministic_imports_or_hash_calls():
 def test_plain_keys_are_documented_and_absent_from_champion_0():
     """[dec-eco-target] Every plain key of the eco rungs is a row of the module doc's plain-key table, and champion
     0 (``default.json``) has none of them (its digest pins hold)."""
-    import bloonsim.decision.behaviour as B
+    import bloonsim.behaviour.spec as B
 
     doc = B.__doc__ or ""
     table = doc.split("**Plain keys**", 1)[1].split("**Aliases.**", 1)[0]

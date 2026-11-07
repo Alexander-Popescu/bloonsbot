@@ -154,7 +154,7 @@ def git_ref(ref: str, *, short: bool = False) -> str:
 
 
 def behaviour_hash(scfg: Any) -> str:
-    """Placeholder behaviour hash for a bare ``SearchConfig`` (no :class:`~bloonsim.decision.behaviour.Behaviour`
+    """Placeholder behaviour hash for a bare ``SearchConfig`` (no :class:`~bloonsim.behaviour.spec.Behaviour`
     at hand): the behaviour fields of the config + the policy blocks ``bounds.load_bounds`` serves (the default
     behaviour's). A player stamps its real ``Behaviour.hash`` (:func:`versions` with ``behaviour=``)."""
     from bloonsim.decision.bounds import load_bounds
@@ -196,7 +196,7 @@ _VERSIONS: dict[tuple, dict[str, Any]] = {}
 
 def versions(scfg: Any, priors: Any = None, behaviour: Any = None) -> dict[str, Any]:
     """The version group of every record for a player configuration (cached per ``(compute hash, priors id,
-    behaviour hash)``). ``behaviour``: the player's :class:`~bloonsim.decision.behaviour.Behaviour`, whose ``hash``
+    behaviour hash)``). ``behaviour``: the player's :class:`~bloonsim.behaviour.spec.Behaviour`, whose ``hash``
     is the ``behaviour_hash``; None (a bare config) keeps the placeholder :func:`behaviour_hash`."""
     ch = compute_hash(scfg)
     bh = getattr(behaviour, "hash", None) if behaviour is not None else None

@@ -54,7 +54,7 @@ reads the dataset's ``placements`` table (``DIR/pro_tables.json``: the room-filt
 never ``book.json``: ``book_sim.json``'s content with the maps that have data rebuilt from the clusters, plus the
 ``"pro"`` provenance block. ``--score`` turns the simulated scorer on (tie-breaks, the mirrored spots'
 neighbourhood, transfers from other maps). The file is written only when :func:`validate_book` reports 0 problems.
-A behaviour reads it with ``spot_rank.book = "pro"`` (``decision/behaviour.py``).
+A behaviour reads it with ``spot_rank.book = "pro"`` (``behaviour/spec.py``).
 """
 
 from __future__ import annotations

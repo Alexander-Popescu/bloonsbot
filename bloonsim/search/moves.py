@@ -115,7 +115,7 @@ def _behaviour(ctx: Any) -> Any:
         return b
     if not _BEHAVIOUR:
         try:
-            from bloonsim.decision.behaviour import load_behaviour
+            from bloonsim.behaviour.spec import load_behaviour
 
             _BEHAVIOUR.append(load_behaviour("pro"))  # the live behaviour's knobs (pro.json)
         except Exception:  # noqa: BLE001 - no behaviour file: every knob's fallback

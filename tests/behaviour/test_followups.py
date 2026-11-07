@@ -50,7 +50,7 @@ def _bundle_arrays(seed: int, features: str, f: int) -> dict[str, np.ndarray]:
     from numpy.random import PCG64, Generator
 
     from bloonsim.decision.features import G
-    from bloonsim.decision.nets import encode_spec
+    from bloonsim.behaviour.nets import encode_spec
 
     rng = Generator(PCG64(seed))
     shapes = {"state": [(f, 256), (256, 128)], "option": [(G, 64)], "joint": [(192, 64), (64, 1)],
@@ -80,7 +80,7 @@ def _s1_arrays(seed: int = 7) -> dict[str, np.ndarray]:
 
 
 def _fn(arrays):
-    from bloonsim.decision.behaviour import _fns_from_npz
+    from bloonsim.behaviour.spec import _fns_from_npz
 
     buf = io.BytesIO()
     np.savez(buf, **arrays)
@@ -89,9 +89,9 @@ def _fn(arrays):
 
 
 def test_netpolicy_accepts_s2_only_with_the_flag():
-    from bloonsim.decision.behaviour import NetPolicy
+    from bloonsim.behaviour.options import MAX_OPTIONS
+    from bloonsim.behaviour.spec import NetPolicy
     from bloonsim.decision.features import F, F2, G
-    from bloonsim.decision.options import MAX_OPTIONS
 
     s2, s1 = _fn(_s2_arrays()), _fn(_s1_arrays())
     pol = NetPolicy(s2, s2=True)

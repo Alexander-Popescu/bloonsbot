@@ -144,7 +144,7 @@ def _catalogue(gd, rnd: int, mt: bool):
 
 def _random_inputs(gd, seed: int) -> dict:
     from bloonsim.analysis.sends import SenderView
-    from bloonsim.decision.behaviour import PlanPrior
+    from bloonsim.behaviour.spec import PlanPrior
     from bloonsim.rush.lattice import BOOST_MODES, FRACTIONS, PowerAvail
     from bloonsim.f32 import f32
 
@@ -275,7 +275,7 @@ def test_registration_refuses_another_plan_layout():
         sends: tuple = ()
 
     from bloonsim.analysis._core import SendOrder
-    from bloonsim.decision.behaviour import PlanPrior
+    from bloonsim.behaviour.spec import PlanPrior
 
     with pytest.raises(ValueError):
         lib.lattice_register({"RushPlan": (Other, ("sends",)), "SendOrder": (SendOrder, ("bloonset", "camo", "regrow")),

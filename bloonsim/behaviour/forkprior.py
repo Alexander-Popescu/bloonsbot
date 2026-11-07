@@ -118,7 +118,7 @@ def context_features(state: "MatchState", defender: int, gd: "GameData") -> tupl
 
 def plan_rows(plans: Sequence[Any], by_key: Mapping[str, Any]) -> np.ndarray:
     """``behaviour.plan_features`` of every plan (float32[n, 8]), from the lattice's variants by key."""
-    from bloonsim.decision.behaviour import plan_features
+    from bloonsim.behaviour.spec import plan_features
 
     if not plans:
         return np.zeros((0, N_PLAN), dtype=np.float32)

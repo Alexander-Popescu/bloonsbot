@@ -9,9 +9,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from bloonsim.decision.options import (KIND_INDEX, MAX_OPTIONS, OPTION_KINDS, MarginInputs, Option, PriorityPolicy,
-                                       argmax_choice, enumerate_options, log_softmax, option_end, option_mask,
-                                       payout_after)
+from bloonsim.behaviour.options import (KIND_INDEX, MAX_OPTIONS, OPTION_KINDS, MarginInputs, Option, PriorityPolicy,
+                                        argmax_choice, enumerate_options, log_softmax, option_end, option_mask,
+                                        payout_after)
 
 
 # ------------------------------------------------------------------------------------------------------------------

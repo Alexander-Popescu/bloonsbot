@@ -30,8 +30,8 @@ def planted_arrays() -> dict[str, np.ndarray]:
     """The planted ``optype`` hook (plan §3.5 "Behaviour files"): ``Linear(36, 2) ReLU Linear(2, 6)``, hidden unit 0
     = relu(4 x farms) (their farm count), the farmer logit = ``FARMER_GAIN`` x that; uniform base rates; per-type
     tables (p_rush, cost over income, rush families) for the s2 tail and the typed order."""
-    from bloonsim.decision.nets import encode_spec
-    from bloonsim.decision.optype import FEATURE_INDEX, K, T, TYPES
+    from bloonsim.behaviour.nets import encode_spec
+    from bloonsim.behaviour.optype import FEATURE_INDEX, K, T, TYPES
 
     w0 = np.zeros((T, 2), dtype=np.float32)
     w0[FEATURE_INDEX["farms"], 0] = 4.0
@@ -56,14 +56,14 @@ def planted_arrays() -> dict[str, np.ndarray]:
 
 def _p(**kw: float):
     """A posterior vector over TYPES: the named types' probabilities, the rest shared equally."""
-    from bloonsim.decision.optype import K, TYPES
+    from bloonsim.behaviour.optype import K, TYPES
 
     rest = (1.0 - sum(kw.values())) / max(1, K - len(kw))
     return tuple(float(kw.get(t, rest)) for t in TYPES)
 
 
 def _fixture():
-    from bloonsim.decision.behaviour import load_behaviour
+    from bloonsim.behaviour.spec import load_behaviour
 
     return load_behaviour(FIXTURE)
 
@@ -73,10 +73,10 @@ def _fixture():
 # ------------------------------------------------------------------------------------------------------------------
 
 def test_default_play_reads_no_optype_param():
-    from bloonsim.decision.behaviour import HOOKS, load_behaviour
+    from bloonsim.behaviour.spec import HOOKS, load_behaviour
 
     assert HOOKS[-2:] == ("line_proposal", "optype")
-    raw = json.loads((ROOT / "bloonsim" / "decision" / "behaviours" / "default.json").read_text())
+    raw = json.loads((ROOT / "bloonsim" / "behaviour" / "behaviours" / "default.json").read_text())
     assert "optype" not in raw
     b = load_behaviour("default")
     h = b.hooks
@@ -86,8 +86,8 @@ def test_default_play_reads_no_optype_param():
 
 
 def test_planted_behaviour_loads_through_load_behaviour():
-    from bloonsim.decision.nets import decode_spec
-    from bloonsim.decision.optype import FEATURE_INDEX, T, ClassifyFn, TypePosterior
+    from bloonsim.behaviour.nets import decode_spec
+    from bloonsim.behaviour.optype import FEATURE_INDEX, T, ClassifyFn, TypePosterior
 
     b = _fixture()
     fn = b.fns["optype"]
@@ -124,7 +124,7 @@ def test_planted_behaviour_loads_through_load_behaviour():
 
 def test_bounds_by_type_block_keeps_the_preset_hashes():
     from bloonsim.decision.bounds import BOUNDS_PATH, by_type, load_bounds
-    from bloonsim.decision.optype import TYPES
+    from bloonsim.behaviour.optype import TYPES
 
     raw = json.loads(BOUNDS_PATH.read_text())
     assert raw["version"] == 4 and "by_type" not in raw["presets"]["lenient"]
@@ -143,7 +143,7 @@ def _beliefs(gd):
     """(round, measured belief, hidden-cash belief) at rounds 4, 8, 13, 18 of the park line vs meta
     (``test_bounds.snapshots``): the measured one shows their true cash at the belief's tick (memory visibility,
     the design of record), the hidden one has no shown cash (the interval side)."""
-    import test_bounds as tb
+    from tests.decision import test_bounds as tb  # (a sibling module until this file left tests/decision)
 
     out = []
     for rnd, b, true_cash in tb.snapshots(gd, "park"):
@@ -164,7 +164,7 @@ POSTERIORS = (_p(), _p(farmer=0.9), _p(banker=0.9), _p(heavy_rusher=0.9), _p(ear
 @pytest.mark.needs_game_data
 def test_typed_estimate_invariants(gd):
     from bloonsim.decision.bounds import OpponentCashModel
-    from bloonsim.decision.optype_hooks import TypeView
+    from bloonsim.behaviour.optype_hooks import TypeView
 
     _native_or_skip()
     cm = OpponentCashModel.preset("lenient")
@@ -225,7 +225,7 @@ def test_typed_estimate_invariants(gd):
 @pytest.mark.needs_game_data
 def test_typed_estimate_equals_today_when_every_entry_is_todays(gd, monkeypatch):
     import bloonsim.decision.bounds as bd
-    from bloonsim.decision.optype_hooks import TypeView
+    from bloonsim.behaviour.optype_hooks import TypeView
 
     _native_or_skip()
     cm = bd.OpponentCashModel.preset("lenient")
@@ -239,7 +239,7 @@ def test_typed_estimate_equals_today_when_every_entry_is_todays(gd, monkeypatch)
 
 
 def test_type_view_plausible_set():
-    from bloonsim.decision.optype_hooks import TypeView
+    from bloonsim.behaviour.optype_hooks import TypeView
 
     assert TypeView.of(_p()).plausible() == ("farmer", "banker", "early_rusher", "trigger_rusher", "eco_rusher",
                                              "heavy_rusher")
@@ -255,8 +255,8 @@ def test_type_view_plausible_set():
 def test_live_estimate_and_checkpoint_model_read_the_view(gd):
     from bloonsim.decision.bounds import (OpponentCashModel, TypedCashModel, live_cash, live_estimate,
                                           live_regime)
-    from bloonsim.decision.config import preset
-    from bloonsim.decision.optype_hooks import TypeView
+    from bloonsim.behaviour.config import preset
+    from bloonsim.behaviour.optype_hooks import TypeView
 
     _native_or_skip()
     cfg = preset("default")
@@ -283,11 +283,11 @@ def test_live_estimate_and_checkpoint_model_read_the_view(gd):
 
 @pytest.mark.needs_game_data
 def test_typed_order_keeps_the_set_and_the_floor(gd):
-    from bloonsim.decision.behaviour import PlanPrior
+    from bloonsim.behaviour.spec import PlanPrior
     from bloonsim.decision.counters import plan_family
-    from bloonsim.decision.forkprior import floor_slots
-    from bloonsim.decision.optype import TypePosterior
-    from bloonsim.decision.optype_hooks import family_key
+    from bloonsim.behaviour.forkprior import floor_slots
+    from bloonsim.behaviour.optype import TypePosterior
+    from bloonsim.behaviour.optype_hooks import family_key
     from bloonsim.fork.vulnfinder import opponent_plans
 
     _native_or_skip()
@@ -340,7 +340,7 @@ def _snapshot_state(gd):
 
 def test_s2_names_pinned_and_s1_prefix_unchanged():
     from bloonsim.decision import features as fe
-    from bloonsim.decision.optype import TYPES, TypePosterior
+    from bloonsim.behaviour.optype import TYPES, TypePosterior
 
     assert (fe.FEATURES_VERSION, fe.FEATURES_VERSION_S2, fe.F, fe.F2) == ("s1", "s2", 206, 214)
     assert fe.STATE_FEATURE_NAMES_S2[:fe.F] == fe.STATE_FEATURE_NAMES
@@ -373,7 +373,7 @@ S2_NAMES_SHA = "6395e7c4962bf3e8"
 
 
 def test_compute_overrides_only_add_compute():
-    from bloonsim.decision.optype_hooks import DEFAULT_COMPUTE, compute_overrides, compute_table
+    from bloonsim.behaviour.optype_hooks import DEFAULT_COMPUTE, compute_overrides, compute_table
 
     assert compute_table(True, None) == DEFAULT_COMPUTE and compute_table(False, {"farmer": {}}) == {}
     assert compute_overrides(DEFAULT_COMPUTE, _p(farmer=0.59)) == (None, {})

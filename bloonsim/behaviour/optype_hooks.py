@@ -1,7 +1,7 @@
 """The four consumers of the opponent-type posterior (branch ``train-optype-hooks``;
 G4 stages 4-5 plan §3.5 / §4.6, optype notes "Hooks" (doc removed 2026-11-06), DESIGN §9.5).
 The posterior itself (features ``t1``, the tracker, ``TypePosterior``, the ``optype`` hook) is
-:mod:`bloonsim.decision.optype` (branch ``train-optype-data``); this module holds what the consumers share:
+:mod:`bloonsim.behaviour.optype` (branch ``train-optype-data``); this module holds what the consumers share:
 
 * :class:`TypeView`: the posterior as the cash model reads it (``p`` over :data:`optype.TYPES` and the plausibility
   ``floor``); hashable, so the live estimate's memo keys on it;
@@ -24,7 +24,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
-from bloonsim.decision.optype import K, TYPES, round_bucket
+from bloonsim.behaviour.optype import K, TYPES, round_bucket
 
 DEFAULT_ALPHA = 0.3
 DEFAULT_FLOOR = 0.15
@@ -160,7 +160,7 @@ def typed_order(prior: Any, plans: Sequence[Any], rnd: int) -> list:
     prior's ``floor`` (the set unchanged; ties by the cheap rank)."""
     from dataclasses import replace
 
-    from bloonsim.decision.forkprior import learned_order
+    from bloonsim.behaviour.forkprior import learned_order
 
     if not plans:
         return []

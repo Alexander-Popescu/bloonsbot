@@ -781,8 +781,8 @@ class BatchStats:
 
 def _behaviour(behaviour: Any) -> Any:
     """The ``Behaviour`` the run labels with: None = the default file, a name / path, or the object (as the in-match
-    player resolves its own; ``decision.behaviour.behaviour_source``)."""
-    from bloonsim.decision.behaviour import behaviour_source
+    player resolves its own; ``behaviour.spec.behaviour_source``)."""
+    from bloonsim.behaviour.spec import behaviour_source
 
     return behaviour_source(behaviour)
 

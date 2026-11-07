@@ -55,7 +55,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     from bloonsim.decision.belief import OpponentBelief
-    from bloonsim.decision.nets import MLP
+    from bloonsim.behaviour.nets import MLP
     from bloonsim.match.observation import Observation
 
 #: the opponent types, in the pinned order of the posterior's outputs
@@ -439,7 +439,7 @@ class ClassifyFn:
 def load_optype_fn(source: Any) -> ClassifyFn | None:
     """The ``optype`` hook of a weights file (a path, a binary file object or a mapping of arrays); None when it
     has no ``optype/`` arrays. The other hooks' arrays are ignored here (``behaviour._fns_from_npz`` reads them)."""
-    from bloonsim.decision.nets import net_fns_from_arrays
+    from bloonsim.behaviour.nets import net_fns_from_arrays
 
     if isinstance(source, Mapping):
         arrays = {str(k): np.asarray(v) for k, v in source.items()}

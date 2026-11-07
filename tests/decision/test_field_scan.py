@@ -102,7 +102,7 @@ def _replay(tmp_path, preset, name):
 
 def test_scan_off_outside_the_pro_behaviour():
     """The block is the pro behaviour's only: default (champion 0) has no ``scan.on``."""
-    from bloonsim.decision.behaviour import load_behaviour
+    from bloonsim.behaviour.spec import load_behaviour
 
     assert load_behaviour("pro").get("scan.on") is True
     assert load_behaviour("default").get("scan.on") is None

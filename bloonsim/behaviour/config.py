@@ -9,8 +9,8 @@ Every number here is a decision-layer parameter, not game behaviour; game number
 * **behaviour**: what to do given the verdicts (the spend arbitration scalars ``kill_save_payouts`` /
   ``kill_curve_plans`` / ``fix_*`` / ``defence_order_s`` / ``kill_order_s`` / ``kill_pending_reserve``, the early
   defence and counter-rush rules, ``kill_defender_delay_q``, the ``react_*`` gates and trigger, the leak tolerance
-  table). These fields are **pass-through aliases** of the behaviour file ``decision/behaviours/<behaviour>.json``
-  (:mod:`bloonsim.decision.behaviour`, ``ALIASES``): the player loads ``behaviour`` and overlays every alias field
+  table). These fields are **pass-through aliases** of the behaviour file ``behaviour/behaviours/<behaviour>.json``
+  (:mod:`bloonsim.behaviour.spec`, ``ALIASES``): the player loads ``behaviour`` and overlays every alias field
   whose value differs from the dataclass default (so ``preset("default,kill_save_payouts=0")`` and ``--ablate``
   keep working), and reads the result back into these fields. The behaviour is the learnable, versioned part; its
   hash is stamped in every decision record. ``preset("default,b:plan_prior.speed_w=0.5")`` overrides a behaviour
@@ -33,7 +33,7 @@ class SearchConfig:
     #: names its opponent script here (``"meta"``: ``bloonsim/players/opponents/meta.json``); scheduled rushes are
     #: never played (kills are the kill finder's)
     base: str = "none"
-    #: the behaviour file (``decision/behaviours/<name>.json``, or a path; :mod:`bloonsim.decision.behaviour`): the
+    #: the behaviour file (``behaviour/behaviours/<name>.json``, or a path; :mod:`bloonsim.behaviour.spec`): the
     #: versioned parameter vector of the behaviour-class fields below and of the hooks (plan prior, reaction prices,
     #: eco choice, placement ...). "default" = today's decisions exactly
     behaviour: str = "default"

@@ -19,7 +19,7 @@ from bloonsim.decision.noise import BeliefNoiseSpec, canonical, draws, entropy, 
 # ---------------------------------------------------------------------------------------------------------------- specs
 
 def test_belief_spec_parse_and_config_field() -> None:
-    from bloonsim.decision.config import SearchConfig, preset
+    from bloonsim.behaviour.config import SearchConfig, preset
     from bloonsim.live.declog import BEHAVIOUR_FIELDS, compute_hash
 
     assert parse_belief_noise("cash:0.10,income:0.05") == BeliefNoiseSpec(cash=0.1, income=0.05)
@@ -100,7 +100,7 @@ def believed(gd):
 @pytest.mark.parametrize("consumer", ["vuln", "kill"])
 def test_build_belief_noise_changes_only_the_opponent_economy(gd, believed, consumer) -> None:
     from bloonsim.decision.belief import build_belief
-    from bloonsim.decision.config import preset
+    from bloonsim.behaviour.config import preset
     from bloonsim.match.snapshot import state_digest
 
     m, belief = believed

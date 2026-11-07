@@ -9,7 +9,7 @@ import pytest
 
 from bloonsim.decision.bounds import (BOUNDS_PATH, PRESETS, OpponentCashModel, leak_tolerance, live_cash, load_bounds,
                                       vuln_tolerance)
-from bloonsim.decision.config import preset
+from bloonsim.behaviour.config import preset
 
 ROUNDS = (4, 8, 13, 18)
 _SNAPS: dict[str, list] = {}

@@ -30,7 +30,7 @@ OFFS = DEFAULT_START_OFFSETS
 
 
 def test_defaults():
-    from bloonsim.decision.config import SearchConfig
+    from bloonsim.behaviour.config import SearchConfig
 
     assert parse_offsets(SearchConfig().threat_start_offsets) == OFFS == (0, 6, 18, 36)
     assert SearchConfig().kill_defender_forks == 3 and SearchConfig().kill_defender_delay_q == 0.1

@@ -248,7 +248,7 @@ _BOOST_CFG: list[tuple[str, int]] = []
 
 def _pro_powers() -> dict[str, Any]:
     try:
-        d = json.loads((Path(__file__).resolve().parents[1] / "decision" / "behaviours" / "pro.json")
+        d = json.loads((Path(__file__).resolve().parents[1] / "behaviour" / "behaviours" / "pro.json")
                        .read_text(encoding="utf-8"))
         return dict(d.get("powers") or {})
     except (OSError, ValueError, AttributeError):

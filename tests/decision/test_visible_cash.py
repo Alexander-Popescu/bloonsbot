@@ -42,7 +42,7 @@ def _memory_match(gd):
 
     from bloonsim.decision.belief import OpponentBelief
     from bloonsim.decision.bounds import OpponentCashModel, live_cash
-    from bloonsim.decision.config import preset
+    from bloonsim.behaviour.config import preset
     from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
     from bloonsim.match.match import Match
     from bloonsim.match.runner import PlayerSlot, drive, start_players
