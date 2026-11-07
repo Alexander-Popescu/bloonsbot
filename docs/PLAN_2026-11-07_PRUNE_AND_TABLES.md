@@ -336,6 +336,23 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
 
 ---
 
+## 3b. Progress log
+
+- **2026-11-07 Step 0 done.** rc-build tested 2-2 vs main 4-0, not merged; branches and worktrees cleaned;
+  `CLAUDE.md` written; live rush rows taken.
+- **2026-11-07 Wave A merged (A1-A6).** Archived under `archive/`: `screen_perception/` (12 modules), `pygame_app/`
+  (7), `orphans/` (actions, champions, lobby, selective_pop, kill_truth, take_lobby_shots), `btv_recorder/`
+  (navigator, recorder session, recorder CLI), `eval_harness/` (eval/, arena, planner, evaluate, diagnose_game,
+  prolines evaluate, loadouts.follow), `dead_tables/`, `learned_value/` (from rc-build), `docs/simulator/PERFORMANCE.md`
+  (folded into `docs/BUILD.md`). Kept on purpose: `live/gate.py` (importer-fidelity yardstick), `live/predict.py`
+  and `tools/match_reading.py` (post-match reading), `btv/{picker,screenstate,clickmap,templates_index,memscreen}`
+  (live and dataset build use them), `tools/bench/` (engine grid tests), `plans/the_rift.json` / `park.json`
+  (hashed into behaviour stamps), `python -m bloonsim.screen calibrate|doctor|capture` (rebuilt from kept modules).
+  Opponent scripts moved to `bloonsim/players/opponents/`. New `bloonsim/live/session.py`. Bug fixed: root's
+  `sell_value` import (`search/root.py`), pinned. Gate: `tools/prune_gate.py` (10 ticks x 5 sessions, 48 forks,
+  deterministic; two sessions of 2026-11-06 have no search rows) -> `compare base_bbeff39a waveA_main`: 0
+  differences.
+
 ## 4. Rules of work for this plan
 
 The operating rules, including the exact command shapes that run unattended in auto mode, are in the repo root
