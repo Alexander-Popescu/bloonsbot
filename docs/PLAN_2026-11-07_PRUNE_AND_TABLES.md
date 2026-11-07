@@ -143,9 +143,7 @@ other than 0 is a defect in the move.
 
 ### 1.4 Wave C: cohesion (3 agents)
 
-- C1 test layout: `tests/ws1..ws9`, `re_*`, `verify`, `trace_real` -> `tests/engine/{bloons,towers,powers,economy,…}`,
-  `tests/conformance`, `tests/traces`; contents unchanged, only paths and `pyproject` / `ci_local` suite lists
-  (owner question Q7: this is cosmetic churn in 100k lines of tests; skip if not wanted).
+- C1 test layout: dropped (Q7 default: the engine test directories keep their names).
 - C2 `tools/` by purpose: `tools/build/` (core, dataset, positions, prolines, defence_curve, timing_tables,
   farm_timing_stats, value_rows, train_value, live_rush_rows), `tools/proof/` (proof, replay_session, kill_truth,
   transaction_bench, enact_bench, conformance_report, diff_engines, diff_streams, sweep_towers), `tools/trace/`,
@@ -340,7 +338,10 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
 
 ## 4. Rules of work for this plan
 
-As `PLAN.md` §8: fix agents touch code and tests only; unit tests only, no match runs by agents; one 8-worker
+The operating rules, including the exact command shapes that run unattended in auto mode, are in the repo root
+`CLAUDE.md` (every agent reads it). Observed 2026-11-07: auto mode blocks an unlisted action with a reason rather
+than prompting; an edit of `.claude/settings.local.json` is blocked as self-modification; `git mv` and `git rm`
+inside the repo pass; worktrees live under `wt/` so agent edits stay inside the working directory. As `PLAN.md` §8: fix agents touch code and tests only; unit tests only, no match runs by agents; one 8-worker
 headless run per wave by the coordinator; single plain commands, no pipes / chains / loops; Read / Grep / Glob /
 Edit / Write for files; every real match needs the owner's go; input only through the dylib ring; no manual-aim
 towers live. One agent per task, no forking, no sub-agents; every brief repeats these lines.
