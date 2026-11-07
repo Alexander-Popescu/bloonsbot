@@ -1,4 +1,4 @@
-"""Pro positions as a yardstick (ROADMAP D9 on the real-match dataset; ``docs/decision/PRO_YARDSTICK_2026-10-30.md``):
+"""Pro positions as a yardstick (ROADMAP D9 on the real-match dataset; pro yardstick, doc removed 2026-11-06):
 positions of recorded pro matches whose state the simulator rebuilds, the human action and the recorded outcome that
 followed, and the bot's decision-layer verdicts at the same state. Human data is a test set here, never training data.
 

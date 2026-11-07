@@ -41,7 +41,7 @@ when given it explicitly: ``ScriptedPlayer(cfg, book=load_book(BOOK_SIM_PATH))``
 ``LineMixin.reset`` reads the same ``_book``), so the stored lines and the scripted players are unchanged.
 
 [pro-book] The pro spot book from pro matches' recorded placements (``maps_ai/probook.py``;
-``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 2; pro = a match in a pro arena room, section 8)::
+``docs/data/PRO_DATA_TO_DEFAULTS.md`` section 2; pro = a match in a pro arena room, section 8)::
 
     python -m bloonsim.maps_ai.book build --pro [--dataset DIR [--tables pro_tables.json] | --table FILE]
                                                 [--group G1,G2] [--rank-max N] [--maps a,b] [--towers A,B]

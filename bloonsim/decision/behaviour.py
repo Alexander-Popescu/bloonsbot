@@ -1,12 +1,12 @@
 """Behaviour: the decision player's versioned parameter vector plus optional numpy score functions, one immutable
-object per match (branch ``act-behaviour``; ``docs/ACTION_SPACE_SCOPING_2026-10-19.md`` §1.3, §2.1, §2.3, §2.4;
+object per match (branch ``act-behaviour``; action space scoping §1.3, §2.1, §2.3, §2.4 (doc removed 2026-11-06);
 DESIGN.md "Behaviour").
 
     b = load_behaviour("default")            # decision/behaviours/default.json (+ default.npz weights when present)
     b.params["plan_prior.speed_w"]           # every block of the file flattened to dotted keys -> scalar
     b.fns.get("plan_prior")                  # a ScoreFn (numpy float32) when the weights file has one, else absent:
                                              # LinearScoreFn (<hook>.w/.b), nets.MLPScoreFn / nets.NetBundle
-                                             # (<hook>/<net>/l<i>.w|b + <hook>/__spec__; docs/training/INFERENCE.md)
+                                             # (<hook>/<net>/l<i>.w|b + <hook>/__spec__; doc removed 2026-11-06)
     b.hash                                   # sha256 of the canonical JSON (doc / note keys dropped) + weight bytes
     b.hooks.fix_rank(candidates)             # the nine hooks (CheapPrior): today's rules unless a param / fn says else
     b.lines                                  # map -> hash of decision/plans/<map>.json (stamped, not in b.hash)
@@ -177,7 +177,7 @@ class PlanPrior:
     two priors with different weights apart in the lattice memo). ``score(pairs, boost)`` is what
     ``rushes.Lattice`` writes into ``RushPlan.prior``; ``order_plans`` sorts by it under the coverage floor.
 
-    The learned fork order (``train-prior``, ``decision/forkprior.py``, ``docs/training/PRIOR.md``): ``mode``
+    The learned fork order (``train-prior``, ``decision/forkprior.py``, prior notes (doc removed 2026-11-06)): ``mode``
     ``"formula"`` (main's order: the fields below are at their defaults), ``"learned"`` (``Lattice.plans`` reorders
     the cut list by ``net`` over ``plan_features || ctx`` below the ``floor``) or ``"shadow"`` (the order kept, the
     learned score logged in ``RushPlan.prior``). ``net`` is the learned score function (``fns["plan_prior"]``, an

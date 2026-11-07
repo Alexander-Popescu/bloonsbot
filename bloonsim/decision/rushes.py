@@ -80,7 +80,7 @@ MINIMAL_BLOONS: tuple[str, ...] = ("MOAB", "BFB", "ZOMG")
 #: [T3 lattice width] the families the wide kill lattice always carries (``Lattice(wide=True)``), whatever the Pareto
 #: front's reduction keeps: (name, bloon, camo, regrow). E10 match 6 t17834 ($3,803, round 17): the 8-variant front
 #: held CeramicSpaced1+c+r and LeadSpaced1+c+r only, so no regrow ceramic, regrow rainbow or camo lead plan was ever
-#: forked before a near-kill (``docs/decision/OVERHAUL_PLAN_2026-11-05.md`` §1 (d), T3)
+#: forked before a near-kill (overhaul plan §1 (d), T3; doc removed 2026-11-06)
 WIDE_FAMILIES: tuple[tuple[str, str, bool, bool], ...] = (
     ("regrow_zebra", "Zebra", False, True),
     ("regrow_rainbow", "Rainbow", False, True),
@@ -1450,7 +1450,7 @@ def upcoming_threat_plans(state: "MatchState", sender: int, gd: "GameData", *, c
                           income: float | None = None, powers: PowerAvail | None = None,
                           families: Iterable[str] | None = None, horizon_s: float = 6.0,
                           bloons: Sequence[str] = MINIMAL_BLOONS, boost_variants: bool = False) -> list[RushPlan]:
-    """[T6, OVERHAUL_PLAN_2026-11-05 §2.4] The threat lattice's MOAB-class plans of the **next** round: one send of
+    """[T6, overhaul plan §2.4 (doc removed 2026-11-06)] The threat lattice's MOAB-class plans of the **next** round: one send of
     each bloon of ``bloons`` that unlocks at the sender's round + 1 (E10 match 6: the MOAB unlocks at round 18; at
     t18537, round 17, his $1,975 paid it and the 12-plan lattice had none until t19350), with and without his Bloon
     Boost, bought at the next round's start (:func:`next_round_delay_s`, the spacing ``next:<round>``) when his cash

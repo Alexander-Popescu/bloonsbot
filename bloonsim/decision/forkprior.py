@@ -1,5 +1,4 @@
-"""The learned fork order (branch ``train-prior``; G4 plan ``docs/training/G4_PLAN_2026-10-21.md`` §3.5,
-``docs/training/PRIOR.md``): a score over (plan, board context) that reorders the plans a finder forks **inside** the
+"""The learned fork order (branch ``train-prior``; G4 plan §3.5 and the prior notes (doc removed 2026-11-06)): a score over (plan, board context) that reorders the plans a finder forks **inside** the
 list the cheap order already cut to ``max_plans``, **below** a coverage floor. It never adds or removes a plan and
 never touches a verdict: every plan of the cut list is still forked by the same finder in the same way, only the
 order (and so which plan is the first robust kill / which plans fit the fork budget) can change.
@@ -24,7 +23,7 @@ keeps its slot (the coverage round-robin of ``order_plans`` puts those first); `
 ``k`` keep theirs.
 
 **Determinism.** float32 numpy only; every plan of one lattice is scored in ONE ``fn.score`` call (a row's result can
-differ by 1 ULP between batch shapes, ``docs/training/INFERENCE.md``); ties by the cheap rank.
+differ by 1 ULP between batch shapes; inference notes, doc removed 2026-11-06); ties by the cheap rank.
 """
 
 from __future__ import annotations

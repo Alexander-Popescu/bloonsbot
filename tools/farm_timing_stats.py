@@ -1,5 +1,5 @@
 """Pro farm timing: the data behind the economy planner's references (``bloonsim/decision/farm_curve.json``;
-docs/decision/ECONOMY_PLANNER_2026-11-05.md §3).
+economy planner spec §3, doc removed 2026-11-06).
 
 For every pro player-match of the real-match dataset (``propos.select_records(rooms="pro")``): per round, the number
 of farms held (``round_state``), the farms' tier sum (the BananaFarm placements and the upgrades of those towers in

@@ -799,7 +799,7 @@ def _do_targeting(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
 
     a = sa.action
     # [sentry-target] the game accepts a targeting change on an Engineer sentry (137 recorded event 23s on sentry ids,
-    # docs/strategy/results/pro_replay_fidelity_2026-10-31.md); a sentry has the four basic modes (its .tower:
+    # pro replay fidelity results, doc removed 2026-11-06); a sentry has the four basic modes (its .tower:
     # TargetingMode First, no AvailableTargetModes -> allowed_target_modes' defaults). Other commands stay refused.
     t, why = _find_tower(ms, sa.player, a.tower_id, subtower=True)
     if t is None:

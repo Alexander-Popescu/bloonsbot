@@ -1,4 +1,4 @@
-"""Held-out validation of the pro defaults: checks 1 and 3 of ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md``
+"""Held-out validation of the pro defaults: checks 1 and 3 of ``docs/data/PRO_DATA_TO_DEFAULTS.md``
 section 6 (brief B5, branch ``pro-validate``), one command over the real-match dataset.
 
 Run from any checkout (``<repo>`` = the checkout root)::

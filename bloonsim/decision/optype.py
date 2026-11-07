@@ -1,5 +1,5 @@
-"""The opponent-type prior, online side (branch ``train-optype-data``; ``docs/training/G4_STAGES45_PLAN_2026-10-23.md``
-§3.4 / §4.5, ``docs/training/OPTYPE.md``). **No decision path reads this module yet**: ``train-optype-hooks`` wires
+"""The opponent-type prior, online side (branch ``train-optype-data``; G4 stages 4-5 plan
+§3.4 / §4.5 (doc removed 2026-11-06)). **No decision path reads this module yet**: ``train-optype-hooks`` wires
 the posterior into the cash model, the threat order, the margin features and the kill budget (§3.5).
 
     tracker = TypeTracker(me)                              # per match: what the features need beyond the belief

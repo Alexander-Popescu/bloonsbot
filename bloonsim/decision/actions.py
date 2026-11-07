@@ -1,5 +1,5 @@
 """Macro actions: the typed, costed, gated candidates of the spend decision (``decision.player.SearchPlayer._spend``;
-``docs/ACTION_SPACE_SCOPING_2026-10-19.md`` §2.1, ``docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md`` §2b).
+action space scoping §2.1, AlphaGo methods scoping §2b (doc removed 2026-11-06)).
 
 [overhaul v2] The rung arbiters (priority / margin), the farm / econ / idle-cash rungs and the line / eco step
 actions were deleted: every purchase of the decision player is the v2 planner's (``decision.plan``); what stays

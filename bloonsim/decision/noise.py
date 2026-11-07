@@ -1,5 +1,5 @@
 """Belief noise: what the forks assume about the opponent's economy (branch ``train-noise``; G4 plan §3.4,
-``docs/training/NOISE.md``).
+noise notes (doc removed 2026-11-06)).
 
 ``SearchConfig.belief_noise`` (a compute field, so it is in ``compute_hash``; ``""`` = off, byte-equal) is a spec
 such as ``"cash:0.10+income:0.05"``: :func:`perturb_belief`, called once at the end of

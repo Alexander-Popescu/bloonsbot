@@ -1,5 +1,5 @@
 """Pro positions yardstick (ROADMAP D9 on real pro matches; ``bloonsim.trace.propos``;
-``docs/decision/PRO_YARDSTICK_2026-10-30.md``).
+pro yardstick, doc removed 2026-11-06).
 
 Run from any checkout (``<repo>`` = the checkout root)::
 

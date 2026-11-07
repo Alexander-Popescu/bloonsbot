@@ -1,5 +1,5 @@
 """The four consumers of the opponent-type posterior (branch ``train-optype-hooks``;
-``docs/training/G4_STAGES45_PLAN_2026-10-23.md`` §3.5 / §4.6, ``docs/training/OPTYPE.md`` "Hooks", DESIGN §9.5).
+G4 stages 4-5 plan §3.5 / §4.6, optype notes "Hooks" (doc removed 2026-11-06), DESIGN §9.5).
 The posterior itself (features ``t1``, the tracker, ``TypePosterior``, the ``optype`` hook) is
 :mod:`bloonsim.decision.optype` (branch ``train-optype-data``); this module holds what the consumers share:
 

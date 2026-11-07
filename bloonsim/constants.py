@@ -206,7 +206,7 @@ LEHMER_TO_UNIT: Final[float] = 4.656613e-10
 MODE_FILE_DEFAULT: Final[str] = "Default/Default.mode"
 MODE_FILE_DIFFICULTY: Final[str] = "Difficulty/Medium.mode"
 DEFAULT_MODE: Final[str] = "Assault"
-#: Boosts Only arena; FreePowerups_BoostsOnly vs BoostsOnly alone is open (docs/strategy/10_open_questions.md #4).
+#: Boosts Only arena; FreePowerups_BoostsOnly vs BoostsOnly alone is open (open question #4, doc removed 2026-11-06).
 DEFAULT_RULESET: Final[str] = "FreePowerups_BoostsOnly"
 
 # --------------------------------------------------------------------------------------------------

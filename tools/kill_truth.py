@@ -1,4 +1,4 @@
-"""Kill truth harness (decision overhaul T1, ``docs/decision/OVERHAUL_PLAN_2026-11-05.md``).
+"""Kill truth harness (decision overhaul T1, overhaul plan: doc removed 2026-11-06).
 
 For a logged kill order (a ``send_plan`` the live bot issued on a ``kill`` gate), re-fork the gate's plan on the real
 position (``bloonsim.trace.position``: the importer-built fork base at the gate's tick) twice:

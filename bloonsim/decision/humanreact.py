@@ -1,5 +1,5 @@
 """The human reaction model of the kill finder's defender (ROADMAP B8, "the human reaction in the robust kill test";
-``docs/decision/PRO_YARDSTICK_2026-10-30.md`` §9: the frozen-board "robust kill" was held by the human 22 of 23 times).
+the pro yardstick (doc removed 2026-11-06) §9: the frozen-board "robust kill" was held by the human 22 of 23 times).
 
 **What it is.** A fit, from the pro rooms of the real-match dataset, of what defenders actually did against each rush
 (``dataset_tables.rush_events``: the D5 rush clusters, the window from the first spawn to 30 s after the last wave):
@@ -317,7 +317,7 @@ def finder_kwargs(model: HumanReactionModel, *, cls: str | None = None, classes:
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# [T2, OVERHAUL_PLAN_2026-11-05] the pro response set: what each pro actually bought against a rush
+# [T2, overhaul plan (doc removed 2026-11-06)] the pro response set: what each pro actually bought against a rush
 # ------------------------------------------------------------------------------------------------------------------
 #
 # The catalogue above says *which kinds* of reactions pros use; the kill fork's defender then buys the cheapest

@@ -1,5 +1,5 @@
 """Margin options: the policy's choice set over the action layer (branch ``train-macro``; G4 plan §3.7, §4.3-§4.5;
-``docs/ALPHAGO_METHODS_SCOPING_2026-10-19.md`` §2b; ``docs/training/MACRO.md``).
+the AlphaGo methods scoping §2b and the macro notes (doc removed 2026-11-06)).
 
 The exact rungs of :class:`~.actions.PriorityArbiter` stay first and in their order (1 reaction, 2 fix hold / buy,
 3 kill order in progress). When none of them holds or spends this decision's free cash (the arbiter's ``why == ""``

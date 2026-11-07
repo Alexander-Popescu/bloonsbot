@@ -18,7 +18,7 @@ economy and is never pooled with it):
 * ``eco[map][round]``: income, cash, board value and lives at the round start, sends and eco gained per round.
 * ``farms``: per player farms, tiers, banks, Monkey Farmers, farm sells, collections per round.
 * ``placements``: one row per recorded ``PlaceTower`` (:func:`placements`, the pro spot book's input,
-  ``docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md`` section 2.2): position, round, cash before, the tower's tiers
+  ``docs/data/PRO_DATA_TO_DEFAULTS.md`` section 2.2): position, round, cash before, the tower's tiers
   at the end of every round it stood, sale, final tiers, targeting modes in order, the player's weight.
 * ``sequences``: one row per player (:func:`sequences`, the pro lines' input, section 3.1): the merged purchase
   sequence (place / upgrade / sell / target in order, each with round, dt, cash and income before), the purchase key
@@ -116,7 +116,7 @@ PRO_ROOM_WORDS = "boss,zomg,bfb,bloonarius,dreadbloon,lych,phayze,vortex,blastap
 BOSS_ROOM_WORDS = "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos"
 #: "pro" = a top-100 leaderboard player at recording time (the auto-recorder's rule)
 PRO_RANK_MAX = 100
-#: row weights by the match result (section 2.2 of docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md)
+#: row weights by the match result (section 2.2 of docs/data/PRO_DATA_TO_DEFAULTS.md)
 WEIGHT_WINNER = 1.0
 WEIGHT_LOSER = 0.25
 WEIGHT_UNKNOWN = 0.5
@@ -1151,7 +1151,7 @@ def coverage(recs: Sequence[dict[str, Any]], tables: dict[str, Any]) -> dict[str
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# [pro-priors] the leave-one-match-out fit (docs/strategy/PRO_DATA_TO_DEFAULTS_2026-10-25.md section 4.2)
+# [pro-priors] the leave-one-match-out fit (docs/data/PRO_DATA_TO_DEFAULTS.md section 4.2)
 def loo_fit(recs: Sequence[dict[str, Any]], group: str | None = None, *, base: Any = None, fit: Any = None,
             priors_of: Any = None, tables_kw: dict[str, Any] | None = None) -> dict[str, Any]:
     """Leave-one-match-out fit of the opponent cash model (DESIGN §9.4; ``decision.bounds.FITTED``).

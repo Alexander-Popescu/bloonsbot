@@ -3,7 +3,7 @@
 ``docs/UNBEATABLE_ANALYSIS_2026-10-19.md`` §2.1 states what the live loop must guarantee in each window of a match
 (round 4 pinks, the rounds 8-13 regrow / camo rushes, the round-18 MOAB, the 9000 $ sends of rounds 20-24); rule (4)
 there: "the end-to-end latency is logged every match and the budgets above are regression-tested against the log".
-This module is that test (``docs/live/G3_PLAN_2026-10-21.md`` §3.5): the windows live in ``budgets.json`` (§4.5) and
+This module is that test (G3 plan §3.5, doc removed 2026-11-06): the windows live in ``budgets.json`` (§4.5) and
 are judged over three logs:
 
 * the **latency log** (``live/loop.py`` ``LatencyLog``, one row per decision, :data:`bloonsim.live.loop.LATENCY_FIELDS`

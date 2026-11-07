@@ -1,5 +1,5 @@
 """Pro timing tables for the live bot's human-timing layer (``docs/live/ACCOUNT_SAFETY_2026-11-01.md`` §4.1;
-results: ``docs/strategy/results/pro_timing_2026-11-01.md``).
+results: pro timing results, doc removed 2026-11-06).
 
 From the real-match dataset only (the pro rooms of ``propos.select_records``, the records the reaction model
 ``bloonsim/decision/humanreact.py`` is fitted on), in seconds (record ticks / :data:`TICKS_PER_S`):

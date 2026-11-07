@@ -1,6 +1,6 @@
 """A real match position rebuilt from a recorded trace: the live bot's own state at an engine tick.  [T0]
 
-The state source is the live one (``docs/decision/OVERHAUL_PLAN_2026-11-05.md`` T0): the trace's frames go through
+The state source is the live one (overhaul plan T0, doc removed 2026-11-06): the trace's frames go through
 :class:`bloonsim.live.importer.Importer` with the match's own :class:`LiveContext` (our slot from
 ``match.local_slot``), up to the last snapshot whose engine tick is ``<= tick``. The decision layer's two inputs are
 then exactly what the live loop built (``live.state.state_from_importer``):

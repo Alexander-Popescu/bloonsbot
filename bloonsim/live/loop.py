@@ -81,7 +81,7 @@ REFUSE_DECISIONS = 10
 #: off the player's records again after the act (:meth:`LivePlayer.decide`). Real fork counts stay far below it.
 DEADLINE_MARK = 1_000_000
 #: [overhaul v2 guard] the action kinds :meth:`LiveLoop._issue` submits only with a valid plan token of the planner
-#: (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5 "Enactor guard"; ``search.root.token_of`` /
+#: (overhaul v2 spec §5 "Enactor guard", doc removed 2026-11-06; ``search.root.token_of`` /
 #: ``verify``): every cash outlay or board change the planner priced
 GUARDED_KINDS: frozenset[str] = frozenset({"PlaceTower", "UpgradeTower", "SellTower", "SendBloons", "ActivatePower"})
 
@@ -122,7 +122,7 @@ LATENCY_FIELDS: dict[str, str] = {
     "send_seen_to_decision_ms": "event: send frame built by the loop -> act end (the loop's own share)",
     "send_seen_to_action_ms": "event: send frame built by the loop -> first action",
     "error": "an exception out of act (the decision is lost; the loop goes on)",
-    # branch live-async (docs/live/G3_PLAN_2026-10-21.md §4.3)
+    # branch live-async (G3 plan §4.3, doc removed 2026-11-06)
     "think_mode": "'inline' (the act runs its thinks, DeadlineForks deadlines) or 'deferred' (the act preps and "
                   "submits them to the think thread; their results apply at their ready tick)",
     "round": "the decision Observation's round",
@@ -143,7 +143,7 @@ LATENCY_FIELDS: dict[str, str] = {
     # branch live-urgency
     "urgent": "how many of this decision's submitted orders carried an urgent mark (a fix need / reaction on the "
               "pros' reaction timing from its trigger; routine orders keep the pair gaps)",
-    # overhaul v2 (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5 "Enactor guard")
+    # overhaul v2 (spec §5 "Enactor guard", doc removed 2026-11-06)
     "guard_refused": "actions of this decision the enactor guard refused (a PlaceTower / UpgradeTower / SellTower / "
                      "SendBloons / ActivatePower without a valid plan token; never submitted)",
     "guard_farm": "PlaceTower / UpgradeTower of an eco type (reactions.ECO_TOWERS) submitted without a plan token "
@@ -567,7 +567,7 @@ def _tower_type(obs: Any, tower_id: Any) -> str | None:
 
 
 def _guard_verdict(action: Any, obs: Any) -> str:
-    """[overhaul v2] The enactor guard on one action (docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5):
+    """[overhaul v2] The enactor guard on one action (overhaul v2 spec §5, doc removed 2026-11-06):
 
     * ``"free"``: not a guarded kind (:data:`GUARDED_KINDS`): CollectAt, SetTargeting, TowerCommand, UseAbility (no
       cash outlay, no board change the planner prices), the hand aim, and the rest;
@@ -965,7 +965,7 @@ class LiveLoop:
         order goes on the pros' reaction timing from its trigger, a routine one on the pair gaps (a burst's later
         inputs keep their scheduled ``gap_s``). ``urgent_n``: the urgent actions submitted (the row's ``urgent``).
 
-        **The enactor guard** ([overhaul v2], docs/decision/OVERHAUL_V2_SPEC_2026-11-05.md §5; no knob: absolute):
+        **The enactor guard** ([overhaul v2], spec §5, doc removed 2026-11-06; no knob: absolute):
         a PlaceTower / UpgradeTower / SellTower / SendBloons / ActivatePower is submitted only with a valid plan token
         of the root's decision (``search.root.token_of`` / ``verify``: the root stamps its
         ``Decision.first_step``). Exempt, submitted without one: CollectAt, SetTargeting, TowerCommand, UseAbility

@@ -1,4 +1,4 @@
-"""Selective popping: "should we avoid popping X?" (docs/strategy/07).
+"""Selective popping: "should we avoid popping X?" (doc removed 2026-11-06).
 
 Two whole-match forks run the same future:
 

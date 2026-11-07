@@ -1,4 +1,4 @@
-"""Does a board hold a rush? (docs/strategy/04, the coverage invariant), on the exact forked engine.
+"""Does a board hold a rush? (the coverage invariant, doc removed 2026-11-06), on the exact forked engine.
 
 :func:`holds` forks the whole match (``analysis._core``: attacker kept alive, attacker given cash, sends bought
 as real ``SendBloons`` through the 5-slot queue and the network delay), drives it tick by tick and stops as soon
@@ -235,7 +235,7 @@ def holds(state: "MatchState", side: int, rush: Rush | RushOption, gd: "GameData
     holds(...)``.
 
     ``react``: fire our Tower Boost when the first rush bloon spawns, if it is ready (the reaction of
-    docs/strategy/04 §3 that needs no cash). ``stop="death"`` counts every life lost until the rush is cleared
+    coverage invariant §3 (doc removed 2026-11-06) that needs no cash). ``stop="death"`` counts every life lost until the rush is cleared
     instead of stopping at the first leak."""
     ms = as_state(state)
     gd = get_gd(gd)
