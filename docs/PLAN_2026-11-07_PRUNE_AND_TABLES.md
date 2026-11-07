@@ -397,8 +397,18 @@ Critical path T0 -> T4 -> T5 / T6 -> T7 -> T8 -> T9: about three weeks of agent 
   live P1 always reads the pooled survive row (0.15 vs 0.02 for a Blimp death at r16-20); the labs reproduce it
   under `calib_family="evaluate"` and read the real cell under `"send_model"`. **Limitation:** forks on our field
   have one policy slot (ours), so his Tower Boost is not modelled in the THREAT / ANSWER forks (strict xfail).
-  T7 (core interface, rule adapter, LabRunner, tables/1 record, replay over tables) and T8 (proofs over tables,
-  lab calibration refit to a new file) in progress.
+- **2026-11-07 T7 merged.** `bloonsim/decision_core/` (not `core/`: `bloonsim/core.py` is the engine core
+  selector): `interface.py` (Decision, DecisionCore protocol), `rules.py` (RuleCore: P1 from the hold ANSWER
+  row, P3 from RUSH rows with p_kill >= 0.5 / 0.4 and worst >= 0.3 or forced spend >= 1.5 x |eco_delta| for a
+  boosted row, P2 = best eco_value; L2 defence-sell rushes refused; regret mixing, the five invariants and the
+  committed-rows cut not ported), `runner.py` (LabRunner), `record.py` (tables/1), `economy/moves.py`
+  (EconomyMove, eco_gain / eco_value), `tools/replay_session.py --core tables`. Replays: volcano t23400 r20: the
+  blimp THREAT rows read P(death | hold) 0.69 and the best ANSWER is the Chipper 3-2 MOAB-path tier, P(death)
+  0.008, chosen by the core (the owner's m-volcano verdict reproduced); game t14200 r13: the regrow-Yellow dump
+  exists but reads p_kill 0.07 under the shipped calibration (rank 85 of 400). Full refresh in process: 101 s at
+  r13, so the live mode must run the labs continuously on the pool (T9). Gate t7_check: 0 differences.
+  T8 (proofs over tables, calibration refit) and T9 (switchable `--core tables` mode: TablesPlayer, `--p0
+  tables`, headless measurement) in progress.
 
 ## 4. Rules of work for this plan
 
