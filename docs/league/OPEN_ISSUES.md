@@ -98,6 +98,8 @@ the in-flight step ends), 19 (the reserve floor follows the winners' numbers in 
 
 | 32a | Facts (9 arena sessions, 858 sends): of 98 failed verifications 27 sends really went out and 71 did not, all 71 clicked into a full send queue (5 of 5); the old check also passed 28 sends that never went out (it let a send claim the next send's wave). Fixed in `live/` (each wave goes to the send whose click started last before the snapshot that shows it; a send with no wave 0.5 s after its click did not go out and is reported not run; a full-queue failure is no strike): offline replay 857 of 858 correct (old 803), none that failed to go out counted as sent. | m0-verify 5bd8fbce | fixing the remainder: never click into a full queue (wait for room); run the new path through the real loop on a recorded session. Not possible before a live match: the gate's true click times in a real client |
 
+| 32 | closed as far as it can be offline (merged to main): no send is clicked into a full queue (replay of 9 sessions: 858 clicked, 0 into a full queue, the 98 recorded full-queue clicks become waits of 16 ticks at the median); the real loop ran a recorded session for 26,000 ticks with the gate, the snapshot log and the ledger live and no error. | m0-verify 261fbe7d, 8ae0398a | accepted remainder, for the live block (M5): the verdict reaching an actuation row with verification on at real speed needs a real client or a replay option that re-issues recorded actions (not built) |
+
 ## Known limits carried from the report (worked under plan §5.5, listed so they are not forgotten)
 
 Send verification failing on 8-11 % of live sends (E7, unchecked); the loss-reading tool cannot read table-core
