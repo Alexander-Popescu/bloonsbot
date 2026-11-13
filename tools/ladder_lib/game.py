@@ -190,6 +190,74 @@ def write_json(path: Path, obj: Any) -> None:
 # ------------------------------------------------------------------------------------------------------------------
 # one game
 # ------------------------------------------------------------------------------------------------------------------
+def setup_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, loadout: str,
+               sink: Any) -> Any:
+    """``league.game.run_game``'s construction up to ``start_players`` (gd, ``match_config``, the bot with its
+    ``sink``, the pro seat, slots, the lives offset, bind, start), the bot's towers replaced in ``--loadout pro``
+    (:mod:`ladder_lib.loadout`). A namespace: ``gd cfg game b p bot pro slots r sampler start_lives start
+    loadout_note``. The caller closes the bot (``bots.close_bot``)."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.league import game as G
+    from bloonsim.league.bots import make_bot
+
+    from ladder_lib.loadout import apply_loadout
+
+    fid = str(fixture.get("fid"))
+    kind = G.opp_kind_of(fixture)
+    if kind != "pro_recorded":
+        raise ValueError(f"fixture {fid}: opp_kind {kind!r}; the ladder plays survival fixtures (pro_recorded)")
+    seat = fixture["seat_row"]
+    gd = load_game_data(None, str(seat["mode"]), str(seat["ruleset"]))
+    cfg, game = G.match_config(fixture, gd)
+    cfg, note = apply_loadout(cfg, game, fixture, gd, loadout)
+    b, p = int(game["bot_slot"]), 1 - int(game["bot_slot"])
+    bot = make_bot(str(version.get("bot") or "tables"), gd, cfg.loadouts[b].towers, tier, int(cfg.seed),
+                   version.get("params") or {}, sink)
+    bot.log_match_id = fid
+    try:
+        return _setup_rest(fixture, gd, cfg, game, b, p, bot, note)
+    except BaseException:
+        from bloonsim.league.bots import close_bot
+
+        close_bot(bot)
+        raise
+
+
+def _setup_rest(fixture: Mapping[str, Any], gd: Any, cfg: Any, game: dict, b: int, p: int, bot: Any,
+                note: str | None) -> Any:
+    from types import SimpleNamespace
+
+    from bloonsim.fast import Rollout
+    from bloonsim.league import game as G
+    from bloonsim.league import row as R
+    from bloonsim.match.match import new_state
+    from bloonsim.match.runner import PlayerSlot, start_players
+
+    dataset = fixture.get("dataset")
+    if not dataset:
+        from bloonsim.trace.dataset import default_dataset_dir
+
+        dataset = str(default_dataset_dir())
+    pro = G.make_opponent(fixture, gd, p, str(dataset))
+    slots = [PlayerSlot(pro, decision_period_ticks=1, reaction_delay_ticks=0) for _ in (0, 1)]
+    slots[b] = PlayerSlot(bot, decision_period_ticks=G.BOT_PERIOD_TICKS,
+                          reaction_delay_ticks=G.REACTION_DELAY_TICKS)
+    ms0 = new_state(cfg, gd)
+    start_lives = [int(ms0.players[0].lives), int(ms0.players[1].lives)]
+    start = {"lives": start_lives, "cash": [float(ms0.players[0].cash), float(ms0.players[1].cash)],
+             "income": [float(ms0.players[0].income), float(ms0.players[1].income)]}
+    ms0.players[p].lives = int(ms0.players[p].lives) + G.LIVES_OFFSET
+    r = Rollout(ms0, gd, copy=False, require_native=False)
+    for i, s in enumerate(slots):
+        bind = getattr(s.player, "bind_match", None)
+        if bind is not None:
+            bind(r, i)
+    start_players(r, (slots[0], slots[1]))
+    sampler = R.Sampler(gd, b, real_lives={p: start_lives[p]})
+    return SimpleNamespace(gd=gd, cfg=cfg, game=game, b=b, p=p, bot=bot, pro=pro, slots=slots, r=r, sampler=sampler,
+                           start_lives=start_lives, start=start, loadout_note=note, dataset=str(dataset))
+
+
 def run_ladder_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, k: int, out_dir: Path,
                     loadout: str = "own", hold_rounds: int = 1) -> dict[str, Any]:
     """Play one ladder game of ``fixture`` (a survival fixture, ``pool.fixture`` plus ``dataset``) to T(k +
@@ -213,50 +281,17 @@ def run_ladder_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier
     sink: Any = None
     bot: Any = None
     try:
-        if loadout != "own":
-            raise NotImplementedError(f"loadout {loadout!r}: only 'own' is built (the pro loadout is brief L3)")
-        from bloonsim.data.gamedata import load_game_data
-        from bloonsim.fast import Rollout
         from bloonsim.fork.pool import dumps
-        from bloonsim.league.bots import make_bot
-        from bloonsim.match.match import new_state
-        from bloonsim.match.runner import PlayerSlot, start_players
 
-        kind = G.opp_kind_of(fixture)
-        if kind != "pro_recorded":
-            raise ValueError(f"fixture {fid}: opp_kind {kind!r}; the ladder plays survival fixtures (pro_recorded)")
-        seat = fixture["seat_row"]
-        gd = load_game_data(None, str(seat["mode"]), str(seat["ruleset"]))
-        cfg, game = G.match_config(fixture, gd)
-        b, p = int(game["bot_slot"]), 1 - int(game["bot_slot"])
-        res.update({"bot_towers": game["bot_towers"], "opp_towers": game["opp_towers"], "map": game["map"],
-                    "bot_slot": b, "seed": game["seed"], "max_ticks": game["max_ticks"]})
         out_dir.mkdir(parents=True, exist_ok=True)
         sink = R.ForecastSink(out_dir / f"{sf}.jsonl.gz")
-        bot = make_bot(str(version.get("bot") or "tables"), gd, cfg.loadouts[b].towers, tier, int(cfg.seed),
-                       version.get("params") or {}, sink)
-        bot.log_match_id = fid
-        dataset = fixture.get("dataset")
-        if not dataset:
-            from bloonsim.trace.dataset import default_dataset_dir
-
-            dataset = str(default_dataset_dir())
-        pro = G.make_opponent(fixture, gd, p, str(dataset))
-        slots = [PlayerSlot(pro, decision_period_ticks=1, reaction_delay_ticks=0) for _ in (0, 1)]
-        slots[b] = PlayerSlot(bot, decision_period_ticks=G.BOT_PERIOD_TICKS,
-                              reaction_delay_ticks=G.REACTION_DELAY_TICKS)
-        ms0 = new_state(cfg, gd)
-        start_lives = [int(ms0.players[0].lives), int(ms0.players[1].lives)]
-        res["start"] = {"lives": start_lives, "cash": [float(ms0.players[0].cash), float(ms0.players[1].cash)],
-                        "income": [float(ms0.players[0].income), float(ms0.players[1].income)]}
-        ms0.players[p].lives = int(ms0.players[p].lives) + G.LIVES_OFFSET
-        r = Rollout(ms0, gd, copy=False, require_native=False)
-        for i, s in enumerate(slots):
-            bind = getattr(s.player, "bind_match", None)
-            if bind is not None:
-                bind(r, i)
-        start_players(r, (slots[0], slots[1]))
-        sampler = R.Sampler(gd, b, real_lives={p: start_lives[p]})
+        gs = setup_game(fixture, version, tier, loadout, sink)
+        bot = gs.bot
+        gd, cfg, game, b, p = gs.gd, gs.cfg, gs.game, gs.b, gs.p
+        pro, slots, r, sampler, start_lives = gs.pro, gs.slots, gs.r, gs.sampler, gs.start_lives
+        res.update({"bot_towers": game["bot_towers"], "opp_towers": game["opp_towers"], "map": game["map"],
+                    "bot_slot": b, "seed": game["seed"], "max_ticks": game["max_ticks"],
+                    "loadout_note": gs.loadout_note, "start": gs.start})
         bot_log: list[tuple] = []
         pro_log: list[tuple] = []
         drv = Driver(r, slots, b, bot_log, pro_log, sampler, int(cfg.max_ticks) + G.CHUNK_TICKS)

@@ -3,7 +3,8 @@
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/ladder.py <subcommand> [args...]
 
 Subcommands: one, run (``ladder_lib.game``), ref (``ladder_lib.ref``), table (``ladder_lib.table``), diff
-(``ladder_lib.diff``). ``ref-one`` is the child of ``ref``. A version is played by ``run`` in child processes started
+(``ladder_lib.diff``), search (``ladder_lib.search``). ``ref-one`` is the child of ``ref``, ``search-one`` of
+``search``. A version is played by ``run`` in child processes started
 with ``version.game_cmd`` (PYTHONHASHSEED=0, no ``-I``), the version's pinned worktree as the root and this file as
 the script, so ``import bloonsim`` is the version's and ``import ladder_lib`` is this folder's: ``tools/`` is
 appended to ``sys.path`` AFTER the root that ``venv_run.py`` put first.
@@ -20,7 +21,8 @@ if str(HERE) not in sys.path:
     sys.path.append(str(HERE))
 
 SUBCOMMANDS = {"one": "game:main_one", "run": "game:main_run", "ref": "ref:main_ref", "ref-one": "ref:main_ref_one",
-               "table": "table:main_table", "diff": "diff:main_diff"}
+               "table": "table:main_table", "diff": "diff:main_diff", "search": "search:main_search",
+               "search-one": "search:main_search_one", "search-show": "search:main_search_show"}
 
 
 def usage() -> str:

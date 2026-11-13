@@ -38,6 +38,58 @@ class LadderParams:
     SIM_LIVES_TOL_REL: float = 0.05
     SIM_CASH_TOL: float = 150.0
     SIM_CASH_TOL_REL: float = 0.10
+    # ---- the per-round search (§2.3, brief L4) ----
+    #: slice length in ticks; a node buys at most ``ATOMS_PER_SLICE`` atoms at a slice start
+    SLICE_TICKS: int = 60
+    ATOMS_PER_SLICE: int = 3
+    #: combinations of atoms one node may buy at one slice start (more are cut and ``exhaustive`` is false)
+    MAX_COMBOS: int = 1500
+    #: coverage spots per tower type besides the pro spots (``SpotPlanner.score("coverage")``), at least
+    #: ``COVER_SEP_PX`` apart; the planner's grid step
+    N_COVER: int = 8
+    COVER_SEP_PX: float = 24.0
+    COVER_GRID_PX: float = 8.0
+    #: towers are sold only from this round on
+    SELL_FROM_ROUND: int = 4
+    #: the beam: nodes kept per slice in rounds <= ``BEAM_EARLY_ROUNDS`` / after; the share kept for the highest
+    #: defence spend
+    BEAM_EARLY: int = 2000
+    BEAM_LATE: int = 500
+    BEAM_EARLY_ROUNDS: int = 3
+    BEAM_DEFENCE_SHARE: float = 0.25
+    #: the share kept by FW(near) alone, whatever the lives (the rest: round-robin over lives by FW)
+    BEAM_ECONOMY_SHARE: float = 0.25
+    #: free moves (targeting, ability, power) are single atoms, never combined with purchases in one slice
+    FREE_SINGLE: bool = True
+    #: end-of-round nodes that get the frozen hold and the measure (the forced lines come on top)
+    FINALS: int = 60
+    #: merge key: cash rounded to this many dollars
+    MERGE_CASH: float = 5.0
+    #: free moves offered as atoms (targeting changes, ready abilities, defensive powers)
+    TARGETING_ATOMS: bool = True
+    ABILITY_ATOMS: bool = True
+    POWER_ATOMS: bool = True
+    #: a power the engine refused on a line (``power_locked`` at the game start) is offered again on it after this
+    #: many ticks past the slice end
+    POWER_RETRY_TICKS: int = 120
+    #: eco sends: also the atom "as many of one send as the cash and the queue take"
+    ECO_MAX_ATOM: bool = True
+    #: our send queue limit assumed by the "as many" atom
+    SEND_QUEUE_LIMIT: int = 5
+    #: the frozen hold of a fork: the opponent's round-(j+1) submissions moved by the fork's T(j+1) - the main run's
+    #: (his recorded inputs are re-timed onto the simulator's round clock, §1.1.3)
+    HOLD_RETIME: bool = True
+    #: the owner 2026-11-13: lives are not a hard constraint; the search keeps every non-dominated end-of-round
+    #: line. ``LIFE_PRICE`` ($ per life) None = no weighting (frontier only); a number adds the line
+    #: ``FW_near - LIFE_PRICE x lives lost`` as "best priced" to the report (never used to prune)
+    LIFE_PRICE: float | None = None
+    #: a defensive power use counts as a cost in the frontier (one more dimension, fewer is better)
+    POWERS_IN_FRONTIER: bool = True
+    #: wall cap of one search in seconds (the best so far is reported when it hits)
+    SEARCH_CAP_S: float = 1200.0
+
+    def beam(self, j: int) -> int:
+        return int(self.BEAM_EARLY if int(j) <= self.BEAM_EARLY_ROUNDS else self.BEAM_LATE)
 
     def lives_slack(self, k: int) -> int:
         return self.LIVES_SLACK_EARLY if int(k) <= self.LIVES_SLACK_EARLY_ROUNDS else self.LIVES_SLACK_LATE
