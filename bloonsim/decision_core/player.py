@@ -507,14 +507,18 @@ class TablesPlayer(RootPlayer):
                 # the cancelled decision's rows not issued never run: the core is told (all of it, or the part)
                 self._dropped([a for _t, a in self._queue], f"cancelled ({self.tx_cancel}) for {d.id}")
                 self._queue = []
-            elif d.kind in ("economy", "answer") and sends_only_rush:
+            elif d.kind in ("economy", "answer") and (sends_only_rush or (
+                    eco_only and not (d.kind == "economy" and d.how == "r5"))):
                 # issue 47: a rush whose remaining rows are only its spaced sends does not hold an economy or defence
                 # decision: its rows are queued alongside (the queue is ordered by tick; ``_due`` issues a due row
-                # of another decision before a due rush send)
+                # of another decision before a due rush send). Nor does a running eco-send chain (R5) hold another
+                # economy row (a farm tier, R4): held and dropped, it was chosen again each decision and never
+                # submitted while the chains ran (DUEKGRF/0 t4362, t4416); a new eco chain still waits behind it
                 self.transaction = d.transaction(obs)
                 self._queue = sorted(list(self._queue) + [(tick + int(o), a) for o, a in acts], key=lambda x: x[0])
                 self._register_run(d, acts, tick)
-                self._note(f"t{tick} tx: {d.id} queued alongside running rush {prev} (only its sends left)")
+                self._note(f"t{tick} tx: {d.id} queued alongside running {'rush' if sends_only_rush else 'eco chain'} "
+                           f"{prev} (only its sends left)")
                 return []
             else:
                 self._note(f"t{tick} tx: held {d.id} behind running {prev}")
@@ -701,11 +705,11 @@ class TablesPlayer(RootPlayer):
 
     def _due(self, obs: Any) -> list[Any]:
         if self._queue and self._tx_kind:
-            # a decision queued alongside a running rush (issue 47): its due rows go before the rush's due sends, so a
-            # send waiting for room in his queue does not hold them
+            # a decision queued alongside a running rush (issue 47) or eco chain: its due rows go before the rush's /
+            # chain's due sends, so a send waiting for room in his queue (or for cash) does not hold them
             tick = int(obs.tick)
             parts = self._queue_parts()
-            rush_send = [k == "rush" and _is_send(a) for k, _h, a in parts]
+            rush_send = [(k == "rush" or (k == "economy" and h == "r5")) and _is_send(a) for k, h, a in parts]
             if any(rush_send) and not all(rush_send):
                 rows = list(self._queue)
                 due = [i for i, r in enumerate(rows) if int(r[0]) <= tick]
@@ -784,8 +788,15 @@ class TablesPlayer(RootPlayer):
             from bloonsim.search.root import token_of
 
             kind = {id(a): self._tx_kind.get(str(token_of(a)), ("?", "?"))[0] for a in actions}
+            how0 = self._tx_kind.get(str(token_of(actions[0])), ("?", "?"))[1]
             if kind[id(actions[0])] == "rush":
                 mine = [a for a in actions if kind[id(a)] not in ("rush", "?")]
+            elif kind[id(actions[0])] == "economy" and how0 == "r5":  # a stalled eco chain: the rows queued alongside
+                tok0 = str(token_of(actions[0]))
+                mine = [a for a in actions if kind[id(a)] != "?" and str(token_of(a)) != tok0]
+            else:
+                mine = []
+            if mine:
                 keep.extend(mine)
                 gone = {id(a) for a in mine}
                 actions = [a for a in actions if id(a) not in gone]
