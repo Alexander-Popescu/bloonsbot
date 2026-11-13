@@ -207,9 +207,9 @@ i64 stream_minstd_seed(State& s, int name) {
 // network (match.network)
 // ------------------------------------------------------------------------------------------------------------
 
-void post(Ctx& c, i64 sender, int kind, Dict payload) {
+void post(Ctx& c, i64 sender, int kind, Dict payload, double latency) {
     NetMsg m;
-    m.deliver_at = c.s.time() + c.s.network_latency;
+    m.deliver_at = c.s.time() + (latency < 0.0 ? c.s.network_latency : latency);
     m.seq = c.s.net_seq++;
     m.sender = sender;
     m.kind = kind;
@@ -603,7 +603,9 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     eco = pw_send_eco(c.s.sides[player], eco);  // [package 8] IncomeNegative / IncomePositiveMultiplier
     if (!unlocked) return make_result(c, a, false, K::R_SEND_LOCKED);
     if (!allowed) return make_result(c, a, false, K::R_MODIFIER_LOCKED);
-    if (queued_against(c.s, player) >= 5) return make_result(c, a, false, K::R_QUEUE_FULL);
+    // [send-split] match.network.transit_latency: a recorded send's own transit (delivered transit ticks later)
+    double lat = a.transit < 0 ? -1.0 : ((double)(a.transit > 1 ? a.transit : 1) - 0.5) * DT;
+    if (queued_against(c.s, player, lat) >= 5) return make_result(c, a, false, K::R_QUEUE_FULL);
     if (!spend(c, player, cost)) {
         // [C10-1] the shadowed attacker earns no field cash: its cash is at most the two-field cash, so a refusal for
         // cash may be an acceptance there (an accepted purchase is accepted there too); exact when S's field pays
@@ -621,7 +623,7 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     pl.push_back(KV{K::bloonset, Val::st(a.bloonset)});
     pl.push_back(KV{K::camo, Val::bo(a.camo)});
     pl.push_back(KV{K::regrow, Val::bo(a.regrow)});
-    post(c, player, K::sent_wave, std::move(pl));
+    post(c, player, K::sent_wave, std::move(pl), lat);
     Stats& st = c.s.players[player].stats;
     st.bump_int(K::sends, 1);
     st.bump_float(K::send_cost, cost);

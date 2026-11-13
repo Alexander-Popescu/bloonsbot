@@ -58,10 +58,21 @@ def _key(m: "NetMessage") -> tuple[float, int]:
     return (m.deliver_at, m.seq)
 
 
-def post(ms: "MatchState", ctx: "StepContext", sender: int, kind: str, payload: dict[str, Any]) -> None:
+def transit_latency(transit_ticks: int) -> float:
+    """[send-split] The latency (s) that delivers a message posted in tick t in the NETWORK phase of tick
+    ``t + transit_ticks`` (>= 1; half a tick short of the whole ticks, so float time cannot push it one tick on)."""
+    from bloonsim.constants import DT
+
+    return (max(1, int(transit_ticks)) - 0.5) * DT
+
+
+def post(ms: "MatchState", ctx: "StepContext", sender: int, kind: str, payload: dict[str, Any],
+         latency: float | None = None) -> None:
+    """Post a message delivered ``latency`` s later (None: ``UnknownsConfig.network_latency_s``)."""
     from bloonsim.match.state import NetMessage
 
-    latency = float(ms.config.unknowns.network_latency_s)
+    if latency is None:
+        latency = float(ms.config.unknowns.network_latency_s)
     msg = NetMessage(deliver_at=ms.time + latency, seq=ms.net_seq, sender=sender, kind=kind,
                      payload=dict(payload), posted_tick=ctx.tick)
     ms.net_seq += 1

@@ -1211,7 +1211,9 @@ def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
 
     a = sa.action
     if type(a) is SendBloons:
-        return (sa, sa.tick, sa.player, sa.seq, 1, a.bloonset, bool(a.camo), bool(a.regrow), None, None)
+        tt = getattr(a, "transit_ticks", None)  # [send-split] fs_actions.cpp pending_extra_from kind 1
+        return (sa, sa.tick, sa.player, sa.seq, 1, a.bloonset, bool(a.camo), bool(a.regrow), None,
+                None if tt is None else (int(tt),))
     if type(a) is ActivatePower:
         kind = 2
         if gd is not None:

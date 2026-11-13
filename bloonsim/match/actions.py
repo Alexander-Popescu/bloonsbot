@@ -80,6 +80,12 @@ class SendBloons:
     bloonset: str  # BloonSetDef.name, e.g. "RedGroup1"
     camo: bool = False
     regrow: bool = False
+    #: [send-split] A recorded send replayed (``players.pro`` rule (k)): the wave is bought in the tick the action is
+    #: applied (the sender's click) and enters the receiver's queue in the NETWORK phase ``transit_ticks`` ticks later
+    #: (>= 1: the record's arrival on the receiver's clock), instead of one ``UnknownsConfig.network_latency_s``
+    #: later. The sender's queue test counts the receiver's queue as it will be at that arrival
+    #: (``match.sends.queued_against``). None = the network latency (every live / bot send). Digested only when set.
+    transit_ticks: int | None = field(default=None, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)

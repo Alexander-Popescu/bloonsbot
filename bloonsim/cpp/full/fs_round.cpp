@@ -188,11 +188,11 @@ static i64 arrival_tick(double deliver_at, double now, i64 tick, i64 posted_tick
 }
 
 // match.sends.queued_against ("mirror"): the receiver's queue as it will be when a purchase made now arrives
-i64 queued_against(const State& s, int sender) {
+i64 queued_against(const State& s, int sender, double latency) {
     const Side& side = s.sides[1 - sender];
     double now = s.time();
     i64 t = s.tick;
-    i64 arrive = arrival_tick(now + s.network_latency, now, t, t);
+    i64 arrive = arrival_tick(now + (latency < 0.0 ? s.network_latency : latency), now, t, t);
     i64 cursor = t, present = 0;
     for (auto& w : side.spawner.send_queue) {
         i64 fin = cursor + wave_remaining_ticks(w) - 1;

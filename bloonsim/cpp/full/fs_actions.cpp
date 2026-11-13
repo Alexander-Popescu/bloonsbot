@@ -224,6 +224,8 @@ bool pending_extra_from(PyObject* e, PendingAction* a) {
         return false;
     };
     switch (a->kind) {
+        case 1:  // [send-split] SendBloons: (transit_ticks,)
+            return need(1) && as_i64(t[0], &a->transit);
         case PA_PLACE: {
             if (!need(4)) return false;
             a->str_arg = intern(t[0]);

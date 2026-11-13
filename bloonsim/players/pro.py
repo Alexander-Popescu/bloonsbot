@@ -83,8 +83,12 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   the defer cap count from the shifted tick (the sender also pays at the shifted tick).
   [recv-tick] with ``send_rtt`` not None (the league passes ``league.paths.PRO_SEND_RTT_TICKS``), an input that
   carries ``tick_recv`` (replay records v7: a send or a cross-field power, its relay time on the receiver's clock) is
-  due at ``tick_recv + send_rtt`` instead (``trace.inputs.due_tick``); inputs without it keep the rule above. The
-  sender also pays at that tick.
+  due at ``tick_recv + send_rtt`` instead (``trace.inputs.due_tick``); inputs without it keep the rule above.
+  [send-split] (option ``split_sends``, default on) a ``SendBloons`` is bought at its recorded tick (the sender's
+  click: cash, eco, lock and queue test there; at the shifted tick when that is earlier, the two clients' clocks being
+  up to 18 ticks apart) and its wave enters the receiver's queue at the shifted tick + 1, the
+  arrival the unsplit rule gave (``SendBloons.transit_ticks``, at least 1). Off: the sender pays at the shifted tick.
+  A cross-field power is played at the shifted tick.
 * (l) [retime] (option ``retime``, default off; the league passes ``league.paths.PRO_PHASE_RETIME``) the recorded
   inputs on the simulator's round clock. At ``reset`` each input gets its record round r (the last round whose recorded
   start, ``record_round_starts``, is at or before its due tick of (k)) and its offset into r; in play it is due at the
@@ -276,7 +280,8 @@ class ProReplayPlayer:
                  max_defer_ticks: int = MAX_DEFER_TICKS, queue_retry_ticks: int = QUEUE_RETRY_TICKS,
                  collect: bool = True, player_name: str | None = None, rank: int | None = None,
                  side: str | None = None, ace_phase: bool = True, withdrawals: bool = True,
-                 send_lag: int = 0, send_rtt: int | None = None, retime: bool = False) -> None:
+                 send_lag: int = 0, send_rtt: int | None = None, retime: bool = False,
+                 split_sends: bool = True) -> None:
         if actions is None and (dataset is None or match_id is None):
             raise ValueError("ProReplayPlayer needs the inputs, or a dataset and a match id")
         self._source = None if actions is None else list(actions)
@@ -293,6 +298,8 @@ class ProReplayPlayer:
         self.send_lag = max(0, int(send_lag))
         #: (k) [recv-tick] inputs with ``tick_recv`` are played at ``tick_recv`` + this; None: ignore ``tick_recv``
         self.send_rtt = None if send_rtt is None else int(send_rtt)
+        #: (k) [send-split] a recorded send is bought at its recorded (click) tick and arrives at the shifted tick
+        self.split_sends = bool(split_sends)
         #: (l) [retime] recorded inputs on the simulator's round clock (needs the record: ``dataset`` + ``match_id``)
         self.retime = bool(retime)
         #: (l) the record's round starts (round -> engine tick), loaded at the first ``reset``
@@ -319,7 +326,7 @@ class ProReplayPlayer:
                    side=p.get("side"), ace_phase=bool(int(p.get("ace_phase", 1))),
                    withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)),
                    send_rtt=None if p.get("send_rtt") is None else int(p["send_rtt"]),
-                   retime=bool(int(p.get("retime", 0))))
+                   retime=bool(int(p.get("retime", 0))), split_sends=bool(int(p.get("split_sends", 1))))
 
     def bind_match(self, rollout: Any, slot: int) -> None:
         """(m) [opp-ref] Join the match's table of replayed seats (one per live match: the seats bound to the same
@@ -424,8 +431,17 @@ class ProReplayPlayer:
 
         lag, rtt = self.send_lag, self.send_rtt
 
-        def due(ta: "TimedAction") -> int:  # (k) a recorded send / cross-field power: lag or receiver's clock + rtt
+        def arrive(ta: "TimedAction") -> int:  # (k) a recorded send / cross-field power: lag or receiver's clock + rtt
             return due_tick(ta, lag, rtt)
+
+        def due(ta: "TimedAction") -> int:
+            # (k) [send-split] a send is bought at the sender's click (its recorded tick) and reaches the receiver at
+            # its arrival tick + 1 (SendBloons.transit_ticks); a cross-field power acts at its arrival tick
+            # (never after its arrival: the two clients' clocks differ by up to 18 ticks, so a receiver's tick_recv + rtt
+            # can fall before the sender's stamp; the purchase then happens at the arrival tick, as unsplit)
+            if isinstance(ta.action, A.SendBloons) and self.split_sends:
+                return min(int(ta.tick), arrive(ta))
+            return arrive(ta)
 
         for ta in sorted(src, key=due):
             a = ta.action
@@ -437,8 +453,11 @@ class ProReplayPlayer:
             if self.collect and isinstance(a, _COLLECT_TYPES):
                 self.n_skipped += 1
                 continue
+            if isinstance(a, A.SendBloons) and self.split_sends:
+                # the arrival the unsplit rule gave (bought and posted at the arrival tick, delivered one tick on)
+                a = dataclasses.replace(a, transit_ticks=max(1, arrive(ta) + 1 - due(ta)))
             it = _Item(idx=len(todo), tick=due(ta), action=a)
-            if it.tick != int(ta.tick):
+            if arrive(ta) != int(ta.tick):
                 self.n_lagged += 1
             if rtt is not None and ta.tick_recv is not None:
                 self.n_recv += 1
