@@ -1,10 +1,9 @@
 """The named parameters of search v2 (``docs/league/SEARCH_V2.md``; every capital-letter name of that document with
 the default it gives). ``to_dict()`` goes into every result file.
 
-Built in S1 (the rest are present with their defaults and not read yet; the result file lists which are built):
-``POLL_TICKS``, ``LAND_TICKS``, ``MAX_SET``, ``SLEEP``, ``SLEEP_EXEMPT_KINDS``, ``TT_CANONICAL``, ``TT_CHECK``,
-``M1_CHECK``, ``SELLS``, ``SELL_FROM_ROUND``, ``WAVE_POINTS`` (present, off: rule (w) is S3), ``FINALS``,
-``MAX_NODES``, ``SEARCH_CAP_S``, ``CHECK_TOL_CASH``.
+Built: the tuples ``BUILT_S1`` .. ``BUILT_S5`` (the result file's ``approximations.built`` lists those in force);
+the rest (``LOOK_*``, ``LIFE_PRICE_BY_ROUND``, ``N_LOADOUTS``, ``FRONTIER_K2``) are present with their defaults and
+not read yet (S6-S9).
 """
 
 from __future__ import annotations
@@ -13,11 +12,17 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 #: the parameters S1 reads (the result file's ``approximations.built``)
-BUILT_S1 = ("POLL_TICKS", "LAND_TICKS", "MAX_SET", "SLEEP", "SLEEP_EXEMPT_KINDS", "TT_CANONICAL", "TT_CHECK",
+BUILT_S1 = ("POLL_TICKS", "LAND_TICKS", "MAX_SET", "SLEEP", "SLEEP_EXEMPT_KINDS", "SLEEP_DEFENCE", "TT_CANONICAL",
+            "TT_CHECK",
             "M1_CHECK", "SELLS", "SELL_FROM_ROUND", "FINALS", "MAX_NODES", "SEARCH_CAP_S", "CHECK_TOL_CASH",
-            "INCOME_POLL_CAP")
-BUILT_S2 = ("SPOTS_V2", "N_SPOTS", "SPOT_JACCARD", "SPOT_MIN_COVER", "SPOT_SINGLE_TYPES", "SPOT_EXTRA",
-            "SPOT_USE_PX", "SPOT_MEMBERS")
+            "INCOME_POLL_CAP", "TT_HISTORY", "LEAF_MERGE", "LEAF_PAD_TICKS", "LEAF_FARM_ROUNDS")
+BUILT_S3 = ("TARGET_DEFAULT", "TARGET_BRANCH", "TARGET_SET", "ABILITY_RULE", "ABILITY_BRANCH", "POWER_BRANCH",
+            "SELLS", "WAVE_POINTS", "LEAK_LEAD", "ECO_SETS", "ECO_PROTECT", "SEND_QUEUE_LIMIT", "ECO_COUNTS")
+BUILT_S4 = ("BOUND", "BANANA_ROUNDS", "SEEDS", "DOM_SUPERSET", "DOM_CHECK", "BOUND_CHECK", "MAX_NODES")
+BUILT_S5 = ("FRONTIER", "BOUND_TIGHT", "FRONTIER_SLACK", "FRONTIER_MAX_TIER", "FRONTIER_MAX_SETS", "MONO_CHECK",
+            "FRONTIER_ONLY")
+BUILT_S2 = ("SPOTS_V2", "SPOT_MAX", "SPOT_STRETCH", "SPOT_JACCARD", "SPOT_MIN_COVER", "SPOT_SINGLE_TYPES",
+            "SPOT_EXTRA", "SPOT_USE_PX", "SPOT_MEMBERS")
 
 
 @dataclass(frozen=True)
@@ -41,9 +46,24 @@ class SearchV2Params:
     SLEEP: bool = True
     #: item kinds never put to sleep (the A-M1 fallback: a kind with a violation is added during the search)
     SLEEP_EXEMPT_KINDS: tuple[str, ...] = ()
+    #: A2: defence items (places and upgrades of attack towers) sleep too. A later purchase of one can leak fewer
+    #: lives (DUDOLCK/0~s r1, run s3d: Glue placed at 1081 kept 147 lives, at 720 146), so the A-M1 claim holds
+    #: only for eco items (money only); False = only eco items sleep (exact, more nodes)
+    SLEEP_DEFENCE: bool = True
     # ---- §4 canonical sets, transposition ----
     MAX_SET: int = 4
-    TT_CANONICAL: bool = True
+    #: A1 (2026-11-13): off by default. With the purchase history in the key (TT_HISTORY) the check run a124 had 0
+    #: canonical merges and 0 D1 prunes over 117,945 groups (every equal key was already an exact merge), and without
+    #: it the key merged non-equivalent positions; exact merging (state hash) carries the transpositions
+    TT_CANONICAL: bool = False
+    #: A1: the canonical key holds each spot's purchase history (decision tick and tiers of every purchase), so two
+    #: towers of equal tiers reached by different upgrade orders or ticks are different positions
+    TT_HISTORY: bool = True
+    #: A4: a node no awake item can become affordable on before the window ends is a leaf: merged with an equal
+    #: leaf (canonical key and vector) or stepped once to the end
+    LEAF_MERGE: bool = True
+    LEAF_PAD_TICKS: int = 600
+    LEAF_FARM_ROUNDS: float = 1.0
     # ---- §4.4 eco streams (S3) ----
     ECO_SETS: int = 2
     ECO_PROTECT: int = 2
@@ -53,6 +73,12 @@ class SearchV2Params:
     #: S2's coverage classes (on after brief S2; ``--set SPOTS_V2=False`` for S1's spot lists, v1's)
     SPOTS_V2: bool = True
     N_SPOTS: int = 4
+    #: A3: coverage representatives per type by farthest-point selection (the best-coverage spot first, then one
+    #: per distinct track stretch, then the candidate farthest in Jaccard distance from those kept); the pros' spots
+    #: come on top as extra candidates (the owner, 2026-11-13)
+    SPOT_MAX: int = 4
+    #: a track stretch: (route, this share of the route) holding most of a spot's covered samples
+    SPOT_STRETCH: float = 0.25
     SPOT_JACCARD: float = 0.80
     SPOT_MIN_COVER: float = 0.5
     #: types with one spot (eco towers are always single; global-reach types by range; Heli Pilot in pursuit)
@@ -69,8 +95,22 @@ class SearchV2Params:
     # ---- §6 dominance and bound (S4 / S5) ----
     DOM_SUPERSET: bool = True
     BOUND_CHECK: bool = True
+    #: S4: branch-and-bound against the Pareto set F of finished lines on (lives, FW near, FW end); off = S1-S3
+    BOUND: bool = True
+    #: the bananas a farm can still drop in the window, in rounds (the bound's over-estimate)
+    BANANA_ROUNDS: float = 1.0
+    #: S5: the defence frontier is computed and tightens the bound (and orders the children, seeds F)
+    FRONTIER: bool = True
+    BOUND_TIGHT: bool = True
     FRONTIER_SLACK: float = 1.25
     FRONTIER_K2: int = 5
+    #: the frontier's tiers per path and its cap on tested sets
+    FRONTIER_MAX_TIER: int = 2
+    FRONTIER_MAX_SETS: int = 5000
+    #: the S5 check: compute the defence frontier (and the greedy seeds) only, write the file, no search
+    FRONTIER_ONLY: bool = False
+    #: S4: F is seeded with the forced lines and the greedy lines (§6.4)
+    SEEDS: bool = True
     # ---- §7 free-move policies (S3) ----
     #: per-type default targeting at placement ((type, mode) pairs; a type not listed: First, the engine's default)
     TARGET_DEFAULT: tuple[tuple[str, str], ...] = ()
@@ -131,4 +171,4 @@ def parse_overrides(pairs: list[str]) -> dict[str, Any]:
     return out
 
 
-__all__ = ["BUILT_S1", "BUILT_S2", "SearchV2Params", "parse_overrides"]
+__all__ = ["BUILT_S1", "BUILT_S2", "BUILT_S3", "BUILT_S4", "BUILT_S5", "SearchV2Params", "parse_overrides"]

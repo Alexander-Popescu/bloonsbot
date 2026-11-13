@@ -9,8 +9,7 @@ Spots and prices come from :class:`ladder_lib.atoms.AtomSource` (v1's spot lists
 when ``SPOTS_V2``). No targeting, ability, power or send items: those are the policies of §7 (S3).
 
 Canonical index = (kind order place, up, eco, sell, power; then key). A decision submits its set in canonical
-order, except that sells go first (a sell-funded purchase needs the cash before it is submitted; doubt listed in
-the result file's ``approximations``).
+order (:func:`submit_order`). Prices are cached by the board by spots (:meth:`ItemSource.prices`).
 """
 
 from __future__ import annotations
@@ -38,6 +37,13 @@ class Item:
     index: tuple
     spot: tuple[str, float, float]
     tid: int | None = None
+    #: never put to sleep (S3: eco modes and wave-tick items, whose value depends on when they are taken)
+    nosleep: bool = False
+    #: S3: an eco mode this item sets (the search keeps it on the node), or the power it uses
+    mode: Any = None
+    power: bool = False
+    #: S3: the targeting a placed tower is set to after it lands (TARGET_BRANCH)
+    tgt: str | None = None
 
     def actions(self, obs: Any = None) -> tuple[Any, ...]:
         return self.acts
@@ -55,6 +61,10 @@ class ItemSource:
         self.src = atom_source
         self.p = params2
         self.notes: list[str] = []
+        self._spot_prices: dict[tuple, dict] = {}
+        self.price_hits = self.price_misses = 0
+        #: S3: callables (obs, rollout, rnd) -> list[Item] of the policy items (eco modes, branched free moves)
+        self.extra: list[Any] = []
         if extra_spots:
             for t, sps in extra_spots.items():
                 have = self.src.spots.setdefault(t, [])
@@ -88,12 +98,35 @@ class ItemSource:
             rows.append((t, int(tv.p1), int(tv.p2), spot_id(x, y), None if tv.targeting is None else str(tv.targeting)))
         return tuple(sorted(rows))
 
+    def prices(self, obs: Any, rollout: Any) -> dict[str, Any]:
+        """Prices by spot (A4): ``place`` {(t, x, y): price}, ``up`` {(spot, path): price}, cached by the board as
+        sorted (type, p1, p2, spot id) (v1's cache is keyed by tower ids, so every line had its own; a miss exports
+        the node's state once through :meth:`AtomSource._prices`)."""
+        towers = _towers(obs)
+        sk = tuple(sorted((str(tv.type_name), int(tv.p1), int(tv.p2), spot_id(*self.spot_of(tv)[1:]))
+                          for tv in towers))
+        hit = self._spot_prices.get(sk)
+        if hit is not None:
+            self.price_hits += 1
+            return hit
+        pr = self.src._prices(obs, rollout)
+        self.src._board_prices.clear()  # the id-keyed cache is not reused
+        up = {}
+        for tv in towers:
+            sp = self.spot_of(tv)
+            for path in (0, 1):
+                up[(sp, path)] = pr["up"].get((int(tv.id), path))
+        out = {"place": pr["place"], "up": up}
+        self._spot_prices[sk] = out
+        self.price_misses += 1
+        return out
+
     def items_for(self, obs: Any, rollout: Any, rnd: int | None = None) -> list[Item]:
         from bloonsim.match.actions import PlaceTower, SellTower, UpgradeTower
 
         rnd = int(obs.round if rnd is None else rnd)
         towers = _towers(obs)
-        pr = self.src._prices(obs, rollout)
+        pr = self.prices(obs, rollout)
         out: list[Item] = []
         groups = getattr(self.src, "spot_classes", None)
         for t, sps in self.src.spots.items():
@@ -125,7 +158,7 @@ class ItemSource:
             sid = spot_id(sp[1], sp[2])
             eco = str(tv.type_name) in self.src.eco
             for path in (0, 1):
-                c = pr["up"].get((int(tv.id), path))
+                c = pr["up"].get((sp, path))
                 if c is None:
                     continue
                 a = [int(tv.p1), int(tv.p2)]
@@ -142,6 +175,8 @@ class ItemSource:
                 key = f"sell:{tv.type_name}@{spot_id(sp[1], sp[2])}"
                 out.append(Item(key, "sell", -v, (SellTower(int(tv.id)),), False, (KIND_ORDER["sell"], key), sp,
                                 int(tv.id)))
+        for fn in self.extra:
+            out.extend(fn(obs, rollout, rnd))
         out.sort(key=lambda i: i.index)
         return out
 
@@ -149,7 +184,15 @@ class ItemSource:
         """No two places overlapping, one action per tower (v1's ``Search._compatible`` rules)."""
         places: list[tuple[str, float, float]] = []
         tids: set[int] = set()
+        ecos = 0
         for it in items:
+            if it.kind == "eco":
+                ecos += 1
+                if ecos > 1:
+                    return False
+                continue
+            if it.kind == "power" and it.tid is None:
+                continue
             if it.kind == "place":
                 t, x, y = it.spot
                 for pt, px, py in places:
@@ -167,8 +210,10 @@ class ItemSource:
 
 
 def submit_order(items: Sequence[Item]) -> list[Item]:
-    """The submission order of a set: sells first, then canonical index."""
-    return sorted(items, key=lambda i: (0 if i.kind == "sell" else 1, i.index))
+    """The submission order of a set: the canonical index (§4.1: place, up, eco, sell, power; then key). A
+    purchase funded by a sell in the same set is submitted before the sell and may be refused for cash (the
+    design's order, decided 2026-11-13); the refusal drops that child (counted in ``refused_by``)."""
+    return sorted(items, key=lambda i: i.index)
 
 
 class _Fake:

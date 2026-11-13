@@ -1,0 +1,269 @@
+"""Search v2's upper bound of a node (``docs/league/SEARCH_V2.md`` §6.3, brief S4; the tightened form, S5).
+
+``relax``: the best the cash can do with no defence need, no queue limit, fractional purchases and no leak, over the
+node's remaining income payouts to the common tick ``Tc`` (the tick every end vector is moved to, A2): at the node's
+tick and at each payout, all cash on hand is put, fractionally, into the eco option of best value per dollar when
+that value exceeds 1, else kept.
+
+    value per dollar of a send at tick u   = income_change x (payouts in (u, Tc] + payouts(h)) / cost
+    value per dollar of a farm option      = (sf x cost + rate gain x (B(u) + rounds(h)) x FARM_COLLECT) / cost
+
+The farm options (2026-11-13, after the first S4 run: a fractional single tier step, e.g. a farm's 3rd tier bought
+without its 1st and 2nd, made the bound 2.4 times the best line and pruned nothing):
+
+* a new farm: the whole chain from nothing to tier (a, b) (place + upgrades), its total cost and rate; any farm a
+  line builds is one such chain, whose value per dollar is at most the best chain's; unlimited in number;
+* a standing farm at (p1, p2): its upgrades to every reachable (a, b) from there, priced as the difference; one
+  option per farm, at the best value per dollar of its upgrades, capped at its dearest upgrade's cost.
+
+``sf`` is the game's sell price modifier. ``B(u)``: the rounds of bananas a farm bought at tick u still drops before
+``Tc``, ``BANANA_ROUNDS x min(1, (Tc - u) / round length + 1/4)``; they come back as cash at once (reinvested). A
+send's income is added to the income of every later payout. ``FW_h = cash(Tc) + sell + income x payouts(h) +
+farm_rate x rounds(h) x FARM_COLLECT``, the measure of :meth:`ladder_lib.search2.Search2._fw_vec`. Defence spend
+only lowers FW (``sf`` back), so the bound buys none.
+
+The farm tables are read once per search: every eco tower of the loadout, every (p1, p2) with one path at most 2
+(the crosspath rule) up to tier 4, priced on the root state with ``lab.answers.price_actions`` (a new tower's tiers
+at its farm spot) and rated with ``economy.ledger.farm_rate``.
+
+**Tightened** (§6.3, S5): with the defence staircase ``[(leak, Dmin)]`` (``mono.defence_frontier``, ideal timing from
+the root), a completion ending with ``L0 - f`` lives still spends at least ``max(0, Dmin(f) - s)`` on defence (``s`` the
+node's defence spend so far), of which ``1 - sf`` is lost: the bound is one triple per step of the staircase.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Sequence
+
+SELL_FRAC = 0.8
+
+
+class Bound:
+    def __init__(self, search: Any, state: Any, me: int, gd: Any, loadout: Sequence[str], p2: Any, lp: Any) -> None:
+        self.s = search
+        self.p = p2
+        self.lp = lp
+        self.gd = gd
+        #: the game's sell price modifier (``engine.towers.sell_value``); SELL_FRAC when the rules lack it
+        self.sf = float(getattr(getattr(gd, "rules", None), "sell_price_modifier", SELL_FRAC) or SELL_FRAC)
+        #: per eco type: {(a, b): cumulative price from nothing}, {(a, b): farm rate}
+        self.price: dict[str, dict[tuple[int, int], float]] = {}
+        self.farm_rate_of: dict[tuple, float] = {}
+        self._farm_table(state, me, gd, loadout)
+        #: new-farm chains (cost, rate) over every eco type and tier
+        self.chains = [(c, self.farm_rate_of[(t, a, b)]) for t, pr in self.price.items() for (a, b), c in pr.items()
+                       if c > 0]
+        self.staircase: list[tuple[int, float]] = []  # S5: (leak, Dmin), leak ascending, Dmin descending
+        self.L0 = 0
+        self.calls = 0
+        T = {int(k): int(v) for k, v in search.T_main.items()}
+        j = int(search.j)
+        self.round_len = float(max(1, T.get(j + 1, 0) - T.get(j, 0))) if j in T and (j + 1) in T else 1800.0
+        self._stand_cache: dict[tuple, list] = {}
+
+    def _farm_table(self, state: Any, me: int, gd: Any, loadout: Sequence[str]) -> None:
+        from bloonsim.economy.ledger import farm_rate
+        from bloonsim.economy.sells import ECO_TOWERS
+        from bloonsim.lab.answers import NEW_TOWER, price_actions
+        from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+        for t in dict.fromkeys(str(x) for x in loadout):
+            if t not in ECO_TOWERS or t not in gd.towers:
+                continue
+            spots = (self.s.isrc.src.spots.get(t) or [(20.0, 20.0, "")])
+            x, y = float(spots[0][0]), float(spots[0][1])
+            price: dict[tuple[int, int], float] = {}
+            for a in range(0, 5):
+                for b in range(0, 5):
+                    if a > 2 and b > 2:
+                        continue
+                    seq = [PlaceTower(t, x, y)] + [UpgradeTower(NEW_TOWER, 0)] * a + [UpgradeTower(NEW_TOWER, 1)] * b
+                    try:
+                        c = price_actions(state, me, gd, tuple(seq))
+                    except Exception:  # noqa: BLE001
+                        c = None
+                    if c is None:
+                        continue
+                    price[(a, b)] = float(c)
+                    try:
+                        self.farm_rate_of[(t, a, b)] = float(farm_rate(gd, [(t, a, b)]))
+                    except Exception:  # noqa: BLE001
+                        self.farm_rate_of[(t, a, b)] = 0.0
+            self.price[t] = price
+
+    def farm_gain(self, item: Any) -> float:
+        """The farm-rate gain of an eco place / upgrade item (for the child order)."""
+        t = item.spot[0]
+        if item.kind == "place":
+            return self.farm_rate_of.get((t, 0, 0), 0.0)
+        if item.kind == "up":
+            to = item.key.rpartition("->")[2]
+            try:
+                na, nb = int(to[0]), int(to[1])
+            except (ValueError, IndexError):
+                return 0.0
+            prev = (na - 1, nb) if na > 0 and self.farm_rate_of.get((t, na - 1, nb)) is not None else (na, nb - 1)
+            return self.farm_rate_of.get((t, na, nb), 0.0) - self.farm_rate_of.get((t, prev[0], prev[1]), 0.0)
+        return 0.0
+
+    def standing(self, obs: Any) -> list[list[tuple[float, float]]]:
+        """Per standing eco tower: its upgrades (cost from its tiers, rate gain) to every reachable tier."""
+        out = []
+        for tv in _towers(obs):
+            t = str(tv.type_name)
+            pr = self.price.get(t)
+            if not pr:
+                continue
+            p = (int(tv.p1), int(tv.p2))
+            key = (t, p)
+            hit = self._stand_cache.get(key)
+            if hit is None:
+                base = pr.get(p)
+                r0 = self.farm_rate_of.get((t, p[0], p[1]), 0.0)
+                hit = []
+                if base is not None:
+                    for (a, b), c in pr.items():
+                        if a >= p[0] and b >= p[1] and (a, b) != p and c > base:
+                            hit.append((c - base, self.farm_rate_of.get((t, a, b), 0.0) - r0))
+                self._stand_cache[key] = hit
+            if hit:
+                out.append(hit)
+        return out
+
+    def _bananas(self, u: int) -> float:
+        left = max(0.0, float(self.s.Tc) - float(u)) / self.round_len
+        return float(self.p.BANANA_ROUNDS) * min(1.0, left + 0.25)
+
+    def relax(self, cash: float, income: float, farm_rate: float, sell: float, tick: int, next_pay: int,
+              sends: Sequence[tuple[float, float]], horizon: str, stand: Sequence[Sequence[tuple]] = ()) -> float:
+        """``FW_h`` upper bound (module docstring); ``next_pay`` the tick of the next payout, ``sends`` (cost, income
+        change) of the unlocked eco sends, ``stand`` the standing farms' upgrade options (:meth:`standing`)."""
+        self.calls += 1
+        s = self.s
+        Tc = int(s.Tc)
+        per = int(round(s.payout))
+        if horizon == "near":
+            pay_h, rounds_h = s.near
+        else:
+            pay_h, rounds_h = s.ctx.end(s.j, Tc, s.gd)
+        coll = float(self.lp.FARM_COLLECT)
+        events = [int(tick)]
+        u = int(next_pay)
+        while u <= Tc:
+            events.append(u)
+            u += per
+        fr = float(farm_rate)
+        asset = float(sell)
+        inc = float(income)
+        c = float(cash)
+        # integrality: a chain or an upgrade dearer than all the money the window can bring is never bought. That
+        # money is at most M = (cash + income x payouts) / (1 - bananas per dollar of the best-rate chain), with no
+        # send unlocked (a send raises the income: no cut then)
+        M = float("inf")
+        if not any(cost > 0 and dinc > 0 for cost, dinc in sends):
+            rmax = max((max(0.0, d) / cc for cc, d in self.chains), default=0.0)
+            for g in stand:
+                rmax = max([rmax] + [max(0.0, d) / cc for cc, d in g if cc > 0])
+            rb = rmax * float(self.p.BANANA_ROUNDS) * coll
+            if rb < 1.0:
+                sold = asset if int(s.j) >= int(self.p.SELL_FROM_ROUND) else 0.0  # sells fund purchases then
+                M = (c + sold + inc * (len(events) - 1)) / (1.0 - rb)
+        chains = [x for x in self.chains if x[0] <= M + 1e-6]
+        stand = [[o for o in g if o[0] <= M + 1e-6] for g in stand]
+        stand = [g for g in stand if g]
+        caps = [max(o[0] for o in g) for g in stand]
+        for k, u in enumerate(events):
+            if k > 0:
+                c += inc
+            if c <= 0:
+                continue
+            left = len(events) - 1 - k  # payouts after u up to Tc
+            bu = self._bananas(u)
+            K = (bu + float(rounds_h)) * coll
+            opts: list[tuple[float, str, float, int]] = []  # (value per dollar, kind, gain per dollar, cap index)
+            for cost, dinc in sends:
+                if cost > 0 and dinc > 0:
+                    opts.append((dinc * (left + float(pay_h)) / cost, "send", dinc / cost, -1))
+            best_new = max(((self.sf * cc + max(0.0, d) * K) / cc, max(0.0, d) / cc) for cc, d in chains) \
+                if chains else None
+            if best_new is not None:
+                opts.append((best_new[0], "farm", best_new[1], -1))
+            for gi, g in enumerate(stand):
+                if caps[gi] <= 0:
+                    continue
+                b = max(((self.sf * cc + max(0.0, d) * K) / cc, max(0.0, d) / cc) for cc, d in g)
+                opts.append((b[0], "farm", b[1], gi))
+            opts.sort(key=lambda o: -o[0])
+            for v, kind, per_d, gi in opts:
+                if v <= 1.0 or c <= 0:
+                    break
+                amt = c if gi < 0 else min(c, caps[gi])
+                if gi >= 0:
+                    caps[gi] -= amt
+                c -= amt
+                if kind == "send":
+                    inc += per_d * amt
+                else:
+                    asset += self.sf * amt
+                    dfr = per_d * amt
+                    fr += dfr
+                    c += dfr * bu * coll
+        return c + asset + inc * float(pay_h) + fr * float(rounds_h) * coll
+
+    def node(self, n: Any, defspend: float | None = None) -> list[tuple[int, float, float]]:
+        """The bound of a node: a list of (lives, FW near, FW end) triples (one, or one per staircase step)."""
+        s = self.s
+        o = n.obs
+        cash = float(o.me.cash or 0.0)
+        inc = float(o.me.income or 0.0)
+        sell = sum(float(t.sell_value or 0.0) for t in _towers(o))
+        fr = s.isrc.src.farm_rate(o)
+        tick = int(n.r.tick)
+        nxt = tick + max(0, int(math.ceil(float(o.next_income_in or 0.0) * 60.0 - 1e-6)))
+        sends = [(float(x.cost), float(x.income_change)) for x in (getattr(o, "send_menu", None) or ())
+                 if x.unlocked and float(x.income_change) > 0.0]
+        lives = 0 if n.dead else max(0, int(n.r.lives(s.me)))
+        # the bananas the standing farms still drop in the window and the pickups on the field come as cash now
+        cash += fr * self._bananas(tick) * float(self.lp.FARM_COLLECT) + \
+            sum(float(c.value) for c in (getattr(o.my_board, "collectables", None) or ()))
+        return self.triples(lives, cash, inc, fr, sell, tick, nxt, sends,
+                            float(n.defspend if defspend is None else defspend), self.standing(o))
+
+    def triples(self, lives: int, cash: float, inc: float, fr: float, sell: float, tick: int, nxt: int,
+                sends: Sequence[tuple[float, float]], defspend: float,
+                stand: Sequence[Sequence[tuple]] = ()) -> list[tuple[int, float, float]]:
+        if not self.staircase or not self.p.BOUND_TIGHT:
+            return [(lives, self.relax(cash, inc, fr, sell, tick, nxt, sends, "near", stand),
+                     self.relax(cash, inc, fr, sell, tick, nxt, sends, "end", stand))]
+        out = []
+        floor_leak = self.L0 - lives  # the window cannot end with more lives than now
+        st = self.staircase
+        for k, (leak_k, dmin) in enumerate(st):
+            hi = st[k + 1][0] if k + 1 < len(st) else None  # this step holds for f in [leak_k, hi)
+            if hi is not None and hi <= floor_leak:
+                continue
+            f = max(int(leak_k), floor_leak)
+            lost = (1.0 - self.sf) * max(0.0, float(dmin) - float(defspend))
+            c2 = max(0.0, cash - lost)
+            out.append((self.L0 - f, self.relax(c2, inc, fr, sell, tick, nxt, sends, "near", stand),
+                        self.relax(c2, inc, fr, sell, tick, nxt, sends, "end", stand)))
+        if not out:
+            out = [(lives, self.relax(cash, inc, fr, sell, tick, nxt, sends, "near", stand),
+                    self.relax(cash, inc, fr, sell, tick, nxt, sends, "end", stand))]
+        return out
+
+
+def dominated(triples: Sequence[tuple], F: Sequence[tuple], tol: float = 1e-6) -> bool:
+    """Every triple of a bound is dominated (>= on every component) by some member of F."""
+    for tr in triples:
+        if not any(all(float(f[i]) >= float(tr[i]) - tol for i in range(len(tr))) for f in F):
+            return False
+    return True
+
+
+def _towers(obs: Any) -> list[Any]:
+    return [t for t in (getattr(obs.my_board, "towers", None) or ()) if str(getattr(t, "kind", "tower")) == "tower"]
+
+
+__all__ = ["Bound", "SELL_FRAC", "dominated"]
