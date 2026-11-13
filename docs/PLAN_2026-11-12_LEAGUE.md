@@ -186,6 +186,30 @@ same scorecard as league games and added to the ledger; its positions are kept f
 
 ## 5. The improvement loop
 
+### 5.A The central idea: perfect one round at a time, from round 1 (2026-11-13, the owner's instruction)
+
+This replaces "play whole games and read the deaths" as the order of work. A bad early game causes the later
+death, so the early game is made perfect first and nothing later is tuned until it is.
+
+1. **The ladder.** Work is on one round at a time, starting at round 1. Round k is worked on only when rounds
+   1..k-1 are perfect. Games in this work stop at the end of round k (seconds to a minute each, and inside the
+   rounds where the simulator agrees with the records).
+2. **Perfect, measured against the pros.** For every pool fixture, at the end of round k the bot's position is put
+   beside the recorded pro's who sat in that seat against the same opponent, and beside the winners' range for that
+   map and round: lives, income, cash, farm value, defence value, and whether the position holds the opponent's
+   recorded sends of round k+1. Round k is perfect when the bot is at least level with the winning pros on these in
+   every fixture, or the difference is explained and accepted in writing.
+3. **Extremely detailed forking per round.** For each fixture and round, an offline search with no time limit forks
+   the bot's own start-of-round position over every option it has inside that round (every placement spot and
+   upgrade it can afford, every eco send timing, every farm move, and the pro's own recorded actions of that round
+   as candidates) and keeps the best end-of-round position. That is the reference the real-time bot is scored
+   against: where the bot's choice is worse than the search's or the pro's, that decision is a defect, named by the
+   scanner (§5.0) and fixed.
+4. **Order.** Fix the worst gap of round k; re-run round k on all fixtures (minutes); check rounds 1..k-1 did not
+   move; when round k is perfect, go to k+1. The long league (§3) runs only as the last gate when a block of
+   rounds is perfect (after 5, 10, 15, 20).
+5. The scanner of §5.0 and the positions-from-deaths set serve this ladder: the scanner is run on rounds 1..k only.
+
 ### 5.0 Scan first, league last (2026-11-13, the owner's instruction: the many-games loop does not scale)
 
 What went wrong with the first loop: a version with known defects was sent through 90+ paired games (hours) to
