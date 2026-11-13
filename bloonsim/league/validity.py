@@ -261,7 +261,8 @@ def _react_summary(react: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if not react:
         return None
     bursts = react.get("bursts") or []
-    return {"type": react.get("type"), "type_source": react.get("type_source"), "withheld": react.get("withheld"),
+    return {"type": react.get("type"), "type_source": react.get("type_source"), "model": react.get("model"),
+            "withheld": react.get("withheld"),
             "withheld_left": react.get("withheld_left"), "withheld_released": react.get("withheld_released"),
             "parked": react.get("parked"), "parked_left": react.get("parked_left"),
             "redraws": react.get("redraws"), "redraw_earlier": react.get("redraw_earlier"),
@@ -572,7 +573,10 @@ def measure(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         seats[seat] = {"type": rx.get("type"), "type_source": rx.get("type_source"), "cells": cells,
                        "crash": bool(g.get("crash")), "part": part_round(g, s),
                        "withheld": rx.get("withheld"), "withheld_released": rx.get("withheld_released"),
-                       "bursts": rx.get("bursts"), "spent": rx.get("spent")}
+                       "bursts": rx.get("bursts"), "spent": rx.get("spent"),
+                       "model": "none" if rx.get("model") == "none" else "reacting"}
+        if rx.get("model") == "none":  # never reacts: not withheld, out of the model's lines (still in base's)
+            continue
         for c in cells:
             if "censored" in c:
                 d = censored.setdefault(c["band"], {})
@@ -637,6 +641,19 @@ def measure(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                        "kind": c["kind"], "agree": c["agree"], "lives_err": c.get("lives_err"),
                        "spend": c.get("spend")} for c in worst[:WORST_N] if _badness(c) > 0]
         out_bands[label] = a
+    for label, a in out_bands.items():  # died-early seats by cause (their reacting game's bursts)
+        cause = {"no_bursts": 0, "bursts_too_little": 0, "other": 0}
+        for c in tested.get(label, []):
+            if c.get("why") != "died early":
+                continue
+            e = seats.get(c["seat"]) or {}
+            if not e.get("bursts"):
+                cause["no_bursts"] += 1
+            elif float(e.get("spent") or 0) > 0:
+                cause["bursts_too_little"] += 1
+            else:
+                cause["other"] += 1
+        a["counts"]["died_early_cause"] = cause
     base_bands = {label: _agg(base[label]) for label in sorted(base, key=_band_rank)}
     trusted = {k for k, v in out_bands.items() if v["trusted"]}
     for seat, e in seats.items():
@@ -862,8 +879,13 @@ def band_table(m: Mapping[str, Any]) -> list[str]:
                f"{'lives_error':>11s}")
     for label, a in m["bands"].items():
         f = a["counts"].get("fail") or {}
+        dc = a["counts"].get("died_early_cause") or {}
         out.append(f"  {label:6s} {f.get('died_early', 0):10d} {f.get('survived_kill', 0):13d} "
-                   f"{f.get('over_spent', 0):10d} {f.get('under_spent', 0):11d} {f.get('lives_error', 0):11d}")
+                   f"{f.get('over_spent', 0):10d} {f.get('under_spent', 0):11d} {f.get('lives_error', 0):11d}"
+                   f"   died early: no bursts {dc.get('no_bursts', 0)}, bursts too little "
+                   f"{dc.get('bursts_too_little', 0)}, other (bursts bought nothing) {dc.get('other', 0)}")
+    nn = sum(1 for s in m["seats"].values() if s.get("model") == "none")
+    out.append(f"seats with model: none (type never reacts; not withheld, out of the model's lines): {nn}")
     for label, a in m["bands"].items():
         if a["trusted"]:
             continue

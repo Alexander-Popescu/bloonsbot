@@ -41,8 +41,9 @@ the model decides only when and how much.
 * **Withhold** (``withhold=True``, the validity run): his own recorded defence purchases and defensive power uses
   inside a recorded rush window against him (``dataset_tables.rush_events``, first spawn to window end, engine ticks
   = record ticks - ``tick_offset``) do not fire at their ticks; they stay in his list for the model to bring forward,
-  and each fires by itself at its tick + the :data:`WITHHOLD_RELEASE_Q` latency of the type's cell for the covering
-  rush's round band and ``family`` (the slowest plausible human) if the model has not brought it forward by then.
+  and each fires by itself at its tick + min(the :data:`WITHHOLD_RELEASE_Q` latency of the type's cell for the
+  covering rush's round band and ``family``, :data:`WITHHOLD_RELEASE_CAP` ticks) if the model has not brought it
+  forward by then. A seat whose type never reacts (``no_reaction``) is not withheld at all.
 * **Parking**: a due recorded input that names a tower whose placement is not handed to the parent yet (withheld, or a
   farm waiting in the economy gate) is parked instead of waiting out the parent's defer cap and being dropped as
   ``ref``; parked inputs count in his list and are released in recorded order once every placement they name is
@@ -84,10 +85,11 @@ STRONGEST_GAP_TICKS = 60
 STRONGEST_LATENCY_Q = 0.10
 #: every delay draw is clipped to these percentiles of its latency cell (coordinator 2026-11-13)
 DELAY_CLIP_Q = (0.10, 0.90)
-#: ``withhold``: a withheld recorded input fires at its recorded tick plus this percentile of the type's latency cell
-#: (round band and threat class of the recorded rush that covers it: the slowest plausible human), unless the model
-#: brought it forward earlier
-WITHHOLD_RELEASE_Q = 0.90
+#: ``withhold``: a withheld recorded input fires at its recorded tick plus min(this percentile of the type's latency
+#: cell for the recorded rush that covers it (round band, threat class), :data:`WITHHOLD_RELEASE_CAP` ticks), unless
+#: the model brought it forward earlier (coordinator 2026-11-13: many withheld purchases are scheduled build)
+WITHHOLD_RELEASE_Q = 0.5
+WITHHOLD_RELEASE_CAP = 600
 #: a type without a re-burst gap (the policy's fallback, ``opponent/policy.py``)
 DEFAULT_GAP_TICKS = 180
 #: the economy towers: their purchases are economy, never defence (``opponent/fit.py`` ``ECO``)
@@ -304,13 +306,19 @@ class ReactingProPlayer(ProReplayPlayer):
         self._dtype, self._type_ev = seat_type(rec, self.slot, gd=self.gd)
         self._det = RushDetector(self.gd, mode="rush", min_cost=DT.RUSH_MIN_COST, income_mult=DT.RUSH_INCOME_MULT,
                                  gap_ticks=DT.RUSH_GAP_TICKS)
-        if self.withhold:
+        if self.withhold and not self.model_none():
             self._apply_withhold(rec)
+
+    def model_none(self) -> bool:
+        """A seat whose type never reacts (family ``none``, ``no_reaction``): under ``withhold`` nothing is withheld
+        (his recorded purchases are his schedule) and the validity run leaves him out of the model's lines."""
+        return self._dtype is not None and tuple(self._dtype.family)[:1] == ("none",)
 
     def _apply_withhold(self, rec: dict) -> None:
         """Withhold his recorded defence purchases and defensive power uses inside a recorded rush window against
-        him; each fires by itself at its tick + :data:`WITHHOLD_RELEASE_Q` of the type's latency cell (round band and
-        threat class = ``family`` of the first window that covers it), unless the model brings it forward first."""
+        him; each fires by itself at its tick + min(:data:`WITHHOLD_RELEASE_Q` of the type's latency cell (round band
+        and threat class = ``family`` of the first window that covers it), :data:`WITHHOLD_RELEASE_CAP`), unless the
+        model brings it forward first. Not called for a :meth:`model_none` seat."""
         from bloonsim.opponent.types import band_of
         from bloonsim.trace.dataset_tables import rush_events
 
@@ -323,7 +331,8 @@ class ReactingProPlayer(ProReplayPlayer):
                 if (self._is_def(it) or self._def_power(it.action)) else None
             if w is not None:
                 self._withheld.append(it)
-                self._wh_at[int(it.idx)] = int(it.tick) + self._dtype.latency_q(w[2], w[3], WITHHOLD_RELEASE_Q)
+                self._wh_at[int(it.idx)] = int(it.tick) + min(self._dtype.latency_q(w[2], w[3], WITHHOLD_RELEASE_Q),
+                                                              WITHHOLD_RELEASE_CAP)
             else:
                 keep.append(it)
         self._todo = keep
@@ -921,6 +930,7 @@ class ReactingProPlayer(ProReplayPlayer):
         t = self._dtype
         return {"type": t.name if t is not None else None, "type_source": self._type_ev.get("source"),
                 "type_evidence": dict(self._type_ev), "strongest": self.strongest, "withhold": self.withhold,
+                "model": "none" if self.model_none() else "reacting",
                 "withheld": self.r_withheld, "withheld_left": len(self._withheld),
                 "withheld_released": self.r_withheld_released, "parked": self.r_parked,
                 "parked_left": len(self._parked), "redraws": self.r_redraws,
