@@ -209,6 +209,24 @@ death, so the early game is made perfect first and nothing later is tuned until 
    move; when round k is perfect, go to k+1. The long league (§3) runs only as the last gate when a block of
    rounds is perfect (after 5, 10, 15, 20).
 5. The scanner of §5.0 and the positions-from-deaths set serve this ladder: the scanner is run on rounds 1..k only.
+6. **Each round has three parts, all run before the next round is started** (the owner, 2026-11-13):
+   - (a) **Position:** defence, eco, farms, cash and lives beside the pro opponent and the pro in the seat (2-3
+     above).
+   - (b) **Defence drills:** from the bot's end-of-round-k positions, every rush that could come is simulated: each
+     rush a pro sent at that round anywhere in the records, moved onto this position, and every send the
+     opponent's cash and income at that point can pay for. For each, a search with no time limit finds the
+     cheapest defence that holds (or shows none does, which is a position defect of part (a)); the real-time bot's
+     answer is scored against it.
+   - (c) **Attack drills:** from the same positions, a search over the bot's own sends (with boosts and powers)
+     finds whether the opponent, playing his recorded defence and his recorded answers, can be killed, and the
+     cheapest send that does it; the real-time bot's attack decision is scored against it (a kill missed, or a send
+     that did not kill, is a defect).
+   Tons of forks per round are intended: this is offline, on all cores, per fixture.
+7. **What is learned is baked into the decision core.** The result of a round's drills is not a log: it becomes
+   the core's tables for that round (which answer for which rush from which kind of position, which send kills
+   which defence, how much defence the position needs before eco is safe), and the values of the named parameters
+   for that round. The real-time bot then looks the behaviour up and uses its forks to confirm, not to discover.
+   Drills train and score the bot; the verdict games of §3 stay pro seats only.
 
 ### 5.0 Scan first, league last (2026-11-13, the owner's instruction: the many-games loop does not scale)
 
