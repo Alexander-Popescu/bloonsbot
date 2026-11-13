@@ -144,31 +144,40 @@ def power_weapon(gd: "GameData", pd: "PowerDef") -> "WeaponSpec | None":
     return gd.weapons.get((folder, file))
 
 
+def track_power_mask_ok(gd: "GameData", map_name: str, map_side: str, power: str, x: float, y: float, *,
+                        unknowns: Any = None) -> bool:
+    """The placement test of :func:`_track_power_placement_ok` without the overlap test, by power name
+    (``engine.placement.track_power_mask_ok``; ``unknowns`` None = the default ``UnknownsConfig``)."""
+    from bloonsim.engine.placement import track_power_mask_ok as ok_at
+
+    pd = gd.powers.get(power)
+    if pd is None:
+        return False
+    if unknowns is None:
+        from bloonsim.unknowns import UnknownsConfig
+
+        unknowns = UnknownsConfig()
+    return ok_at(gd, map_name, map_side, pd.tower_type or pd.type_name, x, y,
+                 use_radius=unknowns.track_power_uses_placement_radius, route_eps=unknowns.track_power_route_eps)
+
+
 def _track_power_placement_ok(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, pd: "PowerDef",
                               x: float, y: float) -> bool:
-    """On-path mask rule for ``PlacementMode: Tower`` powers (research/maps/placement.md §3): ``HitTest(PATH)`` over
-    the PlacementRadius circle (``UnknownsConfig.track_power_uses_placement_radius``) or the single pixel."""
-    from bloonsim.constants import MASK_PATH, SIDE_HEIGHT, SIDE_WIDTH
-    from bloonsim.data.mask import Footprint, mask_allows
+    """Placement rule for ``PlacementMode: Tower`` powers (research/maps/placement.md §3): ``HitTest(PATH)`` over
+    the PlacementRadius circle (``UnknownsConfig.track_power_uses_placement_radius``) or the single pixel, or a point
+    on the side's path polyline (``UnknownsConfig.track_power_route_eps``; ``engine.placement.track_power_mask_ok``),
+    then the overlap test (``UnknownsConfig.track_power_checks_overlap``)."""
+    from bloonsim.engine.placement import overlap_check, track_power_mask_ok as ok_at
 
     side = ms.sides[player]
-    mask = gd.map(side.map_name).sides[side.map_side].mask
     td = gd.towers.get(pd.tower_type or pd.type_name)
     if td is None:
         return False
-    if ctx.unknowns.track_power_uses_placement_radius:
-        fp = Footprint(in_water=td.can_be_placed_in_water, on_land=td.can_be_placed_on_land,
-                       on_path=td.can_be_placed_on_path, anywhere=td.can_be_placed_anywhere,
-                       can_be_overlapped=td.can_be_overlapped, use_radius=True,
-                       radius=float(td.placement_radius), w=float(td.placement_w), h=float(td.placement_h))
-        ok = mask_allows(mask, fp, x, y)
-    else:
-        ix, iy = int(x), int(y)
-        ok = 0 <= ix < SIDE_WIDTH and 0 <= iy < SIDE_HEIGHT and bool(mask.at(ix, iy) & MASK_PATH)
+    ok = ok_at(gd, side.map_name, side.map_side, td.type_name, x, y,
+               use_radius=ctx.unknowns.track_power_uses_placement_radius,
+               route_eps=ctx.unknowns.track_power_route_eps)
     if ok and ctx.unknowns.track_power_checks_overlap:
-        from bloonsim.engine.placement import can_place
-
-        ok = can_place(side, gd, side.map_name, td.type_name, x, y).ok
+        ok = overlap_check(side, gd, td.type_name, x, y).ok
     return ok
 
 

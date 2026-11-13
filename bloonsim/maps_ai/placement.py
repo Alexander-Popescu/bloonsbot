@@ -107,7 +107,14 @@ class FieldGeometry:
 
         def on_path(x: float, y: float) -> bool:
             if track_power_tower and track_power_tower in fps:
-                return allows(track_power_tower, x, y)
+                # the simulator's track-power rule (match.powers._track_power_placement_ok without the overlap test)
+                from bloonsim.engine.placement import track_power_mask_ok
+                from bloonsim.unknowns import UnknownsConfig
+
+                u = UnknownsConfig()
+                return track_power_mask_ok(gd, map_name, side, track_power_tower, x, y,
+                                           use_radius=u.track_power_uses_placement_radius,
+                                           route_eps=u.track_power_route_eps)
             xi, yi = int(x), int(y)
             return 0 <= xi < mask.width and 0 <= yi < mask.height and bool(mask.at(xi, yi) & MASK_PATH)
 

@@ -188,11 +188,12 @@ bool life_from(PyObject* d, TowerSpec* ts) {
     return true;
 }
 
-// add_mask(map_name, side_name, width, height, px bytes)
+// add_mask(map_name, side_name, width, height, px bytes[, route segment float64 bytes, route eps (< 0: off)])
 bool data_add_mask(Data* D, PyObject* args) {
-    PyObject *mname, *sname, *buf;
+    PyObject *mname, *sname, *buf, *segs = nullptr;
     long long w, h;
-    if (!PyArg_ParseTuple(args, "UULLO", &mname, &sname, &w, &h, &buf)) return false;
+    double eps = -1.0;
+    if (!PyArg_ParseTuple(args, "UULLO|Od", &mname, &sname, &w, &h, &buf, &segs, &eps)) return false;
     MaskData m;
     m.map_name = intern(mname);
     m.side_name = intern(sname);
@@ -207,6 +208,18 @@ bool data_add_mask(Data* D, PyObject* args) {
     }
     PyBuffer_Release(&b);
     if (!ok) { PyErr_SetString(PyExc_ValueError, "mask size"); return false; }
+    if (segs && segs != Py_None) {  // float64 (ax, ay, bx, by) per segment
+        Py_buffer sb;
+        if (PyObject_GetBuffer(segs, &sb, PyBUF_C_CONTIGUOUS) < 0) return false;
+        bool sok = sb.len % (Py_ssize_t)(4 * sizeof(double)) == 0;
+        if (sok) {
+            m.route_segs.resize((size_t)sb.len / sizeof(double));
+            if (sb.len) std::memcpy(m.route_segs.data(), sb.buf, (size_t)sb.len);
+        }
+        PyBuffer_Release(&sb);
+        if (!sok) { PyErr_SetString(PyExc_ValueError, "route segments"); return false; }
+    }
+    m.route_eps = eps;
     for (auto& e : D->act.masks)
         if (e.map_name == m.map_name && e.side_name == m.side_name) { e = std::move(m); return true; }
     D->act.masks.push_back(std::move(m));
@@ -522,6 +535,27 @@ static bool footprints_overlap(const TowerDefA& fn, double xn, double yn, const 
     return a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top;
 }
 
+// engine.placement.near_route (the same float64 operations in the same order; route_eps < 0: false)
+static bool near_route(const MaskData& m, double x, double y) {
+    if (m.route_eps < 0.0) return false;
+    double e2 = m.route_eps * m.route_eps;
+    for (size_t i = 0; i + 3 < m.route_segs.size(); i += 4) {
+        double ax = m.route_segs[i], ay = m.route_segs[i + 1], bx = m.route_segs[i + 2], by = m.route_segs[i + 3];
+        double dx = bx - ax;
+        double dy = by - ay;
+        double ll = dx * dx + dy * dy;
+        double t = ll > 0.0 ? ((x - ax) * dx + (y - ay) * dy) / ll : 0.0;
+        if (t < 0.0) t = 0.0;
+        else if (t > 1.0) t = 1.0;
+        double ex = x - (ax + t * dx);
+        double ey = y - (ay + t * dy);
+        if (ex * ex + ey * ey <= e2) return true;
+    }
+    return false;
+}
+
+static int overlap_block(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block);
+
 // engine.placement.can_place -> reason (-1 = ok) and the blocking tower
 static int can_place(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block) {
     *has_block = false;
@@ -531,6 +565,12 @@ static int can_place(Ctx& c, Side& side, const TowerDefA& fp, double x, double y
         if (bounds_tested && out_of_bounds(fp, x, y)) return KA::bounds;
         return KA::mask;
     }
+    return overlap_block(c, side, fp, x, y, has_block, block);
+}
+
+// engine.placement.overlap_check -> reason (-1 = ok) and the blocking tower
+static int overlap_block(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block) {
+    *has_block = false;
     float fox, foy;
     field_origin(side, &fox, &foy);
     for (auto& t : side.towers) {

@@ -28,6 +28,9 @@ struct MaskData {
     int map_name = -1, side_name = -1;
     i64 width = 0, height = 0;
     std::vector<u8> px;
+    // engine.placement.route_segments (ax, ay, bx, by per segment) and UnknownsConfig.track_power_route_eps (< 0: off)
+    std::vector<double> route_segs;
+    double route_eps = -1.0;
     int at(i64 x, i64 y) const { return px[(size_t)(y * width + x)]; }
 };
 
@@ -78,5 +81,5 @@ struct TowerSpec;
 struct PendingAction;
 bool actions_data_from_pack(PyObject* pack, Data* D);      // build_pack()["actions"]
 bool life_from(PyObject* spec_pack, TowerSpec* ts);         // compile_spec()["life"]
-bool data_add_mask(Data* D, PyObject* args);                // Data.add_mask(map, side, w, h, bytes)
+bool data_add_mask(Data* D, PyObject* args);                // Data.add_mask(map, side, w, h, bytes[, segs, eps])
 bool pending_extra_from(PyObject* extra, PendingAction* a);  // bridge.pending_pack()[9] (tower action arguments)
