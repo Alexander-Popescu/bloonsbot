@@ -5,6 +5,8 @@ his recorded match and plays two rounds; the other seat keeps playing its record
     tools/league.py takeover list [--limit N]
     tools/league.py takeover run (--pid PID ... | --sample K) [--version ID|worktree] [--bot tables] [--tier fast]
                                  [--procs P] [--out FILE] [--rerun] [--cap SECONDS]
+    tools/league.py takeover one --pid PID [--version ID|worktree] [--bot tables] [--tier fast] [--out FILE] [--no-b]
+                                 [--decision-log FILE.jsonl[.gz]] [--allow-hash-seed] [--params JSON]
     tools/league.py takeover stage --champion ID --challenger ID [--n 60] [--no-play] [--procs 3]
     tools/league.py takeover rejudge --version ID [--tier fast]
 
@@ -923,15 +925,18 @@ def _bot_class(r: Any, slot: int, a: Any) -> tuple[str, str | None]:
     return move_class(name, tt), tt
 
 
-def play_once(pos: Mapping[str, Any], version: Mapping[str, Any], tier: str, handover: int | None = None
-              ) -> dict[str, Any]:
+def play_once(pos: Mapping[str, Any], version: Mapping[str, Any], tier: str, handover: int | None = None,
+              decision_log: str | Path | None = None) -> dict[str, Any]:
     """One run of a position: the bot in the seat from ``S`` (``handover`` None, run A) or the seat's recorded
     inputs until ``handover`` and the bot after it (run B); the other seat as recorded. Returns the bot seat at ``E``
-    (:func:`state_summary`), its first move, digest and counters. Raises on failure."""
+    (:func:`state_summary`), its first move, digest and counters. Raises on failure. ``decision_log``: a ``.jsonl`` /
+    ``.jsonl.gz`` path the bot's decision records are written to (``row.ForecastSink``, as ``league.py game`` keeps
+    them); None (the stage): no sink."""
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.fast import Rollout
     from bloonsim.league.bots import close_bot, make_bot
     from bloonsim.league.game import BOT_PERIOD_TICKS, REACTION_DELAY_TICKS
+    from bloonsim.league.row import ForecastSink
     from bloonsim.match.match import match_info
     from bloonsim.match.runner import PlayerSlot, start_players
 
@@ -944,13 +949,15 @@ def play_once(pos: Mapping[str, Any], version: Mapping[str, Any], tier: str, han
 
     actions, _ref = load_inputs(Path(str(pos["inputs_dir"])), str(pos["match_id"]))
     pro = TakeoverProPlayer(actions, slot=other, gd=gd, match_id=str(pos["match_id"]), side=None, start_tick=S)
+    sink: Any = None
     if version is None:  # the seat's own inputs to E (the position's self check): no bot
         if handover is None or int(handover) < E:
             raise ValueError("play_once without a version needs handover >= E")
         bot: Any = None
     else:
+        sink = ForecastSink(decision_log) if decision_log is not None else None
         bot = make_bot(str(version.get("bot") or "tables"), gd, tuple(fs.config.loadouts[slot].towers), tier,
-                       _seed(str(pos["pid"])), version.get("params") or {}, None)
+                       _seed(str(pos["pid"])), version.get("params") or {}, sink)
         bot.log_match_id = f"takeover:{pos['pid']}"
     seat_pro = None
     if handover is not None:
@@ -1017,6 +1024,8 @@ def play_once(pos: Mapping[str, Any], version: Mapping[str, Any], tier: str, han
     finally:
         if bot is not None:
             close_bot(bot)
+        if sink is not None:
+            sink.close()
 
 
 def compare_pro(bot: Mapping[str, Any], pro: Mapping[str, Any], gd: Any, E: int) -> dict[str, Any]:
@@ -1074,13 +1083,25 @@ def result_row(pos: Mapping[str, Any], version: Mapping[str, Any], tier: str, **
     return row
 
 
-def run_position(pos: dict, version: dict, tier: str, run_b: bool = True) -> dict:
+def _log_b(path: str | Path) -> Path:
+    """Run B's decision log next to run A's: ``x.jsonl(.gz)`` -> ``x.b.jsonl(.gz)``."""
+    p = Path(path)
+    name = p.name
+    for ext in (".jsonl.gz", ".jsonl"):
+        if name.endswith(ext):
+            return p.with_name(name[: -len(ext)] + ".b" + ext)
+    return p.with_name(name + ".b")
+
+
+def run_position(pos: dict, version: dict, tier: str, run_b: bool = True,
+                 decision_log: str | Path | None = None) -> dict:
     """Run one position for ``version`` at ``tier`` (run A; with ``run_b``, run B where the first moves differ) and
     return its result row (module docstring); never raises (a failure is a crash row: ``ok`` False, the bot dead).
-    ``wall_a_s`` is run A's wall time alone."""
+    ``wall_a_s`` is run A's wall time alone. ``decision_log``: run A's decision log (run B's: :func:`_log_b`); None
+    (the stage): none."""
     t0 = time.perf_counter()
     try:
-        a = play_once(pos, version, tier)
+        a = play_once(pos, version, tier, decision_log=decision_log)
         wall_a = round(time.perf_counter() - t0, 1)
         if a["start_diff"]:
             raise RuntimeError(f"StartMismatch: the seat at S differs from its record row: {a['start_diff']}")
@@ -1102,7 +1123,8 @@ def run_position(pos: dict, version: dict, tier: str, run_b: bool = True) -> dic
         if not agree and run_b:
             hand = pf.get("tick")
             hand = int(hand) if hand is not None and int(hand) < E else E
-            rb = play_once(pos, version, tier, handover=hand)
+            rb = play_once(pos, version, tier, handover=hand,
+                           decision_log=_log_b(decision_log) if decision_log is not None else None)
             play, clearly = compare_runs(bot, rb["bot"], gd, E)
             b = {"bot_end": rb["bot"], "handover": rb["handover"], "first": rb["first"], "digest": rb["digest"],
                  "seat_pro": rb.get("seat_pro"), "forks": rb.get("forks")}
@@ -1382,24 +1404,48 @@ def main(argv: Sequence[str] | None = None) -> int:
             ap.add_argument("--cap", type=float, default=POSITION_CAP_S,
                             help="seconds per position before the parent stops it (a timeout row)")
         else:
-            ap.add_argument("--allow-hash-seed", action="store_true")
+            ap.add_argument("--allow-hash-seed", action="store_true",
+                            help="play although string hashes are not fixed (under python3 -I); for reading only: "
+                                 "needs --out outside positions/results/")
             ap.add_argument("--no-b", action="store_true", help="run A only (the stage)")
+            ap.add_argument("--decision-log", default=None,
+                            help="write the bot's decision records (.jsonl or .jsonl.gz) here; run B's to <name>.b.jsonl")
+            ap.add_argument("--params", default=None,
+                            help="with --version worktree: the version params as JSON ({\"core\": {...}}); for reading "
+                                 "only: needs --out outside positions/results/")
         a = ap.parse_args(args)
         if cmd == "one":
-            from bloonsim.league.game import hash_seed_problem
+            from bloonsim.league.game import hash_seed_problem, worktree_version
             from bloonsim.league.row import append_row
 
             version: dict[str, Any] = {"id": a.version, "bot": a.bot}
             pos: dict[str, Any] = {"pid": (a.pid or ["?"])[0]}
+            hs = hash_seed_problem()
+            reading_only = (hs is not None and a.allow_hash_seed) or a.params is not None
+            if reading_only:
+                res_dir = (positions_dir() / RESULTS).resolve()
+                outp = Path(a.out).resolve() if a.out else None
+                if outp is None or outp == res_dir or res_dir in outp.parents:
+                    print("takeover one: a reading-only run (--allow-hash-seed with unfixed hashes, or --params) "
+                          f"needs --out outside {res_dir}", file=sys.stderr)
+                    return 1
             try:
-                hs = hash_seed_problem()
                 if hs is not None and not a.allow_hash_seed:
                     raise RuntimeError(hs)
-                version = _resolve(a.version, a.bot)
+                if a.params is not None:
+                    if a.version != "worktree":
+                        raise ValueError("--params only with --version worktree")
+                    version = worktree_version(a.bot or "tables", json.loads(a.params))
+                else:
+                    version = _resolve(a.version, a.bot)
                 pos = by_pid()[pos["pid"]]
-                row = run_position(pos, version, a.tier, run_b=not a.no_b)
+                if a.decision_log:
+                    Path(a.decision_log).parent.mkdir(parents=True, exist_ok=True)
+                row = run_position(pos, version, a.tier, run_b=not a.no_b, decision_log=a.decision_log)
             except Exception as e:  # noqa: BLE001 - a crash row
                 row = result_row(pos, version, a.tier, bot_end={"alive": False}, crash=_crash_text(e))
+            if reading_only:
+                row["reading_only"] = True
             out = Path(a.out) if a.out else results_path(str(version.get("id")), a.tier)
             append_row(out, row)
             print(line_of(row))

@@ -85,6 +85,19 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   carries ``tick_recv`` (replay records v7: a send or a cross-field power, its relay time on the receiver's clock) is
   due at ``tick_recv + send_rtt`` instead (``trace.inputs.due_tick``); inputs without it keep the rule above. The
   sender also pays at that tick.
+* (l) [retime] (option ``retime``, default off; the league passes ``league.paths.PRO_PHASE_RETIME``) the recorded
+  inputs on the simulator's round clock. At ``reset`` each input gets its record round r (the last round whose recorded
+  start, ``record_round_starts``, is at or before its due tick of (k)) and its offset into r; in play it is due at the
+  tick the simulator's round r was first observed plus that offset, and not before round r starts here (inputs before
+  round 1's recorded start keep their ticks). Order is kept: an input is handed over at max(its due tick, the previous
+  input's). Inputs of round r still pending when round r + 1 starts keep their tick (late, as in the record's own long
+  rounds). Rules (b)-(k) count from the re-timed tick; the inferred withdrawals and the re-path bursts are re-timed
+  the same way. Off wherever the record's round starts are imposed.
+* (m) [opp-ref] a power aimed at the opponent's k-th placement (replay records v8: Knock Out,
+  ``trace.inputs.opp_ordinal_ref``) resolves against the opponent seat's accepted placements: the replayed seats of
+  one match share them (:meth:`bind_match`). It waits while his tower is not placed yet; with no such seat (a bot
+  opponent) or his tower refused, dropped or sold it is dropped (``dropped_by["power_no_target"]``); no tower is
+  guessed.
 
 Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
 inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
@@ -95,11 +108,14 @@ still waiting when the match ended), ``phase_locked`` / ``phase_fallback`` ((i):
 plane's phase / at the window end or the recorded tick), ``withdrawals_inferred`` / ``withdrawals_done`` /
 ``withdrawals_short`` / ``withdrawals_not_bank`` ((j), (f); only when the slot has inferred withdrawals),
 ``send_lag`` / ``send_rtt`` / ``sends_lagged`` ((k); only when ``send_lag`` or ``send_rtt`` is on; ``sends_lagged``
-counts the inputs played off their recorded tick; ``sends_recv`` the inputs played at ``tick_recv + send_rtt``).
+counts the inputs played off their recorded tick; ``sends_recv`` the inputs played at ``tick_recv + send_rtt``),
+``retimed`` / ``retime_shift_p50`` / ``retime_shift_max`` ((l); only with ``retime``: the inputs whose due tick moved,
+the median and the largest (by size) shift in ticks, signed, over the re-timed inputs handed over).
 """
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import math
 from collections import Counter
@@ -109,7 +125,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 
 from bloonsim.constants import TICK_RATE_HZ
 from bloonsim.match import actions as A
-from bloonsim.trace.inputs import SUBTOWER_REF_BASE, ref_subtower
+from bloonsim.trace.inputs import OPP_REF_BASE, ref_opp_ordinal, ref_subtower
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -140,6 +156,11 @@ ACE_PHASE_WINDOW_TICKS = 120
 ACE_LOCK_PX = 12.0
 #: ... flying within 45 degrees of the reference direction
 ACE_LOCK_COS = math.cos(math.radians(45.0))
+
+
+#: (m) [opp-ref] the live match the replayed seats were last bound to and its seats by slot (one match at a time: the
+#: seats of a match bind one after the other before it starts)
+_BOUND: dict[str, Any] = {}
 
 
 #: the input kind of an action type in the ``refused_by`` keys (other types: the type name, lower case)
@@ -183,7 +204,7 @@ def _is_bank(tv: Any) -> bool:
 def _ref_of(a: Any) -> int | None:
     """The placement ordinal k of an input's ``tower_id`` ordinal ref ``-(k+1)``, else None."""
     tid = getattr(a, "tower_id", None)
-    if isinstance(tid, int) and not isinstance(tid, bool) and SUBTOWER_REF_BASE < tid < 0:
+    if isinstance(tid, int) and not isinstance(tid, bool) and OPP_REF_BASE < tid < 0:
         return -tid - 1
     return None
 
@@ -205,6 +226,10 @@ class _Item:
     ordinal: int | None = None  # PlaceTower: the slot's placement ordinal k
     waited: bool = False
     first_submit: int | None = None
+    #: (l) [retime] the record round of its due tick (None: not re-timed, ``tick`` is final) and its offset into that
+    #: round; while ``rnd`` is set, ``tick`` is the recorded due tick (record clock)
+    rnd: int | None = None
+    roff: int = 0
 
 
 @dataclass(slots=True)
@@ -251,7 +276,7 @@ class ProReplayPlayer:
                  max_defer_ticks: int = MAX_DEFER_TICKS, queue_retry_ticks: int = QUEUE_RETRY_TICKS,
                  collect: bool = True, player_name: str | None = None, rank: int | None = None,
                  side: str | None = None, ace_phase: bool = True, withdrawals: bool = True,
-                 send_lag: int = 0, send_rtt: int | None = None) -> None:
+                 send_lag: int = 0, send_rtt: int | None = None, retime: bool = False) -> None:
         if actions is None and (dataset is None or match_id is None):
             raise ValueError("ProReplayPlayer needs the inputs, or a dataset and a match id")
         self._source = None if actions is None else list(actions)
@@ -268,6 +293,12 @@ class ProReplayPlayer:
         self.send_lag = max(0, int(send_lag))
         #: (k) [recv-tick] inputs with ``tick_recv`` are played at ``tick_recv`` + this; None: ignore ``tick_recv``
         self.send_rtt = None if send_rtt is None else int(send_rtt)
+        #: (l) [retime] recorded inputs on the simulator's round clock (needs the record: ``dataset`` + ``match_id``)
+        self.retime = bool(retime)
+        #: (l) the record's round starts (round -> engine tick), loaded at the first ``reset``
+        self._rec_starts: dict[int, int] | None = None
+        #: (m) [opp-ref] the match's replayed seats by slot (shared by the seats of one match, :meth:`bind_match`)
+        self._peers: dict[int, Any] | None = None
         #: (j) [withdrawals] the inferred withdrawals of the slot: (timed input, inferred amount)
         self._wd: list[tuple["TimedAction", float]] | None = None
         self.player_name = player_name
@@ -287,7 +318,20 @@ class ProReplayPlayer:
                    collect=bool(p.get("collect", True)), player_name=p.get("name"), rank=p.get("rank"),
                    side=p.get("side"), ace_phase=bool(int(p.get("ace_phase", 1))),
                    withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)),
-                   send_rtt=None if p.get("send_rtt") is None else int(p["send_rtt"]))
+                   send_rtt=None if p.get("send_rtt") is None else int(p["send_rtt"]),
+                   retime=bool(int(p.get("retime", 0))))
+
+    def bind_match(self, rollout: Any, slot: int) -> None:
+        """(m) [opp-ref] Join the match's table of replayed seats (one per live match: the seats bound to the same
+        rollout share it), so a power aimed at the opponent's k-th placement resolves against his accepted
+        placements. A seat bound alone (the opponent is a bot) has no table to read: such a power is dropped."""
+        reg = _BOUND
+        if reg.get("r") is not rollout:
+            reg.clear()
+            reg["r"] = rollout  # held so its id is not reused while the registry names it
+            reg["peers"] = {}
+        self._peers = reg["peers"]
+        self._peers[int(slot)] = self
 
     # ------------------------------------------------------------------------------------------------ setup
     def _init_state(self) -> None:
@@ -325,6 +369,15 @@ class ProReplayPlayer:
         #: (k) [recv-tick] recorded inputs played at ``tick_recv + send_rtt`` (they carry ``tick_recv``, send_rtt on)
         self.n_recv = 0
         self._wd_amount: dict[int, float] = {}  # input index -> inferred amount
+        #: (l) [retime] the simulator's round starts as observed (round -> first tick seen in it), the highest round
+        #: seen, the latest known (sim - record) round start difference (projection of rounds not started yet), the
+        #: due tick of the last input handed over (order), the shifts of the re-timed inputs handed over
+        self._rstart: dict[int, int] = {}
+        self._rmax = 0
+        self._shift_last = 0
+        self._last_due = -_NEVER
+        self._shifts: list[int] = []
+        self.n_retimed = 0
         self.dropped_by: Counter[str] = Counter()
         #: final engine refusals keyed ``<reason>:<input kind>`` (:func:`input_kind`); ``stats`` sums them per reason
         self.refused_by: Counter[str] = Counter()
@@ -345,6 +398,10 @@ class ProReplayPlayer:
                 from bloonsim.trace.withdrawals import timed_actions
 
                 self._wd = timed_actions(self.dataset, str(self.match_id), self.slot)
+        if self._rec_starts is None:
+            self._rec_starts = {}
+            if self.retime and self.dataset is not None and self.match_id is not None:
+                self._rec_starts = record_round_starts(load_records(str(self.dataset))[str(self.match_id)])
         return self._source
 
     def reset(self, info: "MatchInfo") -> None:
@@ -354,9 +411,13 @@ class ProReplayPlayer:
         self.player = int(info.player)
         self._towers = frozenset(info.my_towers)
         self._powers = frozenset(info.my_powers)
+        if self._peers is not None:
+            self._peers[self.player] = self
         todo: list[_Item] = []
         k = 0
         src = [a for a in self._load() if int(a.player) == self.slot]
+        rs = sorted((self._rec_starts or {}).items(), key=lambda x: x[1]) if self.retime else []
+        rs_ticks = [x[1] for x in rs]
         amount = {id(ta): x for ta, x in self._wd or ()}
         src += [ta for ta, _x in self._wd or ()]
         from bloonsim.trace.inputs import due_tick
@@ -384,12 +445,69 @@ class ProReplayPlayer:
             if isinstance(a, A.PlaceTower):
                 it.ordinal = k
                 k += 1
+            if rs_ticks:  # (l) [retime] its record round and offset (before round 1's start: not re-timed)
+                j = bisect.bisect_right(rs_ticks, it.tick) - 1
+                if j >= 0:
+                    it.rnd, it.roff = int(rs[j][0]), int(it.tick) - int(rs_ticks[j])
             todo.append(it)
         self._n_actions = len(todo)
         if self.ace_phase:
             held = self._group_bursts(todo)
             todo = [it for it in todo if it.idx not in held]
         self._todo = todo
+
+    # ------------------------------------------------------------------------------------------------ retime
+    def _observe_round(self, obs: "Observation") -> None:
+        """(l) [retime] The tick the simulator's round r started: the first observation showing round r (rounds
+        skipped between two observations get that tick too). Called at the top of every ``act`` (idempotent)."""
+        if not self.retime:
+            return
+        rn = int(obs.round or 0)
+        t = int(obs.tick)
+        while self._rmax < rn:
+            self._rmax += 1
+            self._rstart[self._rmax] = t
+            rec = (self._rec_starts or {}).get(self._rmax)
+            if rec is not None:
+                self._shift_last = t - int(rec)
+
+    def _proj(self, tick: int, rnd: int | None, roff: int) -> int:
+        """(l) The re-timed due tick of a recorded input (record due tick ``tick``, record round ``rnd``, offset
+        ``roff``): the simulator's start of ``rnd`` + ``roff``; a round not started yet: projected with the latest known
+        (sim - record) round start difference. ``rnd`` None: ``tick``."""
+        if rnd is None:
+            return int(tick)
+        s = self._rstart.get(rnd)
+        return int(s) + int(roff) if s is not None else int(tick) + self._shift_last
+
+    def _rt(self, it: _Item) -> int:
+        """(l) The item's due tick on the simulator's clock (projected while its round has not started)."""
+        return self._proj(it.tick, it.rnd, it.roff)
+
+    def _due_of(self, it: _Item) -> int | None:
+        """(l) The item's due tick on the simulator's clock; None while its record round has not started here."""
+        if it.rnd is None:
+            return int(it.tick)
+        s = self._rstart.get(it.rnd)
+        return None if s is None else int(s) + int(it.roff)
+
+    def _ready(self, it: _Item, t: int) -> bool:
+        d = self._due_of(it)
+        return d is not None and d <= t
+
+    def _take_due(self, it: _Item) -> None:
+        """(l) An input leaving the recorded queue because it is due: its tick becomes its re-timed due tick, never
+        before the previous input handed over (order)."""
+        if not self.retime:
+            return
+        if it.rnd is not None:
+            d = max(self._rt(it), self._last_due)
+            sh = d - int(it.tick)
+            self._shifts.append(sh)
+            if sh:
+                self.n_retimed += 1
+            it.tick, it.rnd = d, None
+        self._last_due = max(self._last_due, int(it.tick))
 
     def _group_bursts(self, todo: list[_Item]) -> set[int]:
         """(i) the re-path bursts and series of each tower; returns the input indices of the bursts after each series'
@@ -440,10 +558,10 @@ class ProReplayPlayer:
         return rel if math.hypot(*rel) <= 400.0 else None
 
     def _release(self, b: _Burst, t: int, at: tuple[float, float] | None, locked: bool) -> None:
-        shift = t - b.tick
+        shift = t - self._rt(b.items[0])  # (l) from its re-timed tick (the recorded one without re-timing)
         b.fired, b.locked, b.at = t, locked, at
         for it in b.items:
-            it.tick += shift
+            it.tick, it.rnd = self._rt(it) + shift, None
         self._sched.extend(b.items)
         self._sched.sort(key=lambda x: (x.tick, x.idx))
         if locked:
@@ -477,20 +595,23 @@ class ProReplayPlayer:
                 b.series.ref_dir = (p[1][0] / sp, p[1][1] / sp)
 
         for b in self._bursts:
-            if b.prev is None:  # a series head: its presses keep their recorded ticks
-                if b.series.ref_pos is None and t >= b.tick and b.at is None:
+            # (l) [retime] a burst's tick is its first press's re-timed due tick (None: its round has not started)
+            bt = self._due_of(b.items[0])
+            if b.prev is None:  # a series head: its presses keep their recorded (re-timed) ticks
+                if b.series.ref_pos is None and bt is not None and t >= bt and b.at is None:
                     take_ref(b)
                     b.at = planes[b.k][0] if b.k in planes else (math.nan, math.nan)
                 continue
-            if b.fired is not None or b.prev.fired is None:
+            if b.fired is not None or b.prev.fired is None or bt is None:
                 continue
-            earliest = max(b.tick - ACE_PHASE_WINDOW_TICKS, b.prev.fired + (b.tick - b.prev.tick) // 2)
+            pf = self._rt(b.prev.items[0]) if b.prev.prev is None else b.prev.fired  # a head fires at its tick
+            earliest = max(bt - ACE_PHASE_WINDOW_TICKS, pf + (b.tick - b.prev.tick) // 2)
             if t < earliest:
                 continue
             ser = b.series
             p = planes.get(b.k)
             if ser.ref_pos is None or ser.ref_dir is None or p is None or p[1] is None:
-                if t >= b.tick:
+                if t >= bt:
                     if ser.ref_pos is None:
                         take_ref(b)  # no reference yet: this burst, at its recorded tick, is the reference
                     self._release(b, t, p[0] if p is not None else None, False)
@@ -502,7 +623,7 @@ class ProReplayPlayer:
             if (sp > 1e-6 and math.hypot(dx, dy) <= ACE_LOCK_PX and (vx * ux + vy * uy) / sp >= ACE_LOCK_COS
                     and -1.5 * sp <= (dx * vx + dy * vy) / sp <= 0.5 * sp):
                 self._release(b, t, (rx, ry), True)
-            elif t >= b.tick + ACE_PHASE_WINDOW_TICKS:
+            elif t >= bt + ACE_PHASE_WINDOW_TICKS:
                 self._release(b, t, (rx, ry), False)
 
     # ------------------------------------------------------------------------------------------------ results
@@ -527,6 +648,8 @@ class ProReplayPlayer:
         return best
 
     def _reopen(self, it: _Item) -> None:
+        if it.rnd is not None:  # (l) a path that did not settle its tick: its re-timed (projected) due tick
+            it.tick, it.rnd = self._rt(it), None
         self._open.append(it)
         self._open.sort(key=lambda x: x.idx)
 
@@ -598,6 +721,15 @@ class ProReplayPlayer:
         changes: dict[str, Any] = {}
         for f in ("tower_id", "target_tower_id"):
             tid = getattr(a, f, None)
+            ko = ref_opp_ordinal(tid)
+            if ko is not None:  # (m) [opp-ref] the opponent's ko-th placement (Knock Out)
+                opp = (self._peers or {}).get(1 - self.player)
+                if opp is None or ko in opp._sold or opp._placed.get(ko, 0) is None:
+                    return None, "no_target"  # a bot opponent, or his tower was refused / dropped / sold
+                if ko not in opp._placed:
+                    return None, "wait"
+                changes[f] = int(opp._placed[ko])
+                continue
             raw = _sub_of(tid)
             if raw is not None:
                 if raw in self._sub_bind and self._sub_bind[raw] not in self._subs_alive:
@@ -673,14 +805,17 @@ class ProReplayPlayer:
     def act(self, obs: "Observation") -> Sequence[Any]:
         if obs.match_over:
             return ()
+        self._observe_round(obs)
         self._ingest(obs)
         t = int(obs.tick)
         if self._bursts:
             self._phase(obs, t)
             while self._sched and self._sched[0].tick <= t:
                 self._reopen(self._sched.pop(0))
-        while self._qi < len(self._todo) and self._todo[self._qi].tick <= t:
-            self._reopen(self._todo[self._qi])
+        while self._qi < len(self._todo) and self._ready(self._todo[self._qi], t):
+            it = self._todo[self._qi]
+            self._take_due(it)
+            self._reopen(it)
             self._qi += 1
         out: list[Any] = []
         self._subs_alive = frozenset(int(tv.id) for tv in obs.my_board.towers or () if tv.kind == "subtower")
@@ -702,8 +837,9 @@ class ProReplayPlayer:
                 self._drop(it, "power")
                 continue
             act, why = self._resolve(a)
-            if why in ("dead", "sold", "sub_gone"):
-                self._drop(it, {"dead": "ref", "sold": "sold", "sub_gone": "subtower"}[why])
+            if why in ("dead", "sold", "sub_gone", "no_target"):
+                self._drop(it, {"dead": "ref", "sold": "sold", "sub_gone": "subtower",
+                                "no_target": "power_no_target"}[why])
                 continue
             k = _ref_of(a)
             if isinstance(a, A.UpgradeTower) and k is not None and t - it.tick <= self.max_defer_ticks:
@@ -788,6 +924,12 @@ class ProReplayPlayer:
         if self.send_lag or self.send_rtt is not None:
             wd = {**wd, "send_lag": self.send_lag, "send_rtt": self.send_rtt, "sends_lagged": self.n_lagged,
                   "sends_recv": self.n_recv}
+        if self.retime:
+            sh = sorted(self._shifts)
+            wd = {**wd, "retime": True, "retimed": self.n_retimed,
+                  "retime_shift_p50": sh[len(sh) // 2] if sh else None,
+                  "retime_shift_max": max(sh, key=abs) if sh else None,
+                  "rounds_seen": self._rmax, "round_starts_known": len(self._rec_starts or {})}
         return {"actions": self._n_actions, "submitted": self.n_submitted, "accepted": self.n_accepted,
                 "deferred": self.n_deferred, "deferred_done": self.n_deferred_done,
                 "dropped": sum(self.dropped_by.values()), "dropped_by": dict(sorted(self.dropped_by.items())),
@@ -824,6 +966,14 @@ def record_slot(rec: dict[str, Any], slot: int) -> dict[str, Any]:
             # the record's rules and powers as ``trace.propos.record_config`` reads them
             "mode": str(rec.get("mode") or "Arena"), "ruleset": str(rec.get("ruleset") or "Default"),
             "powers": tuple(pl.get("powers_sim") or pl.get("powers") or ())}
+
+
+def record_round_starts(rec: dict[str, Any]) -> dict[int, int]:
+    """(l) [retime] ``round -> engine tick`` of a record's round starts (``rec["rounds"][i]["start"][0]`` minus
+    ``tick_offset``, as ``tools/probe_rounds.py`` reads them)."""
+    off = int(rec.get("tick_offset") or 0)
+    return {int(x["round"]): int(x["start"][0]) - off for x in rec.get("rounds") or ()
+            if (x.get("start") or [None])[0] is not None}
 
 
 def load_records(dataset: str | Path) -> dict[str, dict[str, Any]]:

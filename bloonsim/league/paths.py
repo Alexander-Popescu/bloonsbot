@@ -52,6 +52,14 @@ PRO_SEND_LAG_TICKS = 10
 #: the rounded median over the 116 pool records (2026-11-13, rounds 1-10, n 49 pairs, mean 6.1, sd 10.7, slope on
 #: cross - stamp -0.15; v7 records in ``wt/lives-dx/tmp_check/ds7``).
 PRO_SEND_RTT_TICKS: int | None = 7
+#: [retime] a replayed pro seat's recorded inputs are played on the simulator's round clock: an input of record round r
+#: (the last round whose recorded start is at or before its due tick) is due at the tick the simulator's round r started
+#: plus its offset into the record's round r, and not before that round starts; inputs before round 1 keep their ticks;
+#: order is kept (``ProReplayPlayer`` [retime], via ``game.make_opponent``). The simulator's fields clear sooner than
+#: the record's, so its rounds start 100-530 ticks earlier and the recorded ticks fall behind. Off where the record's
+#: round starts are imposed (``trace.propos.replay_record``, ``tools/probe_deaths.py --impose``,
+#: ``tools/probe_rounds.py``). False = the recorded (due) ticks. ``tools/validity_base.py --retime on|off`` overrides it.
+PRO_PHASE_RETIME = True
 #: records where either seat's loadout (the lottery tower included) holds one of these towers are left out of the pool
 #: (``pool.build_pool``) and of the validity run (``validity.pool_records``); the takeover positions of such a seat are
 #: unusable (``takeover.unusable_reason``). Their recorded pointer aims replayed open loop pop far less than the real
@@ -67,8 +75,9 @@ POOL_EXCLUDE_LOTTERY = False
 #: the record (``matches.jsonl``) and ``inputs/<id>.json``, else from the pool's dataset (counted in
 #: :data:`RECORDS_FALLBACK`). ``real_matches_v7``: the extractor-version-7 re-extraction of the same replay files
 #: (inputs carry ``tick_recv``, :data:`PRO_SEND_RTT_TICKS`). None = the pool's dataset for every record.
-#: ``tools/validity_base.py --dataset DIR`` overrides it.
-PRO_RECORDS_DATASET: str | None = "real_matches_v7"
+#: ``tools/validity_base.py --dataset DIR`` overrides it. ``real_matches_v8`` (2026-11-13, retime): extractor
+#: version 8, the Knock Out's victim tower named by his placement ordinal ([opp-ref]); otherwise as v7.
+PRO_RECORDS_DATASET: str | None = "real_matches_v8"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
 RECORDS_FALLBACK: set[str] = set()
 

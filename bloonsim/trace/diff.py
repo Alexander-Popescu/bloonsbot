@@ -190,6 +190,11 @@ class _RefResolver:
         for fld in ("tower_id", "target_tower_id"):
             tid = getattr(action, fld, None)
             k = I.ref_ordinal(tid) if isinstance(tid, int) else None
+            ko = I.ref_opp_ordinal(tid)  # [opp-ref] v8: the opponent's placement (Knock Out)
+            if ko is not None:
+                lst = self.placed[1 - ta.player]
+                action = dataclasses.replace(action, **{fld: lst[ko] if ko < len(lst) and lst[ko] is not None else 0})
+                continue
             if k is not None:
                 lst = self.placed[ta.player]
                 real_id = lst[k] if k < len(lst) and lst[k] is not None else 0
@@ -237,6 +242,13 @@ class _RefResolver:
                 for field in ("tower_id", "target_tower_id"):  # [seg-a] an Overclock pick's target too
                     tid = getattr(sa.action, field, None)
                     k = I.ref_ordinal(tid) if isinstance(tid, int) else None
+                    ko = I.ref_opp_ordinal(tid)  # [opp-ref] v8: the opponent's placement (Knock Out)
+                    if ko is not None:
+                        lo = self.placed[1 - sa.player]
+                        real_id = lo[ko] if ko < len(lo) and lo[ko] is not None else 0
+                        sa = dataclasses.replace(sa, action=dataclasses.replace(sa.action, **{field: real_id}))
+                        ms.pending_actions[i] = sa
+                        continue
                     if k is not None:
                         real_id = lst[k] if k < len(lst) and lst[k] is not None else 0  # 0 -> NO_SUCH_TOWER
                         sa = dataclasses.replace(sa, action=dataclasses.replace(sa.action, **{field: real_id}))
@@ -265,6 +277,10 @@ class _LateActions:
         self.ri = 0
 
     def _tower_id(self, ta: I.TimedAction, tid: int) -> int:
+        ko = I.ref_opp_ordinal(tid) if self.rr.ordinal else None
+        if ko is not None:  # [opp-ref] v8: the opponent's placement (Knock Out)
+            lo = self.rr.placed[1 - ta.player]
+            return lo[ko] if ko < len(lo) and lo[ko] is not None else 0
         k = I.ref_ordinal(tid) if self.rr.ordinal else None
         if k is None:
             return tid

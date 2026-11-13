@@ -33,10 +33,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def _set(flag: str, send_lag: int | None = None, send_rtt: str | None = None, dataset: str | None = None) -> None:
+def _set(flag: str, send_lag: int | None = None, send_rtt: str | None = None, dataset: str | None = None,
+         retime: str | None = None) -> None:
     from bloonsim.league import paths
 
     paths.PRO_WITHDRAWALS = flag == "on"
+    if retime is not None:  # [retime] --retime on|off overrides league.paths.PRO_PHASE_RETIME
+        paths.PRO_PHASE_RETIME = retime == "on"
     if send_lag is not None:
         paths.PRO_SEND_LAG_TICKS = int(send_lag)
     if send_rtt is not None:
@@ -60,11 +63,14 @@ def main(argv: list[str] | None = None) -> int:
                          "(replay records v7) at tick_recv + N; off = ignore tick_recv (the send lag for every send)")
     ap.add_argument("--dataset", default=None,
                     help="play the records of this dataset directory instead of the pool's (same record ids)")
+    ap.add_argument("--retime", choices=("on", "off"), default=None,
+                    help="override league.paths.PRO_PHASE_RETIME in every worker (the pro seats' inputs on the "
+                         "simulator's round clock, and the game's end at the recorded death re-timed)")
     ap.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.send_rtt is not None and a.send_rtt != "off":
         int(a.send_rtt)  # a bad value fails here, not in every worker
-    _set(a.withdrawals, a.send_lag, a.send_rtt, a.dataset)
+    _set(a.withdrawals, a.send_lag, a.send_rtt, a.dataset, a.retime)
     from bloonsim.league import validity as V
 
     if a.worker:
@@ -78,11 +84,13 @@ def main(argv: list[str] | None = None) -> int:
     lag = int(paths.PRO_SEND_LAG_TICKS)
     rtt = paths.PRO_SEND_RTT_TICKS
     rtt_s = "off" if rtt is None else str(int(rtt))
+    rt_s = "on" if bool(getattr(paths, "PRO_PHASE_RETIME", False)) else "off"
 
     def cmd() -> list[str]:
         return [sys.executable, "-s", str(paths.main_checkout() / "tools" / "venv_run.py"), str(repo_root()),
                 "tools/validity_base.py", "--worker", "--withdrawals", a.withdrawals, "--send-lag", str(lag),
-                "--send-rtt", rtt_s] + (["--dataset", str(Path(a.dataset).resolve())] if a.dataset else [])
+                "--send-rtt", rtt_s, "--retime", rt_s] + (["--dataset", str(Path(a.dataset).resolve())]
+                                                          if a.dataset else [])
 
     V._worker_cmd = cmd  # the validity pool, this script's workers
     t0 = time.monotonic()
@@ -105,13 +113,15 @@ def main(argv: list[str] | None = None) -> int:
     jobs = [{"i": i, "match_id": mid, "mode": "base", "dataset": ds} for i, mid in enumerate(mids)]
     workers = max(1, min(8, int(a.workers)))
     rf = paths.records_dataset_facts(mids)
-    print(f"validity base, withdrawals {a.withdrawals}, send lag {lag}, send rtt {rtt_s}, pool dataset {ds}, records "
+    print(f"validity base, withdrawals {a.withdrawals}, send lag {lag}, send rtt {rtt_s}, retime {rt_s}, pool dataset "
+          f"{ds}, records "
           f"dataset {rf['path'] or '(the pool dataset)'}: {rf['records']} of {len(mids)} records there, "
           f"{rf['fallback']} fall back: {len(jobs)} games on {workers} workers -> {a.out}", flush=True)
     results = V.run_jobs(jobs, workers, float(a.game_timeout or V.GAME_TIMEOUT_S),
                          log=lambda s: print(s, flush=True))
     m = V.measure(results)
-    lines = [f"base (both seats as recorded), withdrawals {a.withdrawals}, send lag {lag}, send rtt {rtt_s}:",
+    lines = [f"base (both seats as recorded), withdrawals {a.withdrawals}, send lag {lag}, send rtt {rtt_s}, "
+             f"retime {rt_s}:",
              f"  {'band':>8s} {'seat_bands':>10s} {'survive':>8s} {'death':>8s} {'lives_err':>9s} {'spend':>6s} counts"]
     for label, b in m["base"]["bands"].items():
         lines.append(f"  {label:>8s} {b['seat_bands']:>10d} {V._f(b['survive_agreement']):>8s} "
@@ -154,7 +164,8 @@ def main(argv: list[str] | None = None) -> int:
     print("\n".join(lines), flush=True)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"withdrawals": a.withdrawals, "send_lag": lag, "send_rtt": rtt, "dataset": ds,
+    out.write_text(json.dumps({"withdrawals": a.withdrawals, "send_lag": lag, "send_rtt": rtt, "retime": rt_s,
+                               "dataset": ds,
                                "records_dataset": rf,
                                "records": mids, "base": m["base"],
                                "crashes": m["crashes"], "earliest": early, "deaths": rows,
