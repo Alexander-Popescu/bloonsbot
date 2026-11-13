@@ -55,6 +55,9 @@ def main(argv=None) -> int:
     ap.add_argument("--rows", action="store_true", help="the top three ANSWER rows of every printed decision")
     ap.add_argument("--kind", default=None, help="print only the decisions of this kind (answer / rush / economy / "
                                                  "hold / held)")
+    ap.add_argument("--reasons", action="store_true",
+                    help="also every printed decision's reason, flags and P1 facts (hold P(death) at the horizon used, "
+                         "expected leak, lives falling / lost in the window, falling_fail, eco_wait)")
     a = ap.parse_args(argv)
     rows = read(a.path)
     for i, r in enumerate(rows):
@@ -76,6 +79,14 @@ def main(argv=None) -> int:
               f"{wt.get('key')} p {_f(wt.get('p'))} pd {_f(wt.get('p_death_hold'))} | best kill {p3.get('key')} "
               f"{_f(p3.get('p_kill'))} | wall {_f((r.get('timings') or {}).get('decide_wall_s'), 2)} s, forks "
               f"{lab.get('forks_run')}")
+        if a.reasons and d:
+            keys = ("hold_p_death", "horizon", "hold_passes", "hold_expected_leak", "hold_leak_forecast",
+                    "hold_leak_observed", "lives_falling", "lives_lost_window", "lives_window_start", "falling_fail",
+                    "eco_wait", "reserve", "passing_cash", "leak_dropped", "defence_value")
+            facts = {k: p1[k] for k in keys if k in p1}
+            print(f"    cost {_f(d.get('cost'), 0)} sells {d.get('sells')} p1 {facts}")
+            print(f"    flags {d.get('flags')}")
+            print(f"    reason {d.get('reason')}")
         if a.rows:
             for x in ((r.get("tables") or {}).get("answer") or [])[:3]:
                 print(f"    answer {x.get('key')} pd {_f(x.get('p_death_expected'))} cost {_f(x.get('cost'), 0)} "
