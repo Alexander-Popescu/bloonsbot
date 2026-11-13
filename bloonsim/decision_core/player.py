@@ -264,6 +264,8 @@ class TablesPlayer(RootPlayer):
             dl.line_pro_templates = bool(getattr(self.core, "line_pro_templates", False))
             # M4: the ANSWER enumeration's rows are line options (no ANSWER forks of their own; R2 is off)
             dl.line_answers = bool(getattr(self.core, "answers_as_options", False)) and dl.line_scenarios
+            # M5: the economy moves (eco sends, farm moves, withdrawals) are line options too
+            dl.line_sends = bool(getattr(self.core, "sends_as_options", False)) and dl.line_answers
             mx = getattr(self.core, "line_answer_rows_max", None)
             dl.line_answer_rows_max = None if mx is None else int(mx)
         elif getattr(self.core, "opening_by_fork", False) and int(getattr(self.core, "opening_candidates_max", 0)) > 0:

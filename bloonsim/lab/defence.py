@@ -972,7 +972,8 @@ class DefenceLab:
                 mx = getattr(self, "line_answer_rows_max", None)
                 opts = list(opts) + [o for o in O.answer_options(
                     [g.specs[k] for k in g.order if k in g.specs], state, me, gd, cash=cash,
-                    max_rows=None if mx is None else int(mx)) if o.key not in have]
+                    max_rows=None if mx is None else int(mx),
+                    include_economy=bool(getattr(self, "line_sends", False))) if o.key not in have]
             g.line_root = {"ours": features_at(state, me, gd), "his": features_at(state, 1 - me, gd),
                            "cash": float(cash), "limit": float(limit), "horizon_est": int(horizon),
                            "round_start": self._round_start_tick(state), "stop_round": stop_round,
@@ -990,7 +991,7 @@ class DefenceLab:
         for o in [None] + list(opts):
             k = O.WAIT_KEY if o is None else o.key
             try:
-                if o is not None and o.source == "answers" and wpol is not None:
+                if o is not None and o.source in ("answers", "economy") and wpol is not None:
                     # M4: the root's board and continuation as wait's (built once: hundreds of answer rows)
                     from bloonsim.decision_core.line_policy import LinePolicy
 
@@ -1075,7 +1076,10 @@ class DefenceLab:
             dfw = VAL.dfw_max(eco=bool(o.eco), cost=float(o.cost), rate_added=float(o.rate_added),
                               power=o.kind == "power", rounds_left=rounds_left, rnd=int(g.rnd), gd=self.gd, p=vp)
             g.line_dfw[k] = float(dfw)
-            ub_nat = float(VAL.upper_bound(wait_d=float(wait_v["D"]), wait_lives=wl, root_lives=root_lives,
+            # the natural scenario's own margin (with scenarios ``wait_v["D"]`` is the mixture: a bound on it
+            # prunes every defence option whenever wait dies in a rush scenario)
+            d_nat = float((per.get(VAL.NAT) or {}).get("D", wait_v["D"]))
+            ub_nat = float(VAL.upper_bound(wait_d=d_nat, wait_lives=wl, root_lives=root_lives,
                                            adds_defence=not o.eco, dfw=dfw, rnd=int(g.rnd), p=vp))
             if not scen.get("keys"):
                 g.line_ub[k] = ub_nat

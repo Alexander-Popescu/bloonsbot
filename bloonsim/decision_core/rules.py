@@ -781,6 +781,14 @@ class RuleCoreV2:
     answers_as_options: bool = True
     #: M4: at most this many of the enumeration's rows become options a root (its order); None = all
     line_answer_rows_max: int | None = None
+    #: M5 (design §6 M5): sends are options: R5, R6, R7 are off; the economy moves (the eco chain, farm moves,
+    #: withdrawals) are line options of the DefenceLab, the offence lab's RUSH rows are valued in L by the same V
+    #: (our side: wait's row with the send's forward-economy change; his: each branch's lives lost, forced spend and
+    #: death, design §2.4, [A-SEP]) from round 1. Needs ``answers_as_options``. False: M4 (R5 / R6 / R7 as before)
+    sends_as_options: bool = True
+    #: M5, until our rush in flight is a pending action of the root (design §5.2, not built): no new rush while our
+    #: last one is being sent / on his field (``_V2Memory.rush_until``, ``rush_field_ticks``); False: off
+    rush_in_flight_blocks: bool = True
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -806,8 +814,63 @@ class RuleCoreV2:
                            use_worth_by_round=uw,
                            death_delay_eps=float(self.death_delay_eps), death_floor=self.death_floor)
 
+    def _rush_value(self, r: Mapping[str, Any], wait: Mapping[str, Any], wait_v: Mapping[str, Any], gd: Any, rnd: int,
+                    vp: Any, ours: Any) -> dict[str, Any] | None:
+        """M5 (design §2.4, [A-SEP]): ``V`` of sending the RUSH row ``r``: per branch ``b`` of the offence lab (his
+        reaction to it on his field) ``V_b`` from wait's margin ``D`` plus our change (its price, the income per
+        payout it adds over the rounds to the horizon and the tail, the income of the farms it sells) less his (the
+        lives he loses beyond the hold, at ``LV``; 20 % of his forced spend beyond the hold's, the sell rule's loss);
+        his death in a branch: his ``W`` is 0. ``V = sum_b w_b V_b``. None without a branch."""
+        from bloonsim.decision_core import value as VAL
+
+        brs = [b for b in r.get("branches") or () if b.get("his_lives_lost") is not None
+               and _num(b.get("weight"), 0.0) > 0.0]
+        if not brs:
+            return None
+        sm = VAL.sell_modifier(gd)
+        rt = float(wait.get("round_ticks") or 0.0)
+        if rt <= 0.0:
+            from bloonsim.economy import ledger as L
+
+            rt = float(L.round_ticks(gd, max(1, int(rnd))))
+        span = max(0, int(wait.get("end_tick") or wait["base_tick"]) - int(wait["base_tick"]))
+        tail = float(VAL.by_round(vp.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+        rounds = span / rt + tail
+        spec = r.get("spec") or {}
+        d_inc = -_num(spec.get("eco_cost"), 0.0)  # the income per payout the sends add (``-plan.eco``)
+        mult = _num(getattr(ours, "income_multiplier", None), 1.0) if ours is not None else 1.0
+        sold = {int(t) for t in r.get("sells") or ()}
+        farm_loss = sum(float(f.rate_per_round) for f in (getattr(ours, "farms", ()) or ())
+                        if int(f.tower_id) in sold) * VAL.COLLECT_RATE * rounds
+        d_me = -_num(r.get("cost"), 0.0) + d_inc * mult * VAL.payouts_per_round(gd, rt) * rounds - farm_loss
+        his0 = int(r.get("his_lives") or 0)
+        h = r.get("hold") or {}
+        hl, hs = int(h.get("his_lives_lost") or 0), _num(h.get("his_spend"), 0.0)
+        w_me = float(wait_v.get("W_me", 0.0)) if "W_me" in wait_v else None
+        tot = vs = ds = 0.0
+        dead_w = 0.0
+        for b in brs:
+            w = _num(b.get("weight"), 0.0)
+            lost = int(b.get("his_lives_lost") or 0)
+            dead = his0 > 0 and lost >= his0
+            d_lives = VAL.lives_value(max(0, his0 - hl), rnd, vp) - VAL.lives_value(max(0, his0 - lost), rnd, vp)
+            d_spend = (1.0 - sm) * max(0.0, _num(b.get("his_spend"), 0.0) - hs)
+            d = float(wait_v["D"]) + d_me + max(0.0, d_lives) + d_spend
+            if dead:
+                dead_w += w
+                d = (w_me if w_me is not None else float(wait_v["D"])) + d_me  # his W is 0
+            pr = VAL.win_prob(d, rnd, vp)
+            v = d if pr is None else (1.0 if dead else float(pr))
+            tot, vs, ds = tot + w, vs + w * v, ds + w * d
+        if tot <= 0.0:
+            return None
+        return {"V": vs / tot, "D": ds / tot, "dead": False, "his_dead_w": dead_w / tot, "d_me": d_me,
+                "branches": len(brs)}
+
     def _lines(self, snap: Any, hold: Mapping[str, Any], state: Any, me: int, ctx: CoreContext, rnd: int, now: int,
-               cash: float, p1: dict[str, Any], flags: list[str], fin: dict[str, Any]) -> Decision | None:
+               cash: float, p1: dict[str, Any], flags: list[str], fin: dict[str, Any], *,
+               rush_rows: Sequence[Mapping[str, Any]] = (), ours: Any = None, eco_ids: set[int] | None = None,
+               recent: set[int] | None = None) -> Decision | None:
         """L (M1): the line rows of the hold's root valued by ``value.row_value``; the decision of the best line's
         first step, a hold while saving for it or while this root's wait line is not back; None when the wait line
         is the best (the rules below act). ``cash``: after the in-flight rows' pending cash."""
@@ -860,6 +923,29 @@ class RuleCoreV2:
             scored.append((float(rv["V"]), float(rv["D"]), r, rv, ok))
         if pregame_block:
             flags.append("lines_no_pregame_power")
+        if rush_rows:
+            # M5: the sends of the offence lab's RUSH rows, valued by the same V against wait's row of this root
+            wsc = next((x for x in scored if x[2]["key"] == WAIT_KEY), None)
+            busy = (self.rush_in_flight_blocks and self.mem.rush_until is not None
+                    and int(now) < int(self.mem.rush_until))
+            if busy:
+                flags.append("rush_in_flight")
+            elif wsc is not None:
+                wn = VAL.line_row_value(wait, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks")) or {}
+                wv = {"D": float(wsc[1]), "W_me": float(wn.get("W_me", 0.0))}
+                n_r = 0
+                for rr in rush_rows:
+                    if any(int(t) not in (eco_ids or set()) for t in rr.get("sells") or ()):
+                        continue  # the offence lab funds a rush by eco sales only; a defence sale is not a send
+                    rv = self._rush_value(rr, wait, wv, gd, rnd, vp, ours)
+                    if rv is None:
+                        continue
+                    n_r += 1
+                    pr = {"key": "rush:" + str(rr["key"]), "label": f"send {rr['key']}", "option": "rush",
+                          "funding": str(rr.get("funding_tier") or ""), "cost": _num(rr.get("cost"), 0.0),
+                          "lives_lost": None, "end_round": None, "base_tick": int(rr["base_tick"]), "rush_row": rr}
+                    scored.append((float(rv["V"]), float(rv["D"]), pr, rv, True))
+                info["rush_rows"] = n_r
         meta = dict((getattr(snap, "meta", None) or {}).get("lines") or {})
         if meta and int(meta.get("base_tick", -1)) != int(info["root"]):
             meta = {}
@@ -909,6 +995,26 @@ class RuleCoreV2:
             bu = meta.get("best_unread_ub") if meta else None
             if bu is not None and float(bu) > v and float(r.get("first_cost") or 0.0) > 0.0:
                 flags.append("acted_before_read")  # design §3.4: the cost of a short budget, counted
+            if r.get("rush_row") is not None:
+                # M5: a send of the offence lab: its sales, then its sends (and boost) at their offsets
+                rr = r["rush_row"]
+                cost = _num(rr.get("cost"), 0.0)
+                prc = _proceeds(ours)
+                sells = [int(t) for t in rr.get("sells") or ()]
+                got = sum(prc.get(t, 0.0) for t in sells)
+                if cost > cash + got + 1e-6:
+                    flags.append(f"lines_rush_unaffordable:{rr['key']}")
+                    continue  # a send is not saved for (its timing is the root's): the next best
+                acts = rush_actions(rr, state, int(me), gd, ours)
+                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
+                d = self._make(kind="rush", how="line", key=str(rr["key"]), actions=acts, cost=cost,
+                               sells=tuple(sells),
+                               reason=(f"L: send {rr['key']} value {v:,.0f} vs wait {vw[0]:,.0f} (his death in "
+                                       f"{_num(_rv.get('his_dead_w'), 0.0):.0%} of the branches, our change "
+                                       f"${_num(_rv.get('d_me'), 0.0):,.0f}; top: {top_note()})"), **fin)
+                last = max((int(o) for o, _a in acts), default=0)
+                self._remember(d, "rush_until", int(now) + last + int(self.rush_field_ticks))
+                return d
             if r.get("spec"):
                 # M4: an answer of the enumeration, enacted whole (its sales, then its purchases: a transaction);
                 # payable when the cash and its own sales cover it, else saved for
@@ -925,6 +1031,13 @@ class RuleCoreV2:
                                       reason=f"{head}: saving for it (${cost:,.0f}, cash ${cash:,.0f} + sales "
                                              f"${got:,.0f})", **fin)
                 row = {"key": str(r["key"]), "spec": r["spec"], "cost": cost, "sells": r.get("sells") or []}
+                if r.get("answer_kind") == "economy":
+                    # M5: an economy move (the eco chain, a farm move, a withdrawal) is a line like any other
+                    acts, fl = answer_actions(row)
+                    flags.extend(fl)
+                    return self._make(kind="economy", how="line", key=str(r["key"]), actions=acts, cost=cost,
+                                      sells=tuple(int(s[0]) for s in row["sells"]),
+                                      reason=f"{head}: the economy move ${cost:,.0f}", **fin)
                 d = self._answer(row, how="line", reason=f"{head}: the answer ${cost:,.0f}"
                                  + (f" funded by sales ${got:,.0f}" if got else ""), **fin)
                 if row["sells"]:
@@ -1461,10 +1574,19 @@ class RuleCoreV2:
 
         # ---- L (M1): the best line by the value; it replaces R0, R3 and R4 ----
         pre_m1 = not self.lines_decide
+        m5 = bool(m4 and self.sends_as_options)
         if self.lines_decide:
-            d = self._lines(snap, hold, state, me, ctx, rnd, now, cash, p1, flags, fin)
+            d = self._lines(snap, hold, state, me, ctx, rnd, now, cash, p1, flags, fin,
+                            rush_rows=(offence_rows(store, min_confidence_forks=1,
+                                                    max_staleness_ticks=self.max_staleness_ticks, now_tick=now)
+                                       if m5 else ()), ours=ours, eco_ids=eco_ids, recent=recent)
             if d is not None:
                 return d  # the line's first step, or a hold while saving for it / waiting for the wait line
+        if m5:
+            # M5: the wait line is best over every line, answer, economy move and send: hold (R5, R6, R7 are off)
+            return self._make(kind="hold", how="hold", key="hold", actions=(), cost=0.0, sells=(),
+                              reason="hold: the wait line is the best of the lines, answers, economy moves and sends "
+                                     "(L)", **fin)
 
         # ---- R0: the opening (pre-M1) ----
         spend_cap = math.inf  # B4 (a): the most the other rules may spend while R0 waits for cash

@@ -91,20 +91,30 @@ class Option:
 
 
 def answer_options(specs: Sequence[Any], state: Any, me: int, gd: Any, *, cash: float,
-                   max_rows: int | None = None) -> list[Option]:
+                   max_rows: int | None = None, include_economy: bool = False) -> list[Option]:
     """M4 (design §6 M4): the ANSWER enumeration's rows (``lab.answers.enumerate_answers``: upgrade, chain, place,
     place_chain, deep, targeting, ability, power, sell_fund with farm and defence sales, compound) as options of the
     line forks: key ``line:ans:<spec key>``, the spec's actions as the line's steps (``line_policy.act_step``, in order,
     each tier priced on its own: the incremental price of the spec's purchases), funding "now" when the cash pays its
     net cost, "sell" when its own sales fund it (an unaffordable row with no sale is not an option: the
-    enumeration's ``_funding`` makes every row dearer than the cash a sale row). The hold and the economy rows (eco
-    sends, withdrawals: M5) are not options. ``max_rows``: the first so many in the enumeration's order."""
+    enumeration's ``_funding`` makes every row dearer than the cash a sale row). The hold is not an option; the
+    economy rows (``economy.moves`` as answers: eco sends, farm moves, withdrawals) only with ``include_economy``
+    (M5: sends are options; eco options, ``eco`` True). ``max_rows``: the first so many in the enumeration's
+    order (the economy rows not counted)."""
     from bloonsim.decision_core.line_policy import act_step
     from bloonsim.lab.answers import price_actions
 
     out: list[Option] = []
+    n_def = 0
+    send_eco: dict[str, float] | None = None
+    ppr = 0.0
     for s in specs:
-        if s.key == "hold" or str(s.kind) == "economy" or not s.actions:
+        econ = str(s.kind) == "economy"
+        if s.key == "hold" or (econ and not include_economy) or not s.actions:
+            continue
+        if econ and str(getattr(s, "base", "")) in ("farm.place", "farm.tier"):
+            continue  # the generated farm options are these moves (their farm income known to the bound)
+        if not econ and max_rows is not None and n_def >= int(max_rows):
             continue
         acts = [a for _o, a in s.actions]
         steps = []
@@ -128,11 +138,31 @@ def answer_options(specs: Sequence[Any], state: Any, me: int, gd: Any, *, cash: 
         else:
             continue
         first = acts[0]
-        out.append(Option(key=f"line:ans:{s.key}", kind="power" if s.power else "answer", funding=funding,
-                          label=f"answer {s.key}", steps=tuple(steps), first=first, cost=float(s.cost),
-                          first_cost=float(steps[0][2]), rate_added=0.0, eco=False, source="answers", spec=s))
-        if max_rows is not None and len(out) >= int(max_rows):
-            break
+        kind = "eco" if econ else ("power" if s.power else "answer")
+        rate = 0.0
+        if econ:
+            # the bound's income term of an eco send: the income per payout its sends add (our send catalogue's eco
+            # of each bloonset) per round, in the farm-rate units of ``value.dfw_max``
+            if send_eco is None:
+                send_eco = {}
+                try:
+                    from bloonsim.analysis.sends import catalogue
+                    from bloonsim.decision_core.value import COLLECT_RATE, payouts_per_round
+                    from bloonsim.economy import ledger as L
+
+                    send_eco = {v.bloonset: float(v.eco) for v in catalogue(state, int(me), gd,
+                                                                             modifiers=((False, False),))}
+                    rnd = int(getattr(state.round, "current", 1) or 1)
+                    ppr = payouts_per_round(gd, float(L.round_ticks(gd, max(1, rnd)))) / COLLECT_RATE
+                except Exception:  # noqa: BLE001 - no catalogue: the bound has no income term (the row is kept)
+                    send_eco, ppr = {}, 0.0
+            rate = sum(send_eco.get(str(getattr(a, "bloonset", "")), 0.0) for a in acts
+                       if type(a).__name__ == "SendBloons") * ppr
+        out.append(Option(key=f"line:{'eco' if econ else 'ans'}:{s.key}", kind=kind, funding=funding,
+                          label=f"{'economy' if econ else 'answer'} {s.key}", steps=tuple(steps), first=first,
+                          cost=float(s.cost), first_cost=float(steps[0][2]), rate_added=float(rate), eco=econ,
+                          source="economy" if econ else "answers", spec=s))
+        n_def += 0 if econ else 1
     return out
 
 

@@ -71,12 +71,15 @@ def main(argv=None) -> int:
                     help="also every printed decision's reason, flags and P1 facts (hold P(death) at the horizon used, "
                          "expected leak, lives falling / lost in the window, falling_fail, eco_wait)")
     ap.add_argument("--limit", type=int, default=None, help="stop after printing this many decisions")
+    ap.add_argument("--from-tick", type=int, default=None, help="skip the decisions before this tick")
     a = ap.parse_args(argv)
     rows = read(a.path)
     printed = 0
     for i, r in enumerate(rows):
         if a.limit is not None and printed >= a.limit:
             break
+        if a.from_tick is not None and int(r.get("tick") or 0) < a.from_tick:
+            continue
         d = r.get("decision") or {}
         hold = r.get("hold") or {}
         if a.kind is not None:
@@ -108,7 +111,8 @@ def main(argv=None) -> int:
             if ln:  # M1's line block: every line read on the root, its value, the choice
                 print(f"    lines root t{ln.get('root')} rows {ln.get('rows')} options {ln.get('options')} unread "
                       f"{ln.get('unread')} wait V {ln.get('wait_value')} chosen {ln.get('chosen')}"
-                      + (" (saving)" if ln.get("saving") else ""))
+                      + (" (saving)" if ln.get("saving") else "")
+                      + (f" sends valued {ln['rush_rows']}" if ln.get("rush_rows") is not None else ""))
                 se = ln.get("search") or {}
                 if se.get("scenarios") is not None or se.get("his_stream"):
                     # M3: the root's scenarios, wait's worst one (stage 1), the options given stage 2, his stream
