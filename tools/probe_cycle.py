@@ -626,6 +626,10 @@ def main(argv: list[str] | None = None) -> int:
           f"{_mean([x[1] + x[0] for x in nb])}, median {q([x[1] + x[0] for x in nb], .5)}; sale drift mean "
           f"{_mean([x[1] for x in nb])}; sim balance mean {_mean([x[0] for x in nb])}; |drift + balance| <= 120: "
           f"{sum(1 for x in nb if abs(x[1] + x[0]) <= 120)}, |drift| <= 120: {sum(1 for x in nb if abs(x[1]) <= 120)}")
+    bd = [x[1] for x in bank_rows]
+    print(f"bank sales (n {len(bd)}): sale drift within +-120 {sum(1 for d in bd if abs(d) <= 120)}, undershoot "
+          f"(sim pays less) > 2,000: {sum(1 for d in bd if d < -2000)}, overshoot > 2,000: "
+          f"{sum(1 for d in bd if d > 2000)}")
     wb = [x for x in bank_rows if x[2]]
     print(f"banks sold after a withdrawal (n {len(wb)}): sale drift mean {_mean([x[1] for x in wb])}, sim balance "
           f"mean {_mean([x[0] for x in wb])}")

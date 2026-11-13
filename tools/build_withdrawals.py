@@ -95,11 +95,13 @@ def main(argv: list[str] | None = None) -> int:
         outs = [W.load(ds, m) for m in todo]
         _report([o for o in outs if o is not None], banked, len(todo), sum(len(banked[m]) for m in todo))
         return 0
+    if resync != "default":
+        W.RESYNC_MIN = resync  # (the workers set it again: _one)
     if a.skip_done:
         def done(m: str) -> bool:
             d = W.load(ds, m)
-            return d is not None and "resync_min" in (d.get("params") or {}) and any(
-                "payout_jumps" in q for q in (d.get("quality") or {}).values())
+            return d is not None and (d.get("params") or {}).get("resync_min", "?") == W.RESYNC_MIN and any(
+                "collect_jumps" in q for q in (d.get("quality") or {}).values())
 
         skipped = [m for m in todo if done(m)]
         todo = [m for m in todo if m not in set(skipped)]
@@ -115,8 +117,8 @@ def main(argv: list[str] | None = None) -> int:
 def _report(outs: Any, banked: dict[str, list[int]], nrec: int, seats: int) -> None:
     """One quality line per banking seat of each result (``withdrawals.infer_record``), then the summary; the
     with / without comparison over the seats that have both."""
-    tot: dict[str, float] = {"jumps": 0, "jumps_with_bank": 0, "payout_jumps": 0, "jumps_matched": 0,
-                             "withdrawals": 0}
+    tot: dict[str, float] = {"jumps": 0, "jumps_with_bank": 0, "payout_jumps": 0, "reversed_jumps": 0,
+                             "sale_jumps": 0, "collect_jumps": 0, "jumps_matched": 0, "withdrawals": 0}
     err_w: list[float] = []
     err_wo: list[float] = []
     in_w = in_wo = n_s = 0
@@ -141,16 +143,20 @@ def _report(outs: Any, banked: dict[str, list[int]], nrec: int, seats: int) -> N
                     err_wo.append(ewo["abs_mean"])
                     in_wo += ewo["within_120"]
                 print(f"  {out['match_id']} p{s}: jumps {q['jumps']} (with a bank {q['jumps_with_bank']}, payouts "
-                      f"{q.get('payout_jumps')}), matched "
+                      f"{q.get('payout_jumps')}, reversed {q.get('reversed_jumps')}, sale {q.get('sale_jumps')}, "
+                      f"pickups {q.get('collect_jumps')}), matched "
                       f"{q['jumps_matched']} -> {q['withdrawals']} withdrawals {q.get('by_rule')} ($"
                       f"{sum(w['amount'] for w in ws):,.0f}), |residual| median "
                       f"{statistics.median(res) if res else None}; bank life {q['bank_life']}: mean |drift| with "
                       f"{ew.get('abs_mean')} ({ew.get('within_120')}/{ew.get('samples')} within 120), without "
                       f"{ewo.get('abs_mean')} ({ewo.get('within_120')}/{ewo.get('samples')})")
-    cand = tot["jumps_with_bank"] - tot["payout_jumps"]
+    left = tot["payout_jumps"] + tot["reversed_jumps"] + tot["sale_jumps"] + tot["collect_jumps"]
+    cand = tot["jumps_with_bank"] - left
     share = tot["jumps_matched"] / cand if cand else None
     print(f"\nsummary: {nrec} records, {seats} banking seats; jumps {int(tot['jumps'])}, while a bank held a "
-          f"balance {int(tot['jumps_with_bank'])} (one income payout out of phase: {int(tot['payout_jumps'])}), "
+          f"balance {int(tot['jumps_with_bank'])} (left alone: one income payout out of phase "
+          f"{int(tot['payout_jumps'])}, taken back by the next samples {int(tot['reversed_jumps'])}, next to a bank "
+          f"sale {int(tot['sale_jumps'])}, whole pickups {int(tot['collect_jumps'])}), "
           f"matched {int(tot['jumps_matched'])} of the {int(cand)} others "
           f"({None if share is None else round(100 * share, 1)} %) -> {int(tot['withdrawals'])} withdrawals "
           f"{rules}; "

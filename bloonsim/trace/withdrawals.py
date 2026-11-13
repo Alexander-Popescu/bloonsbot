@@ -13,11 +13,15 @@ sim's cash entering the sample's tick (its own ledger since the previous SetCash
 purchases) minus the recorded cash. A withdrawal of W shows as a drift of about -W. Where the recorded cash jumped
 above the sim's by more than :data:`JUMP_MIN`, the slot's banks whose simulated balances (deposits and interest are
 the engine's, deterministic from the tier and the rounds) sum to the jump within ``max(TOL_ABS, TOL_REL x sum)`` are
-withdrawn: the subset of the slot's banks with the smallest residual (ties: fewer banks). In order: the balances
+withdrawn: the subset with the fewest banks that matches, then the smallest residual (a set of many small balances
+fits almost any jump: DUEKMRR p1 drained 9 banks on a jump of 900). In order: the balances
 now, then those at the slot's previous sample (a withdrawal just before a round start's interest step); each also
 with one income payout added to or taken from the jump (the mirror pays income on the sim's own timer, out of phase
 with the owner's, so one payout can fall in the other interval); a jump equal to one payout (within ``TOL_ABS``) is
-left alone. [resync] A jump of at least :data:`RESYNC_MIN` that nothing matches while a bank holds more than the jump
+left alone; so are [reversal] a jump the next :data:`REVERSAL_SAMPLES` samples take back (a plain replay without
+withdrawals runs first and gives their drifts), [sale] a jump next to a sale of one of the seat's banks
+(:data:`SALE_EXPLAINS`) and [collect] a jump of a whole number of the seat's crates (:data:`COLLECT_TOL`).
+[resync] A jump of at least :data:`RESYNC_MIN` that nothing matches while a bank holds more than the jump
 is that bank's whole withdrawal with a simulated balance above the real one (an earlier withdrawal missed): it is
 withdrawn so later balances start right (``how`` "resync"; the replay pays the sim's balance there once). The
 withdrawal is applied in the same replay at once (before the sample's SetCash, so every later balance starts from 0)
@@ -53,8 +57,29 @@ MAX_BANKS = 12
 #: [resync] a jump of at least this that no set of balances matches, while one of the slot's banks holds more than
 #: the jump: that bank's simulated balance is above the real one (an earlier withdrawal was missed), the owner
 #: withdrew it all (WithdrawBank pays the whole balance): it is withdrawn here too, so later balances start right
-#: again (None: off)
+#: again (None: off). It can fire on pickups clicked late (DUEKHAP p1 35436: a jump of 3300 = 3 crates of 900 + one of
+#: 600 emptied a bank of 10,297 the pro sold full at 37149, the sale then 11,456 short), but without it one missed
+#: withdrawal leaves the bank above the real one for good (DUEKFTC p1, DUDOKRY p0: every later withdrawal unmatched,
+#: the bank sold at 20,000 against an empty real one). tools/probe_cycle.py bank sales (60), within +-120 / undershoot
+#: > 2,000 / overshoot > 2,000: on 10 / 17 / 10, off 10 / 15 / 16 (2026-11-13): kept on
 RESYNC_MIN: float | None = 1000.0
+#: [reversal] a jump that the next samples of the slot (up to this many) take back (the plain replay's jumps there sum
+#: with it to within the tolerance) is a credit the sim books in a different sample interval (a crate or banana collected, an
+#: income payout or a sale stamped across the sample), not a withdrawal (a withdrawal's cash stays: the drift after it is
+#: the usual one). Measured on DUEKMRR p1: every +900 jump while its banks stood was followed by -900 (crate timing),
+#: and the subset match drained the banks the pro sold full later; crate clicks lag up to several samples (DUEKHAP
+#: p1). The number of later samples looked at (0: off).
+REVERSAL_SAMPLES = 4
+#: [collect] a jump within this of a whole number (1..COLLECT_MAX_K) of a pickup amount the seat has collected in the sim
+#: (amounts of at least COLLECT_MIN: a crate, not a banana) is pickups the pro clicked in a different sample interval
+#: than the sim's auto-collect (DUEKHAP p1: crates of 900 drift +-900 x k for minutes with no bank standing), not a
+#: withdrawal (None: off)
+COLLECT_TOL: float | None = 60.0
+COLLECT_MIN = 300.0
+COLLECT_MAX_K = 8
+#: [sale] a jump in a sample interval next to a sale of one of the seat's banks (from the previous sample to the next
+#: one) is that sale's error (the sold bank's simulated balance against the real one), not a withdrawal of another bank
+SALE_EXPLAINS = True
 
 
 @dataclass
@@ -68,6 +93,38 @@ class _Track:
     bank_ticks: list[int] = field(default_factory=list)  # engine ticks a bank of the slot stood
     unmatched: list[list[Any]] = field(default_factory=list)  # [tick, jump, the banks' balances] (first 30)
     payouts: int = 0  # jumps equal to one income payout (out of phase), left alone
+    reversed: int = 0  # [reversal] jumps the next samples take back, left alone
+    sale: int = 0  # [sale] jumps next to a sale of the seat's bank, left alone
+    collect: int = 0  # [collect] jumps of a whole number of pickups, left alone
+
+
+def _bank_sales(rec: dict[str, Any]) -> dict[int, list[int]]:
+    """Per slot the engine ticks of its recorded sales of a bank (a BananaFarm at path-2 tier 3+; a Temple's sacrifice
+    pays nothing and is left out)."""
+    off = int(rec.get("tick_offset") or 0)
+    out: dict[int, list[int]] = {0: [], 1: []}
+    farms: dict[tuple[int, Any], list[int]] = {}
+    for a in rec.get("actions") or ():
+        p = int(a["p"])
+        k = a.get("tower")
+        if a["type"] == "PlaceTower" and a.get("tower_type") == "BananaFarm":
+            farms[(p, k)] = [0, 0]
+        elif a["type"] == "UpgradeTower" and (p, k) in farms and a.get("tiers"):
+            farms[(p, k)] = list(a["tiers"])
+        elif (a["type"] == "SellTower" and (p, k) in farms and int(farms[(p, k)][1]) >= 3
+              and not a.get("sacrificed") and p in out):
+            out[p].append(int(a["tick"]) - off)
+    return out
+
+
+def plain_jumps(rec: dict[str, Any], gd: "GameData", actions: Sequence["TimedAction"], until: int
+                ) -> "_Hook":
+    """The plain replay (no withdrawal): its hook, whose ``track[s].drift`` holds (engine tick, drift) per sample."""
+    from bloonsim.trace import propos as P
+
+    plain = _Hook(rec, detect=False)
+    P.replay_record(rec, actions, gd, (), until=until, withdrawals=False, inject=plain)
+    return plain
 
 
 def _samples(rec: dict[str, Any]) -> dict[int, list[tuple[int, float]]]:
@@ -87,8 +144,8 @@ def _banks(ms: Any, s: int) -> list[tuple[int, float]]:
 
 
 def _best(jump: float, banks: Sequence[tuple[int, float]]) -> tuple[tuple[int, ...], float] | None:
-    """The subset of ``banks`` (id, balance > 0) whose balances best match ``jump``: (ids, residual) within the
-    tolerance, else None."""
+    """The subset of ``banks`` (id, balance > 0) whose balances match ``jump`` within the tolerance with the fewest
+    banks (then the smallest residual): (ids, residual), else None."""
     pool = sorted((b for b in banks if b[1] > 0.0), key=lambda b: -b[1])[:MAX_BANKS]
     best: tuple[float, int, tuple[int, ...]] | None = None
     for n in range(1, len(pool) + 1):
@@ -97,22 +154,82 @@ def _best(jump: float, banks: Sequence[tuple[int, float]]) -> tuple[tuple[int, .
             res = jump - tot
             if abs(res) > max(TOL_ABS, TOL_REL * tot):
                 continue
-            key = (abs(res), n, tuple(b[0] for b in combo))
+            key = (n, abs(res), tuple(b[0] for b in combo))
             if best is None or key[:2] < best[:2]:
                 best = key
+        if best is not None:
+            break  # [fewest] the fewest banks that match: a set of many small balances fits almost any jump
     return None if best is None else (best[2], jump - sum(b[1] for b in pool if b[0] in best[2]))
 
 
 class _Hook:
     """``replay_record``'s ``inject``: reads the drift at every sample; with ``detect`` withdraws the matching banks."""
 
-    def __init__(self, rec: dict[str, Any], detect: bool) -> None:
+    def __init__(self, rec: dict[str, Any], detect: bool, plain: "_Hook | None" = None) -> None:
         self.samples = _samples(rec)
         self.detect = detect
         self.track = {0: _Track(), 1: _Track()}
         #: per slot the banks' balances at its previous sample (a withdrawal just before a round start's interest
         #: step matches the balance before it)
         self.prev: dict[int, dict[int, float]] = {0: {}, 1: {}}
+        #: per slot its sample ticks in order, and [reversal] the plain replay's drift at each (``plain_jumps``)
+        self.ticks = {s: sorted(t for t, xs in self.samples.items() if any(q == s for q, _c in xs)) for s in (0, 1)}
+        self.pos = {s: {t: i for i, t in enumerate(self.ticks[s])} for s in (0, 1)}
+        self.plain = {s: dict(plain.track[s].drift) for s in (0, 1)} if plain is not None else None
+        self.bank_sales = _bank_sales(rec)
+        #: [collect] per slot the pickup amounts (>= COLLECT_MIN) the sim has paid it so far; the events read up to
+        self.picked: dict[int, set[float]] = {0: set(), 1: set()}
+        self.ev_seen = 0
+
+    def _collect(self, s: int, ms: Any, jump: float) -> bool:
+        """[collect] ``jump`` is a whole number of one of the slot's pickup amounts (within COLLECT_TOL)."""
+        if COLLECT_TOL is None:
+            return False
+        from bloonsim.match.events import EventKind
+
+        evs = ms.events.events
+        for e in evs[self.ev_seen:]:
+            if e.kind == EventKind.COLLECTED and e.player in (0, 1):
+                amt = float(e.data.get("amount") or 0.0)
+                if amt >= COLLECT_MIN:
+                    self.picked[int(e.player)].add(round(amt, 1))
+        self.ev_seen = len(evs)
+        for v in self.picked[s]:
+            k = round(jump / v)
+            if 1 <= k <= COLLECT_MAX_K and abs(jump - k * v) <= COLLECT_TOL:
+                return True
+        return False
+
+    def _reversed(self, s: int, t: int, jump: float) -> bool:
+        """[reversal] the next ``REVERSAL_SAMPLES`` samples' plain jumps take ``jump`` back (cumulative sum within the
+        tolerance)."""
+        if self.plain is None or not REVERSAL_SAMPLES:
+            return False
+        i = self.pos[s].get(t)
+        if i is None:
+            return False
+        tol = max(TOL_ABS, TOL_REL * jump)
+        cum = jump
+        for nt in self.ticks[s][i + 1:i + 1 + REVERSAL_SAMPLES]:
+            d = self.plain[s].get(nt)
+            if d is None or self._sale(s, nt):
+                # a bank's sale there: the plain replay pays the balance a real withdrawal had emptied, its drift is
+                # no take-back (DUEKMRR p1 47755: +20000, then the plain sale of that bank -19838)
+                return False
+            cum -= d  # a later jump = -drift
+            if abs(cum) <= tol:
+                return True
+        return False
+
+    def _sale(self, s: int, t: int) -> bool:
+        """[sale] a sale of one of the seat's banks from the previous sample (exclusive) to the next one."""
+        if not self.bank_sales[s]:
+            return False
+        i = self.pos[s].get(t)
+        ts = self.ticks[s]
+        lo = ts[i - 1] if i else t - 120
+        hi = ts[i + 1] if i is not None and i + 1 < len(ts) else t + 120
+        return any(lo < x <= hi for x in self.bank_sales[s])
 
     def _match(self, s: int, jump: float, banks: list[tuple[int, float]], pay: float
                ) -> tuple[tuple[int, ...], float, dict[int, float], str] | None:
@@ -157,6 +274,12 @@ class _Hook:
                 pay = float(pl.income) * float(getattr(pl, "income_multiplier", 1.0) or 1.0)
                 if self.detect and banks and pay > 0.0 and abs(jump - pay) <= TOL_ABS:
                     tr.payouts += 1  # one income payout out of phase, not a withdrawal
+                elif self.detect and banks and self._reversed(s, t, jump):
+                    tr.reversed += 1  # a credit booked across the sample, taken back by the next ones
+                elif self.detect and banks and SALE_EXPLAINS and self._sale(s, t):
+                    tr.sale += 1  # the error of a bank's sale next to the sample
+                elif self.detect and banks and self._collect(s, ms, jump):
+                    tr.collect += 1  # pickups clicked in another sample interval
                 elif self.detect and banks:
                     got = self._match(s, jump, banks, pay)
                     if got is None and len(tr.unmatched) < 30:
@@ -211,12 +334,9 @@ def infer_record(rec: dict[str, Any], gd: "GameData", actions: Sequence["TimedAc
         actions = DS.load_inputs(ds, str(rec["match_id"]))[0]
     off = int(rec.get("tick_offset") or 0)
     last = max((int(r[0]) - off for s in (0, 1) for r in (rec.get("series") or {}).get(str(s), [])), default=0)
-    hook = _Hook(rec, detect=True)
+    plain = plain_jumps(rec, gd, actions, last) if (compare or REVERSAL_SAMPLES) else None
+    hook = _Hook(rec, detect=True, plain=plain)
     P.replay_record(rec, actions, gd, (), until=last, withdrawals=False, inject=hook)
-    plain = None
-    if compare:
-        plain = _Hook(rec, detect=False)
-        P.replay_record(rec, actions, gd, (), until=last, withdrawals=False, inject=plain)
     found = sorted(hook.track[0].found + hook.track[1].found, key=lambda w: (w["tick"], w["slot"]))
     quality: dict[str, Any] = {}
     for s in (0, 1):
@@ -226,7 +346,8 @@ def infer_record(rec: dict[str, Any], gd: "GameData", actions: Sequence["TimedAc
                              "jumps_matched": len({w["tick"] for w in tr.found}),
                              "by_rule": {h: sum(1 for w in tr.found if w.get("how") == h)
                                          for h in sorted({str(w.get("how")) for w in tr.found})},
-                             "payout_jumps": tr.payouts,
+                             "payout_jumps": tr.payouts, "reversed_jumps": tr.reversed, "sale_jumps": tr.sale,
+                             "collect_jumps": tr.collect,
                              "bank_life": None, "unmatched": tr.unmatched}
         if tr.bank_ticks:
             lo, hi = min(tr.bank_ticks), max(tr.bank_ticks)
@@ -237,7 +358,8 @@ def infer_record(rec: dict[str, Any], gd: "GameData", actions: Sequence["TimedAc
         quality[str(s)] = q
     return {"schema": SCHEMA, "match_id": str(rec["match_id"]),
             "params": {"jump_min": JUMP_MIN, "tol_abs": TOL_ABS, "tol_rel": TOL_REL, "max_banks": MAX_BANKS,
-                       "resync_min": RESYNC_MIN},
+                       "resync_min": RESYNC_MIN, "reversal_samples": REVERSAL_SAMPLES, "sale_explains": SALE_EXPLAINS,
+                       "collect_tol": COLLECT_TOL},
             "withdrawals": found, "quality": quality}
 
 
