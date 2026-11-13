@@ -710,8 +710,9 @@ CHECKS: tuple[Check, ...] = (
           on_decisions=False),
 )
 #: left out (see the module docstring)
-LEFT_OUT = {"seat_vs_recorded_pro": "defence value and farm count of the recorded pro in the bot's seat per tick: no "
-                                    "existing code gives them; no extractor built (brief)"}
+LEFT_OUT = {"seat_vs_recorded_pro": "as a check (defence value and farm count of the recorded pro in the bot's seat per "
+                                    "tick); the bot against that pro's record at each round start (lives, cash, "
+                                    "income) is a table of `tools/scan.py --logs` (D2)"}
 
 
 def attribute(g: Game, hits: list[dict[str, Any]], check: Check) -> None:

@@ -74,6 +74,11 @@ def main(argv=None) -> int:
               + f" under {logs if logs is not None else league / 'logs' / a.version}")
         return 1
     tot = scan.write_out(out, a.version, games, hits)
+    if logs is not None:  # [D2] a ladder folder: the bot against the pro in its chair, from his record
+        seat = seat_lines(games, a.max_round)
+        with open(out / "SCAN.md", "a", encoding="utf-8") as fh:
+            fh.write("\n".join(seat) + "\n")
+        print("\n".join(seat))
     died = sum(1 for g in games if g.died)
     print(f"{a.version}: {len(games)} games ({died} dead, {sum(1 for g in games if g.row is None)} without a game "
           f"row, {sum(1 for g in games if g.log_cut)} logs cut short), {len(hits)} hits")
@@ -83,6 +88,43 @@ def main(argv=None) -> int:
     print(f"partial: {', '.join(part)}; left out: {', '.join(scan.LEFT_OUT)}")
     print(f"written: {out / 'games.jsonl'}, {out / 'SCAN.md'}")
     return 0
+
+
+def seat_lines(games, max_round=None) -> list[str]:
+    """[D2] Per survival game and round start r >= 2 (up to ``max_round`` + 1): the bot's first decision record of
+    round r against P, the pro in the bot's chair (the record's other slot), at the record's start of round r
+    (``tools/ladder_lib/precord.py``: lives, cash moved to the tick, income from the record)."""
+    if str(ROOT / "tools") not in sys.path:
+        sys.path.append(str(ROOT / "tools"))
+    from bloonsim.data.gamedata import load_game_data
+    from ladder_lib import precord as PR
+
+    lines = ["", "## Seat comparison: the bot against P (his record) at each round start", "",
+             "| game | round | lives B / P | cash B / P | income B / P | tick B / P | P notes |", "|---|---|---|---|---|---|---|"]
+    cache: dict = {}
+    for g in sorted(games, key=lambda g: g.label):
+        if "~" in g.fixture or "/" not in g.fixture:
+            continue
+        mid, s = g.fixture.split("/")
+        if mid not in cache:
+            rec, why = PR.load_record(mid)
+            cache[mid] = why if rec is None else PR.RecordP(rec, load_game_data(
+                None, str(rec.get("mode") or "Arena"), str(rec.get("ruleset") or "Default")))
+        rp = cache[mid]
+        if not isinstance(rp, PR.RecordP):
+            lines.append(f"| {g.label} | - | record not used: {rp} | | | | |")
+            continue
+        first: dict = {}
+        for r in g.recs:
+            first.setdefault(int(r.get("round") or 0), r)
+        for rnd in sorted(first):
+            if rnd < 2 or (max_round is not None and rnd > int(max_round) + 1):
+                continue
+            b, p = first[rnd], rp.row(1 - int(s), rnd - 1, 0.98)
+            lines.append(f"| {g.label} | {rnd} | {(b.get('lives') or [None])[0]} / {p.get('lives')} | {b.get('cash')} / "
+                         f"{p.get('cash')} | {b.get('income')} / {p.get('income')} | {b.get('tick')} / {p.get('T')} | "
+                         f"{'; '.join(p.get('notes') or []) or p.get('why') or '-'} |")
+    return lines
 
 
 if __name__ == "__main__":

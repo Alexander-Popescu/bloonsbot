@@ -5,7 +5,9 @@
 Judges the ``.ladder.json`` games on disk against the reference runs P (``ladder/_ref/<match>.json``); no game is
 played. P is the pro in the seat (the bot's slot of the record) in run P; where run P differs from the record by more
 than the fidelity tolerances at the boundary (``sim_off``), or there is no run P (``no_p``: a seat of the record
-holds a non-native tower), the record is P and the seat-round is left out of the pass rate.
+holds a non-native tower), the record is P and the seat-round is left out of the pass rate. That is the split tests'
+rule; the whole verdict (the default ``VERDICT``) takes P from ``LadderParams.P_SOURCE`` ("record": the record
+itself, ``precord``, each quantity it lacks from run P and marked; no seat left out for ``sim_off`` or ``no_p``).
 
 **Round lengths** (the near horizon's payouts, the game end's rounds): per round, the median over the reference
 files of the record's ``start(r+1) - start(r)`` (engine ticks; ``reference.json`` has no round-length line).
@@ -46,6 +48,25 @@ class Context:
                     lens.setdefault(r, []).append(st[r + 1] - t)
         self.round_len = {r: float(statistics.median(v)) for r, v in sorted(lens.items()) if v}
         self._gd: dict[tuple[str, str], Any] = {}
+        self._recp: dict[tuple[str, int], Any] = {}
+        self._rows: dict[tuple, dict[str, Any]] = {}
+
+    def p_record(self, match_id: str, slot: int, j: int, gd: Any, params: Any) -> dict[str, Any]:
+        """P's record row at the record's start of round j+1 (``precord.RecordP.row``); a record that cannot be
+        read or is flagged ``modified_client``: ``{"excluded": why, "missing": every quantity}``."""
+        from ladder_lib import precord as PR
+
+        key = (str(match_id), id(gd))
+        if key not in self._recp:
+            rec, why = PR.load_record(str(match_id))
+            self._recp[key] = PR.RecordP(rec, gd) if rec is not None else why
+        rp = self._recp[key]
+        if isinstance(rp, str) or rp is None:
+            return {"excluded": rp, "why": rp, "missing": list(PR.P_FIELDS)}
+        rk = (key, int(slot), int(j), float(params.FARM_COLLECT), float(getattr(params, "P_COLLECT_MIN_BANANAS", 10)))
+        if rk not in self._rows:
+            self._rows[rk] = rp.row(int(slot), int(j), rk[3], rk[4])
+        return dict(self._rows[rk])
 
     def gd(self, mode: str, ruleset: str) -> Any:
         key = (str(mode), str(ruleset))
@@ -338,6 +359,58 @@ def judge_fixture(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: C
     return out
 
 
+def p_wealth(row: Mapping[str, Any], T: int, collect: float, j: int, ctx: Context, gd: Any,
+             params: Any) -> dict[str, Any]:
+    """``{fw_near, fw_end, W_near, W_end}`` of a P row at tick ``T`` (judged after round ``j``; life price of round
+    j-1): :func:`judge_whole`'s P side, the farm share ``collect``. {} when the row lacks lives or liquid."""
+    if row.get("lives") is None or row.get("liquid") is None:
+        return {}
+    inc, fr, liq = float(row.get("income") or 0.0), float(row.get("farm_rate") or 0.0), float(row["liquid"])
+    pn, rn = ctx.near(int(j), params.NEAR_ROUNDS, gd)
+    pe, re_ = ctx.end(int(j), int(T), gd)
+    price = float(params.life_price(int(j) - 1))
+    fn, fe = _fw(liq, inc, fr, pn, rn, collect), _fw(liq, inc, fr, pe, re_, collect)
+    lv = int(row["lives"])
+    return {"fw_near": round(fn, 1), "fw_end": round(fe, 1), "W_near": round(fn + price * lv, 1),
+            "W_end": round(fe + price * lv, 1)}
+
+
+#: the quantities of ``P_diff`` (record - run P)
+P_DIFF_KEYS = ("lives", "cash", "income", "liquid", "sell_total", "farm_rate", "fw_near", "fw_end", "W_near", "W_end",
+               "T")
+
+
+def _both_sources(out: dict[str, Any], pr: Mapping[str, Any], ps: Mapping[str, Any] | None, sim_T: Any, j: int,
+                  ctx: Context, gd: Any, params: Any) -> None:
+    """``out["P_record"]`` / ``["P_sim"]`` (each with its own W at its own T: the record's share of pickups, run P's
+    ``FARM_COLLECT``) and ``["P_diff"]`` = record - run P, whatever ``P_SOURCE`` is."""
+    rec = None
+    if pr and not pr.get("excluded") and pr.get("T") is not None:
+        rec = dict(pr)
+        rec.update(p_wealth(rec, int(rec["T"]), float(rec.get("collect") or params.FARM_COLLECT), j, ctx, gd, params))
+    sm = None
+    if ps is not None:
+        sm = dict(ps)
+        sT = int(sim_T) if sim_T is not None else int(ps.get("tick") or 0)
+        sm["T"] = sT
+        sm.update(p_wealth(sm, sT, float(params.FARM_COLLECT), j, ctx, gd, params))
+    out["P_record"], out["P_sim"] = rec, sm
+    if rec is not None and sm is not None:
+        out["P_diff"] = {x: (None if rec.get(x) is None or sm.get(x) is None else round(float(rec[x]) - float(sm[x]), 2))
+                         for x in P_DIFF_KEYS}
+
+
+def seat_whole_rows(games: Sequence[Mapping[str, Any]], ws: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Rows for ``precord.diff_lines``: one per game, its whole verdict's two P sources and their difference."""
+    rows = []
+    for g, w in zip(games, ws):
+        pr = w.get("P_record") or {}
+        rows.append({"fid": g.get("fid"), "rec": pr, "sim": w.get("P_sim"), "diff": w.get("P_diff"),
+                     "simulated": w.get("p_simulated") or (pr.get("missing") if pr else None),
+                     "why": w.get("why") if not w.get("counted") else None})
+    return rows
+
+
 def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Context, params: Any,
                 k: int) -> dict[str, Any]:
     """The whole-position verdict of round ``k`` (ROUND1_READING.md §4a, the owner's rule): judged at T(k+2), after
@@ -345,14 +418,23 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     tolerances there). ``W = FW + life_price(k) x lives`` at the near and end horizons (FW as H3, from round k+1,
     the bot's liquid moved to P's clock). V1: ``W_B < FW_FRAC x W_P - W_EPS`` at both horizons; V2: ``lives_B <
     lives_P`` and ``FW_B < FW_P`` at both horizons. ``cls``: behind on both / lives only / economy only / none (FW at
-    the near horizon). The frozen hold of round k+1 is reported with its natural / sent split, never a fail."""
+    the near horizon). The frozen hold of round k+1 is reported with its natural / sent split, never a fail.
+
+    ``params.P_SOURCE`` "record" (default): P's lives, cash, income, board and T(k+2) from the record itself
+    (``precord``), each quantity the record lacks from run P (listed in ``p_simulated``), the farm collection share
+    from P's recorded pickups; no seat is left out for ``sim_off`` or for a tower run P cannot play. "sim": run P
+    (else the reference file's record part, not counted), the behaviour before. Both sources' P and their difference
+    (record - run P) are always carried: ``P_record``, ``P_sim``, ``P_diff``."""
     from bloonsim.league.takeover import payout_ticks
 
     k = int(k)
     j = k + 1
     q = int(game.get("bot_slot") if game.get("bot_slot") is not None else -1)
+    mode = str(getattr(params, "P_SOURCE", "record"))
     out: dict[str, Any] = {"k": k, "at": f"T({k + 2})", "fail": False, "failed": [], "counted": True, "cls": None,
-                           "B": None, "P": None, "p_source": None, "sim_off": None, "why": None}
+                           "B": None, "P": None, "p_source": None, "p_mode": mode, "p_simulated": [],
+                           "sim_off": None, "sim_vs_record": None, "why": None, "P_record": None, "P_sim": None,
+                           "P_diff": None}
     if game.get("crash"):
         out.update(fail=True, failed=["crash"], counted=False, why="crash")
         return out
@@ -360,19 +442,40 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     sim = (ref or {}).get("sim") or None
     P_sim = (((sim or {}).get("snaps") or {}).get(str(j)) or {}).get(str(q)) if sim else None
     P_rec = ((((ref or {}).get("record") or {}).get(str(q))) or {}).get(str(j))
-    if P_sim is not None:
-        off = _sim_off(P_sim, P_rec, params)
-        if off:
-            out.update(sim_off=off, counted=False)
-            P, src = P_rec, "record"
+    sim_T = ((sim or {}).get("round_ticks") or {}).get(str(j + 1)) if sim else None
+    gd = ctx.gd(*(_rules_of(game)))
+    mid = str(game.get("seat") or game.get("fid") or "").split("/")[0]
+    pr = ctx.p_record(mid, q, j, gd, params) if q in (0, 1) else {"excluded": "no bot slot", "missing": []}
+    collect_P = float(params.FARM_COLLECT)
+    if mode == "record":
+        from ladder_lib.precord import merge
+
+        out["sim_vs_record"] = _sim_off(P_sim, P_rec, params) if P_sim is not None else None
+        if pr.get("excluded"):
+            P, src, simulated = None, None, []
+            out.update(counted=False, why=f"record not used: {pr['excluded']}")
         else:
-            P, src = P_sim, "sim"
+            P, simulated = merge(pr, P_sim, sim_T)
+            src = "record" if not simulated else ("sim" if set(simulated) >= {"lives", "cash", "T"} else
+                                                    "record+sim")
+            if pr.get("collect") is not None:
+                collect_P = float(pr["collect"])
+        out["p_simulated"] = simulated
     else:
-        P, src = P_rec, "record"
-        out["counted"] = False
-    if ref is None:
-        out["counted"] = False
+        if P_sim is not None:
+            off = _sim_off(P_sim, P_rec, params)
+            if off:
+                out.update(sim_off=off, counted=False)
+                P, src = P_rec, "record"
+            else:
+                P, src = P_sim, "sim"
+        else:
+            P, src = P_rec, "record"
+            out["counted"] = False
+        if ref is None:
+            out["counted"] = False
     out["p_source"] = src if P else None
+    _both_sources(out, pr, P_sim, sim_T, j, ctx, gd, params)
     end = game.get("end") or {}
     if B is None:
         dead = bool(end.get("bot_dead"))
@@ -384,13 +487,16 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
             out["failed"] = []
         return out
     if not P or P.get("lives") is None or P.get("liquid") is None:
-        out.update(counted=False, why="no P at T(k+2)", B=dict(B))
+        out.update(counted=False, why=out.get("why") or (f"no P at T(k+2) (record: {pr['why']})" if pr.get("why")
+                                                         else "no P at T(k+2)"), B=dict(B))
         return out
-    gd = ctx.gd(*(_rules_of(game)))
     per = float(payout_ticks(gd))
     T_B = int((game.get("round_ticks") or {}).get(str(j + 1)) or B["tick"])
-    T_P = int(((sim or {}).get("round_ticks") or {}).get(str(j + 1)) or P.get("tick")) if src == "sim" else \
-        int(P.get("engine_tick") or P.get("tick"))
+    if mode == "record":
+        T_P = int(P["T"]) if P.get("T") is not None else int(B["tick"])
+    else:
+        T_P = int(((sim or {}).get("round_ticks") or {}).get(str(j + 1)) or P.get("tick")) if src == "sim" else \
+            int(P.get("engine_tick") or P.get("tick"))
     price = float(params.life_price(k))
     inc_B, inc_P = float(B["income"]), float(P.get("income") or 0.0)
     fr_B, fr_P = float(B.get("farm_rate") or 0.0), float(P.get("farm_rate") or 0.0)
@@ -399,9 +505,9 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     pn, rn = ctx.near(j, params.NEAR_ROUNDS, gd)
     pe, re_ = ctx.end(j, T_P, gd)
     fw = {"near_B": _fw(liq_B, inc_B, fr_B, pn, rn, params.FARM_COLLECT),
-          "near_P": _fw(liq_P, inc_P, fr_P, pn, rn, params.FARM_COLLECT),
+          "near_P": _fw(liq_P, inc_P, fr_P, pn, rn, collect_P),
           "end_B": _fw(liq_B, inc_B, fr_B, pe, re_, params.FARM_COLLECT),
-          "end_P": _fw(liq_P, inc_P, fr_P, pe, re_, params.FARM_COLLECT)}
+          "end_P": _fw(liq_P, inc_P, fr_P, pe, re_, collect_P)}
     lb, lp = int(B["lives"]), int(P["lives"])
     W = {h: fw[h] + price * (lb if h.endswith("_B") else lp) for h in fw}
     behind_w = [W[f"{h}_B"] < float(params.FW_FRAC) * W[f"{h}_P"] - float(params.W_EPS) for h in ("near", "end")]
@@ -415,12 +521,16 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     hp = ((((sim or {}).get("hold") or {}).get(str(k))) or {}).get(str(q), {}).get("h1") if sim else None
     lb0 = int(((game.get("snaps") or {}).get(str(k)) or {}).get("bot", {}).get("lives", lb))
     lp0 = None
-    if src == "sim":
+    if mode == "record":
+        lp0 = ctx.p_record(mid, q, k, gd, params).get("lives")
+        if lp0 is None:
+            lp0 = ((((sim or {}).get("snaps") or {}).get(str(k)) or {}).get(str(q)) or {}).get("lives")
+    elif src == "sim":
         lp0 = ((((sim or {}).get("snaps") or {}).get(str(k)) or {}).get(str(q)) or {}).get("lives")
     else:
         lp0 = (((((ref or {}).get("record") or {}).get(str(q))) or {}).get(str(k)) or {}).get("lives")
     out.update({
-        "fail": bool(failed), "failed": failed, "cls": cls, "price": price,
+        "fail": bool(failed), "failed": failed, "cls": cls, "price": price, "collect_P": round(collect_P, 4),
         "B": {**B, "T": T_B, "liquid_clock": round(liq_B, 1), "fw_near": round(fw["near_B"], 1),
               "fw_end": round(fw["end_B"], 1), "W_near": round(W["near_B"], 1), "W_end": round(W["end_B"], 1),
               "live_lost": max(0, lb0 - lb)},
@@ -637,7 +747,13 @@ def whole_lines(vs: Sequence[Mapping[str, Any]], k: int, params: Any) -> list[st
              f"({(100.0 * (len(counted) - len(fails)) / len(counted)) if counted else 0:.1f} %); failed V1 "
              f"{sum(1 for _v, w in fails if 'V1' in w['failed'])}, V2 {sum(1 for _v, w in fails if 'V2' in w['failed'])}",
              f"- left out: sim_off {sum(1 for _v, w in ws if w.get('sim_off'))}, no P or no T({k + 2}) snapshot "
-             f"{sum(1 for _v, w in ws if not w.get('counted') and not w.get('sim_off'))}"]
+             f"{sum(1 for _v, w in ws if not w.get('counted') and not w.get('sim_off'))}",
+             f"- P source {getattr(params, 'P_SOURCE', 'record')}: from the record "
+             f"{sum(1 for _v, w in counted if w.get('p_source') == 'record')}, record with simulated quantities "
+             f"{sum(1 for _v, w in counted if w.get('p_source') == 'record+sim')} "
+             f"({', '.join(sorted({x for _v, w in counted for x in (w.get('p_simulated') or [])})) or '-'}), "
+             f"run P {sum(1 for _v, w in counted if w.get('p_source') == 'sim')}; run P off the record by the "
+             f"fidelity tolerances (reported) {sum(1 for _v, w in ws if w.get('sim_vs_record'))}"]
     for cls, label in (("both", "behind on lives and economy (FW near)"), ("lives", "behind on lives only"),
                        ("economy", "behind on economy only"), ("none", "behind on neither")):
         sel = [(v, w) for v, w in counted if w.get("cls") == cls]
@@ -668,6 +784,10 @@ def whole_lines(vs: Sequence[Mapping[str, Any]], k: int, params: Any) -> list[st
                      f"{hb.get('lost', '-')} ({hb.get('lost_natural', '-')} / {hb.get('lost_sent', '-')}) / "
                      f"{hp.get('lost', '-')} |")
     lines.append("")
+    from ladder_lib.precord import diff_lines
+
+    lines += diff_lines(seat_whole_rows([v for v, _w in ws], [w for _v, w in ws]),
+                        f"P at T({k + 2}): the record against run P (record - run P), every seat")
     return lines
 
 
@@ -742,6 +862,8 @@ def main_table(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--loadout", default="own", choices=("own", "pro"))
     ap.add_argument("--no-fail-files", action="store_true", help="skip fail/<fid>_r<K>.md")
     ap.add_argument("--rooms", default=None, help="room words, comma separated ('all' = every room; default ROOMS)")
+    ap.add_argument("--p-source", default=None, choices=("record", "sim"),
+                    help="P of the whole verdict (default LadderParams.P_SOURCE)")
     a = ap.parse_args(list(argv) if argv is not None else None)
     vid = _vid(a.version)
     import dataclasses
@@ -749,6 +871,8 @@ def main_table(argv: Sequence[str] | None = None) -> int:
     from ladder_lib.params import LadderParams
 
     params = LadderParams()
+    if a.p_source is not None:
+        params = dataclasses.replace(params, P_SOURCE=a.p_source)
     if a.rooms is not None:
         rooms = () if a.rooms.strip().lower() == "all" else tuple(w.strip() for w in a.rooms.split(",") if w.strip())
         params = dataclasses.replace(params, ROOMS=rooms)
