@@ -37,6 +37,13 @@ PINNED_PREFIX = "v-"
 #: the pro seats (``game.make_opponent``: recorded and reacting) play the bank withdrawals inferred from the record's
 #: cash samples (the sidecars ``<dataset>/withdrawals/<id>.json`` of ``trace.withdrawals``); False: none
 PRO_WITHDRAWALS = True
+#: a replayed pro seat's recorded ``SendBloons`` inputs are submitted this many engine ticks after their recorded tick
+#: (``ProReplayPlayer`` / ``ReactingProPlayer`` via ``game.make_opponent``, and ``trace.propos.replay_record`` by
+#: default): in the game the bloons reach the other field about 8-10 ticks after the sender's click. Only recorded
+#: sends shift (placements, upgrades, sells, targeting, powers keep their ticks; a reacting seat's own and the bot's
+#: sends are not touched). 0 = off. 10: the best summed survive agreement of rounds 6-20 in the validity base run over
+#: 0, 6, 8, 9, 10, 12 (``tools/validity_base.py --send-lag N``, 116 records, 2026-11-13; 9 was within one seat).
+PRO_SEND_LAG_TICKS = 10
 #: records where either seat's loadout (the lottery tower included) holds one of these towers are left out of the pool
 #: (``pool.build_pool``) and of the validity run (``validity.pool_records``); the takeover positions of such a seat are
 #: unusable (``takeover.unusable_reason``). Their recorded pointer aims replayed open loop pop far less than the real

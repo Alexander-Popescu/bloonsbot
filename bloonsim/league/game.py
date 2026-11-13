@@ -215,11 +215,12 @@ def make_opponent(fixture: Mapping[str, Any], gd: Any, slot: int, dataset: str |
     kind = opp_kind_of(fixture)
     if kind == "pro_recorded":
         return ProReplayPlayer(slot=int(slot), gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
-                               side=str(seat["side"]), withdrawals=bool(paths.PRO_WITHDRAWALS))
+                               side=str(seat["side"]), withdrawals=bool(paths.PRO_WITHDRAWALS),
+                               send_lag=int(paths.PRO_SEND_LAG_TICKS))
     return ReactingProPlayer(slot=int(slot), gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
                              side=str(seat["side"]), seed=int(fixture["seed"]), strongest=kind == "pro_strongest",
                              withhold=bool(fixture.get("withhold", False)), dry=fixture.get("react_dry") or None,
-                             withdrawals=bool(paths.PRO_WITHDRAWALS))
+                             withdrawals=bool(paths.PRO_WITHDRAWALS), send_lag=int(paths.PRO_SEND_LAG_TICKS))
 
 
 # ------------------------------------------------------------------------------------------------------------------

@@ -1,10 +1,11 @@
 """The validity run's base games only (both seats replayed as recorded, the simulator alone), with the pro seats' inferred
-bank withdrawals on or off (``league.paths.PRO_WITHDRAWALS`` set in each worker).
+bank withdrawals on or off (``league.paths.PRO_WITHDRAWALS`` set in each worker), and optionally another send lag
+(``--send-lag N`` sets ``league.paths.PRO_SEND_LAG_TICKS`` in each worker).
 
 Run from any checkout (``<repo>`` = the checkout root)::
 
     python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/validity_base.py --withdrawals on|off --out FILE
-        [--workers 8] [--limit N] [--game-timeout S] [--earliest 10]
+        [--send-lag N] [--workers 8] [--limit N] [--game-timeout S] [--earliest 10]
 
 The games are ``league.validity.run_match(rec, "base", dataset)`` over ``validity.pool_records(load_pool())`` in the
 validity run's own worker pool (``validity.run_jobs``: fresh processes, PYTHONHASHSEED 0, the game timeout); only the
@@ -29,10 +30,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def _set(flag: str) -> None:
+def _set(flag: str, send_lag: int | None = None) -> None:
     from bloonsim.league import paths
 
     paths.PRO_WITHDRAWALS = flag == "on"
+    if send_lag is not None:
+        paths.PRO_SEND_LAG_TICKS = int(send_lag)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,9 +46,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--game-timeout", type=float, default=None)
     ap.add_argument("--earliest", type=int, default=10)
+    ap.add_argument("--send-lag", type=int, default=None,
+                    help="override league.paths.PRO_SEND_LAG_TICKS in every worker (0 = sends at their recorded ticks)")
     ap.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
-    _set(a.withdrawals)
+    _set(a.withdrawals, a.send_lag)
     from bloonsim.league import validity as V
 
     if a.worker:
@@ -56,9 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     from bloonsim.league.game import repo_root
     from bloonsim.league.pool import load_pool
 
+    lag = int(paths.PRO_SEND_LAG_TICKS)
+
     def cmd() -> list[str]:
         return [sys.executable, "-s", str(paths.main_checkout() / "tools" / "venv_run.py"), str(repo_root()),
-                "tools/validity_base.py", "--worker", "--withdrawals", a.withdrawals]
+                "tools/validity_base.py", "--worker", "--withdrawals", a.withdrawals, "--send-lag", str(lag)]
 
     V._worker_cmd = cmd  # the validity pool, this script's workers
     t0 = time.monotonic()
@@ -73,11 +80,12 @@ def main(argv: list[str] | None = None) -> int:
         mids = mids[: max(0, int(a.limit))]
     jobs = [{"i": i, "match_id": mid, "mode": "base", "dataset": ds} for i, mid in enumerate(mids)]
     workers = max(1, min(8, int(a.workers)))
-    print(f"validity base, withdrawals {a.withdrawals}: {len(jobs)} games on {workers} workers -> {a.out}", flush=True)
+    print(f"validity base, withdrawals {a.withdrawals}, send lag {lag}: {len(jobs)} games on {workers} workers -> "
+          f"{a.out}", flush=True)
     results = V.run_jobs(jobs, workers, float(a.game_timeout or V.GAME_TIMEOUT_S),
                          log=lambda s: print(s, flush=True))
     m = V.measure(results)
-    lines = [f"base (both seats as recorded), withdrawals {a.withdrawals}:",
+    lines = [f"base (both seats as recorded), withdrawals {a.withdrawals}, send lag {lag}:",
              f"  {'band':>8s} {'seat_bands':>10s} {'survive':>8s} {'death':>8s} {'lives_err':>9s} {'spend':>6s} counts"]
     for label, b in m["base"]["bands"].items():
         lines.append(f"  {label:>8s} {b['seat_bands']:>10d} {V._f(b['survive_agreement']):>8s} "
@@ -120,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
     print("\n".join(lines), flush=True)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"withdrawals": a.withdrawals, "records": mids, "base": m["base"],
+    out.write_text(json.dumps({"withdrawals": a.withdrawals, "send_lag": lag, "records": mids, "base": m["base"],
                                "crashes": m["crashes"], "earliest": early, "deaths": rows,
                                "detail": [V._detail_row(g) for g in results]}, indent=1, default=str),
                    encoding="utf-8")

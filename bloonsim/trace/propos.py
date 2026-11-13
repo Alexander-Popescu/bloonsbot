@@ -231,7 +231,7 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
                   config: "MatchConfig | None" = None, until: int | None = None,
                   probes: Iterable[int] = (), resync: bool | None = None,
                   on_state: Any = None, withdrawals: Any = True, dataset: Any = None,
-                  inject: Any = None) -> Recon:
+                  inject: Any = None, send_lag: int | None = None) -> Recon:
     """Play ``actions`` (both players' stored inputs, placement-ordinal references) forward from tick 0 and clone the
     state at every engine tick of ``want`` (before that tick's inputs); stop after the last wanted or probe tick (or
     ``until``). ``samples`` holds the simulator's ledger at the record's ``series`` ticks, ``lives`` both players'
@@ -255,13 +255,25 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
     loads the sidecar when it exists, a sequence of ``(TimedAction, inferred amount)`` plays those, False none.
     ``Recon.withdrawals`` lists what each paid. ``inject(tick, ms, resolver)`` (the inference's hook): called at
     every tick before that tick's inputs; the ``TimedAction`` s it returns are submitted first (before the tick's
-    SetCash)."""
+    SetCash).
+
+    [send-lag] Every recorded ``SendBloons`` of ``actions`` is submitted ``send_lag`` ticks after its recorded tick (in
+    the game the bloons reach the other field some ticks after the sender's click); None (default):
+    ``league.paths.PRO_SEND_LAG_TICKS``; 0 off. The other inputs keep their ticks."""
     from bloonsim.match import actions as A
     from bloonsim.match.snapshot import clone_state
     from bloonsim.trace import diff as D
     from bloonsim.trace import inputs as I
 
     t0 = time.perf_counter()
+    if send_lag is None:
+        from bloonsim.league.paths import PRO_SEND_LAG_TICKS
+
+        send_lag = int(PRO_SEND_LAG_TICKS)
+    if int(send_lag):
+        lag = int(send_lag)
+        actions = [dataclasses.replace(ta, tick=int(ta.tick) + lag) if isinstance(ta.action, A.SendBloons) else ta
+                   for ta in actions]
     rs = is_resync(rec, resync) and (config is None or bool(config.spectator))
     cfg = config or record_config(rec, gd, resync=resync)
     off = int(rec.get("tick_offset") or 0)

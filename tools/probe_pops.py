@@ -19,7 +19,8 @@ the field every N ticks.
 * ``aoe_range=R``      a Glue Gunner's AreaOfEffect (the splatter) uses Range R (world units; the data's 70 loads as 43.75)
 * ``proj_radius=R``    a Glue Gunner's projectile collides with radius R (the data's 12.5 is read unscaled)
 * ``unk:NAME=VALUE``   one field of ``UnknownsConfig`` (e.g. ``unk:aoe_center_on_hit=bloon``)
-* ``send_delay=N``     every recorded SendBloons is played N ticks later
+* ``send_delay=N``     every recorded SendBloons is played N ticks later (default: ``league.paths.PRO_SEND_LAG_TICKS``,
+  ``replay_record``'s own; ``send_delay=0`` plays them at their recorded ticks)
 
 ``--summary``: only the header, the per-round leak totals against the record and the leak list (no per-bloon table).
 """
@@ -139,6 +140,7 @@ def run(a: argparse.Namespace) -> int:
     acts = DS.load_inputs(Path(ds), a.match_id)[0]
     gd = P.game_data(rec)
     cfg = None
+    send_lag: int | None = None  # None: replay_record's default, league.paths.PRO_SEND_LAG_TICKS
     if a.lottery:
         import dataclasses
 
@@ -178,12 +180,8 @@ def run(a: argparse.Namespace) -> int:
             cfg = dataclasses.replace(cfg, unknowns=dataclasses.replace(cfg.unknowns, **{name: v}))
             done.append(f"unknowns.{name}={v!r} (was {cur!r})")
         if x.startswith("send_delay="):
-            import dataclasses
-
-            nd = int(x.split("=", 1)[1])
-            acts = [dataclasses.replace(ta, tick=int(ta.tick) + nd)
-                    if type(ta.action).__name__ == "SendBloons" else ta for ta in acts]
-            done.append(f"every SendBloons {nd:+d} ticks")
+            send_lag = int(x.split("=", 1)[1])  # replay_record's own send lag (instead of PRO_SEND_LAG_TICKS)
+            done.append(f"every SendBloons {send_lag:+d} ticks")
     seat = int(a.seat)
     t0, t1 = int(a.t0), int(a.t1)
     names = {v: k for k, v in S.STATUS_FLAGS.items()}
@@ -267,7 +265,7 @@ def run(a: argparse.Namespace) -> int:
             tl[t] = [" ".join(line), " ".join(ws)]
 
     recon = P.replay_record(rec, acts, gd, range(t0, t1 + 1), until=t1, withdrawals=True, dataset=ds,
-                            on_state=on_state, config=cfg)
+                            on_state=on_state, config=cfg, send_lag=send_lag)
     ms = keep.get("ms")
     print(f"probe_pops {a.match_id} seat {seat} ticks {t0}..{t1}: resync {recon.resync}, ended {recon.end_tick}, "
           f"wall {recon.wall_s:.0f} s; overrides {done or 'none'}; lottery {bool(a.lottery)}")
