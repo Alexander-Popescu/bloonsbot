@@ -159,9 +159,15 @@ def lives_need(lives: int) -> int:
     return max(1, L - lives_floor(L) + 1)
 
 
-def p_death_of(calib: Any, rnd: int, family: str | None, fork_lost: int | None, need: int) -> float:
-    """P(death) of one fork reading (module docstring "Calibration"); a failed fork (None) reads 1."""
+def p_death_of(calib: Any, rnd: int, family: str | None, fork_lost: int | None, need: int, *,
+               dead_fork_is_death: bool = False) -> float:
+    """P(death) of one fork reading (module docstring "Calibration"); a failed fork (None) reads 1.
+    ``dead_fork_is_death`` (``DefenceLab.dead_fork_is_death``, F1 of the 2026-11-12 loss reading): a fork whose raw
+    lives lost is at or above ``need`` (we are dead in the fork) reads 1.0, not the calibrated value (the pooled row
+    read a dead fork as 0.152, so a hold that dies in every rush fork passed P1)."""
     if fork_lost is None:
+        return 1.0
+    if dead_fork_is_death and int(fork_lost) >= int(need):
         return 1.0
     return float(min(1.0, max(0.0, calib.p_real_ge("survive", int(rnd), family, int(fork_lost), int(need)))))
 
@@ -504,7 +510,8 @@ class DefenceLab:
                  calibration: Any = None, p_floor: float = P_FLOOR, horizons: Sequence[str] = HORIZONS,
                  max_threats: int = MAX_THREATS, max_answers: int = MAX_ANSWERS, self_policy: bool = True,
                  fork_mode: str = "stamp", inherit_eps: float = INHERIT_EPS, validate_answers: bool = True,
-                 calib_family: str = "evaluate", seed: int = 1, inherit_on_fail: bool = True) -> None:
+                 calib_family: str = "evaluate", seed: int = 1, inherit_on_fail: bool = True,
+                 dead_fork_is_death: bool = True) -> None:
         if fork_mode not in ("stamp", "applied"):
             raise ValueError(f"fork_mode {fork_mode!r}: 'stamp' or 'applied'")
         if calib_family not in ("evaluate", "send_model"):
@@ -533,6 +540,9 @@ class DefenceLab:
         #: False (RuleCoreV2's R10): when the hold fails P1 no answer inherits the hold's readings (every answer
         #: forks every THREAT row: the inherited reads made "hold" win lethal picks headless)
         self.inherit_on_fail = bool(inherit_on_fail)
+        #: F1 (loss reading 2026-11-12): a fork reading in which we are dead (raw lives lost >= need) reads P(death)
+        #: 1.0, not the calibrated value; False: the calibration as before (``runner_kw.defence_kw`` switches it)
+        self.dead_fork_is_death = bool(dead_fork_is_death)
         self.validate_answers = bool(validate_answers)
         self.seed = int(seed)
         self._lock = threading.RLock()
@@ -839,7 +849,8 @@ class DefenceLab:
                 own += 1
                 cal_n.append(_calib_n(calib, rnd, fam))
                 li = lives_interval(calib, rnd, fam, f)
-                per[tk] = {"p_death": p_death_of(calib, rnd, fam, f, need), "lives_lost": f,
+                per[tk] = {"p_death": p_death_of(calib, rnd, fam, f, need,
+                                                 dead_fork_is_death=self.dead_fork_is_death), "lives_lost": f,
                            "lives_p50": li["p50"], "inherited": False}
                 if f is None:
                     notes.append(f"fork failed vs {tk}: {getattr(rec, 'error', '') or getattr(rec, 'note', '')}"[:160])
@@ -854,7 +865,9 @@ class DefenceLab:
                 own += 1
                 cal_n.append(_calib_n(calib, rnd, "natural"))
                 li = lives_interval(calib, rnd, "natural", f)
-                nat = {"p_death": p_death_of(calib, rnd, "natural", f, need), "lives": f, "lives_p50": li["p50"]}
+                nat = {"p_death": p_death_of(calib, rnd, "natural", f, need,
+                                             dead_fork_is_death=self.dead_fork_is_death),
+                       "lives": f, "lives_p50": li["p50"]}
         nat_li = lives_interval(calib, rnd, "natural", nat["lives"]) if nat["lives"] is not None else \
             {"fork": None, "lo": None, "p50": None, "hi": None}
         p_nat = float(nat["p_death"])

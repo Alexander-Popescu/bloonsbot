@@ -574,8 +574,36 @@ def _ability_drafts(c: _Ctx) -> list[_Draft]:
     return out
 
 
+def power_refused_now(state: Any, gd: Any, me: int, name: str) -> str | None:
+    """The reason the engine's own button check (``match.powers.activate_power``, before placement: Power Lock
+    sabotage, no uses left, the global power lock, the tracker's cooldown) refuses ``name`` for player ``me`` on
+    ``state`` now (``power_locked`` / ``power_no_uses`` / ``power_not_ready``); None when it would accept the press.
+    A state the check cannot read (a stand-in) reads None."""
+    try:
+        from bloonsim.engine.tasks import powers_sabotage as sab
+        from bloonsim.match import powers as mp
+
+        t = mp.tracker(state, int(me), str(name))
+        if t is None:
+            return "not_in_loadout"
+        if sab.ui_feature_disabled(state, int(me), sab.FEATURE_POWERS):
+            return "power_locked"
+        if int(t.uses) >= int(t.max_uses):
+            return "power_no_uses"
+        if float(state.players[int(me)].global_power_lock or 0.0) > 0.0:
+            return "power_locked"
+        if float(t.elapsed) < float(mp.cooldown_of(state, gd, int(me), str(name))):
+            return "power_not_ready"
+    except Exception:  # noqa: BLE001 - a stand-in state: the match decides
+        return None
+    return None
+
+
 def _power_drafts(c: _Ctx) -> list[_Draft]:
-    """Each held defensive power with a use left, ready within :data:`POWER_READY_WINDOW_S` (at its ready tick)."""
+    """Each held defensive power with a use left that the engine's own check accepts at the base tick
+    (:func:`power_refused_now`; F7 of the 2026-11-12 loss reading: a power under our own global power lock was
+    offered at its ready offset, the core shifts a row's first action to offset 0, and the engine refused it
+    ``power_locked``). The ready window (:data:`POWER_READY_WINDOW_S`) is kept for a state the check cannot read."""
     from bloonsim.constants import DT
     from bloonsim.fast.powers import native_power
     from bloonsim.match.actions import ActivatePower
@@ -596,6 +624,10 @@ def _power_drafts(c: _Ctx) -> list[_Draft]:
             continue  # the Eco Boost family, Bloon and Sabotage powers: not defensive answers
         if not native_power(c.gd, name):
             c.notes.append(f"power {name}: not native")
+            continue
+        why = power_refused_now(c.state, c.gd, c.me, name)
+        if why is not None:
+            c.notes.append(f"power {name}: the engine refuses it now ({why})")
             continue
         try:
             ready = max(0, int(power_ready_tick(c.state, c.gd, c.me, name)) - int(c.state.tick))

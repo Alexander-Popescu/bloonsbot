@@ -399,6 +399,7 @@ class _V2Memory:
     attack_round: int | None = None                # the round of the last non-kill attack
     rush_until: int | None = None                  # our last rush is sent / on his field until this tick (approx.)
     farm_sale_rush: tuple | None = None            # (round, rushes funded by farm sales chosen in that round)
+    emergency_farm_sale: int | None = None         # the round R2's emergency / lethal last sold a farm or bank
     touched: dict = field(default_factory=dict)    # tower id -> the round it was placed / upgraded
     targeted: dict = field(default_factory=dict)   # tower id -> the round of its last targeting change
     seen: set = field(default_factory=set)         # tower ids seen on our board
@@ -496,7 +497,8 @@ class RuleCoreV2:
     * otherwise hold.
 
     **R1**: rows with sells, ``sell_fund`` rows and RUSH rows above L0 are read only by R2's emergency and the farm-sell
-    kill; a defence tower is never sold; a tower placed or upgraded in the last two rounds is never sold. **R9**: a
+    kill; a defence tower is never sold; a tower placed or upgraded in the last two rounds is never sold (except a
+    farm or bank in R2's emergency and "lethal", ``emergency_sells_recent_farms``). **R9**: a
     decision label is never chosen twice within ``churn_ticks`` (eco sends exempt), one targeting change per tower a
     round, and rows whose hold is not newer than our last action hold back (checked first) for at most
     ``max_holdback_ticks`` after the action and never while our lives fall (then the core decides on the rows it has,
@@ -539,6 +541,13 @@ class RuleCoreV2:
     #: $309 at 20; Default within $170 of those), rounded; the first values (1,000 from round 7) came from a strategy
     #: survey and sat above the winners' 75th percentile
     reserve_by_round: tuple[tuple[int, float], ...] = ((1, 0.0), (4, 150.0), (10, 300.0), (15, 500.0), (20, 350.0))
+    #: R2's emergency (farm-sell funding) and "lethal": a farm or bank placed or tiered in the last two rounds may be
+    #: sold (F4 of the 2026-11-12 loss reading: the anti-churn guard blocked the only surviving answer); defence
+    #: towers stay unsellable. False: the guard applies there too (as before)
+    emergency_sells_recent_farms: bool = True
+    #: R4 buys no farm / bank in a round in which R2's emergency or "lethal" sold one for defence (the smoke game
+    #: 2026-11-12: farm sold at t1758 for a Glue Gunner, a new farm bought by R4 at t1800). False: no such wait
+    no_farm_rebuy_after_emergency_sale: bool = True
     #: the match's random draws (the opening spikes' tick and route fraction)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -721,6 +730,13 @@ class RuleCoreV2:
         def sells_ok(r: Mapping[str, Any]) -> bool:  # R1 / R9: eco towers only, none touched in the last two rounds
             return all(t in eco_ids and t not in recent for t in sell_ids(r))
 
+        def emergency_sells_ok(r: Mapping[str, Any]) -> bool:
+            # R2's emergency and "lethal": a farm / bank placed or tiered in the last two rounds may be sold
+            # (``emergency_sells_recent_farms``); a defence tower never is
+            if self.emergency_sells_recent_farms:
+                return all(t in eco_ids for t in sell_ids(r))
+            return sells_ok(r)
+
         defensive = [r for r in answers if r["key"] != "hold" and r.get("answer_kind") != "economy"
                      and not r.get("refused") and not self._churn(r["key"], now) and not self._tgt_blocked(r, rnd)]
         cash_rows = [r for r in defensive if not r.get("sells") and _num(r.get("cost"), 0.0) <= cash + 1e-6]
@@ -763,7 +779,14 @@ class RuleCoreV2:
                 cat = CATEGORY_NAMES[answer_category(row)]
                 return self._answer(row, how="p1", reason=f"{head}: cheapest passing cash answer, {cat} {row['key']} "
                                     f"P(death) {pd(row):.3f} ${_num(row.get('cost'), 0):,.0f}", **fin)
-            power_ok = falling or mem.power_tick is None or now - int(mem.power_tick) >= self.power_gap_ticks
+            # the engine refuses any power for PowerGlobalCooldown after our last one (Default: 4 s): rows that predate
+            # that use (lives falling lifts R9) offered a second power 12 ticks later, refused power_locked (F7)
+            lock_ticks = _power_lock_ticks(ctx.gd)
+            locked = mem.power_tick is not None and lock_ticks > 0 and now - int(mem.power_tick) <= lock_ticks
+            if locked:
+                flags.append("r8_power_global_lock")
+            power_ok = not locked and (falling or mem.power_tick is None
+                                       or now - int(mem.power_tick) >= self.power_gap_ticks)
             powers = [r for r in passing_cash if answer_category(r) == 3]
             if powers and power_ok:
                 row = min(powers, key=lambda r: (_num(r.get("priced_cost")), repr(r["key"])))
@@ -790,16 +813,17 @@ class RuleCoreV2:
                                       cost=_num(row.get("cost"), 0.0), sells=(),
                                       reason=f"{head}; emergency: no cash answer passes, the bank withdrawal "
                                              f"(${w_cash:,.0f}) funds {row['key']} P(death) {pd(row):.3f}", **fin)
-            farm = [r for r in defensive if r.get("sells") and sells_ok(r) and pd(r) <= floor
+            farm = [r for r in defensive if r.get("sells") and emergency_sells_ok(r) and pd(r) <= floor
                     and (answer_category(r) != 3 or power_ok) and affordable(r)]
             if farm:
                 row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), _num(r.get("cost")),
                                                repr(r["key"])))
-                return self._answer(row, how="p1", reason=f"{head}; emergency: no cash answer passes, the cheapest "
-                                    f"passing answer funded by farm sells {row['key']} P(death) {pd(row):.3f}",
-                                    **fin)
+                d = self._answer(row, how="p1", reason=f"{head}; emergency: no cash answer passes, the cheapest "
+                                 f"passing answer funded by farm sells {row['key']} P(death) {pd(row):.3f}", **fin)
+                self._remember(d, "emergency_farm_sale", rnd)
+                return d
             # never a row we cannot pay (cash + its own sells' proceeds); the hold is always eligible
-            pool = [r for r in defensive if sells_ok(r) and (answer_category(r) != 3 or power_ok)
+            pool = [r for r in defensive if emergency_sells_ok(r) and (answer_category(r) != 3 or power_ok)
                     and affordable(r)] + [hold]
             row = min(pool, key=lambda r: (pd(r), _num(r.get("e_lives_lost")), _num(r.get("priced_cost")),
                                            repr(r["key"])))
@@ -808,7 +832,10 @@ class RuleCoreV2:
             if row["key"] == "hold":
                 return self._make(kind="hold", how="lethal", key="hold", actions=(), cost=0.0, sells=(), reason=why,
                                   **fin)
-            return self._answer(row, how="lethal", reason=why, **fin)
+            d = self._answer(row, how="lethal", reason=why, **fin)
+            if sell_ids(row):
+                self._remember(d, "emergency_farm_sale", rnd)
+            return d
 
         # ---- R0: the opening ----
         if not mem.opening_done and rnd <= self.opening_rounds + 1:
@@ -818,6 +845,11 @@ class RuleCoreV2:
                 flags.append("r0_opening_done")
             elif nxt == "wait":
                 pass  # only the spikes are left and their tick has not come: the other rules act
+            elif type(nxt[0]).__name__ == "ActivatePower" and mem.power_tick is not None \
+                    and 0 < _power_lock_ticks(ctx.gd) and now - int(mem.power_tick) <= _power_lock_ticks(ctx.gd):
+                # the engine refuses any power for PowerGlobalCooldown after our last one: the other rules act, the
+                # spikes come once the lock is off
+                flags.append("r0_power_global_lock")
             else:
                 act, cost, label, kind = nxt
                 if self._churn(label, now):
@@ -882,8 +914,13 @@ class RuleCoreV2:
             from bloonsim.economy.moves import eco_value
 
             scored = []
+            rebuy_wait = self.no_farm_rebuy_after_emergency_sale and mem.emergency_farm_sale == rnd
             for m in ctx.economy_moves:
                 if m.move not in ("farm.place", "farm.tier", "bank", "bank.chain") or m.sells:
+                    continue
+                if rebuy_wait:
+                    if "r4_farm_sold_this_round" not in flags:
+                        flags.append("r4_farm_sold_this_round")
                     continue
                 if float(m.net_cash) > cash + 1e-6 or self._churn(m.key, now):
                     continue
@@ -1177,6 +1214,17 @@ def _lives_of(obs: Any, state: Any, me: int) -> int | None:
         return int(state.players[int(me)].lives) if state is not None else None
     except Exception:  # noqa: BLE001 - a stand-in state
         return None
+
+
+def _power_lock_ticks(gd: Any) -> int:
+    """The rules' global power cooldown (``PowerGlobalCooldown``: 4 s in Default, 0 in Boosts Only) in ticks (0: no
+    game data)."""
+    try:
+        from bloonsim.constants import DT
+
+        return int(math.ceil(float(getattr(gd.rules, "power_global_cooldown", 0.0) or 0.0) / float(DT) - 1e-9))
+    except Exception:  # noqa: BLE001 - no game data (synthetic tables)
+        return 0
 
 
 def _sell_mod(gd: Any) -> float:
