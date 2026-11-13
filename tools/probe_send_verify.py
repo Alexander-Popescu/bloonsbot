@@ -400,6 +400,97 @@ def replay_rule(steps: list[dict[str, Any]], feed: dict[str, Any], clock: Clock)
         s["rule_delay_s"] = None if v is None or v[0] != "sent" else v[2] - s["click"]
 
 
+def queue_wait_replay(steps: list[dict[str, Any]], feed: dict[str, Any], clock: Clock) -> dict[str, Any]:
+    """[send-queue] The Runner's wait for room over the recorded queue: per decision, its recorded send steps as
+    one transaction (``transaction_of``, base = the decision tick), frames every 6 ticks from the decision tick
+    whose ``opponent_board.incoming_sends`` holds the recorded queue of our sends on his field at that tick; the
+    enactor lands every submitted send at once (its own wave is not added: the recorded queue already holds the
+    recorded sends). Per step: submitted (at which tick, the recorded queue there) or not run, and the reason."""
+    from types import SimpleNamespace as NS
+
+    from bloonsim.live.enact import ActionResult, Ticket
+    from bloonsim.live.transaction import (SEND_QUEUE_FULL_REASON, SEND_QUEUE_LIMIT, SEND_RESULT_GRACE_TICKS,
+                                           Runner, transaction_of)
+    from bloonsim.match.actions import SendBloons
+
+    qlen = feed.get("qlen") or []
+    ticks = feed["ticks"]
+    idx = {t: i for i, t in enumerate(ticks)}
+
+    def q_at(t: int) -> int | None:
+        i = idx.get(int(t))
+        if i is None:
+            j = next((k for k in range(int(t), int(t) - 30, -1) if k in idx), None)
+            i = None if j is None else idx[j]
+        return None if i is None else qlen[i]
+
+    class _E:
+        def __init__(self) -> None:
+            self.done: list[ActionResult] = []
+            self.subs: list[tuple[Any, int, int | None]] = []
+            self.n = 0
+            self.tick = 0
+
+        def submit(self, action, *, tick, obs=None, decision=0, early=False, gap_s=None):
+            self.n += 1
+            t = Ticket(id=self.n, action=action, tick=int(tick), t_submit=0.0, decision=int(decision))
+            self.subs.append((action, int(tick), q_at(int(tick))))
+            self.done.append(ActionResult(ticket=t, action=action, status="ok", reason="", t_submit=0.0,
+                                          t_input=0.0))
+            return t
+
+        def poll(self):
+            out, self.done = self.done, []
+            return out
+
+    sends = [s for s in steps if s["kind"] == "SendBloons" and s.get("ci") is not None and s.get("tick") is not None]
+    by_dec: dict[Any, list[dict[str, Any]]] = {}
+    for s in sends:
+        by_dec.setdefault((s["decision"], s["tick"]), []).append(s)
+    out: dict[str, Any] = {"full_clicks": 0, "full_clicks_failed_live": 0, "full_room": 0, "full_room_wait_ticks": [], "full_not_run": 0,
+                           "full_other": 0, "submits": 0, "submits_into_full": 0, "steps_not_run_queue": 0}
+    for n, ((dec, dtick), ss) in enumerate(sorted(by_dec.items(), key=lambda x: min(s["click"] for s in x[1]))):
+        ss = sorted(ss, key=lambda s: s["click"])
+        acts = [SendBloons(str(s["args"].get("bloonset")), bool(s["args"].get("camo")),
+                           bool(s["args"].get("regrow"))) for s in ss]
+        tx = transaction_of(acts, int(dtick), n + 1)
+        e = _E()
+        tnow = [0.0]
+        r = Runner(e, lambda: tnow[0], window=2)
+        end = int(dtick) + max(st.deadline_ticks for st in tx.steps) + SEND_RESULT_GRACE_TICKS + 12
+
+        def frame(t: int) -> Any:
+            q = q_at(t)
+            return NS(tick=int(t), opponent_board=NS(incoming_sends=None if q is None else (None,) * int(q)))
+
+        r.start(tx, frame(int(dtick)))
+        t = int(dtick)
+        while r.busy() and t <= end:
+            t += 6
+            tnow[0] = (t - int(dtick)) / 60.0
+            r.on_frame(frame(t))
+        res = {x.index: x for x in r.history()[tx.id]}
+        sub_tick = {id(a): (tk, q) for a, tk, q in e.subs}
+        out["submits"] += len(e.subs)
+        out["submits_into_full"] += sum(1 for _a, _tk, q in e.subs if q is not None and q >= SEND_QUEUE_LIMIT)
+        for i, s in enumerate(ss):
+            x = res.get(i)
+            nr = x is not None and not x.sent and SEND_QUEUE_FULL_REASON in x.reason
+            out["steps_not_run_queue"] += int(nr)
+            if not (s["truth"] == "not sent" and (s.get("qlen") or 0) >= SEND_QUEUE_LIMIT):
+                continue
+            out["full_clicks"] += 1
+            out["full_clicks_failed_live"] += int(not s["ok"])
+            if id(acts[i]) in sub_tick:
+                out["full_room"] += 1
+                out["full_room_wait_ticks"].append(sub_tick[id(acts[i])][0] - int(s["click_tick"]))
+            elif nr:
+                out["full_not_run"] += 1
+            else:
+                out["full_other"] += 1
+    return out
+
+
 def runner_check(steps: list[dict[str, Any]]) -> dict[str, int]:
     """The transaction Runner (``live.transaction.Runner``) over the replayed verdicts: one transaction per decision
     of the recorded send steps, an enactor that answers each step ``ok`` when the corrected rule verified it, else
@@ -553,6 +644,7 @@ def analyse(session: Path, cache: Path, refresh: bool, rule: bool) -> dict[str, 
                 "new_delay_s": [s["rule_delay_s"] for s in rs if s.get("rule_delay_s") is not None],
             }
             row["runner"] = runner_check(steps)
+            row["queue_wait"] = queue_wait_replay(steps, feed, clock)
         out["kinds"][k] = row
     return out
 
@@ -670,6 +762,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         pool.setdefault("new_delay_s", []).extend(ru.get("new_delay_s") or [])
         for key, v in (sb.get("runner") or {}).items():
             pool.setdefault("runner_" + key, []).append(v)
+        for key, v in (sb.get("queue_wait") or {}).items():
+            if isinstance(v, list):
+                pool.setdefault("qw_" + key, []).extend(v)
+            else:
+                pool.setdefault("qw_" + key, []).append(v)
         for k, row in r["kinds"].items():
             if k != "SendBloons":
                 pool.setdefault(f"{k}_steps", []).append(row["steps"])
@@ -710,7 +807,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if "rule" in row:
                 print(f"    corrected rule: { {k: v for k, v in row['rule'].items() if k != 'new_delay_s'} }")
     tot = {k: (sum(v) if k not in ("delay_ticks", "delay_s", "live_verify_s", "live_deliver_s", "not_sent_qlen",
-                                   "cash", "new_delay_s", "other_failed") and not k.endswith("_delay_ticks") else v)
+                                   "cash", "new_delay_s", "other_failed", "qw_full_room_wait_ticks")
+                       and not k.endswith("_delay_ticks") else v)
            for k, v in pool.items()}
     if tot:
         print("\n== all sessions, SendBloons")
@@ -744,6 +842,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                   f"{tot['runner_counted_sent']} (of them not sent in truth: {tot['runner_counted_sent_truth_not']}), "
                   f"reported not run {tot['runner_reported_not_run']} (of them sent in truth: "
                   f"{tot['runner_reported_not_run_truth_sent']}), neither {tot['runner_neither']}")
+        if "qw_submits" in tot:
+            print(f"  queue wait (Runner over the recorded queue): sends clicked {tot['qw_submits']}, into a full "
+                  f"queue {tot['qw_submits_into_full']}; reported not run '{'send queue full'}' "
+                  f"{tot['qw_steps_not_run_queue']}; of the {tot['qw_full_clicks']} recorded clicks into a full "
+                  f"queue ({tot['qw_full_clicks_failed_live']} failed live): found room within deadline + grace {tot['qw_full_room']} (submit tick - recorded click "
+                  f"tick {dist(tot['qw_full_room_wait_ticks'])}), not run {tot['qw_full_not_run']}, other "
+                  f"{tot['qw_full_other']}")
         for k in ("PlaceTower", "UpgradeTower", "SellTower", "SetTargeting", "ActivatePower"):
             if f"{k}_steps" in tot:
                 print(f"  {k}: steps {tot[k + '_steps']}, verify failed {tot[k + '_verify_failed']}; last input -> "
