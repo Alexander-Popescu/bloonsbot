@@ -31,6 +31,49 @@ and where it is measured).
 | 31 | The live executor cannot place under the three power buttons although pros do (two recorded farm spots on park right are there). | farm-spot hand-back | accepted for the league (the bot's spot choice skips the zones, shown on 8 map sides); listed for the live block: another input path would be needed to use those spots |
 | 27 | closed: HUD zones built from the screen layout and 33 recorded sessions (`bloonsim/maps_ai/hud_zones.json`): all 73 refused placements fall inside a zone, none of 267 accepted ones; spot choice for farms and defence towers skips them. | farm-spot 9858ef88 | closed (remaining limit: widgets the bot never met, other window sizes) |
 
+### League integration run (2026-11-12, about 80 games; league merged to main)
+
+| # | State after the run |
+|---|---|
+| 2, 5, 7, 8, 29 | closed: survival ids parse; the stale entry is dropped and its rows shown "not counted"; the search core replays (three plays, one digest); game processes run `python3 -P -s` with `PYTHONHASHSEED=0` and `game.main` refuses a random hash seed (crash row seen). |
+| 3 | closed except two paths: seen running were pinning, baseline step with survival scores, scoring hand-checked on 4 rows, confirm games (2 of 4 kills confirmed), the challenger wait, the paired SPRT (0-8-0, undecided), stop and restart without duplicate rows. **Never run: `repin`, the survival gate** (it runs only after an SPRT pass). Open until both have run. |
+| 4 | closed: `submit` refuses other league code (seen), `run` marks versions with other league code stale (seen). |
+| 6 | open in part: every report section read with real rows except the `p_kill` table (the table core never attacked) and promotions (none yet). |
+| 9 | closed: fast 135-161 games/h on 8 cores (89.5 s a game against reacting seats), full 22-26 games/h. |
+| 42 | open: the league code changed after the baselines were pinned (and main has newer engine and core fixes): `tables-v2`, `search` and `never-attack` at e57782f go stale at the next `run`. Baselines are submitted again from main once the withdrawal sidecar (37) and core-fix2 (33, 34) are merged, so they are pinned once. |
+| 43 | open: a survival opponent's lives go below zero in the row (80 / -128); unclamped, `opp_dead_tick` is set. Clamp in `row.py` with the next league change. |
+| 44 | open, the main finding: `tables-v2` lost all 16 games (dead in rounds 3-10, never attacked, 0 % held back, no refusals for cash); `search` had 5 kills (untrusted), 3 limit wins and died in 2 survival games. Champion 0 will be named on survival scores; the table core's early deaths are the first loss reading (M1). |
+
+### Core fixes round 2 (core-fix2, merged to main 2026-11-12)
+
+| # | State |
+|---|---|
+| 33 | closed: reproduced on the old code at 20 opponent lives (140 of 151 decisions chose a rush, 139 cancels, $7,470 unspent); after: 1 rush sent 22 of 22, 0 cancels, economy decisions enacted after it. No new rush while one is being sent or on his field; a kill never cancels a running rush; `farm_sale_rush_per_round = 1` (named parameter). |
+| 34 | closed for the hold row: reproduced (39 of 859 decisions held for a stale hold row, up to 4,877 ticks old); after: 0 of 895, at most 289 ticks old. Not run with the league's counted-fork stepping: read `held_stale_hold` and `abandoned_generations` from the first league rows of the new baselines. |
+| 38 | closed: no `random` import in `rules.py`; the spike draw comes from a hash of the seed; the conformance check passes. |
+| 45 | open: the opening spikes' place decides a game. Seed 1 on park with the new draw (tick 437, fraction 0.9025) dies at round 5 (farm sold for defence at tick 2521, leaks from round 3); the same code with the old draw (128, 0.8597) reaches round 11 with 41 lives. One game. To the loss reading: is it the spot, the tick, or a defence that only held by luck. |
+| 46 | open: with the in-process lab at 0.2 s the answers starve (1-2 of 66-73 answer rows done per generation, about 465 jobs queued, mostly offence rows), so a lethal decision reads "nothing passes" with $2-7k in cash. Present before the fix. Check whether the league's fork budgets show the same (answer rows done per generation in the decision logs) before changing job priorities. |
+| 47 | open: a rush with a long sending span (8,229 ticks for 64 spaced blues) blocks any new rush for that span plus 600 ticks, and the headless player holds non-urgent decisions behind it (74 in one game). The live Runner does the same by design; headless the hold should end with the last send. |
+
+### Economy branch round 3 (eco-a1 60f86ef8, main merged 2026-11-12)
+
+| # | State |
+|---|---|
+| 40 | closed: a save target is kept until bought or dropped once with the gate and figure written; the old code switched silently dozens of times (the second farm's save broken about 50 times by $42 eco sends), the new 12- and 16-round park games show no silent switch (bank bought at the first decision with $6,846). Never run: `drop(token)` restoring a target; the late-plan branch; the drop for "out of reach". |
+| 36 | closed: the engine's cost of a withdrawal equals the bank plan's figure to the dollar for 3 rounds and within $44 for about 8 (three logged withdrawals forked into "withdrawn" and "kept"); no change. |
+| 48 | open: R3's bank-funded defence withdrawal does not price the interest given up ($558 withdrawn to pay a $175 upgrade). Goes with the defence challenger (the same net-value choice). |
+| 49 | open, small: a rebuy save target is dropped the moment its offer condition lapses ("no life lost for 300 ticks"); a target and a rival with close returns can swap (margin `eco_min_return` = 0), each with a written reason; plans are optimistic (tier planned by tick 1346, bought at 2101). Left to the tuner as named parameters unless the league rows show the swap. |
+| 50 | open: the smoke game (roadblock, DUDOWXK/0#0) dies in round 3 on every branch that has core-fix2 (round 9 before): see 45. |
+
+### Defence bugs and the first defence challenger (core-fix3 merged to main; def-leak is a challenger, 2026-11-12)
+
+| # | State |
+|---|---|
+| B11-B13 bugs | merged, each shown by `tools/probe_core.py fix3`: a dead fork reads 1.0 (`dead_fork_is_death`), the emergency sells a fresh farm, no power inside the global power lock (the 5 refusals were our own second power 12-72 ticks after the first, Default ruleset, 4 s lock), an R3 answer pre-empts an eco chain, decisions queue alongside a spaced rush (47 closed headless; live Runner unchanged, for the live block), no farm bought in the round of an emergency farm sale (named switch). Never run: the sabotage Power Lock branch; the eco pre-empt through the real live loop. |
+| 45, 50 | cause read: with the spikes at tick 780 the smoke game's core answers a failing hold with glue rows, sells the farm for a Glue Gunner chain, then holds with $935-1,685 while every row reads P(death) 1.000 (the tie goes to the hold) and dies in round 3. Not the spike draw itself: the cheapest-passing rule and the hold tie. Main keeps that rule as the baseline; `def-leak` removes it (its smoke game wins in round 4, 87-0, untrusted). Closes when the league has judged `def-leak`. |
+| 51 | open, for the league and the tuner: on the real round-10 state `def-leak` at `life_price` 20 and 150 lives still takes the $300 glue compound (60 lives saved, P(death) 0.162) over the Heli (91 saved, 0.159); at 40 lives the Heli. `life_price` is the first parameter for the tuner (M2). |
+| 52 | open, small, on `def-leak`: the power branch (R8) still takes the cheapest power under the switch; the `fix3` probe items are valid on main only (synthetic rows lack leak fields); `p_drop` was 0 in the real state, so the dropped-mass term has run with no effect. |
+
 ## Blocking the economy challenger (M3, list A)
 
 | # | issue | found | state |
@@ -45,6 +88,9 @@ and where it is measured).
 | 33 | **Kill-rush loop** (core, on main too): R6 chose a kill rush at every decision, each cancelling the running rush and selling farms again; every other decision was held behind it; $14,561 unspent, death at round 16. | eco-a1 farm-loadout game, park | fixing: `wt/core-fix2` |
 | 34 | **Lab livelock** (core, on main too): after each action every decision forced a re-base costing more than the lab budget and discarded the unfinished hold computation; no hold row ever finished ("hold row 3,572 ticks old"), $6,689 unspent, death at round 16. | same | fixing: `wt/core-fix2` |
 | 35 | First farm at tick 1441 (swamp) and 2167 (park) against the winners' median 810: the reserve and other spending delay it. | same | fixing: eco builder (first farm before anything else, reserve not applied to it), with the merge of main into eco-a1 |
+| 35 | closed: the cause was pre-emptive defence (R3), eco sends and the reserve all spending or holding cash before the farm; with the economy step the first farm is the first purchase (only a failing hold and the free spikes come first): placed at tick 721 with $1,150 on swamp and park, the first decision with enough cash (winners' median 810). main merged into eco-a1 (00c9c8dd), probes still SHOWN. | eco-a1 | closed |
+| 40 | Saving that switches: on park the step held cash up to $6,516 for a $6,550 bank over rounds 6-8 and then bought a farm tier instead; the wait was wasted. | eco-a1 12-round game | open: a fresh builder after core-fix2 is merged (a save target is kept until bought unless it stops passing its gates; a purchase that makes it unreachable is not taken while it is reachable), together with 36 |
+| 41 | In the probe game against the scripted opponent eco-a1 died at round 8 where main survived to round 11: holding everything for the first farm leaves the early rounds undefended there. One game; not a verdict. | same | open: the league's survival games judge it; if they agree, the first-farm rule gets a priced exception (list B work), not a patch |
 | 36 | The economy step withdraws $60-$255 from a bank when its plan says so (worth $42-$80 over the game); whether the engine's interest timing really makes that right is unverified. | same | open: check against the engine's bank interest rule after the bank-sale fix (23) is merged |
 | 14 | Sell-and-rebuy rests on an engine rule the docs mark as inferred. | economy design §8.2 | open: check one recorded pro sell-and-rebuy cycle in the engine against the record before the economy challenger is judged; before any live block in any case |
 | 15 | A sold tower is removed a tick later, so a same-tick re-placement did not land; the cycle places 2 ticks after the sale. | A-1 hand-back | open: confirm against the same recorded cycle as 14 |
@@ -55,6 +101,10 @@ and where it is measured).
 | # | issue | found | state |
 |---|---|---|---|
 | 23 | **Selling a bank farm: the real game pays the sell value plus the bank's balance; the simulator pays only the sell value.** In isolated recorded bank sales the simulated cash is below the record by exactly the balance (1,164 / 2,176 / 2,531 / 7,902 / 16,863 / 225). 42 of 118 recorded cycles sell a 2/4 bank and rebuild 4/2; across 60 bank sales the balance averages $15,595. Every bank value the bot computes and every pro seat that sells a bank is wrong until fixed. This is also why the dataset has no withdrawals: pros empty banks by selling them. | `tools/probe_cycle.py`, `wt/probe-cycle` | fixing: engine builder (Python reference and C++ engine identically, proceeds reported to the bot from one function, probe re-run, engine checks) |
+| 23 | closed 2026-11-12 (merged to main 7c72c8f1): both engines pay sell value + balance, identical state every tick through a bank sale; the isolated sales' drift is 0 (was minus the balance); proceeds reach the bot through `engine.towers.sale_proceeds`; conformance 1193 passed, fast 415 passed. Also fixed: a Temple's sacrificed towers were credited as sales on a replay (the +92,000 case, item 25). | probe-cycle | closed |
+| 37 | **The replay records carry none of the owners' bank withdrawals.** A replayed pro's bank fills to its cap while the real owner withdrew; his cash runs low, then the sale over-credits (7 of 60 recorded bank sales within ±120 after the fix; replay fidelity at the sale slightly worse, 52-54 of 118 cycles). Every pro seat that banks (about a third of winners, from round 12) is wrong from then on: a cause of the simulator ceiling (30). | engine builder | fixing: withdrawals inferred from the cash samples into a sidecar the replay players use (fallback: withdraw at the cap) |
+| 38 | `tests/conformance::test_no_nondeterministic_imports` fails because `decision_core/rules.py` imports `random` (the seeded spikes draw). | engine builder | fixing: core-fix2 builder derives the draw from a hash of the seed, no import |
+| 39 | Recorded $900 crate pickups land at different sample times in the replay (drift swinging ±900 with no sale); suspected cause of the 4/2 farm sale misses of item 25; unverified. | engine builder | open: part of the ceiling diagnosis (30) |
 | 24 | Sell-and-rebuy timing: no recorded same-spot rebuild is faster than 35 ticks after the sale (p10 90, median 258); the economy step places 2 ticks after. Legal in the engine, not human. | same | open: the cycle's gap becomes a named parameter with the records' p10 (90 ticks) as default; to the economy builder after its current hand-back |
 | 14 | closed in part: a plain farm's sell-and-rebuy is reproduced (cash drift over the cycle round 0 ±120 in 9 of 12 best-fidelity cycles, no direction), and the records favour "the rebuilt farm starts a fresh banana cycle" (12 exact matches with, 2 without, 18 nearer with, 5 nearer without). Not testable for rebuilt farms that become banks. | same | closed for plain farms; banks under 23 |
 | 15 | closed: the 2-tick removal is engine behaviour; the records cannot show same-tick acceptance; superseded by 24. | same | closed |
@@ -88,6 +138,10 @@ the in-flight step ends), 19 (the reserve floor follows the winners' numbers in 
 | # | issue | found | state |
 |---|---|---|---|
 | 32 | Live: a step that fails verification after it was submitted counts as sent, so the core is not told. 8-11 % of live sends failed verification (`send_queued`) in the three latest sessions, and two failures block that bloon for the round; whether those sends really went out and were paid for was never checked. | report §4 item 12; m0-verify hand-back | fixing: facts from the recorded sessions first (did cash fall and the send appear on his field after a failed verification), then the fix that follows |
+
+| 32a | Facts (9 arena sessions, 858 sends): of 98 failed verifications 27 sends really went out and 71 did not, all 71 clicked into a full send queue (5 of 5); the old check also passed 28 sends that never went out (it let a send claim the next send's wave). Fixed in `live/` (each wave goes to the send whose click started last before the snapshot that shows it; a send with no wave 0.5 s after its click did not go out and is reported not run; a full-queue failure is no strike): offline replay 857 of 858 correct (old 803), none that failed to go out counted as sent. | m0-verify 5bd8fbce | fixing the remainder: never click into a full queue (wait for room); run the new path through the real loop on a recorded session. Not possible before a live match: the gate's true click times in a real client |
+
+| 32 | closed as far as it can be offline (merged to main): no send is clicked into a full queue (replay of 9 sessions: 858 clicked, 0 into a full queue, the 98 recorded full-queue clicks become waits of 16 ticks at the median); the real loop ran a recorded session for 26,000 ticks with the gate, the snapshot log and the ledger live and no error. | m0-verify 261fbe7d, 8ae0398a | accepted remainder, for the live block (M5): the verdict reaching an actuation row with verification on at real speed needs a real client or a replay option that re-issues recorded actions (not built) |
 
 ## Known limits carried from the report (worked under plan §5.5, listed so they are not forgotten)
 

@@ -139,6 +139,38 @@ class SPRT:
                 "llr": self.llr(x), "lower": lo, "upper": hi, "decision": self.decide(x)}
 
 
+def _score_of(x: Any) -> float:
+    return float(x["score"]) if isinstance(x, dict) else float(x)
+
+
+def pair_wdl(base: Sequence[Any], variant: Sequence[Any]) -> WDL:
+    """Paired comparison on common games: the variant "wins" a pair when it scored more than the base on the same
+    game (fixture), "loses" when less, "draws" when equal. Items are scores, or game rows with a ``score`` (the
+    archived harness's form). Copied from ``archive/eval_harness/bloonsim/eval/harness.py``."""
+    w = d = l = 0  # noqa: E741
+    for a, b in zip(base, variant):
+        sa, sb = _score_of(a), _score_of(b)
+        if sb > sa:
+            w += 1
+        elif sb < sa:
+            l += 1  # noqa: E741
+        else:
+            d += 1
+    return WDL(w, d, l)
+
+
+def bot_score(winner: int | None, reason: str | None, lives: Sequence[int], bot: int,
+              adjudicate: str = "lives") -> tuple[float, bool]:
+    """(score, adjudicated) from the bot's side: a winner decides; at the limit (``reason == "limit"``) the side with
+    more lives wins, equal lives draw. Copied from ``archive/eval_harness/bloonsim/eval/harness.py``."""
+    if winner is not None:
+        return (1.0 if winner == bot else 0.0), False
+    if reason == "limit" and adjudicate == "lives":
+        mine, theirs = lives[bot], lives[1 - bot]
+        return (1.0 if mine > theirs else 0.0 if mine < theirs else 0.5), True
+    return 0.5, reason == "limit"
+
+
 def quantiles(xs: Sequence[float], qs: Sequence[float] = (0.1, 0.5, 0.9)) -> list[float] | None:
     """Nearest-rank quantiles (deterministic, no interpolation)."""
     if not xs:

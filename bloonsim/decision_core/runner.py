@@ -30,7 +30,12 @@ decision's lab budget) applies it (:meth:`apply_pending`, the newest state per l
   are dropped) on a major change (the round, our board, our lives in steps of :data:`LIVES_STEP`, his board), on a
   minor one (his cash in $250 steps, the affordable economy moves, our exact lives) only once the current
   generation has finished, and at least every ``rebase_ticks``. A generation restarted every second never finishes
-  its answers, which is why the minor changes wait for the generation.
+  its answers, which is why the minor changes wait for the generation. No re-base at all (a forced one stays
+  queued) while the current generation's hold row has not landed, unless our lives fall (``on_state(lives_falling=)``)
+  and the generation is older than ``max_staleness_ticks``: a re-base after each action of ours discarded the
+  unfinished hold every time and no hold row was left (park 2026-11-12); :attr:`abandoned` counts the generations
+  replaced before their hold row landed (:attr:`abandoned_falling`: under that exception). :meth:`invalidate` is
+  idempotent per acted tick.
 
 The forks run when the scheduler steps: the labs' thread, :meth:`step`, or :meth:`run_until_idle` (the offline tools,
 which re-base both labs synchronously on every state, ``incremental=False``, the default). :attr:`last` says which
@@ -54,6 +59,11 @@ MIN_REBASE_TICKS = 60
 #: incremental mode: lives in steps of this many are a major change (each life lost is a minor one: a leaking
 #: round re-based the DefenceLab on every decision and its answers never finished, park 2026-11-07)
 LIVES_STEP = 10
+#: incremental mode: a DefenceLab generation older than this (ticks) may be replaced before its hold row has landed,
+#: and only while our lives fall (the core's staleness limit)
+MAX_STALENESS_TICKS = 600
+#: :meth:`LabRunner.step`: the longest a step runs past its budget to finish the current generation's hold job (s)
+HOLD_WAIT_CAP_S = 30.0
 
 
 class LabRunner:
@@ -67,7 +77,8 @@ class LabRunner:
                  calibration: Any = None, offence_kw: Mapping[str, Any] | None = None,
                  defence_kw: Mapping[str, Any] | None = None, scheduler_kw: Mapping[str, Any] | None = None,
                  economy: bool = True, incremental: bool = False, rebase_ticks: int = REBASE_TICKS,
-                 min_rebase_ticks: int = MIN_REBASE_TICKS, reserve_core_workers: int | None = None) -> None:
+                 min_rebase_ticks: int = MIN_REBASE_TICKS, reserve_core_workers: int | None = None,
+                 max_staleness_ticks: int = MAX_STALENESS_TICKS, hold_wait_cap_s: float = HOLD_WAIT_CAP_S) -> None:
         from bloonsim.lab.defence import DefenceLab
         from bloonsim.lab.offence import OffenceLab
         from bloonsim.lab.scheduler import LabScheduler
@@ -128,6 +139,22 @@ class LabRunner:
         self.period_s = 0.01
         self.errors = 0
         self.last_error = ""
+        #: incremental mode: a generation older than this (ticks) may be replaced before its hold row lands, and
+        #: only while our lives fall
+        self.max_staleness_ticks = int(max_staleness_ticks)
+        #: :meth:`step`: the longest it runs past its budget to finish the current generation's hold job (s)
+        self.hold_wait_cap_s = float(hold_wait_cap_s)
+        #: the acted tick :meth:`invalidate` last forced a re-base for (once per action)
+        self._invalidated_for: int | None = None
+        #: our lives fall (the player's window; ``on_state(lives_falling=)``)
+        self.lives_falling = False
+        #: DefenceLab generations replaced before their hold row landed: outside / under the falling-lives exception
+        self.abandoned = 0
+        self.abandoned_falling = 0
+        #: defence re-bases put off because the current generation's hold row had not landed
+        self.deferred = 0
+        #: :meth:`step`: seconds a step ran past its budget to finish a hold job, taken from the next steps' budget
+        self.step_debt_s = 0.0
 
     def _offence_belief(self, state: Any, me: int, tick: int) -> Any:
         if self._belief is None:
@@ -147,14 +174,18 @@ class LabRunner:
             self._warmed = True
 
     # ---- one state ----
-    def on_state(self, state: Any, me: int, tick: int, belief: Any = None) -> Any:
+    def on_state(self, state: Any, me: int, tick: int, belief: Any = None, *,
+                 lives_falling: bool | None = None) -> Any:
         """Publish the ECO pair, enumerate the economy moves, refresh both labs on ``state`` (incremental mode: queue
         the re-base of the labs whose inputs changed, module docstring); returns the latest ``TableSet`` (the labs'
-        rows land as the scheduler runs)."""
+        rows land as the scheduler runs). ``lives_falling``: our lives fell recently (the player's window; None:
+        as last given)."""
         from bloonsim.economy.eco_table import eco_rows
 
         me, tick = int(me), int(tick)
         t0 = time.perf_counter()
+        if lives_falling is not None:
+            self.lives_falling = bool(lives_falling)
         if belief is None and self.belief_fn is not None:
             belief = self.belief_fn(state, me, tick)
         self._belief = belief
@@ -188,8 +219,16 @@ class LabRunner:
         affordable = [m for m in moves if m.net_cash <= cash + 1e-6]
         if self.incremental:
             why_off = self._due("offence", *self._offence_sigs(state, me, rnd, eco, belief), tick)
-            why_def = self._due("defence", *self._defence_sigs(state, me, rnd, eco, affordable), tick,
-                                minor_waits=not self._defence_done())
+            dsig = self._defence_sigs(state, me, rnd, eco, affordable)
+            if self._defence_waits(tick):
+                # the current generation's hold row has not landed: it runs to its end before any re-base replaces
+                # the generation (a re-base on every decision after each action of ours, each discarding the
+                # unfinished hold, left no hold row at all, park 2026-11-12 t19018); a forced re-base stays queued
+                why_def = ""
+                if self._due("defence", *dsig, tick, minor_waits=True, peek=True):
+                    self.deferred += 1
+            else:
+                why_def = self._due("defence", *dsig, tick, minor_waits=not self._defence_done())
             with self._pending_lock:
                 if why_off:
                     self._pending["offence"] = (why_off, state, me, tick, eco, rnd)
@@ -248,6 +287,11 @@ class LabRunner:
         t_off = time.perf_counter()
         if "defence" in todo:
             why, state, me, tick, eco, affordable, bad = todo["defence"]
+            if self._defence_hold_open()[0]:  # this re-base replaces a generation whose hold row never landed
+                if self.lives_falling:
+                    self.abandoned_falling += 1
+                else:
+                    self.abandoned += 1
             dfn = self.defence.refresh(state, me, tick, eco, loadout=self.loadout,
                                        extra_answers=[m.as_answer() for m in affordable], bad_spots=bad)
             self.rebases["defence"] += 1
@@ -259,15 +303,18 @@ class LabRunner:
         return out
 
     # ---- incremental mode: when a lab is re-based ----
-    def _due(self, lab: str, major: Any, minor: Any, tick: int, *, minor_waits: bool = False) -> str:
+    def _due(self, lab: str, major: Any, minor: Any, tick: int, *, minor_waits: bool = False,
+             peek: bool = False) -> str:
         """Why ``lab`` is re-based on this state ("" = it is not): ``forced`` (:meth:`invalidate`), ``first``,
         ``major`` (its major signature
         changed), ``minor`` (the minor one changed, ``min_rebase_ticks`` after the last base, unless
-        ``minor_waits``), ``age`` (``rebase_ticks`` since the last base). Records the new base."""
+        ``minor_waits``), ``age`` (``rebase_ticks`` since the last base). Records the new base (``peek``: only
+        says why, records nothing and keeps a forced re-base queued)."""
         prev = self._bases.get(lab)
         why = ""
         if lab in self._forced:
-            self._forced.discard(lab)
+            if not peek:
+                self._forced.discard(lab)
             why = "forced"
         elif prev is None:
             why = "first"
@@ -277,14 +324,46 @@ class LabRunner:
             why = "age"
         elif minor != prev[1] and not minor_waits and int(tick) - int(prev[2]) >= self.min_rebase_ticks:
             why = "minor"
-        if why:
+        if why and not peek:
             self._bases[lab] = (major, minor, int(tick))
         return why
 
-    def invalidate(self, labs: Sequence[str] = ("offence", "defence")) -> None:
+    def invalidate(self, labs: Sequence[str] = ("offence", "defence"), *, acted: int | None = None) -> bool:
         """Re-base ``labs`` on the next state whatever changed (``forced``): the table player calls it after it
-        acted, so the next decision reads rows that know the action (its own cash and board)."""
+        acted, so the next decision reads rows that know the action (its own cash and board). ``acted``: the tick of
+        the action this re-base is for; a re-base already requested for that tick is not requested again (it is
+        pending, or it ran and its generation's hold row is on its way: the DefenceLab is not re-based while a hold
+        row is open, :meth:`on_state`). True when a re-base was requested."""
+        if acted is not None:
+            if self._invalidated_for == int(acted):
+                return False
+            self._invalidated_for = int(acted)
         self._forced |= set(labs)
+        return True
+
+    def _defence_hold_open(self) -> tuple[bool, int | None]:
+        """(the current DefenceLab generation's hold row has not landed and its job is queued or running, the
+        generation's base tick)."""
+        d = self.defence
+        lock = getattr(d, "_lock", None)
+        g = getattr(d, "_g", None)
+        if lock is not None:
+            with lock:
+                g = d._g
+        if g is None or getattr(g, "hold", None) is not None:
+            return False, None if g is None else int(g.tick)
+        has = getattr(self.scheduler, "has_job", None)
+        if callable(has) and not has("answer", "hold"):
+            return False, int(g.tick)  # its job is gone (a failed fork): nothing to wait for
+        return True, int(g.tick)
+
+    def _defence_waits(self, tick: int) -> bool:
+        """No DefenceLab re-base on this state: the current generation's hold row has not landed, unless our lives
+        fall and the generation is older than ``max_staleness_ticks``."""
+        open_, gt = self._defence_hold_open()
+        if not open_:
+            return False
+        return not (self.lives_falling and gt is not None and int(tick) - int(gt) > self.max_staleness_ticks)
 
     @staticmethod
     def _support(belief: Any) -> tuple:
@@ -364,13 +443,21 @@ class LabRunner:
         """Apply the queued re-bases, then step the scheduler for the rest of ``budget_s`` seconds or until it is
         idle (the headless table player: the match waits while the labs run). In process one job per step, so a
         budget is not overrun by a whole queue (one job can still overrun it: its forks run in the collect).
-        Returns (``steps``, ``wall_s``, ``idle``, ``rows``: rows written, ``rebased``: the labs re-based)."""
+
+        The current DefenceLab generation's hold job is finished inside the step that finds it open, past the
+        budget if need be (at most ``hold_wait_cap_s``): a budget smaller than the re-base plus the hold job
+        never finished a hold row (park 2026-11-12, in process at 1 s). The time past the budget is a debt taken
+        from the next steps' budgets (``step_debt_s``), so the labs' time over the game is unchanged.
+        Returns (``steps``, ``wall_s``, ``idle``, ``rows``: rows written, ``rebased``: the labs re-based,
+        ``hold_wait_s``: the time past the budget spent on the hold, ``debt_s``: the debt left)."""
         t0 = time.perf_counter()
         rebased = sorted(self.apply_pending())
         sch = self.scheduler
         pooled = bool(getattr(sch.executor, "workers", 0))
+        eff = float(budget_s) - float(self.step_debt_s)
         steps = rows = 0
         idle = False
+        t_over: float | None = None  # when the budget ran out with the hold job still open
         while True:
             out = sch.run_once(None if pooled else 1)
             steps += 1
@@ -379,13 +466,21 @@ class LabRunner:
             if st["queued"] == 0 and st["running"] == 0:
                 idle = True
                 break
-            if time.perf_counter() - t0 >= float(budget_s):
-                break
+            el = time.perf_counter() - t0
+            if el >= eff:
+                if self._defence_hold_open()[0] and el < max(0.0, eff) + self.hold_wait_cap_s:
+                    if t_over is None:
+                        t_over = max(0.0, el)
+                else:
+                    break
             if pooled:
                 time.sleep(float(sleep_s))
         wall = time.perf_counter() - t0
+        hold_wait = 0.0 if t_over is None else max(0.0, wall - t_over)
+        self.step_debt_s = max(0.0, -eff) + hold_wait
         self.timings["step_s"] = round(wall, 4)
-        return {"steps": steps, "wall_s": round(wall, 4), "idle": idle, "rows": rows, "rebased": rebased}
+        return {"steps": steps, "wall_s": round(wall, 4), "idle": idle, "rows": rows, "rebased": rebased,
+                "hold_wait_s": round(hold_wait, 4), "debt_s": round(self.step_debt_s, 4)}
 
     def run_until_idle(self, *, timeout_s: float = 600.0, sleep_s: float = 0.002) -> dict[str, Any]:
         """Step the scheduler until nothing is queued or running (offline; the DefenceLab submits its answers when
@@ -419,7 +514,9 @@ class LabRunner:
                 "rows": {t: len(snap.rows(t)) for t in ("rush", "threat", "answer")},
                 "economy_moves": len(self.economy_moves), "timings": dict(self.timings),
                 **({"rebases": dict(self.rebases), "states": int(self.states), "pending": list(self.pending()),
-                    "thread_errors": int(self.errors), "thread_last_error": self.last_error}
+                    "thread_errors": int(self.errors), "thread_last_error": self.last_error,
+                    "abandoned_generations": int(self.abandoned), "abandoned_falling": int(self.abandoned_falling),
+                    "defence_rebase_deferred": int(self.deferred), "step_debt_s": round(self.step_debt_s, 4)}
                    if self.incremental else {}),
                 "store": {"version": int(snap.version), "publishes": int(self.store.publishes)}}
 

@@ -1,0 +1,358 @@
+"""The league's opponents: pro seats of the real-match dataset, and the deterministic fixture schedule.
+
+    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/league.py pool [--dataset DIR]
+
+**Records** (``docs/league/DESIGN.md`` §2). A record enters when all hold:
+
+1. it is a pro record (``trace.propos.select_records(load_matches(ds), "pro")``) and not a later recording of an
+   already recorded match (``dataset_tables.duplicates`` over the whole dataset);
+2. its sends are attributed (``dataset_tables.sends_attributed``: not Play With Fire), ``mode == "Arena"`` and the
+   ruleset is ``Default`` or ``FreePowerups_BoostsOnly``;
+3. ``inputs/<id>.json`` loads with placement-ordinal tower refs (``dataset.load_inputs``);
+4. it ended by lives, or reached round :data:`MIN_FINAL_ROUND` (an early surrender is not a strong seat);
+5. its ``positions_v6/_index.json`` entry has ``fidelity_ok_rows / rows >= MIN_SEAT_FIDELITY``.
+
+**Seats.** A slot of an entered record is a seat when its towers (``players.pro.record_slot``: the lottery tower
+dropped) are all in ``fast.bridge.native_tower_types()``. Weight 2 for the winner's seat, else 1.
+
+**Schedule** (``docs/league/DESIGN_OPPONENT.md`` §4). A fixture is ``{fid, seat, seed, opp_kind}`` with ``seed =
+int(sha1(fid)[:8], 16)``, in two forms: ``"<match_id>/<slot>#<k>"`` for ``k`` in ``0..weight-1`` is ``pro_reacting``
+(win / loss); ``"<match_id>/<slot>~s"``, one per seat, is ``pro_recorded`` (survival and economy). The schedule is
+every fixture sorted by ``sha1(fid)`` (deterministic, any prefix a spread sample of both kinds, about 60 / 40, new
+records never reorder old fixtures).
+
+**Opponent facts.** ``death_round_q``: ``{n, p10, p50}`` (``stats.quantiles``, nearest rank) of ``final_round`` over
+the pool's seats that lost by lives (the Kills section's check, §2.5). When ``validity.json`` exists, every seat row
+gets ``win_bands`` (the round bands it is trusted in, ``scoring.seat_win_bands``; ``[]`` when the file has no entry for
+it); :func:`load_pool` re-applies the current file, so a newer validity run needs no pool rebuild.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from collections import Counter
+from pathlib import Path
+from typing import Any, Sequence
+
+from bloonsim.league import paths
+
+SCHEMA = "league-pool/1"
+POOL_FILE = "pool.json"
+MIN_SEAT_FIDELITY = 0.4
+#: the pool size is also printed at these thresholds (design §11.7)
+FIDELITY_PROBES = (0.25, 0.4, 0.6)
+MIN_FINAL_ROUND = 10
+MODE = "Arena"
+RULESETS = ("Default", "FreePowerups_BoostsOnly")
+WEIGHT_WINNER = 2
+WEIGHT_OTHER = 1
+
+
+def _dataset(dataset: Path | None) -> Path:
+    if dataset is not None:
+        return Path(dataset)
+    from bloonsim.trace.dataset import default_dataset_dir
+
+    return Path(default_dataset_dir())
+
+
+def _sha1(s: str) -> str:
+    return hashlib.sha1(s.encode("utf-8")).hexdigest()
+
+
+def _manifest_sha256(ds: Path) -> str | None:
+    from bloonsim.trace.dataset import MANIFEST, sha256_file
+
+    f = ds / MANIFEST
+    return sha256_file(f) if f.is_file() else None
+
+
+def _room(rec: dict[str, Any]) -> str:
+    return str((rec.get("room") or {}).get("name") or "(none)")
+
+
+def _fidelity_of(index: dict[str, dict], mid: str) -> float | None:
+    e = index.get(mid)
+    if not e or not int(e.get("rows") or 0):
+        return None
+    return round(int(e.get("fidelity_ok_rows") or 0) / int(e["rows"]), 4)
+
+
+def _last_input_ticks(actions: Sequence[Any]) -> dict[int, int]:
+    """Per player the last tick of a player input (mirror inputs left out)."""
+    from bloonsim.trace.dataset import MIRROR_TYPES
+
+    out: dict[int, int] = {}
+    for ta in actions:
+        p = int(ta.player)
+        if p not in (0, 1) or type(ta.action).__name__ in MIRROR_TYPES:
+            continue
+        out[p] = max(out.get(p, 0), int(ta.tick))
+    return out
+
+
+def screen_records(ds: Path, min_fidelity: float = MIN_SEAT_FIDELITY) -> tuple[list[dict[str, Any]], Counter,
+                                                                              dict[str, Any]]:
+    """(records that enter with their facts, skip reasons, dataset facts). Each entry: ``{rec, fidelity,
+    last_ticks}``. Conditions 1-5 of the module docstring; the fidelity condition is applied last so the caller can
+    re-count at other thresholds (entries below ``min_fidelity`` are kept with ``below: True``)."""
+    from bloonsim.trace import dataset as DS
+    from bloonsim.trace import dataset_tables as DT
+    from bloonsim.trace import positions as PS
+    from bloonsim.trace import propos as PP
+    from bloonsim.trace.inputs import REF_ORDINAL
+
+    allrecs = DS.load_matches(ds)
+    pro, _ = PP.select_records(allrecs, "pro")
+    dups = DT.duplicates(allrecs)
+    index = PS.load_index(ds / PS.POSITIONS_V6)
+    skipped: Counter = Counter()
+    out: list[dict[str, Any]] = []
+    for rec in sorted(pro, key=lambda r: r["match_id"]):
+        mid = rec["match_id"]
+        if mid in dups:
+            skipped["duplicate"] += 1
+            continue
+        if not DT.sends_attributed(rec):
+            skipped["sends not attributed (Play With Fire)"] += 1
+            continue
+        if rec.get("mode") != MODE:
+            skipped[f"mode {rec.get('mode')}"] += 1
+            continue
+        if rec.get("ruleset") not in RULESETS:
+            skipped[f"ruleset {rec.get('ruleset')}"] += 1
+            continue
+        try:
+            acts, ref = DS.load_inputs(ds, mid)
+        except (OSError, ValueError, KeyError, TypeError):
+            skipped["inputs missing or unreadable"] += 1
+            continue
+        if ref != REF_ORDINAL:
+            skipped["inputs not placement ordinals"] += 1
+            continue
+        res = rec.get("result") or {}
+        if not (res.get("ended") == "lives" or int(res.get("final_round") or 0) >= MIN_FINAL_ROUND):
+            skipped[f"ended early (before round {MIN_FINAL_ROUND}, not by lives)"] += 1
+            continue
+        fid = _fidelity_of(index, mid)
+        if fid is None:
+            skipped["no positions_v6 index entry"] += 1
+            continue
+        out.append({"rec": rec, "fidelity": fid, "last_ticks": _last_input_ticks(acts),
+                    "below": fid < min_fidelity})
+    facts = {"path": str(ds), "manifest_sha256": _manifest_sha256(ds), "records": len(allrecs),
+             "pro_records": len(pro)}
+    return out, skipped, facts
+
+
+def seats_of(entry: dict[str, Any], native: frozenset[str] | None) -> tuple[list[dict[str, Any]], int]:
+    """(seat rows of one entered record, slots dropped for a non-native tower)."""
+    from bloonsim.players.pro import record_slot
+
+    rec = entry["rec"]
+    res = rec.get("result") or {}
+    winner = res.get("winner")
+    out, dropped = [], 0
+    for slot in (0, 1):
+        row = record_slot(rec, slot)
+        towers = list(row["towers"])
+        if not towers or (native is not None and not all(t in native for t in towers)):
+            dropped += 1
+            continue
+        won = None if winner is None else int(winner) == slot
+        out.append({
+            "seat": f"{rec['match_id']}/{slot}", "match_id": str(rec["match_id"]), "slot": slot,
+            "map": row["map"], "side": row["side"], "towers": towers, "powers": list(row["powers"]),
+            "mode": row["mode"], "ruleset": row["ruleset"], "room": _room(rec), "won": won,
+            "final_round": int(res.get("final_round") or 0), "ended": res.get("ended"),
+            "last_tick": int(entry["last_ticks"].get(slot, 0)), "fidelity": entry["fidelity"],
+            "weight": WEIGHT_WINNER if won else WEIGHT_OTHER,
+        })
+    return out, dropped
+
+
+def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FIDELITY,
+               write: bool = True) -> dict:
+    """Screen the dataset, build the seats and write ``pool/pool.json`` (``write``). Returns the pool."""
+    from bloonsim.fast.bridge import native_tower_types
+
+    ds = _dataset(dataset)
+    entries, skipped, facts = screen_records(ds, min_fidelity)
+    native = native_tower_types()
+    seats: list[dict[str, Any]] = []
+    records: list[str] = []
+    probes: dict[str, dict[str, int]] = {}
+    dropped_native = 0
+    for thr in FIDELITY_PROBES:
+        probes[f"{thr:g}"] = {"records": 0, "seats": 0, "fixtures": 0}
+    for e in entries:
+        ss, dropped = seats_of(e, native)
+        for thr in FIDELITY_PROBES:
+            if e["fidelity"] >= thr:
+                pr = probes[f"{thr:g}"]
+                pr["records"] += 1
+                pr["seats"] += len(ss)
+                # reacting fixtures (the weights) and one survival fixture per seat
+                pr["fixtures"] += sum(s["weight"] for s in ss) + len(ss)
+        if e["below"]:
+            skipped[f"fidelity below {min_fidelity:g}"] += 1
+            continue
+        records.append(e["rec"]["match_id"])
+        dropped_native += dropped
+        seats += ss
+    seats.sort(key=lambda s: s["seat"])
+    pool = {
+        "schema": SCHEMA, "min_seat_fidelity": min_fidelity,
+        "dataset": {**facts, "native_towers": sorted(native) if native is not None else None},
+        "records": sorted(records), "skipped": dict(sorted(skipped.items())),
+        "seats_dropped_non_native": dropped_native, "fidelity_probes": probes,
+        "seats": seats, "death_round_q": death_round_q(seats),
+    }
+    apply_validity(pool)
+    fx = schedule(pool)
+    pool["fixtures"] = len(fx)
+    pool["fixtures_by_kind"] = dict(sorted(Counter(f["opp_kind"] for f in fx).items()))
+    if write:
+        out = paths.path(paths.POOL, POOL_FILE)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(out.name + ".tmp")
+        tmp.write_text(json.dumps(pool, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, out)
+    return pool
+
+
+def death_round_q(seats: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """``{n, p10, p50}`` of ``final_round`` over the seats that lost by lives (module docstring)."""
+    from bloonsim.league.stats import quantiles
+
+    xs = [int(s["final_round"]) for s in seats if s.get("won") is False and s.get("ended") == "lives"]
+    q = quantiles(xs, (0.1, 0.5)) or [None, None]
+    return {"n": len(xs), "p10": q[0], "p50": q[1]}
+
+
+def apply_validity(pool: dict, validity: dict | None = None) -> dict:
+    """Set each seat's ``win_bands`` from ``validity.json`` (read when ``validity`` is None); with no file, remove
+    them. Returns the pool."""
+    from bloonsim.league import scoring as SC
+
+    v = validity if validity is not None else SC.load_validity()
+    for s in pool.get("seats") or []:
+        if v is None:
+            s.pop("win_bands", None)
+        else:
+            s["win_bands"] = SC.seat_win_bands(v, str(s["seat"])) or []
+    pool["validity"] = None if v is None else {"file": str(SC.validity_path()),
+                                               "wins_trusted": SC.wins_trusted(v),
+                                               "trusted_bands": sorted(SC.trusted_bands(v))}
+    return pool
+
+
+def load_pool() -> dict:
+    """``pool/pool.json`` (``tools/league.py pool`` builds it), with the current ``validity.json`` applied."""
+    f = paths.path(paths.POOL, POOL_FILE)
+    if not f.is_file():
+        raise FileNotFoundError(f"{f}: no pool yet (run tools/league.py pool)")
+    return apply_validity(json.loads(f.read_text(encoding="utf-8")))
+
+
+def _fx(fid: str, seat: str, kind: str) -> tuple[str, dict]:
+    h = _sha1(fid)
+    return h, {"fid": fid, "seat": seat, "seed": int(h[:8], 16), "opp_kind": kind}
+
+
+def schedule(pool: dict) -> list[dict]:
+    """Every fixture ``{fid, seat, seed, opp_kind}`` of the pool, sorted by ``sha1(fid)`` (module docstring)."""
+    from bloonsim.league.scoring import REACTING, RECORDED, SURVIVAL_SUFFIX
+
+    out = []
+    for s in pool["seats"]:
+        for k in range(int(s["weight"])):
+            out.append(_fx(f"{s['seat']}#{k}", s["seat"], REACTING))
+        out.append(_fx(f"{s['seat']}{SURVIVAL_SUFFIX}", s["seat"], RECORDED))
+    out.sort(key=lambda x: (x[0], x[1]["fid"]))
+    return [f for _h, f in out]
+
+
+def fixture(pool: dict, fid: str) -> dict:
+    """The fixture ``fid`` with its seat row (``{fid, seat, seed, opp_kind, seat_row}``); KeyError when not in the
+    pool."""
+    from bloonsim.league.scoring import REACTING, RECORDED, fixture_kind, seat_of
+
+    fid = str(fid)
+    kind = fixture_kind(fid)
+    seat = seat_of(fid)
+    by_seat = {s["seat"]: s for s in pool["seats"]}
+    if kind is None or seat not in by_seat:
+        raise KeyError(f"fixture {fid!r} is not in the pool")
+    if kind == REACTING and int(fid.rpartition("#")[2]) >= int(by_seat[seat]["weight"]):
+        raise KeyError(f"fixture {fid!r} is not in the pool")
+    _h, f = _fx(fid, seat, REACTING if kind == REACTING else RECORDED)
+    return {**f, "seat_row": by_seat[seat]}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+def _table(title: str, seats: Sequence[dict[str, Any]], key: str) -> list[str]:
+    recs: dict[str, set[str]] = {}
+    n_seats: Counter = Counter()
+    n_fix: Counter = Counter()
+    for s in seats:
+        k = str(s[key])
+        recs.setdefault(k, set()).add(s["match_id"])
+        n_seats[k] += 1
+        n_fix[k] += int(s["weight"]) + 1  # reacting fixtures and the seat's survival fixture
+    lines = [f"{title}: {len(n_seats)}", f"  {'':28s} {'records':>7s} {'seats':>6s} {'fixtures':>8s}"]
+    for k in sorted(n_seats, key=lambda k: (-n_fix[k], k)):
+        lines.append(f"  {k:28s} {len(recs[k]):7d} {n_seats[k]:6d} {n_fix[k]:8d}")
+    return lines
+
+
+def summary(pool: dict) -> str:
+    from bloonsim.league.scoring import REACTING, RECORDED
+
+    seats = pool["seats"]
+    fx = schedule(pool)
+    ds = pool["dataset"]
+    by_kind = Counter(f["opp_kind"] for f in fx)
+    dq = pool.get("death_round_q") or death_round_q(seats)
+    va = pool.get("validity")
+    if va:
+        wb = Counter(b for s in seats for b in (s.get("win_bands") or []))
+        vline = (f"validity: {va['file']}: wins trusted {va['wins_trusted']}, trusted bands "
+                 f"{', '.join(va['trusted_bands']) or 'none'}; seats with a win band "
+                 f"{sum(1 for s in seats if s.get('win_bands'))} of {len(seats)}"
+                 + (" (" + ", ".join(f"{b} {n}" for b, n in sorted(wb.items())) + ")" if wb else ""))
+    else:
+        vline = "validity: no validity.json: no win_bands, wins not trusted (survival games and positions only)"
+    lines = [f"dataset {ds['path']}: {ds['records']} records, {ds['pro_records']} pro",
+             f"pool (fidelity >= {pool['min_seat_fidelity']:g}): {len(pool['records'])} records, {len(seats)} seats "
+             f"({sum(1 for s in seats if s['won'])} winners, {sum(1 for s in seats if s['won'] is False)} losers, "
+             f"{sum(1 for s in seats if s['won'] is None)} no result), {len(fx)} fixtures; "
+             f"{pool['seats_dropped_non_native']} slots dropped for a non-native tower",
+             f"fixtures by opponent kind: {by_kind.get(REACTING, 0)} reacting ({REACTING}, '<seat>#<k>'), "
+             f"{by_kind.get(RECORDED, 0)} survival ({RECORDED}, '<seat>~s')",
+             f"death_round_q (final round of the seats that lost by lives): n {dq['n']}, p10 {dq['p10']}, "
+             f"p50 {dq['p50']}",
+             vline,
+             "records skipped:"]
+    lines += [f"  {k}: {v}" for k, v in pool["skipped"].items()]
+    lines.append("pool size by fidelity threshold:")
+    for thr, pr in pool["fidelity_probes"].items():
+        lines.append(f"  >= {thr}: {pr['records']} records, {pr['seats']} seats, {pr['fixtures']} fixtures")
+    lines += _table("maps", seats, "map")
+    lines += _table("rooms", seats, "room")
+    lines += _table("rulesets", seats, "ruleset")
+    lines.append("first fixtures: " + ", ".join(f["fid"] for f in fx[:8]))
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="tools/league.py pool", description="Build the league's pool of pro seats.")
+    ap.add_argument("--dataset", default=None, help="real-match dataset (default: the main checkout's)")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    pool = build_pool(Path(a.dataset) if a.dataset else None)
+    print(f"wrote {paths.path(paths.POOL, POOL_FILE)}")
+    print(summary(pool))
+    return 0

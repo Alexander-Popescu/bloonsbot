@@ -164,11 +164,21 @@ def test_feed_verification_finishes_a_step_before_the_enactor_result():
     c = Clock()
     e = Recorder(c)
     r = Runner(e, c, window=1)
-    tx = tx_of([SendBloons("RedGroup1")])
+    tx = tx_of([PlaceTower("DartMonkey", 10.0, 10.0)])
     r.start(tx, obs(100))
+    out = r.on_frame(obs(101, towers=[tv(1, x=10.5, y=10.0)]))
+    assert [(x.status, x.via, x.sent) for x in out] == [("ok", "feed", True)]
+    # [send-verify] a send is verified only by the enactor's anchored wave check (a rise of the set's count on his
+    # queue may be an earlier send's wave); a send the enactor did not verify did not go out: reported not run
+    unsent: list = []
+    r2 = Runner(e, c, window=1, on_unsent=lambda t, why: unsent.append(t.id))
+    tx2 = tx_of([SendBloons("RedGroup1")], seq=2)
+    r2.start(tx2, obs(100))
     sv = NS(bloonset="RedGroup1", camo=False, regrow=False, queued_tick=101)
-    out = r.on_frame(obs(101, sends=(sv,)))
-    assert [(x.status, x.via) for x in out] == [("ok", "feed")]
+    assert r2.on_frame(obs(101, sends=(sv,))) == []
+    e.finish(len(e.submitted) - 1, "failed", "verify failed: send_queued RedGroup1 (not sent: send queue full)")
+    out = r2.on_frame(obs(102, sends=(sv,)))
+    assert [(x.status, x.sent) for x in out] == [("failed", False)] and unsent == [tx2.id]
 
 
 def test_predicates_on_synthetic_observations():

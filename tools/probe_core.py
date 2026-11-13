@@ -84,6 +84,24 @@ def _late_core(seed: int, late_tick: int) -> Any:
     return LateSpikes(seed=int(seed), late_tick=int(late_tick))
 
 
+def _drawn_core(seed: int, offset: int, frac: float) -> Any:
+    """A ``RuleCoreV2`` whose spike draws (``mem.rng``: tick offset into round 1, route fraction) are preset after
+    every reset (to replay a game drawn under another rule, e.g. the ``random.Random`` draw before ``spike_draws``)."""
+    from dataclasses import dataclass
+
+    from bloonsim.decision_core.rules import RuleCoreV2
+
+    @dataclass
+    class Drawn(RuleCoreV2):
+        draw: tuple = (0, 0.0)
+
+        def reset(self) -> None:
+            super().reset()
+            self.mem.rng = tuple(self.draw)
+
+    return Drawn(seed=int(seed), draw=(int(offset), float(frac)))
+
+
 def play(*, map_name: str, seed: int, max_round: int | None, max_ticks: int | None, towers0: str, towers1: str,
          opponent: str, lab_budget_s: float, workers: int, out: Path, core_seed: int, core: Any = None,
          echo: bool = False) -> tuple[Any, Any, float]:
@@ -151,9 +169,14 @@ def cmd_game(a: Any) -> int:
     out = Path(a.out) if a.out else SMOKE / f"probe_game_{a.map}_s{a.seed}.jsonl"
     say(f"game: {a.map} seed {a.seed} p0 tables ({a.towers0}, core seed {a.core_seed}) vs {a.opponent} "
         f"({a.towers1}), max round {a.max_round}, lab budget {a.lab_budget_s} s; log {out}")
+    core = None
+    if a.spike_draw:
+        off, fr = a.spike_draw.split(":")
+        core = _drawn_core(a.core_seed, int(off), float(fr))
+        say(f"spike draw preset: tick offset {int(off)} into round 1, route fraction {float(fr)}")
     match, p0, wall = play(map_name=a.map, seed=a.seed, max_round=a.max_round, max_ticks=a.max_ticks,
                            towers0=a.towers0, towers1=a.towers1, opponent=a.opponent, lab_budget_s=a.lab_budget_s,
-                           workers=a.workers, out=out, core_seed=a.core_seed, echo=a.echo)
+                           workers=a.workers, out=out, core_seed=a.core_seed, core=core, echo=a.echo)
     summ = match_summary(match, p0, wall)
     mj = Path(str(out) + ".match.json")
     mj.write_text(json.dumps(summ, default=str), encoding="utf-8")
@@ -390,13 +413,15 @@ def _ours(cash=1000.0, farms=(), banks=(), defence=(), rnd=13):
 
 
 def _answer(key, pde, *, cost=0.0, sells=(), kind="upgrade", tid=5, forks=13, e_lives=0.0, power=None,
-            by_h=None):
+            by_h=None, place=None):
     from bloonsim.lab.answers import AnswerSpec
-    from bloonsim.match.actions import ActivatePower, SellTower, UpgradeTower
+    from bloonsim.match.actions import ActivatePower, PlaceTower, SellTower, UpgradeTower
 
     acts = tuple((0, SellTower(int(t))) for t, _v in sells)
     if kind == "power":
         acts += ((48, ActivatePower(str(power), x=100.0, y=200.0)),)
+    elif place is not None:
+        acts += ((48, PlaceTower(str(place), 100.0, 200.0)),)
     elif kind != "hold":
         acts += ((48, UpgradeTower(int(tid), 0)),)
     spec = AnswerSpec(kind=kind, actions=acts if kind != "hold" else (), cost=float(cost), sells=tuple(sells),
@@ -1049,6 +1074,752 @@ def cmd_replay(a: Any) -> int:
     return 0 if ok else 2
 
 
+# ==================================================================================================================
+# keep-alive games: the idle opponent's lives refilled, our sends on his field popped (eco_probe's keep-alive)
+# ==================================================================================================================
+
+def _probe_player(gd: Any, **kw: Any) -> Any:
+    """A ``TablesPlayer`` that also notes each enacted decision (tick, round, id, kind, how, token, its SendBloons
+    count, its sells) and each action the harness issued, by the decision token stamped on it."""
+    from bloonsim.decision_core.player import TablesPlayer
+    from bloonsim.search.root import token_of
+
+    class ProbePlayer(TablesPlayer):
+        def _t_reset(self) -> None:
+            super()._t_reset()
+            self.enacted: list[dict[str, Any]] = []
+            self.issued: dict[str, list[tuple[int, str]]] = {}
+
+        def _enact(self, d: Any, obs: Any, snap: Any, tick: int, *, busy: bool) -> list[Any]:
+            out = super()._enact(d, obs, snap, tick, busy=busy)
+            if self.transaction is not None:
+                self.enacted.append({"tick": int(tick), "round": int(getattr(obs, "round", 0) or 0), "id": d.id,
+                                     "kind": d.kind, "how": d.how, "token": str(d.token),
+                                     "sends": sum(1 for _o, x in d.actions if type(x).__name__ == "SendBloons"),
+                                     "last_offset": max((int(o) for o, _x in d.actions), default=0),
+                                     "sells": list(d.sells or ()), "cancel": self.tx_cancel})
+            return out
+
+        def _due(self, obs: Any) -> list[Any]:
+            out = super()._due(obs)
+            for x in out:
+                self.issued.setdefault(str(token_of(x)), []).append((int(obs.tick), type(x).__name__))
+            return out
+
+    return ProbePlayer(gd, **kw)
+
+
+def keepalive_game(*, map_name: str, seed: int, max_round: int, towers: str, lab_budget_s: float, workers: int,
+                   out: Path, his_lives: int = 150, max_ticks: int | None = None) -> tuple[Any, Any, float]:
+    """The table player (p0, ``towers``) against the idle player on ``map_name``; every 10 ticks the idle player's
+    lives are set back to ``his_lives`` and our bloons on his field are popped (no cash, no lives), so neither our eco
+    sends nor a rush end the game before ``max_round``: a kill rush never lands (the game that showed the kill-rush
+    loop)."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.live.declog import JsonlWriter
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+    from bloonsim.match.runner import PlayerSlot, drive, start_players
+    from bloonsim.players.idle import IdlePlayer
+
+    gd = load_game_data()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.exists():
+        out.unlink()
+    sink = JsonlWriter(str(out))
+    t0s = tuple(t for t in towers.split(",") if t)
+    p0 = _probe_player(gd, workers=int(workers), log_sink=sink, towers=t0s, lab_budget_s=float(lab_budget_s),
+                       background=False, seed=1)
+    cfg = MatchConfig(map_name=map_name, seed=int(seed), max_round=int(max_round),
+                      loadouts=(Loadout(t0s), Loadout(tuple(META_TOWERS.split(",")))), data_fingerprint=gd.fingerprint)
+    slots = (PlayerSlot(p0), PlayerSlot(IdlePlayer()))
+    t0 = time.perf_counter()
+    match = Match.new(cfg, gd)
+    p0.bind_match(match, 0)
+    start_players(match, slots)
+    try:
+        while match.result is None:
+            drive(match, slots, 10)  # 10 ticks: a fast rush on his short field lands no kill between two refills
+            if max_ticks is not None and int(match.tick) >= int(max_ticks):
+                break
+            if match.result is None and int(match.state.players[1].lives) < int(his_lives):
+                match.state.players[1].lives = int(his_lives)
+            b = match.state.sides[1].bloons
+            if b.n:
+                b.alive[: b.n] &= ~b.sent[: b.n]
+    finally:
+        p0.close()
+    return match, p0, time.perf_counter() - t0
+
+
+def cmd_killloop(a: Any) -> int:
+    """Defect 1: R6's kill rush chosen at every decision, each cancelling the last (farms sold for each)."""
+    from bloonsim.decision_core.record import read
+
+    out = Path(a.out) if a.out else SMOKE / f"probe_killloop_{a.map}_s{a.seed}.jsonl"
+    say(f"== the kill-rush loop: {a.map} seed {a.seed}, tables ({a.towers}, {a.workers} workers, lab budget "
+        f"{a.lab_budget_s} s) vs idle with his lives held at {a.his_lives} (our sends on his field popped: no kill "
+        f"lands), to round {a.max_round}; log {out}")
+    match, p0, wall = keepalive_game(map_name=a.map, seed=a.seed, max_round=a.max_round, towers=a.towers,
+                                     lab_budget_s=a.lab_budget_s, workers=a.workers, out=out, his_lives=a.his_lives,
+                                     max_ticks=a.max_ticks)
+    st = match.state
+    say(f"result {match.result} at t{match.tick} round {st.round.current}; our lives {st.players[0].lives}, cash "
+        f"${float(st.players[0].cash):,.0f}; wall {wall:.0f} s")
+    recs = sorted(read(out), key=lambda r: (int(r["tick"]), int(r.get("seq") or 0)))
+    rush_recs = [r for r in recs if ((r.get("decision") or {}).get("kind")) == "rush"]
+    first = int(rush_recs[0]["tick"]) if rush_recs else None
+    after_first = [r for r in recs if first is not None and int(r["tick"]) >= first]
+    say(f"records {len(recs)}; rush decisions (chosen by the core) {len(rush_recs)}; from the first rush "
+        f"(t{first}) on: {len(rush_recs)} of {len(after_first)} records chose a rush")
+    cancels = [n for n in p0.notes if "tx: cancel" in n]
+    p3c = [n for n in cancels if "p3_flip" in n]
+    held = [n for n in p0.notes if "tx: held" in n]
+    held_rush = [n for n in held if "behind running rush" in n]
+    say(f"cancels {len(cancels)} (p3_flip {len(p3c)}): {p3c[:4]}")
+    say(f"held behind a running transaction {len(held)} (behind a running rush {len(held_rush)}): "
+        f"{held_rush[:3]}")
+    rushes = [e for e in p0.enacted if e["kind"] == "rush"]
+    say(f"enacted rushes {len(rushes)}:")
+    for e in rushes[:30]:
+        sent = sum(1 for _t, k in p0.issued.get(e["token"], ()) if k == "SendBloons")
+        e["sent"] = sent
+        say(f"  t{e['tick']} r{e['round']} {e['id']} ({e['how']}) sells {e['sells']} sends {sent}/{e['sends']} "
+            f"(last offset {e['last_offset']}) cancel-flag {e['cancel']}")
+    for e in rushes[30:]:
+        e["sent"] = sum(1 for _t, k in p0.issued.get(e["token"], ()) if k == "SendBloons")
+    farm_sale: dict[int, int] = {}
+    for e in rushes:
+        if e["sells"] or any(t in ("L1", "L1b") for t in str(e["id"]).split("|")):  # funded by farm sells
+            farm_sale[e["round"]] = farm_sale.get(e["round"], 0) + 1
+    say(f"farm-sale rushes enacted per round: {dict(sorted(farm_sale.items()))}")
+    others: dict[str, int] = {}
+    for e in p0.enacted:
+        if first is not None and e["tick"] >= first and e["kind"] != "rush":
+            others[f"{e['kind']}:{e['how']}"] = others.get(f"{e['kind']}:{e['how']}", 0) + 1
+    say(f"other decisions enacted from the first rush on: {others}")
+    end = int(match.tick)
+    cut = [e for e in rushes if e.get("sent", 0) < e["sends"] and e["tick"] + e["last_offset"] < end]
+    say(f"rushes not sent to their end (their last send due before the game ended at t{end}): {len(cut)} "
+        f"{[(e['tick'], e['id'], e['sent'], e['sends']) for e in cut[:6]]}")
+    p3r = [n for n in p3c if " p3_flip for " in n and n.split(" tx: cancel ", 1)[1].startswith("rush:")]
+    say(f"p3_flip cancels of a running rush: {len(p3r)} {p3r[:4]}")
+    ok = verdict(bool(rushes), "a rush was chosen and enacted (the loop's precondition)")
+    ok &= verdict(not p3r, "no kill cancelled a running rush (p3_flip)")
+    ok &= verdict(not cut, "every enacted rush was sent to its end (unless the game ended first)")
+    ok &= verdict(all(v <= 1 for v in farm_sale.values()), "farms sold for a rush at most once per round")
+    ok &= verdict(sum(others.values()) > 0, "other decisions (economy, defence) enacted between the rushes")
+    say(f"player report: { {k: v for k, v in p0.report().items() if k != 'notes'} }")
+    return 0 if ok else 2
+
+
+def _held_kind(r: dict[str, Any]) -> str | None:
+    hb = str(r.get("held_back") or "")
+    if not hb:
+        return "r9" if (r.get("decision") or {}).get("how") == "r9" else None
+    if hb.startswith("no hold row") or "ticks old" in hb or "nothing to decide" in hb:
+        return "stale"
+    if "predate" in hb:
+        return "predate"
+    return "other"
+
+
+def cmd_livelock(a: Any) -> int:
+    """Defect 2: the in-process lab on a small budget re-based after every action and never finished a hold row."""
+    out = Path(a.out) if a.out else SMOKE / f"probe_livelock_{a.map}_s{a.seed}.jsonl"
+    say(f"== the lab livelock: {a.map} seed {a.seed}, tables ({a.towers}, in-process lab {a.workers} workers, budget "
+        f"{a.lab_budget_s} s per decision) vs idle (his lives held at {a.his_lives}), to round {a.max_round}; log "
+        f"{out}")
+    match, p0, wall = keepalive_game(map_name=a.map, seed=a.seed, max_round=a.max_round, towers=a.towers,
+                                     lab_budget_s=a.lab_budget_s, workers=a.workers, out=out, his_lives=a.his_lives,
+                                     max_ticks=a.max_ticks)
+    st = match.state
+    say(f"result {match.result} at t{match.tick} round {st.round.current}; our lives {st.players[0].lives}, cash "
+        f"${float(st.players[0].cash):,.0f}; wall {wall:.0f} s")
+    return livelock_analyse(out, p0)
+
+
+def _lost_by_round(rows: list[dict[str, Any]]) -> dict[int, int]:
+    out: dict[int, int] = {}
+    for a, b in zip(rows, rows[1:]):
+        la, lb = (a.get("lives") or [0])[0], (b.get("lives") or [0])[0]
+        if la is not None and lb is not None and lb < la:
+            out[int(b.get("round") or 0)] = out.get(int(b.get("round") or 0), 0) + int(la - lb)
+    return out
+
+
+def livelock_analyse(path: Path, p0: Any = None) -> int:
+    from bloonsim.decision_core.record import read
+
+    rows = sorted(read(path), key=lambda r: (int(r["tick"]), int(r.get("seq") or 0)))
+    n = len(rows)
+    kinds: dict[str, int] = {}
+    for r in rows:
+        k = _held_kind(r)
+        if k:
+            kinds[k] = kinds.get(k, 0) + 1
+    stale = kinds.get("stale", 0)
+    say(f"records {n}; held: {kinds}; held for a stale or missing hold row {stale} of {n} "
+        f"({100.0 * stale / max(1, n):.1f} %)")
+    runs = []
+    cur: list[dict[str, Any]] = []
+    for r in rows + [None]:
+        if r is not None and _held_kind(r):
+            cur.append(r)
+            continue
+        if cur:
+            end = int(r["tick"]) if r is not None else int(cur[-1]["tick"])
+            runs.append((end - int(cur[0]["tick"]), int(cur[0]["tick"]), len(cur),
+                         sorted({_held_kind(x) for x in cur})))
+        cur = []
+    runs.sort(reverse=True)
+    say(f"runs of held decisions (span ticks to the next decision taken, first tick, records, reasons): longest "
+        f"{runs[:5]}")
+    srun = []
+    cur = []
+    for r in rows + [None]:
+        if r is not None and _held_kind(r) == "stale":
+            cur.append(r)
+            continue
+        if cur:
+            end = int(r["tick"]) if r is not None else int(cur[-1]["tick"])
+            srun.append((end - int(cur[0]["tick"]), int(cur[0]["tick"]), len(cur)))
+        cur = []
+    srun.sort(reverse=True)
+    say(f"runs of decisions held for a stale or missing hold row: longest {srun[:5]}")
+    ages = [int(r["hold_age_ticks"]) for r in rows if r.get("hold_age_ticks") is not None]
+    say(f"hold row age at the decisions: max {max(ages, default=None)}, mean "
+        f"{round(sum(ages) / len(ages), 1) if ages else None}")
+    # after each enacted decision (not one held behind a running transaction): decisions until one reads a hold row
+    # newer than it (the enacted ticks from the player, or from <path>.enacted.json)
+    ej = Path(str(path) + ".enacted.json")
+    if p0 is not None:
+        ticks = sorted({int(e["tick"]) for e in p0.enacted})
+        ej.write_text(json.dumps(ticks), encoding="utf-8")
+    elif ej.exists():
+        ticks = json.loads(ej.read_text(encoding="utf-8"))
+    else:
+        ticks = None  # unknown: every decision with actions
+    tset = None if ticks is None else set(int(t) for t in ticks)
+    acted = [(i, int(r["tick"])) for i, r in enumerate(rows) if (r.get("decision") or {}).get("actions")
+             and (tset is None or int(r["tick"]) in tset)]
+    say(f"enacted decisions {len(acted)} ({'from the player' if tset is not None else 'every decision with actions'})")
+    lag = []
+    for i, t in acted:
+        for j in range(i + 1, n):
+            bt = (rows[j].get("hold") or {}).get("base_tick")
+            if bt is not None and int(bt) > t:
+                lag.append((j - i, int(rows[j]["tick"]) - t, t))
+                break
+        else:
+            if i < n - 1:
+                lag.append((n - i, None, t))
+    lag.sort(key=lambda x: (x[0], x[1] or 10 ** 9), reverse=True)
+    say(f"after an enacted decision: (decisions until a hold row newer than it, ticks, acted tick), longest "
+        f"{lag[:5]}")
+    say(f"our lives: start {(rows[0].get('lives') or [None])[0]}, end {(rows[-1].get('lives') or [None])[0]}; lost "
+        f"by round: {_lost_by_round(rows)}")
+    em = [r for r in rows if (r.get("decision") or {}).get("how") == "lethal"]
+    say(f"decisions where no answer passed P1 (lethal): {len(em)}; the DefenceLab generation at the last of them "
+        f"(tick, gen tick, answers done / answers, pending, done, scheduler queued, rebases):")
+    for r in em[-6:]:
+        lab = r.get("lab") or {}
+        dfn = lab.get("defence") or {}
+        say(f"  t{r['tick']} gen t{dfn.get('tick')} {dfn.get('answers_done')}/{dfn.get('answers')} pending "
+            f"{dfn.get('pending')} done {dfn.get('done')} queued {(lab.get('scheduler') or {}).get('queued')} "
+            f"rebases {lab.get('rebases')}")
+    abandoned = None
+    if p0 is not None:
+        rep = p0.report()
+        abandoned = rep.get("abandoned_generations")
+        say(f"player report: decisions {rep.get('decisions')}, held_back {rep.get('held_back')}, "
+            f"held_stale_hold {rep.get('held_stale_hold')}, abandoned_generations {abandoned} "
+            f"(falling-lives exception {rep.get('abandoned_falling')}), forks_run {rep.get('forks_run')}")
+    longest = srun[0][0] if srun else 0
+    ok = verdict(longest <= 600, f"no run of decisions held for a stale or missing hold row longer than 600 ticks "
+                                 f"(longest {longest})")
+    worst = lag[0][0] if lag else 0
+    ok &= verdict(worst <= 5, f"a hold row newer than every action lands within 5 decisions (worst {worst})")
+    if abandoned is not None:
+        ok &= verdict(int(abandoned) == 0, "no generation abandoned unfinished outside the falling-lives exception")
+    return 0 if ok else 2
+
+
+# ==================================================================================================================
+# fix3: F1 / F4 / F7 / F8 / issue 47 (docs/league/LOSS_READING_2026-11-12_TABLES_V2.md §4)
+# ==================================================================================================================
+
+FGH = ("BananaFarm", "GlueGunner", "HeliPilot")  # the league's per-map best loadout on 13 of 16 fixtures
+
+
+def _scenario(gd: Any, *, rnd: int, cash: float, lives: int, towers: tuple = (), his_cash: float = 2000.0,
+              his_income: float = 400.0, loadout: tuple = FGH, powers: tuple = (), power_elapsed: dict | None = None,
+              mode: str | None = None, ruleset: str | None = None) -> Any:
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.scenario import PlayerSpec, Scenario, build_state
+
+    kw = {} if mode is None else {"mode": mode, "ruleset": ruleset}
+    cfg = MatchConfig(map_name="park", loadouts=(Loadout(tuple(loadout), tuple(powers)),
+                                                 Loadout(tuple(META_TOWERS.split(",")), tuple(powers))), seed=1, **kw)
+    sc = Scenario(config=cfg, round=int(rnd), time_into_round=0.0,
+                  players=(PlayerSpec(cash=float(cash), income=250.0, lives=int(lives), towers=tuple(towers),
+                                      power_elapsed=dict(power_elapsed or {})),
+                           PlayerSpec(cash=float(his_cash), income=float(his_income), lives=150, towers=())))
+    return build_state(sc, gd)
+
+
+def _fix3_f1(gd: Any) -> bool:
+    """F1: an empty board at round 3+: the hold's forks in which we are dead read P(death) 1.0."""
+    from bloonsim.fork.pool import InProcessExecutor
+    from bloonsim.lab import defence as D
+    from bloonsim.lab.scheduler import LabScheduler
+    from bloonsim.lab.store import TableStore
+
+    say("\n== F1: a dead fork is a death (DefenceLab on a round-3 empty board, our lives 150, his cash $600, income "
+        "$300; game 6 t1428: hold 0.016 with the board empty)")
+    st = _scenario(gd, rnd=3, cash=300.0, lives=150, his_cash=600.0, his_income=300.0)
+    need = D.lives_need(150)
+    out = {}
+    for flag in (False, True):
+        store = TableStore()
+        sch = LabScheduler(InProcessExecutor(strict=False), store)
+        lab = D.DefenceLab(gd, store, sch, max_answers=1, dead_fork_is_death=flag)
+        t0 = time.perf_counter()
+        lab.refresh(st, 0, int(st.tick), loadout=FGH)
+        lab.run_until_idle(timeout_s=900)
+        hold = store.latest().row("answer", "hold")
+        per = dict(hold.get("per_threat") or {})
+        dead = sorted(((k, v.get("lives_lost"), round(float(v.get("p_death", 1.0)), 4)) for k, v in per.items()
+                       if v.get("lives_lost") is not None and int(v["lives_lost"]) >= need), key=lambda x: -x[1])
+        out[flag] = (float(hold["p_death_expected"]), bool(hold["passes_p1"]), dead)
+        say(f"  dead_fork_is_death={flag}: t{st.tick} r3 hold P(death) {hold['p_death_expected']:.4f} by horizon "
+            f"{ {h: round(v, 4) for h, v in (hold.get('p_death_by_horizon') or {}).items()} } passes_p1 "
+            f"{hold['passes_p1']}; forks with raw leak >= need {need}: {len(dead)} of {len(per)} "
+            f"(key, raw leak, P(death)) {dead[:4]}; natural fork leak "
+            f"{(hold.get('natural_lives_lost') or {}).get('fork')} [{time.perf_counter() - t0:.0f} s]")
+        sch.close()
+    ok = bool(out[True][2]) and all(p == 1.0 for _k, _l, p in out[True][2]) and not out[True][1] \
+        and out[True][0] > out[False][0]
+    return verdict(ok, f"F1 t{st.tick}: with a dead fork on the empty board the hold reads P(death) "
+                       f"{out[True][0]:.4f} (fails P1: {not out[True][1]}) against {out[False][0]:.4f} with the "
+                       f"calibrated dead-fork value")
+
+
+def _fix3_f4() -> bool:
+    """F4: game 6 (DUDOLAP) at t2256: a fresh farm, the hold dies, the only passing row sells the farm for a Heli."""
+    from bloonsim.decision_core.rules import LIVE_CORE
+
+    say("\n== F4: the emergency may sell a fresh farm (RuleCoreV2 on synthetic tables, game 6 t2256: cash $486, "
+        "farm 41 placed r1 / tiered r2, round 3)")
+    farms = (SimpleNamespace(tower_id=41, sell_value=880.0, is_bank=False),)
+    ours = _ours(cash=486.0, farms=farms, rnd=3)
+    rows = [_answer("hold", 0.30, kind="hold", e_lives=60.0),
+            _answer("up:glue", 0.25, cost=200.0, tid=56, e_lives=50.0),
+            _answer("sell:41|place:HeliPilot", 0.002, cost=1200.0, sells=((41, 880.0),), kind="sell_fund",
+                    place="HeliPilot", e_lives=0.0)]
+    ok = True
+    got = {}
+    for flag in (False, True):
+        core = LIVE_CORE(emergency_sells_recent_farms=flag)
+        core.mem.touched[41] = 2  # tiered in round 2: "recent" in round 3
+        d = _d2(core, _tables(rows, ours=ours))
+        got[flag] = d
+        say(f"  emergency_sells_recent_farms={flag}: t{TICK} {d.id} ({d.how}) cost ${d.cost:,.0f} sells "
+            f"{list(d.sells)} | {d.reason}")
+    ok &= got[True].keys.get("answer") == "sell:41|place:HeliPilot" and got[True].how == "p1"
+    ok &= got[False].keys.get("answer") != "sell:41|place:HeliPilot"
+    rows2 = [_answer("hold", 0.60, kind="hold", e_lives=90.0),
+             _answer("sell:41|place:HeliPilot", 0.05, cost=1200.0, sells=((41, 880.0),), kind="sell_fund",
+                     place="HeliPilot", e_lives=8.0)]
+    core = LIVE_CORE()
+    core.mem.touched[41] = 3
+    d2 = _d2(core, _tables(rows2, ours=ours))
+    say(f"  lethal (nothing passes, hold 0.60, the farm-sale Heli 0.05): t{TICK} {d2.id} ({d2.how}) | {d2.reason}")
+    ok &= d2.keys.get("answer") == "sell:41|place:HeliPilot" and d2.how == "lethal"
+    core = LIVE_CORE()
+    rows3 = [_answer("hold", 0.30, kind="hold"),
+             _answer("sell:56|place:HeliPilot", 0.0, cost=1200.0, sells=((56, 900.0),), kind="sell_fund",
+                     place="HeliPilot")]
+    d3 = _d2(core, _tables(rows3, ours=_ours(cash=486.0, farms=farms, rnd=3,
+                                            defence=(SimpleNamespace(tower_id=56, sell_value=900.0),))))
+    say(f"  a defence tower (56) is still never sold: t{TICK} {d3.id} ({d3.how})")
+    ok &= d3.keys.get("answer") != "sell:56|place:HeliPilot"
+    return verdict(ok, f"F4 t{TICK}: {got[True].id} ({got[True].how}) with the fresh farm sold; the guard's old "
+                       f"choice {got[False].id} ({got[False].how}); defence towers still unsold")
+
+
+def _fix3_f7() -> bool:
+    """F7: no power row while the engine refuses the power (our own global power lock, Default ruleset)."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision_core.interface import CoreContext
+    from bloonsim.decision_core.rules import LIVE_CORE
+    from bloonsim.lab import answers as A
+    from bloonsim.match.actions import ActivatePower
+    from bloonsim.match.match import Match
+    from bloonsim.opponent.instant import RHS_FRACTION, track_point
+
+    say("\n== F7: no power row while the engine refuses it (Arena / Default: PowerGlobalCooldown "
+        "4 s after any power use)")
+    gd = load_game_data(None, "Arena", "Default")
+    say(f"  rules.power_global_cooldown = {gd.rules.power_global_cooldown}")
+    pw = ("TowerPower_Boost", RHS)
+    st = _scenario(gd, rnd=6, cash=500.0, lives=150, powers=pw, power_elapsed={p: 100.0 for p in pw},
+                   mode="Arena", ruleset="Default")
+    m = Match.from_state(st, gd)
+
+    def power_rows(state: Any) -> tuple[list[str], list[str]]:
+        notes: list[str] = []
+        specs = A.enumerate_answers(state, 0, gd, loadout=FGH, round=6, notes=notes)
+        return [s.key for s in specs if s.power], [n for n in notes if n.startswith("power")]
+
+    k0, n0 = power_rows(m.state)
+    say(f"  our trackers {[(t.power, int(t.uses), int(t.max_uses), round(float(t.elapsed), 1)) for t in m.state.players[0].powers]}")
+    say(f"  t{m.state.tick} lock {m.state.players[0].global_power_lock}: power rows {k0} notes {n0}")
+    pt = track_point(gd, "park", str(m.state.sides[0].map_side), RHS, RHS_FRACTION)
+    m.submit(0, [ActivatePower(RHS, x=float(pt[0]), y=float(pt[1]))], at_tick=m.state.tick)
+    m.step()
+    t_use = int(m.state.tick)
+    k1, n1 = power_rows(m.state)
+    lock = float(m.state.players[0].global_power_lock)
+    say(f"  t{t_use} after our Red Hot Spikes (engine result "
+        f"{[(r.tick, type(r.action).__name__, r.accepted) for r in m.state.action_results if r.player == 0][-1:]}): "
+        f"lock {lock:.3f} s; power rows {k1}; notes {n1}")
+    for _ in range(12):
+        m.step()
+    m.submit(0, [ActivatePower("TowerPower_Boost")], at_tick=m.state.tick)
+    m.step()
+    res = [(r.tick, type(r.action).__name__, r.accepted, getattr(r.reason, "value", r.reason))
+           for r in m.state.action_results if r.player == 0][-1:]
+    say(f"  the engine on a Tower Boost 12 ticks later (game 6 t2445): {res}")
+    ok_enum = bool(k0) and not k1 and lock > 0 and bool(res) and res[0][3] == "power_locked"
+    # the core: rows that predate our last power use (lives falling lifts R9 and the power gap) offer a power
+    core = LIVE_CORE()
+    rows = [_answer("hold", 0.30, kind="hold"), _answer("power:Boost", 0.0, kind="power", power="TowerPower_Boost")]
+    snap = _tables(rows, ours=_ours(cash=100.0, rnd=6))
+    obs = SimpleNamespace(me=SimpleNamespace(lives=140))
+    out = {}
+    for ago in (12, 300):
+        core.reset()
+        core.mem.power_tick = TICK - ago
+        core.mem.lives = [(TICK - 10, 150)]
+        d = core.decide(snap, tick=TICK, obs=obs, ctx=CoreContext(gd=gd, cash=100.0))
+        out[ago] = d
+        say(f"  core, lives falling, our last power {ago} ticks ago: t{TICK} {d.id} ({d.how}) flags {list(d.flags)}")
+    ok_core = out[12].keys.get("answer") != "power:Boost" and "r8_power_global_lock" in out[12].flags \
+        and out[300].keys.get("answer") == "power:Boost"
+    return verdict(ok_enum and ok_core,
+                   f"F7 t{t_use}: no power row while the lock is {lock:.2f} s (rows before the use {k0}, after {k1}); "
+                   f"the engine refuses the Tower Boost {res[0][3] if res else None}; the core takes no power 12 ticks "
+                   f"after its last one ({out[12].id}) and does 300 ticks after ({out[300].id})")
+
+
+def _harness(gd: Any) -> tuple[Any, Any, Any, int]:
+    """A round-8 park match (our Bloonchipper; his empty board) and a harness TablesPlayer bound to it."""
+    from bloonsim.decision_core.player import TablesPlayer
+    from bloonsim.maps_ai.book import load_book, side_spots
+    from bloonsim.match.match import Match, match_info
+    from bloonsim.match.scenario import TowerSpec
+
+    meta = tuple(META_TOWERS.split(","))
+    x0, y0 = side_spots(load_book(), "park", "left")["Bloonchipper"][0]
+    st = _scenario(gd, rnd=8, cash=6000.0, lives=150, towers=(TowerSpec("Bloonchipper", x0, y0, (0, 0)),),
+                   loadout=meta, his_cash=6000.0)
+    m = Match.from_state(st, gd)
+    p = TablesPlayer(gd, workers=0, own_schedule=True, background=False, lab_budget_s=0.0, towers=meta, echo=None)
+    p.bind_match(m, 0)
+    p.reset(match_info(m.state, gd, 0))
+    chip = sorted(int(t) for t in m.state.sides[0].towers)[0]
+    return m, p, p.core, chip
+
+
+def _hand_decision(kind: str, how: str, key: str, acts: tuple, tick: int, token: str) -> Any:
+    from bloonsim.decision_core.interface import Decision
+
+    return Decision(tick=int(tick), round=8, kind=kind, how=how, keys={kind: key}, actions=acts, cost=0.0, sells=(),
+                    reason=f"probe {kind} {key}", p1={}, p3={}, table_versions={}, tables_version=0, token=token)
+
+
+def _harness_run(m: Any, p: Any, ticks: int, *, broke: bool = False) -> list[tuple[int, str, Any]]:
+    """The harness: act every tick (no decision of the player's own), submit, step; (tick, kind, action) issued.
+    ``broke``: our cash set to 0 before every act (every send unaffordable: it stalls)."""
+    issued = []
+    last = [m.state.tick]
+    for _ in range(int(ticks)):
+        p._next = 10 ** 9
+        if broke:
+            m.state.players[0].cash = 0.0
+        obs = m.observe(0, since_tick=last[0])
+        last[0] = m.state.tick
+        acts = p.act(obs)
+        if acts:
+            m.submit(0, list(acts), at_tick=m.state.tick)
+            issued += [(int(m.state.tick), type(x).__name__, x) for x in acts]
+        m.step()
+    return issued
+
+
+def _r3_decision(core: Any, m: Any, chip: int, path: int, key: str) -> Any:
+    from bloonsim.decision_core.interface import CoreContext
+    from bloonsim.lab.store import TableStore
+
+    now = int(m.state.tick)
+    rows = [_answer("hold", 0.0, kind="hold", by_h={"now": 0.0, "+1": 0.05, "+2": 0.05}),
+            _answer(key, 0.0, cost=300.0, tid=chip)]
+    if path:
+        from bloonsim.lab.answers import AnswerSpec
+        from bloonsim.match.actions import UpgradeTower
+
+        spec = AnswerSpec(kind="upgrade", actions=((0, UpgradeTower(int(chip), int(path))),), cost=300.0, sells=(),
+                          net_cash=300.0, key=key)
+        rows[1]["spec"] = spec.to_dict()
+    for r in rows:
+        r["base_tick"] = now
+    store = TableStore()
+
+    def mut(dd: Any) -> None:
+        dd.eco = (_ours(cash=float(m.state.players[0].cash), defence=_DEF, rnd=8), None)
+        for r in rows:
+            dd.put("answer", r)
+
+    store.publish(mut, tick=now)
+    return core.decide(store.latest(), tick=now, ctx=CoreContext(seq=1))
+
+
+def _enact_harness(p: Any, m: Any, d: Any) -> None:
+    """What TablesPlayer._decide does with a decision in the harness (``_enact``, then its acted tick)."""
+    obs = m.observe(0, since_tick=m.state.tick)
+    p.decisions += 1
+    p.last_decision = d
+    p._enact(d, obs, None, int(m.state.tick), busy=bool(p._queue))
+    if p.transaction is not None:
+        p._acted[str(d.token)] = int(m.state.tick)
+        p._acted_tick = int(m.state.tick)
+
+
+def _fix3_f8(gd: Any) -> bool:
+    """F8: an R3 answer pre-empts a running eco-send chain (harness TablesPlayer, the real RuleCoreV2 R3)."""
+    from bloonsim.lab.answers import ENACT_TICKS
+    from bloonsim.match.actions import SendBloons
+
+    say(f"\n== F8: an R3 answer is not held behind a queued eco chain (harness; enact delay {ENACT_TICKS} ticks)")
+    m, p, core, chip = _harness(gd)
+    for _ in range(30):
+        m.step()
+    t0 = int(m.state.tick)
+    eco = _hand_decision("economy", "r5", "eco:RedGroup1x8", tuple((i * 120, SendBloons("RedGroup1"))
+                                                                  for i in range(8)), t0, "probe-eco-1")
+    _enact_harness(p, m, eco)
+    say(f"  t{t0} enacted {eco.id} ({eco.how}): 8 sends every 120 ticks, the chain's last send due t{t0 + 840}")
+    _harness_run(m, p, 130)
+    d = _r3_decision(core, m, chip, 0, "up:def")
+    td = int(m.state.tick)
+    left = len(p._queue)
+    _enact_harness(p, m, d)
+    cancel = p.tx_cancel
+    say(f"  t{td} decision {d.id} ({d.how}) with {left} eco sends still queued: tx_cancel {cancel}; queue now "
+        f"{[(t, type(x).__name__) for t, x in p._queue]}; notes {[n for n in p.notes if 'tx:' in n][-2:]}")
+    _harness_run(m, p, ENACT_TICKS + 5)
+    up = [(r.tick, r.accepted) for r in m.state.action_results if r.player == 0
+          and type(r.action).__name__ == "UpgradeTower" and int(r.action.tower_id) == chip]
+    landed = up[0][0] if up else None
+    ok = d.how == "r3" and cancel == "eco_preempt" and landed is not None and up[0][1] \
+        and landed - td <= ENACT_TICKS
+    p.close()
+    # live: the player sets the cancel for an eco-send transaction (the loop's Runner cancels the running one)
+    from bloonsim.decision_core.player import TablesPlayer
+
+    lp = TablesPlayer(gd, workers=0, own_schedule=False, background=False, lab_budget_s=0.0,
+                      towers=tuple(META_TOWERS.split(",")), echo=None)
+    obs = m.observe(0, since_tick=m.state.tick)
+    tl = int(m.state.tick)
+    eco2 = _hand_decision("economy", "r5", "eco:RedGroup1x8", tuple((i * 120, SendBloons("RedGroup1"))
+                                                                   for i in range(8)), tl, "probe-eco-live")
+    lp.tx_cancel = None
+    lp._enact(eco2, obs, None, tl, busy=False)
+    r3 = _r3_decision(LIVE_CORE_NEW(), m, chip, 0, "up:def")
+    lp.tx_cancel = None
+    lp._enact(r3, obs, None, tl + 100, busy=False)
+    live_cancel = lp.tx_cancel
+    rush2 = _hand_decision("rush", "p3:template", "rush:live", ((0, SendBloons("RedGroup1")),
+                                                                (600, SendBloons("RedGroup1"))), tl, "probe-rush-live")
+    lp.tx_cancel = None
+    lp._enact(rush2, obs, None, tl + 200, busy=False)
+    r3b = _r3_decision(LIVE_CORE_NEW(), m, chip, 1, "up:def1")
+    lp.tx_cancel = None
+    lp._enact(r3b, obs, None, tl + 300, busy=False)
+    rush_cancel = lp.tx_cancel
+    say(f"  live: t{tl + 100} {r3.id} ({r3.how}) while the eco chain handed at t{tl} runs: tx_cancel {live_cancel}; "
+        f"t{tl + 300} {r3b.id} while a rush handed at t{tl + 200} runs: tx_cancel {rush_cancel}")
+    ok &= live_cancel == "eco_preempt" and rush_cancel is None
+    lp.close()
+    return verdict(ok, f"F8 t{td}: the R3 answer {d.id} pre-empted the eco chain ({left} sends left) and landed at "
+                       f"t{landed} ({None if landed is None else landed - td} ticks after the decision, enact delay "
+                       f"{ENACT_TICKS}); held behind the chain it would have waited until t{t0 + 840}; live, the player "
+                       f"sets tx_cancel {live_cancel} for an eco chain and none for a rush ({rush_cancel})")
+
+
+def LIVE_CORE_NEW() -> Any:
+    from bloonsim.decision_core.rules import LIVE_CORE
+
+    return LIVE_CORE()
+
+
+def _fix3_i47(gd: Any) -> bool:
+    """Issue 47: a defence answer taken during a spaced rush is queued alongside its sends (harness)."""
+    from bloonsim.lab.answers import ENACT_TICKS
+    from bloonsim.match.actions import SendBloons
+
+    say("\n== issue 47: a running rush of spaced sends does not hold an economy / defence decision (harness)")
+    m, p, core, chip = _harness(gd)
+    for _ in range(30):
+        m.step()
+    t0 = int(m.state.tick)
+    rush = _hand_decision("rush", "p3:template", "rush:probe", tuple((i * 150, SendBloons("RedGroup1"))
+                                                                    for i in range(10)), t0, "probe-rush-1")
+    _enact_harness(p, m, rush)
+    say(f"  t{t0} enacted {rush.id}: 10 sends every 150 ticks, the last due t{t0 + 1350}")
+    _harness_run(m, p, 160)
+    d = _r3_decision(core, m, chip, 1, "up:def1")
+    td = int(m.state.tick)
+    _enact_harness(p, m, d)
+    cancel = p.tx_cancel
+    say(f"  t{td} decision {d.id} ({d.how}): tx_cancel {cancel}; queue "
+        f"{[(t, type(x).__name__) for t, x in p._queue][:4]}...; notes {[n for n in p.notes if 'tx:' in n][-1:]}")
+    issued = _harness_run(m, p, 1300)
+    up = [(r.tick, r.accepted) for r in m.state.action_results if r.player == 0
+          and type(r.action).__name__ == "UpgradeTower" and int(r.action.tower_id) == chip]
+    sends = [t for t, k, _x in issued if k == "SendBloons"]
+    landed = up[0][0] if up else None
+    ok = landed is not None and up[0][1] and landed - td <= ENACT_TICKS and cancel is None \
+        and len(sends) >= 8 and not p._queue
+    p.close()
+    return verdict(ok, f"issue 47 t{td}: {d.id} landed at t{landed} ({None if landed is None else landed - td} "
+                       f"ticks after the decision) while the rush kept sending ({len(sends)} sends after it, the last "
+                       f"t{max(sends) if sends else None}); before, it waited until t{t0 + 1350}")
+
+
+def _fix3_stall(gd: Any) -> bool:
+    """A rush send stalled past STALL_TICKS drops the rush's rows only; a decision queued alongside keeps its rows."""
+    from bloonsim.match.actions import SendBloons, SetTargeting
+    from bloonsim.search.player import STALL_TICKS
+
+    say(f"\n== stall: a rush's sends stall past STALL_TICKS ({STALL_TICKS}): the rows of a decision queued "
+        f"alongside stay (harness)")
+    m, p, core, chip = _harness(gd)
+    for _ in range(30):
+        m.step()
+    t0 = int(m.state.tick)
+    rush = _hand_decision("rush", "p3:template", "rush:stall", tuple((i * 100, SendBloons("RedGroup1"))
+                                                                    for i in range(10)), t0, "probe-rush-stall")
+    _enact_harness(p, m, rush)
+    _harness_run(m, p, 20)
+    off = STALL_TICKS + 150
+    tg = _hand_decision("answer", "r3", "tgt:probe", ((off, SetTargeting(int(chip), "Last")),), int(m.state.tick),
+                        "probe-tgt-stall")
+    td = int(m.state.tick)
+    _enact_harness(p, m, tg)
+    say(f"  t{t0} rush of 10 sends every 100 ticks; t{td} {tg.id} queued alongside, its targeting due t{td + off}; "
+        f"our cash held at $0 from now (every send stalls)")
+    _harness_run(m, p, off + 60, broke=True)
+    res = [(r.tick, r.accepted) for r in m.state.action_results if r.player == 0
+           and type(r.action).__name__ == "SetTargeting"]
+    notes = [n for n in p.notes if "dropped" in n or "kept" in n]
+    say(f"  notes {notes[-3:]}; queue now {len(p._queue)} rows; targeting results {res}")
+    ok = bool(res) and res[0][1] and any("kept 1 rows" in n for n in notes) and not p._queue
+    p.close()
+    return verdict(ok, f"stall: the rush's sends were dropped after the stall and the queued targeting landed at "
+                       f"t{res[0][0] if res else None} (due t{td + off})")
+
+
+def _fix3_r0lock() -> bool:
+    """R0's opening spikes wait for the global power lock."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision_core.interface import CoreContext
+    from bloonsim.decision_core.rules import LIVE_CORE
+
+    say("\n== R0 spikes and the global power lock (Arena / Default, synthetic tables, round 1)")
+    gd = load_game_data(None, "Arena", "Default")
+    rows = [_answer("hold", 0.0, kind="hold"), _answer("power:RedHotSpikes", 0.0, kind="power", power=RHS)]
+    out = {}
+    for ago in (12, 300):
+        core = LIVE_CORE()
+        core.mem.power_tick = TICK - ago
+        core.mem.spike_at = TICK - 1
+        core.mem.spike_frac = 0.85
+        d = core.decide(_tables(rows, ours=_ours(cash=100.0, rnd=1, defence=_DEF)), tick=TICK,
+                        ctx=CoreContext(gd=gd, cash=100.0))
+        out[ago] = d
+        say(f"  our last power {ago} ticks ago: t{TICK} {d.id} ({d.how}) flags {list(d.flags)}")
+    ok = out[12].keys.get("answer") != "open:spikes" and "r0_power_global_lock" in out[12].flags \
+        and out[300].keys.get("answer") == "open:spikes"
+    return verdict(ok, f"R0 lock t{TICK}: no opening spikes 12 ticks after a power ({out[12].id}), spikes 300 ticks "
+                       f"after ({out[300].id})")
+
+
+def _fix3_rebuy() -> bool:
+    """After R2's emergency sold a farm, R4 buys no farm in the same round (no_farm_rebuy_after_emergency_sale)."""
+    from bloonsim.decision_core.interface import CoreContext
+    from bloonsim.decision_core.rules import LIVE_CORE
+    from bloonsim.lab.store import TableStore
+
+    say("\n== no farm re-bought in the round R2's emergency sold one (smoke game t1758 sale, t1800 re-buy)")
+    farms = (SimpleNamespace(tower_id=21, sell_value=880.0, is_bank=False),)
+    sale = [_answer("hold", 0.15, kind="hold"),
+            _answer("sell:21|place:GlueGunner", 0.0, cost=445.0, sells=((21, 880.0),), kind="sell_fund",
+                    place="GlueGunner")]
+    farm = _move("farm.tier:9:0", 1779.0, 1100.0, tid=9)
+    out = {}
+    for flag in (True, False):
+        core = LIVE_CORE(no_farm_rebuy_after_emergency_sale=flag)
+        d1 = core.decide(_tables(sale, ours=_ours(cash=225.0, farms=farms, rnd=2)), tick=TICK,
+                         ctx=CoreContext(cash=225.0))
+        t2 = TICK + 200
+        rows = [_answer("hold", 0.0, kind="hold")]
+        for r in rows:
+            r["base_tick"] = t2
+        store = TableStore()
+
+        def mut(dd: Any, rows: list = rows) -> None:
+            dd.eco = (_ours(cash=1355.0, rnd=2, defence=_DEF), None)
+            for r in rows:
+                dd.put("answer", r)
+
+        store.publish(mut, tick=t2)
+        d2 = core.decide(store.latest(), tick=t2, ctx=CoreContext(economy_moves=(farm,), cash=1355.0))
+        out[flag] = (d1, d2)
+        say(f"  no_farm_rebuy_after_emergency_sale={flag}: t{TICK} {d1.id} ({d1.how}); t{t2} {d2.id} ({d2.how}) "
+            f"flags {list(d2.flags)}")
+    ok = out[True][0].keys.get("answer") == "sell:21|place:GlueGunner" and out[True][1].how != "r4" \
+        and "r4_farm_sold_this_round" in out[True][1].flags and out[False][1].how == "r4"
+    return verdict(ok, f"rebuy: after the emergency farm sale the same round's farm purchase waits "
+                       f"({out[True][1].id}); with the switch off R4 buys it ({out[False][1].id})")
+
+
+def cmd_fix3(a: Any) -> int:
+    from bloonsim.data.gamedata import load_game_data
+
+    gd = load_game_data()
+    items = [x for x in a.items.split(",") if x]
+    ok = True
+    if "f1" in items:
+        ok &= _fix3_f1(gd)
+    if "f4" in items:
+        ok &= _fix3_f4()
+    if "f7" in items:
+        ok &= _fix3_f7()
+    if "f8" in items:
+        ok &= _fix3_f8(gd)
+    if "i47" in items:
+        ok &= _fix3_i47(gd)
+    if "stall" in items:
+        ok &= _fix3_stall(gd)
+    if "r0lock" in items:
+        ok &= _fix3_r0lock()
+    if "rebuy" in items:
+        ok &= _fix3_rebuy()
+    return 0 if ok else 2
+
+
 def cmd_show(a: Any) -> int:
     """One line per record of a tables/1 log in a tick range (what each decision did and why)."""
     from bloonsim.decision_core.record import read
@@ -1083,6 +1854,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--workers", type=int, default=0)
     g.add_argument("--out", default=None)
     g.add_argument("--echo", action="store_true")
+    g.add_argument("--spike-draw", default=None, metavar="OFFSET:FRAC",
+                   help="preset the core's spike draws (tick offset into round 1, route fraction)")
     an = sub.add_parser("analyse")
     an.add_argument("path")
     an.add_argument("--match-json", default=None)
@@ -1107,9 +1880,27 @@ def main(argv: list[str] | None = None) -> int:
     sh.add_argument("--end", type=int, default=None)
     sh.add_argument("--grep", default=None)
     sh.add_argument("--width", type=int, default=160)
+    for name, workers, budget, rnd in (("killloop", 4, 1.0, 10), ("livelock", 0, 0.2, 14)):
+        k = sub.add_parser(name)
+        k.add_argument("--map", default="park")
+        k.add_argument("--seed", type=int, default=1)
+        k.add_argument("--max-round", type=int, default=rnd)
+        k.add_argument("--max-ticks", type=int, default=None)
+        k.add_argument("--towers", default=LIVE_TOWERS)
+        k.add_argument("--his-lives", type=int, default=150)
+        k.add_argument("--workers", type=int, default=workers)
+        k.add_argument("--lab-budget-s", type=float, default=budget)
+        k.add_argument("--out", default=None)
+    la = sub.add_parser("livelock-analyse")
+    la.add_argument("path")
+    fx = sub.add_parser("fix3")
+    fx.add_argument("--items", default="f1,f4,f7,f8,i47,stall,r0lock,rebuy")
     a = ap.parse_args(argv)
+    if a.cmd == "livelock-analyse":
+        return livelock_analyse(Path(a.path))
     fn = {"game": cmd_game, "analyse": cmd_analyse, "reserve": cmd_reserve, "emergency": cmd_emergency,
-          "live": cmd_live, "stall": cmd_stall, "spikes": cmd_spikes, "replay": cmd_replay, "show": cmd_show}[a.cmd]
+          "live": cmd_live, "stall": cmd_stall, "spikes": cmd_spikes, "replay": cmd_replay, "show": cmd_show,
+          "killloop": cmd_killloop, "livelock": cmd_livelock, "fix3": cmd_fix3}[a.cmd]
     return fn(a)
 
 

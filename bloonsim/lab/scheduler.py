@@ -320,6 +320,12 @@ class LabScheduler:
             self._last.pop(k, None)
             self._dirty.pop(k, None)
 
+    def has_job(self, table: str, key: Any) -> bool:
+        """A job for (``table``, ``key``) is queued or running."""
+        k = (table, freeze(key))
+        with self._lock:
+            return k in self._queued or k in self._running_keys
+
     def queued(self) -> list[tuple[str, Any, float]]:
         """(table, key, priority) of the queued jobs, in dispatch order."""
         with self._lock:
