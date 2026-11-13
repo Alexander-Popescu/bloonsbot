@@ -514,7 +514,9 @@ class RuleCoreV2:
     P(death) or the leak, rows within ``lethal_p_band`` tied to the largest net, never the hold while one exists; the
     free row that saves the most is compounded into a paid choice (flag ``free_row_not_forked``); R3 triggers on the
     hold's expected leak above ``r3_leak_trigger`` (``defence_floor_share`` 0; ``defence_floor_share_v1`` applies with
-    the switch off). Off: the rules above exactly.
+    the switch off). Off: the rules above exactly. B7 / B8 (loss reading 2026-11-13 §7.5): ``keep_passing_rows`` keeps
+    a row the leak filter would drop when it passes the floor and the hold fails; ``same_root_rows_only`` leaves out
+    of every comparison the rows read on an older root than the hold's (p1 ``older_root_rows``).
     No row is chosen whose cash cost exceeds our cash plus its own sells' proceeds (plus, in the bank-withdrawal
     branch, the withdrawal); the hold always can be."""
 
@@ -576,6 +578,13 @@ class RuleCoreV2:
     r3_leak_trigger: float = 0.0
     #: core-fix3's ``defence_floor_share`` (R3's dollar trigger), used only when ``leak_priced_defence`` is False
     defence_floor_share_v1: float = 0.5
+    #: B7 (loss reading 2026-11-13 §7.5): ``min_leak_drop`` never drops a row whose P(death) passes the floor while
+    #: the hold's fails. False: the leak filter alone (as before)
+    keep_passing_rows: bool = True
+    #: B8: an ANSWER row whose ``base_tick`` is older than the hold row's is not compared with that hold (kept in the
+    #: table, neither chosen nor counted as a saving; it waits for its own reading on the hold's root). False: every
+    #: row is compared (as before)
+    same_root_rows_only: bool = True
     #: the match's random draws (the opening spikes' tick and route fraction)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -767,6 +776,13 @@ class RuleCoreV2:
 
         defensive = [r for r in answers if r["key"] != "hold" and r.get("answer_kind") != "economy"
                      and not r.get("refused") and not self._churn(r["key"], now) and not self._tgt_blocked(r, rnd)]
+        if self.same_root_rows_only:
+            # B8: a row read on an older root than the hold is not compared with it (it waits for its own reading)
+            hb = int(hold["base_tick"])
+            older = [r for r in defensive if int(r["base_tick"]) < hb]
+            if older:
+                defensive = [r for r in defensive if int(r["base_tick"]) >= hb]
+                p1["older_root_rows"] = len(older)
         # ---- F2 / F3: the expected leak (raw fork lives, weighted by his rush masses) and net value ----
         lp = bool(self.leak_priced_defence)
         lives_now = _lives_of(obs, state, me) or 150
@@ -800,8 +816,14 @@ class RuleCoreV2:
 
         if lp:
             # F3: an answer that does not lower the expected leak by min_leak_drop lives is no answer
-            dropped = [r["key"] for r in defensive if saved(r) < float(self.min_leak_drop) - 1e-9]
-            defensive = [r for r in defensive if saved(r) >= float(self.min_leak_drop) - 1e-9]
+            def keeps(r: Mapping[str, Any]) -> bool:
+                if saved(r) >= float(self.min_leak_drop) - 1e-9:
+                    return True
+                # B7: a row that passes the floor while the hold fails is an answer whatever its leak reads
+                return bool(self.keep_passing_rows) and hold_pd > floor and pd(r) <= floor
+
+            dropped = [r["key"] for r in defensive if not keeps(r)]
+            defensive = [r for r in defensive if keeps(r)]
             p1.update(hold_expected_leak=round(hold_leak, 3), life_price=round(price, 3),
                       leak_dropped=len(dropped))
         free_rows = [r for r in defensive if lp and not r.get("sells") and pcost(r) <= 0.0

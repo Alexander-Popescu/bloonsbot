@@ -203,6 +203,13 @@ class TablesPlayer(RootPlayer):
             dk = dict(kw.get("defence_kw") or {})
             dk.setdefault("inherit_on_fail", False)
             kw["defence_kw"] = dk
+        rf = getattr(self.core, "_reserve_floor", None)
+        if callable(rf):
+            # B2: the DefenceLab's cash trigger reads the core's reserve (the floor by round; the lab raises it to the
+            # cheapest passing paid answer as the core does)
+            dk = dict(kw.get("defence_kw") or {})
+            dk.setdefault("reserve_fn", rf)
+            kw["defence_kw"] = dk
         self.runner = LabRunner(self.gd, **kw)
 
     def _close_runner(self) -> None:
