@@ -505,6 +505,13 @@ class RuleCoreV2:
     transaction ended live with no step sent) is undone by :meth:`drop` with its token, that decision's writes
     only. The reserve = the larger of ``reserve_by_round`` (the dollars of the last entry whose round
     <= the round) and the cheapest passing cash answer's cost above $0 (powers aside); R2 and the emergency ignore it.
+    **Leak-priced defence** (``leak_priced_defence``, on by default; F2 / F3 / F6 of the 2026-11-12 loss reading):
+    every defensive row whose :func:`expected_leak` is not ``min_leak_drop`` lives below the hold's is dropped; R2's
+    cash answer, its farm-sale emergency, "lethal" and R3 take, among the rows that pass the floor (lethal: every
+    affordable row) and the cash (plus allowed sells) pays, the largest ``lives saved x life_price x 150 / lives /
+    priced cost`` (a free row only when no paid row is left), with the free row that saves the most compounded into
+    a paid choice; R3 triggers on the hold's expected leak above ``r3_leak_trigger`` (``defence_floor_share`` 0;
+    ``defence_floor_share_v1`` applies with the switch off). Off: the rules above exactly.
     No row is chosen whose cash cost exceeds our cash plus its own sells' proceeds (plus, in the bank-withdrawal
     branch, the withdrawal); the hold always can be."""
 
@@ -522,7 +529,9 @@ class RuleCoreV2:
     boost_forced_x: float = 3.0
     boost_forced_min: float = 3000.0
     min_attack_round: int = 6
-    defence_floor_share: float = 0.5
+    #: R3's dollar trigger "defence value below this x the pros' p50" (F6: 0 with ``leak_priced_defence``, kept as a
+    #: field; ``defence_floor_share_v1`` applies when the switch is off)
+    defence_floor_share: float = 0.0
     eco_horizon: int | str = "end"
     early_eco_round: int = 8
     early_eco_keep: float = 0.25
@@ -544,6 +553,20 @@ class RuleCoreV2:
     #: sold (F4 of the 2026-11-12 loss reading: the anti-churn guard blocked the only surviving answer); defence
     #: towers stay unsellable. False: the guard applies there too (as before)
     emergency_sells_recent_farms: bool = True
+    #: F2 + F3 + F6 of the 2026-11-12 loss reading (one challenger): R2, its farm-sale emergency, "lethal" and R3
+    #: choose by lives saved per dollar (``(expected_leak(hold) - expected_leak(row)) x life price / priced cost``,
+    #: the death floor the hard filter first), rows that do not lower the expected leak by ``min_leak_drop`` lives are
+    #: dropped, the best free row is compounded into the chosen paid row, and R3 triggers on the hold's expected leak
+    #: above ``r3_leak_trigger``. False: core-fix3's choices exactly
+    leak_priced_defence: bool = True
+    #: dollars per life at 150 lives (scaled by 150 / our lives); no trusted price yet: a parameter (tuner $5-100)
+    life_price: float = 20.0
+    #: F3: a row whose expected leak is not at least this many lives below the hold's is no answer
+    min_leak_drop: float = 1.0
+    #: F6: R3 acts while the hold's expected leak (lives) is above this
+    r3_leak_trigger: float = 0.0
+    #: core-fix3's ``defence_floor_share`` (R3's dollar trigger), used only when ``leak_priced_defence`` is False
+    defence_floor_share_v1: float = 0.5
     #: the match's random draws (the opening spikes' tick and route fraction)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -735,6 +758,68 @@ class RuleCoreV2:
 
         defensive = [r for r in answers if r["key"] != "hold" and r.get("answer_kind") != "economy"
                      and not r.get("refused") and not self._churn(r["key"], now) and not self._tgt_blocked(r, rnd)]
+        # ---- F2 / F3: the expected leak (raw fork lives, weighted by his rush masses) and lives saved per dollar ----
+        lp = bool(self.leak_priced_defence)
+        lives_now = _lives_of(obs, state, me) or 150
+        leak_hs = ("now",) if falling else None
+        _leaks: dict[str, float] = {}
+
+        def leak(r: Mapping[str, Any]) -> float:
+            k = str(r["key"])
+            if k not in _leaks:
+                _leaks[k] = expected_leak(r, lives=lives_now, horizons=leak_hs)
+            return _leaks[k]
+
+        hold_leak = leak(hold) if lp else 0.0
+        price = float(self.life_price) * 150.0 / float(max(1, int(lives_now)))
+
+        def saved(r: Mapping[str, Any]) -> float:
+            return hold_leak - leak(r)
+
+        def pcost(r: Mapping[str, Any]) -> float:
+            return _num(r.get("priced_cost"), _num(r.get("cost"), 0.0))
+
+        def per_dollar(r: Mapping[str, Any]) -> float:
+            c = pcost(r)
+            return saved(r) * price / c if c > 0.0 else math.inf
+
+        def best(rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+            """The paid row with the largest lives saved per dollar (then more lives saved, cheaper, key); with no
+            paid row, the free row that saves the most."""
+            paid = [r for r in rows if pcost(r) > 0.0]
+            if paid:
+                return min(paid, key=lambda r: (-per_dollar(r), -saved(r), pcost(r), repr(r["key"])))
+            if rows:
+                return min(rows, key=lambda r: (-saved(r), repr(r["key"])))
+            return None
+
+        if lp:
+            # F3: an answer that does not lower the expected leak by min_leak_drop lives is no answer
+            dropped = [r["key"] for r in defensive if saved(r) < float(self.min_leak_drop) - 1e-9]
+            defensive = [r for r in defensive if saved(r) >= float(self.min_leak_drop) - 1e-9]
+            p1.update(hold_expected_leak=round(hold_leak, 3), life_price=round(price, 3),
+                      leak_dropped=len(dropped))
+        free_rows = [r for r in defensive if lp and not r.get("sells") and pcost(r) <= 0.0
+                     and answer_category(r) != 3]
+        best_free = min(free_rows, key=lambda r: (-saved(r), repr(r["key"]))) if free_rows else None
+
+        def with_free(row: Mapping[str, Any]) -> Mapping[str, Any] | None:
+            """F3: the best free row compounded into a chosen paid row (not one it conflicts with)."""
+            if not lp or best_free is None or row is best_free or pcost(row) <= 0.0:
+                return None
+            mine = {int(a.get("tower_id")) for a in _spec_actions(row) if a.get("tower_id") is not None
+                    and str(a.get("type")) in ("SetTargeting", "TowerCommand", "UseAbility", "SellTower")}
+            theirs = {int(a.get("tower_id")) for a in _spec_actions(best_free) if a.get("tower_id") is not None}
+            sold = set(sell_ids(row))
+            return None if (mine & theirs) or (sold & theirs) else best_free
+
+        def leak_note(row: Mapping[str, Any], extra: Mapping[str, Any] | None) -> str:
+            s = (f"; expected leak {leak(row):.1f} vs hold {hold_leak:.1f} lives (saves {saved(row):.1f} for "
+                 f"${pcost(row):,.0f}, life ${price:.1f})")
+            if extra is not None:
+                s += f" + free {extra['key']} (saves {saved(extra):.1f})"
+            return s
+
         cash_rows = [r for r in defensive if not r.get("sells") and _num(r.get("cost"), 0.0) <= cash + 1e-6]
         passing_cash = [r for r in cash_rows if pd(r) <= floor]
         nonpower = [r for r in passing_cash if answer_category(r) != 3]
@@ -770,6 +855,14 @@ class RuleCoreV2:
         # ---- R2: the hold dies -> the cheapest passing answer (cash first, sells only in the emergency) ----
         if hold_pd > floor:
             head = f"R2: hold P(death) {hold_pd:.3f} > {floor} ({p1['horizon']})"
+            if nonpower and lp:
+                row = best(nonpower)
+                ex = with_free(row)
+                cat = CATEGORY_NAMES[answer_category(row)]
+                return self._answer(row, how="p1", extra=ex,
+                                    reason=f"{head}: the passing cash answer with the most lives saved per dollar, "
+                                           f"{cat} {row['key']} P(death) {pd(row):.3f} "
+                                           f"${_num(row.get('cost'), 0):,.0f}{leak_note(row, ex)}", **fin)
             if nonpower:
                 row = self._prefer(nonpower)
                 cat = CATEGORY_NAMES[answer_category(row)]
@@ -811,6 +904,15 @@ class RuleCoreV2:
                                              f"(${w_cash:,.0f}) funds {row['key']} P(death) {pd(row):.3f}", **fin)
             farm = [r for r in defensive if r.get("sells") and emergency_sells_ok(r) and pd(r) <= floor
                     and (answer_category(r) != 3 or power_ok) and affordable(r)]
+            if farm and lp:
+                # farms before banks, then the most lives saved per dollar (priced cost: the sells fund it)
+                row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), -per_dollar(r), -saved(r),
+                                               pcost(r), repr(r["key"])))
+                ex = with_free(row)
+                return self._answer(row, how="p1", extra=ex,
+                                    reason=f"{head}; emergency: no cash answer passes, the passing answer funded by "
+                                           f"farm sells with the most lives saved per dollar {row['key']} P(death) "
+                                           f"{pd(row):.3f}{leak_note(row, ex)}", **fin)
             if farm:
                 row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), _num(r.get("cost")),
                                                repr(r["key"])))
@@ -820,6 +922,18 @@ class RuleCoreV2:
             # never a row we cannot pay (cash + its own sells' proceeds); the hold is always eligible
             pool = [r for r in defensive if emergency_sells_ok(r) and (answer_category(r) != 3 or power_ok)
                     and affordable(r)] + [hold]
+            if lp:
+                # nothing passes the floor: the affordable row with the most lives saved per dollar (every row here
+                # lowers the leak by min_leak_drop lives, F3); none: hold
+                row = best([r for r in pool if r is not hold]) or hold
+                ex = with_free(row) if row is not hold else None
+                why = (f"{head}; emergency: nothing passes, the most lives saved per dollar {row['key']} P(death) "
+                       f"{pd(row):.3f} (no defence sale)" + (leak_note(row, ex) if row is not hold else
+                                                             f"; hold expected leak {hold_leak:.1f}"))
+                if row["key"] == "hold":
+                    return self._make(kind="hold", how="lethal", key="hold", actions=(), cost=0.0, sells=(),
+                                      reason=why, **fin)
+                return self._answer(row, how="lethal", extra=ex, reason=why, **fin)
             row = min(pool, key=lambda r: (pd(r), _num(r.get("e_lives_lost")), _num(r.get("priced_cost")),
                                            repr(r["key"])))
             why = (f"{head}; emergency: nothing passes, the lowest P(death) {row['key']} {pd(row):.3f} "
@@ -868,13 +982,32 @@ class RuleCoreV2:
             sm = _sell_mod(ctx.gd)
             dval = sum(float(x.sell_value) for x in getattr(ours, "defence", ()) or ()) / sm
         curve = defence_curve_value(rnd)
-        dfloor = None if curve is None else self.defence_floor_share * curve
-        ahead = max(_num(hold_h.get("+1"), 0.0), _num(hold_h.get("+2"), 0.0)) > floor
+        share = self.defence_floor_share if lp else self.defence_floor_share_v1
+        dfloor = None if curve is None else share * curve
+        if lp:  # F6: the hold's expected leak over the horizons above the trigger
+            ahead = hold_leak > float(self.r3_leak_trigger)
+        else:
+            ahead = max(_num(hold_h.get("+1"), 0.0), _num(hold_h.get("+2"), 0.0)) > floor
         below = dfloor is not None and dval < dfloor
         p1.update(defence_value=round(dval, 2), defence_floor=None if dfloor is None else round(dfloor, 2))
-        if ahead or below:
+        if (ahead or below) and lp:
+            why0 = (f"hold expected leak {hold_leak:.1f} lives > {self.r3_leak_trigger:g}" if ahead else
+                    f"defence ${dval:,.0f} below {share:g} x the pros' p50 ${curve:,.0f}")
+            group = [r for r in nonpower if pcost(r) > 0.0]
+            ok = [r for r in group if cash - _num(r.get("cost"), 0.0)
+                  >= reserve_of([x for x in nonpower if x is not r]) - 1e-6]
+            if ok:
+                row = best(ok)
+                ex = with_free(row)
+                return self._answer(row, how="r3", extra=ex,
+                                    reason=f"R3: {why0}: the passing {CATEGORY_NAMES[answer_category(row)]} with "
+                                           f"the most lives saved per dollar {row['key']} "
+                                           f"${_num(row.get('cost'), 0):,.0f}{leak_note(row, ex)}", **fin)
+            if group:
+                flags.append("r3_unaffordable")
+        elif ahead or below:
             why0 = ("hold P(death) at +1/+2 above the floor" if ahead else
-                    f"defence ${dval:,.0f} below {self.defence_floor_share:g} x the pros' p50 ${curve:,.0f}")
+                    f"defence ${dval:,.0f} below {share:g} x the pros' p50 ${curve:,.0f}")
             for cat in (0, 2):  # upgrades over towers: a new tower only when no upgrade row passes
                 group = [r for r in nonpower if answer_category(r) == cat and _num(r.get("cost"), 0.0) > 0.0]
                 pure = [r for r in group if _pure_kind(r, "UpgradeTower" if cat == 0 else "PlaceTower")]
@@ -1134,14 +1267,29 @@ class RuleCoreV2:
         self._remember(d, "rush_until", int(now) + last + int(self.rush_field_ticks))
         return d
 
-    def _answer(self, row: Mapping[str, Any], *, how: str, reason: str, **fin: Any) -> Decision:
+    def _answer(self, row: Mapping[str, Any], *, how: str, reason: str, extra: Mapping[str, Any] | None = None,
+                **fin: Any) -> Decision:
+        """The ANSWER row's decision; ``extra``: a free row (F3) whose actions follow the row's, its label banned
+        with the row's."""
         acts, fl = answer_actions(row)
         fin["flags"].extend(fl)
+        if extra is not None:
+            eacts, efl = answer_actions(extra)
+            off = max((int(o) for o, _a in acts), default=0)
+            acts = tuple(acts) + tuple((off + int(o), a) for o, a in eacts)
+            fin["flags"].extend(efl)
+            fin["flags"].append(f"free_row_compounded:{extra['key']}")
         sells = []
         for s in row.get("sells") or ():
             sells.append(int(s[0]) if isinstance(s, (list, tuple)) else int(s))
-        return self._make(kind="answer", how=how, key=row["key"], actions=acts, cost=_num(row.get("cost"), 0.0),
-                          sells=tuple(sells), reason=reason, **fin)
+        d = self._make(kind="answer", how=how, key=row["key"], actions=acts, cost=_num(row.get("cost"), 0.0),
+                       sells=tuple(sells), reason=reason, **fin)
+        if extra is not None:
+            m = self.mem
+            rec = next((r for r in reversed(m.undo) if r["token"] == d.token), None)
+            if rec is not None:
+                m.write(rec, "acted", str(extra["key"]), int(fin["now"]))
+        return d
 
     def _make(self, *, kind: str, how: str, key: str, actions: Sequence[tuple[int, Any]], cost: float,
               sells: Sequence[int], reason: str, ctx: CoreContext, rnd: int, now: int, p1: Mapping[str, Any],
@@ -1196,6 +1344,41 @@ def _lives_of(obs: Any, state: Any, me: int) -> int | None:
         return int(state.players[int(me)].lives) if state is not None else None
     except Exception:  # noqa: BLE001 - a stand-in state
         return None
+
+
+def expected_leak(row: Mapping[str, Any], *, lives: int = 150, horizons: Sequence[str] | None = None) -> float:
+    """F2 (loss reading 2026-11-12): an ANSWER row's expected lives lost, raw fork leaks (not calibrated): per
+    horizon ``natural fork leak x p_none + sum over its THREAT readings of p x raw lives lost``, the worst horizon
+    (of ``horizons`` when given and present: "now" while our lives fall, as P1). A failed fork (no reading) counts
+    ``lives``. The masses come from the row (``per_threat[k].p`` / ``.horizon``, ``p_none_by_horizon``; the
+    DefenceLab stamps them); a row without them: every reading at one horizon, ``p_none = 1 - sum p``."""
+    from bloonsim.lab.store import thaw
+
+    per = thaw(row.get("per_threat")) or {}
+    nat = (thaw(row.get("natural_lives_lost")) or {}).get("fork")
+    nat_l = float(lives) if nat is None else float(nat)
+    pn = thaw(row.get("p_none_by_horizon")) or {}
+    by_h: dict[str, list[tuple[float, float]]] = {}
+    for v in per.values():
+        if not isinstance(v, Mapping):
+            continue
+        h = str(v.get("horizon") or "?")
+        raw = v.get("lives_lost")
+        by_h.setdefault(h, []).append((_num(v.get("p"), 0.0), float(lives) if raw is None else float(raw)))
+    hs = set(pn) | set(by_h)
+    if not hs:
+        hs = {"now"}
+    if horizons:
+        want = [h for h in hs if h in set(horizons)]
+        if want:
+            hs = set(want)
+    out = 0.0
+    for h in hs:
+        rows = by_h.get(h, [])
+        p_none = _num(pn.get(h), max(0.0, 1.0 - sum(p for p, _l in rows))) if h in pn else \
+            max(0.0, 1.0 - sum(p for p, _l in rows))
+        out = max(out, sum(p * lv for p, lv in rows) + p_none * nat_l)
+    return float(out)
 
 
 def _power_lock_ticks(gd: Any) -> int:
@@ -1291,4 +1474,4 @@ def rush_actions(row: Mapping[str, Any], state: Any, me: int, gd: Any, ours: Any
 
 __all__ = ["BOOST_MARGIN", "CATEGORY_NAMES", "LIVE_CORE", "P3_MIN", "P3_MIN_NARROW", "P3_WORST_MIN", "P_FLOOR",
            "RuleCore", "RuleCoreV1", "RuleCoreV2", "answer_actions", "answer_category", "belief_support",
-           "branch_kill_fractions", "defence_curve_value", "make_token", "rush_actions"]
+           "branch_kill_fractions", "defence_curve_value", "expected_leak", "make_token", "rush_actions"]

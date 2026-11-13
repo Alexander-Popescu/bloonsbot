@@ -868,6 +868,12 @@ class DefenceLab:
                 nat = {"p_death": p_death_of(calib, rnd, "natural", f, need,
                                              dead_fork_is_death=self.dead_fork_is_death),
                        "lives": f, "lives_p50": li["p50"]}
+        # each reading carries its THREAT row's mass and horizon (the core's expected leak, F2 of the 2026-11-12 loss
+        # reading, weighs the raw fork leaks with them)
+        for t in g.threats:
+            v = per.get(t.key)
+            if v is not None:
+                per[t.key] = dict(v, p=float(t.cand.p), horizon=str(t.cand.horizon))
         nat_li = lives_interval(calib, rnd, "natural", nat["lives"]) if nat["lives"] is not None else \
             {"fork": None, "lo": None, "p50": None, "hi": None}
         p_nat = float(nat["p_death"])
@@ -909,6 +915,8 @@ class DefenceLab:
             "power": spec.power, "power_price": float(spec.power_price), "priced_cost": priced, "eco_delta": ed,
             "p_death_natural": p_nat, "natural_lives_lost": nat_li, "per_threat": per,
             "p_death_by_horizon": {h: float(v) for h, v in by_h.items()}, "worst_horizon": hstar,
+            "p_none_by_horizon": {h: float((g.hinfo.get(h) or {}).get("p_none", 1.0)) for h in self.horizons},
+            "p_drop_by_horizon": {h: float((g.hinfo.get(h) or {}).get("p_drop", 0.0)) for h in self.horizons},
             "p_death_expected": pde, "e_lives_lost": float(el_h[hstar]), "passes_p1": bool(pde <= self.p_floor),
             "rank_survive_now": None, "rank_survive_rush": None, "rank_eco": None, "rank": None,
             "boundary": abs(pde - self.p_floor), "refused": bool(bx.refused), "shared_with": bx.shared_with,
