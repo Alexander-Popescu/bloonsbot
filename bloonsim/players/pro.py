@@ -395,9 +395,13 @@ class ProReplayPlayer:
         self._spawned: dict[tuple[int, int, int], int] = {}  # (own tower id, round, index) -> pickup id
         self._drops: dict[tuple[int, int], int] = {}  # (own tower id, round) -> pickups seen so far
         self._seen_ids: set[int] = set()
+        #: (n) [collects] pickups dropped by none of the slot's placed towers (an ability's or a sub-tower's: the record
+        #: lists them with ordinal None), by round in spawn order, and those already claimed
+        self._orphans: dict[int, list[int]] = {}
+        self._orphan_used: set[int] = set()
         self._want: list[tuple[Any, int]] = []  # ((ordinal, round, index), due tick)
         self.n_col_events = self.n_col_ids = self.n_col_done = self.n_col_late = self.n_col_expired = 0
-        self.n_col_never = self.n_col_no_tower = 0
+        self.n_col_never = self.n_col_no_tower = self.n_col_orphan = 0
         self._col_log: list[tuple[Any, ...]] = []  # the first expired cases (tick, due, key, pickup id, tower id)
         self._alive_prev: set[int] = set()
         self._gone: dict[int, int] = {}  # own pickup id -> the tick it left the board (collected here or expired)
@@ -1009,12 +1013,15 @@ class ProReplayPlayer:
             self._gone[i] = t
         self._alive_prev = alive
         rnd = int(obs.round or 0)
+        placed = {int(v) for v in self._placed.values() if v is not None}
         for c in sorted((c for c in cols if int(c.id) not in self._seen_ids), key=lambda c: int(c.id)):
             self._seen_ids.add(int(c.id))
             key = (int(getattr(c, "owner_tower", 0) or 0), rnd)
             n = self._drops.get(key, 0)
             self._drops[key] = n + 1
             self._spawned[(key[0], rnd, n)] = int(c.id)
+            if key[0] not in placed:
+                self._orphans.setdefault(rnd, []).append(int(c.id))
         while self._cqi < len(self._cq) and self._ready(self._cq[self._cqi], t):
             it = self._cq[self._cqi]
             self._cqi += 1
@@ -1024,7 +1031,29 @@ class ProReplayPlayer:
         ids: list[int] = []
         for k, t0 in self._want:
             ordn, r, i = k
-            tw = self._placed.get(int(ordn)) if ordn is not None else None
+            if ordn is None:
+                # a pickup no placed tower of the record dropped (an ability's, e.g. a Buccaneer's 1750 crate): the
+                # next unclaimed such pickup of that round here, in spawn order
+                sid = next((x for x in self._orphans.get(int(r), ()) if x not in self._orphan_used), None)
+                if sid is None:
+                    if rnd > int(r) + 1:
+                        self.n_col_no_tower += 1
+                    else:
+                        keep.append((k, t0))
+                    continue
+                self._orphan_used.add(sid)
+                if sid in alive:
+                    ids.append(sid)
+                    self.n_col_done += 1
+                    self.n_col_orphan += 1
+                    if t > t0:
+                        self.n_col_late += 1
+                elif t - self._gone.get(sid, -_NEVER) <= COLLECT_MATCH_TICKS:
+                    self.n_col_before += 1
+                else:
+                    self.n_col_expired += 1
+                continue
+            tw = self._placed.get(int(ordn))
             if tw is None:
                 if ordn is not None and int(ordn) not in self._placed:
                     keep.append((k, t0))  # its tower is not placed yet here
@@ -1095,7 +1124,8 @@ class ProReplayPlayer:
                   "collects_done": self.n_col_done, "collects_late": self.n_col_late,
                   "collects_taken_before": self.n_col_before,
                   "collects_expired": self.n_col_expired, "collects_never_spawned": self.n_col_never,
-                  "collects_no_tower": self.n_col_no_tower, "collects_waiting": len(self._want),
+                  "collects_no_tower": self.n_col_no_tower, "collects_orphan": self.n_col_orphan,
+                  "collects_waiting": len(self._want),
                   "pickups_spawned": len(self._spawned), "collect_contradictions": list(self._col_log)}
         if self.retime:
             sh = sorted(self._shifts)
