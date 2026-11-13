@@ -84,6 +84,24 @@ def _late_core(seed: int, late_tick: int) -> Any:
     return LateSpikes(seed=int(seed), late_tick=int(late_tick))
 
 
+def _drawn_core(seed: int, offset: int, frac: float) -> Any:
+    """A ``RuleCoreV2`` whose spike draws (``mem.rng``: tick offset into round 1, route fraction) are preset after
+    every reset (to replay a game drawn under another rule, e.g. the ``random.Random`` draw before ``spike_draws``)."""
+    from dataclasses import dataclass
+
+    from bloonsim.decision_core.rules import RuleCoreV2
+
+    @dataclass
+    class Drawn(RuleCoreV2):
+        draw: tuple = (0, 0.0)
+
+        def reset(self) -> None:
+            super().reset()
+            self.mem.rng = tuple(self.draw)
+
+    return Drawn(seed=int(seed), draw=(int(offset), float(frac)))
+
+
 def play(*, map_name: str, seed: int, max_round: int | None, max_ticks: int | None, towers0: str, towers1: str,
          opponent: str, lab_budget_s: float, workers: int, out: Path, core_seed: int, core: Any = None,
          echo: bool = False) -> tuple[Any, Any, float]:
@@ -151,9 +169,14 @@ def cmd_game(a: Any) -> int:
     out = Path(a.out) if a.out else SMOKE / f"probe_game_{a.map}_s{a.seed}.jsonl"
     say(f"game: {a.map} seed {a.seed} p0 tables ({a.towers0}, core seed {a.core_seed}) vs {a.opponent} "
         f"({a.towers1}), max round {a.max_round}, lab budget {a.lab_budget_s} s; log {out}")
+    core = None
+    if a.spike_draw:
+        off, fr = a.spike_draw.split(":")
+        core = _drawn_core(a.core_seed, int(off), float(fr))
+        say(f"spike draw preset: tick offset {int(off)} into round 1, route fraction {float(fr)}")
     match, p0, wall = play(map_name=a.map, seed=a.seed, max_round=a.max_round, max_ticks=a.max_ticks,
                            towers0=a.towers0, towers1=a.towers1, opponent=a.opponent, lab_budget_s=a.lab_budget_s,
-                           workers=a.workers, out=out, core_seed=a.core_seed, echo=a.echo)
+                           workers=a.workers, out=out, core_seed=a.core_seed, core=core, echo=a.echo)
     summ = match_summary(match, p0, wall)
     mj = Path(str(out) + ".match.json")
     mj.write_text(json.dumps(summ, default=str), encoding="utf-8")
@@ -1354,6 +1377,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--workers", type=int, default=0)
     g.add_argument("--out", default=None)
     g.add_argument("--echo", action="store_true")
+    g.add_argument("--spike-draw", default=None, metavar="OFFSET:FRAC",
+                   help="preset the core's spike draws (tick offset into round 1, route fraction)")
     an = sub.add_parser("analyse")
     an.add_argument("path")
     an.add_argument("--match-json", default=None)
