@@ -4,6 +4,7 @@ purchases of the pre-game and round 1 as an ordered list of steps (no ticks, no 
 lines first, then the most frequent.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/build_opening_lines.py [--dataset DIR] [--steps 3]
+        [--rooms ZOMG ...]   (default ZOMG only: the records whose room.name is exactly "ZOMG"; --rooms alone: all)
 
 A step is ``[kind, tower, nth, path, tier]``: ``["place", T, k, 0, 0]`` = the k-th tower of type T placed;
 ``["upgrade", T, k, p, t]`` = the k-th tower of type T reaches tier t on path p. Only towers of the seat's own loadout
@@ -19,6 +20,12 @@ import sys
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parents[1] / "bloonsim" / "decision_core" / "opening_lines.json"
+#: the owner's rule (2026-11-13): only ZOMG-arena room matches are reference (``room.name`` exactly "ZOMG")
+ROOMS = ("ZOMG",)
+
+
+def room_name(rec: dict) -> str:
+    return str((rec.get("room") or {}).get("name") or "")
 
 
 def seat_line(rec: dict, p: int, n_steps: int) -> list[list]:
@@ -53,7 +60,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dataset", default=None)
     ap.add_argument("--steps", type=int, default=3)
     ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--rooms", nargs="*", default=list(ROOMS),
+                    help="only records whose room.name is exactly one of these (default: ZOMG; none given: every room)")
     a = ap.parse_args(argv)
+    rooms = tuple(str(r) for r in a.rooms or ())
 
     from bloonsim.league import paths
     from bloonsim.players.pro import load_records
@@ -65,7 +75,11 @@ def main(argv: list[str] | None = None) -> int:
     recs = load_records(str(ds))
     by_map: dict[str, dict[tuple, dict]] = {}
     seats = 0
+    used = 0
     for mid, rec in sorted(recs.items()):
+        if rooms and room_name(rec) not in rooms:
+            continue
+        used += 1
         m = str(rec.get("map") or "")
         if not m or len(rec.get("players") or []) < 2:
             continue
@@ -84,9 +98,10 @@ def main(argv: list[str] | None = None) -> int:
     for m, rows in sorted(by_map.items()):
         lst = sorted(rows.values(), key=lambda r: (-r["won"], -r["n"], json.dumps(r["steps"])))
         out[m] = [dict(r, src=sorted(r["src"])[:6]) for r in lst]
-    doc = {"schema": "opening_lines/1", "dataset": str(ds.name), "steps": int(a.steps), "seats": seats, "maps": out}
+    doc = {"schema": "opening_lines/1", "dataset": str(ds.name), "steps": int(a.steps), "seats": seats,
+           "rooms": list(rooms), "records": used, "maps": out}
     Path(a.out).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"build_opening_lines: {seats} seats of {len(recs)} records -> "
+    print(f"build_opening_lines: rooms {list(rooms) or 'all'}: {seats} seats of {used} of {len(recs)} records -> "
           f"{sum(len(v) for v in out.values())} lines on {len(out)} maps -> {a.out}")
     return 0
 

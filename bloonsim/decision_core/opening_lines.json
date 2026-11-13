@@ -1,262 +1,7 @@
 {
  "dataset": "real_matches_v8",
  "maps": {
-  "airfield": [
-   {
-    "n": 6,
-    "src": [
-     "DUDOHYS/1",
-     "DUDOTOR/0",
-     "DUEKCTC/0",
-     "DUEKCTC/1",
-     "DUEKEKX/0",
-     "DUEKEKX/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 4
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKXMS/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOTOR/1",
-     "DUEKXMS/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOHYS/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   }
-  ],
   "baggage_claim": [
-   {
-    "n": 2,
-    "src": [
-     "DUEKDLA/1",
-     "DUEKFVW/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKGGK/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSRYMX/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKDLA/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      1,
-      1
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      1,
-      2
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOAEW/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "CobraMonkey",
-      2,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOWTM/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKAOS/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "HeliPilot",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
    {
     "n": 1,
     "src": [
@@ -272,92 +17,6 @@
      ]
     ],
     "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOWTM/1",
-     "DUSRYMX/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKGGK/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKFVW/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKAOS/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
    },
    {
     "n": 1,
@@ -388,390 +47,19 @@
      ]
     ],
     "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOAEW/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "TackTower",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "TackTower",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "battle_park": [
-   {
-    "n": 2,
-    "src": [
-     "DUSOYKL/0",
-     "DUSOYKL/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUACMYR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ],
-     [
-      "place",
-      "SniperMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUACHLE/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyBuccaneer",
-      2,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyBuccaneer",
-      2,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUACGGB/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeySub",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeySub",
-      2,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUACGGB/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      1,
-      1
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUACMYR/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUACHLE/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "battle_river": [
-   {
-    "n": 1,
-    "src": [
-     "DUBEVAK/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "Bloonchipper",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDGYGY/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyBuccaneer",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUBEVAK/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDGYGY/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
    }
   ],
   "battle_sands": [
    {
-    "n": 5,
+    "n": 2,
     "src": [
      "DUAGFDM/0",
-     "DUDOBLH/1",
-     "DUDODKT/0",
-     "DUDOHSR/0",
-     "DUDORHH/0"
+     "DUDODKT/0"
     ],
     "steps": [
      [
       "place",
       "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 3
-   },
-   {
-    "n": 3,
-    "src": [
-     "DUDODKT/1",
-     "DUEKFRB/0",
-     "DUEKFRB/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDODFP/1",
-     "DUDOSHV/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDODFP/0",
-     "DUDOSHV/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
       1,
       0,
       0
@@ -812,222 +100,12 @@
    {
     "n": 1,
     "src": [
-     "DUDOAXW/0"
+     "DUDODKT/1"
     ],
     "steps": [
      [
       "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDORHH/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOAXW/1",
-     "DUDOBLH/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOHSR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "TackTower",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "TackTower",
-      1,
-      1,
-      1
-     ],
-     [
-      "upgrade",
-      "TackTower",
-      1,
-      1,
-      2
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "bloon_circles": [
-   {
-    "n": 1,
-    "src": [
-     "DUSDRPP/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDLHVV/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDHBRS/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "SuperMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDHBRS/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSDRPP/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      1,
-      1
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDLHVV/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
+      "DartlingGun",
       1,
       0,
       0
@@ -1098,11 +176,9 @@
   ],
   "cards": [
    {
-    "n": 4,
+    "n": 2,
     "src": [
      "DUDOYHG/0",
-     "DUDOYUC/1",
-     "DUEKTXD/0",
      "DUEKVWU/0"
     ],
     "steps": [
@@ -1114,91 +190,17 @@
       0
      ]
     ],
-    "won": 3
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOYUC/0",
-     "DUEKGMW/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyEngineer",
-      1,
-      0,
-      1
-     ]
-    ],
     "won": 2
    },
    {
-    "n": 3,
+    "n": 1,
     "src": [
-     "DUDOVPV/0",
-     "DUEKGMW/0",
-     "DUEKTXD/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 3,
-    "src": [
-     "DUEKMHU/0",
-     "DUEKMHU/1",
      "DUEKVWU/1"
     ],
     "steps": [
      [
       "place",
       "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOVPV/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
       1,
       0,
       0
@@ -1223,202 +225,12 @@
     "won": 0
    }
   ],
-  "circuit_board": [
-   {
-    "n": 2,
-    "src": [
-     "DUEKDOR/0",
-     "DUEKVMD/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOMCW/0",
-     "DUDOTRE/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKSHD/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyAce",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOTRE/1",
-     "DUEKSHD/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKVMD/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOMCW/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "HeliPilot",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKDOR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "dreadbloon": [
-   {
-    "n": 1,
-    "src": [
-     "DUSFVMK/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSFVMK/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   }
-  ],
   "farmyard": [
    {
     "n": 2,
     "src": [
-     "DUDOADF/0",
-     "DUEKMLC/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 3,
-    "src": [
      "DUDOKRY/0",
-     "DUDOKRY/1",
-     "DUEKVCX/1"
+     "DUDOKRY/1"
     ],
     "steps": [
      [
@@ -1434,58 +246,6 @@
       1,
       0,
       1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 3,
-    "src": [
-     "DUEFLRD/0",
-     "DUEFLRD/1",
-     "DUEKMLC/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOADF/1",
-     "DUSRYAK/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUEKMMR/0",
-     "DUEKMMR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
      ]
     ],
     "won": 1
@@ -1506,22 +266,6 @@
      [
       "place",
       "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKVCX/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "GlueGunner",
       1,
       0,
       0
@@ -1558,38 +302,14 @@
      ]
     ],
     "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSRYAK/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
    }
   ],
   "frozen_river": [
    {
-    "n": 3,
+    "n": 2,
     "src": [
      "DUAATBU/1",
-     "DUAFLPX/1",
-     "DUDOHDE/0"
+     "DUAFLPX/1"
     ],
     "steps": [
      [
@@ -1600,122 +320,18 @@
       0
      ]
     ],
-    "won": 3
-   },
-   {
-    "n": 4,
-    "src": [
-     "DUDOCAS/0",
-     "DUDOCAS/1",
-     "DUDOHYH/0",
-     "DUDOHYH/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
     "won": 2
    },
    {
-    "n": 4,
+    "n": 2,
     "src": [
      "DUAATBU/0",
-     "DUAFLPX/0",
-     "DUDOHDE/1",
-     "DUSMSYR/1"
+     "DUAFLPX/0"
     ],
     "steps": [
      [
       "place",
       "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKULT/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKULT/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSMSYR/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
       1,
       0,
       0
@@ -1725,62 +341,6 @@
    }
   ],
   "game": [
-   {
-    "n": 2,
-    "src": [
-     "DUEFYEU/0",
-     "DUEKTSM/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSPATA/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKMBK/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
    {
     "n": 1,
     "src": [
@@ -1814,29 +374,22 @@
    {
     "n": 1,
     "src": [
-     "DUEKTSM/0"
+     "DUEFYEU/0"
     ],
     "steps": [
      [
       "place",
-      "CobraMonkey",
+      "BananaFarm",
       1,
       0,
       0
      ],
      [
       "upgrade",
-      "CobraMonkey",
+      "BananaFarm",
       1,
       0,
       1
-     ],
-     [
-      "place",
-      "CobraMonkey",
-      2,
-      0,
-      0
      ]
     ],
     "won": 0
@@ -1863,202 +416,6 @@
      ]
     ],
     "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSPATA/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "HeliPilot",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKMBK/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "TackTower",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "ghostly_coast": [
-   {
-    "n": 4,
-    "src": [
-     "DUEKEUL/0",
-     "DUEKEUL/1",
-     "DUEKKGR/0",
-     "DUEKKHE/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeySub",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 3
-   },
-   {
-    "n": 3,
-    "src": [
-     "DUEKFDM/0",
-     "DUEKFDM/1",
-     "DUEKKHE/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSMGEG/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "SniperMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "SniperMonkey",
-      2,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "SniperMonkey",
-      2,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKKGR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSMGEG/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeySub",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeySub",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "MonkeySub",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "glacier": [
-   {
-    "n": 4,
-    "src": [
-     "DUDOPFW/0",
-     "DUDOPFW/1",
-     "DUEKXKH/0",
-     "DUEKXKH/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 2
    }
   ],
   "hydro_dam": [
@@ -2081,22 +438,6 @@
       1,
       0,
       1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKDAE/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
      ]
     ],
     "won": 1
@@ -2130,29 +471,6 @@
      ]
     ],
     "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKDAE/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
    },
    {
     "n": 1,
@@ -2208,68 +526,6 @@
     "won": 0
    }
   ],
-  "ice_flow": [
-   {
-    "n": 1,
-    "src": [
-     "DUDODKU/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "CobraMonkey",
-      2,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      2,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDODKU/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 0
-   }
-  ],
   "in_ruins": [
    {
     "n": 1,
@@ -2306,10 +562,9 @@
   ],
   "indoor_pools": [
    {
-    "n": 4,
+    "n": 3,
     "src": [
      "DUDOBOP/1",
-     "DUDOXEH/1",
      "DUEFRCA/0",
      "DUEMSTO/1"
     ],
@@ -2322,7 +577,7 @@
       0
      ]
     ],
-    "won": 3
+    "won": 2
    },
    {
     "n": 1,
@@ -2357,53 +612,6 @@
    {
     "n": 1,
     "src": [
-     "DUDOVBU/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartlingGun",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOBOP/0",
-     "DUDOXEH/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyBuccaneer",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
      "DUEMSTO/0"
     ],
     "steps": [
@@ -2427,7 +635,7 @@
    {
     "n": 1,
     "src": [
-     "DUDOVBU/0"
+     "DUDOBOP/0"
     ],
     "steps": [
      [
@@ -2436,48 +644,19 @@
       1,
       0,
       0
+     ],
+     [
+      "upgrade",
+      "MonkeyBuccaneer",
+      1,
+      1,
+      1
      ]
     ],
     "won": 0
    }
   ],
   "industrial_zone": [
-   {
-    "n": 4,
-    "src": [
-     "DUDODDE/1",
-     "DUEFRHW/0",
-     "DUEFRHW/1",
-     "DUEFYPH/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDODDE/0",
-     "DUDOYWL/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
    {
     "n": 1,
     "src": [
@@ -2550,36 +729,6 @@
    {
     "n": 1,
     "src": [
-     "DUDOYWL/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "TackTower",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
      "DUEKVDD/0"
     ],
     "steps": [
@@ -2610,6 +759,22 @@
    {
     "n": 1,
     "src": [
+     "DUEFYPH/1"
+    ],
+    "steps": [
+     [
+      "place",
+      "DartlingGun",
+      1,
+      0,
+      0
+     ]
+    ],
+    "won": 0
+   },
+   {
+    "n": 1,
+    "src": [
      "DUEKHAP/0"
     ],
     "steps": [
@@ -2633,35 +798,8 @@
   ],
   "ink_blot": [
    {
-    "n": 3,
+    "n": 1,
     "src": [
-     "DUEKDAF/0",
-     "DUEKDAF/1",
-     "DUEKXEP/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 3,
-    "src": [
-     "DUDOBUD/0",
-     "DUDOBUD/1",
      "DUEKKKD/1"
     ],
     "steps": [
@@ -2673,7 +811,7 @@
       0
      ]
     ],
-    "won": 2
+    "won": 1
    },
    {
     "n": 1,
@@ -2690,145 +828,9 @@
      ]
     ],
     "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKXEP/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "inlets": [
-   {
-    "n": 1,
-    "src": [
-     "DUDOTDY/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOTDY/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
    }
   ],
   "interchange": [
-   {
-    "n": 7,
-    "src": [
-     "DUDOFOY/0",
-     "DUDOPAW/1",
-     "DUDOWSP/1",
-     "DUDOYBF/0",
-     "DUDRUED/1",
-     "DUEFLSX/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 3
-   },
-   {
-    "n": 4,
-    "src": [
-     "DUDOESK/1",
-     "DUEKBDD/0",
-     "DUEKCAU/1",
-     "DUEKFFT/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 3
-   },
-   {
-    "n": 3,
-    "src": [
-     "DUAXCUA/1",
-     "DUDRUED/0",
-     "DUEKWVA/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 3
-   },
    {
     "n": 4,
     "src": [
@@ -2849,26 +851,18 @@
     "won": 2
    },
    {
-    "n": 3,
+    "n": 2,
     "src": [
-     "DUDOESK/0",
-     "DUDOXOS/0",
-     "DUEKBDD/1"
+     "DUAXCUA/1",
+     "DUEKWVA/0"
     ],
     "steps": [
      [
       "place",
-      "BananaFarm",
+      "MonkeyApprentice",
       1,
       0,
       0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
      ]
     ],
     "won": 2
@@ -2876,24 +870,17 @@
    {
     "n": 3,
     "src": [
-     "DUDOFOY/1",
-     "DUDOWSP/0",
-     "DUDOYBF/1"
+     "DUDOPAW/1",
+     "DUEFLSX/1",
+     "DUEKWVA/1"
     ],
     "steps": [
      [
       "place",
-      "CobraMonkey",
+      "BananaFarm",
       1,
       0,
       0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
      ]
     ],
     "won": 1
@@ -2901,30 +888,7 @@
    {
     "n": 1,
     "src": [
-     "DUCURTR/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKCAU/0"
+     "DUEKFFT/0"
     ],
     "steps": [
      [
@@ -2936,66 +900,13 @@
      ],
      [
       "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOXOS/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "GlueGunner",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUCURTR/1"
-    ],
-    "steps": [
-     [
-      "place",
       "MonkeyApprentice",
       1,
       0,
       0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
      ]
     ],
-    "won": 0
+    "won": 1
    },
    {
     "n": 1,
@@ -3028,323 +939,7 @@
     "won": 0
    }
   ],
-  "leaky_pipes": [
-   {
-    "n": 1,
-    "src": [
-     "DUDOCCY/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOCCY/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "lily_pads": [
-   {
-    "n": 1,
-    "src": [
-     "DUDORKK/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKHSO/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOTVE/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKXYT/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeySub",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeySub",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKXYT/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeySub",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDORKK/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOTVE/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "Bloonchipper",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKHSO/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeySub",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "mine": [
-   {
-    "n": 1,
-    "src": [
-     "DUDLVRV/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      1,
-      1
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDLVRV/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   }
-  ],
   "moon_landing": [
-   {
-    "n": 3,
-    "src": [
-     "DUDOEBT/0",
-     "DUDOEBT/1",
-     "DUEKWLS/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEFPVE/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
    {
     "n": 1,
     "src": [
@@ -3360,105 +955,6 @@
      ]
     ],
     "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKUMS/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKWLS/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKUMS/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEFPVE/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyAce",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
    },
    {
     "n": 1,
@@ -3479,34 +975,9 @@
   ],
   "mountain_pass": [
    {
-    "n": 2,
+    "n": 1,
     "src": [
-     "DUDOPLV/1",
-     "DUEKAWO/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOPYX/1",
-     "DUEKHHT/1"
+     "DUDOPYX/1"
     ],
     "steps": [
      [
@@ -3517,53 +988,7 @@
       0
      ]
     ],
-    "won": 2
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOPLV/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKAWO/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
+    "won": 1
    },
    {
     "n": 1,
@@ -3580,73 +1005,13 @@
      ]
     ],
     "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKHHT/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "off_piste": [
-   {
-    "n": 1,
-    "src": [
-     "DUEKBWT/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKBWT/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
    }
   ],
   "offside": [
    {
-    "n": 5,
+    "n": 2,
     "src": [
      "DUDLYPA/0",
-     "DUDOMCS/1",
-     "DUEFEAF/1",
-     "DUEKGVC/1",
      "DUEKUHP/1"
     ],
     "steps": [
@@ -3663,25 +1028,6 @@
       1,
       0,
       1
-     ]
-    ],
-    "won": 5
-   },
-   {
-    "n": 4,
-    "src": [
-     "DUDOBEA/1",
-     "DUDOYPB/0",
-     "DUEFEAF/0",
-     "DUEKGAM/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
      ]
     ],
     "won": 2
@@ -3737,29 +1083,16 @@
     "won": 1
    },
    {
-    "n": 1,
+    "n": 2,
     "src": [
-     "DUAHLFW/1"
+     "DUDOBEA/1",
+     "DUEKGAM/1"
     ],
     "steps": [
      [
       "place",
       "BananaFarm",
       1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ],
-     [
-      "place",
-      "BananaFarm",
-      2,
       0,
       0
      ]
@@ -3781,59 +1114,6 @@
      ]
     ],
     "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOMCS/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKGVC/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
    },
    {
     "n": 1,
@@ -3891,52 +1171,6 @@
    {
     "n": 1,
     "src": [
-     "DUAHLFW/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "HeliPilot",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "HeliPilot",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "HeliPilot",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOYPB/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
      "DUEKUHP/0"
     ],
     "steps": [
@@ -3967,40 +1201,11 @@
   ],
   "park": [
    {
-    "n": 6,
-    "src": [
-     "DUDOBPY/0",
-     "DUDOBPY/1",
-     "DUDOTVX/0",
-     "DUDOUXD/0",
-     "DUDOUXD/1",
-     "DUEKFTC/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 4
-   },
-   {
-    "n": 4,
+    "n": 3,
     "src": [
      "DUDOUGM/0",
      "DUDOUGM/1",
-     "DUDOVMX/1",
-     "DUEKDSG/0"
+     "DUDOVMX/1"
     ],
     "steps": [
      [
@@ -4011,155 +1216,7 @@
       0
      ]
     ],
-    "won": 3
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDMFDF/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOBOO/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKSED/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "Bloonchipper",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKWXR/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 3,
-    "src": [
-     "DUDOTVX/1",
-     "DUEKFTC/0",
-     "DUEKWXR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUEKDSG/1",
-     "DUEKSED/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "GlueGunner",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "GlueGunner",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "GlueGunner",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 0
+    "won": 2
    },
    {
     "n": 1,
@@ -4190,111 +1247,9 @@
      ]
     ],
     "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOBOO/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDMFDF/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 0
    }
   ],
   "pinball_wizard": [
-   {
-    "n": 4,
-    "src": [
-     "DUDOXAK/0",
-     "DUEKHCT/0",
-     "DUEKHCT/1",
-     "DUEKSVL/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKSVL/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
    {
     "n": 1,
     "src": [
@@ -4351,23 +1306,7 @@
    {
     "n": 1,
     "src": [
-     "DUEKEOP/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKEOP/1"
+     "DUDOXAK/0"
     ],
     "steps": [
      [
@@ -4376,6 +1315,13 @@
       1,
       0,
       0
+     ],
+     [
+      "upgrade",
+      "BananaFarm",
+      1,
+      0,
+      1
      ]
     ],
     "won": 0
@@ -4399,11 +1345,9 @@
   ],
   "riverside": [
    {
-    "n": 4,
+    "n": 2,
     "src": [
      "DUDODGU/1",
-     "DUDOTPX/0",
-     "DUDOTPX/1",
      "DUEKDTO/1"
     ],
     "steps": [
@@ -4420,41 +1364,6 @@
       1,
       0,
       1
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 3,
-    "src": [
-     "DUEKDOX/1",
-     "DUEKFFV/1",
-     "DUEKSAA/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUEKDOX/0",
-     "DUEKFFV/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
      ]
     ],
     "won": 1
@@ -4502,29 +1411,6 @@
    {
     "n": 1,
     "src": [
-     "DUEKSAA/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
      "DUEKDTO/0"
     ],
     "steps": [
@@ -4546,116 +1432,7 @@
     "won": 0
    }
   ],
-  "roadblock": [
-   {
-    "n": 5,
-    "src": [
-     "DUDORKO/0",
-     "DUDORKO/1",
-     "DUDOWXK/1",
-     "DUEKGRH/0",
-     "DUEKGRH/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOWXK/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOUVO/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOUVO/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   }
-  ],
   "shallow_river": [
-   {
-    "n": 3,
-    "src": [
-     "DUEKBGA/0",
-     "DUEKKVK/0",
-     "DUEKKVK/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 2
-   },
    {
     "n": 2,
     "src": [
@@ -4674,71 +1451,12 @@
     "won": 2
    },
    {
-    "n": 1,
+    "n": 2,
     "src": [
-     "DUEKMVR/1"
+     "DUEKKVK/0",
+     "DUEKKVK/1"
     ],
     "steps": [
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKHTB/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSSYYH/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "SuperMonkey",
-      1,
-      0,
-      0
-     ],
      [
       "place",
       "BananaFarm",
@@ -4765,75 +1483,12 @@
      ]
     ],
     "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKHTB/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKMVR/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKBGA/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
    }
   ],
   "shapes": [
    {
-    "n": 3,
+    "n": 2,
     "src": [
-     "DUCYOCE/0",
      "DUDOLAO/1",
      "DUEKCRA/0"
     ],
@@ -4853,14 +1508,12 @@
       1
      ]
     ],
-    "won": 2
+    "won": 1
    },
    {
-    "n": 3,
+    "n": 1,
     "src": [
-     "DUDOLAO/0",
-     "DUEKVPH/0",
-     "DUEKVPH/1"
+     "DUDOLAO/0"
     ],
     "steps": [
      [
@@ -4871,13 +1524,12 @@
       0
      ]
     ],
-    "won": 2
+    "won": 1
    },
    {
-    "n": 2,
+    "n": 1,
     "src": [
-     "DUDOBHC/0",
-     "DUEKSBW/1"
+     "DUDOBHC/0"
     ],
     "steps": [
      [
@@ -4888,106 +1540,7 @@
       0
      ]
     ],
-    "won": 2
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKCSR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "HeliPilot",
-      1,
-      0,
-      0
-     ]
-    ],
     "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOXPK/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOXPK/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUCYOCE/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
    },
    {
     "n": 1,
@@ -5022,22 +1575,6 @@
    {
     "n": 1,
     "src": [
-     "DUEKCSR/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
      "DUDOBHC/1"
     ],
     "steps": [
@@ -5057,198 +1594,12 @@
      ]
     ],
     "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKSBW/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "NinjaMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
-   }
-  ],
-  "shipyard": [
-   {
-    "n": 3,
-    "src": [
-     "DUDOWDY/0",
-     "DUDOWDY/1",
-     "DUDOYWD/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOLGC/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOLCK/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOYWD/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
-     ],
-     [
-      "place",
-      "CobraMonkey",
-      2,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOLGC/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOLCK/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
    }
   ],
   "snowfall": [
    {
-    "n": 5,
+    "n": 1,
     "src": [
-     "DUDOHBO/0",
-     "DUDOKDK/1",
-     "DUEKEAX/0",
-     "DUSCEPR/0",
-     "DUSCEPR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 3
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUEKEAX/1",
      "DUEKUTG/0"
     ],
     "steps": [
@@ -5258,70 +1609,6 @@
       1,
       0,
       0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOPBC/0",
-     "DUSVHEY/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOKDK/0",
-     "DUDOPBC/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSVHEY/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
      ]
     ],
     "won": 1
@@ -5355,71 +1642,14 @@
      ]
     ],
     "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOHBO/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
    }
   ],
   "snowy_castle": [
    {
-    "n": 4,
-    "src": [
-     "DUDOAVB/1",
-     "DUDOSAR/0",
-     "DUDOSAR/1",
-     "DUEKGSV/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 3
-   },
-   {
-    "n": 4,
+    "n": 3,
     "src": [
      "DUEFRCU/1",
      "DUEKAPK/0",
-     "DUEKCGU/0",
      "DUEKPMG/1"
     ],
     "steps": [
@@ -5436,24 +1666,6 @@
       1,
       1,
       1
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 3,
-    "src": [
-     "DUEKGYM/1",
-     "DUEKURV/0",
-     "DUEKXXO/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
      ]
     ],
     "won": 1
@@ -5507,18 +1719,24 @@
     "won": 1
    },
    {
-    "n": 2,
+    "n": 1,
     "src": [
-     "DUEKUCB/1",
-     "DUEKURV/1"
+     "DUEKGSV/0"
     ],
     "steps": [
      [
       "place",
-      "MonkeyBuccaneer",
+      "BananaFarm",
       1,
       0,
       0
+     ],
+     [
+      "upgrade",
+      "BananaFarm",
+      1,
+      0,
+      1
      ]
     ],
     "won": 1
@@ -5556,29 +1774,6 @@
    {
     "n": 1,
     "src": [
-     "DUEKGYM/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyEngineer",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
      "DUEKPMG/0"
     ],
     "steps": [
@@ -5602,63 +1797,7 @@
    {
     "n": 1,
     "src": [
-     "DUDOMXF/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOMXF/0",
-     "DUEKXXO/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOAVB/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKCGU/1"
+     "DUEKUCB/1"
     ],
     "steps": [
      [
@@ -5667,13 +1806,6 @@
       1,
       0,
       0
-     ],
-     [
-      "upgrade",
-      "MonkeyBuccaneer",
-      1,
-      1,
-      1
      ]
     ],
     "won": 0
@@ -5695,80 +1827,10 @@
     "won": 0
    }
   ],
-  "space_station": [
-   {
-    "n": 1,
-    "src": [
-     "DUEKKWX/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKKWX/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   }
-  ],
   "sprinkler": [
    {
-    "n": 5,
+    "n": 4,
     "src": [
-     "DUBXYKB/0",
-     "DUBXYKB/1",
-     "DUCMUMP/0",
-     "DUDOPRU/0",
-     "DUEKMUR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 4
-   },
-   {
-    "n": 6,
-    "src": [
-     "DUDESOH/0",
-     "DUDESOH/1",
      "DUDOABA/1",
      "DUDOBKE/0",
      "DUDOBKE/1",
@@ -5783,13 +1845,11 @@
       0
      ]
     ],
-    "won": 3
+    "won": 2
    },
    {
-    "n": 3,
+    "n": 1,
     "src": [
-     "DUDOPRU/1",
-     "DUEKAXP/1",
      "DUEKWXS/0"
     ],
     "steps": [
@@ -5799,29 +1859,6 @@
       1,
       0,
       0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKAXP/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
      ]
     ],
     "won": 1
@@ -5855,37 +1892,6 @@
      ]
     ],
     "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUCMUMP/1",
-     "DUEKMUR/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 0
    },
    {
     "n": 1,
@@ -5943,14 +1949,11 @@
   ],
   "supermonkey": [
    {
-    "n": 6,
+    "n": 3,
     "src": [
-     "DUDODUO/1",
-     "DUDOSSF/1",
      "DUDOXOR/0",
      "DUDOXOR/1",
-     "DUEFPWG/0",
-     "DUEKVHW/1"
+     "DUEFPWG/0"
     ],
     "steps": [
      [
@@ -5961,78 +1964,7 @@
       0
      ]
     ],
-    "won": 4
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUEKWHY/0",
-     "DUEKWHY/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDODUO/0",
-     "DUDOSSF/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUBRBXR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "GlueGunner",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "GlueGunner",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
+    "won": 2
    },
    {
     "n": 1,
@@ -6043,22 +1975,6 @@
      [
       "place",
       "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKDPR/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
       1,
       0,
       0
@@ -6099,68 +2015,6 @@
    {
     "n": 1,
     "src": [
-     "DUEKDPR/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKVHW/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "HeliPilot",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUBRBXR/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
      "DUEKMPE/1"
     ],
     "steps": [
@@ -6177,14 +2031,9 @@
   ],
   "swamp": [
    {
-    "n": 6,
+    "n": 1,
     "src": [
-     "DUDOCEM/0",
-     "DUDORFL/1",
-     "DUEFYOO/1",
-     "DUEKAUU/1",
-     "DUSDDCV/0",
-     "DUSDDCV/1"
+     "DUDOCEM/0"
     ],
     "steps": [
      [
@@ -6195,13 +2044,11 @@
       0
      ]
     ],
-    "won": 4
+    "won": 1
    },
    {
-    "n": 3,
+    "n": 1,
     "src": [
-     "DUDOAGK/0",
-     "DUDOAGK/1",
      "DUDOCEM/1"
     ],
     "steps": [
@@ -6220,205 +2067,6 @@
       1
      ]
     ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOCSV/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSRUAE/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUCLRSG/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "IceTower",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "IceTower",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "IceTower",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDORFL/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MortarTower",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOCSV/1",
-     "DUEKAUU/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSRUAE/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEFYOO/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyAce",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUCLRSG/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "SuperMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
     "won": 0
    }
   ],
@@ -6433,54 +2081,6 @@
      [
       "place",
       "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOCXT/0",
-     "DUDOOBH/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOCXT/1",
-     "DUDSKFH/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
       1,
       0,
       0
@@ -6514,7 +2114,7 @@
    {
     "n": 1,
     "src": [
-     "DUEKSGH/1"
+     "DUDOOBH/1"
     ],
     "steps": [
      [
@@ -6526,43 +2126,20 @@
      ],
      [
       "place",
-      "MonkeyBuccaneer",
-      2,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKSGH/0"
-    ],
-    "steps": [
-     [
-      "place",
       "CobraMonkey",
       1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "CobraMonkey",
-      2,
       0,
       0
      ],
      [
       "upgrade",
       "CobraMonkey",
-      2,
+      1,
       0,
       1
      ]
     ],
-    "won": 0
+    "won": 1
    },
    {
     "n": 1,
@@ -6586,102 +2163,25 @@
      ]
     ],
     "won": 0
+   },
+   {
+    "n": 1,
+    "src": [
+     "DUDSKFH/1"
+    ],
+    "steps": [
+     [
+      "place",
+      "MonkeyBuccaneer",
+      1,
+      0,
+      0
+     ]
+    ],
+    "won": 0
    }
   ],
   "temple": [
-   {
-    "n": 3,
-    "src": [
-     "DUDOHMX/1",
-     "DUDOLLS/1",
-     "DUDOVLS/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUEKGRF/1",
-     "DUEKSVH/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "HeliPilot",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 5,
-    "src": [
-     "DUDOVLS/0",
-     "DUEKBFO/0",
-     "DUEKMRR/0",
-     "DUEKMRR/1",
-     "DUEKPTE/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOSGL/1",
-     "DUEKSVH/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
    {
     "n": 1,
     "src": [
@@ -6708,7 +2208,7 @@
    {
     "n": 1,
     "src": [
-     "DUEKPTE/1"
+     "DUDOVLS/1"
     ],
     "steps": [
      [
@@ -6717,6 +2217,13 @@
       1,
       0,
       0
+     ],
+     [
+      "upgrade",
+      "BananaFarm",
+      1,
+      0,
+      1
      ]
     ],
     "won": 1
@@ -6724,29 +2231,15 @@
    {
     "n": 1,
     "src": [
-     "DUDMTDF/1"
+     "DUDOSGL/1"
     ],
     "steps": [
      [
       "place",
-      "BoomerangThrower",
+      "DartlingGun",
       1,
       0,
       0
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      1,
-      1
      ]
     ],
     "won": 1
@@ -6754,37 +2247,24 @@
    {
     "n": 1,
     "src": [
-     "DUDOHMX/0"
+     "DUEKGRF/1"
     ],
     "steps": [
      [
       "place",
-      "TackTower",
+      "HeliPilot",
       1,
       0,
       0
-     ],
-     [
-      "upgrade",
-      "TackTower",
-      1,
-      1,
-      1
-     ],
-     [
-      "upgrade",
-      "TackTower",
-      1,
-      1,
-      2
      ]
     ],
     "won": 1
    },
    {
-    "n": 1,
+    "n": 2,
     "src": [
-     "DUDOLLS/0"
+     "DUDOVLS/0",
+     "DUEKBFO/0"
     ],
     "steps": [
      [
@@ -6803,40 +2283,10 @@
      ],
      [
       "upgrade",
-      "BananaFarm",
+      "DartMonkey",
       1,
-      0,
+      1,
       1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDMTDF/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      2
      ]
     ],
     "won": 0
@@ -6874,12 +2324,11 @@
   ],
   "the_rift": [
    {
-    "n": 6,
+    "n": 5,
     "src": [
      "DUDOEVY/0",
      "DUDOEVY/1",
      "DUDOOYY/1",
-     "DUDORPM/1",
      "DUDOYHT/0",
      "DUEKTMC/0"
     ],
@@ -6895,11 +2344,9 @@
     "won": 2
    },
    {
-    "n": 3,
+    "n": 1,
     "src": [
-     "DUDODKE/0",
-     "DUDOEKT/0",
-     "DUDOEKT/1"
+     "DUDODKE/0"
     ],
     "steps": [
      [
@@ -6917,13 +2364,12 @@
       1
      ]
     ],
-    "won": 2
+    "won": 1
    },
    {
-    "n": 2,
+    "n": 1,
     "src": [
-     "DUDODGR/1",
-     "DUEKDKY/1"
+     "DUDODGR/1"
     ],
     "steps": [
      [
@@ -6934,15 +2380,12 @@
       0
      ]
     ],
-    "won": 2
+    "won": 1
    },
    {
-    "n": 4,
+    "n": 1,
     "src": [
-     "DUDOOYY/0",
-     "DUDOROH/0",
-     "DUEKAYD/0",
-     "DUEKTYD/1"
+     "DUDOOYY/0"
     ],
     "steps": [
      [
@@ -6953,13 +2396,12 @@
       0
      ]
     ],
-    "won": 1
+    "won": 0
    },
    {
-    "n": 2,
+    "n": 1,
     "src": [
-     "DUDODGR/0",
-     "DUEKAYD/1"
+     "DUDODGR/0"
     ],
     "steps": [
      [
@@ -6970,82 +2412,12 @@
       0
      ]
     ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDODKE/1",
-     "DUDOROH/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDORPM/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyEngineer",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKTYD/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
     "won": 0
    },
    {
     "n": 1,
     "src": [
-     "DUEKDKY/0"
+     "DUDODKE/1"
     ],
     "steps": [
      [
@@ -7054,66 +2426,12 @@
       1,
       0,
       0
-     ],
-     [
-      "upgrade",
-      "MonkeyEngineer",
-      1,
-      1,
-      1
      ]
     ],
     "won": 0
    }
   ],
   "volcano": [
-   {
-    "n": 2,
-    "src": [
-     "DUDOTBD/0",
-     "DUEKEER/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKHAX/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
    {
     "n": 1,
     "src": [
@@ -7184,9 +2502,8 @@
     "won": 1
    },
    {
-    "n": 2,
+    "n": 1,
     "src": [
-     "DUDOTBD/1",
      "DUEKKBG/0"
     ],
     "steps": [
@@ -7196,52 +2513,6 @@
       1,
       0,
       0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKEER/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKHAX/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
      ]
     ],
     "won": 0
@@ -7281,48 +2552,6 @@
    {
     "n": 2,
     "src": [
-     "DUEKWOO/1",
-     "DUEKXXK/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 3,
-    "src": [
-     "DUDOHHG/0",
-     "DUDOVUS/1",
-     "DUEKXXK/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
      "DUDOPGU/0",
      "DUEKVVV/1"
     ],
@@ -7340,7 +2569,7 @@
    {
     "n": 1,
     "src": [
-     "DUDVSDR/1"
+     "DUEKXXK/0"
     ],
     "steps": [
      [
@@ -7351,18 +2580,11 @@
       0
      ],
      [
-      "place",
-      "MonkeyBuccaneer",
+      "upgrade",
+      "BananaFarm",
       1,
       0,
-      0
-     ],
-     [
-      "place",
-      "MortarTower",
-      1,
-      0,
-      0
+      1
      ]
     ],
     "won": 1
@@ -7402,29 +2624,15 @@
    {
     "n": 1,
     "src": [
-     "DUDVSDR/0"
+     "DUEKXXK/1"
     ],
     "steps": [
      [
       "place",
-      "BoomerangThrower",
+      "BananaFarm",
       1,
       0,
       0
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      2
      ]
     ],
     "won": 0
@@ -7438,22 +2646,6 @@
      [
       "place",
       "DartlingGun",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKWOO/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
       1,
       0,
       0
@@ -7487,108 +2679,6 @@
   ],
   "wattle_resorts": [
    {
-    "n": 3,
-    "src": [
-     "DUBEEVR/0",
-     "DUBEEVR/1",
-     "DUEFRBW/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BoomerangThrower",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "BoomerangThrower",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOBVS/1",
-     "DUEKBGX/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOPPF/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartMonkey",
-      1,
-      1,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKEDT/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
     "n": 1,
     "src": [
      "DUDOTXX/1"
@@ -7621,64 +2711,18 @@
    {
     "n": 1,
     "src": [
-     "DUEKEDT/1"
+     "DUDOBVS/1"
     ],
     "steps": [
      [
       "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "DartMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOPPF/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
+      "MonkeyEngineer",
       1,
       0,
       0
      ]
     ],
-    "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEFRBW/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
+    "won": 1
    },
    {
     "n": 1,
@@ -7702,52 +2746,35 @@
      ]
     ],
     "won": 0
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKBGX/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
    }
   ],
   "yellow_brick": [
    {
-    "n": 7,
+    "n": 1,
     "src": [
-     "DUDOBAV/0",
-     "DUDOBAV/1",
-     "DUDOLRT/0",
-     "DUDOSTM/0",
-     "DUEFLME/0",
-     "DUEKDSV/0"
+     "DUDOEDC/0"
     ],
     "steps": [
      [
       "place",
-      "DartlingGun",
+      "BananaFarm",
+      1,
+      0,
+      0
+     ],
+     [
+      "place",
+      "MonkeyApprentice",
       1,
       0,
       0
      ]
     ],
-    "won": 4
+    "won": 1
    },
    {
-    "n": 4,
+    "n": 1,
     "src": [
-     "DUDOSTM/1",
-     "DUEKKOG/0",
-     "DUEKKOG/1",
      "DUEKMGY/1"
     ],
     "steps": [
@@ -7766,143 +2793,17 @@
       1
      ]
     ],
-    "won": 2
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOEDC/0",
-     "DUDOLRT/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
     "won": 1
    },
    {
-    "n": 2,
+    "n": 1,
     "src": [
-     "DUDOEWP/0",
      "DUDOHXT/1"
     ],
     "steps": [
      [
       "place",
       "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOEDC/1",
-     "DUEFLME/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyAce",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDOHXT/0",
-     "DUXLVOX/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "TackTower",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "TackTower",
-      1,
-      1,
-      1
-     ],
-     [
-      "upgrade",
-      "TackTower",
-      1,
-      1,
-      2
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSPVUS/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ],
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKDSV/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "Bloonchipper",
-      1,
-      0,
-      0
-     ],
-     [
-      "place",
-      "BombTower",
       1,
       0,
       0
@@ -7932,52 +2833,6 @@
      ]
     ],
     "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOEWP/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyEngineer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUSPVUS/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "BananaFarm",
-      1,
-      0,
-      1
-     ],
-     [
-      "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 0
    },
    {
     "n": 1,
@@ -8028,7 +2883,7 @@
    {
     "n": 1,
     "src": [
-     "DUSCPHC/0"
+     "DUDOEDC/1"
     ],
     "steps": [
      [
@@ -8037,13 +2892,6 @@
       1,
       0,
       0
-     ],
-     [
-      "upgrade",
-      "MonkeyAce",
-      1,
-      0,
-      1
      ]
     ],
     "won": 0
@@ -8051,7 +2899,7 @@
    {
     "n": 1,
     "src": [
-     "DUXLVOX/1"
+     "DUDOHXT/0"
     ],
     "steps": [
      [
@@ -8065,14 +2913,14 @@
       "upgrade",
       "TackTower",
       1,
-      0,
+      1,
       1
      ],
      [
       "upgrade",
       "TackTower",
       1,
-      0,
+      1,
       2
      ]
     ],
@@ -8081,46 +2929,8 @@
   ],
   "ying_yang": [
    {
-    "n": 2,
+    "n": 1,
     "src": [
-     "DUDOPKK/0",
-     "DUEKUED/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyBuccaneer",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 2
-   },
-   {
-    "n": 5,
-    "src": [
-     "DUDOAHR/1",
-     "DUDOPKK/1",
-     "DUEKEDR/0",
-     "DUEKUED/1",
-     "DUEMLMV/1"
-    ],
-    "steps": [
-     [
-      "place",
-      "BananaFarm",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 2,
-    "src": [
-     "DUDFDGP/1",
      "DUDOEHT/1"
     ],
     "steps": [
@@ -8137,37 +2947,7 @@
    {
     "n": 1,
     "src": [
-     "DUDFDGP/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "DartlingGun",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "DartlingGun",
-      1,
-      1,
-      1
-     ],
-     [
-      "upgrade",
-      "DartlingGun",
-      1,
-      0,
-      1
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUEKEDR/1"
+     "DUDOPKK/0"
     ],
     "steps": [
      [
@@ -8176,20 +2956,6 @@
       1,
       0,
       0
-     ],
-     [
-      "place",
-      "CobraMonkey",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "CobraMonkey",
-      1,
-      0,
-      1
      ]
     ],
     "won": 1
@@ -8197,28 +2963,12 @@
    {
     "n": 1,
     "src": [
-     "DUEMLMV/0"
+     "DUDOPKK/1"
     ],
     "steps": [
      [
       "place",
-      "NinjaMonkey",
-      1,
-      0,
-      0
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
-     "DUDOAHR/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
+      "BananaFarm",
       1,
       0,
       0
@@ -8252,14 +3002,12 @@
   ],
   "zen_garden": [
    {
-    "n": 6,
+    "n": 4,
     "src": [
      "DUDOSRH/0",
      "DUDOSRH/1",
      "DUEKCVV/0",
-     "DUEKCVV/1",
-     "DUEKKGG/0",
-     "DUEKKGG/1"
+     "DUEKCVV/1"
     ],
     "steps": [
      [
@@ -8270,11 +3018,15 @@
       0
      ]
     ],
-    "won": 3
+    "won": 2
    }
   ]
  },
+ "records": 98,
+ "rooms": [
+  "ZOMG"
+ ],
  "schema": "opening_lines/1",
- "seats": 600,
+ "seats": 187,
  "steps": 3
 }

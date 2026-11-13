@@ -2,6 +2,7 @@
 and side (B3 of ``docs/league/ROUND1_READING.md`` §7: the first spike rows the DefenceLab forks).
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/build_spike_points.py [--dataset DIR] [--rounds 2]
+        [--rooms ZOMG ...]   (default ZOMG only: the records whose room.name is exactly "ZOMG"; --rooms alone: all)
 
 Source: the league's records dataset (``league.paths.records_dir()``, the pro replays), every record's
 ``ActivatePower TrackPower_RedHotSpikes`` with a position in rounds 1..``--rounds``. Each point is written on its own
@@ -21,6 +22,8 @@ from pathlib import Path
 RHS = "TrackPower_RedHotSpikes"
 MERGE_PX = 6.0
 OUT = Path(__file__).resolve().parents[1] / "bloonsim" / "decision_core" / "spike_points.json"
+#: the owner's rule (2026-11-13): only ZOMG-arena room matches are reference (``room.name`` exactly "ZOMG")
+ROOMS = ("ZOMG",)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,7 +31,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dataset", default=None, help="records dataset folder (default: the league's records dataset)")
     ap.add_argument("--rounds", type=int, default=2)
     ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--rooms", nargs="*", default=list(ROOMS),
+                    help="only records whose room.name is exactly one of these (default: ZOMG; none given: every room)")
     a = ap.parse_args(argv)
+    rooms = tuple(str(r) for r in a.rooms or ())
 
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.league import paths
@@ -45,7 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     geo = GameGeometry(gd)
     raw: dict[str, dict[str, list[dict]]] = {}
     n_uses = 0
+    used = 0
     for mid, rec in sorted(recs.items()):
+        if rooms and str((rec.get("room") or {}).get("name") or "") not in rooms:
+            continue
+        used += 1
         m = str(rec.get("map") or "")
         players = rec.get("players") or []
         if not m or len(players) < 2:
@@ -118,10 +128,10 @@ def main(argv: list[str] | None = None) -> int:
                 out_maps.setdefault(m, {})[side] = rows
                 kept += len(rows)
     doc = {"schema": "spike_points/1", "dataset": str(ds.name), "rounds": int(a.rounds), "merge_px": MERGE_PX,
-           "uses": n_uses, "maps": out_maps}
+           "uses": n_uses, "rooms": list(rooms), "records": used, "maps": out_maps}
     Path(a.out).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"build_spike_points: {n_uses} spike uses in rounds 1-{a.rounds} from {len(recs)} records -> {kept} points "
-          f"on {len(out_maps)} maps -> {a.out}")
+    print(f"build_spike_points: rooms {list(rooms) or 'all'}: {n_uses} spike uses in rounds 1-{a.rounds} from {used} "
+          f"of {len(recs)} records -> {kept} points on {len(out_maps)} maps -> {a.out}")
     return 0
 
 
