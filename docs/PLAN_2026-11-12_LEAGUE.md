@@ -188,6 +188,11 @@ same scorecard as league games and added to the ledger; its positions are kept f
 
 ### 5.A The central idea: perfect one round at a time, from round 1 (2026-11-13, the owner's instruction)
 
+**ZOMG arena only (the owner, 2026-11-13).** From now on the pool, the pro in the seat, the winners' ranges, the
+drills' rushes and every baked table use matches recorded in ZOMG-arena rooms only (`paths.POOL_ROOMS`). The BFB
+and BFB Club rooms are out: the records carry the room but no player rank, and their openings did not look like
+top play. Every result states the seat count after this filter.
+
 This replaces "play whole games and read the deaths" as the order of work. A bad early game causes the later
 death, so the early game is made perfect first and nothing later is tuned until it is.
 
