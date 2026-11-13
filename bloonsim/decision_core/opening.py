@@ -139,14 +139,31 @@ def _power_entry(state: Any, me: int, power: str) -> Any:
     return None
 
 
+def natural_nodes(state: Any, me: int, gd: Any) -> tuple[int, ...]:
+    """The path nodes our field's natural bloons of the current round spawn from, in rotation order (the map's
+    pattern row at the field's ``pattern_round``, else the first spawn node: ``MapSideDef
+    .natural_spawn_nodes_for_round``, the engine's ``natural_spawn_node``); () when the state cannot say."""
+    try:
+        sd = state.sides[int(me)]
+        ms = gd.map(sd.map_name).sides[sd.map_side]
+        pr = int(getattr(getattr(sd, "round", None), "pattern_round", 0) or 0)
+        return tuple(int(n) for n in ms.natural_spawn_nodes_for_round(pr, "first_spawn_flagged"))
+    except Exception:  # noqa: BLE001 - a stand-in state
+        return ()
+
+
 def spikes_action(state: Any, me: int, gd: Any, fraction: float | None = None) -> Any | None:
-    """Red Hot Spikes at ``fraction`` of our sent route (default ``RHS_FRACTION``), None without a track point."""
+    """Red Hot Spikes at ``fraction`` (default ``RHS_FRACTION``) of the route the current round's natural bloons take
+    (:func:`natural_nodes`; the opening spikes are against the natural round, and on maps whose sends enter on another
+    lane, e.g. frozen_river, the sent route's point at 0.85 is 42 px off the natural lane and pops nothing), the sent
+    route when the state cannot say; None without a track point."""
     from bloonsim.match.actions import ActivatePower
     from bloonsim.opponent.instant import RED_HOT_SPIKES, RHS_FRACTION, track_point
 
     sd = state.sides[int(me)]
     pt = track_point(gd, sd.map_name, sd.map_side, RED_HOT_SPIKES,
-                     RHS_FRACTION if fraction is None else float(fraction))
+                     RHS_FRACTION if fraction is None else float(fraction),
+                     route_nodes=natural_nodes(state, me, gd) or None)
     return None if pt is None else ActivatePower(RED_HOT_SPIKES, x=float(pt[0]), y=float(pt[1]))
 
 
