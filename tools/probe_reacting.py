@@ -213,9 +213,12 @@ def install(o: Opts, keep: list[Any]) -> None:
 
     def make(fixture: Any, gd: Any, slot: int, dataset: Any) -> Any:
         seat = fixture["seat_row"]
-        common = dict(slot=int(slot), gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
+        # as game.make_opponent: the records dataset, the send clock, [retime]
+        ds = paths.records_dataset(dataset, str(seat["match_id"]))
+        common = dict(slot=int(slot), gd=gd, dataset=str(ds), match_id=str(seat["match_id"]),
                       side=str(seat["side"]), withdrawals=bool(paths.PRO_WITHDRAWALS),
-                      send_lag=int(paths.PRO_SEND_LAG_TICKS))
+                      send_lag=int(paths.PRO_SEND_LAG_TICKS), send_rtt=G._rtt(paths),
+                      retime=bool(getattr(paths, "PRO_PHASE_RETIME", False)))
         if G.opp_kind_of(fixture) == "pro_recorded":
             p = LoggedPro(**common)
         else:
