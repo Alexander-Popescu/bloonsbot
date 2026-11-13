@@ -159,8 +159,11 @@ QUEUE_RETRY_TICKS = 60
 #: message) sit up to one tick early against the sender's use frame: DUAXCUA's third Eco Choke is stamped exactly
 #: 1200 ticks after the second and DUEKFFT's Salted Wounds exactly 240 after a Knock Out, while a use resets the
 #: float32 tracker / global lock before the tick's update so the game itself needs 1201 / 241 updates (15.0f + 900
-#: dt = 29.99977: engine_semantics.md §9.1). 0 = off.
-POWER_RETRY_TICKS = 2
+#: dt = 29.99977: engine_semantics.md §9.1). 0 = off. [stamp-jitter] 8: a stamp is the sender's game time plus the
+#: relay latency of the message minus that of the GT it is read on, so two stamps of one seat differ from the true
+#: gap by a few ticks: DUEKCRA seat 1's Jam Packed is stamped 237 ticks after its Budget Bloons, against the 241-update
+#: global lock (three refusals at 9470 with 2); the game accepted every recorded use, so the retry covers the jitter.
+POWER_RETRY_TICKS = 8
 _POWER_RETRY_REASONS = ("power_not_ready", "power_locked")
 #: engine refusals that mean "not yet" (the estimate was low): the action waits again under the defer cap
 _RETRY_REASONS = ("insufficient_cash", "send_locked")
@@ -172,6 +175,8 @@ _COLLECT_TYPES = (A.CollectAt, A.HoverCollect)
 #: (n) [collects] a recorded collect of a pickup that left the board here at most this many ticks before is the same
 #: pickup taken by the slot's own collector (Monkey Farmer; the clients' clocks differ by up to 18 ticks)
 COLLECT_MATCH_TICKS = 20
+#: [collects-log] entries kept per kind (late / expired) in ``stats["collect_contradictions"]``
+COLLECT_LOG_CAP = 20
 #: (i) [ace-phase] presses of one tower's ``flight_path`` at most this far apart form one burst (the recorded micro:
 #: 3 presses within ~0.5 s)
 ACE_BURST_GAP_TICKS = 45
@@ -402,7 +407,11 @@ class ProReplayPlayer:
         self._want: list[tuple[Any, int]] = []  # ((ordinal, round, index), due tick)
         self.n_col_events = self.n_col_ids = self.n_col_done = self.n_col_late = self.n_col_expired = 0
         self.n_col_never = self.n_col_no_tower = self.n_col_orphan = 0
-        self._col_log: list[tuple[Any, ...]] = []  # the first expired cases (tick, due, key, pickup id, tower id)
+        #: [collects-log] the first COLLECT_LOG_CAP late and expired cases, each a dict (kind, tick, due, ordinal,
+        #: round, index, pickup, tower, spawned = its spawn tick here, gone = the tick it left the board here)
+        self._col_log: list[dict[str, Any]] = []
+        self._col_log_n: dict[str, int] = {}
+        self._spawn_tick: dict[int, int] = {}  # own pickup id -> the tick it appeared here
         self._alive_prev: set[int] = set()
         self._gone: dict[int, int] = {}  # own pickup id -> the tick it left the board (collected here or expired)
         self.n_col_before = 0        #: (i) [ace-phase] the re-path bursts (heads included, in recorded order), the held bursts' released presses
@@ -1016,6 +1025,7 @@ class ProReplayPlayer:
         placed = {int(v) for v in self._placed.values() if v is not None}
         for c in sorted((c for c in cols if int(c.id) not in self._seen_ids), key=lambda c: int(c.id)):
             self._seen_ids.add(int(c.id))
+            self._spawn_tick[int(c.id)] = t
             key = (int(getattr(c, "owner_tower", 0) or 0), rnd)
             n = self._drops.get(key, 0)
             self._drops[key] = n + 1
@@ -1072,16 +1082,27 @@ class ProReplayPlayer:
                 self.n_col_done += 1
                 if t > t0:
                     self.n_col_late += 1
+                    self._log_collect("late", t, t0, k, sid, tw)
             elif t - self._gone.get(sid, -_NEVER) <= COLLECT_MATCH_TICKS:
                 # gone just before: taken here by the slot's own collector (a Monkey Farmer); event 31 reports every
                 # pickup of the client, the farmer's too, so this is the same pickup taken within the clocks' offset
                 self.n_col_before += 1
             else:
                 self.n_col_expired += 1
-                if len(self._col_log) < 12:
-                    self._col_log.append((t, t0, tuple(k), sid, int(tw)))
+                self._log_collect("expired", t, t0, k, sid, tw)
         self._want = keep
         return [A.CollectIds(tuple(ids))] if ids else []
+
+    def _log_collect(self, kind: str, t: int, t0: int, k: Any, sid: int, tw: Any) -> None:
+        """[collects-log] One readable contradiction entry (the first :data:`COLLECT_LOG_CAP` of each kind)."""
+        n = self._col_log_n.get(kind, 0)
+        if n >= COLLECT_LOG_CAP:
+            return
+        self._col_log_n[kind] = n + 1
+        ordn, r, i = k
+        self._col_log.append({"kind": kind, "tick": int(t), "due": int(t0), "ordinal": ordn, "round": int(r),
+                              "index": int(i), "pickup": int(sid), "tower": int(tw),
+                              "spawned": self._spawn_tick.get(int(sid)), "gone": self._gone.get(int(sid))})
 
     def _bananas(self, obs: "Observation") -> list[A.CollectAt]:
         """Clicks on the player's own pickups once they settled (or are about to expire)."""

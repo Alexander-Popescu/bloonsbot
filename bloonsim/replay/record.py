@@ -97,8 +97,9 @@ KIND = "battles_tv_replay"
 #: :func:`collect_events`); ``players.pro`` replays them instead of its own clicks
 #: 10 (2026-11-13, sim-audit): ``mapping`` [sacrifice] the 16 messages of the towers a Temple Of The Monkey God upgrade
 #: sacrifices are not SellTower inputs; [overclock-echo] an event 30 on the other client's tower (the receiver's echo
-#: of the opponent's Overclock pick) is not an input
-REPLAY_EXTRACTOR_VERSION = 10
+#: of the opponent's Overclock pick) is not an input; 11: [clock-stall] a message sent while its client's game clock
+#: stood still between two GTs is stamped on the resumed clock (``parser.CLOCK_STALL_S``)
+REPLAY_EXTRACTOR_VERSION = 11
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",

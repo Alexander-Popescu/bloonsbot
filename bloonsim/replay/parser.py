@@ -212,12 +212,27 @@ def _ready_times(msgs: list[DecodedMessage]) -> dict[int, float]:
     return ready_time
 
 
+#: [clock-stall] A step of at least this many seconds in a client's ``relay - game`` offset between two consecutive GTs
+#: means its game clock stood still in between (loading / sync pause: the relay time ran on, the game time did not).
+#: Normal jitter between consecutive GTs is a few hundredths of a second. Evidence: DUEFYPH host GTs (relay, game)
+#: (102.577, 5.767) (103.514, 5.767) (103.893, 5.767) (105.914, 6.133): the round-1 HostStartingARound at relay
+#: 105.763 was stamped 7.636 s (tick 458) on the stalled offset, past the next GT's own 6.133 s; the field clears
+#: (host 1103, guest 1096) put the round-1 start near tick 360, as in every other record (355-364).
+CLOCK_STALL_S: float = 0.25
+
+
 class GameClocks:
     """[clocks] Each client's game clock read from its own GT net ticks: ``series[c]`` = [(relay time, GT game_time)]
     (only finite game times). :meth:`game_time` maps a relay time onto client c's clock with the latest GT at or before
     it (the first GT for earlier times): ``time - (gt.time - gt.game_time)``. :func:`_assign_times` stamps every
     message on its SENDER's clock with it; the extractor also reads a cross-field message's relay time on the
-    RECEIVER's clock (``replay.record`` [recv-tick]): the two clocks differ by up to ~18 ticks at one relay time."""
+    RECEIVER's clock (``replay.record`` [recv-tick]): the two clocks differ by up to ~18 ticks at one relay time.
+
+    [clock-stall] Between two GTs whose offsets step by :data:`CLOCK_STALL_S` or more the clock stood still for part
+    of the gap. A time there whose reading on the earlier GT lies past the later GT's own game time (impossible: the
+    message came after the clock resumed) is read as ``max(gt.game_time, time - next.offset)`` (resumed and ran at the
+    relay rate up to the next GT). Every other time, a stable clock included, is read as before (a message that may
+    precede the pause keeps the earlier GT's reading)."""
 
     def __init__(self, msgs: Iterable[DecodedMessage]) -> None:
         self.series: dict[int, list[tuple[float, float]]] = {0: [], 1: []}
@@ -234,7 +249,14 @@ class GameClocks:
             return None
         i = bisect.bisect_right(self.keys[client], time) - 1
         t0, g0 = series[max(i, 0)]
-        return time - (t0 - g0)
+        g = time - (t0 - g0)
+        if 0 <= i < len(series) - 1:
+            t1, g1 = series[i + 1]
+            # [clock-stall] stood still between GT i and GT i + 1 and the stalled offset reads past GT i + 1's own
+            # game time (impossible): the message came after the clock resumed
+            if (t1 - g1) - (t0 - g0) >= CLOCK_STALL_S and g > g1:
+                return max(g0, time - (t1 - g1))
+        return g
 
     def tick(self, client: int, time: float) -> int | None:
         """:meth:`game_time` as a sim tick (:func:`time_to_tick`); None without a GT of ``client``."""

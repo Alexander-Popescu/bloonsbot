@@ -69,6 +69,9 @@ def _small(v: Any) -> Any:
         return round(v, 2)
     if isinstance(v, (int, str, bool)) or v is None:
         return v
+    if isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
+        # [collects-log] a log of entries (players.pro collect_contradictions) is kept readable, not stringified
+        return [{str(a): _small(b) for a, b in x.items()} for x in v[:64]]
     return str(v)[:60]
 
 
