@@ -787,10 +787,29 @@ def _do_sell(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     # (+0x184); CTowerManager::Process removes it after its Process of the next tick (0x10016dede) and only then
     # sends CTowerRemovedEvent (TerminateOnTowerRemoved projectiles die after the TASKS phase moved them)
     t.flags["sold"] = True
+    if t.flags.get("unsellable"):
+        # [sacrifice] a Temple's victim (+0x145 = 0, engine.tasks.special.sacrifice): on a mirror it is removed only
+        # when the owner's SOpponentSoldATower arrives (a SellTower input) and pays nothing (pro replay DUEKVMD p1:
+        # the record's cash takes no sell value for the six victims of Temple #45; 2026-11-12)
+        t.flags["sacrificed"] = True
+        ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=p, side=p,
+                       data={"tower_id": t.id, "type": t.type_name, "value": 0, "sacrificed": True}))
+        return _ok(ctx, sa, tower_id=t.id, value=0)
     economy.add_cash(ms, ctx, p, value, economy.CashSource.SELL)
-    ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=p, side=p,
-                   data={"tower_id": t.id, "type": t.type_name, "value": value}))
-    return _ok(ctx, sa, tower_id=t.id, value=value)
+    data: dict[str, object] = {"tower_id": t.id, "type": t.type_name, "value": value}
+    info: dict[str, object] = {"tower_id": t.id, "value": value}
+    if t.bank is not None:
+        # [bank-sale] a bank's sale pays its balance on top of the sell value (pro replays, tools/probe_cycle.py,
+        # engine_semantics §6.4, 2026-11-12): the stored balance as is, through the bank's cash source (a withdrawal)
+        bank = float(t.bank.balance)
+        t.bank.balance = 0.0
+        t.bank.last_round_end_balance = 0.0
+        if bank > 0.0:
+            economy.add_cash(ms, ctx, p, bank, economy.CashSource.BANK)
+        data["bank"] = bank
+        info["bank"] = bank
+    ctx.emit(Event(kind=EventKind.TOWER_SOLD, tick=ctx.tick, player=p, side=p, data=data))
+    return _ok(ctx, sa, **info)
 
 
 def _do_targeting(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202

@@ -367,10 +367,53 @@ def replay_one(args: tuple[str, str, list[dict[str, Any]]]) -> dict[str, Any]:
                                                     if b["type"] == "WithdrawBank" and int(b["p"]) == p
                                                     and b.get("tower") == c["sold"]
                                                     and S - 600 <= int(b["tick"]) - off <= S],
+                           # every record WithdrawBank of the sold farm before the sale against the sim's withdrawals
+                           # of it (a missing one leaves the sim's balance above the real one)
+                           "rec_withdrawals": sum(1 for b in rec["actions"]
+                                                  if b["type"] == "WithdrawBank" and int(b["p"]) == p
+                                                  and b.get("tower") == c["sold"] and int(b["tick"]) - off <= S),
+                           "sim_withdrawals": [round(w[3]) for w in withdrawn if w[1] == p and w[2] == sid
+                                               and w[0] <= S],
+                           "sim_rejects_withdraw": sum(1 for r in recon.rejected if r["player"] == p
+                                                       and r["type"] == "WithdrawBank" and r["tick"] <= S),
+                           # the actor's other sales in the sample interval of the sale (their credits share its drift)
+                           "same_interval_sales": _interval_sales(rec, rows, p, S, off),
+                           # the sim's sales in that interval: (type, sell value, bank balance paid)
+                           "sim_interval_sales": [
+                               (e.data.get("type"), e.data.get("value"), e.data.get("bank"))
+                               for e in events if e.kind == EventKind.TOWER_SOLD and e.player == p
+                               and max((x["t"] for x in rows if x["t"] <= S), default=S - 60) < e.tick
+                               <= min((x["t"] for x in rows if x["t"] > S), default=S + 60)],
                            "rec_farms_next": ((rec.get("round_state") or {}).get(str(p)) or {}).get(str(rd + 1),
                                                                                                  {}).get("farms"),
                            "sim_end": recon.end_tick, "sim_result": recon.result})
     return {"match_id": mid, "cycles": out_cycles, "wall_s": round(recon.wall_s, 1)}
+
+
+def _interval_sales(rec: dict[str, Any], rows: list[dict[str, Any]], p: int, S: int, off: int) -> list[str]:
+    """The actor's decisions (``type#tower``, a sale with the sold farm's tiers) between the last GT sample at or
+    before the sale tick ``S`` and the first one after it: everything whose cash shares the sale's drift."""
+    prev = max((x["t"] for x in rows if x["t"] <= S), default=S - 60)
+    nxt = min((x["t"] for x in rows if x["t"] > S), default=S + 60)
+    tiers: dict[int, list[int]] = {}
+    out = []
+    for b in rec["actions"]:
+        if int(b["p"]) != p:
+            continue
+        k = b.get("tower")
+        if b["type"] == "UpgradeTower" and k is not None and b.get("tiers"):
+            tiers[int(k)] = list(b["tiers"])
+        if prev < int(b["tick"]) - off <= nxt:
+            tag = f"{b['type']}#{k}" if k is not None else str(b["type"])
+            if b["type"] == "SellTower" and k is not None:
+                tt = tiers.get(int(k), [0, 0])
+                tag += f"({b.get('tower_type')} {tt[0]}/{tt[1]})"
+            elif b["type"] == "UpgradeTower" and b.get("tiers"):
+                tag += f"({b.get('tower_type') or ''} -> {b['tiers'][0]}/{b['tiers'][1]})"
+            elif b["type"] == "SendBloons":
+                tag += f"({b.get('bloonset') or b.get('set') or ''})"
+            out.append(tag)
+    return out
 
 
 def _load_rec(ds: Path, mid: str) -> dict[str, Any]:
@@ -455,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--radius", type=float, default=30.0)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--scan-only", action="store_true")
+    ap.add_argument("--only", default="", help="comma-separated match ids: replay only these records")
     a = ap.parse_args(argv)
     from bloonsim.trace import dataset as DS
     from bloonsim.trace import propos as P
@@ -474,6 +518,8 @@ def main(argv: list[str] | None = None) -> int:
     for c in cycles:
         by_rec[c["match_id"]].append(c)
     mids = sorted(by_rec)
+    if a.only:
+        mids = [m for m in mids if m in set(a.only.split(","))]
     if len(mids) > a.candidates:
         step = len(mids) / a.candidates
         mids = [mids[int(i * step)] for i in range(a.candidates)]
@@ -540,7 +586,8 @@ def main(argv: list[str] | None = None) -> int:
               f"{_mean([x[0] for x in allsum])}, median {q([x[0] for x in allsum], .5)}; rebuilt farm sim $ mean "
               f"{_mean([x[1] for x in allsum])}")
     # the sale credit over every replayed cycle: the drift of the first GT sample after the sale (sim - record) against
-    # the sim's bank balance of the sold farm at the sale (the sim pays no balance on a sale)
+    # the sim's bank balance of the sold farm at the sale (the sim pays it on the sale since 2026-11-12, so a bank's
+    # drift is now 0 when the sim's balance is the real one; the drift before that rule was drift - balance)
     print("\nsale credit, every replayed cycle: [match p tiers sold, sim bank balance at the sale, drift of the first "
           "sample after the sale, record WithdrawBank of the sold farm in the 10 s before (ticks before the sale)]")
     bank_rows, plain_rows = [], []
@@ -548,7 +595,10 @@ def main(argv: list[str] | None = None) -> int:
         bal = c["sold_balance"]
         d = c["sale_drift"]
         print(f"  {c['match_id']} p{c['p']} {c['tiers_sold'][0]}/{c['tiers_sold'][1]}: balance {bal}, sale drift {d}, "
-              f"withdraw {c['withdraw_before_sale']}")
+              f"withdraw {c['withdraw_before_sale']}; record withdrawals of the farm before the sale "
+              f"{c['rec_withdrawals']}, sim {c['sim_withdrawals']} (WithdrawBank refused {c['sim_rejects_withdraw']}); "
+              f"actor's decisions in the sale's sample interval {c['same_interval_sales']}; the sim's sales there "
+              f"(type, value, bank) {c['sim_interval_sales']}")
         if d is None:
             continue
         (bank_rows if c["tiers_sold"][1] >= 3 else plain_rows).append((bal or 0.0, d, bool(c["withdraw_before_sale"])))

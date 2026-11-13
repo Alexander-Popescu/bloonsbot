@@ -112,6 +112,9 @@ bloons.md. Wiki (multiplatform): Attrition (COBRA) steals 2 lives / 15 s in Assa
 `CGameRules::CalculateTowerSellPrice` @0x10029d020: `price = value × SellPriceModifier(0.8)`; then a round term
 `× RoundSellPriceModifier` (0 here) linear or compounded (CompoundRoundSellPrice false); truncated to int. → **sell = trunc(0.8 ×
 value)** with no time decay. What "value" includes (sum of upgrades, village discounts) — not traced (UNKNOWN; likely total spent).
+**A sale of a farm holding a bank (Monkey Bank tiers) pays the sell value plus the bank's current balance** (measured on
+the pro replays 2026-11-12, `docs/simulator/engine_semantics.md` §6.4 "A bank's sale pays its balance": isolated sales in
+DUDLYPA, DUEMLLS, DUEKVDD, DUEKGRH match to the dollar); a withdrawal before the sale is not needed.
 Tower buy price: PriceModifier 1.0, RoundPriceModifier 0 → base price (powers/villages aside).
 
 ## 6. Rounds and timing
