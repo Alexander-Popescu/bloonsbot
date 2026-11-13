@@ -1,13 +1,22 @@
 """League versions (``docs/league/DESIGN.md`` §5): one file ``versions/<id>.json`` per submitted bot.
 
-A version is ``{id, name, worktree, commit, bot, params, params_sha256, parent, baseline, status, stage, verdict}``
-with ``id = <name>-<commit[:7]>-<params_sha256[:8]>``. ``worktree`` is the main checkout or a folder under its
-``wt/``; ``commit`` is its ``HEAD`` at submit time; ``bot`` is ``"tables"`` or ``"search"``; ``params`` is
+A version is ``{id, name, worktree, source_worktree, commit, bot, params, params_sha256, parent, baseline, status,
+stage, verdict}`` with ``id = <name>-<commit[:7]>-<params_sha256[:8]>``. ``source_worktree`` is the folder it was
+submitted from (the main checkout or a folder under its ``wt/``, clean); ``commit`` is its ``HEAD`` at submit time.
+
+**Pinned worktrees.** ``worktree`` is the version's own detached worktree of ``commit``,
+``<main checkout>/wt/v-<id>`` (:func:`pinned_path`), made by :func:`pin` (``git -C <main> worktree add --detach
+<path> <commit>``, then ``tools/build_core.py`` there); games always run from it, so a new commit in the source
+worktree never makes a version stale. :func:`ensure_pinned` rebuilds a pinned worktree that went missing (or lost its
+engine) the same way. A version file whose ``worktree`` is not its pinned path predates pinning: :func:`worktree_ok`
+names it, and the runner marks a queued one ``stale`` and drops it.
+
+``bot`` is ``"tables"`` or ``"search"``; ``params`` is
 ``{"core": {RuleCoreV2 field: value}, "runner_kw": {...}}`` (``{}`` = the code's defaults; the game builds the core
 from it and an unknown field raises there, which is a crash row). ``parent`` is the champion at submit time.
 
 ``status``: ``queued`` (waiting or playing), ``champion``, ``retired`` (a former champion), ``dropped`` (failed a
-stage), ``stale`` (its worktree moved or got uncommitted changes), ``broken`` (crashed in its first three games),
+stage), ``stale`` (not pinned, or its pinned worktree moved or got uncommitted changes), ``broken`` (crashed in its first three games),
 ``not_chosen`` (a baseline that did not become champion 0). ``stage``: the stage it is in or left at (``baseline``,
 ``position``, ``fast``, ``full``, ``scorecard``); ``verdict``: per stage the verdict dict (``verdict.py``).
 
@@ -104,7 +113,9 @@ def current_champion_id() -> str | None:
 
 def make_version(name: str, worktree: str | Path, bot: str = "tables",
                  params_path: str | Path | None = None) -> dict[str, Any]:
-    """A new version of ``worktree`` at its ``HEAD`` (not saved; ``queue.submit`` saves and queues it)."""
+    """A new version of ``worktree`` at its ``HEAD`` (not saved, not pinned: :func:`pin` makes its worktree and
+    ``queue.submit`` saves and queues it). ``worktree`` / ``source_worktree`` are the submitted folder until
+    :func:`pin` points ``worktree`` at the pinned path."""
     if not NAME_RE.fullmatch(str(name)):
         raise ValueError(f"version name {name!r}: letters, digits, '_', '.', '-' only")
     if bot not in BOTS:
@@ -115,9 +126,68 @@ def make_version(name: str, worktree: str | Path, bot: str = "tables",
         raise ValueError(f"{wt}: git rev-parse HEAD failed")
     params = load_params(params_path)
     psha = params_sha256(params)
-    return {"id": version_id(str(name), commit, psha), "name": str(name), "worktree": str(wt), "commit": commit,
-            "bot": bot, "params": params, "params_sha256": psha, "parent": current_champion_id(),
-            "baseline": False, "status": "queued", "stage": None, "verdict": {}}
+    return {"id": version_id(str(name), commit, psha), "name": str(name), "worktree": str(wt),
+            "source_worktree": str(wt), "commit": commit, "bot": bot, "params": params, "params_sha256": psha,
+            "parent": current_champion_id(), "baseline": False, "status": "queued", "stage": None, "verdict": {}}
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# pinned worktrees
+# ------------------------------------------------------------------------------------------------------------------
+def pinned_path(vid: str) -> Path:
+    """``<main checkout>/wt/v-<vid>``."""
+    return paths.main_checkout().resolve() / "wt" / f"{paths.PINNED_PREFIX}{vid}"
+
+
+def is_pinned(v: Mapping[str, Any]) -> bool:
+    """The version's ``worktree`` is its pinned path."""
+    wt = str(v.get("worktree") or "")
+    if not wt or not v.get("id"):
+        return False
+    try:
+        return Path(wt).expanduser().resolve() == pinned_path(str(v["id"]))
+    except OSError:
+        return False
+
+
+def pin(v: dict[str, Any], build: bool = True) -> tuple[bool, str]:
+    """Make (or reuse) the version's pinned worktree at ``commit`` and build its engine (``build``); on success
+    ``v["worktree"]`` is the pinned path. Returns (ok, what was done or why not)."""
+    commit = str(v.get("commit") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return False, f"no commit to pin ({commit!r})"
+    p = pinned_path(str(v["id"]))
+    main = paths.main_checkout().resolve()
+    did = []
+    if not p.is_dir():
+        rc, out = _git(main, "worktree", "add", "--detach", str(p), commit)
+        if rc != 0 and "missing but" in out:
+            # a pinned folder deleted by hand stays registered: re-add over the stale registration
+            rc, out = _git(main, "worktree", "add", "--force", "--detach", str(p), commit)
+        if rc != 0:
+            return False, f"git worktree add {p} {commit[:7]} failed: {out[-400:]}"
+        did.append(f"created {p} at {commit[:7]}")
+    head = git_head(p)
+    if head != commit:
+        return False, f"{p} is at {str(head)[:7]}, not {commit[:7]}"
+    if build and not engine_built(p):
+        ok, tail = build_engine(p)
+        if not ok:
+            return False, f"the engine build failed in {p}:\n{tail}"
+        did.append("built the engine")
+    v["worktree"] = str(p)
+    return True, "; ".join(did) or f"{p} already at {commit[:7]}"
+
+
+def ensure_pinned(v: dict[str, Any]) -> tuple[bool, str]:
+    """A pinned version whose worktree is missing or has no engine: rebuild it (:func:`pin`). An unpinned version is
+    left alone (False). Returns (usable, note)."""
+    if not is_pinned(v):
+        return False, f"not pinned (worktree {v.get('worktree')} is not {pinned_path(str(v.get('id')))})"
+    p = Path(str(v["worktree"]))
+    if p.is_dir() and engine_built(p):
+        return True, "present"
+    return pin(v)
 
 
 def version_file(vid: str) -> Path:
@@ -155,9 +225,12 @@ def save_version(v: Mapping[str, Any]) -> Path:
 
 
 def worktree_ok(v: Mapping[str, Any]) -> str | None:
-    """None when the version's worktree is still at ``commit`` with no uncommitted changes to tracked files, else
-    the reason."""
+    """None when the version's worktree is its pinned path, still at ``commit`` with no uncommitted changes to
+    tracked files, else the reason."""
     wt = Path(str(v.get("worktree") or ""))
+    if not is_pinned(v):
+        return (f"not pinned: worktree {wt} is not its pinned worktree {pinned_path(str(v.get('id')))} (submitted "
+                "before versions were pinned)")
     if not wt.is_dir():
         return f"worktree {wt} is missing"
     head = git_head(wt)
@@ -210,6 +283,7 @@ def all_versions() -> list[dict[str, Any]]:
     return out
 
 
-__all__ = ["BOTS", "all_versions", "build_engine", "current_champion_id", "engine_built", "exists", "git_changes",
-           "git_head", "load_params", "load_version", "make_version", "params_sha256", "save_version",
-           "venv_run_cmd", "version_file", "version_id", "worktree_ok", "write_json"]
+__all__ = ["BOTS", "all_versions", "build_engine", "current_champion_id", "engine_built", "ensure_pinned", "exists",
+           "git_changes", "git_head", "is_pinned", "load_params", "load_version", "make_version", "params_sha256",
+           "pin", "pinned_path", "save_version", "venv_run_cmd", "version_file", "version_id", "worktree_ok",
+           "write_json"]

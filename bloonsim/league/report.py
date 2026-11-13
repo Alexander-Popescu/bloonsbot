@@ -10,11 +10,20 @@ line saying what is missing, never an error):
 * ``champion.json``, ``history.jsonl`` (one promotion per line, champion 0 first), ``versions/<id>.json``,
   ``queue/*.json`` (§5);
 * ``throughput.json`` (§4; the newest entry is shown);
-* ``pool/pool.json`` (pool size; a seat's room, which the row does not carry).
+* ``pool/pool.json`` (pool size; a seat's room, which the row does not carry; ``death_round_q``; seats'
+  ``win_bands``, re-applied from the current ``validity.json``);
+* ``games/<version id>/<tier>.confirm.jsonl`` (and any ``--rows`` file named ``*.confirm.jsonl``): the confirm games;
+* ``reference.json`` (the survival score's income medians) and ``validity.json`` (``docs/league/DESIGN_OPPONENT.md``
+  §3).
 
-M0 sections: header, 1 strength after each promotion, 2 results by map / bot side / room / ruleset / opponent kind,
-5 forecast honesty, 6 action health, 10 crashes, 11 queue and verdict log. Sections 3, 4, 7, 8, 9 are headings with
-"not built yet (M1)". The fast and full tiers are always reported separately.
+Scores come from ``scoring.py`` only: a reacting row's ``final_score`` (with its confirm row), a survival row's
+``survival_score``; an older ``league-game/1`` row is a ``pro_recorded`` game with its raw score (listed as
+``legacy``).
+
+M0 sections: header, 1 strength after each promotion (win / loss games: reacting and legacy rows), 2 results split
+by opponent kind, then by map / bot side / room / ruleset, 5 forecast honesty, 6 action health, 10 crashes, 11 queue
+and verdict log, 12 opponent validity, 13 kills (``DESIGN_OPPONENT.md`` §4 "§9 report"). Sections 3, 4, 7, 8, 9 are
+headings with "not built yet (M1)". The fast and full tiers are always reported separately.
 
 Choices where §9 is silent:
 
@@ -36,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from bloonsim.league import paths
+from bloonsim.league import scoring as SC
 from bloonsim.league import stats as S
 from bloonsim.league.row import FC_FIELDS, read_rows
 
@@ -47,6 +57,14 @@ BINS = ((0.0, 0.02, "0-2 %"), (0.02, 0.10, "2-10 %"), (0.10, 0.30, "10-30 %"), (
 THROUGHPUT = "throughput.json"
 #: at most this many crash rows are listed one by one
 MAX_CRASH_LINES = 40
+#: a confirm games file
+CONFIRM_SUFFIX = ".confirm.jsonl"
+#: the row groups of section 2, in order (``legacy``: a ``league-game/1`` row, scored by its raw score)
+KIND_ORDER = (SC.REACTING, SC.RECORDED, "legacy", SC.STRONGEST)
+KIND_TITLE = {SC.REACTING: "reacting pro seat (win / loss, final score)",
+              SC.RECORDED: "recorded pro seat (survival and economy, survival score)",
+              "legacy": "league-game/1 rows (recorded seat, open loop, raw score)",
+              SC.STRONGEST: "strongest reaction"}
 
 _FC = {f: i for i, f in enumerate(FC_FIELDS)}
 
@@ -107,14 +125,16 @@ class Inputs:
                 files.append(fp)
             else:
                 self.missing.append(f"extra row file not found ({fp})")
+        self.confirm: dict[Key, list[dict[str, Any]]] = defaultdict(list)
         for f in files:
             rows = read_rows(f)
             if rows:
                 self.row_files.append(f)
+            conf = f.name.endswith(CONFIRM_SUFFIX)
             for r in rows:
                 vid = str(r.get("version") or (f.parent.name if f.parent.parent.name == paths.GAMES else "?"))
-                tier = str(r.get("tier") or f.stem)
-                self.rows[(vid, tier)].append(r)
+                tier = str(r.get("tier") or f.name.split(".", 1)[0])
+                (self.confirm if conf else self.rows)[(vid, tier)].append(r)
         self.champion = _json_file(self.dir / paths.CHAMPION)
         if not isinstance(self.champion, dict):
             self.champion = None
@@ -135,11 +155,49 @@ class Inputs:
         self.pool = _json_file(self.dir / paths.POOL / "pool.json")
         if not isinstance(self.pool, dict):
             self.pool = None
+        self.validity_file = self.dir / paths.VALIDITY
+        self.validity = SC.load_validity(self.validity_file)
+        if self.pool is not None:
+            from bloonsim.league.pool import apply_validity
+
+            apply_validity(self.pool, self.validity)
         self.seat_room: dict[str, str] = {}
+        self.seats: dict[str, dict[str, Any]] = {}
         for s in (self.pool or {}).get("seats") or []:
             if isinstance(s, dict) and s.get("seat"):
                 self.seat_room[str(s["seat"])] = str(s.get("room") or "(none)")
+                self.seats[str(s["seat"])] = s
+        self.reference = _json_file(self.dir / paths.REFERENCE)
+        if not isinstance(self.reference, dict):
+            self.reference = None
         self.throughput = _newest_entry(self.dir / THROUGHPUT)
+
+    # ---- scores (scoring.py only) ----
+    def confirm_of(self, vid: str, tier: str, row: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        for c in self.confirm.get((vid, tier), []):
+            if str(c.get("fid")) == str(row.get("fid")):
+                return c
+        return None
+
+    def kind(self, row: Mapping[str, Any]) -> str:
+        """The row's group: ``legacy`` for a ``league-game/1`` row, else its ``opp_kind``."""
+        return "legacy" if SC.is_legacy(row) else SC.row_kind(row)
+
+    def final(self, vid: str, tier: str, row: Mapping[str, Any]) -> dict[str, Any]:
+        return SC.final_score(row, self.confirm_of(vid, tier, row), self.seats.get(SC.seat_of(row.get("fid"))))
+
+    def survival(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        return SC.survival_score(row, self.reference)
+
+    def score(self, vid: str, tier: str, row: Mapping[str, Any]) -> float:
+        """A row's score: the survival score of a recorded-seat game, else the final score (legacy: raw)."""
+        if self.kind(row) == SC.RECORDED:
+            return float(self.survival(row)["score"])
+        return float(self.final(vid, tier, row)["score"])
+
+    def win_rows(self, vid: str, tier: str) -> list[dict[str, Any]]:
+        """The win / loss games of a version and tier: reacting and legacy rows."""
+        return [r for r in self.rows.get((vid, tier), []) if self.kind(r) in (SC.REACTING, "legacy")]
 
     # ---- derived ----
     def tiers_of(self, vid: str) -> list[str]:
@@ -210,12 +268,8 @@ def _per(x: float, n: int) -> str:
     return "-" if not n else f"{x / n:.2f}"
 
 
-def _scores(rows: Sequence[Mapping[str, Any]]) -> S.WDL:
-    return S.WDL.of([float(r.get("score") or 0.0) for r in rows])
-
-
-def _strength_cells(rows: Sequence[Mapping[str, Any]]) -> list[str]:
-    x = _scores(rows)
+def _strength_cells(scores: Sequence[float]) -> list[str]:
+    x = S.WDL.of(list(scores))
     r = S.rate(x)
     if not x.n:
         return ["0", "-", "-", "-"]
@@ -251,8 +305,11 @@ def _header(inp: Inputs) -> list[str]:
     if inp.pool:
         seats = inp.pool.get("seats") or []
         fixtures = inp.pool.get("fixtures")
+        fk = inp.pool.get("fixtures_by_kind") or {}
+        kinds = (f" ({fk.get(SC.REACTING, 0)} reacting, {fk.get(SC.RECORDED, 0)} survival)" if fk
+                 else " (pool built before the two fixture kinds: rebuild with tools/league.py pool)")
         out.append(f"- Pool: {len(inp.pool.get('records') or [])} pro records, {len(seats)} seats, "
-                   f"{fixtures if fixtures is not None else '?'} fixtures")
+                   f"{fixtures if fixtures is not None else '?'} fixtures{kinds}")
     else:
         out.append("- Pool: no pool/pool.json")
     tp = inp.throughput
@@ -274,12 +331,17 @@ def _header(inp: Inputs) -> list[str]:
 
 def _s1_strength(inp: Inputs) -> list[str]:
     out = ["## 1. Strength after each promotion", "",
-           "Each champion's games against the pro seats: games, wins-draws-losses, score (a draw counts half) with its "
-           "95 % range, and its Elo against champion 0 from the fixtures both played in the same tier (a pair is won "
-           "by the one that scored more on that fixture; `*` = all pairs went one way, the open end is shown as inf).",
-           ""]
+           "Each champion's win / loss games against the pro seats (reacting seats by their final score, kills "
+           "confirmed; league-game/1 rows by their raw score; survival games are in section 2): games, "
+           "wins-draws-losses, score (a draw counts half) with its 95 % range, and its Elo against champion 0 from the "
+           "fixtures both played in the same tier (a pair is won by the one that scored more on that fixture; `*` = "
+           "all pairs went one way, the open end is shown as inf).", ""]
     champs = inp.champions()
     head = ["#", "version", "promoted", "tier", "games", "W-D-L", "score", "95 % range", "Elo vs champion 0 (pairs)"]
+
+    def scores(vid: str, t: str) -> list[float]:
+        return [inp.score(vid, t, r) for r in inp.win_rows(vid, t)]
+
     if champs:
         c0 = str(champs[0]["id"])
         lines = []
@@ -290,15 +352,15 @@ def _s1_strength(inp: Inputs) -> list[str]:
                 lines.append([k, f"`{vid}`", c.get("promoted_at") or "-", "-", "0", "-", "-", "-", "-"])
                 continue
             for t in tiers:
-                rows = inp.rows[(vid, t)]
                 if k == 0:
                     elo = "0 (reference)"
                 else:
-                    a, b = _first_by_fid(inp.rows.get((c0, t), [])), _first_by_fid(rows)
+                    a, b = _first_by_fid(inp.win_rows(c0, t)), _first_by_fid(inp.win_rows(vid, t))
                     common = sorted(set(a) & set(b))
-                    x = S.pair_wdl([a[f] for f in common], [b[f] for f in common])
+                    x = S.pair_wdl([inp.score(c0, t, a[f]) for f in common],
+                                   [inp.score(vid, t, b[f]) for f in common])
                     elo = f"{S.fmt_elo(S.elo(x))} ({x.n})" if x.n else "no common fixtures"
-                lines.append([k, f"`{vid}`", c.get("promoted_at") or "-", t, *_strength_cells(rows), elo])
+                lines.append([k, f"`{vid}`", c.get("promoted_at") or "-", t, *_strength_cells(scores(vid, t)), elo])
         return out + _table(head, lines) + [""]
     vids = inp.version_ids()
     if not vids:
@@ -309,7 +371,7 @@ def _s1_strength(inp: Inputs) -> list[str]:
     lines = []
     for vid in vids:
         for t in inp.tiers_of(vid):
-            lines.append(["-", f"`{vid}`", "-", t, *_strength_cells(inp.rows[(vid, t)]), "-"])
+            lines.append(["-", f"`{vid}`", "-", t, *_strength_cells(scores(vid, t)), "-"])
     return out + _table(head, lines) + [""]
 
 
@@ -318,14 +380,27 @@ def _groups(inp: Inputs) -> list[tuple[str, str, Callable[[Mapping[str, Any]], s
             ("bot side", "Bot's map side", lambda r: str(r.get("bot_side") or "(unknown)")),
             ("room", "Room of the pro's recorded match (from the pool)",
              lambda r: inp.seat_room.get(str(r.get("seat")), "(not in pool)")),
-            ("ruleset", "Ruleset", lambda r: str(r.get("ruleset") or "(unknown)")),
-            ("opponent kind", "Opponent kind", lambda r: str(r.get("opp_kind") or "(unknown)"))]
+            ("ruleset", "Ruleset", lambda r: str(r.get("ruleset") or "(unknown)"))]
+
+
+def _survival_cells(inp: Inputs, rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    ss = [inp.survival(r) for r in rows]
+    if not ss:
+        return ["0", "-", "-", "-", "-"]
+    econ = [float(s["econ_share"]) for s in ss if s["econ_share"] is not None]
+    return [str(len(ss)), f"{sum(1 for s in ss if s['alive'])} ({_pct(sum(1 for s in ss if s['alive']) / len(ss))})",
+            f"{sum(s['lives_lost'] for s in ss) / len(ss):.1f}", _pct(sum(econ) / len(econ)) if econ else "-",
+            f"{sum(float(s['score']) for s in ss) / len(ss):.3f}"]
 
 
 def _s2_results(inp: Inputs) -> list[str]:
-    out = ["## 2. Results by map, side, room, ruleset and opponent kind", "",
-           "The reported version's games split by one property at a time: games, wins-draws-losses, score (a draw "
-           "counts half) with its 95 % range, and how many of those games crashed. Most games first.", ""]
+    out = ["## 2. Results by opponent kind, then by map, side, room and ruleset", "",
+           "The reported version's games split first by the opponent kind (`opp_kind`; `legacy` = a league-game/1 "
+           "row, an open-loop recorded seat scored by its raw score), then by one property at a time. Win / loss "
+           "kinds: games, wins-draws-losses on the final score (a kill counts 1 only when trusted and confirmed, else "
+           "a half), score with its 95 % range, crashes. Recorded seats (survival): games, games survived, mean lives "
+           "lost, mean share of rounds from round 3 at or above the winners' median income, mean survival score, "
+           "crashes. Most games first.", ""]
     vids, note = inp.reported()
     if not vids:
         return out + ["No game rows.", ""]
@@ -334,18 +409,36 @@ def _s2_results(inp: Inputs) -> list[str]:
     for vid in vids:
         for t in inp.tiers_of(vid):
             rows = inp.rows[(vid, t)]
+            by_kind: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            for r in rows:
+                by_kind[inp.kind(r)].append(r)
             out.append(f"### `{vid}`, {t} tier, {len(rows)} game(s)")
             out.append("")
-            for _key, title, fn in groups:
-                by: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-                for r in rows:
-                    by[fn(r)].append(r)
-                lines = [[g, *_strength_cells(rs), sum(1 for r in rs if r.get("crash"))]
-                         for g, rs in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
-                out.append(f"By {title.lower()}:")
+            out.append("By opponent kind: " + ", ".join(
+                f"{k} {len(by_kind[k])}" for k in sorted(by_kind, key=lambda k: (
+                    KIND_ORDER.index(k) if k in KIND_ORDER else len(KIND_ORDER), k))) + ".")
+            out.append("")
+            for k in [*[k for k in KIND_ORDER if k in by_kind], *sorted(set(by_kind) - set(KIND_ORDER))]:
+                krows = by_kind[k]
+                out.append(f"#### `{k}`: {KIND_TITLE.get(k, k)}, {len(krows)} game(s)")
                 out.append("")
-                out += _table([title, "games", "W-D-L", "score", "95 % range", "crashes"], lines)
-                out.append("")
+                for _key, title, fn in groups:
+                    by: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+                    for r in krows:
+                        by[fn(r)].append(r)
+                    ordered = sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+                    out.append(f"By {title.lower()}:")
+                    out.append("")
+                    if k == SC.RECORDED:
+                        lines = [[g, *_survival_cells(inp, rs), sum(1 for r in rs if r.get("crash"))]
+                                 for g, rs in ordered]
+                        out += _table([title, "games", "survived", "lives lost", "income at winners' median",
+                                       "survival score", "crashes"], lines)
+                    else:
+                        lines = [[g, *_strength_cells([inp.score(vid, t, r) for r in rs]),
+                                  sum(1 for r in rs if r.get("crash"))] for g, rs in ordered]
+                        out += _table([title, "games", "W-D-L", "score", "95 % range", "crashes"], lines)
+                    out.append("")
     return out
 
 
@@ -519,6 +612,138 @@ def _s11_queue(inp: Inputs) -> list[str]:
     return out + [""]
 
 
+#: the §3 measures of a band, in the order shown (others found in the file follow, sorted)
+VALIDITY_COLS = ("n", "seat_bands", "survive_agreement", "death_agreement", "lives_error", "spend_ratio",
+                 "base_survive_agreement", "base_death_agreement", "not_worse_than_base", "trusted")
+
+
+def _fmt(x: Any) -> str:
+    if isinstance(x, bool):
+        return "yes" if x else "no"
+    if isinstance(x, float):
+        return f"{x:.3f}" if abs(x) < 100 else f"{x:.0f}"
+    if isinstance(x, (list, tuple)):
+        return ", ".join(str(i) for i in x) or "-"
+    return "-" if x is None else _short(x, 60)
+
+
+def _band_rank(b: str) -> tuple[int, str]:
+    head = b.split("-")[0].rstrip("+")
+    return (int(head), b) if head.isdigit() else (1 << 20, b)
+
+
+def _s12_validity(inp: Inputs) -> list[str]:
+    out = ["## 12. Opponent validity", "",
+           "The reacting seat checked on real data (`tools/league.py validity`, pro against pro, "
+           "`docs/league/DESIGN_OPPONENT.md` §3): per round band the agreement with what the real player did, whether "
+           "the band is trusted, and how many seats are trusted in it. Wins count only when bands 1-5, 6-10 and 11-15 "
+           "are trusted; a kill counts only in a band where its seat is trusted.", ""]
+    v = inp.validity
+    if v is None:
+        return out + [f"Missing: no validity.json ({inp.validity_file}); the validity run has not been made, so no "
+                      "band is trusted, wins are not trusted, and the verdict runs on survival games and positions "
+                      "only.", ""]
+    at = v.get("at") or v.get("date") or v.get("created") or v.get("written_at")
+    if at is None:
+        try:
+            at = _dt.datetime.fromtimestamp(inp.validity_file.stat().st_mtime, tz=_dt.timezone.utc).strftime(
+                "%Y-%m-%d %H:%M UTC (file date)")
+        except OSError:
+            at = "-"
+    tb = SC.trusted_bands(v)
+    out.append(f"Run: {at}. Wins trusted: {'yes' if SC.wins_trusted(v) else 'no'}; trusted bands: "
+               f"{', '.join(sorted(tb, key=_band_rank)) or 'none'}.")
+    out.append("")
+    bands = SC.band_table(v)
+    seats_in: Counter = Counter(b for s in inp.seats.values() for b in (s.get("win_bands") or []))
+    if not bands:
+        out += ["Missing: validity.json has no per-band table (`bands`).", ""]
+    else:
+        keys = [k for k in VALIDITY_COLS if any(k in row for row in bands.values())]
+        keys += sorted({k for row in bands.values() for k, x in row.items()
+                        if k not in keys and k != "band" and not isinstance(x, (dict, list))})
+        lines = [[b, *[_fmt(bands[b].get(k)) for k in keys], seats_in.get(b, 0)]
+                 for b in sorted(bands, key=_band_rank)]
+        out += _table(["band", *keys, "seats trusted"], lines)
+        out.append("")
+        fails = [(b, bands[b].get("fix") or bands[b].get("names") or bands[b].get("failing"))
+                 for b in sorted(bands, key=_band_rank) if not bands[b].get("trusted")]
+        fails = [(b, f) for b, f in fails if f]
+        if fails:
+            out += ["What the failing bands name to fix:", ""] + [f"- {b}: {_short(f, 200)}" for b, f in fails] + [""]
+    if not inp.pool:
+        out += ["Missing: no pool/pool.json, so the trusted seats per band cannot be counted.", ""]
+    else:
+        n = len(inp.seats)
+        no_band = sum(1 for s in inp.seats.values() if not s.get("win_bands"))
+        out += [f"Seats with no trusted band (survival games only): {no_band} of {n}.", ""]
+    return out
+
+
+def _s13_kills(inp: Inputs) -> list[str]:
+    out = ["## 13. Kills", "",
+           "Games against a reacting seat that ended in his death, by round: confirmed (the bot also beat the strongest "
+           "reaction, score 1), unconfirmed (trusted band, confirm game not won or not played: a half) and untrusted "
+           "(a band where the seat is not trusted: a half), beside the round the pool's losers really died "
+           "(`death_round_q`: p10 / p50 of the final round of the seats that lost by lives). A median confirmed-kill "
+           "round below that p10 is flagged `OPPONENT SUSPECT` (`docs/league/DESIGN_OPPONENT.md` §2.5).", ""]
+    dq = (inp.pool or {}).get("death_round_q") if inp.pool else None
+    if not inp.pool:
+        out += ["Missing: no pool/pool.json, so there is no `death_round_q` to compare with.", ""]
+    elif not dq:
+        out += ["Missing: pool.json has no `death_round_q` (built before it existed: rebuild with "
+                "`tools/league.py pool`).", ""]
+    else:
+        out += [f"Recorded death rounds of the pool's losers: p10 {dq.get('p10')}, p50 {dq.get('p50')} "
+                f"({dq.get('n')} seats).", ""]
+    vids, note = inp.reported()
+    if not vids:
+        return out + ["Missing: no game rows.", ""]
+    out += [note, ""]
+    for vid in vids:
+        for t in inp.tiers_of(vid):
+            react = [r for r in inp.rows[(vid, t)] if inp.kind(r) == SC.REACTING]
+            out.append(f"### `{vid}`, {t} tier")
+            out.append("")
+            if not react:
+                out += ["Missing: no `pro_reacting` rows (games before the reacting seat are league-game/1 rows).", ""]
+                continue
+            by_round: dict[Any, Counter] = defaultdict(Counter)
+            confirmed_rounds: list[int] = []
+            for r in react:
+                fs = inp.final(vid, t, r)
+                k = fs.get("kill")
+                if not k:
+                    continue
+                kind = {"kill": "confirmed", "kill_unconfirmed": "unconfirmed",
+                        "kill_untrusted": "untrusted"}.get(fs["kind"], fs["kind"])
+                by_round[(int(k.get("round") or 0), k.get("band"))][kind] += 1
+                if kind == "confirmed":
+                    confirmed_rounds.append(int(k.get("round") or 0))
+            total = sum(sum(c.values()) for c in by_round.values())
+            out.append(f"{total} kill(s) in {len(react)} reacting game(s); "
+                       f"{len(inp.confirm.get((vid, t), []))} confirm game(s) on file.")
+            out.append("")
+            if by_round:
+                lines = [[rnd, band, c.get("confirmed", 0), c.get("unconfirmed", 0), c.get("untrusted", 0)]
+                         for (rnd, band), c in sorted(by_round.items())]
+                out += _table(["round", "band", "confirmed", "unconfirmed", "untrusted"], lines)
+                out.append("")
+            if not confirmed_rounds:
+                out += ["No confirmed kill: the suspect check needs one.", ""]
+                continue
+            med = S.quantiles(confirmed_rounds, (0.5,))[0]  # type: ignore[index]
+            p10 = (dq or {}).get("p10")
+            if p10 is None:
+                out += [f"Median confirmed-kill round {med}; no `death_round_q` to compare with.", ""]
+            elif med < float(p10):
+                out += [f"**OPPONENT SUSPECT**: median confirmed-kill round {med} is below the recorded p10 {p10} of "
+                        "the pool's losers.", ""]
+            else:
+                out += [f"Median confirmed-kill round {med}, not below the recorded p10 {p10}.", ""]
+    return out
+
+
 # ------------------------------------------------------------------------------------------------------------------
 def build_report(extra: Sequence[str | Path] = ()) -> str:
     """The report's text (module docstring)."""
@@ -526,7 +751,8 @@ def build_report(extra: Sequence[str | Path] = ()) -> str:
     parts = [_header(inp), _s1_strength(inp), _s2_results(inp), _m1(3, "How it loses"),
              _m1(4, "Seat takeover by round band"), _s5_forecast(inp), _s6_health(inp),
              _m1(7, "Simulation against live"), _m1(8, "Scorecard against the winners' range"),
-             _m1(9, "Clearly-worse positions"), _s10_crashes(inp), _s11_queue(inp)]
+             _m1(9, "Clearly-worse positions"), _s10_crashes(inp), _s11_queue(inp), _s12_validity(inp),
+             _s13_kills(inp)]
     return "\n".join(line for part in parts for line in part).rstrip() + "\n"
 
 
