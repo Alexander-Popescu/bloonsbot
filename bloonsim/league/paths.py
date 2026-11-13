@@ -69,6 +69,13 @@ POOL_EXCLUDE_TOWERS: tuple[str, ...] = ("DartlingGun", "MortarTower")
 #: (``pool.build_pool``). False: they are in, the pro seat plays his 4 towers (``pool.record_towers``) under
 #: ``MatchConfig.lottery_tower`` and the bot keeps its 3. Validity's games always play the 4 towers.
 POOL_EXCLUDE_LOTTERY = False
+#: [pool-rooms] the arena rooms whose records enter the pool (``pool.build_pool``): a record enters only when its room
+#: name (the record's ``room.name``, recorder v8 / the replay file's metadata) is exactly one of these strings (case
+#: and spelling as the data names them: ``"ZOMG"`` is the ZOMG Superdome room; ``"ZOMG_Club"``, ``"BFB"``,
+#: ``"BFB_Club"``, ``"Current_Tournament"`` are other rooms and do not match). A record without a room name is left
+#: out while the filter is on (its own skip reason). () = no room filter (every ``dataset_tables.PRO_ROOM_WORDS`` room
+#: the pro selection lets in). Owner 2026-11-13: only ZOMG-arena matches are the pro pool.
+POOL_ROOMS: tuple[str, ...] = ("ZOMG",)
 #: [records-dataset] the dataset the pro seats' records, inputs and withdrawal sidecars are loaded from: a folder name
 #: under ``<main checkout>/game_data/datasets/`` (an absolute path is taken as is). The pool (its ids, the screening
 #: facts: ``positions_v6``, fidelity) stays on the pool's own dataset; a record is played from this folder when it holds

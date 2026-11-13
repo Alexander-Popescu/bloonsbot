@@ -4,8 +4,10 @@
 
 **Records** (``docs/league/DESIGN.md`` §2). A record enters when all hold:
 
-1. it is a pro record (``trace.propos.select_records(load_matches(ds), "pro")``) and not a later recording of an
-   already recorded match (``dataset_tables.duplicates`` over the whole dataset);
+1. it is a pro record (``trace.propos.select_records(load_matches(ds), "pro")``), its room name is exactly one of
+   ``paths.POOL_ROOMS`` when that is not empty (a record without a room name is left out; checked first, so the
+   other skip reasons count records of those rooms only), and it is not a later recording of an already recorded
+   match (``dataset_tables.duplicates`` over the whole dataset);
 2. its sends are attributed (``dataset_tables.sends_attributed``: not Play With Fire), ``mode == "Arena"`` and the
    ruleset is ``Default`` or ``FreePowerups_BoostsOnly``;
 3. ``inputs/<id>.json`` loads with placement-ordinal tower refs (``dataset.load_inputs``);
@@ -80,6 +82,28 @@ def _room(rec: dict[str, Any]) -> str:
     return str((rec.get("room") or {}).get("name") or "(none)")
 
 
+def room_name(rec: dict[str, Any]) -> str:
+    """The record's room name as the data names it (``room.name``), "" when it has none."""
+    return str((rec.get("room") or {}).get("name") or "").strip()
+
+
+def room_skip(rec: dict[str, Any], rooms: Sequence[str] | None = None) -> str | None:
+    """[pool-rooms] None when ``rec`` passes the room filter (``rooms``, default ``paths.POOL_ROOMS``; empty = no
+    filter), else the skip reason: the name must equal one of ``rooms`` exactly."""
+    rooms = tuple(paths.POOL_ROOMS if rooms is None else rooms)
+    if not rooms:
+        return None
+    name = room_name(rec)
+    if not name:
+        return "room unknown (paths.POOL_ROOMS on)"
+    return None if name in rooms else f"room {name} (not in paths.POOL_ROOMS)"
+
+
+def room_counts(recs: Sequence[dict[str, Any]]) -> dict[str, int]:
+    """``{room name or "(none)": records}`` over ``recs``."""
+    return dict(sorted(Counter(room_name(r) or "(none)" for r in recs).items()))
+
+
 def _fidelity_of(index: dict[str, dict], mid: str) -> float | None:
     e = index.get(mid)
     if not e or not int(e.get("rows") or 0):
@@ -119,6 +143,11 @@ def screen_records(ds: Path, min_fidelity: float = MIN_SEAT_FIDELITY) -> tuple[l
     out: list[dict[str, Any]] = []
     for rec in sorted(pro, key=lambda r: r["match_id"]):
         mid = rec["match_id"]
+        # [pool-rooms] first, so every later skip reason counts records of the allowed rooms only
+        why = room_skip(rec)
+        if why is not None:
+            skipped[why] += 1
+            continue
         if mid in dups:
             skipped["duplicate"] += 1
             continue
@@ -150,7 +179,7 @@ def screen_records(ds: Path, min_fidelity: float = MIN_SEAT_FIDELITY) -> tuple[l
         out.append({"rec": rec, "fidelity": fid, "last_ticks": _last_input_ticks(acts),
                     "below": fid < min_fidelity})
     facts = {"path": str(ds), "manifest_sha256": _manifest_sha256(ds), "records": len(allrecs),
-             "pro_records": len(pro)}
+             "pro_records": len(pro), "rooms_all": room_counts(allrecs), "rooms_pro": room_counts(pro)}
     return out, skipped, facts
 
 
@@ -296,6 +325,8 @@ def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FI
     seats.sort(key=lambda s: s["seat"])
     pool = {
         "schema": SCHEMA, "min_seat_fidelity": min_fidelity,
+        # [pool-rooms] the room filter the pool was built with ([] = none)
+        "pool_rooms": list(paths.POOL_ROOMS),
         "dataset": {**facts, "native_towers": sorted(native) if native is not None else None},
         "records": sorted(records), "skipped": dict(sorted(skipped.items())),
         "seats_dropped_non_native": dropped_native, "fidelity_probes": probes,
@@ -435,7 +466,12 @@ def summary(pool: dict) -> str:
                  + (" (" + ", ".join(f"{b} {n}" for b, n in sorted(wb.items())) + ")" if wb else ""))
     else:
         vline = "validity: no validity.json: no win_bands, wins not trusted (survival games and positions only)"
+    pr = pool.get("pool_rooms")
     lines = [f"dataset {ds['path']}: {ds['records']} records, {ds['pro_records']} pro",
+             ("pool rooms (paths.POOL_ROOMS): " + (", ".join(pr) if pr else "no filter") if pr is not None
+              else "pool rooms: not in pool.json (built before [pool-rooms]): no filter"),
+             "  dataset records by room: " + ", ".join(f"{k} {v}" for k, v in (ds.get("rooms_all") or {}).items()),
+             "  pro records by room: " + ", ".join(f"{k} {v}" for k, v in (ds.get("rooms_pro") or {}).items()),
              records_dataset_line(pool),
              f"pool (fidelity >= {pool['min_seat_fidelity']:g}): {len(pool['records'])} records, {len(seats)} seats "
              f"({sum(1 for s in seats if s['won'])} winners, {sum(1 for s in seats if s['won'] is False)} losers, "
@@ -484,7 +520,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             old = json.loads(paths.path(paths.POOL, POOL_FILE).read_text(encoding="utf-8"))
             print(f"current pool.json: {len(old.get('records') or ())} records, {len(old.get('seats') or ())} seats, "
-                  f"{len(schedule(old))} fixtures")
+                  f"{len(schedule(old))} fixtures, rooms {old.get('pool_rooms', '(built before [pool-rooms])')}")
+            print("\n".join(_table("current pool.json rooms", old.get("seats") or [], "room")))
         except (OSError, ValueError, KeyError):
             print("current pool.json: none or unreadable")
     else:
