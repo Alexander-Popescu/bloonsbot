@@ -989,6 +989,50 @@ def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
     return out
 
 
+COMPARE_DIMS = (("lives", 1), ("hold1_lost", -1), ("income", 1), ("farm_rate", 1), ("liquid_clock", 1))
+
+
+def compare_v1(res2: Mapping[str, Any], res1: Mapping[str, Any]) -> list[str]:
+    """Check (b) of brief S1: v2's named lines against v1's, and every v1 frontier line against v2's lines (searched
+    and forced) on v1's frontier dimensions without powers: a v1 line no v2 line equals-or-dominates is listed,
+    marked when it holds targeting flips (A-F1: listed, not a failure)."""
+    def vec(x: Mapping[str, Any]) -> list[float] | None:
+        try:
+            return [float(s) * float(x[k] if x.get(k) is not None else (x["liquid"] if k == "liquid_clock" else
+                                                                          None)) for k, s in COMPARE_DIMS]
+        except (TypeError, KeyError, ValueError):
+            return None
+
+    def flips(x: Mapping[str, Any]) -> int:
+        """v1's free moves on the line: targeting flips, powers, abilities (policies in v2, A-F1 / A-F3 / A-F2)."""
+        return sum(1 for a in (x.get("line") or []) if isinstance(a[1], str) and
+                   any(k in a[1] for k in ("tgt:", "power:", "ability:")))
+
+    out = []
+    for k in ("best_at_start_lives", "best_economy"):
+        a, b = res2.get(k) or {}, res1.get(k) or {}
+        out.append(f"{k}: v2 fw_near {a.get('fw_near')} (lives {a.get('lives')}) vs v1 {b.get('fw_near')} (lives "
+                   f"{b.get('lives')}): {'ok' if (a.get('fw_near') or -1e18) >= (b.get('fw_near') or -1e18) - 1e-6 else 'BELOW'}"
+                   f"; v1's line has {flips(b)} free moves (targeting / power / ability)")
+    mine = [v for v in (vec(x) for x in list(res2.get("frontier") or [])) if v is not None]
+    bad = 0
+    for i, x in enumerate(res1.get("frontier") or []):
+        v = vec(x)
+        if v is None:
+            continue
+        if any(all(m >= w - 1e-6 for m, w in zip(mv, v)) for mv in mine):
+            continue
+        bad += 1
+        nf = flips(x)
+        if any(isinstance(a[1], str) and a[1].startswith(("bot:", "pro:")) for a in (x.get("line") or [])):
+            out.append(f"  (v1 frontier {i} extends a forced line's prefix: v2 S1 does not expand forced prefixes)")
+        out.append(f"v1 frontier {i} ({x.get('name')}) not covered by v2 ({'free moves: ' + str(nf) if nf else 'NO free moves'}):"
+                   f" lives {x.get('lives')} hold1_lost {x.get('hold1_lost')} income {x.get('income')} farm_rate "
+                   f"{x.get('farm_rate')} liquid_clock {x.get('liquid_clock')} fw_near {x.get('fw_near')}")
+    out.append(f"v1 frontier lines not covered by v2: {bad} of {len(res1.get('frontier') or [])}")
+    return out
+
+
 def main_search2_show(argv: Sequence[str] | None = None) -> int:
     """``ladder.py search2-show --version V --round J --fid F [--tag T] [--v1]``: print a search2 file (``--v1``:
     the v1 baseline file of ``search2 --v1``, printed by v1's ``search-show`` report)."""
@@ -1003,6 +1047,8 @@ def main_search2_show(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--tag", default="")
     ap.add_argument("--v1", action="store_true")
     ap.add_argument("--no-frontier", action="store_true")
+    ap.add_argument("--compare-v1", action="store_true", help="check (b) of S1 against the v1 file (v1base, else "
+                                                              "the stored search/)")
     a = ap.parse_args(list(argv) if argv is not None else None)
     od = out_dir(a.version, a.loadout, a.j)
     if a.v1:
@@ -1012,7 +1058,14 @@ def main_search2_show(argv: Sequence[str] | None = None) -> int:
         print("\n".join(v1_report(json.loads(f.read_text(encoding="utf-8")), frontier=not a.no_frontier)))
         return 0
     f = od / "search2" / f"{safe(a.fid)}_r{a.j}{('.' + a.tag) if a.tag else ''}.json"
-    print("\n".join(report_lines(json.loads(f.read_text(encoding="utf-8")), frontier=not a.no_frontier)))
+    res2 = json.loads(f.read_text(encoding="utf-8"))
+    print("\n".join(report_lines(res2, frontier=not a.no_frontier)))
+    if a.compare_v1:
+        for f1 in (od / "v1base" / "search" / f"{safe(a.fid)}_r{a.j}.json", od / "search" / f"{safe(a.fid)}_r{a.j}.json"):
+            if f1.is_file():
+                print(f"--- against v1 {f1}")
+                print("\n".join(compare_v1(res2, json.loads(f1.read_text(encoding="utf-8")))))
+                break
     return 0
 
 

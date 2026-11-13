@@ -50,7 +50,8 @@ class SearchV2Params:
     SEND_QUEUE_LIMIT: int = 5
     ECO_COUNTS: bool = False
     # ---- §5 spots (S2) ----
-    SPOTS_V2: bool = False
+    #: S2's coverage classes (on after brief S2; ``--set SPOTS_V2=False`` for S1's spot lists, v1's)
+    SPOTS_V2: bool = True
     N_SPOTS: int = 4
     SPOT_JACCARD: float = 0.80
     SPOT_MIN_COVER: float = 0.5
