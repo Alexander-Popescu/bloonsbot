@@ -205,10 +205,19 @@ Words: **seat** = one recorded pro, the bot's opponent in a fixture. **P** = the
      listed and never baked. The real-time bot is scored: ok / kill missed / failed send. Kills are trusted only in
      the round bands validity trusts.
    Tons of forks per round are intended: offline, per seat.
-7. **(e) What is learned goes into how the bot decides, not into a table of moves** (the owner, 2026-11-13: "the
-   new method shouldnt be a table ... learn optimal strategies per round but its still reactive, shouldnt just be
-   hardcoded"). There is no file of stored openings, answers, sends or positions that the bot looks moves up in.
-   What a round's search and drills teach is put into the decision code as:
+7. **(e) What is learned goes into the bot; moves and behaviours may be stored, on two conditions** (the owner,
+   2026-11-13, his final word on this after "the new method shouldnt be a table ... learn optimal strategies per
+   round but its still reactive": "actually you can store moves and behaviors. conditions are 1 you are always
+   playing optimally and 2 the bot can react to anything in realtime, there are no surprises where it has no
+   recourse").
+   - **Condition 1, always optimal.** A stored move or behaviour (an opening line, a spot, an answer to a rush
+     class, a killing send) is one the per-round search or the drills found best for a described situation. It is
+     used only where the live forks confirm it is still at least as good as the bot's own generated options; a
+     stored move that the live position has made worse is not played.
+   - **Condition 2, never without recourse.** Storing never replaces deciding: in every position, seen or not, the
+     bot reads the real state, generates its own options, forks them beside any stored one in real time, and takes
+     the better. No situation exists in which the only thing the bot can do is look something up and find nothing.
+   What cannot be stored (everything unseen) is carried by what the round's work fits in the decision code:
    - **the evaluation**: how the bot values a position it reaches in a fork (what a life is worth by round, what
      income and farms are worth forward, how much defence a board needs against what the opponent can afford, when
      a send kills), fitted so that the live bot's choice agrees with the unlimited search;
@@ -218,14 +227,17 @@ Words: **seat** = one recorded pro, the bot's opponent in a fixture. **P** = the
    - **the search itself**: where the best move was generated but not reached in the real-time fork budget, the
      order and depth of the live search are fixed.
 8. **Reactive in every position** (instruction 3). The live decision is always made by forking the real position
-   in front of the bot; the recordings and the drills are used to fit and to check, never as a menu:
-   - a pro's move is never fed to the bot as a candidate; if a pro's move beats the bot's, it shows a hole in the
-     generation, the evaluation or the search, and that is what is fixed;
-   - the test of round k is on positions and rushes the fitting never saw as well: one fifth of the matches (split
-     by match) is held out, and the live bot must match the unlimited search there too. A gap between fitted and
-     held-out positions means something was memorised, and the fix is in the evaluation or the search.
-   Existing stored lists (`decision_core/opening_lines.json`, `spike_points.json`, the stored opening line per map)
-   are removed as sources of moves and kept only as checks that the generator covers what pros played.
+   in front of the bot:
+   - stored moves (the search's, the drills', and ZOMG pros' where the search confirms them) enter as candidates
+     beside the generated ones; if a generated option beats a stored one, the stored one is wrong for that
+     situation and is corrected; if a stored or pro move beats everything the bot generated, that shows a hole in
+     the generation, the evaluation or the search, which is fixed as well;
+   - the test of round k is on positions and rushes the stored material and the fitting never saw as well: one
+     fifth of the matches (split by match) is held out, and the live bot must match the unlimited search there
+     too. A gap between seen and held-out positions means the bot leans on memory where it has none, and the fix is
+     in the evaluation, the generation or the search.
+   Stored lists (`decision_core/opening_lines.json`, `spike_points.json`, the stored spot tables and opening lines)
+   are allowed as candidate sources under these two conditions, built from ZOMG records and search results only.
 9. **(f) Exit numbers of round k.** All measured at the live fork budget (the full tier) on the ZOMG pool.
 
    | # | criterion | number |
