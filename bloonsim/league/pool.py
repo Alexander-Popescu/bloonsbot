@@ -15,9 +15,16 @@
 **Seats.** A slot of an entered record is a seat when its towers (``players.pro.record_slot``: the lottery tower
 dropped) are all in ``fast.bridge.native_tower_types()``. Weight 2 for the winner's seat, else 1.
 
-**Schedule.** A fixture is ``{fid: "<match_id>/<slot>#<k>", seat, seed}`` for ``k`` in ``0..weight-1`` with ``seed =
-int(sha1(fid)[:8], 16)``; the schedule is every fixture sorted by ``sha1(fid)`` (deterministic, any prefix a spread
-sample, new records never reorder old fixtures).
+**Schedule** (``docs/league/DESIGN_OPPONENT.md`` §4). A fixture is ``{fid, seat, seed, opp_kind}`` with ``seed =
+int(sha1(fid)[:8], 16)``, in two forms: ``"<match_id>/<slot>#<k>"`` for ``k`` in ``0..weight-1`` is ``pro_reacting``
+(win / loss); ``"<match_id>/<slot>~s"``, one per seat, is ``pro_recorded`` (survival and economy). The schedule is
+every fixture sorted by ``sha1(fid)`` (deterministic, any prefix a spread sample of both kinds, about 60 / 40, new
+records never reorder old fixtures).
+
+**Opponent facts.** ``death_round_q``: ``{n, p10, p50}`` (``stats.quantiles``, nearest rank) of ``final_round`` over
+the pool's seats that lost by lives (the Kills section's check, §2.5). When ``validity.json`` exists, every seat row
+gets ``win_bands`` (the round bands it is trusted in, ``scoring.seat_win_bands``; ``[]`` when the file has no entry for
+it); :func:`load_pool` re-applies the current file, so a newer validity run needs no pool rebuild.
 """
 
 from __future__ import annotations
@@ -160,7 +167,7 @@ def seats_of(entry: dict[str, Any], native: frozenset[str] | None) -> tuple[list
             "seat": f"{rec['match_id']}/{slot}", "match_id": str(rec["match_id"]), "slot": slot,
             "map": row["map"], "side": row["side"], "towers": towers, "powers": list(row["powers"]),
             "mode": row["mode"], "ruleset": row["ruleset"], "room": _room(rec), "won": won,
-            "final_round": int(res.get("final_round") or 0),
+            "final_round": int(res.get("final_round") or 0), "ended": res.get("ended"),
             "last_tick": int(entry["last_ticks"].get(slot, 0)), "fidelity": entry["fidelity"],
             "weight": WEIGHT_WINNER if won else WEIGHT_OTHER,
         })
@@ -188,7 +195,8 @@ def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FI
                 pr = probes[f"{thr:g}"]
                 pr["records"] += 1
                 pr["seats"] += len(ss)
-                pr["fixtures"] += sum(s["weight"] for s in ss)
+                # reacting fixtures (the weights) and one survival fixture per seat
+                pr["fixtures"] += sum(s["weight"] for s in ss) + len(ss)
         if e["below"]:
             skipped[f"fidelity below {min_fidelity:g}"] += 1
             continue
@@ -201,9 +209,12 @@ def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FI
         "dataset": {**facts, "native_towers": sorted(native) if native is not None else None},
         "records": sorted(records), "skipped": dict(sorted(skipped.items())),
         "seats_dropped_non_native": dropped_native, "fidelity_probes": probes,
-        "seats": seats,
+        "seats": seats, "death_round_q": death_round_q(seats),
     }
-    pool["fixtures"] = len(schedule(pool))
+    apply_validity(pool)
+    fx = schedule(pool)
+    pool["fixtures"] = len(fx)
+    pool["fixtures_by_kind"] = dict(sorted(Counter(f["opp_kind"] for f in fx).items()))
     if write:
         out = paths.path(paths.POOL, POOL_FILE)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -213,34 +224,73 @@ def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FI
     return pool
 
 
+def death_round_q(seats: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """``{n, p10, p50}`` of ``final_round`` over the seats that lost by lives (module docstring)."""
+    from bloonsim.league.stats import quantiles
+
+    xs = [int(s["final_round"]) for s in seats if s.get("won") is False and s.get("ended") == "lives"]
+    q = quantiles(xs, (0.1, 0.5)) or [None, None]
+    return {"n": len(xs), "p10": q[0], "p50": q[1]}
+
+
+def apply_validity(pool: dict, validity: dict | None = None) -> dict:
+    """Set each seat's ``win_bands`` from ``validity.json`` (read when ``validity`` is None); with no file, remove
+    them. Returns the pool."""
+    from bloonsim.league import scoring as SC
+
+    v = validity if validity is not None else SC.load_validity()
+    for s in pool.get("seats") or []:
+        if v is None:
+            s.pop("win_bands", None)
+        else:
+            s["win_bands"] = SC.seat_win_bands(v, str(s["seat"])) or []
+    pool["validity"] = None if v is None else {"file": str(SC.validity_path()),
+                                               "wins_trusted": SC.wins_trusted(v),
+                                               "trusted_bands": sorted(SC.trusted_bands(v))}
+    return pool
+
+
 def load_pool() -> dict:
-    """``pool/pool.json`` (``tools/league.py pool`` builds it)."""
+    """``pool/pool.json`` (``tools/league.py pool`` builds it), with the current ``validity.json`` applied."""
     f = paths.path(paths.POOL, POOL_FILE)
     if not f.is_file():
         raise FileNotFoundError(f"{f}: no pool yet (run tools/league.py pool)")
-    return json.loads(f.read_text(encoding="utf-8"))
+    return apply_validity(json.loads(f.read_text(encoding="utf-8")))
+
+
+def _fx(fid: str, seat: str, kind: str) -> tuple[str, dict]:
+    h = _sha1(fid)
+    return h, {"fid": fid, "seat": seat, "seed": int(h[:8], 16), "opp_kind": kind}
 
 
 def schedule(pool: dict) -> list[dict]:
-    """Every fixture ``{fid, seat, seed}`` of the pool, sorted by ``sha1(fid)`` (module docstring)."""
+    """Every fixture ``{fid, seat, seed, opp_kind}`` of the pool, sorted by ``sha1(fid)`` (module docstring)."""
+    from bloonsim.league.scoring import REACTING, RECORDED, SURVIVAL_SUFFIX
+
     out = []
     for s in pool["seats"]:
         for k in range(int(s["weight"])):
-            fid = f"{s['seat']}#{k}"
-            h = _sha1(fid)
-            out.append((h, {"fid": fid, "seat": s["seat"], "seed": int(h[:8], 16)}))
+            out.append(_fx(f"{s['seat']}#{k}", s["seat"], REACTING))
+        out.append(_fx(f"{s['seat']}{SURVIVAL_SUFFIX}", s["seat"], RECORDED))
     out.sort(key=lambda x: (x[0], x[1]["fid"]))
     return [f for _h, f in out]
 
 
 def fixture(pool: dict, fid: str) -> dict:
-    """The fixture ``fid`` with its seat row (``{fid, seat, seed, seat_row}``); KeyError when not in the pool."""
-    seat, _, k = str(fid).rpartition("#")
+    """The fixture ``fid`` with its seat row (``{fid, seat, seed, opp_kind, seat_row}``); KeyError when not in the
+    pool."""
+    from bloonsim.league.scoring import REACTING, RECORDED, fixture_kind, seat_of
+
+    fid = str(fid)
+    kind = fixture_kind(fid)
+    seat = seat_of(fid)
     by_seat = {s["seat"]: s for s in pool["seats"]}
-    if seat not in by_seat or not k.isdigit() or int(k) >= int(by_seat[seat]["weight"]):
+    if kind is None or seat not in by_seat:
         raise KeyError(f"fixture {fid!r} is not in the pool")
-    h = _sha1(fid)
-    return {"fid": fid, "seat": seat, "seed": int(h[:8], 16), "seat_row": by_seat[seat]}
+    if kind == REACTING and int(fid.rpartition("#")[2]) >= int(by_seat[seat]["weight"]):
+        raise KeyError(f"fixture {fid!r} is not in the pool")
+    _h, f = _fx(fid, seat, REACTING if kind == REACTING else RECORDED)
+    return {**f, "seat_row": by_seat[seat]}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -252,7 +302,7 @@ def _table(title: str, seats: Sequence[dict[str, Any]], key: str) -> list[str]:
         k = str(s[key])
         recs.setdefault(k, set()).add(s["match_id"])
         n_seats[k] += 1
-        n_fix[k] += int(s["weight"])
+        n_fix[k] += int(s["weight"]) + 1  # reacting fixtures and the seat's survival fixture
     lines = [f"{title}: {len(n_seats)}", f"  {'':28s} {'records':>7s} {'seats':>6s} {'fixtures':>8s}"]
     for k in sorted(n_seats, key=lambda k: (-n_fix[k], k)):
         lines.append(f"  {k:28s} {len(recs[k]):7d} {n_seats[k]:6d} {n_fix[k]:8d}")
@@ -260,14 +310,32 @@ def _table(title: str, seats: Sequence[dict[str, Any]], key: str) -> list[str]:
 
 
 def summary(pool: dict) -> str:
+    from bloonsim.league.scoring import REACTING, RECORDED
+
     seats = pool["seats"]
     fx = schedule(pool)
     ds = pool["dataset"]
+    by_kind = Counter(f["opp_kind"] for f in fx)
+    dq = pool.get("death_round_q") or death_round_q(seats)
+    va = pool.get("validity")
+    if va:
+        wb = Counter(b for s in seats for b in (s.get("win_bands") or []))
+        vline = (f"validity: {va['file']}: wins trusted {va['wins_trusted']}, trusted bands "
+                 f"{', '.join(va['trusted_bands']) or 'none'}; seats with a win band "
+                 f"{sum(1 for s in seats if s.get('win_bands'))} of {len(seats)}"
+                 + (" (" + ", ".join(f"{b} {n}" for b, n in sorted(wb.items())) + ")" if wb else ""))
+    else:
+        vline = "validity: no validity.json: no win_bands, wins not trusted (survival games and positions only)"
     lines = [f"dataset {ds['path']}: {ds['records']} records, {ds['pro_records']} pro",
              f"pool (fidelity >= {pool['min_seat_fidelity']:g}): {len(pool['records'])} records, {len(seats)} seats "
              f"({sum(1 for s in seats if s['won'])} winners, {sum(1 for s in seats if s['won'] is False)} losers, "
              f"{sum(1 for s in seats if s['won'] is None)} no result), {len(fx)} fixtures; "
              f"{pool['seats_dropped_non_native']} slots dropped for a non-native tower",
+             f"fixtures by opponent kind: {by_kind.get(REACTING, 0)} reacting ({REACTING}, '<seat>#<k>'), "
+             f"{by_kind.get(RECORDED, 0)} survival ({RECORDED}, '<seat>~s')",
+             f"death_round_q (final round of the seats that lost by lives): n {dq['n']}, p10 {dq['p10']}, "
+             f"p50 {dq['p50']}",
+             vline,
              "records skipped:"]
     lines += [f"  {k}: {v}" for k, v in pool["skipped"].items()]
     lines.append("pool size by fidelity threshold:")

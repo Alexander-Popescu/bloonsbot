@@ -6,12 +6,15 @@
 **Run.** All state is on disk (``champion.json``, ``queue/``, ``versions/``, ``games/``); the loop is:
 
 1. read the cores (:func:`read_cores`); at 0 sleep 30 s;
-2. no champion: every queued baseline version plays the first :data:`BASELINE_FIXTURES` fast fixtures, 8 fixtures
-   a batch; when all are played the best mean score (ties: bot ``tables``, then the oldest queue file) is promoted
-   as champion 0 and every baseline leaves the queue;
+2. no champion: every queued baseline version plays the first ``verdict.BASELINE_REACTING`` (24) reacting and the
+   first ``verdict.BASELINE_SURVIVAL`` (16) survival fast fixtures of the schedule, 8 fixtures a batch, plus their
+   confirm games; when all are played ``verdict.baseline_choice`` names champion 0 (on final scores when wins are
+   trusted, else on survival scores) and every baseline leaves the queue;
 3. else the oldest queue file: its stages run in order position, fast, full, scorecard (``verdict.py``). A paired
-   stage plays, per batch, the stage's next 8 fixtures (of the first ``cap`` of the schedule) where the champion or
-   the challenger has no row at that tier, then computes the verdict; on a decision the version file is updated and
+   stage's fixtures are the schedule in order up to its ``cap`` fixtures of the test kind (reacting when wins are
+   trusted, with the survival fixtures between them; else survival only). Per batch it plays the next 8 of them where
+   the champion or the challenger has no row at that tier (only survival fixtures when the verdict waits for the
+   survival gate), then the confirm games, then computes the verdict; on a decision the version file is updated and
    on a failure (or the last stage's pass) the queue file is removed;
 4. empty queue: the champion's fast rows are extended along the schedule, 8 fixtures at a time.
 
@@ -21,8 +24,16 @@ cores // TIERS[tier]["workers"]`` at a time; the game appends its own row. A gam
 60 min) is killed with its group and the runner writes a crash row; a process that exits without a row also gets a
 crash row. A fixture with a row is never replayed, so a restart loses only the games in flight.
 
-Before each batch the versions about to play are checked (``version.worktree_ok``): a challenger or baseline whose
-worktree moved or has uncommitted changes becomes ``stale`` and leaves the queue; a champion whose worktree moved
+**Confirm games** (``docs/league/DESIGN_OPPONENT.md`` §2.5, §4 "§5 runner"). A reacting row for which
+``scoring.needs_confirm`` holds (he died in one of the seat's trusted ``win_bands``) and that has no confirm row yet
+is played once more, same fixture and seed, with ``--opp-kind pro_strongest`` into
+``games/<version>/<tier>.confirm.jsonl``; the verdict waits for it. Every score comes from ``scoring.py`` through
+``verdict.Context``.
+
+**Versions run from their pinned worktree** (``version.py``): before each batch a version about to play is checked;
+a pinned worktree that went missing (or lost its engine) is rebuilt (``version.ensure_pinned``); then
+``version.worktree_ok``: a challenger or baseline that is not pinned (a version file from before pinning), or whose
+pinned worktree moved or has uncommitted changes, becomes ``stale`` and leaves the queue; a champion that fails it
 cannot play its missing rows, and the runner waits (it says so each cycle). Three crash rows in a version's first
 three games: ``broken``, dropped. ``--once``: one step, its batch cut to one game. The run process calls
 ``os.nice(15)`` once; the game processes inherit it.
@@ -56,11 +67,12 @@ from bloonsim.league import paths
 from bloonsim.league import pool as P
 from bloonsim.league import queue as Q
 from bloonsim.league import row as R
+from bloonsim.league import scoring as SC
 from bloonsim.league import verdict as VD
 from bloonsim.league import version as V
 
-#: champion 0: every baseline plays this many first fast fixtures
-BASELINE_FIXTURES = 40
+#: champion 0: every baseline plays this many first fast fixtures (24 reacting, 16 survival)
+BASELINE_FIXTURES = VD.BASELINE_REACTING + VD.BASELINE_SURVIVAL
 #: fixtures per batch
 BATCH = VD.BATCH
 #: a game over this many seconds is killed and gets a crash row
@@ -156,6 +168,15 @@ def rows_of(vid: str, tier: str) -> list[dict[str, Any]]:
     return R.read_rows(games_file(vid, tier))
 
 
+def confirm_file(vid: str, tier: str) -> Path:
+    """``games/<version>/<tier>.confirm.jsonl``: the confirm games (``--opp-kind pro_strongest``)."""
+    return paths.path(paths.GAMES, str(vid), f"{tier}.confirm.jsonl")
+
+
+def confirm_rows_of(vid: str, tier: str) -> list[dict[str, Any]]:
+    return R.read_rows(confirm_file(vid, tier))
+
+
 def have(vid: str, tier: str) -> set[str]:
     """The fixture ids with a row of ``vid`` at ``tier``."""
     return {k[0] for k in VD.by_key(rows_of(vid, tier), tier)}
@@ -190,8 +211,11 @@ def _start(job: Mapping[str, Any]) -> _Running:
     args = ["tools/league.py", "game", "--fid", fid, "--version", str(v["id"]), "--tier", tier]
     if job.get("out"):
         args += ["--out", str(out)]
+    if job.get("opp_kind"):
+        args += ["--opp-kind", str(job["opp_kind"])]
     cmd = V.venv_run_cmd(v["worktree"], *args)
-    log = paths.path(paths.LOGS, "runner", f"{_safe(v['id'])}__{_safe(fid)}__{tier}.out")
+    extra = f"__{job['opp_kind']}" if job.get("opp_kind") else ""
+    log = paths.path(paths.LOGS, "runner", f"{_safe(v['id'])}__{_safe(fid)}__{tier}{extra}.out")
     log.parent.mkdir(parents=True, exist_ok=True)
     fh = open(log, "wb")
     proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -223,9 +247,9 @@ def _tail(p: Path, n: int) -> str:
 def _fixture_stub(fid: str) -> dict[str, Any]:
     try:
         f = P.fixture(P.load_pool(), fid)
-        return {"fid": f["fid"], "seat": f.get("seat"), "seed": f.get("seed")}
+        return {"fid": f["fid"], "seat": f.get("seat"), "seed": f.get("seed"), "opp_kind": f.get("opp_kind")}
     except (KeyError, OSError, ValueError):
-        return {"fid": fid, "seat": fid.rpartition("#")[0], "seed": None}
+        return {"fid": fid, "seat": SC.seat_of(fid), "seed": None, "opp_kind": SC.fixture_kind(fid)}
 
 
 def _finish(r: _Running, rc: Any) -> dict[str, Any] | None:
@@ -242,16 +266,19 @@ def _finish(r: _Running, rc: Any) -> dict[str, Any] | None:
         else:
             crash = f"GameProcessError: the game process exited with code {rc} and wrote no row"
         crash += "\n" + _tail(r.out_log, OUT_TAIL)
-        row = R.build_row(version=v, fixture=_fixture_stub(fid), tier=tier,
-                          wall_s=time.monotonic() - r.t0, crash=crash)
+        stub = _fixture_stub(fid)
+        row = R.build_row(version=v, fixture=stub, tier=tier, wall_s=time.monotonic() - r.t0, crash=crash)
+        # the crash row carries the kind of game that crashed (a confirm game: pro_strongest)
+        row["opp_kind"] = r.job.get("opp_kind") or stub.get("opp_kind") or row.get("opp_kind")
         try:
             R.append_row(r.out, row)
             wrote = True
         except OSError as e:
             _say(f"  could not write the crash row of {fid} to {r.out}: {e}")
     lives = row.get("lives") or [None, None]
-    _say(f"  {v['id']} {tier} {fid}: {row.get('result')} ({row.get('reason')}) round {row.get('end_round')} lives "
-         f"{lives[0]}-{lives[1]} forks {row.get('forks')} wall {row.get('wall_s')} s"
+    kind = r.job.get("opp_kind") or SC.fixture_kind(fid)
+    _say(f"  {v['id']} {tier} {fid} [{kind}]: {row.get('result')} ({row.get('reason')}) round "
+         f"{row.get('end_round')} lives {lives[0]}-{lives[1]} forks {row.get('forks')} wall {row.get('wall_s')} s"
          + (" [runner crash row]" if wrote else "")
          + (f" crash: {str(row.get('crash')).splitlines()[0][:160]}" if row.get("crash") else ""))
     if not wrote and not row.get("crash"):
@@ -302,10 +329,25 @@ def play(jobs: Sequence[Mapping[str, Any]], cores: int) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------------------------------------------------------
 # the loop's steps
 # ------------------------------------------------------------------------------------------------------------------
+def _rebuild_pinned(v: dict[str, Any]) -> str | None:
+    """A pinned version whose worktree went missing (or lost its engine) is rebuilt (``version.ensure_pinned``);
+    None when it is usable or not pinned (``worktree_ok`` then names why), else why the rebuild failed."""
+    if not V.is_pinned(v):
+        return None
+    wt = Path(str(v["worktree"]))
+    if wt.is_dir() and V.engine_built(wt):
+        return None
+    _say(f"{v['id']}: pinned worktree {wt} missing or without its engine: rebuilding it at "
+         f"{str(v.get('commit'))[:7]} ...")
+    ok, msg = V.ensure_pinned(v)
+    _say(f"{v['id']}: {msg}")
+    return None if ok else f"its pinned worktree could not be rebuilt: {msg}"
+
+
 def _stale_or_broken(v: dict[str, Any]) -> bool:
-    """Drop a queued version whose worktree moved (``stale``) or that crashed in its first three games
-    (``broken``); True when dropped."""
-    why = V.worktree_ok(v)
+    """Drop a queued version that is not pinned, or whose pinned worktree moved or cannot be rebuilt (``stale``),
+    or that crashed in its first three games (``broken``); True when dropped."""
+    why = _rebuild_pinned(v) or V.worktree_ok(v)
     status = None
     if why is not None:
         status = "stale"
@@ -315,13 +357,28 @@ def _stale_or_broken(v: dict[str, Any]) -> bool:
             status, why = "broken", "crash rows in its first three games"
     if status is None:
         return False
+    _mark(v, status, str(why))
+    return True
+
+
+def _mark(v: dict[str, Any], status: str, why: str) -> None:
+    """Set ``status`` (with the reason in ``verdict[status]``) and remove the version from the queue."""
     v["status"] = status
-    v.setdefault("verdict", {})
     v["verdict"] = {**(v.get("verdict") or {}), status: {"note": why, "at": _now()}}
     V.save_version(v)
     Q.dequeue(v["id"])
     _say(f"{v['id']}: {status} ({why}); removed from the queue")
-    return True
+
+
+def _drop_unpinned() -> int:
+    """Queued versions that are not pinned (version files from before pinning) become ``stale`` and leave the
+    queue; returns how many."""
+    n = 0
+    for _q, v in _queued_versions():
+        if not V.is_pinned(v):
+            _mark(v, "stale", str(V.worktree_ok(v)))
+            n += 1
+    return n
 
 
 def _batch(fids: Sequence[str], want: Sequence[dict[str, Any]], tier: str) -> list[dict[str, Any]]:
@@ -338,6 +395,62 @@ def _batch(fids: Sequence[str], want: Sequence[dict[str, Any]], tier: str) -> li
         if n >= BATCH:
             break
     return jobs
+
+
+def _of_kind(fids: Sequence[str], kind: str) -> list[str]:
+    return [f for f in fids if SC.fixture_kind(f) == kind]
+
+
+def _stage_fixtures(sched: Sequence[str], cap: int, kind: str) -> list[str]:
+    """A paired stage's fixtures: the schedule in order until ``cap`` fixtures of ``kind`` (the test kind); with
+    ``kind`` reacting the survival fixtures between them are kept (the survival gate's), with ``kind`` survival only
+    survival fixtures."""
+    out: list[str] = []
+    n = 0
+    for f in sched:
+        k = SC.fixture_kind(f)
+        if kind == SC.RECORDED and k != SC.RECORDED:
+            continue
+        out.append(f)
+        if k == kind:
+            n += 1
+            if n >= cap:
+                break
+    return out
+
+
+def _confirm_jobs(versions: Sequence[dict[str, Any]], fids: Sequence[str], tier: str,
+                  ctx: VD.Context) -> list[dict[str, Any]]:
+    """Confirm games still to play: reacting rows of ``fids`` with ``scoring.needs_confirm`` and no confirm row."""
+    fset = set(fids)
+    jobs: list[dict[str, Any]] = []
+    for v in versions:
+        rows = VD.by_key(rows_of(v["id"], tier), tier)
+        done = VD.by_key(confirm_rows_of(v["id"], tier), tier)
+        for (fid, t), row in rows.items():
+            if fid in fset and (fid, t) not in done and SC.needs_confirm(row, ctx.seat(row)):
+                jobs.append({"version": v, "fid": fid, "tier": tier, "out": confirm_file(v["id"], tier),
+                             "opp_kind": SC.STRONGEST})
+    jobs.sort(key=lambda j: (fids.index(j["fid"]) if j["fid"] in fset else 1 << 30, j["version"]["id"]))
+    return jobs
+
+
+def _play_confirms(versions: Sequence[dict[str, Any]], fids: Sequence[str], tier: str, cores: int, once: bool,
+                   ctx: VD.Context, champ_id: str | None = None) -> int:
+    """Play the confirm games of :func:`_confirm_jobs` (the champion's only while its worktree is playable);
+    returns how many were played."""
+    jobs = _confirm_jobs(versions, fids, tier, ctx)
+    if champ_id is not None and any(j["version"]["id"] == champ_id for j in jobs):
+        cv = next(j["version"] for j in jobs if j["version"]["id"] == champ_id)
+        if not _champion_playable(cv):
+            jobs = [j for j in jobs if j["version"]["id"] != champ_id]
+    if not jobs:
+        return 0
+    if once:
+        jobs = jobs[:1]
+    _say(f"confirm games: {len(jobs)} kill(s) in a trusted band played again against {SC.STRONGEST}")
+    play(jobs, cores)
+    return len(jobs)
 
 
 def _queued_versions() -> list[tuple[dict[str, Any], dict[str, Any]]]:
@@ -357,13 +470,22 @@ def _queued_versions() -> list[tuple[dict[str, Any], dict[str, Any]]]:
     return out
 
 
-def _baseline_step(sched: Sequence[str], cores: int, once: bool) -> str:
+def baseline_fixtures(sched: Sequence[str]) -> tuple[list[str], list[str], list[str]]:
+    """(the baseline fixtures in schedule order, their reacting ones, their survival ones): the first
+    ``verdict.BASELINE_REACTING`` reacting and ``verdict.BASELINE_SURVIVAL`` survival fixtures."""
+    rx = _of_kind(sched, SC.REACTING)[: VD.BASELINE_REACTING]
+    sx = _of_kind(sched, SC.RECORDED)[: VD.BASELINE_SURVIVAL]
+    keep = set(rx) | set(sx)
+    return [f for f in sched if f in keep], rx, sx
+
+
+def _baseline_step(sched: Sequence[str], cores: int, once: bool, ctx: VD.Context) -> str:
     bases = [v for _q, v in _queued_versions() if v.get("baseline")]
     bases = [v for v in bases if not _stale_or_broken(v)]
     if not bases:
         _say("no champion and no baseline version queued: nothing to play (tools/league.py submit --baseline)")
         return "idle"
-    fx = list(sched[:BASELINE_FIXTURES])
+    fx, rx, sx = baseline_fixtures(sched)
     for v in bases:
         if v.get("stage") != "baseline":
             v["stage"] = "baseline"
@@ -372,22 +494,20 @@ def _baseline_step(sched: Sequence[str], cores: int, once: bool) -> str:
     if jobs:
         if once:
             jobs = jobs[:1]
-        _say(f"champion 0: {len(bases)} baseline version(s) on the first {len(fx)} fast fixtures")
+        _say(f"champion 0: {len(bases)} baseline version(s) on the first {len(rx)} reacting and {len(sx)} survival "
+             f"fast fixtures")
         play(jobs, cores)
+        if not once:
+            _play_confirms(bases, fx, "fast", cores, once, ctx)
         for v in bases:
             _stale_or_broken(V.load_version(v["id"]))
         return "played"
+    if _play_confirms(bases, fx, "fast", cores, once, ctx):
+        return "played"
     order = {q["id"]: i for i, q in enumerate(Q.pending())}
-    scores: dict[str, float] = {}
-    for v in bases:
-        rows = VD.by_key(rows_of(v["id"], "fast"), "fast")
-        xs = [float(rows[(f, "fast")].get("score") or 0.0) for f in fx]
-        scores[v["id"]] = round(sum(xs) / len(xs), 4) if xs else 0.0
-    best = sorted(bases, key=lambda v: (-scores[v["id"]], 0 if v.get("bot") == "tables" else 1,
-                                        order.get(v["id"], 1 << 30), v["id"]))
-    win = best[0]
-    verdict = {"stage": "baseline", "fixtures": len(fx), "scores": scores, "decision": "pass",
-               "note": "champion 0: the best mean score of the baselines (ties: tables)"}
+    win, verdict = VD.baseline_choice(bases, {v["id"]: rows_of(v["id"], "fast") for v in bases},
+                                      {v["id"]: confirm_rows_of(v["id"], "fast") for v in bases}, rx, sx, order, ctx)
+    scores = verdict["scores"]
     for v in bases:
         v = V.load_version(v["id"])
         v["verdict"] = {**(v.get("verdict") or {}), "baseline": verdict}
@@ -401,25 +521,35 @@ def _baseline_step(sched: Sequence[str], cores: int, once: bool) -> str:
 
 
 def _champion_playable(champ_v: Mapping[str, Any]) -> bool:
-    why = V.worktree_ok(champ_v)
+    cv = dict(champ_v)
+    why = _rebuild_pinned(cv) or V.worktree_ok(cv)
     if why is not None:
-        _say(f"champion {champ_v['id']}: {why}: its missing rows cannot be played (restore its worktree at "
+        _say(f"champion {champ_v['id']}: {why}: its missing rows cannot be played (pin it at "
              f"{str(champ_v.get('commit'))[:7]})")
         return False
     return True
 
 
-def _extend_champion(champ_v: dict[str, Any], sched: Sequence[str], cores: int, once: bool) -> str:
+def _extend_champion(champ_v: dict[str, Any], sched: Sequence[str], cores: int, once: bool,
+                     ctx: VD.Context) -> str:
     jobs = _batch(sched, [champ_v], "fast")
-    if not jobs:
+    conf = _confirm_jobs([champ_v], sched, "fast", ctx)
+    if not jobs and not conf:
         _say(f"queue empty; the champion {champ_v['id']} has a fast row on every fixture")
         return "idle"
     if not _champion_playable(champ_v):
         return "blocked"
-    if once:
-        jobs = jobs[:1]
-    _say(f"queue empty: extending the champion {champ_v['id']}'s fast rows")
-    play(jobs, cores)
+    if conf:
+        _play_confirms([champ_v], sched, "fast", cores, once, ctx)
+        if once:
+            return "played"
+    if jobs:
+        if once:
+            jobs = jobs[:1]
+        _say(f"queue empty: extending the champion {champ_v['id']}'s fast rows")
+        play(jobs, cores)
+        if not once:
+            _play_confirms([champ_v], sched, "fast", cores, once, ctx)
     return "played"
 
 
@@ -458,8 +588,18 @@ def _record(v: dict[str, Any], stage: str, res: Mapping[str, Any]) -> str:
     return "decided"
 
 
+def _paired_now(champ_v: Mapping[str, Any], v: Mapping[str, Any], stage: str, fx: Sequence[str],
+                ctx: VD.Context) -> dict[str, Any]:
+    """The stage's verdict on the rows on disk (``verdict.paired`` with both sides' confirm rows)."""
+    has_a, has_b = have(champ_v["id"], stage), have(v["id"], stage)
+    left = any(f not in has_a or f not in has_b for f in _of_kind(fx, SC.RECORDED))
+    return VD.paired(rows_of(champ_v["id"], stage), rows_of(v["id"], stage), stage, order=fx, ctx=ctx,
+                     champ_confirm=confirm_rows_of(champ_v["id"], stage),
+                     chal_confirm=confirm_rows_of(v["id"], stage), survival_left=left)
+
+
 def _challenger_step(champ_v: dict[str, Any], v: dict[str, Any], sched: Sequence[str], cores: int,
-                     once: bool) -> str:
+                     once: bool, ctx: VD.Context) -> str:
     if _stale_or_broken(v):
         return "decided"
     stage = v.get("stage") or VD.STAGES[0]
@@ -468,21 +608,32 @@ def _challenger_step(champ_v: dict[str, Any], v: dict[str, Any], sched: Sequence
     if stage == "position":
         return _record(v, stage, VD.position(champ_v, v))
     if stage in VD.PAIRED:
-        fx = list(sched[: VD.PAIRED[stage]["cap"]])
-        jobs = _batch(fx, [champ_v, v], stage)
-        if jobs:
-            if any(j["version"]["id"] == champ_v["id"] for j in jobs) and not _champion_playable(champ_v):
-                return "blocked"
-            if once:
-                jobs = jobs[:1]
-            _say(f"{v['id']} against the champion {champ_v['id']}: stage {stage}")
-            play(jobs, cores)
-            if _stale_or_broken(V.load_version(v["id"])):
-                return "decided"
-        res = VD.paired(rows_of(champ_v["id"], stage), rows_of(v["id"], stage), stage, order=fx)
+        fx = _stage_fixtures(sched, int(VD.PAIRED[stage]["cap"]), ctx.test_kind)
+        if _play_confirms([champ_v, v], fx, stage, cores, once, ctx, champ_id=champ_v["id"]) and once:
+            return "played"
+        res = _paired_now(champ_v, v, stage, fx, ctx)
+        if res["decision"] is None:
+            todo = _of_kind(fx, SC.RECORDED) if res.get("want") == SC.RECORDED else fx
+            jobs = _batch(todo, [champ_v, v], stage)
+            if jobs:
+                if any(j["version"]["id"] == champ_v["id"] for j in jobs) and not _champion_playable(champ_v):
+                    return "blocked"
+                if once:
+                    jobs = jobs[:1]
+                _say(f"{v['id']} against the champion {champ_v['id']}: stage {stage} ({ctx.test_kind} test"
+                     + (", survival fixtures for the gate" if todo is not fx else "") + ")")
+                play(jobs, cores)
+                if _stale_or_broken(V.load_version(v["id"])):
+                    return "decided"
+                if not once:
+                    _play_confirms([champ_v, v], fx, stage, cores, once, ctx, champ_id=champ_v["id"])
+                res = _paired_now(champ_v, v, stage, fx, ctx)
         s = res["sprt"]
-        _say(f"{v['id']} {stage}: {res['pairs']} pairs, W-D-L {res['wdl']['w']}-{res['wdl']['d']}-{res['wdl']['l']}, "
-             f"LLR {s['llr']:+.2f} [{s['lower']:+.2f}, {s['upper']:+.2f}] -> {res['decision'] or 'play on'}")
+        g = res.get("survival_gate") or {}
+        _say(f"{v['id']} {stage}: {res['pairs']} {res['test_kind']} pairs, W-D-L {res['wdl']['w']}-{res['wdl']['d']}-"
+             f"{res['wdl']['l']}, LLR {s['llr']:+.2f} [{s['lower']:+.2f}, {s['upper']:+.2f}]"
+             + (f"; survival gate {g.get('decision') or 'waits'} ({g.get('n')} fixtures)" if g else "")
+             + f" -> {res['decision'] or 'play on'}")
         return _record(v, stage, res)
     # scorecard
     champ_rows = rows_of(champ_v["id"], "fast") + rows_of(champ_v["id"], "full")
@@ -492,20 +643,26 @@ def _challenger_step(champ_v: dict[str, Any], v: dict[str, Any], sched: Sequence
 
 def step(cores: int, once: bool = False) -> str:
     """One step of the loop: ``played``, ``decided``, ``idle`` or ``blocked``."""
+    if _drop_unpinned():
+        return "decided"
     sched = schedule_fids()
+    ctx = VD.Context()
+    if not ctx.wins_trusted:
+        _say("wins not trusted (no validity.json, or bands 1-5, 6-10, 11-15 not all trusted): the verdict runs on "
+             "survival games")
     champ = load_champion()
     if champ is None:
-        return _baseline_step(sched, cores, once)
+        return _baseline_step(sched, cores, once, ctx)
     champ_v = champion_version(champ)
     qv = _queued_versions()
     if not qv:
-        return _extend_champion(champ_v, sched, cores, once)
+        return _extend_champion(champ_v, sched, cores, once, ctx)
     v = qv[0][1]
     if v["id"] == champ_v["id"]:
         _say(f"{v['id']} is the champion; removed from the queue")
         Q.dequeue(v["id"])
         return "decided"
-    return _challenger_step(champ_v, v, sched, cores, once)
+    return _challenger_step(champ_v, v, sched, cores, once, ctx)
 
 
 def run(cores: int | None, once: bool = False) -> None:
@@ -550,7 +707,7 @@ def throughput(tier: str, games: int, cores: int, version_id: str | None = None)
     ``throughput.json``."""
     _nice()
     v = _throughput_version(version_id)
-    why = V.worktree_ok(v)
+    why = _rebuild_pinned(v) or V.worktree_ok(v)
     if why is not None:
         raise SystemExit(f"throughput: {v['id']}: {why}")
     fids = schedule_fids()[: max(1, int(games))]
@@ -626,5 +783,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["BASELINE_FIXTURES", "TIMEOUT_S", "games_file", "load_champion", "load_throughput", "main", "play",
-           "read_cores", "rows_of", "run", "step", "throughput"]
+__all__ = ["BASELINE_FIXTURES", "TIMEOUT_S", "baseline_fixtures", "confirm_file", "confirm_rows_of", "games_file",
+           "load_champion", "load_throughput", "main", "play", "read_cores", "rows_of", "run", "step", "throughput"]

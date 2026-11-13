@@ -4,10 +4,12 @@ file per version waiting for or in its verdict; the oldest file is played first.
     tools/league.py submit --name N --worktree PATH [--bot tables|search] [--params FILE] [--baseline]
     tools/league.py status
 
-``submit`` refuses a worktree with uncommitted changes to tracked files, reads its ``HEAD``, builds the engine there
-when ``bloonsim/_cfull*.so`` (or ``_ccore*.so``) is missing, writes the version file and the queue file. ``status``
-prints the champion, the cores setting, the queue with each version's stage and rows, every version by status, the
-last throughput run and the promotions.
+``submit`` refuses a worktree with uncommitted changes to tracked files, reads its ``HEAD``, pins it: a detached
+worktree of that commit at ``<main checkout>/wt/v-<version id>`` (``version.pin``: ``git worktree add --detach``,
+then the engine built there), writes the version file (``worktree`` = the pinned path, ``source_worktree`` = PATH)
+and the queue file. ``status`` prints the champion, the cores setting, the queue with each version's stage and rows
+(and what ``run`` will do with a version that is not pinned or whose pinned worktree is missing), every version by
+status with its pinned path, the last throughput run and the promotions.
 """
 
 from __future__ import annotations
@@ -76,8 +78,11 @@ def submit(v: Mapping[str, Any], baseline: bool = False) -> Path:
     v.setdefault("verdict", {})
     old = queued_file(str(v["id"]))
     if old is not None:
-        # already queued: keep its place and progress, update only the baseline flag
+        # already queued: keep its place and progress, update only the baseline flag; a version file from before
+        # pinning (or not queued any more) is replaced by the new, pinned one
         cur = V.load_version(str(v["id"])) if V.exists(str(v["id"])) else v
+        if not V.is_pinned(cur) or cur.get("status") != "queued":
+            cur = v
         cur["baseline"] = bool(baseline)
         V.save_version(cur)
         return old
@@ -118,15 +123,18 @@ def main_submit(argv: Sequence[str] | None = None) -> int:
     if v["id"] == V.current_champion_id():
         print(f"submit refused: {v['id']} is the champion")
         return 2
-    if not V.engine_built(wt):
-        print(f"building the engine in {wt} (tools/build_core.py) ...", flush=True)
-        ok, tail = V.build_engine(wt)
-        if not ok:
-            print(f"submit refused: the engine build failed in {wt}:\n{tail}")
-            return 2
+    print(f"pinning {v['id']}: {V.pinned_path(v['id'])} at {v['commit'][:7]} (git worktree add --detach, then "
+          "tools/build_core.py when the engine is missing) ...", flush=True)
+    ok, msg = V.pin(v)
+    if not ok:
+        print(f"submit refused: {msg}")
+        return 2
+    print(f"  {msg}")
     f = submit(v, baseline=a.baseline)
     print(f"submitted {v['id']} (bot {v['bot']}, commit {v['commit'][:7]}, params {v['params_sha256'][:8]}"
           f"{', baseline' if a.baseline else ''}, parent {v['parent']})")
+    print(f"  source  {v['source_worktree']}")
+    print(f"  pinned  {v['worktree']}")
     print(f"  version {V.version_file(v['id'])}")
     print(f"  queue   {f}")
     return 0
@@ -168,6 +176,23 @@ def _stage_text(v: Mapping[str, Any]) -> str:
     return st
 
 
+def _pin_text(v: Mapping[str, Any], queued: bool = False) -> str:
+    """The version's worktree: its pinned path and state, or why it is not pinned (and, ``queued``, what ``run``
+    does about it)."""
+    wt = Path(str(v.get("worktree") or ""))
+    if not V.is_pinned(v):
+        what = "; run marks it stale and drops it from the queue" if queued else ""
+        return f"NOT PINNED (worktree {wt}, submitted before versions were pinned{what})"
+    if not wt.is_dir():
+        return f"pinned {wt} MISSING (run rebuilds it at {str(v.get('commit'))[:7]})"
+    head = V.git_head(wt)
+    if head != v.get("commit"):
+        return f"pinned {wt} at {str(head)[:7]}, NOT at {str(v.get('commit'))[:7]}" + (
+            " (run marks it stale)" if queued else "")
+    eng = "" if V.engine_built(wt) else ", engine missing (run builds it)"
+    return f"pinned {wt} at {str(v.get('commit'))[:7]}{eng}"
+
+
 def main_status(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tools/league.py status", description="The league's state.")
     ap.parse_args(list(argv) if argv is not None else None)
@@ -181,7 +206,8 @@ def main_status(argv: Sequence[str] | None = None) -> int:
         print("champion: none (champion 0 is chosen from the queued baseline versions)")
     else:
         print(f"champion: {champ['id']} (bot {champ.get('bot')}, commit {str(champ.get('commit'))[:7]}, promoted "
-              f"{champ.get('promoted_at')}, previous {champ.get('previous')}); rows {_rows_text(champ['id'])}")
+              f"{champ.get('promoted_at')}, previous {champ.get('previous')}); rows {_rows_text(champ['id'])}; "
+              f"{_pin_text(RN.champion_version(champ))}")
     q = pending()
     print(f"queue: {len(q)}")
     for i, e in enumerate(q, 1):
@@ -191,11 +217,13 @@ def main_status(argv: Sequence[str] | None = None) -> int:
             print(f"  {i}. {e['id']}: version file unreadable ({ex})")
             continue
         print(f"  {i}. {e['id']} queued {e['stamp']} bot {v.get('bot')}{' baseline' if v.get('baseline') else ''}"
-              f" status {v.get('status')} stage {_stage_text(v)}; rows {_rows_text(e['id'])}")
+              f" status {v.get('status')} stage {_stage_text(v)}; rows {_rows_text(e['id'])}; "
+              f"{_pin_text(v, queued=v.get('status') == 'queued')}")
     vs = V.all_versions()
     print(f"versions: {len(vs)}")
     for v in vs:
-        print(f"  {v['id']}: {v.get('status')} stage {_stage_text(v)} bot {v.get('bot')} worktree {v.get('worktree')}"
+        src = f" (source {v['source_worktree']})" if v.get("source_worktree") else ""
+        print(f"  {v['id']}: {v.get('status')} stage {_stage_text(v)} bot {v.get('bot')}; {_pin_text(v)}{src}"
               f"; rows {_rows_text(v['id'])}")
     tp = RN.load_throughput()
     if tp:

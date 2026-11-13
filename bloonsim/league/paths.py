@@ -30,6 +30,10 @@ HISTORY = "history.jsonl"
 REPORT = "REPORT.md"
 #: cores: one integer, the cores the league may use (0 pauses it)
 CORES = "cores"
+#: validity.json: the opponent validity run (pro against pro, ``docs/league/DESIGN_OPPONENT.md`` §3)
+VALIDITY = "validity.json"
+#: a version's pinned worktree is ``<main checkout>/wt/<PINNED_PREFIX><version id>``
+PINNED_PREFIX = "v-"
 
 
 def main_checkout() -> Path:
