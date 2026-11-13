@@ -29,7 +29,7 @@ int EV_TOWER_PLACED, EV_TOWER_UPGRADED, EV_TOWER_SOLD, EV_TARGETING_CHANGED, EV_
 int R_INVALID_PLACEMENT, R_NO_SUCH_TOWER, R_NOT_OWNER, R_MAX_TIER, R_ILLEGAL_CROSSPATH, R_UPGRADE_LOCKED,
     R_SELL_BLOCKED, R_INVALID_TARGET_MODE, R_NO_ABILITY, R_ABILITY_NOT_READY, R_ABILITIES_BLOCKED, R_INVALID_ARGUMENT;
 int mask, bounds, overlap, why_path, why_rng, claimed, MonkeyFarmer, BananaFarm, farmer_no_data, farmer_lobby,
-    farmer_farm;
+    farmer_farm, RoboFarmer, robo_no_data, robo_lobby, robo_farm;
 int PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand, CollectAt, WithdrawBank,
     HoverCollect, RedeployTower;
 }  // namespace KA
@@ -57,6 +57,10 @@ void init_keys_actions() {
     I(farmer_no_data, "MonkeyFarmer: not in the game data")
     I(farmer_lobby, "MonkeyFarmer: LobbyRules.ShouldAllowMonkeyFarmer is false")
     I(farmer_farm, "MonkeyFarmer: needs a BananaFarm in the loadout")
+    I(RoboFarmer, "RoboFarmer")
+    I(robo_no_data, "RoboFarmer: not in the game data")
+    I(robo_lobby, "RoboFarmer: LobbyRules.ShouldAllowMonkeyFarmer is false")
+    I(robo_farm, "RoboFarmer: needs a BananaFarm in the loadout")
 #undef I
 }
 
@@ -188,11 +192,12 @@ bool life_from(PyObject* d, TowerSpec* ts) {
     return true;
 }
 
-// add_mask(map_name, side_name, width, height, px bytes)
+// add_mask(map_name, side_name, width, height, px bytes[, route segment float64 bytes, route eps (< 0: off)])
 bool data_add_mask(Data* D, PyObject* args) {
-    PyObject *mname, *sname, *buf;
+    PyObject *mname, *sname, *buf, *segs = nullptr;
     long long w, h;
-    if (!PyArg_ParseTuple(args, "UULLO", &mname, &sname, &w, &h, &buf)) return false;
+    double eps = -1.0;
+    if (!PyArg_ParseTuple(args, "UULLO|Od", &mname, &sname, &w, &h, &buf, &segs, &eps)) return false;
     MaskData m;
     m.map_name = intern(mname);
     m.side_name = intern(sname);
@@ -207,6 +212,18 @@ bool data_add_mask(Data* D, PyObject* args) {
     }
     PyBuffer_Release(&b);
     if (!ok) { PyErr_SetString(PyExc_ValueError, "mask size"); return false; }
+    if (segs && segs != Py_None) {  // float64 (ax, ay, bx, by) per segment
+        Py_buffer sb;
+        if (PyObject_GetBuffer(segs, &sb, PyBUF_C_CONTIGUOUS) < 0) return false;
+        bool sok = sb.len % (Py_ssize_t)(4 * sizeof(double)) == 0;
+        if (sok) {
+            m.route_segs.resize((size_t)sb.len / sizeof(double));
+            if (sb.len) std::memcpy(m.route_segs.data(), sb.buf, (size_t)sb.len);
+        }
+        PyBuffer_Release(&sb);
+        if (!sok) { PyErr_SetString(PyExc_ValueError, "route segments"); return false; }
+    }
+    m.route_eps = eps;
     for (auto& e : D->act.masks)
         if (e.map_name == m.map_name && e.side_name == m.side_name) { e = std::move(m); return true; }
     D->act.masks.push_back(std::move(m));
@@ -522,6 +539,27 @@ static bool footprints_overlap(const TowerDefA& fn, double xn, double yn, const 
     return a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top;
 }
 
+// engine.placement.near_route (the same float64 operations in the same order; route_eps < 0: false)
+static bool near_route(const MaskData& m, double x, double y) {
+    if (m.route_eps < 0.0) return false;
+    double e2 = m.route_eps * m.route_eps;
+    for (size_t i = 0; i + 3 < m.route_segs.size(); i += 4) {
+        double ax = m.route_segs[i], ay = m.route_segs[i + 1], bx = m.route_segs[i + 2], by = m.route_segs[i + 3];
+        double dx = bx - ax;
+        double dy = by - ay;
+        double ll = dx * dx + dy * dy;
+        double t = ll > 0.0 ? ((x - ax) * dx + (y - ay) * dy) / ll : 0.0;
+        if (t < 0.0) t = 0.0;
+        else if (t > 1.0) t = 1.0;
+        double ex = x - (ax + t * dx);
+        double ey = y - (ay + t * dy);
+        if (ex * ex + ey * ey <= e2) return true;
+    }
+    return false;
+}
+
+static int overlap_block(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block);
+
 // engine.placement.can_place -> reason (-1 = ok) and the blocking tower
 static int can_place(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block) {
     *has_block = false;
@@ -531,6 +569,12 @@ static int can_place(Ctx& c, Side& side, const TowerDefA& fp, double x, double y
         if (bounds_tested && out_of_bounds(fp, x, y)) return KA::bounds;
         return KA::mask;
     }
+    return overlap_block(c, side, fp, x, y, has_block, block);
+}
+
+// engine.placement.overlap_check -> reason (-1 = ok) and the blocking tower
+static int overlap_block(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block) {
+    *has_block = false;
     float fox, foy;
     field_origin(side, &fox, &foy);
     for (auto& t : side.towers) {
@@ -898,11 +942,15 @@ static void add_cash(Ctx& c, int player, double amount, int source, int stat_key
     c.emit(K::EV_CASH_CHANGED, player, -1, std::move(data));
 }
 
-// match.match.farmer_refusal -> the interned "MonkeyFarmer: <why>" text, -1 = allowed
-static int farmer_refusal(const Data& d, const Player& pl) {
-    if (!d.act.tower(KA::MonkeyFarmer)) return KA::farmer_no_data;
-    if (!d.act.rules.should_allow_monkey_farmer) return KA::farmer_lobby;
-    if (!contains(pl.loadout_towers, KA::BananaFarm)) return KA::farmer_farm;
+// match.match.INVENTORY_TOWERS: the lobby inventory towers (placed without a loadout slot)
+static inline bool inventory_tower(int name) { return name == KA::MonkeyFarmer || name == KA::RoboFarmer; }
+
+// match.match.farmer_refusal -> the interned "<tower>: <why>" text, -1 = allowed
+static int farmer_refusal(const Data& d, const Player& pl, int tower) {
+    bool robo = tower == KA::RoboFarmer;
+    if (!d.act.tower(tower)) return robo ? KA::robo_no_data : KA::farmer_no_data;
+    if (!d.act.rules.should_allow_monkey_farmer) return robo ? KA::robo_lobby : KA::farmer_lobby;
+    if (!contains(pl.loadout_towers, KA::BananaFarm)) return robo ? KA::robo_farm : KA::farmer_farm;
     return -1;
 }
 
@@ -910,10 +958,11 @@ static ActionRes do_place(Ctx& c, const PendingAction& a) {
     int p = (int)a.player;
     const Player& pl = c.s.players[p];
     const TowerDefA* td = c.d.act.tower(a.str_arg);
-    // the lobby Monkey Farmer: only when it is not a loadout tower (match.farmer_refusal; free, no Price Gouge gate)
-    bool farmer = a.str_arg == KA::MonkeyFarmer && !contains(pl.loadout_towers, a.str_arg);
+    // a lobby inventory tower (the farmers): only when it is not a loadout tower (match.farmer_refusal; free, no
+    // Price Gouge gate)
+    bool farmer = inventory_tower(a.str_arg) && !contains(pl.loadout_towers, a.str_arg);
     if (farmer) {
-        int why = farmer_refusal(c.d, pl);
+        int why = farmer_refusal(c.d, pl, a.str_arg);
         if (why >= 0) {
             ActionRes res = reject(c, a, K::R_NOT_IN_LOADOUT);
             res.info.push_back(KV{KA::why, Val::st(why)});
@@ -1291,7 +1340,7 @@ bool tower_actions_precheck(const State& s) {
                     // a type fs_actions.cpp cannot create: native only when rejected NOT_IN_LOADOUT
                     const Player& pl = s.players[p];
                     bool in_lo = contains(pl.loadout_towers, a.str_arg);
-                    bool farmer_ok = a.str_arg == KA::MonkeyFarmer && !in_lo && farmer_refusal(d, pl) < 0;
+                    bool farmer_ok = inventory_tower(a.str_arg) && !in_lo && farmer_refusal(d, pl, a.str_arg) < 0;
                     if (d.act.tower(a.str_arg) && (in_lo || farmer_ok)) return false;
                     break;
                 }

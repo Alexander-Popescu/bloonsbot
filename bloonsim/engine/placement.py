@@ -63,8 +63,15 @@ def can_place(side: "SideState", gd: "GameData", map_name: str, type_name: str, 
         if bounds_tested and _out_of_bounds(fp, x, y, bounds):
             return PlacementCheck(False, "bounds")
         return PlacementCheck(False, "mask")
+    return overlap_check(side, gd, type_name, x, y)
+
+
+def overlap_check(side: "SideState", gd: "GameData", type_name: str, x: float, y: float) -> PlacementCheck:
+    """The ``!DoesTowerOverlap`` part of :func:`can_place` alone (no mask test)."""
+    from bloonsim.data import mask as M
     from bloonsim.engine.targeting import field_origin
 
+    fp = footprint_of(gd, type_name)
     origin = field_origin(side)  # DoesTowerOverlap runs on world positions (float32 rounding)
     for t in side.towers.values():
         if t.kind not in ("tower", "subtower") or t.owner != side.index:
@@ -73,3 +80,68 @@ def can_place(side: "SideState", gd: "GameData", map_name: str, type_name: str, 
         if M.footprints_overlap(fp, (x, y), old, (t.x, t.y), origin):
             return PlacementCheck(False, "overlap", t.id)
     return PlacementCheck(True)
+
+
+def route_segments(gd: "GameData", map_name: str, map_side: str) -> tuple[tuple[float, float, float, float], ...]:
+    """(ax, ay, bx, by) of every segment of every path node polyline of the side (side-local; no link gaps)."""
+    out = []
+    for n in gd.map(map_name).sides[map_side].nodes:
+        pts = n.points
+        for i in range(len(pts) - 1):
+            out.append((float(pts[i][0]), float(pts[i][1]), float(pts[i + 1][0]), float(pts[i + 1][1])))
+    return tuple(out)
+
+
+def near_route(segs: "tuple[tuple[float, float, float, float], ...]", x: float, y: float, eps: float) -> bool:
+    """The point lies within ``eps`` of one of ``segs`` (float64; fs_actions.cpp ``near_route`` does the same
+    operations in the same order)."""
+    e2 = eps * eps
+    for ax, ay, bx, by in segs:
+        dx = bx - ax
+        dy = by - ay
+        ll = dx * dx + dy * dy
+        t = ((x - ax) * dx + (y - ay) * dy) / ll if ll > 0.0 else 0.0
+        if t < 0.0:
+            t = 0.0
+        elif t > 1.0:
+            t = 1.0
+        ex = x - (ax + t * dx)
+        ey = y - (ay + t * dy)
+        if ex * ex + ey * ey <= e2:
+            return True
+    return False
+
+
+def track_power_mask_ok(gd: "GameData", map_name: str, map_side: str, tower_type: str, x: float, y: float, *,
+                        use_radius: bool = True, route_eps: float | None = None) -> bool:
+    """Where a placed (track) power's tower may go, without the overlap test.
+
+    * ``CMap::CanPlaceTower`` mask part: ``HitTest(PATH)`` over the tower's PlacementRadius circle (``use_radius``:
+      ``UnknownsConfig.track_power_uses_placement_radius``) or the single pixel;
+    * or, for a path tower, a point on the side's path polyline (within ``route_eps``,
+      ``UnknownsConfig.track_power_route_eps``; None = off). The game apparently puts the power on the path line
+      itself when the drop point is not valid: 181 of the 1045 recorded placed-power uses of ``real_matches_v8`` lie
+      within 1e-4 px of a node polyline (none between 1e-4 and 1e-3 px), among them every recorded placement the mask
+      test refuses (44: the 11 on shipyard, whose masks hold no PATH pixel, and 33 whose circle leaves the mask near
+      its edge, two of them outside it). ``tools/track_power_audit.py`` reads them."""
+    from bloonsim import constants as C
+    from bloonsim.data import mask as M
+
+    td = gd.towers.get(tower_type)
+    if td is None:
+        return False
+    mask = gd.map(map_name).sides[map_side].mask
+    if use_radius:
+        fp = M.Footprint(in_water=td.can_be_placed_in_water, on_land=td.can_be_placed_on_land,
+                         on_path=td.can_be_placed_on_path, anywhere=td.can_be_placed_anywhere,
+                         can_be_overlapped=td.can_be_overlapped, use_radius=True,
+                         radius=float(td.placement_radius), w=float(td.placement_w), h=float(td.placement_h))
+        if M.mask_allows(mask, fp, x, y):
+            return True
+    else:
+        ix, iy = int(x), int(y)
+        if 0 <= ix < C.SIDE_WIDTH and 0 <= iy < C.SIDE_HEIGHT and bool(mask.at(ix, iy) & C.MASK_PATH):
+            return True
+    if route_eps is None or not td.can_be_placed_on_path:
+        return False
+    return near_route(route_segments(gd, map_name, map_side), float(x), float(y), float(route_eps))
