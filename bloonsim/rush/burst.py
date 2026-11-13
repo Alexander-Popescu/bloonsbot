@@ -180,10 +180,35 @@ def plan_seed(key: str) -> int:
     return zlib.crc32(key.encode("utf-8")) & 0xFFFFFFFF
 
 
+#: [perf] (seed key, the keys) -> :func:`gaps_for`'s answer: a pure function of them and of the table (its own seeded
+#: stream per call; the table loaded once), so a repeated ask is the same tuple. Emptied when the table object changes
+#: (``_GAPS_TABLE`` pins the one the entries were drawn from) or when it grows past the size
+_GAPS: dict[tuple, tuple[tuple[int, ...], int]] = {}
+_GAPS_TABLE: list[dict[str, Any]] = []
+_GAPS_SIZE = 16384
+
+
 def gaps_for(keys: Sequence[str], seed_key: str) -> tuple[tuple[int, ...], int]:
     """(the minimum gap in ticks before each send after the first, the Bloon Boost's lead in ticks) of a burst whose
     sends are the catalogue variants ``keys`` in order: one draw per pair from the ``same`` / ``change`` grid, at
     least one tick (one send per tick: the game's input rate)."""
+    t = table()
+    if not _GAPS_TABLE or _GAPS_TABLE[0] is not t:
+        _GAPS.clear()
+        _GAPS_TABLE[:] = [t]
+    ck = (seed_key, tuple(keys))
+    hit = _GAPS.get(ck)
+    if hit is not None:
+        return hit
+    out = _gaps_for(keys, seed_key)
+    if len(_GAPS) >= _GAPS_SIZE:
+        _GAPS.clear()
+    _GAPS[ck] = out
+    return out
+
+
+def _gaps_for(keys: Sequence[str], seed_key: str) -> tuple[tuple[int, ...], int]:
+    """:func:`gaps_for` without the memo (the computation)."""
     rng = _stream(plan_seed(seed_key))
     same, change = _grid("same"), _grid("change")
     out = []
@@ -223,12 +248,25 @@ def boost_lead(seed_key: str, blimp: bool, cover_cap_ticks: int | None = DEFAULT
     ``blimp``; else its first send): drawn from the pros' gap between their p10 and p50 (:data:`MOAB_LEAD_Q` /
     :data:`FIRST_LEAD_Q`, a seeded draw per plan), then capped at ``max(p10, cover_cap_ticks)`` (the window minus
     the anchor's crossing; None = no cap)."""
+    ck = (seed_key, bool(blimp), cover_cap_ticks)
+    hit = _LEADS.get(ck)
+    if hit is not None:
+        return hit
     q = MOAB_LEAD_Q if blimp else FIRST_LEAD_Q
     rng = _stream(plan_seed(seed_key + "|boost"))
     lead = _interp(q, q[0][0] + (q[-1][0] - q[0][0]) * rng.random())
     if cover_cap_ticks is not None:
         lead = min(lead, max(q[0][1], float(cover_cap_ticks)))
-    return max(1, int(round(lead)))
+    out = max(1, int(round(lead)))
+    if len(_LEADS) >= _GAPS_SIZE:
+        _LEADS.clear()
+    _LEADS[ck] = out
+    return out
+
+
+#: [perf] (seed key, blimp, cap) -> :func:`boost_lead` (a pure function of them: its own seeded stream per call, the
+#: module's constant quantile points)
+_LEADS: dict[tuple, int] = {}
 
 
 #: [boost-exit] owner, 2026-11-05 (Ceramic Crucible): "you have the bloon boost delay wrong, it should send the moab
