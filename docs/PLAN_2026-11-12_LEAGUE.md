@@ -209,6 +209,11 @@ death, so the early game is made perfect first and nothing later is tuned until 
    move; when round k is perfect, go to k+1. The long league (§3) runs only as the last gate when a block of
    rounds is perfect (after 5, 10, 15, 20).
 5. The scanner of §5.0 and the positions-from-deaths set serve this ladder: the scanner is run on rounds 1..k only.
+   **Lives can be traded for economy (the owner, 2026-11-13):** some lives lost for more farm upgrades is fine.
+   So lives alone never fail a round. The bot must beat every pro in the same situation on the whole position:
+   where it has fewer lives than the pro it must be ahead on economy by more than those lives are worth (one
+   price of a life by round, fitted, a named parameter), still hold the next round's sends, and never be behind
+   on both.
 6. **Each round has three parts, all run before the next round is started** (the owner, 2026-11-13):
    - (a) **Position:** defence, eco, farms, cash and lives beside the pro opponent and the pro in the seat (2-3
      above).
