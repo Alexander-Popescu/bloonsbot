@@ -698,7 +698,77 @@ def dump(session: Path, t0: int, t1: int, cache: Path) -> None:
         print(" | ".join(parts))
 
 
+def live_replay(session: Path, max_ticks: int, out_dir: Path) -> int:
+    """The live loop's own replay mode (``python -m bloonsim.live.run replay``: ``LiveLoop`` + ``MemoryEnactor`` +
+    the dry-run ``ScreenActuator`` with its input gate, the ``ReplayFeed``'s snapshot log, the ``SendLedger``, the
+    transaction ``Runner``; lockstep ``--fast``, the synthetic layout) on the session's trace, then what its
+    actuation rows and summary show of the send path."""
+    from bloonsim.live import actuate as A
+    from bloonsim.live import run as R
+    from bloonsim.live import transaction as T
+
+    tr = trace_of(session)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    act_log, summ = out_dir / f"{session.name}_act.jsonl", out_dir / f"{session.name}_summary.json"
+    # observation only: the ledger and Runner instances the run builds are kept to read afterwards
+    seen: dict[str, list[Any]] = {"ledger": [], "runner": []}
+    l_init, r_init = A.SendLedger.__init__, T.Runner.__init__
+
+    def l_hook(self: Any, *a: Any, **k: Any) -> None:
+        l_init(self, *a, **{**k, "keep_s": 1e12})  # every order kept to the end, to be read afterwards
+        seen["ledger"].append(self)
+
+    def r_hook(self: Any, *a: Any, **k: Any) -> None:
+        r_init(self, *a, **k)
+        seen["runner"].append(self)
+
+    A.SendLedger.__init__, T.Runner.__init__ = l_hook, r_hook  # type: ignore[method-assign]
+    try:
+        rc = R.main(["replay", str(tr), "--calib", "synthetic", "--fast", "--workers", "0", "--max-ticks",
+                     str(int(max_ticks)), "--actuation-log", str(act_log), "--summary", str(summ)],
+                    out=lambda s: None)
+    finally:
+        A.SendLedger.__init__, T.Runner.__init__ = l_init, r_init  # type: ignore[method-assign]
+    for led in seen["ledger"]:
+        vs: dict[str, int] = {}
+        qs: dict[Any, int] = {}
+        keys = list(led._orders)
+        for k in keys:
+            v = led.verdict(k)
+            name = "open" if v is None else v[0]
+            vs[name] = vs.get(name, 0) + 1
+            if name == "not sent":
+                qs[v[1]] = qs.get(v[1], 0) + 1
+        print(f"  ledger: orders noted by the gate {len(keys)}; verdicts now {vs}; not-sent queue {qs}; snapshots "
+              f"{len(led._queue)} (newest {led.newest:.2f}); waves no order took {led.unexplained}")
+    for run in seen["runner"]:
+        waits = [n for n in run.notes if "tx: wait" in n]
+        full = [n for n in run.notes if "send queue full:" in n]
+        print(f"  runner: submitted {run.submitted}; queue waits {len(waits)} {waits[:2]}; not run 'send queue full'"
+              f" {len(full)}; unsent {len(run.unsent)}; partly {len(run.partial)}")
+    rows = rows_of(act_log)
+    sends = [r for r in rows if r.get("kind") == "SendBloons"]
+    verdicts: dict[str, int] = {}
+    for r in sends:
+        verdicts[str(r.get("send_verdict"))] = verdicts.get(str(r.get("send_verdict")), 0) + 1
+    errors = sorted({str(r.get("reason"))[:80] for r in rows if str(r.get("reason") or "").startswith("error")})
+    reasons: dict[str, int] = {}
+    for r in sends:
+        k = str(r.get("reason") or "ok")[:60]
+        reasons[k] = reasons.get(k, 0) + 1
+    s = json.loads(summ.read_text(encoding="utf-8")) if summ.is_file() else {}
+    loop = s.get("loop") or {}
+    notes = [n for n in ((loop.get("enact") or {}).get("first_notes") or []) if "wait" in n or "send queue" in n]
+    print(f"live replay {session.name}: rc {rc}; ticks {loop.get('ticks')}; loop errors {loop.get('errors')}; "
+          f"actuation rows {len(rows)}, sends {len(sends)}, send_verdict {verdicts}; send reasons {reasons}; "
+          f"error rows {errors}; transactions {loop.get('transactions')}; queue-wait notes {notes[:3]}")
+    return rc
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    if argv is None and len(sys.argv) > 1 and sys.argv[1] == "live":
+        return live_replay(Path(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 6000,
+                           DEFAULT_CACHE / "live_replay")
     if argv is None and len(sys.argv) > 1 and sys.argv[1] == "dump":
         _, _, sess, t0, t1 = sys.argv[:5]
         dump(Path(sess), int(t0), int(t1), DEFAULT_CACHE)
