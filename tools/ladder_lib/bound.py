@@ -57,10 +57,33 @@ class Bound:
         self.staircase: list[tuple[int, float]] = []  # S5: (leak, Dmin), leak ascending, Dmin descending
         self.L0 = 0
         self.calls = 0
-        T = {int(k): int(v) for k, v in search.T_main.items()}
-        j = int(search.j)
-        self.round_len = float(max(1, T.get(j + 1, 0) - T.get(j, 0))) if j in T and (j + 1) in T else 1800.0
         self._stand_cache: dict[tuple, list] = {}
+        self.sets = {str(d.name): d for d in getattr(gd, "sends", ()) or ()}
+        try:
+            from bloonsim.constants import SEND_QUEUE_SIZE
+
+            self.queue_size = int(SEND_QUEUE_SIZE)
+        except Exception:  # noqa: BLE001
+            self.queue_size = 6
+        self.on_stage()
+
+    def on_stage(self) -> None:
+        """The window's current round (``search.j``): its length for the banana estimate."""
+        T = {int(k): int(v) for k, v in self.s.T_main.items()}
+        j = int(self.s.j)
+        self.round_len = float(max(1, T.get(j + 1, 0) - T.get(j, 0))) if j in T and (j + 1) in T else 1800.0
+
+    def send_options(self, obs: Any) -> tuple[list[tuple[float, float, float]], int]:
+        """The unlocked eco sends of ``obs`` as (cost now, income change, ticks one wave spawns for), and the waves we
+        have queued against the opponent now."""
+        out = []
+        for x in (getattr(obs, "send_menu", None) or ()):
+            if not x.unlocked or not float(x.income_change) > 0.0 or not float(x.cost) > 0.0:
+                continue
+            d = self.sets.get(str(x.bloonset))
+            dur = max(1.0, (float(d.quantity) - 1.0) * float(d.interval) * 60.0) if d is not None else 1.0
+            out.append((float(x.cost), float(x.income_change), dur))
+        return out, 0
 
     def _farm_table(self, state: Any, me: int, gd: Any, loadout: Sequence[str]) -> None:
         from bloonsim.economy.ledger import farm_rate
@@ -136,12 +159,24 @@ class Bound:
         return float(self.p.BANANA_ROUNDS) * min(1.0, left + 0.25)
 
     def relax(self, cash: float, income: float, farm_rate: float, sell: float, tick: int, next_pay: int,
-              sends: Sequence[tuple[float, float]], horizon: str, stand: Sequence[Sequence[tuple]] = ()) -> float:
+              sends: Sequence[tuple], horizon: str, stand: Sequence[Sequence[tuple]] = (),
+              queued: int = 0) -> float:
         """``FW_h`` upper bound (module docstring); ``next_pay`` the tick of the next payout, ``sends`` (cost, income
-        change) of the unlocked eco sends, ``stand`` the standing farms' upgrade options (:meth:`standing`)."""
+        change[, ticks a wave spawns for]) of the unlocked eco sends, ``stand`` the standing farms' upgrade options
+        (:meth:`standing`), ``queued`` our waves queued against the opponent now.
+
+        The queue (item 4, 2026-11-13): at most ``SEND_QUEUE_SIZE`` waves wait and the head does not count while it
+        spawns, and one wave spawns at a time, so at most ``SEND_QUEUE_SIZE + 1 - queued`` sends now plus one per
+        (shortest unlocked wave's spawn time) until ``Tc`` are accepted in the window; fractional sends beyond that
+        count are not bought."""
         self.calls += 1
         s = self.s
         Tc = int(s.Tc)
+        durs = [float(x[2]) for x in sends if len(x) > 2 and x[0] > 0 and x[1] > 0]
+        if durs:
+            n_left = max(0.0, float(self.queue_size + 1 - int(queued))) + max(0.0, float(Tc - int(tick))) / min(durs)
+        else:
+            n_left = float("inf")
         per = int(round(s.payout))
         if horizon == "near":
             pay_h, rounds_h = s.near
@@ -161,7 +196,7 @@ class Bound:
         # money is at most M = (cash + income x payouts) / (1 - bananas per dollar of the best-rate chain), with no
         # send unlocked (a send raises the income: no cut then)
         M = float("inf")
-        if not any(cost > 0 and dinc > 0 for cost, dinc in sends):
+        if not any(x[0] > 0 and x[1] > 0 for x in sends):
             rmax = max((max(0.0, d) / cc for cc, d in self.chains), default=0.0)
             for g in stand:
                 rmax = max([rmax] + [max(0.0, d) / cc for cc, d in g if cc > 0])
@@ -181,26 +216,34 @@ class Bound:
             left = len(events) - 1 - k  # payouts after u up to Tc
             bu = self._bananas(u)
             K = (bu + float(rounds_h)) * coll
-            opts: list[tuple[float, str, float, int]] = []  # (value per dollar, kind, gain per dollar, cap index)
-            for cost, dinc in sends:
-                if cost > 0 and dinc > 0:
-                    opts.append((dinc * (left + float(pay_h)) / cost, "send", dinc / cost, -1))
+            # (value per dollar, kind, gain per dollar, cap index, send price)
+            opts: list[tuple[float, str, float, int, float]] = []
+            for x in sends:
+                cost, dinc = float(x[0]), float(x[1])
+                if cost > 0 and dinc > 0 and n_left > 1e-9:
+                    opts.append((dinc * (left + float(pay_h)) / cost, "send", dinc / cost, -1, cost))
             best_new = max(((self.sf * cc + max(0.0, d) * K) / cc, max(0.0, d) / cc) for cc, d in chains) \
                 if chains else None
             if best_new is not None:
-                opts.append((best_new[0], "farm", best_new[1], -1))
+                opts.append((best_new[0], "farm", best_new[1], -1, 0.0))
             for gi, g in enumerate(stand):
                 if caps[gi] <= 0:
                     continue
                 b = max(((self.sf * cc + max(0.0, d) * K) / cc, max(0.0, d) / cc) for cc, d in g)
-                opts.append((b[0], "farm", b[1], gi))
+                opts.append((b[0], "farm", b[1], gi, 0.0))
             opts.sort(key=lambda o: -o[0])
-            for v, kind, per_d, gi in opts:
+            for v, kind, per_d, gi, cost_s in opts:
                 if v <= 1.0 or c <= 0:
                     break
-                amt = c if gi < 0 else min(c, caps[gi])
-                if gi >= 0:
-                    caps[gi] -= amt
+                if kind == "send":
+                    if n_left <= 1e-9 or cost_s <= 0:
+                        continue
+                    amt = min(c, n_left * cost_s)
+                    n_left -= amt / cost_s
+                else:
+                    amt = c if gi < 0 else min(c, caps[gi])
+                    if gi >= 0:
+                        caps[gi] -= amt
                 c -= amt
                 if kind == "send":
                     inc += per_d * amt
@@ -221,21 +264,24 @@ class Bound:
         fr = s.isrc.src.farm_rate(o)
         tick = int(n.r.tick)
         nxt = tick + max(0, int(math.ceil(float(o.next_income_in or 0.0) * 60.0 - 1e-6)))
-        sends = [(float(x.cost), float(x.income_change)) for x in (getattr(o, "send_menu", None) or ())
-                 if x.unlocked and float(x.income_change) > 0.0]
+        sends, _ = self.send_options(o)
+        try:
+            queued = int(n.r.queued_against(s.me))
+        except Exception:  # noqa: BLE001
+            queued = 0
         lives = 0 if n.dead else max(0, int(n.r.lives(s.me)))
         # the bananas the standing farms still drop in the window and the pickups on the field come as cash now
         cash += fr * self._bananas(tick) * float(self.lp.FARM_COLLECT) + \
             sum(float(c.value) for c in (getattr(o.my_board, "collectables", None) or ()))
         return self.triples(lives, cash, inc, fr, sell, tick, nxt, sends,
-                            float(n.defspend if defspend is None else defspend), self.standing(o))
+                            float(n.defspend if defspend is None else defspend), self.standing(o), queued)
 
     def triples(self, lives: int, cash: float, inc: float, fr: float, sell: float, tick: int, nxt: int,
-                sends: Sequence[tuple[float, float]], defspend: float,
-                stand: Sequence[Sequence[tuple]] = ()) -> list[tuple[int, float, float]]:
+                sends: Sequence[tuple], defspend: float,
+                stand: Sequence[Sequence[tuple]] = (), queued: int = 0) -> list[tuple[int, float, float]]:
         if not self.staircase or not self.p.BOUND_TIGHT:
-            return [(lives, self.relax(cash, inc, fr, sell, tick, nxt, sends, "near", stand),
-                     self.relax(cash, inc, fr, sell, tick, nxt, sends, "end", stand))]
+            return [(lives, self.relax(cash, inc, fr, sell, tick, nxt, sends, "near", stand, queued),
+                     self.relax(cash, inc, fr, sell, tick, nxt, sends, "end", stand, queued))]
         out = []
         floor_leak = self.L0 - lives  # the window cannot end with more lives than now
         st = self.staircase
@@ -246,11 +292,11 @@ class Bound:
             f = max(int(leak_k), floor_leak)
             lost = (1.0 - self.sf) * max(0.0, float(dmin) - float(defspend))
             c2 = max(0.0, cash - lost)
-            out.append((self.L0 - f, self.relax(c2, inc, fr, sell, tick, nxt, sends, "near", stand),
-                        self.relax(c2, inc, fr, sell, tick, nxt, sends, "end", stand)))
+            out.append((self.L0 - f, self.relax(c2, inc, fr, sell, tick, nxt, sends, "near", stand, queued),
+                        self.relax(c2, inc, fr, sell, tick, nxt, sends, "end", stand, queued)))
         if not out:
-            out = [(lives, self.relax(cash, inc, fr, sell, tick, nxt, sends, "near", stand),
-                    self.relax(cash, inc, fr, sell, tick, nxt, sends, "end", stand))]
+            out = [(lives, self.relax(cash, inc, fr, sell, tick, nxt, sends, "near", stand, queued),
+                    self.relax(cash, inc, fr, sell, tick, nxt, sends, "end", stand, queued))]
         return out
 
 

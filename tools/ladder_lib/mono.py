@@ -249,7 +249,29 @@ class LeakTest:
                     if tid is not None:
                         c.submit(self.me, UpgradeTower(tid, int(path)), at_tick=int(c.tick))
                 self.ticks += int(c.step(self.land, stop=self.stop))
-        self.ticks += int(c.step(40000, stop=self.stop))
+        abil = any(m.data[0] == "up" and int(m.data[5]) >= 3 for m in S) and \
+            getattr(getattr(self.s, "policy", None), "p", None) is not None and \
+            self.s.policy.p.ABILITY_RULE == "in_range"
+        if not abil:
+            self.ticks += int(c.step(40000, stop=self.stop))
+        else:  # item 8: a tier with an ability fires it by the search's rule (ready, a bloon in range)
+            from bloonsim.match.actions import UseAbility
+
+            pol = self.s.policy
+            while True:
+                ran = int(c.step(30, stop=self.stop))
+                self.ticks += ran
+                if ran <= 0 or c.stopped:
+                    break
+                o = c.observe(self.me, since_tick=int(c.tick))
+                bl = getattr(o.my_board, "bloons", None) or ()
+                for tv in o.my_board.towers or ():
+                    for slot, left in getattr(tv, "ability_ready", None) or ():
+                        if float(left) > 0.0 or not bl:
+                            continue
+                        rng = pol._range(str(tv.type_name))
+                        if any((b.x - tv.x) ** 2 + (b.y - tv.y) ** 2 <= rng * rng for b in bl):
+                            c.submit(self.me, UseAbility(int(tv.id), int(slot)), at_tick=int(c.tick))
         return float(max(0, lives0 - max(0, int(c.lives(self.me)))))
 
 

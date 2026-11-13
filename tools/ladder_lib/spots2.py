@@ -325,27 +325,36 @@ def apply_spots(asrc: Any, state: Any, me: int, gd: Any, params: Any, pro_places
                 sec = [m for m in gs[0][1:] if not asrc._overlaps(t, m, [SimpleNamespace(type_name=t, x=a[0], y=a[1])])]
                 if sec:
                     gs.append(sec)
+            for a in pro_places:  # the pro's own farm spots (item 1)
+                if str(getattr(a, "tower", "")) != t:
+                    continue
+                p = (float(a.x), float(a.y))
+                if any(abs(m[0] - p[0]) <= 1.0 and abs(m[1] - p[1]) <= 1.0 for g in gs for m in g[:1]):
+                    continue
+                try:
+                    if PL.can_place(env, t, *p):
+                        gs.append([p])
+                except Exception:  # noqa: BLE001
+                    pass
         else:
             for c in cl:
                 mem = [m for m in c.members if PL.can_place(env, t, m[0], m[1])]
                 if mem:
                     gs.append(mem)
-            # the pro in the seat's placements that fall in no kept class
-            try:
-                sp = PL._place_planner(gd, asrc.map_name, asrc.map_side,
-                                       tuple(sorted(set(asrc.loadout) | {t})), grid)
-                sg = _Sig(sp, gd, t)
-                rs = [sg.of(g[0]) for g in gs]
-                for a in pro_places:
-                    if str(getattr(a, "tower", "")) != t:
-                        continue
-                    p = (float(a.x), float(a.y))
-                    s = sg.of(p)
-                    if all(_jaccard(s, r) < float(params.SPOT_JACCARD) for r in rs) and PL.can_place(env, t, *p):
-                        gs.append([p])
-                        rs.append(s)
-            except Exception as e:  # noqa: BLE001
-                asrc.notes.append(f"spots2 pro seat {t}: {type(e).__name__}: {e}")
+            # the pro in the seat's placements, each its own class at his exact spot (2026-11-13, item 1: a pro spot
+            # inside a class by coverage but off its members was not an item, so his line was not in the space)
+            for a in pro_places:
+                if str(getattr(a, "tower", "")) != t:
+                    continue
+                p = (float(a.x), float(a.y))
+                if any(abs(g[0][0] - p[0]) <= 1.0 and abs(g[0][1] - p[1]) <= 1.0 for g in gs if g):
+                    continue
+                try:
+                    ok = PL.can_place(env, t, *p)
+                except Exception:  # noqa: BLE001
+                    ok = False
+                if ok:
+                    gs.append([p])
         if params.SPOT_EXTRA == "v1":  # every v1 spot that is not a class's representative is its own item
             have = {g[0] for g in gs if g}
             for x, y, _w in v1.get(t, ()):

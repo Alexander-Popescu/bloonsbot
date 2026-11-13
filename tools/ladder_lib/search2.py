@@ -60,7 +60,8 @@ class Node:
 
     __slots__ = ("r", "obs", "line", "seen", "sleep", "spend", "defspend", "done", "dead", "T", "forced", "name",
                  "offer", "n_dp", "pending", "liquid", "farm_rate", "fw", "hist", "eco", "merged_leaf",
-                 "powers_used", "liquid_c", "tgt", "tgt_done", "at_wave", "waves", "busy", "path_ub", "eco_seen")
+                 "powers_used", "liquid_c", "tgt", "tgt_done", "at_wave", "waves", "busy", "path_ub", "eco_seen",
+                 "fsig", "at_field")
 
     def __init__(self, r: Any, line: list, seen: frozenset = frozenset(), sleep: dict | None = None,
                  spend: float = 0.0, defspend: float = 0.0, n_dp: int = 0, hist: dict | None = None,
@@ -84,6 +85,9 @@ class Node:
         self.path_ub: list = []
         #: S3: the eco mode keys offered on the line so far (an eco item is a decision only when new here)
         self.eco_seen: frozenset = frozenset()
+        #: the field points: the bloon classes on our field at the last poll, whether this poll is one
+        self.fsig: frozenset = frozenset()
+        self.at_field = False
         self.spend, self.defspend, self.n_dp = spend, defspend, n_dp
         self.obs: Any = None
         self.done = self.dead = False
@@ -118,6 +122,38 @@ def _powers_left(obs: Any) -> tuple:
 
 def _towers(obs: Any) -> list[Any]:
     return [t for t in (getattr(obs.my_board, "towers", None) or ()) if str(getattr(t, "kind", "tower")) == "tower"]
+
+
+def _field_sig(obs: Any) -> frozenset:
+    """The bloon classes on our field: (type, camo, regrow)."""
+    return frozenset((str(b.type_name), bool(b.camo), bool(b.regrow))
+                     for b in (getattr(obs.my_board, "bloons", None) or ()))
+
+
+class _Pt:
+    def __init__(self, t: str, x: float, y: float) -> None:
+        self.type_name, self.x, self.y = t, x, y
+
+
+def _act_s(a: Any) -> str:
+    n = type(a).__name__
+    if n == "PlaceTower":
+        return f"place {a.tower} @{float(a.x):.0f},{float(a.y):.0f}"
+    if n == "UpgradeTower":
+        return f"up #{a.tower_id} path {a.path}"
+    if n in ("SellTower", "WithdrawBank"):
+        return f"{n} #{a.tower_id}"
+    if n == "SetTargeting":
+        return f"target #{a.tower_id} {a.mode}"
+    if n == "UseAbility":
+        return f"ability #{a.tower_id} slot {a.slot}"
+    if n == "SendBloons":
+        return f"send {a.bloonset}" + (" camo" if a.camo else "") + (" regrow" if a.regrow else "")
+    if n == "ActivatePower":
+        return f"power {a.power}" + (f" @{float(a.x):.0f},{float(a.y):.0f}" if a.x is not None else "")
+    if n == "TowerCommand":
+        return f"command #{a.tower_id} {a.command} {tuple(a.args)}"[:60]
+    return n
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -177,6 +213,33 @@ class Search2:
         self.finished: list[dict[str, Any]] = []
         self.forced_done: dict[str, Node] = {}
         self.t0 = time.perf_counter()
+        #: the window (item 2, 2026-11-13): the stages run so far, each {round, roots, F, nodes, status}
+        self.stages: list[dict[str, Any]] = []
+        self.open_ubs: list = []
+        self.root_ub = None
+        #: item 6: whether defence items sleep in the current pass (the incumbent pass may let them)
+        self.sleep_defence = bool(p2.SLEEP_DEFENCE)
+
+    def set_stage(self, j: int) -> None:
+        """Make round ``j`` the window's current stage: stop at its end, the common tick and the horizons of the
+        measure moved to it, F and the per-stage tables cleared (the counts and checks accumulate)."""
+        from bloonsim.fast.rollout import StopWhen
+
+        self.j = int(j)
+        self.Tc = int(self.T_main.get(self.j + 1, 0)) + 2 * int(round(self.payout))
+        lb: list[int | None] = [None, None]
+        lb[self.me] = 1
+        self.stop = StopWhen(lives_below=(lb[0], lb[1]), round_reached=self.j + 1)
+        self.near = self.ctx.near(self.j, self.lp.NEAR_ROUNDS, self.gd)
+        self.F = []
+        self.d2 = {}
+        self.tt_exact = {}
+        self.tt_group = {}
+        self.leaf_seen = {}
+        self.forced_done = {}
+        self.capped = False
+        if self.bound is not None:
+            self.bound.on_stage()
 
     # ---- engine helpers ----
     def _observe(self, n: Node) -> None:
@@ -227,8 +290,12 @@ class Search2:
             str(t.type_name) in self.isrc.eco for t in _towers(o))
         if self.p.SELLS and int(n.r.round) >= int(self.p.SELL_FROM_ROUND):
             busy = True  # rule (s) needs the field
+        if self.p.FIELD_POINTS or self.p.TARGET_CHANGES:
+            busy = True  # the field points need the field watched (bloons arrive between payouts)
         if busy:
             ticks = min(ticks, int(self.p.POLL_TICKS))
+        if (self.p.FIELD_POINTS or self.p.TARGET_CHANGES) and getattr(o.my_board, "bloons", None):
+            ticks = min(ticks, int(self.p.FIELD_POLL_TICKS))
         if n.waves:
             ticks = min(ticks, max(1, int(n.waves[0]) - int(n.r.tick)))
         return ticks
@@ -255,6 +322,36 @@ class Search2:
                 its = sorted(its + extra, key=lambda i: i.index)
         self.t["items"] += time.perf_counter() - t
         return its
+
+    def _fsig(self, obs: Any) -> frozenset:
+        """The field signature (the field points' trigger): the bloon classes on our field and, with TARGET_CHANGES,
+        the classes in range of each standing non-eco tower (a targeting change matters when the set of bloons in a
+        tower's range changes class: at the moment a class enters the field it is in no tower's range yet; t7d,
+        2026-11-13: 1647 field points, every tower out of range at each)."""
+        fs = _field_sig(obs)
+        if not self.p.TARGET_CHANGES or self.policy is None:
+            return fs
+        bl = getattr(obs.my_board, "bloons", None) or ()
+        if not bl:
+            return fs
+        extra = set()
+        for tv in (getattr(obs.my_board, "towers", None) or ()):
+            t = str(tv.type_name)
+            if str(getattr(tv, "kind", "tower")) != "tower" or t in self.isrc.eco or tv.targeting is None:
+                continue
+            rng = self.policy._range(t)
+            r2 = rng * rng
+            for b in bl:
+                if (b.x - tv.x) ** 2 + (b.y - tv.y) ** 2 <= r2:
+                    extra.add(("rng", int(tv.id), str(b.type_name), bool(b.camo), bool(b.regrow)))
+        return fs | frozenset(extra) if extra else fs
+
+    @staticmethod
+    def _fsig_keep(old: frozenset, fs: frozenset) -> frozenset:
+        """The signature kept on the line: the field classes of this poll, the (tower, class) range pairs ever seen on
+        the line (a pair triggers once per line, not at every gap between the bloons of a wave)."""
+        rng_old = frozenset(e for e in old if e and e[0] == "rng")
+        return fs | rng_old if rng_old else fs
 
     def _offer(self, n: Node) -> list:
         """The awake affordable items of ``n`` (sleeping keys that disappeared are dropped)."""
@@ -312,6 +409,30 @@ class Search2:
                 n.offer = off
                 return True
             n.at_wave = False
+            # field points (2026-11-13): a bloon class appears on our field that was not there at the last poll; a
+            # defence purchase later than its cash crossing can leak fewer lives (A-M1 is false for defence), so the
+            # defence items are offered again then (they leave the seen set)
+            if self.p.FIELD_POINTS or self.p.TARGET_CHANGES:
+                fs = self._fsig(n.obs)
+                new = fs - n.fsig
+                new_cls = bool(new)
+                new_rng = any(e[0] == "rng" for e in new)
+                n.fsig = self._fsig_keep(n.fsig, fs)
+                if new_cls:
+                    self.c["field_points"] = self.c.get("field_points", 0) + 1
+                    n.at_field = True
+                    if self.p.FIELD_POINTS:
+                        n.seen = frozenset(k_ for k_ in n.seen if not self._is_defence_key(k_)
+                                           or not k_.startswith(("place:", "up:")))
+                    if self.p.TARGET_CHANGES:
+                        if new_rng:  # a class entered a tower's range: its targeting changes are offered again
+                            self.c["range_points"] = self.c.get("range_points", 0) + 1
+                            n.seen = frozenset(k_ for k_ in n.seen if not k_.startswith("tgt:"))
+                        off = self._offer(n)
+                    if any(i.key not in n.seen for i in off if i.kind != "eco"):
+                        n.offer = off
+                        return True
+                n.at_field = False
             # an eco mode item is a new decision only the first time its key is offered on the line (the send
             # unlocked, or a new protected item): else setting a mode and its "off" would each wake the other at the
             # next landing (the flapping found on round 3, 2026-11-13: 722 decisions on one line)
@@ -327,8 +448,11 @@ class Search2:
         run's T(j+1) + ``LEAF_PAD_TICKS`` plus a round of bananas and the pickups on the field is below the
         cheapest awake item. Off with the switches that add items at wave ticks (S3)."""
         p = self.p
-        if p.WAVE_POINTS or p.POWER_BRANCH or p.ABILITY_BRANCH or p.SELLS:
+        if p.WAVE_POINTS or p.POWER_BRANCH or p.ABILITY_BRANCH or p.SELLS or p.TARGET_CHANGES:
             return False
+        if p.FIELD_POINTS and any(i.cost <= float(n.obs.me.cash or 0.0) + 1e-6 and i.defence
+                                  for i in self._last_items):
+            return False  # an affordable defence item can be offered again at a field point
         its = self._last_items
         awake = [i.cost for i in its if i.key not in n.sleep and i.cost > 0]
         if any(i.cost <= 0 for i in its if i.key not in n.sleep and i.kind != "sell"):
@@ -655,7 +779,7 @@ class Search2:
                 continue
             seen.add(x.key)
             if self.p.SLEEP and not self.p.WAVE_POINTS and x.kind != "sell" and x.kind not in self.exempt \
-                    and x.key not in self.exempt_keys and not x.nosleep and (self.p.SLEEP_DEFENCE or not x.defence):
+                    and x.key not in self.exempt_keys and not x.nosleep and (self.sleep_defence or not x.defence):
                 sleep[x.key] = float(x.cost)
                 self.c["asleep_cut"] += 1
                 if _sample(self.p.M1_CHECK, "m1", tick, x.key, repr(n.line), repr(sorted(inC))):
@@ -685,6 +809,7 @@ class Search2:
         ch.tgt = n.tgt
         ch.tgt_done = n.tgt_done
         ch.busy = n.busy
+        ch.fsig = n.fsig
         ch.path_ub = n.path_ub
         eks = frozenset(i.key for i in n.offer if i.kind == "eco")
         ch.eco_seen = n.eco_seen | eks if eks else n.eco_seen
@@ -755,9 +880,8 @@ class Search2:
         stack.append(_Frame(n, subs))
 
     def _order(self, n: Node, subs: list[tuple]) -> list[tuple]:
-        """§6.4: the subsets holding items of the cheapest zero-leak frontier set first (S5), then by descending
-        estimated ``UB_FW_near`` of the child (the parent's bound with the set's cash, sell value and farm rate
-        applied); the empty set last."""
+        """§6.4: the subsets by descending estimated ``UB_FW_near`` of the child (the parent's bound with the set's
+        cash, sell value and farm rate applied), ties broken by the items of the cheapest zero-leak frontier set."""
         o = n.obs
         cash = float(o.me.cash or 0.0)
         inc = float(o.me.income or 0.0)
@@ -765,8 +889,11 @@ class Search2:
         fr = self.isrc.src.farm_rate(o)
         tick = int(n.r.tick)
         nxt = tick + max(0, int(math.ceil(float(o.next_income_in or 0.0) * 60.0 - 1e-6)))
-        sends = [(float(x.cost), float(x.income_change)) for x in (getattr(o, "send_menu", None) or ())
-                 if x.unlocked and float(x.income_change) > 0.0]
+        sends, _ = self.bound.send_options(o)
+        try:
+            queued = int(n.r.queued_against(self.me))
+        except Exception:  # noqa: BLE001
+            queued = 0
         lives = max(0, int(n.r.lives(self.me)))
 
         def est(C: tuple) -> float:
@@ -774,12 +901,14 @@ class Search2:
             s2 = sell + self.bound.sf * sum(i.cost for i in C if i.kind in ("place", "up"))
             f2 = fr + sum(self.bound.farm_gain(i) for i in C if i.spot[0] in self.isrc.eco)
             tr = self.bound.triples(lives, cash - cost, inc, f2, s2, tick, nxt, sends,
-                                    n.defspend + sum(i.cost for i in C if i.defence))
+                                    n.defspend + sum(i.cost for i in C if i.defence), (), queued)
             return max(t[1] for t in tr)
 
-        body = [s for s in subs if s]
-        body.sort(key=lambda C: (-sum(1 for i in C if i.key in self.frontier_first), -est(C)))
-        return body + [()]
+        # item 5 (2026-11-13): best estimated bound first, the frontier's zero-leak set only breaks ties, so a capped
+        # run holds its best lines early; the empty set takes its place by its estimate too
+        keyed = sorted(subs, key=lambda C: (-round(est(C), 3), -sum(1 for i in C if i.key in self.frontier_first),
+                                            len(C) == 0))
+        return keyed
 
     def _flat(self, n: Node) -> dict:
         out = {}
@@ -904,9 +1033,76 @@ class Search2:
         self.add_F(n)
 
     # ---- the loop ----
-    def run(self) -> None:
-        root = Node(self.root.clone(), [])
+    def start_node(self, src: Node | None = None) -> Node:
+        """A stage's start node: a clone of the search root (``src`` None), or of an end node of the previous stage
+        with its line and policy state carried (its sleep set and seen items are not: a new round)."""
+        if src is None:
+            return Node(self.root.clone(), [])
+        n = Node(src.r.clone(), list(src.line), frozenset(), None, src.spend, src.defspend, src.n_dp, src.hist,
+                 src.eco)
+        n.powers_used, n.tgt, n.tgt_done, n.eco_seen = src.powers_used, src.tgt, src.tgt_done, src.eco_seen
+        n.name = src.name
+        return n
+
+    def run_stage(self, srcs: Sequence[Node] | None, cap_s: float) -> dict[str, Any]:
+        """One stage of the window (item 6): with ``SLEEP_DEFENCE`` off and ``INCUMBENT_PASS`` on, a first pass with
+        defence sleep on (``INCUMBENT_SHARE`` of the wall) fills F with real lines; the per-pass tables are cleared
+        (a capped or differently-slept entry is no proof of its subtree) and the exact pass runs against that F.
+        Returns the stage's facts; ``claim`` is ``proved_exact`` (exact pass ended uncapped with defence sleep off),
+        ``proved_sleep`` (ended uncapped with defence sleep on) or ``bound_gap``."""
+        t0 = time.perf_counter()
+        info: dict[str, Any] = {"round": self.j, "starts": len(srcs or ()) or 1, "passes": []}
+        passes = []
+        if not self.p.SLEEP_DEFENCE and self.p.INCUMBENT_PASS:
+            passes.append(("incumbent", True, float(cap_s) * float(self.p.INCUMBENT_SHARE)))
+        passes.append(("exact" if not self.p.SLEEP_DEFENCE else "sleep", bool(self.p.SLEEP_DEFENCE), None))
+        claim = "bound_gap"
+        for name, sleep_def, share in passes:
+            self.sleep_defence = sleep_def
+            self.d2, self.tt_exact, self.tt_group, self.leaf_seen = {}, {}, {}, {}
+            self.capped = False
+            n0, cut0 = self.c["nodes"], self.c["set_cut"]
+            left = float(cap_s) - (time.perf_counter() - t0)
+            self.run(srcs, left if share is None else min(left, share))
+            ok = not (self.capped or self.node_capped or self.bound_error is not None or self.c["set_cut"] > cut0)
+            info["passes"].append({"pass": name, "defence_sleeps": sleep_def, "nodes": self.c["nodes"] - n0,
+                                   "capped": self.capped, "set_cut": self.c["set_cut"] - cut0, "ended": ok,
+                                   "F": len(self.F), "wall_s": round(time.perf_counter() - t0, 1)})
+            if name != "incumbent":
+                claim = ("proved_exact" if not sleep_def else "proved_sleep") if ok else "bound_gap"
+        eco_m1 = [v for v in self.checks["M1"]["violations"] if str(v.get("item", "")).startswith(("place:", "up:"))
+                  and not self._is_defence_key(str(v.get("item", "")))]
+        if claim == "proved_exact" and eco_m1:
+            claim = "proved_with_eco_sleep_violation"
+        info["claim"] = claim
+        info["F"] = [list(x["v"]) for x in self.F]
+        self.sleep_defence = bool(self.p.SLEEP_DEFENCE)
+        return info
+
+    def _is_defence_key(self, key: str) -> bool:
+        t = key.split(":", 1)[-1].split("@", 1)[0]
+        return t not in self.isrc.eco
+
+    def run(self, srcs: Sequence[Node] | None = None, cap_s: float | None = None) -> None:
+        """The DFS of the current stage from each start in turn (``srcs``: end nodes of the previous stage, each
+        cloned by :meth:`start_node`; default the search root), each given an equal share of the wall left
+        (``cap_s``, default the search's cap from ``t0``); F is shared."""
+        starts = [self.start_node(x) for x in srcs] if srcs else [self.start_node()]
+        t_begin = time.perf_counter()
+        total = (float(self.cap_s) - (t_begin - self.t0)) if cap_s is None else float(cap_s)
+        self.open_nodes = 0
+        self.open_ubs = []
+        self.root_ub = None
+        for k, root in enumerate(starts):
+            share = max(1.0, (total - (time.perf_counter() - t_begin)) / max(1, len(starts) - k))
+            self._run_one(root, time.perf_counter() + share, k == 0)
+            if self.bound_error is not None or self.node_capped:
+                break
+
+    def _run_one(self, root: Node, deadline: float, first: bool) -> None:
         self._observe(root)
+        if self.bound is not None:
+            self.bound.L0 = max(0, int(root.r.lives(self.me)))
         if self.policy is not None:
             root.waves = self.policy.wave_ticks(self, root)
             if root.waves and int(root.waves[0]) <= int(root.r.tick):
@@ -916,7 +1112,7 @@ class Search2:
         stack: list[_Frame] = []
         self._enter(root, stack)
         while stack:
-            if (time.perf_counter() - self.t0) > self.cap_s:
+            if time.perf_counter() > deadline:
                 self.capped = True
                 break
             if self.bound_error is not None:  # A-B1: a bound bug is a defect, the search stops
@@ -946,9 +1142,11 @@ class Search2:
                 print(f"nodes {self.c['nodes']} stack {len(stack)} finished {self.c['finished']} frontier "
                       f"{len(self.F)} ticks {self.c['step_ticks']} tt {len(self.tt_exact)} "
                       f"wall {time.perf_counter() - self.t0:.0f} s", flush=True)
-        self.open_nodes = sum(len(f.subsets) - f.i for f in stack)
-        self.open_ubs = [f.node.path_ub[-1] for f in stack if f.i < len(f.subsets) and f.node.path_ub]
-        self.root_ub = root.path_ub[0] if root.path_ub else None
+        self.open_nodes += sum(len(f.subsets) - f.i for f in stack)
+        self.open_ubs += [f.node.path_ub[-1] for f in stack if f.i < len(f.subsets) and f.node.path_ub]
+        if root.path_ub:
+            ub = root.path_ub[0]
+            self.root_ub = ub if self.root_ub is None else list(self.root_ub) + list(ub)
 
     # ---- forced lines (brief S1 item 8: replayed with all their own actions, prefixes not expanded) ----
     def forced(self, name: str, rows: Sequence[tuple]) -> Node:
@@ -966,6 +1164,337 @@ class Search2:
         self._observe(n)
         self.forced_done[name] = n
         return n
+
+    # ---- item 1 (2026-11-13): is a recorded line inside the search space? ----
+    def record_replay(self, rows: Sequence[tuple]) -> tuple[Node, dict[int, tuple[str, float, float]]]:
+        """The rows replayed on a clone of the root at their own ticks, stepping row to row, and the map of the
+        replay's tower ids to the (type, x, y) placed (the rows' UpgradeTower / SellTower / SetTargeting ids are this
+        replay's ids: the same actions at the same ticks on the same root)."""
+        c = self.root.clone()
+        n = Node(c, [])
+        ids: dict[int, tuple[str, float, float]] = {}
+        pend: list[tuple[str, float, float]] = []
+        s0 = self.c["step_ticks"]
+        todo = sorted((x for x in rows if int(x[1]) <= self.j), key=lambda x: (int(x[0]), int(x[3])))
+        k = 0
+        while True:
+            tick = int(c.tick)
+            while k < len(todo) and int(todo[k][0]) <= tick:
+                a = todo[k][4]
+                c.submit(self.me, a, at_tick=tick)
+                if type(a).__name__ == "PlaceTower":
+                    pend.append((str(a.tower), float(a.x), float(a.y)))
+                k += 1
+            nxt = int(todo[k][0]) if k < len(todo) else tick + 40000
+            ran = self._step(n, max(1, min(nxt - tick, 60)))
+            self._observe(n)
+            for tv in _towers(n.obs):
+                if int(tv.id) not in ids:
+                    best = min(pend, key=lambda p: (p[0] != str(tv.type_name),
+                                                    (p[1] - float(tv.x)) ** 2 + (p[2] - float(tv.y)) ** 2),
+                               default=None)
+                    if best is not None and best[0] == str(tv.type_name):
+                        ids[int(tv.id)] = best
+                        pend.remove(best)
+            if self._ended(n) or ran <= 0:
+                if not n.done:
+                    n.done, n.T = True, int(c.tick)
+                break
+        self._observe(n)
+        self._move_ticks(s0, "forced_ticks")
+        return n, ids
+
+    def _next_decision(self, n: Node, off: Sequence[Any]) -> int:
+        """The tick of the next decision point of ``n`` if nothing is bought now (a probe on a clone): the first
+        poll with an affordable item not affordable now, or a field point; the window's end else."""
+        x = Node(n.r.clone(), [])
+        x.obs = n.obs
+        x.fsig = n.fsig
+        seen = frozenset(i.key for i in off)
+        s0 = self.c["step_ticks"]
+        try:
+            while True:
+                ran = self._step(x, self._chunk(x))
+                if self._ended(x) or ran <= 0:
+                    return int(x.r.tick) + 1
+                self._observe(x)
+                fs = self._fsig(x.obs)
+                fp = bool(fs - x.fsig) and bool(self.p.FIELD_POINTS or self.p.TARGET_CHANGES)
+                x.fsig = self._fsig_keep(x.fsig, fs)
+                if fp:
+                    return int(x.r.tick)
+                cash = float(x.obs.me.cash or 0.0)
+                its = self.isrc.items_for(x.obs, x.r, int(x.r.round))
+                if any(i.cost <= cash + 1e-6 and i.key not in seen and i.kind != "eco" for i in its):
+                    return int(x.r.tick)
+        finally:
+            self._move_ticks(s0, "forced_ticks")
+
+    def covers(self, rows: Sequence[tuple], ids: Mapping[int, tuple[str, float, float]],
+               mode: str = "poll") -> dict[str, Any]:
+        """The rows translated into the search's own items and replayed through the search's submit path from the
+        root: ``mode`` "poll" submits each row at the first poll (``_chunk``) at or after its tick, "exact" at its
+        tick. Per row: the item it maps to (``exact``: the item at the pro's own spot; ``class``: the spot class
+        holding the pro's spot; ``stream``: an eco mode of the send's set; ``policy``: a free move the policy makes)
+        or the hole (no item), and the action submitted (the item's, else the raw action so the line goes on).
+        Returns the moves, the holes by class, the end node and its vector."""
+        import dataclasses
+
+        from ladder_lib.items import spot_id
+
+        c = self.root.clone()
+        n = Node(c, [])
+        self._observe(n)
+        src = self.isrc.src
+        groups = getattr(src, "spot_classes", None) or {}
+        # pickups are the policy's (every pickup collected at every poll): not moves of the line
+        todo = sorted((x for x in rows if int(x[1]) <= self.j
+                       and type(x[4]).__name__ not in ("CollectAt", "HoverCollect", "CollectIds")),
+                      key=lambda x: (int(x[0]), int(x[3])))
+        my_of: dict[int, tuple[str, float, float]] = {}  # the pro's tower id -> our (type, x, y) placed for it
+        placed_at: dict[int, int] = {}  # the pro's tower id -> the tick we placed it
+        moves: list[dict[str, Any]] = []
+        holes: dict[str, int] = {}
+        line: list = []
+        s0 = self.c["step_ticks"]
+        k = 0
+
+        def our_tower(ptid: int) -> Any:
+            sp = my_of.get(int(ptid))
+            if sp is None:
+                return None
+            for tv in _towers(n.obs):
+                t, x, y = self.isrc.spot_of(tv)
+                if t == sp[0] and abs(x - sp[1]) <= 1.0 and abs(y - sp[2]) <= 1.0:
+                    return tv
+            return None
+
+        carry: list = []
+        first = True
+        landing = False
+        done_now: list = []
+        while True:
+            tick = int(c.tick)
+            due = carry
+            carry = []
+            while k < len(todo) and int(todo[k][0]) <= tick:
+                due.append(todo[k])
+                k += 1
+            dec_off = None
+            if mode == "search":
+                # the search's own decision points: the root, a new affordable item (not in the seen set of the
+                # last decision), a field point (a new bloon class on our field), the landing of a purchase
+                fs = self._fsig(n.obs)
+                new = fs - n.fsig
+                fp = bool(new) and bool(self.p.FIELD_POINTS or self.p.TARGET_CHANGES)
+                n.fsig = self._fsig_keep(n.fsig, fs)
+                n.at_field = fp  # the targeting change items exist at field points only (as in advance)
+                if fp:
+                    n.seen = frozenset(k_ for k_ in n.seen if not self._is_defence_key(k_)
+                                       or not k_.startswith(("place:", "up:")))
+                    if self.p.TARGET_CHANGES and any(e[0] == "rng" for e in new):
+                        n.seen = frozenset(k_ for k_ in n.seen if not k_.startswith("tgt:"))
+                dec_off = self._offer(n)
+                newi = any(i.key not in n.seen and (i.kind != "eco" or i.key not in n.eco_seen) for i in dec_off)
+                if not (first or fp or newi):
+                    carry = due
+                    due = []
+                    dec_off = None
+                else:
+                    self.c["covers_decisions"] = self.c.get("covers_decisions", 0) + 1
+                    # the latest decision point at or before each pro move: the rows due before the next decision
+                    # point the line would reach without buying are taken here (earlier than the pro)
+                    t_next = self._next_decision(n, dec_off)
+                    while k < len(todo) and int(todo[k][0]) < t_next:
+                        due.append(todo[k])
+                        k += 1
+            first = False
+            landing = False
+            if due:
+                its = self._items(n)
+                byk = {i.key: i for i in its}
+                done_now = []
+                cash_avail = float(n.obs.me.cash or 0.0)
+                for row in due:
+                    at, rnd, _sl, _q, a = row
+                    nm = type(a).__name__
+                    if nm != "PlaceTower" and getattr(a, "tower_id", None) is not None and \
+                            int(a.tower_id) in my_of and our_tower(int(a.tower_id)) is None and \
+                            placed_at.get(int(a.tower_id), -1) >= tick - int(self.p.LAND_TICKS):
+                        carry.append(row)  # the tower placed for it is landing: at the next step
+                        continue
+                    done_now.append(row)
+                    mv: dict[str, Any] = {"tick": int(at), "at": tick, "round": int(rnd), "act": _act_s(a),
+                                          "how": None, "item": None, "hole": None}
+                    acts: tuple = (a,)
+                    map_ptid = None
+                    if nm == "PlaceTower":
+                        t, x, y = str(a.tower), float(a.x), float(a.y)
+                        ex = byk.get(f"place:{t}@{spot_id(x, y)}")
+                        if t not in src.place_types:
+                            mv["hole"] = "tower type not in the loadout"
+                        elif ex is not None:
+                            mv["how"], mv["item"], acts = "exact", ex.key, ex.actions()
+                        else:
+                            cls = None
+                            for g in groups.get(t, ()):
+                                if any(abs(mx - x) <= 6.0 and abs(my - y) <= 6.0 for mx, my in g):
+                                    cls = g
+                                    break
+                            it = None
+                            if cls is not None:
+                                for mx, my in cls:
+                                    it = byk.get(f"place:{t}@{spot_id(mx, my)}")
+                                    if it is not None:
+                                        break
+                            if it is not None:
+                                mv["how"], mv["item"], acts = "class", it.key, it.actions()
+                            else:
+                                mv["hole"] = "placement spot in no kept class" if cls is None else \
+                                    "class has no free member (blocked or unaffordable)"
+                        sp = None
+                        if mv["item"] is not None:
+                            pa = acts[0]
+                            sp = (t, float(pa.x), float(pa.y))
+                        else:
+                            sp = (t, x, y)
+                        # the pro's id of this tower: the record replay's tower placed at the pro's spot
+                        for ptid, (pt, px, py) in ids.items():
+                            if pt == t and abs(px - x) <= 0.5 and abs(py - y) <= 0.5 and ptid not in my_of:
+                                map_ptid = (ptid, self.isrc.spot_of(_Pt(*sp)))
+                                break
+                    elif nm in ("UpgradeTower", "SellTower", "SetTargeting", "UseAbility", "SetAimPoint",
+                                "WithdrawBank", "TowerCommand"):
+                        tv = our_tower(int(a.tower_id))
+                        if tv is None:
+                            mv["hole"] = "the tower is not standing on the translated line"
+                            mv["why"] = {"pro_tid": int(a.tower_id), "mapped": my_of.get(int(a.tower_id)),
+                                         "in_record": ids.get(int(a.tower_id)),
+                                         "placed_at": placed_at.get(int(a.tower_id))}
+                            acts = ()
+                        elif nm in ("SetAimPoint", "WithdrawBank", "TowerCommand"):
+                            mv["hole"] = f"{nm}: no item class"
+                            acts = (dataclasses.replace(a, tower_id=int(tv.id)),)
+                        else:
+                            sp = self.isrc.spot_of(tv)
+                            sid = spot_id(sp[1], sp[2])
+                            if nm == "UpgradeTower":
+                                tiers = [int(tv.p1), int(tv.p2)]
+                                tiers[int(a.path)] += 1
+                                key = f"up:{tv.type_name}@{sid}->{tiers[0]}{tiers[1]}"
+                                it = byk.get(key)
+                                if it is not None:
+                                    mv["how"], mv["item"], acts = "exact", key, it.actions()
+                                else:
+                                    mv["hole"] = "upgrade not offered (price / legality)"
+                                    acts = (dataclasses.replace(a, tower_id=int(tv.id)),)
+                            elif nm == "SellTower":
+                                key = f"sell:{tv.type_name}@{sid}"
+                                it = byk.get(key)
+                                if it is not None:
+                                    mv["how"], mv["item"], acts = "exact", key, it.actions()
+                                else:
+                                    mv["hole"] = ("sell before SELL_FROM_ROUND" if int(n.r.round) <
+                                                  int(self.p.SELL_FROM_ROUND) else "sell not offered")
+                                    acts = (dataclasses.replace(a, tower_id=int(tv.id)),)
+                            elif nm == "SetTargeting":
+                                pt = placed_at.get(int(a.tower_id), -10 ** 9)
+                                br = set(str(x_) for x_ in (self.p.TARGET_BRANCH or ()))
+                                at_place = tick - pt <= int(self.p.POLL_TICKS) + int(self.p.LAND_TICKS)
+                                if at_place and ("all" in br or str(tv.type_name) in br):
+                                    mv["how"] = "place variant (TARGET_BRANCH)"
+                                elif not at_place and self.p.TARGET_CHANGES:
+                                    key = f"tgt:{tv.type_name}@{sid}/{a.mode}"
+                                    if key in byk or str(tv.targeting) == str(a.mode):
+                                        mv["how"], mv["item"] = "targeting change item (TARGET_CHANGES)", \
+                                            (key if key in byk else None)
+                                    else:
+                                        mv["hole"] = ("targeting change: no item at this point (not a field point, "
+                                                      "or no bloon in the tower's range)")
+                                else:
+                                    mv["hole"] = ("targeting at placement: TARGET_BRANCH off for the type" if at_place
+                                                  else "targeting change after placement")
+                                acts = (dataclasses.replace(a, tower_id=int(tv.id)),)
+                            else:
+                                mv["how"] = "policy (ABILITY_RULE)" if not self.p.ABILITY_BRANCH else \
+                                    "ability item (ABILITY_BRANCH, wave ticks)"
+                                acts = (dataclasses.replace(a, tower_id=int(tv.id)),)
+                    elif nm == "SendBloons":
+                        st = [i for i in its if i.kind == "eco" and str(i.key).startswith(f"eco:{a.bloonset}/")]
+                        cnt = [i for i in its if i.kind == "eco" and str(i.key).startswith(f"send:{a.bloonset}x")]
+                        if cnt:
+                            mv["how"], mv["item"] = "count item (ECO_COUNTS)", cnt[0].key
+                        elif st:
+                            mv["how"], mv["item"] = "stream (eco mode of the set; count not exact)", st[0].key
+                        else:
+                            so = next((x_ for x_ in (n.obs.send_menu or ()) if str(x_.bloonset) == str(a.bloonset)),
+                                      None)
+                            mv["hole"] = ("send set not an eco item (income change <= 0: a rush)"
+                                          if so is not None and float(so.income_change) <= 0.0 else
+                                          "send not unlocked in the observation at that poll"
+                                          if so is not None and not so.unlocked else
+                                          "send set not among the ECO_SETS offered")
+                    elif nm == "ActivatePower":
+                        mv["how" if self.p.POWER_BRANCH else "hole"] = \
+                            "power item (POWER_BRANCH, wave ticks only)" if self.p.POWER_BRANCH else \
+                            "power: POWER_BRANCH off"
+                    else:
+                        mv["hole"] = f"{nm}: no item class"
+                    it_ = byk.get(mv["item"]) if mv["item"] else None
+                    if mode == "search" and int(at) > tick and \
+                            ((it_ is not None and it_.cost > cash_avail + 1e-6) or (it_ is None and mv["hole"])):
+                        carry.append(row)  # taken early only when affordable now; else at its own time
+                        done_now.pop()
+                        continue
+                    if it_ is not None:
+                        cash_avail -= max(0.0, float(it_.cost))
+                    if map_ptid is not None:  # the pro's id of this tower: the one we place now for it
+                        my_of[map_ptid[0]] = map_ptid[1]
+                        placed_at[map_ptid[0]] = tick
+                    if mv["hole"]:
+                        holes[mv["hole"]] = holes.get(mv["hole"], 0) + 1
+                    for act in acts:
+                        c.submit(self.me, act, at_tick=tick)
+                    moves.append(mv)
+                if done_now:
+                    line.append([tick, [m["item"] or ("HOLE " + str(m["act"])) for m in moves[-len(done_now):]],
+                                 0.0])
+                    landing = True
+            if dec_off is not None:  # the seen set of this decision (as the search's child would carry it)
+                taken = {m["item"] for m in moves[-len(done_now):]} if due and done_now else set()
+                cash_left = float(n.obs.me.cash or 0.0) - sum(i.cost for i in dec_off if i.key in taken)
+                n.seen = frozenset(i.key for i in dec_off if i.key not in taken and i.cost <= cash_left + 1e-6)
+                n.eco_seen = n.eco_seen | frozenset(i.key for i in dec_off if i.kind == "eco")
+            if mode == "exact":
+                nxt = int(todo[k][0]) if k < len(todo) else tick + 40000
+                step = max(1, min(nxt - tick, self._chunk(n)))
+            else:
+                step = self._chunk(n)
+            if (carry and mode != "search") or landing:
+                step = int(self.p.LAND_TICKS)
+            ran = self._step(n, step)
+            ended = self._ended(n)
+            self._observe(n)
+            if ended or ran <= 0:
+                if not n.done:
+                    n.done, n.T = True, int(c.tick)
+                break
+            self._collect(n)
+            self._policy(n)
+        n.line = line
+        self._move_ticks(s0, "forced_ticks")
+        left_rows = list(carry) + list(todo[k:])
+        if left_rows:
+            hk = "no decision point of the search at or after the move before the window end"
+            holes[hk] = holes.get(hk, 0) + len(left_rows)
+            for at, rnd, _sl, _q, a in left_rows:
+                moves.append({"tick": int(at), "at": None, "round": int(rnd), "act": _act_s(a), "how": None,
+                              "item": None, "hole": hk})
+        delays = [int(m["at"]) - int(m["tick"]) for m in moves if m["at"] is not None]
+        return {"mode": mode, "moves": moves, "holes": holes, "n_moves": len(moves),
+                "delay_max": max(delays, default=0), "delay_mean": round(sum(delays) / max(1, len(delays)), 1),
+                "n_holes": sum(holes.values()), "node": n, "vector": list(self.vec_of(n)),
+                "lives": max(0, int(n.r.lives(self.me)))}
 
     # ---- the greedy seed lines (§6.4) ----
     def greedy(self, plan: Sequence[str]) -> Node:
@@ -1084,7 +1613,16 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     res: dict[str, Any] = {"schema": SCHEMA, "fid": fid, "version": version.get("id"), "round": j,
                            "loadout": loadout, "tag": tag, "engine": engine, "params": p2.to_dict(),
                            "ladder_params": lp.to_dict()}
-    main = replay_main(fixture, version, tier, loadout, j, sdir / f"{sf}_r{j}{suffix}_main.jsonl.gz")
+    # item 2 (2026-11-13): the window is rounds rr..j; rr = 1 (WINDOW_FROM_ROUND1, the ladder's question: the best
+    # line from the start of round 1 through round j with the same sends received), else rr = j (the bot's own
+    # position at T(j), as s4r3b: a start worse than P's cannot reach P)
+    rr = 1 if (p2.WINDOW_FROM_ROUND1 and j > 1) else j
+    res["window"] = {"from_round": rr, "to_round": j,
+                     "start": "the round-1 start (start_players)" if rr == 1 else
+                     f"the bot's own position at T({rr}) in its ladder game"}
+    # S6: the longer play needs the main run (its round ticks, the opponent's rows) two rounds further
+    main = replay_main(fixture, version, tier, loadout, j + (2 if p2.LONGER else 0),
+                       sdir / f"{sf}_r{j}{suffix}_main.jsonl.gz", root_round=rr)
     gs = main["gs"]
     gd, me, opp = gs.gd, int(gs.b), int(gs.p)
     mid = str(fixture["seat_row"]["match_id"])
@@ -1115,6 +1653,31 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     res["pro_line_stats"] = {k: v for k, v in pl["stats"].items() if k != "react"}
     res["pro_line_dropped"] = pl["dropped"]
     res["pro_line_T"] = pl["T"]
+    # item 3: the other recordings' lines on this map and seat side (their pro reacting from our start)
+    other_rows: dict[str, list] = {}
+    res["seed_records"] = {}
+    if p2.SEED_RECORDS:
+        try:
+            from bloonsim.league import pool as PO
+
+            seats = (PO.load_pool() or {}).get("seats") or []
+            mine = next((x for x in seats if str(x.get("match_id")) == mid and int(x.get("slot", -1)) == me), None)
+            for x in seats:
+                if mine is None or len(other_rows) >= int(p2.SEED_RECORDS_MAX):
+                    break
+                if str(x.get("match_id")) == mid or x.get("map") != mine.get("map") or \
+                        x.get("side") != mine.get("side") or int(x.get("slot", -1)) != me:
+                    continue
+                try:
+                    plx = pro_line(root, gd, me, opp, j, [], gs.dataset, str(x["match_id"]),
+                                   tuple(gs.cfg.loadouts[me].towers))
+                    other_rows[str(x["seat"])] = [y for y in plx["rows"] if int(y[1]) <= j]
+                    res["seed_records"][str(x["seat"])] = {"won": x.get("won"), "dropped": plx["dropped"],
+                                                           "T": plx["T"]}
+                except Exception as e:  # noqa: BLE001
+                    res["seed_records"][str(x["seat"])] = {"error": f"{type(e).__name__}: {e}"}
+        except Exception as e:  # noqa: BLE001
+            res["seed_records"]["_error"] = f"{type(e).__name__}: {e}"
     refs = {}
     for f in sorted(ref_dir().glob("*.json")):
         try:
@@ -1125,14 +1688,16 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     ctx = Context(refs)
     near = ctx.near(j, lp.NEAR_ROUNDS, gd)
     st = root.state
-    asrc = AtomSource.build(st, me, gd, tuple(gs.cfg.loadouts[me].towers), j, lp,
+    asrc = AtomSource.build(st, me, gd, tuple(gs.cfg.loadouts[me].towers), rr, lp,
                             [x[4] for x in pro_rows if type(x[4]).__name__ == "PlaceTower"])
     spot_classes = None
     if p2.SPOTS_V2:
         from ladder_lib.spots2 import apply_spots
 
-        spot_classes = apply_spots(asrc, st, me, gd, p2, [x[4] for x in pro_rows
-                                                          if type(x[4]).__name__ == "PlaceTower"])
+        # the pro in the seat's spots and the other recordings' (their lines seed F: item 3) are items
+        rec_places = [x[4] for rows_ in [pro_rows] + list(other_rows.values()) for x in rows_
+                      if type(x[4]).__name__ == "PlaceTower"]
+        spot_classes = apply_spots(asrc, st, me, gd, p2, rec_places)
     isrc = ItemSource(asrc, p2)
     res["spots"] = isrc.spot_table()
     res["spot_classes"] = spot_classes
@@ -1158,62 +1723,122 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
 
         s.bound = Bound(s, st, me, gd, loadout_towers, p2, lp)
         s.bound.L0 = max(0, int(root.lives(me)))
+
+    def covers_of(rows: Sequence[tuple]) -> dict[str, Any]:
+        """Item 1 at the current stage: the record replay, the translated line (poll and exact ticks)."""
+        rec, ids = s.record_replay(rows)
+        cs = s.covers(rows, ids, "search")
+        cp = s.covers(rows, ids, "poll")
+        ce = s.covers(rows, ids, "exact")
+        out = {"record_vector": list(s.vec_of(rec)), "record_lives": max(0, int(rec.r.lives(me))),
+               "search": {k: v for k, v in cs.items() if k != "node"},
+               "poll": {k: v for k, v in cp.items() if k not in ("node", "moves")},
+               "exact": {k: v for k, v in ce.items() if k not in ("node", "moves")}}
+        return {"report": out, "record": rec, "poll": cs["node"]}
+
     plan: list[str] = []
-    if p2.FRONTIER:
-        from ladder_lib.mono import defence_frontier
+    seeds_info: dict[str, Any] = {}
+    res["covers"] = {}
+    stage_cap_total = max(60.0, cap)
+    s.t0 = time.perf_counter()
+    prev_F: list[dict[str, Any]] | None = None
+    for r_ in range(rr, j + 1):
+        s.set_stage(r_)
+        ts = time.perf_counter()
+        srcs = [x["n"] for x in prev_F if not x["n"].dead] if prev_F else None
+        # the defence frontier: at a stage with one start (the tightening is a fact of that start's state)
+        if s.bound is not None:
+            s.bound.staircase = []
+        if p2.FRONTIER and not srcs:
+            from ladder_lib.mono import defence_frontier
 
-        tfr = time.perf_counter()
-        o0 = root.observe(me, since_tick=int(root.tick))
-        x0 = Node(root, [])
-        x0.obs = o0
-        budget = float(o0.me.cash or 0.0) + float(o0.me.income or 0.0) * max(0, s._payouts_to(x0, s.Tc))
-        sc, ltest, fitems = defence_frontier(s, root, isrc, gd, me, j, p2, budget, cap_s=min(300.0, cap / 3))
-        res["defence_frontier"] = sc.to_dict()
-        res["defence_frontier"]["budget"] = round(budget, 1)
-        res["defence_frontier"]["wall_s"] = round(time.perf_counter() - tfr, 1)
-        res["needed_defence"] = res["defence_frontier"]["needed_defence"]
-        if p2.BOUND_TIGHT and not p2.POWER_BRANCH and not sc.mono_check.get("violated"):
-            s.bound.staircase = sc.dmin()
-        zero = [x for x in sc.staircase if x[1] <= 1e-9]
-        if zero:
-            plan = _plan_keys(zero[0][2])
-            s.frontier_first = set(plan)
-        s.c["frontier_ticks"] = ltest.ticks
-    # S4 seeds of F (§6.4): the forced lines, the greedy-defence line, the greedy line with no defence
-    for name, rows in (("bot", bot_rows), ("pro", pro_rows)):
-        fn = s.forced(name, rows)
+            tfr = time.perf_counter()
+            o0 = root.observe(me, since_tick=int(root.tick))
+            x0 = Node(root, [])
+            x0.obs = o0
+            budget = float(o0.me.cash or 0.0) + float(o0.me.income or 0.0) * max(0, s._payouts_to(x0, s.Tc))
+            sc, ltest, fitems = defence_frontier(s, root, isrc, gd, me, r_, p2, budget,
+                                                 cap_s=min(300.0, stage_cap_total / 6))
+            res["defence_frontier"] = sc.to_dict()
+            res["defence_frontier"]["budget"] = round(budget, 1)
+            res["defence_frontier"]["round"] = r_
+            res["defence_frontier"]["wall_s"] = round(time.perf_counter() - tfr, 1)
+            res["needed_defence"] = res["defence_frontier"]["needed_defence"]
+            # the tightening holds only when the frontier's moves hold the search's defence moves: no powers, no
+            # targeting branches (the frontier's towers keep the default targeting)
+            tight_ok = p2.BOUND_TIGHT and not p2.POWER_BRANCH and not p2.TARGET_BRANCH and not p2.TARGET_CHANGES \
+                and not sc.mono_check.get("violated")
+            res["defence_frontier"]["tightens_bound"] = bool(tight_ok)
+            if tight_ok:
+                s.bound.staircase = sc.dmin()
+            zero = [x for x in sc.staircase if x[1] <= 1e-9]
+            if zero:
+                plan = _plan_keys(zero[0][2])
+                s.frontier_first = set(plan)
+            s.c["frontier_ticks"] = ltest.ticks
+        # seeds of F (§6.4, item 3): the forced lines, P translated into items, the other recordings, greedy lines
+        for name, rows in (("bot", bot_rows), ("pro", pro_rows)):
+            fn = s.forced(name, rows)
+            if p2.SEEDS:
+                s.add_F(fn, seed=name)
+        cv = covers_of(pro_rows)
+        if pl["dropped"]:  # the pro's placements of towers outside this loadout never reach the rows: holes too
+            for md in ("search", "poll"):
+                dh = cv["report"][md]["holes"]
+                for t_, n_ in pl["dropped"].items():
+                    dh[f"tower type not in the loadout ({t_}, dropped with its upgrades)"] = int(n_)
+                cv["report"][md]["n_holes"] = sum(dh.values())
+        res["covers"][str(r_)] = cv["report"]
         if p2.SEEDS:
-            s.add_F(fn, seed=name)
-    seeds_info = {}
-    if p2.SEEDS:
-        gplan: list[Any] = list(plan)
-        if not gplan:  # §14 S4: no frontier: the forced pro line's placements, each as soon as affordable
-            from bloonsim.lab.answers import price_actions
+            cv["poll"].name = "pro_items"
+            seeds_info[f"r{r_}:pro_items"] = {"vector": list(s.vec_of(cv["poll"])),
+                                              "kept": s.add_F(cv["poll"], seed="pro_items")}
+            for seat, rows in other_rows.items():
+                cx = covers_of(rows)
+                res["seed_records"].setdefault(seat, {})[f"covers_r{r_}"] = {
+                    "record_vector": cx["report"]["record_vector"], "holes": cx["report"]["search"]["holes"],
+                    "search_vector": cx["report"]["search"]["vector"]}
+                cx["poll"].name = f"rec:{seat}"
+                seeds_info[f"r{r_}:rec:{seat}"] = {"vector": list(s.vec_of(cx["poll"])),
+                                                   "kept": s.add_F(cx["poll"], seed=f"rec:{seat}")}
+            gplan: list[Any] = list(plan) if not srcs else []
+            if not gplan:  # §14 S4: no frontier: the forced pro line's placements, each as soon as affordable
+                from bloonsim.lab.answers import price_actions
 
-            for x in pro_rows:
-                a = x[4]
-                if type(a).__name__ == "PlaceTower":
-                    c_ = price_actions(st, me, gd, (a,))
-                    if c_ is not None:
-                        gplan.append(("act", a, float(c_)))
-        for name, pl_ in (("greedy_defence", gplan), ("greedy_eco", [])):
-            if name == "greedy_defence" and not pl_:
-                continue
-            gn = s.greedy(pl_)
-            seeds_info[name] = {"plan": [p_ if isinstance(p_, str) else f"pro {p_[1]} ${p_[2]:.0f}" for p_ in pl_],
-                                "line": gn.line, "vector": list(s.vec_of(gn)), "kept": s.add_F(gn, seed=name)}
+                for x in pro_rows:
+                    a = x[4]
+                    if type(a).__name__ == "PlaceTower" and int(x[1]) <= r_:
+                        c_ = price_actions(st, me, gd, (a,))
+                        if c_ is not None:
+                            gplan.append(("act", a, float(c_)))
+            for name, pl_ in (("greedy_defence", gplan), ("greedy_eco", [])):
+                if name == "greedy_defence" and not pl_:
+                    continue
+                gn = s.greedy(pl_)
+                seeds_info[f"r{r_}:{name}"] = {
+                    "plan": [p_ if isinstance(p_, str) else f"pro {p_[1]} ${p_[2]:.0f}" for p_ in pl_],
+                    "line": gn.line, "vector": list(s.vec_of(gn)), "kept": s.add_F(gn, seed=name)}
+        if p2.FRONTIER_ONLY or p2.COVERS_ONLY:
+            continue
+        left = stage_cap_total - (time.perf_counter() - s.t0)
+        later = sum(range(r_, j + 1))
+        info = s.run_stage(srcs, max(10.0, left * r_ / max(1, later)))
+        info["seeds"] = sorted({str(x.get("seed")) for x in s.F if x.get("seed") is not None})
+        info["wall_s"] = round(time.perf_counter() - ts, 1)
+        s.stages.append(info)
+        print(f"stage r{r_}: {json.dumps({k: v for k, v in info.items() if k != 'F'})}", flush=True)
+        prev_F = list(s.F)
     res["seeds"] = seeds_info
     res["greedy_dropped"] = list(getattr(s, "greedy_dropped", []) or [])
     res["frontier_plan"] = plan
-    if p2.FRONTIER_ONLY:  # the S5 check: the frontier and the seeds, no search
+    res["stages"] = s.stages
+    if p2.FRONTIER_ONLY or p2.COVERS_ONLY:  # the S5 / item-1 checks: the frontier, the seeds, covers; no search
         res["forced_vectors"] = {k: list(s.vec_of(v)) for k, v in s.forced_done.items()}
         res["counts"] = dict(s.c)
         res["wall_s"] = round(time.perf_counter() - t0, 1)
-        res["status"] = "frontier_only"
+        res["status"] = "frontier_only" if p2.FRONTIER_ONLY else "covers_only"
         write_json(sdir / f"{sf}_r{j}{suffix}.json", res)
         return res
-    s.t0 = time.perf_counter()
-    s.run()
     # finals (v1's columns)
     game_base = {"fid": fid, "seat": fixture.get("seat") or fixture["seat_row"].get("seat"), "map": gs.game["map"],
                  "bot_slot": me, "start": gs.start, "bot_towers": gs.game["bot_towers"],
@@ -1257,8 +1882,8 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
         if x.get("liquid_clock") is None:
             x["liquid_clock"] = x["liquid"]
     frontier = pareto(allx, dims)
-    start_lives = int(gs.start["lives"][me]) if j <= 1 else int((main["snaps"].get(str(j - 1)) or {})
-                                                                   .get("bot", {}).get("lives", 0))
+    start_lives = int(gs.start["lives"][me]) if (j <= 1 or rr == 1) else \
+        int((main["snaps"].get(str(j - 1)) or {}).get("bot", {}).get("lives", 0))
     def fwn(x: Mapping[str, Any]) -> float:
         return float(x["fw_near"] if x.get("fw_near") is not None else -1e18)
 
@@ -1274,7 +1899,9 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     pol = s.policy
     approx = {"built": list(BUILT_S1) + (list(BUILT_S2) if p2.SPOTS_V2 else []) + list(BUILT_S3) +
               (list(BUILT_S4) if s.bound is not None else []) + (list(BUILT_S5) if p2.FRONTIER else []),
-              "window_rounds": [j], "look": "round j only (LOOK_ROUNDS / LOOK_MODE are S6)",
+              "window_rounds": list(range(rr, j + 1)),
+              "look": "the window's rounds, stage by stage (LOOK_ROUNDS / LOOK_MODE are S6)",
+              "sleep_defence": p2.SLEEP_DEFENCE, "incumbent_pass": p2.INCUMBENT_PASS,
               "targeting": ("TARGET_DEFAULT at placement " + repr(dict(p2.TARGET_DEFAULT)) + " else the engine's "
                             "First; never changed") + (f"; TARGET_BRANCH {list(p2.TARGET_BRANCH)}"
                                                        if p2.TARGET_BRANCH else ""),
@@ -1298,11 +1925,29 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
               "forced_lines": "replayed whole; prefixes not expanded; seeds of F" if p2.SEEDS else
               "replayed whole; prefixes not expanded"}
     # S4: status, gap, proof against P
+    claims = [str(x.get("claim")) for x in s.stages]
     status = "proved"
     if s.bound_error is not None:
         status = "bound_error"
-    elif s.c["set_cut"] or s.capped or s.node_capped:
+    elif not claims or not all(c_.startswith("proved") for c_ in claims) or s.node_capped:
         status = "bound_gap"
+    # item 6: the claim the file makes. proved_exact: every stage's exact pass ended (defence sleep off, no cap);
+    # proved_sleep: ended with defence sleep on (A-M1 is false for defence: not exact). A window of several stages
+    # carries each stage's F (a dominated end state is not continued: approximation A-W1)
+    if status == "proved":
+        claim = "proved_exact" if all(c_ == "proved_exact" for c_ in claims) else "proved_sleep"
+    else:
+        claim = status
+    res["claim"] = claim
+    res["claim_note"] = ("per stage; the stages are chained by F (A-W1: an end state dominated on (lives, FW near, "
+                         "FW end) at a stage's end is not continued)") if len(s.stages) > 1 else "one stage"
+    cvj = (res.get("covers") or {}).get(str(j)) or {}
+    Ps = cvj.get("record_vector")
+    res["P_sim_vector"] = Ps
+    res["P_sim_in_F"] = None if Ps is None else any(all(float(f["v"][i]) >= float(Ps[i]) - 1e-6 for i in range(3))
+                                                    for f in s.F)
+    res["P_sim_proved_unbeatable"] = None if (Ps is None or not s.root_ub) else \
+        all(float(Ps[0]) >= tr[0] and float(Ps[1]) >= tr[1] and float(Ps[2]) >= tr[2] for tr in s.root_ub)
     gap = {"near": None, "end": None}
     if status == "bound_gap" and s.open_ubs:
         for h, idx in (("near", 1), ("end", 2)):
@@ -1330,6 +1975,23 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                 "policy_counts": pol.counts, "power_refused": dict(pol.refused_power),
                 "price_cache": {"hits": isrc.price_hits, "misses": isrc.price_misses},
                 "bound_calls": s.bound.calls if s.bound is not None else 0})
+    if p2.LONGER:  # S6 (§9.3): the recording's longer play, X = F's best line at P's lives
+        from ladder_lib.longer import classify
+
+        try:
+            later_opp = [x for x in opp_rows if j < int(x[1]) <= j + 2]
+            plx = pro_line(root, gd, me, opp, j + 2, later_opp, gs.dataset, mid, tuple(gs.cfg.loadouts[me].towers))
+            prow2 = [x for x in plx["rows"] if int(x[1]) <= j + 2]
+            pk = list(Ps) if Ps else None
+            cand = [f for f in s.F if pk is None or int(f["v"][0]) >= int(pk[0])] or list(s.F)
+            xb = max(cand, key=lambda f: float(f["v"][1]))
+            res["longer"] = classify(s, j, prow2, later_opp, xb["n"], xb["v"])
+            res["longer"]["X_line"] = xb["n"].line
+            res["longer"]["X_seed"] = xb.get("seed")
+        except Exception as e:  # noqa: BLE001
+            import traceback
+
+            res["longer"] = {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-1500:]}
     res.update({
         "bot": forced_scored.get("bot"), "pro_forced": forced_scored.get("pro"), "P": P,
         "best_at_start_lives": best_full, "best_economy": best_any,
@@ -1345,7 +2007,7 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                    "capped": s.capped, "node_capped": s.node_capped, "open_nodes": s.open_nodes,
                    "price_exports": asrc.exports},
         "checks": s.checks, "approximations": approx,
-        "exhaustive": not (s.c["set_cut"] or s.capped or s.node_capped or s.bound_error),
+        "exhaustive": status == "proved",
         "time": {**{k: round(v, 1) for k, v in s.t.items()}, "search_s": round(time.perf_counter() - s.t0, 1)},
         "wall_s": round(time.perf_counter() - t0, 1)})
     write_json(sdir / f"{sf}_r{j}{suffix}.json", res)
@@ -1474,7 +2136,9 @@ def main_search2(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--loadout", default="own", choices=("own", "pro"))
     ap.add_argument("--procs", type=int, default=1)
     ap.add_argument("--cap-s", type=float, default=1200.0, help="wall cap per search (the child stops itself)")
-    ap.add_argument("--engine", default="pinned", choices=("pinned", "here"))
+    # item 10 (2026-11-13): main's current build by default (this worktree's root: the simulator fixes, track
+    # powers on the path line); "pinned" = the version's own worktree (its old engine and its bot)
+    ap.add_argument("--engine", default="here", choices=("pinned", "here"))
     ap.add_argument("--set", nargs="*", default=[])
     ap.add_argument("--tag", default="")
     ap.add_argument("--v1", action="store_true")
@@ -1561,6 +2225,62 @@ def main_frontier_one(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def covers_lines(res: Mapping[str, Any], moves: bool = True) -> list[str]:
+    """The item-1 report of a result file: per stage, the record replay against the translated line, the holes."""
+    out = [f"covers {res.get('fid')} r{res.get('round')} {res.get('loadout')} window {res.get('window')} "
+           f"engine {res.get('engine')}"]
+    for r_, cv in sorted((res.get("covers") or {}).items(), key=lambda kv: int(kv[0])):
+        p, e, q = cv.get("search") or {}, cv.get("exact") or {}, cv.get("poll") or {}
+        out.append(f"  stage r{r_}: record {cv.get('record_vector')} | items at the search's decision points "
+                   f"{p.get('vector')} | at every poll {q.get('vector')} | at the pro's ticks {e.get('vector')} | "
+                   f"moves {p.get('n_moves')} (delay to the decision point mean {p.get('delay_mean')} max "
+                   f"{p.get('delay_max')} ticks) holes {p.get('n_holes')} {json.dumps(p.get('holes'))}")
+    last = (res.get("covers") or {}).get(str(res.get("round"))) or {}
+    if moves:
+        for m in (last.get("search") or {}).get("moves") or []:
+            out.append(f"    {m['tick']:>6} (at {str(m['at']):>6}) r{m['round']} {m['act']:<36} -> "
+                       f"{m['item'] or '-'} {m['how'] or ''}{('HOLE: ' + m['hole']) if m['hole'] else ''}"
+                       f"{(' ' + json.dumps(m['why'])) if m.get('why') else ''}")
+    for seat, x in (res.get("seed_records") or {}).items():
+        out.append(f"  record {seat}: " + json.dumps({k: v for k, v in x.items()} if isinstance(x, dict) else x))
+    return out
+
+
+def main_search2_covers(argv: Sequence[str] | None = None) -> int:
+    """``ladder.py search2-covers --version V --round J --fids F... [--loadout own|pro] [--set ...]``: item 1 (is
+    the pro's line inside the search space?): ``search2`` with ``COVERS_ONLY=True`` (tag ``covers``), then each
+    seat's report (:func:`covers_lines`)."""
+    from ladder_lib.game import safe
+    from ladder_lib.params import out_dir
+
+    ap = argparse.ArgumentParser(prog="tools/ladder.py search2-covers", description="P inside the search space?")
+    ap.add_argument("--fids", nargs="+", required=True)
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--round", type=int, required=True, dest="j")
+    ap.add_argument("--loadout", default="own", choices=("own", "pro"))
+    ap.add_argument("--cap-s", type=float, default=1200.0)
+    ap.add_argument("--set", nargs="*", default=[])
+    ap.add_argument("--tag", default="covers")
+    ap.add_argument("--engine", default="here", choices=("pinned", "here"))
+    ap.add_argument("--no-moves", action="store_true")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    rc = main_search2(["--version", a.version, "--round", str(a.j), "--fids", *a.fids, "--loadout", a.loadout,
+                       "--cap-s", str(a.cap_s), "--tag", a.tag, "--engine", a.engine,
+                       "--set", "COVERS_ONLY=True", *a.set])
+    if rc:
+        return rc
+    from bloonsim.league import game as G
+
+    vid = str(G.resolve_version(a.version).get("id"))
+    for fid in a.fids:
+        f = out_dir(vid, a.loadout, a.j) / "search2" / f"{safe(fid)}_r{a.j}.{a.tag}.json"
+        if not f.is_file():
+            print(f"search2-covers: no result {f}")
+            continue
+        print("\n".join(covers_lines(json.loads(f.read_text(encoding="utf-8")), moves=not a.no_moves)))
+    return 0
+
+
 def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
     """A readable report of a search2 file: status, counts, checks (violations first), named lines, frontier."""
     def acts(x: Mapping[str, Any]) -> str:
@@ -1595,6 +2315,12 @@ def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
     out.append(f"status {res.get('status')} gap {res.get('gap')} open nodes {res.get('open_nodes')} proves P "
                f"unbeatable {res.get('proves_P_unbeatable')} P vector {res.get('P_vector')} root bound "
                f"{res.get('root_bound')} forced beats F {res.get('forced_beats_F')} F size {res.get('F_size')}")
+    out.append(f"claim {res.get('claim')} ({res.get('claim_note')}); window {res.get('window')}; P_sim "
+               f"{res.get('P_sim_vector')} in F {res.get('P_sim_in_F')} proved unbeatable "
+               f"{res.get('P_sim_proved_unbeatable')}")
+    for st_ in res.get("stages") or []:
+        out.append(f"  stage r{st_.get('round')}: starts {st_.get('starts')} claim {st_.get('claim')} passes "
+                   f"{json.dumps(st_.get('passes'))} seeds {st_.get('seeds')} wall {st_.get('wall_s')}")
     if res.get("bound_error"):
         out.append(f"BOUND ERROR {json.dumps(res.get('bound_error'))}")
     out.append(f"policy {json.dumps(res.get('policy_counts'))} power refused {res.get('power_refused')} price cache "
@@ -1645,7 +2371,9 @@ def compare_F(res_a: Mapping[str, Any], res_b: Mapping[str, Any], tol_lives: int
     return out
 
 
-COMPARE_DIMS = (("lives", 1), ("hold1_lost", -1), ("income", 1), ("farm_rate", 1), ("liquid_clock", 1))
+#: item 9 (2026-11-13): F's own measure (lives, FW near, FW end; the scored columns both versions write), not v1's
+#: frontier columns (hold1_lost, income, farm rate, liquid)
+COMPARE_DIMS = (("lives", 1), ("fw_near", 1), ("fw_end", 1))
 
 
 def compare_v1(res2: Mapping[str, Any], res1: Mapping[str, Any]) -> list[str]:
@@ -1670,7 +2398,7 @@ def compare_v1(res2: Mapping[str, Any], res1: Mapping[str, Any]) -> list[str]:
         out.append(f"{k}: v2 fw_near {a.get('fw_near')} (lives {a.get('lives')}) vs v1 {b.get('fw_near')} (lives "
                    f"{b.get('lives')}): {'ok' if (a.get('fw_near') or -1e18) >= (b.get('fw_near') or -1e18) - 1e-6 else 'BELOW'}"
                    f"; v1's line has {flips(b)} free moves (targeting / power / ability)")
-    mine = [v for v in (vec(x) for x in list(res2.get("frontier") or [])) if v is not None]
+    mine = [v for v in (vec(x) for x in list(res2.get("frontier") or []) + list(res2.get("F") or [])) if v is not None]
     bad = 0
     for i, x in enumerate(res1.get("frontier") or []):
         v = vec(x)
@@ -1683,8 +2411,7 @@ def compare_v1(res2: Mapping[str, Any], res1: Mapping[str, Any]) -> list[str]:
         if any(isinstance(a[1], str) and a[1].startswith(("bot:", "pro:")) for a in (x.get("line") or [])):
             out.append(f"  (v1 frontier {i} extends a forced line's prefix: v2 S1 does not expand forced prefixes)")
         out.append(f"v1 frontier {i} ({x.get('name')}) not covered by v2 ({'free moves: ' + str(nf) if nf else 'NO free moves'}):"
-                   f" lives {x.get('lives')} hold1_lost {x.get('hold1_lost')} income {x.get('income')} farm_rate "
-                   f"{x.get('farm_rate')} liquid_clock {x.get('liquid_clock')} fw_near {x.get('fw_near')}")
+                   f" lives {x.get('lives')} fw_near {x.get('fw_near')} fw_end {x.get('fw_end')}")
     out.append(f"v1 frontier lines not covered by v2: {bad} of {len(res1.get('frontier') or [])}")
     return out
 
@@ -1706,6 +2433,7 @@ def main_search2_show(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--compare-v1", action="store_true", help="check (b) of S1 against the v1 file (v1base, else "
                                                               "the stored search/)")
     ap.add_argument("--against", default=None, help="compare F with the run of this tag (a = --tag, b = this)")
+    ap.add_argument("--covers", action="store_true", help="print the item-1 report of the file")
     ap.add_argument("--tol-lives", type=int, default=0)
     ap.add_argument("--tol-cash", type=float, default=0.0)
     a = ap.parse_args(list(argv) if argv is not None else None)
@@ -1725,6 +2453,9 @@ def main_search2_show(argv: Sequence[str] | None = None) -> int:
         return 0
     f = od / "search2" / f"{safe(a.fid)}_r{a.j}{('.' + a.tag) if a.tag else ''}.json"
     res2 = json.loads(f.read_text(encoding="utf-8"))
+    if a.covers:
+        print("\n".join(covers_lines(res2)))
+        return 0
     print("\n".join(report_lines(res2, frontier=not a.no_frontier)))
     if a.compare_v1:
         for f1 in (od / "v1base" / "search" / f"{safe(a.fid)}_r{a.j}.json", od / "search" / f"{safe(a.fid)}_r{a.j}.json"):
