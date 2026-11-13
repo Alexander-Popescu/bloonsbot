@@ -835,7 +835,8 @@ def _power_drafts(c: _Ctx) -> list[_Draft]:
         if ready > window:
             continue
         if pd.placement_mode == "Tower" and name == RED_HOT_SPIKES and int(c.spike_rows) > 0:
-            # B3: one row per candidate spot (the pros' points, then route fractions of every natural lane)
+            # B3: one row per candidate spot (route fractions of every natural lane, then the sent route's point;
+            # ``opening.spike_spots`` reads no stored point)
             from bloonsim.decision_core.opening import spike_spots
 
             price = power_price(c.gd, name, uses=int(tr.uses), max_uses=int(tr.max_uses), round_=c.rnd)

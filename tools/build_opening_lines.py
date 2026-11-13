@@ -91,14 +91,14 @@ def first_purchase(rec: dict, p: int) -> dict | None:
 
 
 def check(recs: dict, rooms: tuple, tol: float) -> int:
-    """CHECK of the bot's opening generator (``decision_core.opening_fork.generate``) against the pros: per seat of
+    """CHECK of the bot's opening generator (``decision_core.options.opening_candidates``) against the pros: per seat of
     the rooms, the generator's candidates on the seat's pre-game position (cash limit and row cap of the default
     RuleCoreV2) and whether they hold the pro's actual first purchase: its type (capped rows / any row), its spot
     within ``tol`` px of a generated row of that type. A miss is a generator defect."""
     import math
 
     from bloonsim.data.gamedata import load_game_data
-    from bloonsim.decision_core.opening_fork import generate
+    from bloonsim.decision_core.options import opening_candidates as generate
     from bloonsim.decision_core.rules import RuleCoreV2
 
     gd = load_game_data()
@@ -120,7 +120,8 @@ def check(recs: dict, rooms: tuple, tol: float) -> int:
             try:
                 st = seat_state(rec, p, gd)
                 pl = st.players[p]
-                lim = core.opening_limit(float(pl.cash), float(pl.income), gd)
+                lim = core.opening_limit(float(pl.cash), float(pl.income), gd,
+                                         float(getattr(pl, "income_multiplier", 1.0)))
                 lo = tuple(str(t) for t in rec["players"][p].get("towers") or ())
                 every = generate(st, p, gd, lo, lim, max_rows=10 ** 6)
             except Exception as e:  # noqa: BLE001 - this seat cannot be set up (counted)

@@ -607,7 +607,9 @@ class VulnForker(KillFinder):
         pol_results: list[tuple[Any, bool, str | None]] = []
         leak = death = None
         leaks: list[tuple[int, int]] = []  # baseline only: (ticks after the fork point, lives lost so far)
-        stop: Any = StopWhen(lives_below=(None, lives0) if d == 1 else (lives0, None))
+        # M1 (decision design 2026-11-13): a line policy's horizon is the start of a round (``stop_round``)
+        stop_round = getattr(policy, "stop_round", None) if policy is not None else None
+        stop: Any = StopWhen(lives_below=(None, lives0) if d == 1 else (lives0, None), round_reached=stop_round)
         broken_at = lives0 - tol  # lives below this: broken
         verdict = "unresolved"
         note = ""
@@ -708,6 +710,9 @@ class VulnForker(KillFinder):
                 n = max(1, min(nxt, end) - now)
                 r.step(n, stop=stop)
                 check_shadow(r)  # [C10-1b] a marked shadow fork: re-run on both fields (below)
+                if stop_round is not None and r.stopped == "round":
+                    cut = True  # the line's horizon: the round started
+                    break
                 if out_seq:
                     for seq, ok, why in r.poll_results():
                         item = out_seq.pop(seq, None)
@@ -748,7 +753,8 @@ class VulnForker(KillFinder):
                             end = min(end, r.tick + past)
                         broke = True
                     nxt_stop = r.lives(d) if plan is None or broke or past else broken_at
-                    stop = StopWhen(lives_below=(None, nxt_stop) if d == 1 else (nxt_stop, None))
+                    stop = StopWhen(lives_below=(None, nxt_stop) if d == 1 else (nxt_stop, None),
+                                    round_reached=stop_round)
                 if r.over or r.game_over(d):
                     death = r.tick - 1
                     verdict = "dead"
@@ -1064,7 +1070,7 @@ class VulnForker(KillFinder):
             # [rush branch] the forker side's policy answers the attacker's plan (run_vuln), our candidate stamped on
             # the clone: our ReactionPolicy on our field (side == me), or [W3] an opponent.OpponentPolicy on his
             # field (side == him, his_plan = our attack) with our candidate stamped on ``me``. A ``plan_free`` policy
-            # (B1's opening lines, ``decision_core.opening_fork.OpeningLinePolicy``) runs without his plan: the
+            # (the line rows, ``decision_core.line_policy.LinePolicy``) runs without his plan: the
             # natural rounds, the policy buying at the decision ticks
             def prep(r: Any) -> None:
                 held.append(r)
@@ -1099,11 +1105,18 @@ class VulnForker(KillFinder):
             r = held[0]
             from bloonsim.fast import NativeRequired
 
+            sr = getattr(policy, "stop_round", None)
             try:
-                if not r.over and r.tick < end:  # his rush held (or gone) early: the rest of the window
-                    r.step(end - int(r.tick))
-                while not r.over and r.tick < cap and not clear(r):  # T_clear
-                    r.step(min(int(_CHK), cap - int(r.tick)))
+                if sr is not None:
+                    # M1: a line's horizon is the start of round ``stop_round`` (the tick cap ``end`` at the latest);
+                    # no T_clear past it
+                    if not r.over and r.tick < end and int(r.round) < int(sr):
+                        r.step(end - int(r.tick), stop=StopWhen(round_reached=int(sr)))
+                else:
+                    if not r.over and r.tick < end:  # his rush held (or gone) early: the rest of the window
+                        r.step(end - int(r.tick))
+                    while not r.over and r.tick < cap and not clear(r):  # T_clear
+                        r.step(min(int(_CHK), cap - int(r.tick)))
             except NativeRequired as e:
                 return PlanOutcome(ours=None, his=None, end_tick=int(r.tick), ticks=int(r.tick) - start_box[0],
                                    verdict="error", error=f"NativeRequired: {e}", set_key=set_key)

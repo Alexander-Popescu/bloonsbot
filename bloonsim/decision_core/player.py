@@ -211,6 +211,9 @@ class TablesPlayer(RootPlayer):
         else:
             kw["workers"] = self.lab_workers or None
             kw["reserve_core_workers"] = 0  # the rule core forks nothing: every worker is the labs'
+        if hasattr(self.core, "rebase_on_send_min_ticks"):
+            # review item 6: a core parameter like the others (the version's params["core"]); runner_kw overrides it
+            kw["rebase_on_send_min_ticks"] = int(self.core.rebase_on_send_min_ticks)
         kw.update(self.runner_kw)
         if getattr(self.core, "inherit_on_fail", True) is False:
             # R10: a failing hold's readings are not inherited by the answers (the lethal picks read their own forks)
@@ -229,21 +232,29 @@ class TablesPlayer(RootPlayer):
             # B6: the DefenceLab makes the swap rows the core may then take (read by ``DefenceLab.refresh``)
             self.runner.defence.swap_defence_sells = True
             self.runner.defence.swap_min_x = float(getattr(self.core, "swap_min_x", 2.0))
-        if getattr(self.core, "spikes_by_fork", False) and int(getattr(self.core, "spike_rows_max", 0) or 0) > 0:
+        dl = self.runner.defence
+        if getattr(self.core, "spikes_by_fork", False) and int(getattr(self.core, "spike_rows_max", 0)) > 0:
             # B3: the DefenceLab makes one Red Hot Spikes row per candidate spot (read by ``DefenceLab.refresh``)
-            self.runner.defence.spike_rows_max = int(self.core.spike_rows_max)
-            self.runner.defence.spike_jitter_px = float(getattr(self.core, "spike_jitter_px", 0.0) or 0.0)
-            self.runner.defence.spike_seed = int(getattr(self.core, "seed", 1) or 1)
-        if getattr(self.core, "opening_by_fork", False) and int(getattr(self.core, "opening_candidates_max", 0) or 0) > 0:
-            # B1: the DefenceLab forks the opening's candidate lines on every root while R0's opening is on
-            dl = self.runner.defence
+            dl.spike_rows_max = int(self.core.spike_rows_max)
+        # the spike spots' seeded jitter (B3's ANSWER rows and M1's power options)
+        dl.spike_jitter_px = float(getattr(self.core, "spike_jitter_px", 0.0))
+        dl.spike_seed = int(getattr(self.core, "seed", 1))
+        if getattr(self.core, "lines_decide", False):
+            # M1 (decision design 2026-11-13): the DefenceLab forks the line of every generated option on every root
+            dl.lines_on = True
+            dl.line_rows_max = int(self.core.line_rows_max)
+            dl.line_horizon_rounds = int(self.core.line_horizon_rounds)
+            dl.line_horizon_cap_ticks = int(self.core.line_horizon_cap_ticks)
+            dl.line_value_params = self.core.value_params()  # the continuation's income tail by round
+        elif getattr(self.core, "opening_by_fork", False) and int(getattr(self.core, "opening_candidates_max", 0)) > 0:
+            # B1 (pre-M1): the DefenceLab forks the opening's candidate lines on every root while R0's opening is on
             dl.opening_rows_max = int(self.core.opening_candidates_max)
-            dl.opening_fork_ticks = int(getattr(self.core, "opening_fork_ticks", 2400) or 2400)
-            dl.opening_rounds = int(getattr(self.core, "opening_rounds", 2) or 2)
+            dl.opening_fork_ticks = int(getattr(self.core, "opening_fork_ticks", 2400))
+            dl.opening_rounds = int(getattr(self.core, "opening_rounds", 2))
             dl.opening_open_fn = getattr(self.core, "opening_open", None)
             dl.opening_skip_fn = getattr(self.core, "_opening_skip_types", None)
             dl.opening_limit_fn = getattr(self.core, "opening_limit", None)
-            dl.opening_value_rounds = float(getattr(self.core, "opening_value_rounds", 5) or 5)
+            dl.opening_value_rounds = float(getattr(self.core, "opening_value_rounds", 5))
 
     def _close_runner(self) -> None:
         r, self.runner = self.runner, None

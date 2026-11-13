@@ -1,0 +1,198 @@
+"""The continuation policy ``pi`` of a line fork (``docs/league/DECISION_DESIGN_2026-11-13.md`` §1.4, M1; grown from
+B1's ``OpeningLinePolicy``): our side's policy inside a fork of the natural rounds (the ``plan_free`` path of
+``VulnForker.run_plan``).
+
+1. **The line's own steps**, in order, each issued at the first decision tick the cash covers it (the cash is held for
+   them: nothing else is bought before the last step landed). A step refused for the cash or a cooldown is retried;
+   any other refusal ends the steps (the line is what it could buy). An upgrade step names its tower by (type, k-th
+   of the type on the board by id), so a step can tier a tower an earlier step of the same line placed (read from the
+   board's ids at the next decision, ``wants_towers``).
+2. **Economy**: then, at each decision, the best next eco step by its closed-form gain (a farm tier of a farm on the
+   fork's board, or a new farm at the next of the farm spots bound on the root): farm income added per round x
+   ``rounds`` (the value's income tail) - its price x (1 - the sell modifier); only a gain above 0; it waits for the
+   best one's cash. A defence purchase has a negative gain on that measure (its lives are what the fork prices), so
+   the continuation never buys one.
+
+(M3 adds the reaction: the self policy answering a rush inside the fork.)
+
+``stop_round``: the fork ends when this round starts (the horizon of the line, ``StopWhen(round_reached=...)``; read
+by ``VulnForker.run_vuln`` / ``run_plan``); None: the fork's tick horizon only. Plain data: pickled to the fork
+workers.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any, Sequence
+
+#: the reject reasons after which the fork's policy tries the same step again (the cash, a cooldown)
+RETRY = frozenset({"insufficient_cash", "power_not_ready", "power_locked", "ability_not_ready"})
+#: an issued step whose result has not come back after this many ticks is issued again
+PENDING_MAX_TICKS = 120
+
+
+def step_tuple(kind: str, tower: str = "", nth: int = 0, path: int = 0, tier: int = 0,
+               xy: tuple[float, float] | None = None, price: float = 0.0, power: str = "") -> tuple:
+    """One line step as plain data: (kind "place" / "upgrade" / "power", tower type, k-th of the type, path, the
+    tier it reaches, the (x, y) of a placement or a power, its price, the power's name)."""
+    return (str(kind), str(tower), int(nth), int(path), int(tier),
+            None if xy is None else (float(xy[0]), float(xy[1])), float(price), str(power))
+
+
+class LinePolicy:
+    """``pi`` of one line (module docstring). ``steps``: the line's steps (:func:`step_tuple`; () = the wait line);
+    ``board``: type -> [[tower id, tier on path 0, tier on path 1], ...] of the root (by id); ``known``: the root's
+    tower ids; ``cont``: the economy continuation's tables (``options.eco_tables`` and the farm spots), None = none."""
+
+    plan_free = True
+
+    def __init__(self, steps: Sequence[tuple] = (), board: dict | None = None, known: Sequence[int] = (),
+                 cont: dict | None = None, stop_round: int | None = None) -> None:
+        self.steps = [tuple(s) for s in steps]
+        self.step_i = 0
+        self.board = {k: [list(x) for x in v] for k, v in (board or {}).items()}
+        self.known = set(int(t) for t in known)
+        self.cont = None if cont is None else dict(cont)
+        self.stop_round = None if stop_round is None else int(stop_round)
+        self.spot_i = 0
+        self.pending: tuple[Any, Any] | None = None  # (what, action)
+        self.pending_at = 0
+        self.awaiting: str | None = None
+        self.issued: list[tuple[int, str]] = []
+
+    # ---- the ReactionPolicy surface run_vuln reads ----
+    @property
+    def steps_done(self) -> bool:
+        return self.step_i >= len(self.steps)
+
+    @property
+    def wants_towers(self) -> bool:
+        return self.awaiting is not None
+
+    @property
+    def idle(self) -> bool:
+        return self.steps_done and self.cont is None and self.pending is None and self.awaiting is None
+
+    def fork_copy(self, *_a: Any, **_k: Any) -> "LinePolicy":
+        return copy.deepcopy(self)
+
+    # ---- the steps ----
+    def _step_now(self) -> tuple[Any, float] | None:
+        """The current step's action and price; None when it cannot be bound (its tower is not on the board)."""
+        from bloonsim.match.actions import ActivatePower, PlaceTower, UpgradeTower
+
+        kind, typ, nth, path, _tier, xy, price, power = self.steps[self.step_i]
+        if kind == "place":
+            return PlaceTower(typ, float(xy[0]), float(xy[1])), float(price)
+        if kind == "power":
+            if xy is None:
+                return ActivatePower(power), float(price)
+            return ActivatePower(power, x=float(xy[0]), y=float(xy[1])), float(price)
+        have = self.board.get(typ) or []
+        if len(have) < nth:
+            return None
+        return UpgradeTower(int(have[nth - 1][0]), int(path)), float(price)
+
+    def _best_eco(self) -> tuple[str, Any, float, float] | None:
+        """(what, action, price, gain) of the best continuation step, None when none has a gain above 0."""
+        from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+        c = self.cont
+        if c is None:
+            return None
+        farm, rate, nxt, k = c["farm"], c["rate"], c["next"], float(c["rounds"])
+        loss = 1.0 - float(c["sell_mod"])
+        best = None
+        for tid, a, b in self.board.get(farm) or ():
+            for path in (0, 1):
+                price = nxt.get(f"{a},{b},{path}")
+                if price is None:
+                    continue
+                n = (a + 1, b) if path == 0 else (a, b + 1)
+                d = (float(rate.get(f"{n[0]},{n[1]}", 0.0)) - float(rate.get(f"{a},{b}", 0.0))) * k - price * loss
+                if best is None or d > best[3]:
+                    best = ("tier", UpgradeTower(int(tid), path), float(price), float(d))
+        if self.spot_i < len(c["spots"]):
+            x, y = c["spots"][self.spot_i]
+            price = float(c["place"])
+            d = float(rate.get("0,0", 0.0)) * k - price * loss
+            if best is None or d > best[3]:
+                best = ("farm", PlaceTower(farm, float(x), float(y)), price, float(d))
+        return best if best is not None and best[3] > 0.0 else None
+
+    def decide(self, view: Any) -> list[Any]:
+        now = int(getattr(view, "tick", 0) or 0)
+        for res in getattr(view, "results", ()) or ():
+            act, ok, why = res[0], bool(res[1]), (res[2] if len(res) > 2 else None)
+            if self.pending is None or not (act is self.pending[1] or act == self.pending[1]):
+                continue
+            what = self.pending[0]
+            self.pending = None
+            why = str(getattr(why, "value", why))
+            if ok:
+                if type(act).__name__ == "PlaceTower":
+                    self.awaiting = str(act.tower)
+                elif type(act).__name__ == "UpgradeTower":
+                    for row in self.board.get(self._type_of(int(act.tower_id))) or ():
+                        if int(row[0]) == int(act.tower_id):
+                            row[1 + int(act.path)] += 1
+                if what == "step":
+                    self.step_i += 1
+            elif why in RETRY:
+                if what == "farm":
+                    self.spot_i = max(0, self.spot_i - 1)  # the same spot again
+            else:
+                if what == "step":
+                    self.step_i = len(self.steps)  # a step refused for good: the line ends there
+                elif what == "farm":
+                    pass  # that spot is taken (its index moved on at the issue): the next one
+                else:
+                    self.cont = None  # a refused tier: the continuation ends
+        if self.pending is not None and now - int(self.pending_at) > PENDING_MAX_TICKS:
+            self.pending = None
+        if self.awaiting is not None:
+            tw = getattr(view, "towers", None)
+            if tw is None:
+                return []
+            new = sorted(int(t) for t in tw if int(t) not in self.known)
+            self.known |= set(int(t) for t in tw)
+            if new:
+                self.board.setdefault(self.awaiting, []).append([new[0], 0, 0])
+            self.awaiting = None
+        if self.pending is not None:
+            return []
+        cash = getattr(view, "cash", None)
+        if not self.steps_done:
+            sa = self._step_now()
+            if sa is None:
+                self.step_i = len(self.steps)  # its tower never stood: the line ends
+            else:
+                act, price = sa
+                if cash is not None and float(cash) + 1e-6 < price:
+                    return []  # the cash is held for the step
+                self.pending, self.pending_at = ("step", act), now
+                self.issued.append((now, f"step{self.step_i}"))
+                return [act]
+        b = self._best_eco()
+        if b is None:
+            return []
+        what, act, price, _d = b
+        if cash is not None and float(cash) + 1e-6 < price:
+            return []
+        if what == "farm":
+            self.spot_i += 1
+        self.pending, self.pending_at = (what, act), now
+        self.issued.append((now, what))
+        return [act]
+
+    def _type_of(self, tid: int) -> str:
+        for typ, rows in self.board.items():
+            if any(int(r[0]) == tid for r in rows):
+                return typ
+        return ""
+
+
+#: B1's name (the pre-M1 opening rows, ``lines_decide`` False): a line of one step
+OpeningLinePolicy = LinePolicy
+
+__all__ = ["LinePolicy", "OpeningLinePolicy", "PENDING_MAX_TICKS", "RETRY", "step_tuple"]

@@ -454,16 +454,20 @@ UNDO_KEEP = 256
 PAYOUT_TICKS = 360
 
 
-def payouts_per_round(gd: Any, round_ticks: float) -> float:
-    """B1: income payouts in a round of ``round_ticks`` ticks: over the payout period, the rules'
-    ``give_cash_timer`` seconds / DT (6 s = 360 ticks); :data:`PAYOUT_TICKS` when the data cannot say."""
-    try:
-        from bloonsim.constants import DT
+def payout_period(gd: Any) -> float:
+    """The income payout period in ticks (``value.payout_ticks``: the game data's ``give_cash_timer`` x the tick
+    rate, the one definition); :data:`PAYOUT_TICKS` only for a stand-in game data without rules."""
+    from bloonsim.decision_core.value import payout_ticks
 
-        period = float(getattr(gd.rules, "give_cash_timer", 6.0) or 6.0) / float(DT)
-    except Exception:  # noqa: BLE001 - a stand-in game data
-        period = float(PAYOUT_TICKS)
-    return float(round_ticks) / max(1.0, period)
+    try:
+        return float(payout_ticks(gd))
+    except AttributeError:  # a stand-in game data (offline tables)
+        return float(PAYOUT_TICKS)
+
+
+def payouts_per_round(gd: Any, round_ticks: float) -> float:
+    """B1: income payouts in a round of ``round_ticks`` ticks (:func:`payout_period`)."""
+    return float(round_ticks) / max(1.0, payout_period(gd))
 
 
 def spike_draws(seed: int) -> tuple[int, float]:
@@ -479,8 +483,13 @@ def spike_draws(seed: int) -> tuple[int, float]:
 
 @dataclass
 class RuleCoreV2:
-    """The owner's rules (brief 2026-11-07), every rule named in ``Decision.reason``; one rule acts per decision, in
-    this order:
+    """The owner's rules (brief 2026-11-07), every rule named in ``Decision.reason``; one rule acts per decision.
+
+    **M1 of the decision design** (``lines_decide``, the default; ``docs/league/DECISION_DESIGN_2026-11-13.md`` §6):
+    R9, R2 as below; then **L**: the best of this root's line rows by ``decision_core.value`` (every option generated
+    from the position and the wait line, each forked to the start of round ``rnd + line_horizon_rounds``): its first
+    step when the cash pays it, a hold while it saves for it, the rules below when the wait line is best; then R6 / R7
+    and R5. R0, R3 and R4 do not act (their fields are read only with ``lines_decide`` False). The pre-M1 order:
 
     * **R2 survival** first: P1 = the hold row's ``p_death_expected`` (``now`` / ``+1`` / ``+2``; ``now`` only while
       our lives fell in the last ``falling_window_ticks``), floor ``p_floor``. A failing hold takes the cheapest
@@ -634,13 +643,15 @@ class RuleCoreV2:
     #: in-flight row's remaining actions, so they read a death the in-flight row answers (DUEKEUL/1@9916 t10192: farm
     #: 25 sold for a new Sub 3 ticks before the in-flight Sub 0-3 landed). False: sale-funded rows stay eligible
     inflight_no_new_sales: bool = True
-    #: B3 (round-1 reading 2026-11-13 §7): the opening spikes' spot and tick come from forks. The DefenceLab makes
-    #: ``spike_rows_max`` Red Hot Spikes rows (the pros' recorded round-1/2 points on this map side, then route
-    #: fractions of every natural lane; ``opening.spike_spots``), each moved by a seeded ``spike_jitter_px`` (kept only
-    #: where the moved point is placeable; the row forks the moved point); R0 takes the spikes in rounds 1-2 when the
-    #: hold's expected leak of the current round ("now") is above 0, the row with the lowest expected leak (tie: the
-    #: later spot on the natural lane), and only when it is below the hold's. False: the random tick and route
-    #: fraction (``spike_draws``) and the one row at ``RHS_FRACTION`` (as before)
+    #: B3 (round-1 reading 2026-11-13 §7): the spikes' spot and tick come from forks. The DefenceLab makes at most
+    #: ``spike_rows_max`` Red Hot Spikes ANSWER rows (``opening.spike_spots``: route fractions of every lane the
+    #: current round's natural bloons take, then our sent route's ``RHS_FRACTION`` point; no stored point is read),
+    #: each moved by a seeded ``spike_jitter_px`` (kept only where the moved point is placeable; the row forks the
+    #: moved point); R2's power branch reads them. Pre-M1 (``lines_decide`` False) R0 also takes the spikes in rounds
+    #: 1-2 when the hold's expected leak of the current round ("now") is above 0, the row with the lowest expected leak
+    #: (tie: the later spot on the natural lane), and only when it is below the hold's; with the lines on, the spikes
+    #: are L's power options (every spot of ``spike_spots``, no cap; ``spike_jitter_px`` applies). False: the random
+    #: tick and route fraction (``spike_draws``) and the one row at ``RHS_FRACTION`` (as before)
     spikes_by_fork: bool = True
     spike_rows_max: int = 6
     spike_jitter_px: float = 6.0
@@ -692,6 +703,32 @@ class RuleCoreV2:
     #: games of 3ba5196 (round 1 1,350.5, round 2 1,243.5, both 1,269; ``economy.ledger.round_ticks`` models 821 /
     #: 669, spawn window + gap only, without the clearing); with the 360-tick payout 3.525 payouts a round
     opening_round_ticks: float = 1269.0
+    #: M1 of the decision design (``docs/league/DECISION_DESIGN_2026-11-13.md`` §6): the line block L replaces R0 (the
+    #: opening), R3 (pre-emptive defence) and R4 (farms): on every root of every round the DefenceLab forks the line of
+    #: every option generated from the position (``decision_core.options.generate``: placements, next tiers, target
+    #: boards, spikes, each payable now or saved for before the horizon) and the wait line, to the start of round
+    #: ``rnd + line_horizon_rounds`` (``line_horizon_cap_ticks`` at most), at most ``line_rows_max`` options; L takes
+    #: the line of the largest value (``decision_core.value``: the dollar margin of both sides' forward wealth and
+    #: lives while ``win_scale_by_round`` is unset) and enacts its first step, holds while it saves for it, and lets
+    #: R6 / R7 / R5 act when the wait line is best. False: the pre-M1 rules (R0 / R3 / R4 and B1's opening rows) exactly
+    lines_decide: bool = True
+    line_rows_max: int = 16
+    line_horizon_rounds: int = 2
+    line_horizon_cap_ticks: int = 6000
+    #: the evaluation's parameters (``value.ValueParams``, design §4.1 at their starting values): dollars per life at
+    #: 150 lives by round (the one life price, ``value.life_price``; the ladder's ``LIFE_PRICE_BY_ROUND``), rounds of
+    #: income past the fork by round, dollars per logit of winning by round (() = unset: the dollar margin), a power
+    #: use's worth by round (() = 0), the ordering of dying lines, and the hard death floor as a named switch (None:
+    #: off; a weight: a line whose dying rows weigh more is never chosen)
+    life_price_by_round: tuple = ((1, 20.0),)
+    fw_tail_rounds_by_round: tuple = ((1, 5.0),)
+    win_scale_by_round: tuple = ()
+    use_worth_by_round: tuple = ()
+    death_delay_eps: float = 0.01
+    death_floor: float | None = None
+    #: review item 6 (core-next 2026-11-13): a new send of his against us re-bases the DefenceLab this many ticks
+    #: after its last base at the earliest (``LabRunner.rebase_on_send_min_ticks``; the player passes it)
+    rebase_on_send_min_ticks: int = 30
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -699,6 +736,113 @@ class RuleCoreV2:
     def reset(self) -> None:
         """A new match: the per-match state cleared."""
         self.mem.clear()
+
+    def value_params(self) -> Any:
+        """The evaluation's parameters (``value.ValueParams``) from this core's fields."""
+        from bloonsim.decision_core.value import ValueParams
+
+        return ValueParams(life_price_by_round=tuple(self.life_price_by_round),
+                           fw_tail_rounds_by_round=tuple(self.fw_tail_rounds_by_round),
+                           win_scale_by_round=tuple(self.win_scale_by_round),
+                           use_worth_by_round=tuple(self.use_worth_by_round),
+                           death_delay_eps=float(self.death_delay_eps), death_floor=self.death_floor)
+
+    def _lines(self, snap: Any, hold: Mapping[str, Any], state: Any, me: int, ctx: CoreContext, rnd: int, now: int,
+               cash: float, p1: dict[str, Any], flags: list[str], fin: dict[str, Any]) -> Decision | None:
+        """L (M1): the line rows of the hold's root valued by ``value.row_value``; the decision of the best line's
+        first step, a hold while saving for it or while this root's wait line is not back; None when the wait line
+        is the best (the rules below act). ``cash``: after the in-flight rows' pending cash."""
+        from bloonsim.decision_core import value as VAL
+        from bloonsim.decision_core.options import WAIT_KEY
+        from bloonsim.economy.sells import ECO_TOWERS
+        from bloonsim.lab.answers import action_from_dict, price_actions
+
+        gd = ctx.gd
+        hb = int(hold["base_tick"])
+        rows = [r for r in getattr(snap, "answer", ()) or () if r.get("kind") == "line"
+                and int(r.get("base_tick", -1)) >= hb]
+        if rows:
+            top = max(int(r["base_tick"]) for r in rows)
+            rows = [r for r in rows if int(r["base_tick"]) == top]  # one root's rows, never mixed
+        info: dict[str, Any] = {"rows": len(rows), "root": None if not rows else int(rows[0]["base_tick"])}
+        p1["lines"] = info
+        wait = next((r for r in rows if r["key"] == WAIT_KEY and not r.get("refused")), None)
+        if wait is None or gd is None:
+            flags.append("lines_pending")
+            return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                              reason=f"L: waiting for the wait line of this root ({len(rows)} line rows back)", **fin)
+        vp = self.value_params()
+
+        def round_ticks(r: Mapping[str, Any]) -> float:
+            rt = r.get("round_ticks") or wait.get("round_ticks")
+            if rt:
+                return float(rt)
+            from bloonsim.economy import ledger as L
+
+            return float(L.round_ticks(gd, max(1, int(rnd))))
+
+        scored = []
+        for r in rows:
+            if r.get("refused") or r.get("ours") is None or r.get("his") is None:
+                continue
+            rv = VAL.row_value(r["ours"], r["his"], gd, round_ticks=round_ticks(r), rnd=rnd,
+                               root_tick=int(r["base_tick"]), end_tick=int(r.get("end_tick") or r["base_tick"]),
+                               root_ours=r.get("root_ours"), p=vp)
+            scored.append((float(rv["V"]), float(rv["D"]), r, rv, VAL.line_allowed([(1.0, rv)], vp)))
+        n_opt = rows[0].get("options") if rows else None
+        unread = None if n_opt is None else max(0, int(n_opt) + 1 - len(rows))
+        scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1, str(x[2]["key"])))
+        vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
+        info.update(options=n_opt, unread=unread, wait_value=round(vw[0], 2),
+                    values=[{"key": x[2]["key"], "label": x[2].get("label"), "funding": x[2].get("funding"),
+                             "cost": x[2].get("cost"), "V": round(x[0], 2), "D": round(x[1], 2),
+                             "lives_lost": x[2].get("lives_lost"), "dead": bool(x[3]["dead"]),
+                             "end_round": x[2].get("end_round"), "allowed": bool(x[4])} for x in scored])
+        if unread:
+            flags.append(f"lines_unread:{unread}")
+
+        def top_note(k: int = 5) -> str:
+            return "; ".join(f"{x[2].get('label')} {x[0]:,.0f}" for x in scored[:k])
+
+        for v, _dd, r, _rv, ok in scored:
+            if not ok:
+                continue
+            if r["key"] == WAIT_KEY or v <= vw[0] + 1e-9:
+                info.update(chosen=WAIT_KEY)
+                flags.append("lines_wait_best")
+                return None
+            try:
+                act = action_from_dict(r["first_action"])
+            except Exception:  # noqa: BLE001 - a row whose action cannot be rebuilt (noted): the next one
+                flags.append(f"lines_unbindable:{r['key']}")
+                continue
+            n = type(act).__name__
+            if n in ("PlaceTower", "UpgradeTower"):
+                c = price_actions(state, me, gd, (act,)) if state is not None else r.get("first_cost")
+                if c is None:
+                    flags.append(f"lines_unbindable:{r['key']}")
+                    continue
+                cost = float(c)
+            else:
+                cost = 0.0
+            info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
+            head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vw[0]:,.0f} (best of {len(scored)} lines read"
+                    + (f", {unread} unread" if unread else "") + f"; top: {top_note()})")
+            if cost > cash + 1e-6:
+                info["saving"] = True
+                flags.append("lines_saving")
+                return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                                  reason=f"{head}: saving for its first step (${cost:,.0f}, cash ${cash:,.0f})", **fin)
+            typ = str(getattr(act, "tower", "") or "")
+            if n == "UpgradeTower" and state is not None:
+                t = state.sides[int(me)].towers.get(int(act.tower_id))
+                typ = str(getattr(t, "type_name", ""))
+            kind = "economy" if typ in ECO_TOWERS else "answer"
+            return self._make(kind=kind, how="line", key=str(r["key"]), actions=((0, act),), cost=cost, sells=(),
+                              reason=f"{head}: its first step ${cost:,.0f}", **fin)
+        info.update(chosen=WAIT_KEY)
+        flags.append("lines_wait_best")
+        return None
 
     def drop(self, decision: Any = None) -> bool:
         """A decision that never ran (the player held it behind a running transaction, the live loop held or
@@ -1181,9 +1325,16 @@ class RuleCoreV2:
                 self._emergency_sale(d, row, state, me, rnd)
             return d
 
-        # ---- R0: the opening ----
+        # ---- L (M1): the best line by the value; it replaces R0, R3 and R4 ----
+        pre_m1 = not self.lines_decide
+        if self.lines_decide:
+            d = self._lines(snap, hold, state, me, ctx, rnd, now, cash, p1, flags, fin)
+            if d is not None:
+                return d  # the line's first step, or a hold while saving for it / waiting for the wait line
+
+        # ---- R0: the opening (pre-M1) ----
         spend_cap = math.inf  # B4 (a): the most the other rules may spend while R0 waits for cash
-        if not mem.opening_done and rnd <= self.opening_rounds + 1:
+        if pre_m1 and not mem.opening_done and rnd <= self.opening_rounds + 1:
             if self._spike_rows_on() and state is not None:
                 sp = self._spike_row(answers, hold, state, me, ctx, rnd, now, int(lives_now), p1, flags,
                                      raw=tuple(getattr(snap, "answer", ()) or ()))
@@ -1201,7 +1352,7 @@ class RuleCoreV2:
             if isinstance(nxt, tuple) and nxt and nxt[0] == "rows_pending":
                 # B1: this root's opening forks are not back: R0 waits as it waits for cash (B4's cap below)
                 _tag, cost, label = nxt
-                cap = self._opening_spend_cap(cost, cash, ours)
+                cap = self._opening_spend_cap(cost, cash, ours, ctx.gd)
                 if cap is None:
                     return self._make(kind="hold", how="r0", key="hold", actions=(), cost=0.0, sells=(),
                                       reason=f"R0: opening by fork, waiting for the opening rows of this root "
@@ -1229,7 +1380,7 @@ class RuleCoreV2:
                                       reason=f"R0: opening step {label} issued at t{mem.acted.get(label)}, waiting "
                                              f"for it to land", **fin)
                 if cost > cash + 1e-6:
-                    cap = self._opening_spend_cap(cost, cash, ours)
+                    cap = self._opening_spend_cap(cost, cash, ours, ctx.gd)
                     if cap is None:
                         return self._make(kind="hold", how="r0", key="hold", actions=(), cost=0.0, sells=(),
                                           reason=f"R0: opening, waiting for ${cost:,.0f} for {label} (cash "
@@ -1291,7 +1442,7 @@ class RuleCoreV2:
             ahead = max(_num(hold_h.get("+1"), 0.0), _num(hold_h.get("+2"), 0.0)) > floor
         below = dfloor is not None and dval < dfloor
         p1.update(defence_value=round(dval, 2), defence_floor=None if dfloor is None else round(dfloor, 2))
-        if (ahead or below) and lp:
+        if pre_m1 and (ahead or below) and lp:
             why0 = (f"hold expected leak {hold_leak:.1f} lives > {self.r3_leak_trigger:g}" if ahead else
                     f"defence ${dval:,.0f} below {share:g} x the pros' p50 ${curve:,.0f}")
             group = [r for r in nonpower if pcost(r) > 0.0]
@@ -1310,7 +1461,7 @@ class RuleCoreV2:
                 flags.append("r3_no_positive_net")
             elif group:
                 flags.append("r3_unaffordable")
-        elif ahead or below:
+        elif pre_m1 and (ahead or below):
             why0 = ("hold P(death) at +1/+2 above the floor" if ahead else
                     f"defence ${dval:,.0f} below {share:g} x the pros' p50 ${curve:,.0f}")
             for cat in (0, 2):  # upgrades over towers: a new tower only when no upgrade row passes
@@ -1335,7 +1486,7 @@ class RuleCoreV2:
         by_key = {r["key"]: r for r in answers}
         p2: dict[str, Any] = {"moves": len(ctx.economy_moves)}
         fin["p2"] = p2
-        if ours is not None:
+        if ours is not None and pre_m1:
             from bloonsim.economy.moves import eco_value
 
             scored = []
@@ -1401,7 +1552,9 @@ class RuleCoreV2:
                               sells=(), reason=f"R5: eco send {m.key} (${float(m.cost):,.0f}, cash left "
                                                f"${after:,.0f} >= reserve ${reserve:,.0f})", **fin)
         return self._make(kind="hold", how="hold", key="hold", actions=(), cost=0.0, sells=(),
-                          reason="hold: the hold passes; no opening step, attack, defence, farm or eco move", **fin)
+                          reason=("hold: the hold passes; the wait line is the best line (L), no attack or eco send"
+                                  if not pre_m1 else
+                                  "hold: the hold passes; no opening step, attack, defence, farm or eco move"), **fin)
 
     # ---- pieces ----
     def _prefer(self, rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
@@ -1412,27 +1565,18 @@ class RuleCoreV2:
                                         repr(r["key"])))
 
     def _rush_on_field(self, state: Any, me: int, gd: Any) -> tuple[bool, float] | None:
-        """(a rush of his is on our field, its RBE): the RBE of the sent bloons alive on our track plus the bloons
-        still to spawn from the sent waves in our send queue, against ``emergency_sale_rush_rbe``; None when the state
-        cannot be read."""
-        try:
-            import numpy as np
+        """(a rush of his is on our field, its RBE): the RBE of his sends in network flight toward us, the bloons
+        still to spawn from his waves in our send queue and his sent bloons alive on our track
+        (``decision_core.his_sends.his_sends``, the reading the DefenceLab's re-base trigger uses too), against
+        ``emergency_sale_rush_rbe``; None when the state cannot be read."""
+        from bloonsim.decision_core.his_sends import his_sends
 
-            sd = state.sides[int(me)]
-            b = sd.bloons
-            n = int(b.n)
-            rbe = 0.0
-            if n:
-                table = np.asarray([float(gd.bloons[o].rbe) for o in gd.bloon_order], dtype=np.float64)
-                on = np.asarray(b.alive[:n], dtype=bool) & np.asarray(b.sent[:n], dtype=bool)
-                if on.any():
-                    rbe = float(table[np.asarray(b.type_idx[:n])[on]].sum())
-            for w in getattr(sd.spawner, "send_queue", ()) or ():
-                if getattr(w, "sent", True) and int(w.remaining_count) > 0:
-                    bd = gd.bloons.get(str(w.bloon))
-                    rbe += float(int(w.remaining_count) * (bd.rbe if bd is not None else 1))
-        except Exception:  # noqa: BLE001 - a stand-in state: the sale is kept (as before)
+        if gd is None:
             return None
+        s = his_sends(state, me, gd)
+        if not s.ok:
+            return None  # a stand-in state: the sale is kept (as before)
+        rbe = s.rbe
         return rbe >= float(self.emergency_sale_rush_rbe) - 1e-9, float(rbe)
 
     def _forced_sale_value(self, m: Any, answers: Sequence[Mapping[str, Any]], cash: float, state: Any, gd: Any,
@@ -1495,17 +1639,18 @@ class RuleCoreV2:
         lock = _power_lock_ticks(gd)
         return not (self.mem.power_tick is not None and lock > 0 and int(now) - int(self.mem.power_tick) <= lock)
 
-    def _opening_spend_cap(self, cost: float, cash: float, ours: Any) -> float | None:
+    def _opening_spend_cap(self, cost: float, cash: float, ours: Any, gd: Any = None) -> float | None:
         """B4 (a): the most the other rules may spend while R0 waits for ``cost`` with ``cash``: the spend after which
         the payouts the step needs grow by at most ``opening_delay_max_ticks // payout period``: ``cash - cost + (n0
         + k) x income`` (``n0`` payouts needed now, ``k`` the extra ones allowed, ``income`` per payout x its
-        multiplier; banana collections not counted), at most our cash. None: off (``opening_delay_max_ticks`` 0), no
-        income, or nothing to spend (R0 holds as before)."""
+        multiplier, the payout period from the game data: :func:`payout_period`, as :meth:`opening_limit`; banana
+        collections not counted), at most our cash. None: off (``opening_delay_max_ticks`` 0), no income, or nothing
+        to spend (R0 holds as before)."""
         d = int(self.opening_delay_max_ticks)
         if d <= 0 or ours is None:
             return None
-        period = PAYOUT_TICKS
-        inc =float(getattr(ours, "income", 0.0) or 0.0) * float(getattr(ours, "income_multiplier", 1.0) or 1.0)
+        period = payout_period(gd) if gd is not None else float(PAYOUT_TICKS)
+        inc = _paid_income(ours)
         if inc <= 0.0:
             return None
         n0 = max(0, int(math.ceil((float(cost) - float(cash)) / inc - 1e-9)))
@@ -1572,18 +1717,13 @@ class RuleCoreV2:
         """B4 (b): the tower types whose opening steps are done because R2 sold one this match (() when R0 re-buys)."""
         return () if self.opening_rebuys_sold else tuple(sorted(self.mem.sold_types))
 
-    def opening_limit(self, cash: float, income: float, gd: Any = None) -> float:
-        """B1: the most a generated opening candidate may cost: our cash + the income of the payouts within
-        ``opening_wait_ticks`` (the wait R0 tolerates for its purchase)."""
-        period = PAYOUT_TICKS
-        try:
-            if gd is not None:
-                from bloonsim.constants import DT
-
-                period = max(1, int(round(float(getattr(gd.rules, "give_cash_timer", 6.0) or 6.0) / float(DT))))
-        except Exception:  # noqa: BLE001
-            period = PAYOUT_TICKS
-        return float(cash) + max(0.0, float(income)) * (max(0, int(self.opening_wait_ticks)) // period)
+    def opening_limit(self, cash: float, income: float, gd: Any = None, multiplier: float = 1.0) -> float:
+        """B1: the most a generated opening candidate may cost: our cash + the income paid (``income`` per payout x
+        its ``multiplier``, as :meth:`_opening_spend_cap`) by the payouts within ``opening_wait_ticks`` (the wait R0
+        tolerates for its purchase; the period from the game data, :func:`payout_period`)."""
+        period = max(1, int(round(payout_period(gd)))) if gd is not None else PAYOUT_TICKS
+        paid = max(0.0, float(income)) * float(multiplier)
+        return float(cash) + paid * (max(0, int(self.opening_wait_ticks)) // period)
 
     def opening_open(self) -> bool:
         """Whether R0's opening is still on (the DefenceLab makes the opening rows only then)."""
@@ -1598,7 +1738,7 @@ class RuleCoreV2:
         price = float(self.life_price) * 150.0 / float(max(1, int(lives)))
         board = float(r.get("sell") or 0.0) + float(r.get("def_value") or 0.0) * _sell_mod(gd)
         liquid = float(r.get("cash") or 0.0) + float(r.get("uncollected") or 0.0) + float(r.get("bank") or 0.0)
-        per_round = (float(r.get("income") or 0.0) * payouts_per_round(gd, float(self.opening_round_ticks))
+        per_round = (_paid_income(r) * payouts_per_round(gd, float(self.opening_round_ticks))
                      + float(r.get("farm_rate") or 0.0))
         return liquid + board + per_round * float(self.opening_value_rounds) - price * float(r.get("lives_lost") or 0.0)
 
@@ -1609,7 +1749,7 @@ class RuleCoreV2:
         chosen in ``p1["r0_open"]``; None: the opening is done ("open:stop", no purchase, has the largest value);
         ("rows_pending", cost, label): no opening row of the hold's root is back yet (the cheapest candidate);
         "wait": no candidate now (none within the cash limit, or none of the rows' candidates on this state)."""
-        from bloonsim.decision_core.opening_fork import generate
+        from bloonsim.decision_core.options import opening_candidates as generate
         from bloonsim.economy.sells import ECO_TOWERS
 
         gd = ctx.gd
@@ -1620,7 +1760,13 @@ class RuleCoreV2:
         skip = self._opening_skip_types()
         bad = tuple(getattr(ctx, "bad_spots", ()) or ())
         pl = state.players[int(me)]
-        limit = self.opening_limit(float(pl.cash), float(pl.income), gd)
+        try:
+            from bloonsim.decision_core.options import cash_after_pending
+
+            cash0 = cash_after_pending(state, me, gd)  # review item 4: the cash our pending actions leave
+        except Exception:  # noqa: BLE001 - a stand-in state
+            cash0 = float(pl.cash)
+        limit = self.opening_limit(cash0, float(pl.income), gd, float(getattr(pl, "income_multiplier", 1.0)))
         try:
             # every candidate of this state (no cap: a row the lab capped on its root still finds its own here)
             open_ = {c.key: c for c in generate(state, me, gd, loadout, limit, max_rows=10 ** 6, bad_spots=bad,
@@ -2016,6 +2162,15 @@ def _power_lock_ticks(gd: Any) -> int:
         return int(math.ceil(float(getattr(gd.rules, "power_global_cooldown", 0.0) or 0.0) / float(DT) - 1e-9))
     except Exception:  # noqa: BLE001 - no game data (synthetic tables)
         return 0
+
+
+def _paid_income(x: Any) -> float:
+    """What one payout pays: ``income`` x ``income_multiplier`` (1 when the record has none) of an ECO row, a
+    ``SideRead`` or an opening row (mapping)."""
+    get = x.get if isinstance(x, Mapping) else (lambda k, d=None: getattr(x, k, d))
+    inc = get("income", 0.0)
+    mult = get("income_multiplier", 1.0)
+    return float(0.0 if inc is None else inc) * float(1.0 if mult is None else mult)
 
 
 def _sell_mod(gd: Any) -> float:

@@ -102,6 +102,10 @@ clone, so a self-policy placement landing first in the fork makes those tiers re
 the self policy is armed on the root board, so in an answer's fork it may spend the cash the answer already spent
 (its purchases are then refused for cash).
 
+LINE rows (``kind`` "line", M1 of the decision design, :meth:`DefenceLab._submit_lines`): on every root one fork per
+option of ``decision_core.options.generate`` plus the wait line, the natural rounds to the start of round ``rnd +
+line_horizon_rounds``, both sides' end states kept; read by ``RuleCoreV2``'s line block, never by :func:`rows_for_core`.
+
 The labs must be refreshed at least every ``max_age_ticks`` of the scheduler (600): its overdue re-queue re-runs a
 row's last job, which forks the root that job was built on.
 
@@ -148,6 +152,9 @@ PRIO_ANSWER_FIRST = TIER_DIRTY + 0.985
 #: never read by ``rows_for_core``: the core's R0 reads them by kind)
 PRIO_OPENING = TIER_DIRTY + 0.989
 OPENING_SCHEMA = "opening/1"
+#: M1 (decision design 2026-11-13): the line rows (kind "line" in the ANSWER table, never read by ``rows_for_core``:
+#: the core's line block reads them by kind), queued at :data:`PRIO_OPENING`
+LINE_SCHEMA = "line/1"
 #: B1: the free rows (targeting changes) a failing hold forks right after the strongest rows (``urgent_free_rows``)
 URGENT_FREE_ROWS = 2
 #: B2: answer rows forked ahead of the offence lab per decision while the hold passes (0: today's order)
@@ -483,8 +490,12 @@ class _Gen:
     landed: int = 0
     dearest: tuple[float, str] | None = None
     #: B1 (round-1 reading §7, ``RuleCoreV2.opening_by_fork``): the opening rows of this root, key -> (candidate or
-    #: None for "open:stop", its fork policy)
+    #: None for "open:stop", its fork policy); M1: the line rows of this root, key -> (option or None for the wait
+    #: line, its fork policy)
     openings: dict = field(default_factory=dict)
+    #: M1: the root's reads for the line rows (both sides' ``SideRead``, the cash after pending actions, the save
+    #: limit, the horizon estimate, the round's start tick, the stop round)
+    line_root: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -652,9 +663,9 @@ class DefenceLab:
                                         swap_min_x=float(getattr(self, "swap_min_x", 2.0)),
                                         horizon_ticks=max(0, int(nat_end) - tick),
                                         # B3: set on the lab by the player from the core (default 0: one spike row)
-                                        spike_rows=int(getattr(self, "spike_rows_max", 0) or 0),
-                                        spike_jitter_px=float(getattr(self, "spike_jitter_px", 0.0) or 0.0),
-                                        spike_seed=int(getattr(self, "spike_seed", 1) or 1))
+                                        spike_rows=int(getattr(self, "spike_rows_max", 0)),
+                                        spike_jitter_px=float(getattr(self, "spike_jitter_px", 0.0)),
+                                        spike_seed=int(getattr(self, "spike_seed", 1)))
         except Exception as e:  # noqa: BLE001 - the hold alone
             notes.append(f"enumerate_answers: {type(e).__name__}: {e}")
             specs = [A.HOLD]
@@ -763,12 +774,16 @@ class DefenceLab:
         """B1 (``RuleCoreV2.opening_by_fork``; set on the lab by the player: ``opening_rows_max`` > 0,
         ``opening_fork_ticks``, ``opening_rounds``, ``opening_value_rounds``, ``opening_open_fn`` /
         ``opening_skip_fn`` / ``opening_limit_fn`` from the core): while the opening is not done (rounds <=
-        opening_rounds + 1) one row per candidate generated from the root (``decision_core.opening_fork.generate``,
-        at most ``opening_rows_max``, the cash limit from the core), each a fork of the natural rounds to ``tick +
-        opening_fork_ticks`` with the candidate's purchase and the greedy eco continuation, plus "open:stop" (no
-        purchase at all). Queued first (:data:`PRIO_OPENING`)."""
-        n = int(getattr(self, "opening_rows_max", 0) or 0)
-        rounds = int(getattr(self, "opening_rounds", 2) or 2)
+        opening_rounds + 1) one row per candidate generated from the root (``decision_core.options
+        .opening_candidates``, at most ``opening_rows_max``, the cash limit from the core), each a fork of the natural
+        rounds to ``tick + opening_fork_ticks`` with the candidate's purchase and the greedy eco continuation, plus
+        "open:stop" (no purchase at all). Queued first (:data:`PRIO_OPENING`). The pre-M1 path (``RuleCoreV2
+        .lines_decide`` False); with the lines on, :meth:`_submit_lines` makes the rows instead."""
+        if bool(getattr(self, "lines_on", False)):
+            self._submit_lines(g, state, me, loadout, bad_spots, rnd)
+            return
+        n = int(getattr(self, "opening_rows_max", 0))
+        rounds = int(getattr(self, "opening_rounds", 2))
         if n <= 0 or int(rnd) > rounds + 1:
             return
         fn = getattr(self, "opening_open_fn", None)
@@ -777,7 +792,9 @@ class DefenceLab:
                 return
         except Exception:  # noqa: BLE001 - the core cannot say: the rows are made
             pass
-        from bloonsim.decision_core.opening_fork import continuation_farm_spots, generate, make_policy
+        from bloonsim.decision_core.options import continuation_farm_spots
+        from bloonsim.decision_core.options import make_opening_policy as make_policy
+        from bloonsim.decision_core.options import opening_candidates as generate
         from bloonsim.decision_core.rules import _sell_mod
 
         sk = getattr(self, "opening_skip_fn", None)
@@ -788,9 +805,16 @@ class DefenceLab:
             skip = ()
         pl = state.players[me]
         try:
-            limit = float(lf(float(pl.cash), float(pl.income), self.gd)) if callable(lf) else float(pl.cash)
+            from bloonsim.decision_core.options import cash_after_pending
+
+            cash0 = cash_after_pending(state, me, self.gd)  # review item 4: the cash our pending actions leave
+        except Exception:  # noqa: BLE001 - a stand-in state
+            cash0 = float(pl.cash)
+        try:
+            limit = (float(lf(cash0, float(pl.income), self.gd, float(getattr(pl, "income_multiplier", 1.0))))
+                     if callable(lf) else cash0)
         except Exception:  # noqa: BLE001
-            limit = float(pl.cash)
+            limit = cash0
         bad = tuple(bad_spots or ())
         try:
             cands = generate(state, me, self.gd, tuple(loadout), limit, max_rows=n, bad_spots=bad, skip_types=skip)
@@ -798,7 +822,7 @@ class DefenceLab:
         except Exception as e:  # noqa: BLE001 - no opening rows this root (noted)
             g.notes.append(f"opening candidates: {type(e).__name__}: {e}")
             return
-        vr = float(getattr(self, "opening_value_rounds", 5) or 5)
+        vr = float(getattr(self, "opening_value_rounds", 5))
         sm = _sell_mod(self.gd)
         for c in [None] + list(cands):
             k = "open:stop" if c is None else c.key
@@ -807,9 +831,141 @@ class DefenceLab:
                                                 farm_spots=spots, skip_types=skip))
             except Exception as e:  # noqa: BLE001 - this candidate has no row this root (noted)
                 g.notes.append(f"opening {k}: {type(e).__name__}: {e}")
-        end = int(g.tick) + max(1, int(getattr(self, "opening_fork_ticks", 2400) or 2400))
+        end = int(g.tick) + max(1, int(getattr(self, "opening_fork_ticks", 2400)))
         for i, k in enumerate(list(g.openings)):
             self.scheduler.submit(self._opening_job(g, k, end, PRIO_OPENING - 0.0001 * i))
+
+    # ---- M1: the line rows (every root, every round) ----
+    def _submit_lines(self, g: _Gen, state: Any, me: int, loadout: Sequence[str], bad_spots: Sequence[Any],
+                      rnd: int) -> None:
+        """M1 (decision design 2026-11-13 §6; ``RuleCoreV2.lines_decide``, set on the lab by the player: ``lines_on``,
+        ``line_rows_max``, ``line_horizon_rounds``, ``line_horizon_cap_ticks``, ``line_value_params`` (the
+        continuation's income tail: ``value.ValueParams.fw_tail_rounds_by_round``),
+        ``spike_jitter_px`` / ``spike_seed``): on every root one row per option generated from the root
+        (``decision_core.options.generate`` on the cash after our pending actions, the save limit to the horizon,
+        at most ``line_rows_max``) plus the wait line (``options.WAIT_KEY``: the continuation alone). Each is one fork
+        of the natural rounds (his stream not replayed: M3) from the root to the start of round ``rnd +
+        line_horizon_rounds`` (``LinePolicy.stop_round``; ``tick + line_horizon_cap_ticks`` at the latest): the
+        option's steps as the cash covers them, then the greedy eco continuation. Both sides' end states are kept in
+        the row (``_line_row``). Queued first (:data:`PRIO_OPENING`), the wait line first."""
+        from bloonsim.decision_core import options as O
+        from bloonsim.decision_core.rules import _sell_mod
+        from bloonsim.search.value import features_at
+
+        n = int(getattr(self, "line_rows_max", 16))
+        hr = int(getattr(self, "line_horizon_rounds", 2))
+        cap = max(1, int(getattr(self, "line_horizon_cap_ticks", 6000)))
+        from bloonsim.decision_core.value import ValueParams, by_round
+
+        vp = getattr(self, "line_value_params", None) or ValueParams()
+        vr = float(by_round(vp.fw_tail_rounds_by_round, int(rnd), 0.0) or 0.0)  # the same tail as the value
+        stop_round = int(rnd) + hr
+        bad = tuple(bad_spots or ())
+        gd = self.gd
+        try:
+            cash = O.cash_after_pending(state, me, gd)
+            horizon = self._line_horizon_ticks(state, int(rnd), hr, cap)
+            limit = O.save_limit(state, me, gd, cash, horizon)
+            opts = O.generate(state, me, gd, tuple(loadout), cash=cash, limit=limit, max_rows=n, bad_spots=bad,
+                              spike_jitter_px=float(getattr(self, "spike_jitter_px", 0.0)),
+                              seed=int(getattr(self, "spike_seed", 1)))
+            spots = O.continuation_farm_spots(state, me, gd, tuple(loadout), bad_spots=bad)
+            g.line_root = {"ours": features_at(state, me, gd), "his": features_at(state, 1 - me, gd),
+                           "cash": float(cash), "limit": float(limit), "horizon_est": int(horizon),
+                           "round_start": self._round_start_tick(state), "stop_round": stop_round,
+                           "options": len(opts)}
+        except Exception as e:  # noqa: BLE001 - no line rows this root (noted)
+            g.notes.append(f"line options: {type(e).__name__}: {e}")
+            return
+        sm = _sell_mod(gd)
+        for o in [None] + list(opts):
+            k = O.WAIT_KEY if o is None else o.key
+            try:
+                g.openings[k] = (o, O.make_line_policy(o, state, me, gd, tuple(loadout), value_rounds=vr, sell_mod=sm,
+                                                       farm_spots=spots, stop_round=stop_round))
+            except Exception as e:  # noqa: BLE001 - this option has no row this root (noted)
+                g.notes.append(f"line {k}: {type(e).__name__}: {e}")
+        end = int(g.tick) + cap
+        for i, k in enumerate(list(g.openings)):
+            self.scheduler.submit(self._line_job(g, k, end, PRIO_OPENING - 0.0001 * i))
+
+    @staticmethod
+    def _round_start_tick(state: Any) -> int | None:
+        """The tick the current round started (``round.round_started_at``, seconds), None when unknown."""
+        from bloonsim.constants import DT
+
+        try:
+            v = getattr(state.round, "round_started_at", None)
+            return None if v is None else int(round(float(v) / float(DT)))
+        except Exception:  # noqa: BLE001 - a stand-in state
+            return None
+
+    def _line_horizon_ticks(self, state: Any, rnd: int, hr: int, cap: int) -> int:
+        """The ticks from the root to the line horizon (the start of round ``rnd + hr``) as the last line forks
+        measured it (their round clock, :attr:`_line_round_ticks`); the cap until a fork measured one."""
+        rt = getattr(self, "_line_round_ticks", None)
+        start = self._round_start_tick(state)
+        if rt is None or start is None:
+            return int(cap)
+        return int(max(0, min(int(cap), int(start) + int(hr) * float(rt) - int(state.tick))))
+
+    def _line_job(self, g: _Gen, key: str, end: int, prio: float) -> LabJob:
+        _o, pol = g.openings[key]
+
+        def build() -> Any:
+            fk = g.forker
+            return (fk, [fk.plan_job((), None, (), int(end), f"line|g{g.gen}|{key}", 0, me=g.me, policy=pol)])
+
+        return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio), build=build,
+                      on_result=lambda recs: self._line_row(g, key, end, recs), base_tick=int(g.tick),
+                      kind="line")
+
+    def _line_row(self, g: _Gen, key: str, end: int, recs: Any) -> dict[str, Any] | None:
+        """The line row of ``key`` (kind "line", :data:`LINE_SCHEMA`): the option (kind, funding, label, cost, its
+        first action), the fork's end (tick, round, whether it reached the horizon round), the round clock it measured
+        (``round_ticks``: ticks from the root round's start to its end / rounds played), both sides' end states
+        (``ours`` / ``his``, ``search.value.SideRead`` fields), both at the root (``root_ours`` / ``root_his``), the
+        lives the fork lost and its purchases. None when a newer root is in."""
+        from dataclasses import asdict
+
+        from bloonsim.lab.answers import action_to_dict
+
+        with self._lock:
+            if g is not self._g:
+                return None
+        rec = recs[0] if isinstance(recs, (list, tuple)) and recs else recs
+        o, pol = g.openings[key]
+        root = getattr(g, "line_root", None) or {}
+        row: dict[str, Any] = {
+            "schema": LINE_SCHEMA, "key": key, "base_tick": int(g.tick), "kind": "line", "round": int(g.rnd),
+            "option": "wait" if o is None else o.kind, "funding": "" if o is None else o.funding,
+            "label": "wait" if o is None else o.label, "cost": 0.0 if o is None else float(o.cost),
+            "first_cost": 0.0 if o is None else float(o.first_cost),
+            "first_action": None if o is None else action_to_dict(o.first),
+            "steps": 0 if o is None else len(o.steps), "stop_round": getattr(pol, "stop_round", None),
+            "cap_tick": int(end), "refused": False, "confidence": {"forks": 1},
+            "root_ours": asdict(root["ours"]) if root.get("ours") is not None else None,
+            "root_his": asdict(root["his"]) if root.get("his") is not None else None,
+            "save_limit": root.get("limit"), "cash_root": root.get("cash"), "options": root.get("options")}
+        ours = None if rec is None or getattr(rec, "verdict", "") == "error" else getattr(rec, "ours", None)
+        his = None if ours is None else getattr(rec, "his", None)
+        if ours is None or his is None:
+            row.update(refused=True, error=str(getattr(rec, "error", "") or getattr(rec, "note", "") or "no read")[:200],
+                       confidence={"forks": 0})
+            return row
+        et = int(getattr(rec, "end_tick", end))
+        er = int(getattr(rec, "round", g.rnd) or g.rnd)
+        start = root.get("round_start")
+        played = max(1, er - int(g.rnd))
+        rt = None if start is None or et <= int(start) else (et - int(start)) / float(played)
+        reached = pol is not None and getattr(pol, "stop_round", None) is not None and er >= int(pol.stop_round)
+        if rt is not None and reached:
+            self._line_round_ticks = float(rt)  # the next roots' save limit reads the measured round clock
+        row.update(ours=asdict(ours), his=asdict(his), end_tick=et, end_round=er, reached=bool(reached),
+                   round_ticks=rt, lives=int(ours.lives), lives_lost=max(0, int(g.lives0) - int(ours.lives)),
+                   dead=bool(ours.dead), his_dead=bool(his.dead), death_tick=ours.death_tick,
+                   bought=[str(x) for x in list(getattr(rec, "choices", ()) or ())[:8]])
+        return row
 
     def _opening_job(self, g: _Gen, key: str, end: int, prio: float) -> LabJob:
         _c, pol = g.openings[key]
@@ -843,7 +999,8 @@ class DefenceLab:
                        confidence={"forks": 0})
             return row
         row.update(cash=float(o.cash), uncollected=float(o.uncollected), bank=float(o.bank), sell=float(o.sell),
-                   def_value=float(o.def_value), income=float(o.income), farm_rate=float(o.farm_rate),
+                   def_value=float(o.def_value), income=float(o.income),
+                   income_multiplier=float(getattr(o, "income_multiplier", 1.0)), farm_rate=float(o.farm_rate),
                    lives=int(o.lives), lives_lost=max(0, int(g.lives0) - int(o.lives)), dead=bool(o.dead),
                    end_tick=int(getattr(rec, "end_tick", end)), bought=list(getattr(rec, "choices", ()) or ())[:8])
         return row

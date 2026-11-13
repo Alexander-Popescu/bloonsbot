@@ -1,7 +1,14 @@
-"""The opening of :class:`~.rules.RuleCoreV2` (rule R0): Red Hot Spikes near the end of the track (from a random
-round-1 tick, due until the end of round 2), then the pro line's first purchases for this map and loadout
-(``loadout/plans/pro/<map>/<loadout key>.json``, the ``build`` steps with ``min_round`` <= 2, read as data), each step
-taken as soon as it is affordable.
+"""Spike spots for every reader, and the stored-line opening of the oldest R0.
+
+**Read by the live default** (M1, ``RuleCoreV2.lines_decide``): :func:`spike_spots` (the Red Hot Spikes candidates:
+route fractions of every lane the current round's natural bloons take, then our sent route's point; the line
+options' power options and B3's ANSWER rows), :func:`natural_nodes`, :func:`spot_fraction`, :class:`OpeningStep` /
+:func:`step_done` (the pre-M1 R0 and B1 opening), ``_main_loadout`` / ``_farm_type``.
+
+**Read only with** ``opening_by_fork`` **and** ``spikes_by_fork`` **off** (``lines_decide`` False): the stored-line
+opening of R0: Red Hot Spikes near the end of the track (from a random round-1 tick, due until the end of round 2),
+then the pro line's first purchases for this map and loadout (``loadout/plans/pro/<map>/<loadout key>.json``, the
+``build`` steps with ``min_round`` <= 2, read as data), each step taken as soon as it is affordable.
 
 :func:`opening_plan` is the static step list of a (map, loadout); :func:`opening_steps` binds the steps not yet done
 to the current state as ``(Action, cost)`` rows, in order:

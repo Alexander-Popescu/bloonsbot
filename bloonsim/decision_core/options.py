@@ -1,44 +1,53 @@
-"""B1 of ``docs/league/ROUND1_READING.md`` §7 (``RuleCoreV2.opening_by_fork``): the opening's next purchase chosen by
-fork among candidates GENERATED from the live position (the owner, 2026-11-13: "learn optimal strategies per round but
-its still reactive, shouldnt just be hardcoded": no table of stored moves is read; ``opening_lines.json`` and
-``tools/build_opening_lines.py`` only check this generator).
+"""The options of a decision (``docs/league/DECISION_DESIGN_2026-11-13.md`` §1.2, M1; grown from B1's opening
+generator): every purchase the bot could start now, GENERATED from the live position (no table of stored moves is
+read; ``opening_lines.json`` and ``tools/build_opening_lines.py`` only check the generator).
 
-**Candidates** (:func:`generate`): every first purchase the loadout and the cash allow now or within the wait R0
-tolerates (``cash + income x the payouts in opening_wait_ticks``): a placement of each tower type of the loadout (the
-lottery and manual-aim towers aside) at each spot class of the lab's spot list for it, one row per (type, spot class):
-an eco tower at its "farm" spot (``maps_ai.placement.farm_spot``), any other type at its "pro" spot (``pro_spot``) and
-its "coverage" spot (``best_spot``), a class whose spot equals an earlier class's left out; and each next tier of a
-tower on our board, one row per (tower, path). Ordered by cost descending (key ascending on ties), at most ``max_rows``.
-"open:stop" (no purchase at all) is the lab's extra row.
+**Options** (:func:`generate`), each an :class:`Option` whose ``steps`` are the line's own steps (``line_policy``):
 
-**In the fork** (:class:`OpeningLinePolicy`): the candidate's purchase, issued as soon as the cash covers it, then a
-simple continuation to the horizon: at each decision the best next eco step by the same value, greedily (a farm tier of
-a farm on the fork's board, or a new farm at the next of the farm spots bound on the root, by its value delta: farm
-income added per round x ``value_rounds`` - its price x (1 - the sell modifier)); only a step whose delta is above 0;
-it waits for the best one's cash. A defence purchase has a negative delta on that value (its lives are what the fork
-prices), so the continuation never buys one.
+* ``place``: a placement of each tower type of the loadout (the lottery and manual-aim towers aside) at each spot
+  class of the lab's spot list for it: an eco tower at its "farm" spot (``maps_ai.placement.farm_spot``), any other
+  type at its "pro" spot (``pro_spot``) and its "coverage" spot (``best_spot``); a class whose spot equals an earlier
+  class's is left out;
+* ``up``: the next tier of each tower standing on our board (farms and banks included) on each path;
+* ``target``: a board the bot does not have, bought step by step as the cash comes: a new tower (each type, each spot
+  class) taken to tier t of a path, t = 1 up to the top legal tier, and a standing tower taken two or more tiers up a
+  path (one tier is ``up``);
+* ``power``: Red Hot Spikes at each spot of ``opening.spike_spots`` (route fractions of every natural lane, and the
+  sent route's point) while a use is left and the engine takes a power now.
+
+Funding forms (M1): ``now`` when the first step's price is at most the cash; ``save`` when it is above the cash and
+the line's price is at most the save limit (``cash + income x the payouts before the horizon + the bananas the
+standing farms pay before the horizon``, :func:`save_limit`). A line whose price is above the limit is no option.
+(``sale`` funding, eco sends and rushes are options from M4 / M5; R2 / R5 / R6 hold them in M1.)
+
+The cash is the cash after our pending actions (``lab.answers.pending_cash``: the in-flight rows the player stamps
+on the fork base, the harness's reaction delay), the cash every fork starts from.
+
+Order and cap (M1's interim order; M2 orders by the evaluation's bound): round robin over the groups power, place now,
+up now, place / up saved for, target, each by price descending (then key); at most ``max_rows``. "wait" (no purchase:
+the continuation alone) is the lab's extra row.
+
+The pre-M1 opening generator (B1, ``RuleCoreV2.lines_decide`` False) is :func:`opening_candidates` /
+:func:`make_opening_policy`.
 """
 
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass
 from typing import Any, Sequence
 
 from bloonsim.decision_core.opening import OpeningStep, _farm_type, _main_loadout
 
-#: the reject reasons after which the fork's policy tries the same step again (the cash, a cooldown)
-RETRY = frozenset({"insufficient_cash", "power_not_ready", "power_locked", "ability_not_ready"})
-#: an issued step whose result has not come back after this many ticks is issued again
-PENDING_MAX_TICKS = 120
 #: farm spots bound on the root for the continuation's new farms
 CONT_FARM_SPOTS = 3
+#: the wait line's key
+WAIT_KEY = "line:wait"
 
 
 @dataclass(frozen=True)
 class Candidate:
-    """One generated first purchase: ``key`` (its row key), ``cls`` (``place:<type>`` / ``up:<type>``), ``spot`` (the
-    spot class of a placement, else ""), the step, its action and cash cost on the state it was generated on."""
+    """One pre-M1 opening candidate (B1): ``key`` (its row key), ``cls`` (``place:<type>`` / ``up:<type>``), ``spot``
+    (the spot class of a placement, else ""), the step, its action and cash cost on the state it was generated on."""
 
     key: str
     cls: str
@@ -53,6 +62,23 @@ class Candidate:
         if s.kind == "place":
             return f"place {s.tower}#{s.nth}@{self.spot}"
         return f"up {s.tower}#{s.nth}.{s.path}->{s.tier}"
+
+
+@dataclass(frozen=True)
+class Option:
+    """One option (module docstring): ``key`` (stable across roots of one board: kind, type / tower, spot class,
+    path, tier; never an engine id beyond the k-th tower of a type), ``kind``, ``funding`` (now / save), ``label``,
+    ``steps`` (``line_policy.step_tuple`` rows), ``first`` (the first step's action on the state it was generated
+    on), ``cost`` (the whole line's cash price), ``first_cost``."""
+
+    key: str
+    kind: str
+    funding: str
+    label: str
+    steps: tuple
+    first: Any
+    cost: float
+    first_cost: float
 
 
 def _types(gd: Any, loadout: Sequence[str]) -> list[str]:
@@ -83,9 +109,225 @@ def _towers(state: Any, me: int) -> list[Any]:
     return [t for _i, t in sorted(sd.towers.items()) if getattr(t, "kind", "tower") == "tower"]
 
 
-def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], limit: float, *, max_rows: int = 6,
-             bad_spots: Sequence[Any] = (), skip_types: Sequence[str] = ()) -> list[Candidate]:
-    """The candidates of ``state`` (module docstring) whose cash cost is at most ``limit``; ``skip_types``: no new
+def cash_after_pending(state: Any, me: int, gd: Any) -> float:
+    """Our cash after the actions stamped on ``state`` and not applied yet (``lab.answers.pending_cash``: spend out,
+    sale proceeds in)."""
+    from bloonsim.economy.sells import sell_values
+    from bloonsim.lab.answers import pending_cash
+
+    me = int(me)
+    try:
+        sv = {int(t): float(v) for t, v in sell_values(state, gd, me, {t.type_name for t in _towers(state, me)})}
+    except Exception:  # noqa: BLE001 - no sell prices: no proceeds counted
+        sv = {}
+    spend, proceeds, _sold = pending_cash(state, me, gd, sv)
+    return float(state.players[me].cash) - float(spend) + float(proceeds)
+
+
+def save_limit(state: Any, me: int, gd: Any, cash: float, horizon_ticks: float) -> float:
+    """The most a ``save`` line may cost: ``cash`` + income x the multiplier x the payouts in the next
+    ``horizon_ticks`` (the engine's payout schedule from the player's ``income_timer``: ``analysis.eco.payout_ticks``)
+    + the standing farms' bananas in the rounds to the horizon (farm rate x :data:`value.COLLECT_RATE`; the rounds at
+    ``economy.ledger.round_ticks``' length: the fork's own round clock is not known before the fork)."""
+    from bloonsim.analysis.eco import payout_ticks as schedule
+    from bloonsim.decision_core.value import COLLECT_RATE
+    from bloonsim.economy import ledger as econ
+    from bloonsim.economy.sells import ECO_TOWERS
+
+    me = int(me)
+    pl = state.players[me]
+    h = max(0, int(horizon_ticks))
+    t0 = int(state.tick)
+    try:
+        n = len(schedule(float(pl.income_timer), t0, t0 + h, period=float(gd.rules.give_cash_timer)))
+    except Exception:  # noqa: BLE001 - no timer on a stand-in state: whole periods
+        from bloonsim.decision_core.value import payout_ticks
+
+        n = int(h // max(1.0, payout_ticks(gd)))
+    inc = float(pl.income) * float(getattr(pl, "income_multiplier", 1.0))
+    farms = [(str(t.type_name), int(t.upgrade_seq.count(0)), int(t.upgrade_seq.count(1))) for t in _towers(state, me)
+             if t.type_name in ECO_TOWERS]
+    try:
+        rate = float(econ.farm_rate(gd, farms)) if farms else 0.0
+        rounds = h / max(1.0, float(econ.round_ticks(gd, max(1, int(state.round.current or 1)))))
+    except Exception:  # noqa: BLE001 - no farm data: no bananas counted
+        rate, rounds = 0.0, 0.0
+    return float(cash) + inc * n + rate * COLLECT_RATE * rounds
+
+
+def _step(kind: str, **kw: Any) -> tuple:
+    from bloonsim.decision_core.line_policy import step_tuple
+
+    return step_tuple(kind, **kw)
+
+
+def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: float, limit: float,
+             max_rows: int = 16, bad_spots: Sequence[Any] = (), spike_jitter_px: float = 0.0,
+             seed: int = 1) -> list[Option]:
+    """The options of ``state`` (module docstring) with ``cash`` (after pending actions) and the save ``limit``."""
+    from bloonsim.lab.answers import NEW_TOWER, price_actions
+    from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+    me = int(me)
+    cash, limit = float(cash), max(float(cash), float(limit))
+    towers = _towers(state, me)
+    groups: dict[str, list[Option]] = {"power": [], "place_now": [], "up_now": [], "save": [], "target": []}
+
+    def add(group: str, o: Option) -> None:
+        groups["save" if group in ("place", "up") and o.funding == "save" else
+               f"{group}_now" if group in ("place", "up") else group].append(o)
+
+    def fund(first_cost: float) -> str:
+        return "now" if first_cost <= cash + 1e-6 else "save"
+
+    for typ in _types(gd, loadout):
+        from bloonsim.economy.sells import ECO_TOWERS
+
+        nth = sum(1 for t in towers if t.type_name == typ) + 1
+        seen: list[tuple[float, float]] = []
+        for cls in (("farm",) if typ in ECO_TOWERS else ("pro", "coverage")):
+            p = place_spot(state, me, gd, loadout, typ, cls, bad_spots)
+            if p is None or any(abs(p[0] - a) < 0.5 and abs(p[1] - b) < 0.5 for a, b in seen):
+                continue
+            seen.append(p)
+            act = PlaceTower(typ, p[0], p[1])
+            c0 = price_actions(state, me, gd, (act,))
+            if c0 is None or float(c0) > limit + 1e-6:
+                continue
+            c0 = float(c0)
+            st0 = _step("place", tower=typ, nth=nth, xy=p, price=c0)
+            add("place", Option(key=f"line:place:{typ}:{cls}", kind="place", funding=fund(c0),
+                                label=f"place {typ}#{nth}@{cls}", steps=(st0,), first=act, cost=c0, first_cost=c0))
+            for path in (0, 1):
+                acts: list[Any] = [act]
+                steps = [st0]
+                prev = c0
+                for tier in range(1, 10):
+                    acts.append(UpgradeTower(NEW_TOWER, path))
+                    c = price_actions(state, me, gd, tuple(acts))
+                    if c is None or float(c) > limit + 1e-6:
+                        break
+                    steps.append(_step("upgrade", tower=typ, nth=nth, path=path, tier=tier, price=float(c) - prev))
+                    prev = float(c)
+                    add("target", Option(key=f"line:target:{typ}:{cls}:p{path}t{tier}", kind="target",
+                                         funding=fund(c0), label=f"{typ}#{nth}@{cls} to {path}-{tier}",
+                                         steps=tuple(steps), first=act, cost=float(c), first_cost=c0))
+    per: dict[str, int] = {}
+    for t in towers:
+        typ = str(t.type_name)
+        per[typ] = per.get(typ, 0) + 1
+        if typ not in gd.towers:
+            continue
+        k = per[typ]
+        for path in (0, 1):
+            cur = int(t.upgrade_seq.count(path))
+            acts = []
+            steps = []
+            prev = 0.0
+            c0 = None
+            for n in range(1, 10):
+                acts.append(UpgradeTower(int(t.id), path))
+                c = price_actions(state, me, gd, tuple(acts))
+                if c is None or float(c) > limit + 1e-6:
+                    break
+                if c0 is None:
+                    c0 = float(c)
+                steps.append(_step("upgrade", tower=typ, nth=k, path=path, tier=cur + n, price=float(c) - prev))
+                prev = float(c)
+                if n == 1:
+                    add("up", Option(key=f"line:up:{typ}#{k}.{path}", kind="up", funding=fund(c0),
+                                     label=f"up {typ}#{k}.{path}->{cur + 1}", steps=tuple(steps), first=acts[0],
+                                     cost=float(c), first_cost=c0))
+                else:
+                    add("target", Option(key=f"line:target:{typ}#{k}.{path}t{cur + n}", kind="target",
+                                         funding=fund(c0), label=f"{typ}#{k} to {path}-{cur + n}",
+                                         steps=tuple(steps), first=acts[0], cost=float(c), first_cost=c0))
+    groups["power"] = _spike_options(state, me, gd, spike_jitter_px, seed)
+    for g in groups.values():
+        g.sort(key=lambda o: (-o.cost, o.key))
+    out: list[Option] = []
+    order = ("power", "place_now", "up_now", "save", "target")
+    idx = {g: 0 for g in order}
+    cap = max(0, int(max_rows))
+    while len(out) < cap and any(idx[g] < len(groups[g]) for g in order):
+        for g in order:
+            if len(out) >= cap:
+                break
+            if idx[g] < len(groups[g]):
+                out.append(groups[g][idx[g]])
+                idx[g] += 1
+    return out
+
+
+def _spike_options(state: Any, me: int, gd: Any, jitter_px: float, seed: int) -> list[Option]:
+    """Red Hot Spikes at every spot of ``opening.spike_spots`` while we hold a use and the engine takes it now."""
+    from bloonsim.decision_core.opening import spike_spots
+    from bloonsim.lab.answers import power_refused_now
+    from bloonsim.match.actions import ActivatePower
+    from bloonsim.opponent.instant import RED_HOT_SPIKES
+
+    try:
+        tr = next((x for x in getattr(state.players[int(me)], "powers", ()) or () if str(x.power) == RED_HOT_SPIKES),
+                  None)
+        if tr is None or int(tr.uses) >= int(tr.max_uses):
+            return []
+        if power_refused_now(state, gd, int(me), RED_HOT_SPIKES) is not None:
+            return []
+        spots = spike_spots(state, me, gd, 10 ** 3, jitter_px=float(jitter_px), seed=int(seed))
+    except Exception:  # noqa: BLE001 - no spike spot on this state
+        return []
+    out = []
+    for x, y, src in spots:
+        act = ActivatePower(RED_HOT_SPIKES, x=float(x), y=float(y))
+        out.append(Option(key=f"line:power:spikes@{float(x):.1f},{float(y):.1f}", kind="power", funding="now",
+                          label=f"spikes at ({float(x):.0f}, {float(y):.0f}) [{src}]",
+                          steps=(_step("power", xy=(float(x), float(y)), power=RED_HOT_SPIKES),), first=act,
+                          cost=0.0, first_cost=0.0))
+    return out
+
+
+def root_board(state: Any, me: int) -> tuple[dict, list[int]]:
+    """(type -> [[id, tier path 0, tier path 1], ...] by id, the tower ids) of our board on ``state``."""
+    sd = state.sides[int(me)]
+    board: dict[str, list[list[int]]] = {}
+    for t in _towers(state, me):
+        board.setdefault(str(t.type_name), []).append(
+            [int(t.id), int(t.upgrade_seq.count(0)), int(t.upgrade_seq.count(1))])
+    return board, sorted(int(t) for t in sd.towers)
+
+
+def _cont(state: Any, me: int, gd: Any, loadout: Sequence[str], value_rounds: float, sell_mod: float,
+          farm_spots: Sequence[tuple[float, float]], skip_types: Sequence[str] = ()) -> dict | None:
+    farm = _farm_type(_main_loadout(loadout))
+    if farm is None or farm not in gd.towers:
+        return None
+    rate, nxt, place = eco_tables(gd, farm)
+    spots = [p for p in farm_spots if farm not in {str(t) for t in skip_types}]
+    return {"farm": farm, "rate": rate, "next": nxt, "place": place, "spots": [list(p) for p in spots],
+            "rounds": float(value_rounds), "sell_mod": float(sell_mod)}
+
+
+def make_line_policy(o: Option | None, state: Any, me: int, gd: Any, loadout: Sequence[str], *, value_rounds: float,
+                     sell_mod: float, farm_spots: Sequence[tuple[float, float]] = (),
+                     stop_round: int | None = None) -> Any:
+    """The fork policy of option ``o`` (None: the wait line, the continuation alone) on ``state``
+    (``line_policy.LinePolicy``)."""
+    from bloonsim.decision_core.line_policy import LinePolicy
+
+    board, known = root_board(state, me)
+    cont = _cont(state, me, gd, loadout, value_rounds, sell_mod, farm_spots)
+    return LinePolicy(steps=() if o is None else tuple(o.steps), board=board, known=known, cont=cont,
+                      stop_round=stop_round)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the pre-M1 opening (B1; ``RuleCoreV2.lines_decide`` False)
+# ------------------------------------------------------------------------------------------------------------------
+
+def opening_candidates(state: Any, me: int, gd: Any, loadout: Sequence[str], limit: float, *, max_rows: int = 6,
+                       bad_spots: Sequence[Any] = (), skip_types: Sequence[str] = ()) -> list[Candidate]:
+    """B1's candidates of ``state`` whose cash cost is at most ``limit`` (each placement of a loadout type at each
+    spot class, each next tier of a standing tower; cost descending, at most ``max_rows``); ``skip_types``: no new
     tower of these types (B4 (b): R2 sold one this match)."""
     from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.lab.answers import price_actions
@@ -153,7 +395,7 @@ def _with_placed(state: Any, me: int, gd: Any, act: Any) -> Any | None:
 
 
 def _price(gd: Any, base: float) -> float:
-    pm = float(getattr(gd.rules, "price_modifier", 1.0) or 1.0)
+    pm = float(getattr(gd.rules, "price_modifier", 1.0))
     return round(float(base) * pm / 5.0) * 5.0
 
 
@@ -177,30 +419,21 @@ def eco_tables(gd: Any, farm: str) -> tuple[dict, dict, float]:
             _price(gd, float(td.base_cost)))
 
 
-def make_policy(c: Candidate | None, state: Any, me: int, gd: Any, loadout: Sequence[str], *, value_rounds: float,
-                sell_mod: float, farm_spots: Sequence[tuple[float, float]] = (),
-                skip_types: Sequence[str] = ()) -> "OpeningLinePolicy":
-    """The fork policy of candidate ``c`` (None: "open:stop", no purchase at all) on ``state``: its first purchase, then
-    the greedy eco continuation (module docstring) with the farm spots ``farm_spots`` bound on the root."""
-    sd = state.sides[int(me)]
-    board: dict[str, list[list[int]]] = {}
-    for t in _towers(state, me):
-        board.setdefault(str(t.type_name), []).append(
-            [int(t.id), int(t.upgrade_seq.count(0)), int(t.upgrade_seq.count(1))])
-    known = sorted(int(t) for t in sd.towers)
+def make_opening_policy(c: Candidate | None, state: Any, me: int, gd: Any, loadout: Sequence[str], *,
+                        value_rounds: float, sell_mod: float, farm_spots: Sequence[tuple[float, float]] = (),
+                        skip_types: Sequence[str] = ()) -> Any:
+    """B1's fork policy of candidate ``c`` (None: "open:stop", no purchase at all): its one purchase, then the greedy
+    eco continuation (a ``LinePolicy`` of one step, the tick horizon)."""
+    from bloonsim.decision_core.line_policy import LinePolicy
+
+    board, known = root_board(state, me)
     if c is None:
-        return OpeningLinePolicy(first=None, board=board, known=known)
+        return LinePolicy(steps=(), board=board, known=known)
     s = c.step
-    first = (s.kind, s.tower, int(s.nth), int(s.path), int(s.tier),
-             None if s.kind != "place" else (float(s.x), float(s.y)), float(c.cost))
-    farm = _farm_type(_main_loadout(loadout))
-    cont = None
-    if farm is not None and farm in gd.towers:
-        rate, nxt, place = eco_tables(gd, farm)
-        spots = [p for p in farm_spots if farm not in {str(t) for t in skip_types}]
-        cont = {"farm": farm, "rate": rate, "next": nxt, "place": place, "spots": [list(p) for p in spots],
-                "rounds": float(value_rounds), "sell_mod": float(sell_mod)}
-    return OpeningLinePolicy(first=first, board=board, known=known, cont=cont)
+    first = _step("place" if s.kind == "place" else "upgrade", tower=s.tower, nth=int(s.nth), path=int(s.path),
+                  tier=int(s.tier), xy=None if s.kind != "place" else (float(s.x), float(s.y)), price=float(c.cost))
+    cont = _cont(state, me, gd, loadout, value_rounds, sell_mod, farm_spots, skip_types)
+    return LinePolicy(steps=(first,), board=board, known=known, cont=cont)
 
 
 def continuation_farm_spots(state: Any, me: int, gd: Any, loadout: Sequence[str], n: int = CONT_FARM_SPOTS,
@@ -225,148 +458,6 @@ def continuation_farm_spots(state: Any, me: int, gd: Any, loadout: Sequence[str]
     return out
 
 
-class OpeningLinePolicy:
-    """Our side's policy inside an opening fork (the ``plan_free`` path of ``VulnForker.run_plan``): the candidate's
-    purchase when the cash covers it (a refusal for the cash is retried, any other ends it), then the greedy eco
-    continuation (module docstring). A placement's tower id is read from the board's ids at the next decision
-    (``wants_towers``). Plain data: pickled to the fork workers."""
-
-    plan_free = True
-
-    def __init__(self, first: tuple | None, board: dict, known: Sequence[int], cont: dict | None = None) -> None:
-        self.first = None if first is None else tuple(first)
-        self.first_done = first is None
-        self.board = {k: [list(x) for x in v] for k, v in board.items()}
-        self.known = set(int(t) for t in known)
-        self.cont = None if cont is None else dict(cont)
-        self.spot_i = 0
-        self.pending: tuple[Any, Any] | None = None  # (what, action)
-        self.pending_at = 0
-        self.awaiting: str | None = None
-        self.issued: list[tuple[int, str]] = []
-
-    # ---- the ReactionPolicy surface run_vuln reads ----
-    @property
-    def wants_towers(self) -> bool:
-        return self.awaiting is not None
-
-    @property
-    def idle(self) -> bool:
-        return self.first_done and self.cont is None and self.pending is None and self.awaiting is None
-
-    def fork_copy(self, *_a: Any, **_k: Any) -> "OpeningLinePolicy":
-        return copy.deepcopy(self)
-
-    # ---- the steps ----
-    def _first_now(self) -> tuple[Any, float] | None:
-        from bloonsim.match.actions import PlaceTower, UpgradeTower
-
-        kind, typ, nth, path, _tier, xy, price = self.first
-        if kind == "place":
-            return PlaceTower(typ, float(xy[0]), float(xy[1])), float(price)
-        have = self.board.get(typ) or []
-        if len(have) < nth:
-            return None
-        return UpgradeTower(int(have[nth - 1][0]), int(path)), float(price)
-
-    def _best_eco(self) -> tuple[str, Any, float, float] | None:
-        """(what, action, price, delta) of the best continuation step, None when none has a delta above 0."""
-        from bloonsim.match.actions import PlaceTower, UpgradeTower
-
-        c = self.cont
-        if c is None:
-            return None
-        farm, rate, nxt, k = c["farm"], c["rate"], c["next"], float(c["rounds"])
-        loss = 1.0 - float(c["sell_mod"])
-        best = None
-        for tid, a, b in self.board.get(farm) or ():
-            for path in (0, 1):
-                price = nxt.get(f"{a},{b},{path}")
-                if price is None:
-                    continue
-                n = (a + 1, b) if path == 0 else (a, b + 1)
-                d = (float(rate.get(f"{n[0]},{n[1]}", 0.0)) - float(rate.get(f"{a},{b}", 0.0))) * k - price * loss
-                if best is None or d > best[3]:
-                    best = ("tier", UpgradeTower(int(tid), path), float(price), float(d))
-        if self.spot_i < len(c["spots"]):
-            x, y = c["spots"][self.spot_i]
-            price = float(c["place"])
-            d = float(rate.get("0,0", 0.0)) * k - price * loss
-            if best is None or d > best[3]:
-                best = ("farm", PlaceTower(farm, float(x), float(y)), price, float(d))
-        return best if best is not None and best[3] > 0.0 else None
-
-    def decide(self, view: Any) -> list[Any]:
-        now = int(getattr(view, "tick", 0) or 0)
-        for res in getattr(view, "results", ()) or ():
-            act, ok, why = res[0], bool(res[1]), (res[2] if len(res) > 2 else None)
-            if self.pending is None or not (act is self.pending[1] or act == self.pending[1]):
-                continue
-            what = self.pending[0]
-            self.pending = None
-            why = str(getattr(why, "value", why))
-            if ok:
-                if type(act).__name__ == "PlaceTower":
-                    self.awaiting = str(act.tower)
-                else:
-                    for row in self.board.get(self._type_of(int(act.tower_id))) or ():
-                        if int(row[0]) == int(act.tower_id):
-                            row[1 + int(act.path)] += 1
-                if what == "first":
-                    self.first_done = True
-            elif why in RETRY:
-                if what == "farm":
-                    self.spot_i = max(0, self.spot_i - 1)  # the same spot again
-            else:
-                if what == "first":
-                    self.first_done = True
-                elif what == "farm":
-                    pass  # that spot is taken (its index moved on at the issue): the next one
-                else:
-                    self.cont = None  # a refused tier: the continuation ends
-        if self.pending is not None and now - int(self.pending_at) > PENDING_MAX_TICKS:
-            self.pending = None
-        if self.awaiting is not None:
-            tw = getattr(view, "towers", None)
-            if tw is None:
-                return []
-            new = sorted(int(t) for t in tw if int(t) not in self.known)
-            self.known |= set(int(t) for t in tw)
-            if new:
-                self.board.setdefault(self.awaiting, []).append([new[0], 0, 0])
-            self.awaiting = None
-        if self.pending is not None:
-            return []
-        cash = getattr(view, "cash", None)
-        if not self.first_done:
-            fa = self._first_now()
-            if fa is None:
-                self.first_done = True
-            else:
-                act, price = fa
-                if cash is not None and float(cash) + 1e-6 < price:
-                    return []
-                self.pending, self.pending_at = ("first", act), now
-                self.issued.append((now, "first"))
-                return [act]
-        b = self._best_eco()
-        if b is None:
-            return []
-        what, act, price, _d = b
-        if cash is not None and float(cash) + 1e-6 < price:
-            return []
-        if what == "farm":
-            self.spot_i += 1
-        self.pending, self.pending_at = (what, act), now
-        self.issued.append((now, what))
-        return [act]
-
-    def _type_of(self, tid: int) -> str:
-        for typ, rows in self.board.items():
-            if any(int(r[0]) == tid for r in rows):
-                return typ
-        return ""
-
-
-__all__ = ["Candidate", "OpeningLinePolicy", "continuation_farm_spots", "eco_tables", "generate", "make_policy",
-           "place_spot"]
+__all__ = ["CONT_FARM_SPOTS", "Candidate", "Option", "WAIT_KEY", "cash_after_pending", "continuation_farm_spots",
+           "eco_tables", "generate", "make_line_policy", "make_opening_policy", "opening_candidates", "place_spot",
+           "root_board", "save_limit"]
