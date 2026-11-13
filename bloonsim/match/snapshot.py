@@ -62,6 +62,13 @@ _EMPTY_LOG = EventLog()
 _CONFIG_PLACEHOLDER: Any = None
 
 
+def _default_of(f: "dataclasses.Field") -> Any:
+    """A field's default value (its ``default_factory()`` when it has one)."""
+    if f.default is dataclasses.MISSING and f.default_factory is not dataclasses.MISSING:  # type: ignore[misc]
+        return f.default_factory()  # type: ignore[misc]
+    return f.default
+
+
 def _walk(obj: Any, out: Callable[[bytes], None]) -> None:
     """Feed a canonical, type-tagged byte encoding of ``obj`` to ``out``."""
     if obj is None:
@@ -99,7 +106,7 @@ def _walk(obj: Any, out: Callable[[bytes], None]) -> None:
             if dg is not True:
                 if dg is False:
                     continue  # [perf] e.g. MatchConfig.core: how to compute, not what
-                if dg == "unless_default" and getattr(obj, f.name) == f.default:
+                if dg == "unless_default" and getattr(obj, f.name) == _default_of(f):
                     continue  # [hooks] e.g. SideState.target_exclude_types: digested only when set
             out(f.name.encode() + b"=")
             _walk(getattr(obj, f.name), out)

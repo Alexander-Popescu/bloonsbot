@@ -485,6 +485,9 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     old = spec(gd, tower, pol)
     tower.upgrade_seq = tower.upgrade_seq + (int(path),)
     tower.total_spent += float(price_paid)
+    # [hand-launch] the upgrade's SetSprite reloads the sprite's own FirePosition (a hand switch's mirror ends; the hand
+    # flag stays): trace 20261027_231523_interchange slot 0, Boomerang 1456 2/3 at 16516: launch (5, -16), hand 1
+    tower.flags.pop("launch_mirror", None)
     new = spec(gd, tower, pol)
     had = {i: w for i, w in enumerate(tower.weapons) if w is not None}
     fresh = _sync_weapons(ctx, tower, old, new, tuple(new.swapped_slots_last))

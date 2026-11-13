@@ -414,7 +414,8 @@ def _offset_al(v: Any) -> tuple[float, float]:
 
 
 def _tower_fire_pos(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> Any:
-    """[verify1] The tower sprite's FirePosition as ``(a0, r)``, None without one (engine.weapons.launch_position)."""
+    """[verify1] The tower sprite's FirePosition as ``(a0, r, a0 of the left hand)``, None without one
+    (engine.weapons.launch_position; [hand-launch] a left-handed tower holds (-x, y))."""
     from bloonsim.data.fire_position import fire_position
 
     root = getattr(gd, "root", None)
@@ -426,7 +427,8 @@ def _tower_fire_pos(gd: "GameData", type_name: str, seq: tuple[int, ...]) -> Any
     fx, fy = fire_position(root, type_name, ul0, len(seq) - ul0, upf)
     if fx == 0.0 and fy == 0.0:
         return None
-    return _angle_len(fx, fy)
+    a0, r = _angle_len(fx, fy)
+    return (a0, r, _angle_len(-fx, fy)[0])
 
 
 # ---- the task-type registry: one compiler per TaskType code (fs_tasks.cpp run_task) -----------------------------

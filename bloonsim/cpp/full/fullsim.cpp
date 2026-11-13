@@ -121,7 +121,7 @@ struct EngineWrite {
 // tick only reads the intern table. tests/fast/test_pool.py checks that every `intern("literal")` of the engine
 // sources is listed here.
 static const char* const PREWARM[] = {
-    "CollectIds", "hand", "switch_hand",  // [collects] [hand]
+    "CollectIds", "hand", "switch_hand", "launch_mirror",  // [collects] [hand] [hand-launch]
     "SetCursor","action:UpgradeTower (native spec)", "air", "rotates_to_target", "AircraftSpeed", "parent_type",
     "child_spacing_px", "spawn_modifier_affects:", "ParticleEffect", "collectable_spawned", "collectable_expired",
     "collected", "bank_deposited", "bank_interest", "bank_withdrawn", "value", "tower", "balance", "before", "after",
@@ -1194,6 +1194,7 @@ static u64 side_fingerprint(const State& s, int slot) {
     for (auto& tr : p.powers) { H.u((u64)tr.power); H.u((u64)tr.uses); H.u((u64)tr.max_uses); hf(H, tr.elapsed); }
     hf(H, p.global_power_lock); H.u((u64)p.send_unlock_reducers); H.u(p.game_over); hf(H, p.net_tick_timer);
     H.u(p.has_cursor); hf(H, p.cursor_x); hf(H, p.cursor_y);
+    for (i64 f : p.mirror_lag) H.u((u64)f);  // [send-mirror]
     H.tag('G');
     const RoundState& g = s.round;
     H.u((u64)g.current); H.u((u64)g.round_seed); H.u((u64)g.round_rng); H.u(g.has_host_completed);

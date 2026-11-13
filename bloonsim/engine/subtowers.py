@@ -280,6 +280,11 @@ def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
         # Only towers with CanSwitchHand (the Boomerang Thrower) show the button; the flag is accepted on any tower here
         # (fs_actions.cpp do_command does the same) and changes only those two movements.
         hand = int(args[0]) if args else (0 if t.flags.get("hand") else 1)
+        if (1 if hand else 0) != (1 if t.flags.get("hand") else 0):
+            # [hand-launch] the switch mirrors the tower's stored FirePosition (x -> -x) until the next SetSprite (an
+            # upgrade restores the sprite's own, engine.towers.apply_upgrade): trace 20261027_231523_interchange slot 0,
+            # Boomerang 1456: launch (5, -16) -> (-5, -16) at the switch (16451), (5, -16) again after its 2/3 (16516)
+            t.flags["launch_mirror"] = 0 if t.flags.get("launch_mirror") else 1
         t.flags["hand"] = 1 if hand else 0
         return None
     plane = t if t.kind == "aircraft" else next(

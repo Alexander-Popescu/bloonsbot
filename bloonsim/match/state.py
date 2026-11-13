@@ -65,6 +65,11 @@ class PlayerState:
     #: [verify2] last SetCursor position (side-local); CAircraftManager::Input applies it every frame to FollowPlayer
     #: aircraft (match.match.apply_cursor). None = no mouse input known
     cursor: tuple[float, float] | None = None
+    #: [send-mirror] this player's sends on its own mirror of the opponent's field (``match.sends.queued_against``):
+    #: per wave, in purchase order, how many ticks later its last bloon spawns on the receiver than on the mirror
+    #: (the mirror runs it from its purchase, the receiver from its arrival; fixed at the purchase); trimmed to the
+    #: waves the receiver still holds
+    mirror_lag: list[int] = field(default_factory=list, metadata={"digest": "unless_default"})
 
 
 @dataclass(slots=True)

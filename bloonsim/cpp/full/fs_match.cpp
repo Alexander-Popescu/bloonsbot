@@ -619,6 +619,7 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     if (c.s.sh_slot >= 0 && player != c.s.sh_slot) c.s.shadow_mark(SB_L_SEND);
     else if (c.s.ref_slot >= 0 && player != c.s.ref_slot && !c.s.ref_taint) c.s.ref_taint = SB_L_SEND;
     update_income(c, player, eco);
+    mirror_record(c.s, player, a.bloonset, a.camo, a.regrow, lat);  // [send-mirror]
     Dict pl;
     pl.push_back(KV{K::bloonset, Val::st(a.bloonset)});
     pl.push_back(KV{K::camo, Val::bo(a.camo)});

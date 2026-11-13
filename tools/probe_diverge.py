@@ -50,6 +50,9 @@ DT = 1.0 / 60.0
 WINDOW = 20
 #: [seeds] base games take the record's tower seeds (event 15) and round seeds (``--seeds off``: the simulator's own)
 SEEDS = True
+#: [jitter] ``run --shift K``: every recorded input of both seats played K ticks later (output ``<mode>_sh<K>``,
+#: read by ``report`` like a seed run: the spread of the shifted runs is the stamp-jitter tolerance (A))
+SHIFT = 0
 KEEP = ("round_started", "round_completed", "round_scheduled", "cash_changed", "tower_placed", "tower_upgraded",
         "tower_sold", "send_purchased", "send_queued", "collected", "collectable_expired", "bank_deposited",
         "bank_interest", "bank_withdrawn", "power_activated", "power_expired", "ability_used", "bloon_leaked",
@@ -159,6 +162,26 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
         return orig_act(self, obs)
 
     PRO.ProReplayPlayer.act = _act  # type: ignore[method-assign]
+    orig_load = PRO.ProReplayPlayer._load
+
+    def _load(self: Any) -> Any:
+        src = orig_load(self)
+        if SHIFT and not getattr(self, "_jitter_done", False):
+            # [jitter] every recorded input of the seat (and its tick_recv), its inferred withdrawals and its recorded
+            # pickups moved by SHIFT ticks: the spread this alone causes is the stamp-jitter floor
+            import dataclasses as _dc
+
+            def mv(ta: Any) -> Any:
+                return _dc.replace(ta, tick=max(0, int(ta.tick) + SHIFT),
+                                   tick_recv=None if ta.tick_recv is None else max(0, int(ta.tick_recv) + SHIFT))
+            self._source[:] = [mv(ta) for ta in self._source]
+            self._wd = [(mv(ta), x) for ta, x in self._wd or ()]
+            self._rec_collects = [[max(0, int(e[0]) + SHIFT), e[1]] for e in self._rec_collects or ()]
+            self._jitter_done = True
+            src = self._source
+        return src
+
+    PRO.ProReplayPlayer._load = _load  # type: ignore[method-assign]
     try:
         players = [PRO.ProReplayPlayer(slot=s, gd=gd, dataset=ds, match_id=mid, side=str(seats[s]["side"]),
                                        withdrawals=bool(paths.PRO_WITHDRAWALS),
@@ -313,6 +336,7 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
     finally:
         PRO.ProReplayPlayer._drop = orig_drop  # type: ignore[method-assign]
         PRO.ProReplayPlayer.act = orig_act  # type: ignore[method-assign]
+        PRO.ProReplayPlayer._load = orig_load  # type: ignore[method-assign]
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -594,6 +618,8 @@ def report(a: Any) -> int:
     out = Path(a.out)
     gs = json.loads((out / "groups.json").read_text(encoding="utf-8"))
     seed_dirs = [out / a.mode] + sorted(p for p in out.iterdir() if p.is_dir() and p.name.startswith(a.mode + "_s"))
+    if getattr(a, "main_only", False):  # [jitter] the main run alone (no seed / shift runs: no (A) tolerance)
+        seed_dirs = seed_dirs[:1]
     recs = load_records(str(paths.records_dir()))
     res = []
     for g in gs:
@@ -959,8 +985,9 @@ def cmd_lives(a: Any) -> int:
 def cmd_run(a: Any) -> int:
     import traceback
 
-    global SEEDS
+    global SEEDS, SHIFT
     SEEDS = a.seeds != "off"
+    SHIFT = int(a.shift)
     out = Path(a.out)
     gs = json.loads((out / "groups.json").read_text(encoding="utf-8"))
     ids = [g["id"] for g in gs]
@@ -971,7 +998,7 @@ def cmd_run(a: Any) -> int:
         ids = ids[i::n]
     t0 = time.monotonic()
     for salt in [int(x) for x in (a.salts or "0").split(",")]:
-        d = out / (a.mode + (f"_s{salt}" if salt else ""))
+        d = out / (a.mode + (f"_s{salt}" if salt else "") + (f"_sh{SHIFT:+d}" if SHIFT else ""))
         d.mkdir(parents=True, exist_ok=True)
         for mid in ids:
             f = d / f"{mid}.json"
@@ -1007,11 +1034,16 @@ def main(argv: list[str] | None = None) -> int:
                                                 "(output folder <mode>_sN)")
     p.add_argument("--seeds", choices=("on", "off"), default="on",
                    help="the record's tower seeds (event 15) and round seeds applied (MatchConfig.recorded_seeds)")
+    p.add_argument("--shift", type=int, default=0,
+                   help="[jitter] play every recorded input (both seats, withdrawals, pickups) this many ticks later "
+                        "(output folder <mode>_sh<+K>; report reads it as one more seed run)")
     p = sub.add_parser("report")
     p.add_argument("--out", required=True)
     p.add_argument("--mode", choices=("impose", "free"), default="impose")
     p.add_argument("--ctx", default="")
     p.add_argument("--json", default="")
+    p.add_argument("--main-only", action="store_true",
+                   help="[jitter] read the main run alone, not the seed / shift runs (no (A) tolerance)")
     p = sub.add_parser("lives")
     p.add_argument("--out", required=True)
     p.add_argument("--mode", choices=("impose", "free"), default="impose")
