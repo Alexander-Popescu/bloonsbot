@@ -329,14 +329,18 @@ def bind_step(step: OpeningStep, state: Any, me: int, gd: Any, loadout: Sequence
 
 def opening_steps(map_name: str, side: str, loadout: Sequence[str], *, state: Any, me: int, gd: Any,
                   bad_spots: Sequence[Any] = (), rnd: int | None = None, spiked: bool = False,
-                  rounds: int = OPENING_ROUNDS, spike_fraction: float | None = None
-                  ) -> list[tuple[Any, float, OpeningStep]]:
+                  rounds: int = OPENING_ROUNDS, spike_fraction: float | None = None,
+                  skip_types: Sequence[str] = ()) -> list[tuple[Any, float, OpeningStep]]:
     """The opening steps not yet done on ``state`` as (Action, cash cost, step), in order (module docstring). ``side``
     is our map side (the spots are read from ``state``'s, which it must match). Stops at the first step that cannot
-    be bound yet; a step that can never be bound (no spot, an illegal tier) is skipped."""
+    be bound yet; a step that can never be bound (no spot, an illegal tier) is skipped. ``skip_types`` (B4 (b)): the
+    place and upgrade steps of these tower types are done (R2 sold one this match)."""
     r = int(rnd if rnd is not None else (state.round.current or 1))
+    skip = {str(t) for t in skip_types}
     out: list[tuple[Any, float, OpeningStep]] = []
     for s in opening_plan(map_name, loadout, rounds=rounds):
+        if skip and s.kind in ("place", "upgrade") and s.tower in skip:
+            continue
         done = step_done(s, state, me, rnd=r, spiked=spiked)
         if done:
             continue

@@ -400,6 +400,7 @@ class _V2Memory:
     rush_until: int | None = None                  # our last rush is sent / on his field until this tick (approx.)
     farm_sale_rush: tuple | None = None            # (round, rushes funded by farm sales chosen in that round)
     emergency_farm_sale: int | None = None         # the round R2's emergency / lethal last sold a farm or bank
+    sold_types: dict = field(default_factory=dict)  # B4 (b): tower type -> the round R2's emergency / lethal sold one
     touched: dict = field(default_factory=dict)    # tower id -> the round it was placed / upgraded
     targeted: dict = field(default_factory=dict)   # tower id -> the round of its last targeting change
     seen: set = field(default_factory=set)         # tower ids seen on our board
@@ -449,6 +450,8 @@ class _Absent:
 _ABSENT = _Absent()
 #: the decisions' undo records kept (a transaction that never ran is reported within seconds)
 UNDO_KEEP = 256
+#: the income payout period in ticks (6 s: cash +income every 360 ticks, the round-1 clock of the 2026-11-13 reading)
+PAYOUT_TICKS = 360
 
 
 def spike_draws(seed: int) -> tuple[int, float]:
@@ -629,6 +632,15 @@ class RuleCoreV2:
     spikes_by_fork: bool = True
     spike_rows_max: int = 6
     spike_jitter_px: float = 6.0
+    #: B4 (a) (round-1 reading §7, H3 cause 2: R0 held "waiting for $1,200" with $610-670 in hand to the end of round
+    #: 1, the farm tier never reached): while R0 waits for cash for its next step, R6 / R3 / R4 / R5 act on a spend
+    #: that moves that step's purchase by at most this many ticks (the payouts it needs, recomputed from our cash and
+    #: income per payout, may grow by ``opening_delay_max_ticks // payout period``). 0: R0 holds while it waits (as
+    #: before)
+    opening_delay_max_ticks: int = 360
+    #: B4 (b) (D2: R0 re-bought the farm R2 had sold): False: an opening place step (and its upgrade steps) of a tower
+    #: type that R2's emergency or "lethal" sold this match is done. True: R0 buys it again (as before)
+    opening_rebuys_sold: bool = False
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -1057,14 +1069,14 @@ class RuleCoreV2:
                                  reason=f"{head}; emergency: no cash answer passes, the passing answer funded by "
                                         f"farm sells with the largest net value {row['key']} P(death) "
                                         f"{pd(row):.3f}{leak_note(row, ex)}", **fin)
-                self._remember(d, "emergency_farm_sale", rnd)
+                self._emergency_sale(d, row, state, me, rnd)
                 return d
             if farm:
                 row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), _num(r.get("cost")),
                                                repr(r["key"])))
                 d = self._answer(row, how="p1", reason=f"{head}; emergency: no cash answer passes, the cheapest "
                                  f"passing answer funded by farm sells {row['key']} P(death) {pd(row):.3f}", **fin)
-                self._remember(d, "emergency_farm_sale", rnd)
+                self._emergency_sale(d, row, state, me, rnd)
                 return d
             # never a row we cannot pay (cash + its own sells' proceeds); the hold is always eligible
             pool = [r for r in defensive if emergency_sells_ok(r) and (answer_category(r) != 3 or power_ok)
@@ -1091,7 +1103,7 @@ class RuleCoreV2:
                                       reason=why, **fin)
                 d = self._answer(row, how="lethal", extra=ex, reason=why, **fin)
                 if sell_ids(row):
-                    self._remember(d, "emergency_farm_sale", rnd)
+                    self._emergency_sale(d, row, state, me, rnd)
                 return d
             row = min(pool, key=lambda r: (pd(r), _num(r.get("e_lives_lost")), _num(r.get("priced_cost")),
                                            repr(r["key"])))
@@ -1102,10 +1114,11 @@ class RuleCoreV2:
                                   **fin)
             d = self._answer(row, how="lethal", reason=why, **fin)
             if sell_ids(row):
-                self._remember(d, "emergency_farm_sale", rnd)
+                self._emergency_sale(d, row, state, me, rnd)
             return d
 
         # ---- R0: the opening ----
+        spend_cap = math.inf  # B4 (a): the most the other rules may spend while R0 waits for cash
         if not mem.opening_done and rnd <= self.opening_rounds + 1:
             if self._spike_rows_on() and state is not None:
                 sp = self._spike_row(answers, hold, state, me, ctx, rnd, now, int(lives_now), p1, flags)
@@ -1133,21 +1146,32 @@ class RuleCoreV2:
                                       reason=f"R0: opening step {label} issued at t{mem.acted.get(label)}, waiting "
                                              f"for it to land", **fin)
                 if cost > cash + 1e-6:
-                    return self._make(kind="hold", how="r0", key="hold", actions=(), cost=0.0, sells=(),
-                                      reason=f"R0: opening, waiting for ${cost:,.0f} for {label} (cash "
-                                             f"${cash:,.0f})", **fin)
-                return self._make(kind=kind, how="r0", key=label, actions=((0, act),), cost=cost, sells=(),
-                                  reason=f"R0: opening step {label} ${cost:,.0f}", **fin)
+                    cap = self._opening_spend_cap(cost, cash, ours)
+                    if cap is None:
+                        return self._make(kind="hold", how="r0", key="hold", actions=(), cost=0.0, sells=(),
+                                          reason=f"R0: opening, waiting for ${cost:,.0f} for {label} (cash "
+                                                 f"${cash:,.0f})", **fin)
+                    # B4 (a): the other rules act, on a spend of at most ``cap`` (the step's purchase moves by at most
+                    # opening_delay_max_ticks)
+                    spend_cap = cap
+                    p1["r0_wait"] = {"step": label, "cost": round(cost, 2), "cash": round(cash, 2),
+                                     "spend_cap": round(cap, 2), "delay_max_ticks": int(self.opening_delay_max_ticks)}
+                    flags.append("r0_wait_others_act")
+                else:
+                    return self._make(kind=kind, how="r0", key=label, actions=((0, act),), cost=cost, sells=(),
+                                      reason=f"R0: opening step {label} ${cost:,.0f}", **fin)
 
         # ---- R6 / R7: attacks ----
         p3: dict[str, Any] = {"kill_frac": self.kill_frac, "template_rounds": list(_pro_rush_rounds())}
         fin["p3"] = p3
-        if rnd >= self.min_attack_round:
+        if rnd >= self.min_attack_round and math.isinf(spend_cap):
             d = self._attack(offence_rows(store, min_confidence_forks=self.min_rush_forks,
                                           max_staleness_ticks=self.max_staleness_ticks, now_tick=now),
                              ours=ours, cash=cash, reserve=reserve, eco_ids=eco_ids, recent=recent, me=me, fin=fin)
             if d is not None:
                 return d
+        elif rnd >= self.min_attack_round:
+            p3["note"] = "R0 waits for cash: no attack"
         else:
             p3["note"] = f"no attack before round {self.min_attack_round}"
 
@@ -1170,7 +1194,8 @@ class RuleCoreV2:
                     f"defence ${dval:,.0f} below {share:g} x the pros' p50 ${curve:,.0f}")
             group = [r for r in nonpower if pcost(r) > 0.0]
             ok = [r for r in group if cash - _num(r.get("cost"), 0.0)
-                  >= reserve_of([x for x in nonpower if x is not r]) - 1e-6]
+                  >= reserve_of([x for x in nonpower if x is not r]) - 1e-6
+                  and _num(r.get("cost"), 0.0) <= spend_cap + 1e-6]
             pos = [r for r in ok if net(r) > 0.0]  # a pre-emptive buy whose lives are worth less than it costs: none
             if pos:
                 row = best(pos)
@@ -1194,7 +1219,7 @@ class RuleCoreV2:
                 for r in group:
                     c = _num(r.get("cost"), 0.0)
                     rest = reserve_of([x for x in nonpower if x is not r])
-                    if cash - c >= rest - 1e-6:
+                    if cash - c >= rest - 1e-6 and c <= spend_cap + 1e-6:
                         ok.append(r)
                 if ok:
                     row = min(ok, key=lambda r: (_num(r.get("cost")), repr(r["key"])))
@@ -1220,7 +1245,7 @@ class RuleCoreV2:
                     if "r4_farm_sold_this_round" not in flags:
                         flags.append("r4_farm_sold_this_round")
                     continue
-                if float(m.net_cash) > cash + 1e-6 or self._churn(m.key, now):
+                if float(m.net_cash) > min(cash, spend_cap) + 1e-6 or self._churn(m.key, now):
                     continue
                 try:
                     v = float(eco_value(m, ours, horizon=self.eco_horizon))
@@ -1257,7 +1282,7 @@ class RuleCoreV2:
                 flags.append("r5_rush_on_his_field")
                 break
             after = cash - float(m.cost)
-            ok = after >= -1e-6 and after >= reserve - 1e-6 and (
+            ok = after >= -1e-6 and after >= reserve - 1e-6 and float(m.cost) <= spend_cap + 1e-6 and (
                 rnd >= self.early_eco_round or after >= self.early_eco_keep * cash - 1e-6)
             if not ok:
                 flags.append(f"r5_keeps_too_little:{m.key}")
@@ -1276,6 +1301,24 @@ class RuleCoreV2:
         near = [r for r in rows if _num(r.get("priced_cost"), _num(r.get("cost"), 0.0)) <= lim]
         return min(near, key=lambda r: (answer_category(r), _num(r.get("priced_cost"), _num(r.get("cost"), 0.0)),
                                         repr(r["key"])))
+
+    def _opening_spend_cap(self, cost: float, cash: float, ours: Any) -> float | None:
+        """B4 (a): the most the other rules may spend while R0 waits for ``cost`` with ``cash``: the spend after which
+        the payouts the step needs grow by at most ``opening_delay_max_ticks // payout period``: ``cash - cost + (n0
+        + k) x income`` (``n0`` payouts needed now, ``k`` the extra ones allowed, ``income`` per payout x its
+        multiplier; banana collections not counted), at most our cash. None: off (``opening_delay_max_ticks`` 0), no
+        income, or nothing to spend (R0 holds as before)."""
+        d = int(self.opening_delay_max_ticks)
+        if d <= 0 or ours is None:
+            return None
+        period = PAYOUT_TICKS
+        inc =float(getattr(ours, "income", 0.0) or 0.0) * float(getattr(ours, "income_multiplier", 1.0) or 1.0)
+        if inc <= 0.0:
+            return None
+        n0 = max(0, int(math.ceil((float(cost) - float(cash)) / inc - 1e-9)))
+        k = d // max(1, int(period))
+        cap = min(float(cash), float(cash) - float(cost) + (n0 + k) * inc)
+        return cap if cap > 1e-6 else None
 
     def _spike_rows_on(self) -> bool:
         return bool(self.spikes_by_fork) and int(self.spike_rows_max) > 0
@@ -1361,7 +1404,8 @@ class RuleCoreV2:
             try:
                 steps = opening_steps(str(sd.map_name), str(sd.map_side), loadout, state=state, me=me, gd=gd,
                                       bad_spots=tuple(getattr(ctx, "bad_spots", ()) or ()), rnd=rnd,
-                                      rounds=self.opening_rounds, spike_fraction=m.spike_frac)
+                                      rounds=self.opening_rounds, spike_fraction=m.spike_frac,
+                                      skip_types=() if self.opening_rebuys_sold else tuple(sorted(m.sold_types)))
             except Exception as e:  # noqa: BLE001 - no opening on this state (noted): the opening is over
                 ctx.notes.append(f"opening: {type(e).__name__}: {e}")
                 return None
@@ -1564,6 +1608,29 @@ class RuleCoreV2:
                     if "RedHotSpikes" in str(a.power) and state is None:
                         m.write(rec, "spiked", None, True)
         return d
+
+    def _emergency_sale(self, d: Decision, row: Mapping[str, Any], state: Any, me: int, rnd: int) -> None:
+        """R2's emergency / "lethal" chose a row that sells: the round noted (``emergency_farm_sale``) and, for B4
+        (b), the sold towers' types (``sold_types``), both in ``d``'s undo record."""
+        self._remember(d, "emergency_farm_sale", rnd)
+        if state is None:
+            return
+        m = self.mem
+        rec = next((r for r in reversed(m.undo) if r["token"] == d.token), None)
+        try:
+            towers = state.sides[int(me)].towers
+        except Exception:  # noqa: BLE001 - a stand-in state
+            return
+        for s in row.get("sells") or ():
+            tid = int(s[0]) if isinstance(s, (list, tuple)) else int(s)
+            t = towers.get(tid)
+            typ = getattr(t, "type_name", None)
+            if typ is None:
+                continue
+            if rec is None:
+                m.put("sold_types", str(typ), int(rnd))
+            else:
+                m.write(rec, "sold_types", str(typ), int(rnd))
 
     def _remember(self, d: Decision, fld: str, value: Any) -> None:
         """``fld`` = ``value`` in the memory, noted in decision ``d``'s undo record (so :meth:`drop` undoes it)."""
