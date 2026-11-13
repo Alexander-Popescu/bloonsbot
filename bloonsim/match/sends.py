@@ -235,8 +235,8 @@ def queued_against(ms: "MatchState", sender: int, gd: "GameData | None" = None,
     @0x100157302 (``size(rm+0x48) >= CGameRules+0x3a4``) on the sender's local mirror of the opponent's field
     (@0x1004b4bf8), which got each earlier send at its purchase (``SendBloonWave(sendNet=1)`` @0x1004b4da2) and runs
     the same head-only queue: each wave finishes there at max(purchase, previous finish + 1) + duration - 1
-    (:func:`_mirror_aligned`); the head whose last bloon spawns this tick is not counted (swamp trace tick 1457, see
-    ``UnknownsConfig.sender_queue_check``). The receiver's own queue never decides: it got each wave one transit later
+    (:func:`_mirror_aligned`); [send-head] the head (the wave still spawning, last bloon at or after this tick) is not
+    counted, only the waves behind it (``UnknownsConfig.sender_queue_check``). The receiver's own queue never decides: it got each wave one transit later
     and holds it longer when earlier waves had longer transits. ``latency`` is kept for the callers (it no longer
     changes the count). "queue_plus_in_flight": the old approximation (no head subtraction)."""
     if ms.config.unknowns.sender_queue_check == "queue_plus_in_flight":
@@ -244,7 +244,15 @@ def queued_against(ms: "MatchState", sender: int, gd: "GameData | None" = None,
 
         return len(ms.sides[1 - sender].spawner.send_queue) + len(network.in_flight(ms, "sent_wave", sender))
     t = ms.tick
-    return sum(1 for f in _mirror_aligned(ms, sender, gd)[0] if f is None or f >= t + 1)
+    # [send-head] the head (the wave spawning now) is not in the counted queue: size(rm+0x48) holds the waves behind
+    # it. Swamp trace tick 1457: accepted with the receiver at 5 waves, head 1 bloon left (either rule); frame 3659: a
+    # field holding 6 waves (this rule). The game accepted DUDOLAO 7869 / 8015 (the mirror's head last spawns 5 / 3
+    # ticks later) and 12838 (5 waves behind a LeadSpaced1 head bought at 12555), all refused with the head counted;
+    # over the 89 ZOMG probe records the queue-full refusals fall from 11 in 5 records to 2 in 2 (DUDOLAO 12841,
+    # DUDLYPA PinkGroup1), the records with no input departure through rounds 11-15 / 16-20 / 21+ from 64 / 34 / 18
+    # to 68 / 37 / 20. Accepted sends cannot show a rule too loose: the record holds no refused click.
+    alive = sum(1 for f in _mirror_aligned(ms, sender, gd)[0] if f is None or f >= t)
+    return max(0, alive - 1)
 
 
 def mirror_record(ms: "MatchState", gd: "GameData", sender: int, bloonset: str, camo: bool, regrow: bool,

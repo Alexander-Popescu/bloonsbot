@@ -48,8 +48,8 @@ class UnknownsConfig:
     #: purchase (SendBloonWave sendNet=1 @0x1004b4da2); the receiver enqueues without any test (HandleSentBloonWave
     #: @0x1004dd1b3). [fix-sends] SETTLED "mirror"; [send-mirror] each of the sender's waves runs on its mirror from
     #: its purchase (finish = max(purchase, previous finish + 1) + duration - 1, kept as the lag behind the receiver's
-    #: copy, ``PlayerState.mirror_lag``), counted at the purchase tick; the head drops out when its last bloon spawns
-    #: this tick (``match.sends.queued_against``).
+    #: copy, ``PlayerState.mirror_lag``), counted at the purchase tick; [send-head] the spawning head is not counted,
+    #: only the waves behind it (``match.sends.queued_against``: DUDOLAO 7869 / 8015 / 12838).
     #: Evidence: btdb_20261017_164552_swamp tick 1457, field 1: a BlueGroup1 accepted while the receiver held 5 waves
     #: (head 1 bloon left); field 0 holds 6 waves in frame 3659. A spectator never runs the check
     #: (``MatchConfig.spectator``). "queue_plus_in_flight" = the old approximation (no head subtraction).

@@ -154,10 +154,11 @@ def test_camo_regen_zomg_send_costs_the_base_price_and_spawns_plain(gd):
     assert b.n == 1 and not b.camo[0] and not b.regrow[0] and int(b.id[0]) not in b.statuses
 
 
-def test_sixth_send_is_queue_full(gd):
+def test_seventh_send_is_queue_full(gd):
+    # [send-head] the spawning head is not counted (match.sends.queued_against): five waves behind it fit
     m = _round_match(gd, 2, cash=10_000.0)
-    rs = _send(m, 0, *["RedGroup1"] * 6)
-    assert [r.accepted for r in rs] == [True] * 5 + [False]
+    rs = _send(m, 0, *["RedGroup1"] * 7)
+    assert [r.accepted for r in rs] == [True] * 6 + [False]
     assert rs[-1].reason is RejectReason.QUEUE_FULL
 
 
