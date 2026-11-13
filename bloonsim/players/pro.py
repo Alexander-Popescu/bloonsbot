@@ -39,7 +39,8 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   low) waits again under the same cap. Purchases are not blocking: a later cheaper action may go first;
 * (c) a ``SendBloons`` refused as ``queue_full`` (seen in the player's own ``Observation.action_results``) is
   submitted again on the following ticks until ``queue_retry_ticks`` (``trace.propos.QUEUE_RETRY_TICKS``) after its
-  first submission, then counted refused;
+  first submission, then counted refused; [power-stamp] a recorded cross-field ``ActivatePower`` (split, rule (k))
+  refused as ``power_not_ready`` / ``power_locked`` likewise, up to ``power_retry_ticks`` (:data:`POWER_RETRY_TICKS`);
 * (d) ``ActivatePower`` passes through when the power is in ``MatchInfo.my_powers``, else it is dropped
   (``dropped_by["power"]``);
 * (e) open loop, by design;
@@ -88,7 +89,9 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   click: cash, eco, lock and queue test there; at the shifted tick when that is earlier, the two clients' clocks being
   up to 18 ticks apart) and its wave enters the receiver's queue at the shifted tick + 1, the
   arrival the unsplit rule gave (``SendBloons.transit_ticks``, at least 1). Off: the sender pays at the shifted tick.
-  A cross-field power is played at the shifted tick.
+  A cross-field power (an ``ActivatePower`` with ``tick_recv``) is split too: used at the sender's click always
+  (readiness, uses, lock there, also when the shifted tick is earlier) and its message delivered at the shifted tick
+  + 1, at least one tick after the click (``ActivatePower.transit_ticks``).
 * (l) [retime] (option ``retime``, default off; the league passes ``league.paths.PRO_PHASE_RETIME``) the recorded
   inputs on the simulator's round clock. At ``reset`` each input gets its record round r (the last round whose recorded
   start, ``record_round_starts``, is at or before its due tick of (k)) and its offset into r; in play it is due at the
@@ -151,6 +154,14 @@ MAX_DEFER_S = 10.0
 MAX_DEFER_TICKS = int(round(MAX_DEFER_S * TICK_RATE_HZ))
 #: (c) the queue-race limit of ``trace.propos.replay_record`` (``propos.QUEUE_RETRY_TICKS``)
 QUEUE_RETRY_TICKS = 60
+#: (c) [power-stamp] a recorded cross-field power refused as not ready / locked is submitted again on the next ticks
+#: up to this many ticks after its first submission. The opponent's stamps (the sender's tick, carried in the
+#: message) sit up to one tick early against the sender's use frame: DUAXCUA's third Eco Choke is stamped exactly
+#: 1200 ticks after the second and DUEKFFT's Salted Wounds exactly 240 after a Knock Out, while a use resets the
+#: float32 tracker / global lock before the tick's update so the game itself needs 1201 / 241 updates (15.0f + 900
+#: dt = 29.99977: engine_semantics.md §9.1). 0 = off.
+POWER_RETRY_TICKS = 2
+_POWER_RETRY_REASONS = ("power_not_ready", "power_locked")
 #: engine refusals that mean "not yet" (the estimate was low): the action waits again under the defer cap
 _RETRY_REASONS = ("insufficient_cash", "send_locked")
 #: banana clicks: a pickup that moved less than this since the previous observation has settled
@@ -293,7 +304,8 @@ class ProReplayPlayer:
                  collect: bool = True, player_name: str | None = None, rank: int | None = None,
                  side: str | None = None, ace_phase: bool = True, withdrawals: bool = True,
                  send_lag: int = 0, send_rtt: int | None = None, retime: bool = False,
-                 split_sends: bool = True, recorded_collects: bool = True) -> None:
+                 split_sends: bool = True, recorded_collects: bool = True,
+                 power_retry_ticks: int = POWER_RETRY_TICKS) -> None:
         if actions is None and (dataset is None or match_id is None):
             raise ValueError("ProReplayPlayer needs the inputs, or a dataset and a match id")
         self._source = None if actions is None else list(actions)
@@ -303,6 +315,8 @@ class ProReplayPlayer:
         self.gd = gd
         self.max_defer_ticks = int(max_defer_ticks)
         self.queue_retry_ticks = int(queue_retry_ticks)
+        #: (c) [power-stamp] retry window of a recorded cross-field power refused as not ready / locked
+        self.power_retry_ticks = max(0, int(power_retry_ticks))
         self.collect = bool(collect)
         self.ace_phase = bool(ace_phase)
         self.withdrawals = bool(withdrawals)
@@ -343,7 +357,8 @@ class ProReplayPlayer:
                    withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)),
                    send_rtt=None if p.get("send_rtt") is None else int(p["send_rtt"]),
                    retime=bool(int(p.get("retime", 0))), split_sends=bool(int(p.get("split_sends", 1))),
-                   recorded_collects=bool(int(p.get("recorded_collects", 1))))
+                   recorded_collects=bool(int(p.get("recorded_collects", 1))),
+                   power_retry_ticks=int(p.get("power_retry_ticks", POWER_RETRY_TICKS)))
 
     def bind_match(self, rollout: Any, slot: int) -> None:
         """(m) [opp-ref] Join the match's table of replayed seats (one per live match: the seats bound to the same
@@ -476,9 +491,20 @@ class ProReplayPlayer:
             # its arrival tick + 1 (SendBloons.transit_ticks); a cross-field power acts at its arrival tick
             # (never after its arrival: the two clients' clocks differ by up to 18 ticks, so a receiver's tick_recv + rtt
             # can fall before the sender's stamp; the purchase then happens at the arrival tick, as unsplit)
-            if isinstance(ta.action, A.SendBloons) and self.split_sends:
+            if self.split_sends and _split(ta):
+                if isinstance(ta.action, A.ActivatePower):
+                    # a cross-field power at the sender's click always: its readiness is the sender's tracker on the
+                    # sender's clock (DUDODGR Eco Choke: click 603, tick_recv 591 + rtt 7 = 598 < ready at 600); the
+                    # message then arrives at the shifted tick + 1, or one tick after the click when that is later
+                    return int(ta.tick)
                 return min(int(ta.tick), arrive(ta))
             return arrive(ta)
+
+        def _split(ta: "TimedAction") -> bool:
+            # a send, or [send-split] a cross-field power (it carries tick_recv: the other client relayed it): its
+            # readiness and use are checked at the sender's click, the message travels to the arrival tick
+            a = ta.action
+            return isinstance(a, A.SendBloons) or (isinstance(a, A.ActivatePower) and ta.tick_recv is not None)
 
         for ta in sorted(src, key=due):
             a = ta.action
@@ -490,8 +516,8 @@ class ProReplayPlayer:
             if self.collect and isinstance(a, _COLLECT_TYPES):
                 self.n_skipped += 1
                 continue
-            if isinstance(a, A.SendBloons) and self.split_sends:
-                # the arrival the unsplit rule gave (bought and posted at the arrival tick, delivered one tick on)
+            if self.split_sends and _split(ta):
+                # the arrival the unsplit rule gave (bought / used and posted at the arrival tick, delivered one tick on)
                 a = dataclasses.replace(a, transit_ticks=max(1, arrive(ta) + 1 - due(ta)))
             it = _Item(idx=len(todo), tick=due(ta), action=a)
             if arrive(ta) != int(ta.tick):
@@ -754,6 +780,12 @@ class ProReplayPlayer:
             if (reason == "queue_full" and isinstance(s.action, A.SendBloons) and it.first_submit is not None
                     and int(obs.tick) <= it.first_submit + self.queue_retry_ticks):
                 self.n_retried += 1
+                self._reopen(it)
+                continue
+            if (reason in _POWER_RETRY_REASONS and isinstance(s.action, A.ActivatePower)
+                    and getattr(s.action, "transit_ticks", None) is not None and it.first_submit is not None
+                    and int(obs.tick) <= it.first_submit + self.power_retry_ticks):
+                self.n_retried += 1  # [power-stamp] a cross-field power stamped up to a tick early: next tick
                 self._reopen(it)
                 continue
             if reason in _RETRY_REASONS:

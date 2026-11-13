@@ -318,6 +318,9 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
 BLOCKS = (("1-5", 1, 5), ("6-10", 6, 10), ("11-15", 11, 15), ("16-20", 16, 20), ("21+", 21, 999))
 TOL = {"cash": 0.5, "income": 0.05, "lives": 0, "round": 2}
 RETRY = ("insufficient_cash", "send_locked", "queue_full")
+#: [power-stamp] power refusals players.pro retries for a recorded cross-field power (``POWER_RETRY_TICKS``)
+POWER_RETRY = ("power_not_ready", "power_locked")
+POWER_RETRY_WINDOW = 2
 
 
 def _ab(ds: list[float], tol: float) -> str | None:
@@ -347,7 +350,11 @@ def _b_events(o: dict[str, Any]) -> list[tuple[int, int, str]]:
     for now, _tk, p, why, typ, what, _tid, _path in o["drops"]:
         out.append((int(now), int(p), f"input dropped ({why}): {typ} {what}".strip()))
     runs: dict[tuple[Any, ...], list[int]] = {}
+    used = {(int(tk), int(p), str((d or {}).get("power"))) for tk, k, p, d in o["events"] if k == "power_activated"}
     for tk, p, typ, reason, what, tid, path, _info in o["refused"]:
+        if (typ == "ActivatePower" and reason in POWER_RETRY
+                and any((int(tk) + j, int(p), str(what)) in used for j in range(1, POWER_RETRY_WINDOW + 2))):
+            continue  # [power-stamp] a recorded cross-field power retried and used on the next ticks (players.pro (c))
         if reason in RETRY:
             runs.setdefault((p, typ, reason, what, tid, path), []).append(int(tk))
             continue
