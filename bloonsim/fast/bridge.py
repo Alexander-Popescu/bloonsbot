@@ -1128,7 +1128,7 @@ def _player_pack(p: Any) -> tuple:
 
 #: [C3] fs_actions.cpp PendingKind codes of the tower actions
 PA_PLACE, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER, \
-    PA_CURSOR = range(3, 14)  # [package 6] PA_CURSOR: SetCursor (fs_aircraft.cpp air_set_cursor)
+    PA_CURSOR, PA_COLLECT_IDS = range(3, 15)  # [package 6] PA_CURSOR: SetCursor; [collects] PA_COLLECT_IDS: CollectIds
 
 
 def _int(v: Any) -> bool:
@@ -1190,6 +1190,8 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
         return (PA_HOVER, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     if t is A.WithdrawBank:
         return (PA_WITHDRAW, (a.tower_id,)) if _int(a.tower_id) else None
+    if t is A.CollectIds:  # [collects] fs_collectables col_collect_ids
+        return (PA_COLLECT_IDS, (tuple(int(i) for i in a.ids),)) if all(_int(i) for i in a.ids) else None
     if t is A.SetCursor:  # [package 6]
         return (PA_CURSOR, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     return None
@@ -1269,7 +1271,8 @@ def state_pack(ms: "MatchState", gd: "GameData") -> tuple:
             None if ms.result is None else (ms.result.winner, ms.result.reason, ms.result.tick, ms.result.round),
             [(k, sorted(v)) for k, v in ms.reported.items()],
             (cfg.max_round, cfg.max_ticks, float(cfg.unknowns.network_latency_s), int(cfg.unknowns.host_slot),
-             tuple(tuple(str(t) for t in lo.towers) for lo in cfg.loadouts)),  # [C3] PlaceTower's loadout test
+             tuple(tuple(str(t) for t in lo.towers) for lo in cfg.loadouts),  # [C3] PlaceTower's loadout test
+             int(getattr(cfg, "round_complete_transit_ticks", 0) or 0)),  # [rc-transit]
             None)
 
 

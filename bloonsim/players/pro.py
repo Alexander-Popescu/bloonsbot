@@ -102,6 +102,15 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   one match share them (:meth:`bind_match`). It waits while his tower is not placed yet; with no such seat (a bot
   opponent) or his tower refused, dropped or sold it is dropped (``dropped_by["power_no_target"]``); no tower is
   guessed.
+* (n) [collects] (option ``recorded_collects``, default on) a record carrying ``collects`` (replay records v9: every
+  event-31 pickup of the slot, its tick and the game's collectable ids decoded as (dropping tower's placement
+  ordinal, round, index in the round): ``replay.record.collect_events``) replays them and the player clicks none of
+  its own: a listed pickup is the index-th pickup the slot's tower of that ordinal drops in that round here
+  (``CollectableView.owner_tower``, spawn order); at a recorded collect tick (re-timed like the inputs) the mapped
+  pickups are collected exactly (``CollectIds``); one not dropped yet is collected in the tick it appears. Counters
+  ``collect_events``, ``collect_ids``, ``collects_done``, ``collects_late``, ``collects_expired`` (the mapped pickup was
+  already gone: the mapping is contradicted), ``collects_never_spawned``, ``collects_no_tower``.
+  A record without ``collects`` keeps the own clicks above.
 
 Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
 inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
@@ -149,6 +158,9 @@ _SETTLE_PX = 0.5
 _EXPIRY_MARGIN_S = 1.0
 _RECLICK_TICKS = 30
 _COLLECT_TYPES = (A.CollectAt, A.HoverCollect)
+#: (n) [collects] a recorded collect of a pickup that left the board here at most this many ticks before is the same
+#: pickup taken by the slot's own collector (Monkey Farmer; the clients' clocks differ by up to 18 ticks)
+COLLECT_MATCH_TICKS = 20
 #: (i) [ace-phase] presses of one tower's ``flight_path`` at most this far apart form one burst (the recorded micro:
 #: 3 presses within ~0.5 s)
 ACE_BURST_GAP_TICKS = 45
@@ -281,7 +293,7 @@ class ProReplayPlayer:
                  collect: bool = True, player_name: str | None = None, rank: int | None = None,
                  side: str | None = None, ace_phase: bool = True, withdrawals: bool = True,
                  send_lag: int = 0, send_rtt: int | None = None, retime: bool = False,
-                 split_sends: bool = True) -> None:
+                 split_sends: bool = True, recorded_collects: bool = True) -> None:
         if actions is None and (dataset is None or match_id is None):
             raise ValueError("ProReplayPlayer needs the inputs, or a dataset and a match id")
         self._source = None if actions is None else list(actions)
@@ -300,6 +312,10 @@ class ProReplayPlayer:
         self.send_rtt = None if send_rtt is None else int(send_rtt)
         #: (k) [send-split] a recorded send is bought at its recorded (click) tick and arrives at the shifted tick
         self.split_sends = bool(split_sends)
+        #: (n) [collects] the record's pickups (records v9 ``collects``) replayed instead of the player's own clicks
+        self.recorded_collects = bool(recorded_collects)
+        #: (n) the slot's recorded collects [[tick, [game ids]], ...] (None: not loaded yet; []: none in the record)
+        self._rec_collects: list[list[Any]] | None = None
         #: (l) [retime] recorded inputs on the simulator's round clock (needs the record: ``dataset`` + ``match_id``)
         self.retime = bool(retime)
         #: (l) the record's round starts (round -> engine tick), loaded at the first ``reset``
@@ -326,7 +342,8 @@ class ProReplayPlayer:
                    side=p.get("side"), ace_phase=bool(int(p.get("ace_phase", 1))),
                    withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)),
                    send_rtt=None if p.get("send_rtt") is None else int(p["send_rtt"]),
-                   retime=bool(int(p.get("retime", 0))), split_sends=bool(int(p.get("split_sends", 1))))
+                   retime=bool(int(p.get("retime", 0))), split_sends=bool(int(p.get("split_sends", 1))),
+                   recorded_collects=bool(int(p.get("recorded_collects", 1))))
 
     def bind_match(self, rollout: Any, slot: int) -> None:
         """(m) [opp-ref] Join the match's table of replayed seats (one per live match: the seats bound to the same
@@ -356,7 +373,20 @@ class ProReplayPlayer:
         self._powers: frozenset[str] = frozenset()
         self._collect_prev: dict[int, tuple[float, float]] = {}
         self._clicked: dict[int, int] = {}
-        #: (i) [ace-phase] the re-path bursts (heads included, in recorded order), the held bursts' released presses
+        #: (n) [collects] the recorded collect events (item.action = the pickup ordinals k), the next one, the own pickup
+        #: ids in spawn order and those seen, the wanted (k, due tick) not spawned yet, the counters
+        self._cq: list[_Item] = []
+        self._cqi = 0
+        self._spawned: dict[tuple[int, int, int], int] = {}  # (own tower id, round, index) -> pickup id
+        self._drops: dict[tuple[int, int], int] = {}  # (own tower id, round) -> pickups seen so far
+        self._seen_ids: set[int] = set()
+        self._want: list[tuple[Any, int]] = []  # ((ordinal, round, index), due tick)
+        self.n_col_events = self.n_col_ids = self.n_col_done = self.n_col_late = self.n_col_expired = 0
+        self.n_col_never = self.n_col_no_tower = 0
+        self._col_log: list[tuple[Any, ...]] = []  # the first expired cases (tick, due, key, pickup id, tower id)
+        self._alive_prev: set[int] = set()
+        self._gone: dict[int, int] = {}  # own pickup id -> the tick it left the board (collected here or expired)
+        self.n_col_before = 0        #: (i) [ace-phase] the re-path bursts (heads included, in recorded order), the held bursts' released presses
         #: waiting for their shifted tick, each tracked plane's last (tick, position relative to its tower)
         self._bursts: list[_Burst] = []
         self._sched: list[_Item] = []
@@ -409,6 +439,13 @@ class ProReplayPlayer:
             self._rec_starts = {}
             if self.retime and self.dataset is not None and self.match_id is not None:
                 self._rec_starts = record_round_starts(load_records(str(self.dataset))[str(self.match_id)])
+        if self._rec_collects is None:
+            self._rec_collects = []
+            if self.recorded_collects and self.dataset is not None and self.match_id is not None:
+                rec = load_records(str(self.dataset)).get(str(self.match_id)) or {}
+                off = int(rec.get("tick_offset") or 0)
+                self._rec_collects = [[int(e[0]) - off, [tuple(k) for k in e[2]]]
+                                      for e in (rec.get("collects") or {}).get(str(self.slot), []) if len(e) > 2]
         return self._source
 
     def reset(self, info: "MatchInfo") -> None:
@@ -470,6 +507,16 @@ class ProReplayPlayer:
                     it.rnd, it.roff = int(rs[j][0]), int(it.tick) - int(rs_ticks[j])
             todo.append(it)
         self._n_actions = len(todo)
+        if self._rec_collects:
+            # (n) [collects] each listed pickup as (dropping tower's placement ordinal, round, index in that round)
+            for t0, keys in self._rec_collects:
+                it = _Item(idx=-1, tick=int(t0), action=tuple(keys))
+                if rs_ticks:
+                    j = bisect.bisect_right(rs_ticks, it.tick) - 1
+                    if j >= 0:
+                        it.rnd, it.roff = int(rs[j][0]), int(it.tick) - int(rs_ticks[j])
+                self._cq.append(it)
+            self.n_col_ids = sum(len(k) for _t, k in self._rec_collects)
         if self.ace_phase:
             held = self._group_bursts(todo)
             todo = [it for it in todo if it.idx not in held]
@@ -905,9 +952,69 @@ class ProReplayPlayer:
                 it.first_submit = t
             self.n_submitted += 1
         self._open = keep
-        if self.collect:
+        if self._rec_collects:
+            out.extend(self._replay_collects(obs, t))  # (n) the record's pickups; no clicks of its own
+        elif self.collect:
             out.extend(self._bananas(obs))
         return tuple(out)
+
+    def _replay_collects(self, obs: "Observation", t: int) -> list[Any]:
+        """(n) [collects] The recorded collect events due now. A listed pickup is (dropping tower's placement ordinal,
+        round, index); here it is the index-th pickup the slot's tower of that ordinal dropped in that round (own
+        pickups in spawn order: id order within a tick). It is collected (``CollectIds``); one not dropped yet is
+        collected in the tick it appears (``collects_late``), and given up two rounds on (``collects_never_spawned``);
+        one already gone (``collects_expired``) or whose tower is not standing here (``collects_no_tower``) is a
+        contradiction."""
+        cols = obs.my_board.collectables or ()
+        alive = {int(c.id) for c in cols}
+        for i in self._alive_prev - alive:
+            self._gone[i] = t
+        self._alive_prev = alive
+        rnd = int(obs.round or 0)
+        for c in sorted((c for c in cols if int(c.id) not in self._seen_ids), key=lambda c: int(c.id)):
+            self._seen_ids.add(int(c.id))
+            key = (int(getattr(c, "owner_tower", 0) or 0), rnd)
+            n = self._drops.get(key, 0)
+            self._drops[key] = n + 1
+            self._spawned[(key[0], rnd, n)] = int(c.id)
+        while self._cqi < len(self._cq) and self._ready(self._cq[self._cqi], t):
+            it = self._cq[self._cqi]
+            self._cqi += 1
+            self.n_col_events += 1
+            self._want.extend((k, t) for k in it.action)
+        keep: list[tuple[Any, int]] = []
+        ids: list[int] = []
+        for k, t0 in self._want:
+            ordn, r, i = k
+            tw = self._placed.get(int(ordn)) if ordn is not None else None
+            if tw is None:
+                if ordn is not None and int(ordn) not in self._placed:
+                    keep.append((k, t0))  # its tower is not placed yet here
+                else:
+                    self.n_col_no_tower += 1
+                continue
+            sid = self._spawned.get((int(tw), int(r), int(i)))
+            if sid is None:
+                if rnd > int(r) + 1:
+                    self.n_col_never += 1
+                else:
+                    keep.append((k, t0))
+                continue
+            if sid in alive:
+                ids.append(sid)
+                self.n_col_done += 1
+                if t > t0:
+                    self.n_col_late += 1
+            elif t - self._gone.get(sid, -_NEVER) <= COLLECT_MATCH_TICKS:
+                # gone just before: taken here by the slot's own collector (a Monkey Farmer); event 31 reports every
+                # pickup of the client, the farmer's too, so this is the same pickup taken within the clocks' offset
+                self.n_col_before += 1
+            else:
+                self.n_col_expired += 1
+                if len(self._col_log) < 12:
+                    self._col_log.append((t, t0, tuple(k), sid, int(tw)))
+        self._want = keep
+        return [A.CollectIds(tuple(ids))] if ids else []
 
     def _bananas(self, obs: "Observation") -> list[A.CollectAt]:
         """Clicks on the player's own pickups once they settled (or are about to expire)."""
@@ -943,6 +1050,15 @@ class ProReplayPlayer:
         if self.send_lag or self.send_rtt is not None:
             wd = {**wd, "send_lag": self.send_lag, "send_rtt": self.send_rtt, "sends_lagged": self.n_lagged,
                   "sends_recv": self.n_recv}
+        if self._rec_collects:
+            # (n) [collects] events / ids of the record, ids collected (late: after the event, at their spawn), ids
+            # whose mapped pickup was gone (expired / collected) or never spawned: the mapping's contradictions
+            wd = {**wd, "collect_events": self.n_col_events, "collect_ids": self.n_col_ids,
+                  "collects_done": self.n_col_done, "collects_late": self.n_col_late,
+                  "collects_taken_before": self.n_col_before,
+                  "collects_expired": self.n_col_expired, "collects_never_spawned": self.n_col_never,
+                  "collects_no_tower": self.n_col_no_tower, "collects_waiting": len(self._want),
+                  "pickups_spawned": len(self._spawned), "collect_contradictions": list(self._col_log)}
         if self.retime:
             sh = sorted(self._shifts)
             wd = {**wd, "retime": True, "retimed": self.n_retimed,

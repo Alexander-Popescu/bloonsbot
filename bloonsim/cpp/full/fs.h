@@ -1046,6 +1046,7 @@ struct PendingAction {
     i64 target_tower = 0;
     int spec = -1;             // PlaceTower: the (type, ()) spec index, -1 = a type fs_actions.cpp cannot create
     i64 transit = -1;          // [send-split] SendBloons.transit_ticks (-1 = None: the network latency)
+    std::vector<i64> ids;      // [collects] CollectIds.ids
 };
 struct ActionRes {
     i64 tick = 0, player = 0, seq = 0;

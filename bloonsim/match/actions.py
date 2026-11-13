@@ -105,6 +105,14 @@ class CollectAt:
 
 
 @dataclass(frozen=True, slots=True)
+class CollectIds:
+    """[collects] A recorded pickup event replayed (replay event 31, ``players.pro``): the player's own uncollected
+    pickups with these sim ids are collected, as the game's listed collectables were. Not a UI input."""
+
+    ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class HoverCollect:
     """[tv2-farm] The mouse cursor over the player's own field at (x, y) this tick (mouse input mode): one
     ``CCollectCollectableTask`` (``CGameHudScreen::CollectableInput`` @0x10056b846, input mode 1) claims the first
@@ -229,12 +237,12 @@ REMOVE_BLOON_TOL = 0.5
 
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
                SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound,
-               SetCursor, HostStartRound, HostRoundScheduled, SetLives, SetCash, RemoveBloon]
+               SetCursor, HostStartRound, HostRoundScheduled, SetLives, SetCash, RemoveBloon, CollectIds]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
                                   TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
                                   SandboxSpawn, SandboxStartRound, SetCursor, HostStartRound, HostRoundScheduled,
-                                  SetLives, SetCash, RemoveBloon)
+                                  SetLives, SetCash, RemoveBloon, CollectIds)
 
 
 class RejectReason(enum.Enum):

@@ -54,7 +54,7 @@ KEEP = ("round_started", "round_completed", "round_scheduled", "cash_changed", "
         "tower_sold", "send_purchased", "send_queued", "collected", "collectable_expired", "bank_deposited",
         "bank_interest", "bank_withdrawn", "power_activated", "power_expired", "ability_used", "bloon_leaked",
         "lives_gained", "action_rejected", "unknown_fallback", "unimplemented", "income_changed", "match_ended")
-DATA_KEYS = ("type", "tower", "path", "tier", "bloonset", "cost", "amount", "value", "tower_id", "power", "refund",
+DATA_KEYS = ("id", "type", "tower", "path", "tier", "bloonset", "cost", "amount", "value", "tower_id", "power", "refund",
              "income", "round", "reason", "delay", "rbe", "sent", "natural", "what", "name", "key", "before", "after",
              "slot", "kept")
 
@@ -686,6 +686,17 @@ def report(a: Any) -> int:
         for k in r["o"]["unimplemented"]:
             um[k] += 1
     print("\n== unimplemented / unknown-fallback events (records): " + str(um.most_common(30)))
+    cc: Counter = Counter()
+    n_seats = 0
+    for r in res:
+        for st in r["o"].get("stats_full") or ():
+            if "collect_events" in st:
+                n_seats += 1
+                for k, v in st.items():
+                    if (k.startswith("collect") or k.startswith("pickups")) and isinstance(v, int):
+                        cc[k] += v
+    if n_seats:
+        print(f"\n== [collects] recorded pickups replayed, summed over {n_seats} seats: " + str(dict(cc)))
     # the seeds' own spread at the end of each block
     if len(seed_dirs) > 1:
         print("\n== (A) envelope: spread between seeds (max - min of the simulator's own value) at the last sample of "
@@ -813,6 +824,86 @@ def cmd_clears(a: Any) -> int:
     return 0
 
 
+#: [lives-tab] towers that never pop (farms, the lobby farmer): left out of the suspects
+NON_POPPERS = ("BananaFarm", "MonkeyFarmer", "MonkeyBank", "RoboFarmer")
+#: bloon type by the lives one leak costs (RBE of a plain bloon) where the record shows only the lives drop
+RBE_TYPE = {1: "Red", 2: "Blue", 3: "Green", 4: "Yellow", 5: "Pink"}
+
+
+def cmd_lives(a: Any) -> int:
+    """[lives-tab] At every record's first (B) lives departure: the seat, the side of the error (the simulator leaks
+    less / more), the leaking bloon (the simulator's own leak event within 30 ticks, else the record's lives drop as a
+    plain bloon's RBE), and the defender's standing towers with their tiers and the ticks since each was placed or last
+    upgraded. Grouped by the suspect: the defender's popping tower placed or upgraded last before the departure; the
+    top groups with three examples each."""
+    from bloonsim.league import paths
+    from bloonsim.players.pro import load_records
+
+    out = Path(a.out)
+    gs = json.loads((out / "groups.json").read_text(encoding="utf-8"))
+    seed_dirs = [out / a.mode] + sorted(p for p in out.iterdir() if p.is_dir() and p.name.startswith(a.mode + "_s"))
+    recs = load_records(str(paths.records_dir()))
+    rows: list[dict[str, Any]] = []
+    for g in gs:
+        runs = [x for x in (_load(d, g["id"]) for d in seed_dirs) if x is not None]
+        if not runs:
+            continue
+        o = runs[0]
+        rec = recs[g["id"]]
+        an = analyse(g["id"], runs, rec)
+        d = an["first"].get("lives:B")
+        if d is None:
+            continue
+        s, t = int(d["s"]), int(d["t"])
+        lv = (rec.get("lives") or {}).get(str(s), [])
+        drop = None
+        for (t0, v0), (t1, v1) in zip(lv, lv[1:]):
+            if abs(int(t1) - t) <= WINDOW and int(v1) < int(v0):
+                drop = int(v0) - int(v1)
+                break
+        leak = [dd.get("type") for tk, k, p, dd in o["events"] if k == "bloon_leaked" and p == s and abs(tk - t) <= 30]
+        if not leak and d["d"] < 0:  # the simulator leaked more: its last leaks before the sample
+            ls = [(tk, dd.get("type")) for tk, k, p, dd in o["events"] if k == "bloon_leaked" and p == s and tk <= t]
+            leak = [x for tk, x in ls if tk >= (ls[-1][0] - 30)] if ls else []
+        tw: dict[Any, dict[str, Any]] = {}
+        for tk, k, p, dd in o["events"]:
+            if tk > t or p != s:
+                continue
+            if k == "tower_placed":
+                tw[dd.get("tower_id")] = {"type": str(dd.get("type") or dd.get("tower")), "t": [0, 0], "placed": tk,
+                                          "changed": tk}
+            elif k == "tower_upgraded" and dd.get("tower_id") in tw and dd.get("path") is not None:
+                e = tw[dd["tower_id"]]
+                e["t"][int(dd["path"])] += 1
+                e["changed"] = tk
+            elif k == "tower_sold":
+                tw.pop(dd.get("tower_id"), None)
+        pop = [e for e in tw.values() if e["type"] not in NON_POPPERS]
+        sus = max(pop, key=lambda e: e["changed"]) if pop else None
+        rows.append({"id": g["id"], "t": t, "r": d["r"], "s": s, "side": "sim leaks less" if d["d"] > 0 else
+                     "sim leaks more", "bloon": ",".join(str(x) for x in leak) if leak else
+                     (RBE_TYPE.get(drop, f"rbe {drop}") if drop else "?") + " (record drop)",
+                     "suspect": f"{sus['type']} {sus['t'][0]}/{sus['t'][1]}" if sus else "none",
+                     "suspect_type": sus["type"] if sus else "none",
+                     "since": t - sus["changed"] if sus else None,
+                     "towers": [f"{e['type']} {e['t'][0]}/{e['t'][1]} +{t - e['changed']}" for e in tw.values()]})
+    by: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by.setdefault(r["suspect_type"], []).append(r)
+    print(f"== first (B) lives departure in {len(rows)} records, grouped by the suspect (the defender's popping tower "
+          f"placed / upgraded last)")
+    for k, rr in sorted(by.items(), key=lambda x: -len(x[1]))[: int(a.top)]:
+        sides = Counter(r["side"] for r in rr)
+        print(f"  {len(rr):3d}  {k}  {dict(sides)}; ticks since its last change: median "
+              f"{_pct([r['since'] for r in rr if r['since'] is not None], .5)}")
+        for r in sorted(rr, key=lambda x: x["t"])[:3]:
+            print(f"        {r['id']} t{r['t']} r{r['r']} p{r['s']} {r['side']}: bloon {r['bloon']}; suspect "
+                  f"{r['suspect']} +{r['since']}; towers {r['towers']}")
+    if a.json:
+        Path(a.json).write_text(json.dumps(rows, indent=1), encoding="utf-8")
+    return 0
+
+
 def cmd_run(a: Any) -> int:
     import traceback
 
@@ -869,13 +960,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mode", choices=("impose", "free"), default="impose")
     p.add_argument("--ctx", default="")
     p.add_argument("--json", default="")
+    p = sub.add_parser("lives")
+    p.add_argument("--out", required=True)
+    p.add_argument("--mode", choices=("impose", "free"), default="impose")
+    p.add_argument("--top", default="5")
+    p.add_argument("--json", default="")
     p = sub.add_parser("clears")
     p.add_argument("--out", required=True)
     p.add_argument("--mode", choices=("impose", "free"), default="impose")
     p.add_argument("--json", default="")
+    for sp in sub.choices.values():
+        sp.add_argument("--dataset", default="",
+                        help="records dataset (a folder name under game_data/datasets or a path) instead of "
+                             "paths.PRO_RECORDS_DATASET")
     a = ap.parse_args(argv)
+    if a.dataset:
+        from bloonsim.league import paths
+
+        paths.PRO_RECORDS_DATASET = a.dataset
     if a.cmd == "clears":
         return cmd_clears(a)
+    if a.cmd == "lives":
+        return cmd_lives(a)
     if a.cmd == "list":
         gs = groups()
         out = Path(a.out)

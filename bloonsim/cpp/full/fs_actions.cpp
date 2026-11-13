@@ -19,7 +19,8 @@ namespace fs {
 
 enum PendingKind : int {
     PA_PLACE = 3, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER,
-    PA_CURSOR  // package 6: SetCursor (fs_aircraft.cpp air_set_cursor)
+    PA_CURSOR,  // package 6: SetCursor (fs_aircraft.cpp air_set_cursor)
+    PA_COLLECT_IDS  // [collects] CollectIds (fs_collectables.cpp col_collect_ids)
 };
 
 namespace KA {
@@ -73,6 +74,7 @@ int pending_action_name(int kind) {
         case PA_WITHDRAW: return KA::WithdrawBank;
         case PA_HOVER: return KA::HoverCollect;
         case PA_CURSOR: return intern("SetCursor");
+        case PA_COLLECT_IDS: return intern("CollectIds");
     }
     return K::unknown;
 }
@@ -253,6 +255,18 @@ bool pending_extra_from(PyObject* e, PendingAction* a) {
         case PA_HOVER:
         case PA_CURSOR:
             return need(2) && as_f64(t[0], &a->x) && as_f64(t[1], &a->y);
+        case PA_COLLECT_IDS: {  // [collects] (ids,)
+            if (!need(1)) return false;
+            Seq ids(t[0]);
+            if (!ids.ok()) return false;
+            a->ids.clear();
+            for (Py_ssize_t i = 0; i < ids.size(); i++) {
+                i64 v;
+                if (!as_i64(ids[i], &v)) return false;
+                a->ids.push_back(v);
+            }
+            return true;
+        }
     }
     return true;
 }
@@ -1227,6 +1241,13 @@ static ActionRes do_collect(Ctx& c, const PendingAction& a) {
     return res;
 }
 
+static ActionRes do_collect_ids(Ctx& c, const PendingAction& a) {  // [collects] match.match._do_collect_ids
+    double gained = col_collect_ids(c, a.player, a.ids);
+    ActionRes res = make_result(c, a, true, -1);
+    res.info.push_back(KV{K::cash, Val::fl(gained)});
+    return res;
+}
+
 static ActionRes do_hover(Ctx& c, const PendingAction& a) {
     bool claimed = col_hover_collect(c, a.player, f32(a.x), f32(a.y));
     ActionRes res = make_result(c, a, true, -1);
@@ -1257,6 +1278,7 @@ ActionRes apply_tower_action(Ctx& c, const PendingAction& a) {
         case PA_WITHDRAW: return do_withdraw(c, a);
         case PA_HOVER: return do_hover(c, a);
         case PA_CURSOR: return air_set_cursor(c, a);  // package 6: fs_aircraft.cpp
+        case PA_COLLECT_IDS: return do_collect_ids(c, a);
     }
     return reject(c, a, K::R_UNSUPPORTED);  // unreachable: the precheck refuses unknown kinds
 }
@@ -1351,6 +1373,7 @@ bool tower_actions_precheck(const State& s) {
             case PA_WITHDRAW:
             case PA_HOVER:
             case PA_CURSOR:
+            case PA_COLLECT_IDS:
                 break;
             default:
                 return false;
