@@ -45,7 +45,7 @@ const std::vector<const char*> OC_FIELDS[OC_N] = {
     {"id", "type_name", "x", "y", "p1", "p2", "kind", "targeting", "ability_ready", "sell_value", "angle",
      "flight_path"},
     {"id", "type_name", "camo", "regrow", "x", "y", "route", "distance", "route_length", "health"},
-    {"id", "x", "y", "value", "expires_in"},
+    {"id", "x", "y", "value", "expires_in", "owner_tower"},
     {"power", "uses_left", "ready_in"},
     {"bloonset", "camo", "regrow", "queued_tick"},
     {"bloonset", "cost", "camo_cost", "regrow_cost", "income_change", "unlocked"},
@@ -321,7 +321,8 @@ PyObject* collectable_views(const State& s, int side_idx) {
     for (auto& t : s.sides[(size_t)side_idx].tasks) {
         if (t.kind != TK_COLLECTABLE || !t.alive) continue;
         const ColTask& k = *t.c;  // [C10-6] a collectable owns its box
-        out.push_back(mk(OC_COLL, {o_i(k.id), o_f(k.x), o_f(k.y), o_f(k.value), o_f(py_max0(k.duration - k.elapsed))}));
+        out.push_back(mk(OC_COLL, {o_i(k.id), o_f(k.x), o_f(k.y), o_f(k.value), o_f(py_max0(k.duration - k.elapsed)),
+                                   o_i(k.owner_tower)}));
     }
     return tup(out);
 }

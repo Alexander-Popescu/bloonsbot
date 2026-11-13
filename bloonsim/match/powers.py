@@ -343,14 +343,14 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
             # BloonSpeedBoost at 2158 = 1438 + 720 (one tick later when the window started in tick 1439).
             _apply_power_message(ms, gd, ctx, player, payload)
         else:
-            _post(ms, ctx, player, "bloon_boost", payload)
+            _post(ms, ctx, player, "bloon_boost", payload, latency=_latency_of(action))
         target_side = opponent
     elif pd.category == "Sabotage":  # [pw-sabotage] event 51 -> FirePowerTasks on the victim's own field
-        sab.post_activation(ms, ctx, player, pd.type_name, x, y, target_tower_id)
+        sab.post_activation(ms, ctx, player, pd.type_name, x, y, target_tower_id, latency=_latency_of(action))
         target_side = opponent
     elif pd.targeting_side == "Opponent":
         _post(ms, ctx, player, "power_effect", {"power": pd.type_name, "caster": player, "target": opponent,
-                                               "x": x, "y": y})
+                                               "x": x, "y": y}, latency=_latency_of(action))
         _fire_mirror_tasks(ms, gd, ctx, player, pd)  # [pw-eco]
         target_side = opponent
     else:
@@ -376,10 +376,20 @@ def _charge_base_cost(ms: "MatchState", gd: "GameData", ctx: "StepContext", play
         spend(ms, ctx, player, float(td.base_cost))
 
 
-def _post(ms: "MatchState", ctx: "StepContext", sender: int, kind: str, payload: dict[str, Any]) -> None:
+def _post(ms: "MatchState", ctx: "StepContext", sender: int, kind: str, payload: dict[str, Any],
+          latency: float | None = None) -> None:
     from bloonsim.match.network import post
 
-    post(ms, ctx, sender, kind, payload)
+    post(ms, ctx, sender, kind, payload, latency=latency)
+
+
+def _latency_of(action: "ActivatePower") -> float | None:
+    """[send-split] A recorded cross-field power's transit (``ActivatePower.transit_ticks``), else None (the network
+    latency)."""
+    from bloonsim.match.network import transit_latency
+
+    tt = getattr(action, "transit_ticks", None)
+    return None if tt is None else transit_latency(int(tt))
 
 
 def on_message(ms: "MatchState", gd: "GameData", ctx: "StepContext", msg: "NetMessage") -> None:

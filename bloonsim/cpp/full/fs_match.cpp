@@ -207,9 +207,9 @@ i64 stream_minstd_seed(State& s, int name) {
 // network (match.network)
 // ------------------------------------------------------------------------------------------------------------
 
-void post(Ctx& c, i64 sender, int kind, Dict payload) {
+void post(Ctx& c, i64 sender, int kind, Dict payload, double latency) {
     NetMsg m;
-    m.deliver_at = c.s.time() + c.s.network_latency;
+    m.deliver_at = c.s.time() + (latency < 0.0 ? c.s.network_latency : latency);
     m.seq = c.s.net_seq++;
     m.sender = sender;
     m.kind = kind;
@@ -603,7 +603,9 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     eco = pw_send_eco(c.s.sides[player], eco);  // [package 8] IncomeNegative / IncomePositiveMultiplier
     if (!unlocked) return make_result(c, a, false, K::R_SEND_LOCKED);
     if (!allowed) return make_result(c, a, false, K::R_MODIFIER_LOCKED);
-    if (queued_against(c.s, player) >= 5) return make_result(c, a, false, K::R_QUEUE_FULL);
+    // [send-split] match.network.transit_latency: a recorded send's own transit (delivered transit ticks later)
+    double lat = a.transit_latency();
+    if (queued_against(c.s, player, lat) >= 5) return make_result(c, a, false, K::R_QUEUE_FULL);
     if (!spend(c, player, cost)) {
         // [C10-1] the shadowed attacker earns no field cash: its cash is at most the two-field cash, so a refusal for
         // cash may be an acceptance there (an accepted purchase is accepted there too); exact when S's field pays
@@ -621,7 +623,7 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     pl.push_back(KV{K::bloonset, Val::st(a.bloonset)});
     pl.push_back(KV{K::camo, Val::bo(a.camo)});
     pl.push_back(KV{K::regrow, Val::bo(a.regrow)});
-    post(c, player, K::sent_wave, std::move(pl));
+    post(c, player, K::sent_wave, std::move(pl), lat);
     Stats& st = c.s.players[player].stats;
     st.bump_int(K::sends, 1);
     st.bump_float(K::send_cost, cost);
@@ -662,7 +664,7 @@ static ActionRes do_power(Ctx& c, const PendingAction& a) {
     pl.push_back(KV{K::source, Val::st(pd.name)});
     pl.push_back(KV{K::caster, Val::in(player)});
     pl.push_back(KV{K::target, Val::in(opponent)});
-    post(c, player, K::bloon_boost, std::move(pl));
+    post(c, player, K::bloon_boost, std::move(pl), a.transit_latency());  // [send-split] a recorded power's transit
     PyObject* act = PyObject_GetAttrString(a.obj, "action");
     PyObject* ax = PyObject_GetAttrString(act, "x");
     PyObject* ay = PyObject_GetAttrString(act, "y");
@@ -853,7 +855,7 @@ State::State(const State& o)
       round(o.round), next_id(o.next_id), pending(o.pending), action_seq(o.action_seq), new_results(o.new_results),
       network(o.network), net_seq(o.net_seq), new_events(o.new_events), result(o.result), reported(o.reported),
       max_round(o.max_round), max_ticks(o.max_ticks), has_max_round(o.has_max_round),
-      has_max_ticks(o.has_max_ticks), network_latency(o.network_latency), host_slot(o.host_slot),
+      has_max_ticks(o.has_max_ticks), network_latency(o.network_latency), host_slot(o.host_slot), rc_transit(o.rc_transit),
       // [C10-1] a clone of a recording fork records on (its own copy); a clone of a shadow fork stays a shadow fork
       // (the kill `income` lookahead sub-forks) with the same reference and progress
       ref_slot(o.ref_slot), ref_rec(o.ref_rec), sh_slot(o.sh_slot), sh_ref(o.sh_ref), sh_bad(o.sh_bad),

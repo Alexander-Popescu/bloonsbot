@@ -679,9 +679,10 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.match.client import is_mirror
 
     # [seeds] the event-15 seed is a mirror's copy of the owner's RNG: applied on a mirror field only; an authoritative
-    # field seeds its own tower (the recorded inputs replayed in a participant match keep working unchanged)
+    # field seeds its own tower (the recorded inputs replayed in a participant match keep working unchanged), unless
+    # MatchConfig.recorded_seeds (a base game: both seats replayed from the record take the recorded seeds)
     seed = getattr(a, "rng_state", None)
-    if seed is not None and not is_mirror(ms.config, p):
+    if seed is not None and not (is_mirror(ms.config, p) or getattr(ms.config, "recorded_seeds", False)):
         seed = None
     if farmer:
         # a lobby-declared inventory tower: tower_placement::buy_tower 0x10053d7c8 TryUseInventoryTower
@@ -934,6 +935,14 @@ def _do_collect(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, cash=gained)
 
 
+def _do_collect_ids(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[collects] a recorded pickup event: exactly the listed own pickups (``engine.collectables.collect_ids``)."""
+    from bloonsim.engine import collectables
+
+    gained = collectables.collect_ids(ms, gd, ctx, sa.player, tuple(int(i) for i in sa.action.ids))
+    return _ok(ctx, sa, cash=gained)
+
+
 def _do_hover(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.engine import collectables
 
@@ -1115,7 +1124,8 @@ def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
             A.CollectAt: _do_collect, A.HoverCollect: _do_hover, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn,
             A.SandboxStartRound: _do_sandbox_start_round, A.SetCursor: _do_set_cursor,
             A.HostStartRound: _do_host_start_round, A.HostRoundScheduled: _do_host_round_scheduled,
-            A.SetLives: _do_set_lives, A.SetCash: _do_set_cash, A.RemoveBloon: _do_remove_bloon}
+            A.SetLives: _do_set_lives, A.SetCash: _do_set_cash, A.RemoveBloon: _do_remove_bloon,
+            A.CollectIds: _do_collect_ids}
 
 
 _DISPATCH = _build_dispatch()

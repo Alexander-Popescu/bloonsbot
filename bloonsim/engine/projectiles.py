@@ -392,10 +392,12 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         cx, cy = (tower.x, tower.y) if tower is not None else (x, y)
         m["center"] = (f32(cx), f32(cy))
         m["angle"] = f32(float(mv.get("InitialAngle", 0.0)))
+        if tower is not None and tower.flags.get("hand"):  # [hand] a left-handed tower starts at InitialAngle + 360
+            m["angle"] = f32(m["angle"] + f32(360.0))
         m["turned"] = 0.0
         # [VERIFY] CRotateAroundTowerMovement::OnWeaponFired @0x10040fd06: pos = tower + Offset *
-        # GetVector2FromAngle(angle, 1) -- game angles: 0 = screen +x, clockwise (right hand; the left hand starts
-        # at InitialAngle + 360 and turns the other way: not modelled, the hand flag defaults to right).
+        # GetVector2FromAngle(angle, 1) -- game angles: 0 = screen +x, clockwise (right hand; [hand] the left hand
+        # starts at InitialAngle + 360 and turns the other way, _move_rotate).
         _, _, fx, fy = _wpos(side, p)
         wx, wy = _orbit_pos(f32(f32(cx) + fx), f32(f32(cy) + fy), m["angle"], float(mv.get("Offset", 0.0)))
         _set_wpos(p, wx, wy, fx, fy)  # [verify2] tower + offset on the world grid
@@ -1394,7 +1396,11 @@ def _init_curve(ctx: "StepContext", p: ProjectileState, mv: Any, tctx: "TaskCont
     ang = f32(math.atan2(float(dy), float(dx)))
     if ang < 0.0:
         ang = f32(ang + _TWO_PI_F)
-    rot = f32(ang + f32(float(mv.get("AngleOffset", 0.0))))
+    # [hand] a left-handed tower (CBaseTower+0x33e, TowerCommand switch_hand): SwitchHand mirrors every curve (y -> -y)
+    # and negates AngleOffset before the rotation (CMotionCurveMovement::OnWeaponFired, engine_semantics.md)
+    left = bool(tctx.tower is not None and tctx.tower.flags.get("hand"))
+    off = f32(float(mv.get("AngleOffset", 0.0)))
+    rot = f32(ang + (f32(-off) if left else off))
     scale = None
     if mv.get("ScaleCurvesByDirection", True) and ctx.unknowns.motion_curve_scale == "auto":
         tp = tctx.target_point
@@ -1404,7 +1410,7 @@ def _init_curve(ctx: "StepContext", p: ProjectileState, mv: Any, tctx: "TaskCont
             scale = f32(1.0)  # a unit direction vector
     curves = []
     for c in mv.get("Curves") or []:
-        pts = [_rot_pt(f32(float(px)), f32(float(py)), rot) for px, py in c]
+        pts = [_rot_pt(f32(float(px)), f32(-float(py)) if left else f32(float(py)), rot) for px, py in c]
         if scale is not None:
             pts = [(f32(px * scale), f32(py * scale)) for px, py in pts]
         curves.append(tuple(pts))
@@ -1475,7 +1481,8 @@ def _move_rotate(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
     tower = side.towers.get(p.owner_tower) if p.owner_tower else None
     if tower is not None:
         m["center"] = (f32(tower.x), f32(tower.y))
-    step = f32(f32(float(mv.get("Speed", 0.0)) * f32(ctx.dt)) * f32(1.0))
+    hand = -1.0 if tower is not None and tower.flags.get("hand") else 1.0  # [hand] +1 right / -1 left
+    step = f32(f32(float(mv.get("Speed", 0.0)) * f32(ctx.dt)) * f32(hand))
     m["angle"] = f32(step + m["angle"])
     m["turned"] = f32(m["turned"] + abs(step))
     cx, cy = m["center"]

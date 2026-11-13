@@ -1045,6 +1045,10 @@ struct PendingAction {
     bool has_target_tower = false;  // UseAbility.target_tower_id
     i64 target_tower = 0;
     int spec = -1;             // PlaceTower: the (type, ()) spec index, -1 = a type fs_actions.cpp cannot create
+    i64 transit = -1;          // [send-split] SendBloons / ActivatePower .transit_ticks (-1 = None: the network latency)
+    std::vector<i64> ids;      // [collects] CollectIds.ids
+    // [send-split] match.network.transit_latency of transit (< 0: the network latency)
+    double transit_latency() const { return transit < 0 ? -1.0 : ((double)(transit > 1 ? transit : 1) - 0.5) * DT; }
 };
 struct ActionRes {
     i64 tick = 0, player = 0, seq = 0;
@@ -1109,6 +1113,7 @@ struct State {
     bool has_max_round = false, has_max_ticks = false;
     double network_latency = 0.0;
     i64 host_slot = 0;
+    i64 rc_transit = 0;  // [rc-transit] MatchConfig.round_complete_transit_ticks (0 = the network latency)
     // [C10-1] reference recording (Sim.record_reference): ref_slot >= 0 records S = ref_slot into ref_rec
     int ref_slot = -1;
     ShadowRef ref_rec;
@@ -1254,10 +1259,11 @@ void process_round_start_timers(Ctx& c);
 void process_round_end_check(Ctx& c);
 void handle_round_complete(Ctx& c, const NetMsg& m);
 bool enqueue_sent_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow, i64 sender);
-i64 queued_against(const State& s, int sender);  // match.sends.queued_against ("mirror")
+// match.sends.queued_against ("mirror"); latency < 0: the network latency ([send-split] else the purchase's transit)
+i64 queued_against(const State& s, int sender, double latency = -1.0);
 
 // match level
-void post(Ctx& c, i64 sender, int kind, Dict payload);
+void post(Ctx& c, i64 sender, int kind, Dict payload, double latency = -1.0);  // latency < 0: the network latency
 void lose_lives(Ctx& c, i64 player, i64 amount);
 // [sim-lives-native] match.economy.give_lives (LimitHealth cap, n >= 1001 -> -2, LIVES_GAINED, event 9); returns n
 i64 give_lives(Ctx& c, int player, i64 amount, bool limit_health);

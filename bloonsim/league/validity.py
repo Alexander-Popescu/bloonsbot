@@ -336,8 +336,75 @@ def retimed_limit(death: Mapping[str, int] | None, players: Sequence[Any], pad: 
     return None
 
 
+def record_round_seeds(rec: Mapping[str, Any]) -> dict[int, int]:
+    """[seeds] ``round r -> seed`` of the record's ``HostStartingARound`` messages (``host_schedule`` 4th column,
+    replay extractor v6): the seed of the first message scheduling round r, i.e. the round-factory seed the host held
+    from the start of round r - 1 (``match.rounds.start_round``: round r is generated from it and the spawns of round
+    r - 1 adjust with it). Key 1 is the first message's seed (the seed held before round 1). {} without seeds."""
+    out: dict[int, int] = {}
+    for row in rec.get("host_schedule") or ():
+        if len(row) > 3 and row[3] is not None:
+            out.setdefault(int(row[1]), int(row[3]))
+    if out:
+        out.setdefault(1, out[min(out)])
+    return out
+
+
+def apply_round_seed(r: Any, seeds: Mapping[int, int], done: set[int]) -> None:
+    """[seeds] In a base game (``MatchConfig.recorded_seeds``) the round-factory seed is the record's: before round 1
+    the seed of key 1, and once round r has started the seed scheduled with round r + 1 (``RoundState.round_seed``;
+    the "constant" round-seed model keeps a seed once set). Called between ticks / chunks by the driver; ``done``
+    holds the rounds already applied. The state is edited only when the seed differs (most records hold one seed)."""
+    if not seeds:
+        return
+    cur = int(r.round or 0)
+    key = 1 if cur <= 0 else cur + 1
+    if key in done:
+        return
+    done.add(key)
+    want = seeds.get(key)
+    if want is None:
+        return
+    ms = r.state
+    if int(ms.round.round_seed) == int(want):
+        return
+    ms.round.round_seed = int(want)
+    r.invalidate()
+
+
+#: [impose] a base game checks the next round's timer at least this often (ticks); a round-start timer is never
+#: shorter than 2 s (120 ticks: the host's +2.0 s), so a timer of the simulator's own is replaced before it fires
+IMPOSE_EVERY_TICKS = 60
+
+
+def impose_round_start(r: Any, starts: Mapping[int, int], done: dict[int, int]) -> bool:
+    """[impose] In a base game the host's ``HostStartingARound`` is an input of the replay: the next round starts at
+    the record's start tick (``players.pro.record_round_starts``). The round-start timers of the next round are
+    replaced by one that fires at that tick (``RoundTimer`` reason "failsafe", so the simulator's own scheduling
+    events, ``round_scheduled``, still show when its fields cleared). ``done``: round -> tick already imposed. Returns
+    whether the state was edited. Call at least every :data:`IMPOSE_EVERY_TICKS` ticks."""
+    from bloonsim.constants import DT
+    from bloonsim.match.state import RoundTimer
+
+    ms = r.state
+    nxt = int(ms.round.current) + 1
+    T = starts.get(nxt)
+    if T is None:
+        return False
+    mine = [t for t in ms.round.timers if t.round == nxt]
+    if done.get(nxt) == T and len(mine) == 1:
+        return False
+    n = max(1, int(T) - int(r.tick) + 1)
+    ms.round.timers = [t for t in ms.round.timers if t.round != nxt]
+    ms.round.timers.append(RoundTimer(threshold=(n - 0.5) * DT, elapsed=0.0, round=nxt, reason="failsafe"))
+    done[nxt] = int(T)
+    r.invalidate()
+    return True
+
+
 def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = None,
-                        lottery: bool | None = None, retime: bool | None = None) -> tuple[Any, list[dict[str, Any]]]:
+                        lottery: bool | None = None, retime: bool | None = None,
+                        seeds: bool = False) -> tuple[Any, list[dict[str, Any]]]:
     """(``MatchConfig``, the two ``record_slot`` rows) of a record's validity game: the recorded map, sides, rules and
     powers; each seat's loadout as played (``pool.record_towers``: his lottery tower included, under
     ``MatchConfig.lottery_tower``; ``lottery=False``: the three of ``record_slot`` only, the counterfactual); seed
@@ -345,7 +412,8 @@ def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = N
     ended by lives (:func:`record_death`) ends at its recorded death tick plus the same pad instead (the trace may go
     on long after it); with ``retime`` (None: ``paths.PRO_PHASE_RETIME``) the configuration keeps the record's end and
     the game loop stops at :func:`retimed_limit` (the pad after the simulator's start of the death round + the death's
-    offset)."""
+    offset). ``seeds``: ``MatchConfig.recorded_seeds`` (a base game, both seats replayed: the recorded tower seeds; the
+    driver adds the round seeds with :func:`apply_round_seed`)."""
     from bloonsim.league import game as G
     from bloonsim.league.pool import record_towers
     from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
@@ -371,7 +439,8 @@ def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = N
                       seed=match_seed(mid) if seed is None else int(seed),
                       map_sides=(str(seats[0]["side"]), str(seats[1]["side"])), mode=str(seats[0]["mode"]),
                       ruleset=str(seats[0]["ruleset"]), visibility=visibility_preset("memory"),
-                      max_ticks=max_ticks, core="cpp_full", lottery_tower=lot)
+                      max_ticks=max_ticks, core="cpp_full", lottery_tower=lot, recorded_seeds=bool(seeds),
+                      round_complete_transit_ticks=G.rc_transit())
     return cfg, seats
 
 
@@ -401,11 +470,21 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
         for s in (0, 1):
             rr = recorded_rounds(rec, s, gd)
             out["record"][str(s)] = {"rounds": rr, **record_outcome(rec, s, rr)}
-        cfg, seats = record_match_config(rec, gd)
+        # [seeds] both seats replayed: the record's tower and round seeds; [impose] and the record's round starts, the
+        # inputs on their recorded ticks (PRO_PHASE_RETIME off for this mode only)
+        base = rs is None
+        retime = False if base else bool(getattr(paths, "PRO_PHASE_RETIME", False))
+        cfg, seats = record_match_config(rec, gd, seeds=base, retime=retime)
+        rseeds = record_round_seeds(rec) if base else {}
+        rdone: set[int] = set()
+        from bloonsim.players.pro import record_round_starts
+
+        rstarts = record_round_starts(rec) if base else {}
+        idone: dict[int, int] = {}
         for s in (0, 1):
             kind = "pro_reacting" if s == rs else "pro_recorded"
             fx = {"fid": f"{mid}/{s}#0", "seat": f"{mid}/{s}", "seed": seat_seed(mid, s), "opp_kind": kind,
-                  "withhold": True, "seat_row": {**seats[s], "match_id": mid}}
+                  "withhold": True, "seat_row": {**seats[s], "match_id": mid}, "retime": retime}
             players.append(G.make_opponent(fx, gd, s, str(dataset)))
         slots = [PlayerSlot(p, decision_period_ticks=1, reaction_delay_ticks=0) for p in players]
         r = Rollout(new_state(cfg, gd), gd, copy=False, require_native=False)
@@ -418,13 +497,16 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
         sampler = Sampler(gd, 0)
         cap = int(cfg.max_ticks) + G.CHUNK_TICKS
         # [end-at-death] with [retime]: the game ends the pad after the recorded death, re-timed like the inputs
-        death = record_death(rec) if bool(getattr(paths, "PRO_PHASE_RETIME", False)) else None
+        death = record_death(rec) if retime else None
         lim: int | None = None
         while not r.over and r.tick < cap:
             if death is not None and lim is None:
                 lim = retimed_limit(death, players, G.END_PAD_TICKS)
             if lim is not None and r.tick >= lim:
                 break
+            apply_round_seed(r, rseeds, rdone)
+            if rstarts:
+                impose_round_start(r, rstarts, idone)  # every chunk (G.CHUNK_TICKS <= IMPOSE_EVERY_TICKS)
             G._drive(r, slots, G.CHUNK_TICKS if lim is None else min(G.CHUNK_TICKS, lim - int(r.tick)), -1, [])
             sampler.sample(r.state)
         ms = r.state

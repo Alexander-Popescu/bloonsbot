@@ -1128,7 +1128,7 @@ def _player_pack(p: Any) -> tuple:
 
 #: [C3] fs_actions.cpp PendingKind codes of the tower actions
 PA_PLACE, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER, \
-    PA_CURSOR = range(3, 14)  # [package 6] PA_CURSOR: SetCursor (fs_aircraft.cpp air_set_cursor)
+    PA_CURSOR, PA_COLLECT_IDS = range(3, 15)  # [package 6] PA_CURSOR: SetCursor; [collects] PA_COLLECT_IDS: CollectIds
 
 
 def _int(v: Any) -> bool:
@@ -1183,13 +1183,22 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
             return None
         return PA_ABILITY, (a.tower_id, a.slot, a.target_tower_id)
     if t is A.TowerCommand:
-        return (PA_COMMAND, (a.tower_id, a.command)) if _int(a.tower_id) and type(a.command) is str else None
+        if not (_int(a.tower_id) and type(a.command) is str):
+            return None
+        if a.command == "switch_hand":  # [hand] (tower_id, command[, new hand]): fs_actions.cpp do_command
+            args = tuple(getattr(a, "args", ()) or ())
+            if args and not _int(args[0]):
+                return None
+            return PA_COMMAND, (a.tower_id, a.command) + ((int(args[0]),) if args else ())
+        return PA_COMMAND, (a.tower_id, a.command)
     if t is A.CollectAt:  # package 5 fs_collectables col_collect_at / col_hover_collect / bank_withdraw
         return (PA_COLLECT, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     if t is A.HoverCollect:
         return (PA_HOVER, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     if t is A.WithdrawBank:
         return (PA_WITHDRAW, (a.tower_id,)) if _int(a.tower_id) else None
+    if t is A.CollectIds:  # [collects] fs_collectables col_collect_ids
+        return (PA_COLLECT_IDS, (tuple(int(i) for i in a.ids),)) if all(_int(i) for i in a.ids) else None
     if t is A.SetCursor:  # [package 6]
         return (PA_CURSOR, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     return None
@@ -1211,7 +1220,9 @@ def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
 
     a = sa.action
     if type(a) is SendBloons:
-        return (sa, sa.tick, sa.player, sa.seq, 1, a.bloonset, bool(a.camo), bool(a.regrow), None, None)
+        tt = getattr(a, "transit_ticks", None)  # [send-split] fs_actions.cpp pending_extra_from kind 1
+        return (sa, sa.tick, sa.player, sa.seq, 1, a.bloonset, bool(a.camo), bool(a.regrow), None,
+                None if tt is None else (int(tt),))
     if type(a) is ActivatePower:
         kind = 2
         if gd is not None:
@@ -1224,7 +1235,9 @@ def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
                 kind = 0
             elif pd is not None and pd.category != "Bloon" and _power_action_reason(gd, a) is not None:
                 kind = 0  # [package 8] only the powers fs_powers.cpp ports (bloonsim/fast/powers.py)
-        return (sa, sa.tick, sa.player, sa.seq, kind, None, False, False, a.power, None)
+        tt = getattr(a, "transit_ticks", None)  # [send-split] fs_actions.cpp pending_extra_from kind 2
+        return (sa, sa.tick, sa.player, sa.seq, kind, None, False, False, a.power,
+                None if tt is None or kind != 2 else (int(tt),))
     tx = _tower_extra(sa, gd)
     if tx is not None:
         return (sa, sa.tick, sa.player, sa.seq, tx[0], None, False, False, None, tx[1])
@@ -1267,7 +1280,8 @@ def state_pack(ms: "MatchState", gd: "GameData") -> tuple:
             None if ms.result is None else (ms.result.winner, ms.result.reason, ms.result.tick, ms.result.round),
             [(k, sorted(v)) for k, v in ms.reported.items()],
             (cfg.max_round, cfg.max_ticks, float(cfg.unknowns.network_latency_s), int(cfg.unknowns.host_slot),
-             tuple(tuple(str(t) for t in lo.towers) for lo in cfg.loadouts)),  # [C3] PlaceTower's loadout test
+             tuple(tuple(str(t) for t in lo.towers) for lo in cfg.loadouts),  # [C3] PlaceTower's loadout test
+             int(getattr(cfg, "round_complete_transit_ticks", 0) or 0)),  # [rc-transit]
             None)
 
 

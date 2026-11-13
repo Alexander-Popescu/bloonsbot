@@ -399,7 +399,10 @@ def complete_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: i
         if rs.guest_completed_at is not None:
             schedule(ms, ctx, sr.round + 1, NEXT_ROUND_BOTH_COMPLETE_HOST_LAST_S, "both_host_last")
     else:
-        network.post(ms, ctx, slot, "round_complete", {"round": sr.round})
+        # [rc-transit] MatchConfig.round_complete_transit_ticks (0: the network latency)
+        tt = int(getattr(ms.config, "round_complete_transit_ticks", 0) or 0)
+        network.post(ms, ctx, slot, "round_complete", {"round": sr.round},
+                     latency=network.transit_latency(tt) if tt > 0 else None)
 
 
 def process_round_end_check(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:

@@ -19,7 +19,8 @@ namespace fs {
 
 enum PendingKind : int {
     PA_PLACE = 3, PA_UPGRADE, PA_SELL, PA_TARGETING, PA_AIM, PA_ABILITY, PA_COMMAND, PA_COLLECT, PA_WITHDRAW, PA_HOVER,
-    PA_CURSOR  // package 6: SetCursor (fs_aircraft.cpp air_set_cursor)
+    PA_CURSOR,  // package 6: SetCursor (fs_aircraft.cpp air_set_cursor)
+    PA_COLLECT_IDS  // [collects] CollectIds (fs_collectables.cpp col_collect_ids)
 };
 
 namespace KA {
@@ -77,6 +78,7 @@ int pending_action_name(int kind) {
         case PA_WITHDRAW: return KA::WithdrawBank;
         case PA_HOVER: return KA::HoverCollect;
         case PA_CURSOR: return intern("SetCursor");
+        case PA_COLLECT_IDS: return intern("CollectIds");
     }
     return K::unknown;
 }
@@ -241,6 +243,9 @@ bool pending_extra_from(PyObject* e, PendingAction* a) {
         return false;
     };
     switch (a->kind) {
+        case 1:  // [send-split] SendBloons: (transit_ticks,)
+        case 2:  // [send-split] ActivatePower: (transit_ticks,)
+            return need(1) && as_i64(t[0], &a->transit);
         case PA_PLACE: {
             if (!need(4)) return false;
             a->str_arg = intern(t[0]);
@@ -255,10 +260,22 @@ bool pending_extra_from(PyObject* e, PendingAction* a) {
         case PA_WITHDRAW:
             return need(1) && as_i64(t[0], &a->tower_id);
         case PA_TARGETING:
-        case PA_COMMAND:
             if (!need(2) || !as_i64(t[0], &a->tower_id)) return false;
             a->str_arg = intern(t[1]);
             return true;
+        case PA_COMMAND: {
+            // (tower_id, command[, int arg]): [hand] switch_hand carries the new hand (kept in ids)
+            if (t.size() != 2 && t.size() != 3) return need(2);
+            if (!as_i64(t[0], &a->tower_id)) return false;
+            a->str_arg = intern(t[1]);
+            a->ids.clear();
+            if (t.size() == 3) {
+                i64 v;
+                if (!as_i64(t[2], &v)) return false;
+                a->ids.push_back(v);
+            }
+            return true;
+        }
         case PA_AIM:
             return need(3) && as_i64(t[0], &a->tower_id) && as_f64(t[1], &a->x) && as_f64(t[2], &a->y);
         case PA_ABILITY:
@@ -268,6 +285,18 @@ bool pending_extra_from(PyObject* e, PendingAction* a) {
         case PA_HOVER:
         case PA_CURSOR:
             return need(2) && as_f64(t[0], &a->x) && as_f64(t[1], &a->y);
+        case PA_COLLECT_IDS: {  // [collects] (ids,)
+            if (!need(1)) return false;
+            Seq ids(t[0]);
+            if (!ids.ok()) return false;
+            a->ids.clear();
+            for (Py_ssize_t i = 0; i < ids.size(); i++) {
+                i64 v;
+                if (!as_i64(ids[i], &v)) return false;
+                a->ids.push_back(v);
+            }
+            return true;
+        }
     }
     return true;
 }
@@ -1290,6 +1319,16 @@ static ActionRes do_command(Ctx& c, const PendingAction& a) {
     int reason;
     Tower* t = find_tower(c, (int)a.player, a.tower_id, &reason);
     if (!t) return reject(c, a, reason);
+    static const int k_switch_hand = intern("switch_hand"), k_hand = intern("hand");
+    if (a.str_arg == k_switch_hand) {  // [hand] subtowers.tower_command: CBaseTower+0x33e (0 right, 1 left)
+        const Val* cur = dget(t->flags, k_hand);
+        bool was_left = cur && ((cur->t == Val::INT && cur->i) || (cur->t == Val::BOOL && cur->b));
+        i64 hand = a.ids.empty() ? (was_left ? 0 : 1) : (a.ids[0] ? 1 : 0);
+        dset(t->flags, k_hand, Val::in(hand));
+        ActionRes res = make_result(c, a, true, -1);
+        res.info.push_back(KV{KA::tower_id, Val::in(a.tower_id)});
+        return res;
+    }
     ActionRes air_res;
     if (air_tower_command(c, a, *t, &air_res)) return air_res;  // package 6 flight commands: fs_aircraft.cpp
     c.report(K::unimplemented, intern("TowerCommand:" + str_of(a.str_arg)));
@@ -1299,6 +1338,13 @@ static ActionRes do_command(Ctx& c, const PendingAction& a) {
 // match.match._do_collect / _do_hover / _do_withdraw through package 5's fs_collectables entry points
 static ActionRes do_collect(Ctx& c, const PendingAction& a) {
     double gained = col_collect_at(c, a.player, f32(a.x), f32(a.y));
+    ActionRes res = make_result(c, a, true, -1);
+    res.info.push_back(KV{K::cash, Val::fl(gained)});
+    return res;
+}
+
+static ActionRes do_collect_ids(Ctx& c, const PendingAction& a) {  // [collects] match.match._do_collect_ids
+    double gained = col_collect_ids(c, a.player, a.ids);
     ActionRes res = make_result(c, a, true, -1);
     res.info.push_back(KV{K::cash, Val::fl(gained)});
     return res;
@@ -1334,6 +1380,7 @@ ActionRes apply_tower_action(Ctx& c, const PendingAction& a) {
         case PA_WITHDRAW: return do_withdraw(c, a);
         case PA_HOVER: return do_hover(c, a);
         case PA_CURSOR: return air_set_cursor(c, a);  // package 6: fs_aircraft.cpp
+        case PA_COLLECT_IDS: return do_collect_ids(c, a);
     }
     return reject(c, a, K::R_UNSUPPORTED);  // unreachable: the precheck refuses unknown kinds
 }
@@ -1428,6 +1475,7 @@ bool tower_actions_precheck(const State& s) {
             case PA_WITHDRAW:
             case PA_HOVER:
             case PA_CURSOR:
+            case PA_COLLECT_IDS:
                 break;
             default:
                 return false;

@@ -77,6 +77,8 @@ class CollectableView:
     y: float
     value: float
     expires_in: float
+    #: [collects] the tower that dropped it (sim id; 0 = none)
+    owner_tower: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -481,7 +483,8 @@ def _collectable_views(ms: "MatchState", side_idx: int) -> tuple[CollectableView
         if getattr(task, "kind", None) != "collectable" or not task.alive:
             continue
         out.append(CollectableView(id=task.id, x=float(task.x), y=float(task.y), value=float(task.value),
-                                   expires_in=max(0.0, float(task.duration) - float(task.elapsed))))
+                                   expires_in=max(0.0, float(task.duration) - float(task.elapsed)),
+                                   owner_tower=int(getattr(task, "owner_tower", 0) or 0)))
     return tuple(out)
 
 

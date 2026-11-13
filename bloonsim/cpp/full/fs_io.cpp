@@ -1862,11 +1862,12 @@ bool state_from_pack(std::shared_ptr<const Data> data, PyObject* pack, State* s)
     }
     {
         Seq cf(t[13]);
-        if (!cf.ok() || (cf.size() != 4 && cf.size() != 5)) return false;
+        if (!cf.ok() || cf.size() < 4 || cf.size() > 6) return false;
+        if (cf.size() == 6 && !as_i64(cf[5], &s->rc_transit)) return false;  // [rc-transit]
         if (!opt_i64(cf[0], &s->has_max_round, &s->max_round) || !opt_i64(cf[1], &s->has_max_ticks, &s->max_ticks) ||
             !as_f64(cf[2], &s->network_latency) || !as_i64(cf[3], &s->host_slot))
             return false;
-        if (cf.size() == 5) {  // [C3] MatchConfig.loadouts[i].towers
+        if (cf.size() >= 5) {  // [C3] MatchConfig.loadouts[i].towers
             Seq lo(cf[4]);
             if (!lo.ok() || lo.size() != 2) return false;
             for (int i = 0; i < 2; i++) {
