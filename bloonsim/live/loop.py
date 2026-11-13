@@ -820,9 +820,14 @@ class LiveLoop:
 
             self.tx_runner = Runner(self.enactor, self.clock,
                                     ticks_per_s=TICKS_PER_SECOND * float(getattr(feed, "speed", 1.0) or 1.0),
-                                    log=self._tx_note)
+                                    log=self._tx_note, on_unsent=self._tx_unsent, on_partial=self._tx_partial)
         self.tx_started = 0
         self.tx_held = 0
+        #: transactions the Runner ended with no step sent, not yet handed to the player (decider thread:
+        #: :meth:`_flush_unsent`): (token, why)
+        self._unsent: list[tuple[str, str, Any]] = []
+        #: every decision the player was told never ran: {"token", "why", "undone"}
+        self.not_enacted: list[dict[str, Any]] = []
         self.tx_steps: list[Any] = []  # every final StepResult
         #: refused (kind, target) -> the last decision seq it is held back for (:meth:`on_results`)
         self.refuse_decisions = max(0, int(refuse_decisions))
@@ -1072,10 +1077,14 @@ class LiveLoop:
         with self._res_lock:
             self.result_notes.append(line)
 
-    def _not_enacted(self) -> None:
-        """The current decision's transaction was held or dropped before any step went out: the player (or the player
-        a ``LivePlayer`` wraps) forgets it (``decision_core.player.TablesPlayer.not_enacted``; other players lack
-        it). A failure is noted, never raised."""
+    def _not_enacted(self, token: str | None, why: str = "") -> None:
+        """The decision whose token is ``token`` never ran (its transaction held behind a running one, dropped
+        before any step, or ended in the Runner with no step sent): the player (or the player a ``LivePlayer``
+        wraps) forgets that decision (``decision_core.player.TablesPlayer.not_enacted(token)``; other players lack
+        it). No token (actions no decision stamped): nothing. Decider thread only. A failure is noted, never
+        raised."""
+        if not token:
+            return
         p = getattr(self, "player", None)
         fn = getattr(p, "not_enacted", None)
         if fn is None:
@@ -1083,9 +1092,54 @@ class LiveLoop:
         if not callable(fn):
             return
         try:
-            fn()
+            undone = fn(str(token))
         except Exception as e:  # noqa: BLE001 - the match goes on
             self._tx_note(f"not_enacted: {type(e).__name__}: {e}")
+            return
+        self.not_enacted.append({"token": str(token), "why": str(why), "undone": bool(undone)})
+        self._tx_note(f"not_enacted {token}: {why} (core memory undone: {bool(undone)})")
+
+    def _tx_unsent(self, tx: Any, why: str) -> None:
+        """``Runner.on_unsent`` (loop or decider thread, under ``_tx_lock``): queued for the decider thread."""
+        with self._res_lock:
+            self._unsent.append((str(getattr(tx, "token", "") or ""), f"tx {tx.id} ended with no step sent: {why}",
+                                 None))
+
+    def _tx_partial(self, tx: Any, why: str, idx: Sequence[int]) -> None:
+        """``Runner.on_partial``: the steps ``idx`` of ``tx`` never went out (the rest did): queued likewise."""
+        acts = tuple(tx.steps[i].action for i in idx)
+        with self._res_lock:
+            self._unsent.append((str(getattr(tx, "token", "") or ""),
+                                 f"tx {tx.id} steps {list(idx)} never went out: {why}", acts))
+
+    def _flush_unsent(self) -> None:
+        """Decider thread: a transaction the Runner ended with no step sent goes to :meth:`_not_enacted`; one that
+        sent only part, its steps that never went out to the player's ``not_run`` (the core undoes the memory
+        only those steps carried)."""
+        with self._res_lock:
+            todo, self._unsent = self._unsent, []
+        for token, why, acts in todo:
+            if acts is None:
+                self._not_enacted(token, why)
+            else:
+                self._not_run(token, acts, why)
+
+    def _not_run(self, token: str | None, actions: Sequence[Any], why: str) -> None:
+        if not token:
+            return
+        p = getattr(self, "player", None)
+        fn = getattr(p, "not_run", None)
+        if fn is None:
+            fn = getattr(getattr(p, "player", None), "not_run", None)
+        if not callable(fn):
+            return
+        try:
+            keys = fn(str(token), list(actions))
+        except Exception as e:  # noqa: BLE001 - the match goes on
+            self._tx_note(f"not_run: {type(e).__name__}: {e}")
+            return
+        self.not_enacted.append({"token": str(token), "why": str(why), "undone": list(keys or ()), "partial": True})
+        self._tx_note(f"not_run {token}: {why} (core memory undone: {list(keys or ())})")
 
     def _act(self, actions: Sequence[Any], req: DecisionRequest, info: Mapping[str, Any]) -> None:
         """[W8] A decision's actions: collects and the hand aim (``transaction.UNPACED_KINDS``) through
@@ -1113,10 +1167,11 @@ class LiveLoop:
         if not isinstance(tx, Transaction) and not paced:
             return
         tick = int(req.obs.tick)
+        token = getattr(tx, "token", None)  # the decision's stamp (TablesPlayer: Decision.token)
         why = self._stop_reason(req.obs)
         if why is not None:
             self._issue([a for a, _t in paced] or [s.action for s in tx.steps], req, False)  # counts the stop
-            self._not_enacted()
+            self._not_enacted(token, f"stopped: {why}")
             return
         tps = TICKS_PER_SECOND * float(getattr(self, "speed", 1.0) or 1.0)
         if not isinstance(tx, Transaction):
@@ -1140,7 +1195,7 @@ class LiveLoop:
                 kgaps.append(g)
                 ktags.append(tag)
             if not keep:
-                self._not_enacted()
+                self._not_enacted(token, "every action refused by the guard or held back")
                 return
             tx = transaction_of(keep, tick, req.seq, gaps=kgaps, ticks_per_s=tps)
         else:
@@ -1148,16 +1203,21 @@ class LiveLoop:
         with self._tx_lock:
             run = self.tx_runner.active()
             cancel = info.get("tx_cancel")
+            urgent_next = False
             if run is not None and cancel:
                 self.tx_runner.cancel(run.id, str(cancel))
                 run = self.tx_runner.active()
-            if self.tx_runner.busy():
+                # its steps in flight still finish: this urgent transaction runs right after them (Runner's one
+                # pending urgent slot; a newer urgent decision replaces it, the replaced one is reported unsent)
+                urgent_next = self.tx_runner.busy() and callable(getattr(self.tx_runner, "start_urgent", None))
+            if self.tx_runner.busy() and not urgent_next:
                 req.tx_held = tx.id
                 self.tx_held += 1
                 if run is not None and getattr(self, "_tx_held_note", None) != run.id:
                     self._tx_held_note = run.id
                     self._tx_note(f"t{tick} d{req.seq} tx: held {tx.id} behind running {run.id}")
-                self._not_enacted()  # the decision never ran: the player's core forgets it
+                # the decision never ran: the player's core forgets it
+                self._not_enacted(tx.token, f"held {tx.id} behind running {getattr(run, 'id', '?')}")
                 return
             tag_fn = getattr(self.enactor, "tag", None)
             t_src = getattr(req, "t_frame_source", None)
@@ -1168,7 +1228,12 @@ class LiveLoop:
                     tag_fn(st.action, mark)
                 if mark is not None and mark["urgency"] == "urgent":
                     req.urgent_n = int(getattr(req, "urgent_n", 0) or 0) + 1
-            self.tx_runner.start(tx, req.obs, decision=req.seq)  # the actuation rows join this latency row
+            if urgent_next:
+                self.tx_runner.start_urgent(tx, req.obs, decision=req.seq)
+                self._tx_note(f"t{tick} d{req.seq} tx: urgent {tx.id} ({cancel}) next after the in-flight steps of "
+                              f"{getattr(run, 'id', '?')}")
+            else:
+                self.tx_runner.start(tx, req.obs, decision=req.seq)  # the actuation rows join this latency row
             self.tx_started += 1
         req.tx = tx.id
         req.issued.append(self.clock())
@@ -1241,6 +1306,7 @@ class LiveLoop:
         acts: Sequence[Any] = ()
         aims: list[Any] = []
         try:
+            self._flush_unsent()  # transactions that ended with no step sent: the player forgets their decisions
             acts, info = self.player.decide(req)
             if not acts and not req.issued and self._actuator_idle():  # aims never queue ahead of a real action
                 aims = self._aims(req.obs)
@@ -1255,6 +1321,7 @@ class LiveLoop:
         t1 = c()
         if acts or (isinstance(info, dict) and info.get("transaction") is not None):
             self._act(acts, req, info if isinstance(info, dict) else {})
+            self._flush_unsent()  # a running transaction this decision cancelled before any of its steps went out
         ms = 1000.0
         row: dict[str, Any] = {
             "seq": req.seq, "decision_id": info.get("decision_id", f"t{int(req.obs.tick)}"),
@@ -1504,6 +1571,10 @@ class LiveLoop:
                "sends_seen": self.sends_seen, "loop_frame_ms": dist(self.frame_ms),
                "transactions": None if self.tx_runner is None else {
                    "started": self.tx_started, "held": self.tx_held,
+                   "unsent": len(getattr(self.tx_runner, "unsent", ()) or ()),
+                   "partly_sent": len(getattr(self.tx_runner, "partial", ()) or ()),
+                   "urgent_after_wait": len(getattr(self.tx_runner, "urgent_started", ()) or ()),
+                   "not_enacted": len(self.not_enacted),
                    "steps": {k: sum(1 for r in self.tx_steps if r.status == k) for k in ("ok", "failed", "cancelled")},
                    "submit_to_input_ms": dist([1000.0 * (r.t_input - r.t_submit) for r in self.tx_steps
                                                if r.t_input is not None])},

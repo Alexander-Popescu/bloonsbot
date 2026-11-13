@@ -361,10 +361,12 @@ class RootPlayer:
             if name == "UseAbility" and ((int(a.tower_id), int(a.slot if a.slot is not None else -1)) in self._ab_block
                                          or not self._ability_usable(a)):
                 rest.pop(0)  # used / refused and not yet seen cooling down, or not IDLE: the match would refuse it
+                self._dropped([a], "ability not usable")
                 continue
             if name in _ID_ROWS and int(getattr(a, "tower_id", -1)) in selling:
                 self._note(f"t{tick} tx: dropped {name} of tower {a.tower_id}: its sale is in flight")
                 rest.pop(0)
+                self._dropped([a], "its tower's sale is in flight")
                 continue
             if name in _ID_ROWS and known is not None and int(getattr(a, "tower_id", -1)) not in known:
                 # a tower id not on our board: a placement still in flight (the row waits for the board, at most
@@ -374,6 +376,7 @@ class RootPlayer:
                     break
                 self._note(f"t{tick} tx: dropped {name} of tower {getattr(a, 'tower_id', '?')}: not on the board")
                 rest.pop(0)
+                self._dropped([a], "its tower is not on the board")
                 continue
             send = name == "SendBloons"
             # priced after the places / upgrades in flight and the ones issued above (a second tier of one tower:
@@ -384,6 +387,7 @@ class RootPlayer:
                     self._note(f"t{tick} tx: dropped {len(rest)} rows of "
                                f"{getattr(getattr(self._running, 'candidate', None), 'id', '?')} "
                                f"({type(a).__name__} unaffordable or the send queue full for {tick - t} ticks)")
+                    self._dropped([x for _t, x in rest], f"stalled {tick - t} ticks")
                     rest = []
                 break
             rest.pop(0)
@@ -401,6 +405,10 @@ class RootPlayer:
             self._running = None
         self._inflight += issued
         return out
+
+    def _dropped(self, actions: Sequence[Any], why: str) -> None:
+        """Queued rows :meth:`_due` dropped without issuing them (they never run). The root player keeps no memory
+        of its actions, so nothing to undo here; ``decision_core.player.TablesPlayer`` tells its core."""
 
     def _ability_usable(self, a: Any) -> bool:
         from bloonsim.search.moves import ability_usable

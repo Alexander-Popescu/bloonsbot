@@ -16,7 +16,9 @@ step's offset + the p95 of its gap kind + 60) and a verify predicate on the memo
 * never re-issues a step and never reorders: after a failed step that is not a send the rest of the transaction is
   cancelled (its later steps were planned on that step's effect); a failed send does not stop the other sends;
 * :meth:`Runner.cancel` (``tx: cancel <id> <reason>`` in :attr:`Runner.notes`): the steps in flight finish, the
-  unsubmitted ones never go out (``cancelled``).
+  unsubmitted ones never go out (``cancelled``);
+* a transaction that ends with no step sent (cancelled, failed before submit) is reported with its token
+  (``Runner.on_unsent``, ``tx: unsent ...``): the live loop makes the player forget that decision.
 
 The live loop (``live/loop.py`` ``LiveLoop._decide``) hands every decision's paced actions to its Runner; it starts a
 decision's transaction only while the Runner is idle (a running transaction is never re-issued or superseded by the
@@ -281,25 +283,45 @@ class _Live:
     t0: float | None = None  # the clock when it became active (the steps' offsets count from it)
     #: the loop decision (latency row ``seq``) that started it: the actuation rows' ``decision`` join key
     decision: int | None = None
+    #: the tick its step deadlines count from (an urgent transaction that waited: when it became active)
+    base_tick: int | None = None
+    sent: int = 0  # steps the enactor accepted (a submit that raised is not sent)
+    sent_idx: set = field(default_factory=set)  # their indices
+    ended: bool = False  # every step final (reported once)
 
 
 class Runner:
     """One active transaction at a time (module docstring). ``timing``: unused by the runner itself (the steps carry
     their gaps; kept for the SPEC signature); ``window``: the most steps in flight; ``log``: a callable for the
-    ``tx: ...`` lines (also kept in :attr:`notes`)."""
+    ``tx: ...`` lines (also kept in :attr:`notes`); ``on_unsent``: ``fn(tx, why)`` called once for every
+    transaction that ends (every step final) with no step sent (cancelled, failed before submit, a submit that
+    raised), whenever that happens (``tx: unsent <id> token <token>: <why>``; also kept in :attr:`unsent`): the
+    decision behind it never ran (``live.loop`` hands its token to the player's ``not_enacted``)."""
 
     def __init__(self, enactor: Any, clock: Callable[[], float], *, timing: Mapping[str, Any] | None = None,
-                 ticks_per_s: float = 60.0, window: int = 2, log: Callable[[str], None] | None = None) -> None:
+                 ticks_per_s: float = 60.0, window: int = 2, log: Callable[[str], None] | None = None,
+                 on_unsent: Callable[[Transaction, str], None] | None = None,
+                 on_partial: Callable[[Transaction, str, tuple[int, ...]], None] | None = None) -> None:
         self.enactor = enactor
         self.clock = clock
         self.timing = timing
         self.ticks_per_s = float(ticks_per_s)
         self.window = max(1, int(window))
         self.log = log
+        self.on_unsent = on_unsent
+        self.on_partial = on_partial
+        #: (tx id, token, why) of every transaction that ended with no step sent
+        self.unsent: list[tuple[str, str, str]] = []
+        #: (tx id, token, why, step indices never sent) of every transaction that ended with only part sent
+        self.partial: list[tuple[str, str, str, tuple[int, ...]]] = []
         self.notes: list[str] = []
         self._gap = takes_gap(enactor)
         self._active: _Live | None = None
+        #: one urgent transaction waiting only for the active one's steps in flight (:meth:`start_urgent`)
+        self._urgent: _Live | None = None
         self._queue: collections.deque[_Live] = collections.deque()
+        #: (tx id, decision tick, tick it became active) of every urgent transaction started after a wait
+        self.urgent_started: list[tuple[str, int, int | None]] = []
         self._by_ticket: dict[int, tuple[_Live, int]] = {}
         self._out: list[StepResult] = []
         self._history: dict[str, list[StepResult]] = {}
@@ -313,7 +335,35 @@ class Runner:
         return self._active.tx if self._active is not None else None
 
     def busy(self) -> bool:
-        return self._active is not None or bool(self._queue)
+        return self._active is not None or self._urgent is not None or bool(self._queue)
+
+    def pending_urgent(self) -> Transaction | None:
+        return self._urgent.tx if self._urgent is not None else None
+
+    def start_urgent(self, tx: Transaction, obs: Any, *, decision: int | None = None) -> str | None:
+        """An urgent transaction (a P1 / P3 flip that cancelled the active one, whose steps in flight still
+        finish): it becomes active the moment the active one ends, before anything queued; started at once when
+        nothing is active. One pending at most: a newer one replaces it and the replaced one is cancelled (its
+        steps never went out: reported unsent with its token). Returns the replaced transaction's id."""
+        if self._active is None and self._urgent is None:
+            self.start(tx, obs, decision=decision)
+            return None
+        if obs is not None:
+            self._see(obs)
+        self._seq += 1
+        live = _Live(tx=tx, seq=self._seq, decision=None if decision is None else int(decision))
+        self._history.setdefault(tx.id, [])
+        old, self._urgent = self._urgent, live
+        replaced = None
+        if old is not None:
+            replaced = old.tx.id
+            old.cancelled = f"replaced by urgent {tx.id}"
+            self._note(f"tx: cancel {old.tx.id} {old.cancelled}")
+            self._cancel_rest(old, f"cancelled: {old.cancelled}")
+        act = self._active.tx.id if self._active is not None else "-"
+        self._note(f"tx: urgent {tx.id} pending behind the steps in flight of {act}")
+        self._pump()
+        return replaced
 
     def history(self) -> dict[str, list[StepResult]]:
         return {k: list(v) for k, v in self._history.items()}
@@ -334,6 +384,8 @@ class Runner:
     def cancel(self, tx_id: str, reason: str) -> bool:
         """Cancel transaction ``tx_id`` (active or queued): the steps in flight finish, the rest never go out."""
         live = self._active if self._active is not None and self._active.tx.id == tx_id else None
+        if live is None and self._urgent is not None and self._urgent.tx.id == tx_id:
+            live, self._urgent = self._urgent, None
         if live is None:
             live = next((x for x in self._queue if x.tx.id == tx_id), None)
         if live is None or live.cancelled is not None:
@@ -404,6 +456,35 @@ class Runner:
             live.cancelled = f"step {i} failed ({reason})"
             self._note(f"tx: cancel {live.tx.id} step {i} {live.tx.steps[i].kind} failed: {reason}")
             self._cancel_rest(live, f"cancelled: {live.cancelled}")
+        if len(live.results) == len(live.tx.steps):
+            self._ended(live, reason)
+
+    def _ended(self, live: _Live, reason: str) -> None:
+        """Every step of ``live`` is final: a transaction that sent no step is reported (``on_unsent``), once."""
+        if live.ended:
+            return
+        live.ended = True
+        why = live.cancelled or reason
+        tx = live.tx
+        if live.sent > 0:
+            idx = tuple(i for i in range(len(tx.steps)) if i not in live.sent_idx)
+            if idx:  # the remainder that never went out (cancelled, failed before submit)
+                self.partial.append((tx.id, tx.token, why, idx))
+                self._note(f"tx: partly sent {tx.id} token {tx.token or '-'}: steps {list(idx)} never went out: "
+                           f"{why}")
+                if self.on_partial is not None:
+                    try:
+                        self.on_partial(tx, why, idx)
+                    except Exception as e:  # noqa: BLE001 - a hook never stops the runner
+                        self._note(f"tx: on_partial {tx.id}: {type(e).__name__}: {e}")
+            return
+        self.unsent.append((tx.id, tx.token, why))
+        self._note(f"tx: unsent {tx.id} token {tx.token or '-'}: {why}")
+        if self.on_unsent is not None:
+            try:
+                self.on_unsent(tx, why)
+            except Exception as e:  # noqa: BLE001 - a hook never stops the runner
+                self._note(f"tx: on_unsent {tx.id}: {type(e).__name__}: {e}")
 
     def _cancel_rest(self, live: _Live, reason: str) -> None:
         for j in range(live.next, len(live.tx.steps)):
@@ -440,12 +521,13 @@ class Runner:
         live, tk = self._active, self._now_tick()
         if live is None or tk is None:
             return
+        base = live.tx.decision_tick if live.base_tick is None else live.base_tick
         for i, st in enumerate(live.tx.steps):
             if i in live.results:
                 continue
-            if tk > live.tx.decision_tick + st.deadline_ticks:
+            if tk > base + st.deadline_ticks:
                 where = "in flight" if i in live.inflight else "before submit"
-                self._final(live, i, "failed", f"deadline: tick {tk} > {live.tx.decision_tick} + "
+                self._final(live, i, "failed", f"deadline: tick {tk} > {base} + "
                                                f"{st.deadline_ticks} ({where})")
 
     def _advance(self) -> None:
@@ -454,6 +536,14 @@ class Runner:
             ok = sum(1 for r in live.results.values() if r.status == "ok")
             self._note(f"tx: done {live.tx.id} {ok}/{len(live.tx.steps)} ok")
             self._active = None
+        if self._active is None and self._urgent is not None:
+            nxt, self._urgent = self._urgent, None
+            self._active = nxt
+            nxt.t0 = self.clock()
+            nxt.base_tick = max(int(nxt.tx.decision_tick), int(self._tick if self._tick is not None else 0))
+            self.urgent_started.append((nxt.tx.id, int(nxt.tx.decision_tick), self._tick))
+            lag = None if self._tick is None else int(self._tick) - int(nxt.tx.decision_tick)
+            self._note(f"tx: urgent {nxt.tx.id} active at t{self._tick} ({lag} ticks after its decision)")
         if self._active is None:
             while self._queue:
                 nxt = self._queue.popleft()
@@ -501,6 +591,8 @@ class Runner:
                 self._final(live, i, "failed", f"submit raised {type(e).__name__}: {e}")
                 continue
             self.submitted += 1
+            live.sent += 1
+            live.sent_idx.add(i)
             live.inflight[i] = [ticket, self._obs, t0, None]
             self._by_ticket[id(ticket)] = (live, i)
             # an enactor that finished the ticket inside submit (FakeEnactor threaded=False) reports it on its next
