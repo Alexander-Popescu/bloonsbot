@@ -402,6 +402,8 @@ class _V2Memory:
     targeted: dict = field(default_factory=dict)   # tower id -> the round of its last targeting change
     seen: set = field(default_factory=set)         # tower ids seen on our board
     spiked: bool = False                           # the opening spikes chosen (offline: no state to read)
+    spike_at: int | None = None                    # the opening spikes wait for this tick (random in round 1)
+    spike_frac: float | None = None                # the opening spikes' route fraction (random near the exit)
     opening_done: bool = False
     last_tick: int | None = None
     last_action_tick: int | None = None            # the tick of our last chosen action (rows must be newer)
@@ -657,10 +659,12 @@ class RuleCoreV2:
 
         # ---- R0: the opening ----
         if not mem.opening_done and rnd <= self.opening_rounds + 1:
-            nxt = self._opening_next(answers, state, me, ctx, rnd)
+            nxt = self._opening_next(answers, state, me, ctx, rnd, now)
             if nxt is None:
                 mem.opening_done = True
                 flags.append("r0_opening_done")
+            elif nxt == "wait":
+                pass  # only the spikes are left and their tick has not come: the other rules act
             else:
                 act, cost, label, kind = nxt
                 if self._churn(label, now):
@@ -784,10 +788,18 @@ class RuleCoreV2:
                                         repr(r["key"])))
 
     def _opening_next(self, answers: Sequence[Mapping[str, Any]], state: Any, me: int, ctx: CoreContext,
-                      rnd: int) -> tuple[Any, float, str, str] | None:
-        """The opening's next step as (action, cash cost, label, decision kind); None when the opening is done."""
+                      rnd: int, now: int) -> tuple[Any, float, str, str] | str | None:
+        """The opening's next step as (action, cash cost, label, decision kind); None when the opening is done;
+        "wait" when only the spikes are left and their random round-1 tick has not come."""
+        import random
+
         from bloonsim.opponent.instant import RED_HOT_SPIKES
 
+        m = self.mem
+        if rnd == 1 and m.spike_at is None:
+            m.spike_at = int(now) + random.randint(60, 480)  # 1-8 s into round 1
+            m.spike_frac = random.uniform(0.78, 0.92)       # near the end of the track
+        spike_wait = rnd == 1 and m.spike_at is not None and int(now) < m.spike_at
         gd = ctx.gd
         if state is not None and gd is not None:
             from bloonsim.decision_core.opening import opening_steps
@@ -801,10 +813,14 @@ class RuleCoreV2:
             try:
                 steps = opening_steps(str(sd.map_name), str(sd.map_side), loadout, state=state, me=me, gd=gd,
                                       bad_spots=tuple(getattr(ctx, "bad_spots", ()) or ()), rnd=rnd,
-                                      rounds=self.opening_rounds)
+                                      rounds=self.opening_rounds, spike_fraction=m.spike_frac)
             except Exception as e:  # noqa: BLE001 - no opening on this state (noted): the opening is over
                 ctx.notes.append(f"opening: {type(e).__name__}: {e}")
                 return None
+            if spike_wait and steps and steps[0][2].kind == "power":
+                steps = steps[1:]
+                if not steps:
+                    return "wait"
             if not steps:
                 return None
             act, cost, step = steps[0]
@@ -812,6 +828,8 @@ class RuleCoreV2:
             return act, float(cost), f"open:{step.label}", kind
         # no state (offline): the spikes from the ANSWER table's power row in round 1
         if rnd == 1 and not self.mem.spiked:
+            if spike_wait:
+                return "wait"
             for r in answers:
                 if r.get("power") == RED_HOT_SPIKES and not r.get("refused") and not r.get("sells"):
                     acts, _fl = answer_actions(r)

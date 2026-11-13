@@ -138,13 +138,15 @@ def _power_entry(state: Any, me: int, power: str) -> Any:
     return None
 
 
-def spikes_action(state: Any, me: int, gd: Any) -> Any | None:
-    """Red Hot Spikes at the exit spot (``lab.answers._power_drafts``' track power row), None without a track point."""
+def spikes_action(state: Any, me: int, gd: Any, fraction: float | None = None) -> Any | None:
+    """Red Hot Spikes at ``fraction`` of our sent route (default ``RHS_FRACTION``, the exit spot), None without a
+    track point."""
     from bloonsim.match.actions import ActivatePower
     from bloonsim.opponent.instant import RED_HOT_SPIKES, RHS_FRACTION, track_point
 
     sd = state.sides[int(me)]
-    pt = track_point(gd, sd.map_name, sd.map_side, RED_HOT_SPIKES, RHS_FRACTION)
+    pt = track_point(gd, sd.map_name, sd.map_side, RED_HOT_SPIKES,
+                     RHS_FRACTION if fraction is None else float(fraction))
     return None if pt is None else ActivatePower(RED_HOT_SPIKES, x=float(pt[0]), y=float(pt[1]))
 
 
@@ -167,7 +169,7 @@ def step_done(step: OpeningStep, state: Any, me: int, *, rnd: int, spiked: bool 
 
 
 def bind_step(step: OpeningStep, state: Any, me: int, gd: Any, loadout: Sequence[str],
-              bad_spots: Sequence[Any] = ()) -> tuple[Any, float] | None:
+              bad_spots: Sequence[Any] = (), spike_fraction: float | None = None) -> tuple[Any, float] | None:
     """The (Action, cash cost) of a step not done on ``state``; None when it cannot be bound (no spot, an illegal
     tier, no track point)."""
     from bloonsim.lab.answers import _spot_env, price_actions
@@ -175,7 +177,7 @@ def bind_step(step: OpeningStep, state: Any, me: int, gd: Any, loadout: Sequence
 
     me = int(me)
     if step.kind == "power":
-        a = spikes_action(state, me, gd)
+        a = spikes_action(state, me, gd, spike_fraction)
         return None if a is None else (a, 0.0)
     if step.kind == "place":
         from bloonsim.economy.sells import ECO_TOWERS
@@ -209,7 +211,8 @@ def bind_step(step: OpeningStep, state: Any, me: int, gd: Any, loadout: Sequence
 
 def opening_steps(map_name: str, side: str, loadout: Sequence[str], *, state: Any, me: int, gd: Any,
                   bad_spots: Sequence[Any] = (), rnd: int | None = None, spiked: bool = False,
-                  rounds: int = OPENING_ROUNDS) -> list[tuple[Any, float, OpeningStep]]:
+                  rounds: int = OPENING_ROUNDS, spike_fraction: float | None = None
+                  ) -> list[tuple[Any, float, OpeningStep]]:
     """The opening steps not yet done on ``state`` as (Action, cash cost, step), in order (module docstring). ``side``
     is our map side (the spots are read from ``state``'s, which it must match). Stops at the first step that cannot
     be bound yet; a step that can never be bound (no spot, an illegal tier) is skipped."""
@@ -222,7 +225,7 @@ def opening_steps(map_name: str, side: str, loadout: Sequence[str], *, state: An
         if done is None or out and s.kind == "upgrade" and any(o[2].kind == "place" and o[2].tower == s.tower
                                                                 and o[2].nth == s.nth for o in out):
             break
-        b = bind_step(s, state, me, gd, loadout, bad_spots)
+        b = bind_step(s, state, me, gd, loadout, bad_spots, spike_fraction)
         if b is None:
             continue
         out.append((b[0], b[1], s))

@@ -260,7 +260,12 @@ class TestRuleCoreV2:
     def test_r0_round_one_no_threats_takes_the_spikes(self):
         snap = _tables(answers=_SAFE + [_answer("power:RedHotSpikes", 0.0, kind="power", power=RHS),
                                         _answer("up:a", 0.0, cost=100)], ours=_ours(rnd=1))
-        d = _d2(_v2(), snap)
+        early = _v2()
+        assert _d2(early, snap).how != "r0"  # the spikes wait for a random tick in round 1
+        assert TICK + 60 <= early.mem.spike_at <= TICK + 480 and 0.78 <= early.mem.spike_frac <= 0.92
+        core = _v2()
+        core.mem.spike_at = TICK  # their tick has come
+        d = _d2(core, snap)
         assert d.kind == "answer" and d.how == "r0" and d.keys["answer"] == "open:spikes@exit"
         assert [type(a).__name__ for _o, a in d.actions] == ["ActivatePower"] and d.actions[0][1].power == RHS
         assert d.reason.startswith("R0")
