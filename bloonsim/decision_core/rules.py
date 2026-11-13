@@ -408,18 +408,45 @@ class _V2Memory:
     opening_done: bool = False
     last_tick: int | None = None
     last_action_tick: int | None = None            # the tick of our last chosen action (rows must be newer)
-    undo: tuple | None = None                      # the memory before the last action (``RuleCoreV2.drop``)
+    #: per decision with actions, oldest first: {"token", "tick", "set": {(field, key): [prior, value]}}, what it
+    #: wrote to this memory (``RuleCoreV2.drop`` undoes one decision's writes by its token); the last UNDO_KEEP kept
+    undo: list = field(default_factory=list)
 
     def clear(self) -> None:
         self.__init__()  # type: ignore[misc]
 
-    def snapshot(self) -> tuple:
-        return (dict(self.acted), self.power_tick, self.attack_round, self.rush_until, dict(self.touched),
-                dict(self.targeted), self.spiked, self.last_action_tick)
+    def get(self, fld: str, key: Any = None) -> Any:
+        v = getattr(self, fld)
+        return v if key is None else v.get(key, _ABSENT)
 
-    def restore(self, s: tuple) -> None:
-        (self.acted, self.power_tick, self.attack_round, self.rush_until, self.touched, self.targeted, self.spiked,
-         self.last_action_tick) = s
+    def put(self, fld: str, key: Any, value: Any) -> None:
+        if key is None:
+            setattr(self, fld, value)
+        elif value is _ABSENT:
+            getattr(self, fld).pop(key, None)
+        else:
+            getattr(self, fld)[key] = value
+
+    def write(self, rec: dict, fld: str, key: Any, value: Any) -> None:
+        """Set ``fld`` (``[key]``) to ``value`` and note the prior value in the decision's undo record ``rec``."""
+        k = (fld, key)
+        if k in rec["set"]:
+            rec["set"][k][1] = value
+        else:
+            rec["set"][k] = [self.get(fld, key), value]
+        self.put(fld, key, value)
+
+
+class _Absent:
+    """A memory dict key that was not there (an undo deletes it)."""
+
+    def __repr__(self) -> str:
+        return "<absent>"
+
+
+_ABSENT = _Absent()
+#: the decisions' undo records kept (a transaction that never ran is reported within seconds)
+UNDO_KEEP = 256
 
 
 @dataclass
@@ -435,7 +462,8 @@ class RuleCoreV2:
       passing answer, else the cheapest passing answer funded by farm sells (farms before banks), else the lowest
       P(death) row of any funding but a defence sale.
     * **R0 opening** (rounds 1-2, round 3 while unfinished; ``decision_core.opening``): Red Hot Spikes at a random
-      route fraction from a random round-1 tick (drawn from ``seed``; due until the end of round 2), then the pro
+      route fraction from a random round-1 tick (drawn from ``seed``; never in the pre-game round 0; due until the
+      end of round 2), then the pro
       line's steps, each as soon as affordable (the core holds while it waits).
     * **R6 attacks** (from round ``min_attack_round``): (a) a kill (every weighted branch's raw kill fraction >=
       ``kill_frac`` and E[his lives lost] >= his lives) funded by cash, or by farm sells when the hold passes and the
@@ -457,8 +485,9 @@ class RuleCoreV2:
     decision label is never chosen twice within ``churn_ticks`` (eco sends exempt), one targeting change per tower a
     round, and rows whose hold is not newer than our last action hold back (checked first) for at most
     ``max_holdback_ticks`` after the action and never while our lives fall (then the core decides on the rows it has,
-    flag ``rows_predate_last_action``); a decision the player did not enact (held behind a running transaction) is
-    undone by :meth:`drop`. The reserve = the larger of ``reserve_by_round`` (the dollars of the last entry whose round
+    flag ``rows_predate_last_action``); a decision that never ran (held behind a running transaction, its
+    transaction ended live with no step sent) is undone by :meth:`drop` with its token, that decision's writes
+    only. The reserve = the larger of ``reserve_by_round`` (the dollars of the last entry whose round
     <= the round) and the cheapest passing cash answer's cost above $0 (powers aside); R2 and the emergency ignore it.
     No row is chosen whose cash cost exceeds our cash plus its own sells' proceeds (plus, in the bank-withdrawal
     branch, the withdrawal); the hold always can be."""
@@ -500,13 +529,32 @@ class RuleCoreV2:
         """A new match: the per-match state cleared."""
         self.mem.clear()
 
-    def drop(self, decision: Any = None) -> None:
-        """The player did not enact the last decision (held behind a running transaction): its memory (anti-churn
-        label, touched towers, power / attack ticks) is undone."""
+    def drop(self, decision: Any = None) -> bool:
+        """A decision that never ran (the player held it behind a running transaction, the live loop held or
+        cancelled its transaction before any step went out): what that decision wrote to the memory (anti-churn
+        label, touched / targeted towers, power / attack / rush ticks, the last-action tick) is undone, and nothing
+        else. ``decision``: its token (``Decision.token``, the stamp on its actions), the Decision, or None for the
+        newest decision. A value a later decision wrote over is kept (that decision's own undo then restores what
+        was there before the dropped one). True when a record was found and undone."""
         m = self.mem
-        if m.undo is not None:
-            m.restore(m.undo)
-            m.undo = None
+        if not m.undo:
+            return False
+        if decision is None:
+            idx = len(m.undo) - 1
+        else:
+            tok = decision if isinstance(decision, str) else getattr(decision, "token", None)
+            idx = next((i for i in range(len(m.undo) - 1, -1, -1) if m.undo[i]["token"] == tok), None)
+            if idx is None:
+                return False
+        rec = m.undo.pop(idx)
+        later = m.undo[idx:]
+        for k, (prior, mine) in rec["set"].items():
+            over = next((r for r in later if k in r["set"]), None)
+            if over is not None:
+                over["set"][k][0] = prior  # the next writer of this field now restores what was before ours
+            elif m.get(*k) == mine:
+                m.put(k[0], k[1], prior)
+        return True
 
     # ---- memory ----
     def _falling(self, now: int, lives: int | None) -> bool:
@@ -640,7 +688,7 @@ class RuleCoreV2:
         # ---- R9: rows that predate our last action do not know it (they would choose it again) ----
         if mem.last_action_tick is not None and int(hold["base_tick"]) <= int(mem.last_action_tick):
             waited = now - int(mem.last_action_tick)
-            if not falling and waited <= int(self.max_holdback_ticks):
+            if not falling and waited < int(self.max_holdback_ticks):  # a decision max_holdback_ticks on is free
                 return self._make(kind="hold", how="r9", key="hold", actions=(), cost=0.0, sells=(),
                                   reason=f"R9: the rows (hold t{int(hold['base_tick'])}) predate our last action "
                                          f"(t{mem.last_action_tick}): held back", **fin)
@@ -792,6 +840,8 @@ class RuleCoreV2:
                     ok, mode = h1 <= floor, "forked +1"
                 else:
                     ok, mode = cash - float(m.net_cash) >= reserve - 1e-6, "reserve"
+                    if not ok:
+                        flags.append(f"r4_reserve:{m.key}")  # it would leave less than the reserve
                 if ok:
                     scored.append(((-round(v, 2), int(m.prior), str(m.key)), m, v, mode))
             p2["farm_passing"] = len(scored)
@@ -846,7 +896,9 @@ class RuleCoreV2:
         if rnd == 1 and m.spike_at is None:
             m.spike_at = int(now) + m.rng.randint(60, 480)  # 1-8 s into round 1
             m.spike_frac = m.rng.uniform(0.78, 0.92)       # near the end of the track
-        spike_wait = rnd <= 2 and m.spike_at is not None and int(now) < m.spike_at
+        # before round 1 (the pre-game, round 0) the spikes wait for round 1's draw: a decision at round 0 took them
+        # at once at the default spot (probe_core spikes, 2026-11-12)
+        spike_wait = rnd < 1 or (rnd <= 2 and m.spike_at is not None and int(now) < m.spike_at)
         gd = ctx.gd
         if state is not None and gd is not None:
             from bloonsim.decision_core.opening import opening_steps
@@ -982,9 +1034,9 @@ class RuleCoreV2:
                        cost=_num(r.get("cost"), 0.0), sells=tuple(int(t) for t in r.get("sells") or ()),
                        reason=reason, **fin)
         if not kills:
-            self.mem.attack_round = rnd
+            self._remember(d, "attack_round", rnd)
         last = max((int(o) for o, _a in acts), default=0)
-        self.mem.rush_until = int(now) + last + int(self.rush_field_ticks)
+        self._remember(d, "rush_until", int(now) + last + int(self.rush_field_ticks))
         return d
 
     def _answer(self, row: Mapping[str, Any], *, how: str, reason: str, **fin: Any) -> Decision:
@@ -1002,24 +1054,36 @@ class RuleCoreV2:
               p2: Mapping[str, Any] | None = None) -> Decision:
         keys = {} if kind == "hold" else {kind: key}
         acts = tuple(actions)
+        d = RuleCoreV1._finish(self, ctx, kind=kind, how=how, keys=keys, actions=acts, cost=float(cost),  # type: ignore[arg-type]
+                               sells=sells, reason=reason, p1=p1, p3=p3 or {}, flags=flags, p2=p2, **base)
         if acts:
             m = self.mem
-            m.undo = m.snapshot()
-            m.last_action_tick = int(now)
-            m.acted[str(key)] = int(now)
+            rec: dict[str, Any] = {"token": d.token, "tick": int(now), "set": {}}
+            m.undo.append(rec)
+            del m.undo[:-UNDO_KEEP]
+            m.write(rec, "last_action_tick", None, int(now))
+            m.write(rec, "acted", str(key), int(now))
             for _o, a in acts:
                 n = type(a).__name__
                 tid = getattr(a, "tower_id", None)
                 if n == "UpgradeTower" and tid is not None:
-                    m.touched[int(tid)] = int(rnd)
+                    m.write(rec, "touched", int(tid), int(rnd))
                 elif n == "SetTargeting" or (n == "TowerCommand" and str(getattr(a, "command", "")) == "flight_path"):
-                    m.targeted[int(tid)] = int(rnd)
+                    m.write(rec, "targeted", int(tid), int(rnd))
                 elif n == "ActivatePower":
-                    m.power_tick = int(now)
+                    m.write(rec, "power_tick", None, int(now))
                     if "RedHotSpikes" in str(a.power) and state is None:
-                        m.spiked = True
-        return RuleCoreV1._finish(self, ctx, kind=kind, how=how, keys=keys, actions=acts, cost=float(cost),  # type: ignore[arg-type]
-                                  sells=sells, reason=reason, p1=p1, p3=p3 or {}, flags=flags, p2=p2, **base)
+                        m.write(rec, "spiked", None, True)
+        return d
+
+    def _remember(self, d: Decision, fld: str, value: Any) -> None:
+        """``fld`` = ``value`` in the memory, noted in decision ``d``'s undo record (so :meth:`drop` undoes it)."""
+        m = self.mem
+        rec = next((r for r in reversed(m.undo) if r["token"] == d.token), None)
+        if rec is None:
+            m.put(fld, None, value)
+        else:
+            m.write(rec, fld, None, value)
 
 
 #: the live bot's core (the table player's default; ``tools/replay_session.py --core tables`` studies it)

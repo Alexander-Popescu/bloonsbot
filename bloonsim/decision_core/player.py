@@ -31,8 +31,9 @@ choose it again (an upgrade bought twice); after every action both labs are re-b
 (``LabRunner.invalidate``). That hold-back never applies while our lives fall and lasts at most
 ``max_holdback_ticks`` (120) after the action; then the core decides on the rows it has (flag
 ``rows_predate_last_action``; the core's 600-tick label ban keeps it from choosing the same row). Live, a decision
-whose transaction the loop held behind a running one or dropped before any step went out is forgotten
-(:meth:`TablesPlayer.not_enacted`, called by the loop). A chosen row's actions are stamped with the decision's
+whose transaction the loop held behind a running one, dropped before any step, or that ended in the loop's Runner
+with no step sent (cancelled, failed before submit) is forgotten by its token (:meth:`TablesPlayer.not_enacted`,
+called by the loop): that decision's memory only. A chosen row's actions are stamped with the decision's
 token (``search.root.stamp``: the live enactor guard) and become ``Decision.transaction`` (live: :attr:`transaction`,
 the loop's Runner; a P1 answer sets ``tx_cancel`` ``p1_flip``, a kill ``p3_flip``) or, in the harness, the queue ``_due`` issues. A running queue is
 pre-empted by a P1 answer (``how`` ``p1`` / ``lethal``) or a kill (``p3``); any other choice waits behind it.
@@ -116,8 +117,12 @@ class TablesPlayer(RootPlayer):
         self.hold_ages: list[int] = []
         self._lives_seen: list[tuple[int, int]] = []
         self.last_record: dict[str, Any] | None = None
+        #: the enacted decisions the tables do not know yet: token -> its tick (``not_enacted`` removes one)
+        self._acted: dict[str, int] = {}
         #: the tick of our last enacted decision: the next decision waits for a hold row newer than it
         self._acted_tick: int | None = None
+        #: the decisions forgotten because they never ran: (token, undone in the core, acted tick cleared)
+        self.forgotten: list[tuple[str, bool, bool]] = []
 
     # ---- lifecycle ----
     def reset(self, info: Any) -> None:
@@ -247,8 +252,12 @@ class TablesPlayer(RootPlayer):
         try:
             if hold is None:
                 held = "no hold row"
-            elif predate and not falling and tick - int(self._acted_tick or 0) <= self.max_holdback_ticks:
+            elif predate and not falling and tick - int(self._acted_tick or 0) < self.max_holdback_ticks:
+                # strictly less: with the 60-tick cadence "<=" held the decision at +120 too and the first decision
+                # after an action came at +180 (probe_core game, 2026-11-12); and the next decision is due when the
+                # hold-back ends, not a whole period later (+152 seen)
                 held = f"tables predate our last action (t{self._acted_tick}; hold row t{int(hold['base_tick'])})"
+                self._next = min(int(self._next), int(self._acted_tick or 0) + self.max_holdback_ticks)
             elif age is not None and age > self.max_staleness_ticks and not falling:
                 held = f"hold row {age} ticks old (> {self.max_staleness_ticks})"
             else:
@@ -278,11 +287,13 @@ class TablesPlayer(RootPlayer):
         self._log(d, snap, st, me, tick, ctx, timings, held=held, age=age, falling=falling, record_fn=record,
                   line_fn=line)
         if hold is not None and after is not None and int(hold["base_tick"]) > after:
-            self._acted_tick = None  # the tables know the last action now
+            self._acted.clear()  # the tables know the last action (and every earlier one) now
+            self._acted_tick = None
         if d is None or d.kind == "hold" or not d.actions:
             return []
         out = self._enact(d, obs, snap, tick, busy=busy)
         if self.transaction is not None:  # enacted (queued or handed to the loop): the next rows must know it
+            self._acted[str(d.token)] = tick
             self._acted_tick = tick
             runner.invalidate()
         return out
@@ -299,15 +310,24 @@ class TablesPlayer(RootPlayer):
             lag = int(ENACT_TICKS)
         return int(self._acted_tick) + lag
 
-    def not_enacted(self) -> None:
-        """Live (``live.loop.LiveLoop._act``): the last decision's transaction was held behind a running one or
-        dropped before any step went out, so it never ran: the core forgets it (``core.drop``: anti-churn label,
-        touched towers, power / attack ticks, its last-action tick) and the next decision does not wait for rows
-        that know it."""
+    def not_enacted(self, token: str | None) -> bool:
+        """Live (``live.loop.LiveLoop``): the decision whose token is ``token`` (``Decision.token``, the stamp on its
+        actions and its transaction's ``token``) never ran: its transaction was held behind a running one, dropped
+        before any step, or ended in the loop's Runner with no step sent (cancelled, failed before submit). The core
+        forgets that decision only (``core.drop(token)``: its anti-churn label, touched / targeted towers, power /
+        attack ticks, its last-action tick), and the next decision does not wait for rows that know it (the other
+        enacted decisions still wait). None or an unknown token: nothing. True when the core undid a record."""
+        if not token:
+            return False
+        tok = str(token)
         drop = getattr(self.core, "drop", None)
-        if callable(drop):
-            drop(self.last_decision)
-        self._acted_tick = None
+        undone = bool(drop(tok)) if callable(drop) else False
+        cleared = self._acted.pop(tok, None) is not None
+        if cleared:
+            self._acted_tick = max(self._acted.values(), default=None)
+        self.forgotten.append((tok, undone, cleared))
+        del self.forgotten[:-1000]
+        return undone
 
     def _enact(self, d: Any, obs: Any, snap: Any, tick: int, *, busy: bool) -> list[Any]:
         from bloonsim.search.root import stamp
@@ -330,12 +350,16 @@ class TablesPlayer(RootPlayer):
             if urgent or kill:
                 self.tx_cancel = "p1_flip" if urgent else "p3_flip"
                 self._note(f"t{tick} tx: cancel {prev} {self.tx_cancel} for {d.id}")
+                run = self._running
+                if run is not None and len(self._queue) >= len(getattr(run, "actions", ()) or ()):
+                    # the cancelled decision issued none of its rows: it never ran, the core forgets it
+                    self.not_enacted(getattr(run, "token", None))
                 self._queue = []
             else:
                 self._note(f"t{tick} tx: held {d.id} behind running {prev}")
                 drop = getattr(self.core, "drop", None)
                 if callable(drop):
-                    drop(d)  # not enacted: the core's memory of it (anti-churn, last action) is undone
+                    drop(d.token)  # not enacted: the core's memory of this decision (anti-churn, last action) undone
                 return []
         self.transaction = d.transaction(obs)
         self._running = d

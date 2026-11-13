@@ -16,7 +16,9 @@ step's offset + the p95 of its gap kind + 60) and a verify predicate on the memo
 * never re-issues a step and never reorders: after a failed step that is not a send the rest of the transaction is
   cancelled (its later steps were planned on that step's effect); a failed send does not stop the other sends;
 * :meth:`Runner.cancel` (``tx: cancel <id> <reason>`` in :attr:`Runner.notes`): the steps in flight finish, the
-  unsubmitted ones never go out (``cancelled``).
+  unsubmitted ones never go out (``cancelled``);
+* a transaction that ends with no step sent (cancelled, failed before submit) is reported with its token
+  (``Runner.on_unsent``, ``tx: unsent ...``): the live loop makes the player forget that decision.
 
 The live loop (``live/loop.py`` ``LiveLoop._decide``) hands every decision's paced actions to its Runner; it starts a
 decision's transaction only while the Runner is idle (a running transaction is never re-issued or superseded by the
@@ -281,21 +283,30 @@ class _Live:
     t0: float | None = None  # the clock when it became active (the steps' offsets count from it)
     #: the loop decision (latency row ``seq``) that started it: the actuation rows' ``decision`` join key
     decision: int | None = None
+    sent: int = 0  # steps the enactor accepted (a submit that raised is not sent)
+    ended: bool = False  # every step final (reported once)
 
 
 class Runner:
     """One active transaction at a time (module docstring). ``timing``: unused by the runner itself (the steps carry
     their gaps; kept for the SPEC signature); ``window``: the most steps in flight; ``log``: a callable for the
-    ``tx: ...`` lines (also kept in :attr:`notes`)."""
+    ``tx: ...`` lines (also kept in :attr:`notes`); ``on_unsent``: ``fn(tx, why)`` called once for every
+    transaction that ends (every step final) with no step sent (cancelled, failed before submit, a submit that
+    raised), whenever that happens (``tx: unsent <id> token <token>: <why>``; also kept in :attr:`unsent`): the
+    decision behind it never ran (``live.loop`` hands its token to the player's ``not_enacted``)."""
 
     def __init__(self, enactor: Any, clock: Callable[[], float], *, timing: Mapping[str, Any] | None = None,
-                 ticks_per_s: float = 60.0, window: int = 2, log: Callable[[str], None] | None = None) -> None:
+                 ticks_per_s: float = 60.0, window: int = 2, log: Callable[[str], None] | None = None,
+                 on_unsent: Callable[[Transaction, str], None] | None = None) -> None:
         self.enactor = enactor
         self.clock = clock
         self.timing = timing
         self.ticks_per_s = float(ticks_per_s)
         self.window = max(1, int(window))
         self.log = log
+        self.on_unsent = on_unsent
+        #: (tx id, token, why) of every transaction that ended with no step sent
+        self.unsent: list[tuple[str, str, str]] = []
         self.notes: list[str] = []
         self._gap = takes_gap(enactor)
         self._active: _Live | None = None
@@ -404,6 +415,25 @@ class Runner:
             live.cancelled = f"step {i} failed ({reason})"
             self._note(f"tx: cancel {live.tx.id} step {i} {live.tx.steps[i].kind} failed: {reason}")
             self._cancel_rest(live, f"cancelled: {live.cancelled}")
+        if len(live.results) == len(live.tx.steps):
+            self._ended(live, reason)
+
+    def _ended(self, live: _Live, reason: str) -> None:
+        """Every step of ``live`` is final: a transaction that sent no step is reported (``on_unsent``), once."""
+        if live.ended:
+            return
+        live.ended = True
+        if live.sent > 0:
+            return
+        why = live.cancelled or reason
+        tx = live.tx
+        self.unsent.append((tx.id, tx.token, why))
+        self._note(f"tx: unsent {tx.id} token {tx.token or '-'}: {why}")
+        if self.on_unsent is not None:
+            try:
+                self.on_unsent(tx, why)
+            except Exception as e:  # noqa: BLE001 - a hook never stops the runner
+                self._note(f"tx: on_unsent {tx.id}: {type(e).__name__}: {e}")
 
     def _cancel_rest(self, live: _Live, reason: str) -> None:
         for j in range(live.next, len(live.tx.steps)):
@@ -501,6 +531,7 @@ class Runner:
                 self._final(live, i, "failed", f"submit raised {type(e).__name__}: {e}")
                 continue
             self.submitted += 1
+            live.sent += 1
             live.inflight[i] = [ticket, self._obs, t0, None]
             self._by_ticket[id(ticket)] = (live, i)
             # an enactor that finished the ticket inside submit (FakeEnactor threaded=False) reports it on its next
