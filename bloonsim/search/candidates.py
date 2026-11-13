@@ -859,7 +859,7 @@ def eco_model(ctx: SearchContext, priors: Priors, *, n_payouts: int = 6, env: An
     try:
         from bloonsim.economy.sells import sell_values
 
-        resale0 = sum(v for _t, v in sell_values(ctx.state, gd, me, env.eco))
+        resale0 = sum(v for _t, v in sell_values(ctx.state, gd, me, env.eco, proceeds=False))  # balances: bank0
     except Exception:  # noqa: BLE001
         resale0 = 0.0
     bank0 = sum(float(getattr(t.bank, "balance", 0.0) or 0.0) for t in env.towers.values()

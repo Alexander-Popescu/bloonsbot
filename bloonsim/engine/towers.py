@@ -602,6 +602,22 @@ def sell_value(tower: TowerState, gd: "GameData", round_index: int, *, unknowns:
     return int(math.trunc(f32(f32(float(tower.total_spent)) * f32(float(rules.sell_price_modifier)))))
 
 
+def bank_balance(tower: TowerState) -> float:
+    """The balance the tower's bank holds now (``engine.collectables.BankState.balance``; 0.0 without a bank)."""
+    bank = getattr(tower, "bank", None)
+    return float(bank.balance) if bank is not None else 0.0
+
+
+def sale_proceeds(tower: TowerState, gd: "GameData", round_index: int, *, unknowns: Any = None,
+                  balance: float | None = None) -> float:
+    """What a ``SellTower`` of ``tower`` pays now: :func:`sell_value` + the bank's balance (``match.match._do_sell``
+    credits both; engine_semantics §6.4 "a bank's sale pays its balance", 2026-11-12). ``balance`` overrides the
+    state's balance (e.g. ``economy.ledger.BankLedger`` for our own banks). The one place the bot and the economy
+    code read a sale's cash from."""
+    b = bank_balance(tower) if balance is None else float(balance)
+    return float(sell_value(tower, gd, round_index, unknowns=unknowns)) + b
+
+
 def reseed_all_towers(ms: "MatchState") -> None:
     """``ReSeedTowers`` at round start: ``rng.tower_reseed_states`` over slot 0's towers, then slot 1's (placement
     order; sub-objects from ``children``). Run by the round start (host StartRound / guest HandleHostStartingARound)."""

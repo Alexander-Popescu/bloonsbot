@@ -898,9 +898,10 @@ class KillFinder:
 
     def _defender_spend(self, ms: "MatchState") -> tuple[float, float]:
         """[kill.observed_profile cash] (purchases, sales) of the defender in a fork ending on ``ms``: the cash put
-        into his towers since the fork point (the end towers' spend less the fork base's) and the sell value of the
-        base towers gone at the end (sold in the fork)."""
-        from bloonsim.engine.towers import sell_value
+        into his towers since the fork point (the end towers' spend less the fork base's) and what the base towers
+        gone at the end (sold in the fork) paid at the fork point (``engine.towers.sale_proceeds``: + a bank's
+        balance)."""
+        from bloonsim.engine.towers import sale_proceeds
 
         d = self.side
         base = self._ms.sides[d].towers
@@ -912,7 +913,7 @@ class KillFinder:
             b = base.get(t.id)
             spent += max(0.0, float(t.total_spent) - (float(b.total_spent) if b is not None else 0.0))
         rnd = int(self._ms.sides[d].round.round)
-        sold = sum(float(sell_value(t, self.gd, rnd, unknowns=self._ms.config.unknowns)) for tid, t in base.items()
+        sold = sum(float(sale_proceeds(t, self.gd, rnd, unknowns=self._ms.config.unknowns)) for tid, t in base.items()
                    if t.kind == "tower" and tid not in end)
         return round(spent, 2), round(sold, 2)
 

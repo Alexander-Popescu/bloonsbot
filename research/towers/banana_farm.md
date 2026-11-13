@@ -31,7 +31,7 @@ Sources: `TowerDefinitions/BananaFarm.tower`, `UpgradeDefinitions/BananaFarm.upg
   - Deposits +55 → 100/104/118 per round ($1500/$1560/$1770).
   - Capacity +15000 → 20000. Interest +0.1 → ×1.2 per round.
   - IncomeChange replaced with **+80** per round end.
-- **Selling:** 80 % of total spent (`SellPriceModifier` 0.8). What happens to an unwithdrawn bank balance on sale: **UNKNOWN**.
+- **Selling:** 80 % of total spent (`SellPriceModifier` 0.8). An unwithdrawn bank balance is **paid on the sale** (sell value + balance; measured on the pro replays 2026-11-12, `docs/simulator/engine_semantics.md` §6.4).
 - **Collection helpers:**
   - Monkey Farmer: consumable, `BaseCost` 1. Auto-collects pickups within 100 units, flying at 300 units/s after a 0.5 s delay.
   - Robo Farmer: same, but range 100000 (whole screen) and speed 900.

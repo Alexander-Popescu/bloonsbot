@@ -159,8 +159,8 @@ class FundingTiers:
 
 def funding_from_state(state: "MatchState", me: int, gd: "GameData", *,
                        defence_sells: Sequence[tuple[int, float]] | None = None) -> FundingTiers:
-    """L0 / L1 / L1b of ``me`` on ``state`` (``economy.sells.sell_values``: the engine's sell value of every
-    BananaFarm, then of every MonkeyBank); ``defence_sells``: (tower id, sell value) of defence towers in the order
+    """L0 / L1 / L1b of ``me`` on ``state`` (``economy.sells.sell_values``: what the engine's sale of every
+    BananaFarm, then of every MonkeyBank, pays: the sell value + a bank's balance); ``defence_sells``: (tower id, sell value) of defence towers in the order
     they would be sold (the caller's order, e.g. least coverage loss first; none by default until the ECO / ANSWER
     tables rank them), accumulated on top of L1b."""
     from bloonsim.economy.sells import sell_values

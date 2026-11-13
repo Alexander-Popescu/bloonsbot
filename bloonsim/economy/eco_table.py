@@ -7,8 +7,9 @@ A row is read from an engine ``MatchState`` (the live belief or a headless match
 * the farm book (:class:`FarmRow` per eco tower: tiers, bananas per payout cycle, uncollected bananas, sell value,
   the next tier's price and payback), the banks (:class:`BankRow`: balance as a lower bound, capacity, what a
   withdrawal pays now) and the defence towers (:class:`DefenceRow`, least coverage loss first);
-* the liquid tiers L0 = cash, L1 = L0 + every eco tower's sell value, L1 + the banks' balances, L2 = L1 + the
-  defence sells (cumulative, in the defence order);
+* the liquid tiers L0 = cash, L1 = L0 + what selling every eco tower pays (``engine.towers.sale_proceeds``: its
+  sell value + a bank's balance, which the engine's sale credits; so "L1 + the banks' balances" equals L1), L2 = L1
+  + the defence sells (cumulative, in the defence order);
 * the forward economy under hold ``E_hold`` at the 1st / 2nd / 3rd income payout from now and at the pro p50 game
   length, in closed form (no fork).
 
@@ -87,7 +88,8 @@ class FarmRow:
     """One eco tower (``economy.sells.ECO_TOWERS``). ``rate_per_round``: ``ledger.farm_rate`` of its level
     (MaxShots x mean money x multiplier, bank deposits included, as ``search.value.features_at`` counts it);
     ``payout_per_cycle``: that rate over one income payout period of this round; ``uncollected``: its alive bananas
-    (value x money multiplier); ``sell_value``: ``engine.towers.sell_value``; ``next_tier_*``: the next main-path
+    (value x money multiplier); ``sell_value``: ``engine.towers.sell_value`` (the tower part; a bank's sale pays
+    ``BankRow.withdrawable`` on top, ``engine.towers.sale_proceeds``); ``next_tier_*``: the next main-path
     tier (``ledger.next_tier``, legal combos only; price from ``analysis.eco.step_cost``) and its payback in ticks
     (price / the rate it adds per round x this round's length; None: no next tier or no added rate);
     ``hold_value``: this tower's share of ``EcoRow.e_hold`` per horizon (what selling it gives up)."""
@@ -437,7 +439,7 @@ def eco_row(state: Any, side: int, gd: Any, *, tick: int | None = None,
     from bloonsim.economy import ledger
     from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.engine.collectables import collectables_of
-    from bloonsim.engine.towers import sell_value
+    from bloonsim.engine.towers import sale_proceeds, sell_value
     from bloonsim.search.value import remaining
 
     ms = state
@@ -506,6 +508,7 @@ def eco_row(state: Any, side: int, gd: Any, *, tick: int | None = None,
     banks: list[BankRow] = []
     defence: list[tuple[Any, float]] = []
     base_bank = 0.0
+    proceeds_eco = 0.0  # what selling every eco tower pays now (engine.towers.sale_proceeds: + the banks' balances)
     for t in towers:
         sv = float(sell_value(t, gd, sell_round, unknowns=unknowns))
         if t.type_name not in eco_types:
@@ -520,6 +523,7 @@ def eco_row(state: Any, side: int, gd: Any, *, tick: int | None = None,
             elif getattr(t, "bank", None) is not None:
                 bal0 = float(t.bank.balance)
         bal = _bank_path(tw, bal0, start_ticks, reads) if tw.cap > 0 else [0.0] * len(reads)
+        proceeds_eco += float(sale_proceeds(t, gd, sell_round, unknowns=unknowns, balance=bal0))
         hold: list[float] = []
         for k, rd in enumerate(reads):
             v = (COLLECT_RATE * sum(w.ground(rd) for w in tw.weapons) + sum(w.collected(rd) for w in tw.weapons)
@@ -566,7 +570,9 @@ def eco_row(state: Any, side: int, gd: Any, *, tick: int | None = None,
     drows = [DefenceRow(tower_id=int(t.id), type=str(t.type_name), tiers=(int(t.p1), int(t.p2)), sell_value=sv,
                         coverage_loss=(sv / d_total) if d_total > 0 else 0.0)
              for t, sv in sorted(defence, key=lambda x: (x[1], int(x[0].id)))]
-    sell_eco = sum(f.sell_value for f in farms)
+    # a sale pays the bank's balance too (match.match._do_sell): the eco towers' sellable value is their proceeds, and
+    # L1 (sell every eco tower) already holds the balances, so L1 + banks equals L1
+    sell_eco = proceeds_eco
     order = [f.tower_id for f in sorted((f for f in farms if not f.is_bank),
                                         key=lambda f: (sum(f.tiers), f.sell_value, f.tower_id))]
     order += [f.tower_id for f in sorted((f for f in farms if f.is_bank), key=lambda f: (f.sell_value, f.tower_id))]
@@ -582,7 +588,7 @@ def eco_row(state: Any, side: int, gd: Any, *, tick: int | None = None,
                   horizon_rounds=tuple(rounds), farms=tuple(farms), banks=tuple(banks), defence=tuple(drows),
                   bank_balance=base_bank, sellable_eco=sell_eco, sellable_defence=d_total,
                   eco_sell_order=tuple(order), liquid_l0=cash, liquid_l1=l1,
-                  liquid_l1_banks=l1 + sum(b.withdrawable for b in banks), liquid_l2=tuple(l2), e_hold=tuple(e),
+                  liquid_l1_banks=l1, liquid_l2=tuple(l2), e_hold=tuple(e),
                   e_hold_lo=tuple(x - (cash - lo) for x in e), e_hold_hi=tuple(x + (hi - cash) for x in e))
 
 
@@ -619,8 +625,8 @@ def eco_delta(row: EcoRow, *, spend: float = 0.0, sells: Iterable[int] = (), wit
 
     * spend: ``-spend`` (cash only: a send's income change or a bought tower's own economy is the caller's term);
     * an eco tower sold: its sell value - its ``hold_value`` (its bananas, forward rate, IncomeChange stream, bank
-      balance and resale over the horizon); a bank is withdrawn before the sale (the engine's sale drops the
-      balance, so the transaction withdraws first), adding its ``withdrawable``;
+      balance and resale over the horizon); a bank's sale also pays its balance (``match.match._do_sell``,
+      ``engine.towers.sale_proceeds``), adding its ``withdrawable``;
     * a defence tower sold: its sell value (E has no defence term; the coverage is the ANSWER table's);
     * a bank withdrawn (not sold): its ``withdraw_delta``.
 
