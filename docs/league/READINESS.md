@@ -50,9 +50,9 @@ Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first dep
 
 | # | item | state |
 |---|---|---|
-| C1 | Combine `r1-open` + `bugs-core` + main into `core-next`; engine tests; merge review | doing: `wt/core-next` |
-| C2 | Design of one decision rule and one evaluation for every round, no modes, no table of moves (`docs/league/DECISION_DESIGN_2026-11-13.md`) | doing: Fable design agent |
-| C3 | Build C2's migration steps (first: the opening is no longer a separate mode; fixes the Glue-only opening defect) | open (after C2) |
+| C1 | Combine `r1-open` + `bugs-core` + main into `core-next`; engine tests; merge review | done (no conflicts; conformance 1194 passed, fast 415 passed; smoke passed; seven review items fixed in M1) |
+| C2 | Design of one decision rule and one evaluation for every round (`docs/league/DECISION_DESIGN_2026-11-13.md`), with the owner's ruling on stored moves as its top note | done |
+| C3 | Build C2's migration steps on `core-next`. **M1 done** (b55aa158..eaf4cf0d: the evaluation module `decision_core/value.py`, options and lines in every round, the opening no longer a mode, `lines_decide` switch; offline check: value's forward wealth equals the ladder table's on 62 of 62 stored verdicts; one smoke game). Seen in that game, to be removed by M3 + M4: the old emergency rule spends the cash a save line is holding on a hypothetical rush; lines are valued on natural rounds only; a power use was free. M2-M5 in work; M6 (fit) needs the search and drills; M7 (stored sources as options, spots from the route) after | doing: `wt/core-next` |
 | C4 | Stored moves, spots and behaviours are allowed (owner's final ruling) on two conditions: always optimal, never without recourse. So: every stored source (`loadout/plans/pro/`, `maps_ai/book_pro.json`, opening lines, `opening_lines.json`, `spike_points.json`, later the search's and drills' best lines) enters as candidate options beside the generated ones, forked and valued alike, no preference; spots are also computed from the map so no map is without candidates | open (in C3; design note at the top of the decision design) |
 | C5 | Generator holes found from records: pro's spot not among generated spots in 64 of 132 ZOMG seats; pro's first purchase over the cash horizon in 4 | open (in C3) |
 | C6 | Life price: one definition, one place (ladder flat $20 vs core 20 x 150 / lives) | open (in C2) |
@@ -66,7 +66,7 @@ Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first dep
 |---|---|---|
 | D1 | Ladder: round-capped games, reference run, whole-position verdict judged after the next round, ZOMG filter, openings table, fail files | built; numbers void until A11 |
 | D2 | Scanner: ten checks, ladder logs, `--max-round` | built; seat comparison with the pro still missing (take from the ladder's reference run) : open |
-| D3 | Search v2 (S1 event-driven core, S2 spots; then S3-S9: policies, bound and proof, defence frontier, two-round window and longer play, all seats, loadouts, drill core) | doing: `wt/search2`, code only |
+| D3 | Search v2. **S1 + S2 done and merged** (exhaustive on two round-1 seats in 32-41 s with 24-26 thousand nodes, against 1.6 million non-exhaustive in 8-10 min for the old search). Defects from its check in fixing: "earlier is never worse" violated once through the round-end clock; canonical merge violated once (tower state outside the key); spot classes cluster; price cache; leaf merging. Then S3 (policies, eco streams), S4 (bound, proof, first round-3 timing), S5 (defence frontier); S6-S9 after | doing: `wt/search2` |
 | D4 | Verdict per the owner: better winning position than every recording unless a longer play explains it; "longer play" test (S6) | open (in D3) |
 | D5 | Defence drills and attack drills on the search core (S9, L6, L7) | open |
 | D6 | Fitting of the evaluation from search and drills, held-out fifth by match | open (design in C2) |
