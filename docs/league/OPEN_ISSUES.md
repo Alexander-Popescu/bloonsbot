@@ -65,6 +65,15 @@ and where it is measured).
 | 49 | open, small: a rebuy save target is dropped the moment its offer condition lapses ("no life lost for 300 ticks"); a target and a rival with close returns can swap (margin `eco_min_return` = 0), each with a written reason; plans are optimistic (tier planned by tick 1346, bought at 2101). Left to the tuner as named parameters unless the league rows show the swap. |
 | 50 | open: the smoke game (roadblock, DUDOWXK/0#0) dies in round 3 on every branch that has core-fix2 (round 9 before): see 45. |
 
+### Defence bugs and the first defence challenger (core-fix3 merged to main; def-leak is a challenger, 2026-11-12)
+
+| # | State |
+|---|---|
+| B11-B13 bugs | merged, each shown by `tools/probe_core.py fix3`: a dead fork reads 1.0 (`dead_fork_is_death`), the emergency sells a fresh farm, no power inside the global power lock (the 5 refusals were our own second power 12-72 ticks after the first, Default ruleset, 4 s lock), an R3 answer pre-empts an eco chain, decisions queue alongside a spaced rush (47 closed headless; live Runner unchanged, for the live block), no farm bought in the round of an emergency farm sale (named switch). Never run: the sabotage Power Lock branch; the eco pre-empt through the real live loop. |
+| 45, 50 | cause read: with the spikes at tick 780 the smoke game's core answers a failing hold with glue rows, sells the farm for a Glue Gunner chain, then holds with $935-1,685 while every row reads P(death) 1.000 (the tie goes to the hold) and dies in round 3. Not the spike draw itself: the cheapest-passing rule and the hold tie. Main keeps that rule as the baseline; `def-leak` removes it (its smoke game wins in round 4, 87-0, untrusted). Closes when the league has judged `def-leak`. |
+| 51 | open, for the league and the tuner: on the real round-10 state `def-leak` at `life_price` 20 and 150 lives still takes the $300 glue compound (60 lives saved, P(death) 0.162) over the Heli (91 saved, 0.159); at 40 lives the Heli. `life_price` is the first parameter for the tuner (M2). |
+| 52 | open, small, on `def-leak`: the power branch (R8) still takes the cheapest power under the switch; the `fix3` probe items are valid on main only (synthetic rows lack leak fields); `p_drop` was 0 in the real state, so the dropped-mass term has run with no effect. |
+
 ## Blocking the economy challenger (M3, list A)
 
 | # | issue | found | state |
