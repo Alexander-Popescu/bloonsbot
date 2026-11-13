@@ -206,13 +206,16 @@ def opp_kind_of(fixture: Mapping[str, Any]) -> str:
 def make_opponent(fixture: Mapping[str, Any], gd: Any, slot: int, dataset: str | Path) -> Any:
     """The pro seat of ``fixture`` by its ``opp_kind`` (``DESIGN_OPPONENT.md`` §2): ``pro_recorded`` the open-loop
     ``ProReplayPlayer``; ``pro_reacting`` / ``pro_strongest`` a ``ReactingProPlayer`` seeded with the fixture's seed
-    (``withhold`` from ``fixture["withhold"]``; ``fixture["react_dry"]``: the digest check of ``--react-dry``)."""
+    (``withhold`` from ``fixture["withhold"]``; ``fixture["react_dry"]``: the digest check of ``--react-dry``).
+    ``dataset`` is the pool's dataset; the seat's record, inputs and withdrawal sidecar are read from
+    ``paths.records_dataset(dataset, match_id)`` ([records-dataset])."""
     from bloonsim.league import paths
     from bloonsim.league.reacting import ReactingProPlayer
     from bloonsim.players.pro import ProReplayPlayer
 
     seat = fixture["seat_row"]
     kind = opp_kind_of(fixture)
+    dataset = paths.records_dataset(dataset, str(seat["match_id"]))
     if kind == "pro_recorded":
         return ProReplayPlayer(slot=int(slot), gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
                                side=str(seat["side"]), withdrawals=bool(paths.PRO_WITHDRAWALS),

@@ -232,12 +232,18 @@ def dataset_dir() -> Path:
 
 
 def find_record(ds: Path, mid: str) -> tuple[dict[str, Any], Path]:
-    """(the record, the dataset dir holding its inputs): the v6 re-extraction (``positions_v6/dataset``) before the
-    main dataset, as ``trace.positions.load_records`` overlays them. Reads ``matches.jsonl`` line by line."""
+    """(the record, the dataset dir holding its inputs): [records-dataset] the ``paths.PRO_RECORDS_DATASET`` folder when
+    it holds the record (``paths.records_dataset``), else the v6 re-extraction (``positions_v6/dataset``) before the
+    main dataset, as ``trace.positions.load_records`` overlays them. Reads ``matches.jsonl`` line by line. The
+    ``positions_v6`` rows the positions are checked against stay the pool dataset's (:func:`v6_rows`)."""
     from bloonsim.trace import dataset as DS
     from bloonsim.trace import positions as PS
 
-    for d in (Path(ds) / PS.POSITIONS_V6 / PS.V6_DATASET, Path(ds)):
+    first = paths.records_dataset(ds, mid)
+    dirs = [Path(ds) / PS.POSITIONS_V6 / PS.V6_DATASET, Path(ds)]
+    if Path(first) != Path(ds):
+        dirs.insert(0, Path(first))
+    for d in dirs:
         f = d / DS.MATCHES
         if not f.is_file():
             continue
