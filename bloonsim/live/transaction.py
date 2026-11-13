@@ -12,13 +12,23 @@ step's offset + the p95 of its gap kind + 60) and a verify predicate on the memo
   most ``window`` steps in flight (submitted, not final), a step not before its offset tick;
 * verifies each step from the feed (:meth:`Runner.on_frame`: the predicate against the Observation the step was
   submitted on) or from the enactor's own ``ok`` result, whichever comes first; a ``failed`` / ``refused`` /
-  ``dropped`` result or a missed deadline makes the step ``failed``;
+  ``dropped`` result or a missed deadline makes the step ``failed``. [send-verify] A send is verified by the enactor
+  only (its wave anchored to its own click, ``live.actuate.SendLedger``; a rise of the set's count on his queue may
+  be another send's wave), and a send in flight waits for that verdict past its deadline (up to
+  :data:`SEND_RESULT_GRACE_TICKS`). Every step ends gone out (``StepResult.sent``: ok, or a non-send whose input was
+  sent) or not run: never submitted, refused / dropped by the enactor, or a send the enactor did not verify (it
+  bought nothing: ``tools/probe_send_verify.py``) -- the not-run ones are reported (below);
+* [send-queue] never clicks a send into a full queue: a send step whose newest frame shows his queue of our sends
+  (plus our sends in flight) at :data:`SEND_QUEUE_LIMIT` waits for room, re-checked on every frame; no room by its
+  deadline + :data:`SEND_RESULT_GRACE_TICKS`: failed ``send queue full``, not run (reported, no click, no strike);
+  unknown queue (no ``incoming_sends``): clicked as before;
 * never re-issues a step and never reorders: after a failed step that is not a send the rest of the transaction is
   cancelled (its later steps were planned on that step's effect); a failed send does not stop the other sends;
 * :meth:`Runner.cancel` (``tx: cancel <id> <reason>`` in :attr:`Runner.notes`): the steps in flight finish, the
   unsubmitted ones never go out (``cancelled``);
-* a transaction that ends with no step sent (cancelled, failed before submit) is reported with its token
-  (``Runner.on_unsent``, ``tx: unsent ...``): the live loop makes the player forget that decision.
+* a transaction that ends with no step sent (cancelled, failed before submit, refused, sends not verified) is
+  reported with its token (``Runner.on_unsent``, ``tx: unsent ...``): the live loop makes the player forget that
+  decision; one that ran only part, its steps that did not run (``Runner.on_partial``: the player's ``not_run``).
 
 The live loop (``live/loop.py`` ``LiveLoop._decide``) hands every decision's paced actions to its Runner; it starts a
 decision's transaction only while the Runner is idle (a running transaction is never re-issued or superseded by the
@@ -51,6 +61,15 @@ DEADLINE_SLACK_TICKS = 60
 PLACE_RADIUS = 3.0
 #: final step statuses
 FINAL = ("ok", "failed", "cancelled")
+#: [send-verify] a send in flight past its deadline waits this many more ticks for the enactor's verdict (its
+#: anchored wave check: ``live.actuate.SendLedger``, bound ``SEND_VERIFY_BOUND_S`` + the feed's publish slack)
+#: before it is called unverified (not run): a send is never counted as sent, nor reported not run, on a guess
+SEND_RESULT_GRACE_TICKS = 300
+#: [send-queue] his queue of our sends holds at most this many waves (``constants.SEND_QUEUE_SIZE``, CGameRules+0x3a4,
+#: ``IsBloonSendQueueFull``): a click into a full queue buys nothing (tools/probe_send_verify.py: 71 of the 98 live
+#: send verification failures). A send step waits for room; none by its deadline + the grace: not run, this reason
+SEND_QUEUE_LIMIT = 5
+SEND_QUEUE_FULL_REASON = "send queue full"
 
 
 @dataclass(frozen=True)
@@ -88,6 +107,11 @@ class StepResult:
     reason: str
     kind: str = ""
     via: str = ""  # "feed" | "enactor" | "" (how an ok step was verified)
+    #: [send-verify] the step counts as gone out (its decision ran it): an ok step, or a step other than a send
+    #: whose input was sent and whose effect was not verified. A step never submitted, refused / dropped by the
+    #: enactor, or a send whose wave was not verified did not: it is reported not run (``on_partial`` /
+    #: ``on_unsent``)
+    sent: bool = False
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -288,6 +312,7 @@ class _Live:
     sent: int = 0  # steps the enactor accepted (a submit that raised is not sent)
     sent_idx: set = field(default_factory=set)  # their indices
     ended: bool = False  # every step final (reported once)
+    waiting: set = field(default_factory=set)  # send steps that waited for room in his queue of our sends
 
 
 class Runner:
@@ -437,8 +462,22 @@ class Runner:
     def _now_tick(self) -> int | None:
         return self._tick
 
+    def send_queue(self, live: _Live | None = None) -> int | None:
+        """[send-queue] Our sends on his field as the newest frame shows them (``opponent_board.incoming_sends``:
+        his queue of our waves) plus the sends of ``live`` in flight (submitted, no verdict yet: a frame older than
+        their click cannot show them). The queue only shrinks by itself (he cannot add to it), so this is an upper
+        bound of the queue at the click. None: unknown (no frame, no ``incoming_sends``)."""
+        sends = getattr(getattr(self._obs, "opponent_board", None), "incoming_sends", None)
+        if sends is None:
+            return None
+        flying = 0 if live is None else sum(1 for j in live.inflight if live.tx.steps[j].verify == "send_queued")
+        return len(tuple(sends)) + flying
+
     def _final(self, live: _Live, i: int, status: str, reason: str, *, t_submit: float | None = None,
-               t_input: float | None = None, t_effect: float | None = None, via: str = "") -> None:
+               t_input: float | None = None, t_effect: float | None = None, via: str = "",
+               gone: bool = True) -> None:
+        """Step ``i`` is final. ``gone`` False: a submitted step that did not go out after all (refused / dropped by
+        the enactor, a send whose wave was not verified): it leaves the sent steps and is reported not run."""
         if i in live.results:
             return
         ent = live.inflight.pop(i, None)
@@ -446,9 +485,13 @@ class Runner:
             t_submit = ent[2] if t_submit is None else t_submit
             t_input = ent[3] if t_input is None else t_input
             self._by_ticket.pop(id(ent[0]), None)
+        if not gone and i in live.sent_idx:
+            live.sent_idx.discard(i)
+            live.sent -= 1
         r = StepResult(tx=live.tx.id, index=i, status=status, t_submit=float(t_submit if t_submit is not None
                                                                               else self.clock()),
-                       t_input=t_input, t_effect=t_effect, reason=reason, kind=live.tx.steps[i].kind, via=via)
+                       t_input=t_input, t_effect=t_effect, reason=reason, kind=live.tx.steps[i].kind, via=via,
+                       sent=i in live.sent_idx)
         live.results[i] = r
         self._out.append(r)
         self._history.setdefault(live.tx.id, []).append(r)
@@ -505,8 +548,11 @@ class Runner:
             self._final(live, i, "ok", str(getattr(r, "reason", "") or ""), t_input=getattr(r, "t_input", None),
                         t_effect=getattr(r, "t_effect", None) or self.clock(), via="enactor")
         else:
+            # [send-verify] refused / dropped: nothing went out; a send that failed: its wave was not verified
+            # (the enactor's anchored check: a send that does not land buys nothing) -> not run
+            gone = r.status == "failed" and live.tx.steps[i].verify != "send_queued"
             self._final(live, i, "failed", f"{r.status}: {getattr(r, 'reason', '')}",
-                        t_input=getattr(r, "t_input", None))
+                        t_input=getattr(r, "t_input", None), gone=gone)
 
     def _verify(self) -> None:
         live, now = self._active, self._obs
@@ -514,7 +560,9 @@ class Runner:
             return
         for i, ent in list(live.inflight.items()):
             st = live.tx.steps[i]
-            if st.verify != "none" and verify_predicate(st, ent[1], now):
+            # [send-verify] a send is verified by the enactor only (its wave anchored to its own click): a rise of
+            # the set's count on his queue since the step's ``before`` frame may be an earlier send's wave
+            if st.verify not in ("none", "send_queued") and verify_predicate(st, ent[1], now):
                 self._final(live, i, "ok", "verified from the feed", t_effect=self.clock(), via="feed")
 
     def _deadlines(self) -> None:
@@ -526,7 +574,29 @@ class Runner:
             if i in live.results:
                 continue
             if tk > base + st.deadline_ticks:
-                where = "in flight" if i in live.inflight else "before submit"
+                inflight = i in live.inflight
+                if not inflight and st.verify == "send_queued" and i >= live.next:
+                    q = self.send_queue(live)
+                    full = q is not None and q >= SEND_QUEUE_LIMIT
+                    if full or live.waiting:
+                        # [send-queue] a send waiting for room in his queue of our sends (or held in order behind
+                        # one that waited): up to the grace, then not run
+                        if tk <= base + st.deadline_ticks + SEND_RESULT_GRACE_TICKS:
+                            continue
+                        why = (f"{SEND_QUEUE_FULL_REASON}: still {q} of {SEND_QUEUE_LIMIT}" if full else
+                               f"deadline after waiting for room ({SEND_QUEUE_FULL_REASON} earlier)")
+                        self._final(live, i, "failed", f"{why} at tick {tk} (deadline {base} + {st.deadline_ticks} "
+                                                       f"+ {SEND_RESULT_GRACE_TICKS})", gone=False)
+                        continue
+                if inflight and st.verify == "send_queued":
+                    # [send-verify] a send in flight: the enactor's verdict decides (sent or not run), up to a grace
+                    if tk <= base + st.deadline_ticks + SEND_RESULT_GRACE_TICKS:
+                        continue
+                    self._final(live, i, "failed", f"unverified: no enactor verdict by tick {tk} (deadline "
+                                                   f"{base} + {st.deadline_ticks} + {SEND_RESULT_GRACE_TICKS})",
+                                gone=False)
+                    continue
+                where = "in flight" if inflight else "before submit"
                 self._final(live, i, "failed", f"deadline: tick {tk} > {base} + "
                                                f"{st.deadline_ticks} ({where})")
 
@@ -569,9 +639,22 @@ class Runner:
         while live.next < len(live.tx.steps) and len(live.inflight) < self.window:
             i = live.next
             st = live.tx.steps[i]
+            if i in live.results:  # final before it went out (its deadline, a full queue): never submitted
+                live.next += 1
+                continue
             due = live.t0 + st.offset_ticks / self.ticks_per_s
             if now < due - 1e-9:
                 break  # not before its offset
+            if st.verify == "send_queued":
+                q = self.send_queue(live)
+                if q is not None and q >= SEND_QUEUE_LIMIT:
+                    # [send-queue] the game buys nothing into a full queue (IsBloonSendQueueFull): the send waits for
+                    # room, re-checked on every frame (``on_frame`` -> here); its deadline + the grace end the wait
+                    if i not in live.waiting:
+                        live.waiting.add(i)
+                        self._note(f"tx: wait {live.tx.id} step {i} {SEND_QUEUE_FULL_REASON} ({q} of "
+                                   f"{SEND_QUEUE_LIMIT}) at t{tk}")
+                    break
             live.next += 1
             t0 = now
             gap = 0.0
@@ -655,6 +738,8 @@ class VirtualEnactor:
         return len(self._q)
 
 
-__all__ = ["DEADLINE_SLACK_TICKS", "FINAL", "Runner", "Step", "StepResult", "Timing", "Transaction",
+__all__ = ["DEADLINE_SLACK_TICKS", "FINAL", "Runner", "SEND_QUEUE_FULL_REASON", "SEND_QUEUE_LIMIT",
+           "SEND_RESULT_GRACE_TICKS", "Step", "StepResult", "Timing",
+           "Transaction",
            "UNPACED_KINDS", "VERIFY_KINDS", "VirtualEnactor", "build", "default_timing", "takes_gap",
            "transaction_of", "verify_kind", "verify_predicate"]
