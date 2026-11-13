@@ -574,7 +574,9 @@ def _s6_health(inp: Inputs) -> list[str]:
                     tot[k] += float(c.get(k) or 0)
                 for k, v in (c.get("refused_by") or {}).items():
                     why[k] += int(v or 0)
-            held = _pct(tot["held_back"] / tot["decisions"], 1) if tot["decisions"] else "-"
+            # a held-back decision is not counted in ``decisions``: the share is of all decision points
+            points = tot["decisions"] + tot["held_back"]
+            held = _pct(tot["held_back"] / points, 1) if points else "-"
             reasons = ", ".join(f"{k} {v}" for k, v in why.most_common(3))
             lines.append([f"`{vid}`", t, g, f"{tot['decisions'] / g:.1f}" if g else "-", held,
                           _per(tot["refused"], g) + (f" ({reasons})" if reasons else ""), _per(tot["sells"], g),
@@ -628,7 +630,9 @@ def _s11_queue(inp: Inputs) -> list[str]:
     if inp.versions:
         lines = []
         for vid, v in sorted(inp.versions.items()):
-            games = sum(len(inp.rows.get((vid, t), [])) for t in inp.tiers_of(vid))
+            games: Any = sum(len(inp.rows.get((vid, t), [])) for t in inp.tiers_of(vid))
+            if inp.not_counted.get(vid):
+                games = f"{inp.not_counted[vid]} (not counted: stale)"
             lines.append([f"`{vid}`", v.get("bot") or "-", "yes" if v.get("baseline") else "no", v.get("status") or "-",
                           v.get("stage") or "-", games, _short(v.get("verdict"))])
         out += _table(["version", "bot", "baseline", "status", "stage", "games", "verdict"], lines)
@@ -809,7 +813,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="an extra game-row file to read besides games/ (repeatable)")
     a = ap.parse_args(list(argv) if argv is not None else None)
     if SC.is_stub(SC.load_validity()):
-        print(f"{SC.STUB_BANNER}: {SC.validity_text()}")
+        print(SC.validity_text())  # starts with the stub banner
     out = write_report(a.rows)
     print(f"wrote {out}")
     return 0
@@ -870,12 +874,13 @@ def main_rows(argv: Sequence[str] | None = None) -> int:
             farm = ("BananaFarm" in (r.get("bot_towers") or []))
             fft = _first_farm_tick(r) if farm else None
             lv = r.get("lives") or [None, None]
-            share = f"{100.0 * held / dec:.1f} %" if dec else "-"
+            share = f"{100.0 * held / (dec + held):.1f} %" if dec + held else "-"
             print(f"    {r.get('map')} {r.get('bot_towers')} round {r.get('end_round')} tick {r.get('end_tick')} lives "
                   f"{lv[0]}-{lv[1]} ({r.get('reason')}); "
                   + (f"first farm tick {fft}; " if farm else "no farm in the loadout; ")
                   + f"{_spikes(r, _opening_end(r))}; refused for cash {cash} (all refused {c_.get('refused')}: "
-                  f"{c_.get('refused_by')}); held back {held} of {dec} decisions ({share})")
+                  f"{c_.get('refused_by')}); held back {held} of {dec + held} decision points ({share}); digest "
+                  f"{str(r.get('digest'))[:16]}")
             if r.get("crash"):
                 print(f"    crash: {str(r['crash'])[:600]}")
     return 0

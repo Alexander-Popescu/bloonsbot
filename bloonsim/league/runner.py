@@ -211,6 +211,9 @@ def _start(job: Mapping[str, Any]) -> _Running:
     args = ["tools/league.py", "game", "--fid", fid, "--version", str(v["id"]), "--tier", tier]
     if job.get("out"):
         args += ["--out", str(out)]
+        if Path(out).parent == games_file(v["id"], tier).parent:
+            # a confirm game writes under games/<version>/: its decision log goes under logs/<version>, not there
+            args += ["--log-dir", str(paths.path(paths.LOGS, str(v["id"])))]
     if job.get("opp_kind"):
         args += ["--opp-kind", str(job["opp_kind"])]
     cmd = V.game_cmd(v["worktree"], *args)
@@ -335,9 +338,10 @@ def play(jobs: Sequence[Mapping[str, Any]], cores: int) -> list[dict[str, Any]]:
                 if _Cap.left is not None:
                     _Cap.left -= 1
             if _Cap.reached() and (running or todo):
+                inflight = ", ".join(f"{r.job['version']['id']} {r.job['fid']}"
+                                     + (f" [{r.job['opp_kind']}]" if r.job.get("opp_kind") else "") for r in running)
                 _say(f"--max-games {_Cap.total} reached mid-batch: {len(running)} game(s) in flight stopped without "
-                     f"a row ({', '.join(str(r.job['fid']) for r in running) or '-'}), {len(todo)} not started; the "
-                     "next run plays them")
+                     f"a row ({inflight or '-'}), {len(todo)} not started; the next run plays them")
                 break
     finally:
         for r in running:

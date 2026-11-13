@@ -117,7 +117,7 @@ class Context:
         self.validity = validity
         self.stub = SC.is_stub(validity)
         if self.stub and read:
-            print(f"{SC.STUB_BANNER}: {SC.validity_text(validity)}", flush=True)
+            print(SC.validity_text(validity), flush=True)  # starts with the stub banner
         self.reference = reference
         self.seats: dict[str, Mapping[str, Any]] = {str(s["seat"]): s for s in (pool or {}).get("seats") or []
                                                     if isinstance(s, Mapping) and s.get("seat")}
@@ -230,6 +230,8 @@ def paired(champ_rows: Sequence[Mapping[str, Any]], chal_rows: Sequence[Mapping[
             decision, note = "fail", "SPRT H0"
         elif n >= cfg["cap"]:
             decision, note = "fail", f"{cfg['cap']} pairs without a decision"
+        else:
+            note = f"SPRT: no decision at {n} {kind} pairs (cap {cfg['cap']})"
     else:
         sd["decision"] = None
         note = f"{n} of {cfg['min_pairs']} {kind} pairs before the first test"
