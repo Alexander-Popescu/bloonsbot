@@ -24,6 +24,12 @@ and where it is measured).
 | 10 | The winners' reference: judgement calls made by the builder (which direction is "better" per line, withdrawals as counts, payback grouping). The dataset records no bank withdrawals at all. | M0-A and A-1 hand-backs | open: review each "better" direction before the scorecard gate is used (M1); the withdrawals line is dropped from the scorecard |
 | 11 | Pool fidelity threshold 0.4 is a guess (216 records; 246 at 0.25; 121 at 0.6). | M0-A hand-back | accepted for M0; revisit with the validity table, which shows per-seat reproduction directly |
 
+| 28 | Capped validity run (12 records): the reacting seat under-defends (survive agreement 0.83 / 0.78 / 0.88 in bands 1-5 / 6-10 / 11-15 against a pass level of 0.90; seats die early). Causes in the rules: unbounded reaction delay (30-36 s), withheld purchases never returning, inputs on a withheld tower dropped. | R-B hand-back | fixing: validity builder in `wt/league-score` (design §3.1), then the full 648-game run |
+| 29 | League games are launched with `python3 -I`, which ignores `PYTHONHASHSEED`: string hashing was random in every league game (replay matched anyway in the checks so far). | R-B hand-back | fixing: integration builder |
+| 30 | The simulator's own ceiling: with both seats replayed as recorded, survive agreement is 1.00 / 0.95 / 1.00 through round 15 and 0.50 from round 16 (one seat dies in round 19 where the real player lived to 37). Late-game league results cannot be trusted until this is understood. | R-B hand-back, base run | open: re-measure after the bank-sale fix (23); then a diagnosis of the first diverging round on the worst five records |
+| 31 | The live executor cannot place under the three power buttons although pros do (two recorded farm spots on park right are there). | farm-spot hand-back | accepted for the league (the bot's spot choice skips the zones, shown on 8 map sides); listed for the live block: another input path would be needed to use those spots |
+| 27 | closed: HUD zones built from the screen layout and 33 recorded sessions (`bloonsim/maps_ai/hud_zones.json`): all 73 refused placements fall inside a zone, none of 267 accepted ones; spot choice for farms and defence towers skips them. | farm-spot 9858ef88 | closed (remaining limit: widgets the bot never met, other window sizes) |
+
 ## Blocking the economy challenger (M3, list A)
 
 | # | issue | found | state |

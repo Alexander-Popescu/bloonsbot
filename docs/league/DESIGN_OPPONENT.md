@@ -169,6 +169,28 @@ be judged.
 - A failing band names what to fix: survive agreement low = the model under-defends; death agreement low or spend
   ratio above 1.3 = it over-defends.
 
+### 3.1 Corrections after the first capped validity run (2026-11-12, coordinator)
+
+The capped run (12 records, 36 games) showed the reacting seat under-defending: seats died early. Three causes
+were in the rules above, not in the model's limits, and are changed:
+
+1. **Delay.** One unbounded draw per threat gave 30-36 s delays while lives leaked. Every delay draw is clipped to
+   the 10th-90th percentile of its latency cell, and a life lost to our wave while a reaction is pending redraws the
+   delay from the same cell counted from that tick; the earlier of the two reaction ticks is used (a leak can only
+   bring the reaction forward).
+2. **Withheld purchases are delayed, not removed** (validity runs only). With eco streams counting as rushes, most
+   of a seat's build fell inside "rush windows" and was withheld for the whole game; many of those purchases were
+   made for the coming natural rounds. A withheld input now fires at its recorded tick plus the 90th-percentile
+   latency of the seat's type unless the model brought it forward earlier: the run tests whether the model reacts
+   at least as well as a slow pro.
+3. **Inputs on a withheld tower** (upgrades, targeting, abilities due before the tower exists) are parked and
+   released in order once the placement is accepted, instead of waiting 600 ticks and being dropped.
+
+Judging: a line with no cells is "not judged"; a band is trusted when it has at least 30 seat-bands, the survive
+line is judged and passes, and every other judged line passes. The base run (both seats as recorded) is the
+simulator's ceiling; in the capped run it fell to 0.50 survive agreement from round 16, so late bands cannot be
+trusted until the engine reproduces them (the bank-sale rule, `OPEN_ISSUES.md` item 23, is one known cause).
+
 ## 4. Changes to the league design (`DESIGN.md`)
 
 - **§2 fixtures.** `{fid, seat, seed, opp_kind}`. `"<match>/<slot>#<k>"` (k below the weight) is `pro_reacting`;
