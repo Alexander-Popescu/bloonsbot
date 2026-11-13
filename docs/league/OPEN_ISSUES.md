@@ -38,6 +38,18 @@ and where it is measured).
 | 15 | A sold tower is removed a tick later, so a same-tick re-placement did not land; the cycle places 2 ticks after the sale. | A-1 hand-back | open: confirm against the same recorded cycle as 14 |
 | 16 | The farm-spot fix has not been seen working (the smoke game's output does not show the spot). | A-3 hand-back | open: read the first farm's spot from a league game row of that branch, on three maps |
 
+## Engine (found 2026-11-12 by replaying recorded pro sell-and-rebuy cycles; blocks every verdict that involves banks)
+
+| # | issue | found | state |
+|---|---|---|---|
+| 23 | **Selling a bank farm: the real game pays the sell value plus the bank's balance; the simulator pays only the sell value.** In isolated recorded bank sales the simulated cash is below the record by exactly the balance (1,164 / 2,176 / 2,531 / 7,902 / 16,863 / 225). 42 of 118 recorded cycles sell a 2/4 bank and rebuild 4/2; across 60 bank sales the balance averages $15,595. Every bank value the bot computes and every pro seat that sells a bank is wrong until fixed. This is also why the dataset has no withdrawals: pros empty banks by selling them. | `tools/probe_cycle.py`, `wt/probe-cycle` | fixing: engine builder (Python reference and C++ engine identically, proceeds reported to the bot from one function, probe re-run, engine checks) |
+| 24 | Sell-and-rebuy timing: no recorded same-spot rebuild is faster than 35 ticks after the sale (p10 90, median 258); the economy step places 2 ticks after. Legal in the engine, not human. | same | open: the cycle's gap becomes a named parameter with the records' p10 (90 ticks) as default; to the economy builder after its current hand-back |
+| 14 | closed in part: a plain farm's sell-and-rebuy is reproduced (cash drift over the cycle round 0 ±120 in 9 of 12 best-fidelity cycles, no direction), and the records favour "the rebuilt farm starts a fresh banana cycle" (12 exact matches with, 2 without, 18 nearer with, 5 nearer without). Not testable for rebuilt farms that become banks. | same | closed for plain farms; banks under 23 |
+| 15 | closed: the 2-tick removal is engine behaviour; the records cannot show same-tick acceptance; superseded by 24. | same | closed |
+| 25 | Unexplained in the same probe: some 4/2 farm sales miss by -2,400 to -6,900 and one record (DUEKVMD) by about +92,000; each shares a sample interval with other sales. | same | open: looked at again by the engine builder after 23 is fixed |
+| 26 | Farm spots: four defects found when the earlier fix was finally run (computed spots counted as pro spots, so the refused corner (20, 20) on `game` was still chosen first; corner tie with no anchor; farms scattered; no spot on a map with placeable cells). | `wt/farm-spot`, probe on 8 map sides | fixed and shown (e6a07b0d: refusals never return a spot, six farms cluster, first farm at tick 721 on park in a real game); closes 16 |
+| 27 | No HUD dead zones: spots the simulator accepts and the real client refuses (the powers bar) are found only by a refused action each. | same | fixing: farm-spot builder derives the regions from the screen layout or from every refused / accepted placement in the recorded live sessions |
+
 ## From M0 core fixes (merged to main after one smoke game)
 
 | # | issue | found | state |
