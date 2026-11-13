@@ -1193,7 +1193,7 @@ class VulnForker(KillFinder):
                 # queue retried on the next tick like the plan's (retry 1) or his_retry ticks later (kind "his",
                 # KillFinder._drive); none at or after the fork's end (T_clear would keep sending them)
                 if int(t) < int(end_):
-                    kd = ("send", 50_000 + j) if his_retry <= 1 else ("his", 50_000 + j, his_retry)
+                    kd = ("send", 50_000 + j) if his_retry <= 1 else ("his", 50_000 + j, his_retry, int(end_))
                     extra.append((max(int(t), int(r.tick)), 50_000 + j, int(self.attacker), SendBloons(bs), kd))
                     n_send += 1
             if extra:

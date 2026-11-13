@@ -1153,11 +1153,12 @@ class KillFinder:
                             ev.insert(st.ei, (r.tick, order, p, act, kind))
                         else:
                             st.rejected.append(f"{act.bloonset}:{why}")
-                    elif kind[0] == "his":  # [def-stream] a stream send ("his", order, retry ticks): a full queue
-                        # retried kind[2] ticks later (VulnForker.set_his_stream)
+                    elif kind[0] == "his":  # [def-stream] a stream send ("his", order, retry ticks, fork end): a full
+                        # queue retried kind[2] ticks later, never at or after the fork's end (the clearing phase
+                        # would keep sending it; VulnForker.set_his_stream); one dropped there counts as refused
                         if ok:
                             st.bought += 1
-                        elif why == "queue_full":
+                        elif why == "queue_full" and int(r.tick) + int(kind[2]) < int(kind[3]):
                             _insert_event(ev, st.ei, (int(r.tick) + int(kind[2]), order, p, act, kind))
                         else:
                             st.rejected.append(f"{act.bloonset}:{why}")
