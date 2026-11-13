@@ -962,7 +962,19 @@ def on_round_start(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         if spec.params.get("FiresOnRoundEnd"):
             _fire_on_round_start(side, gd, ctx, t, ws, spec)
         ws.target = None
+        _round_start_reload(ws, spec)
         reset_for_round(side, ws, spec)
+
+
+def _round_start_reload(ws: "WeaponState", spec: "WeaponSpec") -> None:
+    """[eng-cobra] INFERRED from the pro records (DUEFPWG seat 1): an ``AllowFiringOnlyOnRoundStart`` weapon with a
+    ``TotalAmmo`` (only the Cobra's Wired Funds, TotalAmmo 1, RemainingAmmo 0) is refilled to TotalAmmo at each
+    round start, so it pays once per round start (+72 at round 2, +73 at round 3, +74 at round 4) and nothing when
+    it is bought or created by an upgrade mid-round (RemainingAmmo 0: the record's 1/0 at tick 1129 costs exactly
+    400). Only the round-start event refills: the mid-round spawn reset (:func:`reset_for_round`) does not."""
+    p = spec.params
+    if p.get("AllowFiringOnlyOnRoundStart") and p.get("TotalAmmo") is not None:
+        ws.ammo = int(p["TotalAmmo"])
 
 
 def _fire_on_round_start(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",

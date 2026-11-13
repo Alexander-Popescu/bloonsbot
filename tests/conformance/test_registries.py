@@ -328,7 +328,7 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
 # the Battles TV auto-recorder (bloonsim/btv) is outside the simulation like live/: it paces clicks and drags on
 # the wall clock, times out stalled menus and matches, randomises click spacing, and stamps its session log and
 # sidecars with wall-clock times; it reads traces through bloonsim.trace and never imports the simulator
-NONDETERMINISM_EXEMPT_DIRS = ("screen/", "eval/", "live/", "btv/")
+NONDETERMINISM_EXEMPT_DIRS = ("screen/", "eval/", "live/", "btv/", "league/")  # league/: the harness that replaced eval/
 
 
 def _py_files():

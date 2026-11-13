@@ -243,9 +243,9 @@ class ReactingProPlayer(ProReplayPlayer):
 
     def __init__(self, *, slot: int, gd: Any, dataset: Any, match_id: str, side: str | None = None, seed: int,
                  strongest: bool = False, withhold: bool = False, dry: str | None = None,
-                 withdrawals: bool = True) -> None:
+                 withdrawals: bool = True, send_lag: int = 0) -> None:
         super().__init__(slot=int(slot), gd=gd, dataset=dataset, match_id=str(match_id), side=side,
-                         withdrawals=withdrawals)
+                         withdrawals=withdrawals, send_lag=send_lag)
         if dry not in (None, "read", "none"):
             raise ValueError(f"dry must be None, 'read' or 'none', got {dry!r}")
         self.seed = int(seed)
