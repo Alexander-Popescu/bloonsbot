@@ -161,3 +161,148 @@ search core is ok in only 2 of these 6. The two extra oks have to come from DUDO
    `real_matches_v7`. Not checked whether the takeover seat should follow.
 9. The position counts for `eco-a1` beyond the death list and the two `al-` rows were not tabulated.
 10. `farm-spot` was compared on 16 lines only.
+
+## 7. Reading from decision logs (2026-11-13, later)
+
+Six logged replays, one per death: `tools/league.py takeover one --pid <pid> --version worktree --bot tables
+--allow-hash-seed --no-b --decision-log ...` in `wt/def-leak` after `merge main` and `tools/build_core.py` (the
+build was stale). Logs and rows: `wt/def-leak/tmp_check/{lck,eul,gam,lls,fpwg,xeh}.log.jsonl` / `.jsonl`. Each run
+ends with the cash of the stage's `def-leak` row ($1,272 / 760 / 1,170 / 3,161 / 1,613 / 734), so these are the
+stage's games. The pros' and opponents' actions are from `game_data/datasets/real_matches_v8/inputs/<id>.json`.
+Marks as above. The log keeps the 20 best-ranked ANSWER rows of a decision (`record.TOP_N`), so a row outside
+them is not seen; where that limits a statement it says so.
+
+Answer first:
+
+1. **Class A of §3 is wrong as written.** In all six the hold forecast failed before any life was lost, 244 to
+   1,135 ticks before the death. The core did not act because it had nothing to act on, not because the forecast
+   said "holds" at that time.
+2. **While the hold passes the ANSWER table holds the hold row and nothing else** (`counts.answer` 1 at every
+   passing decision in LCK, GAM, FPWG, EUL; 2-5 in XEH) [V]. R3 has no row to buy, so every dollar goes to R4 / R5.
+   The fast tier is 40 forks a decision (`league/bots.py` `TIERS`); a row costs 13 (12 threats + the natural fork);
+   the passing-hold answers sit below the offence lab's rows (`defence.PRIO_ANSWER`) and never run.
+3. **When the hold fails, rows arrive 3-4 a decision, cheapest first** (`defence._submit_answers` l.813), and a new
+   root drops the queue (l.638-643). Free targeting rows and their compounds come first. In LLS no row above $140
+   was forked in 1,130 ticks with $971-3,161 in cash; the pro's answer was one upgrade step.
+4. **In a fork where the seat dies, every row reads the same leak** (the lives it had): LCK 85, GAM 87, LLS 63,
+   EUL 25 in every logged row [V]. A row that is not enough alone therefore "saves 0" and the leak filter drops it
+   (`leak_dropped` up to 53). There is no way to stack two rows, and no "sell and buy the strong thing" row shows
+   a gain unless it holds alone.
+5. The pros' answers were: a single upgrade step (LLS, EUL, XEH), a tier-4 chain plus firing its new ability, paid
+   by farm sales (LCK, GAM), a power (FPWG, XEH: Lightning Bolts), and in LCK a 3-tier jump paid by selling two
+   defence towers, 700 ticks before the rush.
+
+### 7.1 Per position
+
+Lives / cash; sellable = what stood. "Seen" = first decision with hold P(death) > 0.5 (or the first failing one).
+
+| pid | takeover | death first seen | death | what decided in between |
+|---|---|---|---|---|
+| DUDOLCK/0@12374 | 88, $762; 2 farms 2-0, 2 Tack 2-3, Apprentice 0-0 | t13466: P 0.989, leak 84; 85 lives, $739. Before: P 0.001-0.004, leak 0-3 | ~t13773 (38 lives at t13742), $1,272, both farms | R5 eco send x18 ($8,100) t12374-13454; R2 "lethal" hold x11; Boost at t13670 (saves 18.8) |
+| DUEKEUL/1@9916 | 25, $2,428; farm 2-0, Sub 0-2 | t9988: P 0.033, leak 0.7 ($228); t10126: P 0.838, leak 20.8 ($204). Before: P 0.006-0.017 | ~t10442 (25 lives until t10372, 4 at t10432), $760, 3 farms | R4 farm at t9916 and t9958 ($2,200), farm tier t10102 ($400); R2 "lethal" hold; one free targeting row |
+| DUEKGAM/1@13104 | 87, $1,739; 4 farms, Chipper 2-2, Glue 2-1, 2-2 | t14616: P 0.715, leak 62; 87 lives, $724. Before: P 0.001-0.002 | t14860 (77 lives at t14796), $1,170, 5 farms | R4 farm + tier at S; R5 eco send x42; R2 "lethal" hold x18; two free targeting rows |
+| DUDOLLS/1@13159 | 63, $2,071; 3 farms 2-0, Darts 0-3, 0-3, 3-0 | t13219 (S+60): P 0.690, leak 43; t13531: P 1.0, leak 63; $971 | t14354 (63 lives until t14047), $3,161 | R4 farm at S ($1,100); R2 "lethal": 3 free targeting rows, Dart 0-3 to 1-3 twice ($90 each), then hold x14 |
+| DUEFPWG/0@7824 | 89, $1,179; 2 farms, 2 Chipper 0-0, Ace 0-0 | t8292: P 0.842, leak 75; 89 lives, $884. Before: passes | t9011, $1,613 | R5 eco send x28 from S; R2 "lethal": Ace flight path, Chipper 1-0 ($250), two targeting rows, Ace 0-1 ($200) |
+| DUDOXEH/0@8698 | 117, $1,600; 3 Buccaneers, no farm in the loadout | t9016: P 0.069, leak 34.5 (a free targeting row "passes" at 0.003); t10354: P 0.47-1.0 from here on, leak 80; 102 lives, $319 | t10760, $734 | R5 eco send x29; R2: 4 free targeting rows; nothing bought |
+
+Ticks before the death at which the hold first failed for good: LCK 307, EUL 454 (316 at P 0.84), GAM 244, LLS
+1,135, FPWG 719, XEH 406.
+
+What the forks lacked before that [V] inputs:
+
+- LCK: his rush is RainbowGroup regrow (t13351), 5 ZebraGroup1 (t13387-13459), 3 WhiteGroup1, 2 PinkGroup1
+  (to t13558), paid by selling a farm at t13325. The THREAT rows were at most 21 spaced Zebras (pd 0.003). The
+  root in use at t13454 was from t13328; the first root after the rush started is t13466.
+- EUL: 9 YellowGroup1 from t9948 to t10101, one every 10 ticks, against 25 lives and one Sub 0-2. The fork at
+  t9958 has the first groups on the field and reads P 0.017; the stream is not continued in the fork (T2).
+- GAM: Jam Packed (Bloon power) at t14471, then PinkGroup1 every 3-10 ticks from t14489 past t14900 (60+
+  groups). The forecast turns 127 ticks after the stream starts; nothing in the THREAT rows is a stream.
+- LLS: two LeadSpaced1 at t13184 / t13205 (after the takeover decision). Seen at the next decision.
+- FPWG, XEH: his sends were not listed (one count only); the death is in the natural fork in both.
+
+### 7.2 The menu at the decision where the death was seen, and the real answer
+
+| pid | rows forked (of the enumeration) | kinds seen | best row against the hold | pro's answer in the window [V] inputs | in the menu? |
+|---|---|---|---|---|---|
+| LCK | 2 at t13466, 31 by t13670 (204 ticks); none above about $700 until two sell rows at t13742 | targeting 3, upgrade 2, upgrade+targeting 6, place 2, place_chain 1-4, economy 3, power 1; sell_fund 2 (late) | Boost: leak 65.3 against 84.0. Every other row: fork loses 85 | (a) t12488-12742: Apprentice 0-0 to 0-3, the third tier paid by selling both Tacks; (b) t13432-13568: sells 3 farms, new Tack, 4 tiers on path 2, fires its ability, sells it at t13651 | (a) no: 3 tiers on one tower is no row (`chain` is 2), and a defence sale is never allowed (R1); and the hold passed then, so no row was forked at all. (b) no: `place_chain` is 2 tiers, and no row fires an ability the row itself buys |
+| EUL | 2, 6, 10 at t9988-10036; 17 by t10372, all at most $900 | targeting 3, economy, sell_fund 13 (upgrade, chain, place, place_chain, compound) | t9988: `sell:4483|chain:57.0->22` leak 0.02 against 0.69: dropped by `min_leak_drop` 1.0. From t10144: every row loses 25 | Sub 0-2 to 0-3 at t10028 ($1,750), one step | yes as a single step, sell-funded after the two farms; never forked ($1,750 is behind 17 cheaper rows) |
+| GAM | 2 at t14616, 59 by t14790 | targeting, upgrade, power (DamageBoost), compounds, sell_fund (`sell:59|up:145.1->23` seen) | none: every logged row loses 87, the sell-funded Chipper 2-3 included | sells a farm t14623, Chipper 2-2 to 2-4 (t14642, t14649), fires its ability t14677; later sells it and rebuilds | the 2-tier chain is a row if it was enumerated (not in the 20 logged); firing the new ability is not |
+| LLS | 2, 6, 9, 13, 16, 19 to t13471; then 9-13 a root | targeting 9, upgrade+targeting 6-8, upgrade 2 ($90), one at $140. Nothing dearer, ever | none real (all lose 63); the five rows taken were older-root rows read against a newer hold | one upgrade at t13516: tower -9 path 0 ([I] the 3-0 Dart to 4-0) | yes, a single step; never forked |
+| FPWG | 3-14 | targeting / flight path, upgrade, compound; no power row in any record | flight path: leak 66.4 against 74.9 | Ace 1-0 at t8358, Lightning Bolts at t8471, 17 flight-path commands | Ace 1-0: a single step, not seen forked; the power: not offered; repeated flight-path changes: blocked by one targeting change per tower a round |
+| XEH | 2-6 until t10354, then 9-14 | targeting, cheap rows; no power row in any record | targeting: leak 73.7 against 80.0 | Buccaneer 0-1 to 1-1 at t9652, Lightning Bolts at t10264 | upgrade: a single step (cash went to eco sends); the power: not offered |
+
+Cost against cash + sellable: the logged rows cost $0-900 (LCK to $1,400) against cash $204-1,170 plus one to
+five farms; no logged row came near the budget. The rows that would use it (single steps above about $1,000,
+sell-funded chains) are last in the cost order.
+
+`lab/answers.py` as read [V]: generators `_upgrade_drafts` (one tier, and `chain` = two tiers of one path),
+`_place_drafts` (place, place + 1 or 2 tiers), `_targeting_drafts`, `_ability_drafts` (only abilities ready on the
+standing board), `_power_drafts` (held defensive powers the engine accepts now), compounds of two rows.
+`_funding` turns any row dearer than the cash into a `sell_fund` row with the shortest prefix of the sell order:
+farms, then banks, then defence towers by lowest value. So farm sales can fund any row, and a defence-tower sale
+can appear in a row, but `rules.py` `emergency_sells_ok` (l.761-766) refuses every row that sells a defence
+tower. No path of 3-4 tiers on one tower, no place + 3-4 tiers, no "upgrade, then fire the ability it gives".
+`MAX_SPECS` 300 never binds; the lab's fork count does.
+
+### 7.3 Classification
+
+| pid | forecast late | eco spending before | cut by the lab's order / budget | menu lacks the answer | forecast of a row wrong | other |
+|---|---|---|---|---|---|---|
+| LCK | yes (rush not among the threats; seen 115 ticks after it started) | yes ($8,100 of eco sends while the pro built Apprentice 0-3) | yes (no row above about $700 in 204 ticks) | yes: 3-tier jump with a defence sale; new tower + 4 tiers + its ability | not shown | every row dies in the fork: no partial credit |
+| EUL | yes (stream, T2) | yes ($2,200 of farms in the first 42 ticks, forecast 0.006-0.017) | yes (Sub 0-3 never forked) | no | `min_leak_drop` dropped the one row that lowered the leak at t9988 | 25 lives |
+| GAM | yes (stream after Jam Packed) | yes (42 eco sends) | no (59 rows) | yes: chain to tier 4 + its ability | unknown: Chipper 2-3 reads dead; not checked against a replay | no partial credit |
+| LLS | no (1,135 ticks) | farm at S only | **yes, alone sufficient** | no | not reached | older-root rows read as savings |
+| FPWG | no (719 ticks) | yes (28 eco sends) | yes (at most 14 rows) | the power; flight-path repeats | not shown | older-root rows |
+| XEH | no (first at t9016) | yes (29 eco sends with a hold leak of 34-73 lives and P passing) | yes | the power | a free targeting row "passed" at 0.003 with leak 3.6, lives then fell | no farm to sell |
+
+Rule ordering (R2 held with a helping row on the table): not seen in any of the six. Where R2 held, no row on
+the table lowered the leak.
+
+### 7.4 T1, T2, T3 of §5 after the logs
+
+- **T1 (falling lives fail the hold): no use in any of the six.** The hold had already failed 244-1,135 ticks
+  before the first life was lost.
+- **T2 (his send stream in the forks): EUL and GAM yes; LCK partly** (a 200-tick burst, also a root 126 ticks
+  old); LLS no; FPWG, XEH not determined.
+- **T3(a) (several rows a decision): no use as written**: with every row reading "saves 0" there is nothing to
+  rank. It needs B4 below first. **T3(b) (economy waits while lives fall): no use**: lives fall last. The eco
+  that cost the games was bought while the hold passed. A variant on the hold's expected leak instead of fallen
+  lives would act in XEH only (leak 34-73 with P passing).
+
+### 7.5 Changes, ranked by positions
+
+Lab cost unit: one row = 13 forks on these boards; the fast tier is 40 forks a decision.
+
+| # | positions | brief |
+|---|---|---|
+| B1 | LLS, EUL, XEH, FPWG, LCK | `bloonsim/lab/defence.py` `_submit_answers` (l.810): when the hold fails, order the rows by what they can do, not cheapest first. New `DefenceLab` field `urgent_order` ("strong_first" default, "cost" = today): first, per standing defence tower and path, the dearest single step or chain that cash + farm / bank sales pay; then the place rows the same way; then at most `urgent_free_rows` (start 2) free rows; compounds of an upgrade with a targeting change last. In `refresh` (l.638-643) a new root whose hold still fails keeps the order position: rows already read on the previous root go to the back. Lab cost: none, the same forks in another order. |
+| B2 | LCK, GAM, FPWG, EUL, XEH (the passing phase of all five) | Same file: when the hold passes and its expected leak is above 0, or the cash is above `answer_cash_trigger` x the round's reserve (start 3), give the answers `answer_forks_min` rows a decision (start 1) ahead of the offence lab, in B1's order, so R3 has rows. Lab cost: 13 of the 40 forks a decision taken from the offence lab. |
+| B3 | LCK, GAM (+ any all-in) | `bloonsim/lab/answers.py`: new `_deep_drafts(c)` called from `enumerate_answers` after the chains: per standing non-eco tower and path the chain to every legal tier 3 and 4 steps on (kind `chain`), per loadout type place + 3 and + 4 tiers (kind `place_chain`), priced tier by tier, kept only when cash + the allowed sales pay it. Parameters: `DEEP_MAX_TIERS` 4, `DEEP_MAX_ROWS` 8 (deepest affordable first). Lab cost: up to 8 rows = 104 forks = 3 decisions on the fast tier, once per root; with B1 they run first. |
+| B4 | LCK, GAM | Same file: a row whose last tier gives the tower an ability slot (`engine.abilities.tower_ability_slots` on the tier after the upgrade) gets `UseAbility(tower, slot)` appended one human gap later; `apply_answer` binds it for a new tower as it does the tiers. Parameter `FIRE_NEW_ABILITY` (bool). Lab cost: none (the same rows). Needs a design answer if the engine arms a bought ability with a cooldown first. |
+| B5 | LCK, GAM, LLS, EUL | No partial credit in a dead fork. `defence.py` `_answer_row` / `rules.py` `expected_leak` (l.1384): when the fork ends dead, read the leak uncapped (the lives the fork would have lost, or the tick of death) so a row that delays the death ranks above the hold; then T3(a) can stack rows. Field `uncapped_leak: bool`. Needs a check that the fork record carries either number; if not, this is a design question. Lab cost: none. |
+| B6 | LCK only | Defence-tower sales inside a row: `rules.py` `emergency_sells_ok`: field `swap_defence_sells: bool` (start off): a row may sell defence towers other than its target when the defence value it buys is at least `swap_min_x` (start 2.0) x the value it sells. `answers._funding` already orders them last. Lab cost: none. |
+| B7 | EUL | `rules.py` l.803: `min_leak_drop` never drops a row whose P(death) passes the floor while the hold's fails. |
+| B8 | LLS, FPWG, GAM, XEH (noise, 5 of LLS's decisions) | `rules.py` `decide`: an answer row whose `base_tick` is older than the hold's is not compared with that hold (`saved`, `pd <`); it waits for its own reading. |
+| B9 | FPWG, XEH | A read, not a build: does the takeover seat hold the pro's powers (Lightning Bolts was the pro's answer in both; no power row is in either log)? `league/takeover.py` seat construction and `answers._power_drafts`. |
+
+Order: B1 and B2 first (five positions each, no new rows), B8 and B7 with them (small), then B3 + B4 together,
+B5, B6.
+
+### 7.6 Not determined, never run, doubts
+
+1. Rows outside the 20 logged per decision were not seen (LCK, GAM): whether `sell|chain` to Chipper 2-4 or a Tack
+   2-4 step was enumerated or forked is unknown.
+2. No changed build was run. Whether the pros' answers would read as helping in the forks once forked (LLS Dart
+   step, EUL Sub 0-3, GAM Chipper 2-4) is unknown; B1-B4 put them on the table, they do not prove the forecast
+   credits them.
+3. LLS "tower -9 path 0 = Dart 3-0 to 4-0" is inferred from the placement ordinal and the end board.
+4. FPWG and XEH: his sends were not listed; "the death is in the natural fork" is from the hold row only.
+5. XEH t9016: a free targeting row read P 0.003 / leak 3.6 against the hold's 34.5 and the core relied on it for
+   1,300 ticks. Whether that row's reading was right was not checked.
+6. LCK: the natural fork goes from 0 to 85 lives lost between the roots of t13328 and t13466. The root age (126
+   ticks at t13454) is part of "late"; the refresh cadence was not read.
+7. Record ticks are the recorded ones; the replay re-times them to the simulator's round starts, so "N ticks
+   after" between a recorded action and a log tick can be off by the re-timing.
+8. The worktree `wt/def-leak` now has a merge commit of main (as instructed) and a rebuilt core; `tmp_check/` is
+   untracked. The first run crashed on the stale build (`ForkPoolError`) and left no row under `results/`.
+9. One process at a time was kept; no league command was run. The six runs took 6-53 s each.
