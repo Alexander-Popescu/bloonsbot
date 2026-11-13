@@ -580,6 +580,15 @@ class _Gen:
     line_dups: int = 0
     line_inherited: int = 0
     line_stage3: dict = field(default_factory=dict)
+    #: round 3 item 1: what this root's rows depend on (``DefenceLab._carry_ctx``); the options whose row of an earlier
+    #: root still holds (key -> the cache entry), landed without a fork once wait's row is in; the options whose
+    #: earlier row no longer holds (re-read); the read root of each landed row's dependencies
+    line_ctx: Any = None
+    line_carry_rows: dict = field(default_factory=dict)
+    line_stale: set = field(default_factory=set)
+    line_row_ctx: dict = field(default_factory=dict)
+    line_carry_landed: bool = False
+    line_stale_why: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -616,6 +625,47 @@ def _monotone(spec: Any, eco_types: frozenset[str], towers: Mapping[int, Any]) -
             if t is None or str(t.type_name) not in eco_types:
                 return False
     return True
+
+
+def option_saves(o: Any) -> bool:
+    """Round 3 item 3: the option adds defence at all (a tower, tier, targeting change or power), or sells (cash freed
+    for the reaction): only such an option is bounded alive in a scenario where wait dies (``value.option_bound``)."""
+    if o is None:
+        return False
+    sp = getattr(o, "spec", None)
+    if sp is not None and getattr(sp, "sells", ()):
+        return True
+    return not bool(getattr(o, "eco", False)) and str(getattr(o, "kind", "")) != "rush"
+
+
+def option_family(o: Any, state: Any, me: int) -> tuple:
+    """Round 3 item 2: the family of an option for the reading order's estimate of an option never read (its kind,
+    eco or not, its first action's class and tower / power type, an upgrade's path)."""
+    a = getattr(o, "first", None)
+    typ = getattr(a, "tower", None) or getattr(a, "power", None)
+    tid = getattr(a, "tower_id", None)
+    if typ is None and tid is not None:
+        try:
+            t = state.sides[int(me)].towers.get(int(tid))
+            typ = None if t is None else str(t.type_name)
+        except Exception:  # noqa: BLE001 - a stand-in state
+            typ = None
+    return (str(getattr(o, "kind", "")), bool(getattr(o, "eco", False)), type(a).__name__, typ,
+            getattr(a, "path", None))
+
+
+def _sends_hold(then: Any, now: Any) -> bool:
+    """Round 3 item 1: no new send since ``then`` (``decision_core.his_sends.HisSends`` of one side): the purchase
+    counter is the same; without one, no wave in flight that was not there, and no more new queued waves than flights
+    gone into the queue (``DecisionRunner._new_send``'s reading)."""
+    if then is None or now is None:
+        return then is None and now is None
+    if then.counter is not None and now.counter is not None:
+        return int(now.counter) == int(then.counter)
+    flying = sum(1 for k in then.keys if k[0] == 1 and k not in now.keys)
+    new_q = [k for k in now.keys - then.keys if k[0] == 0]
+    new_f = [k for k in now.keys - then.keys if k[0] == 1]
+    return not new_f and len(new_q) <= flying
 
 
 def _num(x: Any, default: float = math.inf) -> float:
@@ -707,6 +757,9 @@ class DefenceLab:
         self._lock = threading.RLock()
         self._gen_n = 0
         self._g: _Gen | None = None
+        #: round 3 item 1: option key -> its last landed line row, the root it was read on (``_carry_ctx``), the
+        #: option's own key, its advantage over wait's row of that root and its family (``_line_cache_put``)
+        self._line_cache: dict[str, dict[str, Any]] = {}
         #: answer key -> its row dict (the rows as published; ranks updated in place, then republished)
         self._answers: dict[str, dict[str, Any]] = {}
         self._answer_gen: dict[str, int] = {}
@@ -859,6 +912,16 @@ class DefenceLab:
                                 cash=float(pl.cash), free=float(pl.cash), income=float(pl.income), seed=self.seed)
             pol, how = our_policy(ctx)
             notes.extend(ctx.notes)
+            if pol is not None and bool(getattr(self, "line_react_target", False)):
+                # round 3 item 5 (reaction parity): the reaction also changes targeting (the catalogue's "target"
+                # rows), as the live core did where the line forks over-predicted the leak (5 of its 13 acts
+                # r13-r15 of the 2026-11-13 smoke were targeting); live pi and the line forks arm this one set
+                from bloonsim.opponent.instant import reaction_catalogue
+
+                tg = tuple(r for r in reaction_catalogue(state, self.gd, me, pol.cfg) if r.kind == "target")
+                if tg:
+                    pol.arm(tuple(pol.armed) + tg, from_tick=int(tick))
+                    how = f"{how} + targeting ({len(tg)})"
             return pol, how
         except Exception as e:  # noqa: BLE001 - no policy: a pure hold (noted)
             notes.append(f"self policy: {type(e).__name__}: {e}")
@@ -1040,7 +1103,8 @@ class DefenceLab:
                         if acts:
                             cands.append(SimpleNamespace(actions=acts, cost=float(rx.buy_cost or rx.cost),
                                                          label=str(rx.key)))
-                rearm = {"me": int(me), "candidates": tuple(cands), "kinds": tuple(sorted(P1_KINDS))}
+                kinds = set(P1_KINDS) | ({"target"} if bool(getattr(self, "line_react_target", False)) else set())
+                rearm = {"me": int(me), "candidates": tuple(cands), "kinds": tuple(sorted(kinds))}
         wpol = None
         for o in [None] + list(opts):
             k = O.WAIT_KEY if o is None else o.key
@@ -1071,28 +1135,39 @@ class DefenceLab:
             for i, k in enumerate(list(g.openings)):
                 self.scheduler.submit(self._line_job(g, k, end, PRIO_OPENING - 0.0001 * i))
             return
-        # M2 (design §3.2 / §3.4): the wait line first; the previous root's best and unread options right behind it
-        # (order only: their rows are never compared across roots); the rest by the bound once wait's row is back
-        prev = getattr(self, "_line_prev", None)
-        carry: list[str] = []
-        if prev is not None and prev is not g:
-            best = sorted(prev.line_v.items(), key=lambda kv: -kv[1])[:3]
-            carry = [k for k, _v in best] + [k for k in prev.openings if k not in prev.line_v
-                                             and k not in prev.line_pruned]
+        # round 3 item 1: the rows of earlier roots whose dependencies still hold (``_carry_holds``: the round, both
+        # boards, lives, income, powers, pending actions, no new send either way, our cash on its projection; the
+        # option's own funding and price) are re-based onto this root, not forked again; the others are read again,
+        # in the order of their expected value (``_line_estimates``: the stale rows' values first)
         self._line_prev = g
-        carried = [k for k in dict.fromkeys(carry) if k in g.openings and k != O.WAIT_KEY]
-        if scen_on:
-            # M3: an option's first stage needs wait's rows (its worst scenario): wait (every scenario) alone first,
-            # the carried options at the head of the bound's queue (``_line_bound``)
-            g.line_carry = carried
-            first = [O.WAIT_KEY]
-        else:
-            first = [O.WAIT_KEY] + carried
-        for i, k in enumerate(first):
-            g.line_submitted.add(k)
-            sc = g.line_scen_all if (scen_on and k == O.WAIT_KEY) else None
-            self.scheduler.submit(self._line_job(g, k, end, PRIO_OPENING - 0.0001 * i, sc))
-        g.line_carried = len(carried)
+        g.line_ctx = self._carry_ctx(state, me, int(rnd), float(cash), cap)
+        if bool(getattr(self, "line_carry_on", True)):
+            ok: dict[int, str | None] = {}
+            for k, (o, _pol) in g.openings.items():
+                e = self._line_cache.get(k)
+                if e is None:
+                    continue
+                c = e["ctx"]
+                if id(c) not in ok:
+                    ok[id(c)] = self._carry_holds(c, g.line_ctx, int(g.tick))
+                why = (ok[id(c)] or (None if e["osig"] == self._option_sig(o) else "option")
+                       or self._fork_diverged(e["row"], k == O.WAIT_KEY, int(g.tick)))
+                if why is None:
+                    g.line_carry_rows[k] = e
+                else:
+                    g.line_stale.add(k)
+                    g.line_stale_why[why] = g.line_stale_why.get(why, 0) + 1
+            # an entry of an older round can no longer hold: it orders only (its value against wait's of its root)
+            for k in [k for k, e in self._line_cache.items() if int(e["ctx"]["rnd"]) < int(rnd) - 1]:
+                self._line_cache.pop(k, None)
+        g.line_submitted.update(g.line_carry_rows)
+        g.line_carried = len(g.line_carry_rows)
+        if O.WAIT_KEY in g.line_carry_rows:
+            self._land_carried(g, [O.WAIT_KEY])  # wait's row is in: the bound, the carried options, the queue
+            return
+        g.line_submitted.add(O.WAIT_KEY)
+        sc = g.line_scen_all if scen_on else None
+        self.scheduler.submit(self._line_job(g, O.WAIT_KEY, end, PRIO_OPENING, sc))
 
     def _line_round_clock(self, rnd: int) -> float | None:
         """The round length the line forks measured last (ticks), None before any did."""
@@ -1144,23 +1219,20 @@ class DefenceLab:
                                        rounds_left=rounds_left, root_lives=root_lives, dead_extra=dead_extra,
                                        his_back=hb, pay_added=float(getattr(o, "pay_added", 0.0) or 0.0),
                                        base_tick=int(g.tick),
-                                       eco_back=bool(getattr(self, "line_bound_eco_back", True)))
+                                       eco_back=bool(getattr(self, "line_bound_eco_back", True)),
+                                       saves=(not bool(getattr(self, "line_bound_saves", False))) or option_saves(o),
+                                       unlock=bool(o.eco and type(o.first).__name__ == "PlaceTower"),
+                                       funding=str(o.funding))
             g.line_dfw[k] = float(dfw)
             g.line_ub[k] = float(ub)
-        # follow-up item 1: the reading order is the bound without the price's sell-rule loss (a looser bound, still
-        # above the value: every option of the same lives back ties, never the cheapest first), ties the dearest
-        # first; the tight bound (``line_ub``) prunes and holds the root (``best_unread_ub``)
-        sm = VAL.sell_modifier(self.gd)
-        g.line_ord = {}
-        for k, (o, _pol) in g.openings.items():
-            if o is None or k not in g.line_ub:
-                continue
-            loose = 0.0 if o.kind == "power" else (1.0 - sm) * float(o.cost)
-            g.line_ord[k] = float(g.line_ub[k]) + (loose if VAL.win_scale(int(g.rnd), vp) is None else 0.0)
-        head = [k for k in g.line_carry if k in g.openings and k not in g.line_submitted]
-        rest = head + sorted((k for k in g.openings if k not in g.line_submitted and k not in head),
-                             key=lambda k: (-round(g.line_ord.get(k, -math.inf), 6),
-                                            -float(getattr(g.openings[k][0], "cost", 0.0) or 0.0), k))
+        # round 3 item 2: the reading order is the expected value (``_line_estimates``: the option's last read value
+        # against wait's of that root, else its family's, else wait's row plus its closed-form dFW); the bound
+        # (``line_ub``) only prunes and holds the root (``best_unread_ub``)
+        g.line_ord = self._line_estimates(g, float(wait_v["V"]), float(wait_v.get("dead_w") or 0.0)
+                                          + (1.0 if wait_v.get("dead") and not wait_v.get("per") else 0.0))
+        rest = sorted((k for k in g.openings if k not in g.line_submitted),
+                      key=lambda k: (-round(g.line_ord.get(k, -math.inf), 6),
+                                     -float(getattr(g.openings[k][0], "cost", 0.0) or 0.0), k))
         if scen.get("keys") and per:
             # M3 stage 1 (design §3.3): the natural rounds and the scenario where wait loses most (w_s x (V of
             # wait's natural row - V of wait's row s)); none when wait loses nothing in any rush
@@ -1175,6 +1247,218 @@ class DefenceLab:
             g.line_submitted.add(k)
             self.scheduler.submit(self._line_job(g, k, int(g.line_end), base - 0.00001 * i,
                                                  st1 if scen.get("keys") else None))
+
+    # ---- round 3 item 1: reads carried across roots ----
+    def _carry_ctx(self, state: Any, me: int, rnd: int, cash: float, cap: int) -> dict[str, Any]:
+        """What a line row read on this root depends on: the round, both boards (``answers.board_signature``), both
+        sides' lives, income and powers, our pending actions' cash, the sends either way (``his_sends``), our cash
+        and its projection by our income (``analysis.eco.project``: no purchase, the payouts only)."""
+        from bloonsim.decision_core.his_sends import his_sends
+        from bloonsim.lab.answers import board_signature
+
+        me = int(me)
+        him = 1 - me
+        pm, ph = state.players[me], state.players[him]
+        root = getattr(self._g, "line_root", None) or {}
+
+        def powers(r: Any) -> Any:
+            return None if r is None else getattr(r, "powers_left", None)
+
+        def sends(side: int) -> Any:
+            try:
+                s = his_sends(state, side, self.gd)
+                return s if s.ok else None
+            except Exception:  # noqa: BLE001 - a stand-in state: no carry
+                return None
+
+        proj = None
+        try:
+            from bloonsim.analysis.eco import eco_state, project
+
+            proj = project(eco_state(state, me, self.gd), int(state.tick) + int(cap) + 1)
+        except Exception:  # noqa: BLE001 - no projection: no carry
+            proj = None
+        return {"rnd": int(rnd), "rnd_raw": int(state.round.current or 0), "board": board_signature(state, me), "his_board": board_signature(state, him),
+                "lives": int(pm.lives), "his_lives": int(ph.lives), "income": round(float(pm.income), 2),
+                "his_income": round(float(ph.income), 2), "mult": round(float(pm.income_multiplier), 4),
+                "powers": powers(root.get("ours")), "his_powers": powers(root.get("his")),
+                "pending": round(float(cash) - float(pm.cash), 2), "his_sends": sends(me), "our_sends": sends(him),
+                "proj": proj, "cash": float(pm.cash), "tick": int(state.tick)}
+
+    def _carry_holds(self, then: Mapping[str, Any], now: Mapping[str, Any], tick: int) -> str | None:
+        """None when a row read on the root of ``then`` still holds on the root of ``now``: the same round, boards,
+        lives, income, powers and pending actions, no new send either way, and our cash within ``line_carry_cash_tol``
+        of what the projection from ``then`` says at ``tick`` (a farm's collected cash is the only other inflow); else
+        the first part that changed."""
+        if then is now:
+            return None
+        # his board, lives, income and powers are not part of the key: an option of ours leaves his side as wait's
+        # (a carried row reads his side off this root's wait row, ``_land_carried``); a send's key has its branches
+        for f in ("rnd", "rnd_raw", "board", "lives", "income", "mult", "powers", "pending"):
+            if then.get(f) != now.get(f):
+                return f
+        if then.get("his_sends") is None or now.get("his_sends") is None:
+            return "his_sends_unknown"
+        if not _sends_hold(then["his_sends"], now["his_sends"]):
+            return "his_sends"
+        if not _sends_hold(then["our_sends"], now["our_sends"]):
+            return "our_sends"
+        proj = then.get("proj")
+        if proj is None or int(tick) >= int(proj.end_tick):
+            return "proj"
+        tol = float(getattr(self, "line_carry_cash_tol", 500.0))
+        return None if abs(float(now["cash"]) - float(proj.cash_at(int(tick)))) <= tol else "cash"
+
+    @staticmethod
+    def _fork_diverged(row: Mapping[str, Any], wait: bool, tick: int) -> str | None:
+        """None while every fork of ``row`` (natural and each scenario) is still the match's own future at ``tick``:
+        its policy took no action up to ``tick`` (wait: none at all; an option: none after its read root's tick, its
+        own first steps there excepted) and it lost no life up to ``tick``; else why not. A row without the action
+        ticks (an older row) does not hold."""
+        t0 = int(row.get("read_tick", row.get("base_tick", 0)) or 0)
+        for sub in [row, row.get("stage3")] + list((row.get("scen") or {}).values()):
+            if not sub or sub.get("refused"):
+                continue
+            if sub.get("inherited"):
+                continue  # wait's row with the price moved: wait's own acts are checked on wait
+            ticks = sub.get("act_ticks")
+            if ticks is None:
+                return "no_act_ticks"
+            if any((t <= int(tick)) if wait else (t0 < t <= int(tick)) for t in ticks):
+                return "fork_acted"
+            lt = sub.get("leak_tick")
+            if lt is not None and int(lt) <= int(tick):
+                return "fork_leaked"
+        return None
+
+    @staticmethod
+    def _option_sig(o: Any) -> tuple:
+        """The option's own part of a carried row's key: its funding, price and steps (wait: none)."""
+        if o is None:
+            return ("wait",)
+        sig = (str(o.funding), round(float(o.cost), 2), round(float(o.first_cost), 2), len(o.steps), repr(o.first))
+        if o.kind == "rush" or getattr(o, "his_lives_max", 0):
+            # a send's take of his side reads his board: its branches (and the lives it can take) are its key too
+            sig = sig + (repr(getattr(o, "send", None)), int(getattr(o, "his_lives_max", 0) or 0))
+        return sig
+
+    def _rebase(self, g: _Gen, key: str, row: Mapping[str, Any]) -> dict[str, Any]:
+        """A carried row on root ``g`` (time shift only): this root's tick, root reads and scenarios (a scenario this
+        root does not have is dropped; one it has that the row lacks counts at wait's row, ``line_scen_value``); its
+        value is read again against this root's wait row on landing. The read root is kept (``read_tick``)."""
+        from dataclasses import asdict
+
+        r = dict(row)
+        for f in ("V", "D", "UB", "dfw", "scen_read", "scen_est", "e_lives_lost", "dead_w"):
+            r.pop(f, None)
+        s3 = r.get("stage3")
+        if s3 is not None:
+            g.line_stage3[key] = 0.0 if s3.get("refused") else 1.0  # its stage-3 read holds too
+        r["read_tick"] = int(row.get("read_tick", row.get("base_tick", g.tick)))
+        r["base_tick"] = int(g.tick)
+        r["carried"] = True
+        root = getattr(g, "line_root", None) or {}
+        r.update(root_ours=asdict(root["ours"]) if root.get("ours") is not None else row.get("root_ours"),
+                 root_his=asdict(root["his"]) if root.get("his") is not None else row.get("root_his"),
+                 save_limit=root.get("limit"), cash_root=root.get("cash"), options=root.get("options"),
+                 first_payout_tick=root.get("first_payout_tick"), lives_root=int(g.lives0), cap_tick=int(g.line_end))
+        if g.line_scen.get("keys"):
+            keys = set(g.line_scen["keys"])
+            r["scen"] = {s: v for s, v in (row.get("scen") or {}).items() if s in keys}
+            r["scen_def"] = dict(g.line_scen)
+        if g.line_stream_info:
+            r["his_stream"] = {k: g.line_stream_info.get(k) for k in ("sends", "cost", "span_ticks")}
+        return r
+
+    def _land_carried(self, g: _Gen, keys: Sequence[str]) -> None:
+        """Land the carried rows of ``keys`` on root ``g`` (no fork): re-based, published to the ANSWER table, valued
+        (``_line_landed``: wait's first, which bounds and queues the rest, then the carried options)."""
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        rows = []
+        for k in keys:
+            e = g.line_carry_rows.get(k)
+            if e is None or k not in g.openings:
+                continue
+            r = self._rebase(g, k, e["row"])
+            if k != WAIT_KEY:
+                self._rush_his(g, r)  # his side as this root's wait row (his board may have changed since)
+                wr = g.line_rows.get(WAIT_KEY)
+                if wr and not wr.get("refused"):
+                    r["his_at_ref"] = True  # his side already at wait's end tick: not moved by his income again
+            g.line_rows[k] = r
+            g.line_row_ctx[k] = e["ctx"]
+            rows.append((k, r))
+        if not rows:
+            return
+
+        def mut(d: Any) -> None:
+            for k, r in rows:
+                d.put(_TABLE_ANSWER, dict(r, key=k, deps_signature=None))
+
+        try:
+            self.store.publish(mut, tick=int(g.tick))
+        except Exception as e:  # noqa: BLE001 - the rows are read again (noted)
+            g.notes.append(f"line carry publish: {type(e).__name__}: {e}")
+        for k, r in rows:
+            self._line_landed(g, k, r)  # wait's landing lands the carried options in turn (``_line_landed``)
+
+    def _line_estimates(self, g: _Gen, wait_v: float, dead_w: float = 0.0) -> dict[str, float]:
+        """Round 3 item 2: the reading order's estimate of each option's value: wait's value on this root plus the
+        option's last read advantage over wait (an earlier root's row, held or not), else its family's mean advantage
+        (``option_family``), else its closed-form dFW. Where wait dies (``dead_w`` > 0) an option that adds defence
+        and has no read of its own on such a root is estimated at least ``line_est_save_share`` of the way from wait's
+        value to its bound (the lives it may save: without it the eco sends were read first while the hold died, and
+        the deadline acted on them, round-3 smoke r16: 116 lives lost)."""
+        share = float(getattr(self, "line_est_save_share", 0.5))
+        out0 = self._line_estimates_base(g, wait_v)
+        if dead_w <= 0.0 or share <= 0.0:
+            return out0
+        for k, v in list(out0.items()):
+            o = g.openings[k][0]
+            ub = g.line_ub.get(k)
+            if ub is None or not option_saves(o):
+                continue
+            e = self._line_cache.get(k)
+            if e is not None and e.get("adv") is not None and float(e.get("dead_w_wait") or 0.0) > 0.0:
+                continue  # read on a root where wait died too: its own advantage stands
+            out0[k] = max(float(v), float(wait_v) + share * (float(ub) - float(wait_v)))
+        return out0
+
+    def _line_estimates_base(self, g: _Gen, wait_v: float) -> dict[str, float]:
+        fam: dict[tuple, list[float]] = {}
+        for e in self._line_cache.values():
+            if e.get("adv") is not None and e.get("fam") is not None:
+                fam.setdefault(e["fam"], []).append(float(e["adv"]))
+        out: dict[str, float] = {}
+        for k, (o, _pol) in g.openings.items():
+            if o is None:
+                continue
+            e = self._line_cache.get(k)
+            if e is not None and e.get("adv") is not None:
+                out[k] = float(wait_v) + float(e["adv"])
+                continue
+            f = option_family(o, g.state, g.me)
+            if f in fam:
+                out[k] = float(wait_v) + sum(fam[f]) / len(fam[f])
+            else:
+                out[k] = float(wait_v) + float(g.line_dfw.get(k, 0.0))
+        return out
+
+    def _line_cache_put(self, g: _Gen, key: str, row: Mapping[str, Any]) -> None:
+        """A row landed on root ``g``: kept for the roots after it (its dependencies: the root it was read on)."""
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        ctx = g.line_row_ctx.get(key, g.line_ctx)
+        if ctx is None or row.get("V") is None:
+            return
+        o = g.openings[key][0] if key in g.openings else None
+        wv = g.line_v.get(WAIT_KEY)
+        adv = None if key == WAIT_KEY or wv is None else float(row["V"]) - float(wv)
+        wrow = g.line_rows.get(WAIT_KEY) or {}
+        self._line_cache[key] = {"row": row, "ctx": ctx, "osig": self._option_sig(o), "adv": adv,
+                                 "fam": None if o is None else option_family(o, g.state, g.me),
+                                 "dead_w_wait": float(wrow.get("dead_w") or (1.0 if wrow.get("dead") else 0.0))}
 
     def _line_prune(self, g: _Gen) -> None:
         """M2 (design §1.2 item 4): an option still queued whose bound is below the best value read on this root is
@@ -1230,7 +1514,7 @@ class DefenceLab:
         three on it (``value.stage3_value``)."""
         from bloonsim.decision_core.options import WAIT_KEY
 
-        if g.line_stage3 or not bool(getattr(self, "line_stage3_on", True)) or WAIT_KEY not in g.line_v:
+        if not bool(getattr(self, "line_stage3_on", True)) or WAIT_KEY not in g.line_v:
             return
         if any(k not in g.line_v and k not in g.line_pruned for k in g.openings):
             return
@@ -1239,7 +1523,9 @@ class DefenceLab:
             return
         cap = int(getattr(self, "line_horizon_cap_ticks", 6000))
         end3 = int(g.tick) + int(cap * 1.5)
-        for j, k in enumerate([WAIT_KEY] + top):
+        # round 3 item 1: a carried row's stage-3 read holds with it; only the three without one are forked
+        need = [k for k in [WAIT_KEY] + top if k not in g.line_stage3]
+        for j, k in enumerate(need):
             g.line_stage3[k] = None
             self.scheduler.submit(self._stage3_job(g, k, end3, PRIO_OPENING - 0.004 - 0.00001 * j))
 
@@ -1263,13 +1549,14 @@ class DefenceLab:
                     return None
                 row = dict(g.line_rows[key])
                 fx = self._line_read(g, p3, rec, end)
-                if row.get("send") and not fx.get("refused"):
+                if (row.get("send") or row.get("his_at_ref")) and not fx.get("refused"):
                     w3 = (g.line_rows.get(WAIT_KEY) or {}).get("stage3") or {}
                     if w3 and not w3.get("refused"):
                         fx["his"], fx["his_dead"] = w3.get("his"), w3.get("his_dead")
                 row["stage3"] = fx
                 g.line_rows[key] = row
                 g.line_stage3[key] = 0.0 if fx.get("refused") else 1.0
+                self._line_cache_put(g, key, row)  # round 3 item 1: the stage-3 read is carried with the row
                 return row
 
         return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio), build=build,
@@ -1285,7 +1572,12 @@ class DefenceLab:
                "submitted": len(g.line_submitted), "pruned": len(g.line_pruned), "carried": int(g.line_carried),
                "unread": len(unread), "best_unread_ub": None if bu is None else round(bu, 2),
                "best_v": None if not g.line_v else round(max(g.line_v.values()), 2),
-               "dups": int(g.line_dups), "inherited": int(g.line_inherited)}
+               "dups": int(g.line_dups), "inherited": int(g.line_inherited),
+               # round 3 item 1: rows carried from earlier roots, read again (an earlier row no longer held), read
+               # for the first time (no earlier row)
+               "reread": sum(1 for k in g.line_v if k in g.line_stale),
+               "new": sum(1 for k in g.line_v if k not in g.line_stale and k not in g.line_carry_rows),
+               "stale_why": dict(g.line_stale_why)}
         if g.line_stage3:
             out["stage3"] = {k: (None if v is None else round(float(v), 2)) for k, v in g.line_stage3.items()}
         if g.line_scen.get("keys"):
@@ -1523,7 +1815,10 @@ class DefenceLab:
                 "lives_lost": max(0, int(g.lives0) - int(ours.lives)), "dead": bool(ours.dead),
                 "his_dead": bool(his.dead), "death_tick": ours.death_tick,
                 "leak_tick": getattr(rec, "leak_tick", None),
-                "bought": [str(x) for x in list(getattr(rec, "choices", ()) or ())[:8]]}
+                "bought": [str(x) for x in list(getattr(rec, "choices", ()) or ())[:8]],
+                # round 3 item 1: the ticks the fork's policy acted (its steps, continuation, reaction): a row is
+                # carried to a later root only while none of them (after the option's own first steps) came before it
+                "act_ticks": sorted(int(t) for t in (getattr(rec, "choice_ticks", ()) or ()))[:32]}
 
     def _line_row(self, g: _Gen, key: str, end: int, recs: Any,
                   scen: Sequence[str] = ("nat",)) -> dict[str, Any] | None:
@@ -1537,6 +1832,7 @@ class DefenceLab:
         (``his_stream``). None when a newer root is in."""
         from dataclasses import asdict
 
+        from bloonsim.decision_core.options import WAIT_KEY as O_WAIT
         from bloonsim.decision_core.value import NAT
         from bloonsim.lab.answers import action_to_dict
 
@@ -1556,8 +1852,8 @@ class DefenceLab:
             row.update(scen=subs, stage=2,
                        confidence={"forks": int((prev.get("confidence") or {}).get("forks", 0) or 0)
                                    + sum(1 for s in sc if not subs[s].get("refused"))})
-            if o is not None and o.kind == "rush":
-                self._rush_his(g, row)
+            if (o is not None and o.kind == "rush") or row.get("his_at_ref"):
+                self._rush_his(g, row)  # a carried row's scenarios read his side off wait's too (round 3 item 1)
             g.line_rows[key] = row
             if bool(getattr(self, "lines_bound_order", False)):
                 self._line_landed(g, key, row)
@@ -1596,6 +1892,11 @@ class DefenceLab:
                         for i, k in enumerate(rest):
                             g.line_submitted.add(k)
                             self.scheduler.submit(self._line_job(g, k, int(g.line_end), base - 0.00001 * i))
+                        if not g.line_carry_landed:  # round 3 item 1: the carried rows land with no wait row
+                            g.line_carry_landed = True
+                            todo = [k for k in g.line_carry_rows if k != O_WAIT]
+                            if todo:
+                                self._land_carried(g, todo)
                 g.notes.append(f"line wait refused: {str(fx.get('error'))[:80]}")
             return row
         if fx["round_ticks"] is not None and fx["reached"]:
@@ -1613,6 +1914,14 @@ class DefenceLab:
             # item 4: the send's branches on his side and the offence row the core enacts
             row.update(send=o.send, rush_row=o.rush)
             self._rush_his(g, row)
+        elif o is not None and not int(getattr(o, "his_lives_max", 0) or 0):
+            # round 3: an option of ours that sends nothing leaves his side as wait's (the bound's reading): his side
+            # read off wait's row of each scenario, at wait's end tick (his static board leaks the natural rounds; a
+            # fork that ended later read him 22 lives lower at r5, 3 rows above their bound)
+            w0 = g.line_rows.get(O_WAIT)
+            if w0 and not w0.get("refused"):
+                self._rush_his(g, row)
+                row["his_at_ref"] = True
         g.line_rows[key] = row
         if bool(getattr(self, "lines_bound_order", False)):
             self._line_landed(g, key, row)
@@ -1661,6 +1970,7 @@ class DefenceLab:
             if g is not self._g:
                 return
             g.line_v[key] = float(rv["V"])
+            self._line_cache_put(g, key, row)
             if key == WAIT_KEY:
                 self._line_bound(g, row, rv)
             elif scen:
@@ -1678,6 +1988,12 @@ class DefenceLab:
             self.store.publish(mut, tick=int(g.tick))
         except Exception:  # noqa: BLE001 - the meta is for the log; the rows land anyway
             pass
+        if key == WAIT_KEY and not g.line_carry_landed:
+            # round 3 item 1: wait's row is in: the carried options land against it (``_line_bound`` queued the rest)
+            g.line_carry_landed = True
+            todo = [k for k in g.line_carry_rows if k != WAIT_KEY]
+            if todo:
+                self._land_carried(g, todo)
 
     def _opening_job(self, g: _Gen, key: str, end: int, prio: float) -> LabJob:
         _c, pol = g.openings[key]

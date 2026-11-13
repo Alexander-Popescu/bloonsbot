@@ -230,7 +230,7 @@ def line_row_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = V
         rt = float(L.round_ticks(gd, max(1, int(rnd))))
     return row_value(row["ours"], row["his"], gd, round_ticks=float(rt), rnd=int(rnd), root_tick=int(row["base_tick"]),
                      end_tick=int(row.get("end_tick") or row["base_tick"]), root_ours=row.get("root_ours"), p=p,
-                     ref_end_tick=ref_end_tick, align_his=not row.get("send"))
+                     ref_end_tick=ref_end_tick, align_his=not (row.get("send") or row.get("his_at_ref")))
 
 
 def dfw_max(*, eco: bool, cost: float, rate_added: float, power: bool, rounds_left: float, rnd: int, gd: Any,
@@ -289,6 +289,48 @@ def eco_return(gd: Any) -> float:
     return _ECO_RETURN[k]
 
 
+def eco_unlock(gd: Any, cash: float, rounds_left: float, rnd: int, p: ValueParams = ValueParams()) -> float:
+    """Round 3 (the bound of an option placing an eco tower): the most the continuation's tiers on that new tower can
+    add (``LinePolicy._best_eco``: a tier whose income to the tail pays its sell-rule loss), any eco tower of the game
+    data, the tiers taken greedily by their gain while their prices fit ``cash`` (wait's end cash: an upper end of
+    what the option's continuation has to spend on them)."""
+    try:
+        from bloonsim.decision_core.options import eco_tables
+        from bloonsim.economy.sells import ECO_TOWERS
+    except Exception:  # noqa: BLE001 - no farm data: no term
+        return 0.0
+    k = max(0.0, float(rounds_left)) + float(by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+    loss = 1.0 - sell_modifier(gd)
+    best = 0.0
+    for farm in ECO_TOWERS:
+        if farm not in gd.towers:
+            continue
+        try:
+            rate, nxt, _place = eco_tables(gd, farm)
+        except Exception:  # noqa: BLE001
+            continue
+        a = b = 0
+        left, got = float(cash), 0.0
+        while True:
+            steps = []
+            for path in (0, 1):
+                price = nxt.get(f"{a},{b},{path}")
+                if price is None or float(price) > left + 1e-9:
+                    continue
+                n = (a + 1, b) if path == 0 else (a, b + 1)
+                g = (float(rate.get(f"{n[0]},{n[1]}", 0.0)) - float(rate.get(f"{a},{b}", 0.0))) * k * COLLECT_RATE \
+                    - float(price) * loss
+                if g > 0.0:
+                    steps.append((g, float(price), n))
+            if not steps:
+                break
+            g, price, (a, b) = max(steps)
+            got += g
+            left -= price
+        best = max(best, got)
+    return best
+
+
 def wait_back(wait: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = ValueParams(), *, rounds_left: float,
               round_ticks: float, use_worth: float | None = None, eco_back: bool = False) -> float:
     """Follow-up item 2: the most an option can win back of what wait's own line gave up after the root (its
@@ -323,7 +365,8 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
                  scen: Mapping[str, Any] | None = None, timing: str = "equal", rounds_left: float,
                  root_lives: int, dead_extra: Mapping[str, float] | None = None, his_back: float = 0.0,
                  use_worth: float | None = None, pay_added: float = 0.0, base_tick: int | None = None,
-                 eco_back: bool = False) -> tuple[float, float]:
+                 eco_back: bool = False, saves: bool = True, unlock: bool = False,
+                 funding: str = "now") -> tuple[float, float]:
     """The bound of one option on one root (design §3.2, M3 per scenario; the lab's pruning and reading order, the
     core's hold, ``tools/value_replay.py``): ``(UB, dFW)``. Per scenario ``s`` of wait's row (natural first)::
 
@@ -334,7 +377,12 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
     dies: the natural bound plus ``dead_extra[s]`` (his price of the rush). Mixed by the scenario weights of the
     bounds (:func:`scenario_weights`). The dollar form while ``s_r`` is unset. ``pay_added`` (an eco send's income
     per payout, item 2): its income is counted over every payout from the root to wait's end (one more for the
-    payout clock's phase) and the tail's payouts, at our income multiplier, in place of ``rate_added``."""
+    payout clock's phase) and the tail's payouts, at our income multiplier, in place of ``rate_added``.
+
+    ``saves`` (round 3 item 3): the option adds defence at all (a tower, tier, targeting or power, or a sale that
+    frees cash for the reaction). Only such an option is bounded alive where wait dies; one that does not (an eco
+    tower, an eco send, a rush) takes wait's death row there, at its latest death (``death_tick`` at the row's end)
+    plus ``his_back``."""
     rt = float(wait.get("round_ticks") or 0.0)
     send_inc = 0.0
     if pay_added > 0.0:
@@ -347,17 +395,39 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
         rate_added = 0.0
     dfw = dfw_max(eco=eco, cost=cost, rate_added=rate_added, power=power, rounds_left=rounds_left, rnd=rnd, gd=gd,
                   p=p, use_worth=use_worth) + send_inc
+    if unlock:
+        # round 3: a new eco tower opens its own tiers to the continuation (wait's had no such tower to tier): the
+        # most those tiers add from wait's end cash (``eco_unlock``)
+        dfw += eco_unlock(gd, float(_get(wait.get("ours") or {}, "cash", 0.0)), rounds_left, rnd, p)
+    if str(funding) not in ("now", ""):
+        # round 3: a saved-for (or sale-funded) step may never be bought inside the horizon (its row is then wait's):
+        # its price's sell-rule loss is not certain, so not counted (5 rows above their bound in the round-3 smoke)
+        dfw = max(0.0, dfw)
     per = wait_v.get("per") or {}
     wl = int(wait.get("lives") or root_lives)
+
+    def death_row(w_row: Mapping[str, Any]) -> float | None:
+        # round 3 item 3: an option with no new defence dies where wait dies: wait's death row at the latest death
+        ours = w_row.get("ours")
+        end = w_row.get("end_tick")
+        if ours is None or end is None:
+            return None
+        rv = line_row_value(dict(w_row, ours=dict(ours, death_tick=int(end))), gd, rnd, p, wait_round_ticks=rt or None)
+        # + the option's positive dFW: an unread scenario is estimated at wait's row plus it (``line_scen_value``)
+        return None if rv is None else float(rv["D"]) + float(his_back) + max(0.0, float(dfw))
 
     def one(d: float, lives: int, w_row: Mapping[str, Any]) -> float:
         extra = wait_back(w_row, gd, rnd, p, rounds_left=rounds_left, round_ticks=rt, use_worth=use_worth,
                           eco_back=eco_back)
         ours = w_row.get("ours")
+        if ours is not None and _dead(ours) and not saves:
+            dr = death_row(w_row)
+            if dr is not None:
+                pr = win_prob(dr, rnd, p)
+                return dr if pr is None else pr
         if ours is not None and _dead(ours):
             # wait dies here: an option that saves us keeps our end state's wealth too (not only the lives): the
-            # bound reads wait's end state alive at the root's lives (any option: an eco line's continuation and
-            # reaction can play the rush otherwise and live, as a 2026-11-13 smoke row did)
+            # bound reads wait's end state alive at the root's lives (an option that adds defence)
             alive = dict(ours, dead=False, lives=int(root_lives))
             rv = line_row_value(dict(w_row, ours=alive), gd, rnd, p, wait_round_ticks=rt or None)
             if rv is not None:
@@ -373,6 +443,12 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
     for s in scen["keys"]:
         ws = (wait.get("scen") or {}).get(s) or {}
         ps = per.get(s) or {}
+        if ps.get("dead") and ws and not ws.get("refused") and not saves:
+            dr = death_row(dict(wait, **ws))
+            if dr is not None:
+                pr = win_prob(dr, rnd, p)
+                ubs[s] = dr if pr is None else pr
+                continue
         if ps.get("dead") or not ws or ws.get("refused"):
             ubs[s] = ub_nat + float((dead_extra or {}).get(s, 0.0))
             continue

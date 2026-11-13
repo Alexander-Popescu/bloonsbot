@@ -1196,6 +1196,7 @@ class VulnForker(KillFinder):
                                    verdict="error", error=f"NativeRequired: {e}", set_key=set_key)
             return read(r, start_box[0], int(r.tick) - start_box[0], fo.death_tick, note=fo.note,
                         choices=tuple(x for _, x in fo.reactions),
+                        choice_ticks=tuple(int(t) for t, _ in fo.reactions),
                         leak_tick=fo.leak_tick)
 
         def drive(st: Any, plan: Any, end_: int) -> None:

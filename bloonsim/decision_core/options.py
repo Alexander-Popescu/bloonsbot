@@ -301,6 +301,10 @@ def place_spot(state: Any, me: int, gd: Any, loadout: Sequence[str], typ: str, c
 #: M7 (READINESS C4): spots computed from the map's route for every tower type: this many of the SpotPlanner's
 #: coverage spots, each chosen with the earlier ones taken (``route_spots``)
 ROUTE_SPOTS = 3
+#: round 3 item 6: spots per type with the route's start, and with its end, weighted most (after the coverage ones).
+#: 1 covers 119 of the 136 playable ZOMG seats' first spots within 20 px against 118 with 0, for 2 more options per
+#: type at every root: off (0) by default
+ROUTE_WEIGHTED = 0
 
 
 def route_spots(env: Any, typ: str, n: int = ROUTE_SPOTS) -> list[tuple[float, float]]:
@@ -318,13 +322,17 @@ def route_spots(env: Any, typ: str, n: int = ROUTE_SPOTS) -> list[tuple[float, f
     except Exception:  # noqa: BLE001 - no planner for this map side: no route spots
         return []
     out: list[tuple[float, float]] = []
-    for _ in range(max(0, int(n))):
+    # round 3 item 6: the most route in reach (``n`` spots), then the route's start and its end weighted most
+    # (``ROUTE_WEIGHTED`` spots each: the planner's "early" / "late" weightings)
+    plan = ["coverage"] * max(0, int(n)) + [w for w in ("early", "late") for _ in range(int(ROUTE_WEIGHTED))
+                                            if int(n) > 0]
+    for pol in plan:
         try:
-            p = sp.choose(typ, "coverage", rng, occ)
+            p = sp.choose(typ, pol, rng, occ)
         except Exception:  # noqa: BLE001
             p = None
         if p is None:
-            break
+            continue
         q = (float(p[0]), float(p[1]))
         occ.append((fp, q))
         if can_place(env, typ, q[0], q[1]):

@@ -36,6 +36,7 @@ class PlanOutcome:
     set_key: str = ""
     note: str = ""
     choices: tuple = ()  # the defender model's choices (KillFinder _KillRun.choices)
+    choice_ticks: tuple = ()  # round 3: the tick of each of ``choices`` (a line fork's policy actions)
     leak_tick: int | None = None  # the first leak on OUR field (a forker on our field only; else None)
     #: ``run_plan(unbounded=True)``: the defender's leak - his lives at the fork start (negative: survived by it),
     #: and (death tick - the plan's first spawn) / (H - first spawn) when he died

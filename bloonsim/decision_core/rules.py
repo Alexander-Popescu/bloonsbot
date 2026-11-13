@@ -808,6 +808,28 @@ class RuleCoreV2:
     #: bounds every option alive) 341 of 411 decisions were reading holds and $5,800 sat unspent at P(death) 0.2.
     #: None: no cap (holds until a deadline)
     read_hold_roots: int | None = 2
+    #: round 3 item 4: a deadline too: hold's P(death) (the hold row's) above this; a reading hold never keeps cash
+    #: unspent while the hold may die. None: off
+    read_hold_pdeath: float | None = 0.05
+    #: round 3 item 1: the line rows of earlier roots whose dependencies hold are carried to the new root (no fork;
+    #: ``DefenceLab._carry_holds``: the round, both boards, lives, income, powers, pending actions, no new send either
+    #: way, our cash within ``line_carry_cash_tol`` of its projection); False: every root is read from nothing
+    line_carry: bool = True
+    line_carry_cash_tol: float = 500.0
+    #: round 3 item 2: the reading order (not the value): where wait dies, an option that adds defence and was not
+    #: read on such a root is estimated at least this share of the way from wait's value to its bound; 0: off
+    line_est_save_share: float = 0.5
+    #: round 3 item 3: only an option that adds defence (or sells) is bounded alive where wait dies; the others take
+    #: wait's death row (``value.option_bound`` ``saves``); False: every option bounded alive there. Off: not
+    #: admissible: in the round-3 smoke 5 eco rows lived where wait died (a BananaFarm tier's fork 14 lives, wait's 0:
+    #: its continuation bought a Glue Gunner and tiers where wait's bought farms)
+    bound_saves: bool = False
+    #: round 3 item 5 (reaction parity): the reaction (``DefenceLab`` self policy: live pi and every line fork's pi)
+    #: is armed with the catalogue's targeting rows too (``target:Strong`` / ``target:First``); False: the monotone
+    #: P1 kinds only. Off: the catalogue's rows switch every attack tower at once (the Glue Gunner to Strong / First
+    #: on the first leak); the round-3 smoke with it on lost 131 lives (19-94), its forks' rows lost 13-17 lives in
+    #: round 1 where they lost 0-5 without it
+    react_targeting: bool = False
     #: item 2: the bound counts the sell-rule loss of the eco purchases wait's continuation made (``value.wait_back``
     #: ``eco_back``: the continuation's choices differ between forks; without it 22 of 6,301 read rows of the item-1
     #: smoke were above their bound, with it 1); False: only wait's defence purchases, powers and sales
@@ -1086,6 +1108,9 @@ class RuleCoreV2:
         best_read = max((x[0] for x in scored if x[4]), default=vw[0])
         if self.read_before_act and bu is not None and n_unread > 0 and float(bu) > best_read + 1e-6:
             dl = self._read_deadline(wait, state, me, gd, now, falling)
+            hpd = _num(p1.get("hold_p_death"), 0.0) if isinstance(p1, Mapping) else 0.0
+            if dl is None and self.read_hold_pdeath is not None and hpd > float(self.read_hold_pdeath) + 1e-12:
+                dl = f"hold_p_death{hpd:.3f}"
             if dl is None and self.read_hold_roots is not None and self.mem.reading_holds >= int(self.read_hold_roots):
                 dl = f"read_holds:{self.mem.reading_holds}"
             if dl is None:

@@ -91,6 +91,58 @@ def summary(rows):
             "last_age_median": lag[len(lag) // 2] if lag else None}
         extra["inherited"] = sum(int(s.get("inherited") or 0) for s in se.values())
         extra["dups"] = sum(int(s.get("dups") or 0) for s in se.values())
+        # round 3 item 1: rows carried / read again / read new / pruned per root (summed), and the roots where the
+        # unread count fell from the root before
+        order = [se[t] for t in sorted(se)]
+        falls = sum(1 for a, b in zip(order, order[1:]) if int(b.get("unread") or 0) < int(a.get("unread") or 0))
+        extra["carry"] = {"carried": sum(int(s.get("carried") or 0) for s in order),
+                          "reread": sum(int(s.get("reread") or 0) for s in order),
+                          "new": sum(int(s.get("new") or 0) for s in order),
+                          "pruned": sum(int(s.get("pruned") or 0) for s in order),
+                          "unread_end": sum(int(s.get("unread") or 0) for s in order),
+                          "unread_fell": falls, "roots_fully_read": sum(1 for s in order if not int(s.get("unread")
+                                                                                                    or 0))}
+        sw: dict[str, int] = {}
+        for s in order:
+            for k, v in (s.get("stale_why") or {}).items():
+                sw[k] = sw.get(k, 0) + int(v)
+        if sw:
+            extra["carry"]["stale_why"] = dict(sorted(sw.items(), key=lambda kv: -kv[1]))
+    # round 3 item 4: the deadlines L acted at while options were unread (``lines.reading.deadline``)
+    dls: dict[str, int] = {}
+    for r in rows:
+        rd = (((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("reading") or {}
+        if rd.get("deadline") and any(str(f).startswith("acted_before_read")
+                                      for f in (r.get("decision") or {}).get("flags") or ()):
+            n = "".join(c for c in str(rd["deadline"]).split(":")[0] if not c.isdigit() and c != ".")
+            dls[n] = dls.get(n, 0) + 1
+    if dls:
+        extra["deadlines"] = dict(sorted(dls.items(), key=lambda kv: -kv[1]))
+    # round 3 item 7: what keeps an option from inheriting wait's row of a scenario (``DefenceLab._line_inherit``):
+    # over wait's logged rows (natural + each scenario), the rows where wait lost lives, bought, was refused, or none
+    why = {"rows": 0, "lost": 0, "bought": 0, "lost_and_bought": 0, "refused": 0, "eligible": 0}
+    for r in rows:
+        for row in ((((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("rows_full") or ()):
+            if row.get("key") != "line:wait":
+                continue
+            for sub in [row] + list((row.get("scen") or {}).values()):
+                why["rows"] += 1
+                if sub.get("refused") or sub.get("ours") is None:
+                    why["refused"] += 1
+                    continue
+                lost, bought = int(sub.get("lives_lost") or 0) > 0, bool(sub.get("bought"))
+                why["lost"] += int(lost)
+                why["bought"] += int(bought)
+                why["lost_and_bought"] += int(lost and bought)
+                why["eligible"] += int(not lost and not bought)
+    if why["rows"]:
+        extra["wait_inherit"] = why
+    # round 3 item 4: reading holds while the hold may die (hold P(death) above 0.05), with the cash then
+    risky = [r for r in rows if any(str(f).startswith("lines_reading") for f in (r.get("decision") or {}).get("flags")
+                                    or ())
+             and float(((r.get("decision") or {}).get("p1") or {}).get("hold_p_death") or 0.0) > 0.05]
+    if risky:
+        extra["reading_at_risk"] = len(risky)
     return {**extra, "records": len(rows), "decisions": sum(1 for r in rows if r.get("decision")),
             "held_back": sum(1 for r in rows if not r.get("decision")), "by_kind": by,
             "decide_wall_mean_s": round(sum(walls) / len(walls), 4) if walls else None,
@@ -112,6 +164,7 @@ def main(argv=None) -> int:
                          "expected leak, lives falling / lost in the window, falling_fail, eco_wait)")
     ap.add_argument("--limit", type=int, default=None, help="stop after printing this many decisions")
     ap.add_argument("--from-tick", type=int, default=None, help="skip the decisions before this tick")
+    ap.add_argument("--wait", action="store_true", help="wait's natural row of each printed decision's root")
     a = ap.parse_args(argv)
     rows = read(a.path)
     printed = 0
@@ -164,6 +217,12 @@ def main(argv=None) -> int:
                     print(f"      {x.get('key')} [{x.get('funding') or '-'}] ${_f(x.get('cost'), 0)} V {_f(x.get('V'), 0)}"
                           f" lives lost {x.get('lives_lost')} end r{x.get('end_round')}"
                           + (" DEAD" if x.get("dead") else "") + sc)
+        if a.wait:
+            # round 3 item 5: wait's logged row on this root: the natural row's lives lost, leak tick, purchases
+            for x in (((p1.get("lines") or {}).get("rows_full")) or ()):
+                if x.get("key") == "line:wait":
+                    print(f"    wait nat: lost {x.get('lives_lost')} leak t{x.get('leak_tick')} end t{x.get('end_tick')}"
+                          f" r{x.get('end_round')} bought {x.get('bought')}")
         if a.rows:
             for x in ((r.get("tables") or {}).get("answer") or [])[:3]:
                 print(f"    answer {x.get('key')} pd {_f(x.get('p_death_expected'))} cost {_f(x.get('cost'), 0)} "
