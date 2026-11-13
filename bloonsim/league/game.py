@@ -19,6 +19,15 @@ submissions). The match ends by lives, or at ``max_ticks`` (the seat's last inpu
 ``tables`` (``--bot search``: the search core), params ``{}``; :func:`worktree_version` builds it in the shape of
 design §5. With ``version.py`` built, any other id is read with ``version.load_version``.
 
+**Opponent kinds** (``docs/league/DESIGN_OPPONENT.md`` §2, :func:`make_opponent` by ``fixture["opp_kind"]``, default
+``pro_reacting``; ``--opp-kind`` overrides): ``pro_reacting`` (``league.reacting.ReactingProPlayer``: his record plus
+a defence reacting to his field), ``pro_strongest`` (the same at the recorded extremes, the confirm game) and
+``pro_recorded`` (the open-loop ``ProReplayPlayer``, the survival game: his lives are raised by
+:data:`LIVES_OFFSET` after ``new_state`` so nothing we send ends the game; the row's lives, per-round ``o_lives`` and
+``opp_dead_tick`` are his real lives, read from his ``LIVES_LOST`` / ``LIVES_GAINED`` events, without the offset). The
+reacting seat reads the live match through clones only (``bind_match``). ``row["score"]`` is the raw result score
+(``stats.bot_score`` on the real lives; ``raw_score`` the same); the final scores are ``scoring.py``'s.
+
 **Never raises.** Any failure becomes a crash row (``result: "loss"``, ``crash``: type, message, the last 600
 characters of the traceback). The full decision log is kept under ``logs/`` for a loss or a crash, removed otherwise.
 
@@ -40,6 +49,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from bloonsim.league import paths
+from bloonsim.league.row import DEFAULT_OPP_KIND as _ROW_DEFAULT_OPP_KIND
 
 #: the bot's loadout when the map has no best loadout (design §2)
 DEFAULT_TOWERS = ("DartMonkey", "TackTower", "BombTower")
@@ -58,6 +68,10 @@ END_PAD_TICKS = 600
 CRASH_TAIL = 600
 #: the bot's banana clicks are not listed in the row's ``actions``
 _CLICKS = ("CollectAt", "HoverCollect")
+#: ``pro_recorded``: his lives are raised by this at the start (``fork/vulnfinder.UNBOUNDED_LIVES``'s device)
+LIVES_OFFSET = 100_000
+#: the default opponent kind of a fixture without ``opp_kind`` (one definition: ``row.DEFAULT_OPP_KIND``)
+DEFAULT_OPP_KIND = _ROW_DEFAULT_OPP_KIND
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -168,6 +182,35 @@ def match_config(fixture: Mapping[str, Any], gd: Any) -> tuple[Any, dict[str, An
     return cfg, game
 
 
+def opp_kind_of(fixture: Mapping[str, Any]) -> str:
+    """The fixture's ``opp_kind`` (``row.opp_kind_of_fixture``: without one, ``pro_recorded`` for a ``"~s"`` id, else
+    :data:`DEFAULT_OPP_KIND`); ValueError for an unknown kind."""
+    from bloonsim.league.reacting import KINDS
+    from bloonsim.league.row import opp_kind_of_fixture
+
+    kind = opp_kind_of_fixture(fixture)
+    if kind not in KINDS:
+        raise ValueError(f"opp_kind {kind!r} is not one of {KINDS}")
+    return kind
+
+
+def make_opponent(fixture: Mapping[str, Any], gd: Any, slot: int, dataset: str | Path) -> Any:
+    """The pro seat of ``fixture`` by its ``opp_kind`` (``DESIGN_OPPONENT.md`` §2): ``pro_recorded`` the open-loop
+    ``ProReplayPlayer``; ``pro_reacting`` / ``pro_strongest`` a ``ReactingProPlayer`` seeded with the fixture's seed
+    (``withhold`` from ``fixture["withhold"]``; ``fixture["react_dry"]``: the digest check of ``--react-dry``)."""
+    from bloonsim.league.reacting import ReactingProPlayer
+    from bloonsim.players.pro import ProReplayPlayer
+
+    seat = fixture["seat_row"]
+    kind = opp_kind_of(fixture)
+    if kind == "pro_recorded":
+        return ProReplayPlayer(slot=int(slot), gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
+                               side=str(seat["side"]))
+    return ReactingProPlayer(slot=int(slot), gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
+                             side=str(seat["side"]), seed=int(fixture["seed"]), strongest=kind == "pro_strongest",
+                             withhold=bool(fixture.get("withhold", False)), dry=fixture.get("react_dry") or None)
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # the loop
 # ------------------------------------------------------------------------------------------------------------------
@@ -252,9 +295,12 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
     actions: list[list[Any]] = []
     counts: dict[str, Any] = {}
     opp_stats: dict[str, Any] = {}
+    opp_react: dict[str, Any] | None = None
+    extra: dict[str, Any] = {}
     forks = None
     crash = None
     log_path: Path | None = None
+    pro: Any = None
     try:
         from bloonsim.data.gamedata import load_game_data
         from bloonsim.fast import Rollout
@@ -262,8 +308,9 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
         from bloonsim.league.stats import bot_score
         from bloonsim.match.match import new_state
         from bloonsim.match.runner import PlayerSlot, start_players
-        from bloonsim.players.pro import ProReplayPlayer
+        from bloonsim.opponent.types import band_key, band_of
 
+        kind = opp_kind_of(fixture)
         seat = fixture["seat_row"]
         gd = load_game_data(None, str(seat["mode"]), str(seat["ruleset"]))
         cfg, game = match_config(fixture, gd)
@@ -279,17 +326,21 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
             from bloonsim.trace.dataset import default_dataset_dir
 
             dataset = str(default_dataset_dir())
-        pro = ProReplayPlayer(slot=p, gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
-                              side=str(seat["side"]))
+        pro = make_opponent(fixture, gd, p, str(dataset))
         slots = [PlayerSlot(pro, decision_period_ticks=1, reaction_delay_ticks=0) for _ in (0, 1)]
         slots[b] = PlayerSlot(bot, decision_period_ticks=BOT_PERIOD_TICKS, reaction_delay_ticks=REACTION_DELAY_TICKS)
-        r = Rollout(new_state(cfg, gd), gd, copy=False, require_native=False)
+        ms0 = new_state(cfg, gd)
+        start_lives = [int(ms0.players[0].lives), int(ms0.players[1].lives)]
+        off = LIVES_OFFSET if kind == "pro_recorded" else 0
+        if off:  # the survival game: nothing we send ends it (his real lives are read from his events)
+            ms0.players[p].lives = int(ms0.players[p].lives) + off
+        r = Rollout(ms0, gd, copy=False, require_native=False)
         for i, s in enumerate(slots):
             bind = getattr(s.player, "bind_match", None)
             if bind is not None:
                 bind(r, i)
         start_players(r, (slots[0], slots[1]))
-        sampler = R.Sampler(gd, b)
+        sampler = R.Sampler(gd, b, real_lives={p: start_lives[p]} if off else None)
         submitted: list[tuple[int, int, Any]] = []
         cap = int(cfg.max_ticks) + CHUNK_TICKS
         while not r.over and r.tick < cap:
@@ -300,7 +351,17 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
         if res is None:
             raise RuntimeError(f"no result at tick {ms.tick} (cap {cap})")
         lives = [int(ms.players[0].lives), int(ms.players[1].lives)]
+        if off:
+            lives[p] = int(sampler.real_lives(p))
         score, adj = bot_score(res.winner, res.reason, lives, b)
+        if off:
+            extra["opp_dead_tick"] = sampler.dead_tick(p)
+            extra["survival"] = {"alive": lives[b] > 0, "lives_lost": start_lives[b] - lives[b], "econ_share": None,
+                                 "score": None}
+        elif res.winner == b and lives[p] <= 0:
+            extra["opp_dead_tick"] = int(res.tick)
+            extra["kill"] = {"round": int(res.round), "tick": int(res.tick), "band": band_key(band_of(int(res.round))),
+                             "trusted": None, "confirmed": None}
         mine = {int(x.seq): x for x in ms.action_results if int(x.player) == b}
         types = {tid: v[0] for tid, v in sampler._placed.items()}
         refused_by: dict[str, int] = {}
@@ -319,11 +380,19 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
                   "held_back": int(getattr(bot, "held_back", 0) or 0),
                   "refused": sum(refused_by.values()), "refused_by": dict(sorted(refused_by.items())),
                   **sampler.counts()}
-        opp_stats = pro.stats()
+        opp_stats = dict(pro.stats())
+        opp_react = opp_stats.pop("react", None)
+        if off:  # his engine lives with the offset (the offset device's own check)
+            opp_stats["lives_engine"] = int(ms.players[p].lives)
         out = {"score": score, "adjudicated": adj, "reason": res.reason, "end_round": int(res.round),
                "end_tick": int(res.tick), "lives": [lives[b], lives[p]], "digest": r.digest()}
     except Exception as e:  # noqa: BLE001 - a game never raises: a crash row
         crash = _crash_text(e)
+        if pro is not None and opp_react is None:
+            try:
+                opp_react = (pro.stats() or {}).get("react")
+            except Exception:  # noqa: BLE001
+                pass
     finally:
         if bot is not None:
             from bloonsim.league.bots import close_bot
@@ -349,7 +418,7 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
                            end_round=out.get("end_round"), end_tick=out.get("end_tick"), lives=out.get("lives"),
                            digest=out.get("digest"), sampler=sampler, actions=actions, counts=counts,
                            fc=sink.fc if sink is not None else [], opp_stats=opp_stats, forks=forks, wall_s=wall,
-                           log=log_str, crash=crash)
+                           log=log_str, crash=crash, opp_react=opp_react, **extra)
     except Exception as e:  # noqa: BLE001 - the row itself failed: a bare crash row
         return R.build_row(version=version, fixture=fixture, tier=tier, game=game, wall_s=wall,
                            crash=(crash + "\n" if crash else "") + _crash_text(e))
@@ -361,10 +430,14 @@ def default_out(version: Mapping[str, Any], tier: str) -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """``tools/league.py game --fid FID --version ID --tier TIER [--out FILE] [--bot search] [--log-dir DIR]``:
-    play one game and append its row. Exit 0 when the row was written (a crash row too), 1 when it could not be."""
+    """``tools/league.py game --fid FID --version ID --tier TIER [--out FILE] [--bot search] [--log-dir DIR]
+    [--opp-kind KIND] [--react-dry read|none]``: play one game and append its row. Exit 0 when the row was written (a
+    crash row too), 1 when it could not be. ``--opp-kind`` overrides the fixture's; ``--react-dry`` is the
+    open-point check of ``DESIGN_OPPONENT.md`` §7.2 (the reacting seat reads but never acts / neither reads nor acts:
+    equal digests mean the readings leave the live match untouched)."""
     from bloonsim.league import row as R
     from bloonsim.league.bots import TIERS
+    from bloonsim.league.reacting import KINDS
 
     ap = argparse.ArgumentParser(prog="tools/league.py game", description="Play one league game, append its row.")
     ap.add_argument("--fid", required=True)
@@ -374,8 +447,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--bot", default=None, choices=("tables", "search"), help="with --version worktree: the core")
     ap.add_argument("--log-dir", default=None, help="the decision log of a loss / crash (default: logs/<version>, "
                                                     "or <out dir>/logs with --out)")
+    ap.add_argument("--opp-kind", default=None, choices=KINDS, help="the opponent kind (overrides the fixture's)")
+    ap.add_argument("--react-dry", default=None, choices=("read", "none"),
+                    help="check only: the reacting seat reads but never acts (read) / neither reads nor acts (none)")
     a = ap.parse_args(list(argv) if argv is not None else None)
-    fixture: dict[str, Any] = {"fid": a.fid, "seat": str(a.fid).rpartition("#")[0], "seed": None}
+    fixture: dict[str, Any] = {"fid": a.fid, "seat": R.seat_of_fid(a.fid), "seed": None}
+    fixture["opp_kind"] = a.opp_kind or R.opp_kind_of_fixture(fixture)
     version: dict[str, Any] = {"id": a.version, "bot": a.bot}
     crash = None
     try:
@@ -385,6 +462,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         pool = P.load_pool()
         fixture = dict(P.fixture(pool, a.fid))
         fixture["dataset"] = (pool.get("dataset") or {}).get("path")
+        fixture["opp_kind"] = a.opp_kind or R.opp_kind_of_fixture(fixture)
+        fixture.setdefault("seat", R.seat_of_fid(a.fid))
+        if a.react_dry:
+            fixture["react_dry"] = a.react_dry
     except Exception as e:  # noqa: BLE001 - a crash row
         crash = _crash_text(e)
     out = Path(a.out) if a.out else default_out(version, a.tier)
@@ -404,12 +485,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"game {a.fid}: could not write {out}: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     lives = row.get("lives") or [None, None]
-    print(f"game {row['fid']} {row['version']} {a.tier}: {row['result']} ({row['reason']}) round {row['end_round']} "
-          f"lives {lives[0]}-{lives[1]} forks {row['forks']} wall {row['wall_s']} s -> {out}"
+    react = row.get("opp_react") or {}
+    print(f"game {row['fid']} {row['version']} {a.tier} vs {row['opp_kind']}: {row['result']} ({row['reason']}) "
+          f"round {row['end_round']} lives {lives[0]}-{lives[1]} forks {row['forks']} wall {row['wall_s']} s"
+          + (f" react {react.get('type')} triggers {len(react.get('triggers') or [])} bursts "
+             f"{len(react.get('bursts') or [])} reads {react.get('forks')}" if react else "")
+          + f" digest {str(row.get('digest'))[:16]} -> {out}"
           + (f"\ncrash: {row['crash']}" if row.get("crash") else ""))
     return 0
 
 
-__all__ = ["BOT_PERIOD_TICKS", "BOT_POWERS", "CHUNK_TICKS", "DEFAULT_TOWERS", "END_PAD_TICKS", "REACTION_DELAY_TICKS",
-           "action_row", "bot_powers_for", "bot_towers_for", "main", "match_config", "resolve_version", "run_game",
-           "worktree_version"]
+__all__ = ["BOT_PERIOD_TICKS", "BOT_POWERS", "CHUNK_TICKS", "DEFAULT_OPP_KIND", "DEFAULT_TOWERS", "END_PAD_TICKS",
+           "LIVES_OFFSET", "REACTION_DELAY_TICKS", "action_row", "bot_powers_for", "bot_towers_for", "main",
+           "make_opponent", "match_config", "opp_kind_of", "resolve_version", "run_game", "worktree_version"]
