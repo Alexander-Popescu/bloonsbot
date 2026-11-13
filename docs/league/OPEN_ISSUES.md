@@ -72,6 +72,17 @@ sides, with refusals); 20 and 21 in `wt/eco-a1`; 1 and 2 in `wt/league`. Decisio
 "none" (winners sell and rebuild on purpose) and the withdrawals line leaves the scorecard; applied in the league
 integration task with 3-9. No new feature work starts until these are closed.
 
+**2026-11-12, closed by `tools/probe_core.py` runs (merged to main):** 17 (each of the six fixes shown; three more
+defects found and fixed: the opening spikes fired at tick 0 in every game ignoring the draw; the hold-back lasted
+180 ticks, not 120; a farm move refused by the reserve left no trace), 18 (decisions are tracked by token: the live
+Runner reports every transaction that ends unsent or partly sent, the headless queue reports dropped steps, the
+core undoes exactly that decision's memory; one pending urgent transaction live so a P1 answer starts on the frame
+the in-flight step ends), 19 (the reserve floor follows the winners' numbers in every record of four games).
+
+| # | issue | found | state |
+|---|---|---|---|
+| 32 | Live: a step that fails verification after it was submitted counts as sent, so the core is not told. 8-11 % of live sends failed verification (`send_queued`) in the three latest sessions, and two failures block that bloon for the round; whether those sends really went out and were paid for was never checked. | report §4 item 12; m0-verify hand-back | fixing: facts from the recorded sessions first (did cash fall and the send appear on his field after a failed verification), then the fix that follows |
+
 ## Known limits carried from the report (worked under plan §5.5, listed so they are not forgotten)
 
 Send verification failing on 8-11 % of live sends (E7, unchecked); the loss-reading tool cannot read table-core
