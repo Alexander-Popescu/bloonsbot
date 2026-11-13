@@ -50,8 +50,9 @@ queued behind it (``_queue_behind``: its first cash row one human gap after the 
 row); with the core's ``inflight_hold_cancels`` (off by default) a passing hold (``how`` ``hold``, rows that know
 our last action) cancels its remaining rows; a row whose tower is gone is dropped by ``_due`` as before. Each
 decision's ``CoreContext.inflight`` carries the in-flight rows' pending spend / proceeds (``_plan_cash`` at enact,
-less what ran) and the (tower, path) pairs and sales they still make (``_inflight_view``). Live: the Runner's defence
-transaction is not flipped (the new one waits behind it).
+less what ran) and the (tower, path) pairs and sales they still make (``_inflight_view``). When such a row's last
+action lands (``_settle``, harness) its landing tick becomes our last action: the hold-back waits for rows newer than
+it. Live: the Runner's defence transaction is not flipped (the new one waits behind it).
 
 Every decision writes one ``tables/1`` row (``decision_core.record``) to ``log_sink`` (after a ``header`` row of
 schema ``tables/1``), with the extra fields ``held_back`` (None or the reason), ``hold_age_ticks``, ``lives_falling``
@@ -765,6 +766,9 @@ class TablesPlayer(RootPlayer):
                 continue
             if bool(getattr(r, "accepted", False)):
                 run["ran"].add(id(x))
+                lt = getattr(r, "tick", None)
+                if lt is not None:
+                    run["landed"] = max(int(lt), int(run.get("landed") or 0))
             else:
                 run["notrun"].append(x)
                 run["why"].append(f"{type(x).__name__} refused: {getattr(getattr(r, 'reason', None), 'value', '')}")
@@ -809,6 +813,17 @@ class TablesPlayer(RootPlayer):
         if any(id(x) not in run["ran"] and id(x) not in gone for x in run["actions"]):
             return  # a step still in flight or queued
         del self._runs[tok]
+        if run["ran"] and run.get("landed") is not None and self._guard_on() \
+                and self._tx_kind.get(tok, ("?", "?"))[0] == "answer":
+            # enact-fix: a defence row's transaction ends when its last action lands: the next decision reads rows
+            # that know it (the hold-back keys on that landing tick, not the decision tick; DUDOLCK/0@12374 t13610
+            # sold a farm on a hold row from t13556 that predated the ability fired at t13601)
+            landed = int(run["landed"])
+            if self._acted_tick is None or landed > int(self._acted_tick):
+                self._acted[tok] = landed
+                self._acted_tick = landed
+                if self.runner is not None:
+                    self.runner.invalidate(acted=landed)
         if not gone:
             return
         if not run["ran"]:
