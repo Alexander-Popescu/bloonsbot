@@ -34,9 +34,9 @@ Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first dep
 | # | item | state |
 |---|---|---|
 | B1 | Pool filter `POOL_ROOMS = ("ZOMG",)`; pool rebuilt (31 records, 62 seats) | done |
-| B2 | `reference.json` (winners' ranges) rebuilt on the ZOMG pool | open |
+| B2 | `reference.json` (winners' ranges) rebuilt on the ZOMG pool | done (31 records; again at B5) |
 | B3 | Validity bands rebuilt on the ZOMG pool (after A11) | open |
-| B4 | `PRO_ROOM_WORDS` consumers made exact-room and rebuilt: pro tables, loadouts, cash model priors, rush tables, reacting-seat fit, propos callers (list in the pool-zomg hand-back, OPEN_ISSUES 83) | open |
+| B4 | `PRO_ROOM_WORDS` consumers made exact-room and rebuilt: pro tables, loadouts, cash model priors, rush tables, reacting-seat fit, propos callers (list in the pool-zomg hand-back, OPEN_ISSUES 83) | doing: `wt/zomg-data` |
 | B5 | Pool rebuilt again when A8 lands (Dartling / Mortar records in) | open |
 | B6 | Ladder `_ref` runs and stored round tables re-made after A11 (old ones are void) | open |
 
@@ -73,10 +73,11 @@ Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first dep
 |---|---|---|
 | E1 | Plan rewritten around the round ladder; CLAUDE.md updated (owner's go) | done |
 | E2 | Plan §5.A items 7-8: no table of moves | done |
-| E3 | Plan §9 answers folded in (bar for a round; loadout free; gate games play to the end; live block is the owner's) | open |
-| E4 | OPEN_ISSUES: items 83+ for today's findings; "noise floor" wording of 69 / 73 withdrawn | open |
-| E5 | `tools/README.md` lines for ladder, scan, profile_game, probe_diverge, audits | open |
-| E6 | ROUND_LADDER.md brought in line with SEARCH_V2.md and the no-table rule (L8 "baking" replaced) | open |
+| E3 | Plan §9 answers folded in (bar for a round; loadout free; gate games play to the end; live block is the owner's) | done |
+| E4 | OPEN_ISSUES: items 83-90 for today's findings; "noise floor" wording of 69 / 73 withdrawn | done (kept current as branches land) |
+| E5 | `tools/README.md` lines for ladder, scan, profile_game, audits (`probe_diverge` when sim-audit merges) | done except probe_diverge |
+| E6 | ROUND_LADDER.md status block (verdict, search v2, no baking, ZOMG) | done |
+| E7 | Plan §5.A / §5.1 / §5.2 status blocks and the old "L8 baking" mentions brought in line once C2 (decision design) is accepted | open |
 
 ## Check commands saved for when simulations resume
 

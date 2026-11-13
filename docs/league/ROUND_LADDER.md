@@ -1,5 +1,18 @@
 # The round ladder: design and briefs (PLAN_2026-11-12_LEAGUE §5.A)
 
+> **Status 2026-11-13 (read before using this design)**
+>
+> 1. L1-L4 are built (`tools/ladder.py`, `tools/ladder_lib/`).
+> 2. The hold test H2, and H1 / H3 with it (§2.2), are replaced by the whole-position verdict judged at T(k+2)
+>    (plan §5.A item 2; `tools/ladder_lib/table.py` `judge_whole`). The frozen hold is a reported column only.
+> 3. The beam search of L4 / L5 (§2.3) is replaced by the event-driven search of `docs/league/SEARCH_V2.md`.
+> 4. L8 "baking" (stored `round_<k>.json` files, baked entries first in the lab queue, §2.6) is withdrawn by the
+>    owner's no-table rule (plan §5.A items 7-8). It is replaced by fitting the evaluation, the option generation
+>    and the search order (`docs/league/DECISION_DESIGN_2026-11-13.md`, in writing).
+> 5. The pool is ZOMG only (31 records, 62 seats; plan §5.3), not the 232 seats this document counts.
+> 6. Every number and estimate below predates the simulator audit (`docs/league/SIM_AUDIT_2026-11-13.md`) and is
+>    not a result.
+
 Written 2026-11-13 by a Fable planning agent. Docs only, nothing built, nothing run. Every number marked
 [estimate] was not measured; the first brief measures it. Every "file:line" was read on main at 7495c829.
 
