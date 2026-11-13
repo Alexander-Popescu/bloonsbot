@@ -265,7 +265,7 @@ def gate_rows(seqs: Iterable[Seq], *, group: str | None = GROUP, min_rounds: int
             n["other_rules"] += 1
             continue
         room = s.room if s.room is not None else _room_text((rooms or {}).get(s.match_id))
-        if boss_rooms and room and room_is_pro({"room": {"name": room}}, boss_rooms):
+        if boss_rooms and room and room_is_pro({"room": {"name": room}}, words=boss_rooms):
             n["boss_room"] += 1
             continue
         if s.last_round < int(min_rounds):

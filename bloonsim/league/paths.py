@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from bloonsim.trace.dataset_tables import PRO_ROOMS_EXACT
+
 #: pool/pool.json (seats), written by ``pool``
 POOL = "pool"
 #: queue/<UTC stamp>-<version id>.json, one per submitted challenger
@@ -73,9 +75,10 @@ POOL_EXCLUDE_LOTTERY = False
 #: name (the record's ``room.name``, recorder v8 / the replay file's metadata) is exactly one of these strings (case
 #: and spelling as the data names them: ``"ZOMG"`` is the ZOMG Superdome room; ``"ZOMG_Club"``, ``"BFB"``,
 #: ``"BFB_Club"``, ``"Current_Tournament"`` are other rooms and do not match). A record without a room name is left
-#: out while the filter is on (its own skip reason). () = no room filter (every ``dataset_tables.PRO_ROOM_WORDS`` room
-#: the pro selection lets in). Owner 2026-11-13: only ZOMG-arena matches are the pro pool.
-POOL_ROOMS: tuple[str, ...] = ("ZOMG",)
+#: out while the filter is on (its own skip reason). () = no room filter beyond the pro selection's own (which is
+#: [zomg-only] the same exact-name set). Owner 2026-11-13: only ZOMG-arena matches are the pro pool. The one
+#: definition is ``dataset_tables.PRO_ROOMS_EXACT``.
+POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: [records-dataset] the dataset the pro seats' records, inputs and withdrawal sidecars are loaded from: a folder name
 #: under ``<main checkout>/game_data/datasets/`` (an absolute path is taken as is). The pool (its ids, the screening
 #: facts: ``positions_v6``, fidelity) stays on the pool's own dataset; a record is played from this folder when it holds

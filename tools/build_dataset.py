@@ -21,9 +21,10 @@ Run from any checkout (``<repo>`` = the checkout root)::
   and replay extractor version, as ``kind battles_tv_replay`` records of the same schema. A replay of a match that
   was also traced (same map and player names, the same placements / upgrades / sells) is a duplicate of the trace
   record: the trace is kept (the verified one). ``--ingest-replay FILE ...`` extracts just these.
-* ``--pro-rooms WORDS`` (default ``dataset_tables.PRO_ROOM_WORDS``, the auto-recorder's list): the pro tables take a
-  match only when its arena room name / icon holds one of the words, or when it has no room (older traces: "room
-  unknown"); ``--pro-rooms ""`` turns the filter off. ``--check`` prints the matches per room.
+* ``--pro-rooms NAMES`` (default ``dataset_tables.PRO_ROOMS``, [zomg-only] ``ZOMG``): the pro tables take a match
+  only when its arena room name is exactly one of the comma-separated names (a match without a room, "room unknown",
+  is left out); ``--pro-rooms ""`` turns the filter off. ``--check`` prints the matches per room.
+  ``--pro-only`` (with ``--tables-only``): rebuild ``pro_tables.json`` / ``pro_priors.json`` only.
 * ``--ingest PATH ...``: extract just these traces (any kind; Sandbox / Training traces are stored but left out of
   the tables), then rebuild the tables.
 * ``--check``: coverage (maps, rounds, groups, rush events, reaction samples, missing competitive maps), ranked /
@@ -55,19 +56,21 @@ from bloonsim.trace import dataset_tables as DT
 print = functools.partial(print, flush=True)  # noqa: A001 - progress lines while long validations run
 
 
-def rebuild_tables(ds: Path, rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS) -> dict:
-    """``tables.json`` / ``priors.json`` (every human player) and ``pro_tables.json`` / ``pro_priors.json`` (players
-    ranked at most ``rank_max``, matches whose arena room is pro or unknown: ``pro_rooms``). Returns the unfiltered
-    tables."""
+def rebuild_tables(ds: Path, rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOMS,
+                   pro_only: bool = False) -> dict:
+    """``tables.json`` / ``priors.json`` (every human player; not with ``pro_only``) and ``pro_tables.json`` /
+    ``pro_priors.json`` (players ranked at most ``rank_max``, matches whose arena room name is one of ``pro_rooms``).
+    Returns the unfiltered tables (the pro tables with ``pro_only``)."""
     recs = DS.load_matches(ds)
     out = {}
-    for prefix, rmax, rooms in (("", None, None), ("pro_", rank_max, pro_rooms)):
+    builds = (("", None, None), ("pro_", rank_max, pro_rooms))
+    for prefix, rmax, rooms in (builds[1:] if pro_only else builds):
         tables = DT.build_tables(recs, rank_max=rmax, pro_rooms=rooms)
         priors = DT.build_priors(recs, tables)
         DS._write_atomic(ds / f"{prefix}tables.json", json.dumps(tables, indent=1, sort_keys=True))
         DS._write_atomic(ds / f"{prefix}priors.json", json.dumps(priors, indent=1, sort_keys=True))
         out[prefix] = tables
-    return out[""]
+    return out["pro_" if pro_only else ""]
 
 
 class Attributions:
@@ -167,7 +170,7 @@ def ingest_replays(ds: Path, paths: list[Path], force: bool) -> tuple[int, list[
 
 
 def cmd_build(ds: Path, paths: list[Path], force: bool, rank_max: int | None = None,
-              replays: list[Path] | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS) -> int:
+              replays: list[Path] | None = None, pro_rooms: str | None = DT.PRO_ROOMS) -> int:
     ds.mkdir(parents=True, exist_ok=True)
     man = DS.load_manifest(ds).get("matches", {})
     att = Attributions()
@@ -220,7 +223,7 @@ def _load_or_build(ds: Path, name: str, recs: list, rank_max: int | None, pro_ro
     return t
 
 
-def cmd_check(ds: Path, traces: Path, rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS) -> int:
+def cmd_check(ds: Path, traces: Path, rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOMS) -> int:
     recs = DS.load_matches(ds)
     if not recs:
         print(f"empty dataset: {ds}")
@@ -230,7 +233,7 @@ def cmd_check(ds: Path, traces: Path, rank_max: int | None = None, pro_rooms: st
     kinds = dict(sorted(Counter(r.get("kind") for r in recs).items()))
     print(f"dataset {ds}: {cov['matches']} matches ({cov['assault_matches']} Assault), kinds {kinds}")
     dups = tables.get("duplicates") or {}
-    print(f"  rooms (pro words {pro_rooms!r}; duplicates not counted):")
+    print(f"  rooms (pro room names {pro_rooms!r}, exact; duplicates not counted):")
     rooms = DT.known_rooms(recs, dups)  # a trace without a room: its replay twin's
     for room, e in DT.room_counts([r for r in recs if r["match_id"] not in dups], pro_rooms or "", rooms).items():
         state = {True: "pro", False: "not pro", None: "room unknown (left out of the pro tables)"}[e["pro"]]
@@ -391,10 +394,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="Battles TV replay files (<id>.btdbreplay + .meta.json) to extract (bloonsim.replay.record)")
     ap.add_argument("--replays", type=Path, default=None,
                     help="replay directory of the default build (default: <traces>/replays)")
-    ap.add_argument("--pro-rooms", default=DT.PRO_ROOM_WORDS,
-                    help="pro tables: only matches whose arena room name / icon holds one of these comma-separated "
-                         "words (case-insensitive); a match without a room is kept (room unknown). Default: the "
-                         "auto-recorder's PRO_ROOM_WORDS")
+    ap.add_argument("--pro-rooms", default=DT.PRO_ROOMS,
+                    help="pro tables: only matches whose arena room name is exactly one of these comma-separated "
+                         "names; a match without a room is left out (room unknown). Default: "
+                         "dataset_tables.PRO_ROOMS (%(default)s)")
+    ap.add_argument("--pro-only", action="store_true",
+                    help="with --tables-only: rebuild pro_tables.json / pro_priors.json only")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--tables-only", action="store_true", help="rebuild tables.json / priors.json only")
@@ -426,8 +431,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.validate is not None:
         return cmd_validate(ds, traces, list(a.validate), a.max_ticks, not a.no_sim, not a.no_rederive)
     if a.tables_only:
-        rebuild_tables(ds, a.rank_max, a.pro_rooms)
-        print(f"tables rebuilt: {ds}")
+        t = rebuild_tables(ds, a.rank_max, a.pro_rooms, pro_only=a.pro_only)
+        print(f"{'pro tables' if a.pro_only else 'tables'} rebuilt: {ds}"
+              + (f" (rooms {t.get('pro_rooms')!r}: {sum(len(tg['matches']) for tg in t['groups'].values())} matches "
+                 f"in {len(t['groups'])} groups, {len(t.get('room_excluded') or [])} left out by room)"
+                 if a.pro_only else ""))
         return 0
     if a.ingest or a.ingest_replay:
         paths, replays = list(a.ingest or []), list(a.ingest_replay or [])

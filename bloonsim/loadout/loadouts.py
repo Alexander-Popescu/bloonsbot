@@ -26,7 +26,8 @@ Table (``bloonsim/loadout/loadouts.json``, written by ``python -m bloonsim.loado
 
 * **Players**: both players of every human match (``dataset_tables.HUMAN_KINDS``) of the groups (``mode/ruleset``,
   default ``Arena/Default``, the normal rules; several are pooled) played in a pro arena room
-  (``dataset_tables.pro_slots``: the room holds one of ``pro_rooms``; Card Battle / Defense and roomless records
+  (``dataset_tables.pro_slots``: the room name is exactly one of ``pro_rooms``, [zomg-only] ``"ZOMG"``; Card
+  Battle / Defense and roomless records
   never enter; later recordings of one match are left out) that is not a boss arena (the room holds none of
   ``exclude_rooms``), each player only when the game reached round ``min_rounds`` (``dataset_tables._last_round``,
   the ``sequences`` row's ``last_round``). ``rank_max`` (default None) additionally keeps only the players ranked at
@@ -61,7 +62,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from bloonsim.trace.dataset_tables import BOSS_ROOM_WORDS, PRO_ROOM_WORDS
+from bloonsim.trace.dataset_tables import BOSS_ROOM_WORDS, PRO_ROOMS as _PRO_ROOMS
 
 LOADOUTS_PATH = Path(__file__).with_name("loadouts.json")
 VERDICTS_PATH = Path(__file__).resolve().parents[2] / "tests" / "fast" / "sweep_verdicts.json"
@@ -91,8 +92,9 @@ WEIGHTS = {"winner": 1.0, "loser": 0.25, "unknown": 0.5}
 GROUP = "Arena/Default"
 #: the optional leaderboard-rank filter on top of the room gate (None = off: replay records carry no rank)
 RANK_MAX: int | None = None
-#: the pro arena room words (``dataset_tables.PRO_ROOM_WORDS``; None = every room, rank rule only)
-PRO_ROOMS: str | None = PRO_ROOM_WORDS
+#: [zomg-only] the pro arena rooms, exact names as a comma list (``dataset_tables.PRO_ROOMS``; None = every room, rank
+#: rule only)
+PRO_ROOMS: str | None = _PRO_ROOMS
 POOL = "*"
 SIDES = ("left", "right")
 #: values of the ``loadout=`` player-spec param
@@ -212,7 +214,7 @@ def _pro_players(recs: Iterable[Mapping[str, Any]], *, group: str | Iterable[str
         slots = DT.pro_slots({**rec, **room}, rank_max, pro_rooms)
         if not slots:
             continue
-        if exclude_rooms and DT.room_is_pro(room, exclude_rooms):  # type: ignore[arg-type]
+        if exclude_rooms and DT.room_is_pro(room, words=exclude_rooms):  # type: ignore[arg-type]
             dropped["boss_room"] += 1
             continue
         winner = (rec.get("result") or {}).get("winner")
@@ -476,7 +478,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
                                                   "%(default)s)")
     b.add_argument("--rank-max", type=int, default=RANK_MAX,
                    help="optional leaderboard-rank filter on top of the room gate (default off)")
-    b.add_argument("--pro-rooms", default=PRO_ROOMS, help="pro arena room words (default %(default)s)")
+    b.add_argument("--pro-rooms", default=PRO_ROOMS, help="pro arena room names, exact, comma-separated (default "
+                                                          "%(default)s)")
     b.add_argument("--all-rooms", action="store_true", help="no room gate (every human match; rank rule only)")
     # [pro-openings] 2026-11-01: the same game-length and boss-room gate as `prolines build`
     b.add_argument("--min-rounds", type=int, default=MIN_ROUNDS,

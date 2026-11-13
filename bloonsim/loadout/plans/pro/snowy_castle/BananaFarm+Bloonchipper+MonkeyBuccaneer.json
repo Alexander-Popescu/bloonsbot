@@ -21,12 +21,12 @@
  "build": [
   {
    "kind": "place",
-   "tower": "BananaFarm",
-   "ref": "t1",
+   "tower": "MonkeyBuccaneer",
+   "ref": "t0",
    "path": 0,
    "position": [
-    120.87,
-    153.35
+    28.52,
+    187.7
    ],
    "min_round": 1,
    "by_round": 999,
@@ -34,33 +34,18 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1150.0,
+   "min_cash": 675.0,
    "book_slot": 0,
    "position_side": "right"
   },
   {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t1",
-   "path": 0,
-   "position": null,
-   "min_round": 1,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 600.0,
-   "book_slot": null
-  },
-  {
    "kind": "place",
-   "tower": "MonkeyBuccaneer",
+   "tower": "BananaFarm",
    "ref": "t2",
    "path": 0,
    "position": [
-    106.48,
-    233.83
+    219.0,
+    23.82
    ],
    "min_round": 2,
    "by_round": 999,
@@ -68,29 +53,29 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 531.0,
+   "min_cash": 1200.0,
    "book_slot": 0,
    "position_side": "right"
   },
   {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t1",
+   "ref": "t2",
    "path": 0,
    "position": null,
-   "min_round": 3,
+   "min_round": 2,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1201.0,
+   "min_cash": 350.0,
    "book_slot": null
   },
   {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t2",
+   "ref": "t0",
    "path": 1,
    "position": null,
    "min_round": 3,
@@ -99,7 +84,22 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 703.0,
+   "min_cash": 880.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 4,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1552.6,
    "book_slot": null
   },
   {
@@ -108,8 +108,8 @@
    "ref": "t3",
    "path": 0,
    "position": [
-    29.4,
-    298.22
+    118.58,
+    148.12
    ],
    "min_round": 5,
    "by_round": 999,
@@ -117,7 +117,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1127.4,
+   "min_cash": 1314.1,
    "book_slot": 1,
    "position_side": "right"
   }
@@ -134,7 +134,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro_snowy_castle_BananaFarm+Bloonchipper+MonkeyBuccaneer",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -211,28 +211,28 @@
    "map": "snowy_castle",
    "loadout_key": "BananaFarm+Bloonchipper+MonkeyBuccaneer",
    "group": "Arena/Default",
-   "weight": 1.0,
+   "weight": 0.25,
    "gates": "arena",
    "eco": "default",
    "opening": {
     "purchases": 6,
     "steps": 6,
-    "medoid_steps": 150
+    "medoid_steps": 65
    },
    "medoid": {
-    "match_id": "DUDOSAR",
+    "match_id": "DUEKUCB",
     "slot": 1
    },
    "members": [
     {
-     "match_id": "DUDOSAR",
+     "match_id": "DUEKUCB",
      "slot": 1,
      "side": "right",
-     "name": "Alfie",
+     "name": "R3xxz",
      "rank": null,
-     "weight": 1.0,
-     "result": "win",
-     "last_round": 29
+     "weight": 0.25,
+     "result": "loss",
+     "last_round": 19
     }
    ],
    "params": {
@@ -249,11 +249,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

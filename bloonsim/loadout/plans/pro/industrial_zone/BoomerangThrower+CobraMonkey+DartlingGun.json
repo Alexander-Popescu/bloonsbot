@@ -25,8 +25,8 @@
    "ref": "t0",
    "path": 0,
    "position": [
-    185.07,
-    307.6
+    167.43,
+    302.8
    ],
    "min_round": 0,
    "by_round": 999,
@@ -44,8 +44,8 @@
    "ref": "t1",
    "path": 0,
    "position": [
-    87.33,
-    129.49
+    53.54,
+    174.45
    ],
    "min_round": 1,
    "by_round": 999,
@@ -69,37 +69,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 600.0,
-   "book_slot": null
-  },
-  {
-   "kind": "target",
-   "tower": "",
-   "ref": "t1",
-   "path": 0,
-   "position": null,
-   "min_round": 2,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "Last",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 0.0,
-   "book_slot": null
-  },
-  {
-   "kind": "target",
-   "tower": "",
-   "ref": "t1",
-   "path": 0,
-   "position": null,
-   "min_round": 2,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "Close",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 0.0,
+   "min_cash": 421.0,
    "book_slot": null
   },
   {
@@ -118,21 +88,36 @@
    "book_slot": null
   },
   {
-   "kind": "place",
-   "tower": "CobraMonkey",
-   "ref": "t2",
-   "path": 0,
-   "position": [
-    83.61,
-    146.36
-   ],
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t0",
+   "path": 1,
+   "position": null,
    "min_round": 3,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 637.5,
+   "min_cash": 1112.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "CobraMonkey",
+   "ref": "t2",
+   "path": 0,
+   "position": [
+    49.8,
+    157.94
+   ],
+   "min_round": 4,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 432.6,
    "book_slot": 1,
    "position_side": "left"
   },
@@ -142,37 +127,7 @@
    "ref": "t2",
    "path": 0,
    "position": null,
-   "min_round": 3,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "Last",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 0.0,
-   "book_slot": null
-  },
-  {
-   "kind": "target",
-   "tower": "",
-   "ref": "t2",
-   "path": 0,
-   "position": null,
-   "min_round": 3,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "Close",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 0.0,
-   "book_slot": null
-  },
-  {
-   "kind": "target",
-   "tower": "",
-   "ref": "t2",
-   "path": 0,
-   "position": null,
-   "min_round": 3,
+   "min_round": 4,
    "by_round": 999,
    "spot": "coverage",
    "mode": "Strong",
@@ -187,33 +142,14 @@
    "ref": "t2",
    "path": 0,
    "position": null,
-   "min_round": 3,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 519.0,
-   "book_slot": null
-  },
-  {
-   "kind": "place",
-   "tower": "CobraMonkey",
-   "ref": "t3",
-   "path": 0,
-   "position": [
-    81.63,
-    164.71
-   ],
    "min_round": 4,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 637.5,
-   "book_slot": 2,
-   "position_side": "left"
+   "min_cash": 600.0,
+   "book_slot": null
   }
  ],
  "base": {
@@ -228,7 +164,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro_industrial_zone_BoomerangThrower+CobraMonkey+DartlingGun",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -305,29 +241,19 @@
    "map": "industrial_zone",
    "loadout_key": "BoomerangThrower+CobraMonkey+DartlingGun",
    "group": "Arena/Default",
-   "weight": 2.0,
+   "weight": 1.0,
    "gates": "arena",
    "eco": "default",
    "opening": {
     "purchases": 6,
-    "steps": 12,
-    "medoid_steps": 65
+    "steps": 8,
+    "medoid_steps": 37
    },
    "medoid": {
-    "match_id": "DUEFRHW",
+    "match_id": "DUEFYPH",
     "slot": 0
    },
    "members": [
-    {
-     "match_id": "DUEFRHW",
-     "slot": 0,
-     "side": "left",
-     "name": "Obama",
-     "rank": null,
-     "weight": 1.0,
-     "result": "win",
-     "last_round": 13
-    },
     {
      "match_id": "DUEFYPH",
      "slot": 0,
@@ -353,11 +279,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

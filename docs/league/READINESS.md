@@ -1,0 +1,90 @@
+# Ready-to-run checklist (goal set by the owner, 2026-11-13)
+
+Goal: "complete all changes required to code, documentation, analysis methodology, to prepare to run games. do not
+run any more simulations (outside correctness verification for development, etc) until all the infrastructure work
+is done."
+
+Allowed meanwhile: replays of recorded matches against their records (the simulator's correctness), engine test
+suites, the smoke check and single short runs that show a piece of code works. Not allowed: ladder rounds, searches
+for results, drills, league games, tuning runs. No number from a run made before this list is closed is a result.
+
+State: `open` (nobody on it), `doing` (who), `done` (fix ran and its output was read), `built-unrun` (code only).
+
+## A. Simulator replays the ZOMG records with no gameplay-affecting difference (plan §5.7)
+
+Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first departure in round 1-2).
+
+| # | item | state |
+|---|---|---|
+| A1 | Recorded tower and round seeds applied in base games (removes randomness from the comparison) | doing: `wt/sim-audit` |
+| A2 | A send is paid at the sender's click tick, arrives at `tick_recv + rtt` | doing: `wt/sim-audit` |
+| A3 | Recorded banana collections replayed at their ticks | doing: `wt/sim-audit` |
+| A4 | Round-complete message transit; the host's recorded round schedule in base games; latency parameter for bot games | doing: `wt/sim-audit` |
+| A5 | Lives: bloons that leak in the game and not here, and the reverse (by tower type; first suspect: Heli Pilot first attack) | doing: `wt/sim-audit` (after A1-A4) |
+| A6 | `switch_hand`, `overclock` tower commands | doing: `wt/sim-audit` |
+| A7 | Eco Choke readiness; Sentry targeting refs; send queue full after retries; Knock Out target; Jam Packed lock | doing: `wt/sim-audit` |
+| A8 | Dartling Gun and Mortar aim replay (then `POOL_EXCLUDE_TOWERS = ()`, 40 ZOMG records back) | doing: `wt/aim-replay` |
+| A9 | Track powers: accepted on the path line (shipyard and 19 other maps); Robo Farmer allowed | done (main 2389d24b, f598e004; 0 recorded pro placements refused) |
+| A10 | Game moves an off-path power drop onto the path line; the simulator refuses it (range of the move unknown from records) | open: needs a decision (bot never clicks off the line) |
+| A11 | Exit: audit probe shows no (B) departure through rounds 1-5 on every ZOMG record; tolerance for (A) set from data | open (after A1-A8) |
+| A12 | Events 52, 57, 63, 66 and the card-wave event: parsed or shown irrelevant | open |
+
+## B. Data: ZOMG only
+
+| # | item | state |
+|---|---|---|
+| B1 | Pool filter `POOL_ROOMS = ("ZOMG",)`; pool rebuilt (31 records, 62 seats) | done |
+| B2 | `reference.json` (winners' ranges) rebuilt on the ZOMG pool | done (31 records; again at B5) |
+| B3 | Validity bands rebuilt on the ZOMG pool (after A11) | open |
+| B4 | `PRO_ROOM_WORDS` consumers made exact-room and rebuilt: pro tables, loadouts, cash model priors, rush tables, reacting-seat fit, propos callers (list in the pool-zomg hand-back, OPEN_ISSUES 83) | doing: `wt/zomg-data` |
+| B4 | (result) One definition `PRO_ROOMS_EXACT = ("ZOMG",)`; rebuilt on 98 ZOMG records: pro tables and priors, pro book spots (18 maps from data, was 37), pro opening lines (199, was 319), defender types and send model, human reactions, power use, rush burst, human timing, farm curve, loadouts (every map now falls to the pooled row), rush profile (89 records) | done (main, f2551af5) |
+| B7 | Not rebuilt because their builders run engine forks or replays: `search/calibration.json`, `lab/calibration_tables.json`, `opponent/counters/v1.json.gz`, positions; rebuild after A11 | open |
+| B8 | `economy/income_curve.json` uses all 320 records (ZOMG alone is under its 200-slot minimum); `economy/tower_count_curve.json` has no builder; `pro_holdout` report stale; the harvest code still fetches BFB / tournament / boss rooms | open |
+| B9 | Thin ZOMG data: loadout choice pooled for every map (BananaFarm + GlueGunner + HeliPilot everywhere); pro book spots fall back on 31 of 49 maps; defender-type refit weaker (held-out agreement 0.969 -> 0.870, one cluster mislabelled); rush profile pooled from round 22. Fix by A8 (40 more records), the search's own loadout and spot results (D3: S2, S8), and more ZOMG replays (owner's go) | open |
+| B10 | `search/candidates.py:234` reads a `"placements"` key the pro tables never had (the tier-path table has always been empty) | open |
+| B5 | Pool rebuilt again when A8 lands (Dartling / Mortar records in) | open |
+| B6 | Ladder `_ref` runs and stored round tables re-made after A11 (old ones are void) | open |
+
+## C. The bot's decision code
+
+| # | item | state |
+|---|---|---|
+| C1 | Combine `r1-open` + `bugs-core` + main into `core-next`; engine tests; merge review | doing: `wt/core-next` |
+| C2 | Design of one decision rule and one evaluation for every round, no modes, no table of moves (`docs/league/DECISION_DESIGN_2026-11-13.md`) | doing: Fable design agent |
+| C3 | Build C2's migration steps (first: the opening is no longer a separate mode; fixes the Glue-only opening defect) | open (after C2) |
+| C4 | Stored moves, spots and behaviours are allowed (owner's final ruling) on two conditions: always optimal, never without recourse. So: every stored source (`loadout/plans/pro/`, `maps_ai/book_pro.json`, opening lines, `opening_lines.json`, `spike_points.json`, later the search's and drills' best lines) enters as candidate options beside the generated ones, forked and valued alike, no preference; spots are also computed from the map so no map is without candidates | open (in C3; design note at the top of the decision design) |
+| C5 | Generator holes found from records: pro's spot not among generated spots in 64 of 132 ZOMG seats; pro's first purchase over the cash horizon in 4 | open (in C3) |
+| C6 | Life price: one definition, one place (ladder flat $20 vs core 20 x 150 / lives) | open (in C2) |
+| C7 | Fixed and run once each: spike lane; opening wait not freezing other rules; no farm sale on a rush not on the field; farm tier submitted beside an eco chain; eco chain sized to the queue; committed cash seen by the answer list; threats re-read on a new send | done on branches (in C1) |
+| C8 | Never-run paths listed in OPEN_ISSUES 79-82 (in-flight guard live path, C3/C5 of leak-gate, rows-pending wait, fix (a)) : run once each when simulations resume, or removed by C3 | open |
+| C9 | Live paths (no per-action results live; re-read trigger live; send verification at real speed): cannot run offline | flagged, owner's live block |
+
+## D. Analysis tools and method
+
+| # | item | state |
+|---|---|---|
+| D1 | Ladder: round-capped games, reference run, whole-position verdict judged after the next round, ZOMG filter, openings table, fail files | built; numbers void until A11 |
+| D2 | Scanner: ten checks, ladder logs, `--max-round` | built; seat comparison with the pro still missing (take from the ladder's reference run) : open |
+| D3 | Search v2 (S1 event-driven core, S2 spots; then S3-S9: policies, bound and proof, defence frontier, two-round window and longer play, all seats, loadouts, drill core) | doing: `wt/search2`, code only |
+| D4 | Verdict per the owner: better winning position than every recording unless a longer play explains it; "longer play" test (S6) | open (in D3) |
+| D5 | Defence drills and attack drills on the search core (S9, L6, L7) | open |
+| D6 | Fitting of the evaluation from search and drills, held-out fifth by match | open (design in C2) |
+| D7 | Gate games (league) play to the end; league code re-pinned; champion question (search core vs the rule core) settled | open |
+| D8 | Old search (L4 beam) retired once S1 passes its check | open |
+
+## E. Documents
+
+| # | item | state |
+|---|---|---|
+| E1 | Plan rewritten around the round ladder; CLAUDE.md updated (owner's go) | done |
+| E2 | Plan §5.A items 7-8: no table of moves | done |
+| E3 | Plan §9 answers folded in (bar for a round; loadout free; gate games play to the end; live block is the owner's) | done |
+| E4 | OPEN_ISSUES: items 83-90 for today's findings; "noise floor" wording of 69 / 73 withdrawn | done (kept current as branches land) |
+| E5 | `tools/README.md` lines for ladder, scan, profile_game, audits (`probe_diverge` when sim-audit merges) | done except probe_diverge |
+| E6 | ROUND_LADDER.md status block (verdict, search v2, no baking, ZOMG) | done |
+| E7 | Plan §5.A / §5.1 / §5.2 status blocks and the old "L8 baking" mentions brought in line once C2 (decision design) is accepted | open |
+
+## Check commands saved for when simulations resume
+
+Filled in by agents handing back unrun work (search v2 S1 check; ladder round 1 on `core-next`; scanner on rounds
+1..k).

@@ -25,8 +25,8 @@
    "ref": "t1",
    "path": 0,
    "position": [
-    218.15,
-    218.8
+    128.16,
+    238.77
    ],
    "min_round": 1,
    "by_round": 999,
@@ -39,21 +39,36 @@
    "position_side": "right"
   },
   {
-   "kind": "place",
-   "tower": "DartMonkey",
-   "ref": "t2",
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t1",
    "path": 0,
-   "position": [
-    124.81,
-    155.97
-   ],
-   "min_round": 2,
+   "position": null,
+   "min_round": 1,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 300.0,
+   "min_cash": 600.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "DartMonkey",
+   "ref": "t2",
+   "path": 0,
+   "position": [
+    125.36,
+    176.96
+   ],
+   "min_round": 1,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 210.0,
    "book_slot": 0,
    "position_side": "right"
   },
@@ -69,7 +84,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 210.0,
+   "min_cash": 195.0,
    "book_slot": null
   },
   {
@@ -101,21 +116,6 @@
    "max_attempts": 4,
    "min_cash": 712.5,
    "book_slot": null
-  },
-  {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t1",
-   "path": 0,
-   "position": null,
-   "min_round": 3,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 600.0,
-   "book_slot": null
   }
  ],
  "base": {
@@ -130,7 +130,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro_farmyard_BananaFarm+DartMonkey+MonkeyAce",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -213,22 +213,22 @@
    "opening": {
     "purchases": 6,
     "steps": 6,
-    "medoid_steps": 57
+    "medoid_steps": 49
    },
    "medoid": {
-    "match_id": "DUDOADF",
+    "match_id": "DUEKHUC",
     "slot": 1
    },
    "members": [
     {
-     "match_id": "DUDOADF",
+     "match_id": "DUEKHUC",
      "slot": 1,
      "side": "right",
-     "name": "(ems) Rxno",
+     "name": "Monkey God!",
      "rank": null,
      "weight": 0.25,
      "result": "loss",
-     "last_round": 15
+     "last_round": 14
     }
    ],
    "params": {
@@ -245,11 +245,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

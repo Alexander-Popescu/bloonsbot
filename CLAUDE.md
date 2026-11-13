@@ -69,10 +69,12 @@ For every agent:
   defence or rush) that explains the difference. Drills (recorded rushes moved onto the bot's position, and sends
   the opponent can pay for) train and score the bot; a league gate verdict uses pro seats only. No
   bot-against-bot game counts anywhere.
-- Nothing learned is a table of moves. The bot never looks up a stored opening, answer, send or position, and a
-  pro's move is never fed to it as a candidate. What the per-round search and drills teach goes into the decision
-  code as evaluation (prices of lives, economy, defence need, kills), option generation and search order; the live
-  decision always generates its options from the real position and forks them. Recordings fit and check.
+- Moves and behaviours may be stored (the owner, 2026-11-13) on two conditions: (1) the bot always plays
+  optimally: a stored move is one the per-round search or drills found best for that situation, and it is used
+  only where it still is; (2) the bot can react to anything in real time: there is never a situation where it has
+  no recourse, so the live decision always reads the real position, generates and forks its own options beside
+  any stored one, and takes the better. What cannot be stored (the unseen) is covered by the evaluation, option
+  generation and search the round's work fits. Stored material is tested on matches held out of it.
 - The simulator must replay the ZOMG records with no gameplay-affecting difference (randomness and floating-point
   differences are tolerated). Any such difference is a bug fixed at once, never a reason to exclude a match or
   accept a percentage; a round block is opened only when none remains in it.

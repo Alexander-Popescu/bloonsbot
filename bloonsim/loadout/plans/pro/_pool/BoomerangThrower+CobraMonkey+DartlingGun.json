@@ -152,7 +152,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro__pool_BoomerangThrower+CobraMonkey+DartlingGun",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -229,7 +229,7 @@
    "map": "_pool",
    "loadout_key": "BoomerangThrower+CobraMonkey+DartlingGun",
    "group": "Arena/Default",
-   "weight": 7.75,
+   "weight": 5.75,
    "gates": "arena",
    "eco": "default",
    "opening": {
@@ -283,16 +283,6 @@
      "last_round": 13
     },
     {
-     "match_id": "DUEFRHW",
-     "slot": 0,
-     "side": "left",
-     "name": "Obama",
-     "rank": null,
-     "weight": 1.0,
-     "result": "win",
-     "last_round": 13
-    },
-    {
      "match_id": "DUEFYPH",
      "slot": 0,
      "side": "left",
@@ -301,16 +291,6 @@
      "weight": 1.0,
      "result": "win",
      "last_round": 11
-    },
-    {
-     "match_id": "DUEKBWT",
-     "slot": 1,
-     "side": "right",
-     "name": "Testing..",
-     "rank": null,
-     "weight": 1.0,
-     "result": "win",
-     "last_round": 19
     },
     {
      "match_id": "DUDODKT",
@@ -357,11 +337,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

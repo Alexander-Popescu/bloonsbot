@@ -5,8 +5,8 @@ followed, and the bot's decision-layer verdicts at the same state. Human data is
     python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/pro_positions.py build [--all-rooms | --rooms ceramic]
 
 **Records.** The real-match dataset (``bloonsim.trace.dataset``: ``matches.jsonl`` + ``inputs/<id>.json``). The pro
-selection is the pro-tables rule (``dataset_tables.room_is_pro``: boss / ZOMG / BFB / tournament rooms, never Card
-Battle or Defense); ``--all-rooms`` takes every human record that is not Card Battle (card ids are not towers) and drops
+selection is the pro-tables rule (``dataset_tables.room_is_pro``: [zomg-only] the room named exactly ``ZOMG``,
+``dataset_tables.PRO_ROOMS_EXACT``; never Card Battle or Defense); ``--all-rooms`` takes every human record that is not Card Battle (card ids are not towers) and drops
 the duplicate twins (``dataset_tables.duplicates``); ``--rooms WORD`` the records whose room text holds WORD.
 
 **Positions** (:func:`find_positions`), each at an engine tick ``S`` (the state after every tick before ``S``: an
@@ -115,6 +115,8 @@ QUEUE_RETRY_TICKS = 60
 # ------------------------------------------------------------------------------------------------------------------
 
 def is_pro(rec: dict[str, Any]) -> bool:
+    """A human record of a pro room (``dataset_tables.room_is_pro``: [zomg-only] its room name is exactly one of
+    ``PRO_ROOMS_EXACT``), not Card Battle / Defense."""
     from bloonsim.trace import dataset_tables as DT
 
     return (rec.get("kind") in DT.HUMAN_KINDS and rec.get("mode") not in DT.NON_PRO_MODES
@@ -122,8 +124,9 @@ def is_pro(rec: dict[str, Any]) -> bool:
 
 
 def select_records(recs: Sequence[dict[str, Any]], rooms: str = "pro") -> tuple[list[dict[str, Any]], list[dict]]:
-    """(records, skipped [{match_id, reason}]): ``rooms`` "pro" (module docstring), "all" (every human record but
-    Card Battle, duplicate twins dropped) or a word the room text must hold (case-insensitive)."""
+    """(records, skipped [{match_id, reason}]): ``rooms`` "pro" (module docstring: [zomg-only] the ZOMG room), "all"
+    (every human record but Card Battle, duplicate twins dropped) or a word the room text must hold
+    (case-insensitive; an explicit non-pro selection)."""
     from bloonsim.trace import dataset_tables as DT
 
     dups = DT.duplicates(list(recs)) if rooms != "pro" else {}

@@ -21,14 +21,33 @@
  "build": [
   {
    "kind": "place",
-   "tower": "BananaFarm",
-   "ref": "t1",
+   "tower": "DartlingGun",
+   "ref": "t0",
    "path": 0,
    "position": [
-    21.0,
-    297.0
+    159.52,
+    306.91
    ],
    "min_round": 1,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 900.0,
+   "book_slot": 0,
+   "position_side": "left"
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t2",
+   "path": 0,
+   "position": [
+    105.7,
+    61.94
+   ],
+   "min_round": 2,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
@@ -41,41 +60,7 @@
   {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t1",
-   "path": 0,
-   "position": null,
-   "min_round": 1,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 600.0,
-   "book_slot": null
-  },
-  {
-   "kind": "place",
-   "tower": "DartlingGun",
-   "ref": "t2",
-   "path": 0,
-   "position": [
-    13.0,
-    31.0
-   ],
-   "min_round": 2,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 830.0,
-   "book_slot": 0,
-   "position_side": "left"
-  },
-  {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t2",
+   "ref": "t0",
    "path": 1,
    "position": null,
    "min_round": 3,
@@ -84,13 +69,13 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 845.0,
+   "min_cash": 860.0,
    "book_slot": null
   },
   {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t1",
+   "ref": "t2",
    "path": 0,
    "position": null,
    "min_round": 4,
@@ -99,25 +84,40 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1774.3,
+   "min_cash": 570.0,
    "book_slot": null
   },
   {
-   "kind": "place",
-   "tower": "BananaFarm",
-   "ref": "t3",
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t2",
    "path": 0,
-   "position": [
-    79.0,
-    232.0
-   ],
+   "position": null,
    "min_round": 5,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1384.6,
+   "min_cash": 1705.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t4",
+   "path": 0,
+   "position": [
+    27.7,
+    295.03
+   ],
+   "min_round": 6,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1179.0,
    "book_slot": 1,
    "position_side": "left"
   }
@@ -134,7 +134,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro_pinball_wizard_BananaFarm+DartlingGun+GlueGunner",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -211,28 +211,28 @@
    "map": "pinball_wizard",
    "loadout_key": "BananaFarm+DartlingGun+GlueGunner",
    "group": "Arena/Default",
-   "weight": 1.0,
+   "weight": 0.25,
    "gates": "arena",
    "eco": "default",
    "opening": {
     "purchases": 6,
     "steps": 6,
-    "medoid_steps": 112
+    "medoid_steps": 29
    },
    "medoid": {
-    "match_id": "DUEKHCT",
+    "match_id": "DUEKVLF",
     "slot": 0
    },
    "members": [
     {
-     "match_id": "DUEKHCT",
+     "match_id": "DUEKVLF",
      "slot": 0,
      "side": "left",
-     "name": "Sleep",
+     "name": "R3xxz",
      "rank": null,
-     "weight": 1.0,
-     "result": "win",
-     "last_round": 25
+     "weight": 0.25,
+     "result": "loss",
+     "last_round": 13
     }
    ],
    "params": {
@@ -249,11 +249,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

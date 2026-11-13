@@ -6,7 +6,8 @@ per recorded ``PlaceTower`` of a Default-rules human match with ``map, side, slo
 stage_tiers_by_round, sold_round, kept, final_tiers, targeting_modes, weight`` and the player's leaderboard ``rank``.
 The rows are read through one adapter (:func:`placement_rows`), so a renamed column changes one place. [pro-rooms]
 Pro = the match was played in a pro arena room (2026-10-31, section 8): the input is the pro tables
-(``pro_tables.json``, built with ``pro_rooms=PRO_ROOM_WORDS``), so every row enters (:func:`pro_rows`); the old
+(``pro_tables.json``, built with ``pro_rooms=PRO_ROOMS``: [zomg-only] the room named exactly ``ZOMG``), so every
+row enters (:func:`pro_rows`); the old
 leaderboard gate (``rank is not None and rank <= rank_max``) is an optional extra. The two Arena groups are pooled
 by default (:data:`GROUP`). Medals are not used.
 

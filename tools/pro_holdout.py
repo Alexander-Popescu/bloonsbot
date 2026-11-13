@@ -8,7 +8,8 @@ Run from any checkout (``<repo>`` = the checkout root)::
         [--json PATH] [--md PATH]
 
 * **Match filter** (2026-10-31, design section 8). Only matches played in a pro arena room enter
-  (``dataset_tables.pro_slots``: the room holds one of ``--pro-rooms``, default ``PRO_ROOM_WORDS``; Card Battle /
+  (``dataset_tables.pro_slots``: the room name is exactly one of ``--pro-rooms``, default ``PRO_ROOMS``, [zomg-only]
+  ``ZOMG``; Card Battle /
   Defense and roomless records never do; later recordings of one match are left out), both players of each: their
   placements are the book's training rows and the held-out rows, and only those matches are folds of both checks.
   ``--rank-max N`` additionally keeps only players ranked at most N (replay records carry no rank, so it is off by
@@ -60,7 +61,7 @@ REPORT_VERSION = 1
 # ------------------------------------------------------------------------------------------------------------------
 # helpers
 def kept_matches(recs: Sequence[dict[str, Any]], rank_max: int | None = None,
-                 group: str | Sequence[str] | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS
+                 group: str | Sequence[str] | None = None, pro_rooms: str | None = DT.PRO_ROOMS
                  ) -> tuple[list[dict[str, Any]], dict[str, tuple[int, ...]]]:
     """The human matches (of ``group`` when given: one name or a comma list) with at least one pro slot
     (``dataset_tables.pro_slots``: a pro arena room, then the optional rank filter; judged as the pro tables judge
@@ -127,7 +128,7 @@ def _is_pro_source(src: Any) -> bool:
 # check 1
 def book_holdout(recs: Sequence[dict[str, Any]], geo: PB.Geometry, base: Mapping[str, Any], *,
                  baselines: Mapping[str, Mapping[str, Any]] | None = None, group: str = GROUP,
-                 rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS,
+                 rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOMS,
                  min_support: float = PB.MIN_SUPPORT, min_matches: int = PB.MIN_MATCHES) -> dict[str, Any]:
     """Check 1 (module docstring): leave-one-match-out over the kept matches of ``group`` (a comma list is pooled,
     as ``build --pro`` pools it); ``geo`` / ``base`` / ``baselines`` as ``probook.build_pro_book`` takes them
@@ -197,7 +198,7 @@ def book_holdout(recs: Sequence[dict[str, Any]], geo: PB.Geometry, base: Mapping
 # ------------------------------------------------------------------------------------------------------------------
 # check 3
 def priors_holdout(recs: Sequence[dict[str, Any]], *, rank_max: int | None = None,
-                   pro_rooms: str | None = DT.PRO_ROOM_WORDS, groups: Sequence[str] | None = None,
+                   pro_rooms: str | None = DT.PRO_ROOMS, groups: Sequence[str] | None = None,
                    **loo_kw: Any) -> dict[str, Any]:
     """Check 3 (module docstring): ``{group: loo_fit result + "verdict" (the refusal reasons, [] = accepted)}`` over
     the kept matches, one fit per group (never pooled); ``loo_kw`` goes to ``dataset_tables.loo_fit`` (``base`` /
@@ -217,7 +218,7 @@ def priors_holdout(recs: Sequence[dict[str, Any]], *, rank_max: int | None = Non
 # ------------------------------------------------------------------------------------------------------------------
 def report(recs: Sequence[dict[str, Any]], geo: PB.Geometry, base: Mapping[str, Any], *,
            baselines: Mapping[str, Mapping[str, Any]] | None = None, group: str = GROUP,
-           rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOM_WORDS,
+           rank_max: int | None = None, pro_rooms: str | None = DT.PRO_ROOMS,
            min_support: float = PB.MIN_SUPPORT, min_matches: int = PB.MIN_MATCHES,
            dataset: Mapping[str, Any] | None = None, **loo_kw: Any) -> dict[str, Any]:
     """Both checks and the filter / dataset header (the JSON report)."""
@@ -331,7 +332,7 @@ def main(argv: Sequence[str] | None = None, *, geo: PB.Geometry | None = None, b
 
     ap = argparse.ArgumentParser(prog="tools/pro_holdout.py", description=__doc__.split("\n")[0])
     ap.add_argument("--dataset", type=Path, default=None, help="dataset dir with matches.jsonl (default real_matches)")
-    ap.add_argument("--pro-rooms", default=DT.PRO_ROOM_WORDS, help="pro arena room words (default %(default)s)")
+    ap.add_argument("--pro-rooms", default=DT.PRO_ROOMS, help="pro arena room names, exact, comma-separated (default %(default)s)")
     ap.add_argument("--all-rooms", action="store_true", help="no room gate (every human match: plumbing)")
     ap.add_argument("--rank-max", type=int, default=None, help="optional leaderboard rank filter (default off)")
     ap.add_argument("--all-ranks", action="store_true", help="no rank filter (the default; kept as an alias)")
