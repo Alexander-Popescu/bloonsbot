@@ -372,8 +372,11 @@ def analyse(path: Path, summ: dict[str, Any] | None) -> int:
         ot = {int(r["tick"]) for r in open_sp}
         say(f"Red Hot Spikes uses other than the opening's (R2 / R8 power answers): "
             f"{[x['tick'] for x in rhs if x['tick'] not in ot]}")
-        ok_all &= verdict(len(open_sp) == 1 and sum(1 for x in rhs if x["tick"] in ot) == 1,
-                          "exactly one opening spikes decision (open:spikes) and its one action in the game")
+        at = summ.get("spike_at")
+        timely = all(int(r["round"] or 0) >= 1 and at is not None and int(r["tick"]) >= int(at) for r in open_sp)
+        ok_all &= verdict(len(open_sp) == 1 and sum(1 for x in rhs if x["tick"] in ot) == 1 and timely,
+                          "exactly one opening spikes decision (open:spikes) and its one action in the game, in "
+                          "round 1-2 at or after the drawn tick")
     return 0 if ok_all else 2
 
 
