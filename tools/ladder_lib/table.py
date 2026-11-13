@@ -24,7 +24,8 @@ QUANTITIES = (("lives", "lives", "low", None), ("lives_lost", "lives lost in the
               ("income", "income", "low", "income"), ("liquid", "liquid (cash + sell)", "low", None),
               ("farm_rate", "farm rate ($/round)", "low", None), ("cash", "cash", "none", "cash_unspent"),
               ("farms", "farms", "none", "farms"), ("def_value", "defence value", "none", "def_value"),
-              ("hold1", "hold1 lives lost", "high", None), ("hold2", "hold2 lives lost", "high", None))
+              ("hold1", "hold1 lives lost", "high", None), ("hold2", "hold2 lives lost", "high", None),
+              ("T", "T(k+1), the round end tick", "none", None))
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -144,6 +145,10 @@ def judge_fixture(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: C
     q = int(game.get("bot_slot") if game.get("bot_slot") is not None else -1)
     out: dict[str, Any] = {"fid": fid, "seat": game.get("seat"), "map": game.get("map"), "k": k,
                            "bot_towers": game.get("bot_towers"), "opp_towers": game.get("opp_towers"),
+                           "pro_towers": (((ref or {}).get("towers") or {}).get(str(game.get("bot_slot")))),
+                           "wall_s": game.get("wall_s"),
+                           "start_cash": ((game.get("start") or {}).get("cash") or [None, None])[
+                               int(game.get("bot_slot") or 0)],
                            "p_source": None, "sim_off": None, "no_p": None, "counted": True, "fail": False,
                            "failed": [], "gaps": [], "tests": {}, "B": None, "P": None, "P_record": None,
                            "P_sim": None, "short": {"H1": 0.0, "H2": 0.0, "H3": 0.0}}
@@ -284,11 +289,13 @@ def judge_fixture(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: C
         ps["lives_lost"] = None if slb is None else max(0, slb - int(P_sim["lives"]))
         hs = ((((sim.get("hold") or {}).get(str(k))) or {}).get(str(q)) or {}).get("h1")
         ps["hold1"] = None if hs is None else int(hs["lost"])
+        ps["T"] = (sim.get("round_ticks") or {}).get(str(k + 1))
         out["P_sim"] = ps
     if P_rec is not None and P_rec.get("lives") is not None:
         pr = dict(P_rec)
         rlb = _p_lives_before(ref or {}, q, k, "record", st)
         pr["lives_lost"] = None if rlb is None else max(0, rlb - int(P_rec["lives"]))
+        pr["T"] = P_rec.get("engine_tick")
         out["P_record"] = pr
     for line, key, side in (("income", "income", "low"), ("lives_lost", "lives_lost", "high"),
                             ("cash_unspent", "cash", "high")):
@@ -404,7 +411,7 @@ def failing_lines(vs: Sequence[Mapping[str, Any]], k: int) -> list[str]:
     bad.sort(key=lambda v: (-v["short"]["H1"], -v["short"]["H2"], -v["short"]["H3"], v["fid"]))
     lines = [f"## Failing fixtures of round {k} ({len(bad)})", "",
              "| # | fixture | map | failed | H1 lives B / P | H2 hold B / P | H3 FW near B / P | counted | bot loadout | "
-             "pro loadout |", "|---|---|---|---|---|---|---|---|---|---|"]
+             "pro-in-seat loadout |", "|---|---|---|---|---|---|---|---|---|---|"]
     for i, v in enumerate(bad, 1):
         t = v["tests"]
         h1 = t.get("H1") or {}
@@ -414,7 +421,7 @@ def failing_lines(vs: Sequence[Mapping[str, Any]], k: int) -> list[str]:
         lines.append(f"| {i} | {v['fid']} | {v.get('map')} | {','.join(v['failed'])} | {h1.get('lives_B', '-')} / "
                      f"{h1.get('lives_P', '-')} | {hb.get('lost', '-')} / {hp.get('lost', '-')} | "
                      f"{h3.get('fw_near_B', '-')} / {h3.get('fw_near_P', '-')} | {v['counted']} | "
-                     f"{'+'.join(v.get('bot_towers') or [])} | {'+'.join(v.get('opp_towers') or [])} |")
+                     f"{'+'.join(v.get('bot_towers') or [])} | {'+'.join(v.get('pro_towers') or [])} |")
     lines.append("")
     return lines
 
@@ -434,7 +441,13 @@ def summary_lines(vs: Sequence[Mapping[str, Any]], k: int) -> list[str]:
              f"(no P hold or no bot hold): {h2_na}",
              f"- left out: sim_off {sum(1 for v in vs if v['sim_off'])}, no P "
              f"{sum(1 for v in vs if v['no_p'])}, crash {sum(1 for v in vs if 'crash' in v['failed'])}",
-             f"- with a reported gap: {sum(1 for v in vs if v['gaps'])}", ""]
+             f"- with a reported gap: {sum(1 for v in vs if v['gaps'])}"]
+    walls = [float(v["wall_s"]) for v in vs if v.get("wall_s") is not None]
+    cash0 = sorted({float(v["start_cash"]) for v in vs if v.get("start_cash") is not None})
+    if walls:
+        lines.append(f"- wall per game: median {statistics.median(walls):.1f} s, max {max(walls):.1f} s; starting "
+                     f"cash {', '.join(f'{c:.0f}' for c in cash0)}")
+    lines.append("")
     return lines
 
 

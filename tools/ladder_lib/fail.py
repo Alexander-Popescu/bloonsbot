@@ -46,12 +46,12 @@ def bot_decisions(log: str | Path, lo: int, hi: int) -> list[tuple[int, str]]:
             else:
                 txt = (f"{d.get('kind')} {d.get('id')} ({d.get('how')}) cost {_f(d.get('cost'), 0)} sells "
                        f"{d.get('sells')}")
-            txt += (f" | cash {_f(r.get('cash'), 0)} | P(death) now {_f(by.get('now'))} +1 {_f(by.get('+1'))}")
+            txt += (f"; cash {_f(r.get('cash'), 0)}; P(death) now {_f(by.get('now'))} +1 {_f(by.get('+1'))}")
             rows = ((r.get("tables") or {}).get("answer") or [])[:3]
             if rows:
-                txt += " | top: " + "; ".join(f"{x.get('key')} pd {_f(x.get('p_death_expected'))} $"
+                txt += "; top: " + ", ".join(f"{x.get('key')} pd {_f(x.get('p_death_expected'))} $"
                                               f"{_f(x.get('cost'), 0)}" for x in rows)
-            out.append((int(t), txt))
+            out.append((int(t), txt.replace("|", "/")))
     except (OSError, ValueError, EOFError) as e:
         out.append((int(lo), f"(log unreadable: {type(e).__name__}: {e})"))
     return out
@@ -78,16 +78,20 @@ def fixture_md(game: Mapping[str, Any], ref: Mapping[str, Any] | None, v: Mappin
     rec = (((ref or {}).get("recorded") or {}).get(str(q)) or {})
     rst = {int(r): int(t) for r, t in ((ref or {}).get("record_round_starts") or {}).items()}
     pro = []
-    for a in (rec.get("actions") or {}).get(str(k)) or []:
-        t = int(a[0]) - off
-        pro.append((t - rst.get(k, t), f"{a[1]} {a[2] or ''} tower {a[3]} path {a[4]}"))
-    for s in (rec.get("sends") or {}).get(str(k)) or []:
-        t = int(s[0]) - off
-        pro.append((t - rst.get(k, t), f"send {s[1]}{' camo' if s[2] else ''}{' regrow' if s[3] else ''} "
-                                       f"${_f(s[4], 0)} eco {_f(s[5], 0)}"))
+    rounds = [str(k)] + (["0"] if k == 1 else [])  # round 1: his pre-round inputs too (negative offsets)
+    for rr in rounds:
+        for a in (rec.get("actions") or {}).get(rr) or []:
+            t = int(a[0]) - off
+            pro.append((t - rst.get(k, t), f"{a[1]} {a[2] or ''} tower {a[3]} path {a[4]}"))
+        for s in (rec.get("sends") or {}).get(rr) or []:
+            t = int(s[0]) - off
+            pro.append((t - rst.get(k, t), f"send {s[1]}{' camo' if s[2] else ''}{' regrow' if s[3] else ''} "
+                                           f"${_f(s[4], 0)} eco {_f(s[5], 0)}"))
     pro.sort()
+    anchor = int(rt.get(str(k), lo))  # the bot run's T(k): the pro's offsets are placed from it
     lines = [f"# {game.get('fid')}, round {k} ({game.get('map')}): failed {', '.join(v.get('failed') or [])}", "",
-             f"version {game.get('version')}; bot {'+'.join(game.get('bot_towers') or [])} (slot {q}); pro "
+             f"version {game.get('version')}; bot {'+'.join(game.get('bot_towers') or [])} (slot {q}); pro in the "
+             f"seat {'+'.join(((ref or {}).get('towers') or {}).get(str(q)) or [])}; opponent (the seat) "
              f"{'+'.join(game.get('opp_towers') or [])}; P from {v.get('p_source')}"
              + (f"; sim_off: {v['sim_off']}" if v.get("sim_off") else "")
              + (f"; no P: {v['no_p']}" if v.get("no_p") else ""), "",
@@ -98,7 +102,8 @@ def fixture_md(game: Mapping[str, Any], ref: Mapping[str, Any] | None, v: Mappin
                      + (f" ({x.get('why')})" if x.get("why") else ""))
     if v.get("gaps"):
         lines.append("- gaps: " + "; ".join(v["gaps"]))
-    lines += ["", f"## Round {k} by tick (bot: ticks {lo}-{hi}; pro: ticks into his recorded round {k})", "",
+    lines += ["", f"## Round {k} by tick (bot: ticks {lo}-{hi}; pro: his recorded offset into round {k} placed from "
+              f"this run's T({k}))", "",
               "| tick | bot decision | bot action | search best | pro in the seat (offset into the round) |",
               "|---|---|---|---|---|"]
     rows: dict[int, list[str]] = {}
@@ -107,7 +112,7 @@ def fixture_md(game: Mapping[str, Any], ref: Mapping[str, Any] | None, v: Mappin
     for t, s in acts:
         rows.setdefault(t, ["", "", "", ""])[1] += (" / " if rows.get(t, [""])[1] else "") + s
     for off_t, s in pro:
-        tt = lo + int(off_t)
+        tt = anchor + int(off_t)
         rows.setdefault(tt, ["", "", "", ""])[3] += (" / " if rows.get(tt, ["", "", "", ""])[3] else "") + s
     for t in sorted(rows):
         r = rows[t]
