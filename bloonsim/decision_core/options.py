@@ -79,6 +79,40 @@ class Option:
     first: Any
     cost: float
     first_cost: float
+    #: M2's bound: the farm income per round the line adds (eco towers), whether its towers are eco towers, and where
+    #: the option comes from ("generated"; "stored": a stored line, owner's ruling 2026-11-13: an extra option valued
+    #: like the generated ones, no preference)
+    rate_added: float = 0.0
+    eco: bool = False
+    source: str = "generated"
+
+
+def _farm_rate(gd: Any, typ: str, p1: int, p2: int) -> float:
+    from bloonsim.economy import ledger as econ
+
+    try:
+        return float(econ.farm_rate(gd, [(str(typ), int(p1), int(p2))]))
+    except Exception:  # noqa: BLE001 - not an eco tower
+        return 0.0
+
+
+def _pending(state: Any, me: int) -> tuple[set, set, set]:
+    """(the (tower id, path) pairs our pending actions upgrade, the (type, x, y) they place, the ids they sell): the
+    purchases in flight are already in every fork of the root (M2: the root is the state plus the pending actions),
+    so an option repeating one is no option."""
+    ups, places, sells = set(), set(), set()
+    for sa in getattr(state, "pending_actions", ()) or ():
+        if int(getattr(sa, "player", -1)) != int(me):
+            continue
+        a = sa.action
+        n = type(a).__name__
+        if n == "UpgradeTower":
+            ups.add((int(a.tower_id), int(a.path)))
+        elif n == "PlaceTower":
+            places.add((str(a.tower), round(float(a.x)), round(float(a.y))))
+        elif n == "SellTower":
+            sells.add(int(a.tower_id))
+    return ups, places, sells
 
 
 def _types(gd: Any, loadout: Sequence[str]) -> list[str]:
@@ -124,11 +158,12 @@ def cash_after_pending(state: Any, me: int, gd: Any) -> float:
     return float(state.players[me].cash) - float(spend) + float(proceeds)
 
 
-def save_limit(state: Any, me: int, gd: Any, cash: float, horizon_ticks: float) -> float:
+def save_limit(state: Any, me: int, gd: Any, cash: float, horizon_ticks: float,
+               round_ticks: float | None = None) -> float:
     """The most a ``save`` line may cost: ``cash`` + income x the multiplier x the payouts in the next
     ``horizon_ticks`` (the engine's payout schedule from the player's ``income_timer``: ``analysis.eco.payout_ticks``)
     + the standing farms' bananas in the rounds to the horizon (farm rate x :data:`value.COLLECT_RATE`; the rounds at
-    ``economy.ledger.round_ticks``' length: the fork's own round clock is not known before the fork)."""
+    ``round_ticks``, the round clock the line forks measured, else ``economy.ledger.round_ticks``' length)."""
     from bloonsim.analysis.eco import payout_ticks as schedule
     from bloonsim.decision_core.value import COLLECT_RATE
     from bloonsim.economy import ledger as econ
@@ -149,7 +184,8 @@ def save_limit(state: Any, me: int, gd: Any, cash: float, horizon_ticks: float) 
              if t.type_name in ECO_TOWERS]
     try:
         rate = float(econ.farm_rate(gd, farms)) if farms else 0.0
-        rounds = h / max(1.0, float(econ.round_ticks(gd, max(1, int(state.round.current or 1)))))
+        rl = float(round_ticks) if round_ticks else float(econ.round_ticks(gd, max(1, int(state.round.current or 1))))
+        rounds = h / max(1.0, rl)
     except Exception:  # noqa: BLE001 - no farm data: no bananas counted
         rate, rounds = 0.0, 0.0
     return float(cash) + inc * n + rate * COLLECT_RATE * rounds
@@ -161,17 +197,70 @@ def _step(kind: str, **kw: Any) -> tuple:
     return step_tuple(kind, **kw)
 
 
+def _stored_options(state: Any, me: int, gd: Any, loadout: Sequence[str], cash: float, limit: float,
+                    bad_spots: Sequence[Any]) -> list[Option]:
+    """Stored moves as extra options (the owner's ruling, 2026-11-13: forked and valued like the generated ones, no
+    preference): the pro line of this map and loadout (``loadout/plans/pro``, ``opening.opening_steps``: the steps
+    not done yet on this state, at their recorded spots), its next bindable steps (up to the first upgrade of a
+    tower it has not placed yet) as one line, when its price is within the save limit. The spikes of that list are
+    left out (they are power options already)."""
+    from bloonsim.decision_core.opening import opening_steps
+    from bloonsim.economy.sells import ECO_TOWERS
+
+    try:
+        sd = state.sides[int(me)]
+        rows = opening_steps(str(sd.map_name), str(sd.map_side), tuple(loadout), state=state, me=int(me), gd=gd,
+                             bad_spots=tuple(bad_spots or ()), rounds=10 ** 3)
+    except Exception:  # noqa: BLE001 - no stored line on this state
+        return []
+    steps, labels, total = [], [], 0.0
+    first, first_cost, eco, rate = None, 0.0, True, 0.0
+    for act, cost, s in rows:
+        if s.kind == "power":
+            continue
+        if s.kind == "place":
+            xy = (float(act.x), float(act.y))
+            st = _step("place", tower=s.tower, nth=int(s.nth), xy=xy, price=float(cost))
+        else:
+            st = _step("upgrade", tower=s.tower, nth=int(s.nth), path=int(s.path), tier=int(s.tier),
+                       price=float(cost))
+        if total + float(cost) > float(limit) + 1e-6:
+            break
+        if first is None:
+            first, first_cost = act, float(cost)
+        steps.append(st)
+        labels.append(s.label)
+        total += float(cost)
+        eco = eco and s.tower in ECO_TOWERS
+        if s.kind == "place" and s.tower in ECO_TOWERS:
+            rate += _farm_rate(gd, s.tower, 0, 0)
+        if len(steps) >= 3:
+            break
+    if first is None:
+        return []
+    return [Option(key=f"line:stored:pro:{labels[0]}", kind="stored", funding="now" if first_cost <= cash + 1e-6
+                   else "save", label="pro line: " + ", ".join(labels), steps=tuple(steps), first=first,
+                   cost=float(total), first_cost=first_cost, rate_added=rate if eco else 0.0, eco=eco,
+                   source="stored")]
+
+
 def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: float, limit: float,
-             max_rows: int = 16, bad_spots: Sequence[Any] = (), spike_jitter_px: float = 0.0,
+             max_rows: int | None = None, bad_spots: Sequence[Any] = (), spike_jitter_px: float = 0.0,
              seed: int = 1) -> list[Option]:
-    """The options of ``state`` (module docstring) with ``cash`` (after pending actions) and the save ``limit``."""
+    """The options of ``state`` (module docstring) with ``cash`` (after pending actions) and the save ``limit``;
+    ``max_rows`` None (M2): every option (the lab orders them by ``value.upper_bound``), else M1's round robin cap."""
     from bloonsim.lab.answers import NEW_TOWER, price_actions
     from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+    from bloonsim.economy.sells import ECO_TOWERS
 
     me = int(me)
     cash, limit = float(cash), max(float(cash), float(limit))
     towers = _towers(state, me)
-    groups: dict[str, list[Option]] = {"power": [], "place_now": [], "up_now": [], "save": [], "target": []}
+    p_ups, p_places, p_sells = _pending(state, me)
+    towers = [t for t in towers if int(t.id) not in p_sells]  # a tower being sold is gone
+    groups: dict[str, list[Option]] = {"power": [], "place_now": [], "up_now": [], "save": [], "target": [],
+                                       "stored": []}
 
     def add(group: str, o: Option) -> None:
         groups["save" if group in ("place", "up") and o.funding == "save" else
@@ -181,15 +270,16 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
         return "now" if first_cost <= cash + 1e-6 else "save"
 
     for typ in _types(gd, loadout):
-        from bloonsim.economy.sells import ECO_TOWERS
-
-        nth = sum(1 for t in towers if t.type_name == typ) + 1
+        eco = typ in ECO_TOWERS
+        nth = sum(1 for t in towers if t.type_name == typ) + 1 + sum(1 for q in p_places if q[0] == typ)
         seen: list[tuple[float, float]] = []
-        for cls in (("farm",) if typ in ECO_TOWERS else ("pro", "coverage")):
+        for cls in (("farm",) if eco else ("pro", "coverage")):
             p = place_spot(state, me, gd, loadout, typ, cls, bad_spots)
             if p is None or any(abs(p[0] - a) < 0.5 and abs(p[1] - b) < 0.5 for a, b in seen):
                 continue
             seen.append(p)
+            if (typ, round(p[0]), round(p[1])) in p_places:
+                continue  # that placement is in flight
             act = PlaceTower(typ, p[0], p[1])
             c0 = price_actions(state, me, gd, (act,))
             if c0 is None or float(c0) > limit + 1e-6:
@@ -197,7 +287,8 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
             c0 = float(c0)
             st0 = _step("place", tower=typ, nth=nth, xy=p, price=c0)
             add("place", Option(key=f"line:place:{typ}:{cls}", kind="place", funding=fund(c0),
-                                label=f"place {typ}#{nth}@{cls}", steps=(st0,), first=act, cost=c0, first_cost=c0))
+                                label=f"place {typ}#{nth}@{cls}", steps=(st0,), first=act, cost=c0, first_cost=c0,
+                                rate_added=_farm_rate(gd, typ, 0, 0) if eco else 0.0, eco=eco))
             for path in (0, 1):
                 acts: list[Any] = [act]
                 steps = [st0]
@@ -209,9 +300,11 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
                         break
                     steps.append(_step("upgrade", tower=typ, nth=nth, path=path, tier=tier, price=float(c) - prev))
                     prev = float(c)
+                    ra = _farm_rate(gd, typ, tier if path == 0 else 0, tier if path == 1 else 0) if eco else 0.0
                     add("target", Option(key=f"line:target:{typ}:{cls}:p{path}t{tier}", kind="target",
                                          funding=fund(c0), label=f"{typ}#{nth}@{cls} to {path}-{tier}",
-                                         steps=tuple(steps), first=act, cost=float(c), first_cost=c0))
+                                         steps=tuple(steps), first=act, cost=float(c), first_cost=c0,
+                                         rate_added=ra, eco=eco))
     per: dict[str, int] = {}
     for t in towers:
         typ = str(t.type_name)
@@ -219,8 +312,12 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
         if typ not in gd.towers:
             continue
         k = per[typ]
+        eco = typ in ECO_TOWERS
+        a0, b0 = int(t.upgrade_seq.count(0)), int(t.upgrade_seq.count(1))
         for path in (0, 1):
-            cur = int(t.upgrade_seq.count(path))
+            if (int(t.id), path) in p_ups:
+                continue  # its next tier is in flight: in every fork already
+            cur = (a0, b0)[path]
             acts = []
             steps = []
             prev = 0.0
@@ -234,19 +331,25 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
                     c0 = float(c)
                 steps.append(_step("upgrade", tower=typ, nth=k, path=path, tier=cur + n, price=float(c) - prev))
                 prev = float(c)
+                ra = (_farm_rate(gd, typ, a0 + (n if path == 0 else 0), b0 + (n if path == 1 else 0))
+                      - _farm_rate(gd, typ, a0, b0)) if eco else 0.0
                 if n == 1:
                     add("up", Option(key=f"line:up:{typ}#{k}.{path}", kind="up", funding=fund(c0),
                                      label=f"up {typ}#{k}.{path}->{cur + 1}", steps=tuple(steps), first=acts[0],
-                                     cost=float(c), first_cost=c0))
+                                     cost=float(c), first_cost=c0, rate_added=ra, eco=eco))
                 else:
                     add("target", Option(key=f"line:target:{typ}#{k}.{path}t{cur + n}", kind="target",
                                          funding=fund(c0), label=f"{typ}#{k} to {path}-{cur + n}",
-                                         steps=tuple(steps), first=acts[0], cost=float(c), first_cost=c0))
+                                         steps=tuple(steps), first=acts[0], cost=float(c), first_cost=c0,
+                                         rate_added=ra, eco=eco))
     groups["power"] = _spike_options(state, me, gd, spike_jitter_px, seed)
+    groups["stored"] = _stored_options(state, me, gd, loadout, cash, limit, bad_spots)
     for g in groups.values():
         g.sort(key=lambda o: (-o.cost, o.key))
+    if max_rows is None:  # M2: every option; the lab orders them by the evaluation's bound
+        return [o for g in ("power", "place_now", "up_now", "save", "target", "stored") for o in groups[g]]
     out: list[Option] = []
-    order = ("power", "place_now", "up_now", "save", "target")
+    order = ("power", "place_now", "up_now", "save", "target", "stored")
     idx = {g: 0 for g in order}
     cap = max(0, int(max_rows))
     while len(out) < cap and any(idx[g] < len(groups[g]) for g in order):

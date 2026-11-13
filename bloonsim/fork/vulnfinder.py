@@ -1109,9 +1109,11 @@ class VulnForker(KillFinder):
             try:
                 if sr is not None:
                     # M1: a line's horizon is the start of round ``stop_round`` (the tick cap ``end`` at the latest);
-                    # no T_clear past it
+                    # then, as T_clear, on while his sends are queued / in flight / alive on a field, to the cap
                     if not r.over and r.tick < end and int(r.round) < int(sr):
                         r.step(end - int(r.tick), stop=StopWhen(round_reached=int(sr)))
+                    while not r.over and r.tick < end and not clear(r):
+                        r.step(min(int(_CHK), end - int(r.tick)))
                 else:
                     if not r.over and r.tick < end:  # his rush held (or gone) early: the rest of the window
                         r.step(end - int(r.tick))

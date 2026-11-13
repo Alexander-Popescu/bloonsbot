@@ -63,7 +63,7 @@ def step_game() -> tuple[bool, str]:
     if out.is_file():
         out.unlink()
     cmd = V.game_cmd(ROOT, "tools/league.py", "game", "--fid", str(fx[0]["fid"]), "--version", "worktree", "--tier",
-                     "fast", "--out", str(out), "--log-dir", str(smoke / "logs"))
+                     "fast", "--out", str(out), "--log-dir", str(smoke / "logs"), "--keep-log")
     proc = subprocess.run(cmd, capture_output=True, text=True, env=V.game_env(), check=False)
     rows = R.read_rows(out)
     if not rows:

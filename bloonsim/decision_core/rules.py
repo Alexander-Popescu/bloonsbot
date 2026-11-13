@@ -405,6 +405,8 @@ class _V2Memory:
     targeted: dict = field(default_factory=dict)   # tower id -> the round of its last targeting change
     seen: set = field(default_factory=set)         # tower ids seen on our board
     spiked: bool = False                           # the opening spikes chosen (offline: no state to read)
+    saving: tuple | None = None                    # L: (line key, first step's cost, root tick) of the save chosen
+    lines_logged_root: int | None = None           # M2: the line root whose rows the log carries already
     spike_at: int | None = None                    # the opening spikes wait for this tick (random in round 1)
     spike_frac: float | None = None                # the opening spikes' route fraction (random near the exit)
     rng: Any = None                                # the match's spike draws (spike_draws(seed)), made on first use
@@ -727,8 +729,25 @@ class RuleCoreV2:
     death_delay_eps: float = 0.01
     death_floor: float | None = None
     #: review item 6 (core-next 2026-11-13): a new send of his against us re-bases the DefenceLab this many ticks
-    #: after its last base at the earliest (``LabRunner.rebase_on_send_min_ticks``; the player passes it)
-    rebase_on_send_min_ticks: int = 30
+    #: after its last base at the earliest (``LabRunner.rebase_on_send_min_ticks``; the player passes it). M2 (design
+    #: §5.1: an event re-bases at once): 0
+    rebase_on_send_min_ticks: int = 0
+    #: coordinator 2026-11-13 (5): with ``use_worth_by_round`` unset a power use left is worth the placement price of
+    #: the cheapest non-eco tower type of the loadout (what the same effect costs bought as a tower; the design's
+    #: drill fit replaces it, M6). False: a use is free (M1)
+    use_worth_cheapest_tower: bool = True
+    #: coordinator (5): no power in the pre-game round 0 unless the wait line forecasts a leak before our first payout
+    no_pregame_power: bool = True
+    #: M2 (design §3.2-§3.4): the DefenceLab forks the wait line first, the previous root's best and unread options
+    #: next, the rest by the evaluation's bound (``value.upper_bound``), and skips an option whose bound is below the
+    #: best value read (``line_rows_max`` no longer applies). False: M1's capped round robin
+    lines_bound_order: bool = True
+    #: M2 (design §5.3): the least gain of the best line over the wait line that moves the bot, by round (dollars
+    #: while the win scale is unset); ((1, 0.0),) = off
+    act_margin_by_round: tuple = ((1, 0.0),)
+    #: coordinator (2), until M4: R2 may not spend the cash the chosen save line holds unless a rush of his is on
+    #: our field, queued or in flight (``his_sends``, ``emergency_sale_rush_rbe``). False: R2 spends it (M1)
+    r2_keeps_saved_cash: bool = True
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -737,14 +756,21 @@ class RuleCoreV2:
         """A new match: the per-match state cleared."""
         self.mem.clear()
 
-    def value_params(self) -> Any:
-        """The evaluation's parameters (``value.ValueParams``) from this core's fields."""
+    def value_params(self, gd: Any = None, loadout: Sequence[str] = ()) -> Any:
+        """The evaluation's parameters (``value.ValueParams``) from this core's fields; with ``use_worth_by_round``
+        unset and ``use_worth_cheapest_tower`` a power use is worth the cheapest non-eco loadout tower's placement
+        price (``gd`` and ``loadout`` needed; else 0)."""
         from bloonsim.decision_core.value import ValueParams
 
+        uw = tuple(self.use_worth_by_round)
+        if not uw and self.use_worth_cheapest_tower and gd is not None and loadout:
+            c = cheapest_tower_price(gd, loadout)
+            if c is not None:
+                uw = ((1, float(c)),)
         return ValueParams(life_price_by_round=tuple(self.life_price_by_round),
                            fw_tail_rounds_by_round=tuple(self.fw_tail_rounds_by_round),
                            win_scale_by_round=tuple(self.win_scale_by_round),
-                           use_worth_by_round=tuple(self.use_worth_by_round),
+                           use_worth_by_round=uw,
                            death_delay_eps=float(self.death_delay_eps), death_floor=self.death_floor)
 
     def _lines(self, snap: Any, hold: Mapping[str, Any], state: Any, me: int, ctx: CoreContext, rnd: int, now: int,
@@ -771,26 +797,44 @@ class RuleCoreV2:
             flags.append("lines_pending")
             return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
                               reason=f"L: waiting for the wait line of this root ({len(rows)} line rows back)", **fin)
-        vp = self.value_params()
-
-        def round_ticks(r: Mapping[str, Any]) -> float:
-            rt = r.get("round_ticks") or wait.get("round_ticks")
-            if rt:
-                return float(rt)
-            from bloonsim.economy import ledger as L
-
-            return float(L.round_ticks(gd, max(1, int(rnd))))
+        try:
+            loadout = tuple(state.config.loadouts[int(me)].towers) if state is not None else ()
+        except (AttributeError, IndexError):
+            loadout = ()
+        vp = self.value_params(gd, loadout)
+        # coordinator (5): no power in the pre-game round 0 unless the wait line leaks before our first payout
+        lt, fp = wait.get("leak_tick"), wait.get("first_payout_tick")
+        pregame_block = (bool(self.no_pregame_power) and int(rnd) == 0
+                         and not (lt is not None and fp is not None and int(lt) <= int(fp)))
 
         scored = []
         for r in rows:
-            if r.get("refused") or r.get("ours") is None or r.get("his") is None:
+            rv = VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks"))
+            if rv is None:
                 continue
-            rv = VAL.row_value(r["ours"], r["his"], gd, round_ticks=round_ticks(r), rnd=rnd,
-                               root_tick=int(r["base_tick"]), end_tick=int(r.get("end_tick") or r["base_tick"]),
-                               root_ours=r.get("root_ours"), p=vp)
-            scored.append((float(rv["V"]), float(rv["D"]), r, rv, VAL.line_allowed([(1.0, rv)], vp)))
+            ok = VAL.line_allowed([(1.0, rv)], vp)
+            if pregame_block and r.get("option") == "power":
+                ok = False
+            scored.append((float(rv["V"]), float(rv["D"]), r, rv, ok))
+        if pregame_block:
+            flags.append("lines_no_pregame_power")
+        meta = dict((getattr(snap, "meta", None) or {}).get("lines") or {})
+        if meta and int(meta.get("base_tick", -1)) != int(info["root"]):
+            meta = {}
         n_opt = rows[0].get("options") if rows else None
         unread = None if n_opt is None else max(0, int(n_opt) + 1 - len(rows))
+        if meta:
+            info["search"] = meta
+        # M2: the log carries every line row of a root once (both sides' end states, scenario, weight, stage, UB), at
+        # the first decision that reads it
+        lg = self.mem.lines_logged_root
+        if not lg or lg[0] != info["root"]:
+            lg = (info["root"], set())
+        new = [r for r in rows if r["key"] not in lg[1]]
+        if new:
+            info["rows_full"] = [dict(r) for r in new]
+            lg[1].update(r["key"] for r in new)
+        self.mem.lines_logged_root = lg
         scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1, str(x[2]["key"])))
         vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
         info.update(options=n_opt, unread=unread, wait_value=round(vw[0], 2),
@@ -804,13 +848,18 @@ class RuleCoreV2:
         def top_note(k: int = 5) -> str:
             return "; ".join(f"{x[2].get('label')} {x[0]:,.0f}" for x in scored[:k])
 
+        margin = float(VAL.by_round(self.act_margin_by_round, rnd, 0.0) or 0.0)
+        self.mem.saving = None
         for v, _dd, r, _rv, ok in scored:
             if not ok:
                 continue
-            if r["key"] == WAIT_KEY or v <= vw[0] + 1e-9:
+            if r["key"] == WAIT_KEY or v <= vw[0] + max(1e-9, margin):
                 info.update(chosen=WAIT_KEY)
                 flags.append("lines_wait_best")
                 return None
+            bu = meta.get("best_unread_ub") if meta else None
+            if bu is not None and float(bu) > v and float(r.get("first_cost") or 0.0) > 0.0:
+                flags.append("acted_before_read")  # design §3.4: the cost of a short budget, counted
             try:
                 act = action_from_dict(r["first_action"])
             except Exception:  # noqa: BLE001 - a row whose action cannot be rebuilt (noted): the next one
@@ -831,6 +880,7 @@ class RuleCoreV2:
             if cost > cash + 1e-6:
                 info["saving"] = True
                 flags.append("lines_saving")
+                self.mem.saving = (str(r["key"]), float(cost), int(r["base_tick"]))
                 return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
                                   reason=f"{head}: saving for its first step (${cost:,.0f}, cash ${cash:,.0f})", **fin)
             typ = str(getattr(act, "tower", "") or "")
@@ -1165,7 +1215,18 @@ class RuleCoreV2:
                 s += f" + free {extra['key']} (saves {saved(extra):.1f})"
             return s
 
-        cash_rows = [r for r in defensive if not r.get("sells") and _num(r.get("cost"), 0.0) <= cash + 1e-6]
+        # coordinator (2), until M4: the cash the chosen save line holds is not R2's unless his rush is here or coming
+        held = 0.0
+        if self.lines_decide and self.r2_keeps_saved_cash and mem.saving is not None:
+            rush = self._rush_on_field(state, me, ctx.gd)
+            nat = (thaw(hold.get("natural_lives_lost")) or {}).get("fork")
+            nat_death = nat is not None and _num(nat, 0.0) >= float(lives_now) - 1e-9  # the natural round is no hypothesis
+            if (rush is None or not rush[0]) and not nat_death:
+                held = max(0.0, min(float(cash), float(mem.saving[1])))
+                p1["r2_saved_cash_kept"] = {"line": mem.saving[0], "held": round(held, 2),
+                                            "rush_rbe": None if rush is None else round(rush[1], 1)}
+        cash_r2 = float(cash) - held
+        cash_rows = [r for r in defensive if not r.get("sells") and _num(r.get("cost"), 0.0) <= cash_r2 + 1e-6]
         passing_cash = [r for r in cash_rows if pd(r) <= floor]
         nonpower = [r for r in passing_cash if answer_category(r) != 3]
         reserve_floor = self._reserve_floor(rnd)
@@ -1186,7 +1247,7 @@ class RuleCoreV2:
                     got += proceeds.get(int(s[0]), _num(s[1], 0.0) if len(s) > 1 else 0.0)
                 else:
                     got += proceeds.get(int(s), 0.0)
-            return _num(r.get("cost"), 0.0) <= cash + got + 1e-6
+            return _num(r.get("cost"), 0.0) <= cash_r2 + got + 1e-6
 
         # ---- R9: rows that predate our last action do not know it (they would choose it again) ----
         if mem.last_action_tick is not None and int(hold["base_tick"]) <= int(mem.last_action_tick):
@@ -1239,7 +1300,7 @@ class RuleCoreV2:
             if wds:
                 fund = [r for r in defensive if r.get("sells") and pd(r) <= floor
                         and (answer_category(r) != 3 or power_ok)
-                        and _num(r.get("cost"), math.inf) <= cash + w_cash + 1e-6]  # its sells are not enacted here
+                        and _num(r.get("cost"), math.inf) <= cash_r2 + w_cash + 1e-6]  # its sells are not enacted here
                 if fund:
                     # leak-priced: the largest net value (item 7); else the cheapest
                     row = best(fund) if lp else min(fund, key=lambda r: (_num(r.get("cost")), repr(r["key"])))
@@ -2162,6 +2223,21 @@ def _power_lock_ticks(gd: Any) -> int:
         return int(math.ceil(float(getattr(gd.rules, "power_global_cooldown", 0.0) or 0.0) / float(DT) - 1e-9))
     except Exception:  # noqa: BLE001 - no game data (synthetic tables)
         return 0
+
+
+def cheapest_tower_price(gd: Any, loadout: Sequence[str]) -> float | None:
+    """The placement price (base cost x the price modifier, multiples of 5) of the cheapest non-eco, non-manual-aim
+    tower type of ``loadout``; None when it has none (coordinator 2026-11-13 (5): a power use's starting worth)."""
+    from bloonsim.economy.sells import ECO_TOWERS
+
+    try:
+        from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
+    except Exception:  # noqa: BLE001
+        MANUAL_AIM_TOWERS = ()  # noqa: N806
+    pm = float(getattr(gd.rules, "price_modifier", 1.0))
+    prices = [round(float(gd.towers[t].base_cost) * pm / 5.0) * 5.0 for t in loadout
+              if t in gd.towers and t not in ECO_TOWERS and t not in MANUAL_AIM_TOWERS]
+    return min(prices) if prices else None
 
 
 def _paid_income(x: Any) -> float:

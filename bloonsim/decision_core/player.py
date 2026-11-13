@@ -245,7 +245,9 @@ class TablesPlayer(RootPlayer):
             dl.line_rows_max = int(self.core.line_rows_max)
             dl.line_horizon_rounds = int(self.core.line_horizon_rounds)
             dl.line_horizon_cap_ticks = int(self.core.line_horizon_cap_ticks)
-            dl.line_value_params = self.core.value_params()  # the continuation's income tail by round
+            # the value the lab reads (its bound, pruning, the continuation's income tail) is the core's
+            dl.line_value_params = self.core.value_params(self.gd, tuple(self.cfg.towers))
+            dl.lines_bound_order = bool(getattr(self.core, "lines_bound_order", False))
         elif getattr(self.core, "opening_by_fork", False) and int(getattr(self.core, "opening_candidates_max", 0)) > 0:
             # B1 (pre-M1): the DefenceLab forks the opening's candidate lines on every root while R0's opening is on
             dl.opening_rows_max = int(self.core.opening_candidates_max)
@@ -468,7 +470,8 @@ class TablesPlayer(RootPlayer):
         # F8: a defence answer of any rule (R2 / its emergency: p1 / lethal; R3: r3) pre-empts a running queue of eco
         # sends (an R3 row chosen 4 times over 72 ticks landed 110 ticks late behind an eco chain, loss reading
         # 2026-11-12); it never pre-empts a running rush or defence transaction (p1 / lethal keep their own flip)
-        defence = d.kind == "answer" and d.how in ("p1", "lethal", "r3")
+        # coordinator 2026-11-13 (11): a line's defence step (L, how "line") pre-empts a running eco queue as p1 does
+        defence = d.kind == "answer" and d.how in ("p1", "lethal", "r3", "line")
         if not self.own_schedule:  # live: the loop's Runner holds it behind a running one, or cancels on a flip
             from bloonsim.lab.answers import ENACT_TICKS
 

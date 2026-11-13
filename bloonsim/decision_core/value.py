@@ -203,6 +203,49 @@ def row_value(ours: Any, his: Any, gd: Any, *, round_ticks: float, rnd: int, roo
             "lived": lived}
 
 
+def line_row_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = ValueParams(),
+                   wait_round_ticks: float | None = None) -> dict[str, Any] | None:
+    """:func:`row_value` of a DefenceLab line row (``lab.defence._line_row``: ``ours`` / ``his`` / ``root_ours``,
+    ``base_tick``, ``end_tick``, ``round_ticks``), its round clock the row's own, else ``wait_round_ticks``, else the
+    game data's round length (``economy.ledger.round_ticks``); None for a row without both sides. The one reading of
+    a line row for the lab (its bound and pruning) and the core (the choice)."""
+    if row.get("refused") or row.get("ours") is None or row.get("his") is None:
+        return None
+    rt = row.get("round_ticks") or wait_round_ticks
+    if not rt:
+        from bloonsim.economy import ledger as L
+
+        rt = float(L.round_ticks(gd, max(1, int(rnd))))
+    return row_value(row["ours"], row["his"], gd, round_ticks=float(rt), rnd=int(rnd), root_tick=int(row["base_tick"]),
+                     end_tick=int(row.get("end_tick") or row["base_tick"]), root_ours=row.get("root_ours"), p=p)
+
+
+def dfw_max(*, eco: bool, cost: float, rate_added: float, power: bool, rounds_left: float, rnd: int, gd: Any,
+            p: ValueParams = ValueParams(), use_worth: float | None = None) -> float:
+    """Design §3.2's closed form: the most forward wealth an option can add by the horizon with no leak. An eco
+    line: the farm income it adds x (the rounds left to the horizon + the tail) x :data:`COLLECT_RATE`, less what its
+    price loses to the sell rule; a defence line: minus that loss; a power use: minus a use's worth."""
+    loss = (1.0 - sell_modifier(gd)) * float(cost)
+    if power:
+        w = float(by_round(p.use_worth_by_round, rnd, 0.0) or 0.0) if use_worth is None else float(use_worth)
+        return -w
+    if eco:
+        tail = float(by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+        return float(rate_added) * (max(0.0, float(rounds_left)) + tail) * COLLECT_RATE - loss
+    return -loss
+
+
+def upper_bound(*, wait_d: float, wait_lives: float, root_lives: float, adds_defence: bool, dfw: float, rnd: int,
+                p: ValueParams = ValueParams()) -> float:
+    """Design §3.2: ``UB(o) = P(D_wait + dFW_max(o) + lives_back(o))`` for one scenario (M2: the natural rounds);
+    ``lives_back`` = ``LV(lives at the root) - LV(lives of wait's row)`` for an option that adds defence or a power
+    (it cannot save more lives than wait lost), else 0. The dollar form while ``s_r`` is unset."""
+    back = (lives_value(root_lives, rnd, p) - lives_value(wait_lives, rnd, p)) if adds_defence else 0.0
+    d = float(wait_d) + float(dfw) + max(0.0, back)
+    pr = win_prob(d, rnd, p)
+    return d if pr is None else pr
+
+
 def line_value(rows: Sequence[tuple[float, Mapping[str, Any]]]) -> float:
     """``V(o) = sum_s w_s x V(row s)`` over ``(weight, row_value)`` pairs (M1: one row, the natural rounds)."""
     tot = sum(float(w) for w, _r in rows)

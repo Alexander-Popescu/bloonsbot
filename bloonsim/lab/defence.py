@@ -496,6 +496,14 @@ class _Gen:
     #: M1: the root's reads for the line rows (both sides' ``SideRead``, the cash after pending actions, the save
     #: limit, the horizon estimate, the round's start tick, the stop round)
     line_root: dict = field(default_factory=dict)
+    #: M2: the line rows' values read on this root, the options' bounds, the keys submitted / pruned, the options
+    #: carried from the previous root, the fork's tick cap
+    line_v: dict = field(default_factory=dict)
+    line_ub: dict = field(default_factory=dict)
+    line_submitted: set = field(default_factory=set)
+    line_pruned: set = field(default_factory=set)
+    line_carried: int = 0
+    line_end: int = 0
 
 
 @dataclass
@@ -852,7 +860,8 @@ class DefenceLab:
         from bloonsim.decision_core.rules import _sell_mod
         from bloonsim.search.value import features_at
 
-        n = int(getattr(self, "line_rows_max", 16))
+        bound = bool(getattr(self, "lines_bound_order", False))
+        n = None if bound else int(getattr(self, "line_rows_max", 16))
         hr = int(getattr(self, "line_horizon_rounds", 2))
         cap = max(1, int(getattr(self, "line_horizon_cap_ticks", 6000)))
         from bloonsim.decision_core.value import ValueParams, by_round
@@ -865,7 +874,7 @@ class DefenceLab:
         try:
             cash = O.cash_after_pending(state, me, gd)
             horizon = self._line_horizon_ticks(state, int(rnd), hr, cap)
-            limit = O.save_limit(state, me, gd, cash, horizon)
+            limit = O.save_limit(state, me, gd, cash, horizon, round_ticks=self._line_round_clock(int(rnd)))
             opts = O.generate(state, me, gd, tuple(loadout), cash=cash, limit=limit, max_rows=n, bad_spots=bad,
                               spike_jitter_px=float(getattr(self, "spike_jitter_px", 0.0)),
                               seed=int(getattr(self, "spike_seed", 1)))
@@ -873,7 +882,7 @@ class DefenceLab:
             g.line_root = {"ours": features_at(state, me, gd), "his": features_at(state, 1 - me, gd),
                            "cash": float(cash), "limit": float(limit), "horizon_est": int(horizon),
                            "round_start": self._round_start_tick(state), "stop_round": stop_round,
-                           "options": len(opts)}
+                           "options": len(opts), "first_payout_tick": self._first_payout_tick(state, me)}
         except Exception as e:  # noqa: BLE001 - no line rows this root (noted)
             g.notes.append(f"line options: {type(e).__name__}: {e}")
             return
@@ -886,8 +895,93 @@ class DefenceLab:
             except Exception as e:  # noqa: BLE001 - this option has no row this root (noted)
                 g.notes.append(f"line {k}: {type(e).__name__}: {e}")
         end = int(g.tick) + cap
-        for i, k in enumerate(list(g.openings)):
+        g.line_end = end
+        if not bound:  # M1's order: every (capped) option at once, the wait line first
+            for i, k in enumerate(list(g.openings)):
+                self.scheduler.submit(self._line_job(g, k, end, PRIO_OPENING - 0.0001 * i))
+            return
+        # M2 (design §3.2 / §3.4): the wait line first; the previous root's best and unread options right behind it
+        # (order only: their rows are never compared across roots); the rest by the bound once wait's row is back
+        prev = getattr(self, "_line_prev", None)
+        carry: list[str] = []
+        if prev is not None and prev is not g:
+            best = sorted(prev.line_v.items(), key=lambda kv: -kv[1])[:3]
+            carry = [k for k, _v in best] + [k for k in prev.openings if k not in prev.line_v
+                                             and k not in prev.line_pruned]
+        self._line_prev = g
+        first = [O.WAIT_KEY] + [k for k in dict.fromkeys(carry) if k in g.openings and k != O.WAIT_KEY]
+        for i, k in enumerate(first):
+            g.line_submitted.add(k)
             self.scheduler.submit(self._line_job(g, k, end, PRIO_OPENING - 0.0001 * i))
+        g.line_carried = len(first) - 1
+
+    def _line_round_clock(self, rnd: int) -> float | None:
+        """The round length the line forks measured last (ticks), None before any did."""
+        rt = getattr(self, "_line_round_ticks", None)
+        return None if rt is None else float(rt)
+
+    def _first_payout_tick(self, state: Any, me: int) -> int | None:
+        """The tick of our next income payout (the engine's schedule from the player's ``income_timer``)."""
+        try:
+            from bloonsim.analysis.eco import payout_ticks as schedule
+
+            t0 = int(state.tick)
+            pays = schedule(float(state.players[int(me)].income_timer), t0, t0 + 2000,
+                            period=float(self.gd.rules.give_cash_timer))
+            return int(pays[0]) if pays else None
+        except Exception:  # noqa: BLE001 - a stand-in state
+            return None
+
+    def _line_bound(self, g: _Gen, wait: Mapping[str, Any], wait_v: Mapping[str, Any]) -> None:
+        """M2: the bound of every option of ``g`` (``value.upper_bound`` on wait's row: its margin, its lives, the
+        closed-form wealth change of the option), then the options not yet submitted queued by it, highest first."""
+        from bloonsim.decision_core import value as VAL
+
+        vp = getattr(self, "line_value_params", None) or VAL.ValueParams()
+        rt = float(wait.get("round_ticks") or 0.0) or None
+        span = max(0, int(wait.get("end_tick") or g.tick) - int(g.tick))
+        rounds_left = span / rt if rt else 0.0
+        root_lives = int(g.lives0)
+        wl = int(wait.get("lives") or root_lives)
+        for k, (o, _pol) in g.openings.items():
+            if o is None:
+                continue
+            dfw = VAL.dfw_max(eco=bool(o.eco), cost=float(o.cost), rate_added=float(o.rate_added),
+                              power=o.kind == "power", rounds_left=rounds_left, rnd=int(g.rnd), gd=self.gd, p=vp)
+            g.line_ub[k] = float(VAL.upper_bound(wait_d=float(wait_v["V"]), wait_lives=wl, root_lives=root_lives,
+                                                 adds_defence=not o.eco, dfw=dfw, rnd=int(g.rnd), p=vp))
+        rest = sorted((k for k in g.openings if k not in g.line_submitted),
+                      key=lambda k: (-g.line_ub.get(k, -math.inf), k))
+        base = PRIO_OPENING - 0.0001 * (len(g.line_submitted) + 1)
+        for i, k in enumerate(rest):
+            g.line_submitted.add(k)
+            self.scheduler.submit(self._line_job(g, k, int(g.line_end), base - 0.00001 * i))
+
+    def _line_prune(self, g: _Gen) -> None:
+        """M2 (design §1.2 item 4): an option still queued whose bound is below the best value read on this root is
+        not forked (forgotten; it stays in the list as pruned, ``lines`` meta)."""
+        if not g.line_v:
+            return
+        best = max(g.line_v.values())
+        for k in list(g.line_submitted):
+            if k in g.line_v or k in g.line_pruned or k not in g.line_ub:
+                continue
+            if g.line_ub[k] < best - 1e-6:
+                g.line_pruned.add(k)
+                try:
+                    self.scheduler.forget(_TABLE_ANSWER, k)
+                except Exception:  # noqa: BLE001 - a scheduler without forget: it is forked anyway
+                    pass
+
+    def _line_meta(self, g: _Gen) -> dict[str, Any]:
+        """The root's search control for the log and the core: options, submitted, read, pruned, carried, the best
+        value read and the best bound unread."""
+        unread = [k for k in g.openings if k not in g.line_v]
+        bu = max((g.line_ub[k] for k in unread if k in g.line_ub), default=None)
+        return {"gen": g.gen, "base_tick": int(g.tick), "options": len(g.openings) - 1, "read": len(g.line_v),
+                "submitted": len(g.line_submitted), "pruned": len(g.line_pruned), "carried": int(g.line_carried),
+                "unread": len(unread), "best_unread_ub": None if bu is None else round(bu, 2),
+                "best_v": None if not g.line_v else round(max(g.line_v.values()), 2)}
 
     @staticmethod
     def _round_start_tick(state: Any) -> int | None:
@@ -902,12 +996,22 @@ class DefenceLab:
 
     def _line_horizon_ticks(self, state: Any, rnd: int, hr: int, cap: int) -> int:
         """The ticks from the root to the line horizon (the start of round ``rnd + hr``) as the last line forks
-        measured it (their round clock, :attr:`_line_round_ticks`); the cap until a fork measured one."""
+        measured it (their round clock, :attr:`_line_round_ticks`); before any fork measured one, the game data's
+        round lengths (``economy.ledger.round_ticks`` of rounds ``rnd`` .. ``rnd + hr - 1``); at most the cap."""
         rt = getattr(self, "_line_round_ticks", None)
         start = self._round_start_tick(state)
-        if rt is None or start is None:
-            return int(cap)
-        return int(max(0, min(int(cap), int(start) + int(hr) * float(rt) - int(state.tick))))
+        if start is None:
+            start = int(state.tick)
+        if rt is not None:
+            total = int(hr) * float(rt)
+        else:
+            try:
+                from bloonsim.economy import ledger as L
+
+                total = sum(float(L.round_ticks(self.gd, max(1, int(r)))) for r in range(int(rnd), int(rnd) + int(hr)))
+            except Exception:  # noqa: BLE001 - no round data: the cap
+                return int(cap)
+        return int(max(0, min(int(cap), int(start) + total - int(state.tick))))
 
     def _line_job(self, g: _Gen, key: str, end: int, prio: float) -> LabJob:
         _o, pol = g.openings[key]
@@ -946,7 +1050,9 @@ class DefenceLab:
             "cap_tick": int(end), "refused": False, "confidence": {"forks": 1},
             "root_ours": asdict(root["ours"]) if root.get("ours") is not None else None,
             "root_his": asdict(root["his"]) if root.get("his") is not None else None,
-            "save_limit": root.get("limit"), "cash_root": root.get("cash"), "options": root.get("options")}
+            "save_limit": root.get("limit"), "cash_root": root.get("cash"), "options": root.get("options"),
+            "eco": False if o is None else bool(o.eco), "rate_added": 0.0 if o is None else float(o.rate_added),
+            "lives_root": int(g.lives0)}
         ours = None if rec is None or getattr(rec, "verdict", "") == "error" else getattr(rec, "ours", None)
         his = None if ours is None else getattr(rec, "his", None)
         if ours is None or his is None:
@@ -964,8 +1070,42 @@ class DefenceLab:
         row.update(ours=asdict(ours), his=asdict(his), end_tick=et, end_round=er, reached=bool(reached),
                    round_ticks=rt, lives=int(ours.lives), lives_lost=max(0, int(g.lives0) - int(ours.lives)),
                    dead=bool(ours.dead), his_dead=bool(his.dead), death_tick=ours.death_tick,
-                   bought=[str(x) for x in list(getattr(rec, "choices", ()) or ())[:8]])
+                   leak_tick=getattr(rec, "leak_tick", None), first_payout_tick=root.get("first_payout_tick"),
+                   bought=[str(x) for x in list(getattr(rec, "choices", ()) or ())[:8]],
+                   scenario="nat", weight=1.0, stage=1, source="generated" if o is None else o.source)
+        if bool(getattr(self, "lines_bound_order", False)):
+            self._line_landed(g, key, row)
         return row
+
+    def _line_landed(self, g: _Gen, key: str, row: dict[str, Any]) -> None:
+        """M2: a line row of ``g`` landed: its value (``value.line_row_value``, the core's reading), the bound of the
+        other options when it is the wait line's (and their queue), the pruning, the root's search meta."""
+        from bloonsim.decision_core import value as VAL
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        vp = getattr(self, "line_value_params", None) or VAL.ValueParams()
+        rv = VAL.line_row_value(row, self.gd, int(g.rnd), vp)
+        if rv is None:
+            return
+        row.update(V=round(float(rv["V"]), 4), D=round(float(rv["D"]), 4))
+        with self._lock:
+            if g is not self._g:
+                return
+            g.line_v[key] = float(rv["V"])
+            if key == WAIT_KEY:
+                self._line_bound(g, row, rv)
+            if key in g.line_ub:
+                row["UB"] = round(g.line_ub[key], 4)
+            self._line_prune(g)
+            meta = self._line_meta(g)
+
+        def mut(d: Any) -> None:
+            d.meta["lines"] = meta
+
+        try:
+            self.store.publish(mut, tick=int(g.tick))
+        except Exception:  # noqa: BLE001 - the meta is for the log; the rows land anyway
+            pass
 
     def _opening_job(self, g: _Gen, key: str, end: int, prio: float) -> LabJob:
         _c, pol = g.openings[key]
