@@ -44,6 +44,17 @@ and where it is measured).
 | 43 | open: a survival opponent's lives go below zero in the row (80 / -128); unclamped, `opp_dead_tick` is set. Clamp in `row.py` with the next league change. |
 | 44 | open, the main finding: `tables-v2` lost all 16 games (dead in rounds 3-10, never attacked, 0 % held back, no refusals for cash); `search` had 5 kills (untrusted), 3 limit wins and died in 2 survival games. Champion 0 will be named on survival scores; the table core's early deaths are the first loss reading (M1). |
 
+### Core fixes round 2 (core-fix2, merged to main 2026-11-12)
+
+| # | State |
+|---|---|
+| 33 | closed: reproduced on the old code at 20 opponent lives (140 of 151 decisions chose a rush, 139 cancels, $7,470 unspent); after: 1 rush sent 22 of 22, 0 cancels, economy decisions enacted after it. No new rush while one is being sent or on his field; a kill never cancels a running rush; `farm_sale_rush_per_round = 1` (named parameter). |
+| 34 | closed for the hold row: reproduced (39 of 859 decisions held for a stale hold row, up to 4,877 ticks old); after: 0 of 895, at most 289 ticks old. Not run with the league's counted-fork stepping: read `held_stale_hold` and `abandoned_generations` from the first league rows of the new baselines. |
+| 38 | closed: no `random` import in `rules.py`; the spike draw comes from a hash of the seed; the conformance check passes. |
+| 45 | open: the opening spikes' place decides a game. Seed 1 on park with the new draw (tick 437, fraction 0.9025) dies at round 5 (farm sold for defence at tick 2521, leaks from round 3); the same code with the old draw (128, 0.8597) reaches round 11 with 41 lives. One game. To the loss reading: is it the spot, the tick, or a defence that only held by luck. |
+| 46 | open: with the in-process lab at 0.2 s the answers starve (1-2 of 66-73 answer rows done per generation, about 465 jobs queued, mostly offence rows), so a lethal decision reads "nothing passes" with $2-7k in cash. Present before the fix. Check whether the league's fork budgets show the same (answer rows done per generation in the decision logs) before changing job priorities. |
+| 47 | open: a rush with a long sending span (8,229 ticks for 64 spaced blues) blocks any new rush for that span plus 600 ticks, and the headless player holds non-urgent decisions behind it (74 in one game). The live Runner does the same by design; headless the hold should end with the last send. |
+
 ## Blocking the economy challenger (M3, list A)
 
 | # | issue | found | state |
