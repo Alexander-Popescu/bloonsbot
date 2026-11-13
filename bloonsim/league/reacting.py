@@ -82,7 +82,7 @@ from typing import Any, NamedTuple, Sequence
 
 from bloonsim.match import actions as A
 from bloonsim.players.pro import ProReplayPlayer, _Item, _ref_of
-from bloonsim.trace.inputs import SUBTOWER_REF_BASE
+from bloonsim.trace.inputs import OPP_REF_BASE
 
 KINDS = ("pro_reacting", "pro_recorded", "pro_strongest")
 #: a prefix may lose this many lives more than the whole affordable list (§2.1 "How much")
@@ -150,7 +150,7 @@ def _refs(a: Any) -> list[int]:
     out = []
     for f in ("tower_id", "target_tower_id"):
         tid = getattr(a, f, None)
-        if isinstance(tid, int) and not isinstance(tid, bool) and SUBTOWER_REF_BASE < tid < 0:
+        if isinstance(tid, int) and not isinstance(tid, bool) and OPP_REF_BASE < tid < 0:  # own placements only
             out.append(-tid - 1)
     return out
 
@@ -282,9 +282,10 @@ class ReactingProPlayer(ProReplayPlayer):
 
     def __init__(self, *, slot: int, gd: Any, dataset: Any, match_id: str, side: str | None = None, seed: int,
                  strongest: bool = False, withhold: bool = False, dry: str | None = None,
-                 withdrawals: bool = True, send_lag: int = 0, send_rtt: int | None = None) -> None:
+                 withdrawals: bool = True, send_lag: int = 0, send_rtt: int | None = None,
+                 retime: bool = False) -> None:
         super().__init__(slot=int(slot), gd=gd, dataset=dataset, match_id=str(match_id), side=side,
-                         withdrawals=withdrawals, send_lag=send_lag, send_rtt=send_rtt)
+                         withdrawals=withdrawals, send_lag=send_lag, send_rtt=send_rtt, retime=retime)
         if dry not in (None, "read", "none"):
             raise ValueError(f"dry must be None, 'read' or 'none', got {dry!r}")
         self.seed = int(seed)
@@ -305,13 +306,15 @@ class ReactingProPlayer(ProReplayPlayer):
         self._prev_on_field = False
         self._farm_wait: list[Any] = []
         self._withheld: list[Any] = []
-        #: input index -> the tick a withheld input fires by itself (``withhold``: its tick + the release latency)
+        #: input index -> the release latency of a withheld input: it fires by itself at its (re-timed) due tick + this
         self._wh_at: dict[int, int] = {}
         #: due recorded inputs on a tower whose placement is not issued yet (withheld or a waiting farm), in order
         self._parked: list[Any] = []
         self._ord_type: dict[int, str] = {}
-        #: input index -> its recorded (engine) tick; an item's ``tick`` is moved when it is brought forward or released
+        #: input index -> its recorded (engine) due tick and [retime] its record round and offset; an item's ``tick`` is
+        #: moved when it is brought forward or released (:meth:`_rec_due`: the re-timed recorded tick)
         self._rec_tick: dict[int, int] = {}
+        self._rec_rr: dict[int, tuple[int | None, int]] = {}
         #: the last ``_recorded_list``: whether the record had a defence purchase left (before the horizon)
         self._rec_left = False
         self.r_skipped_spot = 0
@@ -335,6 +338,7 @@ class ReactingProPlayer(ProReplayPlayer):
         """The live match (read through clones only) and this player's slot in it (his recorded slot)."""
         if int(slot) != self.slot:
             raise ValueError(f"reacting seat of recorded slot {self.slot} bound to slot {slot}")
+        super().bind_match(rollout, slot)
         self._r = rollout
 
     def reset(self, info: Any) -> None:
@@ -347,6 +351,7 @@ class ReactingProPlayer(ProReplayPlayer):
         self._loadout = tuple(info.my_towers)
         for it in self._todo:
             self._rec_tick[int(it.idx)] = int(it.tick)
+            self._rec_rr[int(it.idx)] = (it.rnd, int(it.roff))
             if isinstance(it.action, A.PlaceTower) and it.ordinal is not None:
                 self._ord_type[int(it.ordinal)] = str(it.action.tower)
         rec = load_records(str(self.dataset))[str(self.match_id)]
@@ -378,8 +383,10 @@ class ReactingProPlayer(ProReplayPlayer):
                 if (self._is_def(it) or self._def_power(it.action)) else None
             if w is not None:
                 self._withheld.append(it)
-                self._wh_at[int(it.idx)] = int(it.tick) + min(self._dtype.latency_q(w[2], w[3], WITHHOLD_RELEASE_Q),
-                                                              WITHHOLD_RELEASE_CAP)
+                # the window test above is on the record's clock (recorded tick, recorded window); the release is at the
+                # re-timed due tick + this latency ([retime], :meth:`_gates`)
+                self._wh_at[int(it.idx)] = min(self._dtype.latency_q(w[2], w[3], WITHHOLD_RELEASE_Q),
+                                               WITHHOLD_RELEASE_CAP)
             else:
                 keep.append(it)
         self._todo = keep
@@ -407,9 +414,10 @@ class ReactingProPlayer(ProReplayPlayer):
         if self._withheld:
             keep = []
             for it in self._withheld:
-                at = self._wh_at.get(int(it.idx))
-                if at is not None and at <= t:
-                    it.tick = t
+                lat = self._wh_at.get(int(it.idx))
+                due = self._due_of(it)  # [retime] None while its record round has not started here
+                if lat is not None and due is not None and due + lat <= t:
+                    it.tick, it.rnd = t, None
                     self.r_withheld_released += 1
                     self._reopen(it)  # parked below when it names a placement still withheld
                 else:
@@ -425,10 +433,11 @@ class ReactingProPlayer(ProReplayPlayer):
         un = self._unissued()
         if un:
             j = self._qi
-            while j < len(self._todo) and self._todo[j].tick <= t:
+            while j < len(self._todo) and self._ready(self._todo[j], t):
                 it = self._todo[j]
                 if any(k in un for k in _refs(it.action)):
                     self._todo.pop(j)
+                    self._take_due(it)
                     self._parked.append(it)
                     self.r_parked += 1
                 else:
@@ -441,7 +450,7 @@ class ReactingProPlayer(ProReplayPlayer):
                 if any(k in un or (k not in self._placed and k not in self._sold) for k in ks):
                     keep.append(it)
                 else:
-                    it.tick = t
+                    it.tick, it.rnd = t, None
                     self._reopen(it)
             self._parked = keep
 
@@ -487,6 +496,7 @@ class ReactingProPlayer(ProReplayPlayer):
     def act(self, obs: Any) -> Sequence[Any]:
         if not obs.match_over:
             t = int(obs.tick)
+            self._observe_round(obs)  # [retime] before the gates read the round clock
             if self.dry != "none":
                 self._watch(obs, t)
             if self.dry is None:
@@ -613,10 +623,11 @@ class ReactingProPlayer(ProReplayPlayer):
         th = self._threat
         hold = th is not None and not (FARM_GATE_LIMITED and th.first_done)
         j = self._qi
-        while j < len(self._todo) and self._todo[j].tick <= t:
+        while j < len(self._todo) and self._ready(self._todo[j], t):
             it = self._todo[j]
             if self._is_farm(it):
                 self._todo.pop(j)
+                self._take_due(it)
                 self._farm_wait.append(it)
                 if hold:
                     self.r_held_eco += 1
@@ -632,7 +643,7 @@ class ReactingProPlayer(ProReplayPlayer):
         cash = float(obs.me.cash or 0.0) - self._pending()
         while self._farm_wait:
             it = self._farm_wait[0]
-            if hold and not (FARM_GATE_LIMITED and t - self._rec_tick.get(int(it.idx), int(it.tick)) >= cap):
+            if hold and not (FARM_GATE_LIMITED and t - self._rec_due(it) >= cap):
                 return
             act, why = self._resolve(it.action)
             if why in (None, "dead", "sold", "sub_gone"):
@@ -642,7 +653,7 @@ class ReactingProPlayer(ProReplayPlayer):
                         return
                     cash -= cost
                 self._farm_wait.pop(0)
-                it.tick = t
+                it.tick, it.rnd = t, None
                 self._reopen(it)  # (a dead / sold tower: the parent drops it)
                 continue
             return  # its tower is not placed yet
@@ -769,9 +780,19 @@ class ReactingProPlayer(ProReplayPlayer):
         if BRING_FORWARD_TICKS is not None:
             lim = int(obs.tick) + int(BRING_FORWARD_TICKS)
             for i, c in enumerate(out):
-                if self._rec_tick.get(int(c.item.idx), int(c.item.tick)) > lim:
+                if self._rec_due(c.item) > lim:
                     return out[:i]
         return out
+
+    def _rec_due(self, it: Any) -> int:
+        """His recorded due tick of ``it`` on the simulator's clock ([retime]: the re-timed tick, projected while its
+        round has not started; without re-timing the recorded tick); an item not in the record (model-only): its
+        tick."""
+        i = int(it.idx)
+        if i not in self._rec_tick:
+            return int(it.tick)
+        rnd, roff = self._rec_rr.get(i, (None, 0))
+        return self._proj(self._rec_tick[i], rnd, roff)
 
     def _rev(self) -> dict[int, int]:
         return {int(v): int(k) for k, v in self._placed.items() if v is not None and k not in self._sold}
@@ -1026,7 +1047,7 @@ class ReactingProPlayer(ProReplayPlayer):
                 for i in range(start, len(lst)):
                     if lst[i] is it:
                         lst.pop(i)
-                        it.tick = t
+                        it.tick, it.rnd = t, None
                         self._reopen(it)
                         return
             return  # already handed over

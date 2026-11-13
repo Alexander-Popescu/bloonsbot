@@ -294,15 +294,58 @@ def _count(xs: Any) -> dict[str, int]:
 
 def _pro_summary(st: Mapping[str, Any]) -> dict[str, Any]:
     return {k: st.get(k) for k in ("actions", "submitted", "accepted", "dropped", "dropped_by", "refused",
-                                   "refused_by", "unplayed")}
+                                   "refused_by", "unplayed", "retimed", "retime_shift_p50", "retime_shift_max")}
+
+
+def record_death(rec: Mapping[str, Any]) -> dict[str, int] | None:
+    """[end-at-death] When the record ended by lives: ``{slot, tick, round, offset}`` of the first seat whose recorded
+    lives reach 0 (engine ticks; ``round`` the last record round started at or before it, ``offset`` the ticks since
+    that start); None otherwise (or no lives step to 0 in the record)."""
+    from bloonsim.players.pro import record_round_starts
+
+    if (rec.get("result") or {}).get("ended") != "lives":
+        return None
+    off = int(rec.get("tick_offset") or 0)
+    best: tuple[int, int] | None = None
+    for s in (0, 1):
+        for t, n in sorted((int(a), int(b)) for a, b in ((rec.get("lives") or {}).get(str(s)) or ()) if b is not None):
+            if n <= 0:
+                if best is None or t - off < best[0]:
+                    best = (t - off, s)
+                break
+    if best is None:
+        return None
+    rst = sorted(record_round_starts(dict(rec)).items(), key=lambda x: x[1])
+    prior = [(r, t0) for r, t0 in rst if t0 <= best[0]]
+    if not prior:
+        return {"slot": best[1], "tick": best[0], "round": 0, "offset": 0}
+    r, t0 = prior[-1]
+    return {"slot": best[1], "tick": best[0], "round": int(r), "offset": best[0] - int(t0)}
+
+
+def retimed_limit(death: Mapping[str, int] | None, players: Sequence[Any], pad: int) -> int | None:
+    """[end-at-death] with [retime]: the tick the game ends at = the simulator's start of the recorded death round (as
+    the replayed seats observed it) + the death's offset into that round + ``pad``; None while that round has not
+    started (or no recorded death)."""
+    if death is None or int(death["round"]) <= 0:
+        return None
+    for p in players:
+        st = (getattr(p, "_rstart", None) or {}).get(int(death["round"]))
+        if st is not None:
+            return int(st) + int(death["offset"]) + int(pad)
+    return None
 
 
 def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = None,
-                        lottery: bool | None = None) -> tuple[Any, list[dict[str, Any]]]:
+                        lottery: bool | None = None, retime: bool | None = None) -> tuple[Any, list[dict[str, Any]]]:
     """(``MatchConfig``, the two ``record_slot`` rows) of a record's validity game: the recorded map, sides, rules and
     powers; each seat's loadout as played (``pool.record_towers``: his lottery tower included, under
     ``MatchConfig.lottery_tower``; ``lottery=False``: the three of ``record_slot`` only, the counterfactual); seed
-    :func:`match_seed` unless given; to the record's end plus ``game.END_PAD_TICKS``."""
+    :func:`match_seed` unless given; to the record's end plus ``game.END_PAD_TICKS``. [end-at-death] A record that
+    ended by lives (:func:`record_death`) ends at its recorded death tick plus the same pad instead (the trace may go
+    on long after it); with ``retime`` (None: ``paths.PRO_PHASE_RETIME``) the configuration keeps the record's end and
+    the game loop stops at :func:`retimed_limit` (the pad after the simulator's start of the death round + the death's
+    offset)."""
     from bloonsim.league import game as G
     from bloonsim.league.pool import record_towers
     from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
@@ -319,6 +362,10 @@ def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = N
     lot = any(len(t) > n for t in towers)
     los = tuple(Loadout(towers[s], tuple(_rules_powers(list(seats[s]["powers"]), gd, s, []))) for s in (0, 1))
     end_tick = int((rec.get("ticks") or [0, 0])[1]) - int(rec.get("tick_offset") or 0)
+    rt = bool(getattr(paths, "PRO_PHASE_RETIME", False)) if retime is None else bool(retime)
+    death = record_death(rec)
+    if death is not None and not rt:
+        end_tick = min(end_tick, int(death["tick"]))
     max_ticks = max(0, end_tick) + G.END_PAD_TICKS
     cfg = MatchConfig(map_name=str(seats[0]["map"]), loadouts=(los[0], los[1]),
                       seed=match_seed(mid) if seed is None else int(seed),
@@ -370,15 +417,24 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
         start_players(r, (slots[0], slots[1]))
         sampler = Sampler(gd, 0)
         cap = int(cfg.max_ticks) + G.CHUNK_TICKS
+        # [end-at-death] with [retime]: the game ends the pad after the recorded death, re-timed like the inputs
+        death = record_death(rec) if bool(getattr(paths, "PRO_PHASE_RETIME", False)) else None
+        lim: int | None = None
         while not r.over and r.tick < cap:
-            G._drive(r, slots, G.CHUNK_TICKS, -1, [])
+            if death is not None and lim is None:
+                lim = retimed_limit(death, players, G.END_PAD_TICKS)
+            if lim is not None and r.tick >= lim:
+                break
+            G._drive(r, slots, G.CHUNK_TICKS if lim is None else min(G.CHUNK_TICKS, lim - int(r.tick)), -1, [])
             sampler.sample(r.state)
         ms = r.state
         res = ms.result
         lives = [int(ms.players[0].lives), int(ms.players[1].lives)]
         out["lives"] = lives
+        out["end_limit"] = lim
         if res is None:
-            out["end"] = {"reason": "cap", "winner": None, "round": int(ms.round.current or 0), "tick": int(ms.tick)}
+            why = "limit" if lim is not None and int(ms.tick) >= lim else "cap"
+            out["end"] = {"reason": why, "winner": None, "round": int(ms.round.current or 0), "tick": int(ms.tick)}
         else:
             out["end"] = {"reason": str(res.reason), "winner": None if res.winner is None else int(res.winner),
                           "round": int(res.round), "tick": int(res.tick)}

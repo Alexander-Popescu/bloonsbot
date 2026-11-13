@@ -53,6 +53,7 @@ inference notes instead, SellTower ``sacrificed``.
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import json
 import math
 import re
@@ -88,7 +89,10 @@ KIND = "battles_tv_replay"
 #: 7 (2026-11-13, lives-dx): [recv-tick] every input that acts on the other player's field (``SendBloons``: event 18;
 #: a cross-field ``ActivatePower``: :func:`acts_on_opponent`) also carries ``tick_recv`` in the inputs file: its
 #: message's relay time on the RECEIVER's game clock (``parser.GameClocks``); ``tick`` stays the sender's stamp
-REPLAY_EXTRACTOR_VERSION = 7
+#: 8 (2026-11-13, retime): [opp-ref] a TargetTower power acting on the opponent (Knock Out) names the victim's tower
+#: by HIS placement ordinal (``trace.inputs.opp_ordinal_ref``), no longer the raw game id (it was remapped with the
+#: caster's map, which never holds the victim's tower)
+REPLAY_EXTRACTOR_VERSION = 8
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
@@ -670,7 +674,19 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
             msg = rep.messages[a.message_index] if 0 <= a.message_index < len(rep.messages) else None
             if msg is not None:
                 t_recv = clocks.tick(1 - p, msg.time)
-        timed.append(I.TimedAction(t, p, remap_tower_ids(act, refs[p]), tick_recv=t_recv))
+        if typ == "ActivatePower" and targets_opponent_tower(gd, act.power):
+            # [opp-ref] v8: a TargetTower power on the opponent (Knock Out) names the VICTIM's tower: his placement
+            # ordinal, marked as the opponent's (``trace.inputs.opp_ordinal_ref``). The stream's target id is no tower
+            # id (DUEKDAF: 48271, the value Lightning Bolts carries too); the picked point is the victim's tower
+            # position on the caster's screen (his field shifted one field width): :func:`picked_placement`
+            k = picked_placement(placed[1 - p], act.x, act.y)
+            if k is None:
+                gid = act.target_tower_id
+                k = ordinal[1 - p].get(int(gid)) if gid is not None else None
+            played = dataclasses.replace(act, target_tower_id=None if k is None else I.opp_ordinal_ref(k))
+        else:
+            played = remap_tower_ids(act, refs[p])
+        timed.append(I.TimedAction(t, p, played, tick_recv=t_recv))
         if typ == "SetAimPoint":
             c = counts[p].setdefault(str(r), {})
             c[typ] = c.get(typ, 0) + 1
@@ -688,7 +704,7 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
             e["tower"] = len(placed[p])
             e["tower_type"] = act.tower
             e["x"], e["y"] = round(float(act.x), 2), round(float(act.y), 2)
-            placed[p].append({"type": act.tower, "tiers": [0, 0], "sold": False})
+            placed[p].append({"type": act.tower, "tiers": [0, 0], "sold": False, "x": float(act.x), "y": float(act.y)})
         elif typ == "UpgradeTower":
             e["path"] = int(act.path)
             k = e.get("tower")
@@ -825,6 +841,36 @@ def acts_on_opponent(gd: "GameData", power: str | None) -> bool:
         return False
     return ((pd.category == "Bloon" and pd.targeting_side != "Self") or pd.category == "Sabotage"
             or pd.targeting_side == "Opponent")
+
+
+def targets_opponent_tower(gd: "GameData", power: str | None) -> bool:
+    """[opp-ref] Whether a power picks one of the OPPONENT's towers (``placement_mode`` TargetTower acting on the
+    opponent: Knock Out; ``match.powers.activate_power`` resolves its ``target_tower_id`` on the opponent's side)."""
+    pd = gd.powers.get(power) if power else None
+    return pd is not None and pd.placement_mode == "TargetTower" and acts_on_opponent(gd, power)
+
+
+#: [opp-ref] a TargetTower power's picked point is the victim's tower position shifted by this (one field's width) on
+#: the caster's screen (DUEKDAF: both Knock Outs pick (x + 240, y) of the victim's Ace exactly) ...
+PICK_FIELD_W = 240.0
+#: ... within this distance
+PICK_TOL_PX = 1.0
+
+
+def picked_placement(placed: Sequence[dict[str, Any]], x: float | None, y: float | None) -> int | None:
+    """[opp-ref] The ordinal of the victim's standing (not sold) placement at the picked point (its position, or shifted
+    by +-:data:`PICK_FIELD_W`, within :data:`PICK_TOL_PX`); None when none is there (no tower is guessed)."""
+    if x is None or y is None:
+        return None
+    best: tuple[float, int] | None = None
+    for k, tw in enumerate(placed):
+        if tw.get("sold") or tw.get("x") is None:
+            continue
+        for dx in (0.0, PICK_FIELD_W, -PICK_FIELD_W):
+            d = math.hypot(float(x) - dx - float(tw["x"]), float(y) - float(tw["y"]))
+            if d <= PICK_TOL_PX and (best is None or d < best[0]):
+                best = (d, k)
+    return None if best is None else best[1]
 
 
 def _lives_at(lives: Sequence[Sequence[int]], tick: int) -> int | None:
