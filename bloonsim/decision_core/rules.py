@@ -407,6 +407,7 @@ class _V2Memory:
     spiked: bool = False                           # the opening spikes chosen (offline: no state to read)
     saving: tuple | None = None                    # L: (line key, first step's cost, root tick) of the save chosen
     lines_logged_root: int | None = None           # M2: the line root whose rows the log carries already
+    reading_holds: int = 0                         # item 1: L's reading holds in a row (0 once a root is read)
     spike_at: int | None = None                    # the opening spikes wait for this tick (random in round 1)
     spike_frac: float | None = None                # the opening spikes' route fraction (random near the exit)
     rng: Any = None                                # the match's spike draws (spike_draws(seed)), made on first use
@@ -801,6 +802,12 @@ class RuleCoreV2:
     #: item 1: the deadline's reach: wait's natural row leaks within this many ticks (the runner's longest gap between
     #: roots, ``runner.REBASE_TICKS``), our lives fall, or his sends on our field reach ``pi_react_rbe``
     read_deadline_ticks: int = 300
+    #: item 1: the most reading holds in a row; then L acts on what is read (deadline ``read_holds:n``, counted in
+    #: ``acted_before_read``) until a root is read to its bound. A root is read afresh at every decision with the same
+    #: budget, so a hold does not read the options it lacks: in the M7 smoke (admissible bound: a wait-dead scenario
+    #: bounds every option alive) 341 of 411 decisions were reading holds and $5,800 sat unspent at P(death) 0.2.
+    #: None: no cap (holds until a deadline)
+    read_hold_roots: int | None = 2
     #: item 2: the bound counts the sell-rule loss of the eco purchases wait's continuation made (``value.wait_back``
     #: ``eco_back``: the continuation's choices differ between forks; without it 22 of 6,301 read rows of the item-1
     #: smoke were above their bound, with it 1); False: only wait's defence purchases, powers and sales
@@ -828,6 +835,13 @@ class RuleCoreV2:
     #: item 10: the offence lab forks its rush specs by their bound inside a priority tier (``OffenceLab._send_bounds``:
     #: his lives the RBE could take at ``LV``, the income added, less the price); False: by dominance class (M5)
     offence_bound_order: bool = True
+    #: M7 (READINESS C4): every stored source enters as candidate options beside the generated ones, valued alike
+    #: (``options.generate`` ``stored``: the pro line and every pro spot of ``loadout/plans/pro``, the pro spot book
+    #: ``maps_ai/book_pro.json``, the pros' openings ``opening_lines.json``, the pros' spike points
+    #: ``spike_points.json``); the log row's ``source`` names it. False: only the pro line (M5) and the spot classes
+    stored_as_options: bool = True
+    #: M7: placements at this many spots from the map's route per tower type (``options.route_spots``); 0: none
+    route_spots: int = 3
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -1072,6 +1086,10 @@ class RuleCoreV2:
         best_read = max((x[0] for x in scored if x[4]), default=vw[0])
         if self.read_before_act and bu is not None and n_unread > 0 and float(bu) > best_read + 1e-6:
             dl = self._read_deadline(wait, state, me, gd, now, falling)
+            if dl is None and self.read_hold_roots is not None and self.mem.reading_holds >= int(self.read_hold_roots):
+                dl = f"read_holds:{self.mem.reading_holds}"
+            if dl is None:
+                self.mem.reading_holds += 1
             info["reading"] = {"unread": n_unread, "best_unread_ub": round(float(bu), 2),
                                "best_read": round(best_read, 2), "deadline": dl}
             if dl is None:
@@ -1083,6 +1101,7 @@ class RuleCoreV2:
             abr = n_unread
         else:
             abr = 0
+            self.mem.reading_holds = 0
         for v, _dd, r, _rv, ok in scored:
             if not ok:
                 continue

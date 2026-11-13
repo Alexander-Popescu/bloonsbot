@@ -298,6 +298,73 @@ def place_spot(state: Any, me: int, gd: Any, loadout: Sequence[str], typ: str, c
     return float(p[0]), float(p[1])
 
 
+#: M7 (READINESS C4): spots computed from the map's route for every tower type: this many of the SpotPlanner's
+#: coverage spots, each chosen with the earlier ones taken (``route_spots``)
+ROUTE_SPOTS = 3
+
+
+def route_spots(env: Any, typ: str, n: int = ROUTE_SPOTS) -> list[tuple[float, float]]:
+    """M7: ``n`` spots of ``typ`` from the map's route (``maps_ai.placement``'s SpotPlanner, the "coverage" choice of
+    the most route within reach, the board's towers taken), each next one with the earlier ones' footprints taken
+    too; an eco type's reach counts as 40 px. Spots the engine refuses are left out."""
+    from bloonsim.maps_ai.placement import _occupied, _place_planner, _tower_range, can_place, footprint_for
+
+    try:
+        types = tuple(sorted({typ} | {str(t.type_name) for t in env.towers.values()}))
+        sp = _place_planner(env.gd, env.map_name, env.side, types, 8.0)
+        occ = list(_occupied(env, sp))
+        rng = max(float(_tower_range(env.gd, typ)), 40.0)
+        fp = sp.geom.footprints.get(typ) or footprint_for(env.gd, typ)
+    except Exception:  # noqa: BLE001 - no planner for this map side: no route spots
+        return []
+    out: list[tuple[float, float]] = []
+    for _ in range(max(0, int(n))):
+        try:
+            p = sp.choose(typ, "coverage", rng, occ)
+        except Exception:  # noqa: BLE001
+            p = None
+        if p is None:
+            break
+        q = (float(p[0]), float(p[1]))
+        occ.append((fp, q))
+        if can_place(env, typ, q[0], q[1]):
+            out.append(q)
+    return out
+
+
+def extra_spots(state: Any, me: int, gd: Any, loadout: Sequence[str], typ: str, bad_spots: Sequence[Any] = (), *,
+                route_n: int = ROUTE_SPOTS, stored: bool = True) -> list[tuple[str, tuple[float, float], str]]:
+    """M7 (READINESS C4 / C5): ``(spot class, spot, source)`` of ``typ`` beyond the classes of :func:`place_spot`: with
+    ``stored``, every pro spot (``maps_ai.placement.pro_spots``: the pro line's recorded steps, source
+    ``stored:plans/pro``, then the pro spot book, ``stored:book_pro``), and ``route_n`` spots from the map's route
+    (:func:`route_spots`, source ``generated``). The caller drops a spot equal to an earlier class's."""
+    from bloonsim.lab.answers import _spot_env
+    from bloonsim.maps_ai.placement import can_place, pro_spots
+
+    env = _spot_env(state, me, gd, loadout, bad_spots)
+    out: list[tuple[str, tuple[float, float], str]] = []
+    if stored:
+        try:
+            from bloonsim.maps_ai.book import BOOK_PRO_PATH, load_book, side_spots
+
+            book = list(side_spots(load_book(BOOK_PRO_PATH), env.map_name, env.side).get(typ, ()))
+        except Exception:  # noqa: BLE001 - no pro book
+            book = []
+        try:
+            ps = pro_spots(env, typ)
+        except Exception:  # noqa: BLE001
+            ps = []
+        for i, p in enumerate(ps):
+            if not can_place(env, typ, float(p[0]), float(p[1])):
+                continue
+            src = ("stored:book_pro" if any(abs(float(p[0]) - b[0]) < 0.5 and abs(float(p[1]) - b[1]) < 0.5
+                                            for b in book) else "stored:plans/pro")
+            out.append((f"stored{i}", (float(p[0]), float(p[1])), src))
+    for i, p in enumerate(route_spots(env, typ, route_n)):
+        out.append((f"route{i}", p, "generated"))
+    return out
+
+
 def _towers(state: Any, me: int) -> list[Any]:
     sd = state.sides[int(me)]
     return [t for _i, t in sorted(sd.towers.items()) if getattr(t, "kind", "tower") == "tower"]
@@ -375,9 +442,12 @@ def _stored_options(state: Any, me: int, gd: Any, loadout: Sequence[str], cash: 
         return []
     steps, labels, total = [], [], 0.0
     first, first_cost, eco, rate = None, 0.0, True, 0.0
+    ok_types = set(_types(gd, loadout))  # M7: never a manual-aim tower or the lottery slot (the generator's rule)
     for act, cost, s in rows:
         if s.kind == "power":
             continue
+        if s.tower not in ok_types:
+            break  # the pro line goes on with a tower the bot does not play: the line stops before it
         if s.kind == "place":
             xy = (float(act.x), float(act.y))
             st = _step("place", tower=s.tower, nth=int(s.nth), xy=xy, price=float(cost))
@@ -401,14 +471,160 @@ def _stored_options(state: Any, me: int, gd: Any, loadout: Sequence[str], cash: 
     return [Option(key=f"line:stored:pro:{labels[0]}", kind="stored", funding="now" if first_cost <= cash + 1e-6
                    else "save", label="pro line: " + ", ".join(labels), steps=tuple(steps), first=first,
                    cost=float(total), first_cost=first_cost, rate_added=rate if eco else 0.0, eco=eco,
-                   source="stored")]
+                   source="stored:plans/pro")]
+
+
+#: M7: the pros' opening lines of a map read as options (``opening_lines.json``, winners first): at most this many
+OPENING_LINES_MAX = 3
+
+
+def _opening_line_options(state: Any, me: int, gd: Any, loadout: Sequence[str], cash: float, limit: float,
+                          bad_spots: Sequence[Any]) -> list[Option]:
+    """M7 (READINESS C4): the pros' openings of this map (``decision_core/opening_lines.json``: steps ``[kind, tower,
+    nth, path, tier]`` without spots, winners' lines first) as options: per line (at most :data:`OPENING_LINES_MAX`,
+    only towers of our loadout), its steps not done on this state, a placement at the type's pro spot (else its
+    coverage spot), up to three steps within the save limit; source ``stored:opening_lines``."""
+    import json
+    from pathlib import Path
+
+    from bloonsim.economy.sells import ECO_TOWERS
+
+    try:
+        doc = json.loads((Path(__file__).with_name("opening_lines.json")).read_text(encoding="utf-8"))
+        sd = state.sides[int(me)]
+        lines = (doc.get("maps") or {}).get(str(sd.map_name)) or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    own = set(_types(gd, loadout))  # never a manual-aim tower or the lottery slot (the generator's rule)
+    towers = _towers(state, me)
+    out: list[Option] = []
+    seen: set = set()
+    for li, ln in enumerate(lines):
+        if len(out) >= OPENING_LINES_MAX:
+            break
+        steps_raw = [tuple(s) for s in ln.get("steps") or ()]
+        if not steps_raw or any(str(s[1]) not in own for s in steps_raw):
+            continue
+        steps, labels, total = [], [], 0.0
+        first, first_cost, eco, rate = None, 0.0, True, 0.0
+        placed: dict[str, int] = {}
+        new_acts: dict[str, list] = {}
+        for kind, typ, nth, path, tier in steps_raw:
+            typ, nth, path, tier = str(typ), int(nth), int(path), int(tier)
+            have = [t for t in towers if t.type_name == typ]
+            if kind == "place":
+                if len(have) + placed.get(typ, 0) >= nth:
+                    continue  # done on this state
+                p = (place_spot(state, me, gd, loadout, typ, "pro", bad_spots)
+                     or place_spot(state, me, gd, loadout, typ, "coverage", bad_spots)
+                     or place_spot(state, me, gd, loadout, typ, "farm", bad_spots))
+                if p is None:
+                    break
+                from bloonsim.lab.answers import price_actions
+                from bloonsim.match.actions import PlaceTower
+
+                act = PlaceTower(typ, float(p[0]), float(p[1]))
+                c = price_actions(state, me, gd, (act,))
+                if c is None:
+                    break
+                st = _step("place", tower=typ, nth=nth, xy=(float(p[0]), float(p[1])), price=float(c))
+                placed[typ] = placed.get(typ, 0) + 1
+                new_acts[typ] = [act]
+                if typ in ECO_TOWERS:
+                    rate += _farm_rate(gd, typ, 0, 0)
+                lab = f"place {typ}#{nth}"
+            else:
+                from bloonsim.lab.answers import NEW_TOWER, price_actions
+                from bloonsim.match.actions import UpgradeTower
+
+                if len(have) >= nth and int(have[nth - 1].upgrade_seq.count(path)) >= tier:
+                    continue  # done on this state
+                act = None
+                if len(have) >= nth:
+                    act = UpgradeTower(int(have[nth - 1].id), path)
+                    c = price_actions(state, me, gd, (act,))
+                elif typ in new_acts:
+                    # a tier of the tower this line places: its price after the placement (``NEW_TOWER``)
+                    base = price_actions(state, me, gd, tuple(new_acts[typ]))
+                    new_acts[typ].append(UpgradeTower(NEW_TOWER, path))
+                    tot = price_actions(state, me, gd, tuple(new_acts[typ]))
+                    c = None if base is None or tot is None else float(tot) - float(base)
+                else:
+                    c = None
+                if c is None:
+                    break
+                st = _step("upgrade", tower=typ, nth=nth, path=path, tier=tier, price=float(c))
+                lab = f"up {typ}#{nth}.{path}->{tier}"
+            if total + float(c) > float(limit) + 1e-6:
+                break
+            if first is None:
+                if act is None:
+                    break  # the line's first step must be bindable now
+                first, first_cost = act, float(c)
+            steps.append(st)
+            labels.append(lab)
+            total += float(c)
+            eco = eco and typ in ECO_TOWERS
+            if len(steps) >= 3:
+                break
+        if first is None:
+            continue
+        sig = tuple(labels)
+        if sig in seen:
+            continue
+        seen.add(sig)
+        out.append(Option(key=f"line:stored:opening_lines:{li}", kind="stored",
+                          funding="now" if first_cost <= cash + 1e-6 else "save",
+                          label="pro opening: " + ", ".join(labels), steps=tuple(steps), first=first,
+                          cost=float(total), first_cost=first_cost, rate_added=rate if eco else 0.0, eco=eco,
+                          source="stored:opening_lines"))
+    return out
+
+
+def _spike_point_options(state: Any, me: int, gd: Any) -> list[Option]:
+    """M7 (READINESS C4): the pros' Red Hot Spikes points of this map and side (``decision_core/spike_points.json``,
+    winners first) as power options while a use is left and the engine takes the power now; source
+    ``stored:spike_points``. The shipped file holds no point yet (its build found none in the ZOMG rounds it read)."""
+    import json
+    from pathlib import Path
+
+    from bloonsim.lab.answers import power_refused_now
+    from bloonsim.match.actions import ActivatePower
+    from bloonsim.opponent.instant import RED_HOT_SPIKES
+
+    try:
+        doc = json.loads((Path(__file__).with_name("spike_points.json")).read_text(encoding="utf-8"))
+        sd = state.sides[int(me)]
+        pts = ((doc.get("maps") or {}).get(str(sd.map_name)) or {}).get(str(sd.map_side)) or []
+        if not pts:
+            return []
+        tr = next((x for x in getattr(state.players[int(me)], "powers", ()) or () if str(x.power) == RED_HOT_SPIKES),
+                  None)
+        if tr is None or int(tr.uses) >= int(tr.max_uses) or power_refused_now(state, gd, int(me), RED_HOT_SPIKES):
+            return []
+    except (OSError, ValueError, AttributeError):
+        return []
+    out = []
+    for q in pts:
+        x, y = float(q["x"]), float(q["y"])
+        out.append(Option(key=f"line:power:spikes@{x:.1f},{y:.1f}", kind="power", funding="now",
+                          label=f"spikes at ({x:.0f}, {y:.0f}) [pro point]",
+                          steps=(_step("power", xy=(x, y), power=RED_HOT_SPIKES),),
+                          first=ActivatePower(RED_HOT_SPIKES, x=x, y=y), cost=0.0, first_cost=0.0,
+                          source="stored:spike_points"))
+    return out
 
 
 def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: float, limit: float,
              max_rows: int | None = None, bad_spots: Sequence[Any] = (), spike_jitter_px: float = 0.0,
-             seed: int = 1) -> list[Option]:
+             seed: int = 1, stored: bool = True, route_n: int = 0) -> list[Option]:
     """The options of ``state`` (module docstring) with ``cash`` (after pending actions) and the save ``limit``;
-    ``max_rows`` None (M2): every option (the lab orders them by ``value.upper_bound``), else M1's round robin cap."""
+    ``max_rows`` None (M2): every option (the lab orders them by ``value.upper_bound``), else M1's round robin cap.
+    M7: ``stored`` (``RuleCoreV2.stored_as_options``): every stored source as options beside the generated ones,
+    valued alike, the source in ``Option.source`` (``stored:plans/pro`` the pro line and its spots,
+    ``stored:book_pro`` the pro spot book, ``stored:opening_lines`` the pros' openings of the map,
+    ``stored:spike_points`` the pros' spike points); ``route_n``: placements at that many spots from the map's
+    route per type (:func:`route_spots`)."""
     from bloonsim.lab.answers import NEW_TOWER, price_actions
     from bloonsim.match.actions import PlaceTower, UpgradeTower
 
@@ -465,6 +681,27 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
                                          funding=fund(c0), label=f"{typ}#{nth}@{cls} to {path}-{tier}",
                                          steps=tuple(steps), first=act, cost=float(c), first_cost=c0,
                                          rate_added=ra, eco=eco))
+        # M7: the other pro spots (stored) and the spots from the map's route, a placement each
+        try:
+            more = extra_spots(state, me, gd, loadout, typ, bad_spots, route_n=int(route_n), stored=bool(stored))
+        except Exception:  # noqa: BLE001 - no extra spot this state
+            more = []
+        for cls, p, src in more:
+            if any(abs(p[0] - a) < 0.5 and abs(p[1] - b) < 0.5 for a, b in seen):
+                continue
+            seen.append(p)
+            if (typ, round(p[0]), round(p[1])) in p_places:
+                continue
+            act = PlaceTower(typ, p[0], p[1])
+            c0 = price_actions(state, me, gd, (act,))
+            if c0 is None or float(c0) > limit + 1e-6:
+                continue
+            c0 = float(c0)
+            add("place", Option(key=f"line:place:{typ}:{cls}", kind="place", funding=fund(c0),
+                                label=f"place {typ}#{nth}@{cls} ({p[0]:.0f}, {p[1]:.0f})",
+                                steps=(_step("place", tower=typ, nth=nth, xy=p, price=c0),), first=act, cost=c0,
+                                first_cost=c0, rate_added=_farm_rate(gd, typ, 0, 0) if eco else 0.0, eco=eco,
+                                source=src))
     per: dict[str, int] = {}
     for t in towers:
         typ = str(t.type_name)
@@ -503,7 +740,11 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
                                          steps=tuple(steps), first=acts[0], cost=float(c), first_cost=c0,
                                          rate_added=ra, eco=eco))
     groups["power"] = _spike_options(state, me, gd, spike_jitter_px, seed)
-    groups["stored"] = _stored_options(state, me, gd, loadout, cash, limit, bad_spots)
+    groups["stored"] = _stored_options(state, me, gd, loadout, cash, limit, bad_spots)  # the pro line (M1)
+    if stored:
+        groups["stored"] += _opening_line_options(state, me, gd, loadout, cash, limit, bad_spots)
+        have = {o.key for o in groups["power"]}
+        groups["power"] += [o for o in _spike_point_options(state, me, gd) if o.key not in have]
     for g in groups.values():
         g.sort(key=lambda o: (-o.cost, o.key))
     if max_rows is None:  # M2: every option; the lab orders them by the evaluation's bound

@@ -982,7 +982,9 @@ class DefenceLab:
             limit = O.save_limit(state, me, gd, cash, horizon, round_ticks=self._line_round_clock(int(rnd)))
             opts = O.generate(state, me, gd, tuple(loadout), cash=cash, limit=limit, max_rows=n, bad_spots=bad,
                               spike_jitter_px=float(getattr(self, "spike_jitter_px", 0.0)),
-                              seed=int(getattr(self, "spike_seed", 1)))
+                              seed=int(getattr(self, "spike_seed", 1)),
+                              stored=bool(getattr(self, "line_stored", True)),
+                              route_n=int(getattr(self, "line_route_spots", 0)))
             spots = O.continuation_farm_spots(state, me, gd, tuple(loadout), bad_spots=bad)
             if bool(getattr(self, "line_answers", False)):
                 # M4: the ANSWER enumeration's rows are options too (sale-funded and defence-sale rows included)
@@ -1131,11 +1133,8 @@ class DefenceLab:
         for k, (o, _pol) in g.openings.items():
             if o is None:
                 continue
-            hb = 0.0
-            take = int(getattr(o, "his_lives_max", 0) or 0)
-            if take > 0 and his_lives > 0:
-                hb = (VAL.lives_value(his_lives, int(g.rnd), vp)
-                      - VAL.lives_value(max(0, his_lives - take), int(g.rnd), vp))
+            # an eco send's bloons on his field: his lives they can take (all of his wealth when they can kill him)
+            hb = VAL.take_bound(int(getattr(o, "his_lives_max", 0) or 0), wait, wait_v, int(g.rnd), vp)
             if o.kind == "rush":  # item 4: the most the send's branches take from his side
                 hb = VAL.send_bound(o.send, wait, wait_v, int(g.rnd), vp)
             ub, dfw = VAL.option_bound(eco=bool(o.eco), cost=float(o.cost), rate_added=float(o.rate_added),

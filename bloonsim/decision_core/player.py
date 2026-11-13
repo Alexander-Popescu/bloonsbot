@@ -286,6 +286,9 @@ class TablesPlayer(RootPlayer):
             dl.line_stage3_on = bool(getattr(self.core, "line_stage3", True))
             dl.line_rearm = bool(getattr(self.core, "line_rearm", True))
             dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))
+            # M7: the stored sources as options beside the generated ones; spots from the map's route per type
+            dl.line_stored = bool(getattr(self.core, "stored_as_options", True))
+            dl.line_route_spots = int(getattr(self.core, "route_spots", 0))
             # item 10: the offence lab forks its rush specs in the order of their bound (inside a priority tier)
             ol = self.runner.offence
             ol.bound_order = bool(getattr(self.core, "offence_bound_order", True))

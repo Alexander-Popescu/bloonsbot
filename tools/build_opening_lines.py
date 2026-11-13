@@ -171,6 +171,89 @@ def check(recs: dict, rooms: tuple, tol: float) -> int:
     return 0
 
 
+def check_lines(recs: dict, rooms: tuple, tol: float, *, stored: bool, route_n: int) -> int:
+    """M7 (READINESS C5): the CHECK of the line generator (``decision_core.options.generate``, M1-M7: the spot classes,
+    with ``stored`` every stored source, ``route_n`` spots from the map's route per type) on each seat's pre-game
+    position, the cash and the save limit to the line horizon as the DefenceLab computes them (the game data's round
+    lengths of the root round and the next, from the round's start; ``options.save_limit``): whether a generated
+    placement of the pro's first purchase type lies within ``tol`` px of the pro's spot (covered), and the seats whose
+    first purchase costs more than the limit (over the cash horizon)."""
+    import math
+
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision_core import options as O
+    from bloonsim.decision_core.rules import RuleCoreV2
+    from bloonsim.economy import ledger as L
+    from bloonsim.lab.answers import price_actions
+    from bloonsim.match.actions import PlaceTower
+
+    gd = load_game_data()
+    core = RuleCoreV2()
+    hr, cap = int(core.line_horizon_rounds), int(core.line_horizon_cap_ticks)
+    n = covered = typed = errs = 0
+    over: list[str] = []
+    missing: list[str] = []
+    by_src: dict[str, int] = {}
+    unplayable: dict[str, int] = {}
+    for mid, rec in sorted(recs.items()):
+        if rooms and room_name(rec) not in rooms:
+            continue
+        if not rec.get("map") or len(rec.get("players") or []) < 2:
+            continue
+        for p in (0, 1):
+            fp = first_purchase(rec, p)
+            if fp is None or fp.get("type") != "PlaceTower" or fp.get("x") is None:
+                continue
+            try:
+                st = seat_state(rec, p, gd)
+                lo = tuple(str(t) for t in rec["players"][p].get("towers") or ())
+                cash = O.cash_after_pending(st, p, gd)
+                rnd = int(st.round.current or 0)
+                total = sum(float(L.round_ticks(gd, max(1, r))) for r in range(rnd, rnd + hr))
+                horizon = int(max(0, min(cap, total)))
+                limit = O.save_limit(st, p, gd, cash, horizon)
+                opts = O.generate(st, p, gd, lo, cash=cash, limit=limit, stored=stored, route_n=route_n)
+            except Exception as e:  # noqa: BLE001 - this seat cannot be set up (counted)
+                errs += 1
+                if errs <= 5:
+                    print(f"  not set up {mid}/{p}: {type(e).__name__}: {e}")
+                continue
+            typ = str(fp.get("tower_type"))
+            if typ not in O._types(gd, lo):
+                unplayable[typ] = unplayable.get(typ, 0) + 1  # a manual-aim tower or the lottery slot: never generated
+                continue
+            n += 1
+            fx, fy = float(fp["x"]), float(fp["y"])
+            price = price_actions(st, p, gd, (PlaceTower(typ, fx, fy),))
+            if price is not None and float(price) > float(limit) + 1e-6:
+                over.append(f"{mid}/{p} {rec['map']} {typ} ${float(price):,.0f} > limit ${float(limit):,.0f} "
+                            f"(cash ${cash:,.0f}, horizon {horizon} ticks)")
+            same = [o for o in opts if type(o.first).__name__ == "PlaceTower" and str(o.first.tower) == typ]
+            if not same:
+                continue
+            typed += 1
+            best = min(same, key=lambda o: math.hypot(float(o.first.x) - fx, float(o.first.y) - fy))
+            d = math.hypot(float(best.first.x) - fx, float(best.first.y) - fy)
+            if d <= tol:
+                covered += 1
+                src = str(best.source) + ":" + str(best.key).split(":")[-1].rstrip("0123456789")
+                by_src[src] = by_src.get(src, 0) + 1
+            else:
+                missing.append(f"{mid}/{p} {rec['map']} {typ} pro ({fx:.0f}, {fy:.0f}) nearest generated "
+                               f"({float(best.first.x):.0f}, {float(best.first.y):.0f}) {d:.0f} px")
+    print(f"line generator check (stored {stored}, route spots {route_n}), rooms {list(rooms) or 'all'}: {n} seats "
+          f"({errs} not set up)")
+    print(f"  pro's first placement type generated: {typed} / {n}; its spot within {tol:g} px: {covered} / {n} "
+          f"(by the covering option's source and class: {dict(sorted(by_src.items()))}); spot missing: "
+          f"{n - covered}; over the cash horizon: {len(over)}; seats left out, first purchase a type the bot never "
+          f"plays (manual aim, the lottery slot): {dict(sorted(unplayable.items()))}")
+    for s in over:
+        print("  over:", s)
+    for s in missing[:12]:
+        print("  missing:", s)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dataset", default=None)
@@ -182,6 +265,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="no build: per seat, whether the bot's generated opening candidates hold the pro's first "
                          "purchase (type; spot within --tol px)")
     ap.add_argument("--tol", type=float, default=20.0)
+    ap.add_argument("--lines", action="store_true",
+                    help="with --check: the line generator (options.generate, M1-M7) instead of the pre-M1 opening one")
+    ap.add_argument("--no-stored", action="store_true", help="with --lines: without the stored sources")
+    ap.add_argument("--route", type=int, default=None, help="with --lines: route spots per type (default the core's)")
     a = ap.parse_args(argv)
     rooms = tuple(str(r) for r in a.rooms or ())
 
@@ -193,6 +280,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"build_opening_lines: no records dataset ({ds})", file=sys.stderr)
         return 2
     recs = load_records(str(ds))
+    if a.check and a.lines:
+        from bloonsim.decision_core.rules import RuleCoreV2
+
+        rn = int(RuleCoreV2().route_spots if a.route is None else a.route)
+        return check_lines(recs, rooms, float(a.tol), stored=not a.no_stored, route_n=rn)
     if a.check:
         return check(recs, rooms, float(a.tol))
     by_map: dict[str, dict[tuple, dict]] = {}
