@@ -85,6 +85,7 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   [recv-tick] with ``send_rtt`` not None (the league passes ``league.paths.PRO_SEND_RTT_TICKS``), an input that
   carries ``tick_recv`` (replay records v7: a send or a cross-field power, its relay time on the receiver's clock) is
   due at ``tick_recv + send_rtt`` instead (``trace.inputs.due_tick``); inputs without it keep the rule above.
+  [recv-stale] a ``tick_recv`` :data:`RECV_STALE_TICKS` or more before the stamp (a stalled receiver clock) is ignored.
   [send-split] (option ``split_sends``, default on) a ``SendBloons`` is bought at its recorded tick (the sender's
   click: cash, eco, lock and queue test there; at the shifted tick when that is earlier, the two clients' clocks being
   up to 18 ticks apart) and its wave enters the receiver's queue at the shifted tick + 1, the
@@ -165,6 +166,13 @@ QUEUE_RETRY_TICKS = 60
 #: global lock (three refusals at 9470 with 2); the game accepted every recorded use, so the retry covers the jitter.
 POWER_RETRY_TICKS = 8
 _POWER_RETRY_REASONS = ("power_not_ready", "power_locked")
+#: (k) [recv-stale] a ``tick_recv`` this many ticks or more BEFORE the sender's stamp is a stalled receiver clock, not a
+#: relay time: the relay cannot deliver a message before it is sent, and the two clients' clocks differ by up to 18
+#: ticks. Over the 89 ZOMG probe records (``tick_recv - tick`` of every input carrying it) the bulk lies in
+#: [-26, +26]; DUDOASB's sends at 1770 / 1820 / 1872 carry tick_recv 1683 / 1683 / 1733 (-87 / -137 / -139: the
+#: receiver's clock stood still) and were bought up to 130 ticks before the click. Such an input is played as one without ``tick_recv`` (its
+#: stamp + ``send_lag``).
+RECV_STALE_TICKS = 31
 #: engine refusals that mean "not yet" (the estimate was low): the action waits again under the defer cap
 _RETRY_REASONS = ("insufficient_cash", "send_locked")
 #: banana clicks: a pickup that moved less than this since the previous observation has settled
@@ -457,12 +465,12 @@ class ProReplayPlayer:
             if ref != REF_ORDINAL:
                 raise ValueError(f"pro record {self.match_id}: inputs with tower refs {ref!r}, not placement ordinals")
             from bloonsim.replay.record import KIND as REPLAY_KIND
-            from bloonsim.trace.inputs import fill_aims
+            from bloonsim.trace.inputs import fill_aims, fill_heli
 
             # [aim-fill] a replay record's Dartling cursor between its samples (trace.inputs.AIM_FILL); a trace record's
-            # aims are derived from the shots themselves and stay as they are
+            # aims are derived from the shots themselves and stay as they are; [heli-fill] the Heli's move_target alike
             kind = (load_records(str(self.dataset)).get(str(self.match_id)) or {}).get("kind")
-            self._source = fill_aims(acts) if kind == REPLAY_KIND else list(acts)
+            self._source = fill_heli(fill_aims(acts)) if kind == REPLAY_KIND else list(acts)
         if self._wd is None:
             self._wd = []
             if self.withdrawals and self.dataset is not None and self.match_id is not None:
@@ -503,6 +511,8 @@ class ProReplayPlayer:
         lag, rtt = self.send_lag, self.send_rtt
 
         def arrive(ta: "TimedAction") -> int:  # (k) a recorded send / cross-field power: lag or receiver's clock + rtt
+            if ta.tick_recv is not None and int(ta.tick_recv) - int(ta.tick) <= -RECV_STALE_TICKS:
+                return due_tick(dataclasses.replace(ta, tick_recv=None), lag, rtt)  # (k) [recv-stale]
             return due_tick(ta, lag, rtt)
 
         def due(ta: "TimedAction") -> int:

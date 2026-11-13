@@ -141,6 +141,58 @@ def fill_aims(actions: Sequence[TimedAction], mode: str | None = None) -> list[T
     return sorted(list(actions) + extra, key=lambda a: int(a.tick))  # stable: recorded inputs first in a tick
 
 
+#: [heli-fill] the Heli Pilot's cursor target between the recorded ``move_target`` samples (:func:`fill_heli`), the
+#: Dartling fill's rule applied to the aircraft command: "linear" joins two samples at most
+#: :data:`HELI_FILL_MAX_GAP` ticks apart with one interpolated target per tick; "hold" = the recorded samples only.
+#: The record's move_target samples of a following Heli come one network period apart (29-31 ticks, DUDOYHT seat 1
+#: 1506 / 1535 / 1565 / 1595 / 1626 / 1655 / 1685); the owner's own Heli followed the live cursor in between.
+#: "hold" (2026-11-13, sim-audit: the 22 Heli seats of the 89 ZOMG probe records, sum over seats of |sim - record| lives
+#: at the last sample of rounds 1-5 / 6-10 / 11-15 / 16-20 / 21+: hold 42 / 296 / 519 / 285 / 42, linear 51 / 307 / 592
+#: / 343 / 67; better on 6 seats, worse on 8): the straight line between samples is not the cursor's path either.
+HELI_FILL = "hold"
+HELI_FILL_MAX_GAP = 34
+
+
+def fill_heli(actions: Sequence[TimedAction], mode: str | None = None) -> list[TimedAction]:
+    """[heli-fill] A replay record's inputs with the Heli Pilot's ``move_target`` filled in between the recorded
+    samples (rule :data:`HELI_FILL`, or ``mode``): only commands on a player's placed ``HeliPilot`` (by placement
+    ordinal) are filled; the inserted commands name the later sample's tower. Not idempotent: apply once."""
+    mode = HELI_FILL if mode is None else str(mode)
+    if mode not in ("hold", "linear"):
+        raise ValueError(f"heli fill {mode!r} not in ('hold', 'linear')")
+    if mode == "hold":
+        return list(actions)
+    placed: dict[int, list[str]] = {0: [], 1: []}
+    prev: dict[tuple[int, int], tuple[int, float, float]] = {}
+    extra: list[TimedAction] = []
+    for ta in sorted(actions, key=lambda a: int(a.tick)):
+        a = ta.action
+        p = int(ta.player)
+        if isinstance(a, A.PlaceTower):
+            placed.setdefault(p, []).append(a.tower)
+            continue
+        if not isinstance(a, A.TowerCommand) or a.command != "move_target" or ta.late or ta.tracker_only:
+            continue
+        k = ref_ordinal(int(a.tower_id)) if isinstance(a.tower_id, int) else None
+        own = placed.get(p, [])
+        if k is None or not 0 <= k < len(own) or own[k] != "HeliPilot" or len(a.args) < 2:
+            continue
+        t, x, y = int(ta.tick), float(a.args[0]), float(a.args[1])
+        last = prev.get((p, k))
+        prev[(p, k)] = (t, x, y)
+        if last is None or t <= last[0] or t - last[0] > HELI_FILL_MAX_GAP:
+            continue
+        t0, x0, y0 = last
+        g = t - t0
+        for u in range(t0 + 1, t):
+            f = (u - t0) / g
+            extra.append(TimedAction(u, p, A.TowerCommand(a.tower_id, "move_target",
+                                                          (x0 + (x - x0) * f, y0 + (y - y0) * f))))
+    if not extra:
+        return list(actions)
+    return sorted(list(actions) + extra, key=lambda a: int(a.tick))
+
+
 def ordinal_ref(k: int) -> int:
     """Tower reference for the player's k-th placement (0-based)."""
     return -(k + 1)
