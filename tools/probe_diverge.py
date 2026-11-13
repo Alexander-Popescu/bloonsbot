@@ -737,6 +737,95 @@ def report(a: Any) -> int:
     return 0
 
 
+def record_clears(mid: str) -> dict[str, Any]:
+    """[rc-transit] From the record's replay file (``<main>/game_data/traces/replays/<id>.btdbreplay``): per round r
+    the host field's clear tick (the host's ``HostStartingARound`` for r + 1 scheduled 4.5 s on: host_time x 60 - tick
+    above 255), the guest field's clear tick (its ``OpponentRoundComplete`` (event 14) stamp, guest clock) and the
+    tick the host acted on it (the schedule 4.0 s on: 225-255), so ``transit`` = host receipt - guest stamp (the relay
+    and the clock offset together, as the simulator's single clock sees it)."""
+    from bloonsim.league import paths
+    from bloonsim.replay import format as F
+    from bloonsim.replay.parser import load_replay
+
+    p = paths.main_checkout() / "game_data" / "traces" / "replays" / f"{mid}.btdbreplay"
+    rep = load_replay(p, with_actions=False)
+    host: dict[int, int] = {}
+    recv: dict[int, int] = {}
+    guest: dict[int, int] = {}
+    for m in rep.events(F.EventType.HostStartingARound, F.EventType.OpponentRoundComplete):
+        if m.event is None or not m.event.ok:
+            continue
+        f = m.event.fields
+        if m.event_type == int(F.EventType.OpponentRoundComplete) and m.client == 1:
+            guest.setdefault(int(f["round"]), int(m.tick))
+        elif m.event_type == int(F.EventType.HostStartingARound) and m.client == 0 and f.get("host_time") is not None:
+            d = float(f["host_time"]) * 60.0 - int(m.tick)
+            r = int(f["round"]) - 1
+            if d > 255.0 and d < 300.0:
+                host.setdefault(r, int(m.tick))
+            elif 225.0 <= d <= 255.0:
+                recv.setdefault(r, int(m.tick))
+            elif 110.0 <= d <= 130.0:  # both_host_last: the host cleared after the guest's message
+                host.setdefault(r, int(m.tick))
+    return {"host": host, "guest": guest, "recv": recv,
+            "transit": {r: recv[r] - guest[r] for r in recv if r in guest}}
+
+
+def cmd_clears(a: Any) -> int:
+    """[rc-transit] Per block: the record's guest-completion transit (host receipt - guest stamp) and the simulator's
+    own field-clear tick minus the record's, per field (host = slot 0, guest = slot 1), median / p10 / p90."""
+    out = Path(a.out)
+    gs = json.loads((out / "groups.json").read_text(encoding="utf-8"))
+    tr: dict[str, list[float]] = {}
+    dh: dict[str, list[float]] = {}
+    dg: dict[str, list[float]] = {}
+    allt: list[float] = []
+    per_rec: list[tuple[str, float]] = []
+    for g in gs:
+        o = _load(out / a.mode, g["id"])
+        if o is None:
+            continue
+        try:
+            rc = record_clears(g["id"])
+        except Exception as e:  # noqa: BLE001
+            print(f"{g['id']}: replay unreadable ({type(e).__name__}: {e})")
+            continue
+        comp = o["completed"]
+        ts = []
+        for label, lo, hi in BLOCKS:
+            for r in range(lo, hi + 1):
+                if r in rc["transit"]:
+                    tr.setdefault(label, []).append(rc["transit"][r])
+                    ts.append(rc["transit"][r])
+                c = comp.get(str(r)) or {}
+                if r in rc["host"] and "0" in c:
+                    dh.setdefault(label, []).append(c["0"] - rc["host"][r])
+                if r in rc["guest"] and "1" in c:
+                    dg.setdefault(label, []).append(c["1"] - rc["guest"][r])
+        allt += ts
+        if ts:
+            per_rec.append((g["id"], sorted(ts)[len(ts) // 2]))
+
+    def fmt(xs: list[float]) -> str:
+        if not xs:
+            return "-"
+        return (f"n {len(xs)} median {_pct(xs, .5):.0f} p10 {_pct(xs, .1):.0f} p90 {_pct(xs, .9):.0f}; within 2 ticks "
+                f"{sum(1 for x in xs if abs(x) <= 2)}")
+    print("== guest round-complete transit (host receipt - guest stamp, ticks), by block")
+    for label, _lo, _hi in BLOCKS:
+        print(f"  {label}: {fmt(tr.get(label, []))}")
+    print(f"  all: {fmt(allt)}; per-record medians: {fmt([x for _m, x in per_rec])}")
+    print("== simulator's own clear tick - record's, host field (slot 0)")
+    for label, _lo, _hi in BLOCKS:
+        print(f"  {label}: {fmt(dh.get(label, []))}")
+    print("== simulator's own clear tick - record's, guest field (slot 1, guest clock)")
+    for label, _lo, _hi in BLOCKS:
+        print(f"  {label}: {fmt(dg.get(label, []))}")
+    if a.json:
+        Path(a.json).write_text(json.dumps({"per_record_transit": dict(per_rec)}, indent=1), encoding="utf-8")
+    return 0
+
+
 def cmd_run(a: Any) -> int:
     import traceback
 
@@ -793,7 +882,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mode", choices=("impose", "free"), default="impose")
     p.add_argument("--ctx", default="")
     p.add_argument("--json", default="")
+    p = sub.add_parser("clears")
+    p.add_argument("--out", required=True)
+    p.add_argument("--mode", choices=("impose", "free"), default="impose")
+    p.add_argument("--json", default="")
     a = ap.parse_args(argv)
+    if a.cmd == "clears":
+        return cmd_clears(a)
     if a.cmd == "list":
         gs = groups()
         out = Path(a.out)
