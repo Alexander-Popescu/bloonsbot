@@ -908,8 +908,28 @@ class DefenceLab:
         most ``urgent_free_rows`` free targeting rows; (4) the other rows of those groups (second dearest of each group
         first, then the next); (5) the remaining rows (powers, abilities, economy moves, the other free rows, compounds
         without a targeting change) cheapest first; (6) compounds with a targeting change; (7) rows whose funding
-        sells a defence tower (the core never takes them), cheapest first."""
+        sells a defence tower (the core never takes them), cheapest first.
+
+        Deep rows (B3, ``answers.is_deep``) and rows that fire a newly granted ability (B4) are keyed like any other
+        chain: a deep ``chain`` on a standing tower by (tower, path), a deep ``place_chain`` by (type, its main path:
+        the path with the most tiers, the last one bought on a tie), so the dearest affordable row of each group goes
+        first whether it is deep or not. With the swap on (``swap_defence_sells``, B6) a deep row that sells a defence
+        tower is one the core may take: it joins its group instead of (7)."""
+        from bloonsim.lab import answers as A
+
         towers = g.state.sides[g.me].towers
+        swap = bool(getattr(self, "swap_defence_sells", False))
+
+        def main_path(s: Any) -> int:
+            top: dict[int, int] = {}
+            last = -1
+            for _t, p, n in s.upgraded:
+                top[int(p)] = max(top.get(int(p), 0), int(n))
+                last = int(p)
+            if not top:
+                return -1
+            hi = max(top.values())
+            return last if top.get(last) == hi else min(p for p, n in top.items() if n == hi)
 
         def eco_sells(s: Any) -> bool:
             for t, _v in s.sells:
@@ -930,7 +950,8 @@ class DefenceLab:
         for k in keys:
             s = g.specs[k]
             kind = (s.base or s.kind) if s.kind == "sell_fund" else s.kind
-            if s.sells and not eco_sells(s):
+            deep = A.is_deep(s)
+            if s.sells and not eco_sells(s) and not (swap and deep):
                 unpaid.append(k)
                 continue
             ups = {(int(t), int(p)) for t, p, _n in s.upgraded}
@@ -938,8 +959,7 @@ class DefenceLab:
                 t, p = next(iter(ups))
                 groups.setdefault((0, str(t), p), []).append(k)
             elif kind in ("place", "place_chain") and s.new_types and not s.targeting and not s.power:
-                paths = {p for _t, p in ups}
-                groups.setdefault((1, str(s.new_types[0]), min(paths) if paths else -1), []).append(k)
+                groups.setdefault((1, str(s.new_types[0]), main_path(s)), []).append(k)
             elif kind == "compound" and s.targeting:
                 cmp_tgt.append(k)
             elif kind == "targeting" and not s.sells and pcost(k) <= 0.0:
