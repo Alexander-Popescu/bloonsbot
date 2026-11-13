@@ -259,6 +259,36 @@ def upper_bound(*, wait_d: float, wait_lives: float, root_lives: float, adds_def
     return d if pr is None else pr
 
 
+_ECO_RETURN: dict[int, float] = {}
+
+
+def eco_return(gd: Any) -> float:
+    """The most farm income per round a dollar buys in one step (a placement or one tier of any eco tower of the game
+    data: ``options.eco_tables``), the bound of the income cash moved from defence into farms can bring."""
+    k = id(gd)
+    if k not in _ECO_RETURN:
+        best = 0.0
+        try:
+            from bloonsim.decision_core.options import eco_tables
+            from bloonsim.economy.sells import ECO_TOWERS
+
+            for farm in ECO_TOWERS:
+                if farm not in gd.towers:
+                    continue
+                rate, nxt, place = eco_tables(gd, farm)
+                if place > 0:
+                    best = max(best, float(rate.get("0,0", 0.0)) / float(place))
+                for key, price in nxt.items():
+                    a, b, path = (int(x) for x in key.split(","))
+                    n = f"{a + 1},{b}" if path == 0 else f"{a},{b + 1}"
+                    if price > 0 and n in rate:
+                        best = max(best, (float(rate[n]) - float(rate.get(f"{a},{b}", 0.0))) / float(price))
+        except Exception:  # noqa: BLE001 - no farm data: no redirect term
+            best = 0.0
+        _ECO_RETURN[k] = best
+    return _ECO_RETURN[k]
+
+
 def wait_back(wait: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = ValueParams(), *, rounds_left: float,
               round_ticks: float, use_worth: float | None = None, eco_back: bool = False) -> float:
     """Follow-up item 2: the most an option can win back of what wait's own line gave up after the root (its
@@ -273,12 +303,14 @@ def wait_back(wait: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = Value
         return 0.0
     sm = sell_modifier(gd)
     d_def = max(0.0, float(_get(w, "def_value", 0.0)) - float(_get(r0, "def_value", 0.0)))
+    tail = float(by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+    # the defence wait bought, kept as cash (its sell-rule loss back) or put into farms by the continuation (the
+    # most farm income a dollar buys over the rounds left and the tail): the larger
+    loss = max((1.0 - sm) * d_def, d_def * eco_return(gd) * COLLECT_RATE * (max(0.0, rounds_left) + tail))
     if eco_back and sm > 0.0:
-        d_def += max(0.0, float(_get(w, "sell", 0.0)) - float(_get(r0, "sell", 0.0))) / sm
-    loss = (1.0 - sm) * d_def
+        loss += (1.0 - sm) * max(0.0, float(_get(w, "sell", 0.0)) - float(_get(r0, "sell", 0.0))) / sm
     worth = float(by_round(p.use_worth_by_round, rnd, 0.0) or 0.0) if use_worth is None else float(use_worth)
     used = max(0, int(_get(r0, "powers_left", 0)) - int(_get(w, "powers_left", 0))) * worth
-    tail = float(by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
     rt = float(round_ticks) if round_ticks else 0.0
     drop = 0.0
     if rt > 0.0:
@@ -321,6 +353,15 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
     def one(d: float, lives: int, w_row: Mapping[str, Any]) -> float:
         extra = wait_back(w_row, gd, rnd, p, rounds_left=rounds_left, round_ticks=rt, use_worth=use_worth,
                           eco_back=eco_back)
+        ours = w_row.get("ours")
+        if ours is not None and _dead(ours):
+            # wait dies here: an option that saves us keeps our end state's wealth too (not only the lives): the
+            # bound reads wait's end state alive at the root's lives (any option: an eco line's continuation and
+            # reaction can play the rush otherwise and live, as a 2026-11-13 smoke row did)
+            alive = dict(ours, dead=False, lives=int(root_lives))
+            rv = line_row_value(dict(w_row, ours=alive), gd, rnd, p, wait_round_ticks=rt or None)
+            if rv is not None:
+                d, lives = max(float(d), float(rv["D"])), int(root_lives)
         return float(upper_bound(wait_d=d, wait_lives=lives, root_lives=root_lives, adds_defence=adds_defence,
                                  dfw=dfw + extra + float(his_back), rnd=rnd, p=p))
 
@@ -392,6 +433,18 @@ def _with_send(rv: Mapping[str, Any], send: Mapping[str, Any], his_lives: float,
         d, vs = d + w * db, vs + w * vb
         dead_w += w if dead else 0.0
     return dict(rv, D=d, V=vs, P=win_prob(d, rnd, p), his_dead_w=dead_w)
+
+
+def take_bound(take: int, wait: Mapping[str, Any], wait_v: Mapping[str, Any], rnd: int,
+               p: ValueParams = ValueParams()) -> float:
+    """The most bloons of ours that can take ``take`` of his lives cut from his side at wait's natural end state:
+    ``LV(L) - LV(L - take)``; when ``take`` reaches all his lives, all of wait's ``W_him`` (his death)."""
+    his = float((wait.get("his") or {}).get("lives") or 0.0)
+    if take <= 0 or his <= 0.0:
+        return 0.0
+    if take >= his:
+        return float((((wait_v.get("per") or {}).get(NAT)) or wait_v).get("W_him", 0.0) or 0.0)
+    return lives_value(his, rnd, p) - lives_value(max(0.0, his - float(take)), rnd, p)
 
 
 def send_bound(send: Mapping[str, Any] | None, wait: Mapping[str, Any], wait_v: Mapping[str, Any], rnd: int,

@@ -113,8 +113,9 @@ def main(argv: list[str] | None = None) -> int:
             for k, r in rows.items():
                 if k == WAIT_KEY or r.get("refused"):
                     continue
-                take = int(r.get("his_lives_max") or 0)
-                hb = (V.lives_value(his, rnd, p) - V.lives_value(max(0, his - take), rnd, p)) if take and his else 0.0
+                hb = V.take_bound(int(r.get("his_lives_max") or 0), wait, wv, rnd, p)
+                if r.get("send"):
+                    hb = V.send_bound(r["send"], wait, wv, rnd, p)
                 u, dfw = V.option_bound(eco=bool(r.get("eco")), cost=float(r.get("cost") or 0.0),
                                         rate_added=float(r.get("rate_added") or 0.0),
                                         power=r.get("option") == "power", adds_defence=not r.get("eco"), wait=wait,
