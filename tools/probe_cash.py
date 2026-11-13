@@ -61,7 +61,7 @@ def _kind(e: Any) -> str:
 
 
 def run(mid: str, ds: str, *, impose: bool = False, sync: tuple[int, ...] = (), sync_until: int | None = None,
-        until: int | None = None, withdrawals: bool = True, wd_first: int = 0) -> dict[str, Any]:
+        until: int | None = None, withdrawals: bool = True, wd_first: int = 0, send_lag: int = 0) -> dict[str, Any]:
     from bloonsim.fast import Rollout
     from bloonsim.league import game as G
     from bloonsim.league import validity as V
@@ -105,7 +105,7 @@ def run(mid: str, ds: str, *, impose: bool = False, sync: tuple[int, ...] = (), 
     gd = V._gd_of(rec)
     cfg, seats = V.record_match_config(rec, gd)
     players = [Logged(slot=s, gd=gd, dataset=str(ds), match_id=mid, side=str(seats[s]["side"]),
-                      withdrawals=bool(withdrawals)) for s in (0, 1)]
+                      withdrawals=bool(withdrawals), send_lag=int(send_lag)) for s in (0, 1)]
     slots = [PlayerSlot(p, decision_period_ticks=1, reaction_delay_ticks=0) for p in players]
     r = Rollout(new_state(cfg, gd), gd, copy=False, require_native=False)
     start_players(r, (slots[0], slots[1]))
@@ -337,6 +337,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wd-scan", type=int, default=0, metavar="TICKS",
                     help="only, no game: over the dataset, the inferred withdrawals stamped up to TICKS after a recorded "
                          "upgrade of the same bank (match_id is ignored)")
+    ap.add_argument("--send-lag", type=int, default=0, metavar="TICKS",
+                    help="the pro seats' send lag (ProReplayPlayer rule (k); the validity run uses "
+                         "league.paths.PRO_SEND_LAG_TICKS); default 0")
     ap.add_argument("--dataset", default=None)
     a = ap.parse_args(argv)
     ds = a.dataset
@@ -356,9 +359,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     sync = tuple(int(x) for x in a.sync_cash.split(",") if x.strip() != "")
     led = tuple(int(x) for x in a.ledger.split(",")) if a.ledger else None
-    print(f"probe_cash {a.match_id}: impose {a.impose}, sync-cash {sync} until {a.sync_until}")
+    print(f"probe_cash {a.match_id}: impose {a.impose}, sync-cash {sync} until {a.sync_until}, "
+          f"send lag {a.send_lag}")
     o = run(a.match_id, ds, impose=a.impose, sync=sync, sync_until=a.sync_until, until=a.until,
-            wd_first=a.wd_first)
+            wd_first=a.wd_first, send_lag=a.send_lag)
     report(o, a.seat, a.thresh, led)  # type: ignore[arg-type]
     return 0
 
