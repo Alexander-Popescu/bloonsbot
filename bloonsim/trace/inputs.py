@@ -60,6 +60,21 @@ class TimedAction:
     #: fired in that tick): ``trace.diff`` sets it again after the tick's phases, so the draws made after the upgrade are
     #: not applied twice (park trace 18777-19601). The upgrade itself stays at APPLY_ACTIONS (park 1463).
     rng_after: bool = False
+    #: [recv-tick] a replay record's input that acts on the OTHER player's field (``SendBloons``, a cross-field
+    #: ``ActivatePower``): its relay time read on the receiver's game clock (``replay.record`` v7); ``tick`` stays the
+    #: sender's stamp. None: not a cross-field input, or an older record.
+    tick_recv: int | None = None
+
+
+def due_tick(ta: TimedAction, send_lag: int = 0, send_rtt: int | None = None) -> int:
+    """[send-lag] / [recv-tick] The tick a replayed recorded input is played at: an input with ``tick_recv`` (a replay
+    record's cross-field input, v7) at ``tick_recv + send_rtt`` when ``send_rtt`` is not None; otherwise a
+    ``SendBloons`` at ``tick + send_lag``; everything else at ``tick``."""
+    if send_rtt is not None and ta.tick_recv is not None:
+        return int(ta.tick_recv) + int(send_rtt)
+    if send_lag and isinstance(ta.action, A.SendBloons):
+        return int(ta.tick) + int(send_lag)
+    return int(ta.tick)
 
 
 def ordinal_ref(k: int) -> int:
@@ -91,6 +106,8 @@ def to_json(actions: Iterable[TimedAction], tower_ref: str = REF_ORDINAL, notes:
     for ta in actions:
         args = {f.name: _plain(getattr(ta.action, f.name)) for f in dataclasses.fields(ta.action)}
         e = {"tick": ta.tick, "player": ta.player, "type": type(ta.action).__name__, "args": args}
+        if ta.tick_recv is not None:
+            e["tick_recv"] = int(ta.tick_recv)
         if ta.late:
             e["late"] = True
         if ta.tracker_only:
@@ -114,8 +131,10 @@ def from_json(d: dict) -> tuple[list[TimedAction], str]:
         if cls is None:
             raise ValueError(f"unknown action type {e['type']!r}")
         args = {k: tuple(v) if isinstance(v, list) else v for k, v in e.get("args", {}).items()}
+        tr = e.get("tick_recv")
         out.append(TimedAction(int(e["tick"]), int(e["player"]), cls(**args), bool(e.get("late", False)),
-                               bool(e.get("tracker_only", False)), bool(e.get("rng_after", False))))
+                               bool(e.get("tracker_only", False)), bool(e.get("rng_after", False)),
+                               None if tr is None else int(tr)))
     return out, str(d.get("tower_ref", REF_ORDINAL))
 
 

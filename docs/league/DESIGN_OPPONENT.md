@@ -60,10 +60,10 @@ his own field. Everything he buys is from his own record while it lasts; the mod
 | Trigger | (a) our sends on his field form a rush by the dataset's own rule (waves at most 180 ticks apart, cost at least max($250, the sender's income)), read with `instant.RushDetector`; or (b) he loses a life while a wave of ours is on his field | `dataset_tables.RUSH_GAP_TICKS`, `RUSH_MIN_COST`, `RUSH_INCOME_MULT`; (b) is tested by §3 |
 | Delay | One draw per threat from the type's latency cell for the round band and the threat class (`humanreact.threat_class`), seeded with `policy.stream(fixture seed, "league.react.<trigger tick>")` | `defender_types.json` `types[].latency` |
 | Reading | At the reaction tick he clones the live match (`Rollout.clone()`), steps it until his field is clear (cap 1,800 ticks) with no new input, and reads the lives he would lose. None: he buys nothing and the threat closes | cap = `dataset_tables.RUSH_WINDOW_TICKS` |
-| What he buys | His remaining recorded defence purchases (non-eco placements at his recorded spots, upgrades of non-eco towers), in recorded order, brought forward. If camo or lead bloons are on his field and nothing he has or brings forward pops them (`instant.field_props`, `instant.tower_pops`), the first recorded purchase that does, with its tower's earlier steps; if his record has none, the cheapest loadout tower that does (`policy.menu_for`). When the record's list is empty: the type's menu (`policy.menu_for`: next tiers of the most invested tower, a new tower at the pro book spot) | his own inputs; `opponent/policy.py` |
-| How much | Budget = the type's spend-fraction draw x (cash + sellable farm value). He takes the shortest prefix of the list that loses no more than 2 lives above what the whole budget would save, each prefix checked on a clone | `types[].spend_fraction`; sellable = `policy._sell_menu` (farms first, never a tier-3 bank) |
-| Free actions | Tower Boost when the type fires it at this rush size (`DefenderType.fires_boost`), Red Hot Spikes and abilities when the type uses them. His next recorded use of that power is the one brought forward; without one, a new use (`instant.rhs_point` for the spot) | `types[].boosts / boost_rbe / spikes / abilities` |
-| Sells | Only if the type sells, only as far as the chosen purchases need, in the first burst of a threat | `types[].sells` |
+| What he buys | His remaining recorded defence purchases (non-eco placements at his recorded spots, upgrades of non-eco towers), in recorded order, brought forward, up to the first one recorded more than 600 ticks after now (`BRING_FORWARD_TICKS`). A placement whose spot is held by a tower his record sells later is not brought forward, nor its upgrades (`SKIP_SPOT_SOLD_LATER`). If camo or lead bloons are on his field and nothing he has or brings forward pops them (`instant.field_props`, `instant.tower_pops`), the first recorded purchase that does, with its tower's earlier steps; if his record has none, the cheapest loadout tower that does (`policy.menu_for`). When the record has no defence purchase left at all: the type's menu (`policy.menu_for`: next tiers of the most invested tower, a new tower at the pro book spot) | his own inputs; `opponent/policy.py` |
+| How much | Budget = the type's spend-fraction draw x (cash + sellable farm value in a burst that may sell). He takes the shortest prefix of the list that loses no more than 2 lives above what the whole budget would save, each prefix checked on a clone. Switches, off by default (2026-11-13: on, death agreement fell 0.10-0.23 in bands 6-20): `DEATH_ALL_IN` (a death reading, lives lost >= his lives: all his cash, the whole affordable list, no prefix search) and `SPEND_CLIP_Q` (the draw clipped to its 10th-90th percentile) | `types[].spend_fraction`; sellable = `policy._sell_menu` (farms first, never a tier-3 bank) |
+| Free actions | Off by default (`REACT_POWERS = False`): his recorded power uses fire at their recorded ticks, none is brought forward or added. On: Tower Boost when the type fires it at this rush size (`DefenderType.fires_boost`), Red Hot Spikes and abilities when the type uses them; his next recorded use of that power is the one brought forward; without one, a new use (`instant.rhs_point` for the spot) | `types[].boosts / boost_rbe / spikes / abilities` |
+| Sells | Only if the type sells, only on a death reading (`REACT_SELL_ONLY_ON_DEATH`), only as far as the chosen purchases need, in the first burst of a threat | `types[].sells` |
 | Again | While the threat is on, a new reading and burst every `reburst_ticks` from cash only. The threat ends after `reburst_ticks` without a life lost | `types[].reburst_ticks` (461-530 ticks) |
 
 **Sharing cash, no double-buying.** Bringing a purchase forward means setting that recorded input's tick to now
@@ -73,7 +73,9 @@ remaining recorded input (same tower and path) consumes that input. A tower the 
 parent drops later inputs on it (its rule g).
 
 **Economy under threat.** While a threat is on, his recorded farm placements and farm upgrades are held and
-released, in order, when it ends. A recorded farm purchase is never dropped for lack of cash; it waits. Recorded
+released, in order, when it ends (`FARM_GATE_LIMITED`, off by default until measured on its own: held only between
+the threat's opening and its first burst, at most `reburst_ticks` past their recorded tick, `FARM_GATE_MAX_TICKS`).
+A recorded farm purchase is never dropped for lack of cash; it waits. Recorded
 sends keep the parent's rule (wait 10 s, then dropped): a forced spend costs him sends, as it does a real player.
 
 **After the boards diverge.** His later inputs stay valid by construction: ordinals, not ids; purchases brought
@@ -140,9 +142,9 @@ league's own loop (`game.py`):
 | base | recorded | recorded |
 
 In A and B the reacting seat's own recorded reactions are **withheld**: his defence purchases and defensive power
-uses inside a recorded rush window against him (`dataset_tables.rush_events`, first spawn to window end) do not
-fire at their ticks. They stay in his list, so the model must itself decide when to bring them forward and how
-many. The run tests the trigger, the delay and the amount against sends a pro really made.
+uses inside a recorded rush window against him (`dataset_tables.rush_events`, first spawn to window end) stay in
+his list for the model to bring forward; one it has not taken fires at its recorded tick (§3.1 item 2). The run
+tests the trigger, the delay and the amount against sends a pro really made.
 
 **Unit:** a seat in a round band (`dataset_tables.ROUND_BUCKETS`: 1-5, 6-10, 11-15, 16-20, 21-25, 26-30, 31+). A
 seat is counted in a band until the first band where sim and record disagree on alive / dead.
@@ -180,9 +182,9 @@ were in the rules above, not in the model's limits, and are changed:
    bring the reaction forward).
 2. **Withheld purchases are delayed, not removed** (validity runs only). With eco streams counting as rushes, most
    of a seat's build fell inside "rush windows" and was withheld for the whole game; many of those purchases were
-   made for the coming natural rounds. A withheld input now fires at its recorded tick plus the 90th-percentile
-   latency of the seat's type unless the model brought it forward earlier: the run tests whether the model reacts
-   at least as well as a slow pro.
+   made for the coming natural rounds. A withheld input fires at its recorded tick unless a burst brought it
+   forward earlier (`WITHHOLD_RELEASE_CAP = 0`, 2026-11-13; before that: the recorded tick plus min(the type's
+   50th-percentile latency, 600 ticks)).
 3. **Inputs on a withheld tower** (upgrades, targeting, abilities due before the tower exists) are parked and
    released in order once the placement is accepted, instead of waiting 600 ticks and being dropped.
 

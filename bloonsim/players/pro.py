@@ -46,7 +46,11 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
 * (f) per-tower order: an ability, a bank withdrawal, a targeting mode beyond First / Last / Close / Strong or a
   flight mode on tower k waits while an earlier upgrade of k is still waiting (or has no result yet): the upgrade
   may grant the ability slot / mode it uses (pro replay fidelity results, doc removed 2026-11-06); it waits
-  under the same cap (``dropped_by["order"]``);
+  under the same cap (``dropped_by["order"]``). A bank withdrawal on a tower that already is a bank (Banana Farm
+  path index 1 tier 3, Monkey Bank, applied) does not wait behind an upgrade of k that is only waiting for cash ((j):
+  the pro empties the bank and buys its upgrade in one sample; the inferred withdrawal is stamped after the upgrade
+  and pays for it), only behind one submitted with no result yet or held for another reason. On a tower not a bank
+  yet it waits as before (a withdrawal there pays 0 and is used up); ``withdrawals_not_bank`` counts those held so;
 * (g) a sale supersedes: when the ``SellTower`` of k is submitted, the earlier inputs on k still waiting (an upgrade
   the pro bought just before selling and the player could not afford here) are dropped (``dropped_by["sold"]``), and
   so is any input on k after the sale was accepted, instead of being refused ``no_such_tower``;
@@ -70,11 +74,17 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
 * (j) [withdrawals] the record has none of the owner's bank withdrawals (a spectator never sees one); the inferred
   ones (``trace.withdrawals``, the sidecar ``<dataset>/withdrawals/<id>.json``) are played as the slot's
   ``WithdrawBank`` inputs at their ticks (option ``withdrawals``, default on). The engine withdraws what the bank holds
-  here; ``withdrawals_short`` counts those that paid more than ``TOL_ABS`` less than inferred.
+  here; ``withdrawals_short`` counts those that paid more than ``TOL_ABS`` less than inferred. The inferred
+  withdrawal is stamped up to a sample after a bank upgrade the pro bought with it; that upgrade waits for cash and
+  the withdrawal goes ahead of it ((f)).
 * (k) [send-lag] each recorded ``SendBloons`` is due ``send_lag`` ticks after its recorded tick (option ``send_lag``,
   default 0; the league passes ``league.paths.PRO_SEND_LAG_TICKS``): in the game the bloons reach the other field
   some ticks after the sender's click. The other inputs keep their recorded ticks; the cash, lock and queue rules and
   the defer cap count from the shifted tick (the sender also pays at the shifted tick).
+  [recv-tick] with ``send_rtt`` not None (the league passes ``league.paths.PRO_SEND_RTT_TICKS``), an input that
+  carries ``tick_recv`` (replay records v7: a send or a cross-field power, its relay time on the receiver's clock) is
+  due at ``tick_recv + send_rtt`` instead (``trace.inputs.due_tick``); inputs without it keep the rule above. The
+  sender also pays at that tick.
 
 Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
 inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
@@ -83,8 +93,9 @@ accepted later), ``dropped`` / ``dropped_by``, ``refused`` / ``refused_by`` (fin
 ``retried`` (queue-full resubmissions), ``skipped`` (recorded banana pulls), ``unplayed`` (inputs not yet due or
 still waiting when the match ended), ``phase_locked`` / ``phase_fallback`` ((i): later re-path bursts fired on their
 plane's phase / at the window end or the recorded tick), ``withdrawals_inferred`` / ``withdrawals_done`` /
-``withdrawals_short`` ((j); only when the slot has inferred withdrawals), ``send_lag`` / ``sends_lagged`` ((k); only
-when ``send_lag`` is on).
+``withdrawals_short`` / ``withdrawals_not_bank`` ((j), (f); only when the slot has inferred withdrawals),
+``send_lag`` / ``send_rtt`` / ``sends_lagged`` ((k); only when ``send_lag`` or ``send_rtt`` is on; ``sends_lagged``
+counts the inputs played off their recorded tick; ``sends_recv`` the inputs played at ``tick_recv + send_rtt``).
 """
 
 from __future__ import annotations
@@ -159,6 +170,16 @@ def _after_upgrade(a: Any) -> bool:
     return isinstance(a, A.TowerCommand) and a.command == "flight_mode"
 
 
+#: (f) the upgrade that makes a tower a bank: Banana Farm path index 1 ("path 2" in the game files) tier 3, Monkey
+#: Bank (``research/towers/banana_farm.md``: its weapon slot 1 becomes ``MonkeyBank.weapon``)
+_BANK_TOWER, _BANK_PATH, _BANK_TIER = "BananaFarm", 1, 3
+
+
+def _is_bank(tv: Any) -> bool:
+    """(f) an own tower view that holds a bank (its Monkey Bank upgrade applied)."""
+    return tv.type_name == _BANK_TOWER and (tv.p1, tv.p2)[_BANK_PATH] >= _BANK_TIER
+
+
 def _ref_of(a: Any) -> int | None:
     """The placement ordinal k of an input's ``tower_id`` ordinal ref ``-(k+1)``, else None."""
     tid = getattr(a, "tower_id", None)
@@ -230,7 +251,7 @@ class ProReplayPlayer:
                  max_defer_ticks: int = MAX_DEFER_TICKS, queue_retry_ticks: int = QUEUE_RETRY_TICKS,
                  collect: bool = True, player_name: str | None = None, rank: int | None = None,
                  side: str | None = None, ace_phase: bool = True, withdrawals: bool = True,
-                 send_lag: int = 0) -> None:
+                 send_lag: int = 0, send_rtt: int | None = None) -> None:
         if actions is None and (dataset is None or match_id is None):
             raise ValueError("ProReplayPlayer needs the inputs, or a dataset and a match id")
         self._source = None if actions is None else list(actions)
@@ -245,6 +266,8 @@ class ProReplayPlayer:
         self.withdrawals = bool(withdrawals)
         #: (k) [send-lag] recorded SendBloons inputs are played this many ticks after their recorded tick
         self.send_lag = max(0, int(send_lag))
+        #: (k) [recv-tick] inputs with ``tick_recv`` are played at ``tick_recv`` + this; None: ignore ``tick_recv``
+        self.send_rtt = None if send_rtt is None else int(send_rtt)
         #: (j) [withdrawals] the inferred withdrawals of the slot: (timed input, inferred amount)
         self._wd: list[tuple["TimedAction", float]] | None = None
         self.player_name = player_name
@@ -263,7 +286,8 @@ class ProReplayPlayer:
                    queue_retry_ticks=int(p.get("queue_retry_ticks", QUEUE_RETRY_TICKS)),
                    collect=bool(p.get("collect", True)), player_name=p.get("name"), rank=p.get("rank"),
                    side=p.get("side"), ace_phase=bool(int(p.get("ace_phase", 1))),
-                   withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)))
+                   withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)),
+                   send_rtt=None if p.get("send_rtt") is None else int(p["send_rtt"]))
 
     # ------------------------------------------------------------------------------------------------ setup
     def _init_state(self) -> None:
@@ -293,8 +317,13 @@ class ProReplayPlayer:
         #: (j) inferred withdrawals among the inputs, accepted, and accepted paying less than inferred (the sim's
         #: bank held less: it withdraws what is there)
         self.n_wd = self.n_wd_done = self.n_wd_short = 0
+        #: (f) withdrawals (input indices) that waited behind a cash-waiting upgrade of their tower because the tower
+        #: was not a bank yet (the old order rule)
+        self._wd_not_bank: set[int] = set()
         #: (k) recorded sends whose tick was shifted by ``send_lag``
         self.n_lagged = 0
+        #: (k) [recv-tick] recorded inputs played at ``tick_recv + send_rtt`` (they carry ``tick_recv``, send_rtt on)
+        self.n_recv = 0
         self._wd_amount: dict[int, float] = {}  # input index -> inferred amount
         self.dropped_by: Counter[str] = Counter()
         #: final engine refusals keyed ``<reason>:<input kind>`` (:func:`input_kind`); ``stats`` sums them per reason
@@ -330,10 +359,12 @@ class ProReplayPlayer:
         src = [a for a in self._load() if int(a.player) == self.slot]
         amount = {id(ta): x for ta, x in self._wd or ()}
         src += [ta for ta, _x in self._wd or ()]
-        lag = self.send_lag
+        from bloonsim.trace.inputs import due_tick
 
-        def due(ta: "TimedAction") -> int:  # (k) a recorded send plays ``send_lag`` ticks after its recorded tick
-            return int(ta.tick) + (lag if lag and isinstance(ta.action, A.SendBloons) else 0)
+        lag, rtt = self.send_lag, self.send_rtt
+
+        def due(ta: "TimedAction") -> int:  # (k) a recorded send / cross-field power: lag or receiver's clock + rtt
+            return due_tick(ta, lag, rtt)
 
         for ta in sorted(src, key=due):
             a = ta.action
@@ -348,6 +379,8 @@ class ProReplayPlayer:
             it = _Item(idx=len(todo), tick=due(ta), action=a)
             if it.tick != int(ta.tick):
                 self.n_lagged += 1
+            if rtt is not None and ta.tick_recv is not None:
+                self.n_recv += 1
             if isinstance(a, A.PlaceTower):
                 it.ordinal = k
                 k += 1
@@ -659,6 +692,10 @@ class ProReplayPlayer:
             k = _ref_of(s.item.action)
             if k is not None and isinstance(s.action, A.UpgradeTower):
                 upgrading[k] = min(upgrading.get(k, _NEVER), s.item.idx)
+        # (f) the same without the upgrades only waiting for cash: what a bank withdrawal waits behind (it is the
+        # cash the upgrade waits for)
+        upg_held = dict(upgrading)
+        banks = {int(tv.id) for tv in obs.my_board.towers or () if _is_bank(tv)}
         for it in self._open:
             a = it.action
             if isinstance(a, A.ActivatePower) and a.power not in self._powers:
@@ -676,7 +713,16 @@ class ProReplayPlayer:
                 cost, why = self._cost(obs, act)
                 if why is None and cost > cash + 1e-6:
                     why = "cash"
-            if why is None and k is not None and upgrading.get(k, _NEVER) < it.idx and _after_upgrade(a):
+            if (isinstance(a, A.UpgradeTower) and k is not None and why != "cash"
+                    and t - it.tick <= self.max_defer_ticks):
+                upg_held[k] = min(upg_held.get(k, _NEVER), it.idx)  # submitted below, or held for another reason
+            before = upgrading
+            if isinstance(a, A.WithdrawBank) and k is not None:
+                if self._placed.get(k) in banks:
+                    before = upg_held
+                elif why is None and upgrading.get(k, _NEVER) < it.idx <= upg_held.get(k, _NEVER):
+                    self._wd_not_bank.add(it.idx)  # not a bank yet: the old rule holds it
+            if why is None and k is not None and before.get(k, _NEVER) < it.idx and _after_upgrade(a):
                 why = "order"
             if why is not None:
                 if t - it.tick > self.max_defer_ticks:
@@ -737,9 +783,11 @@ class ProReplayPlayer:
         for key, n in self.refused_by.items():
             by_reason[key.split(":", 1)[0]] += n
         wd = ({"withdrawals_inferred": self.n_wd, "withdrawals_done": self.n_wd_done,
-               "withdrawals_short": self.n_wd_short} if self.n_wd else {})
-        if self.send_lag:
-            wd = {**wd, "send_lag": self.send_lag, "sends_lagged": self.n_lagged}
+               "withdrawals_short": self.n_wd_short, "withdrawals_not_bank": len(self._wd_not_bank)}
+              if self.n_wd else {})
+        if self.send_lag or self.send_rtt is not None:
+            wd = {**wd, "send_lag": self.send_lag, "send_rtt": self.send_rtt, "sends_lagged": self.n_lagged,
+                  "sends_recv": self.n_recv}
         return {"actions": self._n_actions, "submitted": self.n_submitted, "accepted": self.n_accepted,
                 "deferred": self.n_deferred, "deferred_done": self.n_deferred_done,
                 "dropped": sum(self.dropped_by.values()), "dropped_by": dict(sorted(self.dropped_by.items())),

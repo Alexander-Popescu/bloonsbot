@@ -44,6 +44,14 @@ PRO_WITHDRAWALS = True
 #: sends are not touched). 0 = off. 10: the best summed survive agreement of rounds 6-20 in the validity base run over
 #: 0, 6, 8, 9, 10, 12 (``tools/validity_base.py --send-lag N``, 116 records, 2026-11-13; 9 was within one seat).
 PRO_SEND_LAG_TICKS = 10
+#: [recv-tick] a replayed pro seat's recorded input that carries ``tick_recv`` (replay records v7: a ``SendBloons`` or a
+#: cross-field power, its relay time read on the RECEIVER's game clock) is submitted at ``tick_recv`` + this many
+#: ticks (the transit left after the receiver's clock); an input without ``tick_recv`` keeps
+#: :data:`PRO_SEND_LAG_TICKS`. None = ignore ``tick_recv`` (the constant lag for every send). Fitted with
+#: ``tools/probe_lag.py run --send-rtt 0`` / ``resid`` (record leak tick - sim leak tick of untouched sent bloons): 7 =
+#: the rounded median over the 116 pool records (2026-11-13, rounds 1-10, n 49 pairs, mean 6.1, sd 10.7, slope on
+#: cross - stamp -0.15; v7 records in ``wt/lives-dx/tmp_check/ds7``).
+PRO_SEND_RTT_TICKS: int | None = 7
 #: records where either seat's loadout (the lottery tower included) holds one of these towers are left out of the pool
 #: (``pool.build_pool``) and of the validity run (``validity.pool_records``); the takeover positions of such a seat are
 #: unusable (``takeover.unusable_reason``). Their recorded pointer aims replayed open loop pop far less than the real
@@ -53,6 +61,83 @@ POOL_EXCLUDE_TOWERS: tuple[str, ...] = ("DartlingGun", "MortarTower")
 #: (``pool.build_pool``). False: they are in, the pro seat plays his 4 towers (``pool.record_towers``) under
 #: ``MatchConfig.lottery_tower`` and the bot keeps its 3. Validity's games always play the 4 towers.
 POOL_EXCLUDE_LOTTERY = False
+#: [records-dataset] the dataset the pro seats' records, inputs and withdrawal sidecars are loaded from: a folder name
+#: under ``<main checkout>/game_data/datasets/`` (an absolute path is taken as is). The pool (its ids, the screening
+#: facts: ``positions_v6``, fidelity) stays on the pool's own dataset; a record is played from this folder when it holds
+#: the record (``matches.jsonl``) and ``inputs/<id>.json``, else from the pool's dataset (counted in
+#: :data:`RECORDS_FALLBACK`). ``real_matches_v7``: the extractor-version-7 re-extraction of the same replay files
+#: (inputs carry ``tick_recv``, :data:`PRO_SEND_RTT_TICKS`). None = the pool's dataset for every record.
+#: ``tools/validity_base.py --dataset DIR`` overrides it.
+PRO_RECORDS_DATASET: str | None = "real_matches_v7"
+#: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
+RECORDS_FALLBACK: set[str] = set()
+
+
+def datasets_dir() -> Path:
+    """``<main checkout>/game_data/datasets``."""
+    return main_checkout() / "game_data" / "datasets"
+
+
+def records_dir() -> Path | None:
+    """The folder of :data:`PRO_RECORDS_DATASET` (None when it is None or empty)."""
+    v = PRO_RECORDS_DATASET
+    if not v:
+        return None
+    p = Path(str(v))
+    return p if p.is_absolute() else datasets_dir() / p
+
+
+def missing_reason(d: Path, match_id: str) -> str | None:
+    """None when ``d`` holds ``inputs/<id>.json`` and the record in ``matches.jsonl``, else why not."""
+    from bloonsim.trace.dataset import INPUTS_DIR
+
+    if not (Path(d) / INPUTS_DIR / f"{match_id}.json").is_file():
+        return "no inputs file"
+    from bloonsim.players.pro import load_records
+
+    try:
+        return None if str(match_id) in load_records(str(d)) else "not in matches.jsonl"
+    except (OSError, ValueError) as e:
+        return f"matches.jsonl unreadable ({type(e).__name__})"
+
+
+def holds_record(d: Path, match_id: str) -> bool:
+    """``d`` holds ``inputs/<id>.json`` and the record in ``matches.jsonl``."""
+    return missing_reason(d, match_id) is None
+
+
+def records_dataset(pool_dataset: str | Path | None, match_id: str) -> Path:
+    """[records-dataset] The directory a pool record's record, inputs and withdrawal sidecar are loaded from: the
+    :data:`PRO_RECORDS_DATASET` folder when it is set and holds the record (:func:`holds_record`), else
+    ``pool_dataset`` (None / "": the default dataset); a fallback while the constant is set is added to
+    :data:`RECORDS_FALLBACK`."""
+    d = records_dir()
+    if d is not None and holds_record(d, str(match_id)):
+        return d
+    if d is not None:
+        RECORDS_FALLBACK.add(str(match_id))
+    if pool_dataset:
+        return Path(pool_dataset)
+    from bloonsim.trace.dataset import default_dataset_dir
+
+    return Path(default_dataset_dir())
+
+
+def records_dataset_facts(match_ids: list[str] | tuple[str, ...] | set[str]) -> dict:
+    """``{name, path, manifest_sha256, records, fallback, fallback_ids}`` of :data:`PRO_RECORDS_DATASET` over
+    ``match_ids`` (``records``: how many it holds; None facts when the constant is None)."""
+    d = records_dir()
+    if d is None:
+        return {"name": None, "path": None, "manifest_sha256": None, "records": 0, "fallback": 0,
+                "fallback_ids": []}
+    from bloonsim.trace.dataset import MANIFEST, sha256_file
+
+    why = {str(m): missing_reason(d, str(m)) for m in sorted(match_ids)}
+    miss = [f"{m} ({r})" for m, r in why.items() if r is not None]
+    man = d / MANIFEST
+    return {"name": str(PRO_RECORDS_DATASET), "path": str(d),
+            "manifest_sha256": sha256_file(man) if man.is_file() else None, "records": len(why) - len(miss),
+            "fallback": len(miss), "fallback_ids": miss}
 
 
 def main_checkout() -> Path:

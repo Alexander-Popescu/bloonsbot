@@ -188,12 +188,14 @@ REPORTED_TOWERS = ("HeliPilot", "MonkeyAce")
 
 def seat_towers(seat_row: dict[str, Any], dataset: str | Path | None = None) -> list[str]:
     """A pool seat's loadout as played: its ``towers_full`` (pools built since the lottery fix), else
-    :func:`record_towers` of its record read from ``dataset`` (default: the default dataset)."""
+    :func:`record_towers` of its record read from ``paths.records_dataset(dataset, match_id)`` (``dataset`` the pool's,
+    default: the default dataset)."""
     if seat_row.get("towers_full"):
         return [str(t) for t in seat_row["towers_full"]]
     from bloonsim.players.pro import load_records
 
-    rec = load_records(str(_dataset(Path(dataset) if dataset else None)))[str(seat_row["match_id"])]
+    ds = paths.records_dataset(_dataset(Path(dataset) if dataset else None), str(seat_row["match_id"]))
+    rec = load_records(str(ds))[str(seat_row["match_id"])]
     return record_towers(rec, int(seat_row["slot"]))
 
 
@@ -299,6 +301,8 @@ def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FI
         "seats_dropped_non_native": dropped_native, "fidelity_probes": probes,
         "excluded": excluded, "reported_towers": dict(sorted(reported.items())),
         "seats": seats, "death_round_q": death_round_q(seats),
+        # [records-dataset] where the seats' records and inputs are played from, with its manifest hash
+        "records_dataset": paths.records_dataset_facts(sorted(records)),
     }
     apply_validity(pool)
     fx = schedule(pool)
@@ -398,6 +402,22 @@ def _table(title: str, seats: Sequence[dict[str, Any]], key: str) -> list[str]:
     return lines
 
 
+def records_dataset_line(pool: dict) -> str:
+    """One line: the records dataset (``paths.PRO_RECORDS_DATASET``) of the pool file, its manifest hash, how many pool
+    records it holds and how many fall back to the pool's dataset (and which, with why)."""
+    rd = pool.get("records_dataset")
+    if rd is None:
+        return "records dataset: not in pool.json (built before [records-dataset]); rebuild with tools/league.py pool"
+    if not rd.get("path"):
+        return "records dataset: none (paths.PRO_RECORDS_DATASET None): every record from the pool's dataset"
+    n = int(rd.get("records") or 0) + int(rd.get("fallback") or 0)
+    line = (f"records dataset {rd['name']} ({rd['path']}, manifest sha256 {str(rd.get('manifest_sha256'))[:12]}): "
+            f"holds {rd['records']} of {n} pool records, {rd['fallback']} fall back to the pool's dataset")
+    if rd.get("fallback_ids"):
+        line += ": " + ", ".join(rd["fallback_ids"])
+    return line
+
+
 def summary(pool: dict) -> str:
     from bloonsim.league.scoring import REACTING, RECORDED
 
@@ -416,6 +436,7 @@ def summary(pool: dict) -> str:
     else:
         vline = "validity: no validity.json: no win_bands, wins not trusted (survival games and positions only)"
     lines = [f"dataset {ds['path']}: {ds['records']} records, {ds['pro_records']} pro",
+             records_dataset_line(pool),
              f"pool (fidelity >= {pool['min_seat_fidelity']:g}): {len(pool['records'])} records, {len(seats)} seats "
              f"({sum(1 for s in seats if s['won'])} winners, {sum(1 for s in seats if s['won'] is False)} losers, "
              f"{sum(1 for s in seats if s['won'] is None)} no result), {len(fx)} fixtures; "

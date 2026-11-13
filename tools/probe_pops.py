@@ -21,6 +21,8 @@ the field every N ticks.
 * ``unk:NAME=VALUE``   one field of ``UnknownsConfig`` (e.g. ``unk:aoe_center_on_hit=bloon``)
 * ``send_delay=N``     every recorded SendBloons is played N ticks later (default: ``league.paths.PRO_SEND_LAG_TICKS``,
   ``replay_record``'s own; ``send_delay=0`` plays them at their recorded ticks)
+* ``send_rtt=N|off``   an input with ``tick_recv`` (replay records v7) is played at ``tick_recv + N`` (default:
+  ``league.paths.PRO_SEND_RTT_TICKS``); ``off`` ignores ``tick_recv`` (``send_delay`` for every send)
 
 ``--summary``: only the header, the per-round leak totals against the record and the leak list (no per-bloon table).
 """
@@ -141,6 +143,7 @@ def run(a: argparse.Namespace) -> int:
     gd = P.game_data(rec)
     cfg = None
     send_lag: int | None = None  # None: replay_record's default, league.paths.PRO_SEND_LAG_TICKS
+    send_rtt: Any = "paths"  # replay_record's default, league.paths.PRO_SEND_RTT_TICKS
     if a.lottery:
         import dataclasses
 
@@ -182,6 +185,10 @@ def run(a: argparse.Namespace) -> int:
         if x.startswith("send_delay="):
             send_lag = int(x.split("=", 1)[1])  # replay_record's own send lag (instead of PRO_SEND_LAG_TICKS)
             done.append(f"every SendBloons {send_lag:+d} ticks")
+        if x.startswith("send_rtt="):
+            v = x.split("=", 1)[1]
+            send_rtt = None if v == "off" else int(v)  # instead of PRO_SEND_RTT_TICKS
+            done.append("tick_recv ignored" if send_rtt is None else f"tick_recv inputs at tick_recv {send_rtt:+d}")
     seat = int(a.seat)
     t0, t1 = int(a.t0), int(a.t1)
     names = {v: k for k, v in S.STATUS_FLAGS.items()}
@@ -265,7 +272,7 @@ def run(a: argparse.Namespace) -> int:
             tl[t] = [" ".join(line), " ".join(ws)]
 
     recon = P.replay_record(rec, acts, gd, range(t0, t1 + 1), until=t1, withdrawals=True, dataset=ds,
-                            on_state=on_state, config=cfg, send_lag=send_lag)
+                            on_state=on_state, config=cfg, send_lag=send_lag, send_rtt=send_rtt)
     ms = keep.get("ms")
     print(f"probe_pops {a.match_id} seat {seat} ticks {t0}..{t1}: resync {recon.resync}, ended {recon.end_tick}, "
           f"wall {recon.wall_s:.0f} s; overrides {done or 'none'}; lottery {bool(a.lottery)}")
@@ -279,10 +286,19 @@ def run(a: argparse.Namespace) -> int:
     lives = sorted((int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(seat)) or [])
     lw = [(t, n) for t, n in lives if t0 - 1 <= t <= t1]
     before = [n for t, n in lives if t < t0]
-    print(f"  record lives before the window {before[-1] if before else None}; changes in it: {lw[:60]}")
-    print("  towers:")
+    if not a.brief:
+        print(f"  record lives before the window {before[-1] if before else None}; changes in it: {lw[:60]}")
+    if a.brief:
+        print("  towers (type tiers@last change, target modes seen): " + "; ".join(
+            f"{d['hist'][-1][1][0]} {d['hist'][-1][1][1]}/{d['hist'][-1][1][2]}@{d['hist'][-1][0]} "
+            f"{'>'.join(dict.fromkeys(str(h[1][3]) for h in d['hist']))}"
+            for tid, d in sorted(towers_seen.items()) if d["hist"][-1][1][0] not in ("BananaFarm", "MonkeyFarmer")))
+    else:
+        print("  towers:")
     for tid, d in sorted(towers_seen.items()):
         for t, key, x, y, rng in d["hist"]:
+            if a.brief:
+                continue
             print(f"    #{tid} from {t}: {key[0]} {key[1]}/{key[2]} target {key[3]} at ({x:.0f},{y:.0f}); " + "; ".join(rng))
     leaks: dict[int, tuple[int, str, int]] = {}
     if ms is not None:
@@ -294,7 +310,8 @@ def run(a: argparse.Namespace) -> int:
         sends = [(int(e.tick), (e.data or {}).get("bloonset"), int(e.player)) for e in ms.events.events
                  if str(getattr(e.kind, "value", e.kind)) in ("send_purchased", "send_started")
                  and t0 - 600 <= int(e.tick) <= t1]
-        print(f"  sends (tick, set, sender): {sends}")
+        if not a.brief:
+            print(f"  sends (tick, set, sender): {sends}")
     c = Counter()
     for bid, (t, typ, rbe) in leaks.items():
         c[typ] += rbe
@@ -319,6 +336,21 @@ def run(a: argparse.Namespace) -> int:
         cells.append(f"r{rn} {None if b0 is None or b1 is None else b0 - b1}/"
                      f"{recon.leaked[a1][seat] - recon.leaked[a0][seat]}")
     print("  per round inside the window, record lost / sim leaks: " + "; ".join(cells))
+    if a.brief:
+        byr: dict[int, Counter] = defaultdict(Counter)
+        for bid, (t, typ, rbe) in leaks.items():
+            rn = max((k for k, v in rst.items() if v <= t), default=0)
+            L = life.get(bid, {})
+            origin = ("sent" if L.get("sent") else "nat") + ("" if L.get("type0") == typ else f"<{L.get('type0')}")
+            byr[rn][f"{typ} {origin}"] += rbe
+        for rn in sorted(byr):
+            print(f"    r{rn} sim leaks by type and origin (lives): " + ", ".join(f"{k} {v}" for k, v in byr[rn].most_common(12)))
+        fights: dict[int, Counter] = defaultdict(Counter)
+        for x in recon.rejected:
+            if x["player"] == seat:
+                fights[0][f"{x['type']}:{x['reason']}"] += 1
+        print(f"    seat's rejected inputs: {dict(fights[0])}")
+        return 0
     print("  sim leaks (tick type id sent glue): " + ", ".join(
         f"{t} {typ} #{bid} {'s' if life.get(bid, {}).get('sent') else 'n'}"
         + ("g" if any(bit & gl for bit in life.get(bid, {}).get("st", {})) else "")
@@ -378,6 +410,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeline", type=int, default=0)
     ap.add_argument("--ids", default="")
     ap.add_argument("--summary", action="store_true")
+    ap.add_argument("--brief", action="store_true",
+                    help="header, towers (one line each), per-round record / sim, per round the leaks by type and "
+                         "origin (sent / nat, <TYPE: first seen as that type), the seat's rejected inputs")
     ap.add_argument("--set", action="append", default=[])
     return run(ap.parse_args(argv))
 

@@ -1,6 +1,9 @@
 """The validity run's base games only (both seats replayed as recorded, the simulator alone), with the pro seats' inferred
 bank withdrawals on or off (``league.paths.PRO_WITHDRAWALS`` set in each worker), and optionally another send lag
-(``--send-lag N`` sets ``league.paths.PRO_SEND_LAG_TICKS`` in each worker).
+(``--send-lag N`` sets ``league.paths.PRO_SEND_LAG_TICKS`` in each worker; ``--send-rtt N|off`` sets
+``league.paths.PRO_SEND_RTT_TICKS``; ``--dataset DIR`` plays that dataset's records of the pool's ids: it sets
+``league.paths.PRO_RECORDS_DATASET`` to DIR in every worker, the pool's ids DIR does not hold are left out; without
+it the records come from ``paths.records_dataset``, the constant's folder).
 
 Run from any checkout (``<repo>`` = the checkout root)::
 
@@ -30,12 +33,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def _set(flag: str, send_lag: int | None = None) -> None:
+def _set(flag: str, send_lag: int | None = None, send_rtt: str | None = None, dataset: str | None = None) -> None:
     from bloonsim.league import paths
 
     paths.PRO_WITHDRAWALS = flag == "on"
     if send_lag is not None:
         paths.PRO_SEND_LAG_TICKS = int(send_lag)
+    if send_rtt is not None:
+        paths.PRO_SEND_RTT_TICKS = None if send_rtt == "off" else int(send_rtt)
+    if dataset is not None:  # [records-dataset] --dataset overrides paths.PRO_RECORDS_DATASET
+        paths.PRO_RECORDS_DATASET = str(Path(dataset).resolve())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,9 +55,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--earliest", type=int, default=10)
     ap.add_argument("--send-lag", type=int, default=None,
                     help="override league.paths.PRO_SEND_LAG_TICKS in every worker (0 = sends at their recorded ticks)")
+    ap.add_argument("--send-rtt", default=None,
+                    help="override league.paths.PRO_SEND_RTT_TICKS in every worker: N plays an input with tick_recv "
+                         "(replay records v7) at tick_recv + N; off = ignore tick_recv (the send lag for every send)")
+    ap.add_argument("--dataset", default=None,
+                    help="play the records of this dataset directory instead of the pool's (same record ids)")
     ap.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
-    _set(a.withdrawals, a.send_lag)
+    if a.send_rtt is not None and a.send_rtt != "off":
+        int(a.send_rtt)  # a bad value fails here, not in every worker
+    _set(a.withdrawals, a.send_lag, a.send_rtt, a.dataset)
     from bloonsim.league import validity as V
 
     if a.worker:
@@ -62,10 +76,13 @@ def main(argv: list[str] | None = None) -> int:
     from bloonsim.league.pool import load_pool
 
     lag = int(paths.PRO_SEND_LAG_TICKS)
+    rtt = paths.PRO_SEND_RTT_TICKS
+    rtt_s = "off" if rtt is None else str(int(rtt))
 
     def cmd() -> list[str]:
         return [sys.executable, "-s", str(paths.main_checkout() / "tools" / "venv_run.py"), str(repo_root()),
-                "tools/validity_base.py", "--worker", "--withdrawals", a.withdrawals, "--send-lag", str(lag)]
+                "tools/validity_base.py", "--worker", "--withdrawals", a.withdrawals, "--send-lag", str(lag),
+                "--send-rtt", rtt_s] + (["--dataset", str(Path(a.dataset).resolve())] if a.dataset else [])
 
     V._worker_cmd = cmd  # the validity pool, this script's workers
     t0 = time.monotonic()
@@ -76,16 +93,25 @@ def main(argv: list[str] | None = None) -> int:
 
         ds = str(default_dataset_dir())
     mids = V.pool_records(pool)
+    if a.dataset:  # the records the given dataset does not hold are left out (not played from the pool's dataset)
+        missing = [m for m in mids if not paths.holds_record(Path(str(paths.records_dir())), m)]
+        if missing:
+            print(f"--dataset {paths.records_dir()}: {len(missing)} pool records not in it, left out: "
+                  f"{', '.join(missing[:12])}", flush=True)
+        mids = [m for m in mids if m not in set(missing)]
     if a.limit is not None:
         mids = mids[: max(0, int(a.limit))]
+    # jobs carry the pool's dataset; each record is played from paths.records_dataset (the records dataset)
     jobs = [{"i": i, "match_id": mid, "mode": "base", "dataset": ds} for i, mid in enumerate(mids)]
     workers = max(1, min(8, int(a.workers)))
-    print(f"validity base, withdrawals {a.withdrawals}, send lag {lag}: {len(jobs)} games on {workers} workers -> "
-          f"{a.out}", flush=True)
+    rf = paths.records_dataset_facts(mids)
+    print(f"validity base, withdrawals {a.withdrawals}, send lag {lag}, send rtt {rtt_s}, pool dataset {ds}, records "
+          f"dataset {rf['path'] or '(the pool dataset)'}: {rf['records']} of {len(mids)} records there, "
+          f"{rf['fallback']} fall back: {len(jobs)} games on {workers} workers -> {a.out}", flush=True)
     results = V.run_jobs(jobs, workers, float(a.game_timeout or V.GAME_TIMEOUT_S),
                          log=lambda s: print(s, flush=True))
     m = V.measure(results)
-    lines = [f"base (both seats as recorded), withdrawals {a.withdrawals}, send lag {lag}:",
+    lines = [f"base (both seats as recorded), withdrawals {a.withdrawals}, send lag {lag}, send rtt {rtt_s}:",
              f"  {'band':>8s} {'seat_bands':>10s} {'survive':>8s} {'death':>8s} {'lives_err':>9s} {'spend':>6s} counts"]
     for label, b in m["base"]["bands"].items():
         lines.append(f"  {label:>8s} {b['seat_bands']:>10d} {V._f(b['survive_agreement']):>8s} "
@@ -95,7 +121,6 @@ def main(argv: list[str] | None = None) -> int:
     from bloonsim.players.pro import load_records
     from bloonsim.trace import withdrawals as W
 
-    recs = load_records(ds)
     rows = []
     for g in results:
         if g.get("crash") or not g.get("end"):
@@ -110,8 +135,9 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             sim_dr = int(g["end"]["round"])
             mid = str(g["match_id"])
-            rec = recs.get(mid) or {}
-            wd = W.load(ds, mid)
+            rds = str(paths.records_dataset(ds, mid))
+            rec = load_records(rds).get(mid) or {}
+            wd = W.load(rds, mid)
             nwd = sum(1 for w in (wd or {}).get("withdrawals") or () if int(w["slot"]) == s)
             rows.append({"match_id": mid, "slot": s, "sim_died": sim_dr, "rec_round": int(ref),
                          "rec_died": bool(rc.get("died")), "delta": sim_dr - int(ref),
@@ -128,7 +154,9 @@ def main(argv: list[str] | None = None) -> int:
     print("\n".join(lines), flush=True)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"withdrawals": a.withdrawals, "send_lag": lag, "records": mids, "base": m["base"],
+    out.write_text(json.dumps({"withdrawals": a.withdrawals, "send_lag": lag, "send_rtt": rtt, "dataset": ds,
+                               "records_dataset": rf,
+                               "records": mids, "base": m["base"],
                                "crashes": m["crashes"], "earliest": early, "deaths": rows,
                                "detail": [V._detail_row(g) for g in results]}, indent=1, default=str),
                    encoding="utf-8")

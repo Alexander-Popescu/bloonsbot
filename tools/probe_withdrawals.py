@@ -123,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     gd = P.game_data(rec)
     plain = W.plain_jumps(rec, gd, actions, last) if W.REVERSAL_SAMPLES else None
     hook = Hook(rec, detect=True, plain=plain)
-    P.replay_record(rec, actions, gd, (), until=min(last, a.hi + 1), withdrawals=False, inject=hook, send_lag=0)
+    P.replay_record(rec, actions, gd, (), until=min(last, a.hi + 1), withdrawals=False, inject=hook, send_lag=0, send_rtt=None)
     for ln in lines:
         print(ln)
     ms, rr = holder.get("ms"), holder.get("rr")

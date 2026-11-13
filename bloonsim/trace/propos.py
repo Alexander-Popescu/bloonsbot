@@ -231,7 +231,7 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
                   config: "MatchConfig | None" = None, until: int | None = None,
                   probes: Iterable[int] = (), resync: bool | None = None,
                   on_state: Any = None, withdrawals: Any = True, dataset: Any = None,
-                  inject: Any = None, send_lag: int | None = None) -> Recon:
+                  inject: Any = None, send_lag: int | None = None, send_rtt: Any = "paths") -> Recon:
     """Play ``actions`` (both players' stored inputs, placement-ordinal references) forward from tick 0 and clone the
     state at every engine tick of ``want`` (before that tick's inputs); stop after the last wanted or probe tick (or
     ``until``). ``samples`` holds the simulator's ledger at the record's ``series`` ticks, ``lives`` both players'
@@ -259,7 +259,11 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
 
     [send-lag] Every recorded ``SendBloons`` of ``actions`` is submitted ``send_lag`` ticks after its recorded tick (in
     the game the bloons reach the other field some ticks after the sender's click); None (default):
-    ``league.paths.PRO_SEND_LAG_TICKS``; 0 off. The other inputs keep their ticks."""
+    ``league.paths.PRO_SEND_LAG_TICKS``; 0 off. The other inputs keep their ticks.
+    [recv-tick] ``send_rtt``: an input of ``actions`` carrying ``tick_recv`` (replay records v7: a send or a cross-field
+    power on the receiver's clock) is submitted at ``tick_recv + send_rtt`` instead (``trace.inputs.due_tick``);
+    ``"paths"`` (default): ``league.paths.PRO_SEND_RTT_TICKS``; None: ignore ``tick_recv`` (``send_lag`` for every
+    send)."""
     from bloonsim.match import actions as A
     from bloonsim.match.snapshot import clone_state
     from bloonsim.trace import diff as D
@@ -270,10 +274,17 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
         from bloonsim.league.paths import PRO_SEND_LAG_TICKS
 
         send_lag = int(PRO_SEND_LAG_TICKS)
-    if int(send_lag):
-        lag = int(send_lag)
-        actions = [dataclasses.replace(ta, tick=int(ta.tick) + lag) if isinstance(ta.action, A.SendBloons) else ta
-                   for ta in actions]
+    if isinstance(send_rtt, str):
+        from bloonsim.league.paths import PRO_SEND_RTT_TICKS
+
+        send_rtt = PRO_SEND_RTT_TICKS
+    if int(send_lag) or send_rtt is not None:
+        lag, rtt = int(send_lag), None if send_rtt is None else int(send_rtt)
+        shifted = []
+        for ta in actions:
+            d = I.due_tick(ta, lag, rtt)
+            shifted.append(ta if d == int(ta.tick) else dataclasses.replace(ta, tick=d))
+        actions = shifted
     rs = is_resync(rec, resync) and (config is None or bool(config.spectator))
     cfg = config or record_config(rec, gd, resync=resync)
     off = int(rec.get("tick_offset") or 0)
