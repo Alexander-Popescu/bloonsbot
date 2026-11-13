@@ -74,6 +74,15 @@ and where it is measured).
 | 51 | open, for the league and the tuner: on the real round-10 state `def-leak` at `life_price` 20 and 150 lives still takes the $300 glue compound (60 lives saved, P(death) 0.162) over the Heli (91 saved, 0.159); at 40 lives the Heli. `life_price` is the first parameter for the tuner (M2). |
 | 52 | open, small, on `def-leak`: the power branch (R8) still takes the cheapest power under the switch; the `fix3` probe items are valid on main only (synthetic rows lack leak fields); `p_drop` was 0 in the real state, so the dropped-mass term has run with no effect. |
 
+### M1 (2026-11-12)
+
+| # | State |
+|---|---|
+| 43 | closed: lives clamped at 0 in the row (m1-scorecard, merged). |
+| 53 | scorecard and loss reader merged to main, seen on old rows and on 5 new-format rows (labels eco_leak 3, rushed 2; Heli pops counted after the fix: 696 and 789). Open: `verdict.scorecard_ok` with the real module has not run with a challenger; the trap-laying-child branch of the pops count never fired; old rows label "other" (not read), they are replaced when the baselines are replayed; thresholds `ECO_AHEAD_MULT` 2.0 and `TARGETING_CASH` $750 were matched by hand to 16 games; the search core's rows have no forecasts, so `drained` and `forecast_wrong` are never evaluated for it; the scorecard's play line waits for takeover. |
+| 54 | seat takeover built (`m1-takeover`, not merged): 94 positions from 20 records, start states equal the record; first 5 positions, table core: none as good as the pro. In its second round: fixed set from rounds 1-15 only, manual-aim loadouts excluded, 120 s cap per position, the full build, `position_stage` with games (never run). |
+| 37 | fixing, second builder: inferred withdrawals halve the cash error (mean 260 to 113 per sample) and double the bank sales replayed right (7 to 14 of 60), but about 21 sales undershoot by more than 2,000 (a jump matched to a bank its owner had not emptied). Decided by the validity base run with the sidecar off and on. |
+
 ## Blocking the economy challenger (M3, list A)
 
 | # | issue | found | state |
