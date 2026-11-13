@@ -641,6 +641,14 @@ class RuleCoreV2:
     #: B4 (b) (D2: R0 re-bought the farm R2 had sold): False: an opening place step (and its upgrade steps) of a tower
     #: type that R2's emergency or "lethal" sold this match is done. True: R0 buys it again (as before)
     opening_rebuys_sold: bool = False
+    #: B2 (round-1 reading §7, D1: the round-1 farm, valued "eco_value 978 at end", was sold 30-70 ticks into round 2
+    #: in 8 of 8 games read): when a farm move's own ANSWER row (the board after the purchase) fails the floor at +1
+    #: or +2 and no cash answer passes there with the cash the purchase leaves (only sale-funded rows would), R4 and
+    #: R0's farm step value it only to that horizon: the bananas it adds until then (rate added x the rounds to the
+    #: horizon x the collect rate) less what the forced sale loses (price x (1 - the sell modifier)); R4 takes it only
+    #: above 0, R0 lets the other rules act instead. Real quantities only. False: ``eco_value`` at ``eco_horizon``
+    #: (as before)
+    farm_value_to_forced_sale: bool = True
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -1158,8 +1166,20 @@ class RuleCoreV2:
                                      "spend_cap": round(cap, 2), "delay_max_ticks": int(self.opening_delay_max_ticks)}
                     flags.append("r0_wait_others_act")
                 else:
-                    return self._make(kind=kind, how="r0", key=label, actions=((0, act),), cost=cost, sells=(),
-                                      reason=f"R0: opening step {label} ${cost:,.0f}", **fin)
+                    fs = None
+                    if kind == "economy" and self.farm_value_to_forced_sale:
+                        # B2: the farm step is valued by the farm placement's own row (the board after the purchase)
+                        mv = next((x for x in ctx.economy_moves if getattr(x, "move", "") == "farm.place"), None)
+                        fs = None if mv is None else self._forced_sale_value(mv, answers, cash, state, ctx.gd, now,
+                                                                              rnd)
+                    if fs is not None and fs[0] <= 0.0:
+                        p1["r0_forced_sale"] = {"step": label, "value": round(fs[0], 2), "horizon": fs[1]}
+                        flags.append("r0_farm_forced_sale")  # the other rules act on the cash instead
+                    else:
+                        return self._make(kind=kind, how="r0", key=label, actions=((0, act),), cost=cost, sells=(),
+                                          reason=f"R0: opening step {label} ${cost:,.0f}"
+                                                 + ("" if fs is None else f" (value to its forced sale at {fs[1]}: "
+                                                                          f"${fs[0]:,.0f})"), **fin)
 
         # ---- R6 / R7: attacks ----
         p3: dict[str, Any] = {"kill_frac": self.kill_frac, "template_rounds": list(_pro_rush_rounds())}
@@ -1252,6 +1272,11 @@ class RuleCoreV2:
                 except Exception as e:  # noqa: BLE001 - a move the ECO row cannot price (noted)
                     ctx.notes.append(f"eco_value {m.key}: {type(e).__name__}: {e}")
                     continue
+                fs = self._forced_sale_value(m, answers, cash, state, ctx.gd, now, rnd)
+                if fs is not None:  # B2: the forecast forces its sale: valued to that horizon
+                    p2.setdefault("forced_sale", {})[m.key] = {"value": round(fs[0], 2), "horizon": fs[1],
+                                                               "eco_value": round(v, 2)}
+                    v = float(fs[0])
                 if v <= 0.0:
                     continue
                 own = by_key.get(m.key)
@@ -1269,9 +1294,11 @@ class RuleCoreV2:
             if scored:
                 _k, m, v, mode = min(scored, key=lambda x: x[0])
                 p2.update(chosen=m.key, eco_value=round(v, 2), spend_p1=mode)
+                fsd = (p2.get("forced_sale") or {}).get(m.key)
+                at = f"its forced sale at {fsd['horizon']}" if fsd else f"{self.eco_horizon}"
                 return self._make(kind="economy", how="r4", key=m.key, actions=_shift(m.actions), cost=float(m.cost),
                                   sells=(), reason=f"R4: farms first: {m.key} eco_value {v:,.0f} at "
-                                                   f"{self.eco_horizon} ({m.note}; survival: {mode})", **fin)
+                                                   f"{at} ({m.note}; survival: {mode})", **fin)
 
         # ---- R5: the eco send ----
         on_field = mem.rush_until is not None and now < int(mem.rush_until)
@@ -1301,6 +1328,51 @@ class RuleCoreV2:
         near = [r for r in rows if _num(r.get("priced_cost"), _num(r.get("cost"), 0.0)) <= lim]
         return min(near, key=lambda r: (answer_category(r), _num(r.get("priced_cost"), _num(r.get("cost"), 0.0)),
                                         repr(r["key"])))
+
+    def _forced_sale_value(self, m: Any, answers: Sequence[Mapping[str, Any]], cash: float, state: Any, gd: Any,
+                           now: int, rnd: int) -> tuple[float, str] | None:
+        """B2: (the farm move's value to its forced sale, the horizon) when the forecast forces the sale, else None
+        (``eco_value`` stands): the move's own ANSWER row fails ``p_floor`` at "+1" (else "+2") and no defensive row
+        without sells that the cash left after the move pays (``cash - net_cash``) passes at that horizon. The value
+        is ``(rate after - rate before) x R x COLLECT_RATE - price x (1 - sell modifier)``, ``R`` = the share of this
+        round still to play (+1) plus one round (+2); a bank's interest is not counted (its deposits are in the
+        rate). None also without the row's reading or the farm levels."""
+        if not self.farm_value_to_forced_sale or state is None or gd is None:
+            return None
+        if getattr(m, "after", None) is None:
+            return None
+        own = next((r for r in answers if r["key"] == m.key), None)
+        if own is None:
+            return None
+        bh = own.get("p_death_by_horizon") or {}
+        floor = float(self.p_floor)
+        h = next((x for x in ("+1", "+2") if x in bh and _num(bh.get(x), 0.0) > floor), None)
+        if h is None:
+            return None
+        left = float(cash) - float(m.net_cash)
+        for r in answers:
+            if r["key"] in ("hold", m.key) or r.get("answer_kind") == "economy" or r.get("refused") or r.get("sells"):
+                continue
+            if _num(r.get("cost"), math.inf) > left + 1e-6:
+                continue
+            rb = r.get("p_death_by_horizon") or {}
+            if h in rb and _num(rb.get(h), 1.0) <= floor:
+                return None  # a cash answer still passes there: the sale is not forced
+        try:
+            from bloonsim.constants import DT
+            from bloonsim.economy import ledger as L
+            from bloonsim.economy.moves import COLLECT_RATE, _level_parts
+
+            r1, _ic1 = _level_parts(gd, *m.after)
+            r0, _ic0 = _level_parts(gd, *m.before) if m.before is not None else (0.0, 0.0)
+            start = float(getattr(state.round, "round_started_at", 0.0) or 0.0) / float(DT)
+            length = float(L.round_ticks(gd, max(1, int(rnd))))
+            share = max(0.0, min(1.0, 1.0 - (float(now) - start) / max(1.0, length)))
+        except Exception:  # noqa: BLE001 - no farm data: eco_value stands
+            return None
+        rounds = share + (1.0 if h == "+2" else 0.0)
+        loss = float(m.cost) * (1.0 - _sell_mod(gd))
+        return (r1 - r0) * rounds * float(COLLECT_RATE) - loss, h
 
     def _opening_spend_cap(self, cost: float, cash: float, ours: Any) -> float | None:
         """B4 (a): the most the other rules may spend while R0 waits for ``cost`` with ``cash``: the spend after which
