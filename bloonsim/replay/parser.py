@@ -212,21 +212,42 @@ def _ready_times(msgs: list[DecodedMessage]) -> dict[int, float]:
     return ready_time
 
 
+class GameClocks:
+    """[clocks] Each client's game clock read from its own GT net ticks: ``series[c]`` = [(relay time, GT game_time)]
+    (only finite game times). :meth:`game_time` maps a relay time onto client c's clock with the latest GT at or before
+    it (the first GT for earlier times): ``time - (gt.time - gt.game_time)``. :func:`_assign_times` stamps every
+    message on its SENDER's clock with it; the extractor also reads a cross-field message's relay time on the
+    RECEIVER's clock (``replay.record`` [recv-tick]): the two clocks differ by up to ~18 ticks at one relay time."""
+
+    def __init__(self, msgs: Iterable[DecodedMessage]) -> None:
+        self.series: dict[int, list[tuple[float, float]]] = {0: [], 1: []}
+        for m in msgs:
+            if m.kind == "net_tick" and m.net_tick is not None and m.client in self.series \
+                    and F.float_ok(m.net_tick.game_time):
+                self.series[m.client].append((m.time, m.net_tick.game_time))
+        self.keys = {c: [t for t, _ in v] for c, v in self.series.items()}
+
+    def game_time(self, client: int, time: float) -> float | None:
+        """``time`` (relay seconds) on client ``client``'s game clock; None when that client has no GT."""
+        series = self.series.get(client)
+        if not series:
+            return None
+        i = bisect.bisect_right(self.keys[client], time) - 1
+        t0, g0 = series[max(i, 0)]
+        return time - (t0 - g0)
+
+    def tick(self, client: int, time: float) -> int | None:
+        """:meth:`game_time` as a sim tick (:func:`time_to_tick`); None without a GT of ``client``."""
+        g = self.game_time(client, time)
+        return None if g is None else time_to_tick(g)
+
+
 def _assign_times(msgs: list[DecodedMessage], start: float, tick_base: str) -> None:
-    gts: dict[int, list[tuple[float, float]]] = {0: [], 1: []}
-    for m in msgs:
-        if m.kind == "net_tick" and m.net_tick is not None and m.client in gts and F.float_ok(m.net_tick.game_time):
-            gts[m.client].append((m.time, m.net_tick.game_time))
-    keys = {c: [t for t, _ in v] for c, v in gts.items()}
+    clocks = GameClocks(msgs)
     for m in msgs:
         m.t_rel = m.time - start
-        series = gts.get(m.client) or []
-        if tick_base == "net_tick" and series:
-            i = bisect.bisect_right(keys[m.client], m.time) - 1
-            t0, g0 = series[max(i, 0)]
-            m.game_time = m.time - (t0 - g0)
-        else:
-            m.game_time = m.t_rel
+        g = clocks.game_time(m.client, m.time) if tick_base == "net_tick" else None
+        m.game_time = m.t_rel if g is None else g
         m.tick = time_to_tick(m.game_time)
 
 

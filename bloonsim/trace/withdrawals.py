@@ -123,7 +123,7 @@ def plain_jumps(rec: dict[str, Any], gd: "GameData", actions: Sequence["TimedAct
     from bloonsim.trace import propos as P
 
     plain = _Hook(rec, detect=False)
-    P.replay_record(rec, actions, gd, (), until=until, withdrawals=False, inject=plain, send_lag=0)
+    P.replay_record(rec, actions, gd, (), until=until, withdrawals=False, inject=plain, send_lag=0, send_rtt=None)
     return plain
 
 
@@ -338,7 +338,7 @@ def infer_record(rec: dict[str, Any], gd: "GameData", actions: Sequence["TimedAc
     hook = _Hook(rec, detect=True, plain=plain)
     # sends at their recorded ticks (no ``PRO_SEND_LAG_TICKS``): the sender pays at the click, and the drift is read
     # against the recorded cash
-    P.replay_record(rec, actions, gd, (), until=last, withdrawals=False, inject=hook, send_lag=0)
+    P.replay_record(rec, actions, gd, (), until=last, withdrawals=False, inject=hook, send_lag=0, send_rtt=None)
     found = sorted(hook.track[0].found + hook.track[1].found, key=lambda w: (w["tick"], w["slot"]))
     quality: dict[str, Any] = {}
     for s in (0, 1):

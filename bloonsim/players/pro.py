@@ -81,6 +81,10 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   default 0; the league passes ``league.paths.PRO_SEND_LAG_TICKS``): in the game the bloons reach the other field
   some ticks after the sender's click. The other inputs keep their recorded ticks; the cash, lock and queue rules and
   the defer cap count from the shifted tick (the sender also pays at the shifted tick).
+  [recv-tick] with ``send_rtt`` not None (the league passes ``league.paths.PRO_SEND_RTT_TICKS``), an input that
+  carries ``tick_recv`` (replay records v7: a send or a cross-field power, its relay time on the receiver's clock) is
+  due at ``tick_recv + send_rtt`` instead (``trace.inputs.due_tick``); inputs without it keep the rule above. The
+  sender also pays at that tick.
 
 Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
 inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
@@ -90,7 +94,8 @@ accepted later), ``dropped`` / ``dropped_by``, ``refused`` / ``refused_by`` (fin
 still waiting when the match ended), ``phase_locked`` / ``phase_fallback`` ((i): later re-path bursts fired on their
 plane's phase / at the window end or the recorded tick), ``withdrawals_inferred`` / ``withdrawals_done`` /
 ``withdrawals_short`` / ``withdrawals_not_bank`` ((j), (f); only when the slot has inferred withdrawals),
-``send_lag`` / ``sends_lagged`` ((k); only when ``send_lag`` is on).
+``send_lag`` / ``send_rtt`` / ``sends_lagged`` ((k); only when ``send_lag`` or ``send_rtt`` is on; ``sends_lagged``
+counts the inputs played off their recorded tick).
 """
 
 from __future__ import annotations
@@ -246,7 +251,7 @@ class ProReplayPlayer:
                  max_defer_ticks: int = MAX_DEFER_TICKS, queue_retry_ticks: int = QUEUE_RETRY_TICKS,
                  collect: bool = True, player_name: str | None = None, rank: int | None = None,
                  side: str | None = None, ace_phase: bool = True, withdrawals: bool = True,
-                 send_lag: int = 0) -> None:
+                 send_lag: int = 0, send_rtt: int | None = None) -> None:
         if actions is None and (dataset is None or match_id is None):
             raise ValueError("ProReplayPlayer needs the inputs, or a dataset and a match id")
         self._source = None if actions is None else list(actions)
@@ -261,6 +266,8 @@ class ProReplayPlayer:
         self.withdrawals = bool(withdrawals)
         #: (k) [send-lag] recorded SendBloons inputs are played this many ticks after their recorded tick
         self.send_lag = max(0, int(send_lag))
+        #: (k) [recv-tick] inputs with ``tick_recv`` are played at ``tick_recv`` + this; None: ignore ``tick_recv``
+        self.send_rtt = None if send_rtt is None else int(send_rtt)
         #: (j) [withdrawals] the inferred withdrawals of the slot: (timed input, inferred amount)
         self._wd: list[tuple["TimedAction", float]] | None = None
         self.player_name = player_name
@@ -279,7 +286,8 @@ class ProReplayPlayer:
                    queue_retry_ticks=int(p.get("queue_retry_ticks", QUEUE_RETRY_TICKS)),
                    collect=bool(p.get("collect", True)), player_name=p.get("name"), rank=p.get("rank"),
                    side=p.get("side"), ace_phase=bool(int(p.get("ace_phase", 1))),
-                   withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)))
+                   withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)),
+                   send_rtt=None if p.get("send_rtt") is None else int(p["send_rtt"]))
 
     # ------------------------------------------------------------------------------------------------ setup
     def _init_state(self) -> None:
@@ -349,10 +357,12 @@ class ProReplayPlayer:
         src = [a for a in self._load() if int(a.player) == self.slot]
         amount = {id(ta): x for ta, x in self._wd or ()}
         src += [ta for ta, _x in self._wd or ()]
-        lag = self.send_lag
+        from bloonsim.trace.inputs import due_tick
 
-        def due(ta: "TimedAction") -> int:  # (k) a recorded send plays ``send_lag`` ticks after its recorded tick
-            return int(ta.tick) + (lag if lag and isinstance(ta.action, A.SendBloons) else 0)
+        lag, rtt = self.send_lag, self.send_rtt
+
+        def due(ta: "TimedAction") -> int:  # (k) a recorded send / cross-field power: lag or receiver's clock + rtt
+            return due_tick(ta, lag, rtt)
 
         for ta in sorted(src, key=due):
             a = ta.action
@@ -771,8 +781,8 @@ class ProReplayPlayer:
         wd = ({"withdrawals_inferred": self.n_wd, "withdrawals_done": self.n_wd_done,
                "withdrawals_short": self.n_wd_short, "withdrawals_not_bank": len(self._wd_not_bank)}
               if self.n_wd else {})
-        if self.send_lag:
-            wd = {**wd, "send_lag": self.send_lag, "sends_lagged": self.n_lagged}
+        if self.send_lag or self.send_rtt is not None:
+            wd = {**wd, "send_lag": self.send_lag, "send_rtt": self.send_rtt, "sends_lagged": self.n_lagged}
         return {"actions": self._n_actions, "submitted": self.n_submitted, "accepted": self.n_accepted,
                 "deferred": self.n_deferred, "deferred_done": self.n_deferred_done,
                 "dropped": sum(self.dropped_by.values()), "dropped_by": dict(sorted(self.dropped_by.items())),

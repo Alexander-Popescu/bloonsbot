@@ -323,10 +323,12 @@ def _v6_one(path: str) -> tuple[str, dict | None, dict | None, str]:
     return p.name, rec, inputs_json, ""
 
 
-def cmd_v6(out: Path, replays: list[Path], workers: int, limit: int | None) -> int:
-    """[v6] Re-extract the replay files with the current replay extractor (v6: seeds, bananas) into ``out``
-    (``matches.jsonl``, ``inputs/``, ``manifest.json``; written once at the end, not per record as ``store`` does).
-    No trace ingest and no tables: the positions builder overlays these records on the main dataset."""
+def cmd_v6(out: Path, replays: list[Path], workers: int, limit: int | None, sidecars_from: Path | None = None) -> int:
+    """[v6] Re-extract the replay files with the current replay extractor (v6: seeds, bananas; v7: ``tick_recv``) into
+    ``out`` (``matches.jsonl``, ``inputs/``, ``manifest.json``; written once at the end, not per record as ``store``
+    does). No trace ingest and no tables: the positions builder overlays these records on the main dataset.
+    ``sidecars_from`` (``--sidecars-from DIR``): also copy that dataset's ``withdrawals/<id>.json`` of the extracted
+    records, so ``out`` can be played as a pool dataset."""
     import multiprocessing as mp
 
     paths = sorted(p.resolve() for p in replays)[:limit] if limit else sorted(p.resolve() for p in replays)
@@ -363,6 +365,17 @@ def cmd_v6(out: Path, replays: list[Path], workers: int, limit: int | None) -> i
                                                     "schema_version": DS.SCHEMA_VERSION,
                                                     "replay_extractor_version": RR.REPLAY_EXTRACTOR_VERSION,
                                                     "matches": man}, indent=1, sort_keys=True))
+    if sidecars_from is not None:  # the bank-withdrawal sidecars of another dataset (trace.withdrawals), copied as is
+        from bloonsim.trace import withdrawals as W
+
+        src = Path(sidecars_from) / W.DIR
+        n_sc = 0
+        for f in sorted(src.glob("*.json")) if src.is_dir() else ():
+            if f.stem in recs:
+                (out / W.DIR).mkdir(parents=True, exist_ok=True)
+                DS._write_atomic(out / W.DIR / f.name, f.read_text(encoding="utf-8"))
+                n_sc += 1
+        print(f"copied {n_sc} withdrawal sidecars from {src}")
     wall = time.time() - t0
     print(f"v6: {len(recs)} replay records -> {out} ({len(failed)} failed) in {wall:.1f} s "
           f"({wall / max(1, len(paths)):.2f} s per file, {workers} workers)")
@@ -398,12 +411,15 @@ def main(argv: list[str] | None = None) -> int:
                          "<dataset>/positions_v6/dataset (or --out); no traces, no tables")
     ap.add_argument("--workers", type=int, default=1, help="--v6: extraction processes")
     ap.add_argument("--limit", type=int, default=None, help="--v6: only the first N replay files (timing)")
+    ap.add_argument("--sidecars-from", type=Path, default=None,
+                    help="--v6: copy this dataset's withdrawals/<id>.json sidecars of the extracted records into --out")
     a = ap.parse_args(argv)
     a.pro_rooms = a.pro_rooms if str(a.pro_rooms or "").strip() else None  # "" = no room filter
     traces = (a.traces or DS.default_traces_root()).resolve()
     if a.v6:
         out = (a.out or (traces.parent / "datasets" / "real_matches").joinpath(*V6_SUBDIR)).resolve()
-        return cmd_v6(out, RR.replay_files(a.replays or traces / "replays"), max(1, a.workers), a.limit)
+        return cmd_v6(out, RR.replay_files(a.replays or traces / "replays"), max(1, a.workers), a.limit,
+                      a.sidecars_from)
     ds = (a.out or (traces.parent / "datasets" / "real_matches")).resolve()
     if a.check:
         return cmd_check(ds, traces, a.rank_max, a.pro_rooms)

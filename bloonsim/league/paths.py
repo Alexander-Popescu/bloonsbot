@@ -44,6 +44,14 @@ PRO_WITHDRAWALS = True
 #: sends are not touched). 0 = off. 10: the best summed survive agreement of rounds 6-20 in the validity base run over
 #: 0, 6, 8, 9, 10, 12 (``tools/validity_base.py --send-lag N``, 116 records, 2026-11-13; 9 was within one seat).
 PRO_SEND_LAG_TICKS = 10
+#: [recv-tick] a replayed pro seat's recorded input that carries ``tick_recv`` (replay records v7: a ``SendBloons`` or a
+#: cross-field power, its relay time read on the RECEIVER's game clock) is submitted at ``tick_recv`` + this many
+#: ticks (the transit left after the receiver's clock); an input without ``tick_recv`` keeps
+#: :data:`PRO_SEND_LAG_TICKS`. None = ignore ``tick_recv`` (the constant lag for every send). Fitted with
+#: ``tools/probe_lag.py run --send-rtt 0`` / ``resid`` (record leak tick - sim leak tick of untouched sent bloons): 7 =
+#: the rounded median over the 116 pool records (2026-11-13, rounds 1-10, n 49 pairs, mean 6.1, sd 10.7, slope on
+#: cross - stamp -0.15; v7 records in ``wt/lives-dx/tmp_check/ds7``).
+PRO_SEND_RTT_TICKS: int | None = 7
 #: records where either seat's loadout (the lottery tower included) holds one of these towers are left out of the pool
 #: (``pool.build_pool``) and of the validity run (``validity.pool_records``); the takeover positions of such a seat are
 #: unusable (``takeover.unusable_reason``). Their recorded pointer aims replayed open loop pop far less than the real
