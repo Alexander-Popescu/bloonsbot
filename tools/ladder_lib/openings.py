@@ -106,6 +106,22 @@ def openings_md(rows: Sequence[Mapping[str, Any]], k: int, title: str) -> str:
         firsts = [r[who][0][0] for r in rows if r[who]]
         if firsts:
             lines.append(f"- {who}: first purchase tick median {statistics.median(firsts):.0f} (n {len(firsts)})")
+        placed: dict[str, int] = {}
+        for r in rows:
+            for typ in sorted({b[2] for b in r[who] if b[1] == "place"}):
+                placed[typ] = placed.get(typ, 0) + 1
+        lines.append(f"- {who}: seats placing each type among the first three purchases: "
+                     + ", ".join(f"{t} {n}" for t, n in sorted(placed.items(), key=lambda x: -x[1])))
+    owned: dict[str, int] = {}
+    unused: dict[str, int] = {}
+    for r in rows:
+        bought = {b[2] for b in r["bot"]}
+        for t in r.get("bot_towers") or ():
+            owned[t] = owned.get(t, 0) + 1
+            if t not in bought:
+                unused[t] = unused.get(t, 0) + 1
+    lines.append("- bot loadout towers held / not bought in the first three: "
+                 + ", ".join(f"{t} {owned[t]} / {unused.get(t, 0)}" for t in sorted(owned, key=lambda x: -owned[x])))
     lines += ["", "| fixture | map | pro seat | won | pro class | pro first three | bot class | bot first three |",
               "|---|---|---|---|---|---|---|---|"]
     for r in rows:
