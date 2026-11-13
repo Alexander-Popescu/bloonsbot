@@ -585,6 +585,15 @@ class RuleCoreV2:
     #: table, neither chosen nor counted as a saving; it waits for its own reading on the hold's root). False: every
     #: row is compared (as before)
     same_root_rows_only: bool = True
+    #: B5: in a fork where we die the expected leak reads the leak uncapped by our lives (``lives_uncapped``: a later
+    #: death reads less, ``DefenceLab._uncapped``), so a row that delays the death saves lives against the hold.
+    #: False: a dead fork reads the lives we had (as before)
+    uncapped_leak: bool = True
+    #: B5: in "lethal" a row that lowers neither P(death) nor the capped leak (it only delays the death) is a candidate
+    #: only when its net value (life price x uncapped lives saved - priced cost) is at least this many dollars; the
+    #: replay DUDOLCK/0@12374 spent $1,900 / $1,250 / $1,400 / $2,000 on rows saving 1-5 uncapped lives without it.
+    #: ``-inf``: any such row (B5 as first built)
+    delay_net_min: float = 0.0
     #: the match's random draws (the opening spikes' tick and route fraction)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -792,7 +801,8 @@ class RuleCoreV2:
         def leak(r: Mapping[str, Any]) -> float:
             k = str(r["key"])
             if k not in _leaks:
-                _leaks[k] = expected_leak(r, lives=lives_now, horizons=leak_hs)
+                _leaks[k] = expected_leak(r, lives=lives_now, horizons=leak_hs,
+                                          uncapped=bool(self.uncapped_leak))
             return _leaks[k]
 
         hold_leak = leak(hold) if lp else 0.0
@@ -800,6 +810,18 @@ class RuleCoreV2:
 
         def saved(r: Mapping[str, Any]) -> float:
             return hold_leak - leak(r)
+
+        _capped: dict[str, float] = {}
+
+        def capped_saved(r: Mapping[str, Any]) -> float:
+            """The lives saved with a dead fork read at the lives we had (B5 off: ``saved`` itself)."""
+            if not self.uncapped_leak:
+                return saved(r)
+            for x in (hold, r):
+                kx = str(x["key"])
+                if kx not in _capped:
+                    _capped[kx] = expected_leak(x, lives=lives_now, horizons=leak_hs)
+            return _capped[str(hold["key"])] - _capped[str(r["key"])]
 
         def pcost(r: Mapping[str, Any]) -> float:
             return _num(r.get("priced_cost"), _num(r.get("cost"), 0.0))
@@ -958,7 +980,11 @@ class RuleCoreV2:
                 # nothing passes the floor: the lowest P(death) among the affordable rows that lower P(death) or the
                 # expected leak; rows within lethal_p_band of it are tied and the tie goes to the largest net value;
                 # never the hold while such a row exists
-                cand = [r for r in pool if r is not hold and (pd(r) < hold_pd or saved(r) > 0.0)]
+                # B5: a row whose only gain is a later death (its saving is on the uncapped leak alone) is a candidate
+                # only when that saving pays for it (net >= delay_net_min)
+                cand = [r for r in pool if r is not hold and (
+                    pd(r) < hold_pd or capped_saved(r) > 0.0
+                    or (saved(r) > 0.0 and net(r) >= float(self.delay_net_min) - 1e-9))]
                 row = hold
                 if cand:
                     pmin = min(pd(r) for r in cand)
@@ -1403,17 +1429,24 @@ def _lives_of(obs: Any, state: Any, me: int) -> int | None:
         return None
 
 
-def expected_leak(row: Mapping[str, Any], *, lives: int = 150, horizons: Sequence[str] | None = None) -> float:
+def expected_leak(row: Mapping[str, Any], *, lives: int = 150, horizons: Sequence[str] | None = None,
+                  uncapped: bool = False) -> float:
     """F2 (loss reading 2026-11-12): an ANSWER row's expected lives lost, raw fork leaks (not calibrated): per
     horizon ``natural fork leak x p_none + sum over its THREAT readings of p x raw lives lost + p_drop x the row's
     largest read leak at that horizon (its readings and the natural fork)``, the worst horizon (of ``horizons`` when
     given and present: "now" while our lives fall, as P1). A failed fork (no reading) counts ``lives``. The masses
     come from the row (``per_threat[k].p`` / ``.horizon``, ``p_none_by_horizon``, ``p_drop_by_horizon``; the
-    DefenceLab stamps them); a row without them: every reading at one horizon, ``p_none = 1 - sum p``, no drop."""
+    DefenceLab stamps them); a row without them: every reading at one horizon, ``p_none = 1 - sum p``, no drop.
+    ``uncapped`` (B5, ``RuleCoreV2.uncapped_leak``): a reading in which we die counts its ``lives_uncapped`` (the
+    natural fork its ``natural_lives_lost.uncapped``) instead of the lives we had, so a row that delays the death
+    reads a smaller leak (``DefenceLab._uncapped``)."""
     from bloonsim.lab.store import thaw
 
     per = thaw(row.get("per_threat")) or {}
-    nat = (thaw(row.get("natural_lives_lost")) or {}).get("fork")
+    nll = thaw(row.get("natural_lives_lost")) or {}
+    nat = nll.get("fork")
+    if uncapped and nll.get("uncapped") is not None:
+        nat = nll.get("uncapped")
     nat_l = float(lives) if nat is None else float(nat)
     pn = thaw(row.get("p_none_by_horizon")) or {}
     pdrop = thaw(row.get("p_drop_by_horizon")) or {}
@@ -1423,6 +1456,8 @@ def expected_leak(row: Mapping[str, Any], *, lives: int = 150, horizons: Sequenc
             continue
         h = str(v.get("horizon") or "?")
         raw = v.get("lives_lost")
+        if uncapped and v.get("lives_uncapped") is not None:
+            raw = v.get("lives_uncapped")
         by_h.setdefault(h, []).append((_num(v.get("p"), 0.0), float(lives) if raw is None else float(raw)))
     hs = set(pn) | set(by_h)
     if not hs:

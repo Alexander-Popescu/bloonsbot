@@ -809,6 +809,26 @@ class DefenceLab:
             return None
         return max(0, int(g.lives0) - int(rec.ours.lives))
 
+    def _uncapped(self, g: _Gen, rec: Any, end_tick: int) -> float | None:
+        """B5 (loss reading 2026-11-13 §7.5): the leak of a fork in which we die, uncapped by our lives. The fork
+        stops at the death and its record carries the tick of death (``ours.death_tick``; else its ``end_tick``), not
+        the leak past it, so a later death ranks better: ``lives + (end - death) / (end - root) x lives`` with ``end``
+        the fork's planned end (its horizon), in [lives, 2 x lives]. None: we survive the fork (or it failed)."""
+        if rec is None or getattr(rec, "verdict", "") == "error" or getattr(rec, "ours", None) is None:
+            return None
+        o = rec.ours
+        if not (bool(getattr(o, "dead", False)) or int(o.lives) <= 0):
+            return None
+        dt = getattr(o, "death_tick", None)
+        if dt is None:
+            dt = getattr(rec, "end_tick", None)
+        L = float(g.lives0)
+        span = max(1, int(end_tick) - int(g.tick))
+        if dt is None:
+            return 2.0 * L
+        frac = min(1.0, max(0.0, (int(end_tick) - int(dt)) / float(span)))
+        return L + frac * L
+
     def _on_result(self, g: _Gen, key: str, bx: _Build, recs: Any) -> dict[str, Any] | None:
         recs = list(recs) if isinstance(recs, (list, tuple)) else [recs]
         with self._lock:
@@ -1012,7 +1032,8 @@ class DefenceLab:
             per = {k: dict(v) for k, v in (shared.get("per_threat") or {}).items()}
             nat = {"p_death": shared.get("p_death_natural", 1.0),
                    "lives": (shared.get("natural_lives_lost") or {}).get("fork"),
-                   "lives_p50": (shared.get("natural_lives_lost") or {}).get("p50")}
+                   "lives_p50": (shared.get("natural_lives_lost") or {}).get("p50"),
+                   "uncapped": (shared.get("natural_lives_lost") or {}).get("uncapped")}
         else:
             for tk, rec in zip(bx.tkeys, recs):
                 fam = by[tk].cand.cal_family
@@ -1023,6 +1044,9 @@ class DefenceLab:
                 per[tk] = {"p_death": p_death_of(calib, rnd, fam, f, need,
                                                  dead_fork_is_death=self.dead_fork_is_death), "lives_lost": f,
                            "lives_p50": li["p50"], "inherited": False}
+                unc = self._uncapped(g, rec, by[tk].end_tick)
+                if unc is not None:
+                    per[tk]["lives_uncapped"] = round(unc, 3)  # B5: read by the core's expected leak
                 if f is None:
                     notes.append(f"fork failed vs {tk}: {getattr(rec, 'error', '') or getattr(rec, 'note', '')}"[:160])
             hold = g.hold or {}
@@ -1038,7 +1062,7 @@ class DefenceLab:
                 li = lives_interval(calib, rnd, "natural", f)
                 nat = {"p_death": p_death_of(calib, rnd, "natural", f, need,
                                              dead_fork_is_death=self.dead_fork_is_death),
-                       "lives": f, "lives_p50": li["p50"]}
+                       "lives": f, "lives_p50": li["p50"], "uncapped": self._uncapped(g, rec, g.nat_end)}
         # each reading carries its THREAT row's mass and horizon (the core's expected leak, F2 of the 2026-11-12 loss
         # reading, weighs the raw fork leaks with them)
         for t in g.threats:
@@ -1047,6 +1071,8 @@ class DefenceLab:
                 per[t.key] = dict(v, p=float(t.cand.p), horizon=str(t.cand.horizon))
         nat_li = lives_interval(calib, rnd, "natural", nat["lives"]) if nat["lives"] is not None else \
             {"fork": None, "lo": None, "p50": None, "hi": None}
+        if nat.get("uncapped") is not None:
+            nat_li = dict(nat_li, uncapped=round(float(nat["uncapped"]), 3))  # B5
         p_nat = float(nat["p_death"])
         l_nat = _num(nat["lives_p50"], float(g.lives0))
         by_h: dict[str, float] = {}
