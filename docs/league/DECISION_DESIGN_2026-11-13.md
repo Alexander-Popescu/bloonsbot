@@ -636,3 +636,38 @@ branches `leak-gate`, `ans-all` (their fields are named from OPEN_ISSUES 79-81).
 4. Attacks from round 1 when the forks value them: allowed, given that kills are trusted by the simulator only
    in rounds 1-5 today?
 5. Should the pros' spots stay as extra spot candidates (SEARCH_V2 §5 has them first) or only as a check (§4.3)?
+
+## 10. M8: the chosen line is followed (coordinator's decision, 2026-11-13, after M1-M7 ran)
+
+What the build showed (OPEN_ISSUES 97, 103): every root re-read every option from nothing; rows could rarely be
+carried to the next root because the fork's continuation acted where the live bot did not; the fork and the live
+bot diverged (lives predicted against lives lost, both directions); free options (targeting, rushes) were
+re-chosen at consecutive roots. One cause: the bot values a line whose continuation is one policy and then plays
+another, deciding afresh a few ticks later.
+
+Rule. The decision is a **line** (the option's steps plus the continuation's actions in the fork that valued it,
+with their ticks and what each waits for: cash, a round start, a bloon class in range). The bot **follows the
+chosen line**: its next due step is enacted when its condition holds, with no new decision. The live position is
+compared with the line's fork at every tick (lives, cash within a tolerance, his sends on our field and in
+flight, our towers, the round).
+
+A new decision is made only on a **trigger**:
+1. his send, power or build that the line's scenarios did not contain (any growth of his send counter outside the
+   forked stream; a power on our field);
+2. the live position leaves the fork: a life lost that the fork did not lose, cash off by more than the tolerance,
+   a refused or late action of ours;
+3. the line ends (its horizon), or a step's condition cannot be met;
+4. a round start (new information: his board, the eco state);
+5. the background reader finds a line whose value beats the followed line's remaining value by the act margin.
+
+Between triggers the fork budget goes to the **background reader**: it keeps reading the alternatives from the
+current followed position in order of expected value (rows stay valid because the live bot is on the fork they
+were read against), so reading completes over quiet time, and item 5 lets a better line replace the plan.
+At a trigger the bot is never without recourse: the reaction policy acts at once on the real position (as now),
+and the new root reads with the deadline rule (`read_hold_pdeath`).
+
+Consequences: parity holds by construction on quiet boards (the live bot plays the fork's actions); the
+`read_hold_roots` cap, the carry key and the re-choice of free options fall away (kept dormant behind switches);
+stored lines from the search and the drills are followed the same way, as lines, beside the generated ones.
+Switch: `follow_line` (default on once it has run; off = M7 behaviour). Named parameters: the cash tolerance, the
+act margin of item 5, the tick tolerance of a step.
