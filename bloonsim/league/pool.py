@@ -142,6 +142,11 @@ def screen_records(ds: Path, min_fidelity: float = MIN_SEAT_FIDELITY) -> tuple[l
     pro, _ = PP.select_records(allrecs, "pro")
     dups = DT.duplicates(allrecs)
     index = PS.load_index(ds / PS.POSITIONS_V6)
+    # [modified-client] the records dataset's flag (extractor v12) counts too: the pool's own dataset may be older
+    rd = paths.records_dir()
+    flagged: set[str] = set()
+    if rd is not None and (Path(rd) / DS.MATCHES).is_file():
+        flagged = {str(r["match_id"]) for r in DS.load_matches(Path(rd)) if DT.modified_client(r)}
     skipped: Counter = Counter()
     out: list[dict[str, Any]] = []
     for rec in sorted(pro, key=lambda r: r["match_id"]):
@@ -153,6 +158,9 @@ def screen_records(ds: Path, min_fidelity: float = MIN_SEAT_FIDELITY) -> tuple[l
             continue
         if mid in dups:
             skipped["duplicate"] += 1
+            continue
+        if DT.modified_client(rec) or mid in flagged:
+            skipped["modified client (dataset_tables.modified_client)"] += 1
             continue
         if not DT.sends_attributed(rec):
             skipped["sends not attributed (Play With Fire)"] += 1

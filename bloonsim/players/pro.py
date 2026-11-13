@@ -397,6 +397,8 @@ class ProReplayPlayer:
         #: [sub-ids] recorded sub-tower id -> the own sub-tower it is bound to; the own sub-towers standing now
         self._sub_bind: dict[int, int] = {}
         self._subs_alive: frozenset[int] = frozenset()
+        #: [sub-ahead] every recorded sub-tower id of the seat's inputs (:meth:`_sub_raws`)
+        self._sub_raw_ids: list[int] | None = None
         self._towers: frozenset[str] = frozenset()
         self._powers: frozenset[str] = frozenset()
         self._collect_prev: dict[int, tuple[float, float]] = {}
@@ -885,17 +887,38 @@ class ProReplayPlayer:
         gives neither its parent nor its creation ordinal, only the id order (a counter: creation order), so the
         binding keeps that order: ``raw`` binds to a standing own sub-tower not bound yet, created after the one bound
         to the next lower recorded id and before the one bound to the next higher id; of those the newest (a pro
-        retargets a sentry right after it spawns). None while there is none (the input waits)."""
+        retargets a sentry right after it spawns). None while there is none (the input waits).
+
+        [sub-ahead] The record's later inputs name sub-towers too: a recorded id between ``raw`` and the next higher
+        bound one is a sentry created between them (standing now while it lives), so that many of the window's newest
+        candidates are left to those ids: DUDOABA seat 0 retargets 11089 (7476), 11085 (7543), then 11087 (7718);
+        11085 took the newest of 2304 / 2530 / 2800 / 3104 and 11087 found none between 3104 and 11089's 3349 (its
+        three presses dropped at the cap). A higher id with no bound id above it may not be created yet: no reserve."""
         if raw in self._sub_bind:
             return self._sub_bind[raw]
-        lo = max((s for r, s in self._sub_bind.items() if r < raw), default=-1)
-        hi = min((s for r, s in self._sub_bind.items() if r > raw), default=_NEVER)
+        lo_r = max((r for r in self._sub_bind if r < raw), default=None)
+        hi_r = min((r for r in self._sub_bind if r > raw), default=None)
+        lo = -1 if lo_r is None else self._sub_bind[lo_r]
+        hi = _NEVER if hi_r is None else self._sub_bind[hi_r]
         used = set(self._sub_bind.values())
-        cands = [s for s in self._subs_alive if lo < s < hi and s not in used]
+        cands = sorted(s for s in self._subs_alive if lo < s < hi and s not in used)
         if not cands:
             return None
-        self._sub_bind[raw] = max(cands)
+        n_hi = 0 if hi_r is None else sum(1 for r in self._sub_raws() if raw < r < hi_r and r not in self._sub_bind)
+        self._sub_bind[raw] = cands[max(0, len(cands) - 1 - n_hi)]
         return self._sub_bind[raw]
+
+    def _sub_raws(self) -> list[int]:
+        """[sub-ahead] every recorded sub-tower id of the seat's inputs, ascending (memoized)."""
+        if self._sub_raw_ids is None:
+            ids: set[int] = set()
+            for ta in self._source or ():
+                for f in ("tower_id", "target_tower_id"):
+                    r = _sub_of(getattr(ta.action, f, None))
+                    if r is not None:
+                        ids.add(int(r))
+            self._sub_raw_ids = sorted(ids)
+        return self._sub_raw_ids
 
     def _cost(self, obs: "Observation", a: Any) -> tuple[float, str | None]:
         """(estimated price, None) or (0, a wait reason)."""

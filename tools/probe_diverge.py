@@ -99,6 +99,8 @@ def groups() -> list[dict[str, Any]]:
             continue
         if not DTB.sends_attributed(rec):
             continue
+        if DTB.modified_client(rec):  # [modified-client] not a game the simulator must replay (DUEKSOE)
+            continue
         e = ent.get(mid)
         res = rec.get("result") or {}
         towers = [P.record_towers(rec, s) for s in (0, 1)]
@@ -298,9 +300,14 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
 
         samples: list[list[list[Any]]] = [[], []]
         lev: list[list[list[Any]]] = [[], []]
+        # [end-tick] (extractor v12) a surrender's / disconnect's record samples after the message that ended the match
+        # are not compared: the game stopped there (DUEKWGM: the surrender at 171, a GT at 469 without the payout)
+        t_end = V.record_end_tick(rec)
         for s in (0, 1):
             for row in (rec.get("series") or {}).get(str(s), []):
                 t = int(row[0]) - off
+                if t_end is not None and t > t_end:
+                    continue
                 st = sim_tick(t) if t >= 0 else None
                 if st is None or row[1] is None:
                     continue
@@ -313,6 +320,8 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
                                    row[2], round(i_[0], 2), round(i_[1], 2), row[3], lv[0], lv[1]])
             for t0, v in (rec.get("lives") or {}).get(str(s), []):
                 t = int(t0) - off
+                if t_end is not None and t > t_end:
+                    continue
                 st = sim_tick(t) if t >= 0 else None
                 if st is None or v is None:
                     continue

@@ -94,6 +94,9 @@ class MatchMetadata:
     tick_base: str
     sha256: str
     source: dict[str, Any] = field(default_factory=dict)  # sidecar content (capture method, timestamps, ...)
+    #: [end-tick] the tick of the message that ended the match (the deciding PD, else the loser's first game-end
+    #: event: death, surrender, disconnect); None when the dump holds neither
+    end_tick: int | None = None
 
     def to_json(self) -> dict[str, Any]:
         d = {k: getattr(self, k) for k in self.__slots__ if k != "players"}  # type: ignore[attr-defined]
@@ -286,6 +289,7 @@ def _metadata(msgs: list[DecodedMessage], container: F.Container, start: float, 
     loser: int | None = None
     rounds = None
     pds: list[DecodedMessage] = []
+    ge_msg: DecodedMessage | None = None  # [end-tick] the first game-end event
     for m in msgs:
         if m.client not in (0, 1):
             continue
@@ -313,6 +317,7 @@ def _metadata(msgs: list[DecodedMessage], container: F.Container, start: float, 
         if et in F.GAME_END_EVENTS and loser is None:
             loser, end_reason = m.client, F.EventType(et).name
             p.lost, p.end_event = True, end_reason
+            ge_msg = m
     # [pd-winner] the relay's verdict: a PD message goes to both client streams at the same time (reason, flag),
     # flag 1 on the winner's copy, 0 on the loser's (16 dumps of 2026-10-29: in every death the flag-0 client's lives
     # reach 0). The first PD with a known reason decides; reason 4 (sent after a disconnect, the last messages of a
@@ -336,11 +341,15 @@ def _metadata(msgs: list[DecodedMessage], container: F.Container, start: float, 
     for p, sp in zip(players, side_players):
         if isinstance(sp, dict) and sp.get("name") and not p.name:
             p.name = sp["name"]
+    # [end-tick] the earliest of the deciding PD and the first game-end event (DUEKWGM: the opponent surrenders before
+    # round 1's first payout; the field stops there although both clients send GTs for another 110 ticks)
+    ends = [int(x.tick) for x in (pd, ge_msg) if x is not None and getattr(x, "tick", None) is not None]
     return MatchMetadata(
         match_id=sidecar.get("match_id"), map=map_name or sidecar.get("map"), players=players,
         header=container.header, header_u32=container.header_u32, message_count=len(msgs), start_offset=start,
         duration=max((m.t_rel for m in msgs), default=0.0), winner=None if loser is None else 1 - loser,
-        end_reason=end_reason, rounds_reached=rounds, tick_base=tick_base, sha256=sha, source=dict(sidecar))
+        end_reason=end_reason, rounds_reached=rounds, tick_base=tick_base, sha256=sha, source=dict(sidecar),
+        end_tick=min(ends) if ends else None)
 
 
 def maybe_decompress(data: bytes) -> bytes:
