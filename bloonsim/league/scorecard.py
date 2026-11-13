@@ -6,12 +6,13 @@ column, ``docs/PLAN_2026-11-12_LEAGUE.md`` §4.2).
 
 * :func:`lines_of` reads one game row into the scorecard's lines: per round (``{line: {round: value}}``), scalars and
   the main-tower mode, plus the lines the row cannot give (``missing``: the field it lacks; rows written before M1
-  have no ``b_earned`` / ``b_rush_sent`` / ... and say so per line, they never fail).
+  have no ``b_earned`` / ``b_rush_part`` / ... and say so per line, they never fail).
 * :func:`card` sets the bot beside one split of ``reference.json`` (``reference.build_reference``): per line and round
   the bot's median over the games that reached the round against the winners' p25-p75, the distance outside that
   band on the worse side in band widths (``better`` "high": only below counts, "low": only above, "none": both
-  sides), and ``d`` = the mean of those distances over the rounds that have a reference cell. A scalar's distance is
-  its median's. ``verdict.scorecard_ok`` gates on ``{line, n, d}`` (stage 4, design §6).
+  sides, shown only), and ``d`` = the mean of those distances over the rounds that have a reference cell. A scalar's
+  distance is its median's. Each entry carries ``gated``: true only for a "high" / "low" line;
+  ``verdict.scorecard_ok`` gates on ``{line, n, d}`` of the gated lines only (stage 4, design §6).
 
 Areas and lines (the reference's names; ``better`` from ``reference.json``, its builder's ``reference.BETTER``):
 
@@ -26,10 +27,10 @@ Areas and lines (the reference's names; ``better`` from ``reference.json``, its 
 No withdrawals line (open issue 10: the dataset records no bank withdrawal). ``farm_rebuys`` has no better side.
 
 Row fields read (``row.py``): ``b_income``, ``b_earned``, ``b_cash``, ``b_farms``, ``b_farm_tiers``, ``b_banks``,
-``b_def_value``, ``b_towers``, ``b_upgrades``, ``b_eco_sent`` (M1 meaning: the dataset's eco-send test), ``b_eco_gain``,
+``b_def_value``, ``b_towers``, ``b_upgrades``, ``b_eco_part`` (the dataset's eco-send test), ``b_eco_gain``,
 ``b_farm_sales``, ``b_farm_rebuys``, ``b_bananas_collected`` / ``b_bananas_missed``, ``b_lost``, ``b_payback``,
-``b_main``, the row's ``rushes`` and ``actions``. A pre-M1 row's ``b_eco_sent`` counted every send with an income
-change, so the eco lines read it as missing.
+``b_main``, the row's ``rushes`` and ``actions``. ``b_eco_sent`` (every send with an income change) is not read: a
+pre-M1 row's eco lines are missing.
 """
 
 from __future__ import annotations
@@ -56,11 +57,11 @@ LINES: tuple[tuple[str, str, str], ...] = (
     ("attack", "lives_per_dollar", "scalar"), ("attack", "kill_share", "scalar"),
 )
 #: the row field each M1 line needs (a row without it: "field missing")
-M1_FIELD = {"cash_earned": "b_earned", "eco_spend": "b_rush_sent", "income_bought": "b_eco_gain",
+M1_FIELD = {"cash_earned": "b_earned", "eco_spend": "b_eco_part", "income_bought": "b_eco_gain",
             "farm_sales": "b_farm_sales", "farm_rebuys": "b_farm_rebuys", "bananas_share": "b_bananas_collected",
             "payback": "b_payback", "main_tower": "b_main", "rush_spend_before": "rushes",
             "rush_spend_after": "rushes", "rushes": "rushes", "rush_size_income": "rushes",
-            "eco_stop_round": "b_rush_sent", "boost_share": "rushes", "lives_per_dollar": "rushes",
+            "eco_stop_round": "b_eco_part", "boost_share": "rushes", "lives_per_dollar": "rushes",
             "kill_share": "rushes"}
 #: a band of zero width (p25 == p75) is taken this wide: max(|p50| x ZERO_BAND_SHARE, the line's unit)
 ZERO_BAND_SHARE = 0.1
@@ -88,7 +89,7 @@ def _median(xs: Sequence[float]) -> float | None:
 def is_m1(row: Mapping[str, Any]) -> bool:
     """The row carries the M1 fields (``row.py`` module docstring)."""
     rs = [r for r in row.get("rounds") or [] if isinstance(r, Mapping)]
-    return bool(rs) and "b_rush_sent" in rs[0] and row.get("rushes") is not None
+    return bool(rs) and "b_rush_part" in rs[0] and row.get("rushes") is not None
 
 
 def _rounds(row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -130,7 +131,7 @@ def lines_of(row: Mapping[str, Any]) -> dict[str, Any]:
         if not m1:
             continue
         put("cash_earned", r, x.get("b_earned"))
-        put("eco_spend", r, x.get("b_eco_sent"))
+        put("eco_spend", r, x.get("b_eco_part"))
         put("income_bought", r, x.get("b_eco_gain"))
         put("farm_sales", r, x.get("b_farm_sales"))
         put("farm_rebuys", r, x.get("b_farm_rebuys"))
@@ -145,7 +146,7 @@ def lines_of(row: Mapping[str, Any]) -> dict[str, Any]:
                   and a[1] == "PlaceTower" and a[2] == "BananaFarm" and (len(a) < 6 or a[5] is not False)]
     scal["first_farm_tick"] = float(min(farm_ticks)) if farm_ticks else None
     if m1:
-        eco_r = [int(x["r"]) for x in rounds if (_f(x.get("b_eco_sent")) or 0.0) > 0]
+        eco_r = [int(x["r"]) for x in rounds if (_f(x.get("b_eco_part")) or 0.0) > 0]
         scal["eco_stop_round"] = float(max(eco_r)) if eco_r else None
         rushes = [e for e in row.get("rushes") or [] if isinstance(e, Mapping)]
         mine = [e for e in rushes if e.get("by") == "b"]
@@ -229,6 +230,7 @@ def card(rows: Iterable[Mapping[str, Any]], reference: Mapping[str, Any] | None,
         better = "none" if kind == "mode" else str(better_of.get(line, "none"))
         miss = [g for g in games if line in g["missing"]]
         e: dict[str, Any] = {"line": line, "area": area, "kind": kind, "better": better,
+                             "gated": better in ("high", "low"),
                              "missing_rows": len(miss), "missing": miss[0]["missing"][line] if miss else None,
                              "n": 0, "d": None, "status": "no games"}
         if kind == "round":
@@ -323,12 +325,13 @@ def _fmt(v: Any) -> str:
 def text(entries: Sequence[Mapping[str, Any]], *, games: int, split: str, rounds: Sequence[int] = PRINT_ROUNDS) -> str:
     """The scorecard as text: one line per scorecard line, the bot's median beside the winners' p25-p75."""
     out = [f"scorecard: {games} game(s), reference split {split!r}; per round: bot median [winners p25-p75] "
-           f"(<: below, >: above); d = mean worse-side distance in band widths",
-           f"{'area':8s} {'line':19s} {'better':6s} {'n':>4s} {'d':>6s} {'status':12s} "
+           f"(<: below, >: above); d = mean worse-side distance in band widths; gate: the line counts in the "
+           f"verdict's scorecard stage (high / low lines only)",
+           f"{'area':8s} {'line':19s} {'better':6s} {'gate':4s} {'n':>4s} {'d':>6s} {'status':12s} "
            + " ".join(f"{'r' + str(r):>22s}" for r in rounds)]
     for e in entries:
-        head = f"{e['area']:8s} {e['line']:19s} {e['better']:6s} {e['n']:>4d} {_fmt(e.get('d')):>6s} " \
-               f"{str(e.get('status')):12s} "
+        head = f"{e['area']:8s} {e['line']:19s} {e['better']:6s} {'yes' if e.get('gated') else 'no':4s} " \
+               f"{e['n']:>4d} {_fmt(e.get('d')):>6s} {str(e.get('status')):12s} "
         if e["kind"] == "round":
             cells = []
             for r in rounds:
@@ -360,7 +363,7 @@ def text(entries: Sequence[Mapping[str, Any]], *, games: int, split: str, rounds
         if e.get("missing_rows"):
             body += f"  [field missing in {e['missing_rows']} row(s): {e['missing']}]"
         out.append(head + body)
-    out.append(f"{'play':8s} {'takeover agreement':19s} -      not in the game row (takeover.py, design §8)")
+    out.append(f"{'play':8s} {'takeover agreement':19s} -      no   not in the game row (takeover.py, design §8)")
     return "\n".join(out)
 
 

@@ -6,11 +6,13 @@
 
 :func:`label` returns two readings of one loss, each "every rule that holds, in order; the first is the label":
 
-* **how it died** (``label`` / ``labels``, design §9 in its order): ``crash``; ``rushed`` (in the fatal round or the one
-  before, ``b_lost`` >= half the lives at that round's start, and on an M1 row: sent bloons took at least half of
-  that round's lives (``b_lost_sent``) while a send cluster of his (``rushes`` by "o": the dataset's rush rule, eco
-  sends included) was on the field; on an older row the design's rule: ``o_sent`` >= :data:`RUSH_MIN` and >=
-  ``o_income``); ``natural_round`` (the same lives rule, not rushed); ``drained``
+* **how it died** (``label`` / ``labels``, design §9 in its order, plus ``eco_leak``): ``crash``; the lives rule: in
+  the fatal round or the one before, ``b_lost`` >= half the lives at that round's start; then ``rushed`` (sent bloons
+  took at least half of that round's lives, ``b_lost_sent``, and a send cluster of his covering the round, ``rushes``
+  by "o", has a non-eco part, cost - eco, >= :data:`RUSH_MIN`), ``eco_leak`` (sent bloons took at least half, but only
+  clusters of eco sends covered the round: he killed it with eco sends), else ``natural_round``. A row without
+  ``b_lost_sent`` / ``rushes`` / ``b_rush_part`` (before M1) says "field missing" for these three; no dollar fallback;
+  ``drained``
   (:data:`DRAIN_ROUNDS` or more rounds with ``b_lost`` >= :data:`DRAIN_LIVES` whose largest ``p_death_now`` in ``fc``
   was below :data:`SAFE_P`); ``failed_attack`` (the non-eco sends of the bot's send clusters cost >= :data:`ATTACK_SHARE` of its cash earned and
   the opponent lost fewer than :data:`ATTACK_LIVES` lives in all); ``idle`` (final ``b_cash`` >= max(:data:`IDLE_CASH`,
@@ -18,21 +20,20 @@
   rounds); ``other``.
 * **cause** (``cause`` / ``causes``, the loss reading's causes in its order C, A, B, D, E): ``nothing_early`` (no
   defence value at the end of round 2, or at the end of a round <= 3 in which lives were lost); ``nonpopping_defence``
-  (at death, :data:`NONPOP_SHARE` or more of the defence value stands in towers that popped fewer than
-  :data:`NONPOP_PER_100` bloons per $100 of their value over the game: the reading's "glue-only defence");
+  (at death, :data:`NONPOP_SHARE` or more of the defence value stands in towers that popped nothing over the game:
+  the reading's "glue-only defence"; ``--facts`` prints each tower's pops per $100, no label is read from it);
   ``forecast_wrong`` (the bot died, and every hold forecast in ``fc`` of the fall round (the first that cost
   :data:`FALL_LIVES` or more, else the fatal one) and the one before, taken while it had lost fewer than
   :data:`FALL_LIVES` of the lives it held at the start of those two rounds, read ``p_death_now`` below
   :data:`SAFE_P`: the hold said safe, then the lives fell); ``eco_ahead`` (a round up to the
-  fatal one with ``b_eco_sent`` above :data:`ECO_AHEAD_MULT` x the winners' p75 eco spend, followed by
-  :data:`ECO_AHEAD_LIVES` or more lives lost in that round or the next; on a pre-M1 row ``b_eco_sent`` counted every
-  send with an income change, read as an upper bound and said so); ``free_targeting`` (:data:`TARGETING_MIN` or more targeting changes in the fatal round
+  fatal one with ``b_eco_part`` above :data:`ECO_AHEAD_MULT` x the winners' p75 eco spend, followed by
+  :data:`ECO_AHEAD_LIVES` or more lives lost in that round or the next; a pre-M1 row has no ``b_eco_part`` and is
+  read from ``b_eco_sent``, every send with an income change, as an upper bound and said so); ``free_targeting`` (:data:`TARGETING_MIN` or more targeting changes in the fatal round
   and the one before, with median cash at them >= :data:`TARGETING_CASH`).
 
 The thresholds are named parameters of the reader, not of the bot. A rule whose field the row lacks is not evaluated
 and is listed in ``missing`` as "<rule>: field missing (<field>)": rows written before M1 have no ``rushes``,
-``fatal``, ``board``, ``b_rush_sent``, ``b_earned``. Old rows' ``o_sent`` stands in for the rush spend of ``rushed``
-(the design's rule; every send was booked as eco there).
+``fatal``, ``board``, ``b_eco_part`` / ``b_rush_part``, ``b_lost_sent``, ``b_earned``.
 
 ``facts`` carries what the rules read: death tick and round, the lives rule per round, the leaks of the fatal round by
 bloon type (sent / natural), the opponent's eco and rush spend by then, the rush on the field at death, defence value
@@ -48,7 +49,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 #: how it died (design §9 order)
-LABELS = ("crash", "rushed", "natural_round", "drained", "failed_attack", "idle", "starved", "other")
+LABELS = ("crash", "rushed", "eco_leak", "natural_round", "drained", "failed_attack", "idle", "starved", "other")
 #: the loss reading's causes, in its order of section 2 (C, A, B, D, E)
 CAUSES = ("nothing_early", "nonpopping_defence", "forecast_wrong", "eco_ahead", "free_targeting")
 RUSH_MIN = 250.0
@@ -60,7 +61,6 @@ ATTACK_LIVES = 5
 IDLE_CASH = 2000.0
 STARVED_ROUNDS = 5
 NONPOP_SHARE = 0.6
-NONPOP_PER_100 = 5.0
 #: the reading's "eco spend 2 to 4 times the winners' p75"
 ECO_AHEAD_MULT = 2.0
 ECO_AHEAD_LIVES = 10
@@ -127,7 +127,8 @@ def label(row: Mapping[str, Any], reference: Mapping[str, Any] | None) -> dict[s
         missing.append(f"fatal: not built ({fatal['error']})")
         fatal = None
     fc = [x for x in row.get("fc") or [] if isinstance(x, (list, tuple)) and len(x) > 7]
-    m1 = fatal is not None and rounds and "b_rush_sent" in rounds[0]
+    m1 = bool(fatal is not None and rounds and "b_rush_part" in rounds[0] and "b_lost_sent" in rounds[0]
+              and row.get("rushes") is not None)
     # the fatal tick and round
     if fatal is not None:
         died, t_end, r_end = bool(fatal.get("died")), int(fatal.get("tick") or 0), int(fatal.get("round") or 0)
@@ -143,7 +144,7 @@ def label(row: Mapping[str, Any], reference: Mapping[str, Any] | None) -> dict[s
 
     # ---- how it died: the lives rule in the fatal round and the one before ----
     lives_rounds = []
-    rushed = natural = False
+    how: set[str] = set()
     his_rushes = [e for e in row.get("rushes") or [] if isinstance(e, Mapping) and e.get("by") == "o"]
     for r in (r_end - 1, r_end):
         x = by_r.get(r)
@@ -151,36 +152,30 @@ def label(row: Mapping[str, Any], reference: Mapping[str, Any] | None) -> dict[s
             continue
         lost = int(x["b_lost"])
         start = int(x["b_lives"]) + lost
-        inc = _f(x.get("o_income")) or 0.0
         half = start > 0 and lost >= start / 2
         ent: dict[str, Any] = {"r": r, "start": start, "lost": lost, "o_sent": _f(x.get("o_sent")) or 0.0,
-                               "o_income": inc, "half": half}
+                               "o_income": _f(x.get("o_income")) or 0.0, "half": half}
         if m1:
-            # the M1 facts: the sent bloons took at least half of the round's lives, and a send cluster of his
-            # (the dataset's rush rule, eco sends included) was on the field in the round
+            # the clusters of his covering the round, and the sent bloons' share of its lives
             t1 = int(x.get("tick") or 0)
             t0 = int((by_r.get(r - 1) or {}).get("tick") or 0)
             on = [e for e in his_rushes if int(e.get("tick") or 0) <= t1 and int(e.get("window_end") or 0) >= t0]
             sent = int(x.get("b_lost_sent") or 0)
-            is_rush = bool(on) and 2 * sent >= lost
-            ent.update(lost_sent=sent, o_eco_sent=x.get("o_eco_sent"), o_rush_sent=x.get("o_rush_sent"),
-                       clusters=[[e.get("tick"), e.get("cost"), e.get("eco"), e.get("top")] for e in on])
-        else:
-            is_rush = ent["o_sent"] >= RUSH_MIN and ent["o_sent"] >= inc
-        ent["rush"] = is_rush
+            to_sent = lost > 0 and 2 * sent >= lost
+            rush_on = [e for e in on if (_f(e.get("cost")) or 0.0) - (_f(e.get("eco")) or 0.0) >= RUSH_MIN]
+            kind = ("rushed" if to_sent and rush_on else "eco_leak" if to_sent and on else "natural_round")
+            ent.update(lost_sent=sent, o_eco_part=x.get("o_eco_part"), o_rush_part=x.get("o_rush_part"),
+                       clusters=[[e.get("tick"), e.get("cost"), e.get("eco"), e.get("top")] for e in on],
+                       kind=kind if half else None)
+            if half:
+                how.add(kind)
         lives_rounds.append(ent)
-        if half and is_rush:
-            rushed = True
-        elif half:
-            natural = True
     facts["lives_rule"] = lives_rounds
     if not m1:
-        missing.append("rushed: field missing (b_lost_sent, rushes: the design's dollar rule on o_sent used, "
-                       "every send booked as eco)")
-    if rushed:
-        labels.append("rushed")
-    if natural and not rushed:
-        labels.append("natural_round")
+        missing.append("rushed / eco_leak / natural_round: field missing (b_lost_sent, rushes, b_rush_part)")
+    for k in ("rushed", "eco_leak", "natural_round"):
+        if k in how:
+            labels.append(k)
 
     # drained: rounds with lives lost while the forecast said safe
     if not fc:
@@ -270,8 +265,8 @@ def label(row: Mapping[str, Any], reference: Mapping[str, Any] | None) -> dict[s
 
     eco_cells = _cells(reference, "eco_spend")
     if not m1:
-        missing.append("eco_ahead (approximate): b_eco_sent counted every send with an income change before M1, "
-                       "read as an upper bound of the eco spend")
+        missing.append("eco_ahead (approximate): no b_eco_part; b_eco_sent (every send with an income change) read "
+                       "as an upper bound of the eco spend")
     if not eco_cells:
         missing.append("eco_ahead: field missing (reference eco_spend)")
     else:
@@ -279,7 +274,7 @@ def label(row: Mapping[str, Any], reference: Mapping[str, Any] | None) -> dict[s
         for x in rounds:
             r = int(x["r"])
             c = eco_cells.get(r)
-            eco = _f(x.get("b_eco_sent")) or 0.0
+            eco = _f(x.get("b_eco_part" if m1 else "b_eco_sent")) or 0.0
             if r > r_end or c is None or _f(c.get("p75")) is None:
                 continue
             if eco > ECO_AHEAD_MULT * float(c["p75"]) and eco > 0:
@@ -304,7 +299,8 @@ def label(row: Mapping[str, Any], reference: Mapping[str, Any] | None) -> dict[s
 
 
 def _nonpop(board: Sequence[Sequence[Any]], row: Mapping[str, Any]) -> tuple[float | None, dict[str, Any]]:
-    """(share of the defence value in towers popping fewer than :data:`NONPOP_PER_100` per $100, per-tower detail)."""
+    """(share of the defence value in towers that popped nothing over the game, per-tower detail: [type, p1, p2,
+    pops, value $, pops per $100] (the last is shown only, no rule reads it))."""
     from bloonsim.league.reference import tower_value
 
     gd = _gd(row)
@@ -316,10 +312,9 @@ def _nonpop(board: Sequence[Sequence[Any]], row: Mapping[str, Any]) -> tuple[flo
             continue
         v = tower_value(gd, typ, int(t[1]), int(t[2])) if gd is not None else 0.0
         pops = int(t[3] or 0)
-        low = v > 0 and pops < NONPOP_PER_100 * v / 100.0
         total += v
-        weak += v if low else 0.0
-        towers.append([typ, int(t[1]), int(t[2]), pops, round(v)])
+        weak += v if pops == 0 else 0.0
+        towers.append([typ, int(t[1]), int(t[2]), pops, round(v), round(100.0 * pops / v, 1) if v > 0 else None])
     share = weak / total if total > 0 else None
     return share, {"towers": towers, "nonpop_share": None if share is None else round(share, 3)}
 
@@ -385,8 +380,8 @@ def lines(res: Mapping[str, Any], row: Mapping[str, Any], facts: bool = False) -
     lr = "; ".join(f"r{x['r']} lost {x['lost']}/{x['start']}"
                    + (f" (to sent bloons {x['lost_sent']})" if x.get("lost_sent") is not None else "")
                    + f", opp sent ${x['o_sent']:,.0f}"
-                   + (f" (eco ${_f(x.get('o_eco_sent')) or 0:,.0f}, other ${_f(x.get('o_rush_sent')) or 0:,.0f})"
-                      if "o_rush_sent" in x else "")
+                   + (f" (eco ${_f(x.get('o_eco_part')) or 0:,.0f}, other ${_f(x.get('o_rush_part')) or 0:,.0f})"
+                      if "o_rush_part" in x else "")
                    + f" inc {x['o_income']:,.0f}"
                    + (f", clusters on field {x['clusters']}" if x.get("clusters") else "")
                    for x in f.get("lives_rule") or [])
@@ -408,8 +403,9 @@ def lines(res: Mapping[str, Any], row: Mapping[str, Any], facts: bool = False) -
         out.append(f"    leaks: {lk}; opp spend by then eco ${os_.get('eco') or 0:,.0f} rush ${os_.get('rush') or 0:,.0f}; "
                    f"rush on field: " + (f"t{rf['tick']} ${rf['cost']:,.0f} {rf['top']} x{rf['sends']}" if rf else "none"))
     if f.get("board"):
-        out.append(f"    board at death (type, p1, p2, pops, $): {f['board']['towers']} non-popping share "
-                   f"{f['board']['nonpop_share']}")
+        tw = f["board"]["towers"] if facts else [t[:5] for t in f["board"]["towers"]]
+        out.append(f"    board at death (type, p1, p2, pops, ${', pops per $100' if facts else ''}): {tw}; share of "
+                   f"defence value with 0 pops {f['board']['nonpop_share']}")
     if f.get("eco_ahead"):
         out.append(f"    eco ahead: {f['eco_ahead']}")
     for d in f.get("decisions") or []:

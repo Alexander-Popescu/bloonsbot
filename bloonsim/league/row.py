@@ -11,8 +11,9 @@
 Per-round row (both seats, ``b_`` the bot, ``o_`` the opponent): ``r``, ``tick``, ``<s>lives``, ``<s>cash``,
 ``<s>income``, ``<s>farms`` (BananaFarm count), ``<s>farm_tiers`` (their tier sum), ``<s>def_value``
 (``reference.board_value``: game-data prices of the non-eco towers), ``<s>towers``, ``<s>upgrades`` (tiers bought over
-all towers), ``<s>sent`` (cash paid for sends this round, ``SEND_PURCHASED``), ``<s>eco_sent`` (the part that is an
-eco send: income change / cost at least ``ECO_SEND_MIN_RATIO``; before M1: any income change above 0), ``<s>lost`` (lives lost this round, ``LIVES_LOST``), ``<s>banks`` (towers holding a bank),
+all towers), ``<s>sent`` (cash paid for sends this round, ``SEND_PURCHASED``), ``<s>eco_sent`` (the part with an
+income change above 0: nearly every send; the dataset's eco / other split is ``<s>eco_part`` / ``<s>rush_part``),
+``<s>lost`` (lives lost this round, ``LIVES_LOST``), ``<s>banks`` (towers holding a bank),
 ``<s>withdrawn`` (cash withdrawn from banks this round, ``BANK_WITHDRAWN``). Towers are
 ``trace.diff.listed_sim_towers`` of kind ``tower`` (sub-towers and placed powers left out). An event's round is the
 round of the last ``ROUND_STARTED`` before it.
@@ -39,13 +40,14 @@ without them predates M1; the scorecard and the loss reader say "field missing")
 * per round, both seats: ``<s>farm_rate`` (``economy.ledger.farm_rate`` of the seat's eco towers: bananas $ per round,
   the reference's ``farm_rate.me``), ``<s>main`` (``[type, p1, p2]`` of the most invested non-eco tower), ``<s>earned``
   (cash earned so far: cash + place / upgrade / send spend - sell proceeds, the reference's ``cash_earned``),
-  ``<s>rush_sent`` (sends below :data:`ECO_SEND_MIN_RATIO`; ``<s>eco_sent`` is now the sends at or above it, the
-  reference's eco-send test, so ``sent = eco_sent + rush_sent``), ``<s>eco_gain`` (income bought by eco sends),
+  ``<s>eco_part`` / ``<s>rush_part`` (sends at or above / below :data:`ECO_SEND_MIN_RATIO` income per dollar, the
+  reference's eco-send test, so ``sent = eco_part + rush_part``), ``<s>eco_gain`` (income bought by the eco part),
   ``<s>lost_sent`` (lives lost to sent bloons, ``BLOON_LEAKED`` with ``sent``), ``<s>farm_sales`` / ``<s>farm_rebuys``
   (a farm placed within :data:`REBUY_PX` of a farm the seat sold earlier), ``<s>payback`` (mean over the round's
   farm purchases of price / the rise of ``farm_rate`` it bought), ``<s>bananas_collected`` / ``<s>bananas_missed``;
 * ``board``: the bot's towers at the last sample, ``[type, p1, p2, pops]`` (``pops``: the engine's
-  ``pops_by_tower`` statistic for the tower, None when the engine does not report it);
+  ``pops_by_tower`` statistic for the tower plus, once each, its aircraft and sub-towers that lay no Bloon Trap;
+  0 when the field has spawned bloons and the engine has credited no pop yet; None without engine statistics);
 * ``rushes``: send clusters (``dataset_tables.rush_events``' rule: gaps of at most :data:`RUSH_GAP_TICKS`, cost at
   least max(:data:`RUSH_MIN_COST`, income before)) of both seats, ``{by: "b"|"o", tick, round, cost, eco, sends,
   income_before, top, window_end, lost, died, spend_before, spend_after, boosted}``: ``lost`` / ``died`` the
@@ -93,11 +95,11 @@ REASON_CHARS = 300
 SEAT_FIELDS = ("lives", "cash", "income", "farms", "farm_tiers", "def_value", "towers", "upgrades", "sent",
                "eco_sent", "lost", "banks", "withdrawn",
                # M1
-               "farm_rate", "main", "earned", "rush_sent", "eco_gain", "lost_sent", "farm_sales", "farm_rebuys",
-               "payback", "bananas_collected", "bananas_missed")
+               "farm_rate", "main", "earned", "eco_part", "rush_part", "eco_gain", "lost_sent", "farm_sales",
+               "farm_rebuys", "payback", "bananas_collected", "bananas_missed")
 #: the per-round event accumulators of each seat
-_ACC = ("sent", "eco_sent", "rush_sent", "eco_gain", "lost", "lost_sent", "withdrawn", "farm_sales", "farm_rebuys",
-        "bananas_collected", "bananas_missed")
+_ACC = ("sent", "eco_sent", "eco_part", "rush_part", "eco_gain", "lost", "lost_sent", "withdrawn", "farm_sales",
+        "farm_rebuys", "bananas_collected", "bananas_missed")
 #: the ``fc`` row's fields, in order
 FC_FIELDS = ("tick", "round", "lives_bot", "lives_opp", "cash", "p_death_now", "p_death_1", "p_death_2", "kind",
              "how", "id", "held", "p_kill", "kill_frac", "cost")
@@ -116,6 +118,26 @@ def _r(x: Any, nd: int = 2) -> Any:
     except (TypeError, ValueError):
         return None
     return round(v, nd) if math.isfinite(v) else None
+
+
+_TRAPS: dict[tuple[str, tuple[int, ...]], bool] = {}
+
+
+def _lays_traps(gd: Any, t: Any) -> bool:
+    """A tower whose weapons (at its upgrades) hold a ``TrapBloon`` task that removes the bloon (memoized per type and
+    upgrade sequence; unknown: False)."""
+    key = (str(t.type_name), tuple(int(x) for x in (getattr(t, "upgrade_seq", ()) or ())))
+    if key not in _TRAPS:
+        found = False
+        try:
+            for w in gd.resolved(key[0], key[1]).weapons:
+                if w is not None and any(x.type == "TrapBloon" and x.params.get("RemovesBloon") for x in w.walk()):
+                    found = True
+                    break
+        except Exception:  # noqa: BLE001 - a type without tower data lays no traps here
+            found = False
+        _TRAPS[key] = found
+    return _TRAPS[key]
 
 
 class Sampler:
@@ -217,11 +239,13 @@ class Sampler:
             eco = cost > 0 and inc / cost >= ECO_SEND_MIN_RATIO
             b = self._bucket(p)
             b["sent"] += cost
+            if inc > 0:
+                b["eco_sent"] += cost  # the field's meaning since league-game/1
             if eco:
-                b["eco_sent"] += cost
+                b["eco_part"] += cost
                 b["eco_gain"] += inc
             else:
-                b["rush_sent"] += cost
+                b["rush_part"] += cost
             self._spent[p] += cost
             now = self._income[p] if self._income[p] is not None else self._sampled_income[p]
             # INCOME_CHANGED of this send comes before SEND_PURCHASED: the income before it is now - its change
@@ -350,15 +374,33 @@ class Sampler:
                 # bloons and has no map has popped none (no stats at all: unknown)
                 pops = {} if st.get("spawned") else None
 
+            side_towers = getattr(ms.sides[slot], "towers", None) or {}
+            top = {int(t.id) for t in towers}
+            seen: set[int] = set()
+
+            def _get(i: int) -> int:
+                v = pops.get(i, pops.get(str(i)))  # type: ignore[union-attr]
+                return int(v) if v is not None else 0
+
             def _pops(t: Any) -> Any:
-                """The tower's pops plus its children's (a Heli's aircraft and sub-towers are credited under their own
-                ids; only an Engineer trap fired by a sub-tower also credits the parent, counted twice here)."""
+                """The tower's pops plus, once each, its children's (a Heli's aircraft and sub-towers are credited
+                under their own ids). A child that lays Bloon Traps is not added: a trap credits its tower's parent
+                as well (``CTrapBloonTask::FireAt``, IncPopCount parent first), so it is in the parent's count."""
                 if pops is None:
                     return None
-                n = 0
-                for i in [int(t.id), *[int(c) for c in (getattr(t, "children", None) or ())]]:
-                    v = pops.get(i, pops.get(str(i)))
-                    n += int(v) if v is not None else 0
+                n = _get(int(t.id))
+                stack = [int(c) for c in (getattr(t, "children", None) or ())]
+                while stack:
+                    i = stack.pop()
+                    if i in seen or i in top:
+                        continue
+                    seen.add(i)
+                    c = side_towers.get(i)
+                    if c is not None and _lays_traps(self.gd, c):
+                        continue
+                    n += _get(i)
+                    if c is not None:
+                        stack.extend(int(x) for x in (getattr(c, "children", None) or ()))
                 return n
 
             self.board = [[t.type_name, int(t.p1), int(t.p2), _pops(t)] for t in towers]
@@ -704,12 +746,32 @@ def upgrade_row(r: dict[str, Any]) -> dict[str, Any]:
     its real lives: ``opp_kind`` as written, ``score_kind`` "win", ``raw_score`` = ``score``); other rows as they
     are."""
     if r.get("schema") != "league-game/1":
-        return r
+        return _interim(r)
     out = dict(r)
     out.setdefault("score_kind", "win")
     out.setdefault("raw_score", r.get("score"))
     for k in ("kill", "confirm", "survival", "opp_dead_tick", "opp_react"):
         out.setdefault(k, None)
+    return out
+
+
+def _interim(r: dict[str, Any]) -> dict[str, Any]:
+    """A scratch row written by the first M1-B build (``<s>rush_sent`` present; ``<s>eco_sent`` then held the eco part):
+    its split moved to ``<s>eco_part`` / ``<s>rush_part`` and ``<s>eco_sent`` set to None (its old meaning was not
+    recorded). Other rows as they are."""
+    rounds = r.get("rounds") or []
+    if not (rounds and isinstance(rounds[0], dict) and "b_rush_sent" in rounds[0]):
+        return r
+    out = dict(r)
+    new = []
+    for x in rounds:
+        y = dict(x)
+        for pre in ("b_", "o_"):
+            y[pre + "eco_part"] = y.get(pre + "eco_sent")
+            y[pre + "rush_part"] = y.pop(pre + "rush_sent", None)
+            y[pre + "eco_sent"] = None
+        new.append(y)
+    out["rounds"] = new
     return out
 
 
