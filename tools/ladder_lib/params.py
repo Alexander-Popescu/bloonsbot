@@ -51,6 +51,16 @@ class LadderParams:
     LIFE_PRICE_BY_ROUND: tuple = ((1, 20.0),)
     #: V1 also needs W_B < W_P - W_EPS
     W_EPS: float = 0.0
+    #: where the whole verdict's P comes from: "record" = the record itself (lives from the event-9 timeline; cash
+    #: and income from the last GT sample before T(k+2) moved to it by the recorded decisions, payouts and pickups;
+    #: the board from the recorded inputs; T(k+2) the record's own round start; the farm share from the recorded
+    #: pickups), a quantity the record lacks from run P and marked (``ladder_lib.precord``); "sim" = run P, the
+    #: record only where run P is off it (``sim_off``, not counted), as before 2026-11-13
+    P_SOURCE: str = "record"
+    #: P_SOURCE "record": P's farm collection share is his recorded pickups over the bananas his farms dropped in the
+    #: completed rounds whose farms did not change inside the round, when those bananas are at least this many (else
+    #: ``FARM_COLLECT``; 1 of 2 bananas is no share)
+    P_COLLECT_MIN_BANANAS: int = 10
     #: "live": the hold is judged by the lives the bot actually lost in round k+1 (inside W); the frozen hold is a
     #: reported column only. "frozen": H2 is a fail of the split verdict as built in L2
     H2_MODE: str = "live"
