@@ -283,8 +283,12 @@ def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
         if (1 if hand else 0) != (1 if t.flags.get("hand") else 0):
             # [hand-launch] the switch mirrors the tower's stored FirePosition (x -> -x) until the next SetSprite (an
             # upgrade restores the sprite's own, engine.towers.apply_upgrade): trace 20261027_231523_interchange slot 0,
-            # Boomerang 1456: launch (5, -16) -> (-5, -16) at the switch (16451), (5, -16) again after its 2/3 (16516)
-            t.flags["launch_mirror"] = 0 if t.flags.get("launch_mirror") else 1
+            # Boomerang 1456: launch (5, -16) -> (-5, -16) at the switch (16451), (5, -16) again after its 2/3 (16516).
+            # [hand-launch2] a switch sets the mirror by the new hand (left mirrored, right not), not a toggle: a
+            # switch back to the right hand after an upgrade keeps (5, -16). DUEFLSX seat 0 (left 7241, upgrades
+            # 10823 / 10832, right 10843): round 11 clear +140 toggled, -3 set; DUDOSKS seat 0 (left 972, upgrades,
+            # right 4808): round 4 -56 toggled, -23 set
+            t.flags["launch_mirror"] = 1 if hand else 0
         t.flags["hand"] = 1 if hand else 0
         return None
     plane = t if t.kind == "aircraft" else next(

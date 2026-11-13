@@ -228,10 +228,10 @@ static std::vector<i64> mirror_aligned(const State& s, int sender, const std::ve
 // receiver's field after this tick (each wave entered the mirror at its purchase); latency no longer changes the count
 i64 queued_against(const State& s, int sender, double latency) {
     (void)latency;
-    i64 t = s.tick, present = 0;
+    i64 t = s.tick, alive = 0;
     for (i64 f : mirror_aligned(s, sender, receiver_finishes(s, sender), nullptr))
-        if (f >= t + 1) present++;
-    return present;
+        if (f >= t) alive++;
+    return alive > 0 ? alive - 1 : 0;  // [send-head] the spawning head is not counted (match.sends.queued_against)
 }
 
 // [send-mirror] match.sends.mirror_record: the new wave's receiver finish minus its mirror finish joins the lags
