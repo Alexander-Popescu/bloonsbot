@@ -306,3 +306,133 @@ B5, B6.
 8. The worktree `wt/def-leak` now has a merge commit of main (as instructed) and a rebuilt core; `tmp_check/` is
    untracked. The first run crashed on the stale build (`ForkPoolError`) and left no row under `results/`.
 9. One process at a time was kept; no league command was run. The six runs took 6-53 s each.
+
+## 8. ans-order's early deaths in survival games (2026-11-13)
+
+Three fast survival fixtures where `ans-order-d950d88` dies well before the champion `search-a6eecfb`.
+**No game was replayed**: the league keeps the decision log of every loss, so the logs read here are those of the
+counted games themselves (`game_data/league/logs/ans-order-d950d88-44136fa3/*__DUEK{GRF_0,FFT_0,DAF_1}_s__fast.jsonl.gz`,
+read with `tools/tables_log.py --reasons --rows`). Per-round numbers are from the rows in
+`game_data/league/games/<version>/fast.jsonl`. His sends and the pro's builds are from
+`game_data/datasets/real_matches_v8/inputs/<id>.json` (recorded ticks, see doubt 7 of §7.6). [V] = read in a log
+or row; [I] = inferred. `tables_log` prints the three best-ranked ANSWER rows of a decision only.
+
+Answer first:
+
+1. **DUEKGRF/0**: killed in round 8 (t12138) by his YellowGroup1 stream on 31 lives. The game was lost in round 4:
+   88 lives went while the hold "passed" on P(death) with an expected leak of 34-50 lives and R5 kept sending eco.
+2. **DUEKFFT/0**: killed in round 11 (t12990) by his PinkGroup1 stream plus Salted Wounds: 100 lives in about 170
+   ticks. No farm since round 5, five cheap towers, no row that lowered P(death); $1,002 unspent at death.
+3. **DUEKDAF/1**: 130 lives lost in rounds 6-7, dead in round 12 (t13554) with $1,903 unspent. The hold failed 888
+   ticks before the first life fell; the passing answer (a HeliPilot) was on the table only as a row that sells a
+   Glue Gunner, which the rules refuse; the cash went to a Glue upgrade that did not pass.
+4. Common to all three [V]: once the hold fails and no row passes, the core holds with cash in hand until it dies
+   ($521 / $1,002 / $1,903 at death).
+5. The seat comparison with the recorded pro is weak: in GRF and FFT the pro in the bot's seat played other towers
+   than the fixture gives the bot (below). The champion comparison is from per-round rows only.
+
+### 8.1 Per fixture
+
+Per-round rows [V] (lives at round end / lost in the round; def = defence value):
+
+| fixture | ans-order | champion |
+|---|---|---|
+| GRF (Farm, Dart, Super) | r3 134; **r4 45 (lost 88)**; r5 45, farm sold; r6 31; r7 31; r8 dead (lost 33), def $5,140, 5 towers, 20 upgrades | r4 96 (lost 47); r5 39 (lost 57); r8 24 (lost 15), def $4,940; held on 24 to r13; dead r14 |
+| FFT (Farm, Chipper, Apprentice) | 146 to r8; r9 100 (lost 44); r10 100; r11 dead (lost 105); def $5,050-5,650, 4-5 towers, 9 upgrades; farms 0 from r5; income $467 (his $762) | r7 129; **r8 13 (lost 116)**; then 13 to the r20 limit; r11 def $4,650 in 2 defence towers + 1 farm; def $8,700 at r14, $16,400 at r19 |
+| DAF (Farm, Glue, Heli) | 150 to r5; **r6 96 (lost 54); r7 20 (lost 76)**; r10 6; r11 1; r12 dead; def $2,270 (r5) to $5,980 | r2 132; r6 90 (lost 42), def $1,495 to $3,500 with 2 towers; r10 51; wins at the r13 limit on 44 |
+
+**DUEKGRF/0.** [V]
+- Round 4, t5226-t6150: hold P(death) 0.006-0.019 (floor 0.02, so it passes), `hold_expected_leak` 50.1, 48.1,
+  45.9, 37.8, 38.2, 34.6, 37.4, `lives_falling` true from t5268. Lives 133 to 45. Decisions: R5 eco send
+  `BlueGroup1x5` ($210) at t5268, 5280, 5454, 5466, 5478, 5520, 5790, 5802, 6150-6198; otherwise "hold: the hold
+  passes" with `r3_unaffordable` or `passing_cash` 0. Round 4's eco sends: $1,495; defence bought: one Dart chain,
+  $250, at t5730 (R2, the one decision where P(death) reached 0.027). The three rows shown were two stale power
+  rows (forks 1) and a targeting row.
+- Round 5: farm sold at t6522 (hold 0.026, 45 lives) for a Dart 0-2; four more Dart rows by t7170.
+- Round 7: 32 eco sends ($1,920) against $765 of defence; hold 0.006-0.007; no life lost.
+- His sends: YellowGroup1 every 10-20 ticks from t10210 to past t11677 (60+ groups), DamageBoost at t11074.
+- Last 1,000 ticks (t11138-12138): eco sends at t11208-11244 ($240); from t11328 the hold fails at 0.142-0.145 on
+  the threat row `8xWhiteSpaced1+31xYellowGroup1` (p 0.14, dies), expected leak 5.0, "nothing passes", hold, cash
+  $339 to $792 for 400 ticks (`leak_dropped` to 41); t11748 hold 0.830, leak 47.6: Dart 0-3 $475 (reads 0.190);
+  t11772 chain $250 (reads 0.832); from t11880 $521 unspent, lives 29 to 0.
+- The pro in this seat played HeliPilot, MonkeyFarmer, BananaFarm, GlueGunner: Heli tier at t4238, Lightning Bolts
+  at t5261, t6599, t7938, two Glue Gunners 2-2 by t9091; his game ran past t44,000. Not comparable tower for tower.
+- Champion: lost 104 lives in rounds 4-5, so the round-4 leak is not ans-order's alone; it entered round 8 on 39
+  with $4,940 of defence and lost 15. Its log (`logs/search-a6eecfb-44136fa3/...DUEKGRF_0_s...`) was not read.
+
+**DUEKFFT/0.** [V]
+- Opening: spikes, farm, farm tier, no defence. t1740 (round 2): hold 0.093-0.146, farm 26 sold for a Chipper
+  2-0 ($1,250); only the placement landed ($600, `new_tower_tiers_deferred`); at t1860 R0 spent the rest on a new
+  farm ($1,100, cash $20); at t2004 the hold read 0.146 again and that farm (78) was sold for a second Chipper.
+  t5502: farm 283 sold for a chain (hold 0.026 on a threat row, 146 lives). No farm after that.
+- Round 9: hold passes (0.002-0.005) with expected leak 39.3, 36.5, 26.7, `passing_cash` 0; lives 140 to 100.
+- Round 10: hold 0.000-0.005; eco sends $450 at t11904 and t12258.
+- His sends: PinkGroup1 every 8-15 ticks from t12212 to past t12692 (35 groups), Salted Wounds at t12434.
+- Last 1,000 ticks: t12306 hold 0.398 (first failing decision, 684 ticks before death), threat rows
+  `ZebraSpaced1`, leak 52-72; t12318 a third Chipper $600 ("lowest P(death) in the band", no better than the
+  hold); then hold with $68 to $535; rows shown read 0.236-0.259 against the hold's 0.234 (best:
+  `sell:6328+1619|cmp:up:3508.0->21`, $1,200, sells a Chipper); t12744 hold 1.000, leak 188; lives 100 at t12816,
+  91 at t12876, 56 at t12936, dead t12990; cash at death $1,002.
+- The pro in this seat played MonkeyEngineer, MonkeyVillage, SuperMonkey, no farm: in t11801-12661 a Village, an
+  Engineer with three tiers, Monkey Acid (t12363), a second Engineer, Pop Boost (t12607).
+- Champion: its round-11 defence is worth less ($4,650) in two towers and loses nothing that round [V]; ans-order's
+  $5,650 is in five towers with nine upgrades. That depth, not value, decides is [I].
+
+**DUEKDAF/1.** [V]
+- Round 2: farm sold at t1746 for a Glue Gunner 2-0 (the champion's rows show the same farm sale).
+- 114 eco send decisions in the game.
+- t7092 (round 6): hold 0.161, expected leak 27.8; 0.143-0.158 with leak 71-75 to t7938; first life lost t7980.
+  In those 888 ticks: cash $271 to $1,051, one targeting change, one purchase (Glue chain `1614.1->22`, $720,
+  t7692, "lethal": hold 0.153 to 0.134). On the table at t7572 with $1,051: `sell:1614|place:HeliPilot` $1,200
+  P(death) 0.018 (passes), `sell:1614+64|place_chain:HeliPilot->10` $2,100 P(death) 0.001; both sell Glue
+  Gunners, so `emergency_sells_ok` drops them and the reason reads "nothing passes (no defence sale)". The plain
+  Heli was $149 short; after the Glue chain it was $869 short.
+- t7980-8268: hold 1.000, leak 126 to 81, $721 unspent, lives 150 to 96. t8328-8532 (hold 1.000): third Glue
+  Gunner 2-0 and tiers. Round 7: 76 more lives; $1,260 of eco sends.
+- Heli placed at t11904 (20 lives). From t12402: hold 1.000, every row shown 1.000; cash $401 to $1,903, nothing
+  bought for 1,150 ticks; dead t13554.
+- Champion [I] from rows: in round 6 its defence goes $1,495 to $3,500 with two towers and four upgrades, i.e. it
+  bought the Heli there; it lost 42 in round 6 and 1 in round 7.
+- His sends and the pro's seat were not listed for this fixture.
+
+### 8.2 Classification
+
+| fixture | class | listed? |
+|---|---|---|
+| GRF | Economy spends while the hold passes on P(death) but its expected leak is tens of lives (88 lives in one round) | named in §7.4 / item 77 as the expected-leak variant of T3(b); never built |
+| FFT | Defence spread over cheap towers bought one emergency at a time; no row that lowers P(death) when the stream comes; no farm to sell | item 77 (4) (no deep chain, B3) and (3); the "depth" reading is [I] |
+| DAF | The passing answer exists only as a defence-tower swap or just beyond cash; cash goes to a row that does not pass | B6 (built in `ans-deep`, off); the "no saving for a passing row" half is new |
+| all three | Hold fails, nothing passes: cash idle to the death | new as a class (B5 was meant to cover it; it does not when every row reads 1.000 or the hold's own number) |
+
+Also seen [V], not the cause of a death: R0 buys the opening farm with the cash of a new tower's deferred tiers
+(FFT t1860), after which the hold fails again and the new farm is sold; the champion's rows show the same round-2
+farm sale in FFT and DAF, so the farm-first opening without a defence tower is shared.
+
+### 8.3 Briefs, ranked
+
+| # | turns | brief |
+|---|---|---|
+| C1 | GRF (88 lives in round 4); FFT round 9 (44 lives) in part | `bloonsim/decision_core/rules.py` `RuleCoreV2.decide`, R4 and R5 blocks (l.1106-1167): new field `eco_leak_gate: float = 5.0` (lives; off = `math.inf`). When the hold passes and `hold_leak > eco_leak_gate`, no farm buy and no eco send (flag `r45_leak_gate`), so cash reaches R3's row instead of being held at the $150 reserve. Doubt: at 9 of 13 round-4 decisions in GRF `passing_cash` was 0, so what R3 then buys is not shown; it may need the lab to fork priced rows in that phase (B2's `answer_forks_min`). |
+| C2 | DAF | Two parts. (a) `rules.py` `emergency_sells_ok` (l.779): B6 from `ans-deep` (`swap_defence_sells`, `swap_min_x`). At its default 2.0 the DAF swap (Heli $1,200 for a Glue 2-0, about $775 [I]) is refused: submit with `swap_min_x` 1.5 as a tuner value, off = `swap_defence_sells` false. (b) R2 "nothing passes" branch (l.977-1002): new field `lethal_save_ticks: int = 120` (off 0): when a row that passes the floor exists whose only obstacle is a defence sale, and the same purchase without the sale is within the cash the next `lethal_save_ticks` bring, hold (flag `r2_saving:<key>`) instead of buying a row that does not pass. Design question for (b): the lab has no unfunded row to read, so the sale-funded row's P(death) stands in for it; `lab/answers.py` `_funding` would have to keep the draft. |
+| C3 | none shown; touches all three | R2 "nothing passes" branch: new field `lethal_idle_ticks: int = 120` (off 0): when `cand` is empty, the hold has failed for that long and lives are falling, take the affordable non-power row with the lowest uncapped expected leak, ties to the dearest. This is a rule, not a price: it stays a named parameter. Whether any purchase would have held is unknown in all three. |
+| C4 | FFT [I] | B3 deep chains (`ans-deep` / `ans-all`, already submitted): no new brief; FFT is a fixture to read when `ans-all` reaches the fast stage. |
+| C5 | none (cost only) | `rules.py` R0 (l.1016-1039): no opening step while a chosen row's deferred tiers are unpaid (`mem` holds the pending label); field `opening_waits_for_tiers: bool = True`. FFT lost one farm's resale loss to it. |
+
+### 8.4 Not determined, never run, doubts
+
+1. No game was run and nothing was written under `game_data/league/readings/`; the logs are the league's own.
+2. The command outputs were too large for the session and were stored by the harness outside the repository
+   (under `~/.claude/projects/.../tool-results/`); I read them there with `grep` / `tail`. Nothing was written there.
+3. Only the three best-ranked rows of a decision were seen. Whether a deep or dear row was on the table in FFT
+   round 11 or DAF after t12402 is unknown.
+4. The champion's GRF decision log was not read; the champion won FFT and DAF, so no log exists for them. Its
+   purchases are inferred from per-round defence value and tower counts.
+5. DAF: his sends and the real seat's builds were not listed. FFT, GRF: his sends were listed only for the last
+   rounds; round 4 of GRF (pinks, from the threat rows) was not listed.
+6. The fixtures give the bot a loadout other than the recorded pro's in that seat (GRF, FFT [V]); whether that is
+   intended was not checked.
+7. `opening.py`, `lab/defence.py` and `lab/answers.py` were not re-read; line numbers are `wt/ans-order` `rules.py`.
+8. GRF round 8: the hold failed at 0.142 for 400 ticks on one threat row (p 0.14) that no row survives. Whether
+   that row should fail the hold at all was not examined.
+9. Salted Wounds (FFT t12434): whether the engine models it was not checked.
+10. No brief was built or run; "turns" is the reading's estimate, not a result.

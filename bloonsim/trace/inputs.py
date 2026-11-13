@@ -2102,9 +2102,10 @@ def _created_by_tower(name: str, tw: dict[str, Any], gd: "GameData | None") -> b
         int(tw.get("ul0", 0)) + int(tw.get("ul1", 0)) > 0
 
 
-#: Towers a player places without a loadout slot: the lobby-declared Monkey Farmer (LobbyRules.ShouldAllowMonkeyFarmer,
-#: ``match.farmer_refusal``); trace btdb_20261017_164552 tick 250, field 1
-LOBBY_TOWERS: frozenset[str] = frozenset({"MonkeyFarmer"})
+#: Towers a player places without a loadout slot: the lobby-declared inventory towers, Monkey Farmer and Robo Farmer
+#: (LobbyRules.ShouldAllowMonkeyFarmer, ``match.match.INVENTORY_TOWERS`` / ``farmer_refusal``); trace
+#: btdb_20261017_164552 tick 250, field 1
+LOBBY_TOWERS: frozenset[str] = frozenset({"MonkeyFarmer", "RoboFarmer"})
 
 
 def aircraft_crate_slot(gd: "GameData", tower: str, seq: Iterable[int]) -> int | None:

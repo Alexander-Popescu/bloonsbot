@@ -1530,4 +1530,10 @@ def ensure_map(gd: "GameData", data: Any, map_name: str, side: str, unknowns: An
     mask = getattr(msd, "mask", None)  # [C3] engine.placement.can_place (data.mask.mask_allows)
     if mask is not None:
         px = np.ascontiguousarray(mask.px, dtype=np.uint8)
-        data.add_mask(map_name, side, int(mask.width), int(mask.height), px.tobytes())
+        # [track-route] engine.placement.track_power_mask_ok: path polylines, UnknownsConfig.track_power_route_eps
+        from bloonsim.engine.placement import route_segments
+
+        eps = getattr(unknowns, "track_power_route_eps", None)
+        segs = np.ascontiguousarray(route_segments(gd, map_name, side), dtype=np.float64).reshape(-1)
+        data.add_mask(map_name, side, int(mask.width), int(mask.height), px.tobytes(), segs.tobytes(),
+                      -1.0 if eps is None else float(eps))

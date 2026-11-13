@@ -1,402 +1,525 @@
-# Plan 2026-11-12: the league, an automated improvement loop on one laptop
+# Plan: the round ladder (perfect one round at a time; the league is the last gate)
 
-This is the current plan. It replaces `PLAN_2026-11-07_PRUNE_AND_TABLES.md` (finished: the prune and the table
-stack are built) and the proof / test rules of `PLAN.md` §4 and §8. `PLAN.md` §2 stays as the statement of the
-goal. The reasons are in `REPORT_2026-11-12_STATE_AND_BLOCKERS.md`.
+This is the current plan. The file keeps its name because `CLAUDE.md` and other docs point at it. `PLAN.md` §2
+stays as the statement of the goal and the doctrine. Design and briefs: `docs/league/ROUND_LADDER.md`. Bugs:
+`docs/league/OPEN_ISSUES.md`.
 
-Owner's direction, 2026-11-12: engineer an automated training / improvement system on one laptop; spend time only
-on changing code and running improvement simulations; no rigorous test suites as long as the bot works; be able
-to see at any time how the bot behaves and whether it is getting better on the real maps.
+**What changed and why (rewritten 2026-11-13).**
+1. Before: a league of whole games judged every change, and work went topic by topic (economy, defence, attack).
+2. That did not scale: 90+ paired games to learn a version was level, while a bad early game caused the later death.
+3. Now: the bot is made perfect one round at a time from round 1, against the pro in the same seat, by search and
+   drills; the league only checks a finished block of rounds.
 
-Numbers marked (estimate) are not measured; step M0 measures them.
-
----
-
-## 1. The five open decisions, answered for the goal
-
-| # | question | answer |
-|---|---|---|
-| 1 | Allow a long strength run before a default-core change? | Yes, and more: the "one 10-minute burst" model is retired. Strength is measured by a league that runs continuously in the background on the cores the agents are not using. Nobody waits for it. |
-| 2 | Revive the archived evaluation harness? | Yes. It becomes the league: its statistics, paired seeds and the pro-replay opponent come back from `archive/eval_harness/`, pointed at the table player. Its invented opponents (best-response rusher, exploiters, scripts) stay archived: the pool is pro replays only (§3.1). |
-| 3 | Do the doctrine's absolutes become prices plus declared rules? | Yes, and one step further: every constant and ordering in the core becomes a named parameter, and the league, not an opinion, sets its value. The doctrine supplies the starting values. |
-| 4 | The uncommitted spike-timing diff? | Keep it, seeded from the player's seed so games replay. It is human-likeness for the account, not strategy. Done in M0. |
-| 5 | Which core plays the next live match? | The league champion. No live match until the league has one. The first league run plays table core V2 (with the three action-rate defects fixed) and the search core on the same pro-replay games; the one that does better is champion 0. |
+Marks: **[M]** measured, **[E]** estimate, **[TBD]** a number still to be set.
 
 ---
 
-## 2. The idea in plain words
+## 1. The owner's instructions (binding; the quotes are the owner's words)
 
-A **league** is a folder of opponents and a program that plays the bot against them, all day, in the simulator, on
-the game's real maps. It keeps one **champion** (the version that plays live). Anything new, whether a changed
-number or changed code, is a **challenger**. A challenger plays the same games as the champion (same maps, sides,
-seeds, opponents); when the results say with enough confidence that it is better, it becomes the champion; when
-they say it is not, it is dropped. Both verdicts come as early as the results allow, so a bad idea costs minutes.
-
-Three things feed challengers into the league, none of them needing the owner:
-
-1. **The tuner.** A program that changes the core's numbers and submits the variants. Runs without any Claude
-   session.
-2. **The recalibrator.** Every league game records what the bot predicted and what then happened. The table that
-   turns a simulated outcome into a probability is refitted from the bot's own games against the pro seats (today
-   it describes how pros fare, not how this bot fares). Also needs no session.
-3. **Agents.** The league report names the commonest way the champion loses. An agent changes code to fix that one
-   thing in a worktree; the worktree is submitted as a challenger.
-
-The league is also the test suite. "The bot works" means: it imports, starts, and finishes one headless game.
-Everything beyond that is judged by league results.
+1. "just start from early game and perfectly optimize it, then when it plays perfectly, start tuning behavior past
+   those rounds. this should be the new plan central idea. perfect rounds one at a time with extremely detailed
+   forking for each, based on pro behavior."
+2. "each round should: compare existing defence, eco, farms, etc to pro opponent, and then simulate rushes to train
+   the bot how to defend from that state, as well as train the bot on how to rush from that state and send attacks
+   that will kill opponent if possible. each round runs tons and tons of forks perfecting the behavior and then once
+   everything has been run through you can move to the next round. The learned behaviors for each round are then
+   baked into the decision core of the bot."
+3. "behavior cant ONLY be hardcoded, it must generate optimal decisions but still be reactive to any situation and
+   still remain optimal."
+4. "some lives lost is ok for more farm upgrades, but yeah make sure you beat all pros in the same situation." The
+   bot is compared with the pro who sat in the same seat receiving the same sends.
+5. "only use zomg arena from now on." Pool, reference, drills and baked tables use ZOMG-room matches only (§5.3).
+6. Minor placement offsets are ignored: no offset handling in search or drills (§5.A item 10).
+7. "any time you hit an issue like this you need to immediately fix it ... always immediately fix issues." A fix is
+   started in the same turn a bug is found; nothing is reported as known and open without an owner of the fix.
+8. On the old loop: "why not run just one with super in depth behavior scanning and fix all the issues, only when
+   you cant find issues do you run the larger league"; "you need a better system this is not scalable". The
+   five-step scan-first loop (§5.0) was accepted as "good enough" and now serves the ladder.
+9. Still in force: everything offline until the owner says otherwise (a real match and the replay harvest both open
+   the game and both need the owner's go); opponents and reference only from pro replays; the plan ends with a
+   perfectly optimal bot that wins the Battle Arena ladder; Fable agents analyse, plan and orchestrate, Opus agents
+   implement; minimal testing (smoke only, engine checks when engine files change).
+10. The simulator standard: "randomness and fp errors are fine, but actual gameplay affecting differences are
+    not." (§5.7; the entry condition of every round block.)
 
 ---
 
-## 3. The league
+## 2. The idea
 
-### 3.1 Opponent pool (`game_data/league/pool/`): pro replays only
+The **round ladder** is the plan. For round k, starting at k = 1: put the bot's position beside the pro's in the
+same seat; find the best play of the round by an offline search with no time limit; drill every rush that could
+come and every attack the bot could send from that position; bake what was learned into the decision core as
+first-in-queue candidates and fitted prices, never as a script; test it on positions held out of the drills. Only
+when round k passes its exit numbers does work start on round k+1. Rounds 1..k-1 must not move. The **league** (§3)
+plays whole games against pro seats and is run only when a block of rounds is finished (after 5, 10, 15, 20): it is
+the last gate, not the judge of each change.
 
-Owner, 2026-11-12: the opponents must be good and must behave like real players; everything comes from what wins
-in the pro replays; the high arenas are the behaviour to match, played optimally. So no invented opponent decides
-anything. (Two words used in this file: an **opponent** is who the bot plays against; a **challenger** is a new
-version of the bot.)
+---
 
-Source: the 285 replays from ZOMG (98), BFB Club (92), BFB (86) and tournament rooms, both players' full inputs,
-the result known. The dataset has no player rank, so "good" is defined by the room and the result.
+## 3. The league: the last gate of each block
+
+What it still does: (a) the gate after each finished block of rounds (§7); (b) the champion / challenger
+bookkeeping: `game_data/league/champion.json` names the version that would play live; a block's version becomes
+champion only by winning the gate. A version with open scanner findings (§5.0) is never queued, and versions are
+never queued one behind another: the newest replaces the older ones. Only the coordinator runs it (§8).
+
+### 3.1 Opponent pool (`game_data/league/pool/`): ZOMG-room pro replays only
+
+No invented opponent decides anything. Two words: an **opponent** is who the bot plays; a **challenger** is a new
+version of the bot. The pool is the records that pass `paths.POOL_ROOMS = ("ZOMG",)` and the pool's other filters
+(fidelity, `POOL_EXCLUDE_TOWERS`): 31 records, 62 seats today (§5.3).
 
 | kind | what it is | what it measures |
 |---|---|---|
-| pro seat, reacting (the opponent for win and loss) | one player's recorded economy, build and sends on the recorded map and side, plus a defence that reacts to what is on his own field: at a delay and budget fitted on the recorded rushes, he brings forward his own recorded defence purchases until a simulated reading of his field holds. Winners' seats count double; losers' seats stay in because a losing ZOMG-room player is still a strong opponent and his rushes are real. | Wins and losses. A kill counts only in round bands where this seat reproduced its own recorded match, and only after it is repeated against the same seat at its fastest and most committed. |
-| pro seat, as recorded (survival and economy) | the same inputs replayed with no reaction (`players/pro.py`); his lives cannot end the game. | Whether we survive his real sends to his last input, the lives we lose, and our income against the winners' range. Never a win. |
-| pro positions | a recorded position (both boards rebuilt by `trace/propos.replay_record`, high-fidelity positions only); the bot takes one seat, the other seat plays its recorded inputs. Both seats, winners' and losers'. | Whether the bot does at least as well as the pro did from the same spot (§3.3). |
+| pro seat, reacting | one player's recorded economy, build and sends on the recorded map and side, plus a defence that reacts to his own field at a delay and budget fitted on recorded rushes. Winners' seats count double; losers' seats stay in. | Wins and losses. A kill counts only in round bands where this seat reproduced its own recorded match (validity), and only when repeated against the same seat at its strongest. |
+| pro seat, as recorded | the same inputs with no reaction (`players/pro.py`); his lives cannot end the game. | Survival, lives lost, income. Never a win. This is also the ladder's fixture (`<seat>~s`). |
+| pro positions | a recorded position, the bot in one seat, the other seat's recorded inputs. | Seat takeover: does the bot do at least as well as the pro from the same spot. |
 
-Not opponents, and never part of a verdict:
+Never opponents and never in a verdict: the idle player, the hand scripts, the archived rusher and exploiters,
+earlier versions of the bot, humans met live (kept as positions for reproducing a loss). Why a recorded seat is not
+enough for wins: it defends against the human it played, not against us (a ZOMG winner with $511 of defence died in
+round 5 to Blue eco sends the real player would have answered). The reacting seat is itself checked: every recorded
+match is replayed pro against pro with one seat reacting, and bands where it does not end as the real player ended
+are used for survival only. Design: `docs/league/DESIGN_OPPONENT.md`. Trusted bands today: rounds 1-5 only
+(OPEN_ISSUES 75), measured on the pool before the ZOMG filter.
 
-- The idle player, the hand scripts in `players/opponents/`, the archived best-response rusher and the archived
-  exploiters: invented behaviour. They leave the league. The harness code that pairs games and computes the
-  statistics is what comes back from the archive, not its opponents.
-- Earlier versions of the bot: a challenger is already compared with the champion on the same games; bot-against-bot
-  games teach bot habits.
-- Humans met live (Ceramic rooms so far): kept as positions for reproducing a live loss, shown in the report as
-  their own line, not counted.
+### 3.2 Runs, cheapest first
 
-Why two kinds (found in the first league game, 2026-11-12): a seat that only replays its inputs defends against
-the human it really played, not against us. A ZOMG-room winner holding $511 of defence died in round 5 to the bot's
-Blue eco sends, which the real player would have answered within seconds. Counting that as a win would tune the bot
-to rush opponents who cannot react.
+| run | what | used for |
+|---|---|---|
+| position | from a recorded pro position, 1-3 rounds, compared with the pro (seat takeover) | first filter |
+| fast game | a full game on a reduced fork budget, counted in forks so it replays exactly from its seed | second filter |
+| full game | a full game at the live fork budget | the gate itself |
 
-The opponent itself is checked on real data before any win is trusted: every recorded match is replayed with one
-seat reacting and the other as recorded (pro against pro, no bot), and the reacting seat must end where the real
-player ended (survive what he survived, die where he died, similar lives and spend), by round band. Bands and seats
-that fail are used for survival games only. Design: `docs/league/DESIGN_OPPONENT.md`. More replays widen the pool,
-the reaction fit and this check.
+A version must not lose on positions to reach fast games, and must win on fast games to reach full games.
 
-### 3.2 Three kinds of run, cheapest first
+### 3.3 The gate's verdict
 
-| run | what | cost (estimate) | used for |
-|---|---|---|---|
-| position | start from a recorded pro position with the bot in one seat and the other seat's recorded inputs, play 1-3 rounds, compare lives, economy and board with what the pro did (seat takeover, §3.3). | seconds | first filter for every challenger |
-| fast game | a full game with the labs on a reduced fork budget, fixed and counted in forks so the result does not depend on how busy the machine is. | 1-2 minutes on 2 cores | tuning; first verdict on code changes |
-| full game | a full game at the live fork budget. | 5-10 minutes on 4 cores | promotion to champion only |
+1. Every game is paired with a champion game: same map, side, seed, opponent. The verdict is a sequential test on
+   the pairs (`eval/stats.py`: SPRT, Wilson intervals, Elo), stopped as soon as it is settled, with a cap.
+2. Scored: wins against reacting seats in trusted bands (a kill confirmed against the strongest reaction, otherwise
+   half); survival games as a gate (survives less, or keeps fewer lives and less income than the champion on the
+   same fixtures: dropped); seat takeover (loses ground: dropped before any full game).
+3. The pro scorecard (§4.2) is printed for every version. A line outside the winners' range is a finding for the
+   ladder; lives lost alone never blocks (instruction 4): the whole-position verdict of §5.A item 2 decides.
+4. Winning decides, matching does not: a version that copies the winners' curves and loses is not better.
+5. Games are cut at the end of the block's last trusted round where the simulator is not trusted beyond it (§7).
 
-A challenger must not lose on positions to reach fast games, and must win on fast games to reach full games.
-Fork budgets are counted, never timed, so a game replays exactly from its seed.
+### 3.4 Compute
 
-### 3.3 Verdicts
-
-- Every challenger game is paired with a champion game: same map, side, seed, opponent.
-- The verdict is a sequential test on the paired results (the archived `eval/stats.py` has SPRT, Wilson
-  intervals, Elo). It stops as soon as "better" or "not better" is settled, with a cap on games.
-- What is scored, all against the replays:
-  1. **Wins against reacting pro seats**, the promotion criterion. A kill counts when the seat is trusted in that
-     round band and the kill is confirmed against the strongest reaction; otherwise the game counts half.
-     **Survival games** against recorded seats are a gate: a challenger that survives less, or keeps fewer lives
-     and less income than the champion on the same fixtures, is dropped.
-  2. **Seat takeover.** From a recorded position the bot plays the winner's seat against the loser's recorded
-     inputs: it must not do worse than the winner did (lives, income, board value at the end of the window, and it
-     must not die where he lived). From the loser's seat against the winner's inputs: does it survive what killed
-     him. A challenger that loses ground here is dropped before any full game.
-  3. **The pro scorecard** (§4.2): economy, farms, defence and play compared with the winners round by round.
-     Reported for every version; a challenger may not be promoted while a scorecard line moves further outside the
-     winners' range than the champion's.
-- Winning decides, matching does not: the winners' numbers are the reference for what good play looks like, and a
-  version that wins more while sitting inside or above their range is better. A version that copies their curves
-  and loses is not.
-- Promotion writes the champion's commit and parameter file to `game_data/league/champion.json`.
-
-### 3.4 Compute on one laptop
-
-- The league takes the cores that are free: all but four while agents are editing, all of them overnight, none
-  during a live match (the live bot uses every core).
-- One long-lived process, `tools/league.py run`, at low priority. It reads a queue folder and writes results;
-  it never needs a prompt.
-- Throughput decides everything else, so it is measured first (M0): games per hour for fast and full games, and
-  how many fast-game pairs a typical verdict needs.
+One laptop. A ladder run or search uses at most 6 processes; the league gate uses the free cores and runs alone;
+nothing runs during a live match (the live bot uses every core).
 
 ### 3.5 What is recorded per game (`game_data/league/games/`)
 
-One compact row per game: versions, map, side, seed, opponent, result, round, both sides' lives / cash / income
-per round, every action taken, held-back decisions, refused actions; and for each decision the bot's forecast
-(probability of dying, the kill reading of any rush sent) so it can be checked against what happened. A full
-decision log is kept only for losses.
+One row per game: versions, map, side, seed, opponent, result, round, both sides' lives / cash / income per round,
+every action, held-back and refused decisions, and each decision's forecast. A full decision log for losses; every
+ladder game keeps its decision log.
 
 ---
 
-## 4. Seeing how the bot plays and whether it is improving
+## 4. Seeing how the bot plays
 
-`tools/league.py report` rewrites `game_data/league/REPORT.md` (and prints it). It is the only thing anyone needs
-to read. It has two parts: results (§4.1) and the comparison with the pros (§4.2).
+Two things are read. For the round in work: the ladder's `TABLE_r<K>.md` and its `fail/` files (§5.1). For a
+gate: `tools/league.py report` -> `game_data/league/REPORT.md`.
 
-### 4.1 Results
+### 4.1 The league report (at a gate)
 
-1. **Strength over time.** The champion's rating and win rate against the fixed pool after each promotion, with
-   the interval. This is the "is it improving" line.
-2. **By map, side and opponent kind.** Win rate and round reached, so a weak map is visible.
-3. **How it loses.** Every loss is labelled by a simple reader of the game row: drained (lives lost over several
-   rounds while the forecast said safe), rushed (one send took most of the lives), natural round, starved (income
-   below the pro median for N rounds), idle (large cash unspent at death), failed attack (cash spent on rushes
-   that took no lives). The table shows the share of each, and the three commonest with example games.
-4. **Seat takeover.** Share of pro positions where the bot did at least as well as the winner, by round band.
-5. **Forecast honesty.** Predicted chance of dying against how often the bot died; predicted kill against real
-   kills. A widening gap means the recalibrator or the self-model is off.
-6. **Action health.** Share of decisions held back, refused actions, sells and re-buys per game.
-7. **Sim against live.** The live ledger (`docs/RESULTS.md`: session, champion, map, result, round, loss label)
-   beside the league's prediction for that champion. If the league says better and live says worse twice running,
-   the replay opponents are not standing in for real ones, and the next work is the pool (more replays, the
-   reacting seat), not the bot.
+Strength over time; results by map, side and opponent kind; how it loses (drained, rushed, natural round, starved,
+idle, failed attack); seat takeover by round band; forecast honesty (predicted against real deaths and kills);
+action health (held back, refused, sells and re-buys); sim against live (the ledger `docs/RESULTS.md` beside the
+league's prediction: if the league says better and live says worse twice running, the next work is the pool).
 
 ### 4.2 The pro scorecard: the bot beside the winners
 
-Reference: the winning seats of the 285 replays, per round, as a range (25th to 75th percentile) and a median,
-split by map where a map has enough matches and by loadout family. Built once by `tools/league.py reference` from
-the dataset and rebuilt when replays are added. The bot's league games are measured the same way and each line is
-shown as: bot value, winners' range, inside / below / above.
+Reference: the winning seats of the pool, per round, as p25 / p50 / p75, by map where a map has enough matches and
+by loadout family (`tools/league.py reference` -> `reference.json`; follows the pool after a rebuild, so it is
+ZOMG-only). The ladder table prints the same lines per round beside the pro in the seat.
 
 | area | lines, per round |
 |---|---|
-| economy | income; total cash earned; eco-send spend and the income it bought; cash sitting unspent; the round eco sending stops |
-| farms | tick of the first farm; farm count; farm tier sum; payback time of each purchase; banks and their withdrawals; farm sales and re-buys; share of bananas collected and the delay to collect |
-| defence | defence spend and board value; number of towers against upgrades per tower; tower types and paths against the winners' for the same loadout and map; lives lost per round; spend made before a rush lands against after |
-| attack | rushes sent by round, family and size relative to income; boost use; lives taken per dollar sent; share of rushes that kill |
-| play | at recorded positions: how often the bot's choice is the same kind of move the winner made (farm, upgrade, tower, send, hold), and, where it differs, whether the bot's move did better or worse than the winner's when both are played out in the simulator |
+| economy | income; cash earned; eco-send spend and the income it bought; cash unspent; the round eco sending stops |
+| farms | tick of the first farm; farm count; tier sum; payback time; banks; farm sales and re-buys; bananas collected |
+| defence | defence spend and board value; towers against upgrades per tower; tower types and paths for the same loadout and map; lives lost per round; spend before a rush lands against after |
+| attack | rushes by round, family and size relative to income; boost use; lives taken per dollar; share that kill |
+| play | at recorded positions: is the bot's move the same kind as the winner's, and where it differs, which did better when both are played out |
 
-The last line is the measure of "optimal against the pros": disagreement is fine when the played-out result is
-better, and is a defect when it is worse. The report lists the positions where the bot's move was clearly worse
-than the winner's; those are the agents' work list beside the loss labels.
-
-Live matches stay the final verdict and need the owner's go. Each one is read by the same loss reader and the
-same scorecard as league games and added to the ledger; its positions are kept for reproducing a loss.
+Disagreement with the winner is fine when the played-out result is better and a defect when it is worse. Live
+matches stay the final verdict, need the owner's go, and are read by the same tools.
 
 ---
 
-## 5. The improvement loop
+## 5. The round loop
 
-### 5.1 The tuner (no session needed)
+### 5.A The ladder: what is done for round k (the spine of the plan)
 
-- The core's numbers are already fields of one dataclass (`RuleCoreV2`: floor on the chance of dying, kill
-  fraction, defence share, reserve share, attack rounds, staleness, and so on, about twenty). They move to a
-  parameter file per version; the lab settings that shape forecasts (threat count, horizons, the lives price of
-  M2) join them.
-- Starting values and the allowed range of each number come from the winners' data where the number has a
-  counterpart there (reserve kept, defence value by round, the rounds and sizes of rushes, when eco sending
-  stops). The tuner then moves inside that range.
-- The tuner proposes variants around the champion (a simple evolution step: perturb a few numbers, keep what
-  wins), races them on pro positions and fast games against pro seats with early stopping, and sends the survivor
-  to the full-game verdict.
-- A number that the league keeps pushing to an extreme is a finding for an agent: the rule it belongs to is wrong
-  in shape, not in value.
+Words: **seat** = one recorded pro, the bot's opponent in a fixture. **P** = the pro whose chair the bot takes
+(the other player of that match), who received the same sends. **T(r)** = the tick round r starts in a run.
 
-### 5.2 The recalibrator (no session needed)
+1. **One round at a time, from round 1.** Round k is worked on only when rounds 1..k-1 have passed their exit
+   numbers (item 9). Ladder games are the survival fixtures `<seat>~s`, played through round k+1 and stopped at
+   T(k+2).
+2. **(a) Position against the pro in the seat.** Printed per seat and round: lives, income, cash, liquid (cash +
+   sell value), farm rate, farms, defence value, beside P (from the reference run of the same match with both seats
+   as recorded, and from the record) and beside the winners' range for the map. The verdict on round k is read
+   **after the bot has played round k+1 itself**, at T(k+2), for the bot and for P alike. It is a whole-position
+   verdict, with `W = FW + LIFE_PRICE(k) x lives` (FW = forward wealth: liquid + income and farm payouts to a near
+   and a far horizon, clock-corrected; ROUND_LADDER §2.2, ROUND1_READING §4a):
+   - V1: fail when `W_bot < W_P - W_EPS` at both horizons;
+   - V2: fail when the bot is behind on lives **and** on FW (never behind on both), even if V1 passes;
+   - V3: fail when the bot is dead where P lived.
+   The frozen hold (the position left alone against round k+1's recorded sends) is a reported column only, with its
+   natural / sent split. Also reported, not a fail: the best recorded pro on the same map with the same opening
+   class; any line outside the winners' range. A seat where the reference run disagrees with the record beyond the
+   fidelity tolerances (`sim_off`) or has no reference run is left out of the count and listed. A reported gap is
+   explained in writing or fixed before the round is called perfect.
+3. **(b) The per-round search, no time limit: the reference.** For each seat and round, from the bot's own
+   start-of-round position, an offline search forks every option inside the round (every placement at the pros'
+   spots and the coverage spots, every upgrade, every eco send and its timing, every farm move, sells, free moves,
+   P's own recorded actions as candidates and as one forced line, the bot's own line as a forced line) with the
+   opponent doing what he did, and keeps the best end position by the verdict of item 2. Where the real-time bot's
+   choice is worse than the search's or P's, that decision is a defect: the scanner (§5.0) names its class, the
+   search says what the right move was, P shows what a human did. The output says whether the search was
+   exhaustive; when it was not, its best is a lower bound.
+4. **Order.** Fix the worst gap of round k; re-run round k on all seats (minutes); `ladder.py diff` shows rounds
+   1..k-1 did not move; when round k passes item 9, go to k+1. The league (§3) runs only as the last gate of a
+   block.
+5. **Lives can be traded for economy** (instruction 4). Lives alone never fail a round. Where the bot has fewer
+   lives than P it must be ahead on economy by more than those lives are worth. One price of a life by round,
+   fitted and named (`LIFE_PRICE_BY_ROUND` in the ladder = `life_price_by_round` in the core, so the bot is judged
+   by the price it plays by): fitted first from the search (pairs of final lines that differ in lives), then from
+   the defence drills (dollars of the cheapest holding defence per life saved), with the records as a cross-check.
+   Until fitted it is the core's $20 (scaled), marked "unfitted", and counts are shown beside the price at which
+   they flip. The scanner is run on rounds 1..k only.
+6. **Three parts per round, all run before the next round is started** (instruction 2):
+   - (a) **Position**: items 2-3.
+   - (b) **Defence drills.** From the bot's end-of-round-k positions, every rush that could come: each rush or send
+     stream a pool pro sent in round k+1, moved onto this position, and every send the opponent's cash, income and
+     farm sales at that point can pay for. For each, a search finds the cheapest defence that holds, bought before
+     the rush is visible and bought in reaction; none holding is a position defect of part (a). The real-time bot
+     plays the same drill and is scored: ok / missed / overpaid / late. A rush he could not pay for is "stress":
+     reported, never a defect, never baked.
+   - (c) **Attack drills.** From the same positions, a search over the bot's own sends (boosts and powers, every
+     funding tier) finds whether the opponent can be killed and the cheapest send that does it. A send is a kill
+     only when he dies under the reacting seat and under its strongest form; dead under his recorded inputs only is
+     listed and never baked. The real-time bot is scored: ok / kill missed / failed send. Kills are trusted only in
+     the round bands validity trusts.
+   Tons of forks per round are intended: offline, per seat.
+7. **(e) What is learned goes into how the bot decides, not into a table of moves** (the owner, 2026-11-13: "the
+   new method shouldnt be a table ... learn optimal strategies per round but its still reactive, shouldnt just be
+   hardcoded"). There is no file of stored openings, answers, sends or positions that the bot looks moves up in.
+   What a round's search and drills teach is put into the decision code as:
+   - **the evaluation**: how the bot values a position it reaches in a fork (what a life is worth by round, what
+     income and farms are worth forward, how much defence a board needs against what the opponent can afford, when
+     a send kills), fitted so that the live bot's choice agrees with the unlimited search;
+   - **the generation of options**: the live bot lists its options from the real position (every affordable
+     purchase, upgrade, sale, send, power, on the spots that matter); where the unlimited search or a pro found a
+     move the live bot never generated, the generator is fixed so it does;
+   - **the search itself**: where the best move was generated but not reached in the real-time fork budget, the
+     order and depth of the live search are fixed.
+8. **Reactive in every position** (instruction 3). The live decision is always made by forking the real position
+   in front of the bot; the recordings and the drills are used to fit and to check, never as a menu:
+   - a pro's move is never fed to the bot as a candidate; if a pro's move beats the bot's, it shows a hole in the
+     generation, the evaluation or the search, and that is what is fixed;
+   - the test of round k is on positions and rushes the fitting never saw as well: one fifth of the matches (split
+     by match) is held out, and the live bot must match the unlimited search there too. A gap between fitted and
+     held-out positions means something was memorised, and the fix is in the evaluation or the search.
+   Existing stored lists (`decision_core/opening_lines.json`, `spike_points.json`, the stored opening line per map)
+   are removed as sources of moves and kept only as checks that the generator covers what pros played.
+9. **(f) Exit numbers of round k.** All measured at the live fork budget (the full tier) on the ZOMG pool.
 
-- After each batch, refit the table that turns a simulated outcome into a probability, from the champion's own
-  league games. This replaces the table fitted on pros, which calls a certain simulated death 2-15 %.
-- The refit table is a challenger like any other: it ships only if it wins.
+   | # | criterion | number |
+   |---|---|---|
+   | X1 | counted seats passing the verdict of item 2 | [TBD]; starting rule: all, each exception explained and accepted in writing |
+   | X2 | seats where the bot's round is no worse than the search reference (item 3) | [TBD] |
+   | X3 | defence drills the live bot matches (no "missed", no "late"; "overpaid" not up) | [TBD] |
+   | X4 | attack drills the live bot matches (no "kill missed" in trusted bands, no "failed send") | [TBD] |
+   | X5 | held-out sets: defect rate above the drilled sets' by at most | [TBD]; starting value 5 points (`HOLDOUT_SLACK`), and no held-out "missed" where an affordable defence held |
+   | X6 | seats of rounds 1..k-1 whose verdict or measure got worse (`ladder.py diff`) | 0 |
+   | X7 | scanner classes above its noise on rounds 1..k | 0 |
+   | X8 | baking on against off: seats worse on the verdict | 0 |
 
-### 5.3 More replays (no session needed)
+   Then k+1.
+10. **Minor placement offsets are ignored** (instruction 6). Search and drills use the pros' recorded spots and the
+    coverage spots as they are; spots a few pixels apart are one candidate; no search over small offsets and no
+    jitter variants. A live-side jitter for human shape is a matter for the live block.
 
-- The pool only gets harder and wider by adding real matches. On the owner's go (the harvest opens the game
-  client), the headless harvester runs overnight; new top-room
-  replays are extracted, checked for fidelity and added to the pool, the reference ranges and the reaction fit.
-  No tuned or invented rusher is added.
-- If the recorder's room fields are confirmed on a real replay, the pool is weighted toward the highest rooms.
+### 5.0 Scan first, league last (the working loop inside a round)
 
-### 5.4 Agents (in a session, driven by the report)
+1. **The scanner (`tools/scan.py`)**: a program, not an agent, reads a game's decision log and reports every
+   decision that breaks a named check, with the lives and cash it cost. Every defect class a reading finds becomes a
+   check. Checks today: lives lost while the hold passed; cash idle while the hold fails; eco or farm spend while
+   the expected leak is high; a passing row not bought (with the refusing rule); a sale whose purchase never
+   landed; the same row chosen twice; a row bought that did not lower the forecast; a late forecast; an opening
+   step taken while tiers were owed.
+2. **Fix by class, verify in minutes**: Fable brief, Opus build; then the games that showed the class are re-run
+   on the ladder and re-scanned: the class's count must fall and no other class rise.
+3. **Every death becomes a position**: a game the bot loses adds a start point 1,000 ticks before the first life
+   lost to the position set.
+4. **The league runs only on a clean scan** (§3).
+5. **Speed**: one slow game is profiled (`tools/profile_game.py`); what the profile shows is built as
+   engine-neutral changes checked by identical decision records.
 
-- One item of the work list at a time per worktree (a line of §5.5, the commonest loss label, or the commonest
-  kind of position where the bot's move was worse than the winner's), in two hands:
-  1. A **Fable** agent reads the report and three examples, decides the change and writes the brief: what to
-     build, in which files, and which report line should move.
-  2. An **Opus** agent builds it in a worktree, runs the smoke check and reports. The Fable agent reads the diff
-     and hands the worktree to the league queue.
-- Nobody judges their own change: the league does. The coordinator (Fable) merges what the league promotes and
-  drops what it does not.
-- The work itself is the complete list of §5.5, taken in its order; each line is one or more challengers.
+### 5.1 The tools and their state (2026-11-13)
 
-### 5.5 The complete list: everything the bot must do well
+| tool | state |
+|---|---|
+| `tools/ladder.py` + `tools/ladder_lib/` | commands `one`, `run`, `ref`, `table`, `diff`, `search`. Briefs L1 (round-capped games, table), L2 (hold test, verdict, fail files, diff), L3 (pro-loadout mode), L4 (search of one seat and round) are built. Not built: L5 (search over all seats, cache, table column), L6 (defence drills), L7 (attack drills, the reacting seat joined mid-game), L8 (baking and the lookup in the core). In build: the whole-position verdict of §5.A item 2 and the ZOMG filter. |
+| `tools/scan.py` | built and merged; no `--max-round` and no folder input yet (it reads only the league's log folder), both needed by the ladder; the comparison with P is to come from the ladder's reference run. |
+| `tools/profile_game.py` | built (profile of one game). |
+| `tools/league.py` | built: `run`, `submit`, `status`, `report`, `reference`, `validity`, `pool`, takeover. Champion `search-a6eecfb`. League code hash changes when league files change: re-pin before the next submit. |
 
-Owner, 2026-11-12: the plan ends with an optimal bot; everything is considered. This is the whole list of
-behaviours, in the order they are worked. Nothing is left to "later" outside it; a behaviour found missing is
-added here.
+Measured [M]: a round-1 ladder game takes about 11 s; 232 seats of round 1 run in about 8 minutes on 6 processes;
+the search does about 1.6 million lines in 9-10 minutes per seat-round and is **not exhaustive** at that size.
+Not measured [E]: drills, later rounds, the full tier.
 
-Each line says where its answer comes from:
+### 5.2 Where round 1 stands (status block, replace when it changes)
 
-- **math**: exact arithmetic the simulator or a closed form computes; built once, not tuned.
-- **winners**: a number or pattern taken from the winning seats of the replays, as a starting value and range the
-  tuner moves inside.
-- **sim**: decided at the moment by simulating the options on the current boards.
+**2026-11-13.** Version on the ladder: the `enact-fix` line (table stack). Reading: `docs/league/ROUND1_READING.md`.
 
-"Today" is the state at c1545251 as read for the report: **no** = absent, **partly**, **yes**, **unchecked** = not
-verified either way.
+1. Counted seats passing round 1: **102 of 214** before fixes; **109** after four fixes: the spike lane, the
+   opening wait, the farm valuation, no sale on a hypothetical rush. These counts are on the 232-seat pool with the
+   old three-test verdict; not yet re-counted on the 62 ZOMG seats or under §5.A item 2.
+2. In build: the opening chosen by fork (pros' openings as first candidates); engine fixes for the shipyard track
+   mask and for out-of-loadout towers; bot-core bug fixes; the new verdict and the ZOMG filter in the ladder tool.
+3. Known from the reading: the opening was a stored script (against instruction 3); 177 of 232 seats ended round 1
+   with no defence tower; the round-1 farm was sold at the start of round 2 in 8 of 8 games read; lives were lost
+   to the spikes' spot, not traded for anything; the median winner does not farm first in round 1.
+4. Not started for round 1: the search over all seats (L5), drills (L6, L7), baking (L8).
 
-**A. Economy and farms (first, because every other choice is priced against it)**
+### 5.3 Data: ZOMG arena only
 
-| # | behaviour | source | today |
-|---|---|---|---|
-| A1 | First farm in round 1 at the earliest tick the cash allows; the opening never blocks economy while it waits for something else. | math | partly |
-| A2 | Every economy purchase ranked by payback time; bought only if it pays back before the game is likely to end. Game length is a distribution from the winners' games, shortened when either side is low on lives, not one fixed number. | math + winners | partly (total gain to one fixed length) |
-| A3 | Farms, eco sends and keeping the cash compared on the same return figure; no fixed order between them. | math | no |
-| A4 | Eco sends: the bloon with the best income per dollar that is unlocked, sent without stalling the queue; when to stop before cash is needed. | math + winners | partly (no value test, no stop) |
-| A5 | The bank line: when to go bank, when to withdraw (before the cap, and before a planned spend), when to go to the top bank tier. | math + winners | no (withdraws only in an emergency) |
-| A6 | Sell-and-rebuy at an upgrade when the arithmetic favours it. | math | no (sales forbidden) |
-| A7 | Bananas collected the moment they land. | math | unchecked |
-| A8 | Farms as the reserve: when a rush needs more than cash, sell plantations first, never the top bank; rebuy when the rush is dealt with. | sim | partly (sale only when nothing else passes; no rebuy plan) |
-| A9 | How much cash to hold back by round. | winners + sim | no (reserve is $0) |
-| A10 | Farm spots: clustered, clear of the HUD, never a spot the game refused. | math | partly |
+1. Only matches recorded in ZOMG-arena rooms (`paths.POOL_ROOMS = ("ZOMG",)`, exact room name; a record with no
+   room is left out). BFB, BFB Club and tournament rooms are out.
+2. Count today: **31 records, 62 seats** after the pool's other filters. Every result states the seat count.
+3. **Open owner decision (§9.1):** 40 more ZOMG matches are excluded because a Dartling Gun or Mortar is in a
+   loadout; whether to admit those where only the opponent holds it, or to harvest more (needs the owner's go).
+4. Follows the pool after a rebuild, no code change: `reference.json` (winners' ranges) and validity (trusted
+   bands). Both must be rebuilt and re-read on the ZOMG pool before any number from them is used.
+5. Needs a code change and a data rebuild (they still select by `PRO_ROOM_WORDS`, every pro room):
+   `bloonsim/trace/dataset_tables.py` (pro tables), `tools/build_dataset.py`, `loadout/loadouts.py` (loadouts and
+   stored pro lines), `opponent/cash_model.py` (the cash model's priors), `rush/profiles.py` (rush tables), and the
+   callers of `trace/propos.py` (pro positions, takeover set, the reacting seat's fit).
+6. More replays: on the owner's go the headless harvester runs overnight; new ZOMG replays are checked for fidelity
+   and added to the pool, the reference, the reaction fit and the drills' rush library. No invented rusher is added.
 
-**B. Defence**
+### 5.4 The tuner and the recalibrator: after the search and drills, not before
 
-| # | behaviour | source | today |
-|---|---|---|---|
-| B1 | The simulated "us" inside every forecast plays by the live bot's real limits and speed. | math | no |
-| B2 | Lives priced: expected lives lost over the coming rounds counts in every comparison, at a price that rises as lives fall; the death floor stays as the hard limit. Ends drain losses and replaces the "half the pros' defence" rule. | sim + winners | no |
-| B3 | Natural rounds never leak: the coming rounds are simulated ahead and covered before they arrive (camo, lead, regrow, ceramic, blimp rounds). | sim | no (park was lost to natural rounds 20-21) |
-| B4 | The cheapest answer that works: upgrade against new tower, which path, which spot, by simulated result per dollar; winners' builds for the loadout and map as the candidate order. | sim + winners | partly (cheapest passing, effect not compared) |
-| B5 | Targeting changes, abilities, and ability sell-rebuy used when they are the best answer. | sim | partly |
-| B6 | Tower Boost and Red Hot Spikes: used when they save more than their remaining uses are worth. | sim + winners | partly |
-| B7 | A rush appearing on our field triggers an immediate re-simulation and answer; two answers in a row are possible. | math | no |
-| B8 | What he can send includes his bank and his farm sales; his sending habits are learned during the match. | math + sim | no |
-| B9 | Late game: stall tower, blimp answers, and the long blimp crossing simulated to its end (no silent cut at 4,800 ticks). | sim + winners | unchecked |
-| B10 | Never choose an answer we cannot pay for; an action that did not land is retried or replaced, not remembered as done. | math | no |
-| B11 | A forecast in which we die reads as a death (a dead fork read P(death) 0.152, so an empty board read "holds"); the survive table is refitted on the bot's own league rows. From `docs/league/LOSS_READING_2026-11-12_TABLES_V2.md` (F1). | sim | no |
-| B12 | The emergency may sell a farm it has just placed or tiered when that is the only answer that survives (F4). | sim | no |
-| B13 | No answer the engine refuses is offered (a locked power, F7); a defence answer of any rule goes ahead of a queued eco chain (F8). | math | no |
+1. Parameter values come first from the per-round search and drills: the life price by round, the defence a
+   position needs by round, when a send kills, the first round to attack, the reserve. They are written to the
+   version's parameter file by the bake.
+2. Every constant and ordering in the core stays a named parameter with an off value (`RuleCoreV2` fields read from
+   `params["core"]`). A rule with no trustworthy price is allowed only in that form.
+3. The **league tuner** (perturb a few numbers around the champion, race them on positions and fast games) is a
+   later refinement: run at a gate, on a block that already passed the ladder, never as the way a round is fixed. A
+   number the tuner keeps pushing to an extreme is a finding: the rule is wrong in shape.
+4. The **recalibrator** (the table that turns a simulated outcome into a probability, refitted on the bot's own
+   games; the pro-fitted table calls a certain simulated death 2-15 %) is fitted per round block from ladder and
+   drill games, where the true outcome is known, and checked on the held-out fold. It ships only if the ladder
+   does not get worse.
+5. Neither is known to be built today (not seen in the docs read for this rewrite).
 
-**C. Attack**
+### 5.5 The work list: every behaviour, by the round block where it is first exercised
 
-| # | behaviour | source | today |
-|---|---|---|---|
-| C1 | Send a rush when the simulated share of his plausible reactions in which he dies, weighed with its cost and what it forces him to spend, is worth more than keeping the cash; not only when every reaction dies. | sim | no |
-| C2 | Rush shapes: family, size, spacing, camo / regrow, by round, from the winners' rushes that killed; every size from the full dump down is considered. | winners + sim | partly |
-| C3 | Boost order: bait unboosted, wait out his Tower Boost, then boost and send. | winners + sim | partly |
-| C4 | Farm-sale all-in when it kills and failing it does not lose the game. | sim | partly (all-reactions gate) |
-| C5 | Finishing: when he is low on lives, the cheapest send that takes the rest goes at once. | sim | no (ying_yang: he sat at 32 lives for two rounds) |
-| C6 | Pressure sends that cost him more than us, only where the simulator shows the forced spend; never a fixed list of rounds. | sim | partly (fixed rounds 8 / 13 / 18 / 20 / 23) |
-| C7 | Send timing not predictable from one game to the next. | math | no |
+Nothing of the old list is dropped; ids are unchanged. A behaviour found missing is added here. A line is done in
+its block and must stay done in every later block. Source: **math** = exact arithmetic, built once; **winners** =
+from the winning seats, as candidates and starting values; **sim** = decided by forking the current boards. State
+is the old column (read at c1545251, mostly stale): **no / partly / yes / unchecked**; it is re-read per block from
+the ladder table and the drills. The block column is this rewrite's assignment.
 
-**D. Before the first decision**
-
-| # | behaviour | source | today |
-|---|---|---|---|
-| D1 | Loadout per map from the winners' results, within the towers the bot may use live (no manual-aim towers). | winners | unchecked |
-| D2 | An opening for every map and side from the winners' first two rounds; a sound default where the replays have none. | winners | partly |
-| D3 | Tower spots from the winners' placements, correct on the mirrored side. | winners | partly |
-
-**E. Machinery the behaviours stand on**
-
-| # | item | today |
-|---|---|---|
-| E1 | The bot acts at full rate: no refusal to decide after its own action, most of all while lives fall. | no |
-| E2 | Background simulations in the right order: rows never computed before rows being refreshed; answers before rushes when lives fall. | no |
-| E3 | Answers read together were all computed on the same board. | no |
-| E4 | A failed simulation is retried, not left as a missing row. | no |
-| E5 | Forecast probabilities fitted on this bot's own games against pro seats (the recalibrator), read with the right key. | no |
-| E6 | The send table's late-round cells rebuilt (dollars are mixed into a ratio column from round 26). | no |
-| E7 | Sends that fail verification (8-11 %): found out whether they were paid for, and fixed. | unchecked |
-| E8 | The loss-study tools read the live core. | no |
-
-Every line has a scorecard or results line in §4 that shows whether it holds; a line with no measure gets one
-when it is worked.
+| block | id | behaviour | source | state |
+|---|---|---|---|---|
+| R1 | D1 | Loadout per map from the winners' results, within the towers the bot may use live. | winners | unchecked |
+| R1 | D2 | An opening for every map and side; the pros' first two rounds are candidates, the choice is by fork. | winners + sim | partly (was a script; in build) |
+| R1 | D3 | Tower spots from the winners' placements, correct on the mirrored side. | winners | partly |
+| R1 | A1 | The opening never blocks economy while it waits; the first farm at the tick the forks say (was: "at the earliest tick the cash allows", see §10). | math + sim | partly |
+| R1 | A7 | Bananas collected the moment they land. | math | unchecked |
+| R1 | A10 | Farm spots: clustered, clear of the HUD, never a refused spot. | math | partly (OPEN_ISSUES 26, 27 closed) |
+| R1 | B3 | Natural rounds never leak: simulated ahead and covered (later: camo, lead, regrow, ceramic, blimp rounds). | sim | no |
+| R1 | B6 | Red Hot Spikes and Tower Boost used when they save more than their remaining uses are worth; spot and tick by fork. | sim + winners | partly |
+| R1 | B10 | Never an answer we cannot pay for; an action that did not land is retried or replaced. | math | no |
+| R1 | B13 | No answer the engine refuses is offered; a defence answer goes ahead of a queued eco chain. | math | no |
+| R1 | E1 | The bot acts at full rate, most of all while lives fall. | - | no |
+| R1 | E2 | Background simulations in the right order (answers before rushes when lives fall). | - | no |
+| R1 | E3 | Answers read together were computed on the same board. | - | no |
+| R1 | E4 | A failed simulation is retried. | - | no |
+| R1 | E8 | The loss-study tools read the live core. | - | no (`match_reading.py` not) |
+| R2-5 | A2 | Economy purchases ranked by payback; bought only if they pay back before the game is likely to end (length as a distribution; a farm priced to the tick its sale is forced). | math + winners | partly |
+| R2-5 | A3 | Farms, eco sends and keeping cash compared on one return figure. | math | no |
+| R2-5 | A4 | Eco sends: best income per dollar unlocked, no queue stall, when to stop. | math + winners | partly |
+| R2-5 | A8 | Farms as the reserve: sell to defend a rush that is on the field (not a hypothetical one), never the top bank; rebuy after. | sim | partly |
+| R2-5 | A9 | How much cash to hold back by round. | winners + sim | no |
+| R2-5 | B1 | The simulated "us" in every forecast plays by the live bot's real limits and speed. | math | no |
+| R2-5 | B2 | Lives priced by round in every comparison; the death floor stays the hard limit. | sim + winners | no (in build as `life_price_by_round`) |
+| R2-5 | B4 | The cheapest answer that works: upgrade against tower, path, spot, by simulated result per dollar. | sim + winners | partly |
+| R2-5 | B5 | Targeting changes, abilities, ability sell-rebuy when they are the best answer. | sim | partly |
+| R2-5 | B7 | A rush appearing on our field triggers an immediate re-simulation; two answers in a row possible. | math | no |
+| R2-5 | B8 | What he can send includes his bank and farm sales; his habits learned in the match. | math + sim | no |
+| R2-5 | B11 | A forecast in which we die reads as a death; the survive table refitted on the bot's own rows. | sim | no |
+| R2-5 | B12 | The emergency may sell a farm just placed when that is the only answer that survives. | sim | no |
+| R2-5 | C1 | Send a rush when the share of his plausible reactions in which he dies, with its cost and his forced spend, is worth more than the cash. | sim | no (attack drills price `min_attack_round` first) |
+| R2-5 | C2 | Rush shapes by round from the winners' rushes that killed; every size considered. | winners + sim | partly |
+| R2-5 | C3 | Boost order: bait unboosted, wait out his boost, then boost and send. | winners + sim | partly |
+| R2-5 | C5 | Finishing: when he is low, the cheapest send that takes the rest goes at once. | sim | no |
+| R2-5 | C7 | Send timing not predictable from game to game. | math | no |
+| R2-5 | E5 | Forecast probabilities fitted on this bot's own games, read with the right key. | - | no |
+| R6-10 | A6 | Sell-and-rebuy at an upgrade when the arithmetic favours it. | math | shown only when forced (OPEN_ISSUES 20, 21) |
+| R6-10 | C4 | Farm-sale all-in when it kills and failing it does not lose the game. | sim | partly |
+| R6-10 | C6 | Pressure sends that cost him more than us, where the simulator shows the forced spend; never fixed rounds. | sim | partly (fixed rounds 8 / 13 / 18 / 20 / 23) |
+| R11-15 | A5 | The bank line: when to bank, withdraw, go to the top tier. | math + winners | no |
+| R16-20 and after | B9 | Late game: stall tower, blimp answers, the long blimp crossing simulated to its end. | sim + winners | unchecked |
+| R16-20 and after | E6 | The send table's late-round cells rebuilt (corrupt from round 26). | - | no |
+| live block | E7 | Sends that fail verification live. | - | fixed offline (OPEN_ISSUES 32); the rest needs a real client |
 
 ### 5.6 What is not in the loop
 
-No neural network, no learning from scratch: one laptop cannot pay for it, and the report's finding is that the
-errors are in a handful of numbers, the self-model and the missing price on lives, all of which the loop above
-reaches. A small learned value is a later challenger, admitted the same way as anything else.
+No neural network and no learning from scratch: one laptop cannot pay for it. A small learned value is a later
+challenger, admitted through the same ladder and gate. No new decision architecture: every change is a change to
+the table stack.
+
+### 5.7 The simulator standard (the entry condition of every round block)
+
+The owner, 2026-11-13: "randomness and fp errors are fine, but actual gameplay affecting differences are not."
+
+1. A Battles replay is an input recording of a deterministic game. So every departure of the simulator from a
+   recorded ZOMG match has a cause, and each is put in one of two classes:
+   - **(A) randomness / floating point**: tolerated, within a tolerance measured from data (not chosen);
+   - **(B) gameplay-affecting**: an action refused or accepted wrongly, an input missing or mistimed, a wrong rule,
+     price, effect, round end, income or collection. A (B) departure is a bug, fixed at once (§8 item 5).
+2. **A round block is opened only when no (B) departure remains in it on the ZOMG records.** A percentage of
+   agreement is not a pass.
+3. The audit in progress writes `docs/league/SIM_AUDIT_2026-11-13.md`: the first departure per record, its class,
+   and the briefs for the fixes. (Not yet in the repo when this section was written.) §7's "blocks it" column is
+   the list known before the audit; the audit replaces it.
+4. Correction of an earlier framing (OPEN_ISSUES 69, 73): the survive / die agreement of the simulator with the
+   records, about 0.97 / 0.94 / 0.86 in rounds 6-10 / 11-15 / 16-20, is a **measurement**, not a noise floor. The
+   seats behind the missing share each have a first departure, to be classed (A) or (B) like any other; the
+   decision "stop the ceiling work here" is withdrawn.
 
 ---
 
 ## 6. Testing, cut to the minimum
 
-- **Smoke check, the only required check for a change:** the package imports; one headless fast game runs to its
-  end without an exception; the live loop's replay mode starts on a recorded session. About a minute.
-- **Engine checks** (`tests/conformance`, `tests/fast`, the trace comparisons) run only when a file under
-  `engine/`, `cpp/`, `fast/` or `match/` changes. The engine's exactness is the one asset testing protects.
-- **Everything else in `tests/` is frozen:** not extended, not required to pass, not run by agents. A test that
-  blocks a change the league promotes is deleted with the change. `tools/ci_local.py` is reduced to the smoke
-  check plus the conditional engine checks.
-- **Retired:** the identical-decision-records gate (it guards the search core, which is no longer the live default), the
-  proof reports as acceptance criteria (they remain as tools the recalibrator reuses), per-wave verification
-  bursts.
-- A crash in a league game is a loss for that version and is listed in the report; that is the bug tracker.
+1. **Smoke check, the only required check for a change:** `tools/smoke.py` (imports; one short headless game to its
+   end; the live loop's replay mode starts).
+2. **Engine checks** (`tests/conformance`, `tests/fast`) only when a file under `engine/`, `cpp/`, `fast/` or
+   `match/` changed.
+3. The rest of `tests/` is frozen: not extended, not required to pass. A test that blocks an accepted change is
+   removed with it.
+4. The identical-decision-records gate (`tools/prune_gate.py`) applies only to a pure file move and to the speed
+   changes of §5.0 item 5.
+5. A crash in a ladder or league game is a bug: fixed at once (§8).
 
 ---
 
-## 7. Steps
+## 7. Milestones, keyed to the ladder
 
-Each step ends with something running, not with a document.
+Each ends with the exit numbers of §5.A item 9 read from the table, not with a document. **Entry condition of
+every block (§5.7): no gameplay-affecting (B) departure of the simulator from the ZOMG records remains in the
+block's rounds** (`docs/league/SIM_AUDIT_2026-11-13.md`); an agreement percentage is not a pass. Separately, kills
+against the reacting seat count only in bands where that seat ends as the real player ended (§3.1).
 
-| step | what | done when |
-|---|---|---|
-| M0 | Make the bot playable and measurable: fix the three action-rate defects (decisions refused after our own action even while lives fall; the reserve that is always $0; live actions remembered as done when they never ran); filter the emergency by what we can pay; seed the spike timing; point `replay_session --core tables` at the live core. Bring back `eval/stats.py`, the pairing code and the pro opponent; pro seats (winners double) selectable as league opponents on their recorded map and side, in two kinds, reacting and recorded; the opponent validity run (pro against pro) and its table. `tools/league.py run / submit / status / report / reference / validity`; the winners' reference ranges (§4.2) built from the dataset. Measure games per hour. | the validity table exists and names the trusted round bands; table V2 and the search core have each played the same 40 fixtures (24 reacting, 16 survival); `REPORT.md` exists; champion 0 is named on trusted wins, or on survival scores if bands 1-15 are not yet trusted; throughput is written into this file |
-| M1 | Seat takeover on the high-fidelity pro positions; the pro scorecard (economy, farms, defence, attack, play) for the champion; the loss reader; the live ledger with all 31 sessions backfilled; the fatal moments of the three latest live losses kept as positions (not counted). | the report shows the champion beside the winners on every scorecard line, the "how it loses" table is filled from at least 200 games, and the report shows the opponent validity table and the kills table |
-| M2 | Parameter file, tuner, recalibrator, running unattended. | one promotion made by the tuner or the recalibrator with no session open |
-| M3 | List A (economy and farms) and the rest of list E, one worktree per line or small group, judged by the league. | every A line reads "yes"; the farm and economy scorecard lines sit inside or above the winners' range |
-| M3b | List B (defence). | every B line reads "yes"; no drain or natural-round losses among the commonest loss labels; seat takeover from losers' seats improved and reported |
-| M4 | Whatever the validity table shows the reacting seat lacks (a searched best response, reactions fitted per map); on the owner's go, the overnight harvest feeding new top-room replays into the pool and the reference; lists C (attack) and D (loadout, openings, spots). | every round band is trusted; every C and D line reads "yes"; pool size grown and reported |
-| M5 | Live block on the owner's go: the champion plays a set of real matches; ledger updated from them; sim-against-live compared. | the report's section 7 has both columns |
+| step | what | simulator work known to block it (OPEN_ISSUES; superseded by the audit) | done when |
+|---|---|---|---|
+| R1 | Round 1 perfect: position, search over all seats (L5), drills (L6, L7), bake (L8). | Engine fixes in build (shipyard track mask, out-of-loadout towers); `reference.json` and validity rebuilt ZOMG-only; the reacting seat joined mid-game has never existed (L7, its self-check). | X1-X8 of round 1 |
+| R2-5 | Rounds 2, 3, 4, 5, one at a time. The block where the simulator agreed best with the records so far. | Send timing in bot games (61, 69: the bot's own sends are not lagged). | X1-X8 of each round |
+| G5 | League gate on rounds 1-5 (games cut after round 5 or played out, §9.6). | The reacting seat's band 1-5 re-measured on the ZOMG pool. | the block's version beats the champion; scan clean |
+| R6-10, G10 | Rounds 6-10, then the gate. | 75: in 6-10 the reacting seat survives two of ten recorded deaths (trust hangs on one seat); 72 / 73: Knock Out has no effect on a Monkey Ace; early deaths in the band not read. | as above |
+| R11-15, G15 | Rounds 11-15, then the gate. | 71 / 72: the simulator itself survives 7 of 19 recorded deaths (death agreement about 0.65; defence over-popping grouped rushes suspected, unverified); 75: reacting seat over-defends (7 of 16); 37: bank withdrawals are inferred, large bank-sale errors remain; 36: withdrawal timing against the engine's interest rule. | as above |
+| R16-20, G20 | Rounds 16-20, then the gate. | 30 / 73: measured survive agreement 0.86, each missing seat's first departure to be classed; 63: simulated fields clear 130-420 ticks before the record's, cause not traced; 65 / 72: lives lost with cash matching (Village + Heli seats); 56: crate income lag; 25, 39. | as above |
+| R21+ | Rounds 21 and later in blocks of five by the same rule (§9.7). | E6 (send table from round 26); 69: card-wave event not parsed. | as above |
+| Live | On the owner's go only: the champion plays a set of real matches; each entered in `docs/RESULTS.md`; its positions kept; sim against live compared. | Live-only items: 31 (spots under the power buttons), 32 (send verification at real speed), 61 (send lag live), HUD zones for unmet widgets. | the report's sim-against-live line has both columns |
 
-M0 also fixes the E and B lines that stop the bot acting (E1, E8, B10, the $0 reserve of A9) before anything is
-measured.
+Already done under the old steps: M0 and M1 (the league tool, pool, validity, reference, takeover, report, scanner;
+champion `search-a6eecfb`). Old M2 (tuner, recalibrator) moved to §5.4; old M3 / M3b / M4 (lists A, B, C, D) are
+§5.5 by round; old M5 is "Live".
 
 ### 7.1 When the plan is finished
 
-"Optimal" cannot be proved for a game against humans; it is pinned to things that can be read off the report:
+"Optimal" cannot be proved against humans; it is pinned to what can be read:
 
-1. Every line of §5.5 reads "yes".
-2. Every scorecard line (§4.2) sits inside the winners' range or on its better side.
-3. Seat takeover: from winners' seats the bot does at least as well as the winner in at least 90 % of positions
-   in every round band; from losers' seats it survives most of what killed them.
-4. Where the bot's move differs from the winner's, the played-out result is better or equal far more often than
-   worse, and the list of clearly-worse positions is empty of repeats.
-5. The champion wins a clear majority against reacting winners' seats, kills confirmed, with no map below half,
-   and survives at least as often as the winners did against the recorded seats.
-6. Live, on the owner's go: a sustained winning record in the highest arena the account can enter, with the loss
-   reader showing no repeated cause.
-
-Until all six hold, the loop keeps running: league runs; report names the top loss and the worst scorecard line;
-tuner, recalibrator and agents submit; champion changes; a live block checks it. Climbing arenas is repeating this with a pool of more, and higher-room, replays.
+1. Every round up to the last round the pool reaches has passed X1-X8, and every block its gate; no (B) departure
+   of the simulator from the ZOMG records is open (§5.7).
+2. Every line of §5.5 reads "yes".
+3. In every round the bot beats the pro in the same seat on the whole position (§5.A item 2) in every counted seat,
+   or the exception is explained and accepted in writing.
+4. Held-out positions and rushes are matched as well as drilled ones.
+5. The champion wins a clear majority against reacting winners' seats, kills confirmed, no map below half.
+6. Live, on the owner's go: a sustained winning record in the highest arena the account can enter, with no repeated
+   loss cause. Climbing is repeating the ladder on a pool of more, and higher, replays.
 
 ---
 
 ## 8. Rules of work under this plan
 
-The rules are in the repo root `CLAUDE.md`, changed on the owner's go 2026-11-12 to match this plan. In short:
+The binding rules are in the repo root `CLAUDE.md`. Where §8.1 lists a line of it that no longer matches, `CLAUDE.md`
+holds until the owner approves the change.
 
-- **Offline until the owner says otherwise.** M0-M4 run in the simulator only. A real match (M5) and the replay
-  harvest (part of M4) both open the game and both wait for the owner's go.
-- **Who does what.**
+1. **Offline until the owner says otherwise.** A real match and the replay harvest both open the game and both
+   wait for the owner's go.
+2. **Who does what.**
 
-  | work | model |
-  |---|---|
-  | Coordination of the whole plan; merging what the league promotes | Fable (the coordinator) |
-  | Reading the league report and losses; choosing the next line of §5.5; designing the change; writing the brief | Fable agent |
-  | Reading an implementer's diff before it is submitted; the verdict on a promoted or dropped challenger; post-match analysis of a live block | Fable agent |
-  | Building to a brief: the league tool, the scorecard, a behaviour of §5.5 once designed, wiring, moves | Opus agent |
-  | Long-context tasks with no analysis: bringing the harness back from the archive, bulk reads that return facts, backfilling the ledger | Opus agent |
+   | work | model |
+   |---|---|
+   | Coordination; choosing the round and the gap to fix; running the league gate; merging | Fable (the coordinator) |
+   | Reading the ladder table, fail files, scanner and search output; designing the fix; the brief; reading the diff; saying whether a round passed | Fable agent |
+   | Building to a brief: ladder tool parts, a behaviour of §5.5 once designed, engine fixes, wiring, bulk reads that return facts | Opus agent |
 
-  A Fable agent that owns a piece of work may start Opus agents for it. Opus agents start no agents. An Opus agent
-  that meets a design decision stops and hands it back.
-- **Checks.** The smoke check only; engine checks when engine files change; no new tests; the rest of `tests/` is
-  frozen.
-- **Acceptance.** Agents run no games and judge no change; the league promotes or drops. The identical-records
-  gate applies only to a pure file move.
-- **Standing rules.** Pro replays only as opponents and reference; no new decision architecture; every live match
-  into `docs/RESULTS.md`; a missing behaviour is added to §5.5; a rule only as a named parameter the league can
-  tune or switch off.
-- **Unchanged.** Command shapes, one agent per task, archive instead of delete, input only through the dylib ring,
-  no manual-aim towers, every real match needs the owner's go.
+   A Fable agent that owns a piece of work may start Opus agents for it, never another Fable agent. Opus agents
+   start no agents; one that meets a design decision stops and hands it back.
+3. **Agents may measure their own fix on the ladder.** An agent may run ladder rounds (`ladder.py run / one / table
+   / diff`) and searches (`ladder.py search`) on the round and seats its brief names, as the measurement of its
+   fix. Bounds: one run at a time, at most 6 processes. Agents do not run the league, whole games beyond the
+   ladder's cap, or anything that opens the game.
+4. **The league is run only by the coordinator, as a gate**, on a version with a clean scan.
+5. **Bugs are fixed at once** (instruction 7). The finder starts the fix in the same turn if it is inside its brief
+   and worktree; otherwise it hands it back at once and the coordinator starts the fix in that turn. Every row of
+   `docs/league/OPEN_ISSUES.md` names the owner of its fix. An issue closes only when the fix has run and its
+   output was read. No step is built on while a bug blocking it is open.
+6. **Checks.** §6. No new tests.
+7. **Standing rules.** ZOMG pro replays only as opponents and reference; no invented opponent and no bot-against-bot
+   game in a gate verdict (drills train and score, §5.A item 7); no new decision architecture; a proxy term is a
+   rule in disguise, and a rule is allowed only as a named parameter that can be tuned or switched off; every live
+   match into `docs/RESULTS.md`; a missing behaviour is added to §5.5; unused features are archived, not deleted;
+   input only through the dylib ring; no manual-aim towers live; command shapes as `CLAUDE.md` lists them.
+
+### 8.1 `CLAUDE.md` lines that no longer match this plan (for the owner to approve; not edited)
+
+| # | line today | proposed wording |
+|---|---|---|
+| 1 | "The plan is `docs/PLAN_2026-11-12_LEAGUE.md` (the league: every change is judged by simulated games against pro replays; the work list is its §5.5)" | "The plan is `docs/PLAN_2026-11-12_LEAGUE.md` (the round ladder: the bot is made perfect one round at a time against the ZOMG pro in the same seat, by search and drills; the league is the last gate of each block of rounds; the work list is its §5.5)" |
+| 2 | "Agents run no games and judge no change. A code change is handed to the league (`tools/league.py submit`) as a challenger; it is accepted when the league promotes it. The league runs in the background on the free cores and is the only thing that plays games." | "An agent may run ladder rounds and searches (`tools/ladder.py`) on the round and seats its brief names, as the measurement of its own fix: one run at a time, at most 6 processes. A change is accepted for a round when the round's exit numbers hold (plan §5.A item 9) and earlier rounds did not move. The league is run only by the coordinator, as the gate after a block of rounds, on a version with a clean scan." |
+| 3 | "League opponents and reference numbers come only from the pro replays (winners' seats weighted). No invented, scripted or tuned opponent, and no bot-against-bot game, counts toward a verdict." | "Opponents and reference numbers come only from ZOMG-arena pro replays. On the ladder the bot is compared with the pro who sat in the same seat. Drills (recorded rushes moved onto the bot's position, and sends the opponent can pay for) train and score the bot and decide when a round is done; a league gate verdict uses pro seats only (winners' seats weighted). No bot-against-bot game counts anywhere." |
+| 4 | "Bugs are corrected as they come up. Hand nothing back with a known defect open inside the brief; list every defect, doubt and never-run path you know of." | add: "A fix is started in the same turn a bug is found; every open issue names the owner of its fix." |
+| 5 | "Where no trustworthy price exists, a rule is allowed only as a named parameter the league can tune or switch off." | "... a named parameter the ladder or the league can tune or switch off." |
+| 6 | "a test that blocks a change the league promotes is removed with the change" | "a test that blocks a change the ladder accepts is removed with the change" |
+
+---
+
+## 9. Open questions for the owner
+
+1. **The 40 excluded ZOMG matches.** Admit those where only the opponent holds a Dartling Gun or Mortar (the bot
+   never has to play one; the opponent's replayed aim pops less than the real game, OPEN_ISSUES 59), or harvest more
+   ZOMG replays (opens the game), or both? With 31 records the held-out fifth is about 6 matches.
+2. **The exit numbers X1-X5.** Is "every counted seat, exceptions accepted in writing" the bar for X1, or a share?
+3. **Search that is not exhaustive.** At 1.6 million lines in 9-10 minutes a seat-round the search is a lower bound.
+   Accept "the bot is no worse than the best line found" as the reference, or spend more time per seat-round?
+4. **Loadout.** The bot plays its own best loadout for the map, P played his. Is "beat the pro in the same seat"
+   judged in the bot's loadout, or in P's (the pro-loadout mode, L3), or both?
+5. **The base version.** The league champion is the search core (`search-a6eecfb`); the ladder works on the table
+   stack (`enact-fix` line), as `CLAUDE.md` says. Confirm the table stack stays the base even though it has not yet
+   beaten the champion in the league.
+6. **The gate's games.** At the gate after round 5, are games cut at the end of round 5, or played to the end with
+   only rounds 1-5 trusted?
+7. **Rounds after 20 and the live block.** Does the live block wait for rounds 21+, or come after the round-20 gate?
+8. **The `CLAUDE.md` changes of §8.1.**
+
+---
+
+## 10. Old section -> new section
+
+§1 (five decisions) cut; §2 -> §2; §3, §3.1-3.5 -> same numbers; §4, §4.1, §4.2 -> same; §5.A, §5.0, §5.5, §5.6 ->
+same (5.A items 1-8 keep their numbers; 9-10 are new; §5.7 the simulator standard is new); old §5.1 tuner and §5.2 recalibrator -> §5.4; old §5.3 more
+replays -> §5.3; old §5.4 agents -> §8; §6 -> §6; §7 steps M0-M5 -> §7 (R1, R2-5, G5, ..., Live); §7.1 -> §7.1; §8 -> §8.
+A1's wording changed: "first farm at the earliest tick" is now "at the tick the forks say" (the opening is chosen
+by fork, instruction 3; the records' median winner does not farm first in round 1).

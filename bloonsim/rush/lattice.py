@@ -403,9 +403,12 @@ def dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int 
     lat = view.latency_ticks
     mn, mx = view.min_income, view.max_income
     i, n = 0, len(sends)
+    # [perf] the minimum gap before send j (j >= 1) as a list lookup instead of a closure call: gl[j] = int(gaps[j - 1])
+    # (the same values; read only for 1 <= j < n, as the closure was)
+    gl = None if gaps is None else [0, *(int(g) for g in gaps)]
 
     def gap(j: int) -> int:  # the minimum gap before send j (j >= 1)
-        return int(gaps[j - 1]) if gaps is not None else gap_ticks
+        return gl[j] if gl is not None else gap_ticks
 
     while i < n and t <= end:
         while pi < npays and pays[pi] < t:
@@ -415,7 +418,7 @@ def dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int 
         first = bisect_left(pops, arrive)  # pops[first:] are still spawning on the arrival tick
         room = SEND_QUEUE_SIZE - (len(pops) - first)
         while (i < n and room > 0 and sends[i].cost <= cash
-               and (not bought or gap(i) <= 0 or t >= bought[-1] + gap(i))):
+               and (not bought or (g := (gl[i] if gl is not None else gap_ticks)) <= 0 or t >= bought[-1] + g)):
             v = sends[i]
             cash -= v.cost
             income = max(income + v.eco, mn)  # SenderView.clamp, inlined
@@ -434,8 +437,10 @@ def dispatch(view: SenderView, sends: Sequence[SendVariant], *, start_tick: int 
         nxt = [t + 1]
         if room <= 0:
             nxt.append(pops[bisect_left(pops, arrive)] + 1 - lat)
-        if bought and gap(i) > 0 and t < bought[-1] + gap(i):
-            nxt.append(bought[-1] + gap(i))
+        if bought:
+            g = gap(i)
+            if g > 0 and t < bought[-1] + g:
+                nxt.append(bought[-1] + g)
         if sends[i].cost > cash:
             if pi >= npays:
                 break
@@ -626,7 +631,8 @@ def enumerate_sends(round: int, cash: float, eco_state: SenderView, unlocked: Se
 #: [perf] the cash-independent part of a lattice per (catalogue, round, max_variants, max_pairs): the Pareto front,
 #: the variants by key and the compositions (only for an immutable catalogue: a tuple, e.g. :func:`catalogue_cached`'s)
 _STATIC: "OrderedDict[tuple, tuple]" = OrderedDict()
-_STATIC_SIZE = 64
+#: [perf] 64 -> 256: ``rush.enumerate`` files one entry per (side, bloonset) filtered catalogue (up to 18 a side)
+_STATIC_SIZE = 256
 
 
 #: [dec-powers] the purchase order of a two-variant composition: "lattice" (the better RBE per $ first: the rule
@@ -951,7 +957,10 @@ class Lattice:
         total = sum(v.cost * c for v, c in pairs)
         if total > self._max_cost:
             self._max_cost = total
-        gaps, _ = burst.gaps_for([v.key for v in seq], comp_key)
+        # [perf] each variant's key and send order once (the properties build them on every read), repeated per count
+        # exactly as ``seq`` repeats the variant
+        ckeys = [v.key for v in comp]
+        gaps, _ = burst.gaps_for([k for k, c in zip(ckeys, counts) for _ in range(c)], comp_key)
         # [dec-boost-timing] the boost's anchor: the first MOAB-class send (else the first send), the boost ``lead``
         # ticks before it (the pros' boost -> MOAB gap, p10 .. p50, capped so the window covers the bloon); the gap
         # before an anchor that is not the first send is at least lead + 1, so the boost goes after the sends before it
@@ -1013,7 +1022,9 @@ class Lattice:
                 if rel < self._boost_incl:
                     self._boost_incl = rel
             if common is None:
-                common = dict(sends=tuple(v.order for v in seq), composition=tuple((v.key, c) for v, c in pairs),
+                orders = [v.order for v in comp]
+                common = dict(sends=tuple(o for o, c in zip(orders, counts) for _ in range(c)),
+                              composition=tuple((v.key, c) for v, c in pairs),
                               cost=total, eco=sum(v.eco * c for v, c in pairs), rbe=sum(v.rbe * c for v, c in pairs),
                               tags=frozenset().union(*(v.tags for v in comp)), comp_keys=tuple(v.key for v in comp))
             c = common
@@ -1086,6 +1097,33 @@ class Lattice:
                 if p.key != plan.key:
                     seen.setdefault(p.key, p)
         return sorted(seen.values(), key=lambda p: (p.cost, p.key))
+
+    def lead_twins(self, plan: RushPlan) -> list[RushPlan]:
+        """[perf] The plans of :meth:`variant_plans` with the ``first`` boost and ``plan``'s composition and spacing
+        (``rush.enumerate._tier_plans``' filter), without building the modifier variants: those change a variant
+        key, so their composition is never ``plan``'s and the filter drops every one of them. What is left is the
+        lead-timed twin of an exit plan, built exactly as :meth:`variant_plans` builds it, deduplicated by key and
+        sorted (cost, key) as there."""
+        keys, shares, sp_name, _mode = plan.family
+        try:
+            comp = [self.by_key[k] for k in keys]
+            sp_i, sp = next((i, s) for i, s in enumerate(self.spacings) if s.name == sp_name)
+        except (KeyError, StopIteration):
+            return []
+        if not (plan.boost == "exit" and "first" in self.modes):
+            return []
+        counts = [c for _, c in plan.composition]
+        self._force_first = True
+        try:
+            lead_twin = [p for p in self._build(list(comp), counts, shares, plan.fraction, plan.level, [(sp_i, sp)],
+                                                ["first"]) if p.boost == "first"]
+        finally:
+            self._force_first = False
+        seen: dict[str, RushPlan] = {}
+        for p in lead_twin:
+            seen.setdefault(p.key, p)
+        return sorted((p for p in seen.values() if p.composition == plan.composition and p.spacing == plan.spacing),
+                      key=lambda p: (p.cost, p.key))
 
     def plans(self, max_plans: int = 256, fractions: Sequence[float] = FRACTIONS) -> list[RushPlan]:
         """The lattice, ordered by the cheap prior (level, prior score, RBE, cost, key), truncated. [train-prior] A
@@ -1530,7 +1568,7 @@ def _excluded_catalogue(cat: tuple, exclude: frozenset) -> tuple:
     else:
         out = tuple(v for v in cat if v.bloonset not in exclude)
     _EXCLUDED[key] = (cat, out)
-    while len(_EXCLUDED) > _CATALOGUES_SIZE:
+    while len(_EXCLUDED) > _EXCLUDED_SIZE:
         _EXCLUDED.popitem(last=False)
     return out
 
@@ -1546,9 +1584,14 @@ def _remember(key: tuple, gd: "GameData", lat: Lattice) -> None:
 # ------------------------------------------------------------------------------------------------------------------
 
 _LATTICES: "OrderedDict[tuple, tuple]" = OrderedDict()  # key -> (gd, Lattice)
-_LATTICES_SIZE = 32
+#: [perf] 32 -> 128 (one ``rush.enumerate`` call files a lattice per bloonset and funding tier)
+_LATTICES_SIZE = 128
 _CATALOGUES: "OrderedDict[tuple, tuple]" = OrderedDict()
 _CATALOGUES_SIZE = 32
+#: [perf] the filtered catalogues of :func:`_excluded_catalogue` (was ``_CATALOGUES_SIZE``, 32: ``rush.enumerate``
+#: asks for one per (side, bloonset), up to 36 a decision, so every entry was evicted before its next use, a new
+#: tuple was built, and the static-part and plan caches keyed on its identity never hit)
+_EXCLUDED_SIZE = 256
 #: the cross-decision plan cache (act-fast §3): ``Lattice._plans_cache_key`` -> (compositions (pinned), tick, the
 #: ordered plans, the latest purchase tick relative to that tick, the Bloon Boost readiness bounds, the dearest
 #: attempted plan's cost). An entry is written only by an enumeration in which every dispatch completed inside the

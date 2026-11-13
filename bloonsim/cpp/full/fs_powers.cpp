@@ -7,7 +7,8 @@
 //    tower, origin (0, 0), weapon slot 0, no task reference (path () for every root task), extra["power"]; the
 //    TowerModifier fire-time handler and its live task are package 4's (fs_modifiers.cpp);
 //  * category Track, PlacementMode Tower (Red Hot Spikes, Bundles, Glue, Lots Of Glue, Acid): the drop point check
-//    (_track_power_placement_ok: radius footprint mask test, then engine.placement.can_place), a transient power
+//    (_track_power_placement_ok: radius footprint mask test or a point on the path polyline, then the overlap
+//    test engine.placement.overlap_check), a transient power
 //    tower (kind "power", MINSTD seed, not in side.towers; side.stats["power_towers"]), then
 //    powers_track.power_context (task reference ("weapon", folder, file), launch position, the First / Last / Close
 //    / Strong weapon target with camo and underground eligible, camo from the weapon / tower) except for the legacy
@@ -15,7 +16,8 @@
 //    private["task"]); root projectiles get no bloon (powers_track.root_task_context). [B-147] PlacementMode
 //    InstantUse: the power tower at powers_track.instant_use_position; the track task types FireOverTime /
 //    ScreenWipe / CreateAtPathPoint (section at the end of the file). [B-144] Bloon Snipe: strongest_bloon.
-// Unity build: fs_actions.cpp (mask_allows, can_place) and fs_match.cpp (make_result) are included before this file.
+// Unity build: fs_actions.cpp (mask_allows, near_route, overlap_block) and fs_match.cpp (make_result) are included
+// before this file.
 #include "fs_decl.h"
 
 namespace fs {
@@ -482,17 +484,19 @@ static void instant_position(const Side& side, int player, const PowSpec& ps, do
     *y = f32(wy - oy);
 }
 
-// match.powers._track_power_placement_ok (default UnknownsConfig: the PlacementRadius circle, then the overlap test)
+// match.powers._track_power_placement_ok (default UnknownsConfig: the PlacementRadius circle or, for a path tower, a
+// point on the side's path polyline (engine.placement.track_power_mask_ok, the mask's route_eps), then the overlap
+// test)
 static bool placement_ok(Ctx& c, Side& side, const PowSpec& ps, double x, double y) {
     if (!ps.has_fp) return false;
     const MaskData* m = c.d.act.mask(side.map_name, side.map_side);
     if (!m) return false;
-    if (!mask_allows(*m, ps.fp, x, y)) return false;
+    if (!mask_allows(*m, ps.fp, x, y) && !(ps.fp.on_path && near_route(*m, x, y))) return false;
     const TowerDefA* td = c.d.act.tower(ps.tower_type);
     if (!td) return false;
     bool has_block = false;
     i64 block = 0;
-    return can_place(c, side, *td, x, y, &has_block, &block) < 0;
+    return overlap_block(c, side, *td, x, y, &has_block, &block) < 0;
 }
 
 static void fire_track_placed(Ctx& c, int caster, int spec, const PowSpec& ps, double x, double y) {

@@ -66,7 +66,7 @@ sheet derived from the game binary, the game data or recorded play.
 | Path | What it is |
 |---|---|
 | [PLAN.md](PLAN.md) | Goals, research findings, the three properties of "cannot lose", target architecture, proofs, open questions |
-| [PLAN_2026-11-12_LEAGUE.md](PLAN_2026-11-12_LEAGUE.md) | **The current plan:** the league (automated improvement loop on one laptop: opponent pool, champion / challengers, tuner, recalibrator, loss report), minimal testing, steps M0-M5 |
+| [PLAN_2026-11-12_LEAGUE.md](PLAN_2026-11-12_LEAGUE.md) | **The current plan:** the round ladder (the bot made perfect one round at a time against the ZOMG pro in the same seat: position, search, defence and attack drills, baking; the league as the last gate of each block of rounds), minimal testing, steps R1, R2-5, gates after 5 / 10 / 15 / 20, live block |
 | [PLAN_2026-11-07_PRUNE_AND_TABLES.md](PLAN_2026-11-07_PRUNE_AND_TABLES.md) | Finished plan: the prune (waves, gate) and the status-table decision core; progress log §3b |
 | [SPEC.md](SPEC.md) | APIs and data contracts of the layers, with file / line references |
 | [HISTORY_2026-11-08.md](HISTORY_2026-11-08.md) | What was tried 11-06..11-08 and its effect; the live matches; the prune; process lessons |

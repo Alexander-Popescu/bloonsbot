@@ -200,6 +200,15 @@ class UnknownsConfig:
     #: @0x1004654ec) -> tower_placement::can_place @0x10053bc10 -> CMap::CanPlaceTower(CBaseTower*) @0x1002273ce:
     #: UseRadiusPlacement (+0x217) -> HitTest(PATH) over the +0x218 radius (0x100227402-0x10022752a).
     track_power_uses_placement_radius: bool = True
+    #: A path track power (CanBePlacedOnPath) may also go on a point within this many px of one of the side's path
+    #: node polylines (engine.placement.track_power_mask_ok; None = the mask test only). INFERRED from the records,
+    #: not traced in the binary: of the 1045 placed-power uses in real_matches_v8, 181 lie within 1e-4 px of a polyline
+    #: and none between 1e-4 and 1e-3 px, i.e. the game apparently puts the power on the path line when the drop point
+    #: is not valid; that covers every recorded placement the mask test refuses (44: the 11 on shipyard, whose masks
+    #: hold no PATH pixel, and 33 whose circle leaves the mask at its edge). How far a drop point may be moved onto
+    #: the line is not known; the simulator does not move a point (tools/track_power_audit.py). Digested only when
+    #: changed (state digests stay as before).
+    track_power_route_eps: float | None = field(default=1e-3, metadata={"digest": "unless_default"})
     #: Track-power tower BaseCost (1) charged in cash? (powers.md OQ 6)
     #: [RE-ECO] CONFIRMED False: BeginPlacingPowerTower sets the placement data's "pay with energy" byte (data+0x39 =
     #: 1, 0x100465547), copied to CTowerPlacementScreen+0x27b (Init 0x100539a25); CalculateTowerBaseCost @0x10053a000

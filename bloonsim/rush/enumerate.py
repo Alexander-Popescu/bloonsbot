@@ -367,7 +367,9 @@ def _tier_plans(lat: Lattice) -> list[RushPlan]:
         if not boosting:
             break
         if p.boost == "exit":
-            for q in lat.variant_plans(p):  # the lattice's own lead-timed twin of an exit plan
+            # the lattice's own lead-timed twin of an exit plan (``variant_plans``' rows that pass this filter: [perf]
+            # ``lead_twins`` builds only those, not the modifier variants the filter drops)
+            for q in lat.lead_twins(p):
                 if q.boost == "first" and q.composition == p.composition and q.spacing == p.spacing \
                         and q.key not in have:
                     have.add(q.key)
