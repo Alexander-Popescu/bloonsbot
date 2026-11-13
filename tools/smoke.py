@@ -1,0 +1,132 @@
+"""The smoke check (``docs/PLAN_2026-11-12_LEAGUE.md`` §6, ``docs/league/DESIGN.md`` §1): the only check an agent
+runs.
+
+    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/smoke.py [--skip-game] [--skip-live]
+
+1. ``import bloonsim``;
+2. one fast-tier league game (``bloonsim.league.game.run_game``) on the first fixture of the schedule with this working
+   tree as the version, its row written to ``game_data/league/smoke/game.jsonl`` (replaced each run; never into
+   ``games/``); it passes when the row has no ``crash``;
+3. ``bloonsim.live.loop`` replay mode (``run_trace``, the trace's tick clock, in-process labs) started on the newest
+   recorded session under the main checkout's ``game_data/live_sessions/`` and run for :data:`LIVE_TICKS` ticks
+   without an exception.
+
+One line per step; exit 0 when every step passed, 1 otherwise.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import sys
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+#: the live loop's replay runs this many engine ticks after its first frame
+LIVE_TICKS = 180
+
+
+def _fail(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e} | " + traceback.format_exc().strip().splitlines()[-1][:200]
+
+
+def step_import() -> tuple[bool, str]:
+    import bloonsim  # noqa: F401
+
+    return True, f"bloonsim from {Path(bloonsim.__file__).parent}"
+
+
+def step_game() -> tuple[bool, str]:
+    from bloonsim.league import paths
+    from bloonsim.league import pool as P
+    from bloonsim.league import row as R
+    from bloonsim.league.game import run_game, worktree_version
+
+    pool = P.load_pool()
+    fx = P.schedule(pool)
+    if not fx:
+        return False, "the pool has no fixtures"
+    fixture = dict(P.fixture(pool, fx[0]["fid"]))
+    fixture["dataset"] = (pool.get("dataset") or {}).get("path")
+    version = worktree_version("tables")
+    smoke = paths.path("smoke")
+    out = smoke / "game.jsonl"
+    if out.is_file():
+        out.unlink()
+    row = run_game(fixture, version, "fast", smoke / "logs")
+    R.append_row(out, row)
+    lives = row.get("lives") or [None, None]
+    msg = (f"{row['fid']} ({row['map']}, {row['ruleset']}): {row['result']} ({row['reason']}) round "
+           f"{row['end_round']} lives {lives[0]}-{lives[1]} forks {row['forks']} wall {row['wall_s']} s -> {out}")
+    if row.get("crash"):
+        return False, msg + " crash: " + str(row["crash"]).splitlines()[0]
+    return True, msg
+
+
+def _newest_session_trace() -> tuple[Path, Path]:
+    from bloonsim.league.paths import main_checkout
+
+    root = main_checkout() / "game_data" / "live_sessions"
+    sessions = sorted((d for d in root.iterdir() if d.is_dir() and not d.name.startswith("_")),
+                      key=lambda d: d.stat().st_mtime, reverse=True)
+    for s in sessions:
+        tr = None
+        summ = s / "summary.json"
+        if summ.is_file():
+            try:
+                p = Path(str(json.loads(summ.read_text(encoding="utf-8")).get("trace") or ""))
+                tr = p if p.is_file() else None
+            except (OSError, ValueError):
+                tr = None
+        if tr is None:
+            hits = sorted((s / "traces" / "validation").glob("*.btrace"))
+            tr = hits[-1] if hits else None
+        if tr is not None:
+            return s, tr
+    raise FileNotFoundError(f"{root}: no session with a trace")
+
+
+def step_live() -> tuple[bool, str]:
+    from bloonsim.live.loop import run_trace
+
+    session, trace = _newest_session_trace()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        out = run_trace(str(trace), workers=0, fast=True, max_ticks=LIVE_TICKS, core="tables")
+    rep = out.get("player_report") or {}
+    return True, (f"{session.name}: replay of {trace.name} ran {LIVE_TICKS} ticks "
+                  f"({rep.get('decisions')} decisions, {rep.get('held_back')} held back)")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="the smoke check: import, one fast league game, the live replay starts")
+    ap.add_argument("--skip-game", action="store_true")
+    ap.add_argument("--skip-live", action="store_true")
+    a = ap.parse_args(argv)
+    steps = [("import", step_import)]
+    if not a.skip_game:
+        steps.append(("game", step_game))
+    if not a.skip_live:
+        steps.append(("live replay", step_live))
+    ok_all = True
+    for name, fn in steps:
+        t0 = time.perf_counter()
+        try:
+            ok, msg = fn()
+        except Exception as e:  # noqa: BLE001 - a failed step is a line, not a traceback
+            ok, msg = False, _fail(e)
+        ok_all = ok_all and ok
+        print(f"{'ok  ' if ok else 'FAIL'} {name} ({time.perf_counter() - t0:.0f} s): {msg}", flush=True)
+    print("smoke: " + ("passed" if ok_all else "FAILED"))
+    return 0 if ok_all else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

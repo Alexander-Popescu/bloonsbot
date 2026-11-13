@@ -1,0 +1,415 @@
+"""One league game: the bot against a recorded pro seat (``docs/league/DESIGN.md`` §2 "One game", §1).
+
+    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/league.py game --fid FID --version ID --tier fast [--out F]
+
+**Configuration.** ``MatchConfig(map, map_sides, mode, ruleset, seed, loadouts, visibility=visibility_preset("memory"),
+max_ticks=last_tick + END_PAD_TICKS, core="cpp_full")``: the pro keeps his recorded slot and map side, the bot takes
+the other slot and side. Pro: his recorded towers and powers (made legal for the rules, ``trace.diff._rules_powers``),
+``players.pro.ProReplayPlayer`` (unchanged) every tick with no delay. Bot (``bots.make_bot``): towers
+``loadout.loadouts.best_for_map(map)`` (manual-aim towers banned), else :data:`DEFAULT_TOWERS`; powers
+:data:`BOT_POWERS` unless the rules force a set; actions stamped :data:`REACTION_DELAY_TICKS` (9, the live 0.15 s)
+later; observed every :data:`BOT_PERIOD_TICKS`. GameData: ``load_game_data(None, mode, ruleset)``.
+
+**Loop.** ``match.runner.run_headless_match`` rewritten in :data:`CHUNK_TICKS` (60) chunks with ``row.Sampler.sample``
+after each, on a ``fast.Rollout`` (the C++ engine; ``match.runner.drive_rollout``'s loop, also recording the bot's
+submissions). The match ends by lives, or at ``max_ticks`` (the seat's last input + 600 ticks) adjudicated by lives
+(``stats.bot_score``; equal lives draw).
+
+**Versions.** Until ``version.py`` exists (M0-C), ``--version worktree`` is the only version: this working tree, bot
+``tables`` (``--bot search``: the search core), params ``{}``; :func:`worktree_version` builds it in the shape of
+design §5. With ``version.py`` built, any other id is read with ``version.load_version``.
+
+**Never raises.** Any failure becomes a crash row (``result: "loss"``, ``crash``: type, message, the last 600
+characters of the traceback). The full decision log is kept under ``logs/`` for a loss or a crash, removed otherwise.
+
+Determinism: the seed is the fixture's; the table bot's lab budget is a fork count (``bots.step_forks``) and the core
+draws from ``random.Random(seed)``; no wall clock reaches play (``wall_s`` is information only).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from bloonsim.league import paths
+
+#: the bot's loadout when the map has no best loadout (design §2)
+DEFAULT_TOWERS = ("DartMonkey", "TackTower", "BombTower")
+#: the bot's powers unless the rules force a set (design §2, §11.2)
+BOT_POWERS = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")
+#: the bot's actions apply this many ticks after its observation (the live 0.15 s)
+REACTION_DELAY_TICKS = 9
+#: the bot is observed every this many ticks (its own decision period is 60; this is how often it may issue the due
+#: steps of a running transaction and collect bananas)
+BOT_PERIOD_TICKS = 6
+#: the loop's chunk: the sampler runs after each
+CHUNK_TICKS = 60
+#: the game ends this many ticks after the seat's last recorded input (design §11.5)
+END_PAD_TICKS = 600
+#: the crash field keeps this many characters of the traceback
+CRASH_TAIL = 600
+#: the bot's banana clicks are not listed in the row's ``actions``
+_CLICKS = ("CollectAt", "HoverCollect")
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# versions (until M0-C's version.py)
+# ------------------------------------------------------------------------------------------------------------------
+def repo_root() -> Path:
+    """The working tree this code runs from."""
+    return Path(__file__).resolve().parents[2]
+
+
+def _git_head(root: Path) -> str | None:
+    try:
+        out = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                             timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    s = out.stdout.strip()
+    return s if out.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", s) else None
+
+
+def params_sha256(params: Mapping[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(params, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def worktree_version(bot: str = "tables", params: Mapping[str, Any] | None = None,
+                     root: Path | None = None) -> dict[str, Any]:
+    """The working tree as a version (design §5 shape): ``{id, name, worktree, commit, bot, params, params_sha256,
+    parent, baseline, status, stage, verdict}``, ``id = <name>-<commit[:7]>-<params_sha256[:8]>``."""
+    root = repo_root() if root is None else Path(root)
+    p = dict(params or {})
+    sha = params_sha256(p)
+    commit = _git_head(root) or "0" * 40
+    name = "worktree" if bot == "tables" else f"worktree-{bot}"
+    return {"id": f"{name}-{commit[:7]}-{sha[:8]}", "name": name, "worktree": str(root), "commit": commit,
+            "bot": bot, "params": p, "params_sha256": sha, "parent": None, "baseline": False, "status": "worktree",
+            "stage": None, "verdict": None}
+
+
+def resolve_version(vid: str, bot: str | None = None) -> dict[str, Any]:
+    """``worktree`` (with ``bot``, default ``tables``), else ``version.load_version(vid)`` once M0-C built it."""
+    if vid == "worktree":
+        return worktree_version(bot or "tables")
+    try:
+        from bloonsim.league import version as V  # type: ignore[attr-defined]
+    except ImportError as e:
+        raise ValueError(f"version {vid!r}: only 'worktree' until version.py is built ({e})") from e
+    v = dict(V.load_version(vid))
+    if bot is not None and bot != v.get("bot"):
+        raise ValueError(f"version {vid!r} is bot {v.get('bot')!r}, not {bot!r}")
+    return v
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# configuration
+# ------------------------------------------------------------------------------------------------------------------
+def bot_towers_for(map_name: str, gd: Any) -> tuple[str, ...]:
+    """``best_for_map(map)["towers"]`` (manual-aim towers banned) when every tower is in the game data and native,
+    else :data:`DEFAULT_TOWERS`."""
+    from bloonsim.fast.bridge import native_tower_types
+    from bloonsim.loadout.loadouts import best_for_map
+
+    native = native_tower_types()
+    try:
+        best = best_for_map(map_name)
+    except Exception:  # noqa: BLE001 - no table: the default loadout
+        best = None
+    towers = tuple(best["towers"]) if best else ()
+    ok = bool(towers) and all(t in gd.towers and (native is None or t in native) for t in towers)
+    n = int(getattr(gd.rules, "selectable_tower_count", 3) or 3)
+    return towers if ok and len(towers) <= n else DEFAULT_TOWERS
+
+
+def bot_powers_for(gd: Any) -> tuple[str, ...]:
+    """:data:`BOT_POWERS` made legal for the rules (a forced set: ``()``, the engine applies it)."""
+    r = gd.rules
+    if r.forced_powers:
+        return ()
+    out = [p for p in BOT_POWERS if p in gd.powers and p not in r.banned_powers]
+    if r.maximum_powers > 0:
+        out = out[: r.maximum_powers]
+    return tuple(out)
+
+
+def match_config(fixture: Mapping[str, Any], gd: Any) -> tuple[Any, dict[str, Any]]:
+    """(``MatchConfig``, the game facts of the row) of a fixture (``pool.fixture``: ``seat_row``, ``seed``)."""
+    from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
+    from bloonsim.trace.diff import _rules_powers
+
+    seat = fixture["seat_row"]
+    pro = int(seat["slot"])
+    bot = 1 - pro
+    side = str(seat["side"])
+    other = "right" if side == "left" else "left"
+    sides = [side, side]
+    sides[bot] = other
+    pro_towers = tuple(seat["towers"])
+    pro_powers = tuple(_rules_powers(list(seat.get("powers") or ()), gd, pro, []))
+    bot_towers = bot_towers_for(str(seat["map"]), gd)
+    los = [Loadout(pro_towers, pro_powers), Loadout(pro_towers, pro_powers)]
+    los[bot] = Loadout(bot_towers, bot_powers_for(gd))
+    max_ticks = int(seat.get("last_tick") or 0) + END_PAD_TICKS
+    cfg = MatchConfig(map_name=str(seat["map"]), loadouts=(los[0], los[1]), seed=int(fixture["seed"]),
+                      map_sides=(sides[0], sides[1]), mode=str(seat["mode"]), ruleset=str(seat["ruleset"]),
+                      visibility=visibility_preset("memory"), max_ticks=max_ticks, core="cpp_full")
+    game = {"map": cfg.map_name, "bot_side": other, "bot_slot": bot, "mode": cfg.mode, "ruleset": cfg.ruleset,
+            "seed": cfg.seed, "bot_towers": list(bot_towers), "opp_towers": list(pro_towers),
+            "bot_powers": list(los[bot].powers), "opp_powers": list(pro_powers), "max_ticks": max_ticks}
+    return cfg, game
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the loop
+# ------------------------------------------------------------------------------------------------------------------
+def _drive(r: Any, slots: Sequence[Any], n_ticks: int, bot: int, log: list[tuple[int, int, Any]]) -> None:
+    """``match.runner.drive_rollout`` for ``n_ticks``, recording the bot's submissions ``(apply tick, seq, action)``."""
+    vis = r.config.visibility
+    end = r.tick + max(0, int(n_ticks))
+    while r.tick < end and not r.over:
+        t = r.tick
+        for i, s in enumerate(slots):
+            if t < s.next_decision_tick:
+                continue
+            obs = r.observe(i, vis[i], s.last_observed_tick)
+            s.last_observed_tick = t
+            acts = s.player.act(obs)
+            if acts:
+                at = t + max(0, s.reaction_delay_ticks)
+                for a in acts:
+                    sa = r.submit(i, a, at_tick=at)
+                    if i == bot:
+                        log.append((at, int(sa.seq), a))
+            s.next_decision_tick = t + max(1, s.decision_period_ticks)
+        nxt = min(min(s.next_decision_tick for s in slots), end)
+        r.step(max(1, nxt - t))
+
+
+def _num(x: Any) -> Any:
+    if isinstance(x, bool) or x is None or isinstance(x, (int, str)):
+        return x
+    try:
+        return round(float(x), 1)
+    except (TypeError, ValueError):
+        return str(x)
+
+
+def action_row(tick: int, a: Any, types: Mapping[int, str], ok: bool | None) -> list[Any]:
+    """``[tick, type, what, a, b, ok]`` of one bot action (design §3)."""
+    name = type(a).__name__
+    tid = getattr(a, "tower_id", None)
+    what: Any = None
+    x: Any = None
+    y: Any = None
+    if name == "PlaceTower":
+        what, x, y = a.tower, a.x, a.y
+    elif name == "UpgradeTower":
+        what, x, y = types.get(int(tid)), tid, a.path
+    elif name in ("SellTower", "WithdrawBank"):
+        what, x = types.get(int(tid)), tid
+    elif name == "SendBloons":
+        what, x, y = a.bloonset, bool(a.camo), bool(a.regrow)
+    elif name == "ActivatePower":
+        what, x, y = a.power, a.x, a.y
+    elif name == "SetTargeting":
+        what, x, y = types.get(int(tid)), tid, a.mode
+    elif name in ("UseAbility", "TowerCommand", "SetAimPoint"):
+        what, x = types.get(int(tid)) if tid is not None else None, tid
+        y = getattr(a, "slot", None) if name == "UseAbility" else getattr(a, "command", None)
+    return [int(tick), name, what, _num(x), _num(y), ok]
+
+
+def _crash_text(e: BaseException) -> str:
+    tb = traceback.format_exc()
+    return f"{type(e).__name__}: {e}"[:300] + "\n" + tb[-CRASH_TAIL:]
+
+
+def _safe(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(s))
+
+
+def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, log_dir: Path | None) -> dict:
+    """Play one game and return its row (``row.build_row``); never raises. ``fixture``: ``pool.fixture`` (plus
+    ``dataset``: the dataset path, default the main checkout's); ``log_dir``: where the full decision log is kept
+    for a loss or a crash (None: no log file)."""
+    from bloonsim.league import row as R
+
+    t0 = time.perf_counter()
+    game: dict[str, Any] = {}
+    sink: Any = None
+    bot: Any = None
+    out: dict[str, Any] = {}
+    sampler = None
+    actions: list[list[Any]] = []
+    counts: dict[str, Any] = {}
+    opp_stats: dict[str, Any] = {}
+    forks = None
+    crash = None
+    log_path: Path | None = None
+    try:
+        from bloonsim.data.gamedata import load_game_data
+        from bloonsim.fast import Rollout
+        from bloonsim.league.bots import make_bot
+        from bloonsim.league.stats import bot_score
+        from bloonsim.match.match import new_state
+        from bloonsim.match.runner import PlayerSlot, start_players
+        from bloonsim.players.pro import ProReplayPlayer
+
+        seat = fixture["seat_row"]
+        gd = load_game_data(None, str(seat["mode"]), str(seat["ruleset"]))
+        cfg, game = match_config(fixture, gd)
+        b, p = int(game["bot_slot"]), 1 - int(game["bot_slot"])
+        if log_dir is not None:
+            log_path = Path(log_dir) / f"{_safe(version.get('id'))}__{_safe(fixture['fid'])}__{tier}.jsonl.gz"
+        sink = R.ForecastSink(log_path)
+        bot = make_bot(str(version.get("bot") or "tables"), gd, cfg.loadouts[b].towers, tier, int(cfg.seed),
+                       version.get("params") or {}, sink)
+        bot.log_match_id = str(fixture["fid"])
+        dataset = fixture.get("dataset")
+        if not dataset:
+            from bloonsim.trace.dataset import default_dataset_dir
+
+            dataset = str(default_dataset_dir())
+        pro = ProReplayPlayer(slot=p, gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
+                              side=str(seat["side"]))
+        slots = [PlayerSlot(pro, decision_period_ticks=1, reaction_delay_ticks=0) for _ in (0, 1)]
+        slots[b] = PlayerSlot(bot, decision_period_ticks=BOT_PERIOD_TICKS, reaction_delay_ticks=REACTION_DELAY_TICKS)
+        r = Rollout(new_state(cfg, gd), gd, copy=False, require_native=False)
+        for i, s in enumerate(slots):
+            bind = getattr(s.player, "bind_match", None)
+            if bind is not None:
+                bind(r, i)
+        start_players(r, (slots[0], slots[1]))
+        sampler = R.Sampler(gd, b)
+        submitted: list[tuple[int, int, Any]] = []
+        cap = int(cfg.max_ticks) + CHUNK_TICKS
+        while not r.over and r.tick < cap:
+            _drive(r, slots, CHUNK_TICKS, b, submitted)
+            sampler.sample(r.state)
+        ms = r.state
+        res = ms.result
+        if res is None:
+            raise RuntimeError(f"no result at tick {ms.tick} (cap {cap})")
+        lives = [int(ms.players[0].lives), int(ms.players[1].lives)]
+        score, adj = bot_score(res.winner, res.reason, lives, b)
+        mine = {int(x.seq): x for x in ms.action_results if int(x.player) == b}
+        types = {tid: v[0] for tid, v in sampler._placed.items()}
+        refused_by: dict[str, int] = {}
+        for at, seq, a in submitted:
+            if type(a).__name__ in _CLICKS:
+                continue
+            res_a = mine.get(seq)
+            ok = None if res_a is None else bool(res_a.accepted)
+            if ok is False:
+                why = res_a.reason.value if res_a.reason is not None else "unknown"
+                refused_by[why] = refused_by.get(why, 0) + 1
+            actions.append(action_row(at, a, types, ok))
+        rep = bot.report() if hasattr(bot, "report") else {}
+        forks = rep.get("forks_run")
+        counts = {"decisions": int(getattr(bot, "decisions", 0) or 0),
+                  "held_back": int(getattr(bot, "held_back", 0) or 0),
+                  "refused": sum(refused_by.values()), "refused_by": dict(sorted(refused_by.items())),
+                  **sampler.counts()}
+        opp_stats = pro.stats()
+        out = {"score": score, "adjudicated": adj, "reason": res.reason, "end_round": int(res.round),
+               "end_tick": int(res.tick), "lives": [lives[b], lives[p]], "digest": r.digest()}
+    except Exception as e:  # noqa: BLE001 - a game never raises: a crash row
+        crash = _crash_text(e)
+    finally:
+        if bot is not None:
+            from bloonsim.league.bots import close_bot
+
+            if forks is None:
+                try:
+                    forks = (bot.report() or {}).get("forks_run")
+                except Exception:  # noqa: BLE001
+                    pass
+            close_bot(bot)
+    wall = time.perf_counter() - t0
+    keep = crash is not None or float(out.get("score", 0.0)) < 0.5
+    log_str = None
+    if sink is not None:
+        if keep and log_path is not None:
+            sink.close()
+            log_str = str(log_path)
+        else:
+            sink.discard()
+    try:
+        return R.build_row(version=version, fixture=fixture, tier=tier, game=game, score=out.get("score"),
+                           adjudicated=bool(out.get("adjudicated", False)), reason=out.get("reason"),
+                           end_round=out.get("end_round"), end_tick=out.get("end_tick"), lives=out.get("lives"),
+                           digest=out.get("digest"), sampler=sampler, actions=actions, counts=counts,
+                           fc=sink.fc if sink is not None else [], opp_stats=opp_stats, forks=forks, wall_s=wall,
+                           log=log_str, crash=crash)
+    except Exception as e:  # noqa: BLE001 - the row itself failed: a bare crash row
+        return R.build_row(version=version, fixture=fixture, tier=tier, game=game, wall_s=wall,
+                           crash=(crash + "\n" if crash else "") + _crash_text(e))
+
+
+# ------------------------------------------------------------------------------------------------------------------
+def default_out(version: Mapping[str, Any], tier: str) -> Path:
+    return paths.path(paths.GAMES, str(version.get("id")), f"{tier}.jsonl")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """``tools/league.py game --fid FID --version ID --tier TIER [--out FILE] [--bot search] [--log-dir DIR]``:
+    play one game and append its row. Exit 0 when the row was written (a crash row too), 1 when it could not be."""
+    from bloonsim.league import row as R
+    from bloonsim.league.bots import TIERS
+
+    ap = argparse.ArgumentParser(prog="tools/league.py game", description="Play one league game, append its row.")
+    ap.add_argument("--fid", required=True)
+    ap.add_argument("--version", required=True, help="a version id, or 'worktree' (this working tree)")
+    ap.add_argument("--tier", required=True, choices=sorted(TIERS))
+    ap.add_argument("--out", default=None, help="the games file (default games/<version id>/<tier>.jsonl)")
+    ap.add_argument("--bot", default=None, choices=("tables", "search"), help="with --version worktree: the core")
+    ap.add_argument("--log-dir", default=None, help="the decision log of a loss / crash (default: logs/<version>, "
+                                                    "or <out dir>/logs with --out)")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    fixture: dict[str, Any] = {"fid": a.fid, "seat": str(a.fid).rpartition("#")[0], "seed": None}
+    version: dict[str, Any] = {"id": a.version, "bot": a.bot}
+    crash = None
+    try:
+        version = resolve_version(a.version, a.bot)
+        from bloonsim.league import pool as P
+
+        pool = P.load_pool()
+        fixture = dict(P.fixture(pool, a.fid))
+        fixture["dataset"] = (pool.get("dataset") or {}).get("path")
+    except Exception as e:  # noqa: BLE001 - a crash row
+        crash = _crash_text(e)
+    out = Path(a.out) if a.out else default_out(version, a.tier)
+    if a.log_dir:
+        log_dir = Path(a.log_dir)
+    elif a.out:
+        log_dir = out.parent / "logs"
+    else:
+        log_dir = paths.path(paths.LOGS, str(version.get("id")))
+    if crash is None:
+        row = run_game(fixture, version, a.tier, log_dir)
+    else:
+        row = R.build_row(version=version, fixture=fixture, tier=a.tier, crash=crash)
+    try:
+        R.append_row(out, row)
+    except Exception as e:  # noqa: BLE001
+        print(f"game {a.fid}: could not write {out}: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    lives = row.get("lives") or [None, None]
+    print(f"game {row['fid']} {row['version']} {a.tier}: {row['result']} ({row['reason']}) round {row['end_round']} "
+          f"lives {lives[0]}-{lives[1]} forks {row['forks']} wall {row['wall_s']} s -> {out}"
+          + (f"\ncrash: {row['crash']}" if row.get("crash") else ""))
+    return 0
+
+
+__all__ = ["BOT_PERIOD_TICKS", "BOT_POWERS", "CHUNK_TICKS", "DEFAULT_TOWERS", "END_PAD_TICKS", "REACTION_DELAY_TICKS",
+           "action_row", "bot_powers_for", "bot_towers_for", "main", "match_config", "resolve_version", "run_game",
+           "worktree_version"]
