@@ -642,7 +642,11 @@ class DefenceLab:
                                         # B6 / B4: set on the lab by the player from the core (default off / 2.0)
                                         swap_defence_sells=bool(getattr(self, "swap_defence_sells", False)),
                                         swap_min_x=float(getattr(self, "swap_min_x", 2.0)),
-                                        horizon_ticks=max(0, int(nat_end) - tick))
+                                        horizon_ticks=max(0, int(nat_end) - tick),
+                                        # B3: set on the lab by the player from the core (default 0: one spike row)
+                                        spike_rows=int(getattr(self, "spike_rows_max", 0) or 0),
+                                        spike_jitter_px=float(getattr(self, "spike_jitter_px", 0.0) or 0.0),
+                                        spike_seed=int(getattr(self, "spike_seed", 1) or 1))
         except Exception as e:  # noqa: BLE001 - the hold alone
             notes.append(f"enumerate_answers: {type(e).__name__}: {e}")
             specs = [A.HOLD]
@@ -771,6 +775,9 @@ class DefenceLab:
             abil = tuple(sorted((int(a.tower_id), int(a.slot or 0)) for _o, a in spec.actions
                                 if type(a).__name__ == "UseAbility"))
             sig = (A.board_signature(applied, g.me), spec.power, abil)
+            spots = A.power_spots(spec)
+            if spots:  # B3: the same power at another spot is another answer (its own forks)
+                sig = sig + (spots,)
             if spec.kind == "economy":
                 # an eco send or a withdraw leaves the board as it is but not the cash: its own forks (T7)
                 sig = sig + (spec.key,)

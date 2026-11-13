@@ -619,7 +619,17 @@ class RuleCoreV2:
     #: in-flight row's remaining actions, so they read a death the in-flight row answers (DUEKEUL/1@9916 t10192: farm
     #: 25 sold for a new Sub 3 ticks before the in-flight Sub 0-3 landed). False: sale-funded rows stay eligible
     inflight_no_new_sales: bool = True
-    #: the match's random draws (the opening spikes' tick and route fraction)
+    #: B3 (round-1 reading 2026-11-13 §7): the opening spikes' spot and tick come from forks. The DefenceLab makes
+    #: ``spike_rows_max`` Red Hot Spikes rows (the pros' recorded round-1/2 points on this map side, then route
+    #: fractions of every natural lane; ``opening.spike_spots``), each moved by a seeded ``spike_jitter_px`` (kept only
+    #: where the moved point is placeable; the row forks the moved point); R0 takes the spikes in rounds 1-2 when the
+    #: hold's expected leak of the current round ("now") is above 0, the row with the lowest expected leak (tie: the
+    #: later spot on the natural lane), and only when it is below the hold's. False: the random tick and route
+    #: fraction (``spike_draws``) and the one row at ``RHS_FRACTION`` (as before)
+    spikes_by_fork: bool = True
+    spike_rows_max: int = 6
+    spike_jitter_px: float = 6.0
+    #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
 
@@ -1006,7 +1016,11 @@ class RuleCoreV2:
                                        or now - int(mem.power_tick) >= self.power_gap_ticks)
             powers = [r for r in passing_cash if answer_category(r) == 3]
             if powers and power_ok:
-                row = min(powers, key=lambda r: (_num(r.get("priced_cost")), repr(r["key"])))
+                if lp and self._spike_rows_on():
+                    # B3: several spike spots: the one that saves the most (then the cheapest priced use)
+                    row = min(powers, key=lambda r: (-saved(r), _num(r.get("priced_cost")), repr(r["key"])))
+                else:
+                    row = min(powers, key=lambda r: (_num(r.get("priced_cost")), repr(r["key"])))
                 return self._answer(row, how="p1", reason=f"{head}; no cash answer passes without a power (R8): "
                                     f"{row['key']} P(death) {pd(row):.3f}", **fin)
             if powers:
@@ -1093,6 +1107,14 @@ class RuleCoreV2:
 
         # ---- R0: the opening ----
         if not mem.opening_done and rnd <= self.opening_rounds + 1:
+            if self._spike_rows_on() and state is not None:
+                sp = self._spike_row(answers, hold, state, me, ctx, rnd, now, int(lives_now), p1, flags)
+                if sp is not None:
+                    row, lk, hl, fr = sp
+                    return self._answer(row, how="r0",
+                                        reason=f"R0: opening spikes by fork: {row['key']} expected leak {lk:.1f} vs "
+                                               f"hold {hl:.1f} lives this round (lowest of the spike rows, spot at "
+                                               f"{fr:.2f} of the natural lane)", **fin)
             nxt = self._opening_next(answers, state, me, ctx, rnd, now)
             if nxt is None:
                 mem.opening_done = True
@@ -1255,6 +1277,56 @@ class RuleCoreV2:
         return min(near, key=lambda r: (answer_category(r), _num(r.get("priced_cost"), _num(r.get("cost"), 0.0)),
                                         repr(r["key"])))
 
+    def _spike_rows_on(self) -> bool:
+        return bool(self.spikes_by_fork) and int(self.spike_rows_max) > 0
+
+    def _spike_row(self, answers: Sequence[Mapping[str, Any]], hold: Mapping[str, Any], state: Any, me: int,
+                   ctx: CoreContext, rnd: int, now: int, lives: int, p1: dict[str, Any], flags: list[str]
+                   ) -> tuple[Mapping[str, Any], float, float, float] | None:
+        """B3: the opening spikes row R0 takes now, as (row, its expected leak, the hold's, its spot's route fraction),
+        or None: rounds 1-2 only, while a use is left and none spent; the hold's expected leak of the current round
+        ("now") above 0; among the Red Hot Spikes rows read on the hold's root (no sells, not refused, not churned)
+        the lowest expected leak "now", ties to the later spot on the natural lane; and that leak below the hold's
+        (a spot that saves nothing waits). The engine's power lock holds it back like the step list's spikes."""
+        from bloonsim.decision_core.opening import OpeningStep, spot_fraction, step_done
+        from bloonsim.opponent.instant import RED_HOT_SPIKES
+
+        if not 1 <= int(rnd) <= 2:
+            return None
+        try:
+            if step_done(OpeningStep(kind="power"), state, me, rnd=rnd):
+                return None
+        except Exception:  # noqa: BLE001 - a stand-in state
+            return None
+        hb = int(hold["base_tick"])
+        rows = [r for r in answers if r.get("power") == RED_HOT_SPIKES and not r.get("refused") and not r.get("sells")
+                and str(r["key"]).startswith("power:") and int(r.get("base_tick", hb)) >= hb
+                and not self._churn(r["key"], now)]
+        unc = bool(self.uncapped_leak)
+        hl = expected_leak(hold, lives=lives, horizons=("now",), uncapped=unc)
+        info: dict[str, Any] = {"hold_leak_now": round(hl, 3), "rows": len(rows)}
+        p1["r0_spikes"] = info
+        if hl <= 0.0 or not rows:
+            return None
+        scored = []
+        for r in rows:
+            acts = _spec_actions(r)
+            a = next((x for x in acts if str(x.get("type")) == "ActivatePower"), None)
+            fr = spot_fraction(state, me, ctx.gd, float(a.get("x") or 0.0), float(a.get("y") or 0.0)) \
+                if a is not None else -1.0
+            scored.append((expected_leak(r, lives=lives, horizons=("now",), uncapped=unc), -fr, repr(r["key"]), r))
+        lk, nfr, _k, row = min(scored, key=lambda x: (round(x[0], 6), x[1], x[2]))
+        info.update(best=row["key"], best_leak=round(lk, 3),
+                    leaks={str(x[3]["key"]): round(x[0], 3) for x in scored})
+        if lk >= hl - 1e-9:
+            flags.append("r0_spikes_no_saving")
+            return None
+        lock = _power_lock_ticks(ctx.gd)
+        if self.mem.power_tick is not None and lock > 0 and now - int(self.mem.power_tick) <= lock:
+            flags.append("r0_power_global_lock")
+            return None
+        return row, float(lk), float(hl), float(-nfr)
+
     def _opening_next(self, answers: Sequence[Mapping[str, Any]], state: Any, me: int, ctx: CoreContext,
                       rnd: int, now: int) -> tuple[Any, float, str, str] | str | None:
         """The opening's next step as (action, cash cost, label, decision kind); None when the opening is done;
@@ -1263,14 +1335,19 @@ class RuleCoreV2:
         from bloonsim.opponent.instant import RED_HOT_SPIKES
 
         m = self.mem
-        if m.rng is None:
-            m.rng = spike_draws(int(self.seed))  # once per match (the memory is cleared with the match)
-        if rnd == 1 and m.spike_at is None:
-            m.spike_at = int(now) + int(m.rng[0])  # 1-8 s into round 1
-            m.spike_frac = float(m.rng[1])         # near the end of the track
-        # before round 1 (the pre-game, round 0) the spikes wait for round 1's draw: a decision at round 0 took them
-        # at once at the default spot (probe_core spikes, 2026-11-12)
-        spike_wait = rnd < 1 or (rnd <= 2 and m.spike_at is not None and int(now) < m.spike_at)
+        by_fork = self._spike_rows_on() and state is not None
+        if by_fork:
+            # B3: the spikes are R0's fork choice (``_spike_row``), never a step of the list: the other steps go on
+            spike_wait = True
+        else:
+            if m.rng is None:
+                m.rng = spike_draws(int(self.seed))  # once per match (the memory is cleared with the match)
+            if rnd == 1 and m.spike_at is None:
+                m.spike_at = int(now) + int(m.rng[0])  # 1-8 s into round 1
+                m.spike_frac = float(m.rng[1])         # near the end of the track
+            # before round 1 (the pre-game, round 0) the spikes wait for round 1's draw: a decision at round 0 took
+            # them at once at the default spot (probe_core spikes, 2026-11-12)
+            spike_wait = rnd < 1 or (rnd <= 2 and m.spike_at is not None and int(now) < m.spike_at)
         gd = ctx.gd
         if state is not None and gd is not None:
             from bloonsim.decision_core.opening import opening_steps

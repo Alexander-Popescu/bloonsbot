@@ -226,6 +226,11 @@ class TablesPlayer(RootPlayer):
             # B6: the DefenceLab makes the swap rows the core may then take (read by ``DefenceLab.refresh``)
             self.runner.defence.swap_defence_sells = True
             self.runner.defence.swap_min_x = float(getattr(self.core, "swap_min_x", 2.0))
+        if getattr(self.core, "spikes_by_fork", False) and int(getattr(self.core, "spike_rows_max", 0) or 0) > 0:
+            # B3: the DefenceLab makes one Red Hot Spikes row per candidate spot (read by ``DefenceLab.refresh``)
+            self.runner.defence.spike_rows_max = int(self.core.spike_rows_max)
+            self.runner.defence.spike_jitter_px = float(getattr(self.core, "spike_jitter_px", 0.0) or 0.0)
+            self.runner.defence.spike_seed = int(getattr(self.core, "seed", 1) or 1)
 
     def _close_runner(self) -> None:
         r, self.runner = self.runner, None

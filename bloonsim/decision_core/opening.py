@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Sequence
 
 #: the line steps of these rounds are the opening (round 3 finishes what is left)
@@ -167,6 +168,106 @@ def spikes_action(state: Any, me: int, gd: Any, fraction: float | None = None) -
     return None if pt is None else ActivatePower(RED_HOT_SPIKES, x=float(pt[0]), y=float(pt[1]))
 
 
+#: B3: the pros' recorded round-1/2 spike points per map and side (``tools/build_spike_points.py``)
+SPIKE_POINTS_PATH = Path(__file__).resolve().parent / "spike_points.json"
+#: B3: the route fractions of the spike rows on every natural lane, after the pros' points
+SPIKE_FRACTIONS = (0.5, 0.65, 0.75, 0.85, 0.95)
+#: B3: a spike candidate within this many px of an earlier one is the same row
+SPIKE_SAME_PX = 6.0
+
+
+@lru_cache(maxsize=1)
+def _spike_points() -> dict:
+    try:
+        return dict(json.loads(SPIKE_POINTS_PATH.read_text(encoding="utf-8")).get("maps") or {})
+    except (OSError, ValueError):
+        return {}
+
+
+def pro_spike_points(map_name: str, side: str) -> list[tuple[float, float]]:
+    """The pros' recorded round-1/2 Red Hot Spikes points on ``side`` of ``map_name`` (recorded there or mirrored),
+    winners' uses first (``spike_points.json``)."""
+    return [(float(p["x"]), float(p["y"])) for p in (_spike_points().get(str(map_name)) or {}).get(str(side)) or ()]
+
+
+def _jitter(seed: int, map_name: str, side: str, x: float, y: float, px: float) -> tuple[float, float]:
+    import hashlib
+
+    d = hashlib.sha256(f"{int(seed)}:{map_name}:{side}:{x:.1f}:{y:.1f}:spike-jitter".encode()).digest()
+    u = int.from_bytes(d[:8], "big") / float(2 ** 64)
+    v = int.from_bytes(d[8:16], "big") / float(2 ** 64)
+    return float(x) + (2.0 * u - 1.0) * float(px), float(y) + (2.0 * v - 1.0) * float(px)
+
+
+def spike_spots(state: Any, me: int, gd: Any, max_rows: int, *, jitter_px: float = 0.0,
+                seed: int = 1) -> list[tuple[float, float, str]]:
+    """B3: the candidate Red Hot Spikes points of the spike rows, at most ``max_rows``, as (x, y, source): the pros'
+    recorded round-1/2 points on our side (:func:`pro_spike_points`), then :data:`SPIKE_FRACTIONS` of every lane the
+    current round's natural bloons take (:func:`natural_nodes`), each placeable by the engine's track-power test; a
+    point within :data:`SPIKE_SAME_PX` of an earlier one is skipped. ``jitter_px`` > 0: each point moved by a seeded
+    offset of up to that many px per axis (the same for a seed, map, side and point: the row keys stay put across
+    roots), kept only when the moved point is placeable (else the point itself); the row forks the moved point."""
+    from bloonsim.opponent.instant import RED_HOT_SPIKES, track_planner, track_point
+
+    n = max(0, int(max_rows))
+    if n == 0:
+        return []
+    sd = state.sides[int(me)]
+    m, side = str(sd.map_name), str(sd.map_side)
+    pl = track_planner(gd, m, side, RED_HOT_SPIKES)
+    if pl is None:
+        return []
+    geom = pl[0]
+    cands: list[tuple[float, float, str]] = []
+    for i, (x, y) in enumerate(pro_spike_points(m, side)):
+        cands.append((x, y, f"pro{i + 1}"))
+    for node in dict.fromkeys(natural_nodes(state, me, gd)):
+        for f in SPIKE_FRACTIONS:
+            pt = track_point(gd, m, side, RED_HOT_SPIKES, f, route_nodes=(int(node),))
+            if pt is not None:
+                cands.append((float(pt[0]), float(pt[1]), f"n{int(node)}@{f:g}"))
+    out: list[tuple[float, float, str]] = []
+    for x, y, src in cands:
+        if len(out) >= n:
+            break
+        if not geom.on_path(x, y):
+            continue
+        if any((x - a) ** 2 + (y - b) ** 2 <= SPIKE_SAME_PX ** 2 for a, b, _s in out):
+            continue
+        out.append((x, y, src))
+    if jitter_px > 0.0:
+        moved = []
+        for x, y, src in out:
+            jx, jy = _jitter(seed, m, side, x, y, jitter_px)
+            moved.append((round(jx, 1), round(jy, 1), src + "~j") if geom.on_path(jx, jy) else (x, y, src))
+        out = moved
+    return out
+
+
+def spot_fraction(state: Any, me: int, gd: Any, x: float, y: float) -> float:
+    """B3's tie-break: the route fraction, on the current round's first natural lane (else the sent route), of the
+    route sample nearest ``(x, y)``; -1 without the geometry."""
+    from bloonsim.opponent.instant import RED_HOT_SPIKES, route_index, track_planner
+
+    try:
+        sd = state.sides[int(me)]
+        pl = track_planner(gd, str(sd.map_name), str(sd.map_side), RED_HOT_SPIKES)
+        if pl is None:
+            return -1.0
+        sp = pl[1]
+        nodes = natural_nodes(state, me, gd)
+        ri = route_index(gd, str(sd.map_name), str(sd.map_side), nodes[0]) if nodes else 0
+        import numpy as np
+
+        sel = np.nonzero(sp.route_index == (0 if ri is None else ri))[0]
+        if len(sel) == 0:
+            return -1.0
+        d2 = (sp.samples[sel, 0] - float(x)) ** 2 + (sp.samples[sel, 1] - float(y)) ** 2
+        return float(sp.frac[sel[int(np.argmin(d2))]])
+    except Exception:  # noqa: BLE001 - a stand-in state
+        return -1.0
+
+
 def step_done(step: OpeningStep, state: Any, me: int, *, rnd: int, spiked: bool = False) -> bool | None:
     """True: done (or skipped); False: to take; None: not bindable yet (an upgrade of a tower not standing)."""
     from bloonsim.opponent.instant import RED_HOT_SPIKES
@@ -249,5 +350,5 @@ def opening_steps(map_name: str, side: str, loadout: Sequence[str], *, state: An
     return out
 
 
-__all__ = ["OPENING_ROUNDS", "OpeningStep", "bind_step", "opening_plan", "opening_steps", "spikes_action",
-           "step_done"]
+__all__ = ["OPENING_ROUNDS", "OpeningStep", "SPIKE_FRACTIONS", "bind_step", "natural_nodes", "opening_plan",
+           "opening_steps", "pro_spike_points", "spike_spots", "spikes_action", "spot_fraction", "step_done"]

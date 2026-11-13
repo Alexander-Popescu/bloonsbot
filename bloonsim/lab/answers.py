@@ -251,6 +251,11 @@ class _Ctx:
     swap_min_x: float = 2.0
     #: B4: the fork's length in ticks from the state's tick (None: unknown; an ability on cooldown is left out)
     horizon: int | None = None
+    #: B3 (round-1 reading 2026-11-13 §7): Red Hot Spikes rows at this many spots (``decision_core.opening
+    #: .spike_spots``); 0: the one row at ``RHS_FRACTION`` of the sent route (as before)
+    spike_rows: int = 0
+    spike_jitter_px: float = 0.0
+    spike_seed: int = 1
 
 
 def _gaps() -> tuple[int, int]:
@@ -760,7 +765,8 @@ def _power_drafts(c: _Ctx) -> list[_Draft]:
     from bloonsim.constants import DT
     from bloonsim.fast.powers import native_power
     from bloonsim.match.actions import ActivatePower
-    from bloonsim.opponent.instant import DEFENSIVE_CATEGORIES, RHS_FRACTION, power_ready_tick, track_point
+    from bloonsim.opponent.instant import (DEFENSIVE_CATEGORIES, RED_HOT_SPIKES, RHS_FRACTION, power_ready_tick,
+                                           track_point)
 
     p = c.state.players[c.me]
     sd = c.state.sides[c.me]
@@ -788,6 +794,25 @@ def _power_drafts(c: _Ctx) -> list[_Draft]:
             ready = 0
         ready = max(ready, lock_off)
         if ready > window:
+            continue
+        if pd.placement_mode == "Tower" and name == RED_HOT_SPIKES and int(c.spike_rows) > 0:
+            # B3: one row per candidate spot (the pros' points, then route fractions of every natural lane)
+            from bloonsim.decision_core.opening import spike_spots
+
+            price = power_price(c.gd, name, uses=int(tr.uses), max_uses=int(tr.max_uses), round_=c.rnd)
+            left = int(tr.max_uses) - int(tr.uses)
+            short = name.split("_", 1)[-1]
+            spots = spike_spots(c.state, c.me, c.gd, int(c.spike_rows), jitter_px=float(c.spike_jitter_px),
+                                seed=int(c.spike_seed))
+            if not spots:
+                c.notes.append(f"power {name}: no spike spot")
+            for x, y, src in spots:
+                out.append(_Draft("power", (ActivatePower(name, x=float(x), y=float(y)),), 0.0,
+                                  f"power:{short}@{float(x):.1f},{float(y):.1f}", power=name, power_price=price,
+                                  min_off=(ready,),
+                                  note=f"{short} at ({float(x):.0f}, {float(y):.0f}) [{src}]: {left}/"
+                                       f"{int(tr.max_uses)} uses left, priced ${price:,.0f}"
+                                       + (f", ready in {ready} ticks" if ready else "")))
             continue
         if pd.placement_mode == "Tower":
             pt = track_point(c.gd, sd.map_name, sd.map_side, name, RHS_FRACTION)
@@ -1080,7 +1105,19 @@ def predicted_signature(state: Any, me: int, gd: Any, spec: AnswerSpec) -> tuple
 def dedupe_key(state: Any, me: int, gd: Any, spec: AnswerSpec) -> tuple:
     """What makes two rows the same answer: the predicted post-apply board, the power used and the abilities fired."""
     abil = tuple(sorted((int(a.tower_id), int(a.slot or 0)) for _o, a in spec.actions if _name(a) == "UseAbility"))
-    return (predicted_signature(state, me, gd, spec), spec.power, abil)
+    spots = power_spots(spec)
+    key = (predicted_signature(state, me, gd, spec), spec.power, abil)
+    return key + (spots,) if spots else key
+
+
+def power_spots(spec: AnswerSpec) -> tuple:
+    """B3: the (power, x, y) of each placed power of ``spec`` (0.1 px); two rows that place the same power at other
+    spots are other answers (their own forks). () when the row places none (the keys of every other row as before)."""
+    out = []
+    for _o, a in spec.actions:
+        if _name(a) == "ActivatePower" and getattr(a, "x", None) is not None and getattr(a, "y", None) is not None:
+            out.append((str(a.power), _round(float(a.x), 1), _round(float(a.y), 1)))
+    return tuple(out)
 
 
 def dedupe(state: Any, me: int, gd: Any, specs: Iterable[AnswerSpec]) -> list[AnswerSpec]:
@@ -1108,7 +1145,8 @@ def enumerate_answers(state: Any, me: int, gd: Any, *, cash: float | None = None
                       round: int | None = None, enact_ticks: int = ENACT_TICKS, max_specs: int = MAX_SPECS,
                       sell_order: Sequence[int] | None = None, bad_spots: Iterable[Any] = (),
                       notes: list[str] | None = None, swap_defence_sells: bool = False, swap_min_x: float = 2.0,
-                      horizon_ticks: int | None = None) -> list[AnswerSpec]:
+                      horizon_ticks: int | None = None, spike_rows: int = 0, spike_jitter_px: float = 0.0,
+                      spike_seed: int = 1) -> list[AnswerSpec]:
     """Every priced defensive move of ``me`` on ``state`` (module docstring), at most ``max_specs`` rows: ``hold``
     first, then by ``net_cash`` ascending, then ``key``. ``cash``: the cash the rows may spend (default ours);
     ``round``: the round the powers are priced at (default our field's); ``sell_order``: the tower ids in the order
@@ -1117,7 +1155,9 @@ def enumerate_answers(state: Any, me: int, gd: Any, *, cash: float | None = None
     ``swap_defence_sells`` / ``swap_min_x`` (B6, the core's fields of the same names): deep rows may sell our other
     defence towers when the row costs at least ``swap_min_x`` x their sell value (and the swap rows are made);
     ``horizon_ticks``: the fork's length from the state's tick (B4: when an ability that starts on cooldown is
-    ready inside it).
+    ready inside it). ``spike_rows`` > 0 (B3, the core's ``spike_rows_max`` with ``spikes_by_fork``): Red Hot Spikes
+    rows at that many spots (``decision_core.opening.spike_spots``, moved by ``spike_jitter_px`` from
+    ``spike_seed``) in place of the one row at ``RHS_FRACTION`` of the sent route.
 
     Generation order (the truncation and dedupe priority): hold, upgrades, chains, the deep rows (B3) and the swap
     rows (B6), powers, abilities, places, place chains, targeting, then the compounds (upgrade + targeting on the same
@@ -1126,6 +1166,7 @@ def enumerate_answers(state: Any, me: int, gd: Any, *, cash: float | None = None
              bad_spots=bad_spots)
     c.swap, c.swap_min_x = bool(swap_defence_sells), float(swap_min_x)
     c.horizon = None if horizon_ticks is None else int(horizon_ticks)
+    c.spike_rows, c.spike_jitter_px, c.spike_seed = int(spike_rows), float(spike_jitter_px), int(spike_seed)
     cap = max(1, int(max_specs))
 
     def part(name: str, fn: Any) -> Any:
@@ -1402,5 +1443,6 @@ __all__ = ["AnswerRefused", "AnswerSpec", "DEEP_DRAFTS", "DEEP_MAX_ROWS", "DEEP_
            "NEW_TOWER", "POWER_READY_WINDOW_S", "SCHEMA", "TARGETING_PRIORS", "action_from_dict", "action_to_dict",
            "apply_answer", "board_signature", "compose", "counts", "dedupe", "dedupe_key", "default_sell_order",
            "enumerate_answers", "is_deep",
-           "next_tier_payback", "power_price", "power_value", "predicted_signature", "preferred_modes",
+           "next_tier_payback", "power_price", "power_spots", "power_value", "predicted_signature",
+           "preferred_modes",
            "price_actions", "sell_order", "targeting_rows_for", "threat_classes", "tower_roles"]
