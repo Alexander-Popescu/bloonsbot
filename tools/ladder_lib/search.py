@@ -58,7 +58,7 @@ PREHOLD_DIMS =(("lives", 1), ("income", 1), ("farm_rate", 1), ("liquid", 1), ("d
 # ------------------------------------------------------------------------------------------------------------------
 class Node:
     __slots__ = ("r", "line", "defspend", "spend", "forced", "fi", "obs", "done", "dead", "T", "name", "fw",
-                 "liquid", "farm_rate", "nopow")
+                 "liquid", "farm_rate", "nopow", "tiers", "fresh")
 
     def __init__(self, r: Any, line: list, defspend: float = 0.0, spend: float = 0.0, forced: list | None = None,
                  fi: int = 0, name: str | None = None) -> None:
@@ -67,6 +67,8 @@ class Node:
         self.obs: Any = None
         self.done = self.dead = False
         self.nopow = 0  # no power atom is offered before this tick (a power refused on this line, e.g. locked)
+        self.tiers: dict | None = None  # tower id -> (p1, p2) at the last observation
+        self.fresh: set = set()  # towers placed or upgraded since the observation before it
         self.T: int | None = None
         self.fw = self.liquid = self.farm_rate = 0.0
 
@@ -244,6 +246,10 @@ class Search:
         t = time.perf_counter()
         n.obs = n.r.observe(self.me, since_tick=int(n.r.tick))
         o = n.obs
+        tiers = {int(t.id): (int(t.p1), int(t.p2)) for t in (o.my_board.towers or ()) if str(t.kind) == "tower"}
+        prev = n.tiers
+        n.fresh = {i for i, v in tiers.items() if prev is None or prev.get(i) != v}
+        n.tiers = tiers
         cash = float(o.me.cash or 0.0)
         sell = sum(float(t.sell_value or 0.0) for t in (o.my_board.towers or ()) if str(t.kind) == "tower")
         n.liquid = cash + sell
@@ -403,7 +409,8 @@ class Search:
                 combos: list[tuple] = []
                 if not self.capped:
                     ta = time.perf_counter()
-                    ats = self.src.atoms_for(n.obs, n.r, int(n.r.round))
+                    ats = self.src.atoms_for(n.obs, n.r, int(n.r.round),
+                                             n.fresh if self.p.TARGETING_ON_CHANGE else None)
                     if n.nopow > int(n.r.tick):
                         ats = [a for a in ats if a.kind != "power"]
                     combos = self._combos(ats, cash)
@@ -428,6 +435,7 @@ class Search:
                     dsp = sum(a.cost for a in combo if a.defence)
                     ch = Node(c, base_line + [[t, keys, round(cost, 1)]], n.defspend + dsp, n.spend + cost)
                     ch.nopow = n.nopow
+                    ch.tiers = n.tiers
                     ok = self._step(ch, end, seqs)
                     self.t_child += time.perf_counter() - tc
                     self.children += 1
@@ -574,7 +582,7 @@ def pareto(rows: Sequence[dict], dims: Sequence[tuple[str, int]]) -> list[dict]:
 
 def score_line(n: Node, *, name: str, me: int, opp: int, j: int, gd: Any, hold_rows: Sequence[tuple],
                T_main: Mapping[int, int], params: Any, ref: Any, ctx: Any, game_base: Mapping[str, Any],
-               powers0: int) -> dict[str, Any]:
+               powers0: int, src: Any = None, main_next: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Snapshot at the node's T(j+1), the frozen hold of round j+1, the §2.2 verdict against P."""
     from ladder_lib.game import snapshot
     from ladder_lib.hold import frozen_hold
@@ -593,7 +601,25 @@ def score_line(n: Node, *, name: str, me: int, opp: int, j: int, gd: Any, hold_r
     snaps[str(j)] = {"bot": snap}
     game.update({"snaps": snaps, "hold": {str(j): {"h1": hold}}, "round_ticks": {str(j + 1): T},
                  "end": {"bot_dead": bool(n.dead)}, "crash": None})
+    # the whole verdict at T(j+2): the bot's own line as it really played round j+1 (the main run); a search line
+    # continued by the greedy "cheapest single defence atom that holds round j+1, else nothing" (a lower bound)
+    cont = None
+    if params.CONTINUE_LINES and not n.dead:
+        if main_next is not None:
+            cont = dict(main_next)
+        elif src is not None:
+            cont = continue_line(n, src, me=me, opp=opp, j=j, gd=gd, rows=rows, cap=cap, params=params)
+    if cont is not None and cont.get("snap") is not None:
+        snaps[str(j + 1)] = {"bot": cont["snap"]}
+        game["round_ticks"] = {str(j + 1): T, str(j + 2): cont.get("T")}
+        if cont.get("dead"):
+            game["end"] = {"bot_dead": True}
+    elif cont is not None and cont.get("dead"):
+        game["end"] = {"bot_dead": True}
     v = judge_fixture(game, ref, ctx, params, j)
+    from ladder_lib.table import judge_whole
+
+    w = judge_whole(game, ref, ctx, params, j) if cont is not None else None
     h3 = (v.get("tests") or {}).get("H3") or {}
     pw_left = sum(int(u) for _p, u in _powers_left(n.obs)) if n.obs is not None else powers0
     out = {"name": name, "line": n.line if n.forced is None else None, "T": T, "lives": int(snap["lives"]),
@@ -604,7 +630,96 @@ def score_line(n: Node, *, name: str, me: int, opp: int, j: int, gd: Any, hold_r
            "fw_near": h3.get("fw_near_B"), "fw_end": h3.get("fw_end_B"), "verdict_failed": v.get("failed"),
            "tests": v.get("tests"), "gaps": v.get("gaps"), "defspend": round(n.defspend, 1),
            "spend": round(n.spend, 1), "powers_used": max(0, powers0 - pw_left), "dead": bool(n.dead)}
+    if w is not None:
+        WB, WP = w.get("B") or {}, w.get("P") or {}
+        out.update({"whole": {"fail": w.get("fail"), "failed": w.get("failed"), "cls": w.get("cls"),
+                              "why": w.get("why"), "lives": WB.get("lives"), "W_near": WB.get("W_near"),
+                              "W_end": WB.get("W_end"), "fw_near": WB.get("fw_near"), "fw_end": WB.get("fw_end"),
+                              "liquid": WB.get("liquid"), "T": WB.get("T"), "towers": WB.get("towers"),
+                              "P_lives": WP.get("lives"), "P_W_near": WP.get("W_near"), "P_W_end": WP.get("W_end"),
+                              "P_fw_near": WP.get("fw_near"), "gap": w.get("gap")},
+                    "continuation": {k: v for k, v in (cont or {}).items() if k != "snap"}})
+        out["W_near"], out["W_end"] = WB.get("W_near"), WB.get("W_end")
+        out["whole_lives"] = WB.get("lives")
+        out["beats_P_whole"] = bool(WB and WP and WB.get("W_near") is not None and WP.get("W_near") is not None
+                                    and float(WB["W_near"]) >= float(WP["W_near"])
+                                    and float(WB["W_end"]) >= float(WP["W_end"]))
     return out
+
+
+def continue_line(n: Node, src: Any, *, me: int, opp: int, j: int, gd: Any, rows: Sequence[tuple], cap: int,
+                  params: Any) -> dict[str, Any]:
+    """Continue a finished line (at its own T(j+1)) through round j+1: the opponent's round-(j+1) submissions
+    ``rows`` (already moved to the line's clock), our bananas collected every ``SLICE_TICKS``, and the cheapest
+    single defence atom (place / upgrade of a defence tower) bought at T(j+1) after which no life is lost before
+    round j+2 starts; none: nothing bought. A greedy lower bound on what the line can reach at T(j+2) (no later
+    purchase, no sale, no send). ``{choice, cost, lost, tried, snap, T, dead}``."""
+    from bloonsim.fast.rollout import StopWhen
+    from bloonsim.match.actions import CollectAt
+
+    from ladder_lib.game import snapshot
+
+    base = n.r
+    lb: list[int | None] = [None, None]
+    lb[me] = 1
+    stop = StopWhen(lives_below=(lb[0], lb[1]), round_reached=int(j) + 2)
+
+    def run(atom: Any) -> tuple[Any, int | None]:
+        c = base.clone()
+        for at, _rnd, _s, _q, a in rows:
+            c.submit(opp, a, at_tick=max(int(at), int(c.tick)))
+        seq = None
+        if atom is not None:
+            seq = int(c.submit(me, atom.action, at_tick=int(c.tick)).seq)
+        c.poll_results()
+        lives0 = int(c.lives(me))
+        refused = False
+        while int(c.round) < int(j) + 2 and int(c.tick) < int(cap) and c.lives(me) > 0 and not c.over:
+            o = c.observe(me, since_tick=int(c.tick))
+            clicks: list[tuple[float, float]] = []
+            for col in getattr(o.my_board, "collectables", None) or ():
+                if not any((col.x - x) ** 2 + (col.y - y) ** 2 <= 1600.0 for x, y in clicks):
+                    clicks.append((float(col.x), float(col.y)))
+            for x, y in clicks:
+                c.submit(me, CollectAt(x, y), at_tick=int(c.tick))
+            c.step(max(1, min(int(params.SLICE_TICKS), int(cap) - int(c.tick))), stop=stop)
+            if seq is not None:
+                for s_, acc, _w in c.poll_results():
+                    if int(s_) == seq and not acc:
+                        refused = True
+            else:
+                c.poll_results()
+        if refused:
+            return None, None
+        return c, max(0, lives0 - max(0, int(c.lives(me))))
+
+    tried = 0
+    best = None
+    c0, lost0 = run(None)
+    if lost0 == 0:
+        best = (None, c0, 0)
+    else:
+        obs = base.observe(me, since_tick=int(base.tick))
+        cands = [a for a in src.atoms_for(obs, base, int(j) + 1, set())
+                 if a.kind in ("place", "upgrade") and a.defence]
+        cands.sort(key=lambda a: (a.cost, a.key))
+        for a in cands:
+            tried += 1
+            c, lost = run(a)
+            if c is None:
+                continue
+            if lost == 0:
+                best = (a, c, 0)
+                break
+        if best is None:
+            best = (None, c0, lost0)
+    a, c, lost = best
+    dead = bool(c.lives(me) <= 0)
+    snap = None if dead else snapshot(c.state, me, gd)
+    T = int(c.tick) - 1 if int(c.round) >= int(j) + 2 else int(c.tick)
+    return {"choice": None if a is None else a.key, "cost": 0.0 if a is None else float(a.cost), "lost": lost,
+            "lost_nothing": lost0, "tried": tried, "snap": snap, "T": T, "dead": dead,
+            "reached": bool(int(c.round) >= int(j) + 2)}
 
 
 def _p_row(v: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -727,12 +842,16 @@ def search_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int,
     tf = time.perf_counter()
     lines = []
     kw = dict(me=me, opp=opp, j=j, gd=gd, hold_rows=hold_rows, T_main=T_main, params=params, ref=ref, ctx=ctx,
-              game_base=game_base, powers0=powers0)
+              game_base=game_base, powers0=powers0, src=src)
     for x in front:
         lines.append(score_line(x["n"], name="search", **kw))
     forced_scored = {}
+    nxt = (main["snaps"].get(str(j + 1)) or {}).get("bot")
+    main_next = None if nxt is None else {"snap": nxt, "T": T_main.get(j + 2), "choice": "the bot's own round",
+                                          "dead": False}
     for name, n in s.forced_done.items():
-        forced_scored[name] = score_line(n, name=f"forced:{name}", **kw)
+        forced_scored[name] = score_line(n, name=f"forced:{name}", **kw,
+                                         main_next=main_next if name == "bot" else None)
         forced_scored[name]["line"] = [[int(r_[0]), _act_str(r_[4])] for r_ in (bot_rows if name == "bot" else pro_rows)
                                        if type(r_[4]).__name__ not in ("CollectAt", "HoverCollect")]
     res["finals_wall_s"] = round(time.perf_counter() - tf, 2)
@@ -768,7 +887,14 @@ def search_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int,
     if params.LIFE_PRICE is not None:
         priced = max(allx, key=lambda x: float(x["fw_near"] or 0.0) - float(params.LIFE_PRICE) *
                      (start_lives - int(x["lives"]) + int(x["hold1_lost"])), default=None)
+    withw = [x for x in allx if x.get("whole")]
+    best_whole = max(withw, key=lambda x: float(x["whole"].get("W_near") or -1e18), default=None)
+    wp = next((x["whole"] for x in withw if x["whole"].get("P_W_near") is not None), None)
     res.update({
+        "whole_P": None if wp is None else {"lives": wp.get("P_lives"), "W_near": wp.get("P_W_near"),
+                                            "W_end": wp.get("P_W_end"), "fw_near": wp.get("P_fw_near")},
+        "best_whole": best_whole, "beats_P_whole": [_brief(x) for x in withw if x.get("beats_P_whole")],
+        "passes_whole": len([x for x in withw if x["whole"].get("fail") is False]),
         "bot": forced_scored.get("bot"), "pro_forced": forced_scored.get("pro"), "P": P,
         "best_at_start_lives": best_full, "best_economy": best_any,
         "best_economy_lives_paid": None if best_any is None else start_lives - int(best_any["lives"]),
@@ -817,7 +943,7 @@ def _snap_of(x: Mapping[str, Any]) -> dict[str, Any]:
 
 def _brief(x: Mapping[str, Any]) -> dict[str, Any]:
     return {k: x.get(k) for k in ("name", "lives", "hold1_lost", "income", "farm_rate", "liquid", "liquid_clock",
-                                  "fw_near", "fw_end", "towers", "line")}
+                                  "fw_near", "fw_end", "towers", "line", "whole", "continuation")}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -873,7 +999,10 @@ def summary(res: Mapping[str, Any]) -> str:
         row(res.get("bot"), "bot"), row(res.get("pro_forced"), "pro forced"), row(res.get("P"), "P (ref)"),
         row(res.get("best_at_start_lives"), "best at start lives"), row(res.get("best_economy"), "best economy"),
         f"  dominates P (components): {len(res.get('dominates_P_components') or [])}; (FW): "
-        f"{len(res.get('dominates_P_fw') or [])}; lines passing H1-H3 vs P: {res.get('passes_H1_H3_vs_P')}"])
+        f"{len(res.get('dominates_P_fw') or [])}; lines passing H1-H3 vs P: {res.get('passes_H1_H3_vs_P')}",
+        f"  whole at T(j+2): P {res.get('whole_P')}; best W near "
+        f"{((res.get('best_whole') or {}).get('whole') or {}).get('W_near')}; passing {res.get('passes_whole')}; "
+        f"beating P {len(res.get('beats_P_whole') or [])}"])
 
 
 def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
@@ -885,11 +1014,20 @@ def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
     def one(label: str, x: Mapping[str, Any] | None) -> list[str]:
         if not x:
             return [f"{label}: -"]
-        return [f"{label}: lives {x.get('lives')} | cash {x.get('cash')} | income {x.get('income')} | farm_rate "
+        w = x.get("whole") or {}
+        cn = x.get("continuation") or {}
+        out_ = [f"{label}: lives {x.get('lives')} | cash {x.get('cash')} | income {x.get('income')} | farm_rate "
                 f"{x.get('farm_rate')} | sell {x.get('sell_total')} | liquid {x.get('liquid')} (clock "
                 f"{x.get('liquid_clock')}) | hold1 lost {x.get('hold1_lost')} | FW near {x.get('fw_near')} end "
-                f"{x.get('fw_end')} | T {x.get('T')} | powers used {x.get('powers_used')} | failed "
+                f"{x.get('fw_end')} | T {x.get('T')} | powers used {x.get('powers_used')} | split failed "
                 f"{x.get('verdict_failed')} | towers {x.get('towers')}", f"    actions: {acts(x)}"]
+        if w:
+            out_.append(f"    whole at T(j+2): {'FAIL ' + ','.join(w.get('failed') or []) if w.get('fail') else 'pass'}"
+                        f" ({w.get('cls')}); lives {w.get('lives')} vs P {w.get('P_lives')}; W near {w.get('W_near')} "
+                        f"vs {w.get('P_W_near')}, end {w.get('W_end')} vs {w.get('P_W_end')}; liquid {w.get('liquid')}; "
+                        f"towers {w.get('towers')}; continuation {cn.get('choice')} ${cn.get('cost')} lost "
+                        f"{cn.get('lost')} (nothing would lose {cn.get('lost_nothing')}, tried {cn.get('tried')})")
+        return out_
 
     c = res.get("counts") or {}
     out = [summary(res).splitlines()[0],
@@ -901,6 +1039,9 @@ def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
     out += one("best passing H1-H3 vs P", res.get("best_passing"))
     out.append(f"dominates P: components {len(res.get('dominates_P_components') or [])}, FW "
                f"{len(res.get('dominates_P_fw') or [])}")
+    out.append(f"whole verdict at T(j+2): P {res.get('whole_P')}; lines passing {res.get('passes_whole')}; lines "
+               f"beating P on W (near and end) {len(res.get('beats_P_whole') or [])}")
+    out += one("best on the whole verdict (W near)", res.get("best_whole"))
     if frontier:
         for i, x in enumerate(res.get("frontier") or []):
             out += one(f"frontier {i} ({x.get('name')})", x)

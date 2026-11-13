@@ -38,6 +38,22 @@ class LadderParams:
     SIM_LIVES_TOL_REL: float = 0.05
     SIM_CASH_TOL: float = 150.0
     SIM_CASH_TOL_REL: float = 0.10
+    #: the arena rooms whose seats are judged (the owner 2026-11-13: ZOMG only). A seat is kept when its pool row's
+    #: ``room`` (the record's ``room.name``, ``pool._room``) holds one of the words, case-insensitive; () = all rooms
+    ROOMS: tuple = ("ZOMG",)
+    # ---- the verdict (ROUND1_READING.md §4a, the owner's rule of 2026-11-13) ----
+    #: "whole": round k is judged at T(k+2), after the bot played round k+1 itself, on W = FW + life price x lives
+    #: (V1: behind on W at both horizons beyond ``FW_FRAC``; V2: behind on lives AND on FW at both horizons);
+    #: "split": the old H1 / H2 / H3 at T(k+1). Both are always printed; this one decides pass / fail
+    VERDICT: str = "whole"
+    #: ((from round, $ per life), ...): the price of round r is the last entry whose round is <= r (unfitted: the
+    #: core's flat $20)
+    LIFE_PRICE_BY_ROUND: tuple = ((1, 20.0),)
+    #: V1 also needs W_B < W_P - W_EPS
+    W_EPS: float = 0.0
+    #: "live": the hold is judged by the lives the bot actually lost in round k+1 (inside W); the frozen hold is a
+    #: reported column only. "frozen": H2 is a fail of the split verdict as built in L2
+    H2_MODE: str = "live"
     # ---- the per-round search (§2.3, brief L4) ----
     #: slice length in ticks; a node buys at most ``ATOMS_PER_SLICE`` atoms at a slice start
     SLICE_TICKS: int = 60
@@ -67,6 +83,12 @@ class LadderParams:
     MERGE_CASH: float = 5.0
     #: free moves offered as atoms (targeting changes, ready abilities, defensive powers)
     TARGETING_ATOMS: bool = True
+    #: a targeting change is offered only for a tower placed or upgraded since the node's previous slice (False:
+    #: every slice, which crowds the beam with lines that only switch modes)
+    TARGETING_ON_CHANGE: bool = True
+    #: the whole verdict of a search line: each finalist is continued through round j+1 with the cheapest single
+    #: defence atom that holds the opponent's recorded round j+1 (no life lost), else nothing (a lower bound)
+    CONTINUE_LINES: bool = True
     ABILITY_ATOMS: bool = True
     POWER_ATOMS: bool = True
     #: a power the engine refused on a line (``power_locked`` at the game start) is offered again on it after this
@@ -87,6 +109,19 @@ class LadderParams:
     POWERS_IN_FRONTIER: bool = True
     #: wall cap of one search in seconds (the best so far is reported when it hits)
     SEARCH_CAP_S: float = 1200.0
+
+    def room_ok(self, room: Any) -> bool:
+        if not self.ROOMS:
+            return True
+        low = str(room or "").lower()
+        return any(str(w).strip().lower() in low for w in self.ROOMS if str(w).strip())
+
+    def life_price(self, r: int) -> float:
+        price = 0.0
+        for rr, v in sorted((int(a), float(b)) for a, b in self.LIFE_PRICE_BY_ROUND):
+            if rr <= int(r):
+                price = v
+        return price
 
     def beam(self, j: int) -> int:
         return int(self.BEAM_EARLY if int(j) <= self.BEAM_EARLY_ROUNDS else self.BEAM_LATE)

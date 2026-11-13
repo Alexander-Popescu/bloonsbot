@@ -3,6 +3,7 @@ that breaks a named check (``bloonsim/league/scan.py``), with the lives it cost.
 
     python tools/scan.py --version <id> [--fixture <match>/<slot>] [--out DIR] [--league DIR] [--compare <id2>]
     python tools/scan.py --version <id> --fixture <match>/<slot> --around TICK [--window N]
+    python tools/scan.py --logs <ladder>/<version>/<loadout>/r<K> [--max-round K] [--version <id>]
 
 Reads ``<league>/logs/<version>/`` (the decision logs the league keeps) and ``<league>/games/<version>/<tier>.jsonl``;
 writes ``games.jsonl`` (one line per hit) and ``SCAN.md`` (ranked table over the games, one table per game) to
@@ -28,7 +29,10 @@ def main(argv=None) -> int:
     from bloonsim.league import scan
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--version", required=True)
+    ap.add_argument("--version", default=None, help="the version id (with --logs: a label, default the folder's)")
+    ap.add_argument("--logs", default=None, help="read the decision logs of this folder instead of <league>/logs/"
+                                                 "<version>/ (a ladder folder ladder/<version>/<loadout>/r<K>/)")
+    ap.add_argument("--max-round", type=int, default=None, help="only decisions up to the end of round K")
     ap.add_argument("--fixture", default=None, help="one game, <match>/<slot> (e.g. DUEKGRF/0)")
     ap.add_argument("--out", default=None, help="output folder (default <league>/scan/<version>)")
     ap.add_argument("--league", default=None, help="league folder (default the main checkout's game_data/league)")
@@ -38,28 +42,36 @@ def main(argv=None) -> int:
     ap.add_argument("--window", type=int, default=150, help="--around: ticks either side (default 150)")
     a = ap.parse_args(argv)
     league = Path(a.league) if a.league else paths.league_dir()
+    logs = Path(a.logs) if a.logs else None
+    if a.version is None:
+        if logs is None:
+            ap.error("--version is needed without --logs")
+        # ladder/<version>/<loadout>/r<K>: the version is two levels up
+        a.version = logs.resolve().parents[1].name if len(logs.resolve().parents) > 1 else logs.name
     if a.around is not None:
         if not a.fixture:
             ap.error("--around needs --fixture")
-        ps = scan.log_paths(league, a.version, a.fixture)
+        ps = scan.log_paths(league, a.version, a.fixture, logs)
         if not ps:
             print(f"no log for {a.fixture}")
             return 1
-        g = scan.load_game(ps[0], a.version, {}, league)
+        g = scan.load_game(ps[0], a.version, {}, league, a.max_round)
         print(f"{g.label}: {g.outcome}")
         print("\n".join(scan.around(g, a.around, a.window)))
         return 0
-    out = Path(a.out) if a.out else league / "scan" / a.version
+    out = Path(a.out) if a.out else (league / "scan" / a.version if logs is None else logs / "scan")
     if a.compare:
+        if logs is not None:
+            ap.error("--compare reads <league>/logs only (not --logs)")
         lines, common = scan.compare(league, a.version, a.compare)
         out.mkdir(parents=True, exist_ok=True)
         (out / f"compare_{a.compare}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
         print("\n".join(lines))
         return 0 if common else 1
-    games, hits = scan.scan_version(league, a.version, a.fixture)
+    games, hits = scan.scan_version(league, a.version, a.fixture, logs_dir=logs, max_round=a.max_round)
     if not games:
         print(f"no logged games for {a.version}" + (f" fixture {a.fixture}" if a.fixture else "")
-              + f" under {league / 'logs' / a.version}")
+              + f" under {logs if logs is not None else league / 'logs' / a.version}")
         return 1
     tot = scan.write_out(out, a.version, games, hits)
     died = sum(1 for g in games if g.died)

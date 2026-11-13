@@ -233,8 +233,10 @@ class AtomSource:
             self._farm_rate[key] = v
         return v
 
-    def atoms_for(self, obs: Any, rollout: Any, rnd: int | None = None) -> list[Atom]:
-        """The affordable atoms of a node (module docstring), cheapest first within a group."""
+    def atoms_for(self, obs: Any, rollout: Any, rnd: int | None = None,
+                  targeting_ids: Any = None) -> list[Atom]:
+        """The affordable atoms of a node (module docstring), cheapest first within a group. ``targeting_ids``: the
+        towers a targeting change may be offered for (None: every tower; ``TARGETING_ON_CHANGE``)."""
         from bloonsim.match.actions import PlaceTower, SellTower, SendBloons, SetTargeting, UpgradeTower, UseAbility
 
         p = self.params
@@ -287,6 +289,8 @@ class AtomSource:
         # 5. free moves
         if p.TARGETING_ATOMS:
             for tv in towers:
+                if targeting_ids is not None and int(tv.id) not in targeting_ids:
+                    continue
                 for m in pr["modes"].get(int(tv.id), ()):
                     if tv.targeting is not None and m == str(tv.targeting):
                         continue
