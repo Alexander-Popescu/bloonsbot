@@ -106,6 +106,8 @@ LIVES_ERROR_MAX = 20.0
 SPEND_LO = 0.8
 SPEND_HI = 1.3
 BASE_TOL = 0.05
+#: ``not_worse_than_base`` allows this many cells of difference when that is more than BASE_TOL (small bands)
+BASE_TOL_MIN_CELLS = 1
 #: a sim death within this many rounds of the recorded one agrees
 DEATH_ROUNDS = 2
 #: a band is judged at this many counted seat-bands
@@ -614,13 +616,16 @@ def measure(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         a["base_survive_agreement"] = b["survive_agreement"]
         a["base_death_agreement"] = b["death_agreement"]
 
-        def nw(x: Any, y: Any) -> bool | None:
+        def nw(x: Any, y: Any, n: int) -> bool | None:
+            # the tolerance is never finer than one cell: with 10 deaths in a band one seat is 0.10, and a
+            # 0.05 rule would fail the band on a single seat (BASE_TOL_MIN_CELLS; 0 restores the plain rule)
             if x is None or y is None:
                 return None
-            return bool(float(x) >= float(y) - BASE_TOL - 1e-9)
+            tol = max(BASE_TOL, BASE_TOL_MIN_CELLS / n) if n > 0 else BASE_TOL
+            return bool(float(x) >= float(y) - tol - 1e-9)
 
-        nws = [v for v in (nw(a["survive_agreement"], b["survive_agreement"]),
-                           nw(a["death_agreement"], b["death_agreement"])) if v is not None]
+        nws = [v for v in (nw(a["survive_agreement"], b["survive_agreement"], a["counts"]["survive"]),
+                           nw(a["death_agreement"], b["death_agreement"], a["counts"]["died"])) if v is not None]
         a["not_worse_than_base"] = all(nws) if nws else None
         pz = {"survive": None if a["survive_agreement"] is None else a["survive_agreement"] >= SURVIVE_MIN - 1e-9,
               "death": None if a["death_agreement"] is None else a["death_agreement"] >= DEATH_MIN - 1e-9,
