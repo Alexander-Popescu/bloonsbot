@@ -87,6 +87,9 @@ RUN_KEEP_TICKS = 1800
 LAB_BUDGET_S = 1.0
 #: the decision record's top rows per table
 RECORD_TOP_N = 20
+#: harness: an in-flight row due at tick t is stamped on the fork base at t + this (the league harness's reaction
+#: delay, ``league.game.REACTION_DELAY_TICKS``: a row issued at t is applied then)
+INFLIGHT_LAG_TICKS = 9
 
 
 def _is_send(a: Any) -> bool:
@@ -291,6 +294,8 @@ class TablesPlayer(RootPlayer):
             st = clone_state(base)
         except Exception:  # noqa: BLE001 - a stand-in state: forked as is
             st = base
+        if st is not base and self.own_schedule and self._guard_on():
+            self._stamp_inflight(st)  # bugs-core 3: the fork base carries the in-flight rows' purchases
         runner.bad_spots = tuple(sorted(self._bad_spots))
         timings: dict[str, Any] = {}
         lives = int(getattr(obs.me, "lives", st.players[me].lives) or 0)
@@ -522,14 +527,18 @@ class TablesPlayer(RootPlayer):
                 # the cancelled decision's rows not issued never run: the core is told (all of it, or the part)
                 self._dropped([a for _t, a in self._queue], f"cancelled ({self.tx_cancel}) for {d.id}")
                 self._queue = []
-            elif d.kind in ("economy", "answer") and sends_only_rush:
+            elif d.kind in ("economy", "answer") and (sends_only_rush or (
+                    eco_only and not (d.kind == "economy" and d.how == "r5"))):
                 # issue 47: a rush whose remaining rows are only its spaced sends does not hold an economy or defence
                 # decision: its rows are queued alongside (the queue is ordered by tick; ``_due`` issues a due row
-                # of another decision before a due rush send)
+                # of another decision before a due rush send). Nor does a running eco-send chain (R5) hold another
+                # economy row (a farm tier, R4): held and dropped, it was chosen again each decision and never
+                # submitted while the chains ran (DUEKGRF/0 t4362, t4416); a new eco chain still waits behind it
                 self.transaction = d.transaction(obs)
                 self._queue = sorted(list(self._queue) + [(tick + int(o), a) for o, a in acts], key=lambda x: x[0])
                 self._register_run(d, acts, tick)
-                self._note(f"t{tick} tx: {d.id} queued alongside running rush {prev} (only its sends left)")
+                self._note(f"t{tick} tx: {d.id} queued alongside running {'rush' if sends_only_rush else 'eco chain'} "
+                           f"{prev} (only its sends left)")
                 return []
             else:
                 self._note(f"t{tick} tx: held {d.id} behind running {prev}")
@@ -685,6 +694,42 @@ class TablesPlayer(RootPlayer):
         return {"tokens": toks, "spend": round(spend, 2), "proceeds": round(proceeds, 2), "paths": sorted(paths),
                 "selling": sorted(selling)}
 
+    def _stamp_inflight(self, st: Any) -> int:
+        """Harness (bugs-core 3): the queued rows not yet issued of the defence rows in flight (``_inflight_view``'s
+        set: an answer run whose first action went out) stamped on the fork base ``st`` (a clone) at their due tick
+        plus :data:`INFLIGHT_LAG_TICKS` (the rows issued and not applied are on it already). The labs' forks then
+        play the in-flight purchase (a hold read on a base without it read death and the next rows sold again, issue
+        79), and ``lab.answers.pending_cash`` takes its spend from the rows' cash, as the core's ``inflight`` does.
+        Returns the rows stamped."""
+        from bloonsim.match.actions import StampedAction
+        from bloonsim.search.root import token_of
+
+        toks = {tok for tok, run in self._runs.items()
+                if self._tx_kind.get(tok, ("?", "?"))[0] == "answer" and (run["issued"] or run["ran"])}
+        rows = [(int(t), a) for t, a in self._queue if str(token_of(a)) in toks] if toks else []
+        if not rows:
+            return 0
+        try:
+            from bisect import insort
+
+            from bloonsim.search.player import _ID_ROWS
+
+            # a row naming a tower not on the board (the new tower of a placement still in flight) is left out: the
+            # native pool refuses an unknown id, and aborts on one in a tick with a placement (``RootPlayer._due``)
+            have = {int(i) for i in st.sides[int(self.index or 0)].towers}
+            rows = [(t, a) for t, a in rows
+                    if type(a).__name__ not in _ID_ROWS or int(getattr(a, "tower_id", -1)) in have]
+            t0 = int(st.tick)
+            for t, a in rows:
+                sa = StampedAction(tick=max(t0, t + INFLIGHT_LAG_TICKS), player=int(self.index or 0),
+                                   seq=int(st.action_seq), action=replace(a))
+                st.action_seq += 1
+                insort(st.pending_actions, sa, key=lambda x: (x.tick, x.player, x.seq))
+        except Exception as e:  # noqa: BLE001 - a stand-in state: the base without them (noted)
+            self._note(f"tx: in-flight rows not stamped on the fork base: {type(e).__name__}: {e}")
+            return 0
+        return len(rows)
+
     def _queue_behind(self, d: Any, obs: Any, snap: Any, acts: Sequence[tuple[int, Any]], tick: int,
                       prot: set[str]) -> None:
         """Harness: decision ``d``'s rows queued behind the in-flight defence rows ``prot``: when ``d`` moves cash,
@@ -716,11 +761,11 @@ class TablesPlayer(RootPlayer):
 
     def _due(self, obs: Any) -> list[Any]:
         if self._queue and self._tx_kind:
-            # a decision queued alongside a running rush (issue 47): its due rows go before the rush's due sends, so a
-            # send waiting for room in his queue does not hold them
+            # a decision queued alongside a running rush (issue 47) or eco chain: its due rows go before the rush's /
+            # chain's due sends, so a send waiting for room in his queue (or for cash) does not hold them
             tick = int(obs.tick)
             parts = self._queue_parts()
-            rush_send = [k == "rush" and _is_send(a) for k, _h, a in parts]
+            rush_send = [(k == "rush" or (k == "economy" and h == "r5")) and _is_send(a) for k, h, a in parts]
             if any(rush_send) and not all(rush_send):
                 rows = list(self._queue)
                 due = [i for i, r in enumerate(rows) if int(r[0]) <= tick]
@@ -799,8 +844,15 @@ class TablesPlayer(RootPlayer):
             from bloonsim.search.root import token_of
 
             kind = {id(a): self._tx_kind.get(str(token_of(a)), ("?", "?"))[0] for a in actions}
+            how0 = self._tx_kind.get(str(token_of(actions[0])), ("?", "?"))[1]
             if kind[id(actions[0])] == "rush":
                 mine = [a for a in actions if kind[id(a)] not in ("rush", "?")]
+            elif kind[id(actions[0])] == "economy" and how0 == "r5":  # a stalled eco chain: the rows queued alongside
+                tok0 = str(token_of(actions[0]))
+                mine = [a for a in actions if kind[id(a)] != "?" and str(token_of(a)) != tok0]
+            else:
+                mine = []
+            if mine:
                 keep.extend(mine)
                 gone = {id(a) for a in mine}
                 actions = [a for a in actions if id(a) not in gone]

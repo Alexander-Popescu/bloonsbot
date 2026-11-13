@@ -740,11 +740,12 @@ def boss(model: EcoModel, start: SchedState, *, keep: int = 1) -> tuple[list[tup
     return finals, stats
 
 
-def eco_model(ctx: SearchContext, priors: Priors, *, n_payouts: int = 6, env: Any = None) -> tuple[EcoModel,
-                                                                                                    SchedState]:
+def eco_model(ctx: SearchContext, priors: Priors, *, n_payouts: int = 6, env: Any = None,
+              quota: int = 5) -> tuple[EcoModel, SchedState]:
     """The :class:`EcoModel` of the decision: payouts from our income timer, bananas = ``econ.farm_rate`` x 0.98 per
     round spread over the round's payouts, banks by ``econ.bank_params`` (deposit, cap; the interest is left out),
-    the farm-cluster spots, the modal eco send, our standing farms (tiers on standing farms only)."""
+    the farm-cluster spots, the modal eco send, our standing farms (tiers on standing farms only). ``quota``: the eco
+    chain's sends at most (``economy.moves.eco_chain_move`` passes the send queue's free room)."""
     from bloonsim.analysis.eco import payout_ticks
     from bloonsim.economy import ledger as E
     from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower, WithdrawBank
@@ -800,7 +801,7 @@ def eco_model(ctx: SearchContext, priors: Priors, *, n_payouts: int = 6, env: An
     place_cost = float(gd.towers[tower].base_cost) * pm if tower in gd.towers else 0.0
     eco = _eco_variant(env, ctx, priors)
     gap = priors.eco_gap_ticks()
-    quota = 5
+    quota = max(0, int(quota))
     farm_cap = int(E.DEFAULTS["farm_cap"])
 
     def moves(s: SchedState, step: int) -> list[EcoMove]:
