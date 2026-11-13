@@ -47,8 +47,9 @@ record's at the same point (skipped when the record's is 0).
 ``death_agreement``, ``lives_error`` (mean), ``spend_ratio`` (median), the same two agreements of the ``base`` games
 over the same seats (both slots), ``not_worse_than_base`` (each agreement at least the base's minus :data:`BASE_TOL`).
 Pass levels: :data:`SURVIVE_MIN`, :data:`DEATH_MIN`, :data:`LIVES_ERROR_MAX`, :data:`SPEND_LO`-:data:`SPEND_HI`. A
-line with no cells passes (nothing measured against it: its count is in ``counts``). A band is judged at
-:data:`MIN_SEAT_BANDS` counted cells or more, and **trusted** when judged and every line passes. A failing band names
+line with no cells is not judged (``pass`` None; its count is in ``counts``). A band is judged at
+:data:`MIN_SEAT_BANDS` counted cells or more, and **trusted** when judged, its survive line is judged and passes, and
+every other judged line passes (coordinator 2026-11-13). ``counts.fail`` counts the band's seats by failure kind. A failing band names
 what to fix (``fix``: survive agreement low = under-defends; death agreement low = over-defends for the seats that
 survived what killed him, under-defends for those that died more than :data:`DEATH_ROUNDS` rounds early (both counted);
 spend above the range = over-defends; below = under-spends) and its :data:`WORST_N` worst seats with what went wrong
@@ -261,7 +262,10 @@ def _react_summary(react: Mapping[str, Any] | None) -> dict[str, Any] | None:
         return None
     bursts = react.get("bursts") or []
     return {"type": react.get("type"), "type_source": react.get("type_source"), "withheld": react.get("withheld"),
-            "withheld_left": react.get("withheld_left"), "triggers": len(react.get("triggers") or []),
+            "withheld_left": react.get("withheld_left"), "withheld_released": react.get("withheld_released"),
+            "parked": react.get("parked"), "parked_left": react.get("parked_left"),
+            "redraws": react.get("redraws"), "redraw_earlier": react.get("redraw_earlier"),
+            "triggers": len(react.get("triggers") or []),
             "trigger_kinds": dict(sorted(_count(str(t[1]) for t in react.get("triggers") or []).items())),
             "bursts": len(bursts), "bursts_spent": sum(1 for b in bursts if b.get("cost")),
             "spent": sum(float(b.get("cost") or 0) for b in bursts),
@@ -290,7 +294,7 @@ def _pro_summary(st: Mapping[str, Any]) -> dict[str, Any]:
 
 def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[str, Any]:
     """Play one validity game of ``rec`` (``mode`` in :data:`MODES`) and return ``{match_id, mode, react_slot, seed,
-    end: {reason, winner, round, tick}, lives, rounds: [per slot [[r, lives, lost, def_value, cash, income], ...]],
+    end: {reason, winner, round, tick}, lives, rounds: [per slot [[r, lives, lost, def_value, cash, income, tick], ...]],
     record: {slot: {rounds, died, death_round, final_round, ended}}, react, pro, digest, native, wall_s, crash}``.
     Never raises: a failure is ``crash`` (the record part is still filled when it could be)."""
     from bloonsim.league import game as G
@@ -356,7 +360,7 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
         rows = sampler.rounds()
         for s, pre in ((0, "b_"), (1, "o_")):
             out["rounds"][s] = [[int(x["r"]), x[pre + "lives"], x[pre + "lost"], x[pre + "def_value"],
-                                 x[pre + "cash"], x[pre + "income"]] for x in rows]
+                                 x[pre + "cash"], x[pre + "income"], int(x["tick"])] for x in rows]
         out["digest"] = r.digest()
     except Exception as e:  # noqa: BLE001 - a validity game never raises: a crash entry
         out["crash"] = _crash_text(e)
@@ -458,6 +462,42 @@ def seat_cells(res: Mapping[str, Any], slot: int) -> list[dict[str, Any]]:
     return cells
 
 
+#: sim and record part at the first round where the lives lost so far differ by more than this ...
+PART_LIVES = 10
+
+
+def part_round(g: Mapping[str, Any], slot: int) -> dict[str, Any] | None:
+    """The first round where seat ``slot``'s sim and record part: lives lost so far differ by more than
+    :data:`PART_LIVES`, or the defence value at the round end is outside :data:`SPEND_LO`-:data:`SPEND_HI` of the
+    record's (not checked in the record's final round); with what he had bought by then (defence value, and the
+    reacting seat's bursts up to that round's last sample). None: they never part while both games run."""
+    if g.get("crash") or not g.get("end"):
+        return None
+    rr = ((g.get("record") or {}).get(str(slot)) or {}).get("rounds") or []
+    sim = {int(x[0]): x for x in (g.get("rounds") or [[], []])[slot]}
+    bursts = (g.get("react") or {}).get("burst_list") or [] if g.get("react_slot") == slot else []
+    last = rr[-1]["r"] if rr else None
+    rc = sc = 0
+    for x in rr:
+        r = int(x["r"])
+        if r not in sim:
+            return None
+        rc += int(x["lost"] or 0)
+        sc += int(sim[r][2] or 0)
+        rd, sd = x.get("def_value_end"), sim[r][3]
+        why = []
+        if abs(rc - sc) > PART_LIVES:
+            why.append(f"lives lost so far {sc} vs record {rc}")
+        if r != last and rd and sd is not None and not SPEND_LO <= float(sd) / float(rd) <= SPEND_HI:
+            why.append(f"defence {sd} vs record {rd}")
+        if why:
+            tick = sim[r][6] if len(sim[r]) > 6 else None
+            mine = [b for b in bursts if tick is None or (b[0] is not None and int(b[0]) <= int(tick))]
+            return {"r": r, "why": why, "rec_lost": rc, "sim_lost": sc, "rec_def": rd, "sim_def": sd,
+                    "bursts": len(mine), "burst_spent": sum(float(b[4] or 0) for b in mine)}
+    return None
+
+
 def _what(c: Mapping[str, Any]) -> list[str]:
     out = []
     if c.get("agree") is False:
@@ -530,7 +570,9 @@ def measure(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         cells = seat_cells(g, s)
         rx = g.get("react") or {}
         seats[seat] = {"type": rx.get("type"), "type_source": rx.get("type_source"), "cells": cells,
-                       "crash": bool(g.get("crash"))}
+                       "crash": bool(g.get("crash")), "part": part_round(g, s),
+                       "withheld": rx.get("withheld"), "withheld_released": rx.get("withheld_released"),
+                       "bursts": rx.get("bursts"), "spent": rx.get("spent")}
         for c in cells:
             if "censored" in c:
                 d = censored.setdefault(c["band"], {})
@@ -559,12 +601,20 @@ def measure(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
               "lives_error": None if a["lives_error"] is None else a["lives_error"] <= LIVES_ERROR_MAX + 1e-9,
               "spend": None if a["spend_ratio"] is None else SPEND_LO - 1e-9 <= a["spend_ratio"] <= SPEND_HI + 1e-9,
               "not_worse_than_base": a["not_worse_than_base"]}
-        a["pass"] = pz
+        a["pass"] = pz  # None: the line is not judged (no cells)
         a["judged"] = a["seat_bands"] >= MIN_SEAT_BANDS
-        a["trusted"] = bool(a["judged"] and all(v is not False for v in pz.values()))
+        a["trusted"] = bool(a["judged"] and pz["survive"] is True and all(v is not False for v in pz.values()))
+        cn = a["counts"]
+        cn["fail"] = {"died_early": sum(1 for c in cells if c.get("why") == "died early"),
+                      "survived_kill": sum(1 for c in cells if c.get("why") == "survived what killed him"),
+                      "over_spent": sum(1 for c in cells if c.get("spend") is not None and c["spend"] > SPEND_HI),
+                      "under_spent": sum(1 for c in cells if c.get("spend") is not None and c["spend"] < SPEND_LO),
+                      "lives_error": sum(1 for c in cells if (c.get("lives_err") or 0) > LIVES_ERROR_MAX)}
         fix = []
         if not a["judged"]:
             fix.append(f"not judged: {a['seat_bands']} seat-bands, {MIN_SEAT_BANDS} needed")
+        if pz["survive"] is None:
+            fix.append("survive line not judged (no survive cells)")
         if pz["survive"] is False:
             fix.append(f"survive agreement {a['survive_agreement']} < {SURVIVE_MIN}: the model under-defends")
         if pz["death"] is False:
@@ -807,12 +857,97 @@ def band_table(m: Mapping[str, Any]) -> list[str]:
         out.append(f"  {label:6s} {b['seat_bands']:4d} {_f(b['survive_agreement']):>5s}/{c['survive']:<3d} "
                    f"{_f(b['death_agreement']):>5s}/{c['died']:<3d} {_f(b['lives_error']):>9s} "
                    f"{_f(b['spend_ratio']):>6s}")
+    out.append("reacting seats by failure kind (a seat-band can count under several):")
+    out.append(f"  {'band':6s} {'died_early':>10s} {'survived_kill':>13s} {'over_spent':>10s} {'under_spent':>11s} "
+               f"{'lives_error':>11s}")
+    for label, a in m["bands"].items():
+        f = a["counts"].get("fail") or {}
+        out.append(f"  {label:6s} {f.get('died_early', 0):10d} {f.get('survived_kill', 0):13d} "
+                   f"{f.get('over_spent', 0):10d} {f.get('under_spent', 0):11d} {f.get('lives_error', 0):11d}")
     for label, a in m["bands"].items():
         if a["trusted"]:
             continue
         out.append(f"band {label} not trusted: " + "; ".join(a["fix"] or ["-"]))
         for w in a["worst"]:
             out.append(f"    {w['seat']}: " + "; ".join(w["what"]))
+    return out
+
+
+def type_lines(m: Mapping[str, Any]) -> list[str]:
+    """Per defender type of the reacting seats: seats, seats with a died-early / survived-the-kill cell, seats with a
+    win band, mean withheld and released-by-delay inputs, mean bursts and burst spend."""
+    by: dict[str, list[Mapping[str, Any]]] = {}
+    for e in m["seats"].values():
+        by.setdefault(str(e.get("type")), []).append(e)
+    out = ["reacting seats by defender type:",
+           f"  {'type':18s} {'seats':>5s} {'died_early':>10s} {'surv_kill':>9s} {'win_band':>8s} {'withheld':>8s} "
+           f"{'released':>8s} {'bursts':>6s} {'spent':>7s}"]
+
+    def mean(es: Sequence[Mapping[str, Any]], k: str) -> float:
+        xs = [float(e.get(k) or 0) for e in es]
+        return sum(xs) / len(xs) if xs else 0.0
+
+    for t in sorted(by, key=lambda k: (-len(by[k]), k)):
+        es = by[t]
+        de = sum(1 for e in es if any(c.get("why") == "died early" for c in e["cells"]))
+        sk = sum(1 for e in es if any(c.get("why") == "survived what killed him" for c in e["cells"]))
+        wb = sum(1 for e in es if e.get("win_bands"))
+        out.append(f"  {t:18s} {len(es):5d} {de:10d} {sk:9d} {wb:8d} {mean(es, 'withheld'):8.1f} "
+                   f"{mean(es, 'withheld_released'):8.1f} {mean(es, 'bursts'):6.1f} {mean(es, 'spent'):7.0f}")
+    return out
+
+
+def example_lines(m: Mapping[str, Any], k_bands: int = 2, n: int = 5) -> list[str]:
+    """For the ``k_bands`` bands with the most failing reacting seats, ``n`` of them (worst first): what went wrong,
+    the round where sim and record part (:func:`part_round`) and what he had bought by then against the record."""
+    bad: dict[str, list[tuple[str, Mapping[str, Any]]]] = {}
+    for seat, e in m["seats"].items():
+        for c in e["cells"]:
+            if "censored" not in c and _what(c):
+                bad.setdefault(c["band"], []).append((seat, c))
+    out = []
+    for b in sorted(bad, key=lambda x: (-len(bad[x]), _band_rank(x)))[:k_bands]:
+        out.append(f"examples, band {b} ({len(bad[b])} failing reacting seats):")
+        for seat, c in sorted(bad[b], key=lambda sc: (-_badness(sc[1]), sc[0]))[:n]:
+            p = m["seats"][seat].get("part")
+            e = m["seats"][seat]
+            ps = ("never part" if p is None else
+                  f"part at round {p['r']} ({'; '.join(p['why'])}); by then defence {p['sim_def']} vs record "
+                  f"{p['rec_def']}, {p['bursts']} bursts spending {p['burst_spent']:.0f}")
+            out.append(f"  {seat} [{e.get('type')}]: {'; '.join(_what(c))}; {ps}")
+    return out
+
+
+def latency_lines(cases: Sequence[tuple[str, int, str | None]] = (("upgrades_in_place", 1, "RBG"),
+                                                                    ("ability_first", 5, "RBG"))) -> list[str]:
+    """The latency cells of ``defender_types.json`` (ticks at p10 / p50 / p90): the cells the ``cases`` (type, round,
+    threat class) resolve to, and every cell whose p90 is above 900 ticks."""
+    from bloonsim.opponent.types import band_key, band_of, load_types
+
+    tys = {t.name: t for t in load_types()}
+    out = ["latency cells (ticks; p10 / p50 / p90, n):"]
+
+    def key_of(t: Any, band: int, cls: str | None) -> str:
+        bk = band_key(band)
+        for k in (f"{bk}|{cls}" if cls else None, f"{bk}|*", f"*|{cls}" if cls else None, "*"):
+            if k is not None and k in t.latency:
+                return k
+        return "(default)"
+
+    for name, rnd, cls in cases:
+        t = tys.get(name)
+        if t is None:
+            continue
+        b = band_of(rnd)
+        lat = t.latency_of(b, cls)
+        out.append(f"  {name} round {rnd} {cls}: cell {key_of(t, b, cls)}: {lat.q(0.1):.0f} / {lat.q(0.5):.0f} / "
+                   f"{lat.q(0.9):.0f} (n {lat.n})")
+    hi = [(name, k, lat) for name, t in sorted(tys.items()) for k, lat in sorted(t.latency.items())
+          if lat.q(0.9) > 900]
+    out.append(f"  cells with p90 above 900 ticks: {len(hi)} of "
+               f"{sum(len(t.latency) for t in tys.values())}")
+    for name, k, lat in hi:
+        out.append(f"    {name} {k}: {lat.q(0.1):.0f} / {lat.q(0.5):.0f} / {lat.q(0.9):.0f} (n {lat.n})")
     return out
 
 
@@ -892,10 +1027,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--detail", type=int, default=DETAIL_RECORDS,
                     help="print round-by-round numbers of the first K records")
     ap.add_argument("--game-timeout", type=float, default=GAME_TIMEOUT_S)
+    ap.add_argument("--cells", action="store_true", help="print the latency cells (p10 / p50 / p90) and exit")
     ap.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args(list(argv) if argv is not None else None)
     if a.worker:
         return _worker()
+    if a.cells:
+        print("\n".join(latency_lines()))
+        return 0
     from bloonsim.league.pool import load_pool
 
     t0 = time.monotonic()
@@ -925,6 +1064,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     write_json(out_path, doc)
     walls = [float(g["wall_s"]) for g in results if g.get("wall_s") is not None]
     lines = band_table(m)
+    lines += type_lines(m)
+    lines += example_lines(m)
     lines.append(f"crashes: {len(m['crashes'])}" + (f" ({', '.join(m['crashes'])})" if m["crashes"] else ""))
     from bloonsim.league import scoring as SC
 

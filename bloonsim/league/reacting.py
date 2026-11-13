@@ -11,8 +11,10 @@ the model decides only when and how much.
   match), or (b) he loses a life while a wave of ours is on his field or queued to it. A trigger while a threat is on
   joins it.
 * **Delay**: one draw per threat from the type's latency cell (round band x ``humanreact.threat_class``), seeded
-  ``policy.stream(fixture seed, "league.react.<trigger tick>")`` (first draw the delay, second the spend fraction);
-  ``strongest``: the cell's 10th percentile.
+  ``policy.stream(fixture seed, "league.react.<trigger tick>")`` (first draw the delay, second the spend fraction),
+  clipped to the cell's :data:`DELAY_CLIP_Q` percentiles; ``strongest``: the cell's 10th percentile. A life lost to
+  our wave while the reaction is pending redraws the delay from the same cell (clipped, seeded
+  ``"league.react.leak.<tick>"``) counted from that tick, and the earlier reaction tick is kept.
 * **Reading** (:func:`lives_lost_if`): a clone of the live match stepped with no new input until his field and
   incoming queue are clear (cap ``dataset_tables.RUSH_WINDOW_TICKS``). None lost: he buys nothing and the threat
   closes.
@@ -38,7 +40,13 @@ the model decides only when and how much.
   until the cash is there).
 * **Withhold** (``withhold=True``, the validity run): his own recorded defence purchases and defensive power uses
   inside a recorded rush window against him (``dataset_tables.rush_events``, first spawn to window end, engine ticks
-  = record ticks - ``tick_offset``) do not fire at their ticks; they stay in his list for the model to bring forward.
+  = record ticks - ``tick_offset``) do not fire at their ticks; they stay in his list for the model to bring forward,
+  and each fires by itself at its tick + the :data:`WITHHOLD_RELEASE_Q` latency of the type's cell for the covering
+  rush's round band and ``family`` (the slowest plausible human) if the model has not brought it forward by then.
+* **Parking**: a due recorded input that names a tower whose placement is not handed to the parent yet (withheld, or a
+  farm waiting in the economy gate) is parked instead of waiting out the parent's defer cap and being dropped as
+  ``ref``; parked inputs count in his list and are released in recorded order once every placement they name is
+  resolved (placed, dropped or sold).
 
 Sharing the parent's queue: a brought-forward recorded input gets ``tick = now`` and goes to the parent's open list;
 it keeps its placement ordinal, so later recorded inputs on that tower resolve and it is bought once. A model-only
@@ -63,6 +71,7 @@ from typing import Any, NamedTuple, Sequence
 
 from bloonsim.match import actions as A
 from bloonsim.players.pro import ProReplayPlayer, _Item, _ref_of
+from bloonsim.trace.inputs import SUBTOWER_REF_BASE
 
 KINDS = ("pro_reacting", "pro_recorded", "pro_strongest")
 #: a prefix may lose this many lives more than the whole affordable list (§2.1 "How much")
@@ -73,6 +82,12 @@ READ_CHUNK_TICKS = 60
 STRONGEST_GAP_TICKS = 60
 #: ``strongest``: the latency percentile (§2.2)
 STRONGEST_LATENCY_Q = 0.10
+#: every delay draw is clipped to these percentiles of its latency cell (coordinator 2026-11-13)
+DELAY_CLIP_Q = (0.10, 0.90)
+#: ``withhold``: a withheld recorded input fires at its recorded tick plus this percentile of the type's latency cell
+#: (round band and threat class of the recorded rush that covers it: the slowest plausible human), unless the model
+#: brought it forward earlier
+WITHHOLD_RELEASE_Q = 0.90
 #: a type without a re-burst gap (the policy's fallback, ``opponent/policy.py``)
 DEFAULT_GAP_TICKS = 180
 #: the economy towers: their purchases are economy, never defence (``opponent/fit.py`` ``ECO``)
@@ -87,6 +102,16 @@ class LocalRef(NamedTuple):
     """In :func:`lives_lost_if`'s ``actions``: a ``tower_id`` naming the tower placed by ``actions[index]``."""
 
     index: int
+
+
+def _refs(a: Any) -> list[int]:
+    """The placement ordinals an input names (``tower_id`` and ``target_tower_id`` ordinal refs ``-(k+1)``)."""
+    out = []
+    for f in ("tower_id", "target_tower_id"):
+        tid = getattr(a, f, None)
+        if isinstance(tid, int) and not isinstance(tid, bool) and SUBTOWER_REF_BASE < tid < 0:
+            out.append(-tid - 1)
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -200,6 +225,7 @@ class _Threat:
     rbe: float
     react_at: int
     u_spend: float
+    band: int = 0
     last_loss: int | None = None
     first_done: bool = False
     next_at: int = 0
@@ -236,6 +262,10 @@ class ReactingProPlayer(ProReplayPlayer):
         self._prev_on_field = False
         self._farm_wait: list[Any] = []
         self._withheld: list[Any] = []
+        #: input index -> the tick a withheld input fires by itself (``withhold``: its tick + the release latency)
+        self._wh_at: dict[int, int] = {}
+        #: due recorded inputs on a tower whose placement is not issued yet (withheld or a waiting farm), in order
+        self._parked: list[Any] = []
         self._ord_type: dict[int, str] = {}
         self._syn = 0
         self._loadout: tuple[str, ...] = ()
@@ -248,6 +278,10 @@ class ReactingProPlayer(ProReplayPlayer):
         self.r_clone_ok: bool | None = None
         self.r_fallback: str | None = None
         self.r_withheld = 0
+        self.r_withheld_released = 0
+        self.r_parked = 0
+        self.r_redraws = 0
+        self.r_redraw_earlier = 0
 
     def bind_match(self, rollout: Any, slot: int) -> None:
         """The live match (read through clones only) and this player's slot in it (his recorded slot)."""
@@ -274,19 +308,86 @@ class ReactingProPlayer(ProReplayPlayer):
             self._apply_withhold(rec)
 
     def _apply_withhold(self, rec: dict) -> None:
+        """Withhold his recorded defence purchases and defensive power uses inside a recorded rush window against
+        him; each fires by itself at its tick + :data:`WITHHOLD_RELEASE_Q` of the type's latency cell (round band and
+        threat class = ``family`` of the first window that covers it), unless the model brings it forward first."""
+        from bloonsim.opponent.types import band_of
         from bloonsim.trace.dataset_tables import rush_events
 
         off = int(rec.get("tick_offset") or 0)
-        wins = [(int(e["first_spawn"]) - off, int(e["window_end"]) - off) for e in rush_events(rec)
-                if int(e["defender"]) == self.slot]
+        wins = [(int(e["first_spawn"]) - off, int(e["window_end"]) - off, band_of(int(e.get("round") or 1)),
+                 e.get("family")) for e in rush_events(rec) if int(e["defender"]) == self.slot]
         keep: list[Any] = []
         for it in self._todo:
-            if (self._is_def(it) or self._def_power(it.action)) and any(lo <= it.tick <= hi for lo, hi in wins):
+            w = next((w for w in wins if w[0] <= it.tick <= w[1]), None) \
+                if (self._is_def(it) or self._def_power(it.action)) else None
+            if w is not None:
                 self._withheld.append(it)
+                self._wh_at[int(it.idx)] = int(it.tick) + self._dtype.latency_q(w[2], w[3], WITHHOLD_RELEASE_Q)
             else:
                 keep.append(it)
         self._todo = keep
         self.r_withheld = len(self._withheld)
+
+    # ------------------------------------------------------------------------------------------------ parking
+    def _unissued(self) -> set[int]:
+        """Ordinals whose recorded placement is not handed to the parent yet (withheld, or a farm waiting)."""
+        return {int(it.ordinal) for it in list(self._withheld) + list(self._farm_wait)
+                if isinstance(it.action, A.PlaceTower) and it.ordinal is not None}
+
+    def _park_or_reopen(self, it: Any, un: set[int] | None = None) -> None:
+        un = self._unissued() if un is None else un
+        if any(k in un for k in _refs(it.action)):
+            self._parked.append(it)
+            self._parked.sort(key=lambda x: x.idx)
+            self.r_parked += 1
+        else:
+            self._reopen(it)
+
+    def _gates(self, t: int) -> None:
+        """Withheld inputs due by the release rule fire; due recorded inputs on a tower whose placement is not issued
+        are parked (the parent would drop them as ``ref`` after its defer cap) and released, in order, once every
+        placement they name is resolved (placed, dropped or sold)."""
+        if self._withheld:
+            keep = []
+            for it in self._withheld:
+                at = self._wh_at.get(int(it.idx))
+                if at is not None and at <= t:
+                    it.tick = t
+                    self.r_withheld_released += 1
+                    self._reopen(it)  # parked below when it names a placement still withheld
+                else:
+                    keep.append(it)
+            if len(keep) != len(self._withheld):
+                self._withheld = keep
+                un = self._unissued()
+                back = [it for it in self._open if any(k in un for k in _refs(it.action))]
+                if back:
+                    self._open = [it for it in self._open if all(it is not b for b in back)]
+                    for it in back:
+                        self._park_or_reopen(it, un)
+        un = self._unissued()
+        if un:
+            j = self._qi
+            while j < len(self._todo) and self._todo[j].tick <= t:
+                it = self._todo[j]
+                if any(k in un for k in _refs(it.action)):
+                    self._todo.pop(j)
+                    self._parked.append(it)
+                    self.r_parked += 1
+                else:
+                    j += 1
+            self._parked.sort(key=lambda x: x.idx)
+        if self._parked:
+            keep = []
+            for it in self._parked:
+                ks = _refs(it.action)
+                if any(k in un or (k not in self._placed and k not in self._sold) for k in ks):
+                    keep.append(it)
+                else:
+                    it.tick = t
+                    self._reopen(it)
+            self._parked = keep
 
     # ------------------------------------------------------------------------------------------------ classes
     def _typ_of(self, it: Any) -> str | None:
@@ -334,6 +435,8 @@ class ReactingProPlayer(ProReplayPlayer):
                 self._watch(obs, t)
             if self.dry is None:
                 self._farm_gate(obs, t)
+            if self.dry != "none":
+                self._gates(t)
         return super().act(obs)
 
     def _pending(self) -> float:
@@ -352,10 +455,13 @@ class ReactingProPlayer(ProReplayPlayer):
         self._prev_lives, self._prev_on_field = lives, on_field
         if self._threat is not None and lost_now:
             self._threat.last_loss = t
+        th0 = self._threat
         if ev is not None:
             self._trigger(obs, t, "rush", tuple(ev.waves), float(ev.rbe), float(ev.cost))
         elif leak:
             self._trigger(obs, t, "leak", self._field_waves(obs), None, None)
+        if leak and th0 is not None and self._threat is th0 and not th0.first_done:
+            self._redraw(th0, t)
         th = self._threat
         if th is None:
             return
@@ -410,12 +516,29 @@ class ReactingProPlayer(ProReplayPlayer):
         band = band_of(int(obs.round))
         s = stream(self.seed, f"league.react.{t}")
         u_lat, u_spend = s.random(), s.random()
-        if self.strongest:
-            delay = self._dtype.latency_q(band, cls, STRONGEST_LATENCY_Q)
-        else:
-            delay = self._dtype.latency_draw(band, cls, u_lat)
+        delay = self._delay(band, cls, u_lat)
         self._threat = _Threat(t0=t, kind=kind, cls=cls, rbe=float(rbe), react_at=t + int(delay), u_spend=u_spend,
-                               last_loss=t if kind == "leak" else None)
+                               band=band, last_loss=t if kind == "leak" else None)
+
+    def _delay(self, band: int, cls: str | None, u: float) -> int:
+        """A reaction delay from the type's latency cell: ``strongest`` its 10th percentile; else the draw ``u``
+        clipped to the cell's :data:`DELAY_CLIP_Q` percentiles."""
+        t = self._dtype
+        if self.strongest:
+            return t.latency_q(band, cls, STRONGEST_LATENCY_Q)
+        lo, hi = (t.latency_q(band, cls, q) for q in DELAY_CLIP_Q)
+        return max(lo, min(hi, t.latency_draw(band, cls, u)))
+
+    def _redraw(self, th: _Threat, t: int) -> None:
+        """A life lost to our wave while the reaction is pending: a new delay from the same cell counted from now
+        (seeded ``league.react.leak.<tick>``); the earlier reaction tick wins (a leak only brings it forward)."""
+        from bloonsim.opponent.policy import stream
+
+        at = t + self._delay(th.band, th.cls, stream(self.seed, f"league.react.leak.{t}").random())
+        self.r_redraws += 1
+        if at < th.react_at:
+            th.react_at = at
+            self.r_redraw_earlier += 1
 
     def _close(self, t: int, why: str) -> None:
         th = self._threat
@@ -490,8 +613,8 @@ class ReactingProPlayer(ProReplayPlayer):
 
     # ------------------------------------------------------------------------------------------------ lists
     def _remaining(self) -> list[Any]:
-        """His recorded inputs not yet due (and the withheld ones), in recorded order."""
-        return sorted(list(self._todo[self._qi:]) + list(self._withheld), key=lambda x: x.idx)
+        """His recorded inputs not yet due (and the withheld and parked ones), in recorded order."""
+        return sorted(list(self._todo[self._qi:]) + list(self._withheld) + list(self._parked), key=lambda x: x.idx)
 
     def _up_price(self, typ: str, path: int, tier: int, rnd: int) -> float | None:
         td = self.gd.towers.get(typ)
@@ -782,7 +905,7 @@ class ReactingProPlayer(ProReplayPlayer):
         """Hand one action to the parent's open list: a recorded item brought forward, or a new item."""
         it = c.item
         if it is not None:
-            for lst, start in ((self._todo, self._qi), (self._withheld, 0)):
+            for lst, start in ((self._todo, self._qi), (self._withheld, 0), (self._parked, 0)):
                 for i in range(start, len(lst)):
                     if lst[i] is it:
                         lst.pop(i)
@@ -798,7 +921,10 @@ class ReactingProPlayer(ProReplayPlayer):
         t = self._dtype
         return {"type": t.name if t is not None else None, "type_source": self._type_ev.get("source"),
                 "type_evidence": dict(self._type_ev), "strongest": self.strongest, "withhold": self.withhold,
-                "withheld": self.r_withheld, "withheld_left": len(self._withheld), "dry": self.dry,
+                "withheld": self.r_withheld, "withheld_left": len(self._withheld),
+                "withheld_released": self.r_withheld_released, "parked": self.r_parked,
+                "parked_left": len(self._parked), "redraws": self.r_redraws,
+                "redraw_earlier": self.r_redraw_earlier, "dry": self.dry,
                 "triggers": [list(x) for x in self.r_triggers], "bursts": [dict(b) for b in self.r_bursts],
                 "threats": [list(x) for x in self.r_threat_log]
                 + ([[self._threat.t0, None, self._threat.kind, self._threat.cls,
