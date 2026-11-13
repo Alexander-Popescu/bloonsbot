@@ -1,0 +1,62 @@
+"""The league's command line: a lazy dispatcher to ``bloonsim.league.<module>:<function>(argv)``.
+
+    python3 -I "<main>/tools/venv_run.py" "<repo>" tools/league.py <subcommand> [args...]
+
+Subcommands: run, submit, status, report, reference, pool, game, throughput, takeover (``docs/league/DESIGN.md``
+§1). A subcommand whose module is not built yet prints "not built yet" and exits 3. Where two subcommands share
+one function (``run``, ``throughput``), that function gets the subcommand's name as its first argument.
+"""
+
+from __future__ import annotations
+
+import importlib
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+SUBCOMMANDS = {"run": "runner:main", "submit": "queue:main_submit", "status": "queue:main_status",
+               "report": "report:main", "reference": "reference:main", "pool": "pool:main", "game": "game:main",
+               "throughput": "runner:main", "takeover": "takeover:main"}
+#: subcommands whose function serves more than one subcommand (``run`` and ``throughput`` -> ``runner:main``): the
+#: function gets the subcommand's name as its first argument
+NAMED = tuple(sorted(c for c, t in SUBCOMMANDS.items() if list(SUBCOMMANDS.values()).count(t) > 1))
+
+
+def usage() -> str:
+    return "usage: tools/league.py {" + ",".join(SUBCOMMANDS) + "} [args...]"
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help"):
+        print(usage())
+        return 0 if args else 2
+    cmd, rest = args[0], args[1:]
+    target = SUBCOMMANDS.get(cmd)
+    if target is None:
+        print(f"unknown subcommand {cmd!r}\n{usage()}", file=sys.stderr)
+        return 2
+    mod_name, fn_name = target.split(":")
+    full = f"bloonsim.league.{mod_name}"
+    try:
+        mod = importlib.import_module(full)
+    except ModuleNotFoundError as e:
+        if e.name == full:
+            print(f"{cmd}: not built yet ({full})")
+            return 3
+        raise
+    fn = getattr(mod, fn_name, None)
+    if fn is None:
+        print(f"{cmd}: not built yet ({full}:{fn_name})")
+        return 3
+    if cmd in NAMED:
+        rest = [cmd] + rest
+    rc = fn(rest)
+    return int(rc or 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
