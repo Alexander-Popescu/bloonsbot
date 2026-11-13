@@ -6,7 +6,8 @@ runs.
 1. ``import bloonsim``;
 2. one fast-tier league game on the first fixture of the schedule with this working tree as the version, as its own
    process started as the runner starts games (``tools/league.py game``, ``PYTHONHASHSEED=0``), its row written to
-   ``game_data/league/smoke/game.jsonl`` (replaced each run; never into ``games/``); it passes when the row has no
+   ``<this worktree>/game_data/league/smoke/game.jsonl`` and its decision log under ``.../smoke/logs`` (replaced each
+   run; inside the worktree that ran it, never shared; never into ``games/``); it passes when the row has no
    ``crash``;
 3. ``bloonsim.live.loop`` replay mode (``run_trace``, the trace's tick clock, in-process labs) started on the newest
    recorded session under the main checkout's ``game_data/live_sessions/`` and run for :data:`LIVE_TICKS` ticks
@@ -49,7 +50,6 @@ def step_game() -> tuple[bool, str]:
     ``PYTHONHASHSEED=0``)."""
     import subprocess
 
-    from bloonsim.league import paths
     from bloonsim.league import pool as P
     from bloonsim.league import row as R
     from bloonsim.league import version as V
@@ -58,7 +58,9 @@ def step_game() -> tuple[bool, str]:
     fx = P.schedule(pool)
     if not fx:
         return False, "the pool has no fixtures"
-    smoke = paths.path("smoke")
+    # the run's own files inside the worktree that ran it (never a file shared between worktrees)
+    smoke = ROOT / "game_data" / "league" / "smoke"
+    smoke.mkdir(parents=True, exist_ok=True)
     out = smoke / "game.jsonl"
     if out.is_file():
         out.unlink()
