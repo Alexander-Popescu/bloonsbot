@@ -310,7 +310,7 @@ class Recipe:
     ``post_ops`` in order. ``root``: the state object passed to the constructor, or the original state of a derived
     one (``derive``: the ops that made it from the root, e.g. ``(("perturb_rng", seed),)``). ``ctor_kwargs``: every
     constructor argument except ``state``, ``gd`` and ``executor``. ``post_ops``: ``("eco_stream", rows)``
-    (``VulnForker.set_eco_stream``) and ``("submit", player, action)`` (``KillFinder.submit_base``)."""
+    (``VulnForker.set_eco_stream``), ``("his_stream", rows)`` (``VulnForker.set_his_stream``) and ``("submit", player, action)`` (``KillFinder.submit_base``)."""
 
     root: Any
     derive: tuple[tuple, ...]
@@ -427,6 +427,8 @@ def forker_recipe(forker: Any) -> Recipe | None:
 def _apply_post(f: Any, op: tuple) -> None:
     if op[0] == "eco_stream":
         f.set_eco_stream(op[1])
+    elif op[0] == "his_stream":  # [def-stream] VulnForker.set_his_stream
+        f.set_his_stream(op[1])
     elif op[0] == "submit":
         f.submit_base(int(op[1]), op[2])
     else:

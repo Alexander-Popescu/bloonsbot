@@ -545,6 +545,10 @@ class RuleCoreV2:
     opening_rounds: int = 2
     #: R10: the DefenceLab forks every THREAT row of an answer when the hold fails P1 (no inherited hold readings)
     inherit_on_fail: bool = False
+    #: T2 (takeover loss reading 2026-11-13): the DefenceLab replays his waves seen on our track in the last this many
+    #: ticks once more in every fork (hold, natural, answers): same sequence and spacing from the root tick, plain
+    #: sends, only bloonsets still unlocked (``lab.defence.his_stream_rows``); 0 = off (the forks as before)
+    his_stream_window_ticks: int = 600
     #: R9: rows that predate our last action hold back at most this many ticks after it (never while lives fall)
     max_holdback_ticks: int = 120
     #: the reserve's floor by round: (round, dollars), the last entry whose round <= the round applies. The numbers

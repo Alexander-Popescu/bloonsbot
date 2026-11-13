@@ -203,6 +203,12 @@ class TablesPlayer(RootPlayer):
             dk = dict(kw.get("defence_kw") or {})
             dk.setdefault("inherit_on_fail", False)
             kw["defence_kw"] = dk
+        w = getattr(self.core, "his_stream_window_ticks", None)
+        if w is not None:
+            # T2 (loss reading 2026-11-13): the DefenceLab's forks replay his observed stream of the last w ticks
+            dk = dict(kw.get("defence_kw") or {})
+            dk.setdefault("his_stream_window_ticks", int(w))
+            kw["defence_kw"] = dk
         self.runner = LabRunner(self.gd, **kw)
 
     def _close_runner(self) -> None:
@@ -255,6 +261,8 @@ class TablesPlayer(RootPlayer):
         except Exception:  # noqa: BLE001 - a stand-in state: forked as is
             st = base
         runner.bad_spots = tuple(sorted(self._bad_spots))
+        # his waves seen on our track (RootPlayer._events: Observation.own_field_sends): the DefenceLab's stream (T2)
+        runner.his_sends = tuple(self._his_sends)
         timings: dict[str, Any] = {}
         lives = int(getattr(obs.me, "lives", st.players[me].lives) or 0)
         falling = self._lives_falling(tick, lives)
