@@ -522,18 +522,24 @@ OFF_FIELD_COORD = -1.0e6
 
 #: The lobby's consumable auto-collector (TowerDefinitions/MonkeyFarmer.tower; ES §6.4b)
 MONKEY_FARMER = "MonkeyFarmer"
+#: The lobby's inventory towers, placed without a loadout slot: premium_items.json's ``UnlockType: OneUseTower``
+#: items (tags INVENTORY), Monkey Farmer and Robo Farmer (ES §6.4b: "RoboFarmer is the same"). real_matches_v8
+#: (tools/placement_loadout_audit.py): 1003 recorded Monkey Farmer and 4 Robo Farmer placements outside the seat's
+#: listed towers, every one in a seat that lists a BananaFarm, under ShouldAllowMonkeyFarmer true.
+INVENTORY_TOWERS: tuple[str, ...] = (MONKEY_FARMER, "RoboFarmer")
 
 
-def farmer_refusal(ms: "MatchState", gd: "GameData", player: int) -> str | None:
-    """Why ``player`` may not place a Monkey Farmer now (None = allowed). ES §6.4b:
+def farmer_refusal(ms: "MatchState", gd: "GameData", player: int, tower: str = MONKEY_FARMER) -> str | None:
+    """Why ``player`` may not place the inventory tower ``tower`` (:data:`INVENTORY_TOWERS`) now (None = allowed).
+    ES §6.4b:
     * ``LobbyRules.ShouldAllowMonkeyFarmer`` must be true (Default.mode; it is a lobby-declared inventory tower, not
-      a loadout slot);
-    * INFERRED: the player's loadout holds a BananaFarm (the tower's Description "You must have a Banana Farm to use
+      a loadout slot); INFERRED the same flag for the Robo Farmer (no rule of its own in the mode files);
+    * INFERRED: the player's loadout holds a BananaFarm (both towers' Description "You must have a Banana Farm to use
       him"; AbilityIcons.json lists the farmers under BananaFarm).
     No count limit: ``CanBePlacedMultipleTimes`` false does not stop it; the Battles TV trace btdb_20261017_164552
     has three farmers on field 0 (ticks 393, 499, 604) and two on field 1. The lobby-declared count
     (``SOpponentDeclaredMonkeyFarmers``) is not modelled."""
-    if MONKEY_FARMER not in gd.towers:
+    if tower not in gd.towers:
         return "not in the game data"
     if not gd.rules.should_allow_monkey_farmer:
         return "LobbyRules.ShouldAllowMonkeyFarmer is false"
@@ -659,12 +665,13 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
 
     a = sa.action
     p = sa.player
-    # the lobby farmer: only when it is not a loadout tower (a test/Sandbox loadout may list it like any tower)
-    farmer = a.tower == MONKEY_FARMER and a.tower not in ms.config.loadouts[p].towers
+    # a lobby inventory tower (the farmers): only when it is not a loadout tower (a test/Sandbox loadout may list it
+    # like any tower)
+    farmer = a.tower in INVENTORY_TOWERS and a.tower not in ms.config.loadouts[p].towers
     if farmer:
-        why = farmer_refusal(ms, gd, p)
+        why = farmer_refusal(ms, gd, p, a.tower)
         if why is not None:
-            return reject(RejectReason.NOT_IN_LOADOUT, why=f"MonkeyFarmer: {why}")
+            return reject(RejectReason.NOT_IN_LOADOUT, why=f"{a.tower}: {why}")
     elif a.tower not in ms.config.loadouts[p].towers or a.tower not in gd.towers:
         return reject(RejectReason.NOT_IN_LOADOUT)
     x, y = f32(a.x), f32(a.y)
@@ -677,7 +684,7 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     if seed is not None and not is_mirror(ms.config, p):
         seed = None
     if farmer:
-        # the farmer is a lobby-declared inventory tower: tower_placement::buy_tower 0x10053d7c8 TryUseInventoryTower
+        # a lobby-declared inventory tower: tower_placement::buy_tower 0x10053d7c8 TryUseInventoryTower
         # succeeds and returns before RemoveMoney, so it costs nothing (ES §6.4b); no Price Gouge gate either
         price = 0.0
     else:

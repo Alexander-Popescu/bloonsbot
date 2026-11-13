@@ -29,7 +29,7 @@ int EV_TOWER_PLACED, EV_TOWER_UPGRADED, EV_TOWER_SOLD, EV_TARGETING_CHANGED, EV_
 int R_INVALID_PLACEMENT, R_NO_SUCH_TOWER, R_NOT_OWNER, R_MAX_TIER, R_ILLEGAL_CROSSPATH, R_UPGRADE_LOCKED,
     R_SELL_BLOCKED, R_INVALID_TARGET_MODE, R_NO_ABILITY, R_ABILITY_NOT_READY, R_ABILITIES_BLOCKED, R_INVALID_ARGUMENT;
 int mask, bounds, overlap, why_path, why_rng, claimed, MonkeyFarmer, BananaFarm, farmer_no_data, farmer_lobby,
-    farmer_farm;
+    farmer_farm, RoboFarmer, robo_no_data, robo_lobby, robo_farm;
 int PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand, CollectAt, WithdrawBank,
     HoverCollect, RedeployTower;
 }  // namespace KA
@@ -57,6 +57,10 @@ void init_keys_actions() {
     I(farmer_no_data, "MonkeyFarmer: not in the game data")
     I(farmer_lobby, "MonkeyFarmer: LobbyRules.ShouldAllowMonkeyFarmer is false")
     I(farmer_farm, "MonkeyFarmer: needs a BananaFarm in the loadout")
+    I(RoboFarmer, "RoboFarmer")
+    I(robo_no_data, "RoboFarmer: not in the game data")
+    I(robo_lobby, "RoboFarmer: LobbyRules.ShouldAllowMonkeyFarmer is false")
+    I(robo_farm, "RoboFarmer: needs a BananaFarm in the loadout")
 #undef I
 }
 
@@ -938,11 +942,15 @@ static void add_cash(Ctx& c, int player, double amount, int source, int stat_key
     c.emit(K::EV_CASH_CHANGED, player, -1, std::move(data));
 }
 
-// match.match.farmer_refusal -> the interned "MonkeyFarmer: <why>" text, -1 = allowed
-static int farmer_refusal(const Data& d, const Player& pl) {
-    if (!d.act.tower(KA::MonkeyFarmer)) return KA::farmer_no_data;
-    if (!d.act.rules.should_allow_monkey_farmer) return KA::farmer_lobby;
-    if (!contains(pl.loadout_towers, KA::BananaFarm)) return KA::farmer_farm;
+// match.match.INVENTORY_TOWERS: the lobby inventory towers (placed without a loadout slot)
+static inline bool inventory_tower(int name) { return name == KA::MonkeyFarmer || name == KA::RoboFarmer; }
+
+// match.match.farmer_refusal -> the interned "<tower>: <why>" text, -1 = allowed
+static int farmer_refusal(const Data& d, const Player& pl, int tower) {
+    bool robo = tower == KA::RoboFarmer;
+    if (!d.act.tower(tower)) return robo ? KA::robo_no_data : KA::farmer_no_data;
+    if (!d.act.rules.should_allow_monkey_farmer) return robo ? KA::robo_lobby : KA::farmer_lobby;
+    if (!contains(pl.loadout_towers, KA::BananaFarm)) return robo ? KA::robo_farm : KA::farmer_farm;
     return -1;
 }
 
@@ -950,10 +958,11 @@ static ActionRes do_place(Ctx& c, const PendingAction& a) {
     int p = (int)a.player;
     const Player& pl = c.s.players[p];
     const TowerDefA* td = c.d.act.tower(a.str_arg);
-    // the lobby Monkey Farmer: only when it is not a loadout tower (match.farmer_refusal; free, no Price Gouge gate)
-    bool farmer = a.str_arg == KA::MonkeyFarmer && !contains(pl.loadout_towers, a.str_arg);
+    // a lobby inventory tower (the farmers): only when it is not a loadout tower (match.farmer_refusal; free, no
+    // Price Gouge gate)
+    bool farmer = inventory_tower(a.str_arg) && !contains(pl.loadout_towers, a.str_arg);
     if (farmer) {
-        int why = farmer_refusal(c.d, pl);
+        int why = farmer_refusal(c.d, pl, a.str_arg);
         if (why >= 0) {
             ActionRes res = reject(c, a, K::R_NOT_IN_LOADOUT);
             res.info.push_back(KV{KA::why, Val::st(why)});
@@ -1331,7 +1340,7 @@ bool tower_actions_precheck(const State& s) {
                     // a type fs_actions.cpp cannot create: native only when rejected NOT_IN_LOADOUT
                     const Player& pl = s.players[p];
                     bool in_lo = contains(pl.loadout_towers, a.str_arg);
-                    bool farmer_ok = a.str_arg == KA::MonkeyFarmer && !in_lo && farmer_refusal(d, pl) < 0;
+                    bool farmer_ok = inventory_tower(a.str_arg) && !in_lo && farmer_refusal(d, pl, a.str_arg) < 0;
                     if (d.act.tower(a.str_arg) && (in_lo || farmer_ok)) return false;
                     break;
                 }
