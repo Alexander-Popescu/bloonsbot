@@ -1103,13 +1103,43 @@ static ActionRes do_targeting(Ctx& c, const PendingAction& a) {
     return res;
 }
 
+// [aim-shared] engine.towers.aim_hit_test (CTowerManager::_HitTestTower(point, tower, d2, 1.0, 20.0))
+static bool aim_hit_test(Ctx& c, const Tower& t, double x, double y) {
+    const TowerDefA* td = c.d.act.tower(t.type_name);
+    if (!td) return false;
+    const double scale = 1.0, margin = 20.0;  // engine.towers.AIM_HIT_SCALE / AIM_HIT_MARGIN
+    if (td->use_radius) {
+        double pr = t.spec >= 0 ? c.d.specs[(size_t)t.spec]->placement_radius : 0.0;
+        double r = f32(f32(f32(pr) * f32(scale)) + f32(margin));
+        double dx = f32(f32(t.x) - f32(x)), dy = f32(f32(t.y) - f32(y));
+        return f32(r * r) > f32(f32(dx * dx) + f32(dy * dy));
+    }
+    double hw = td->w / 2.0 + margin, hh = td->h / 2.0 + margin;
+    return std::fabs(x - t.x) < hw && std::fabs(y - t.y) < hh;
+}
+
 static ActionRes do_aim(Ctx& c, const PendingAction& a) {
     int reason;
     Tower* t = find_tower(c, (int)a.player, a.tower_id, &reason);
     if (!t) return reject(c, a, reason);
-    set_manual_target(*t, f32(a.x), f32(a.y));  // [tv2-dartling] also turns the tower
-    // [dec-aim] match._do_aim under hand_aim "auto" (the only native setting): the explicit aim ends the auto-aim
-    dset(t->flags, K2::hand_aimed, Val::bo(true));
+    if (t->targeting == K2::ManualPassive) {
+        // [aim-shared] match._do_aim / engine.towers.aim_passive_towers: every ManualPassive tower of the player that
+        // the point does not hit turns to it (CTowerManager::SetManualTargetPositions), in the field's tower order
+        Side& side = c.s.sides[(size_t)t->owner];
+        double px = f32(a.x), py = f32(a.y);
+        for (auto& o : side.towers) {
+            if ((o.kind != K2::k_tower && o.kind != K2::k_subtower) || o.owner != t->owner ||
+                o.targeting != K2::ManualPassive)
+                continue;
+            if (aim_hit_test(c, o, px, py)) continue;
+            set_manual_target(o, px, py);
+            dset(o.flags, K2::hand_aimed, Val::bo(true));
+        }
+    } else {
+        set_manual_target(*t, f32(a.x), f32(a.y));  // [tv2-dartling] also turns the tower
+        // [dec-aim] match._do_aim under hand_aim "auto" (the only native setting): the explicit aim ends the auto-aim
+        dset(t->flags, K2::hand_aimed, Val::bo(true));
+    }
     ActionRes res = make_result(c, a, true, -1);
     res.info.push_back(KV{KA::tower_id, Val::in(t->id)});
     return res;
