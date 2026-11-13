@@ -53,7 +53,12 @@ SEEDS = True
 #: [jitter] ``run --shift K``: every recorded input of both seats played K ticks later (output ``<mode>_sh<K>``,
 #: read by ``report`` like a seed run: the spread of the shifted runs is the stamp-jitter tolerance (A))
 SHIFT = 0
-KEEP = ("round_started", "round_completed", "round_scheduled", "cash_changed", "tower_placed", "tower_upgraded",
+#: [classbias] pops per tower class are sampled every CB_EVERY ticks through round CB_ROUNDS
+CB_EVERY = 30
+CB_ROUNDS = 8
+#: [classbias] a seat-round counts for a class when the class did at least this share of the simulator's pops
+CB_MAJORITY = 0.8
+KEEP =("round_started", "round_completed", "round_scheduled", "cash_changed", "tower_placed", "tower_upgraded",
         "tower_sold", "send_purchased", "send_queued", "collected", "collectable_expired", "bank_deposited",
         "bank_interest", "bank_withdrawn", "power_activated", "power_expired", "ability_used", "bloon_leaked",
         "lives_gained", "action_rejected", "unknown_fallback", "unimplemented", "income_changed", "match_ended")
@@ -210,6 +215,48 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
         inc: list[list[float]] = [[], []]
         lives: list[list[int]] = [[], []]
         rnd: list[int] = []
+        # [classbias] the simulator's pops per round and per popping tower class (root tower "Type p1/p2": its
+        # aircraft and sub-towers counted under it), sampled every CB_EVERY ticks through round CB_ROUNDS
+        cb_pops: list[dict[int, dict[str, int]]] = [{}, {}]
+        cb_root: list[dict[int, int]] = [{}, {}]  # tower id -> root tower id
+        cb_key: list[dict[int, str]] = [{}, {}]  # root tower id -> class key (its tiers at the latest sample)
+        cb_prev: list[dict[int, int]] = [{}, {}]
+        cb_round = [0]
+
+        def cb_sample() -> None:
+            ms_ = r.state
+            rn = cb_round[0]
+            for s_ in (0, 1):
+                side_ = ms_.sides[s_]
+                tws = getattr(side_, "towers", None) or {}
+                for t_ in tws.values():
+                    if getattr(t_, "kind", "tower") != "tower":
+                        continue
+                    rid = int(t_.id)
+                    cb_key[s_][rid] = f"{t_.type_name} {int(t_.p1)}/{int(t_.p2)}"
+                    cb_root[s_][rid] = rid
+                    stack = [int(c) for c in (getattr(t_, "children", None) or ())]
+                    while stack:
+                        i_ = stack.pop()
+                        if cb_root[s_].get(i_) == rid:
+                            continue
+                        cb_root[s_][i_] = rid
+                        c_ = tws.get(i_)
+                        if c_ is not None:
+                            stack.extend(int(x) for x in (getattr(c_, "children", None) or ()))
+                st_ = (getattr(side_, "stats", None) or {}).get("pops_by_tower") or {}
+                for k_, v_ in st_.items():
+                    i_ = int(k_)
+                    dv = int(v_) - cb_prev[s_].get(i_, 0)
+                    if dv <= 0 or rn < 1:
+                        cb_prev[s_][i_] = int(v_)
+                        continue
+                    cb_prev[s_][i_] = int(v_)
+                    root = cb_root[s_].get(i_)
+                    key = cb_key[s_].get(root, "?") if root is not None else "?"
+                    d_ = cb_pops[s_].setdefault(rn, {})
+                    d_[key] = d_.get(key, 0) + dv
+
         while not r.over and r.tick < cap:
             if death is not None and lim is None:
                 lim = V.retimed_limit(death, players, G.END_PAD_TICKS)
@@ -224,6 +271,9 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
                 inc[s].append(float(r.income(s)))
                 lives[s].append(int(r.lives(s)))
             rnd.append(int(r.round))
+            if cb_round[0] <= CB_ROUNDS and (rnd[-1] != cb_round[0] or r.tick % CB_EVERY == 0):
+                cb_sample()  # the pops since the last sample go to the round of the last sample
+                cb_round[0] = rnd[-1]
         ms = r.state
         res = ms.result
         n_t = len(rnd)
@@ -329,7 +379,18 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
                 if lv is None:
                     break
                 lev[s].append([t, st, rnd[min(n_t - 1, max(0, st - 1))], int(v), lv[0], lv[1]])
+        # [classbias] the simulator's lives lost per round between the (imposed) round starts
+        cb_lost: dict[str, dict[str, int]] = {"0": {}, "1": {}}
+        for s in (0, 1):
+            for rr in range(1, CB_ROUNDS + 1):
+                if rr in rst and rr + 1 in rst and lives[s]:
+                    a0 = lives[s][min(max(0, int(rst[rr]) - 1), len(lives[s]) - 1)]
+                    a1 = lives[s][min(max(0, int(rst[rr + 1]) - 1), len(lives[s]) - 1)]
+                    if int(rst[rr + 1]) - 1 < len(lives[s]):
+                        cb_lost[str(s)][str(rr)] = int(a0 - a1)
         out = {"id": mid, "mode": mode, "ok": True, "window": WINDOW,
+               "classbias": {"pops": {str(s): {str(k): v for k, v in cb_pops[s].items()} for s in (0, 1)},
+                             "sim_lost": cb_lost},
                "towers": [list(cfg.loadouts[s].towers) for s in (0, 1)],
                "record_result": rec.get("result"), "rec_start": {str(k): v for k, v in rst.items()},
                "sim_start": {str(k): v for k, v in sim_start.items()},
@@ -1033,6 +1094,131 @@ def cmd_run(a: Any) -> int:
     return 0
 
 
+def _rec_lost(rec: dict[str, Any], s: int, rst: dict[int, int], rr: int) -> int | None:
+    """[classbias] The record's lives lost by seat ``s`` between round ``rr``'s start and round ``rr + 1``'s (the last
+    event-9 value before each start)."""
+    if rr not in rst or rr + 1 not in rst:
+        return None
+    off = int(rec.get("tick_offset") or 0)
+    tl = [(int(t) - off, int(v)) for t, v in (rec.get("lives") or {}).get(str(s), [])]
+
+    def at(t: int) -> int | None:
+        v = None
+        for tk, x in tl:
+            if tk < t:
+                v = x
+            else:
+                break
+        return v
+    a0, a1 = at(rst[rr]), at(rst[rr + 1])
+    return None if a0 is None or a1 is None else a0 - a1
+
+
+def classbias_rows(out: Path, mode: str = "impose", majority: float = CB_MAJORITY) -> list[dict[str, Any]]:
+    """[classbias] One row per seat-round of rounds 1..CB_ROUNDS whose simulator pops (main run) are at least
+    ``majority`` one tower class's: the class (``Type p1/p2`` at the round's last sample), its share, the signed
+    differences simulator - record of the lives lost in the round and of the field's clear tick (host field: the host's
+    schedule; guest field: its event-14 stamp), and the same simulator values in the +-2 shift runs (``<mode>_sh+2``,
+    ``<mode>_sh-2``) for their spread."""
+    from bloonsim.league import paths
+    from bloonsim.players import pro as PRO
+
+    recs = PRO.load_records(str(paths.records_dir()))
+    gs = json.loads((out / "groups.json").read_text(encoding="utf-8"))
+    rows: list[dict[str, Any]] = []
+    for g in gs:
+        mid = g["id"]
+        o = _load(out / mode, mid)
+        if o is None or "classbias" not in o or mid not in recs:
+            continue
+        sh = [x for x in (_load(out / f"{mode}_sh+2", mid), _load(out / f"{mode}_sh-2", mid))
+              if x is not None and "classbias" in x]
+        rec = recs[mid]
+        rst = PRO.record_round_starts(rec)
+        rc = _clears_of(mid)
+        for s in (0, 1):
+            for rr in range(1, CB_ROUNDS + 1):
+                pops = (o["classbias"]["pops"].get(str(s)) or {}).get(str(rr)) or {}
+                tot = sum(pops.values())
+                if tot <= 0:
+                    continue
+                key, top = max(pops.items(), key=lambda kv: kv[1])
+                if key == "?" or top < majority * tot:
+                    continue
+                rl = _rec_lost(rec, s, rst, rr)
+                runs = [o] + sh
+                sims = [(x["classbias"]["sim_lost"].get(str(s)) or {}).get(str(rr)) for x in runs]
+                clr_rec = (rc.get("host") if s == 0 else rc.get("guest")) or {}
+                cr = clr_rec.get(rr)
+                clears = [((x.get("completed") or {}).get(str(rr)) or {}).get(str(s)) for x in runs]
+                row = {"id": mid, "seat": s, "round": rr, "class": key, "type": key.split(" ")[0],
+                       "share": round(top / tot, 3), "pops": tot,
+                       "d_lives": None if rl is None or sims[0] is None else sims[0] - rl,
+                       "sp_lives": (max(v for v in sims if v is not None) - min(v for v in sims if v is not None))
+                       if len([v for v in sims if v is not None]) > 1 else None,
+                       "d_clear": None if cr is None or clears[0] is None else int(clears[0]) - int(cr),
+                       "sp_clear": (max(int(v) for v in clears if v is not None)
+                                    - min(int(v) for v in clears if v is not None))
+                       if len([v for v in clears if v is not None]) > 1 else None}
+                rows.append(row)
+    return rows
+
+
+def cmd_classbias(a: Any) -> int:
+    """[classbias] Per tower class (and per class with tiers): over the seat-rounds of :func:`classbias_rows`, n, mean /
+    median of the signed difference simulator - record (lives lost in the round; field clear tick), the shares of
+    seat-rounds above / below zero, the mean shift spread (max - min of the simulator's value over the main and +-2
+    runs), and the bias / spread ratio (|mean| / mean spread, the spread floored at 0.5): a class whose bias is well
+    outside its spread is a wrong rule. Signs: lives > 0 = the simulator loses more lives in the round; clear > 0 =
+    its field clears later."""
+    out = Path(a.out)
+    rows = classbias_rows(out, a.mode, float(a.majority))
+
+    def stats(vals: list[float], sps: list[float]) -> str:
+        if not vals:
+            return f"{'-':>40}"
+        n = len(vals)
+        mean = sum(vals) / n
+        med = _pct(vals, .5)
+        pos = sum(1 for v in vals if v > 0) / n
+        neg = sum(1 for v in vals if v < 0) / n
+        # the shift spread is mostly 0 (rounds where nothing leaks): its mean, not its median, is the scale
+        sp = sum(sps) / len(sps) if sps else float("nan")
+        ratio = abs(mean) / max(0.5, sp) if sps else float("nan")
+        return (f"n {n:3d} mean {mean:+7.1f} med {med:+6.1f} >0 {pos:4.0%} <0 {neg:4.0%} spread(mean) {sp:5.1f} "
+                f"bias/spread {ratio:5.2f}")
+
+    def table(keyf: Any, title: str, min_n: int) -> list[dict[str, Any]]:
+        by: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            by.setdefault(keyf(r), []).append(r)
+        res = []
+        for k, rs in by.items():
+            lv = [r["d_lives"] for r in rs if r["d_lives"] is not None]
+            ls = [r["sp_lives"] for r in rs if r["d_lives"] is not None and r["sp_lives"] is not None]
+            cv = [r["d_clear"] for r in rs if r["d_clear"] is not None]
+            cs = [r["sp_clear"] for r in rs if r["d_clear"] is not None and r["sp_clear"] is not None]
+            if len(lv) < min_n and len(cv) < min_n:
+                continue
+            res.append({"class": k, "lives": lv, "lives_sp": ls, "clear": cv, "clear_sp": cs,
+                        "score": abs(sum(lv) / len(lv)) * len(lv) if lv else 0.0})
+        res.sort(key=lambda x: -x["score"])
+        print(f"== {title} (rounds 1-{CB_ROUNDS}, the class did >= {float(a.majority):.0%} of the simulator's pops; "
+              f"sorted by |mean lives bias| x n)")
+        for x in res:
+            print(f"  {x['class']:28s} lives  {stats(x['lives'], x['lives_sp'])}")
+            print(f"  {'':28s} clear  {stats(x['clear'], x['clear_sp'])}")
+        return res
+
+    print(f"{len(rows)} seat-rounds from {len({r['id'] for r in rows})} records")
+    per_type = table(lambda r: r["type"], "per tower type", 1)
+    per_class = table(lambda r: r["class"], "per tower type and tiers (n >= 3)", 3)
+    if a.json:
+        Path(a.json).write_text(json.dumps({"rows": rows, "per_type": per_type, "per_class": per_class}, indent=1),
+                                encoding="utf-8")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1068,6 +1254,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--mode", choices=("impose", "free"), default="impose")
     p.add_argument("--json", default="")
+    p = sub.add_parser("classbias", help="[classbias] signed sim - record bias per popping tower class")
+    p.add_argument("--out", required=True)
+    p.add_argument("--mode", choices=("impose", "free"), default="impose")
+    p.add_argument("--majority", default=str(CB_MAJORITY))
+    p.add_argument("--json", default="")
     for sp in sub.choices.values():
         sp.add_argument("--dataset", default="",
                         help="records dataset (a folder name under game_data/datasets or a path) instead of "
@@ -1081,6 +1272,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_clears(a)
     if a.cmd == "lives":
         return cmd_lives(a)
+    if a.cmd == "classbias":
+        return cmd_classbias(a)
     if a.cmd == "list":
         gs = groups()
         out = Path(a.out)

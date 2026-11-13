@@ -76,6 +76,12 @@ def overlap_check(side: "SideState", gd: "GameData", type_name: str, x: float, y
     for t in side.towers.values():
         if t.kind not in ("tower", "subtower") or t.owner != side.index:
             continue
+        if t.flags.get("sold"):
+            # [sold-overlap] a tower sold earlier in this tick (remove flag set, removed in the TOWERS phase) blocks no
+            # placement: Battles TV trace btdb_20261027_230748 field 1 frame 2692, the 0/4 Heli 1920 sold and Heli 1922
+            # placed on its exact point (467.03, 110.87) in the same frame. INFERRED from the trace (the remove-flag
+            # test inside DoesTowerOverlap @0x10016cfa6 is not read).
+            continue
         old = footprint_of(gd, t.type_name)
         if M.footprints_overlap(fp, (x, y), old, (t.x, t.y), origin):
             return PlacementCheck(False, "overlap", t.id)

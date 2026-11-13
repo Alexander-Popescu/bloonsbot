@@ -608,6 +608,9 @@ static int overlap_block(Ctx& c, Side& side, const TowerDefA& fp, double x, doub
     field_origin(side, &fox, &foy);
     for (auto& t : side.towers) {
         if ((t.kind != K2::k_tower && t.kind != K2::k_subtower) || t.owner != side.index) continue;
+        // [sold-overlap] a tower sold earlier in this tick (removed in the TOWERS phase) blocks no placement
+        const Val* sold = dget(t.flags, K2::sold);
+        if (sold && sold->truthy()) continue;
         const TowerDefA* old = c.d.act.tower(t.type_name);
         if (!old) continue;  // unreachable: every GameData tower type is in the table
         if (footprints_overlap(fp, x, y, *old, t.x, t.y, (double)fox, (double)foy)) {
