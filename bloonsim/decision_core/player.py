@@ -527,8 +527,8 @@ class TablesPlayer(RootPlayer):
         finally:
             keep, self._stall_keep = self._stall_keep or [], None
         if keep:
-            self._queue = sorted(list(self._queue) + [(ticks.get(id(a), int(obs.tick)), a) for a in keep],
-                                 key=lambda x: x[0])
+            kept = [(ticks.get(id(a), int(obs.tick)), a) for a in keep]  # id() is a lookup key only, never an order
+            self._queue = sorted(list(self._queue) + kept, key=lambda x: x[0])
             self._note(f"t{int(obs.tick)} tx: kept {len(keep)} rows of a decision queued alongside the stalled rush")
         for a in out:
             run = self._run_of(a)
