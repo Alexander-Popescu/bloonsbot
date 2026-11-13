@@ -966,6 +966,13 @@ class DefenceLab:
                               spike_jitter_px=float(getattr(self, "spike_jitter_px", 0.0)),
                               seed=int(getattr(self, "spike_seed", 1)))
             spots = O.continuation_farm_spots(state, me, gd, tuple(loadout), bad_spots=bad)
+            if bool(getattr(self, "line_answers", False)):
+                # M4: the ANSWER enumeration's rows are options too (sale-funded and defence-sale rows included)
+                have = {o.key for o in opts}
+                mx = getattr(self, "line_answer_rows_max", None)
+                opts = list(opts) + [o for o in O.answer_options(
+                    [g.specs[k] for k in g.order if k in g.specs], state, me, gd, cash=cash,
+                    max_rows=None if mx is None else int(mx)) if o.key not in have]
             g.line_root = {"ours": features_at(state, me, gd), "his": features_at(state, 1 - me, gd),
                            "cash": float(cash), "limit": float(limit), "horizon_est": int(horizon),
                            "round_start": self._round_start_tick(state), "stop_round": stop_round,
@@ -979,11 +986,21 @@ class DefenceLab:
         scash = 0.0
         if scen_on:
             react, stream, scash = self._line_scenarios(g, state, me)
+        wpol = None
         for o in [None] + list(opts):
             k = O.WAIT_KEY if o is None else o.key
             try:
-                pol = O.make_line_policy(o, state, me, gd, tuple(loadout), value_rounds=vr, sell_mod=sm,
-                                         farm_spots=spots, stop_round=stop_round)
+                if o is not None and o.source == "answers" and wpol is not None:
+                    # M4: the root's board and continuation as wait's (built once: hundreds of answer rows)
+                    from bloonsim.decision_core.line_policy import LinePolicy
+
+                    pol = LinePolicy(steps=tuple(o.steps), board=wpol.board, known=wpol.known, cont=wpol.cont,
+                                     stop_round=stop_round)
+                else:
+                    pol = O.make_line_policy(o, state, me, gd, tuple(loadout), value_rounds=vr, sell_mod=sm,
+                                             farm_spots=spots, stop_round=stop_round)
+                if o is None:
+                    wpol = pol
                 if scen_on:  # M3: the reaction and his stream inside every fork of the line
                     pol.react = react
                     pol.his_stream = stream
@@ -1336,6 +1353,10 @@ class DefenceLab:
             "save_limit": root.get("limit"), "cash_root": root.get("cash"), "options": root.get("options"),
             "eco": False if o is None else bool(o.eco), "rate_added": 0.0 if o is None else float(o.rate_added),
             "lives_root": int(g.lives0)}
+        sp = None if o is None else getattr(o, "spec", None)
+        if sp is not None:  # M4: the answer the core enacts whole
+            row.update(spec=sp.to_dict(), answer_kind=str(sp.kind), sells=[[int(t), float(v)] for t, v in sp.sells],
+                       net_cash=float(sp.net_cash))
         fx = self._line_read(g, pol, rec, end)
         if fx.get("refused"):
             row.update(refused=True, error=fx.get("error"), confidence={"forks": 0})
@@ -1589,6 +1610,8 @@ class DefenceLab:
             return row
 
     def _submit_answers(self, g: _Gen, hold: Mapping[str, Any]) -> None:
+        if bool(getattr(self, "line_answers", False)):
+            return  # M4: the answers are options of the line forks (``_submit_lines``); no ANSWER row of their own
         urgent = not bool(hold.get("passes_p1"))
         keys = [k for k in g.order if k != "hold"]
         keys.sort(key=lambda k: (float(g.specs[k].cost) + float(g.specs[k].power_price), k))

@@ -43,6 +43,12 @@ def step_tuple(kind: str, tower: str = "", nth: int = 0, path: int = 0, tier: in
             None if xy is None else (float(xy[0]), float(xy[1])), float(price), str(power))
 
 
+def act_step(action: Any, price: float = 0.0) -> tuple:
+    """M4: one step that is an action as it stands (an ANSWER row's: a sale, a targeting / flight-path command, an
+    ability, a power, a placement or a tier; ``lab.answers.NEW_TOWER`` = the tower this line placed), its price."""
+    return ("act", action, float(price))
+
+
 class LinePolicy:
     """``pi`` of one line (module docstring). ``steps``: the line's steps (:func:`step_tuple`; () = the wait line);
     ``board``: type -> [[tower id, tier on path 0, tier on path 1], ...] of the root (by id); ``known``: the root's
@@ -74,6 +80,9 @@ class LinePolicy:
         self.pending: tuple[Any, Any] | None = None  # (what, action)
         self.pending_at = 0
         self.awaiting: str | None = None
+        self.awaiting_step = False
+        #: M4: the id of the tower this line's own placement got (an answer's ``NEW_TOWER`` tiers bind to it)
+        self.new_tid: int | None = None
         self.issued: list[tuple[int, str]] = []
 
     # ---- the ReactionPolicy surface run_vuln reads ----
@@ -104,7 +113,19 @@ class LinePolicy:
         """The current step's action and price; None when it cannot be bound (its tower is not on the board)."""
         from bloonsim.match.actions import ActivatePower, PlaceTower, UpgradeTower
 
-        kind, typ, nth, path, _tier, xy, price, power = self.steps[self.step_i]
+        st = self.steps[self.step_i]
+        if st[0] == "act":  # M4: an answer's action; its new tower is the one this line placed
+            from dataclasses import replace
+
+            from bloonsim.lab.answers import NEW_TOWER
+
+            a = st[1]
+            if getattr(a, "tower_id", None) == NEW_TOWER:
+                if getattr(self, "new_tid", None) is None:
+                    return None
+                a = replace(a, tower_id=int(self.new_tid))
+            return a, float(st[2])
+        kind, typ, nth, path, _tier, xy, price, power = st
         if kind == "place":
             return PlaceTower(typ, float(xy[0]), float(xy[1])), float(price)
         if kind == "power":
@@ -168,6 +189,10 @@ class LinePolicy:
             if ok:
                 if type(act).__name__ == "PlaceTower":
                     self.awaiting = str(act.tower)
+                    self.awaiting_step = what == "step"
+                elif type(act).__name__ == "SellTower":  # M4: a sold tower leaves the board
+                    for rows in self.board.values():
+                        rows[:] = [r for r in rows if int(r[0]) != int(act.tower_id)]
                 elif type(act).__name__ == "UpgradeTower":
                     for row in self.board.get(self._type_of(int(act.tower_id))) or ():
                         if int(row[0]) == int(act.tower_id):
@@ -194,6 +219,8 @@ class LinePolicy:
             self.known |= set(int(t) for t in tw)
             if new:
                 self.board.setdefault(self.awaiting, []).append([new[0], 0, 0])
+                if getattr(self, "awaiting_step", False):
+                    self.new_tid = int(new[0])  # M4: the tower of the line's own placement (NEW_TOWER)
             self.awaiting = None
         if self.pending is not None or not issue:
             return []
@@ -231,4 +258,4 @@ class LinePolicy:
 #: B1's name (the pre-M1 opening rows, ``lines_decide`` False): a line of one step
 OpeningLinePolicy = LinePolicy
 
-__all__ = ["LinePolicy", "OpeningLinePolicy", "PENDING_MAX_TICKS", "RETRY", "step_tuple"]
+__all__ = ["LinePolicy", "OpeningLinePolicy", "PENDING_MAX_TICKS", "RETRY", "act_step", "step_tuple"]

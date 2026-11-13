@@ -75,8 +75,12 @@ def _lives_values(row: dict, lives0: int, scen: dict, rnd: int, timing: str,
 def check(path: str, a: argparse.Namespace) -> dict:
     from bloonsim.decision_core.record import read
 
-    recs = read(path)
-    n = differ = shown = idle = 0
+    try:
+        recs = read(path)
+    except (EOFError, OSError, ValueError) as e:  # a log cut short (a game killed mid-write): not read
+        print(f"== {Path(path).name}: unreadable ({type(e).__name__}: {e})")
+        return {"unreadable": 1}
+    n = differ = shown = idle = idle_tied = idle_all_dead = 0
     idle_at: list[int] = []
     exp_seen = exp_best = 0
     print(f"== {Path(path).name}: {len(recs)} records")
@@ -107,6 +111,10 @@ def check(path: str, a: argparse.Namespace) -> dict:
             idle += 1  # M4's class "cash idle to the death": the hold fails, the cash is there, the best is to wait
             if len(idle_at) < 5:
                 idle_at.append(int(r.get("tick") or 0))
+            if all(abs(v[0] - hold[0]) <= 1e-6 for v in vals):
+                idle_tied += 1  # every logged row reads the hold's lives (a dead fork for all, or none helps)
+            if hold[3] >= lives0 - 1e-9 and all(v[3] >= lives0 - 1e-9 for v in vals):
+                idle_all_dead += 1
         ex = None
         if a.expect:
             ex = next(((i, v) for i, v in enumerate(vals) if a.expect in str(v[2].get("key"))), None)
@@ -130,7 +138,8 @@ def check(path: str, a: argparse.Namespace) -> dict:
               f"{d.get('id')} " + ("-" if ch is None else f"+${ch[0] - hold[0]:,.0f}")
               + (f" | best has {best[4]} of {len(scen['keys'])} rushes at the hold's reading" if best[4] else "")
               + ("" if ex is None else f" | expect #{ex[0] + 1} {ex[1][2].get('key')} +${ex[1][0] - hold[0]:,.0f}"))
-    out = {"decisions": n, "lives_best_not_hold": differ, "idle_failing_hold": idle, "idle_at": idle_at}
+    out = {"decisions": n, "lives_best_not_hold": differ, "idle_failing_hold": idle, "idle_tied": idle_tied,
+           "idle_all_dead": idle_all_dead, "idle_at": idle_at}
     if a.expect:
         out.update(expect_on_table=exp_seen, expect_lives_best=exp_best)
     print(f"  {out}")
@@ -150,8 +159,26 @@ def main(argv=None) -> int:
                          "the hold (idle_failing_hold)")
     ap.add_argument("--from-tick", type=int, default=None, help="print only decisions at or after this tick")
     ap.add_argument("--to-tick", type=int, default=None, help="print only decisions at or before this tick")
+    ap.add_argument("--quiet", action="store_true", help="the totals only")
     a = ap.parse_args(argv)
+    paths: list[str] = []
+    for p in a.paths:  # a directory: every decision log in it
+        pp = Path(p)
+        paths += sorted(str(x) for x in pp.glob("*.jsonl*")) if pp.is_dir() else [p]
+    a.paths = paths
     tot: dict[str, int] = {}
+    if a.quiet:
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            for p in a.paths:
+                for k, v in check(p, a).items():
+                    if isinstance(v, int):
+                        tot[k] = tot.get(k, 0) + v
+        print(f"total over {len(a.paths)} logs: {tot}")
+        return 0
     for p in a.paths:
         for k, v in check(p, a).items():
             if isinstance(v, int):

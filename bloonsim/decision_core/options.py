@@ -85,6 +85,55 @@ class Option:
     rate_added: float = 0.0
     eco: bool = False
     source: str = "generated"
+    #: M4: the answer this option is (``lab.answers.AnswerSpec``; source "answers"): enacted whole by the core (a
+    #: sale-funded or targeting row is a transaction), None for the generated / stored options
+    spec: Any = None
+
+
+def answer_options(specs: Sequence[Any], state: Any, me: int, gd: Any, *, cash: float,
+                   max_rows: int | None = None) -> list[Option]:
+    """M4 (design §6 M4): the ANSWER enumeration's rows (``lab.answers.enumerate_answers``: upgrade, chain, place,
+    place_chain, deep, targeting, ability, power, sell_fund with farm and defence sales, compound) as options of the
+    line forks: key ``line:ans:<spec key>``, the spec's actions as the line's steps (``line_policy.act_step``, in order,
+    each tier priced on its own: the incremental price of the spec's purchases), funding "now" when the cash pays its
+    net cost, "sell" when its own sales fund it (an unaffordable row with no sale is not an option: the
+    enumeration's ``_funding`` makes every row dearer than the cash a sale row). The hold and the economy rows (eco
+    sends, withdrawals: M5) are not options. ``max_rows``: the first so many in the enumeration's order."""
+    from bloonsim.decision_core.line_policy import act_step
+    from bloonsim.lab.answers import price_actions
+
+    out: list[Option] = []
+    for s in specs:
+        if s.key == "hold" or str(s.kind) == "economy" or not s.actions:
+            continue
+        acts = [a for _o, a in s.actions]
+        steps = []
+        prev = 0.0
+        buys: list[Any] = []
+        for a in acts:
+            n = type(a).__name__
+            price = 0.0
+            if n in ("PlaceTower", "UpgradeTower"):
+                buys.append(a)
+                try:
+                    tot = float(price_actions(state, me, gd, tuple(buys)) or 0.0)
+                except Exception:  # noqa: BLE001 - an unpriceable prefix: the spec's own cost at the last step
+                    tot = prev
+                price, prev = max(0.0, tot - prev), max(prev, tot)
+            steps.append(act_step(a, price))
+        if s.sells:
+            funding = "now" if float(s.cost) <= float(cash) + 1e-6 else "sell"
+        elif float(s.cost) <= float(cash) + 1e-6:
+            funding = "now"
+        else:
+            continue
+        first = acts[0]
+        out.append(Option(key=f"line:ans:{s.key}", kind="power" if s.power else "answer", funding=funding,
+                          label=f"answer {s.key}", steps=tuple(steps), first=first, cost=float(s.cost),
+                          first_cost=float(steps[0][2]), rate_added=0.0, eco=False, source="answers", spec=s))
+        if max_rows is not None and len(out) >= int(max_rows):
+            break
+    return out
 
 
 def _farm_rate(gd: Any, typ: str, p1: int, p2: int) -> float:

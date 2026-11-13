@@ -774,6 +774,13 @@ class RuleCoreV2:
     #: M3: the fixed template rushes (``opponent.sends.PRO_RUSH_ROUNDS``) as scenarios of their own in the line forks;
     #: False (the design): their mass goes with the rows left out at their horizon (R2's THREAT rows keep them)
     line_pro_templates: bool = False
+    #: M4 (design §6 M4): R2 is removed: the ANSWER enumeration's rows (upgrade, chain, place, place_chain, deep,
+    #: targeting, ability, power, sale-funded with farm and defence sales, compound) are options of the line forks,
+    #: valued by the same ``V`` (one life price: ``life_price_by_round``), the DefenceLab forks no ANSWER row but the
+    #: hold; a chosen answer is enacted whole (a transaction). Needs ``lines_scenarios``. False: M3 (R2 as before)
+    answers_as_options: bool = True
+    #: M4: at most this many of the enumeration's rows become options a root (its order); None = all
+    line_answer_rows_max: int | None = None
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -902,6 +909,27 @@ class RuleCoreV2:
             bu = meta.get("best_unread_ub") if meta else None
             if bu is not None and float(bu) > v and float(r.get("first_cost") or 0.0) > 0.0:
                 flags.append("acted_before_read")  # design §3.4: the cost of a short budget, counted
+            if r.get("spec"):
+                # M4: an answer of the enumeration, enacted whole (its sales, then its purchases: a transaction);
+                # payable when the cash and its own sales cover it, else saved for
+                head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vw[0]:,.0f} (best of {len(scored)} lines "
+                        f"read" + (f", {unread} unread" if unread else "") + f"; top: {top_note()})")
+                cost = float(r.get("cost") or 0.0)
+                got = sum(float(s[1]) for s in r.get("sells") or () if isinstance(s, (list, tuple)) and len(s) > 1)
+                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
+                if cost > cash + got + 1e-6:
+                    info["saving"] = True
+                    flags.append("lines_saving")
+                    self.mem.saving = (str(r["key"]), float(cost - got), int(r["base_tick"]))
+                    return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                                      reason=f"{head}: saving for it (${cost:,.0f}, cash ${cash:,.0f} + sales "
+                                             f"${got:,.0f})", **fin)
+                row = {"key": str(r["key"]), "spec": r["spec"], "cost": cost, "sells": r.get("sells") or []}
+                d = self._answer(row, how="line", reason=f"{head}: the answer ${cost:,.0f}"
+                                 + (f" funded by sales ${got:,.0f}" if got else ""), **fin)
+                if row["sells"]:
+                    self._emergency_sale(d, row, state, me, rnd)
+                return d
             try:
                 act = action_from_dict(r["first_action"])
             except Exception:  # noqa: BLE001 - a row whose action cannot be rebuilt (noted): the next one
@@ -1277,7 +1305,9 @@ class RuleCoreV2:
             paid = [c for c in (_num(r.get("cost"), 0.0) for r in rows) if c > 0.0]
             return max(reserve_floor, min(paid, default=0.0))
 
-        reserve = reserve_of(nonpower)
+        m4 = bool(self.lines_decide and self.lines_scenarios and self.answers_as_options)
+        # M4: no P(death) reading sets the reserve (the schedule alone, for R5 / R6 / R7 until M5)
+        reserve = reserve_floor if m4 else reserve_of(nonpower)
         p1.update(reserve=round(reserve, 2), reserve_floor=round(reserve_floor, 2), passing_cash=len(passing_cash))
         fin = dict(ctx=ctx, rnd=rnd, now=now, p1=p1, flags=flags, base=base, state=state)
         proceeds = _proceeds(ours)
@@ -1301,7 +1331,8 @@ class RuleCoreV2:
             flags.append("rows_predate_last_action")  # lives fall, or the hold-back ran out: the rows we have
 
         # ---- R2: the hold dies -> the cheapest passing answer (cash first, sells only in the emergency) ----
-        if hold_pd > floor:
+        # M4: R2 is off; the answers are line options (L below)
+        if hold_pd > floor and not m4:
             head = f"R2: hold P(death) {hold_pd:.3f} > {floor} ({p1['horizon']})"
             if nonpower and lp:
                 row = best(nonpower)
