@@ -55,6 +55,16 @@ and where it is measured).
 | 46 | open: with the in-process lab at 0.2 s the answers starve (1-2 of 66-73 answer rows done per generation, about 465 jobs queued, mostly offence rows), so a lethal decision reads "nothing passes" with $2-7k in cash. Present before the fix. Check whether the league's fork budgets show the same (answer rows done per generation in the decision logs) before changing job priorities. |
 | 47 | open: a rush with a long sending span (8,229 ticks for 64 spaced blues) blocks any new rush for that span plus 600 ticks, and the headless player holds non-urgent decisions behind it (74 in one game). The live Runner does the same by design; headless the hold should end with the last send. |
 
+### Economy branch round 3 (eco-a1 60f86ef8, main merged 2026-11-12)
+
+| # | State |
+|---|---|
+| 40 | closed: a save target is kept until bought or dropped once with the gate and figure written; the old code switched silently dozens of times (the second farm's save broken about 50 times by $42 eco sends), the new 12- and 16-round park games show no silent switch (bank bought at the first decision with $6,846). Never run: `drop(token)` restoring a target; the late-plan branch; the drop for "out of reach". |
+| 36 | closed: the engine's cost of a withdrawal equals the bank plan's figure to the dollar for 3 rounds and within $44 for about 8 (three logged withdrawals forked into "withdrawn" and "kept"); no change. |
+| 48 | open: R3's bank-funded defence withdrawal does not price the interest given up ($558 withdrawn to pay a $175 upgrade). Goes with the defence challenger (the same net-value choice). |
+| 49 | open, small: a rebuy save target is dropped the moment its offer condition lapses ("no life lost for 300 ticks"); a target and a rival with close returns can swap (margin `eco_min_return` = 0), each with a written reason; plans are optimistic (tier planned by tick 1346, bought at 2101). Left to the tuner as named parameters unless the league rows show the swap. |
+| 50 | open: the smoke game (roadblock, DUDOWXK/0#0) dies in round 3 on every branch that has core-fix2 (round 9 before): see 45. |
+
 ## Blocking the economy challenger (M3, list A)
 
 | # | issue | found | state |
