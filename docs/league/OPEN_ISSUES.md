@@ -83,6 +83,8 @@ and where it is measured).
 | 54 | seat takeover built (`m1-takeover`, not merged): 94 positions from 20 records, start states equal the record; first 5 positions, table core: none as good as the pro. In its second round: fixed set from rounds 1-15 only, manual-aim loadouts excluded, 120 s cap per position, the full build, `position_stage` with games (never run). |
 | 37 | fixing, second builder: inferred withdrawals halve the cash error (mean 260 to 113 per sample) and double the bank sales replayed right (7 to 14 of 60), but about 21 sales undershoot by more than 2,000 (a jump matched to a bank its owner had not emptied). Decided by the validity base run with the sidecar off and on. |
 
+| 54 | takeover merged to main: 974 positions from 206 records, 0 start mismatches, 563 usable (manual-aim loadouts and positions the pro's own inputs fail are left out), fixed 60 from rounds 1-15; the table core is as good as the pro in 33 of 60 by wealth (6 by the first measure, which did not price income) and died in 5 where the pro lived. Open: never run since the last edit: the stage's run-A-only path, wealth written into new rows, the stage called from the runner, children stopped on SIGTERM; a bank's balance is not in the wealth figure; the fixed set shifts when positions are rebuilt (3 of 60 have no row); the stage costs about 9 minutes a version. All but the bank balance close on the first league run with a challenger. |
+
 ## Blocking the economy challenger (M3, list A)
 
 | # | issue | found | state |
