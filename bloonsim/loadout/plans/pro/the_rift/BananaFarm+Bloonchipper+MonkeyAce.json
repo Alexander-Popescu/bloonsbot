@@ -22,11 +22,11 @@
   {
    "kind": "place",
    "tower": "MonkeyAce",
-   "ref": "t0",
+   "ref": "t1",
    "path": 0,
    "position": [
-    148.45,
-    132.71
+    157.09,
+    177.21
    ],
    "min_round": 1,
    "by_round": 999,
@@ -36,46 +36,65 @@
    "max_attempts": 4,
    "min_cash": 900.0,
    "book_slot": 0,
-   "position_side": "right"
-  },
-  {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t0",
-   "path": 0,
-   "position": null,
-   "min_round": 3,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 750.0,
-   "book_slot": null
-  },
-  {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t0",
-   "path": 0,
-   "position": null,
-   "min_round": 3,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 750.0,
-   "book_slot": null
+   "position_side": "left"
   },
   {
    "kind": "place",
    "tower": "Bloonchipper",
-   "ref": "t1",
+   "ref": "t2",
    "path": 0,
    "position": [
-    120.22,
-    118.63
+    113.27,
+    128.97
+   ],
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 800.0,
+   "book_slot": 0,
+   "position_side": "left"
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Strong",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 3,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t3",
+   "path": 0,
+   "position": [
+    21.52,
+    298.85
    ],
    "min_round": 4,
    "by_round": 999,
@@ -83,14 +102,33 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 900.0,
+   "min_cash": 1430.0,
    "book_slot": 0,
-   "position_side": "right"
+   "position_side": "left"
+  },
+  {
+   "kind": "place",
+   "tower": "Bloonchipper",
+   "ref": "t4",
+   "path": 0,
+   "position": [
+    87.58,
+    120.97
+   ],
+   "min_round": 4,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 640.0,
+   "book_slot": 1,
+   "position_side": "left"
   },
   {
    "kind": "target",
    "tower": "",
-   "ref": "t1",
+   "ref": "t4",
    "path": 0,
    "position": null,
    "min_round": 4,
@@ -103,9 +141,43 @@
    "book_slot": null
   },
   {
+   "kind": "place",
+   "tower": "Bloonchipper",
+   "ref": "t5",
+   "path": 0,
+   "position": [
+    80.06,
+    140.36
+   ],
+   "min_round": 5,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 600.0,
+   "book_slot": 2,
+   "position_side": "left"
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t5",
+   "path": 0,
+   "position": null,
+   "min_round": 5,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Strong",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t1",
+   "ref": "t3",
    "path": 0,
    "position": null,
    "min_round": 5,
@@ -114,27 +186,8 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 375.0,
+   "min_cash": 600.0,
    "book_slot": null
-  },
-  {
-   "kind": "place",
-   "tower": "BananaFarm",
-   "ref": "t2",
-   "path": 0,
-   "position": [
-    217.73,
-    299.56
-   ],
-   "min_round": 6,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 1650.0,
-   "book_slot": 0,
-   "position_side": "right"
   }
  ],
  "base": {
@@ -149,7 +202,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro_the_rift_BananaFarm+Bloonchipper+MonkeyAce",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -226,28 +279,28 @@
    "map": "the_rift",
    "loadout_key": "BananaFarm+Bloonchipper+MonkeyAce",
    "group": "Arena/Default",
-   "weight": 1.0,
+   "weight": 0.25,
    "gates": "arena",
    "eco": "default",
    "opening": {
     "purchases": 6,
-    "steps": 7,
-    "medoid_steps": 87
+    "steps": 10,
+    "medoid_steps": 79
    },
    "medoid": {
-    "match_id": "DUEKAYD",
-    "slot": 1
+    "match_id": "DUDODGR",
+    "slot": 0
    },
    "members": [
     {
-     "match_id": "DUEKAYD",
-     "slot": 1,
-     "side": "right",
-     "name": "CypherB1t",
+     "match_id": "DUDODGR",
+     "slot": 0,
+     "side": "left",
+     "name": "Professor Evil",
      "rank": null,
-     "weight": 1.0,
-     "result": "win",
-     "last_round": 24
+     "weight": 0.25,
+     "result": "loss",
+     "last_round": 20
     }
    ],
    "params": {
@@ -264,11 +317,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

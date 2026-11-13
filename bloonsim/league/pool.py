@@ -83,8 +83,11 @@ def _room(rec: dict[str, Any]) -> str:
 
 
 def room_name(rec: dict[str, Any]) -> str:
-    """The record's room name as the data names it (``room.name``), "" when it has none."""
-    return str((rec.get("room") or {}).get("name") or "").strip()
+    """The record's room name as the data names it (``room.name``), "" when it has none
+    (``dataset_tables.room_name``)."""
+    from bloonsim.trace.dataset_tables import room_name as _room_name
+
+    return _room_name(rec)
 
 
 def room_skip(rec: dict[str, Any], rooms: Sequence[str] | None = None) -> str | None:

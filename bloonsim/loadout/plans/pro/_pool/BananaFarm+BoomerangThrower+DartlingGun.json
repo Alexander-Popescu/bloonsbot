@@ -21,7 +21,7 @@
  "build": [
   {
    "kind": "place",
-   "tower": "DartlingGun",
+   "tower": "BananaFarm",
    "ref": "t1",
    "path": 0,
    "position": null,
@@ -31,14 +31,14 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1125.0,
+   "min_cash": 1150.0,
    "book_slot": 0
   },
   {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t1",
-   "path": 1,
+   "kind": "place",
+   "tower": "DartlingGun",
+   "ref": "t2",
+   "path": 0,
    "position": null,
    "min_round": 2,
    "by_round": 999,
@@ -46,22 +46,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1150.0,
-   "book_slot": null
-  },
-  {
-   "kind": "place",
-   "tower": "BananaFarm",
-   "ref": "t2",
-   "path": 0,
-   "position": null,
-   "min_round": 4,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 1172.0,
+   "min_cash": 980.0,
    "book_slot": 0
   },
   {
@@ -70,22 +55,7 @@
    "ref": "t1",
    "path": 0,
    "position": null,
-   "min_round": 5,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 375.0,
-   "book_slot": null
-  },
-  {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t2",
-   "path": 0,
-   "position": null,
-   "min_round": 4,
+   "min_round": 3,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
@@ -98,6 +68,21 @@
    "kind": "upgrade",
    "tower": "",
    "ref": "t2",
+   "path": 1,
+   "position": null,
+   "min_round": 4,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1275.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t1",
    "path": 0,
    "position": null,
    "min_round": 5,
@@ -106,8 +91,23 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1618.6,
+   "min_cash": 1561.1,
    "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "DartlingGun",
+   "ref": "t3",
+   "path": 0,
+   "position": null,
+   "min_round": 6,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 831.7,
+   "book_slot": 1
   }
  ],
  "base": {
@@ -122,7 +122,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro__pool_BananaFarm+BoomerangThrower+DartlingGun",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -199,48 +199,28 @@
    "map": "_pool",
    "loadout_key": "BananaFarm+BoomerangThrower+DartlingGun",
    "group": "Arena/Default",
-   "weight": 2.25,
+   "weight": 1.0,
    "gates": "arena",
    "eco": "default",
    "opening": {
     "purchases": 6,
     "steps": 6,
-    "medoid_steps": 52
+    "medoid_steps": 25
    },
    "medoid": {
-    "match_id": "DUDOSTM",
-    "slot": 0
+    "match_id": "DUDOBEA",
+    "slot": 1
    },
    "members": [
     {
-     "match_id": "DUDOSTM",
-     "slot": 0,
-     "side": "left",
-     "name": "T100grind",
+     "match_id": "DUDOBEA",
+     "slot": 1,
+     "side": "right",
+     "name": "Firexone",
      "rank": null,
      "weight": 1.0,
      "result": "win",
-     "last_round": 17
-    },
-    {
-     "match_id": "DUEKKGG",
-     "slot": 0,
-     "side": "left",
-     "name": "Liv",
-     "rank": null,
-     "weight": 1.0,
-     "result": "win",
-     "last_round": 18
-    },
-    {
-     "match_id": "DUDOPFW",
-     "slot": 0,
-     "side": "left",
-     "name": "Liv",
-     "rank": null,
-     "weight": 0.25,
-     "result": "loss",
-     "last_round": 20
+     "last_round": 13
     }
    ],
    "params": {
@@ -257,11 +237,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

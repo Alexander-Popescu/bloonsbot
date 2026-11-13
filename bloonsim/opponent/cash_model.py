@@ -630,7 +630,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
     f.add_argument("--dataset", default=None, help="dataset dir (default game_data/datasets/real_matches)")
     f.add_argument("--all-rooms", action="store_true",
                    help="every human match (priors.json; --loo over every room) instead of the pro arena rooms "
-                        "(pro_priors.json; --loo over the matches in dataset_tables.PRO_ROOM_WORDS rooms)")
+                        "(pro_priors.json; --loo over the matches in dataset_tables.PRO_ROOMS_EXACT rooms)")
     f.add_argument("--group", default=None, help="priors group (default: Assault/BoostsOnly if present, else the "
                                                  "first group)")
     f.add_argument("--write", action="store_true",
@@ -739,7 +739,8 @@ def loo_table(res: Mapping[str, Any]) -> str:
 
 def pro_room_matches(recs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """[pro-rooms] The records of matches played in a pro arena room (``dataset_tables.pro_slots`` with the default
-    words, judged as the pro tables judge them: a roomless trace by its replay twin's room; ``loo_fit`` drops later
+    exact names, [zomg-only] ``PRO_ROOMS_EXACT``, judged as the pro tables judge them: a roomless trace by its replay
+    twin's room; ``loo_fit`` drops later
     recordings itself)."""
     from bloonsim.trace import dataset_tables as DT
 

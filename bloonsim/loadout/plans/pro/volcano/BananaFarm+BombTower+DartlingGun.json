@@ -22,11 +22,11 @@
   {
    "kind": "place",
    "tower": "DartlingGun",
-   "ref": "t1",
+   "ref": "t0",
    "path": 0,
    "position": [
-    167.55,
-    291.77
+    92.53,
+    278.84
    ],
    "min_round": 1,
    "by_round": 999,
@@ -36,32 +36,32 @@
    "max_attempts": 4,
    "min_cash": 900.0,
    "book_slot": 0,
-   "position_side": "right"
+   "position_side": "left"
   },
   {
    "kind": "place",
    "tower": "BananaFarm",
-   "ref": "t2",
+   "ref": "t1",
    "path": 0,
    "position": [
-    218.51,
-    25.38
+    26.62,
+    31.73
    ],
-   "min_round": 3,
+   "min_round": 2,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1268.0,
+   "min_cash": 1119.0,
    "book_slot": 0,
-   "position_side": "right"
+   "position_side": "left"
   },
   {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t2",
-   "path": 0,
+   "ref": "t0",
+   "path": 1,
    "position": null,
    "min_round": 3,
    "by_round": 999,
@@ -69,14 +69,14 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 424.0,
+   "min_cash": 961.0,
    "book_slot": null
   },
   {
    "kind": "upgrade",
    "tower": "",
    "ref": "t1",
-   "path": 1,
+   "path": 0,
    "position": null,
    "min_round": 4,
    "by_round": 999,
@@ -84,22 +84,22 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 943.0,
+   "min_cash": 600.0,
    "book_slot": null
   },
   {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t2",
+   "ref": "t1",
    "path": 0,
    "position": null,
-   "min_round": 6,
+   "min_round": 5,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1727.9,
+   "min_cash": 1748.2,
    "book_slot": null
   },
   {
@@ -108,8 +108,8 @@
    "ref": "t3",
    "path": 0,
    "position": [
-    218.1,
-    71.65
+    69.9,
+    24.82
    ],
    "min_round": 6,
    "by_round": 999,
@@ -117,9 +117,9 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1198.5,
+   "min_cash": 1310.5,
    "book_slot": 1,
-   "position_side": "right"
+   "position_side": "left"
   }
  ],
  "base": {
@@ -134,7 +134,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro_volcano_BananaFarm+BombTower+DartlingGun",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -217,22 +217,22 @@
    "opening": {
     "purchases": 6,
     "steps": 6,
-    "medoid_steps": 55
+    "medoid_steps": 32
    },
    "medoid": {
-    "match_id": "DUDOTBD",
-    "slot": 1
+    "match_id": "DUEKKBG",
+    "slot": 0
    },
    "members": [
     {
-     "match_id": "DUDOTBD",
-     "slot": 1,
-     "side": "right",
-     "name": "Alfie",
+     "match_id": "DUEKKBG",
+     "slot": 0,
+     "side": "left",
+     "name": "Gravy",
      "rank": null,
      "weight": 0.25,
      "result": "loss",
-     "last_round": 21
+     "last_round": 13
     }
    ],
    "params": {
@@ -249,11 +249,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

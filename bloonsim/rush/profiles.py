@@ -8,8 +8,9 @@ per round, what pros actually send and lose, from the real-match dataset's rush 
 **Records** (:func:`select`): the records of ``matches.jsonl`` that are pro data and played under normal rules (owner
 decision 2026-11-01, ROADMAP decisions log "All top arenas, normal rules"):
 
-* a pro arena room (``dataset_tables.room_is_pro``: ZOMG / BFB / tournament rooms) and never a boss arena (the room
-  text holds none of :data:`BOSS_WORDS`: boss rounds are special rules);
+* a pro arena room (``dataset_tables.room_is_pro``: [zomg-only] the room name is exactly one of
+  ``dataset_tables.PRO_ROOMS_EXACT``, ``"ZOMG"``) and never a boss arena (the room text holds none of
+  :data:`BOSS_WORDS`: boss rounds are special rules);
 * game mode in ``modes`` (default ``Arena``) and ruleset in ``rulesets`` (default :data:`NORMAL_RULESETS`:
   ``Default`` only, the standard Arena ruleset; Boosts Only, Play With Fire, Speed, Bananza, Random Trio and the
   other modifiers are special rules);
@@ -182,7 +183,7 @@ def build_profile(recs: Sequence[dict[str, Any]], *, rulesets: Sequence[str] = N
     prof = {"schema": SCHEMA, "version": VERSION,
             "dataset": {"dir": dataset, "manifest_sha256": manifest_sha256, "records": len(recs),
                         "kept": len(kept), "slots": 2 * len(kept)},
-            "filter": {"modes": list(modes), "rulesets": list(rulesets), "pro_rooms": T.PRO_ROOM_WORDS,
+            "filter": {"modes": list(modes), "rulesets": list(rulesets), "pro_rooms": T.PRO_ROOMS,
                        "exclude_room_words": list(BOSS_WORDS), "dedupe": True, "sends_attributed": True},
             "skipped": skipped,
             "rush_definition": {"gap_ticks": T.RUSH_GAP_TICKS, "min_cost": T.RUSH_MIN_COST,
