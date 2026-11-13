@@ -230,6 +230,30 @@ def judge_fixture(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: C
         elif int(hb["lost"]) > int(hp["lost"]) + params.HOLD_SLACK:
             h2.update({"pass": False, "why": f"hold lost {hb['lost']} > {hp['lost']} + {params.HOLD_SLACK}"})
             out["short"]["H2"] = float(int(hb["lost"]) - int(hp["lost"]) - params.HOLD_SLACK)
+    if getattr(params, "H2_MODE", "frozen") == "live":
+        # the hold judged live: lives the bot lost in its own round k+1 against P's (the frozen hold is reported)
+        out["short"]["H2"] = 0.0
+        nb = ((snaps.get(str(k + 1)) or {}).get("bot") or {}).get("lives")
+        npl = None
+        if src == "sim":
+            npl = ((((sim or {}).get("snaps") or {}).get(str(k + 1)) or {}).get(str(q)) or {}).get("lives")
+        else:
+            npl = (((((ref or {}).get("record") or {}).get(str(q))) or {}).get(str(k + 1)) or {}).get("lives")
+        live = {"pass": True, "mode": "live", "frozen_B": hb, "frozen_P": hp, "hold_B": hb, "hold_P": hp,
+                "slack": params.HOLD_SLACK}
+        if nb is None or npl is None or pl is None:
+            live.update({"pass": None, "why": "no T(k+2) snapshot of the bot or P: live hold not judged"})
+        else:
+            lb_live, lp_live = max(0, bl - int(nb)), max(0, int(pl) - int(npl))
+            live.update({"live_lost_B": lb_live, "live_lost_P": lp_live})
+            if lb_live > lp_live + params.HOLD_SLACK:
+                live.update({"pass": False, "why": f"live round {k + 1} lost {lb_live} > P {lp_live} + "
+                                                   f"{params.HOLD_SLACK}"})
+                out["short"]["H2"] = float(lb_live - lp_live - params.HOLD_SLACK)
+        if hb is not None and hp is not None and int(hb["lost"]) > int(hp["lost"]) + params.HOLD_SLACK:
+            out["gaps"].append(f"frozen hold {hb['lost']} (natural {hb.get('lost_natural')}, sent "
+                               f"{hb.get('lost_sent')}) > P {hp['lost']} + {params.HOLD_SLACK} (reported)")
+        h2 = live
     out["tests"]["H2"] = h2
     hb2 = (((game.get("hold") or {}).get(str(k))) or {}).get("h2")
     hp2 = ((((sim.get("hold") or {}).get(str(k))) or {}).get(str(q)) or {}).get("h2") if src == "sim" else None
@@ -314,6 +338,109 @@ def judge_fixture(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: C
     return out
 
 
+def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Context, params: Any,
+                k: int) -> dict[str, Any]:
+    """The whole-position verdict of round ``k`` (ROUND1_READING.md §4a, the owner's rule): judged at T(k+2), after
+    the bot played round k+1 itself, against P at its own T(k+2) (run P, else the record; ``sim_off`` by the same
+    tolerances there). ``W = FW + life_price(k) x lives`` at the near and end horizons (FW as H3, from round k+1,
+    the bot's liquid moved to P's clock). V1: ``W_B < FW_FRAC x W_P - W_EPS`` at both horizons; V2: ``lives_B <
+    lives_P`` and ``FW_B < FW_P`` at both horizons. ``cls``: behind on both / lives only / economy only / none (FW at
+    the near horizon). The frozen hold of round k+1 is reported with its natural / sent split, never a fail."""
+    from bloonsim.league.takeover import payout_ticks
+
+    k = int(k)
+    j = k + 1
+    q = int(game.get("bot_slot") if game.get("bot_slot") is not None else -1)
+    out: dict[str, Any] = {"k": k, "at": f"T({k + 2})", "fail": False, "failed": [], "counted": True, "cls": None,
+                           "B": None, "P": None, "p_source": None, "sim_off": None, "why": None}
+    if game.get("crash"):
+        out.update(fail=True, failed=["crash"], counted=False, why="crash")
+        return out
+    B = ((game.get("snaps") or {}).get(str(j)) or {}).get("bot")
+    sim = (ref or {}).get("sim") or None
+    P_sim = (((sim or {}).get("snaps") or {}).get(str(j)) or {}).get(str(q)) if sim else None
+    P_rec = ((((ref or {}).get("record") or {}).get(str(q))) or {}).get(str(j))
+    if P_sim is not None:
+        off = _sim_off(P_sim, P_rec, params)
+        if off:
+            out.update(sim_off=off, counted=False)
+            P, src = P_rec, "record"
+        else:
+            P, src = P_sim, "sim"
+    else:
+        P, src = P_rec, "record"
+        out["counted"] = False
+    if ref is None:
+        out["counted"] = False
+    out["p_source"] = src if P else None
+    end = game.get("end") or {}
+    if B is None:
+        dead = bool(end.get("bot_dead"))
+        out.update(fail=True, failed=["V1"], why="bot dead in round k+1" if dead else
+                   f"no snapshot at T({k + 2}) (game end {end.get('why')}; run --round {k} again)")
+        if not dead:
+            out["counted"] = False
+            out["fail"] = False
+            out["failed"] = []
+        return out
+    if not P or P.get("lives") is None or P.get("liquid") is None:
+        out.update(counted=False, why="no P at T(k+2)", B=dict(B))
+        return out
+    gd = ctx.gd(*(_rules_of(game)))
+    per = float(payout_ticks(gd))
+    T_B = int((game.get("round_ticks") or {}).get(str(j + 1)) or B["tick"])
+    T_P = int(((sim or {}).get("round_ticks") or {}).get(str(j + 1)) or P.get("tick")) if src == "sim" else \
+        int(P.get("engine_tick") or P.get("tick"))
+    price = float(params.life_price(k))
+    inc_B, inc_P = float(B["income"]), float(P.get("income") or 0.0)
+    fr_B, fr_P = float(B.get("farm_rate") or 0.0), float(P.get("farm_rate") or 0.0)
+    adj = inc_B * (T_P - T_B) / per if params.CLOCK_ADJUST and per > 0 else 0.0
+    liq_B, liq_P = float(B["liquid"]) + adj, float(P["liquid"])
+    pn, rn = ctx.near(j, params.NEAR_ROUNDS, gd)
+    pe, re_ = ctx.end(j, T_P, gd)
+    fw = {"near_B": _fw(liq_B, inc_B, fr_B, pn, rn, params.FARM_COLLECT),
+          "near_P": _fw(liq_P, inc_P, fr_P, pn, rn, params.FARM_COLLECT),
+          "end_B": _fw(liq_B, inc_B, fr_B, pe, re_, params.FARM_COLLECT),
+          "end_P": _fw(liq_P, inc_P, fr_P, pe, re_, params.FARM_COLLECT)}
+    lb, lp = int(B["lives"]), int(P["lives"])
+    W = {h: fw[h] + price * (lb if h.endswith("_B") else lp) for h in fw}
+    behind_w = [W[f"{h}_B"] < float(params.FW_FRAC) * W[f"{h}_P"] - float(params.W_EPS) for h in ("near", "end")]
+    behind_fw = [fw[f"{h}_B"] < fw[f"{h}_P"] for h in ("near", "end")]
+    v1 = all(behind_w)
+    v2 = lb < lp and all(behind_fw)
+    failed = (["V1"] if v1 else []) + (["V2"] if v2 else [])
+    lives_short, eco_short = lb < lp, fw["near_B"] < fw["near_P"]
+    cls = ("both" if lives_short and eco_short else "lives" if lives_short else "economy" if eco_short else "none")
+    hb = (((game.get("hold") or {}).get(str(k))) or {}).get("h1")
+    hp = ((((sim or {}).get("hold") or {}).get(str(k))) or {}).get(str(q), {}).get("h1") if sim else None
+    lb0 = int(((game.get("snaps") or {}).get(str(k)) or {}).get("bot", {}).get("lives", lb))
+    lp0 = None
+    if src == "sim":
+        lp0 = ((((sim or {}).get("snaps") or {}).get(str(k)) or {}).get(str(q)) or {}).get("lives")
+    else:
+        lp0 = (((((ref or {}).get("record") or {}).get(str(q))) or {}).get(str(k)) or {}).get("lives")
+    out.update({
+        "fail": bool(failed), "failed": failed, "cls": cls, "price": price,
+        "B": {**B, "T": T_B, "liquid_clock": round(liq_B, 1), "fw_near": round(fw["near_B"], 1),
+              "fw_end": round(fw["end_B"], 1), "W_near": round(W["near_B"], 1), "W_end": round(W["end_B"], 1),
+              "live_lost": max(0, lb0 - lb)},
+        "P": {**P, "T": T_P, "fw_near": round(fw["near_P"], 1), "fw_end": round(fw["end_P"], 1),
+              "W_near": round(W["near_P"], 1), "W_end": round(W["end_P"], 1),
+              "live_lost": None if lp0 is None else max(0, int(lp0) - lp)},
+        "gap": {"lives": lb - lp, "fw_near": round(fw["near_B"] - fw["near_P"], 1),
+                "W_near": round(W["near_B"] - W["near_P"], 1), "W_end": round(W["end_B"] - W["end_P"], 1),
+                "breakeven_price": (round((fw["near_B"] - fw["near_P"]) / (lp - lb), 1)
+                                    if lb < lp and fw["near_B"] > fw["near_P"] else None)},
+        "frozen_hold": {"B": None if hb is None else {x: hb.get(x) for x in ("lost", "lost_natural", "lost_sent",
+                                                                            "dead")},
+                        "P": None if hp is None else {x: hp.get(x) for x in ("lost", "lost_natural", "lost_sent",
+                                                                            "dead")}},
+        "why": "; ".join(([f"W behind at both horizons: near {W['near_B']:.0f} vs {W['near_P']:.0f}, end "
+                           f"{W['end_B']:.0f} vs {W['end_P']:.0f}"] if v1 else []) +
+                         ([f"behind on lives ({lb} < {lp}) and on FW at both horizons"] if v2 else [])) or None})
+    return out
+
+
 def _rules_of(game: Mapping[str, Any]) -> tuple[str, str]:
     """(mode, ruleset) of a game's seat (the pool's seat row)."""
     from bloonsim.league import pool as P
@@ -329,6 +456,54 @@ def _rules_of(game: Mapping[str, Any]) -> tuple[str, str]:
 
 
 _SEATS: dict[str, dict[str, Any]] = {}
+
+
+def seat_row(seat: str) -> dict[str, Any]:
+    """The pool's seat row of ``seat`` (``<match>/<slot>``; {} when not in the pool)."""
+    from bloonsim.league import pool as P
+
+    if not _SEATS:
+        for s in P.load_pool()["seats"]:
+            _SEATS[str(s["seat"])] = s
+    return _SEATS.get(str(seat)) or {}
+
+
+def room_of_game(game: Mapping[str, Any]) -> str:
+    """The room of a game's match (its pool seat row's ``room``; both seats of a match share it)."""
+    return str(seat_row(str(game.get("seat") or "")).get("room") or "(none)")
+
+
+def whole_summary(vs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Counts and medians of a set of whole verdicts (for the rooms comparison)."""
+    ws = [v.get("whole") or {} for v in vs]
+    c = [w for w in ws if w.get("counted")]
+    out = {"seats": len(vs), "counted": len(c), "pass": sum(1 for w in c if not w.get("fail")),
+           "fail": sum(1 for w in c if w.get("fail"))}
+    for cls in ("both", "lives", "economy", "none"):
+        out[cls] = sum(1 for w in c if w.get("cls") == cls)
+    for key in ("lives", "liquid", "fw_near", "W_near"):
+        b = [(w.get("B") or {}).get(key) for w in c]
+        p = [(w.get("P") or {}).get(key) for w in c]
+        out[f"{key}_B"], out[f"{key}_P"] = _med(b), _med(p)
+    sp = [v for v in vs if v.get("counted")]
+    out["split_counted"], out["split_pass"] = len(sp), sum(1 for v in sp if not v.get("split_fail", v["fail"]))
+    return out
+
+
+def rooms_lines(sel: Mapping[str, Any], allr: Mapping[str, Any], rooms: Sequence[str], k: int) -> list[str]:
+    keys = [("seats", "seats"), ("counted", "counted (whole)"), ("pass", "pass (whole)"), ("fail", "fail (whole)"),
+            ("both", "behind on lives and economy"), ("lives", "behind on lives only"),
+            ("economy", "behind on economy only"), ("none", "behind on neither"),
+            ("lives_B", f"bot lives median at T({k + 2})"), ("lives_P", f"P lives median at T({k + 2})"),
+            ("liquid_B", "bot liquid median"), ("liquid_P", "P liquid median"), ("fw_near_B", "bot FW near median"),
+            ("fw_near_P", "P FW near median"), ("W_near_B", "bot W near median"), ("W_near_P", "P W near median"),
+            ("split_counted", f"counted (split, T({k + 1}))"), ("split_pass", "pass (split)")]
+    lines = [f"## Rooms: {', '.join(rooms) or 'all'} against all rooms", "",
+             f"| line | {', '.join(rooms) or 'all'} | all rooms |", "|---|---|---|"]
+    for key, label in keys:
+        lines.append(f"| {label} | {sel.get(key)} | {allr.get(key)} |")
+    lines.append("")
+    return lines
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -451,27 +626,92 @@ def summary_lines(vs: Sequence[Mapping[str, Any]], k: int) -> list[str]:
     return lines
 
 
+def whole_lines(vs: Sequence[Mapping[str, Any]], k: int, params: Any) -> list[str]:
+    """The whole verdict of round ``k`` at T(k+2): pass rate, classes, medians, the failing fixtures."""
+    ws = [(v, v.get("whole") or {}) for v in vs]
+    counted = [(v, w) for v, w in ws if w.get("counted")]
+    fails = [(v, w) for v, w in counted if w.get("fail")]
+    lines = [f"## Whole verdict of round {k} at T({k + 2}) (the bot played round {k + 1}; life price "
+             f"${params.life_price(k):.0f}, unfitted)", "",
+             f"- fixtures: {len(vs)}; counted: {len(counted)}; passed: {len(counted) - len(fails)} "
+             f"({(100.0 * (len(counted) - len(fails)) / len(counted)) if counted else 0:.1f} %); failed V1 "
+             f"{sum(1 for _v, w in fails if 'V1' in w['failed'])}, V2 {sum(1 for _v, w in fails if 'V2' in w['failed'])}",
+             f"- left out: sim_off {sum(1 for _v, w in ws if w.get('sim_off'))}, no P or no T({k + 2}) snapshot "
+             f"{sum(1 for _v, w in ws if not w.get('counted') and not w.get('sim_off'))}"]
+    for cls, label in (("both", "behind on lives and economy (FW near)"), ("lives", "behind on lives only"),
+                       ("economy", "behind on economy only"), ("none", "behind on neither")):
+        sel = [(v, w) for v, w in counted if w.get("cls") == cls]
+        nf = sum(1 for _v, w in sel if w.get("fail"))
+        lines.append(f"- {label}: {len(sel)} ({nf} fail)")
+    lines += ["", f"| quantity at T({k + 2}) | bot median | P median | gap median |", "|---|---|---|---|"]
+    for key in ("lives", "live_lost", "cash", "income", "farm_rate", "liquid", "fw_near", "fw_end", "W_near",
+                "W_end", "def_value", "T"):
+        b = [(w.get("B") or {}).get(key) for _v, w in counted]
+        p = [(w.get("P") or {}).get(key) for _v, w in counted]
+        gaps = [float(x) - float(y) for x, y in zip(b, p) if x is not None and y is not None]
+        lines.append(f"| {key} | {_med(b)} | {_med(p)} | {_med(gaps)} |")
+    fb = [((w.get("frozen_hold") or {}).get("B") or {}).get("lost") for _v, w in counted]
+    fp = [((w.get("frozen_hold") or {}).get("P") or {}).get("lost") for _v, w in counted]
+    lines.append(f"| frozen hold lost (reported) | {_med(fb)} | {_med(fp)} | - |")
+    lines += ["", f"### Failing fixtures under the whole verdict ({len(fails)})", "",
+              "| # | fixture | map | failed | class | lives B / P | FW near B / P | W near B / P | W end B / P | "
+              "break-even $/life | frozen hold B (nat / sent) / P |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    fails.sort(key=lambda x: (float((x[1].get("gap") or {}).get("W_near") or 0.0), x[0]["fid"]))
+    for i, (v, w) in enumerate(fails, 1):
+        B, P, g = w.get("B") or {}, w.get("P") or {}, w.get("gap") or {}
+        hb = (w.get("frozen_hold") or {}).get("B") or {}
+        hp = (w.get("frozen_hold") or {}).get("P") or {}
+        lines.append(f"| {i} | {v['fid']} | {v.get('map')} | {','.join(w['failed'])} | {w.get('cls')} | "
+                     f"{B.get('lives')} / {P.get('lives')} | {B.get('fw_near')} / {P.get('fw_near')} | "
+                     f"{B.get('W_near')} / {P.get('W_near')} | {B.get('W_end')} / {P.get('W_end')} | "
+                     f"{g.get('breakeven_price') if g.get('breakeven_price') is not None else '-'} | "
+                     f"{hb.get('lost', '-')} ({hb.get('lost_natural', '-')} / {hb.get('lost_sent', '-')}) / "
+                     f"{hp.get('lost', '-')} |")
+    lines.append("")
+    return lines
+
+
 def write_table(vid: str, loadout: str, k: int, params: Any = None) -> tuple[str, list[dict[str, Any]]]:
     from ladder_lib.params import LadderParams, out_dir
 
     params = params or LadderParams()
-    games = load_games(vid, loadout, k)
-    refs = load_refs(games)
+    games_all = load_games(vid, loadout, k)
+    refs = load_refs(games_all)
     ctx = Context(refs)
+    keep = [params.room_ok(room_of_game(g)) for g in games_all]
+    games = [g for g, ok in zip(games_all, keep) if ok]
     lines = [f"# Ladder round {k}: {vid} ({loadout} loadout)", "",
-             f"{len(games)} games, {len(refs)} reference files. P = the pro in the seat (run P, else the record). "
-             "Search column empty (L4/L5 not built).", ""]
+             f"Rooms: {', '.join(params.ROOMS) or 'all'}: {len(games)} of {len(games_all)} seats "
+             f"({len({str(g.get('seat')).split('/')[0] for g in games})} matches); {len(refs)} reference files. P = the "
+             f"pro in the seat (run P, else the record). Verdict: {params.VERDICT} (the round-{k} boundary lines below "
+             f"are at T({int(k) + 1})). The winners' p25 / p50 / p75 come from `reference.json`, built over all rooms. "
+             "Search column empty (L5 not built).", ""]
     verdicts: dict[int, list[dict[str, Any]]] = {}
     for j in range(1, int(k) + 1):
         verdicts[j] = judge_all(games, refs, ctx, params, j)
         lines += round_lines(verdicts[j], ctx, j)
     vk = verdicts[int(k)]
+    for v, g in zip(vk, games):
+        v["whole"] = judge_whole(g, refs.get(str(g.get("seat") or "").split("/")[0]), ctx, params, k)
+    if params.ROOMS:
+        va = judge_all(games_all, refs, ctx, params, k)
+        for v, g in zip(va, games_all):
+            v["whole"] = judge_whole(g, refs.get(str(g.get("seat") or "").split("/")[0]), ctx, params, k)
+        lines += rooms_lines(whole_summary(vk), whole_summary(va), params.ROOMS, k)
+    if params.VERDICT == "whole":
+        lines += whole_lines(vk, k, params)
+        lines += [f"## The split tests at T({k + 1}) (H1 / H2 {params.H2_MODE} / H3; reported, not the verdict)",
+                  ""]
     lines += failing_lines(vk, k)
     lines += summary_lines(vk, k)
-    worst = sorted([v for v in vk if v["fail"]],
+    if params.VERDICT == "whole":
+        for v in vk:
+            v["split_fail"], v["split_failed"] = v["fail"], v["failed"]
+            v["fail"] = bool((v.get("whole") or {}).get("fail"))
+    worst = sorted([v for v in vk if v.get("split_fail", v["fail"])],
                    key=lambda v: (-v["short"]["H1"], -v["short"]["H2"], -v["short"]["H3"], v["fid"]))[:5]
     if worst:
-        lines += ["## Five worst", ""]
+        lines += ["## Five worst by the split tests", ""]
         for v in worst:
             lines.append(f"- {v['fid']} ({v.get('map')}): {'; '.join(str((v['tests'].get(t) or {}).get('why')) for t in v['failed'])}"
                          + (f"; gaps: {'; '.join(v['gaps'])}" if v["gaps"] else ""))
@@ -480,6 +720,14 @@ def write_table(vid: str, loadout: str, k: int, params: Any = None) -> tuple[str
     od = out_dir(vid, loadout, k)
     od.mkdir(parents=True, exist_ok=True)
     (od / f"TABLE_r{int(k)}.md").write_text(text, encoding="utf-8")
+    try:
+        from ladder_lib.openings import openings, openings_md
+
+        orows = openings(games, refs, k)
+        (od / f"OPENINGS_r{int(k)}.md").write_text(openings_md(orows, k, f"{vid} ({loadout} loadout)"),
+                                                  encoding="utf-8")
+    except Exception as e:  # noqa: BLE001 - the table stands without it
+        text += f"\nopenings table not written: {type(e).__name__}: {e}\n"
     (od / f"verdict_r{int(k)}.json").write_text(json.dumps({"params": params.to_dict(), "verdicts": vk},
                                                            sort_keys=True, default=str) + "\n", encoding="utf-8")
     return text, vk
@@ -493,9 +741,18 @@ def main_table(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--round", type=int, required=True, dest="k")
     ap.add_argument("--loadout", default="own", choices=("own", "pro"))
     ap.add_argument("--no-fail-files", action="store_true", help="skip fail/<fid>_r<K>.md")
+    ap.add_argument("--rooms", default=None, help="room words, comma separated ('all' = every room; default ROOMS)")
     a = ap.parse_args(list(argv) if argv is not None else None)
     vid = _vid(a.version)
-    text, vk = write_table(vid, a.loadout, a.k)
+    import dataclasses
+
+    from ladder_lib.params import LadderParams
+
+    params = LadderParams()
+    if a.rooms is not None:
+        rooms = () if a.rooms.strip().lower() == "all" else tuple(w.strip() for w in a.rooms.split(",") if w.strip())
+        params = dataclasses.replace(params, ROOMS=rooms)
+    text, vk = write_table(vid, a.loadout, a.k, params)
     if not a.no_fail_files:
         from ladder_lib.fail import main_fail
 

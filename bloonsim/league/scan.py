@@ -123,6 +123,8 @@ def fixture_of(path: Path, version: str) -> tuple[str, str]:
             name = name[: -len(suf)]
     if name.startswith(version + "__"):
         name = name[len(version) + 2:]
+    if "__" not in name:  # a ladder log (``<match>_<slot>_<kind>.jsonl.gz``, ``tools/ladder_lib/game.py``)
+        name = name + "__ladder"
     fid, _, tier = name.rpartition("__")
     parts = fid.split("_")
     fixture = f"{parts[0]}/{parts[1]}" if len(parts) >= 2 else fid
@@ -141,8 +143,10 @@ def _game_rows(league: Path, version: str, tier: str) -> list[dict[str, Any]]:
     return read_rows(league / "games" / version / f"{tier}.jsonl")
 
 
-def load_game(path: Path, version: str, rows_by_tier: dict[str, list[dict[str, Any]]], league: Path) -> Game:
-    """A :class:`Game` from one decision log (``record.read``) and its game row (matched on fixture and seed)."""
+def load_game(path: Path, version: str, rows_by_tier: dict[str, list[dict[str, Any]]], league: Path,
+              max_round: int | None = None) -> Game:
+    """A :class:`Game` from one decision log (``record.read``) and its game row (matched on fixture and seed; a
+    ladder log has none). ``max_round``: only the records of rounds up to it (the end of round K)."""
     from bloonsim.decision_core.record import read
     from bloonsim.live.declog import iter_log
 
@@ -161,8 +165,10 @@ def load_game(path: Path, version: str, rows_by_tier: dict[str, list[dict[str, A
         cut = True
         got = [r for r in iter_log(path, live=True) if r.get("type") == TYPE and r.get("schema") == SCHEMA]
     recs = sorted(got, key=lambda r: (int(r.get("tick") or 0), int(r.get("seq") or 0)))
+    if max_round is not None:
+        recs = [r for r in recs if int(r.get("round") or 0) <= int(max_round)]
     if tier not in rows_by_tier:
-        rows_by_tier[tier] = _game_rows(league, version, tier)
+        rows_by_tier[tier] = [] if tier == "ladder" else _game_rows(league, version, tier)
     fidpart = path.name[len(version) + 2:].rpartition("__")[0]
     cands = [g for g in rows_by_tier[tier] if _fid_key(g.get("fid", "")) == fidpart]
     seed = (header.get("match") or {}).get("seed")
@@ -763,20 +769,27 @@ def scan_game(g: Game) -> list[dict[str, Any]]:
 
 
 # ---- the version ----
-def log_paths(league: Path, version: str, fixture: str | None = None) -> list[Path]:
-    d = league / "logs" / version
-    ps = sorted(p for p in d.glob(f"{version}__*.jsonl*")) if d.is_dir() else []
+def log_paths(league: Path, version: str, fixture: str | None = None, logs_dir: Path | None = None) -> list[Path]:
+    """The decision logs of ``version``: ``<league>/logs/<version>/<version>__*.jsonl*``, or with ``logs_dir`` every
+    ``*.jsonl*`` directly in that folder (a ladder folder ``ladder/<version>/<loadout>/r<K>/``)."""
+    if logs_dir is not None:
+        d = Path(logs_dir)
+        ps = sorted(p for p in d.glob("*.jsonl*") if p.is_file()) if d.is_dir() else []
+    else:
+        d = league / "logs" / version
+        ps = sorted(p for p in d.glob(f"{version}__*.jsonl*")) if d.is_dir() else []
     if fixture:
         ps = [p for p in ps if fixture_of(p, version)[0] == fixture]
     return ps
 
 
 def scan_version(league: Path, version: str, fixture: str | None = None,
-                 only: set[str] | None = None) -> tuple[list[Game], list[dict[str, Any]]]:
+                 only: set[str] | None = None, logs_dir: Path | None = None,
+                 max_round: int | None = None) -> tuple[list[Game], list[dict[str, Any]]]:
     rows_by_tier: dict[str, list[dict[str, Any]]] = {}
     games, hits = [], []
-    for p in log_paths(league, version, fixture):
-        g = load_game(p, version, rows_by_tier, league)
+    for p in log_paths(league, version, fixture, logs_dir):
+        g = load_game(p, version, rows_by_tier, league, max_round)
         if only is not None and g.label not in only:
             continue
         games.append(g)

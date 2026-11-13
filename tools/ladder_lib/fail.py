@@ -46,7 +46,14 @@ def bot_decisions(log: str | Path, lo: int, hi: int) -> list[tuple[int, str]]:
             else:
                 txt = (f"{d.get('kind')} {d.get('id')} ({d.get('how')}) cost {_f(d.get('cost'), 0)} sells "
                        f"{d.get('sells')}")
-            txt += (f"; cash {_f(r.get('cash'), 0)}; P(death) now {_f(by.get('now'))} +1 {_f(by.get('+1'))}")
+            lv = r.get("lives") or [None]
+            txt += (f"; cash {_f(r.get('cash'), 0)}; lives {lv[0]}; hold leak expected {_f(hold.get('e_lives_lost'), 1)}"
+                    f" natural {_f(hold.get('natural_lives_lost'), 1)} (worst horizon {hold.get('worst_horizon')})"
+                    f"; P(death) now {_f(by.get('now'))} +1 {_f(by.get('+1'))}")
+            if d:
+                fl = d.get("flags") or []
+                why = str(d.get("reason") or "").split(";")[0].split(". ")[0][:120]
+                txt += (f"; flags {','.join(str(x) for x in fl) if fl else '-'}; why: {why or '-'}")
             rows = ((r.get("tables") or {}).get("answer") or [])[:3]
             if rows:
                 txt += "; top: " + ", ".join(f"{x.get('key')} pd {_f(x.get('p_death_expected'))} $"
@@ -70,7 +77,10 @@ def fixture_md(game: Mapping[str, Any], ref: Mapping[str, Any] | None, v: Mappin
     k = int(k)
     q = int(game.get("bot_slot"))
     rt = game.get("round_ticks") or {}
+    whole = v.get("whole") or {}
     lo, hi = int(rt.get(str(k), 0) if k > 1 else 0), int(rt.get(str(k + 1), 1 << 30))
+    if whole:  # the whole verdict is read at T(k+2): round k+1's decisions too
+        hi = int(rt.get(str(k + 2), hi))
     decs = bot_decisions(str(game.get("log")), lo, hi)
     acts = [(int(a[0]), f"{a[2]} {a[3]} {a[4]} {a[5]}" + ("" if a[6] is not False else " REFUSED"))
             for a in game.get("bot_actions") or [] if lo <= int(a[0]) < hi]
@@ -89,13 +99,30 @@ def fixture_md(game: Mapping[str, Any], ref: Mapping[str, Any] | None, v: Mappin
                                            f"${_f(s[4], 0)} eco {_f(s[5], 0)}"))
     pro.sort()
     anchor = int(rt.get(str(k), lo))  # the bot run's T(k): the pro's offsets are placed from it
-    lines = [f"# {game.get('fid')}, round {k} ({game.get('map')}): failed {', '.join(v.get('failed') or [])}", "",
+    wf = whole.get("failed") or []
+    lines = [f"# {game.get('fid')}, round {k} ({game.get('map')}): whole verdict "
+             f"{'FAIL ' + ','.join(wf) if wf else ('pass' if whole else 'n/a')}; split tests failed "
+             f"{', '.join(v.get('split_failed', v.get('failed')) or []) or 'none'}", "",
              f"version {game.get('version')}; bot {'+'.join(game.get('bot_towers') or [])} (slot {q}); pro in the "
              f"seat {'+'.join(((ref or {}).get('towers') or {}).get(str(q)) or [])}; opponent (the seat) "
              f"{'+'.join(game.get('opp_towers') or [])}; P from {v.get('p_source')}"
              + (f"; sim_off: {v['sim_off']}" if v.get("sim_off") else "")
              + (f"; no P: {v['no_p']}" if v.get("no_p") else ""), "",
              "## Tests", ""]
+    if whole:
+        B, P, g = whole.get("B") or {}, whole.get("P") or {}, whole.get("gap") or {}
+        lines += [f"- whole verdict at {whole.get('at')} (life price ${_f(whole.get('price'), 0)}): "
+                  f"{'FAIL ' + ','.join(wf) + ' (' + str(whole.get('why')) + ')' if wf else 'pass'}; class "
+                  f"{whole.get('cls')}; lives {B.get('lives')} / {P.get('lives')}; live round {k + 1} lost "
+                  f"{B.get('live_lost')} / {P.get('live_lost')}; FW near {B.get('fw_near')} / {P.get('fw_near')}; W near "
+                  f"{B.get('W_near')} / {P.get('W_near')}, end {B.get('W_end')} / {P.get('W_end')}; break-even "
+                  f"$/life {g.get('breakeven_price')}",
+                  f"- at {whole.get('at')}: bot T {B.get('T')} cash {_f(B.get('cash'), 0)} income {_f(B.get('income'), 0)} "
+                  f"liquid {_f(B.get('liquid'), 0)} (clock {_f(B.get('liquid_clock'), 0)}) farm rate "
+                  f"{_f(B.get('farm_rate'), 0)} towers {' '.join(f'{t[0]}{t[1]}{t[2]}' for t in B.get('towers') or [])}; "
+                  f"P T {P.get('T')} cash {_f(P.get('cash'), 0)} income {_f(P.get('income'), 0)} liquid "
+                  f"{_f(P.get('liquid'), 0)} farm rate {_f(P.get('farm_rate'), 0)} towers "
+                  f"{' '.join(f'{t[0]}{t[1]}{t[2]}' for t in P.get('towers') or [])}"]
     for t in ("H1", "H2", "H3"):
         x = v.get("tests", {}).get(t) or {}
         lines.append(f"- {t}: {'pass' if x.get('pass') else ('n/a' if x.get('pass') is None else 'FAIL')}"
