@@ -152,6 +152,28 @@ def _est_price(gd: Any, s: OpeningStep) -> float:
         return 0.0
 
 
+def _with_placed(state: Any, me: int, gd: Any, act: Any) -> Any | None:
+    """A clone of ``state`` with the placement ``act`` on our board (the engine's action path; the clone's cash
+    raised so the price never refuses it), so that the line's next placement is bound around it (doubt 6 of the B1
+    report: two placements of one line bound on the same root collided in the fork). None: refused."""
+    from bloonsim.fast.rollout import Rollout
+
+    try:
+        r = Rollout(state, gd, require_native=False)
+        ms = r.state
+        before = {int(t) for t in ms.sides[int(me)].towers}
+        ms.players[int(me)].cash = float(ms.players[int(me)].cash) + 1.0e6
+        r.invalidate()
+        r.submit(int(me), act, at_tick=int(r.tick))
+        r.step(2)
+        out = r.state
+        if not any(int(t) not in before for t in out.sides[int(me)].towers):
+            return None
+        return out
+    except Exception:  # noqa: BLE001 - no clone: the root's board (as before)
+        return None
+
+
 def line_policy(c: Candidate, state: Any, me: int, gd: Any, loadout: Sequence[str], rnd: int,
                 bad_spots: Sequence[Any] = (), skip_types: Sequence[str] = ()) -> "OpeningLinePolicy | None":
     """The fork policy of ``c`` on ``state``: its undone steps with their spots (each placement bound on ``state``
@@ -167,11 +189,13 @@ def line_policy(c: Candidate, state: Any, me: int, gd: Any, loadout: Sequence[st
             board.setdefault(str(t.type_name), []).append(
                 [int(tid), int(t.upgrade_seq.count(0)), int(t.upgrade_seq.count(1))])
     steps: list[tuple] = []
+    cur = state  # the board with the line's earlier placements on it (a later one is bound around them)
+    virt = [0, 0]  # placements put on the virtual board / refused there
     for i, s in enumerate(rest):
         xy = None
         price = _est_price(gd, s)
         if s.kind == "place":
-            b = bind_step(s, state, me, gd, loadout, bad_spots)
+            b = bind_step(s, cur, me, gd, loadout, bad_spots)
             if b is None:
                 if i == 0:
                     return None
@@ -179,6 +203,11 @@ def line_policy(c: Candidate, state: Any, me: int, gd: Any, loadout: Sequence[st
             a = b[0]
             xy = (float(a.x), float(a.y))
             price = float(b[1])
+            if any(x.kind == "place" for x in rest[i + 1:]):
+                nxt = _with_placed(cur, me, gd, a)
+                virt[0 if nxt is not None else 1] += 1
+                if nxt is not None:
+                    cur = nxt
         elif i == 0:
             b = bind_step(s, state, me, gd, loadout, bad_spots)
             if b is None:
@@ -186,7 +215,9 @@ def line_policy(c: Candidate, state: Any, me: int, gd: Any, loadout: Sequence[st
             price = float(b[1])
         steps.append((s.kind, s.tower, int(s.nth), int(s.path), int(s.tier), xy, float(price)))
     known = sorted(int(t) for t in sd.towers)
-    return OpeningLinePolicy(steps=steps, board=board, known=known)
+    pol = OpeningLinePolicy(steps=steps, board=board, known=known)
+    pol.virtual = tuple(virt)
+    return pol
 
 
 class OpeningLinePolicy:
@@ -206,6 +237,10 @@ class OpeningLinePolicy:
         self.pending_at = 0
         self.awaiting: str | None = None
         self.issued: list[tuple[int, str]] = []
+        #: (placements bound on the line's virtual board, refused there): line_policy's count, for the row
+        self.virtual: tuple[int, int] = (0, 0)
+        #: the spots the steps were bound to (the row shows them)
+        self.spots = [s[5] for s in self.steps]
 
     # ---- the ReactionPolicy surface run_vuln reads ----
     @property

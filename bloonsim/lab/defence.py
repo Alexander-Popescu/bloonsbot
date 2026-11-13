@@ -826,11 +826,13 @@ class DefenceLab:
             if g is not self._g:
                 return None
         rec = recs[0] if isinstance(recs, (list, tuple)) and recs else recs
-        c, _pol = g.openings[key]
+        c, pol = g.openings[key]
         row: dict[str, Any] = {
             "schema": OPENING_SCHEMA, "key": key, "base_tick": int(g.tick), "kind": "opening",
             "cls": "stop" if c is None else c.cls, "note": "" if c is None else c.note,
             "steps": [] if c is None else [s.label for s in c.steps], "horizon_ticks": int(end) - int(g.tick),
+            "virtual": list(getattr(pol, "virtual", (0, 0))),
+            "spots": [None if p is None else [round(p[0], 1), round(p[1], 1)] for p in getattr(pol, "spots", ())],
             "refused": False, "confidence": {"forks": 1}}
         o = None if rec is None or getattr(rec, "verdict", "") == "error" else getattr(rec, "ours", None)
         if o is None:

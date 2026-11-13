@@ -1659,7 +1659,9 @@ class RuleCoreV2:
                 flags.append(f"r0_open_unbindable:{k}")
                 continue
             step, act, cost = fs
-            info.update(chosen=k, cls=open_[k].cls, value=round(vals[k], 2), step=step.label)
+            info.update(chosen=k, cls=open_[k].cls, value=round(vals[k], 2), step=step.label,
+                        virtual=[int(x) for x in (r.get("virtual") or ())],
+                        spots=[None if p is None else [float(p[0]), float(p[1])] for p in (r.get("spots") or ())])
             flags.append(f"r0_open:{open_[k].cls}")
             kind = "economy" if step.kind == "place" and step.tower in ECO_TOWERS else "answer"
             return act, float(cost), f"open:{step.label}", kind
