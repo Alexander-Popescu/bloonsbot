@@ -629,6 +629,12 @@ class VulnForker(KillFinder):
                     ev.append((t, 100_000 + j, SendBloons(bs), ("eco", j)))
         his_rows = tuple(getattr(self, "_his_stream", ()))
         his_retry = max(1, int(getattr(self, "_his_retry", 1) or 1))
+        pol_stream = getattr(policy, "his_stream", None) if policy is not None else None
+        if pol_stream is not None:
+            # M3 (decision design 2026-11-13 §1.3): a line policy carries its own stream of his (the line forks'
+            # ``line_stream_window_ticks``), in place of the forker's; its price was added to his cash at the clone
+            his_rows = tuple((int(t), str(b)) for t, b in pol_stream)
+            his_retry = max(1, int(getattr(policy, "his_stream_retry", his_retry) or his_retry))
         for j, (t, bs) in enumerate(his_rows):
             # [def-stream] his observed stream (set_his_stream): a wave toward us like an eco wave, to the fork's end
             # (retry 1: an eco wave exactly; retry > 1: kind "his", a full queue retried his_retry ticks later)
@@ -813,8 +819,10 @@ class VulnForker(KillFinder):
                     death = r.tick - 1
                     verdict = "dead"
                     break
-                if plan is not None and sends_in() and gone() and not (his_rows and ei < len(ev)):
-                    # [def-stream] a fork that replays his stream runs on while a stream send is still to come
+                if (plan is not None and sends_in() and gone() and not (his_rows and ei < len(ev))
+                        and not getattr(policy, "plan_free", False)):
+                    # [def-stream] a fork that replays his stream runs on while a stream send is still to come;
+                    # M3: a line fork (a ``plan_free`` policy) runs on to its horizon round, its policy deciding
                     verdict = HELD
                     break
             if verdict == "unresolved" and (plan is None or (sends_in() and gone())):
@@ -1132,6 +1140,11 @@ class VulnForker(KillFinder):
                 start_box[0] = int(r.tick)
                 self._restore_lives(r, OFF)
                 lives_box[0] = int(r.lives(d)) - OFF
+                bonus = float(getattr(policy, "his_stream_cash", 0.0) or 0.0)
+                if bonus > 0.0:  # M3: a line policy's stream of his is paid as set_his_stream pays it (his plain price)
+                    pl = r.state.players[int(self.attacker)]
+                    pl.cash = float(pl.cash) + bonus
+                    r.invalidate()
                 for t, a in self._plan_ours(ours, me, int(r.tick)):
                     r.submit(me, a, at_tick=int(t))
 

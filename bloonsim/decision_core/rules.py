@@ -757,6 +757,23 @@ class RuleCoreV2:
     #: coordinator (2), until M4: R2 may not spend the cash the chosen save line holds unless a rush of his is on
     #: our field, queued or in flight (``his_sends``, ``emergency_sale_rush_rbe``). False: R2 spends it (M1)
     r2_keeps_saved_cash: bool = True
+    #: M3 (design §1.3, §1.4, §3.3): the line forks play scenarios: the natural rounds with his stream going on, and
+    #: his rushes of the THREAT rows weighted by the send model; our reaction (the self policy) answers inside every
+    #: fork; staged (wait on every scenario; an option on the natural rounds and wait's worst scenario, the best three
+    #: on the rest; an unread scenario at wait's row plus the option's dFW). Needs ``lines_bound_order``. False: M2
+    lines_scenarios: bool = True
+    #: M3: a rush family's mass over the horizons now / +1 / +2 payouts of his: "equal" (thirds, the design's start)
+    #: or "worst" (today's P1 reading: the worst horizon takes it all)
+    threat_timing: str = "equal"
+    #: M3: his sends seen on our track in the last this many ticks replayed in every line fork (``def-stream``'s
+    #: replay, ``lab.defence.his_stream_rows``); 0 = no stream in the line forks
+    stream_window_ticks: int = 600
+    #: M3: the RBE of his sends started on our field that triggers our reaction in a line fork (the self policy's
+    #: gate; ``emergency_sale_rush_rbe`` today, 60); None = the self policy's own arming
+    pi_react_rbe: float | None = 60.0
+    #: M3: the fixed template rushes (``opponent.sends.PRO_RUSH_ROUNDS``) as scenarios of their own in the line forks;
+    #: False (the design): their mass goes with the rows left out at their horizon (R2's THREAT rows keep them)
+    line_pro_templates: bool = False
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -818,10 +835,19 @@ class RuleCoreV2:
 
         scored = []
         for r in rows:
-            rv = VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks"))
+            if r.get("scen_def"):
+                # M3: the weighted mean over the scenarios; one not forked for this option at wait's row plus the
+                # option's closed-form dFW (staging, design §3.3)
+                rv = VAL.line_scen_value(r, gd, rnd, vp, wait=None if r is wait else wait,
+                                         dfw=float(r.get("dfw") or 0.0), timing=str(self.threat_timing),
+                                         wait_round_ticks=wait.get("round_ticks"))
+                ws = [] if rv is None else [(float(v["w"]), v) for v in rv["per"].values()]
+            else:
+                rv = VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks"))
+                ws = [(1.0, rv)]
             if rv is None:
                 continue
-            ok = VAL.line_allowed([(1.0, rv)], vp)
+            ok = VAL.line_allowed(ws, vp)
             if pregame_block and r.get("option") == "power":
                 ok = False
             scored.append((float(rv["V"]), float(rv["D"]), r, rv, ok))
@@ -834,15 +860,18 @@ class RuleCoreV2:
         unread = None if n_opt is None else max(0, int(n_opt) + 1 - len(rows))
         if meta:
             info["search"] = meta
+            if meta.get("unread") is not None:
+                unread = int(meta["unread"])  # M3: pruned options are not unread (the lab's count)
         # M2: the log carries every line row of a root once (both sides' end states, scenario, weight, stage, UB), at
         # the first decision that reads it
         lg = self.mem.lines_logged_root
         if not lg or lg[0] != info["root"]:
             lg = (info["root"], set())
-        new = [r for r in rows if r["key"] not in lg[1]]
+        # M3: a row merged with its stage-2 scenarios is logged again
+        new = [r for r in rows if (r["key"], int(r.get("stage") or 1)) not in lg[1]]
         if new:
             info["rows_full"] = [dict(r) for r in new]
-            lg[1].update(r["key"] for r in new)
+            lg[1].update((r["key"], int(r.get("stage") or 1)) for r in new)
         self.mem.lines_logged_root = lg
         scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1, str(x[2]["key"])))
         vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
@@ -850,7 +879,11 @@ class RuleCoreV2:
                     values=[{"key": x[2]["key"], "label": x[2].get("label"), "funding": x[2].get("funding"),
                              "cost": x[2].get("cost"), "V": round(x[0], 2), "D": round(x[1], 2),
                              "lives_lost": x[2].get("lives_lost"), "dead": bool(x[3]["dead"]),
-                             "end_round": x[2].get("end_round"), "allowed": bool(x[4])} for x in scored])
+                             "end_round": x[2].get("end_round"), "allowed": bool(x[4]),
+                             **({"scen_read": x[3]["read"], "scen_est": x[3]["est"],
+                                 "e_lives_lost": round(float(x[3]["e_lives_lost"]), 2),
+                                 "dead_w": round(float(x[3]["dead_w"]), 4)} if "per" in x[3] else {})}
+                            for x in scored])
         if unread:
             flags.append(f"lines_unread:{unread}")
 

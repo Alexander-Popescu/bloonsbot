@@ -117,6 +117,14 @@ the self policy is armed on the root board, so in an answer's fork it may spend 
 LINE rows (``kind`` "line", M1 of the decision design, :meth:`DefenceLab._submit_lines`): on every root one fork per
 option of ``decision_core.options.generate`` plus the wait line, the natural rounds to the start of round ``rnd +
 line_horizon_rounds``, both sides' end states kept; read by ``RuleCoreV2``'s line block, never by :func:`rows_for_core`.
+M2: the wait line first, then the options by the evaluation's bound, pruned below the best value read. M3
+(``line_scenarios``): the scenarios of the design's §1.3 (:meth:`DefenceLab._line_scenarios`): the natural rounds with
+his stream (``line_stream_window_ticks`` of his sends seen on our track, replayed by the line policy, whatever the
+root forker's ``his_stream_window_ticks``) and his rushes of the THREAT rows (mass above 0, template rushes left out
+unless ``line_pro_templates``), each line fork running our reaction (the self policy, trigger ``pi_react_rbe``)
+before the line's own steps; staged by §3.3: the wait line on every scenario, an option on the natural rounds and
+wait's worst scenario, the best three on the rest (``_line_stage2``); one row per option, the rush scenarios in
+``row["scen"]``, valued by ``value.line_scen_value``.
 
 The labs must be refreshed at least every ``max_age_ticks`` of the scheduler (600): its overdue re-queue re-runs a
 row's last job, which forks the root that job was built on.
@@ -549,6 +557,18 @@ class _Gen:
     line_pruned: set = field(default_factory=set)
     line_carried: int = 0
     line_end: int = 0
+    #: M3: the root's scenarios (``value.scenario_weights``' ``scen``), every scenario name (``"nat"`` first), the
+    #: rush plans by key, the line rows as merged over the stages, the options' closed-form dFW, wait's worst
+    #: scenario (stage 1), the options given their stage 2, the carried options (queued behind wait), his stream info
+    line_scen: dict = field(default_factory=dict)
+    line_scen_all: tuple = ("nat",)
+    line_threats: dict = field(default_factory=dict)
+    line_rows: dict = field(default_factory=dict)
+    line_dfw: dict = field(default_factory=dict)
+    line_sstar: str | None = None
+    line_stage2: set = field(default_factory=set)
+    line_carry: list = field(default_factory=list)
+    line_stream_info: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -800,6 +820,7 @@ class DefenceLab:
             self.store.publish(mut, tick=tick)
             g.pending = {"hold"}
             self.scheduler.submit(self._job(g, "hold", PRIO_HOLD))
+            self._his_sends_root = tuple(his_sends or ())  # M3: the line forks' own stream of his
             self._submit_openings(g, state, me, loadout, bad_spots, rnd)
         out = {"gen": g.gen, "tick": tick, "round": rnd, "threats": len(threats), "answers": len(specs),
                "H": H, "nat_end": nat_end, "policy": pnote, "his_stream": dict(sinfo), "notes": list(notes),
@@ -953,11 +974,22 @@ class DefenceLab:
             g.notes.append(f"line options: {type(e).__name__}: {e}")
             return
         sm = _sell_mod(gd)
+        scen_on = bool(getattr(self, "line_scenarios", False))
+        react = stream = None
+        scash = 0.0
+        if scen_on:
+            react, stream, scash = self._line_scenarios(g, state, me)
         for o in [None] + list(opts):
             k = O.WAIT_KEY if o is None else o.key
             try:
-                g.openings[k] = (o, O.make_line_policy(o, state, me, gd, tuple(loadout), value_rounds=vr, sell_mod=sm,
-                                                       farm_spots=spots, stop_round=stop_round))
+                pol = O.make_line_policy(o, state, me, gd, tuple(loadout), value_rounds=vr, sell_mod=sm,
+                                         farm_spots=spots, stop_round=stop_round)
+                if scen_on:  # M3: the reaction and his stream inside every fork of the line
+                    pol.react = react
+                    pol.his_stream = stream
+                    pol.his_stream_retry = int(self.his_stream_retry_ticks)
+                    pol.his_stream_cash = float(scash)
+                g.openings[k] = (o, pol)
             except Exception as e:  # noqa: BLE001 - this option has no row this root (noted)
                 g.notes.append(f"line {k}: {type(e).__name__}: {e}")
         end = int(g.tick) + cap
@@ -975,11 +1007,19 @@ class DefenceLab:
             carry = [k for k, _v in best] + [k for k in prev.openings if k not in prev.line_v
                                              and k not in prev.line_pruned]
         self._line_prev = g
-        first = [O.WAIT_KEY] + [k for k in dict.fromkeys(carry) if k in g.openings and k != O.WAIT_KEY]
+        carried = [k for k in dict.fromkeys(carry) if k in g.openings and k != O.WAIT_KEY]
+        if scen_on:
+            # M3: an option's first stage needs wait's rows (its worst scenario): wait (every scenario) alone first,
+            # the carried options at the head of the bound's queue (``_line_bound``)
+            g.line_carry = carried
+            first = [O.WAIT_KEY]
+        else:
+            first = [O.WAIT_KEY] + carried
         for i, k in enumerate(first):
             g.line_submitted.add(k)
-            self.scheduler.submit(self._line_job(g, k, end, PRIO_OPENING - 0.0001 * i))
-        g.line_carried = len(first) - 1
+            sc = g.line_scen_all if (scen_on and k == O.WAIT_KEY) else None
+            self.scheduler.submit(self._line_job(g, k, end, PRIO_OPENING - 0.0001 * i, sc))
+        g.line_carried = len(carried)
 
     def _line_round_clock(self, rnd: int) -> float | None:
         """The round length the line forks measured last (ticks), None before any did."""
@@ -1009,19 +1049,51 @@ class DefenceLab:
         rounds_left = span / rt if rt else 0.0
         root_lives = int(g.lives0)
         wl = int(wait.get("lives") or root_lives)
+        scen = g.line_scen if bool(getattr(self, "line_scenarios", False)) else {}
+        per = wait_v.get("per") or {}
+        timing = str(getattr(self, "threat_timing", "equal"))
         for k, (o, _pol) in g.openings.items():
             if o is None:
                 continue
             dfw = VAL.dfw_max(eco=bool(o.eco), cost=float(o.cost), rate_added=float(o.rate_added),
                               power=o.kind == "power", rounds_left=rounds_left, rnd=int(g.rnd), gd=self.gd, p=vp)
-            g.line_ub[k] = float(VAL.upper_bound(wait_d=float(wait_v["V"]), wait_lives=wl, root_lives=root_lives,
-                                                 adds_defence=not o.eco, dfw=dfw, rnd=int(g.rnd), p=vp))
-        rest = sorted((k for k in g.openings if k not in g.line_submitted),
-                      key=lambda k: (-g.line_ub.get(k, -math.inf), k))
+            g.line_dfw[k] = float(dfw)
+            ub_nat = float(VAL.upper_bound(wait_d=float(wait_v["D"]), wait_lives=wl, root_lives=root_lives,
+                                           adds_defence=not o.eco, dfw=dfw, rnd=int(g.rnd), p=vp))
+            if not scen.get("keys"):
+                g.line_ub[k] = ub_nat
+                continue
+            # M3: the bound per scenario on wait's row of it, mixed by the scenario weights; where wait dies the
+            # bound is the natural one plus his price of the rush (his cash gone into it: an upper end, not a read)
+            ubs = {VAL.NAT: ub_nat}
+            for s in scen["keys"]:
+                ws = (wait.get("scen") or {}).get(s) or {}
+                ps = per.get(s) or {}
+                if ps.get("dead") or not ws:
+                    ubs[s] = ub_nat + float(getattr(g.line_threats[s].plan, "cost", 0.0) or 0.0)
+                    continue
+                ubs[s] = float(VAL.upper_bound(wait_d=float(ps.get("D", wait_v["D"])),
+                                               wait_lives=int(ws.get("lives") or root_lives), root_lives=root_lives,
+                                               adds_defence=not o.eco, dfw=dfw, rnd=int(g.rnd), p=vp))
+            w = VAL.scenario_weights(ubs, scen, timing)
+            g.line_ub[k] = float(sum(float(w.get(s, 0.0)) * v for s, v in ubs.items()))
+        head = [k for k in g.line_carry if k in g.openings and k not in g.line_submitted]
+        rest = head + sorted((k for k in g.openings if k not in g.line_submitted and k not in head),
+                             key=lambda k: (-g.line_ub.get(k, -math.inf), k))
+        if scen.get("keys") and per:
+            # M3 stage 1 (design §3.3): the natural rounds and the scenario where wait loses most (w_s x (V of
+            # wait's natural row - V of wait's row s)); none when wait loses nothing in any rush
+            wn = float((per.get(VAL.NAT) or {}).get("V", wait_v["V"]))
+            loss = {s: float((per.get(s) or {}).get("w", 0.0)) * (wn - float((per.get(s) or {}).get("V", wn)))
+                    for s in scen["keys"]}
+            best = max(loss.items(), key=lambda kv: (kv[1], kv[0]), default=(None, 0.0))
+            g.line_sstar = best[0] if best[1] > 1e-9 else None
+        st1 = (VAL.NAT,) if g.line_sstar is None else (VAL.NAT, g.line_sstar)
         base = PRIO_OPENING - 0.0001 * (len(g.line_submitted) + 1)
         for i, k in enumerate(rest):
             g.line_submitted.add(k)
-            self.scheduler.submit(self._line_job(g, k, int(g.line_end), base - 0.00001 * i))
+            self.scheduler.submit(self._line_job(g, k, int(g.line_end), base - 0.00001 * i,
+                                                 st1 if scen.get("keys") else None))
 
     def _line_prune(self, g: _Gen) -> None:
         """M2 (design §1.2 item 4): an option still queued whose bound is below the best value read on this root is
@@ -1039,15 +1111,53 @@ class DefenceLab:
                 except Exception:  # noqa: BLE001 - a scheduler without forget: it is forked anyway
                     pass
 
+    def _line_stage2(self, g: _Gen) -> None:
+        """M3 stage 2 (design §3.3): the best three options read on this root (by their value with the unread
+        scenarios at wait's row plus their dFW) get their remaining scenarios, wait's largest weight x loss first, at
+        a priority below every stage-1 row; each option once a root."""
+        from bloonsim.decision_core.options import WAIT_KEY
+        from bloonsim.decision_core.value import NAT
+
+        wait = g.line_rows.get(WAIT_KEY) or {}
+        top = sorted((k for k in g.line_v if k != WAIT_KEY), key=lambda k: (-g.line_v[k], k))[:3]
+        wper = {}
+        try:
+            from bloonsim.decision_core import value as VAL
+
+            vp = getattr(self, "line_value_params", None) or VAL.ValueParams()
+            wv = VAL.line_scen_value(wait, self.gd, int(g.rnd), vp,
+                                     timing=str(getattr(self, "threat_timing", "equal"))) if wait else None
+            wper = (wv or {}).get("per") or {}
+        except Exception:  # noqa: BLE001 - the order falls back to the scenario list's
+            wper = {}
+        wn = float((wper.get(NAT) or {}).get("V", 0.0))
+        for j, k in enumerate(k for k in top if k not in g.line_stage2):
+            row = g.line_rows.get(k) or {}
+            have = set((row.get("scen") or {}).keys())
+            rest = [s for s in g.line_scen.get("keys") or () if s not in have]
+            g.line_stage2.add(k)
+            if not rest:
+                continue
+            rest.sort(key=lambda s: (-float((wper.get(s) or {}).get("w", 0.0))
+                                     * (wn - float((wper.get(s) or {}).get("V", wn))), s))
+            self.scheduler.submit(self._line_job(g, k, int(g.line_end), PRIO_OPENING - 0.0035 - 0.00001 * j, rest))
+
     def _line_meta(self, g: _Gen) -> dict[str, Any]:
         """The root's search control for the log and the core: options, submitted, read, pruned, carried, the best
-        value read and the best bound unread."""
-        unread = [k for k in g.openings if k not in g.line_v]
+        value read and the best bound unread (pruned options are not unread); M3: the scenarios, the stage-1 rush
+        scenario, the options given their stage 2, his stream."""
+        unread = [k for k in g.openings if k not in g.line_v and k not in g.line_pruned]
         bu = max((g.line_ub[k] for k in unread if k in g.line_ub), default=None)
-        return {"gen": g.gen, "base_tick": int(g.tick), "options": len(g.openings) - 1, "read": len(g.line_v),
-                "submitted": len(g.line_submitted), "pruned": len(g.line_pruned), "carried": int(g.line_carried),
-                "unread": len(unread), "best_unread_ub": None if bu is None else round(bu, 2),
-                "best_v": None if not g.line_v else round(max(g.line_v.values()), 2)}
+        out = {"gen": g.gen, "base_tick": int(g.tick), "options": len(g.openings) - 1, "read": len(g.line_v),
+               "submitted": len(g.line_submitted), "pruned": len(g.line_pruned), "carried": int(g.line_carried),
+               "unread": len(unread), "best_unread_ub": None if bu is None else round(bu, 2),
+               "best_v": None if not g.line_v else round(max(g.line_v.values()), 2)}
+        if g.line_scen.get("keys"):
+            out.update(scenarios=len(g.line_scen["keys"]), stage1=g.line_sstar, stage2=sorted(g.line_stage2),
+                       timing=g.line_scen.get("timing"))
+        if g.line_stream_info:
+            out["his_stream"] = {k: g.line_stream_info.get(k) for k in ("sends", "cost")}
+        return out
 
     @staticmethod
     def _round_start_tick(state: Any) -> int | None:
@@ -1079,32 +1189,139 @@ class DefenceLab:
                 return int(cap)
         return int(max(0, min(int(cap), int(start) + total - int(state.tick))))
 
-    def _line_job(self, g: _Gen, key: str, end: int, prio: float) -> LabJob:
+    def _line_scenarios(self, g: _Gen, state: Any, me: int) -> tuple[Any, Any, float]:
+        """M3 (design §1.3, §1.4; ``RuleCoreV2.lines_scenarios``, set on the lab by the player:
+        ``line_scenarios``, ``threat_timing``, ``line_stream_window_ticks``, ``pi_react_rbe``,
+        ``line_pro_templates``): the root's scenarios for the line forks (``g.line_scen``): the natural rounds with
+        his stream going on (``"nat"``) and his rushes of this root's THREAT rows (``threat_candidates``, the send
+        model's masses per horizon) with a mass above 0; the fixed template rushes (``PRO_RUSH_ROUNDS``) are not a
+        scenario of their own unless ``line_pro_templates`` (their mass joins the rows left out at their horizon,
+        given to the worst kept row there). Returns (the reaction every line fork runs: a fork copy of the lab's
+        self policy armed at the root with the trigger ``pi_react_rbe``, or None; his stream for the line forks or
+        None; his price of it)."""
+        from bloonsim.decision_core.value import NAT
+
+        templates = bool(getattr(self, "line_pro_templates", False))
+        keys: list[str] = []
+        p: dict[str, float] = {}
+        h: dict[str, str] = {}
+        drop = {hz: float((g.hinfo.get(hz) or {}).get("p_drop", 0.0)) for hz in self.horizons}
+        for t in g.threats:
+            c = t.cand
+            if str(c.source) == "template" and not templates:
+                drop[str(c.horizon)] = drop.get(str(c.horizon), 0.0) + float(c.p)
+                continue
+            if float(c.p) <= 0.0:
+                continue
+            keys.append(t.key)
+            p[t.key] = float(c.p)
+            h[t.key] = str(c.horizon)
+            g.line_threats[t.key] = t
+        g.line_scen = {"keys": keys, "p": p, "h": h, "p_drop": {k: round(v, 6) for k, v in drop.items()},
+                       "horizons": list(self.horizons), "timing": str(getattr(self, "threat_timing", "equal"))}
+        g.line_scen_all = (NAT,) + tuple(keys)
+        react = None
+        if g.policy is not None:
+            pi = getattr(self, "pi_react_rbe", None)
+            try:
+                react = (g.policy.fork_copy() if pi is None else
+                         g.policy.fork_copy(reactions=tuple(g.policy.armed), from_tick=int(g.tick), gate_rbe=float(pi)))
+            except Exception as e:  # noqa: BLE001 - no reaction in the line forks this root (noted)
+                g.notes.append(f"line reaction: {type(e).__name__}: {e}")
+        stream, scash = None, 0.0
+        win = int(getattr(self, "line_stream_window_ticks", 0) or 0)
+        if win > 0:
+            try:
+                rows, info = his_stream_rows(state, me, self.gd, getattr(self, "_his_sends_root", ()), tick=int(g.tick),
+                                             window_ticks=win)
+                stream, scash = tuple(rows), float(info.get("cost") or 0.0)
+                g.line_stream_info = dict(info)
+            except Exception as e:  # noqa: BLE001 - no stream in the line forks this root (noted)
+                g.notes.append(f"line stream: {type(e).__name__}: {e}")
+                stream = ()
+        return react, stream, scash
+
+    def _line_job(self, g: _Gen, key: str, end: int, prio: float, scen: Sequence[str] | None = None) -> LabJob:
+        """One job of a line row: one fork per scenario of ``scen`` (default the natural rounds alone), each the
+        line's policy to its horizon; the scenario's rush (his THREAT plan) played on our field."""
+        from bloonsim.decision_core.value import NAT
+
         _o, pol = g.openings[key]
+        sc = tuple(scen) if scen else (NAT,)
 
         def build() -> Any:
             fk = g.forker
-            return (fk, [fk.plan_job((), None, (), int(end), f"line|g{g.gen}|{key}", 0, me=g.me, policy=pol)])
+            jobs = []
+            for s in sc:
+                plan = None if s == NAT else g.line_threats[s].plan
+                lab = f"line|g{g.gen}|{key}" if s == NAT else f"line|g{g.gen}|{key}|{s}"
+                jobs.append(fk.plan_job((), plan, (), int(end), lab, 0, me=g.me, policy=pol))
+            return (fk, jobs)
 
         return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio), build=build,
-                      on_result=lambda recs: self._line_row(g, key, end, recs), base_tick=int(g.tick),
+                      on_result=lambda recs: self._line_row(g, key, end, recs, sc), base_tick=int(g.tick),
                       kind="line")
 
-    def _line_row(self, g: _Gen, key: str, end: int, recs: Any) -> dict[str, Any] | None:
+    def _line_read(self, g: _Gen, pol: Any, rec: Any, end: int) -> dict[str, Any]:
+        """The fork fields of one line fork's record (``_line_row``); ``{"refused": True, "error"}`` for a fork with
+        no read."""
+        from dataclasses import asdict
+
+        root = getattr(g, "line_root", None) or {}
+        ours = None if rec is None or getattr(rec, "verdict", "") == "error" else getattr(rec, "ours", None)
+        his = None if ours is None else getattr(rec, "his", None)
+        if ours is None or his is None:
+            return {"refused": True,
+                    "error": str(getattr(rec, "error", "") or getattr(rec, "note", "") or "no read")[:200]}
+        et = int(getattr(rec, "end_tick", end))
+        er = int(getattr(rec, "round", g.rnd) or g.rnd)
+        start = root.get("round_start")
+        played = max(1, er - int(g.rnd))
+        rt = None if start is None or et <= int(start) else (et - int(start)) / float(played)
+        reached = pol is not None and getattr(pol, "stop_round", None) is not None and er >= int(pol.stop_round)
+        return {"refused": False, "ours": asdict(ours), "his": asdict(his), "end_tick": et, "end_round": er,
+                "reached": bool(reached), "round_ticks": rt, "lives": int(ours.lives),
+                "lives_lost": max(0, int(g.lives0) - int(ours.lives)), "dead": bool(ours.dead),
+                "his_dead": bool(his.dead), "death_tick": ours.death_tick,
+                "leak_tick": getattr(rec, "leak_tick", None),
+                "bought": [str(x) for x in list(getattr(rec, "choices", ()) or ())[:8]]}
+
+    def _line_row(self, g: _Gen, key: str, end: int, recs: Any,
+                  scen: Sequence[str] = ("nat",)) -> dict[str, Any] | None:
         """The line row of ``key`` (kind "line", :data:`LINE_SCHEMA`): the option (kind, funding, label, cost, its
         first action), the fork's end (tick, round, whether it reached the horizon round), the round clock it measured
         (``round_ticks``: ticks from the root round's start to its end / rounds played), both sides' end states
         (``ours`` / ``his``, ``search.value.SideRead`` fields), both at the root (``root_ours`` / ``root_his``), the
-        lives the fork lost and its purchases. None when a newer root is in."""
+        lives the fork lost and its purchases: of the natural rounds. M3: ``scen`` = the scenario of each record
+        (``"nat"`` or a THREAT key); the rush scenarios' fork fields go to ``row["scen"][key]``, merged into the row
+        of an earlier stage of the same root (``stage`` 2), with the root's scenarios (``scen_def``) and his stream
+        (``his_stream``). None when a newer root is in."""
         from dataclasses import asdict
 
+        from bloonsim.decision_core.value import NAT
         from bloonsim.lab.answers import action_to_dict
 
         with self._lock:
             if g is not self._g:
                 return None
-        rec = recs[0] if isinstance(recs, (list, tuple)) and recs else recs
+        recs = list(recs) if isinstance(recs, (list, tuple)) else [recs]
+        sc = list(scen) or [NAT]
         o, pol = g.openings[key]
+        prev = g.line_rows.get(key)
+        if prev is not None and NAT not in sc:
+            # a later stage of this root: its scenarios join the row
+            row = dict(prev)
+            subs = dict(row.get("scen") or {})
+            for s, rec in zip(sc, recs):
+                subs[s] = self._line_read(g, pol, rec, end)
+            row.update(scen=subs, stage=2,
+                       confidence={"forks": int((prev.get("confidence") or {}).get("forks", 0) or 0)
+                                   + sum(1 for s in sc if not subs[s].get("refused"))})
+            g.line_rows[key] = row
+            if bool(getattr(self, "lines_bound_order", False)):
+                self._line_landed(g, key, row)
+            return row
+        rec = recs[sc.index(NAT)] if NAT in sc and len(recs) > sc.index(NAT) else (recs[0] if recs else None)
         root = getattr(g, "line_root", None) or {}
         row: dict[str, Any] = {
             "schema": LINE_SCHEMA, "key": key, "base_tick": int(g.tick), "kind": "line", "round": int(g.rnd),
@@ -1119,26 +1336,33 @@ class DefenceLab:
             "save_limit": root.get("limit"), "cash_root": root.get("cash"), "options": root.get("options"),
             "eco": False if o is None else bool(o.eco), "rate_added": 0.0 if o is None else float(o.rate_added),
             "lives_root": int(g.lives0)}
-        ours = None if rec is None or getattr(rec, "verdict", "") == "error" else getattr(rec, "ours", None)
-        his = None if ours is None else getattr(rec, "his", None)
-        if ours is None or his is None:
-            row.update(refused=True, error=str(getattr(rec, "error", "") or getattr(rec, "note", "") or "no read")[:200],
-                       confidence={"forks": 0})
+        fx = self._line_read(g, pol, rec, end)
+        if fx.get("refused"):
+            row.update(refused=True, error=fx.get("error"), confidence={"forks": 0})
+            if o is None and bool(getattr(self, "lines_bound_order", False)):
+                # no wait row on this root: no bound either; the options go in their generated order, natural
+                # rounds only (the M1 order), so the root still gets rows
+                with self._lock:
+                    if g is self._g:
+                        rest = [k for k in g.openings if k not in g.line_submitted]
+                        base = PRIO_OPENING - 0.0001 * (len(g.line_submitted) + 1)
+                        for i, k in enumerate(rest):
+                            g.line_submitted.add(k)
+                            self.scheduler.submit(self._line_job(g, k, int(g.line_end), base - 0.00001 * i))
+                g.notes.append(f"line wait refused: {str(fx.get('error'))[:80]}")
             return row
-        et = int(getattr(rec, "end_tick", end))
-        er = int(getattr(rec, "round", g.rnd) or g.rnd)
-        start = root.get("round_start")
-        played = max(1, er - int(g.rnd))
-        rt = None if start is None or et <= int(start) else (et - int(start)) / float(played)
-        reached = pol is not None and getattr(pol, "stop_round", None) is not None and er >= int(pol.stop_round)
-        if rt is not None and reached:
-            self._line_round_ticks = float(rt)  # the next roots' save limit reads the measured round clock
-        row.update(ours=asdict(ours), his=asdict(his), end_tick=et, end_round=er, reached=bool(reached),
-                   round_ticks=rt, lives=int(ours.lives), lives_lost=max(0, int(g.lives0) - int(ours.lives)),
-                   dead=bool(ours.dead), his_dead=bool(his.dead), death_tick=ours.death_tick,
-                   leak_tick=getattr(rec, "leak_tick", None), first_payout_tick=root.get("first_payout_tick"),
-                   bought=[str(x) for x in list(getattr(rec, "choices", ()) or ())[:8]],
-                   scenario="nat", weight=1.0, stage=1, source="generated" if o is None else o.source)
+        if fx["round_ticks"] is not None and fx["reached"]:
+            self._line_round_ticks = float(fx["round_ticks"])  # the next roots' save limit reads the measured clock
+        row.update(fx)
+        row.update(first_payout_tick=root.get("first_payout_tick"), scenario="nat", weight=1.0, stage=1,
+                   source="generated" if o is None else o.source)
+        if g.line_scen.get("keys"):
+            subs = {s: self._line_read(g, pol, r, end) for s, r in zip(sc, recs) if s != NAT}
+            row.update(scen=subs, scen_def=dict(g.line_scen),
+                       confidence={"forks": 1 + sum(1 for v in subs.values() if not v.get("refused"))})
+        if g.line_stream_info:
+            row["his_stream"] = {k: g.line_stream_info.get(k) for k in ("sends", "cost", "span_ticks")}
+        g.line_rows[key] = row
         if bool(getattr(self, "lines_bound_order", False)):
             self._line_landed(g, key, row)
         return row
@@ -1150,16 +1374,27 @@ class DefenceLab:
         from bloonsim.decision_core.options import WAIT_KEY
 
         vp = getattr(self, "line_value_params", None) or VAL.ValueParams()
-        rv = VAL.line_row_value(row, self.gd, int(g.rnd), vp)
+        scen = bool(g.line_scen.get("keys"))
+        if scen:
+            wait = None if key == WAIT_KEY else g.line_rows.get(WAIT_KEY)
+            rv = VAL.line_scen_value(row, self.gd, int(g.rnd), vp, wait=wait, dfw=g.line_dfw.get(key, 0.0),
+                                     timing=str(getattr(self, "threat_timing", "equal")))
+        else:
+            rv = VAL.line_row_value(row, self.gd, int(g.rnd), vp)
         if rv is None:
             return
         row.update(V=round(float(rv["V"]), 4), D=round(float(rv["D"]), 4))
+        if scen:
+            row.update(dfw=round(float(g.line_dfw.get(key, 0.0)), 4), scen_read=int(rv["read"]), scen_est=int(rv["est"]),
+                       e_lives_lost=round(float(rv["e_lives_lost"]), 3), dead_w=round(float(rv["dead_w"]), 6))
         with self._lock:
             if g is not self._g:
                 return
             g.line_v[key] = float(rv["V"])
             if key == WAIT_KEY:
                 self._line_bound(g, row, rv)
+            elif scen:
+                self._line_stage2(g)
             if key in g.line_ub:
                 row["UB"] = round(g.line_ub[key], 4)
             self._line_prune(g)

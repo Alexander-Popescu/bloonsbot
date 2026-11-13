@@ -255,6 +255,13 @@ class TablesPlayer(RootPlayer):
             # the value the lab reads (its bound, pruning, the continuation's income tail) is the core's
             dl.line_value_params = self.core.value_params(self.gd, tuple(self.cfg.towers))
             dl.lines_bound_order = bool(getattr(self.core, "lines_bound_order", False))
+            # M3: scenarios in the line forks (his rushes by the send model, his stream, our reaction inside)
+            dl.line_scenarios = bool(getattr(self.core, "lines_scenarios", False)) and dl.lines_bound_order
+            dl.threat_timing = str(getattr(self.core, "threat_timing", "equal"))
+            dl.line_stream_window_ticks = int(getattr(self.core, "stream_window_ticks", 0))
+            pi = getattr(self.core, "pi_react_rbe", None)
+            dl.pi_react_rbe = None if pi is None else float(pi)
+            dl.line_pro_templates = bool(getattr(self.core, "line_pro_templates", False))
         elif getattr(self.core, "opening_by_fork", False) and int(getattr(self.core, "opening_candidates_max", 0)) > 0:
             # B1 (pre-M1): the DefenceLab forks the opening's candidate lines on every root while R0's opening is on
             dl.opening_rows_max = int(self.core.opening_candidates_max)

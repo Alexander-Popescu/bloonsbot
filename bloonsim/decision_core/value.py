@@ -19,6 +19,10 @@ For an end state ``x`` (both sides read at the horizon tick)::
 is that same fraction of our ``W`` at the root (``death_as_dollars``), so a dead row is below every live one. A row in
 which he dies and we do not: ``P = 1``; in the dollar form his ``W`` is 0.
 
+M3: a line's value over its scenarios (:func:`line_scen_value`): ``V(o) = sum_s w_s x V(row s)``, the weights from the
+send model's masses per horizon (:func:`scenario_weights`, ``threat_timing``), a scenario not forked for the option
+at wait's row of it plus the option's closed-form ``dFW`` (design §3.3 [A-STAGE]).
+
 Parameters (:class:`ValueParams`, each a ``RuleCoreV2`` field so the version's params file reaches it): the life price,
 the income tail, the win scale, a power use's worth, by round (``(round, value)`` pairs, the last entry whose round <=
 the round applies); ``death_delay_eps``; ``death_floor`` (the hard floor kept as a named switch: None = off; a number
@@ -246,6 +250,106 @@ def upper_bound(*, wait_d: float, wait_lives: float, root_lives: float, adds_def
     return d if pr is None else pr
 
 
+#: M3: the scenario name of the natural rounds (his stream going on)
+NAT = "nat"
+
+
+def scenario_weights(values: Mapping[str, float], scen: Mapping[str, Any] | None,
+                     timing: str = "equal") -> dict[str, float]:
+    """M3 (design §1.3): the weight of each scenario of a line given its values (``values``: name -> V, ``"nat"`` and
+    every key of ``scen["keys"]``). ``scen``: the root's scenarios, ``{"keys": [...], "p": {key: send-model mass},
+    "h": {key: horizon}, "p_drop": {horizon: mass of the rows left out}, "horizons": [...]}``. ``timing`` (the
+    design's ``threat_timing``): ``"equal"`` = a family's mass split over the horizons in equal parts (``w_s =
+    p_s / len(horizons)``); the mass left out at a horizon goes to the worst-valued scenario of that horizon (none
+    there: the worst of all); ``w_nat = 1 - the rest``. ``"worst"`` = today's reading: the horizon whose mixture is
+    lowest takes all the weight (``p_none_h`` to nat, ``p_s`` to its rows, its drop to its worst row). The weights sum
+    to 1."""
+    w: dict[str, float] = {NAT: 1.0}
+    if not scen or not scen.get("keys"):
+        return w
+    keys = [k for k in scen["keys"] if k in values]
+    hz = list(scen.get("horizons") or sorted({str(scen["h"][k]) for k in keys}))
+    if not hz:
+        return w
+    p = {k: max(0.0, float(scen["p"].get(k, 0.0))) for k in keys}
+    drop = {h: max(0.0, float((scen.get("p_drop") or {}).get(h, 0.0))) for h in hz}
+
+    def worst(ks: Sequence[str]) -> str:
+        pool = list(ks) or list(values)
+        return min(pool, key=lambda k: (float(values[k]), k))
+
+    def mixture(h: str) -> dict[str, float]:
+        out: dict[str, float] = {}
+        at = [k for k in keys if str(scen["h"][k]) == h]
+        for k in at:
+            out[k] = out.get(k, 0.0) + p[k]
+        if drop[h] > 0.0:
+            kk = worst(at)
+            out[kk] = out.get(kk, 0.0) + drop[h]
+        rest = max(0.0, 1.0 - sum(out.values()))
+        out[NAT] = out.get(NAT, 0.0) + rest
+        tot = sum(out.values())
+        return {k: v / tot for k, v in out.items()} if tot > 0 else {NAT: 1.0}
+
+    if timing == "worst":
+        mixes = [mixture(h) for h in hz]
+        return min(mixes, key=lambda m: sum(v * float(values[k]) for k, v in m.items()))
+    w = {}
+    for h in hz:
+        for k, v in mixture(h).items():
+            w[k] = w.get(k, 0.0) + v / len(hz)
+    return w
+
+
+def line_scen_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = ValueParams(), *,
+                    wait: Mapping[str, Any] | None = None, dfw: float = 0.0, timing: str = "equal",
+                    wait_round_ticks: float | None = None) -> dict[str, Any] | None:
+    """M3: ``V(o) = sum_s w_s x V(row of o in scenario s)`` of a line row with scenarios (``row["scen"]``: key -> the
+    fork's end state in his rush ``key``; the row's own fields: the natural rounds with his stream; ``row["scen_def"]``:
+    :func:`scenario_weights`' ``scen``). A scenario not forked for this option (staging, design §3.3) counts at
+    ``wait``'s row of that scenario plus the option's closed-form ``dfw`` [A-STAGE] (in dollars; through ``P`` when
+    the win scale is set); with no wait row there, at the option's own natural value. Returns ``{"V", "D", "P",
+    "dead", "per": {name: {"V", "D", "w", "est", "lives_lost", "dead"}}, "read", "est", "e_lives_lost", "dead_w"}``;
+    None when the natural row is not readable. A row without scenarios: :func:`line_row_value` with weight 1."""
+    nat = line_row_value(row, gd, rnd, p, wait_round_ticks=wait_round_ticks)
+    if nat is None:
+        return None
+    rt = row.get("round_ticks") or wait_round_ticks
+    per: dict[str, dict[str, Any]] = {NAT: {"V": float(nat["V"]), "D": float(nat["D"]), "est": False,
+                                            "lives_lost": int(row.get("lives_lost") or 0), "dead": bool(nat["dead"])}}
+    scen = row.get("scen_def") or {}
+    subs = row.get("scen") or {}
+    wsubs = (wait or {}).get("scen") or {}
+    for k in scen.get("keys") or ():
+        sub = subs.get(k)
+        rv = None
+        if sub is not None:
+            rv = line_row_value(dict(row, **sub), gd, rnd, p, wait_round_ticks=rt or wait_round_ticks)
+        if rv is not None:
+            per[k] = {"V": float(rv["V"]), "D": float(rv["D"]), "est": False,
+                      "lives_lost": int(sub.get("lives_lost") or 0), "dead": bool(rv["dead"])}
+            continue
+        ws = wsubs.get(k)
+        wv = None if ws is None else line_row_value(dict(wait, **ws), gd, rnd, p, wait_round_ticks=rt)
+        if wv is not None:
+            d = float(wv["D"]) + float(dfw)
+            pr = win_prob(d, rnd, p)
+            v = d if pr is None else (float(wv["V"]) if wv["dead"] else float(pr))
+            per[k] = {"V": float(v), "D": d, "est": True, "lives_lost": int(ws.get("lives_lost") or 0),
+                      "dead": bool(wv["dead"])}
+        else:
+            per[k] = dict(per[NAT], est=True)
+    w = scenario_weights({k: v["V"] for k, v in per.items()}, scen, timing)
+    for k, v in per.items():
+        v["w"] = float(w.get(k, 0.0))
+    V = sum(v["w"] * v["V"] for v in per.values())
+    D = sum(v["w"] * v["D"] for v in per.values())
+    return {"V": V, "D": D, "P": win_prob(D, rnd, p), "dead": bool(nat["dead"]), "per": per,
+            "read": sum(1 for v in per.values() if not v["est"]), "est": sum(1 for v in per.values() if v["est"]),
+            "e_lives_lost": sum(v["w"] * v["lives_lost"] for v in per.values()),
+            "dead_w": sum(v["w"] for v in per.values() if v["dead"])}
+
+
 def line_value(rows: Sequence[tuple[float, Mapping[str, Any]]]) -> float:
     """``V(o) = sum_s w_s x V(row s)`` over ``(weight, row_value)`` pairs (M1: one row, the natural rounds)."""
     tot = sum(float(w) for w, _r in rows)
@@ -263,6 +367,7 @@ def line_allowed(rows: Sequence[tuple[float, Mapping[str, Any]]], p: ValueParams
     return sum(float(w) for w, r in rows if r.get("dead")) / tot <= float(p.death_floor) + 1e-12
 
 
-__all__ = ["COLLECT_RATE", "LIFE_PRICE_LIVES", "ValueParams", "by_round", "forward_wealth", "income_per_round",
-           "life_price", "line_allowed", "line_value", "liquid", "lives_value", "margin", "payout_ticks",
-           "payouts_per_round", "row_value", "sell_modifier", "side_wealth", "win_prob", "win_scale"]
+__all__ = ["COLLECT_RATE", "LIFE_PRICE_LIVES", "NAT", "ValueParams", "by_round", "dfw_max", "forward_wealth",
+           "income_per_round", "life_price", "line_allowed", "line_row_value", "line_scen_value", "line_value",
+           "liquid", "lives_value", "margin", "payout_ticks", "payouts_per_round", "row_value", "scenario_weights",
+           "sell_modifier", "side_wealth", "upper_bound", "win_prob", "win_scale"]

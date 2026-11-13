@@ -39,7 +39,19 @@ def summary(rows):
         by[k] = by.get(k, 0) + 1
     forks = max([int(((r.get("lab") or {}).get("scheduler") or {}).get("forks_run") or 0) for r in rows] or [0])
     p95 = walls[max(0, int(math.ceil(0.95 * len(walls))) - 1)] if walls else None
-    return {"records": len(rows), "decisions": sum(1 for r in rows if r.get("decision")),
+    # M3: the line roots whose forks replayed his stream / played rush scenarios (by root, once)
+    se = {}
+    for r in rows:
+        s = ((((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("search") or {})
+        if s.get("base_tick") is not None:
+            se[int(s["base_tick"])] = s
+    extra = {}
+    if se:
+        extra = {"line_roots": len(se),
+                 "line_roots_his_stream": sum(1 for s in se.values() if int((s.get("his_stream") or {}).get("sends")
+                                                                           or 0) > 0),
+                 "line_roots_scenarios": sum(1 for s in se.values() if int(s.get("scenarios") or 0) > 0)}
+    return {**extra, "records": len(rows), "decisions": sum(1 for r in rows if r.get("decision")),
             "held_back": sum(1 for r in rows if not r.get("decision")), "by_kind": by,
             "decide_wall_mean_s": round(sum(walls) / len(walls), 4) if walls else None,
             "decide_wall_p95_s": None if p95 is None else round(p95, 4),
@@ -97,10 +109,17 @@ def main(argv=None) -> int:
                 print(f"    lines root t{ln.get('root')} rows {ln.get('rows')} options {ln.get('options')} unread "
                       f"{ln.get('unread')} wait V {ln.get('wait_value')} chosen {ln.get('chosen')}"
                       + (" (saving)" if ln.get("saving") else ""))
+                se = ln.get("search") or {}
+                if se.get("scenarios") is not None or se.get("his_stream"):
+                    # M3: the root's scenarios, wait's worst one (stage 1), the options given stage 2, his stream
+                    print(f"      scenarios {se.get('scenarios')} ({se.get('timing')}) stage1 {se.get('stage1')} "
+                          f"stage2 {se.get('stage2')} his stream {se.get('his_stream')} pruned {se.get('pruned')}")
                 for x in ln.get("values") or ():
+                    sc = (f" scen {x['scen_read']} read / {x['scen_est']} est, E[lost] {_f(x.get('e_lives_lost'), 1)}"
+                          f", dead w {_f(x.get('dead_w'), 3)}") if x.get("scen_read") is not None else ""
                     print(f"      {x.get('key')} [{x.get('funding') or '-'}] ${_f(x.get('cost'), 0)} V {_f(x.get('V'), 0)}"
                           f" lives lost {x.get('lives_lost')} end r{x.get('end_round')}"
-                          + (" DEAD" if x.get("dead") else ""))
+                          + (" DEAD" if x.get("dead") else "") + sc)
         if a.rows:
             for x in ((r.get("tables") or {}).get("answer") or [])[:3]:
                 print(f"    answer {x.get('key')} pd {_f(x.get('p_death_expected'))} cost {_f(x.get('cost'), 0)} "

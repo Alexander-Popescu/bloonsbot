@@ -13,7 +13,11 @@ B1's ``OpeningLinePolicy``): our side's policy inside a fork of the natural roun
    best one's cash. A defence purchase has a negative gain on that measure (its lives are what the fork prices), so
    the continuation never buys one.
 
-(M3 adds the reaction: the self policy answering a rush inside the fork.)
+3. **The reaction** (M3, ``react``): the self policy (a fork copy of the lab's ``ReactionPolicy``: the monotone
+   catalogue of the root board, powers, abilities, eco-tower sales while a rush is on the field, its trigger the
+   line's ``pi_react_rbe``) decides first at every decision and reads the fork's own cash; while it issues actions
+   the line waits (its results are still read).
+4. **His stream** (M3, ``his_stream``): his sends of the last window replayed in the fork (``run_vuln``).
 
 ``stop_round``: the fork ends when this round starts (the horizon of the line, ``StopWhen(round_reached=...)``; read
 by ``VulnForker.run_vuln`` / ``run_plan``); None: the fork's tick horizon only. Plain data: pickled to the fork
@@ -47,7 +51,19 @@ class LinePolicy:
     plan_free = True
 
     def __init__(self, steps: Sequence[tuple] = (), board: dict | None = None, known: Sequence[int] = (),
-                 cont: dict | None = None, stop_round: int | None = None) -> None:
+                 cont: dict | None = None, stop_round: int | None = None, react: Any = None,
+                 his_stream: Sequence[tuple[int, str]] | None = None, his_stream_retry: int = 10,
+                 his_stream_cash: float = 0.0) -> None:
+        #: M3 (design §1.4 item 2): the self policy (``opponent.instant.ReactionPolicy``, a fork copy) answering his
+        #: rush / our leaks inside the fork, ahead of the line's own steps; None: no reaction (M1 / M2)
+        self.react = react
+        #: M3 (design §1.3 item 1): his stream every fork of this line plays (absolute purchase tick, bloonset;
+        #: ``lab.defence.his_stream_rows``), read by ``VulnForker.run_vuln`` in place of the forker's own; a full
+        #: queue retried ``his_stream_retry`` ticks later; ``his_stream_cash`` (his plain price of it) is added to his
+        #: cash at the fork's clone (``run_plan``). None: the forker's stream (none on the lab's root forker)
+        self.his_stream = None if his_stream is None else tuple((int(t), str(b)) for t, b in his_stream)
+        self.his_stream_retry = max(1, int(his_stream_retry))
+        self.his_stream_cash = float(his_stream_cash)
         self.steps = [tuple(s) for s in steps]
         self.step_i = 0
         self.board = {k: [list(x) for x in v] for k, v in (board or {}).items()}
@@ -71,10 +87,17 @@ class LinePolicy:
 
     @property
     def idle(self) -> bool:
-        return self.steps_done and self.cont is None and self.pending is None and self.awaiting is None
+        mine = self.steps_done and self.cont is None and self.pending is None and self.awaiting is None
+        return mine and (self.react is None or bool(getattr(self.react, "idle", True)))
 
     def fork_copy(self, *_a: Any, **_k: Any) -> "LinePolicy":
-        return copy.deepcopy(self)
+        react, self.react = self.react, None
+        try:
+            out = copy.deepcopy(self)
+        finally:
+            self.react = react
+        out.react = None if react is None else react.fork_copy()  # its own copy (it holds the game data)
+        return out
 
     # ---- the steps ----
     def _step_now(self) -> tuple[Any, float] | None:
@@ -121,6 +144,19 @@ class LinePolicy:
         return best if best is not None and best[3] > 0.0 else None
 
     def decide(self, view: Any) -> list[Any]:
+        if self.react is not None:
+            # M3: the reaction first (it reads every result; the line's own results are matched below); while it
+            # acts, the line waits a decision
+            try:
+                out = list(self.react.decide(view) or ())
+            except Exception:  # noqa: BLE001 - a reaction that fails ends the reaction, not the fork
+                self.react, out = None, []
+            if out:
+                self._line_decide(view, issue=False)  # the line's results are still read
+                return out
+        return self._line_decide(view)
+
+    def _line_decide(self, view: Any, issue: bool = True) -> list[Any]:
         now = int(getattr(view, "tick", 0) or 0)
         for res in getattr(view, "results", ()) or ():
             act, ok, why = res[0], bool(res[1]), (res[2] if len(res) > 2 else None)
@@ -159,7 +195,7 @@ class LinePolicy:
             if new:
                 self.board.setdefault(self.awaiting, []).append([new[0], 0, 0])
             self.awaiting = None
-        if self.pending is not None:
+        if self.pending is not None or not issue:
             return []
         cash = getattr(view, "cash", None)
         if not self.steps_done:
