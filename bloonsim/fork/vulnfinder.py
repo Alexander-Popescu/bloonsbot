@@ -743,6 +743,10 @@ class VulnForker(KillFinder):
                                         results=pol_results, names=[w[1] for w in new_waves], cash=r.cash(d),
                                         towers=tw)
                     pol_results = []
+                    if getattr(policy, "wants_state", False):
+                        # follow-up item 5: the line's reaction re-armed on the fork's own board (a thunk: the
+                        # state is exported only when it re-arms)
+                        policy.see_state(lambda: r.state, view)
                     for act in policy.decide(view):
                         sa = r.submit(d, act, at_tick=now + self.stamp_delay)
                         out_seq[sa.seq] = (-1, act, ("react", 0))

@@ -92,6 +92,10 @@ RECORD_TOP_N = 20
 INFLIGHT_LAG_TICKS = 9
 
 
+#: item 6: the live reaction decides this often (``VulnForker``'s decision period in the line forks)
+PI_PERIOD_TICKS = 6
+
+
 def _is_send(a: Any) -> bool:
     """A rush's spaced step: a send, or its Bloon Boost (a Bloon-category power)."""
     n = type(a).__name__
@@ -171,6 +175,14 @@ class TablesPlayer(RootPlayer):
         self._stall_keep: list[Any] | None = None
         #: live (enact-fix): per answer token handed to the loop, its actions' (due tick, spend, proceeds, action)
         self._live_plan: dict[str, list[tuple[int, float, float, Any]]] = {}
+        #: follow-up item 6 (reaction parity): the reaction the line forks assume (the DefenceLab's self policy, the
+        #: trigger ``pi_react_rbe``) run on the real match (``_live_react``): the policy, the DefenceLab generation it
+        #: was last armed from, its next decision tick, the actions it issued (tick, action)
+        self._pi: Any = None
+        self._pi_gen: int | None = None
+        self._pi_next = 0
+        self.pi_actions: list[tuple[int, str]] = []
+        self._pi_logged = 0
 
     # ---- lifecycle ----
     def reset(self, info: Any) -> None:
@@ -266,6 +278,18 @@ class TablesPlayer(RootPlayer):
             dl.line_answers = bool(getattr(self.core, "answers_as_options", False)) and dl.line_scenarios
             # M5: the economy moves (eco sends, farm moves, withdrawals) are line options too
             dl.line_sends = bool(getattr(self.core, "sends_as_options", False)) and dl.line_answers
+            # follow-up item 4: the offence lab's RUSH rows are line options of the root ([A-SEP])
+            dl.line_rush = bool(getattr(self.core, "sends_as_lines", False)) and dl.line_sends
+            dl.line_rush_staleness_ticks = int(getattr(self.core, "max_staleness_ticks", 600))
+            dl.line_bound_eco_back = bool(getattr(self.core, "bound_eco_back", True))
+            dl.line_inherit = bool(getattr(self.core, "line_inherit", True))
+            dl.line_stage3_on = bool(getattr(self.core, "line_stage3", True))
+            dl.line_rearm = bool(getattr(self.core, "line_rearm", True))
+            dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))
+            # item 10: the offence lab forks its rush specs in the order of their bound (inside a priority tier)
+            ol = self.runner.offence
+            ol.bound_order = bool(getattr(self.core, "offence_bound_order", True))
+            ol.value_params = dl.line_value_params
             mx = getattr(self.core, "line_answer_rows_max", None)
             dl.line_answer_rows_max = None if mx is None else int(mx)
         elif getattr(self.core, "opening_by_fork", False) and int(getattr(self.core, "opening_candidates_max", 0)) > 0:
@@ -327,7 +351,10 @@ class TablesPlayer(RootPlayer):
             st = clone_state(base)
         except Exception:  # noqa: BLE001 - a stand-in state: forked as is
             st = base
-        if st is not base and self.own_schedule and self._guard_on():
+        # item 7: the harness's queued rows are pending actions of the root (live, the loop's are not stamped: the
+        # hold-back on rows that predate our action stays)
+        pending = self._pending_on() and self.own_schedule
+        if st is not base and self.own_schedule and (self._guard_on() or pending):
             self._stamp_inflight(st)  # bugs-core 3: the fork base carries the in-flight rows' purchases
         runner.bad_spots = tuple(sorted(self._bad_spots))
         # his waves seen on our track (RootPlayer._events: Observation.own_field_sends): the DefenceLab's stream (T2)
@@ -368,7 +395,8 @@ class TablesPlayer(RootPlayer):
         try:
             if hold is None:
                 held = "no hold row"
-            elif predate and not falling and tick - int(self._acted_tick or 0) < self.max_holdback_ticks:
+            elif predate and not falling and not pending \
+                    and tick - int(self._acted_tick or 0) < self.max_holdback_ticks:
                 # strictly less: with the 60-tick cadence "<=" held the decision at +120 too and the first decision
                 # after an action came at +180 (probe_core game, 2026-11-12); and the next decision is due when the
                 # hold-back ends, not a whole period later (+152 seen)
@@ -594,7 +622,9 @@ class TablesPlayer(RootPlayer):
         """Harness: an enacted decision's actions tracked (``_runs``) and its kind noted (``_tx_kind``)."""
         self._runs[str(d.token)] = {"actions": [a for _o, a in acts], "issued": set(), "ran": set(), "notrun": [],
                                     "tick": int(tick), "why": [],
-                                    "plan": self._plan_cash(d, acts) if str(d.kind) == "answer" else []}
+                                    "plan": self._plan_cash(d, acts) if (
+                                        str(d.kind) == "answer" or self._pending_on())
+                                    else []}
         self._tx_kind[str(d.token)] = (str(d.kind), str(d.how))
         while len(self._tx_kind) > 512:
             self._tx_kind.pop(next(iter(self._tx_kind)))
@@ -623,6 +653,10 @@ class TablesPlayer(RootPlayer):
     def _guard_on(self) -> bool:
         """The core's ``inflight_guard`` (``RuleCoreV2``; a core without the field: off)."""
         return bool(getattr(self.core, "inflight_guard", False))
+
+    def _pending_on(self) -> bool:
+        """Item 7: the core's ``pending_in_root`` with its line block on (``lines_decide``)."""
+        return bool(getattr(self.core, "pending_in_root", False)) and bool(getattr(self.core, "lines_decide", False))
 
     def _live_answer_running(self, tick: int) -> bool:
         """Live: the newest transaction handed to the loop (not reported unsent) is a defence row still in its
@@ -701,9 +735,12 @@ class TablesPlayer(RootPlayer):
             elif n == "SellTower":
                 selling.add(int(a.tower_id))
 
+        pending = self._pending_on()
         if self.own_schedule:
             for tok, run in self._runs.items():
-                if self._tx_kind.get(tok, ("?", "?"))[0] != "answer" or not (run["issued"] or run["ran"]):
+                if pending:
+                    pass  # item 7: every queued decision's rows still to run are pending, issued or not, any kind
+                elif self._tx_kind.get(tok, ("?", "?"))[0] != "answer" or not (run["issued"] or run["ran"]):
                     continue
                 gone = {id(x) for x in run["notrun"]}
                 plan = run.get("plan") or []
@@ -740,8 +777,14 @@ class TablesPlayer(RootPlayer):
         from bloonsim.match.actions import StampedAction
         from bloonsim.search.root import token_of
 
-        toks = {tok for tok, run in self._runs.items()
-                if self._tx_kind.get(tok, ("?", "?"))[0] == "answer" and (run["issued"] or run["ran"])}
+        if self._pending_on():
+            # follow-up item 7 (design §5.2): every queued row of ours is a pending action of the root, whatever its
+            # kind (an answer, a rush's sends still to go, an economy move) and whether or not its first row went out;
+            # both labs fork this base, so his-side forks carry our rush in flight too
+            toks = {str(token_of(a)) for _t, a in self._queue}
+        else:
+            toks = {tok for tok, run in self._runs.items()
+                    if self._tx_kind.get(tok, ("?", "?"))[0] == "answer" and (run["issued"] or run["ran"])}
         rows = [(int(t), a) for t, a in self._queue if str(token_of(a)) in toks] if toks else []
         if not rows:
             return 0
@@ -793,7 +836,53 @@ class TablesPlayer(RootPlayer):
     def act(self, obs: Any, urgent: bool = False) -> Any:
         if self.own_schedule and self._runs:
             self._results_seen(obs)
-        return super().act(obs, urgent=urgent)
+        out = super().act(obs, urgent=urgent)
+        pi = self._live_react(obs)
+        if pi:
+            out = list(out) + pi
+        return out
+
+    def _live_react(self, obs: Any) -> list[Any]:
+        """Item 6 (reaction parity, design §1.4 item 2): live, the reaction every line fork runs answers the match as
+        it answers in the forks: the DefenceLab's self policy (the monotone catalogue, powers, abilities, eco sales
+        while his rush is on our field) armed on each new root's board with the trigger ``pi_react_rbe`` (not while it
+        is answering), fed every observation (``ReactionPolicy.observe``), deciding every
+        :data:`PI_PERIOD_TICKS` ticks on our cash. ``RuleCoreV2.live_react`` False, no
+        line scenarios, or no root yet: nothing."""
+        c = self.core
+        if not (getattr(c, "live_react", False) and getattr(c, "lines_scenarios", False)) or self.runner is None:
+            return []
+        if bool(getattr(obs, "match_over", False)):
+            return []
+        tick = int(obs.tick)
+        dl = getattr(self.runner, "defence", None)
+        g = getattr(dl, "_g", None)
+        pol = getattr(g, "policy", None) if g is not None else None
+        gate = getattr(c, "pi_react_rbe", None)
+        try:
+            if self._pi is None:
+                if pol is None:
+                    return []
+                self._pi = pol.fork_copy()
+            if g is not None and pol is not None and getattr(g, "gen", None) != self._pi_gen \
+                    and getattr(self._pi, "triggered_at", None) is None:
+                self._pi.arm(tuple(getattr(pol, "armed", ()) or ()), from_tick=tick,
+                             gate_rbe=None if gate is None else float(gate))
+                self._pi_gen = getattr(g, "gen", None)
+            self._pi.observe(obs)
+            if tick < self._pi_next:
+                return []
+            self._pi_next = tick + PI_PERIOD_TICKS
+            # the cash on hand, as the fork's reaction reads it (``VulnForker.run_vuln``: ``r.cash``)
+            acts = list(self._pi.live(obs, cash=float(obs.me.cash or 0.0)) or ())
+        except Exception as e:  # noqa: BLE001 - the reaction never stops the player (noted)
+            self._note(f"t{tick} pi: {type(e).__name__}: {e}")
+            return []
+        for a in acts:
+            self.pi_actions.append((tick, repr(a)))
+        if acts:
+            self._note(f"t{tick} pi: {len(acts)} reaction actions ({', '.join(type(a).__name__ for a in acts)})")
+        return acts
 
     def _due(self, obs: Any) -> list[Any]:
         if self._queue and self._tx_kind:
@@ -963,6 +1052,11 @@ class TablesPlayer(RootPlayer):
                             top_n=self.record_top_n)
             rec.update(player=self.name, held_back=held, hold_age_ticks=age, lives_falling=bool(falling),
                        notes=list(ctx.notes)[:20])
+            # item 6: the live reaction's actions since the previous record
+            n0 = int(getattr(self, "_pi_logged", 0))
+            if len(self.pi_actions) > n0:
+                rec["pi"] = [[int(t), str(a)[:120]] for t, a in self.pi_actions[n0:][:20]]
+            self._pi_logged = len(self.pi_actions)
         except Exception as e:  # noqa: BLE001 - a record failure never stops the match
             self._note(f"t{tick} tables record: {type(e).__name__}: {e}")
             return
@@ -1005,7 +1099,8 @@ class TablesPlayer(RootPlayer):
                 "decide_wall_s": {"n": len(walls), "mean": round(sum(walls) / len(walls), 4) if walls else None,
                                   "p95": None if p95 is None else round(p95, 4)},
                 "hold_age_ticks_mean": round(sum(self.hold_ages) / len(self.hold_ages), 1) if self.hold_ages
-                else None, "forks_run": sch.get("forks_run"), "notes": list(self.notes[-20:])}
+                else None, "forks_run": sch.get("forks_run"), "pi_actions": len(self.pi_actions),
+                "notes": list(self.notes[-20:])}
 
     def eval_report(self) -> dict[str, Any]:
         return {"tables": self.report()}

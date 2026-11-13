@@ -84,6 +84,14 @@ class LinePolicy:
         #: M4: the id of the tower this line's own placement got (an answer's ``NEW_TOWER`` tiers bind to it)
         self.new_tid: int | None = None
         self.issued: list[tuple[int, str]] = []
+        #: follow-up item 5 (design §1.4 item 2): the reaction is re-armed on the fork's own board at the tick it may
+        #: fire (his bloons start on our field or our lives fall) when the line changed the board since its last arming
+        #: (``see_state``): ``{"me", "candidates", "kinds"}`` (the root's new-tower buys, the catalogue's kinds); None:
+        #: the root's arming is kept
+        self.rearm: dict | None = None
+        self.rearm_sig: int = 0
+        self.rearms: int = 0
+        self._last_lives: int | None = None
 
     # ---- the ReactionPolicy surface run_vuln reads ----
     @property
@@ -98,6 +106,43 @@ class LinePolicy:
     def idle(self) -> bool:
         mine = self.steps_done and self.cont is None and self.pending is None and self.awaiting is None
         return mine and (self.react is None or bool(getattr(self.react, "idle", True)))
+
+    @property
+    def wants_state(self) -> bool:
+        """Item 5: ``VulnForker.run_vuln`` passes the fork's state (as a thunk) to :meth:`see_state` before a decision
+        while the reaction has not fired and may need its arming on the fork's board."""
+        r = self.react
+        return (self.rearm is not None and r is not None and getattr(r, "triggered_at", 0) is None
+                and len(self.issued) != self.rearm_sig)
+
+    def see_state(self, state_fn: Any, view: Any) -> None:
+        """Item 5: at a decision where the reaction may fire (sent bloons started on our field, or our lives fell)
+        and the line issued purchases since the last arming, the reaction's catalogue is rebuilt on the fork's board
+        (``opponent.instant.reaction_catalogue`` of the root's kinds, the root's new-tower buys) and armed from this
+        tick with the root's trigger; the line's own new towers are then the reaction's to upgrade."""
+        r = self.react
+        lives = int(getattr(view, "lives", 0) or 0)
+        fell = self._last_lives is not None and lives < self._last_lives
+        self._last_lives = lives
+        if r is None or self.rearm is None or not (list(getattr(view, "started", ()) or ()) or fell):
+            return
+        try:
+            from bloonsim.opponent.instant import reaction_catalogue
+
+            st = state_fn()
+            me = int(self.rearm["me"])
+            kinds = frozenset(self.rearm.get("kinds") or ())
+            cat = reaction_catalogue(st, r.gd, me, r.cfg, candidates=tuple(self.rearm.get("candidates") or ()))
+            joint = tuple(x for x in cat if not kinds or x.kind in kinds)
+            if joint:
+                nxt = getattr(r, "_next_arm", None)  # the fork copy's pending arming: its trigger, then it is ours
+                gate = nxt[2] if nxt is not None and nxt[2] is not None else r.trigger
+                r.arm(joint, from_tick=int(getattr(view, "tick", 0) or 0), gate_rbe=gate)
+                r._next_arm = None
+                self.rearms += 1
+        except Exception:  # noqa: BLE001 - the root's arming stands (a stand-in state)
+            pass
+        self.rearm_sig = len(self.issued)
 
     def fork_copy(self, *_a: Any, **_k: Any) -> "LinePolicy":
         react, self.react = self.react, None

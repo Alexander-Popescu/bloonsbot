@@ -789,6 +789,45 @@ class RuleCoreV2:
     #: M5, until our rush in flight is a pending action of the root (design §5.2, not built): no new rush while our
     #: last one is being sent / on his field (``_V2Memory.rush_until``, ``rush_field_ticks``); False: off
     rush_in_flight_blocks: bool = True
+    #: follow-up items 3-4 ([A-SEP], design §2.4): a send is a line like any other: the offence lab's RUSH rows are
+    #: options of the DefenceLab's root (our side forked with the send under wait's scenarios, his side wait's cut by
+    #: the offence branches; ``DefenceLab._rush_options``), valued by the one ``V`` against wait's row of the same
+    #: root; L's separate send value (``_rush_value``) is off. Needs ``sends_as_options``. False: M5's ``_rush_value``
+    sends_as_lines: bool = True
+    #: follow-up item 1 (design §3.4): L holds while an unread option's bound (the lab's ``best_unread_ub``) is above
+    #: the best value read on the root, unless a deadline comes first (``_read_deadline``); False: L acts on what is
+    #: read (M5)
+    read_before_act: bool = True
+    #: item 1: the deadline's reach: wait's natural row leaks within this many ticks (the runner's longest gap between
+    #: roots, ``runner.REBASE_TICKS``), our lives fall, or his sends on our field reach ``pi_react_rbe``
+    read_deadline_ticks: int = 300
+    #: item 2: the bound counts the sell-rule loss of the eco purchases wait's continuation made (``value.wait_back``
+    #: ``eco_back``: the continuation's choices differ between forks; without it 22 of 6,301 read rows of the item-1
+    #: smoke were above their bound, with it 1); False: only wait's defence purchases, powers and sales
+    bound_eco_back: bool = True
+    #: item 11 (design §3.3 items 3-4): an option that adds defence only takes wait's row of a scenario where wait
+    #: loses no life and buys nothing (no fork; ``DefenceLab._line_inherit``); once a root is read, wait and its best
+    #: two lines are forked one round further in the base scenario and compared on it (``DefenceLab._line_stage3``)
+    line_inherit: bool = True
+    line_stage3: bool = True
+    #: item 5 (design §1.4 item 2): the reaction inside a line fork is re-armed on the fork's board at the tick it may
+    #: fire, so it sees the option's new towers (``LinePolicy.see_state``); False: armed on the root's board (M3)
+    line_rearm: bool = True
+    #: item 6 (reaction parity): live, the player runs the reaction the line forks assume (the DefenceLab's self
+    #: policy, trigger ``pi_react_rbe``) on the real match (``TablesPlayer._live_react``); False: only L reacts
+    live_react: bool = True
+    #: item 7 (design §5.2): our pending actions (an answer's rows still due, a rush's sends still to go, queued
+    #: economy moves; issued or not) are stamped on the labs' fork base (both labs: his-side forks carry our rush in
+    #: flight) and their spend leaves the core's cash; L chooses only on a root made after our last action. R9, the
+    #: player's hold-back on rows that predate our action and ``rush_in_flight_blocks`` are dormant while it is on.
+    #: Harness only (``own_schedule``): live, the queued rows are the loop's and are not stamped. False: as M5
+    pending_in_root: bool = True
+    #: item 8: every unlocked eco send is an economy option (``options.eco_send_options``; the modal eco chain among
+    #: them), the dominated ones left out; False: the modal chain alone (M5)
+    eco_sends_all: bool = True
+    #: item 10: the offence lab forks its rush specs by their bound inside a priority tier (``OffenceLab._send_bounds``:
+    #: his lives the RBE could take at ``LV``, the income added, less the price); False: by dominance class (M5)
+    offence_bound_order: bool = True
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -867,10 +906,29 @@ class RuleCoreV2:
         return {"V": vs / tot, "D": ds / tot, "dead": False, "his_dead_w": dead_w / tot, "d_me": d_me,
                 "branches": len(brs)}
 
+    def _read_deadline(self, wait: Mapping[str, Any], state: Any, me: int, gd: Any, now: int,
+                       falling: bool) -> str | None:
+        """Item 1: why the root cannot wait for its unread options (None: it can): our lives fall now, wait's natural
+        row leaks within ``read_deadline_ticks``, or his sends on our field (in flight, queued, alive) reach the
+        reaction's gate (``pi_react_rbe``, else ``emergency_sale_rush_rbe``)."""
+        if falling:
+            return "lives_falling"
+        lt = wait.get("leak_tick")
+        if lt is not None and int(lt) <= int(now) + int(self.read_deadline_ticks):
+            return f"leak_t{int(lt)}"
+        if state is not None and gd is not None:
+            from bloonsim.decision_core.his_sends import his_sends
+
+            s = his_sends(state, me, gd)
+            gate = self.pi_react_rbe if self.pi_react_rbe is not None else self.emergency_sale_rush_rbe
+            if s.ok and float(s.rbe) >= float(gate) - 1e-9:
+                return f"his_rush_rbe{float(s.rbe):.0f}"
+        return None
+
     def _lines(self, snap: Any, hold: Mapping[str, Any], state: Any, me: int, ctx: CoreContext, rnd: int, now: int,
                cash: float, p1: dict[str, Any], flags: list[str], fin: dict[str, Any], *,
                rush_rows: Sequence[Mapping[str, Any]] = (), ours: Any = None, eco_ids: set[int] | None = None,
-               recent: set[int] | None = None) -> Decision | None:
+               recent: set[int] | None = None, falling: bool = False) -> Decision | None:
         """L (M1): the line rows of the hold's root valued by ``value.row_value``; the decision of the best line's
         first step, a hold while saving for it or while this root's wait line is not back; None when the wait line
         is the best (the rules below act). ``cash``: after the in-flight rows' pending cash."""
@@ -893,6 +951,14 @@ class RuleCoreV2:
             flags.append("lines_pending")
             return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
                               reason=f"L: waiting for the wait line of this root ({len(rows)} line rows back)", **fin)
+        la = self.mem.last_action_tick
+        if self.pending_in_root and la is not None and int(info["root"]) <= int(la) and not falling:
+            # item 7 (design §5.2): our pending actions are part of a root made after them (the player stamps them on
+            # the fork base); a root from before our last action does not know it: no choice on it (R9's work)
+            flags.append("lines_root_predates_action")
+            return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                              reason=f"L: the rows of root t{info['root']} predate our last action (t{int(la)}): "
+                                     f"waiting for the root that carries it", **fin)
         try:
             loadout = tuple(state.config.loadouts[int(me)].towers) if state is not None else ()
         except (AttributeError, IndexError):
@@ -905,7 +971,7 @@ class RuleCoreV2:
 
         scored = []
         for r in rows:
-            if r.get("scen_def"):
+            if r.get("scen_def") or r.get("send"):
                 # M3: the weighted mean over the scenarios; one not forked for this option at wait's row plus the
                 # option's closed-form dFW (staging, design §3.3)
                 rv = VAL.line_scen_value(r, gd, rnd, vp, wait=None if r is wait else wait,
@@ -913,7 +979,8 @@ class RuleCoreV2:
                                          wait_round_ticks=wait.get("round_ticks"))
                 ws = [] if rv is None else [(float(v["w"]), v) for v in rv["per"].values()]
             else:
-                rv = VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks"))
+                rv = VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks"),
+                                        ref_end_tick=None if r is wait else wait.get("end_tick"))
                 ws = [(1.0, rv)]
             if rv is None:
                 continue
@@ -926,7 +993,7 @@ class RuleCoreV2:
         if rush_rows:
             # M5: the sends of the offence lab's RUSH rows, valued by the same V against wait's row of this root
             wsc = next((x for x in scored if x[2]["key"] == WAIT_KEY), None)
-            busy = (self.rush_in_flight_blocks and self.mem.rush_until is not None
+            busy = (self.rush_in_flight_blocks and not self.pending_in_root and self.mem.rush_until is not None
                     and int(now) < int(self.mem.rush_until))
             if busy:
                 flags.append("rush_in_flight")
@@ -967,6 +1034,19 @@ class RuleCoreV2:
             lg[1].update((r["key"], int(r.get("stage") or 1)) for r in new)
         self.mem.lines_logged_root = lg
         scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1, str(x[2]["key"])))
+        # item 11 (design §3.3 item 4): when wait and the best two lines carry their stage-3 read (the base scenario
+        # one round further), those three are compared on it
+        top2 = [x for x in scored if x[2]["key"] != WAIT_KEY][:2]
+        s3 = [x for x in scored if x[2]["key"] == WAIT_KEY] + top2
+        if top2 and all(x[2].get("stage3") for x in s3):
+            v3 = {x[2]["key"]: VAL.stage3_value(x[2], wait, x[3], gd, rnd, vp, wait.get("round_ticks")) for x in s3}
+            if all(v is not None for v in v3.values()):
+                info["stage3"] = {k: round(float(v), 2) for k, v in v3.items()}
+                flags.append("lines_stage3")
+                scored = [(float(v3[x[2]["key"]]), x[1], x[2], x[3], x[4]) if x[2]["key"] in v3 else x
+                          for x in scored]
+                scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1,
+                                           str(x[2]["key"])))
         vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
         info.update(options=n_opt, unread=unread, wait_value=round(vw[0], 2),
                     values=[{"key": x[2]["key"], "label": x[2].get("label"), "funding": x[2].get("funding"),
@@ -985,6 +1065,24 @@ class RuleCoreV2:
 
         margin = float(VAL.by_round(self.act_margin_by_round, rnd, 0.0) or 0.0)
         self.mem.saving = None
+        # follow-up item 1 (design §3.4): the root does not act while an unread option's bound is above the best value
+        # read; a deadline (a leak or his rush on our field before the next root) acts on what is read, counted
+        bu = meta.get("best_unread_ub") if meta else None
+        n_unread = int(meta.get("unread") or 0) if meta else 0
+        best_read = max((x[0] for x in scored if x[4]), default=vw[0])
+        if self.read_before_act and bu is not None and n_unread > 0 and float(bu) > best_read + 1e-6:
+            dl = self._read_deadline(wait, state, me, gd, now, falling)
+            info["reading"] = {"unread": n_unread, "best_unread_ub": round(float(bu), 2),
+                               "best_read": round(best_read, 2), "deadline": dl}
+            if dl is None:
+                flags.append(f"lines_reading:{n_unread}")
+                return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                                  reason=f"L: reading this root: {n_unread} options unread, the best bound "
+                                         f"{float(bu):,.0f} above the best value read {best_read:,.0f} "
+                                         f"(top: {top_note()})", **fin)
+            abr = n_unread
+        else:
+            abr = 0
         for v, _dd, r, _rv, ok in scored:
             if not ok:
                 continue
@@ -992,12 +1090,16 @@ class RuleCoreV2:
                 info.update(chosen=WAIT_KEY)
                 flags.append("lines_wait_best")
                 return None
-            bu = meta.get("best_unread_ub") if meta else None
-            if bu is not None and float(bu) > v and float(r.get("first_cost") or 0.0) > 0.0:
-                flags.append("acted_before_read")  # design §3.4: the cost of a short budget, counted
+            if abr:
+                flags.append(f"acted_before_read:{abr}")  # the deadline case only, with the count unread
+                abr = 0
             if r.get("rush_row") is not None:
                 # M5: a send of the offence lab: its sales, then its sends (and boost) at their offsets
                 rr = r["rush_row"]
+                if (self.rush_in_flight_blocks and not self.pending_in_root and self.mem.rush_until is not None
+                        and int(now) < int(self.mem.rush_until)):
+                    flags.append("rush_in_flight")
+                    continue  # until our rush in flight is a pending action of the root (item 7)
                 cost = _num(rr.get("cost"), 0.0)
                 prc = _proceeds(ours)
                 sells = [int(t) for t in rr.get("sells") or ()]
@@ -1435,7 +1537,8 @@ class RuleCoreV2:
             return _num(r.get("cost"), 0.0) <= cash_r2 + got + 1e-6
 
         # ---- R9: rows that predate our last action do not know it (they would choose it again) ----
-        if mem.last_action_tick is not None and int(hold["base_tick"]) <= int(mem.last_action_tick):
+        if mem.last_action_tick is not None and int(hold["base_tick"]) <= int(mem.last_action_tick) \
+                and not (self.pending_in_root and self.lines_decide):
             waited = now - int(mem.last_action_tick)
             if not falling and waited < int(self.max_holdback_ticks):  # a decision max_holdback_ticks on is free
                 return self._make(kind="hold", how="r9", key="hold", actions=(), cost=0.0, sells=(),
@@ -1579,7 +1682,9 @@ class RuleCoreV2:
             d = self._lines(snap, hold, state, me, ctx, rnd, now, cash, p1, flags, fin,
                             rush_rows=(offence_rows(store, min_confidence_forks=1,
                                                     max_staleness_ticks=self.max_staleness_ticks, now_tick=now)
-                                       if m5 else ()), ours=ours, eco_ids=eco_ids, recent=recent)
+                                       if m5 and not self.sends_as_lines else ()), ours=ours, eco_ids=eco_ids,
+                            recent=recent,
+                            falling=bool(falling))
             if d is not None:
                 return d  # the line's first step, or a hold while saving for it / waiting for the wait line
         if m5:

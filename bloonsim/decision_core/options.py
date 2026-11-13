@@ -88,6 +88,16 @@ class Option:
     #: M4: the answer this option is (``lab.answers.AnswerSpec``; source "answers"): enacted whole by the core (a
     #: sale-funded or targeting row is a transaction), None for the generated / stored options
     spec: Any = None
+    #: follow-up item 2: an eco send's income per payout added (the catalogue's eco of its bloonsets: the bound counts
+    #: it over the payouts left to the horizon and the tail) and the most of his lives its bloons can take (their RBE)
+    pay_added: float = 0.0
+    his_lives_max: int = 0
+    #: follow-up item 4 ([A-SEP]): a send of ours as a line: the offence lab's RUSH row (plain dict, the core enacts
+    #: it by ``rules.rush_actions``), its actions (offset from the root, action) stamped into every fork of the line,
+    #: and his side's change per branch of the offence lab (``value.send_branches``)
+    rush: Any = None
+    rush_acts: tuple = ()
+    send: Any = None
 
 
 def answer_options(specs: Sequence[Any], state: Any, me: int, gd: Any, *, cash: float,
@@ -156,13 +166,84 @@ def answer_options(specs: Sequence[Any], state: Any, me: int, gd: Any, *, cash: 
                     ppr = payouts_per_round(gd, float(L.round_ticks(gd, max(1, rnd)))) / COLLECT_RATE
                 except Exception:  # noqa: BLE001 - no catalogue: the bound has no income term (the row is kept)
                     send_eco, ppr = {}, 0.0
-            rate = sum(send_eco.get(str(getattr(a, "bloonset", "")), 0.0) for a in acts
-                       if type(a).__name__ == "SendBloons") * ppr
+            sends = [str(getattr(a, "bloonset", "")) for a in acts if type(a).__name__ == "SendBloons"]
+            pay = sum(send_eco.get(b, 0.0) for b in sends)
+            rate = pay * ppr
+            take = 0
+            for b in sends:
+                try:
+                    from bloonsim.decision_core.his_sends import _bloon_rbe
+
+                    sd = gd.send(b)
+                    take += int(round(float(int(sd.quantity)) * float(_bloon_rbe(gd, sd.bloon))))
+                except Exception:  # noqa: BLE001 - an unknown set: no take counted (the bound's his term 0)
+                    pass
+        else:
+            pay, take = 0.0, 0
         out.append(Option(key=f"line:{'eco' if econ else 'ans'}:{s.key}", kind=kind, funding=funding,
                           label=f"{'economy' if econ else 'answer'} {s.key}", steps=tuple(steps), first=first,
                           cost=float(s.cost), first_cost=float(steps[0][2]), rate_added=float(rate), eco=econ,
-                          source="economy" if econ else "answers", spec=s))
+                          source="economy" if econ else "answers", spec=s, pay_added=float(pay),
+                          his_lives_max=int(take)))
         n_def += 0 if econ else 1
+    return out
+
+
+#: item 8: the longest eco send chain an option holds (the eco chain's quota, ``economy.moves.eco_chain_move``)
+ECO_SEND_MAX = 5
+
+
+def eco_send_options(state: Any, me: int, gd: Any, *, cash: float, max_n: int = ECO_SEND_MAX) -> list[Option]:
+    """Follow-up item 8: every unlocked send of ours whose eco adds income (``analysis.sends.catalogue``, plain
+    sends) as an economy option: a chain of as many as the cash, the send queue's free room (less our sends not
+    applied yet) and ``max_n`` allow, its sends one human gap apart (``lab.answers`` change gap), enacted whole (an
+    ``AnswerSpec`` of kind economy); key ``line:eco:send:<bloonset>x<n>``. An option no dearer, adding no less income
+    per payout and taking no fewer of his lives than another (and better in one) is dominated by its bound and is not
+    made."""
+    from bloonsim.analysis.sends import catalogue, queue_free
+    from bloonsim.decision_core.line_policy import act_step
+    from bloonsim.lab.answers import AnswerSpec, _gaps
+    from bloonsim.match.actions import SendBloons
+
+    try:
+        mine = sum(1 for sa in getattr(state, "pending_actions", ()) or ()
+                   if int(sa.player) == int(me) and type(sa.action).__name__ == "SendBloons")
+        room = int(queue_free(state, me)) - int(mine)
+        cat = [v for v in catalogue(state, int(me), gd, modifiers=((False, False),))
+               if v.unlocked and float(v.eco) > 0.0 and float(v.cost) > 0.0]
+        rnd = int(getattr(state.round, "current", 1) or 1)
+        from bloonsim.decision_core.value import COLLECT_RATE, payouts_per_round
+        from bloonsim.economy import ledger as L
+
+        ppr = payouts_per_round(gd, float(L.round_ticks(gd, max(1, rnd)))) / COLLECT_RATE
+    except Exception:  # noqa: BLE001 - no catalogue / queue on this state: no eco send options
+        return []
+    if room <= 0:
+        return []
+    gap = int(_gaps()[0])
+    cands = []
+    for v in cat:
+        n = min(int(max_n), int(room), int(float(cash) // float(v.cost)))
+        if n < 1:
+            continue
+        cands.append((float(v.cost) * n, float(v.eco) * n, int(v.rbe) * n, v, n))
+
+    def dominated(c: tuple) -> bool:
+        return any(d is not c and d[0] <= c[0] + 1e-9 and d[1] >= c[1] - 1e-9 and d[2] >= c[2]
+                   and (d[0] < c[0] - 1e-9 or d[1] > c[1] + 1e-9 or d[2] > c[2]) for d in cands)
+
+    out = []
+    for cost, pay, take, v, n in cands:
+        if dominated((cost, pay, take, v, n)):
+            continue
+        acts = tuple((i * gap, SendBloons(v.bloonset)) for i in range(n))
+        key = f"eco:send:{v.bloonset}x{n}"
+        spec = AnswerSpec(kind="economy", actions=acts, cost=cost, net_cash=cost, key=key,
+                          note=f"{n} x {v.bloonset} ${cost:,.0f} +{pay:.1f} income", base="eco.send")
+        out.append(Option(key=f"line:{key}", kind="eco", funding="now", label=f"economy {key}",
+                          steps=tuple(act_step(a, float(v.cost)) for _o, a in acts), first=acts[0][1], cost=cost,
+                          first_cost=float(v.cost), rate_added=pay * ppr, eco=True, source="economy", spec=spec,
+                          pay_added=pay, his_lives_max=take))
     return out
 
 
