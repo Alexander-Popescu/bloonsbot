@@ -12,7 +12,7 @@
   sends included) was on the field; on an older row the design's rule: ``o_sent`` >= :data:`RUSH_MIN` and >=
   ``o_income``); ``natural_round`` (the same lives rule, not rushed); ``drained``
   (:data:`DRAIN_ROUNDS` or more rounds with ``b_lost`` >= :data:`DRAIN_LIVES` whose largest ``p_death_now`` in ``fc``
-  was below :data:`SAFE_P`); ``failed_attack`` (the bot's rushes cost >= :data:`ATTACK_SHARE` of its cash earned and
+  was below :data:`SAFE_P`); ``failed_attack`` (the non-eco sends of the bot's send clusters cost >= :data:`ATTACK_SHARE` of its cash earned and
   the opponent lost fewer than :data:`ATTACK_LIVES` lives in all); ``idle`` (final ``b_cash`` >= max(:data:`IDLE_CASH`,
   2 x ``b_income``)); ``starved`` (``b_income`` below the winners' p50 in each of the last :data:`STARVED_ROUNDS`
   rounds); ``other``.
@@ -203,7 +203,8 @@ def label(row: Mapping[str, Any], reference: Mapping[str, Any] | None) -> dict[s
         missing.append("failed_attack: field missing (rushes, b_earned)")
     else:
         mine = [e for e in rushes if isinstance(e, Mapping) and e.get("by") == "b"]
-        cost = sum(_f(e.get("cost")) or 0.0 for e in mine)
+        # the attack part of a cluster: its sends that are not eco sends (a cluster of eco sends is no attack)
+        cost = sum((_f(e.get("cost")) or 0.0) - (_f(e.get("eco")) or 0.0) for e in mine)
         earned = _f(last.get("b_earned"))
         o_lost = sum(int(x.get("o_lost") or 0) for x in rounds)
         facts["attack"] = {"rushes": len(mine), "cost": cost, "earned": earned, "o_lost": o_lost}
