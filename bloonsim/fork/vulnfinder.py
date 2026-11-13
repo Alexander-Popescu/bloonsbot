@@ -1060,10 +1060,12 @@ class VulnForker(KillFinder):
             return PlanOutcome(ours=o, his=h, end_tick=int(r.tick), ticks=int(ticks), verdict="plan",
                                round=int(r.round), set_key=set_key, **kw, **extra)
 
-        if policy is not None and his_plan is not None:
+        if policy is not None and (his_plan is not None or getattr(policy, "plan_free", False)):
             # [rush branch] the forker side's policy answers the attacker's plan (run_vuln), our candidate stamped on
             # the clone: our ReactionPolicy on our field (side == me), or [W3] an opponent.OpponentPolicy on his
-            # field (side == him, his_plan = our attack) with our candidate stamped on ``me``
+            # field (side == him, his_plan = our attack) with our candidate stamped on ``me``. A ``plan_free`` policy
+            # (B1's opening lines, ``decision_core.opening_fork.OpeningLinePolicy``) runs without his plan: the
+            # natural rounds, the policy buying at the decision ticks
             def prep(r: Any) -> None:
                 held.append(r)
                 start_box[0] = int(r.tick)

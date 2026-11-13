@@ -338,7 +338,8 @@ def bind_step(step: OpeningStep, state: Any, me: int, gd: Any, loadout: Sequence
 def opening_steps(map_name: str, side: str, loadout: Sequence[str], *, state: Any, me: int, gd: Any,
                   bad_spots: Sequence[Any] = (), rnd: int | None = None, spiked: bool = False,
                   rounds: int = OPENING_ROUNDS, spike_fraction: float | None = None,
-                  skip_types: Sequence[str] = ()) -> list[tuple[Any, float, OpeningStep]]:
+                  skip_types: Sequence[str] = (), flags: list[str] | None = None
+                  ) -> list[tuple[Any, float, OpeningStep]]:
     """The opening steps not yet done on ``state`` as (Action, cash cost, step), in order (module docstring). ``side``
     is our map side (the spots are read from ``state``'s, which it must match). Stops at the first step that cannot
     be bound yet; a step that can never be bound (no spot, an illegal tier) is skipped. ``skip_types`` (B4 (b)): the
@@ -357,6 +358,8 @@ def opening_steps(map_name: str, side: str, loadout: Sequence[str], *, state: An
             break
         b = bind_step(s, state, me, gd, loadout, bad_spots, spike_fraction)
         if b is None:
+            if s.kind == "power" and flags is not None and "r0_spikes_unbindable" not in flags:
+                flags.append("r0_spikes_unbindable")  # due, but no track point takes them (e.g. a map mask)
             continue
         out.append((b[0], b[1], s))
     return out

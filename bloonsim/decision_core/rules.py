@@ -658,6 +658,21 @@ class RuleCoreV2:
     #: core cannot read keeps the sale. False: a weighted hypothetical rush may fund a sale (as before)
     emergency_sale_needs_rush_on_field: bool = True
     emergency_sale_rush_rbe: float = 60.0
+    #: B1 (round-1 reading §7 with the coordinator's decisions of 2026-11-13): R0's opening is chosen by fork among
+    #: candidate lines (``decision_core.opening_fork``: the pro seats' first three purchases on the map, legal with our
+    #: loadout, winners' and most frequent first, at most ``opening_candidates_max``; today's stored line; farm then
+    #: the cheapest popping tower and the reverse). The DefenceLab forks each line with an undone step on every new
+    #: root (queued first; the natural rounds to ``tick + opening_fork_ticks``, the line's steps bought in order as soon
+    #: as the cash allows, no recorded ticks) plus "open:stop" (no purchase) once a line is complete; R0 takes the row
+    #: of the largest value, cash + bananas on the ground + bank balances + the board's sell value + (income per
+    #: payout + farm income per round) x ``opening_value_rounds`` - the life price x the fork's lives lost, and enacts
+    #: its first undone step only (matched by type, the spot from the lab's spot list), re-chosen every decision;
+    #: "open:stop" ends the opening. No row of the hold's root yet: R0 waits as it waits for cash (B4's cap). False:
+    #: today's stored line (``opening.opening_steps``)
+    opening_by_fork: bool = True
+    opening_candidates_max: int = 6
+    opening_value_rounds: int = 5
+    opening_fork_ticks: int = 2400
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -1151,14 +1166,33 @@ class RuleCoreV2:
         spend_cap = math.inf  # B4 (a): the most the other rules may spend while R0 waits for cash
         if not mem.opening_done and rnd <= self.opening_rounds + 1:
             if self._spike_rows_on() and state is not None:
-                sp = self._spike_row(answers, hold, state, me, ctx, rnd, now, int(lives_now), p1, flags)
+                sp = self._spike_row(answers, hold, state, me, ctx, rnd, now, int(lives_now), p1, flags,
+                                     raw=tuple(getattr(snap, "answer", ()) or ()))
                 if sp is not None:
                     row, lk, hl, fr = sp
                     return self._answer(row, how="r0",
                                         reason=f"R0: opening spikes by fork: {row['key']} expected leak {lk:.1f} vs "
                                                f"hold {hl:.1f} lives this round (lowest of the spike rows, spot at "
                                                f"{fr:.2f} of the natural lane)", **fin)
-            nxt = self._opening_next(answers, state, me, ctx, rnd, now)
+            if self.opening_by_fork and int(self.opening_candidates_max) > 0 and state is not None \
+                    and ctx.gd is not None:
+                nxt = self._opening_by_fork(snap, hold, state, me, ctx, rnd, now, int(lives_now), p1, flags)
+            else:
+                nxt = self._opening_next(answers, state, me, ctx, rnd, now, flags)
+            if isinstance(nxt, tuple) and nxt and nxt[0] == "rows_pending":
+                # B1: this root's opening forks are not back: R0 waits as it waits for cash (B4's cap below)
+                _tag, cost, label = nxt
+                cap = self._opening_spend_cap(cost, cash, ours)
+                if cap is None:
+                    return self._make(kind="hold", how="r0", key="hold", actions=(), cost=0.0, sells=(),
+                                      reason=f"R0: opening by fork, waiting for the opening rows of this root "
+                                             f"({label} ${cost:,.0f}, cash ${cash:,.0f})", **fin)
+                spend_cap = cap
+                p1["r0_wait"] = {"step": label, "cost": round(cost, 2), "cash": round(cash, 2),
+                                 "spend_cap": round(cap, 2), "delay_max_ticks": int(self.opening_delay_max_ticks),
+                                 "rows_pending": True}
+                flags.append("r0_wait_others_act")
+                nxt = "wait"
             if nxt is None:
                 mem.opening_done = True
                 flags.append("r0_opening_done")
@@ -1189,11 +1223,18 @@ class RuleCoreV2:
                     flags.append("r0_wait_others_act")
                 else:
                     fs = None
+                    ro = p1.get("r0_open") or {}
+                    if ro.get("chosen"):
+                        # B1: the opening rows compete only with each other (their forks price the board and lives)
+                        return self._make(kind=kind, how="r0", key=label, actions=((0, act),), cost=cost, sells=(),
+                                          reason=f"R0: opening by fork: {ro['chosen']} ({ro.get('cls')}, value "
+                                                 f"${float(ro.get('value', 0.0)):,.0f}, best of {ro.get('rows')} "
+                                                 f"rows) step {label} ${cost:,.0f}", **fin)
                     if kind == "economy" and self.farm_value_to_forced_sale:
                         # B2: the farm step is valued by the farm placement's own row (the board after the purchase)
                         mv = next((x for x in ctx.economy_moves if getattr(x, "move", "") == "farm.place"), None)
                         fs = None if mv is None else self._forced_sale_value(mv, answers, cash, state, ctx.gd, now,
-                                                                              rnd)
+                                                                              rnd, me)
                     if fs is not None and fs[0] <= 0.0:
                         p1["r0_forced_sale"] = {"step": label, "value": round(fs[0], 2), "horizon": fs[1]}
                         flags.append("r0_farm_forced_sale")  # the other rules act on the cash instead
@@ -1294,7 +1335,7 @@ class RuleCoreV2:
                 except Exception as e:  # noqa: BLE001 - a move the ECO row cannot price (noted)
                     ctx.notes.append(f"eco_value {m.key}: {type(e).__name__}: {e}")
                     continue
-                fs = self._forced_sale_value(m, answers, cash, state, ctx.gd, now, rnd)
+                fs = self._forced_sale_value(m, answers, cash, state, ctx.gd, now, rnd, me)
                 if fs is not None:  # B2: the forecast forces its sale: valued to that horizon
                     p2.setdefault("forced_sale", {})[m.key] = {"value": round(fs[0], 2), "horizon": fs[1],
                                                                "eco_value": round(v, 2)}
@@ -1376,7 +1417,7 @@ class RuleCoreV2:
         return rbe >= float(self.emergency_sale_rush_rbe) - 1e-9, float(rbe)
 
     def _forced_sale_value(self, m: Any, answers: Sequence[Mapping[str, Any]], cash: float, state: Any, gd: Any,
-                           now: int, rnd: int) -> tuple[float, str] | None:
+                           now: int, rnd: int, me: int = 0) -> tuple[float, str] | None:
         """B2: (the farm move's value to its forced sale, the horizon) when the forecast forces the sale, else None
         (``eco_value`` stands): the move's own ANSWER row fails ``p_floor`` at "+1" (else "+2") and no defensive row
         without sells that the cash left after the move pays (``cash - net_cash``) passes at that horizon. The value
@@ -1401,6 +1442,8 @@ class RuleCoreV2:
                 continue
             if _num(r.get("cost"), math.inf) > left + 1e-6:
                 continue
+            if r.get("power") and _num(r.get("cost"), 0.0) <= 1e-6 and not self._power_free(r, state, gd, now, me):
+                continue  # a $0 power row is a cash answer only while that power is there to use
             rb = r.get("p_death_by_horizon") or {}
             if h in rb and _num(rb.get(h), 1.0) <= floor:
                 return None  # a cash answer still passes there: the sale is not forced
@@ -1419,6 +1462,19 @@ class RuleCoreV2:
         rounds = share + (1.0 if h == "+2" else 0.0)
         loss = float(m.cost) * (1.0 - _sell_mod(gd))
         return (r1 - r0) * rounds * float(COLLECT_RATE) - loss, h
+
+    def _power_free(self, r: Mapping[str, Any], state: Any, gd: Any, now: int, me: int) -> bool:
+        """Fix (a) of B2 (coordinator 2026-11-13): the row's power is available and unused: our tracker of it has
+        no use spent (and uses to spend) and the engine's global power lock since our last power is off."""
+        try:
+            tr = next((t for t in getattr(state.players[int(me)], "powers", ()) or () if str(t.power) == str(r["power"])),
+                      None)
+        except Exception:  # noqa: BLE001 - a stand-in state: not counted
+            return False
+        if tr is None or int(tr.uses) > 0 or int(tr.uses) >= int(tr.max_uses):
+            return False
+        lock = _power_lock_ticks(gd)
+        return not (self.mem.power_tick is not None and lock > 0 and int(now) - int(self.mem.power_tick) <= lock)
 
     def _opening_spend_cap(self, cost: float, cash: float, ours: Any) -> float | None:
         """B4 (a): the most the other rules may spend while R0 waits for ``cost`` with ``cash``: the spend after which
@@ -1442,8 +1498,8 @@ class RuleCoreV2:
         return bool(self.spikes_by_fork) and int(self.spike_rows_max) > 0
 
     def _spike_row(self, answers: Sequence[Mapping[str, Any]], hold: Mapping[str, Any], state: Any, me: int,
-                   ctx: CoreContext, rnd: int, now: int, lives: int, p1: dict[str, Any], flags: list[str]
-                   ) -> tuple[Mapping[str, Any], float, float, float] | None:
+                   ctx: CoreContext, rnd: int, now: int, lives: int, p1: dict[str, Any], flags: list[str],
+                   raw: Sequence[Mapping[str, Any]] = ()) -> tuple[Mapping[str, Any], float, float, float] | None:
         """B3: the opening spikes row R0 takes now, as (row, its expected leak, the hold's, its spot's route fraction),
         or None: rounds 1-2 only, while a use is left and none spent; the hold's expected leak of the current round
         ("now") above 0; among the Red Hot Spikes rows read on the hold's root (no sells, not refused, not churned)
@@ -1467,6 +1523,11 @@ class RuleCoreV2:
         hl = expected_leak(hold, lives=lives, horizons=("now",), uncapped=unc)
         info: dict[str, Any] = {"hold_leak_now": round(hl, 3), "rows": len(rows)}
         p1["r0_spikes"] = info
+        same = [r for r in raw if r.get("kind") == "answer" and r.get("power") == RED_HOT_SPIKES
+                and int(r.get("base_tick", -1)) >= hb]
+        if same and all(r.get("refused") for r in same):
+            # due, but every spike row of this root was refused (no spot the engine takes, e.g. a map mask)
+            flags.append("r0_spikes_unbindable")
         if hl <= 0.0 or not rows:
             return None
         scored = []
@@ -1488,8 +1549,105 @@ class RuleCoreV2:
             return None
         return row, float(lk), float(hl), float(-nfr)
 
+    def _opening_skip_types(self) -> tuple[str, ...]:
+        """B4 (b): the tower types whose opening steps are done because R2 sold one this match (() when R0 re-buys)."""
+        return () if self.opening_rebuys_sold else tuple(sorted(self.mem.sold_types))
+
+    def opening_open(self) -> bool:
+        """Whether R0's opening is still on (the DefenceLab makes the opening rows only then)."""
+        return not self.mem.opening_done
+
+    def _opening_value(self, r: Mapping[str, Any], lives: int, gd: Any) -> float:
+        """B1: an opening row's value from its fork's end state (no eco_value): cash + the bananas on the ground +
+        the bank balances + the board's sell value (the eco towers' sell-back + the defence's invested dollars x the
+        sell modifier) + (income per payout + farm income per round) x ``opening_value_rounds`` - the life price
+        (``life_price`` x 150 / lives) x the lives the fork lost."""
+        price = float(self.life_price) * 150.0 / float(max(1, int(lives)))
+        board = float(r.get("sell") or 0.0) + float(r.get("def_value") or 0.0) * _sell_mod(gd)
+        liquid = float(r.get("cash") or 0.0) + float(r.get("uncollected") or 0.0) + float(r.get("bank") or 0.0)
+        flow = (float(r.get("income") or 0.0) + float(r.get("farm_rate") or 0.0)) * float(self.opening_value_rounds)
+        return liquid + board + flow - price * float(r.get("lives_lost") or 0.0)
+
+    def _opening_by_fork(self, snap: Any, hold: Mapping[str, Any], state: Any, me: int, ctx: CoreContext, rnd: int,
+                         now: int, lives: int, p1: dict[str, Any], flags: list[str]
+                         ) -> tuple[Any, ...] | str | None:
+        """B1 (``opening_by_fork``): R0's next opening step as (action, cash cost, label, decision kind), the row
+        chosen in ``p1["r0_open"]``; None: the opening is done (no candidate line has an undone step, or "open:stop"
+        has the largest value); ("rows_pending", cost, label): no opening row of the hold's root is back yet (the
+        cheapest first step of the open lines); "wait": no line's first step can be bound now."""
+        from bloonsim.decision_core.opening_fork import first_step, opening_candidates, undone
+        from bloonsim.economy.sells import ECO_TOWERS
+
+        gd = ctx.gd
+        sd = state.sides[int(me)]
+        try:
+            loadout = tuple(state.config.loadouts[int(me)].towers)
+        except (AttributeError, IndexError):
+            loadout = ()
+        skip = self._opening_skip_types()
+        bad = tuple(getattr(ctx, "bad_spots", ()) or ())
+        try:
+            cands = opening_candidates(str(sd.map_name), loadout, gd, max_pro=int(self.opening_candidates_max),
+                                       rounds=int(self.opening_rounds))
+            open_ = {c.key: c for c in cands if undone(c, state, me, rnd, skip)}
+        except Exception as e:  # noqa: BLE001 - no opening on this state (noted): the opening is over
+            ctx.notes.append(f"opening by fork: {type(e).__name__}: {e}")
+            return None
+        info: dict[str, Any] = {"open": {k: c.cls for k, c in open_.items()}}
+        p1["r0_open"] = info
+
+        def done() -> str | None:
+            # the opening ends, unless the spikes (B3's fork choice) are still due: then it waits for them, as the
+            # step list does
+            from bloonsim.decision_core.opening import OpeningStep, step_done
+
+            try:
+                due = self._spike_rows_on() and not step_done(OpeningStep(kind="power"), state, me, rnd=rnd)
+            except Exception:  # noqa: BLE001 - a stand-in state
+                due = False
+            return "wait" if due else None
+
+        if not open_:
+            return done()
+        order = {k: i for i, k in enumerate(open_)}
+        order["open:stop"] = len(order)
+        hb = int(hold["base_tick"])
+        rows = [r for r in getattr(snap, "answer", ()) or () if r.get("kind") == "opening" and not r.get("refused")
+                and int(r.get("base_tick", -1)) >= hb and r["key"] in order]
+        info["rows"] = len(rows)
+        if not rows:
+            firsts = []
+            for c in open_.values():
+                fs = first_step(c, state, me, gd, loadout, rnd, bad, skip)
+                if fs is not None:
+                    firsts.append((fs[2], f"open:{fs[0].label}"))
+            if not firsts:
+                flags.append("r0_open_unbindable")
+                return "wait"
+            flags.append("r0_open_rows_pending")
+            cost, label = min(firsts)
+            return "rows_pending", float(cost), label
+        vals = {r["key"]: self._opening_value(r, lives, gd) for r in rows}
+        info["values"] = {k: round(v, 2) for k, v in vals.items()}
+        for r in sorted(rows, key=lambda x: (-round(vals[x["key"]], 6), order[x["key"]])):
+            k = r["key"]
+            if k == "open:stop":
+                info.update(chosen=k, cls="stop", value=round(vals[k], 2))
+                flags.append("r0_open:stop")
+                return done()
+            fs = first_step(open_[k], state, me, gd, loadout, rnd, bad, skip)
+            if fs is None:
+                flags.append(f"r0_open_unbindable:{k}")
+                continue
+            step, act, cost = fs
+            info.update(chosen=k, cls=open_[k].cls, value=round(vals[k], 2), step=step.label)
+            flags.append(f"r0_open:{open_[k].cls}")
+            kind = "economy" if step.kind == "place" and step.tower in ECO_TOWERS else "answer"
+            return act, float(cost), f"open:{step.label}", kind
+        return "wait"
+
     def _opening_next(self, answers: Sequence[Mapping[str, Any]], state: Any, me: int, ctx: CoreContext,
-                      rnd: int, now: int) -> tuple[Any, float, str, str] | str | None:
+                      rnd: int, now: int, flags: list[str] | None = None) -> tuple[Any, float, str, str] | str | None:
         """The opening's next step as (action, cash cost, label, decision kind); None when the opening is done;
         "wait" when only the spikes are left and their random round-1 tick has not come. The spikes stay due from
         that tick until the end of round 2 (a round 1 that ends before it does not lose them)."""
@@ -1523,7 +1681,8 @@ class RuleCoreV2:
                 steps = opening_steps(str(sd.map_name), str(sd.map_side), loadout, state=state, me=me, gd=gd,
                                       bad_spots=tuple(getattr(ctx, "bad_spots", ()) or ()), rnd=rnd,
                                       rounds=self.opening_rounds, spike_fraction=m.spike_frac,
-                                      skip_types=() if self.opening_rebuys_sold else tuple(sorted(m.sold_types)))
+                                      skip_types=() if self.opening_rebuys_sold else tuple(sorted(m.sold_types)),
+                                      flags=flags)
             except Exception as e:  # noqa: BLE001 - no opening on this state (noted): the opening is over
                 ctx.notes.append(f"opening: {type(e).__name__}: {e}")
                 return None

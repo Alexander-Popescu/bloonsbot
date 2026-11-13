@@ -231,6 +231,14 @@ class TablesPlayer(RootPlayer):
             self.runner.defence.spike_rows_max = int(self.core.spike_rows_max)
             self.runner.defence.spike_jitter_px = float(getattr(self.core, "spike_jitter_px", 0.0) or 0.0)
             self.runner.defence.spike_seed = int(getattr(self.core, "seed", 1) or 1)
+        if getattr(self.core, "opening_by_fork", False) and int(getattr(self.core, "opening_candidates_max", 0) or 0) > 0:
+            # B1: the DefenceLab forks the opening's candidate lines on every root while R0's opening is on
+            dl = self.runner.defence
+            dl.opening_rows_max = int(self.core.opening_candidates_max)
+            dl.opening_fork_ticks = int(getattr(self.core, "opening_fork_ticks", 2400) or 2400)
+            dl.opening_rounds = int(getattr(self.core, "opening_rounds", 2) or 2)
+            dl.opening_open_fn = getattr(self.core, "opening_open", None)
+            dl.opening_skip_fn = getattr(self.core, "_opening_skip_types", None)
 
     def _close_runner(self) -> None:
         r, self.runner = self.runner, None

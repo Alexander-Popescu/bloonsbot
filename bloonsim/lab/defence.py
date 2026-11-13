@@ -143,6 +143,11 @@ PRIO_ANSWER = (3.0, 3.85)
 #: at this priority: below the hold (:data:`PRIO_HOLD`), above the offence lab's rows (never computed 3.9, dirty
 #: 4.0-4.999 by age: a dirty RUSH row older than 98.5 % of the scheduler's ``max_age_ticks`` still goes first)
 PRIO_ANSWER_FIRST = TIER_DIRTY + 0.985
+#: B1 (round-1 reading §7, the coordinator's decisions of 2026-11-13): the opening rows are queued first on a new root
+#: (right below the hold, above every answer row); ``OPENING_SCHEMA`` their rows (kind "opening" in the ANSWER table,
+#: never read by ``rows_for_core``: the core's R0 reads them by kind)
+PRIO_OPENING = TIER_DIRTY + 0.989
+OPENING_SCHEMA = "opening/1"
 #: B1: the free rows (targeting changes) a failing hold forks right after the strongest rows (``urgent_free_rows``)
 URGENT_FREE_ROWS = 2
 #: B2: answer rows forked ahead of the offence lab per decision while the hold passes (0: today's order)
@@ -477,6 +482,9 @@ class _Gen:
     #: the answer rows landed on this root and the dearest of them (priced cost, key; the decision log's ``lab``)
     landed: int = 0
     dearest: tuple[float, str] | None = None
+    #: B1 (round-1 reading §7, ``RuleCoreV2.opening_by_fork``): the opening rows of this root, key -> (candidate or
+    #: None for "open:stop", its fork policy)
+    openings: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -684,7 +692,7 @@ class DefenceLab:
                 self._answers.pop(k, None)
                 self._answer_gen.pop(k, None)
             # the previous root's queued answers are dropped (this root's hold submits them again)
-            for k in set(gone) | (set(old.pending) if old is not None else set()):
+            for k in set(gone) | (set(old.pending) | set(old.openings) if old is not None else set()):
                 try:
                     self.scheduler.forget(_TABLE_ANSWER, k)
                 except Exception:  # noqa: BLE001 - a scheduler without forget
@@ -707,6 +715,7 @@ class DefenceLab:
             self.store.publish(mut, tick=tick)
             g.pending = {"hold"}
             self.scheduler.submit(self._job(g, "hold", PRIO_HOLD))
+            self._submit_openings(g, state, me, loadout, bad_spots, rnd)
         out = {"gen": g.gen, "tick": tick, "round": rnd, "threats": len(threats), "answers": len(specs),
                "H": H, "nat_end": nat_end, "policy": pnote, "notes": list(notes),
                "enumerate_s": round(time.perf_counter() - t0, 4), "horizons": hinfo}
@@ -747,6 +756,92 @@ class DefenceLab:
         return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio),
                       build=lambda: self._build(g, key, bx), on_result=lambda recs: self._on_result(g, key, bx, recs),
                       base_tick=int(g.tick), kind="answer")
+
+    # ---- B1: the opening rows ----
+    def _submit_openings(self, g: _Gen, state: Any, me: int, loadout: Sequence[str], bad_spots: Sequence[Any],
+                         rnd: int) -> None:
+        """B1 (``RuleCoreV2.opening_by_fork``; set on the lab by the player: ``opening_rows_max`` > 0,
+        ``opening_fork_ticks``, ``opening_rounds``, ``opening_open_fn`` / ``opening_skip_fn`` from the core): while
+        the opening is not done (rounds <= opening_rounds + 1) one row per candidate line with an undone step
+        (``decision_core.opening_fork``), each a fork of the natural rounds to ``tick + opening_fork_ticks`` with the
+        line's policy buying its steps in order as soon as the cash allows, plus "open:stop" (no purchase) when a
+        candidate is complete on the root. Queued first (:data:`PRIO_OPENING`)."""
+        n = int(getattr(self, "opening_rows_max", 0) or 0)
+        rounds = int(getattr(self, "opening_rounds", 2) or 2)
+        if n <= 0 or int(rnd) > rounds + 1:
+            return
+        fn = getattr(self, "opening_open_fn", None)
+        try:
+            if callable(fn) and not fn():
+                return
+        except Exception:  # noqa: BLE001 - the core cannot say: the rows are made
+            pass
+        from bloonsim.decision_core.opening_fork import OpeningLinePolicy, line_policy, opening_candidates, undone
+
+        sk = getattr(self, "opening_skip_fn", None)
+        try:
+            skip = tuple(sk()) if callable(sk) else ()
+        except Exception:  # noqa: BLE001
+            skip = ()
+        try:
+            cands = opening_candidates(str(state.sides[me].map_name), tuple(loadout), self.gd, max_pro=n,
+                                       rounds=rounds)
+        except Exception as e:  # noqa: BLE001 - no opening rows this root (noted)
+            g.notes.append(f"opening candidates: {type(e).__name__}: {e}")
+            return
+        complete = False
+        for c in cands:
+            try:
+                pol = line_policy(c, state, me, self.gd, tuple(loadout), int(rnd), tuple(bad_spots or ()), skip)
+                if pol is None:
+                    complete = complete or not undone(c, state, me, int(rnd), skip)
+                    continue
+            except Exception as e:  # noqa: BLE001 - this line has no row this root (noted)
+                g.notes.append(f"opening {c.key}: {type(e).__name__}: {e}")
+                continue
+            g.openings[c.key] = (c, pol)
+        if not g.openings:
+            return
+        if complete:
+            g.openings["open:stop"] = (None, OpeningLinePolicy(steps=(), board={}, known=()))
+        end = int(g.tick) + max(1, int(getattr(self, "opening_fork_ticks", 2400) or 2400))
+        for i, k in enumerate(list(g.openings)):
+            self.scheduler.submit(self._opening_job(g, k, end, PRIO_OPENING - 0.0001 * i))
+
+    def _opening_job(self, g: _Gen, key: str, end: int, prio: float) -> LabJob:
+        _c, pol = g.openings[key]
+
+        def build() -> Any:
+            fk = g.forker
+            return (fk, [fk.plan_job((), None, (), int(end), f"open|g{g.gen}|{key}", 0, me=g.me, policy=pol)])
+
+        return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio), build=build,
+                      on_result=lambda recs: self._opening_row(g, key, end, recs), base_tick=int(g.tick),
+                      kind="opening")
+
+    def _opening_row(self, g: _Gen, key: str, end: int, recs: Any) -> dict[str, Any] | None:
+        """The opening row of ``key``: its fork's end state (our side), the lives the fork lost, the purchases it made
+        (``choices``). None when a newer root is in (its own rows follow)."""
+        with self._lock:
+            if g is not self._g:
+                return None
+        rec = recs[0] if isinstance(recs, (list, tuple)) and recs else recs
+        c, _pol = g.openings[key]
+        row: dict[str, Any] = {
+            "schema": OPENING_SCHEMA, "key": key, "base_tick": int(g.tick), "kind": "opening",
+            "cls": "stop" if c is None else c.cls, "note": "" if c is None else c.note,
+            "steps": [] if c is None else [s.label for s in c.steps], "horizon_ticks": int(end) - int(g.tick),
+            "refused": False, "confidence": {"forks": 1}}
+        o = None if rec is None or getattr(rec, "verdict", "") == "error" else getattr(rec, "ours", None)
+        if o is None:
+            row.update(refused=True, error=str(getattr(rec, "error", "") or getattr(rec, "note", "") or "no read")[:200],
+                       confidence={"forks": 0})
+            return row
+        row.update(cash=float(o.cash), uncollected=float(o.uncollected), bank=float(o.bank), sell=float(o.sell),
+                   def_value=float(o.def_value), income=float(o.income), farm_rate=float(o.farm_rate),
+                   lives=int(o.lives), lives_lost=max(0, int(g.lives0) - int(o.lives)), dead=bool(o.dead),
+                   end_tick=int(getattr(rec, "end_tick", end)), bought=list(getattr(rec, "choices", ()) or ())[:8])
+        return row
 
     def _build(self, g: _Gen, key: str, bx: _Build) -> Any:
         from bloonsim.lab import answers as A
