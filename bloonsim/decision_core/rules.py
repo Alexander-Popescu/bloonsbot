@@ -649,6 +649,15 @@ class RuleCoreV2:
     #: above 0, R0 lets the other rules act instead. Real quantities only. False: ``eco_value`` at ``eco_horizon``
     #: (as before)
     farm_value_to_forced_sale: bool = True
+    #: the round-2 brief beside B1 (round-1 reading §7 B2, D1: DUACGGB/0 sold its farm with a frozen hold of 0 on
+    #: "worst threat 40xBlueSpaced1 p 0.086"): R2's emergency sales (farm-sell funded rows) and the "lethal" rows that
+    #: sell are taken only while a rush of his is on our field: the RBE of his sent bloons alive on our track plus the
+    #: waves in our send queue at least ``emergency_sale_rush_rbe`` (the live policy's sell gate, ``ReactionConfig
+    #: .sell_rush_only`` / ``min_rbe``; owner 2026-11-04: "sell if it DOES come"), or when the hold's natural fork
+    #: alone kills us (the natural round is no hypothesis). A natural leak short of death is not a rush; a state the
+    #: core cannot read keeps the sale. False: a weighted hypothetical rush may fund a sale (as before)
+    emergency_sale_needs_rush_on_field: bool = True
+    emergency_sale_rush_rbe: float = 60.0
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -1066,8 +1075,21 @@ class RuleCoreV2:
                                       reason=f"{head}; emergency: no cash answer passes, the bank withdrawal "
                                              f"(${w_cash:,.0f}) funds {row['key']} P(death) {pd(row):.3f}"
                                              + (leak_note(row, None) if lp else ""), **fin)
+            sale_ok = True
+            if self.emergency_sale_needs_rush_on_field:
+                rush = self._rush_on_field(state, me, ctx.gd)
+                if rush is not None:
+                    # the natural round is no hypothesis: its fork alone killing us lets a sale fund the answer
+                    nat = (thaw(hold.get("natural_lives_lost")) or {}).get("fork")
+                    nat_death = nat is not None and _num(nat, 0.0) >= float(lives_now) - 1e-9
+                    p1["rush_on_field"] = {"rbe": round(rush[1], 1), "on": bool(rush[0]),
+                                           "min_rbe": float(self.emergency_sale_rush_rbe),
+                                           "natural_death": bool(nat_death)}
+                    sale_ok = bool(rush[0]) or bool(nat_death)
+                    if not sale_ok:
+                        flags.append("r2_no_rush_on_field_no_sale")
             farm = [r for r in defensive if r.get("sells") and emergency_sells_ok(r) and pd(r) <= floor
-                    and (answer_category(r) != 3 or power_ok) and affordable(r)]
+                    and (answer_category(r) != 3 or power_ok) and affordable(r)] if sale_ok else []
             if farm and lp:
                 # farms before banks, then the largest net value (priced cost: the sells fund it)
                 row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), -net(r), -saved(r),
@@ -1088,7 +1110,7 @@ class RuleCoreV2:
                 return d
             # never a row we cannot pay (cash + its own sells' proceeds); the hold is always eligible
             pool = [r for r in defensive if emergency_sells_ok(r) and (answer_category(r) != 3 or power_ok)
-                    and affordable(r)] + [hold]
+                    and affordable(r) and (sale_ok or not sell_ids(r))] + [hold]
             if lp:
                 # nothing passes the floor: the lowest P(death) among the affordable rows that lower P(death) or the
                 # expected leak; rows within lethal_p_band of it are tied and the tie goes to the largest net value;
@@ -1328,6 +1350,30 @@ class RuleCoreV2:
         near = [r for r in rows if _num(r.get("priced_cost"), _num(r.get("cost"), 0.0)) <= lim]
         return min(near, key=lambda r: (answer_category(r), _num(r.get("priced_cost"), _num(r.get("cost"), 0.0)),
                                         repr(r["key"])))
+
+    def _rush_on_field(self, state: Any, me: int, gd: Any) -> tuple[bool, float] | None:
+        """(a rush of his is on our field, its RBE): the RBE of the sent bloons alive on our track plus the bloons
+        still to spawn from the sent waves in our send queue, against ``emergency_sale_rush_rbe``; None when the state
+        cannot be read."""
+        try:
+            import numpy as np
+
+            sd = state.sides[int(me)]
+            b = sd.bloons
+            n = int(b.n)
+            rbe = 0.0
+            if n:
+                table = np.asarray([float(gd.bloons[o].rbe) for o in gd.bloon_order], dtype=np.float64)
+                on = np.asarray(b.alive[:n], dtype=bool) & np.asarray(b.sent[:n], dtype=bool)
+                if on.any():
+                    rbe = float(table[np.asarray(b.type_idx[:n])[on]].sum())
+            for w in getattr(sd.spawner, "send_queue", ()) or ():
+                if getattr(w, "sent", True) and int(w.remaining_count) > 0:
+                    bd = gd.bloons.get(str(w.bloon))
+                    rbe += float(int(w.remaining_count) * (bd.rbe if bd is not None else 1))
+        except Exception:  # noqa: BLE001 - a stand-in state: the sale is kept (as before)
+            return None
+        return rbe >= float(self.emergency_sale_rush_rbe) - 1e-9, float(rbe)
 
     def _forced_sale_value(self, m: Any, answers: Sequence[Mapping[str, Any]], cash: float, state: Any, gd: Any,
                            now: int, rnd: int) -> tuple[float, str] | None:
