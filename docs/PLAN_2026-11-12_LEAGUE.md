@@ -61,8 +61,8 @@ the result known. The dataset has no player rank, so "good" is defined by the ro
 
 | kind | what it is | what it measures |
 |---|---|---|
-| pro seat, as recorded | one player's recorded inputs replayed at their ticks on the recorded map and side (`players/pro.py`, exists). Winners' seats count double in the schedule; losers' seats stay in because a losing ZOMG-room player is still a strong opponent and his rushes are real. | Our economy and defence against a real top-room build and send schedule. He does not react to us. |
-| pro seat, reacting | the same recorded economy and sends; when we rush him, his defence is taken over by the defender behaviour fitted on the 3,169 recorded rushes with the real defender's response and delay (`opponent/policy`, exists), using his recorded loadout and spots. | Our kills. Every reaction he makes is one a recorded pro made in a like position. |
+| pro seat, reacting (the opponent for win and loss) | one player's recorded economy, build and sends on the recorded map and side, plus a defence that reacts to what is on his own field: at a delay and budget fitted on the recorded rushes, he brings forward his own recorded defence purchases until a simulated reading of his field holds. Winners' seats count double; losers' seats stay in because a losing ZOMG-room player is still a strong opponent and his rushes are real. | Wins and losses. A kill counts only in round bands where this seat reproduced its own recorded match, and only after it is repeated against the same seat at its fastest and most committed. |
+| pro seat, as recorded (survival and economy) | the same inputs replayed with no reaction (`players/pro.py`); his lives cannot end the game. | Whether we survive his real sends to his last input, the lives we lose, and our income against the winners' range. Never a win. |
 | pro positions | a recorded position (both boards rebuilt by `trace/propos.replay_record`, high-fidelity positions only); the bot takes one seat, the other seat plays its recorded inputs. Both seats, winners' and losers'. | Whether the bot does at least as well as the pro did from the same spot (§3.3). |
 
 Not opponents, and never part of a verdict:
@@ -75,10 +75,16 @@ Not opponents, and never part of a verdict:
 - Humans met live (Ceramic rooms so far): kept as positions for reproducing a live loss, shown in the report as
   their own line, not counted.
 
-Two limits of replay opponents, stated so the report is read correctly: a recorded seat's defence was bought
-against the other human's sends, not ours; and the reacting seat is a fitted model of pro reactions, the weakest
-link the project has measured. More replays shrink both: the harvester runs overnight (about 70 matches per
-awake hour) and every new top-room replay joins the pool, the reference bands and the reaction fit.
+Why two kinds (found in the first league game, 2026-11-12): a seat that only replays its inputs defends against
+the human it really played, not against us. A ZOMG-room winner holding $511 of defence died in round 5 to the bot's
+Blue eco sends, which the real player would have answered within seconds. Counting that as a win would tune the bot
+to rush opponents who cannot react.
+
+The opponent itself is checked on real data before any win is trusted: every recorded match is replayed with one
+seat reacting and the other as recorded (pro against pro, no bot), and the reacting seat must end where the real
+player ended (survive what he survived, die where he died, similar lives and spend), by round band. Bands and seats
+that fail are used for survival games only. Design: `docs/league/DESIGN_OPPONENT.md`. More replays widen the pool,
+the reaction fit and this check.
 
 ### 3.2 Three kinds of run, cheapest first
 
@@ -97,7 +103,10 @@ Fork budgets are counted, never timed, so a game replays exactly from its seed.
 - The verdict is a sequential test on the paired results (the archived `eval/stats.py` has SPRT, Wilson
   intervals, Elo). It stops as soon as "better" or "not better" is settled, with a cap on games.
 - What is scored, all against the replays:
-  1. **Wins against pro seats** (recorded and reacting). The promotion criterion.
+  1. **Wins against reacting pro seats**, the promotion criterion. A kill counts when the seat is trusted in that
+     round band and the kill is confirmed against the strongest reaction; otherwise the game counts half.
+     **Survival games** against recorded seats are a gate: a challenger that survives less, or keeps fewer lives
+     and less income than the champion on the same fixtures, is dropped.
   2. **Seat takeover.** From a recorded position the bot plays the winner's seat against the loser's recorded
      inputs: it must not do worse than the winner did (lives, income, board value at the end of the window, and it
      must not die where he lived). From the loser's seat against the winner's inputs: does it survive what killed
@@ -330,12 +339,12 @@ Each step ends with something running, not with a document.
 
 | step | what | done when |
 |---|---|---|
-| M0 | Make the bot playable and measurable: fix the three action-rate defects (decisions refused after our own action even while lives fall; the reserve that is always $0; live actions remembered as done when they never ran); filter the emergency by what we can pay; seed the spike timing; point `replay_session --core tables` at the live core. Bring back `eval/stats.py`, the pairing code and the pro opponent; pro seats (winners double) selectable as league opponents on their recorded map and side. `tools/league.py run / submit / status / report / reference`; the winners' reference ranges (§4.2) built from the dataset. Measure games per hour. | table V2 and the search core have each played the same 40 pro-replay games; `REPORT.md` exists; champion 0 is named; throughput is written into this file |
-| M1 | Seat takeover on the high-fidelity pro positions; the pro scorecard (economy, farms, defence, attack, play) for the champion; the loss reader; the live ledger with all 31 sessions backfilled; the fatal moments of the three latest live losses kept as positions (not counted). | the report shows the champion beside the winners on every scorecard line, and the "how it loses" table is filled from at least 200 games |
+| M0 | Make the bot playable and measurable: fix the three action-rate defects (decisions refused after our own action even while lives fall; the reserve that is always $0; live actions remembered as done when they never ran); filter the emergency by what we can pay; seed the spike timing; point `replay_session --core tables` at the live core. Bring back `eval/stats.py`, the pairing code and the pro opponent; pro seats (winners double) selectable as league opponents on their recorded map and side, in two kinds, reacting and recorded; the opponent validity run (pro against pro) and its table. `tools/league.py run / submit / status / report / reference / validity`; the winners' reference ranges (§4.2) built from the dataset. Measure games per hour. | the validity table exists and names the trusted round bands; table V2 and the search core have each played the same 40 fixtures (24 reacting, 16 survival); `REPORT.md` exists; champion 0 is named on trusted wins, or on survival scores if bands 1-15 are not yet trusted; throughput is written into this file |
+| M1 | Seat takeover on the high-fidelity pro positions; the pro scorecard (economy, farms, defence, attack, play) for the champion; the loss reader; the live ledger with all 31 sessions backfilled; the fatal moments of the three latest live losses kept as positions (not counted). | the report shows the champion beside the winners on every scorecard line, the "how it loses" table is filled from at least 200 games, and the report shows the opponent validity table and the kills table |
 | M2 | Parameter file, tuner, recalibrator, running unattended. | one promotion made by the tuner or the recalibrator with no session open |
 | M3 | List A (economy and farms) and the rest of list E, one worktree per line or small group, judged by the league. | every A line reads "yes"; the farm and economy scorecard lines sit inside or above the winners' range |
 | M3b | List B (defence). | every B line reads "yes"; no drain or natural-round losses among the commonest loss labels; seat takeover from losers' seats improved and reported |
-| M4 | Reacting pro seats; on the owner's go, the overnight harvest feeding new top-room replays into the pool and the reference; lists C (attack) and D (loadout, openings, spots). | the pool contains pro seats that react; every C and D line reads "yes"; champion's win rate against reacting seats reported; pool size grown and reported |
+| M4 | Whatever the validity table shows the reacting seat lacks (a searched best response, reactions fitted per map); on the owner's go, the overnight harvest feeding new top-room replays into the pool and the reference; lists C (attack) and D (loadout, openings, spots). | every round band is trusted; every C and D line reads "yes"; pool size grown and reported |
 | M5 | Live block on the owner's go: the champion plays a set of real matches; ledger updated from them; sim-against-live compared. | the report's section 7 has both columns |
 
 M0 also fixes the E and B lines that stop the bot acting (E1, E8, B10, the $0 reserve of A9) before anything is
@@ -351,7 +360,8 @@ measured.
    in every round band; from losers' seats it survives most of what killed them.
 4. Where the bot's move differs from the winner's, the played-out result is better or equal far more often than
    worse, and the list of clearly-worse positions is empty of repeats.
-5. The champion wins a clear majority against winners' seats, recorded and reacting, with no map below half.
+5. The champion wins a clear majority against reacting winners' seats, kills confirmed, with no map below half,
+   and survives at least as often as the winners did against the recorded seats.
 6. Live, on the owner's go: a sustained winning record in the highest arena the account can enter, with the loss
    reader showing no repeated cause.
 
