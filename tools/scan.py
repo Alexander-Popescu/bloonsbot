@@ -1,0 +1,77 @@
+"""The scanner (``docs/PLAN_2026-11-12_LEAGUE.md`` §5.0 item 1): every decision of a version's finished league games
+that breaks a named check (``bloonsim/league/scan.py``), with the lives it cost.
+
+    python tools/scan.py --version <id> [--fixture <match>/<slot>] [--out DIR] [--league DIR] [--compare <id2>]
+    python tools/scan.py --version <id> --fixture <match>/<slot> --around TICK [--window N]
+
+Reads ``<league>/logs/<version>/`` (the decision logs the league keeps) and ``<league>/games/<version>/<tier>.jsonl``;
+writes ``games.jsonl`` (one line per hit) and ``SCAN.md`` (ranked table over the games, one table per game) to
+``<league>/scan/<version>/`` (``--out``); prints the ranked table. ``--compare``: the two versions' class totals side
+by side on the logged games both have (also written to ``compare_<id2>.md`` there). ``--league`` defaults to the main
+checkout's ``game_data/league`` (``league.paths.league_dir``), also from a worktree. ``--around``: for reading a hit
+by hand, the game's decisions and its submitted actions (with their engine result) near a tick; writes nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def main(argv=None) -> int:
+    from bloonsim.league import paths
+    from bloonsim.league import scan
+
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--fixture", default=None, help="one game, <match>/<slot> (e.g. DUEKGRF/0)")
+    ap.add_argument("--out", default=None, help="output folder (default <league>/scan/<version>)")
+    ap.add_argument("--league", default=None, help="league folder (default the main checkout's game_data/league)")
+    ap.add_argument("--compare", default=None, help="a second version: class totals side by side on shared games")
+    ap.add_argument("--around", type=int, default=None, help="with --fixture: print the decisions and the game row's "
+                                                                  "actions near this tick, write nothing")
+    ap.add_argument("--window", type=int, default=150, help="--around: ticks either side (default 150)")
+    a = ap.parse_args(argv)
+    league = Path(a.league) if a.league else paths.league_dir()
+    if a.around is not None:
+        if not a.fixture:
+            ap.error("--around needs --fixture")
+        ps = scan.log_paths(league, a.version, a.fixture)
+        if not ps:
+            print(f"no log for {a.fixture}")
+            return 1
+        g = scan.load_game(ps[0], a.version, {}, league)
+        print(f"{g.label}: {g.outcome}")
+        print("\n".join(scan.around(g, a.around, a.window)))
+        return 0
+    out = Path(a.out) if a.out else league / "scan" / a.version
+    if a.compare:
+        lines, common = scan.compare(league, a.version, a.compare)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / f"compare_{a.compare}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print("\n".join(lines))
+        return 0 if common else 1
+    games, hits = scan.scan_version(league, a.version, a.fixture)
+    if not games:
+        print(f"no logged games for {a.version}" + (f" fixture {a.fixture}" if a.fixture else "")
+              + f" under {league / 'logs' / a.version}")
+        return 1
+    tot = scan.write_out(out, a.version, games, hits)
+    died = sum(1 for g in games if g.died)
+    print(f"{a.version}: {len(games)} games ({died} dead, {sum(1 for g in games if g.row is None)} without a game "
+          f"row, {sum(1 for g in games if g.log_cut)} logs cut short), {len(hits)} hits")
+    print("\n".join(scan.ranked_table(tot)))
+    print(f"passing_row_not_bought refusals: {scan.why_breakdown(hits)}")
+    part = [c.name for c in scan.CHECKS if c.partial]
+    print(f"partial: {', '.join(part)}; left out: {', '.join(scan.LEFT_OUT)}")
+    print(f"written: {out / 'games.jsonl'}, {out / 'SCAN.md'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
