@@ -211,6 +211,10 @@ class TablesPlayer(RootPlayer):
             dk.setdefault("reserve_fn", rf)
             kw["defence_kw"] = dk
         self.runner = LabRunner(self.gd, **kw)
+        if getattr(self.core, "swap_defence_sells", False):
+            # B6: the DefenceLab makes the swap rows the core may then take (read by ``DefenceLab.refresh``)
+            self.runner.defence.swap_defence_sells = True
+            self.runner.defence.swap_min_x = float(getattr(self.core, "swap_min_x", 2.0))
 
     def _close_runner(self) -> None:
         r, self.runner = self.runner, None

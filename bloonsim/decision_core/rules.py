@@ -594,6 +594,13 @@ class RuleCoreV2:
     #: replay DUDOLCK/0@12374 spent $1,900 / $1,250 / $1,400 / $2,000 on rows saving 1-5 uncapped lives without it.
     #: ``-inf``: any such row (B5 as first built)
     delay_net_min: float = 0.0
+    #: B6 (loss reading 2026-11-13 §7.5): R2's emergency and "lethal" may take a deep row (``AnswerSpec.deep``) of a
+    #: standing tower (not a place row: its tiers are deferred) that sells our other defence towers (not its own, none
+    #: placed / tiered in the last two rounds) when its cost is at least ``swap_min_x`` x their sell value; the
+    #: decision records them (``p1.swap_sold``, flag ``swap_sold:<ids>``).
+    #: The player passes both to the DefenceLab, which then also makes the swap rows. False: no defence sale (as before)
+    swap_defence_sells: bool = False
+    swap_min_x: float = 2.0
     #: the match's random draws (the opening spikes' tick and route fraction)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -778,10 +785,24 @@ class RuleCoreV2:
 
         def emergency_sells_ok(r: Mapping[str, Any]) -> bool:
             # R2's emergency and "lethal": a farm / bank placed or tiered in the last two rounds may be sold
-            # (``emergency_sells_recent_farms``); a defence tower never is
-            if self.emergency_sells_recent_farms:
-                return all(t in eco_ids for t in sell_ids(r))
-            return sells_ok(r)
+            # (``emergency_sells_recent_farms``); a defence tower never is, but by B6's swap (``swap_defence_sells``)
+            ids = sell_ids(r)
+            ok_eco = (lambda t: t in eco_ids) if self.emergency_sells_recent_farms else \
+                (lambda t: t in eco_ids and t not in recent)
+            if all(ok_eco(t) for t in ids):
+                return True
+            if not self.swap_defence_sells:
+                return False
+            spec = thaw(r.get("spec")) or {}
+            own = {int(t) for t in spec.get("targets") or ()}
+            dfn = [t for t in ids if t not in eco_ids]
+            if not spec.get("deep") or spec.get("new_types") or any(t in own or t in recent for t in dfn):
+                return False  # a place row's new tower tiers are deferred (answer_actions): no defence sale for it
+            if not all(ok_eco(t) for t in ids if t in eco_ids):
+                return False
+            val = {int(s[0]): _num(s[1], 0.0) for s in r.get("sells") or () if isinstance(s, (list, tuple))
+                   and len(s) > 1}
+            return _num(r.get("cost"), 0.0) >= float(self.swap_min_x) * sum(val.get(t, 0.0) for t in dfn) - 1e-6
 
         defensive = [r for r in answers if r["key"] != "hold" and r.get("answer_kind") != "economy"
                      and not r.get("refused") and not self._churn(r["key"], now) and not self._tgt_blocked(r, rnd)]
@@ -1365,6 +1386,13 @@ class RuleCoreV2:
         sells = []
         for s in row.get("sells") or ():
             sells.append(int(s[0]) if isinstance(s, (list, tuple)) else int(s))
+        if self.swap_defence_sells:  # B6: the defence towers a deep row sells (only R2's swap admits such a row)
+            from bloonsim.lab.store import thaw
+
+            sold = [int(t) for t in (thaw(row.get("spec")) or {}).get("defence_sells") or ()]
+            if sold:
+                fin["p1"]["swap_sold"] = sold
+                fin["flags"].append("swap_sold:" + "+".join(str(t) for t in sold))
         d = self._make(kind="answer", how=how, key=row["key"], actions=acts, cost=_num(row.get("cost"), 0.0),
                        sells=tuple(sells), reason=reason, **fin)
         if extra is not None:

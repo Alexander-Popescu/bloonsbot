@@ -638,7 +638,11 @@ class DefenceLab:
         nat_end = max([H] + [t.end_tick for t in threats])
         try:
             specs = A.enumerate_answers(state, me, gd, loadout=tuple(loadout), round=rnd,
-                                        max_specs=self.max_answers, notes=notes, bad_spots=tuple(bad_spots or ()))
+                                        max_specs=self.max_answers, notes=notes, bad_spots=tuple(bad_spots or ()),
+                                        # B6 / B4: set on the lab by the player from the core (default off / 2.0)
+                                        swap_defence_sells=bool(getattr(self, "swap_defence_sells", False)),
+                                        swap_min_x=float(getattr(self, "swap_min_x", 2.0)),
+                                        horizon_ticks=max(0, int(nat_end) - tick))
         except Exception as e:  # noqa: BLE001 - the hold alone
             notes.append(f"enumerate_answers: {type(e).__name__}: {e}")
             specs = [A.HOLD]
@@ -1203,6 +1207,9 @@ class DefenceLab:
 
     def _summary(self, g: _Gen) -> dict[str, Any]:
         end = g.t_done if g.t_done is not None else time.perf_counter()
+        # B3: the deep rows of this root, those read on it, and the forks they ran (shared / refused rows run none)
+        deep = [k for k, s in g.specs.items() if getattr(s, "deep", False)]
+        read = [k for k in deep if self._answer_gen.get(k) == g.gen]
         return {"gen": g.gen, "tick": g.tick, "round": g.rnd, "threats": len(g.threats), "answers": len(g.specs),
                 "answers_done": sum(1 for k in g.specs if self._answer_gen.get(k) == g.gen),
                 "forks": g.forks, "pending": len(g.pending),
@@ -1211,7 +1218,10 @@ class DefenceLab:
                 "hold_passes": None if g.hold is None else bool(g.hold.get("passes_p1")),
                 "answers_landed": int(g.landed),
                 "dearest_landed": None if g.dearest is None else [round(g.dearest[0], 1), g.dearest[1]],
-                "promoted": len(g.promoted), "b2": dict(self.b2_last)}
+                "promoted": len(g.promoted), "b2": dict(self.b2_last),
+                "deep_enumerated": len(deep), "deep_forked": len(read),
+                "deep_forks": sum(int(((self._answers.get(k) or {}).get("confidence") or {}).get("own_forks", 0) or 0)
+                                  for k in read)}
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
