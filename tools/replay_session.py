@@ -7,11 +7,12 @@ importer's Observation of our slot and its fork base) and decided by ``search.ro
 line per tick: the recorded choice (``dec.jsonl.gz``, the decision row at that tick) against the new one, with P1's
 death probability, P3 and the EV, the committed rows and the best attack's reason (the record's ``attack`` column).
 
-``--core tables [--workers N]`` (T7): the same positions through the status-table pipeline instead
+``--core tables [--workers N]`` (T7; the default): the same positions through the status-table pipeline
 (``decision_core.runner.LabRunner``: the ECO rows, the economy moves, both labs refreshed and run until idle, in
-process or on N pool workers; ``decision_core.rules.RuleCore`` decides). One line per tick: the recorded choice
-against the table decision, the hold row's P1, the best RUSH row's P(kill) and the top ANSWER rows; ``--out`` appends
-``tables/1`` records (``decision_core.record``; gzip for ``.gz``). The default mode is unchanged.
+process or on N pool workers; ``decision_core.rules.LIVE_CORE``, the live bot's core, decides). One line per tick: the
+recorded choice against the table decision, the hold row's P1, the best RUSH row's P(kill) and the top ANSWER rows;
+``--out`` appends ``tables/1`` records (``decision_core.record``; gzip for ``.gz``). ``--core search`` decides with
+``search.root.decide`` instead.
 """
 
 from __future__ import annotations
@@ -93,9 +94,10 @@ def tables_at(trace: Path, tick: int, *, workers: int | None = None, offence_kw:
               defence_kw: dict | None = None, timeout_s: float = 900.0) -> tuple[Any, Any, dict[str, Any]]:
     """``--core tables``: the position the live loop held at ``tick`` through ``decision_core.runner.LabRunner``
     (``on_state`` + ``run_until_idle``, in process or on ``workers`` pool workers) and decided by
-    ``decision_core.rules.RuleCore``. Returns (the runner, the Decision or None, the ``tables/1`` record)."""
+    ``decision_core.rules.LIVE_CORE`` (a fresh one: no match memory; its ``inherit_on_fail`` False reaches the
+    DefenceLab as in the player). Returns (the runner, the Decision or None, the ``tables/1`` record)."""
     from bloonsim.decision_core.record import record as tables_record
-    from bloonsim.decision_core.rules import RuleCore
+    from bloonsim.decision_core.rules import LIVE_CORE
     from bloonsim.decision_core.runner import LabRunner
     from bloonsim.search.opponent_api import Belief, load_types
     from bloonsim.trace.position import position_at
@@ -109,14 +111,18 @@ def tables_at(trace: Path, tick: int, *, workers: int | None = None, offence_kw:
         except (AttributeError, IndexError):
             loadout = ()
     belief = Belief(tuple(load_types()))
+    core = LIVE_CORE()
+    if getattr(core, "inherit_on_fail", True) is False:
+        defence_kw = dict(defence_kw or {})
+        defence_kw.setdefault("inherit_on_fail", False)
     runner = LabRunner(gd, workers=workers, loadout=loadout, offence_kw=offence_kw, defence_kw=defence_kw)
     t0 = time.perf_counter()
     runner.on_state(st, me, int(st.tick), belief)
     runner.run_until_idle(timeout_s=timeout_s)
     refresh = time.perf_counter() - t0
     t1 = time.perf_counter()
-    d = RuleCore().decide(runner.latest(), eco=runner.latest().eco, belief=belief, obs=obs, state=st, me=me,
-                          tick=int(st.tick), ctx=runner.context())
+    d = core.decide(runner.latest(), eco=runner.latest().eco, belief=belief, obs=obs, state=st, me=me,
+                    tick=int(st.tick), ctx=runner.context())
     decide = time.perf_counter() - t1
     timings = {"refresh_wall_s": round(refresh, 3), "decide_wall_s": round(decide, 4), **runner.timings}
     rec = tables_record(d, runner.latest(), state=st, me=me, tick=int(tick), belief=belief,
@@ -150,9 +156,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--forks", type=int, default=60)
     ap.add_argument("--wall", type=float, default=600.0)
     ap.add_argument("--out", type=Path, default=None)
-    ap.add_argument("--core", choices=("search", "tables"), default="search",
-                    help="search: search.root.decide (the default); tables: the labs + decision_core.RuleCore, "
-                         "--out writes tables/1 records")
+    ap.add_argument("--core", choices=("search", "tables"), default="tables",
+                    help="tables (the default): the labs + decision_core.rules.LIVE_CORE, --out writes tables/1 "
+                         "records; search: search.root.decide")
     ap.add_argument("--workers", type=int, default=None, help="--core tables: lab pool workers (default in process)")
     a = ap.parse_args(argv)
     rec = recorded(a.session)

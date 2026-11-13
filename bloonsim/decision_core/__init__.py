@@ -6,13 +6,13 @@ Named ``decision_core`` because ``bloonsim/core.py`` is the engine's core select
   actions, cost, sells, reason, P1 / P3 / P2 readings, flags, the table versions read; ``transaction(obs)`` =
   ``live.transaction.build``), :class:`~.interface.CoreContext` and the :class:`~.interface.DecisionCore` protocol
   ``decide(tables, *, eco, belief, obs, state, me, tick, ctx) -> Decision | None``.
-* :mod:`~bloonsim.decision_core.rules`: :class:`~.rules.RuleCoreV2` (the player's core: the owner's rules R0-R10,
-  opening / survival / no sells outside the emergency / guaranteed kills / boost only under R7 / anti-churn) and
-  :class:`~.rules.RuleCoreV1` (alias ``RuleCore``, the offline tools' core), today's root rules ported onto the tables
-  (P1 by the hold row and the ANSWER table, P3 by the RUSH table with the boosted forced-spend rule, P2 by the economy
+* :mod:`~bloonsim.decision_core.rules`: :class:`~.rules.RuleCoreV2` (``LIVE_CORE``, the player's core: the owner's
+  rules R0-R10, opening / survival / no sells outside the emergency / guaranteed kills / boost only under R7 /
+  anti-churn) and :class:`~.rules.RuleCoreV1` (alias ``RuleCore``, kept for comparison), today's root rules ported
+  onto the tables (P1 by the hold row and the ANSWER table, P3 by the RUSH table with the boosted forced-spend rule, P2 by the economy
   moves' ``eco_value``), its approximations listed in the module docstring.
-* :mod:`~bloonsim.decision_core.opening`: RuleCoreV2's opening (R0): Red Hot Spikes at the exit, then the pro line's
-  first purchases for the map and loadout.
+* :mod:`~bloonsim.decision_core.opening`: RuleCoreV2's opening (R0): Red Hot Spikes near the end of the track at a
+  random round-1 tick, then the pro line's first purchases for the map and loadout.
 * :mod:`~bloonsim.decision_core.runner`: :class:`~.runner.LabRunner`, the store, scheduler, both labs and the economy
   enumeration behind one ``on_state`` / ``stats``. Offline (``incremental=False``) every state re-bases both labs and
   ``run_until_idle`` waits for them; in incremental mode (the player) ``on_state`` publishes the ECO pair and the
@@ -36,5 +36,9 @@ core; headless ``--p0`` stays ``scripted``):
   owner answer Q4, no core reserve) and the labs' background thread; the decision reads whatever rows are current and
   hands its transaction to the loop's Runner.
 
-``tools/replay_session.py --core tables`` runs the core offline on a recorded session.
+``tools/replay_session.py`` (default ``--core tables``) runs :data:`LIVE_CORE` offline on a recorded session.
 """
+
+from bloonsim.decision_core.rules import LIVE_CORE
+
+__all__ = ["LIVE_CORE"]

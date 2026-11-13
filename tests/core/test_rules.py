@@ -266,7 +266,7 @@ class TestRuleCoreV2:
         core = _v2()
         core.mem.spike_at = TICK  # their tick has come
         d = _d2(core, snap)
-        assert d.kind == "answer" and d.how == "r0" and d.keys["answer"] == "open:spikes@exit"
+        assert d.kind == "answer" and d.how == "r0" and d.keys["answer"] == "open:spikes"
         assert [type(a).__name__ for _o, a in d.actions] == ["ActivatePower"] and d.actions[0][1].power == RHS
         assert d.reason.startswith("R0")
 
@@ -274,11 +274,11 @@ class TestRuleCoreV2:
         from bloonsim.decision_core.opening import opening_plan
 
         plan = opening_plan("park", ("BananaFarm", "Bloonchipper", "MonkeyAce"))
-        assert [s.label for s in plan] == ["spikes@exit", "place BananaFarm#1", "up BananaFarm#1.0->1",
+        assert [s.label for s in plan] == ["spikes", "place BananaFarm#1", "up BananaFarm#1.0->1",
                                            "place MonkeyAce#1"]
         assert plan[1].x is not None and plan[1].side == "left"
         nl = opening_plan("park", ("BananaFarm", "DartMonkey", "TackTower"))  # no pro line: spikes, then a farm
-        assert [s.label for s in nl] == ["spikes@exit", "place BananaFarm#1"]
+        assert [s.label for s in nl] == ["spikes", "place BananaFarm#1"]
 
     def test_r1_sell_rows_never_chosen_outside_the_emergency(self):
         farms = (SimpleNamespace(tower_id=9, sell_value=700.0, is_bank=False),)

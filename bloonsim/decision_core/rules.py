@@ -297,7 +297,7 @@ class RuleCoreV1:
                         flags=tuple(flags), token=make_token(ctx.seq, label, [a for _o, a in acts]), seq=int(ctx.seq))
 
 
-#: the V1 name (the offline tools' and tests' core)
+#: the V1 name (the tests' core; the offline tools study :data:`LIVE_CORE`)
 RuleCore = RuleCoreV1
 
 
@@ -404,6 +404,7 @@ class _V2Memory:
     spiked: bool = False                           # the opening spikes chosen (offline: no state to read)
     spike_at: int | None = None                    # the opening spikes wait for this tick (random in round 1)
     spike_frac: float | None = None                # the opening spikes' route fraction (random near the exit)
+    rng: Any = None                                # the match's random.Random (RuleCoreV2.seed), made on first use
     opening_done: bool = False
     last_tick: int | None = None
     last_action_tick: int | None = None            # the tick of our last chosen action (rows must be newer)
@@ -433,8 +434,9 @@ class RuleCoreV2:
       ``power_gap_ticks`` old (unless lives fall). Emergency (no cash row passes): a bank withdrawal that funds a
       passing answer, else the cheapest passing answer funded by farm sells (farms before banks), else the lowest
       P(death) row of any funding but a defence sale.
-    * **R0 opening** (rounds 1-2, round 3 while unfinished; ``decision_core.opening``): Red Hot Spikes at the exit in
-      round 1, then the pro line's steps, each as soon as affordable (the core holds while it waits).
+    * **R0 opening** (rounds 1-2, round 3 while unfinished; ``decision_core.opening``): Red Hot Spikes at a random
+      route fraction from a random round-1 tick (drawn from ``seed``; due until the end of round 2), then the pro
+      line's steps, each as soon as affordable (the core holds while it waits).
     * **R6 attacks** (from round ``min_attack_round``): (a) a kill (every weighted branch's raw kill fraction >=
       ``kill_frac`` and E[his lives lost] >= his lives) funded by cash, or by farm sells when the hold passes and the
       cash left covers the reserve ("kill funded by farm sells"); (b) a pro-template-round rush at L0 forcing at least
@@ -453,9 +455,13 @@ class RuleCoreV2:
     **R1**: rows with sells, ``sell_fund`` rows and RUSH rows above L0 are read only by R2's emergency and the farm-sell
     kill; a defence tower is never sold; a tower placed or upgraded in the last two rounds is never sold. **R9**: a
     decision label is never chosen twice within ``churn_ticks`` (eco sends exempt), one targeting change per tower a
-    round, and rows whose hold is not newer than our last action hold back (checked first); a decision the player
-    did not enact (held behind a running transaction) is undone by :meth:`drop`. The reserve = the cheapest passing
-    cash answer's cost (powers aside)."""
+    round, and rows whose hold is not newer than our last action hold back (checked first) for at most
+    ``max_holdback_ticks`` after the action and never while our lives fall (then the core decides on the rows it has,
+    flag ``rows_predate_last_action``); a decision the player did not enact (held behind a running transaction) is
+    undone by :meth:`drop`. The reserve = the larger of ``reserve_by_round`` (the dollars of the last entry whose round
+    <= the round) and the cheapest passing cash answer's cost above $0 (powers aside); R2 and the emergency ignore it.
+    No row is chosen whose cash cost exceeds our cash plus its own sells' proceeds (plus, in the bank-withdrawal
+    branch, the withdrawal); the hold always can be."""
 
     p_floor: float = P_FLOOR
     min_rush_forks: int = 3
@@ -479,6 +485,12 @@ class RuleCoreV2:
     opening_rounds: int = 2
     #: R10: the DefenceLab forks every THREAT row of an answer when the hold fails P1 (no inherited hold readings)
     inherit_on_fail: bool = False
+    #: R9: rows that predate our last action hold back at most this many ticks after it (never while lives fall)
+    max_holdback_ticks: int = 120
+    #: the reserve's floor by round: (round, dollars), the last entry whose round <= the round applies
+    reserve_by_round: tuple[tuple[int, float], ...] = ((1, 0.0), (7, 1000.0), (18, 1500.0))
+    #: the match's random draws (the opening spikes' tick and route fraction)
+    seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
 
     def reset(self) -> None:
@@ -525,6 +537,14 @@ class RuleCoreV2:
                 if self.mem.targeted.get(int(a.get("tower_id", -9))) == int(rnd):
                     return True
         return False
+
+    def _reserve_floor(self, rnd: int) -> float:
+        """``reserve_by_round``'s dollars at ``rnd`` (the last entry whose round <= ``rnd``; none: 0)."""
+        out = 0.0
+        for r, usd in sorted((int(r), float(v)) for r, v in self.reserve_by_round):
+            if r <= int(rnd):
+                out = usd
+        return out
 
     # ---- the decision ----
     def decide(self, tables: Any, *, eco: Any = None, belief: Any = None, obs: Any = None, state: Any = None,
@@ -594,15 +614,34 @@ class RuleCoreV2:
         cash_rows = [r for r in defensive if not r.get("sells") and _num(r.get("cost"), 0.0) <= cash + 1e-6]
         passing_cash = [r for r in cash_rows if pd(r) <= floor]
         nonpower = [r for r in passing_cash if answer_category(r) != 3]
-        reserve = min((_num(r.get("cost"), 0.0) for r in nonpower), default=0.0)
-        p1.update(reserve=round(reserve, 2), passing_cash=len(passing_cash))
+        reserve_floor = self._reserve_floor(rnd)
+
+        def reserve_of(rows: Sequence[Mapping[str, Any]]) -> float:  # the schedule, or the cheapest paid answer
+            paid = [c for c in (_num(r.get("cost"), 0.0) for r in rows) if c > 0.0]
+            return max(reserve_floor, min(paid, default=0.0))
+
+        reserve = reserve_of(nonpower)
+        p1.update(reserve=round(reserve, 2), reserve_floor=round(reserve_floor, 2), passing_cash=len(passing_cash))
         fin = dict(ctx=ctx, rnd=rnd, now=now, p1=p1, flags=flags, base=base, state=state)
+        proceeds = _proceeds(ours)
+
+        def affordable(r: Mapping[str, Any]) -> bool:  # cash + its own sells' proceeds pay its cost
+            got = 0.0
+            for s in r.get("sells") or ():
+                if isinstance(s, (list, tuple)):
+                    got += proceeds.get(int(s[0]), _num(s[1], 0.0) if len(s) > 1 else 0.0)
+                else:
+                    got += proceeds.get(int(s), 0.0)
+            return _num(r.get("cost"), 0.0) <= cash + got + 1e-6
 
         # ---- R9: rows that predate our last action do not know it (they would choose it again) ----
         if mem.last_action_tick is not None and int(hold["base_tick"]) <= int(mem.last_action_tick):
-            return self._make(kind="hold", how="r9", key="hold", actions=(), cost=0.0, sells=(),
-                              reason=f"R9: the rows (hold t{int(hold['base_tick'])}) predate our last action "
-                                     f"(t{mem.last_action_tick}): held back", **fin)
+            waited = now - int(mem.last_action_tick)
+            if not falling and waited <= int(self.max_holdback_ticks):
+                return self._make(kind="hold", how="r9", key="hold", actions=(), cost=0.0, sells=(),
+                                  reason=f"R9: the rows (hold t{int(hold['base_tick'])}) predate our last action "
+                                         f"(t{mem.last_action_tick}): held back", **fin)
+            flags.append("rows_predate_last_action")  # lives fall, or the hold-back ran out: the rows we have
 
         # ---- R2: the hold dies -> the cheapest passing answer (cash first, sells only in the emergency) ----
         if hold_pd > floor:
@@ -627,7 +666,7 @@ class RuleCoreV2:
             if wds:
                 fund = [r for r in defensive if r.get("sells") and pd(r) <= floor
                         and (answer_category(r) != 3 or power_ok)
-                        and _num(r.get("cost"), math.inf) <= cash + w_cash + 1e-6]
+                        and _num(r.get("cost"), math.inf) <= cash + w_cash + 1e-6]  # its sells are not enacted here
                 if fund:
                     row = min(fund, key=lambda r: (_num(r.get("cost")), repr(r["key"])))
                     acts, fl = answer_actions(row)
@@ -640,14 +679,16 @@ class RuleCoreV2:
                                       reason=f"{head}; emergency: no cash answer passes, the bank withdrawal "
                                              f"(${w_cash:,.0f}) funds {row['key']} P(death) {pd(row):.3f}", **fin)
             farm = [r for r in defensive if r.get("sells") and sells_ok(r) and pd(r) <= floor
-                    and (answer_category(r) != 3 or power_ok)]
+                    and (answer_category(r) != 3 or power_ok) and affordable(r)]
             if farm:
                 row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), _num(r.get("cost")),
                                                repr(r["key"])))
                 return self._answer(row, how="p1", reason=f"{head}; emergency: no cash answer passes, the cheapest "
                                     f"passing answer funded by farm sells {row['key']} P(death) {pd(row):.3f}",
                                     **fin)
-            pool = [r for r in defensive if sells_ok(r) and (answer_category(r) != 3 or power_ok)] + [hold]
+            # never a row we cannot pay (cash + its own sells' proceeds); the hold is always eligible
+            pool = [r for r in defensive if sells_ok(r) and (answer_category(r) != 3 or power_ok)
+                    and affordable(r)] + [hold]
             row = min(pool, key=lambda r: (pd(r), _num(r.get("e_lives_lost")), _num(r.get("priced_cost")),
                                            repr(r["key"])))
             why = (f"{head}; emergency: nothing passes, the lowest P(death) {row['key']} {pd(row):.3f} "
@@ -710,7 +751,7 @@ class RuleCoreV2:
                 ok = []
                 for r in group:
                     c = _num(r.get("cost"), 0.0)
-                    rest = min((_num(x.get("cost"), 0.0) for x in nonpower if x is not r), default=0.0)
+                    rest = reserve_of([x for x in nonpower if x is not r])
                     if cash - c >= rest - 1e-6:
                         ok.append(r)
                 if ok:
@@ -790,16 +831,19 @@ class RuleCoreV2:
     def _opening_next(self, answers: Sequence[Mapping[str, Any]], state: Any, me: int, ctx: CoreContext,
                       rnd: int, now: int) -> tuple[Any, float, str, str] | str | None:
         """The opening's next step as (action, cash cost, label, decision kind); None when the opening is done;
-        "wait" when only the spikes are left and their random round-1 tick has not come."""
+        "wait" when only the spikes are left and their random round-1 tick has not come. The spikes stay due from
+        that tick until the end of round 2 (a round 1 that ends before it does not lose them)."""
         import random
 
         from bloonsim.opponent.instant import RED_HOT_SPIKES
 
         m = self.mem
+        if m.rng is None:
+            m.rng = random.Random(int(self.seed))  # once per match (the memory is cleared with the match)
         if rnd == 1 and m.spike_at is None:
-            m.spike_at = int(now) + random.randint(60, 480)  # 1-8 s into round 1
-            m.spike_frac = random.uniform(0.78, 0.92)       # near the end of the track
-        spike_wait = rnd == 1 and m.spike_at is not None and int(now) < m.spike_at
+            m.spike_at = int(now) + m.rng.randint(60, 480)  # 1-8 s into round 1
+            m.spike_frac = m.rng.uniform(0.78, 0.92)       # near the end of the track
+        spike_wait = rnd <= 2 and m.spike_at is not None and int(now) < m.spike_at
         gd = ctx.gd
         if state is not None and gd is not None:
             from bloonsim.decision_core.opening import opening_steps
@@ -826,15 +870,15 @@ class RuleCoreV2:
             act, cost, step = steps[0]
             kind = "economy" if step.kind == "place" and step.tower in ECO_TOWERS else "answer"
             return act, float(cost), f"open:{step.label}", kind
-        # no state (offline): the spikes from the ANSWER table's power row in round 1
-        if rnd == 1 and not self.mem.spiked:
+        # no state (offline): the spikes from the ANSWER table's power row, due until the end of round 2
+        if 1 <= rnd <= 2 and not self.mem.spiked:
             if spike_wait:
                 return "wait"
             for r in answers:
                 if r.get("power") == RED_HOT_SPIKES and not r.get("refused") and not r.get("sells"):
                     acts, _fl = answer_actions(r)
                     if acts:
-                        return acts[0][1], 0.0, "open:spikes@exit", "answer"
+                        return acts[0][1], 0.0, "open:spikes", "answer"
         return None
 
     def _attack(self, rows: Sequence[Mapping[str, Any]], *, ours: Any, cash: float, reserve: float,
@@ -975,6 +1019,10 @@ class RuleCoreV2:
                                   sells=sells, reason=reason, p1=p1, p3=p3 or {}, flags=flags, p2=p2, **base)
 
 
+#: the live bot's core (the table player's default; ``tools/replay_session.py --core tables`` studies it)
+LIVE_CORE = RuleCoreV2
+
+
 def _lives_of(obs: Any, state: Any, me: int) -> int | None:
     try:
         v = getattr(getattr(obs, "me", None), "lives", None)
@@ -1068,6 +1116,6 @@ def rush_actions(row: Mapping[str, Any], state: Any, me: int, gd: Any, ours: Any
     return _shift(out)
 
 
-__all__ = ["BOOST_MARGIN", "CATEGORY_NAMES", "P3_MIN", "P3_MIN_NARROW", "P3_WORST_MIN", "P_FLOOR", "RuleCore",
-           "RuleCoreV1", "RuleCoreV2", "answer_actions", "answer_category", "belief_support",
+__all__ = ["BOOST_MARGIN", "CATEGORY_NAMES", "LIVE_CORE", "P3_MIN", "P3_MIN_NARROW", "P3_WORST_MIN", "P_FLOOR",
+           "RuleCore", "RuleCoreV1", "RuleCoreV2", "answer_actions", "answer_category", "belief_support",
            "branch_kill_fractions", "defence_curve_value", "make_token", "rush_actions"]
