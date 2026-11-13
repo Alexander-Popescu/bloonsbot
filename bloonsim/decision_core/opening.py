@@ -1,13 +1,14 @@
-"""The opening of :class:`~.rules.RuleCoreV2` (rule R0): Red Hot Spikes at the exit in round 1, then the pro line's
-first purchases for this map and loadout (``loadout/plans/pro/<map>/<loadout key>.json``, the ``build`` steps with
-``min_round`` <= 2, read as data), each step taken as soon as it is affordable.
+"""The opening of :class:`~.rules.RuleCoreV2` (rule R0): Red Hot Spikes near the end of the track (from a random
+round-1 tick, due until the end of round 2), then the pro line's first purchases for this map and loadout
+(``loadout/plans/pro/<map>/<loadout key>.json``, the ``build`` steps with ``min_round`` <= 2, read as data), each step
+taken as soon as it is affordable.
 
 :func:`opening_plan` is the static step list of a (map, loadout); :func:`opening_steps` binds the steps not yet done
 to the current state as ``(Action, cost)`` rows, in order:
 
-* ``power``: ``ActivatePower(TrackPower_RedHotSpikes, x, y)`` at the exit spot, exactly as ``lab.answers`` builds the
-  spikes power row (``opponent.instant.track_point`` at ``RHS_FRACTION`` of our sent route); round 1 only, done once
-  the power has a use spent (or when we do not hold it);
+* ``power``: ``ActivatePower(TrackPower_RedHotSpikes, x, y)`` at the core's route fraction (default the spot
+  ``lab.answers`` builds the spikes power row at: ``opponent.instant.track_point`` at ``RHS_FRACTION`` of our sent
+  route); rounds 1-2 only, done once the power has a use spent (or when we do not hold it);
 * ``place``: the line's recorded position on its recorded side (mirrored to ours by ``maps_ai.placement._mirror``),
   else the farm spot (an eco tower) / the pro spot / the coverage spot; the k-th place step of a type is done when k
   towers of the type stand;
@@ -50,7 +51,7 @@ class OpeningStep:
     @property
     def label(self) -> str:
         if self.kind == "power":
-            return "spikes@exit"
+            return "spikes"
         if self.kind == "place":
             return f"place {self.tower}#{self.nth}"
         return f"up {self.tower}#{self.nth}.{self.path}->{self.tier}"
@@ -139,8 +140,7 @@ def _power_entry(state: Any, me: int, power: str) -> Any:
 
 
 def spikes_action(state: Any, me: int, gd: Any, fraction: float | None = None) -> Any | None:
-    """Red Hot Spikes at ``fraction`` of our sent route (default ``RHS_FRACTION``, the exit spot), None without a
-    track point."""
+    """Red Hot Spikes at ``fraction`` of our sent route (default ``RHS_FRACTION``), None without a track point."""
     from bloonsim.match.actions import ActivatePower
     from bloonsim.opponent.instant import RED_HOT_SPIKES, RHS_FRACTION, track_point
 
@@ -155,7 +155,7 @@ def step_done(step: OpeningStep, state: Any, me: int, *, rnd: int, spiked: bool 
     from bloonsim.opponent.instant import RED_HOT_SPIKES
 
     if step.kind == "power":
-        if spiked or int(rnd) > 1:
+        if spiked or int(rnd) > 2:  # due until the end of round 2 (a short round 1 does not lose them)
             return True
         tr = _power_entry(state, me, RED_HOT_SPIKES)
         return tr is None or int(tr.uses) > 0 or int(tr.uses) >= int(tr.max_uses)

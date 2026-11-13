@@ -28,9 +28,13 @@ ANSWER table's hold row is missing or older than ``max_staleness_ticks`` (600) â
 ``stale_rows_lives_falling``). It is also held back while the hold row is not newer than our last enacted decision
 (plus, live, the enact latency ``lab.answers.ENACT_TICKS``): rows computed before an action do not know it and would
 choose it again (an upgrade bought twice); after every action both labs are re-based on the next state
-(``LabRunner.invalidate``). A chosen row's actions are stamped with the decision's token (``search.root.stamp``:
-the live enactor guard) and become ``Decision.transaction`` (live: :attr:`transaction`, the loop's Runner; a P1 answer
-sets ``tx_cancel`` ``p1_flip``, a kill ``p3_flip``) or, in the harness, the queue ``_due`` issues. A running queue is
+(``LabRunner.invalidate``). That hold-back never applies while our lives fall and lasts at most
+``max_holdback_ticks`` (120) after the action; then the core decides on the rows it has (flag
+``rows_predate_last_action``; the core's 600-tick label ban keeps it from choosing the same row). Live, a decision
+whose transaction the loop held behind a running one or dropped before any step went out is forgotten
+(:meth:`TablesPlayer.not_enacted`, called by the loop). A chosen row's actions are stamped with the decision's
+token (``search.root.stamp``: the live enactor guard) and become ``Decision.transaction`` (live: :attr:`transaction`,
+the loop's Runner; a P1 answer sets ``tx_cancel`` ``p1_flip``, a kill ``p3_flip``) or, in the harness, the queue ``_due`` issues. A running queue is
 pre-empted by a P1 answer (``how`` ``p1`` / ``lethal``) or a kill (``p3``); any other choice waits behind it.
 
 Every decision writes one ``tables/1`` row (``decision_core.record``) to ``log_sink`` (after a ``header`` row of
@@ -56,6 +60,10 @@ from bloonsim.search.player import LATE_PERIOD_TICKS, LATE_ROUND, PERIOD_TICKS, 
 MAX_STALENESS_TICKS = 600
 #: lives lost within this many ticks = lives falling (the freshest rows decide whatever their age)
 FALLING_WINDOW_TICKS = 300
+#: rows older than our last action hold the decision back at most this many ticks after it (never while lives fall)
+MAX_HOLDBACK_TICKS = 120
+#: the flag of a decision taken on rows older than our last action
+PREDATE_FLAG = "rows_predate_last_action"
 #: the headless scheduler budget per decision (s)
 LAB_BUDGET_S = 1.0
 #: the decision record's top rows per table
@@ -65,8 +73,9 @@ RECORD_TOP_N = 20
 class TablesPlayer(RootPlayer):
     """The table-core player (module docstring). ``workers``: the lab pool (0 = in process, N, or ``"all"``);
     ``background``: the scheduler's thread (live) instead of a stepped budget (headless); ``lab_budget_s``: that
-    budget; ``core``: the decision core (default ``RuleCoreV2(max_staleness_ticks=max_staleness_ticks)``, reset
-    with the match; its ``inherit_on_fail`` False reaches the DefenceLab, rule R10);
+    budget; ``max_holdback_ticks``: how long rows older than our last action hold back (not while lives fall);
+    ``core``: the decision core (default ``rules.LIVE_CORE(max_staleness_ticks=, max_holdback_ticks=, seed=)``, the
+    player's own seed, reset with the match; its ``inherit_on_fail`` False reaches the DefenceLab, rule R10);
     ``runner_kw``: extra ``LabRunner`` arguments (``offence_kw``, ``defence_kw``, ``rebase_ticks``, ...);
     ``executor``: a fork executor the runner uses instead of its own pool (not closed by :meth:`close`)."""
 
@@ -78,7 +87,7 @@ class TablesPlayer(RootPlayer):
                  lab_budget_s: float = LAB_BUDGET_S, max_staleness_ticks: int = MAX_STALENESS_TICKS,
                  falling_window_ticks: int = FALLING_WINDOW_TICKS, core: Any = None,
                  runner_kw: Mapping[str, Any] | None = None, executor: Any = None,
-                 record_top_n: int = RECORD_TOP_N) -> None:
+                 record_top_n: int = RECORD_TOP_N, max_holdback_ticks: int = MAX_HOLDBACK_TICKS) -> None:
         super().__init__(gd, workers=0, log_sink=log_sink, seed=seed, echo=echo, period_ticks=period_ticks,
                          towers=towers, own_schedule=own_schedule)
         self.lab_workers: int | str = workers
@@ -86,10 +95,12 @@ class TablesPlayer(RootPlayer):
         self.lab_budget_s = max(0.0, float(lab_budget_s))
         self.max_staleness_ticks = int(max_staleness_ticks)
         self.falling_window_ticks = int(falling_window_ticks)
+        self.max_holdback_ticks = int(max_holdback_ticks)
         if core is None:
-            from bloonsim.decision_core.rules import RuleCoreV2
+            from bloonsim.decision_core.rules import LIVE_CORE
 
-            core = RuleCoreV2(max_staleness_ticks=self.max_staleness_ticks)
+            core = LIVE_CORE(max_staleness_ticks=self.max_staleness_ticks, max_holdback_ticks=self.max_holdback_ticks,
+                             seed=1 if seed is None else int(seed))
         self.core = core
         self.runner_kw = dict(runner_kw or {})
         self.executor = executor
@@ -232,10 +243,11 @@ class TablesPlayer(RootPlayer):
         d = None
         ctx = runner.context(seq=self.decisions + 1)
         ctx.bad_spots = tuple(runner.bad_spots)  # the opening's spots skip the placements the game refused
+        predate = hold is not None and after is not None and int(hold["base_tick"]) <= after
         try:
             if hold is None:
                 held = "no hold row"
-            elif after is not None and int(hold["base_tick"]) <= after:
+            elif predate and not falling and tick - int(self._acted_tick or 0) <= self.max_holdback_ticks:
                 held = f"tables predate our last action (t{self._acted_tick}; hold row t{int(hold['base_tick'])})"
             elif age is not None and age > self.max_staleness_ticks and not falling:
                 held = f"hold row {age} ticks old (> {self.max_staleness_ticks})"
@@ -246,6 +258,8 @@ class TablesPlayer(RootPlayer):
                 d = core.decide(snap, eco=snap.eco, belief=self.belief, obs=obs, state=st, me=me, tick=tick, ctx=ctx)
                 if d is not None and core is not self.core:
                     d = replace(d, flags=tuple(d.flags) + ("stale_rows_lives_falling",))
+                if d is not None and predate and PREDATE_FLAG not in d.flags:
+                    d = replace(d, flags=tuple(d.flags) + (PREDATE_FLAG,))
                 if d is None:
                     held = "the core had nothing to decide on (no hold row it reads)"
         except Exception as e:  # noqa: BLE001 - a failed decision holds (logged); the match goes on
@@ -284,6 +298,16 @@ class TablesPlayer(RootPlayer):
 
             lag = int(ENACT_TICKS)
         return int(self._acted_tick) + lag
+
+    def not_enacted(self) -> None:
+        """Live (``live.loop.LiveLoop._act``): the last decision's transaction was held behind a running one or
+        dropped before any step went out, so it never ran: the core forgets it (``core.drop``: anti-churn label,
+        touched towers, power / attack ticks, its last-action tick) and the next decision does not wait for rows
+        that know it."""
+        drop = getattr(self.core, "drop", None)
+        if callable(drop):
+            drop(self.last_decision)
+        self._acted_tick = None
 
     def _enact(self, d: Any, obs: Any, snap: Any, tick: int, *, busy: bool) -> list[Any]:
         from bloonsim.search.root import stamp
@@ -437,4 +461,5 @@ def make_tables_player(gd: Any, index: int, info: Any, *, workers: int | str = "
     return lp
 
 
-__all__ = ["FALLING_WINDOW_TICKS", "LAB_BUDGET_S", "MAX_STALENESS_TICKS", "TablesPlayer", "make_tables_player"]
+__all__ = ["FALLING_WINDOW_TICKS", "LAB_BUDGET_S", "MAX_HOLDBACK_TICKS", "MAX_STALENESS_TICKS", "PREDATE_FLAG",
+           "TablesPlayer", "make_tables_player"]

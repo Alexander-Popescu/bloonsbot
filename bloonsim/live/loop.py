@@ -1072,6 +1072,21 @@ class LiveLoop:
         with self._res_lock:
             self.result_notes.append(line)
 
+    def _not_enacted(self) -> None:
+        """The current decision's transaction was held or dropped before any step went out: the player (or the player
+        a ``LivePlayer`` wraps) forgets it (``decision_core.player.TablesPlayer.not_enacted``; other players lack
+        it). A failure is noted, never raised."""
+        p = getattr(self, "player", None)
+        fn = getattr(p, "not_enacted", None)
+        if fn is None:
+            fn = getattr(getattr(p, "player", None), "not_enacted", None)
+        if not callable(fn):
+            return
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - the match goes on
+            self._tx_note(f"not_enacted: {type(e).__name__}: {e}")
+
     def _act(self, actions: Sequence[Any], req: DecisionRequest, info: Mapping[str, Any]) -> None:
         """[W8] A decision's actions: collects and the hand aim (``transaction.UNPACED_KINDS``) through
         :meth:`_issue`; every other action, after the stop rule, the enactor guard and the refusal hold-back of
@@ -1101,6 +1116,7 @@ class LiveLoop:
         why = self._stop_reason(req.obs)
         if why is not None:
             self._issue([a for a, _t in paced] or [s.action for s in tx.steps], req, False)  # counts the stop
+            self._not_enacted()
             return
         tps = TICKS_PER_SECOND * float(getattr(self, "speed", 1.0) or 1.0)
         if not isinstance(tx, Transaction):
@@ -1124,6 +1140,7 @@ class LiveLoop:
                 kgaps.append(g)
                 ktags.append(tag)
             if not keep:
+                self._not_enacted()
                 return
             tx = transaction_of(keep, tick, req.seq, gaps=kgaps, ticks_per_s=tps)
         else:
@@ -1140,6 +1157,7 @@ class LiveLoop:
                 if run is not None and getattr(self, "_tx_held_note", None) != run.id:
                     self._tx_held_note = run.id
                     self._tx_note(f"t{tick} d{req.seq} tx: held {tx.id} behind running {run.id}")
+                self._not_enacted()  # the decision never ran: the player's core forgets it
                 return
             tag_fn = getattr(self.enactor, "tag", None)
             t_src = getattr(req, "t_frame_source", None)
