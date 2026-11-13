@@ -25,7 +25,6 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
 from typing import Any, Sequence
 
 #: the line steps of these rounds are the opening (round 3 finishes what is left)
@@ -168,26 +167,11 @@ def spikes_action(state: Any, me: int, gd: Any, fraction: float | None = None) -
     return None if pt is None else ActivatePower(RED_HOT_SPIKES, x=float(pt[0]), y=float(pt[1]))
 
 
-#: B3: the pros' recorded round-1/2 spike points per map and side (``tools/build_spike_points.py``)
-SPIKE_POINTS_PATH = Path(__file__).resolve().parent / "spike_points.json"
-#: B3: the route fractions of the spike rows on every natural lane, after the pros' points
+#: B3: the route fractions of the spike rows on every natural lane (the owner 2026-11-13: no stored table of moves;
+#: ``spike_points.json`` / ``tools/build_spike_points.py`` only check this generator, the bot never reads them)
 SPIKE_FRACTIONS = (0.5, 0.65, 0.75, 0.85, 0.95)
 #: B3: a spike candidate within this many px of an earlier one is the same row
 SPIKE_SAME_PX = 6.0
-
-
-@lru_cache(maxsize=1)
-def _spike_points() -> dict:
-    try:
-        return dict(json.loads(SPIKE_POINTS_PATH.read_text(encoding="utf-8")).get("maps") or {})
-    except (OSError, ValueError):
-        return {}
-
-
-def pro_spike_points(map_name: str, side: str) -> list[tuple[float, float]]:
-    """The pros' recorded round-1/2 Red Hot Spikes points on ``side`` of ``map_name`` (recorded there or mirrored),
-    winners' uses first (``spike_points.json``)."""
-    return [(float(p["x"]), float(p["y"])) for p in (_spike_points().get(str(map_name)) or {}).get(str(side)) or ()]
 
 
 def _jitter(seed: int, map_name: str, side: str, x: float, y: float, px: float) -> tuple[float, float]:
@@ -201,8 +185,8 @@ def _jitter(seed: int, map_name: str, side: str, x: float, y: float, px: float) 
 
 def spike_spots(state: Any, me: int, gd: Any, max_rows: int, *, jitter_px: float = 0.0,
                 seed: int = 1) -> list[tuple[float, float, str]]:
-    """B3: the candidate Red Hot Spikes points of the spike rows, at most ``max_rows``, as (x, y, source): the pros'
-    recorded round-1/2 points on our side (:func:`pro_spike_points`), then :data:`SPIKE_FRACTIONS` of every lane the
+    """B3: the candidate Red Hot Spikes points of the spike rows, at most ``max_rows``, as (x, y, source):
+    :data:`SPIKE_FRACTIONS` of every lane the
     current round's natural bloons take (:func:`natural_nodes`), each placeable by the engine's track-power test; a
     point within :data:`SPIKE_SAME_PX` of an earlier one is skipped; then, beyond the cap, ``RHS_FRACTION`` of our
     sent route (the switch-off's one row: his sends' lane) unless it is one of them. ``jitter_px`` > 0: each point
@@ -221,8 +205,6 @@ def spike_spots(state: Any, me: int, gd: Any, max_rows: int, *, jitter_px: float
         return []
     geom = pl[0]
     cands: list[tuple[float, float, str]] = []
-    for i, (x, y) in enumerate(pro_spike_points(m, side)):
-        cands.append((x, y, f"pro{i + 1}"))
     for node in dict.fromkeys(natural_nodes(state, me, gd)):
         for f in SPIKE_FRACTIONS:
             pt = track_point(gd, m, side, RED_HOT_SPIKES, f, route_nodes=(int(node),))
@@ -366,4 +348,4 @@ def opening_steps(map_name: str, side: str, loadout: Sequence[str], *, state: An
 
 
 __all__ = ["OPENING_ROUNDS", "OpeningStep", "SPIKE_FRACTIONS", "bind_step", "natural_nodes", "opening_plan",
-           "opening_steps", "pro_spike_points", "spike_spots", "spikes_action", "spot_fraction", "step_done"]
+           "opening_steps", "spike_spots", "spikes_action", "spot_fraction", "step_done"]

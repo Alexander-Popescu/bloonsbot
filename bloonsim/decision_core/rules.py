@@ -670,20 +670,22 @@ class RuleCoreV2:
     #: core cannot read keeps the sale. False: a weighted hypothetical rush may fund a sale (as before)
     emergency_sale_needs_rush_on_field: bool = True
     emergency_sale_rush_rbe: float = 60.0
-    #: B1 (round-1 reading §7 with the coordinator's decisions of 2026-11-13): R0's opening is chosen by fork among
-    #: candidate lines (``decision_core.opening_fork``: the pro seats' first three purchases on the map, legal with our
-    #: loadout, winners' and most frequent first, at most ``opening_candidates_max``; today's stored line; farm then
-    #: the cheapest popping tower and the reverse). The DefenceLab forks each line with an undone step on every new
-    #: root (queued first; the natural rounds to ``tick + opening_fork_ticks``, the line's steps bought in order as soon
-    #: as the cash allows, no recorded ticks) plus "open:stop" (no purchase) once a line is complete; R0 takes the row
-    #: of the largest value, cash + bananas on the ground + bank balances + the board's sell value + (income per
-    #: payout x the payouts in a round + farm income per round) x ``opening_value_rounds`` (``payouts_per_round``) -
-    #: the life price x the fork's lives lost, and enacts
-    #: its first undone step only (matched by type, the spot from the lab's spot list), re-chosen every decision;
-    #: "open:stop" ends the opening. No row of the hold's root yet: R0 waits as it waits for cash (B4's cap). False:
-    #: today's stored line (``opening.opening_steps``)
+    #: B1 (round-1 reading §7, the coordinator's decisions and the owner's rule of 2026-11-13: no table of stored
+    #: moves): R0's next purchase in the opening is chosen by fork among candidates generated from the live position
+    #: (``decision_core.opening_fork.generate``: each placement of a loadout type at each spot class of the lab's spot
+    #: list and each next tier of a tower on our board, within cash + the income of ``opening_wait_ticks``; by cost
+    #: descending, at most ``opening_candidates_max`` rows). The DefenceLab forks each on every new root (queued first;
+    #: the natural rounds to ``tick + opening_fork_ticks``: the purchase as soon as the cash allows, then the greedy
+    #: eco continuation) plus "open:stop" (no purchase at all); R0 takes the row of the largest value, cash + bananas
+    #: on the ground + bank balances + the board's sell value + (income per payout x the payouts in a round + farm
+    #: income per round) x ``opening_value_rounds`` (``payouts_per_round``) - the life price x the fork's lives lost,
+    #: and enacts that purchase, re-chosen every decision; "open:stop" ends the opening. No row of the hold's root yet:
+    #: R0 waits as it waits for cash (B4's cap). False: today's stored line (``opening.opening_steps``)
     opening_by_fork: bool = True
     opening_candidates_max: int = 6
+    #: B1: the wait R0 tolerates for a candidate: its cost may reach our cash + the income of the payouts in this many
+    #: ticks (720: two payouts, the round-0 farm's $1,100 from $650 at $250 a payout)
+    opening_wait_ticks: int = 720
     opening_value_rounds: int = 5
     opening_fork_ticks: int = 2400
     #: the round length the opening forks see (ticks): the median length of rounds 1 and 2 in the 232 round-1 ladder
@@ -1570,6 +1572,19 @@ class RuleCoreV2:
         """B4 (b): the tower types whose opening steps are done because R2 sold one this match (() when R0 re-buys)."""
         return () if self.opening_rebuys_sold else tuple(sorted(self.mem.sold_types))
 
+    def opening_limit(self, cash: float, income: float, gd: Any = None) -> float:
+        """B1: the most a generated opening candidate may cost: our cash + the income of the payouts within
+        ``opening_wait_ticks`` (the wait R0 tolerates for its purchase)."""
+        period = PAYOUT_TICKS
+        try:
+            if gd is not None:
+                from bloonsim.constants import DT
+
+                period = max(1, int(round(float(getattr(gd.rules, "give_cash_timer", 6.0) or 6.0) / float(DT))))
+        except Exception:  # noqa: BLE001
+            period = PAYOUT_TICKS
+        return float(cash) + max(0.0, float(income)) * (max(0, int(self.opening_wait_ticks)) // period)
+
     def opening_open(self) -> bool:
         """Whether R0's opening is still on (the DefenceLab makes the opening rows only then)."""
         return not self.mem.opening_done
@@ -1590,29 +1605,30 @@ class RuleCoreV2:
     def _opening_by_fork(self, snap: Any, hold: Mapping[str, Any], state: Any, me: int, ctx: CoreContext, rnd: int,
                          now: int, lives: int, p1: dict[str, Any], flags: list[str]
                          ) -> tuple[Any, ...] | str | None:
-        """B1 (``opening_by_fork``): R0's next opening step as (action, cash cost, label, decision kind), the row
-        chosen in ``p1["r0_open"]``; None: the opening is done (no candidate line has an undone step, or "open:stop"
-        has the largest value); ("rows_pending", cost, label): no opening row of the hold's root is back yet (the
-        cheapest first step of the open lines); "wait": no line's first step can be bound now."""
-        from bloonsim.decision_core.opening_fork import first_step, opening_candidates, undone
+        """B1 (``opening_by_fork``): R0's next opening purchase as (action, cash cost, label, decision kind), the row
+        chosen in ``p1["r0_open"]``; None: the opening is done ("open:stop", no purchase, has the largest value);
+        ("rows_pending", cost, label): no opening row of the hold's root is back yet (the cheapest candidate);
+        "wait": no candidate now (none within the cash limit, or none of the rows' candidates on this state)."""
+        from bloonsim.decision_core.opening_fork import generate
         from bloonsim.economy.sells import ECO_TOWERS
 
         gd = ctx.gd
-        sd = state.sides[int(me)]
         try:
             loadout = tuple(state.config.loadouts[int(me)].towers)
         except (AttributeError, IndexError):
             loadout = ()
         skip = self._opening_skip_types()
         bad = tuple(getattr(ctx, "bad_spots", ()) or ())
+        pl = state.players[int(me)]
+        limit = self.opening_limit(float(pl.cash), float(pl.income), gd)
         try:
-            cands = opening_candidates(str(sd.map_name), loadout, gd, max_pro=int(self.opening_candidates_max),
-                                       rounds=int(self.opening_rounds))
-            open_ = {c.key: c for c in cands if undone(c, state, me, rnd, skip)}
+            # every candidate of this state (no cap: a row the lab capped on its root still finds its own here)
+            open_ = {c.key: c for c in generate(state, me, gd, loadout, limit, max_rows=10 ** 6, bad_spots=bad,
+                                                 skip_types=skip)}
         except Exception as e:  # noqa: BLE001 - no opening on this state (noted): the opening is over
             ctx.notes.append(f"opening by fork: {type(e).__name__}: {e}")
             return None
-        info: dict[str, Any] = {"open": {k: c.cls for k, c in open_.items()}}
+        info: dict[str, Any] = {"open": len(open_), "limit": round(limit, 2)}
         p1["r0_open"] = info
 
         def done() -> str | None:
@@ -1626,26 +1642,19 @@ class RuleCoreV2:
                 due = False
             return "wait" if due else None
 
-        if not open_:
-            return done()
-        order = {k: i for i, k in enumerate(open_)}
+        order = {k: i for i, k in enumerate(sorted(open_, key=lambda k: (-open_[k].cost, k)))}
         order["open:stop"] = len(order)
         hb = int(hold["base_tick"])
         rows = [r for r in getattr(snap, "answer", ()) or () if r.get("kind") == "opening" and not r.get("refused")
                 and int(r.get("base_tick", -1)) >= hb and r["key"] in order]
         info["rows"] = len(rows)
         if not rows:
-            firsts = []
-            for c in open_.values():
-                fs = first_step(c, state, me, gd, loadout, rnd, bad, skip)
-                if fs is not None:
-                    firsts.append((fs[2], f"open:{fs[0].label}"))
-            if not firsts:
-                flags.append("r0_open_unbindable")
+            if not open_:
+                flags.append("r0_open_none")
                 return "wait"
             flags.append("r0_open_rows_pending")
-            cost, label = min(firsts)
-            return "rows_pending", float(cost), label
+            c = min(open_.values(), key=lambda c: (c.cost, c.key))
+            return "rows_pending", float(c.cost), f"open:{c.label}"
         vals = {r["key"]: self._opening_value(r, lives, gd) for r in rows}
         info["values"] = {k: round(v, 2) for k, v in vals.items()}
         for r in sorted(rows, key=lambda x: (-round(vals[x["key"]], 6), order[x["key"]])):
@@ -1654,17 +1663,11 @@ class RuleCoreV2:
                 info.update(chosen=k, cls="stop", value=round(vals[k], 2))
                 flags.append("r0_open:stop")
                 return done()
-            fs = first_step(open_[k], state, me, gd, loadout, rnd, bad, skip)
-            if fs is None:
-                flags.append(f"r0_open_unbindable:{k}")
-                continue
-            step, act, cost = fs
-            info.update(chosen=k, cls=open_[k].cls, value=round(vals[k], 2), step=step.label,
-                        virtual=[int(x) for x in (r.get("virtual") or ())],
-                        spots=[None if p is None else [float(p[0]), float(p[1])] for p in (r.get("spots") or ())])
-            flags.append(f"r0_open:{open_[k].cls}")
-            kind = "economy" if step.kind == "place" and step.tower in ECO_TOWERS else "answer"
-            return act, float(cost), f"open:{step.label}", kind
+            c = open_[k]
+            info.update(chosen=k, cls=c.cls, value=round(vals[k], 2), step=c.label)
+            flags.append(f"r0_open:{c.cls}")
+            kind = "economy" if c.step.tower in ECO_TOWERS else "answer"
+            return c.action, float(c.cost), f"open:{c.label}", kind
         return "wait"
 
     def _opening_next(self, answers: Sequence[Mapping[str, Any]], state: Any, me: int, ctx: CoreContext,

@@ -1,4 +1,7 @@
-"""Build ``bloonsim/decision_core/spike_points.json``: the pros' recorded Red Hot Spikes points of rounds 1-2, per map
+"""A CHECK only (the owner 2026-11-13: the bot reads no table of stored moves; ``spike_points.json`` is never read by
+the bot): ``--check`` reports whether the bot's generated spike rows come within a tolerance of the pros' spike
+points. Without it: build ``bloonsim/decision_core/spike_points.json``, the pros' recorded Red Hot Spikes points of
+rounds 1-2, per map
 and side (B3 of ``docs/league/ROUND1_READING.md`` §7: the first spike rows the DefenceLab forks).
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/build_spike_points.py [--dataset DIR] [--rounds 2]
@@ -18,12 +21,82 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 RHS = "TrackPower_RedHotSpikes"
 MERGE_PX = 6.0
 OUT = Path(__file__).resolve().parents[1] / "bloonsim" / "decision_core" / "spike_points.json"
 #: the owner's rule (2026-11-13): only ZOMG-arena room matches are reference (``room.name`` exactly "ZOMG")
 ROOMS = ("ZOMG",)
+
+
+def check(a: Any, rooms: tuple) -> int:
+    """CHECK of the bot's spike-row generator (``decision_core.opening.spike_spots``: the route fractions of every
+    natural lane plus the sent lane's row, no pro table) against the pros: per round-1/2 Red Hot Spikes use of a seat
+    of the rooms, the generated rows on that seat's field at the start of round 1 (the default RuleCoreV2's
+    ``spike_rows_max``, no jitter) and whether one lies within ``--tol`` px. A miss is a generator defect."""
+    import math
+
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision_core.opening import spike_spots
+    from bloonsim.decision_core.rules import RuleCoreV2
+    from bloonsim.league import paths
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match
+    from bloonsim.players.pro import load_records
+
+    ds = Path(a.dataset) if a.dataset else paths.records_dir()
+    recs = load_records(str(ds))
+    gd = load_game_data()
+    nrows = int(RuleCoreV2().spike_rows_max)
+    cache: dict[tuple, list] = {}
+    n = hit = errs = 0
+    miss: dict[str, list[int]] = {}
+    for mid, rec in sorted(recs.items()):
+        if rooms and str((rec.get("room") or {}).get("name") or "") not in rooms:
+            continue
+        pl = rec.get("players") or []
+        if not rec.get("map") or len(pl) < 2:
+            continue
+        for act in rec.get("actions") or ():
+            if act.get("type") != "ActivatePower" or act.get("power") != RHS or act.get("x") is None:
+                continue
+            if not 1 <= int(act.get("r") or 0) <= int(a.rounds):
+                continue
+            p = int(act.get("p", -1))
+            if p not in (0, 1):
+                continue
+            sides = tuple(str(pl[i].get("side") or ("left", "right")[i]) for i in (0, 1))
+            key = (str(rec["map"]), sides[p])
+            if key not in cache:
+                try:
+                    lo = tuple(Loadout(tuple(str(t) for t in pl[i].get("towers") or ())[:3]) for i in (0, 1))
+                    m = Match.new(MatchConfig(map_name=key[0], seed=1, loadouts=lo, map_sides=sides,
+                                              data_fingerprint=gd.fingerprint), gd)
+                    while int(m.state.round.current or 0) < 1 and m.state.tick < 3000:
+                        m.step()
+                    cache[key] = spike_spots(m.state, p, gd, nrows)
+                except Exception:  # noqa: BLE001 - this field cannot be set up (counted)
+                    cache[key] = None
+            rows = cache[key]
+            if rows is None:
+                errs += 1
+                continue
+            n += 1
+            mm = miss.setdefault(key[0], [0, 0])
+            mm[0] += 1
+            d = min((math.hypot(float(x) - float(act["x"]), float(y) - float(act["y"])) for x, y, _s in rows),
+                    default=math.inf)
+            if d <= float(a.tol):
+                hit += 1
+            else:
+                mm[1] += 1
+    print(f"spike generator check, rooms {list(rooms) or 'all'}: {n} pro spike uses in rounds 1-{a.rounds} "
+          f"({errs} not set up); a generated row within {a.tol:g} px: {hit} / {n}")
+    for m, (k, x) in sorted(miss.items()):
+        if x:
+            print(f"  miss {m}: {x} of {k}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -33,8 +106,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--rooms", nargs="*", default=list(ROOMS),
                     help="only records whose room.name is exactly one of these (default: ZOMG; none given: every room)")
+    ap.add_argument("--check", action="store_true",
+                    help="no build: per pro spike use, whether a generated spike row lies within --tol px")
+    ap.add_argument("--tol", type=float, default=12.0)
     a = ap.parse_args(argv)
     rooms = tuple(str(r) for r in a.rooms or ())
+    if a.check:
+        return check(a, rooms)
 
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.league import paths

@@ -239,6 +239,8 @@ class TablesPlayer(RootPlayer):
             dl.opening_rounds = int(getattr(self.core, "opening_rounds", 2) or 2)
             dl.opening_open_fn = getattr(self.core, "opening_open", None)
             dl.opening_skip_fn = getattr(self.core, "_opening_skip_types", None)
+            dl.opening_limit_fn = getattr(self.core, "opening_limit", None)
+            dl.opening_value_rounds = float(getattr(self.core, "opening_value_rounds", 5) or 5)
 
     def _close_runner(self) -> None:
         r, self.runner = self.runner, None

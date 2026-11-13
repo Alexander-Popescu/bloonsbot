@@ -761,11 +761,12 @@ class DefenceLab:
     def _submit_openings(self, g: _Gen, state: Any, me: int, loadout: Sequence[str], bad_spots: Sequence[Any],
                          rnd: int) -> None:
         """B1 (``RuleCoreV2.opening_by_fork``; set on the lab by the player: ``opening_rows_max`` > 0,
-        ``opening_fork_ticks``, ``opening_rounds``, ``opening_open_fn`` / ``opening_skip_fn`` from the core): while
-        the opening is not done (rounds <= opening_rounds + 1) one row per candidate line with an undone step
-        (``decision_core.opening_fork``), each a fork of the natural rounds to ``tick + opening_fork_ticks`` with the
-        line's policy buying its steps in order as soon as the cash allows, plus "open:stop" (no purchase) when a
-        candidate is complete on the root. Queued first (:data:`PRIO_OPENING`)."""
+        ``opening_fork_ticks``, ``opening_rounds``, ``opening_value_rounds``, ``opening_open_fn`` /
+        ``opening_skip_fn`` / ``opening_limit_fn`` from the core): while the opening is not done (rounds <=
+        opening_rounds + 1) one row per candidate generated from the root (``decision_core.opening_fork.generate``,
+        at most ``opening_rows_max``, the cash limit from the core), each a fork of the natural rounds to ``tick +
+        opening_fork_ticks`` with the candidate's purchase and the greedy eco continuation, plus "open:stop" (no
+        purchase at all). Queued first (:data:`PRIO_OPENING`)."""
         n = int(getattr(self, "opening_rows_max", 0) or 0)
         rounds = int(getattr(self, "opening_rounds", 2) or 2)
         if n <= 0 or int(rnd) > rounds + 1:
@@ -776,34 +777,36 @@ class DefenceLab:
                 return
         except Exception:  # noqa: BLE001 - the core cannot say: the rows are made
             pass
-        from bloonsim.decision_core.opening_fork import OpeningLinePolicy, line_policy, opening_candidates, undone
+        from bloonsim.decision_core.opening_fork import continuation_farm_spots, generate, make_policy
+        from bloonsim.decision_core.rules import _sell_mod
 
         sk = getattr(self, "opening_skip_fn", None)
+        lf = getattr(self, "opening_limit_fn", None)
         try:
             skip = tuple(sk()) if callable(sk) else ()
         except Exception:  # noqa: BLE001
             skip = ()
+        pl = state.players[me]
         try:
-            cands = opening_candidates(str(state.sides[me].map_name), tuple(loadout), self.gd, max_pro=n,
-                                       rounds=rounds)
+            limit = float(lf(float(pl.cash), float(pl.income), self.gd)) if callable(lf) else float(pl.cash)
+        except Exception:  # noqa: BLE001
+            limit = float(pl.cash)
+        bad = tuple(bad_spots or ())
+        try:
+            cands = generate(state, me, self.gd, tuple(loadout), limit, max_rows=n, bad_spots=bad, skip_types=skip)
+            spots = continuation_farm_spots(state, me, self.gd, tuple(loadout), bad_spots=bad)
         except Exception as e:  # noqa: BLE001 - no opening rows this root (noted)
             g.notes.append(f"opening candidates: {type(e).__name__}: {e}")
             return
-        complete = False
-        for c in cands:
+        vr = float(getattr(self, "opening_value_rounds", 5) or 5)
+        sm = _sell_mod(self.gd)
+        for c in [None] + list(cands):
+            k = "open:stop" if c is None else c.key
             try:
-                pol = line_policy(c, state, me, self.gd, tuple(loadout), int(rnd), tuple(bad_spots or ()), skip)
-                if pol is None:
-                    complete = complete or not undone(c, state, me, int(rnd), skip)
-                    continue
-            except Exception as e:  # noqa: BLE001 - this line has no row this root (noted)
-                g.notes.append(f"opening {c.key}: {type(e).__name__}: {e}")
-                continue
-            g.openings[c.key] = (c, pol)
-        if not g.openings:
-            return
-        if complete:
-            g.openings["open:stop"] = (None, OpeningLinePolicy(steps=(), board={}, known=()))
+                g.openings[k] = (c, make_policy(c, state, me, self.gd, tuple(loadout), value_rounds=vr, sell_mod=sm,
+                                                farm_spots=spots, skip_types=skip))
+            except Exception as e:  # noqa: BLE001 - this candidate has no row this root (noted)
+                g.notes.append(f"opening {k}: {type(e).__name__}: {e}")
         end = int(g.tick) + max(1, int(getattr(self, "opening_fork_ticks", 2400) or 2400))
         for i, k in enumerate(list(g.openings)):
             self.scheduler.submit(self._opening_job(g, k, end, PRIO_OPENING - 0.0001 * i))
@@ -829,10 +832,10 @@ class DefenceLab:
         c, pol = g.openings[key]
         row: dict[str, Any] = {
             "schema": OPENING_SCHEMA, "key": key, "base_tick": int(g.tick), "kind": "opening",
-            "cls": "stop" if c is None else c.cls, "note": "" if c is None else c.note,
-            "steps": [] if c is None else [s.label for s in c.steps], "horizon_ticks": int(end) - int(g.tick),
-            "virtual": list(getattr(pol, "virtual", (0, 0))),
-            "spots": [None if p is None else [round(p[0], 1), round(p[1], 1)] for p in getattr(pol, "spots", ())],
+            "cls": "stop" if c is None else c.cls, "step": "" if c is None else c.label,
+            "cost": 0.0 if c is None else float(c.cost), "horizon_ticks": int(end) - int(g.tick),
+            "farm_spots": [[round(p[0], 1), round(p[1], 1)] for p in ((getattr(pol, "cont", None) or {}).get("spots")
+                                                                        or ())],
             "refused": False, "confidence": {"forks": 1}}
         o = None if rec is None or getattr(rec, "verdict", "") == "error" else getattr(rec, "ours", None)
         if o is None:
