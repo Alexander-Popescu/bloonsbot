@@ -34,6 +34,9 @@ CORES = "cores"
 VALIDITY = "validity.json"
 #: a version's pinned worktree is ``<main checkout>/wt/<PINNED_PREFIX><version id>``
 PINNED_PREFIX = "v-"
+#: the pro seats (``game.make_opponent``: recorded and reacting) play the bank withdrawals inferred from the record's
+#: cash samples (the sidecars ``<dataset>/withdrawals/<id>.json`` of ``trace.withdrawals``); False: none
+PRO_WITHDRAWALS = True
 
 
 def main_checkout() -> Path:

@@ -191,7 +191,7 @@ def replay_one(args: tuple[str, str, list[dict[str, Any]]]) -> dict[str, Any]:
     from bloonsim.trace import propos as P
     from bloonsim.trace.dataset import round_of
 
-    ds, mid, cycles = args
+    ds, mid, cycles, use_wd = args
     rec = _load_rec(Path(ds), mid)
     acts = DS.load_inputs(Path(ds), mid)[0]
     gd = P.game_data(rec)
@@ -229,7 +229,8 @@ def replay_one(args: tuple[str, str, list[dict[str, Any]]]) -> dict[str, Any]:
                    "farms": [_farms(ms, 0), _farms(ms, 1)] if t in extra else None,
                    "round": int(ms.round.current)}
 
-    recon = P.replay_record(rec, acts, gd, sorted(sample_ticks | extra), until=until, on_state=on_state)
+    recon = P.replay_record(rec, acts, gd, sorted(sample_ticks | extra), until=until, on_state=on_state,
+                            withdrawals=bool(use_wd), dataset=ds)
     ms = holder.get("ms")
     events = list(ms.events.events) if ms is not None else []
     # sim events by kind
@@ -342,7 +343,7 @@ def replay_one(args: tuple[str, str, list[dict[str, Any]]]) -> dict[str, Any]:
                        if r not in cyc_rounds and r + 1 not in cyc_rounds and r >= 1 and r + 1 < rd]
         cyc_drift = [round(per_round_drift.get(rd, 0.0), 1), round(per_round_drift.get(rd + 1, 0.0), 1)]
         out_cycles.append({**{k: v for k, v in c.items() if not k.startswith("_")},
-                           "end": c["_end"], "rstart": c["_rstart"],
+                           "end": c["_end"], "rstart": c["_rstart"], "sale_engine": S,
                            "fid_ok": fid["ok"], "fid_reasons": fid.get("reasons", [])[:3],
                            "fid_dev": fid.get("deviation", {}).get(str(p), {}),
                            "rows": rows, "sim_sold_id": sid, "sim_new_id": nid,
@@ -387,7 +388,7 @@ def replay_one(args: tuple[str, str, list[dict[str, Any]]]) -> dict[str, Any]:
                            "rec_farms_next": ((rec.get("round_state") or {}).get(str(p)) or {}).get(str(rd + 1),
                                                                                                  {}).get("farms"),
                            "sim_end": recon.end_tick, "sim_result": recon.result})
-    return {"match_id": mid, "cycles": out_cycles, "wall_s": round(recon.wall_s, 1)}
+    return {"match_id": mid, "cycles": out_cycles, "wall_s": round(recon.wall_s, 1), "wd": recon.withdrawals}
 
 
 def _interval_sales(rec: dict[str, Any], rows: list[dict[str, Any]], p: int, S: int, off: int) -> list[str]:
@@ -499,6 +500,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--scan-only", action="store_true")
     ap.add_argument("--only", default="", help="comma-separated match ids: replay only these records")
+    ap.add_argument("--no-withdrawals", action="store_true",
+                    help="replay without the inferred bank withdrawals (trace.withdrawals sidecars)")
     a = ap.parse_args(argv)
     from bloonsim.trace import dataset as DS
     from bloonsim.trace import propos as P
@@ -523,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(mids) > a.candidates:
         step = len(mids) / a.candidates
         mids = [mids[int(i * step)] for i in range(a.candidates)]
-    jobs = [(str(ds), m, by_rec[m]) for m in mids]
+    jobs = [(str(ds), m, by_rec[m], not a.no_withdrawals) for m in mids]
     print(f"\n=== (b) replaying {len(jobs)} records ({sum(len(j[2]) for j in jobs)} cycles) with {a.workers} workers")
     results = []
     with ProcessPoolExecutor(max_workers=max(1, a.workers)) as ex:
@@ -531,6 +534,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {res['match_id']}: {len(res['cycles'])} cycles, replay {res['wall_s']} s")
             results.append(res)
     allc = [c for res in results for c in res["cycles"]]
+    wd = [w for res in results for w in res.get("wd") or ()]
+    print(f"inferred withdrawals played: {len(wd)}, accepted {sum(1 for w in wd if w['accepted'])}, paid less than "
+          f"inferred - 150: {sum(1 for w in wd if w['paid'] < w['inferred'] - 150)}")
 
     def rank(c: dict[str, Any]) -> tuple[Any, ...]:
         pre = [abs(x["drift"]) for x in c["rows"] if c["sale_tick"] - 60 * 60 <= x["t"] <= c["sale_tick"]]
@@ -605,11 +611,25 @@ def main(argv: list[str] | None = None) -> int:
     pd = [x[1] for x in plain_rows]
     print(f"non-bank farms sold (n {len(pd)}): sale drift mean {_mean(pd)}, median {q(pd, .5)}, p10 {q(pd, .1)}, "
           f"p90 {q(pd, .9)}, |drift| <= 120: {sum(1 for x in pd if abs(x) <= 120)}")
+    # the cash drift over the bank's round before its sale: mean |drift| per sample from the cycle round's start to the
+    # sale, and the signed sum (the replayed pro's cash short of the real one while his bank fills)
+    bpre = [[x["drift"] for x in c["rows"] if c["rstart"] <= x["t"] <= c["sale_engine"]]
+            for c in allc if c["tiers_sold"][1] >= 3]
+    bpre = [x for x in bpre if x]
+    if bpre:
+        print(f"bank sales: cash drift in the cycle round before the sale, per sale: mean |drift| per sample "
+              f"{_mean([statistics.fmean(abs(d) for d in x) for x in bpre])}, signed sum mean "
+              f"{_mean([sum(x) for x in bpre])}, sales with every sample within 120: "
+              f"{sum(1 for x in bpre if all(abs(d) <= 120 for d in x))} of {len(bpre)}")
     nb = [x for x in bank_rows if not x[2]]
     print(f"banks sold without a withdrawal in the 10 s before (n {len(nb)}): sale drift + sim balance mean "
           f"{_mean([x[1] + x[0] for x in nb])}, median {q([x[1] + x[0] for x in nb], .5)}; sale drift mean "
           f"{_mean([x[1] for x in nb])}; sim balance mean {_mean([x[0] for x in nb])}; |drift + balance| <= 120: "
           f"{sum(1 for x in nb if abs(x[1] + x[0]) <= 120)}, |drift| <= 120: {sum(1 for x in nb if abs(x[1]) <= 120)}")
+    bd = [x[1] for x in bank_rows]
+    print(f"bank sales (n {len(bd)}): sale drift within +-120 {sum(1 for d in bd if abs(d) <= 120)}, undershoot "
+          f"(sim pays less) > 2,000: {sum(1 for d in bd if d < -2000)}, overshoot > 2,000: "
+          f"{sum(1 for d in bd if d > 2000)}")
     wb = [x for x in bank_rows if x[2]]
     print(f"banks sold after a withdrawal (n {len(wb)}): sale drift mean {_mean([x[1] for x in wb])}, sim balance "
           f"mean {_mean([x[0] for x in wb])}")

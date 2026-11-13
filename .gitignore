@@ -11,6 +11,10 @@ bloonsim/maps_ai/cache/
 # local dataset by the harness's proline opponent): generated, never committed
 bloonsim/loadout/plans/pro_full/
 
+# local scratch: the bench snapshot cache (tools/bench/snapshots.py DEFAULT_CACHE scratch/bench_cache/, built by
+# tests/fast/test_grid_incremental.py and tools/bench_sim.py) and other throwaway output
+scratch/
+
 # C++ core build artifacts (tools/build_core.py)
 bloonsim/_ccore*.so
 bloonsim/_ccore*.so.tmp
