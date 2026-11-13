@@ -820,12 +820,12 @@ class LiveLoop:
 
             self.tx_runner = Runner(self.enactor, self.clock,
                                     ticks_per_s=TICKS_PER_SECOND * float(getattr(feed, "speed", 1.0) or 1.0),
-                                    log=self._tx_note, on_unsent=self._tx_unsent)
+                                    log=self._tx_note, on_unsent=self._tx_unsent, on_partial=self._tx_partial)
         self.tx_started = 0
         self.tx_held = 0
         #: transactions the Runner ended with no step sent, not yet handed to the player (decider thread:
         #: :meth:`_flush_unsent`): (token, why)
-        self._unsent: list[tuple[str, str]] = []
+        self._unsent: list[tuple[str, str, Any]] = []
         #: every decision the player was told never ran: {"token", "why", "undone"}
         self.not_enacted: list[dict[str, Any]] = []
         self.tx_steps: list[Any] = []  # every final StepResult
@@ -1102,14 +1102,44 @@ class LiveLoop:
     def _tx_unsent(self, tx: Any, why: str) -> None:
         """``Runner.on_unsent`` (loop or decider thread, under ``_tx_lock``): queued for the decider thread."""
         with self._res_lock:
-            self._unsent.append((str(getattr(tx, "token", "") or ""), f"tx {tx.id} ended with no step sent: {why}"))
+            self._unsent.append((str(getattr(tx, "token", "") or ""), f"tx {tx.id} ended with no step sent: {why}",
+                                 None))
+
+    def _tx_partial(self, tx: Any, why: str, idx: Sequence[int]) -> None:
+        """``Runner.on_partial``: the steps ``idx`` of ``tx`` never went out (the rest did): queued likewise."""
+        acts = tuple(tx.steps[i].action for i in idx)
+        with self._res_lock:
+            self._unsent.append((str(getattr(tx, "token", "") or ""),
+                                 f"tx {tx.id} steps {list(idx)} never went out: {why}", acts))
 
     def _flush_unsent(self) -> None:
-        """Decider thread: every transaction the Runner ended with no step sent goes to :meth:`_not_enacted`."""
+        """Decider thread: a transaction the Runner ended with no step sent goes to :meth:`_not_enacted`; one that
+        sent only part, its steps that never went out to the player's ``not_run`` (the core undoes the memory
+        only those steps carried)."""
         with self._res_lock:
             todo, self._unsent = self._unsent, []
-        for token, why in todo:
-            self._not_enacted(token, why)
+        for token, why, acts in todo:
+            if acts is None:
+                self._not_enacted(token, why)
+            else:
+                self._not_run(token, acts, why)
+
+    def _not_run(self, token: str | None, actions: Sequence[Any], why: str) -> None:
+        if not token:
+            return
+        p = getattr(self, "player", None)
+        fn = getattr(p, "not_run", None)
+        if fn is None:
+            fn = getattr(getattr(p, "player", None), "not_run", None)
+        if not callable(fn):
+            return
+        try:
+            keys = fn(str(token), list(actions))
+        except Exception as e:  # noqa: BLE001 - the match goes on
+            self._tx_note(f"not_run: {type(e).__name__}: {e}")
+            return
+        self.not_enacted.append({"token": str(token), "why": str(why), "undone": list(keys or ()), "partial": True})
+        self._tx_note(f"not_run {token}: {why} (core memory undone: {list(keys or ())})")
 
     def _act(self, actions: Sequence[Any], req: DecisionRequest, info: Mapping[str, Any]) -> None:
         """[W8] A decision's actions: collects and the hand aim (``transaction.UNPACED_KINDS``) through
@@ -1173,10 +1203,14 @@ class LiveLoop:
         with self._tx_lock:
             run = self.tx_runner.active()
             cancel = info.get("tx_cancel")
+            urgent_next = False
             if run is not None and cancel:
                 self.tx_runner.cancel(run.id, str(cancel))
                 run = self.tx_runner.active()
-            if self.tx_runner.busy():
+                # its steps in flight still finish: this urgent transaction runs right after them (Runner's one
+                # pending urgent slot; a newer urgent decision replaces it, the replaced one is reported unsent)
+                urgent_next = self.tx_runner.busy() and callable(getattr(self.tx_runner, "start_urgent", None))
+            if self.tx_runner.busy() and not urgent_next:
                 req.tx_held = tx.id
                 self.tx_held += 1
                 if run is not None and getattr(self, "_tx_held_note", None) != run.id:
@@ -1194,7 +1228,12 @@ class LiveLoop:
                     tag_fn(st.action, mark)
                 if mark is not None and mark["urgency"] == "urgent":
                     req.urgent_n = int(getattr(req, "urgent_n", 0) or 0) + 1
-            self.tx_runner.start(tx, req.obs, decision=req.seq)  # the actuation rows join this latency row
+            if urgent_next:
+                self.tx_runner.start_urgent(tx, req.obs, decision=req.seq)
+                self._tx_note(f"t{tick} d{req.seq} tx: urgent {tx.id} ({cancel}) next after the in-flight steps of "
+                              f"{getattr(run, 'id', '?')}")
+            else:
+                self.tx_runner.start(tx, req.obs, decision=req.seq)  # the actuation rows join this latency row
             self.tx_started += 1
         req.tx = tx.id
         req.issued.append(self.clock())
@@ -1533,6 +1572,8 @@ class LiveLoop:
                "transactions": None if self.tx_runner is None else {
                    "started": self.tx_started, "held": self.tx_held,
                    "unsent": len(getattr(self.tx_runner, "unsent", ()) or ()),
+                   "partly_sent": len(getattr(self.tx_runner, "partial", ()) or ()),
+                   "urgent_after_wait": len(getattr(self.tx_runner, "urgent_started", ()) or ()),
                    "not_enacted": len(self.not_enacted),
                    "steps": {k: sum(1 for r in self.tx_steps if r.status == k) for k in ("ok", "failed", "cancelled")},
                    "submit_to_input_ms": dist([1000.0 * (r.t_input - r.t_submit) for r in self.tx_steps

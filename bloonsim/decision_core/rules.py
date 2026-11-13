@@ -547,14 +547,57 @@ class RuleCoreV2:
             if idx is None:
                 return False
         rec = m.undo.pop(idx)
-        later = m.undo[idx:]
-        for k, (prior, mine) in rec["set"].items():
+        self._undo_keys(rec, list(rec["set"]), m.undo[idx:])
+        return True
+
+    def not_run(self, decision: Any, not_run: Sequence[Any], actions: Sequence[Any] = ()) -> list[str]:
+        """Part of a decision never ran (the harness dropped its tail, the engine refused a step) while other steps
+        did: the memory writes that depend only on the steps that did not run are undone, nothing else. The row's
+        label ban is lifted (the row did not happen as chosen: the retry is free); a tower's "touched this round"
+        mark / targeting mark only when no step that ran touched that tower; the power tick when no power use ran.
+        The last-action tick stays (the steps that ran must be seen by the next rows). ``decision``: its token or
+        the Decision; ``not_run``: the actions that did not run; ``actions``: all its actions (default: unknown, so
+        every tower of ``not_run`` is undone). Returns the memory keys undone."""
+        m = self.mem
+        tok = decision if isinstance(decision, str) else getattr(decision, "token", None)
+        idx = next((i for i in range(len(m.undo) - 1, -1, -1) if m.undo[i]["token"] == tok), None)
+        if idx is None:
+            return []
+        rec = m.undo[idx]
+        gone = {id(a) for a in not_run}
+        ran = [a for a in actions if id(a) not in gone]
+
+        def tids(acts: Sequence[Any], names: tuple[str, ...]) -> set[int]:
+            out = set()
+            for a in acts:
+                n = type(a).__name__
+                if n in names or (n == "TowerCommand" and "SetTargeting" in names
+                                  and str(getattr(a, "command", "")) == "flight_path"):
+                    if getattr(a, "tower_id", None) is not None:
+                        out.add(int(a.tower_id))
+            return out
+
+        keys = [k for k in rec["set"] if k[0] == "acted"]
+        keys += [("touched", t) for t in tids(not_run, ("UpgradeTower",)) - tids(ran, ("UpgradeTower",))]
+        keys += [("targeted", t) for t in tids(not_run, ("SetTargeting",)) - tids(ran, ("SetTargeting",))]
+        if any(type(a).__name__ == "ActivatePower" for a in not_run) and \
+                not any(type(a).__name__ == "ActivatePower" for a in ran):
+            keys += [("power_tick", None), ("spiked", None)]
+        keys = [k for k in keys if k in rec["set"]]
+        self._undo_keys(rec, keys, m.undo[idx + 1:])
+        return [f"{k[0]}[{k[1]}]" if k[1] is not None else k[0] for k in keys]
+
+    def _undo_keys(self, rec: dict, keys: Sequence[tuple], later: Sequence[dict]) -> None:
+        """Undo ``rec``'s writes of ``keys`` (removed from it); a key a ``later`` record wrote over keeps its value
+        and that record's prior is re-pointed to ours."""
+        m = self.mem
+        for k in keys:
+            prior, mine = rec["set"].pop(k)
             over = next((r for r in later if k in r["set"]), None)
             if over is not None:
                 over["set"][k][0] = prior  # the next writer of this field now restores what was before ours
             elif m.get(*k) == mine:
                 m.put(k[0], k[1], prior)
-        return True
 
     # ---- memory ----
     def _falling(self, now: int, lives: int | None) -> bool:

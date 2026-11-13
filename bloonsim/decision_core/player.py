@@ -65,6 +65,8 @@ FALLING_WINDOW_TICKS = 300
 MAX_HOLDBACK_TICKS = 120
 #: the flag of a decision taken on rows older than our last action
 PREDATE_FLAG = "rows_predate_last_action"
+#: harness: an enacted decision whose actions' fate is still unknown after this many ticks is no longer tracked
+RUN_KEEP_TICKS = 1800
 #: the headless scheduler budget per decision (s)
 LAB_BUDGET_S = 1.0
 #: the decision record's top rows per table
@@ -123,6 +125,12 @@ class TablesPlayer(RootPlayer):
         self._acted_tick: int | None = None
         #: the decisions forgotten because they never ran: (token, undone in the core, acted tick cleared)
         self.forgotten: list[tuple[str, bool, bool]] = []
+        #: harness (own_schedule): per enacted decision's token, what became of its actions (``_settle``)
+        self._runs: dict[str, dict[str, Any]] = {}
+        #: harness and live: decisions part of which never ran: (token, the memory keys the core undid)
+        self.partly_run: list[tuple[str, list[str]]] = []
+        #: live: the actions of the last decisions handed to the loop, by token (``not_run``)
+        self._live_acts: dict[str, list[Any]] = {}
 
     # ---- lifecycle ----
     def reset(self, info: Any) -> None:
@@ -329,6 +337,21 @@ class TablesPlayer(RootPlayer):
         del self.forgotten[:-1000]
         return undone
 
+    def not_run(self, token: str | None, actions: Sequence[Any]) -> list[str]:
+        """Live (``live.loop.LiveLoop``): decision ``token``'s transaction ended with only part sent; ``actions``
+        never went out. The core undoes the memory only those steps carried (``core.not_run``: the label ban, the
+        touched / targeted marks of towers no sent step touched, the power tick); the last-action tick stays.
+        Returns the memory keys undone."""
+        if not token:
+            return []
+        fn = getattr(self.core, "not_run", None)
+        if not callable(fn):
+            return []
+        keys = list(fn(str(token), list(actions), list(self._live_acts.get(str(token), ()))))
+        self.partly_run.append((str(token), keys))
+        del self.partly_run[:-1000]
+        return keys
+
     def _enact(self, d: Any, obs: Any, snap: Any, tick: int, *, busy: bool) -> list[Any]:
         from bloonsim.search.root import stamp
 
@@ -340,6 +363,9 @@ class TablesPlayer(RootPlayer):
             self._rush_tick = self._rush_first_spawn(d, snap, tick)
         if not self.own_schedule:  # live: the loop's Runner holds it behind a running one, or cancels on a flip
             self.transaction = d.transaction(obs)
+            self._live_acts[str(d.token)] = [a for _o, a in acts]  # for a partly sent transaction (not_run)
+            while len(self._live_acts) > 256:
+                self._live_acts.pop(next(iter(self._live_acts)))
             if urgent:
                 self.tx_cancel = "p1_flip"
             elif kill:
@@ -350,10 +376,8 @@ class TablesPlayer(RootPlayer):
             if urgent or kill:
                 self.tx_cancel = "p1_flip" if urgent else "p3_flip"
                 self._note(f"t{tick} tx: cancel {prev} {self.tx_cancel} for {d.id}")
-                run = self._running
-                if run is not None and len(self._queue) >= len(getattr(run, "actions", ()) or ()):
-                    # the cancelled decision issued none of its rows: it never ran, the core forgets it
-                    self.not_enacted(getattr(run, "token", None))
+                # the cancelled decision's rows not issued never run: the core is told (all of it, or the part)
+                self._dropped([a for _t, a in self._queue], f"cancelled ({self.tx_cancel}) for {d.id}")
                 self._queue = []
             else:
                 self._note(f"t{tick} tx: held {d.id} behind running {prev}")
@@ -364,7 +388,105 @@ class TablesPlayer(RootPlayer):
         self.transaction = d.transaction(obs)
         self._running = d
         self._queue = sorted(((tick + int(o), a) for o, a in acts), key=lambda x: x[0])
+        self._runs[str(d.token)] = {"actions": [a for _o, a in acts], "issued": set(), "ran": set(), "notrun": [],
+                                    "tick": int(tick), "why": []}
+        for k in [k for k, r in self._runs.items() if int(tick) - int(r["tick"]) > RUN_KEEP_TICKS]:
+            del self._runs[k]  # results that never came back (a match that ended): forgotten
         return []
+
+    # ---- harness: what became of an enacted decision's actions ----
+    def act(self, obs: Any, urgent: bool = False) -> Any:
+        if self.own_schedule and self._runs:
+            self._results_seen(obs)
+        return super().act(obs, urgent=urgent)
+
+    def _due(self, obs: Any) -> list[Any]:
+        out = super()._due(obs)
+        for a in out:
+            run = self._run_of(a)
+            if run is not None:
+                run[1]["issued"].add(id(a))
+        return out
+
+    def _run_of(self, a: Any, *, issued: bool = False) -> tuple[str, dict[str, Any]] | None:
+        """The enacted decision ``a`` belongs to: by its stamp (``search.root.token_of``), else (a copied action)
+        the oldest decision with an equal action not resolved yet (``issued``: among those issued)."""
+        from bloonsim.search.root import token_of
+
+        tok = token_of(a)
+        if tok is not None and tok in self._runs:
+            return tok, self._runs[tok]
+        for t, r in self._runs.items():
+            done = r["ran"] | {id(x) for x in r["notrun"]}
+            for x in r["actions"]:
+                if id(x) not in done and x == a and (not issued or id(x) in r["issued"]):
+                    return t, r
+        return None
+
+    def _results_seen(self, obs: Any) -> None:
+        """The match's results of our issued actions: accepted = ran, refused (a bad spot, no cash) = did not run."""
+        me = int(getattr(obs, "player", self.index or 0))
+        touched = set()
+        for r in getattr(obs, "action_results", None) or ():
+            if int(getattr(r, "player", me)) != me:
+                continue
+            a = getattr(r, "action", None)
+            got = self._run_of(a, issued=True)
+            if got is None:
+                continue
+            tok, run = got
+            gone = {id(y) for y in run["notrun"]}
+            x = next((x for x in run["actions"] if x is a), None) or next(
+                (x for x in run["actions"] if x == a and id(x) in run["issued"]
+                 and id(x) not in run["ran"] and id(x) not in gone), None)
+            if x is None:
+                continue
+            if bool(getattr(r, "accepted", False)):
+                run["ran"].add(id(x))
+            else:
+                run["notrun"].append(x)
+                run["why"].append(f"{type(x).__name__} refused: {getattr(getattr(r, 'reason', None), 'value', '')}")
+            touched.add(tok)
+        for tok in touched:
+            self._settle(tok)
+
+    def _dropped(self, actions: Sequence[Any], why: str) -> None:
+        """``RootPlayer._due`` (or a cancel) dropped queued rows of an enacted decision: they never run."""
+        touched = set()
+        for a in actions:
+            got = self._run_of(a)
+            if got is None:
+                continue
+            tok, run = got
+            if not any(x is a for x in run["notrun"]):
+                run["notrun"].append(a)
+                run["why"].append(f"{type(a).__name__} dropped: {why}")
+            touched.add(tok)
+        for tok in touched:
+            self._settle(tok)
+
+    def _settle(self, tok: str) -> None:
+        """Once every action of decision ``tok`` ran or did not: none ran -> :meth:`not_enacted` (the core forgets
+        the whole decision); some did not -> ``core.not_run`` (only the memory those steps carried: the label ban,
+        the touched / targeted marks of towers no step that ran touched, the power tick); all ran -> nothing."""
+        run = self._runs.get(tok)
+        if run is None:
+            return
+        gone = {id(x) for x in run["notrun"]}
+        if any(id(x) not in run["ran"] and id(x) not in gone for x in run["actions"]):
+            return  # a step still in flight or queued
+        del self._runs[tok]
+        if not gone:
+            return
+        if not run["ran"]:
+            self.not_enacted(tok)
+            self._note(f"tx: {tok} never ran ({'; '.join(run['why'])[:160]}): forgotten")
+            return
+        fn = getattr(self.core, "not_run", None)
+        keys = list(fn(tok, list(run["notrun"]), list(run["actions"]))) if callable(fn) else []
+        self.partly_run.append((tok, keys))
+        del self.partly_run[:-1000]
+        self._note(f"tx: {tok} partly ran ({'; '.join(run['why'])[:160]}): core undid {keys}")
 
     @staticmethod
     def _rush_first_spawn(d: Any, snap: Any, tick: int) -> int:

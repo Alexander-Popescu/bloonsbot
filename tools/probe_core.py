@@ -570,8 +570,9 @@ class HoldingEnactor:
 
 def _mem(p: Any) -> dict[str, Any]:
     m = p.core.mem
-    return {"acted": dict(m.acted), "last_action_tick": m.last_action_tick, "undo_tokens": [r["token"] for r in m.undo],
-            "player_acted": dict(p._acted), "player_acted_tick": p._acted_tick}
+    return {"acted": dict(m.acted), "last_action_tick": m.last_action_tick, "touched": dict(m.touched),
+            "undo_tokens": [r["token"] for r in m.undo], "player_acted": dict(p._acted),
+            "player_acted_tick": p._acted_tick}
 
 
 def cmd_live(a: Any) -> int:
@@ -644,23 +645,100 @@ def cmd_live(a: Any) -> int:
     say(f"\n(1) t{req1.obs.tick} d1 {d1.id} token {d1.token}: transaction {info1['transaction'].id} started; "
         f"Runner active {getattr(tx1, 'id', None)} (token {getattr(tx1, 'token', None)}); memory {_mem(p)}")
     ok &= tx1 is not None and tx1.token == d1.token
-    # (2) decision 2 while tx1 runs: held behind it -> not_enacted(d2.token)
+    k1 = str(d1.keys.get(d1.kind))
+    say(f"    tx1 steps: {[(s.kind, s.offset_ticks) for s in tx1.steps]}")
+
+    def urgent_info(info: dict, tag: str) -> dict:
+        if info.get("tx_cancel"):
+            say(f"    {tag}: the player marked it urgent itself (tx_cancel {info['tx_cancel']}, how "
+                f"{p.last_decision.how})")
+            return info
+        say(f"    {tag}: not urgent by itself (how {p.last_decision.how}): marked tx_cancel p1_flip for the probe")
+        return dict(info, tx_cancel="p1_flip")
+
+    # (2) an urgent decision while tx1's step is in flight: kept as the next to run, not held, not forgotten
+    ureq, uacts, uinfo = next_decision()
+    du = p.last_decision
+    uinfo = urgent_info(uinfo, "d2")
+    before = _mem(p)
+    loop._act(uacts, ureq, uinfo)
+    loop._flush_unsent()
+    after = _mem(p)
+    pend = loop.tx_runner.pending_urgent()
+    ku = str(du.keys.get(du.kind))
+    say(f"\n(2) t{ureq.obs.tick} d2 {du.id} token {du.token} while {tx1.id} has a step in flight: req.tx_held "
+        f"{ureq.tx_held}, Runner active {getattr(loop.tx_runner.active(), 'id', None)}, pending urgent "
+        f"{getattr(pend, 'id', None)}\n    before _act: {before}\n    after  _act: {after}")
+    ok &= verdict(pend is not None and pend.token == du.token and ureq.tx_held is None
+                  and after["acted"].get(ku) == du.tick and du.token in after["undo_tokens"],
+                  "an urgent answer that cancelled a transaction with a step in flight is kept as the next to run "
+                  "(not held, not forgotten)")
+    # (2b) a newer urgent decision replaces it: the replaced one is reported unsent with its token and forgotten
+    vreq, vacts, vinfo = next_decision()
+    dv = p.last_decision
+    vinfo = urgent_info(vinfo, "d3")
+    loop._act(vacts, vreq, vinfo)
+    loop._flush_unsent()
+    after = _mem(p)
+    pend = loop.tx_runner.pending_urgent()
+    say(f"\n(2b) t{vreq.obs.tick} d3 {dv.id} token {dv.token}: pending urgent now {getattr(pend, 'id', None)}; Runner "
+        f"unsent {loop.tx_runner.unsent[-1:]}\n    memory {after}")
+    ok &= verdict(pend is not None and pend.token == dv.token
+                  and any(t == du.token for _i, t, _w in loop.tx_runner.unsent)
+                  and du.token not in after["undo_tokens"] and dv.token in after["undo_tokens"],
+                  "a newer urgent decision replaces the pending one; the replaced one is reported unsent with its "
+                  "token and forgotten")
+    # (2c) the in-flight step completes: the urgent transaction becomes active on that frame
+    done_tick = None
+    for _ in range(100):
+        for _k in range(10):
+            m.step()
+        enactor.release()
+        loop.tx_runner.on_frame(m.observe(0, since_tick=m.state.tick), enactor.poll())
+        if loop.tx_runner.urgent_started:
+            done_tick = int(m.state.tick)
+            break
+        time.sleep(0.02)
+    us = loop.tx_runner.urgent_started[-1] if loop.tx_runner.urgent_started else None
+    before = _mem(p)
+    loop._flush_unsent()
+    after = _mem(p)
+    say(f"\n(2c) tx1's in-flight step completed on the frame of t{done_tick}; urgent started {us}: active "
+        f"{getattr(loop.tx_runner.active(), 'id', None)}, its first step submitted {enactor.submitted[-1:]}; delay "
+        f"{None if us is None else int(us[2]) - int(us[1])} ticks after d3's decision (t{dv.tick}), "
+        f"{None if us is None else int(us[2]) - int(done_tick)} ticks after the in-flight step completed\n"
+        f"    tx1 partly sent: {loop.tx_runner.partial[-1:]}\n    before the flush: {before}\n"
+        f"    after the flush:  {after}\n    loop.not_enacted {loop.not_enacted[-1:]}")
+    ok &= verdict(us is not None and us[0] == pend.id and int(us[2]) == int(done_tick)
+                  and enactor.submitted and enactor.submitted[-1][0] == int(done_tick),
+                  "the urgent transaction became active and sent its first step on the frame the in-flight step "
+                  "completed")
+    if len(tx1.steps) > 1:
+        ok &= verdict(any(t == d1.token for _i, t, _w, _x in loop.tx_runner.partial)
+                      and before["acted"].get(k1) == d1.tick and after["acted"].get(k1) != d1.tick
+                      and d1.token in after["undo_tokens"] and after["last_action_tick"] == before["last_action_tick"],
+                      "tx1's cancelled remainder is reported unsent (partly sent, with its token): d1's label ban is "
+                      "lifted, its touched marks of towers whose step ran and the last-action tick stay")
+    else:
+        say("    tx1 had one step: no remainder to report")
+    # (2d) a non-urgent decision while the urgent transaction runs: held behind it and forgotten
     req2, acts2, info2 = next_decision()
     d2 = p.last_decision
+    if info2.get("tx_cancel"):
+        say(f"    d4 was urgent (how {d2.how}): its tx_cancel removed for the probe (the non-urgent path)")
+        info2 = {k: v for k, v in info2.items() if k != "tx_cancel"}
     before = _mem(p)
     loop._act(acts2, req2, info2)
     after = _mem(p)
-    say(f"\n(2) t{req2.obs.tick} d2 {d2.id} token {d2.token} while {tx1.id} runs: req.tx_held {req2.tx_held}\n"
+    k2 = str(d2.keys.get(d2.kind))
+    say(f"\n(2d) t{req2.obs.tick} d4 {d2.id} token {d2.token}: req.tx_held {req2.tx_held}\n"
         f"    before _act: {before}\n    after  _act: {after}\n    loop.not_enacted {loop.not_enacted[-1:]}")
-    k1, k2 = str(d1.keys.get(d1.kind)), str(d2.keys.get(d2.kind))
     ok &= verdict(req2.tx_held is not None and before["acted"].get(k2) == d2.tick
-                  and after["acted"].get(k2) != d2.tick and d2.token in before["player_acted"]
-                  and d2.token not in after["player_acted"] and after["last_action_tick"] == d1.tick
-                  and d2.token not in after["undo_tokens"],
-                  "held behind a running transaction: d2's label ban, its last-action tick and its acted tick are "
-                  "cleared (last-action tick back to d1's)")
-    ok &= verdict(after["acted"].get(k1) == d1.tick and d1.token in after["undo_tokens"],
-                  "d1 (which ran) is still remembered")
+                  and after["acted"].get(k2) != d2.tick and d2.token not in after["player_acted"]
+                  and d2.token not in after["undo_tokens"] and dv.token in after["undo_tokens"],
+                  "held behind a running transaction: d4's label ban, its last-action tick and its acted tick are "
+                  "cleared; the running urgent d3 is still remembered")
+    tx1 = loop.tx_runner.active() or tx1
     # (3) tx1 finishes; decision 3's transaction: its first submit raises -> the Runner ends it with no step sent
     for _ in range(50):
         enactor.release()
@@ -716,6 +794,141 @@ def cmd_live(a: Any) -> int:
             say(f"  {n}")
     say(f"Runner unsent {loop.tx_runner.unsent}; loop.not_enacted {len(loop.not_enacted)}; enactor submitted "
         f"{enactor.submitted}")
+    p.close()
+    return 0 if ok else 2
+
+
+# ==================================================================================================================
+# stall: the harness drops a decision's rows (RootPlayer._due) -> the table core is told
+# ==================================================================================================================
+
+def cmd_stall(a: Any) -> int:
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision_core.interface import CoreContext
+    from bloonsim.decision_core.player import TablesPlayer
+    from bloonsim.lab.answers import AnswerSpec
+    from bloonsim.lab.store import TableStore
+    from bloonsim.maps_ai.book import load_book, side_spots
+    from bloonsim.match.actions import PlaceTower, UpgradeTower
+    from bloonsim.match.config import Loadout, MatchConfig
+    from bloonsim.match.match import Match, match_info
+    from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
+    from bloonsim.opponent.instant import RED_HOT_SPIKES, track_point
+
+    say("== the harness (own_schedule) drops queued rows: the table core is told (TablesPlayer, RootPlayer._due)")
+    gd = load_game_data()
+    meta = tuple(META_TOWERS.split(","))
+    x0, y0 = side_spots(load_book(), "park", "left")["Bloonchipper"][0]
+    cfg = MatchConfig(map_name="park", loadouts=(Loadout(meta), Loadout(meta)), seed=1)
+    sc = Scenario(config=cfg, round=8, time_into_round=0.0,
+                  players=(PlayerSpec(cash=6000.0, income=300.0, lives=150,
+                                      towers=(TowerSpec("Bloonchipper", x0, y0, (0, 0)),)),
+                           PlayerSpec(cash=6000.0, income=300.0, lives=150, towers=())))
+    m = Match.from_state(build_state(sc, gd), gd)
+    p = TablesPlayer(gd, workers=0, own_schedule=True, background=False, lab_budget_s=0.0, towers=meta, echo=None)
+    p.bind_match(m, 0)
+    p.reset(match_info(m.state, gd, 0))
+    core = p.core
+    side = m.state.sides[0]
+    ids = sorted(int(t) for t in side.towers)
+    chip = ids[0]
+    new_id = max(ids) + 1  # the id the placement would get: its upgrade waits for it on the board
+    bad = track_point(gd, "park", str(side.map_side), RED_HOT_SPIKES, 0.5)  # on the track: no tower fits there
+    say(f"our board: {ids} (Bloonchipper {chip}); the unplaceable spot (on the track) {bad}")
+    last = [m.state.tick]
+
+    def obs_now() -> Any:
+        o = m.observe(0, since_tick=last[0])
+        last[0] = m.state.tick
+        return o
+
+    def decide_on(key: str, acts: tuple, cost: float) -> Any:
+        """RuleCoreV2 on a TableSet whose hold fails and whose one passing answer is ``key`` (``acts``)."""
+        now = int(m.state.tick)
+        spec = AnswerSpec(kind="place", actions=acts, cost=float(cost), sells=(), net_cash=float(cost), key=key)
+        rows = [_answer("hold", 0.3, kind="hold"),
+                {**_answer(key, 0.0, cost=cost), "spec": spec.to_dict(), "answer_kind": "place"}]
+        for r in rows:
+            r["base_tick"] = now
+        store = TableStore()
+
+        def mut(dd):
+            dd.eco = (_ours(cash=float(m.state.players[0].cash), defence=_DEF, rnd=int(m.state.round.current)), None)
+            for r in rows:
+                dd.put("answer", r)
+
+        store.publish(mut, tick=now)
+        return core.decide(store.latest(), tick=now, ctx=CoreContext(gd=gd, seq=p.decisions + 1))
+
+    def enact(d: Any) -> None:
+        """What TablesPlayer._decide does with a decision (the harness branch of _enact, then its acted tick)."""
+        p.decisions += 1
+        p.last_decision = d
+        p._enact(d, obs_now(), None, int(m.state.tick), busy=bool(p._queue))
+        if p.transaction is not None:
+            p._acted[str(d.token)] = int(m.state.tick)
+            p._acted_tick = int(m.state.tick)
+
+    def play(tok: str, limit: int = 400) -> int:
+        """The harness: act every tick (no decision of the player's own: _next far away), submit, step."""
+        for _ in range(limit):
+            p._next = 10 ** 9
+            acts = p.act(obs_now())
+            if acts:
+                m.submit(0, list(acts), at_tick=m.state.tick)
+            m.step()
+            if tok not in p._runs:
+                return int(m.state.tick)
+        return -1
+
+    ok = True
+    # (1) a placement on an unplaceable spot and the tier of the tower it would place
+    for _ in range(30):
+        m.step()
+    key = f"place_chain:Bloonchipper@{bad[0]:.1f},{bad[1]:.1f}->10"
+    d = decide_on(key, ((0, PlaceTower("Bloonchipper", float(bad[0]), float(bad[1]))), (0, UpgradeTower(new_id, 0))),
+                  900.0)
+    say(f"\n(1) t{m.state.tick} decision {d.id} ({d.how}) token {d.token}: actions "
+        f"{[type(x).__name__ + ('(' + str(getattr(x, 'tower_id', '')) + ')') for _o, x in d.actions]}")
+    enact(d)
+    before = _mem(p)
+    say(f"    memory after the decision: {before}")
+    end = play(d.token)
+    after = _mem(p)
+    res = [(r.tick, type(r.action).__name__, r.accepted, getattr(r.reason, "value", r.reason))
+           for r in m.state.action_results if r.player == 0]
+    say(f"    engine results: {res}\n    player notes: {[n for n in p.notes if 'dropped' in n or 'never ran' in n]}\n"
+        f"    bad spots: {sorted(p._bad_spots)}\n    settled at t{end}; memory after: {after}\n"
+        f"    forgotten: {p.forgotten[-1:]}")
+    ok &= verdict(before["acted"].get(key) is not None and key not in after["acted"]
+                  and new_id in before["touched"] and new_id not in after["touched"]
+                  and d.token not in after["undo_tokens"] and after["last_action_tick"] is None
+                  and d.token not in after["player_acted"],
+                  "placement refused by the engine and its dependent tier dropped: the core forgets the whole decision "
+                  "(label ban, touched mark of the never-placed tower, last-action tick)")
+    for _ in range(5):
+        m.step()
+    d2 = decide_on(key, ((0, PlaceTower("Bloonchipper", float(bad[0]), float(bad[1]))), (0, UpgradeTower(new_id, 0))),
+                   900.0)
+    say(f"    the next decision on the same rows t{m.state.tick}: {d2.id} ({d2.how}) | {d2.reason[:110]}")
+    ok &= verdict(d2.keys.get("answer") == key, "the next decision is free to choose the row again")
+    # (2) the partial case: a tier that runs, then the tier of a tower not on the board (dropped)
+    for _ in range(5):
+        m.step()
+    key2 = f"cmp:up:{chip}.0->10&up:{new_id + 7}.0->10"
+    d3 = decide_on(key2, ((0, UpgradeTower(chip, 0)), (0, UpgradeTower(new_id + 7, 0))), 400.0)
+    enact(d3)
+    before = _mem(p)
+    end = play(d3.token)
+    after = _mem(p)
+    say(f"\n(2) t{d3.tick} decision {d3.id} token {d3.token}: tier on {chip} (on the board) then a tier on "
+        f"{new_id + 7} (not on the board)\n    before: {before}\n    settled at t{end}; after: {after}\n"
+        f"    partly run: {p.partly_run[-1:]}; notes {[n for n in p.notes if d3.token in n or 'not on the board' in n][-2:]}")
+    ok &= verdict(key2 not in after["acted"] and (new_id + 7) not in after["touched"]
+                  and after["touched"].get(chip) == before["touched"].get(chip)
+                  and after["last_action_tick"] == before["last_action_tick"] and d3.token in after["undo_tokens"],
+                  "part of a decision ran: the label ban and the touched mark of the never-upgraded tower are undone; "
+                  "the tower that was upgraded stays touched and the last-action tick stays")
     p.close()
     return 0 if ok else 2
 
@@ -875,6 +1088,7 @@ def main(argv: list[str] | None = None) -> int:
     an.add_argument("--match-json", default=None)
     sub.add_parser("reserve")
     sub.add_parser("emergency")
+    sub.add_parser("stall")
     lv = sub.add_parser("live")
     lv.add_argument("--lab-budget-s", type=float, default=2.0)
     sp = sub.add_parser("spikes")
@@ -895,7 +1109,7 @@ def main(argv: list[str] | None = None) -> int:
     sh.add_argument("--width", type=int, default=160)
     a = ap.parse_args(argv)
     fn = {"game": cmd_game, "analyse": cmd_analyse, "reserve": cmd_reserve, "emergency": cmd_emergency,
-          "live": cmd_live, "spikes": cmd_spikes, "replay": cmd_replay, "show": cmd_show}[a.cmd]
+          "live": cmd_live, "stall": cmd_stall, "spikes": cmd_spikes, "replay": cmd_replay, "show": cmd_show}[a.cmd]
     return fn(a)
 
 
