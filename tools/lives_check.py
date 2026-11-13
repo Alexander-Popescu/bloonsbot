@@ -105,16 +105,31 @@ def check(path: str, a: argparse.Namespace) -> dict:
         n += 1
         vals.sort(key=lambda v: (-round(v[0], 6), 0 if v[2].get("key") == "hold" else 1, -v[1], str(v[2].get("key"))))
         best = vals[0]
+        cls = None
         if best[2].get("key") != "hold" and best[0] > hold[0] + 1e-6:
             differ += 1
         elif not bool((r.get("hold") or {}).get("passes_p1", True)) and float(r.get("cash") or 0.0) >= a.idle_cash:
             idle += 1  # M4's class "cash idle to the death": the hold fails, the cash is there, the best is to wait
+            cls = "worse"
             if len(idle_at) < 5:
                 idle_at.append(int(r.get("tick") or 0))
             if all(abs(v[0] - hold[0]) <= 1e-6 for v in vals):
                 idle_tied += 1  # every logged row reads the hold's lives (a dead fork for all, or none helps)
+                cls = "tied"
             if hold[3] >= lives0 - 1e-9 and all(v[3] >= lives0 - 1e-9 for v in vals):
                 idle_all_dead += 1
+                cls = "all_dead"
+        if a.idle:
+            # item 14: the idle decisions only, with their class and the hold's and the best rows' readings
+            if cls is None or (a.limit is not None and shown >= a.limit):
+                continue
+            shown += 1
+            d = r.get("decision") or {}
+            top = "; ".join(f"{v[2].get('key')} ${-v[1]:,.0f} E[lost] {v[3]:.1f}" for v in vals[:4])
+            print(f"  IDLE[{cls}] t{r.get('tick')} r{rnd} lives {lives0} ${float(r.get('cash') or 0):,.0f} hold "
+                  f"E[lost] {hold[3]:.1f} of {len(scen['keys'])} rushes | chosen {d.get('id')} ({d.get('how')}) | "
+                  f"rows {len(vals)}: {top} | reason {str(d.get('reason'))[:160]}")
+            continue
         ex = None
         if a.expect:
             ex = next(((i, v) for i, v in enumerate(vals) if a.expect in str(v[2].get("key"))), None)
@@ -160,11 +175,14 @@ def main(argv=None) -> int:
     ap.add_argument("--from-tick", type=int, default=None, help="print only decisions at or after this tick")
     ap.add_argument("--to-tick", type=int, default=None, help="print only decisions at or before this tick")
     ap.add_argument("--quiet", action="store_true", help="the totals only")
+    ap.add_argument("--idle", action="store_true", help="print only the idle decisions (idle_failing_hold), with "
+                                                        "their class (tied / all_dead / worse)")
+    ap.add_argument("--every-log", type=int, default=1, help="read every N-th log of a directory")
     a = ap.parse_args(argv)
     paths: list[str] = []
     for p in a.paths:  # a directory: every decision log in it
         pp = Path(p)
-        paths += sorted(str(x) for x in pp.glob("*.jsonl*")) if pp.is_dir() else [p]
+        paths += sorted(str(x) for x in pp.glob("*.jsonl*"))[::max(1, a.every_log)] if pp.is_dir() else [p]
     a.paths = paths
     tot: dict[str, int] = {}
     if a.quiet:

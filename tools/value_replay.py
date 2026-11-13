@@ -35,6 +35,35 @@ def roots(path: Path) -> dict:
     return out
 
 
+def _detail(r: dict, wait: dict, gd, rnd: int, p) -> str:
+    """A row above its bound: per scenario (natural first) the option's change against wait's row of the scenario in
+    our liquid, income per round, lives, his wealth; the row's dFW, scenario weights and estimates."""
+    from bloonsim.decision_core import value as V
+
+    rt = float(wait.get("round_ticks") or 0.0) or 1.0
+    out = [f"\n      dfw {r.get('dfw')} cost {r.get('cost')} rate_added {r.get('rate_added')} eco {r.get('eco')} "
+           f"read {r.get('scen_read')} est {r.get('scen_est')} V {r.get('V')} D {r.get('D')} wait V {wait.get('V')}"]
+    subs = [("nat", r, wait)] + [(s, dict(r, **x), dict(wait, **(wait.get("scen") or {}).get(s, {})))
+                                 for s, x in (r.get("scen") or {}).items() if (wait.get("scen") or {}).get(s)]
+    for s, o, w in subs:
+        if o.get("ours") is None or w.get("ours") is None:
+            continue
+        ov = V.line_row_value(o, gd, rnd, p, wait_round_ticks=rt)
+        wv = V.line_row_value(w, gd, rnd, p, wait_round_ticks=rt)
+        if ov is None or wv is None:
+            continue
+        d_liq = V.liquid(o["ours"], gd) - V.liquid(w["ours"], gd)
+        d_inc = V.income_per_round(o["ours"], gd, rt) - V.income_per_round(w["ours"], gd, rt)
+        d_cash = float(o["ours"].get("cash", 0)) - float(w["ours"].get("cash", 0))
+        d_def = float(o["ours"].get("def_value", 0)) - float(w["ours"].get("def_value", 0))
+        d_him = float(ov["W_him"]) - float(wv["W_him"])
+        out.append(f"      {s}: dD {ov['D'] - wv['D']:,.0f} (dLiquid {d_liq:,.0f} = dCash {d_cash:,.0f} + ..., dDef "
+                   f"{d_def:,.0f}, dIncome/round {d_inc:,.1f}, lives {o['ours'].get('lives')} vs "
+                   f"{w['ours'].get('lives')}, dW_him {d_him:,.0f}; end t{o.get('end_tick')} vs t{w.get('end_tick')}, "
+                   f"bought {o.get('bought')} vs {w.get('bought')})")
+    return "\n".join(out)
+
+
 def main(argv: list[str] | None = None) -> int:
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.decision_core import value as V
@@ -43,47 +72,78 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("logs", nargs="+")
     ap.add_argument("--show", type=int, default=15)
+    ap.add_argument("--detail", action="store_true", help="each row above its bound: where its value comes from")
+    ap.add_argument("--use-worth", type=float, default=None,
+                    help="a power use's worth (default: read off the log's power rows, else 0)")
+    ap.add_argument("--logged", action="store_true", help="the rows' logged V and UB, not recomputed")
+    ap.add_argument("--sales", action="store_true", help="count sale-funded rows above their bound as not admissible")
+    ap.add_argument("--no-eco-back", dest="eco_back", action="store_false",
+                    help="the bound leaves out wait's eco purchases' loss (``RuleCoreV2.bound_eco_back`` False)")
     a = ap.parse_args(argv)
     gd = load_game_data()
-    p = V.ValueParams()
-    n_roots = within = earlier = later = 0
+    n_roots = within = earlier = later = must = n_opts = 0
     bad: list[str] = []
+    sales: list[str] = []
     lines: list[str] = []
     for lp in a.logs:
-        for bt, rt in sorted(roots(Path(lp)).items()):
+        rts = roots(Path(lp))
+        uw = a.use_worth
+        if uw is None:
+            uw = next((-float(r["dfw"]) for rt0 in rts.values() for r in rt0["rows"].values()
+                       if r.get("option") == "power" and r.get("dfw") is not None and not r.get("cost")), 0.0)
+        p = V.ValueParams(use_worth_by_round=((1, float(uw)),) if uw else ())
+        for bt, rt in sorted(rts.items()):
             rows, rnd = rt["rows"], rt["round"]
             wait = rows.get(WAIT_KEY)
-            if wait is None:
+            if wait is None or wait.get("refused"):
                 continue
-            wv = V.line_row_value(wait, gd, rnd, p)
+            scen = wait.get("scen_def") or None
+            timing = str((scen or {}).get("timing") or "equal")
+            wrt = wait.get("round_ticks")
+            wv = (V.line_scen_value(wait, gd, rnd, p, timing=timing, wait_round_ticks=wrt) if scen
+                  else V.line_row_value(wait, gd, rnd, p))
             if wv is None:
                 continue
-            # the lab's own value of a row when the row carries it (its params: the core's), else recomputed
-            vals = {k: ({"V": float(r["V"])} if r.get("V") is not None else
-                        V.line_row_value(r, gd, rnd, p, wait_round_ticks=wait.get("round_ticks")))
-                    for k, r in rows.items()}
-            vals = {k: v for k, v in vals.items() if v is not None}
-            if wait.get("V") is not None:
-                wv = {"V": float(wait["V"])}
-            rtk = float(wait.get("round_ticks") or 0.0) or None
+            rtk = float(wrt or 0.0) or None
             span = max(0, int(wait.get("end_tick") or bt) - int(bt))
-            ub = {}
+            his = int((wait.get("his") or {}).get("lives") or 0)
+            # a scenario in which wait dies: his price of the rush (old logs do not carry it: no bound there)
+            dead_extra = dict((scen or {}).get("cost") or {s: 1e12 for s in (scen or {}).get("keys") or ()})
+            ub, vals = {}, {}
             for k, r in rows.items():
-                if k == WAIT_KEY:
+                if k == WAIT_KEY or r.get("refused"):
                     continue
-                dfw = V.dfw_max(eco=bool(r.get("eco")), cost=float(r.get("cost") or 0.0),
-                                rate_added=float(r.get("rate_added") or 0.0), power=r.get("option") == "power",
-                                rounds_left=span / rtk if rtk else 0.0, rnd=rnd, gd=gd, p=p)
-                ub[k] = float(r["UB"]) if r.get("UB") is not None else V.upper_bound(
-                    wait_d=float(wv["V"]), wait_lives=int(wait.get("lives") or 150),
-                    root_lives=int(r.get("lives_root") or wait.get("lives_root") or 150),
-                    adds_defence=not r.get("eco"), dfw=dfw, rnd=rnd, p=p)
-                if k in vals and float(vals[k]["V"]) > ub[k] + 1.0:
-                    bad.append(f"  t{bt} r{rnd} {k} ({r.get('option')}): V {vals[k]['V']:,.0f} > UB {ub[k]:,.0f}")
-            if not vals:
-                continue
+                take = int(r.get("his_lives_max") or 0)
+                hb = (V.lives_value(his, rnd, p) - V.lives_value(max(0, his - take), rnd, p)) if take and his else 0.0
+                u, dfw = V.option_bound(eco=bool(r.get("eco")), cost=float(r.get("cost") or 0.0),
+                                        rate_added=float(r.get("rate_added") or 0.0),
+                                        power=r.get("option") == "power", adds_defence=not r.get("eco"), wait=wait,
+                                        wait_v=wv, gd=gd, rnd=rnd, p=p, scen=scen, timing=timing,
+                                        rounds_left=span / rtk if rtk else 0.0,
+                                        root_lives=int(r.get("lives_root") or wait.get("lives_root") or 150),
+                                        dead_extra=dead_extra, his_back=hb,
+                                        pay_added=float(r.get("pay_added") or 0.0), base_tick=bt,
+                                        eco_back=a.eco_back)
+                rv = (V.line_scen_value(r, gd, rnd, p, wait=wait, dfw=dfw, timing=timing, wait_round_ticks=wrt)
+                      if scen else V.line_row_value(r, gd, rnd, p, wait_round_ticks=wrt,
+                                                    ref_end_tick=wait.get("end_tick")))
+                if a.logged:
+                    u = float(r["UB"]) if r.get("UB") is not None else u
+                    rv = {"V": float(r["V"])} if r.get("V") is not None else rv
+                ub[k] = u
+                if rv is not None:
+                    vals[k] = rv
+                if k in vals and float(vals[k]["V"]) > ub[k] + 1.0 and r.get("sells") and not a.sales:
+                    sales.append(k)  # design §3.2: a defence sale's bound is an estimate (ordered, never pruned)
+                elif k in vals and float(vals[k]["V"]) > ub[k] + 1.0:
+                    bad.append(f"  t{bt} r{rnd} {k} ({r.get('option')}): V {vals[k]['V']:,.0f} > UB {ub[k]:,.0f}"
+                               + (_detail(r, wait, gd, rnd, p) if a.detail else ""))
+            vals[WAIT_KEY] = wv
             n_roots += 1
             best = max(vals, key=lambda k: vals[k]["V"])
+            # the forks a root needs before it may act (item 1): the options whose bound is above the best value
+            must += sum(1 for k in ub if ub[k] > float(vals[best]["V"]) + 1e-6)
+            n_opts += len(ub)
             by_ub = [WAIT_KEY] + sorted(ub, key=lambda k: -ub[k])
             by_cost = [WAIT_KEY] + sorted(ub, key=lambda k: -float(rows[k].get("cost") or 0.0))
             pu, pc = by_ub.index(best) + 1, by_cost.index(best) + 1
@@ -93,10 +153,13 @@ def main(argv: list[str] | None = None) -> int:
             if len(lines) < a.show:
                 lines.append(f"  t{bt} r{rnd}: best {best} V {vals[best]['V']:,.0f} (wait {wv['V']:,.0f}); read at fork "
                              f"{pu} by bound, {pc} by cost (of {len(by_ub)})")
-    print(f"roots {n_roots}: best read earlier by the bound than by cost in {earlier}, later in {later}")
+    print(f"roots {n_roots}: best read earlier by the bound than by cost in {earlier}, later in {later}; options "
+          f"{n_opts}, with a bound above the root's best value (must be read before acting) {must} "
+          f"({must / max(1, n_roots):.1f} a root)")
     for ln in lines:
         print(ln)
-    print(f"rows above their bound (not admissible): {len(bad)}")
+    print(f"rows above their bound (not admissible): {len(bad)}; sale-funded rows above it (an estimate there, "
+          f"never pruned: design §3.2): {len(sales)}")
     for ln in bad[:a.show]:
         print(ln)
     return 0

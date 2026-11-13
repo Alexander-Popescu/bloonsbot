@@ -114,10 +114,13 @@ def worktree_version(bot: str = "tables", params: Mapping[str, Any] | None = Non
             "stage": None, "verdict": None}
 
 
-def resolve_version(vid: str, bot: str | None = None) -> dict[str, Any]:
-    """``worktree`` (with ``bot``, default ``tables``), else ``version.load_version(vid)`` once M0-C built it."""
+def resolve_version(vid: str, bot: str | None = None, core: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """``worktree`` (with ``bot``, default ``tables``; ``core``: ``RuleCoreV2`` fields for its params, a check of a
+    switch, never a row that counts), else ``version.load_version(vid)`` once M0-C built it."""
     if vid == "worktree":
-        return worktree_version(bot or "tables")
+        return worktree_version(bot or "tables", {"core": dict(core)} if core else None)
+    if core:
+        raise ValueError("--core is for the worktree version only")
     try:
         from bloonsim.league import version as V  # type: ignore[attr-defined]
     except ImportError as e:
@@ -499,6 +502,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="check only: the reacting seat reads but never acts (read) / neither reads nor acts (none)")
     ap.add_argument("--keep-log", action="store_true",
                     help="keep the decision log of a won or drawn game too (the smoke check reads it)")
+    ap.add_argument("--core", default=None,
+                    help="with --version worktree: a JSON object of RuleCoreV2 fields over the defaults (the smoke's "
+                         "check of a switch; the version id carries them)")
     ap.add_argument("--allow-hash-seed", action="store_true",
                     help="play although the hash seed is not fixed (PYTHONHASHSEED=0 in effect); never for a row "
                          "that counts")
@@ -511,7 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         hs = hash_seed_problem()
         if hs is not None and not a.allow_hash_seed:
             raise RuntimeError(hs)
-        version = resolve_version(a.version, a.bot)
+        version = resolve_version(a.version, a.bot, json.loads(a.core) if a.core else None)
         from bloonsim.league import pool as P
 
         pool = P.load_pool()

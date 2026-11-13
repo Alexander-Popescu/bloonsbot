@@ -51,6 +51,46 @@ def summary(rows):
                  "line_roots_his_stream": sum(1 for s in se.values() if int((s.get("his_stream") or {}).get("sends")
                                                                            or 0) > 0),
                  "line_roots_scenarios": sum(1 for s in se.values() if int(s.get("scenarios") or 0) > 0)}
+    # the L flags by name (a flag ``name:n`` counted under its name; ``unread_at_act`` sums the counts of the
+    # deadline case, follow-up item 1)
+    fl: dict[str, int] = {}
+    for r in rows:
+        for f in (r.get("decision") or {}).get("flags") or ():
+            n = str(f).split(":", 1)[0]
+            if n.startswith("lines_") or n in ("acted_before_read", "rush_in_flight"):
+                fl[n] = fl.get(n, 0) + 1
+                if n == "acted_before_read" and ":" in str(f):
+                    fl["unread_at_act"] = fl.get("unread_at_act", 0) + int(str(f).split(":", 1)[1] or 0)
+    if fl:
+        extra["flags"] = dict(sorted(fl.items()))
+    # the line rows logged (``rows_full``) by option kind, and the search meta's inherited / duplicate counts
+    ok: dict[str, int] = {}
+    for r in rows:
+        for row in ((((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("rows_full") or ()):
+            ok[str(row.get("option"))] = ok.get(str(row.get("option")), 0) + 1
+    if ok:
+        extra["rows_by_option"] = dict(sorted(ok.items()))
+    pi = [a for r in rows for a in (r.get("pi") or ())]
+    if pi:  # item 6: the live reaction's actions
+        kinds: dict[str, int] = {}
+        for _t, a in pi:
+            n = str(a).split("(", 1)[0]
+            kinds[n] = kinds.get(n, 0) + 1
+        extra["pi_actions"] = {"n": len(pi), **dict(sorted(kinds.items()))}
+    if se:
+        # item 9: why a root's forks replayed no stream of his: none known yet, none in the window (the ticks since
+        # his newest send), sends in it locked for him now
+        hs = [s.get("his_stream") or {} for s in se.values()]
+        lag = sorted(int(h["last_age"]) for h in hs if h.get("last_age") is not None)
+        extra["his_stream_why"] = {
+            "roots": len(hs), "replayed": sum(1 for h in hs if int(h.get("sends") or 0) > 0),
+            "none_known": sum(1 for h in hs if not int(h.get("known") or 0)),
+            "known_none_in_window": sum(1 for h in hs if int(h.get("known") or 0) and not int(h.get("seen") or 0)),
+            "in_window_all_locked": sum(1 for h in hs if int(h.get("seen") or 0) and not int(h.get("sends") or 0)),
+            "unknown_first_tick": sum(int(h.get("unknown_tick") or 0) for h in hs),
+            "last_age_median": lag[len(lag) // 2] if lag else None}
+        extra["inherited"] = sum(int(s.get("inherited") or 0) for s in se.values())
+        extra["dups"] = sum(int(s.get("dups") or 0) for s in se.values())
     return {**extra, "records": len(rows), "decisions": sum(1 for r in rows if r.get("decision")),
             "held_back": sum(1 for r in rows if not r.get("decision")), "by_kind": by,
             "decide_wall_mean_s": round(sum(walls) / len(walls), 4) if walls else None,
