@@ -410,6 +410,10 @@ class Search:
                     self.t_atoms += time.perf_counter() - ta
                 if n.forced is None:
                     self._collect(n)
+                    base_line = n.line
+                else:  # a child of a forced line carries the forced prefix it branched from
+                    base_line = [[int(x[0]), f"{n.name}:{_act_str(x[4])}", None] for x in n.forced[:n.fi]
+                                 if type(x[4]).__name__ not in ("CollectAt", "HoverCollect")]
                 for combo in combos:
                     tc = time.perf_counter()
                     c = n.r.clone()
@@ -422,7 +426,7 @@ class Search:
                     keys = "+".join(a.key for a in combo)
                     cost = sum(a.cost for a in combo)
                     dsp = sum(a.cost for a in combo if a.defence)
-                    ch = Node(c, n.line + [[t, keys, round(cost, 1)]], n.defspend + dsp, n.spend + cost)
+                    ch = Node(c, base_line + [[t, keys, round(cost, 1)]], n.defspend + dsp, n.spend + cost)
                     ch.nopow = n.nopow
                     ok = self._step(ch, end, seqs)
                     self.t_child += time.perf_counter() - tc
