@@ -601,6 +601,24 @@ class RuleCoreV2:
     #: The player passes both to the DefenceLab, which then also makes the swap rows. False: no defence sale (as before)
     swap_defence_sells: bool = False
     swap_min_x: float = 2.0
+    #: enact-fix (2026-11-13: DUDOLCK/0@12374 t13478, a sell-funded R2 row cancelled by the next decision after its
+    #: sale, the next rows selling more farms): a chosen defence row whose first action went out is a transaction.
+    #: The player (``TablesPlayer``) completes its remaining actions before another defence row (a later choice is
+    #: queued behind it; a passing hold cancels it only with ``inflight_hold_cancels``) and hands the core its pending
+    #: cash (``CoreContext.inflight``): the core chooses on cash + the proceeds still due - the spend still due, and
+    #: leaves out every defensive row
+    #: that upgrades a (tower, path) the in-flight row upgrades or sells / names a tower it sells (p1 ``inflight``,
+    #: flag ``inflight_guard``). False: as before (a p1 / lethal / kill choice cancels the running queue)
+    inflight_guard: bool = True
+    #: with ``inflight_guard``: a passing hold (``how`` ``hold``) cancels the in-flight row's remaining actions. Off
+    #: by default: in DUEKEUL/1@9916 it cancelled a sell-funded chain at t10048 right after its farm sale landed (the
+    #: proceeds went to eco sends; the next lethal decision sold another farm), the very defect the guard is for
+    inflight_hold_cancels: bool = False
+    #: with ``inflight_guard``: while a defence row is in flight (an action of it still due) and our lives are not
+    #: falling, no defence row funded by a sale is chosen: the rows (the hold too) were read on roots without the
+    #: in-flight row's remaining actions, so they read a death the in-flight row answers (DUEKEUL/1@9916 t10192: farm
+    #: 25 sold for a new Sub 3 ticks before the in-flight Sub 0-3 landed). False: sale-funded rows stay eligible
+    inflight_no_new_sales: bool = True
     #: the match's random draws (the opening spikes' tick and route fraction)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -804,8 +822,48 @@ class RuleCoreV2:
                    and len(s) > 1}
             return _num(r.get("cost"), 0.0) >= float(self.swap_min_x) * sum(val.get(t, 0.0) for t in dfn) - 1e-6
 
+        # ---- enact-fix: the in-flight defence row (its pending cash, its towers and paths) ----
+        inf = getattr(ctx, "inflight", None) if self.inflight_guard else None
+        busy_paths: set[tuple[int, int]] = set()
+        busy_sells: set[int] = set()
+        if inf:
+            ps, pp = _num(inf.get("spend"), 0.0), _num(inf.get("proceeds"), 0.0)
+            busy_paths = {(int(t), int(p)) for t, p in inf.get("paths") or ()}
+            busy_sells = {int(t) for t in inf.get("selling") or ()}
+            p1["inflight"] = {"tokens": list(inf.get("tokens") or ()), "spend": round(ps, 2),
+                              "proceeds": round(pp, 2), "cash_seen": round(cash, 2),
+                              "paths": sorted(busy_paths), "selling": sorted(busy_sells)}
+            cash = cash + pp - ps
+            flags.append("inflight_guard")
+
+        def inflight_clash(r: Mapping[str, Any]) -> bool:
+            """The row upgrades a (tower, path) the in-flight row upgrades, or sells / names a tower it sells."""
+            if not busy_paths and not busy_sells:
+                return False
+            if any(t in busy_sells for t in sell_ids(r)):
+                return True
+            for a in _spec_actions(r):
+                tid = a.get("tower_id")
+                if tid is None:
+                    continue
+                if int(tid) in busy_sells:
+                    return True
+                if str(a.get("type")) == "UpgradeTower" and (int(tid), int(a.get("path", -1))) in busy_paths:
+                    return True
+            return False
+
         defensive = [r for r in answers if r["key"] != "hold" and r.get("answer_kind") != "economy"
                      and not r.get("refused") and not self._churn(r["key"], now) and not self._tgt_blocked(r, rnd)]
+        if busy_paths or busy_sells:
+            clash = [r["key"] for r in defensive if inflight_clash(r)]
+            if clash:
+                defensive = [r for r in defensive if not inflight_clash(r)]
+                p1["inflight"]["excluded"] = len(clash)
+        if inf and self.inflight_no_new_sales and not falling:
+            held_sales = [r["key"] for r in defensive if sell_ids(r)]
+            if held_sales:
+                defensive = [r for r in defensive if not sell_ids(r)]
+                p1["inflight"]["sales_held"] = len(held_sales)
         if self.same_root_rows_only:
             # B8: a row read on an older root than the hold is not compared with it (it waits for its own reading)
             hb = int(hold["base_tick"])
@@ -1533,9 +1591,10 @@ def _ctx(ctx: Any) -> CoreContext:
         return ctx
     if isinstance(ctx, Mapping):
         return CoreContext(gd=ctx.get("gd"), economy_moves=tuple(ctx.get("economy_moves") or ()),
-                           cash=ctx.get("cash"), seq=int(ctx.get("seq", 0) or 0))
+                           cash=ctx.get("cash"), seq=int(ctx.get("seq", 0) or 0), inflight=ctx.get("inflight"))
     return CoreContext(gd=getattr(ctx, "gd", None), economy_moves=tuple(getattr(ctx, "economy_moves", ()) or ()),
-                       cash=getattr(ctx, "cash", None), seq=int(getattr(ctx, "seq", 0) or 0))
+                       cash=getattr(ctx, "cash", None), seq=int(getattr(ctx, "seq", 0) or 0),
+                       inflight=getattr(ctx, "inflight", None))
 
 
 def _worst_threat(threats: Sequence[Any]) -> dict[str, Any] | None:

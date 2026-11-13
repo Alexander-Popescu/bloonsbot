@@ -44,6 +44,14 @@ window) or, in the harness, the queue ``_due`` issues. A running queue is pre-em
 eco sends only (R5) is also pre-empted by an R3 answer (F8, loss reading 2026-11-12). Harness only (issue 47): an
 economy or defence decision taken while the running queue holds only a rush's sends is queued alongside them (by
 tick; its due rows are issued before the rush's due sends); any other choice waits behind the running queue.
+**In-flight defence rows** (enact-fix, the core's ``inflight_guard``): a defence row (kind ``answer``) whose first
+action went out is a transaction: a later p1 / lethal / r3 / kill choice cancels only the other decisions' rows and is
+queued behind it (``_queue_behind``: its first cash row one human gap after the in-flight row's last remaining cash
+row); with the core's ``inflight_hold_cancels`` (off by default) a passing hold (``how`` ``hold``, rows that know
+our last action) cancels its remaining rows; a row whose tower is gone is dropped by ``_due`` as before. Each
+decision's ``CoreContext.inflight`` carries the in-flight rows' pending spend / proceeds (``_plan_cash`` at enact,
+less what ran) and the (tower, path) pairs and sales they still make (``_inflight_view``). Live: the Runner's defence
+transaction is not flipped (the new one waits behind it).
 
 Every decision writes one ``tables/1`` row (``decision_core.record``) to ``log_sink`` (after a ``header`` row of
 schema ``tables/1``), with the extra fields ``held_back`` (None or the reason), ``hold_age_ticks``, ``lives_falling``
@@ -157,6 +165,8 @@ class TablesPlayer(RootPlayer):
         self._tx_kind: dict[str, tuple[str, str]] = {}
         #: harness, inside ``_due`` only: rows of other decisions kept when a rush send stalls
         self._stall_keep: list[Any] | None = None
+        #: live (enact-fix): per answer token handed to the loop, its actions' (due tick, spend, proceeds, action)
+        self._live_plan: dict[str, list[tuple[int, float, float, Any]]] = {}
 
     # ---- lifecycle ----
     def reset(self, info: Any) -> None:
@@ -296,6 +306,8 @@ class TablesPlayer(RootPlayer):
         d = None
         ctx = runner.context(seq=self.decisions + 1)
         ctx.bad_spots = tuple(runner.bad_spots)  # the opening's spots skip the placements the game refused
+        if self._guard_on():
+            ctx.inflight = self._inflight_view(tick)  # enact-fix: the in-flight defence rows' pending cash
         predate = hold is not None and after is not None and int(hold["base_tick"]) <= after
         try:
             if hold is None:
@@ -339,6 +351,20 @@ class TablesPlayer(RootPlayer):
         if hold is not None and after is not None and int(hold["base_tick"]) > after:
             self._acted.clear()  # the tables know the last action (and every earlier one) now
             self._acted_tick = None
+        if d is not None and d.kind == "hold" and d.how == "hold" and self.own_schedule and self._guard_on() \
+                and bool(getattr(self.core, "inflight_hold_cancels", False)) \
+                and bool((d.p1 or {}).get("hold_passes")) and PREDATE_FLAG not in tuple(d.flags or ()):
+            # enact-fix: a passing hold is the one later choice that cancels an in-flight defence row's remaining rows
+            prot = self._protected_tokens()
+            if prot:
+                from bloonsim.search.root import token_of
+
+                gone = [a for _t, a in self._queue if str(token_of(a)) in prot]
+                self._queue = [(t, a) for t, a in self._queue if str(token_of(a)) not in prot]
+                if not self._queue:
+                    self._running = None
+                self._note(f"t{tick} tx: the hold passes: in-flight {sorted(prot)} cancelled ({len(gone)} rows)")
+                self._dropped(gone, "the hold passes: in-flight row cancelled")
         if d is None or d.kind == "hold" or not d.actions:
             return []
         out = self._enact(d, obs, snap, tick, busy=busy)
@@ -422,7 +448,17 @@ class TablesPlayer(RootPlayer):
                 self._live_acts.pop(next(iter(self._live_acts)))
             live_rush = self._live_rush is not None and int(tick) <= int(self._live_rush[1])
             last = max((int(o) for o, _a in acts), default=0)
-            if urgent:
+            if d.kind == "answer":
+                plan = self._plan_cash(d, acts)
+                self._live_plan[str(d.token)] = [(int(tick) + int(o), s, p, a)
+                                                 for (o, a), (s, p) in zip(acts, plan)]
+                while len(self._live_plan) > 64:
+                    self._live_plan.pop(next(iter(self._live_plan)))
+            if self._guard_on() and self._live_answer_running(int(tick)) and (urgent or kill or defence):
+                # enact-fix: the defence transaction the Runner runs is not flipped: this one waits behind it (the
+                # Runner holds it and reports it not enacted when it never runs)
+                self._note(f"t{tick} tx: {d.id} behind the in-flight defence transaction (no flip)")
+            elif urgent:
                 self.tx_cancel = "p1_flip"
             elif kill and not live_rush:
                 self.tx_cancel = "p3_flip"
@@ -451,6 +487,18 @@ class TablesPlayer(RootPlayer):
                 drop = getattr(self.core, "drop", None)
                 if callable(drop):
                     drop(d.token)
+                return []
+            prot = self._protected_tokens() if self._guard_on() else set()
+            if prot and (urgent or kill or defence):
+                # enact-fix: an in-flight defence row (its first action went out) is not cancelled or replaced: the
+                # other decisions' queued rows are cancelled as before, this decision's rows are queued behind it
+                from bloonsim.search.root import token_of
+
+                other = [a for _t, a in self._queue if str(token_of(a)) not in prot]
+                if other:
+                    self._dropped(other, f"cancelled (in-flight defence kept) for {d.id}")
+                self._queue = [(t, a) for t, a in self._queue if str(token_of(a)) in prot]
+                self._queue_behind(d, obs, snap, acts, tick, prot)
                 return []
             if urgent or kill or (defence and eco_only):
                 self.tx_cancel = "p1_flip" if urgent else ("p3_flip" if kill else "eco_preempt")
@@ -484,7 +532,8 @@ class TablesPlayer(RootPlayer):
     def _register_run(self, d: Any, acts: Sequence[tuple[int, Any]], tick: int) -> None:
         """Harness: an enacted decision's actions tracked (``_runs``) and its kind noted (``_tx_kind``)."""
         self._runs[str(d.token)] = {"actions": [a for _o, a in acts], "issued": set(), "ran": set(), "notrun": [],
-                                    "tick": int(tick), "why": []}
+                                    "tick": int(tick), "why": [],
+                                    "plan": self._plan_cash(d, acts) if str(d.kind) == "answer" else []}
         self._tx_kind[str(d.token)] = (str(d.kind), str(d.how))
         while len(self._tx_kind) > 512:
             self._tx_kind.pop(next(iter(self._tx_kind)))
@@ -508,6 +557,140 @@ class TablesPlayer(RootPlayer):
             return False
         _tok, kind, how, end = self._live_txs[-1]
         return kind == "economy" and how == "r5" and int(tick) <= int(end)
+
+    # ---- enact-fix: the in-flight defence row ----
+    def _guard_on(self) -> bool:
+        """The core's ``inflight_guard`` (``RuleCoreV2``; a core without the field: off)."""
+        return bool(getattr(self.core, "inflight_guard", False))
+
+    def _live_answer_running(self, tick: int) -> bool:
+        """Live: the newest transaction handed to the loop (not reported unsent) is a defence row still in its
+        window: the Runner is taken to be running it."""
+        if not self._live_txs:
+            return False
+        _tok, kind, _how, end = self._live_txs[-1]
+        return kind == "answer" and int(tick) <= int(end)
+
+    def _protected_tokens(self) -> set[str]:
+        """Harness: the defence rows (kind ``answer``) with rows still queued whose first action went out (issued
+        or ran): transactions no later choice cancels or replaces (a passing hold aside)."""
+        from bloonsim.search.root import token_of
+
+        queued = {str(token_of(a)) for _t, a in self._queue}
+        return {tok for tok, run in self._runs.items() if tok in queued
+                and self._tx_kind.get(tok, ("?", "?"))[0] == "answer" and (run["issued"] or run["ran"])}
+
+    def _plan_cash(self, d: Any, acts: Sequence[tuple[int, Any]]) -> list[tuple[float, float]]:
+        """Per action of a chosen row, the (spend, proceeds) it is planned to move, priced on the board now: a place
+        / upgrade at the engine's price after the row's earlier ones (``RootPlayer._step_cost``), a sale at its
+        proceeds (``economy.sells.sell_values``), a send at its price, a power at the row's cost less its purchases
+        (split over its powers); anything else 0."""
+        st = self._fork_state()
+        me = int(self.index or 0)
+        sv: dict[int, float] = {}
+        sold = [int(a.tower_id) for _o, a in acts if type(a).__name__ == "SellTower"]
+        if sold and st is not None:
+            try:
+                from bloonsim.economy.sells import sell_values
+
+                towers = st.sides[me].towers
+                types = {towers[t].type_name for t in sold if t in towers}
+                sv = {int(t): float(v) for t, v in sell_values(st, self.gd, me, types)}
+            except Exception:  # noqa: BLE001 - no sell prices: the sale's proceeds read 0
+                sv = {}
+        out: list[tuple[float, float]] = []
+        prior: list[Any] = []
+        powers: list[int] = []
+        for i, (_o, a) in enumerate(acts):
+            n = type(a).__name__
+            if n in ("PlaceTower", "UpgradeTower"):
+                out.append((max(0.0, self._step_cost(a, prior)), 0.0))
+                prior.append(a)
+            elif n == "SendBloons":
+                out.append((max(0.0, self._step_cost(a)), 0.0))
+            elif n == "SellTower":
+                out.append((0.0, sv.get(int(a.tower_id), 0.0)))
+            else:
+                if n == "ActivatePower":
+                    powers.append(i)
+                out.append((0.0, 0.0))
+        if powers:
+            rest = max(0.0, float(getattr(d, "cost", 0.0) or 0.0) - sum(s for s, _p in out)) / len(powers)
+            for i in powers:
+                out[i] = (rest, 0.0)
+        return out
+
+    def _inflight_view(self, tick: int) -> dict[str, Any] | None:
+        """The defence rows in flight (first action out, an action still due): their pending spend and proceeds,
+        the (tower, path) pairs they still upgrade and the towers they still sell (``CoreContext.inflight``); None:
+        nothing in flight. Harness: by the actions' results (``_runs``); live: an action is taken as landed once its
+        due tick plus the enact latency has passed."""
+        spend = proceeds = 0.0
+        paths: set[tuple[int, int]] = set()
+        selling: set[int] = set()
+        toks: list[str] = []
+
+        def add(a: Any, s: float, p: float) -> None:
+            nonlocal spend, proceeds
+            spend += float(s)
+            proceeds += float(p)
+            n = type(a).__name__
+            if n == "UpgradeTower":
+                paths.add((int(a.tower_id), int(a.path)))
+            elif n == "SellTower":
+                selling.add(int(a.tower_id))
+
+        if self.own_schedule:
+            for tok, run in self._runs.items():
+                if self._tx_kind.get(tok, ("?", "?"))[0] != "answer" or not (run["issued"] or run["ran"]):
+                    continue
+                gone = {id(x) for x in run["notrun"]}
+                plan = run.get("plan") or []
+                pend = [(i, x) for i, x in enumerate(run["actions"]) if id(x) not in run["ran"] and id(x) not in gone]
+                for i, x in pend:
+                    s, p = plan[i] if i < len(plan) else (0.0, 0.0)
+                    add(x, s, p)
+                if pend:
+                    toks.append(tok)
+        else:
+            from bloonsim.lab.answers import ENACT_TICKS
+
+            live = {x[0] for x in self._live_txs}
+            for tok, plan in self._live_plan.items():
+                if tok not in live:
+                    continue
+                pend = [(s, p, a) for due, s, p, a in plan if int(due) + int(ENACT_TICKS) >= int(tick)]
+                for s, p, a in pend:
+                    add(a, s, p)
+                if pend:
+                    toks.append(tok)
+        if not toks:
+            return None
+        return {"tokens": toks, "spend": round(spend, 2), "proceeds": round(proceeds, 2), "paths": sorted(paths),
+                "selling": sorted(selling)}
+
+    def _queue_behind(self, d: Any, obs: Any, snap: Any, acts: Sequence[tuple[int, Any]], tick: int,
+                      prot: set[str]) -> None:
+        """Harness: decision ``d``'s rows queued behind the in-flight defence rows ``prot``: when ``d`` moves cash,
+        its first row one human gap (``lab.answers`` change gap) after their last remaining cash row (a free row,
+        targeting or an ability, keeps its own tick)."""
+        from bloonsim.lab.answers import _gaps
+        from bloonsim.search.root import token_of
+
+        cash_rows = ("PlaceTower", "UpgradeTower", "SellTower", "ActivatePower", "SendBloons", "WithdrawBank")
+        last = max((int(t) for t, a in self._queue if str(token_of(a)) in prot and type(a).__name__ in cash_rows),
+                   default=None)
+        shift = 0
+        if last is not None and acts and any(type(a).__name__ in cash_rows for _o, a in acts):
+            first = min(int(tick) + int(o) for o, _a in acts)
+            shift = max(0, int(last) + int(_gaps()[1]) - first)
+        if d.kind == "rush":
+            self._rush_tick = int(self._rush_first_spawn(d, snap, tick)) + shift
+        self.transaction = d.transaction(obs)
+        self._queue = sorted(list(self._queue) + [(int(tick) + int(o) + shift, a) for o, a in acts],
+                             key=lambda x: x[0])
+        self._register_run(d, acts, tick)
+        self._note(f"t{tick} tx: {d.id} queued behind in-flight {sorted(prot)} (+{shift} ticks)")
 
     # ---- harness: what became of an enacted decision's actions ----
     def act(self, obs: Any, urgent: bool = False) -> Any:
