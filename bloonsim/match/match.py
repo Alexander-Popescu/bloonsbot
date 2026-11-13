@@ -679,9 +679,10 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.match.client import is_mirror
 
     # [seeds] the event-15 seed is a mirror's copy of the owner's RNG: applied on a mirror field only; an authoritative
-    # field seeds its own tower (the recorded inputs replayed in a participant match keep working unchanged)
+    # field seeds its own tower (the recorded inputs replayed in a participant match keep working unchanged), unless
+    # MatchConfig.recorded_seeds (a base game: both seats replayed from the record take the recorded seeds)
     seed = getattr(a, "rng_state", None)
-    if seed is not None and not is_mirror(ms.config, p):
+    if seed is not None and not (is_mirror(ms.config, p) or getattr(ms.config, "recorded_seeds", False)):
         seed = None
     if farmer:
         # a lobby-declared inventory tower: tower_placement::buy_tower 0x10053d7c8 TryUseInventoryTower
@@ -853,14 +854,22 @@ def _do_aim(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     t, why = _find_tower(ms, sa.player, a.tower_id)
     if t is None:
         return reject(why)
-    from bloonsim.engine.towers import set_manual_target
+    from bloonsim.engine.towers import aim_passive_towers, set_manual_target
 
-    set_manual_target(t, f32(a.x), f32(a.y))  # [tv2-dartling] also turns the tower (SetManualTargetPosition)
+    if t.targeting == "ManualPassive":
+        # [aim-shared] a Dartling's aim is the field's one cursor point: every ManualPassive tower of the player that
+        # the point does not hit turns to it (CTowerManager::SetManualTargetPositions, the mirror's event-26 handler
+        # and the owner's CTowerManager::Input alike), not only the tower the event names
+        aimed = aim_passive_towers(ms.sides[t.owner], gd, int(t.owner), f32(a.x), f32(a.y))
+    else:
+        set_manual_target(t, f32(a.x), f32(a.y))  # [tv2-dartling] also turns the tower (SetManualTargetPosition)
+        aimed = [t]
     # [dec-aim] an explicit aim ends the auto-aim stand-in for this tower (engine.weapons.auto_aim_point). [d9-aims]
     # Set under hand_aim "off" too (inert there): a real-trace replay runs "off" and its fork bases run "auto"
     # (trace.humanpos.FORK_CONFIG), so the human's recorded aims survive into the fork and only the towers nobody
     # aimed (the bot's own fork placements) get the stand-in. fs_actions.cpp do_aim sets it the same way.
-    t.flags["hand_aimed"] = True
+    for x in aimed:
+        x.flags["hand_aimed"] = True
     return _ok(ctx, sa, tower_id=t.id)
 
 
@@ -923,6 +932,14 @@ def _do_collect(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.engine import collectables
 
     gained = collectables.collect_at(ms, gd, ctx, sa.player, f32(sa.action.x), f32(sa.action.y))
+    return _ok(ctx, sa, cash=gained)
+
+
+def _do_collect_ids(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[collects] a recorded pickup event: exactly the listed own pickups (``engine.collectables.collect_ids``)."""
+    from bloonsim.engine import collectables
+
+    gained = collectables.collect_ids(ms, gd, ctx, sa.player, tuple(int(i) for i in sa.action.ids))
     return _ok(ctx, sa, cash=gained)
 
 
@@ -1107,7 +1124,8 @@ def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
             A.CollectAt: _do_collect, A.HoverCollect: _do_hover, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn,
             A.SandboxStartRound: _do_sandbox_start_round, A.SetCursor: _do_set_cursor,
             A.HostStartRound: _do_host_start_round, A.HostRoundScheduled: _do_host_round_scheduled,
-            A.SetLives: _do_set_lives, A.SetCash: _do_set_cash, A.RemoveBloon: _do_remove_bloon}
+            A.SetLives: _do_set_lives, A.SetCash: _do_set_cash, A.RemoveBloon: _do_remove_bloon,
+            A.CollectIds: _do_collect_ids}
 
 
 _DISPATCH = _build_dispatch()

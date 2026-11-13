@@ -754,13 +754,24 @@ static inline void rot_pt(double x, double y, double rot, double* ox, double* oy
     *oy = f32(f32(std::sin(phi)) * r);
 }
 
+// [hand] the tower's hand flag (CBaseTower+0x33e; TowerCommand switch_hand): true = left
+static bool tower_left_hand(const Tower* tw) {
+    if (!tw) return false;
+    static const int k_hand = intern("hand");
+    const Val* v = dget(tw->flags, k_hand);
+    return v && ((v->t == Val::INT && v->i) || (v->t == Val::BOOL && v->b));
+}
+
 // projectiles._init_curve (CMotionCurveMovement::OnWeaponFired @0x1003fcbdc; one tower-RNG draw @0x1003fcd15)
 static void init_curve(Ctx& c, Projectile& p, const MoveSpec& ms, TCtx& t) {
     MvState& m = p.mv;
     double dx = f32(std::sin(p.heading)), dy = f32(-std::cos(p.heading));
     double ang = f32(std::atan2(dy, dx));
     if (ang < 0.0) ang = f32(ang + TWO_PI_F);
-    double rot = f32(ang + f32(ms.angle_offset));
+    // [hand] a left-handed tower mirrors every curve (y -> -y) and negates AngleOffset (projectiles._init_curve)
+    const bool left = tower_left_hand(tctx_tower(t));
+    double off = f32(ms.angle_offset);
+    double rot = f32(ang + (left ? f32(-off) : off));
     bool has_scale = ms.scale_by_dir;
     double scale = 1.0;
     if (has_scale && t.has_tp) scale = f32(std::hypot(f32(t.tpx) - p.x, f32(t.tpy) - p.y));
@@ -770,7 +781,7 @@ static void init_curve(Ctx& c, Projectile& p, const MoveSpec& ms, TCtx& t) {
         std::array<double, 8> q;
         for (int k = 0; k < 4; k++) {
             double x, y;
-            rot_pt(f32(src[2 * k]), f32(src[2 * k + 1]), rot, &x, &y);
+            rot_pt(f32(src[2 * k]), left ? f32(-f32(src[2 * k + 1])) : f32(src[2 * k + 1]), rot, &x, &y);
             if (has_scale) {
                 x = f32(x * scale);
                 y = f32(y * scale);
@@ -861,7 +872,7 @@ static void move_rotate(Ctx& c, Side& side, Projectile& p, Task& task) {
         m.rcx = f32(tw->x);
         m.rcy = f32(tw->y);
     }
-    double step = f32(f32(ms.speed_raw * f32(DT)) * 1.0);
+    double step = f32(f32(ms.speed_raw * f32(DT)) * (tower_left_hand(tw) ? -1.0 : 1.0));  // [hand] -1 left
     m.rangle = f32(step + m.rangle);
     m.rturned = f32(m.rturned + std::fabs(step));
     double wx, wy, fx, fy;
@@ -1601,6 +1612,7 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         p.mv.rcx = f32(cx);
         p.mv.rcy = f32(cy);
         p.mv.rangle = f32(ms.initial_angle);
+        if (tower_left_hand(tw)) p.mv.rangle = f32(p.mv.rangle + 360.0);  // [hand] left starts at InitialAngle + 360
         p.mv.rturned = 0.0;
         double wx, wy, fx, fy;
         get_wpos(side, p, &wx, &wy, &fx, &fy);

@@ -80,6 +80,12 @@ class SendBloons:
     bloonset: str  # BloonSetDef.name, e.g. "RedGroup1"
     camo: bool = False
     regrow: bool = False
+    #: [send-split] A recorded send replayed (``players.pro`` rule (k)): the wave is bought in the tick the action is
+    #: applied (the sender's click) and enters the receiver's queue in the NETWORK phase ``transit_ticks`` ticks later
+    #: (>= 1: the record's arrival on the receiver's clock), instead of one ``UnknownsConfig.network_latency_s``
+    #: later. The sender's queue test counts the receiver's queue as it will be at that arrival
+    #: (``match.sends.queued_against``). None = the network latency (every live / bot send). Digested only when set.
+    transit_ticks: int | None = field(default=None, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +94,10 @@ class ActivatePower:
     x: float | None = None  # placement position for PlacementMode "Tower" (e.g. Red Hot Spikes)
     y: float | None = None
     target_tower_id: int | None = None  # PlacementMode "TargetTower"
+    #: [send-split] A recorded cross-field power replayed (``players.pro`` rule (k)): activated in the tick the action
+    #: is applied (the sender's click); its message reaches the other field ``transit_ticks`` ticks later (the
+    #: record's arrival on the receiver's clock) instead of one network latency later. None = the network latency.
+    transit_ticks: int | None = field(default=None, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +106,14 @@ class CollectAt:
 
     x: float
     y: float
+
+
+@dataclass(frozen=True, slots=True)
+class CollectIds:
+    """[collects] A recorded pickup event replayed (replay event 31, ``players.pro``): the player's own uncollected
+    pickups with these sim ids are collected, as the game's listed collectables were. Not a UI input."""
+
+    ids: tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,12 +241,12 @@ REMOVE_BLOON_TOL = 0.5
 
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
                SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound,
-               SetCursor, HostStartRound, HostRoundScheduled, SetLives, SetCash, RemoveBloon]
+               SetCursor, HostStartRound, HostRoundScheduled, SetLives, SetCash, RemoveBloon, CollectIds]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
                                   TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
                                   SandboxSpawn, SandboxStartRound, SetCursor, HostStartRound, HostRoundScheduled,
-                                  SetLives, SetCash, RemoveBloon)
+                                  SetLives, SetCash, RemoveBloon, CollectIds)
 
 
 class RejectReason(enum.Enum):

@@ -92,7 +92,14 @@ KIND = "battles_tv_replay"
 #: 8 (2026-11-13, retime): [opp-ref] a TargetTower power acting on the opponent (Knock Out) names the victim's tower
 #: by HIS placement ordinal (``trace.inputs.opp_ordinal_ref``), no longer the raw game id (it was remapped with the
 #: caster's map, which never holds the victim's tower)
-REPLAY_EXTRACTOR_VERSION = 8
+#: 9 (2026-11-13, sim-audit): [collects] every banana / collectable pickup of a client (event 31) with its tick, the
+#: game's collectable ids and their decoding (dropping tower's placement ordinal, round, index: ``collects``,
+#: :func:`collect_events`); ``players.pro`` replays them instead of its own clicks
+#: 10 (2026-11-13, sim-audit): ``mapping`` [sacrifice] the 16 messages of the towers a Temple Of The Monkey God upgrade
+#: sacrifices are not SellTower inputs; [overclock-echo] an event 30 on the other client's tower (the receiver's echo
+#: of the opponent's Overclock pick) is not an input; 11: [clock-stall] a message sent while its client's game clock
+#: stood still between two GTs is stamped on the resumed clock (``parser.CLOCK_STALL_S``)
+REPLAY_EXTRACTOR_VERSION = 11
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
@@ -272,6 +279,29 @@ def _host_schedule(rep: ParsedReplay) -> list[list[int]]:
             continue
         seed = m.event.fields.get("seed")
         out.append([int(m.tick), int(m.event.fields["round"]), int(m.client), None if seed is None else int(seed)])
+    return out
+
+
+def collect_events(rep: ParsedReplay, ordinal: Sequence[dict[int, int]] | None = None) -> dict[str, list[list[Any]]]:
+    """[collects] v9: per collecting client ``"0"`` / ``"1"`` every ``OpponentCollectedCollectable`` (event 31):
+    ``[tick, [game collectable ids, increasing], [[placement ordinal | None, round, index], ...]]``, the tick on the
+    collector's own clock (the message's stamp, like every other input of that client). A collectable id is not a
+    counter: it is ``(dropping tower's game id << 32) | (round << 16) | index`` (DUDOHXT: 711 << 32 | 1 << 16 | 1 is
+    the 2nd banana of round 1 of the farm built as game tower 711; every high word of the 310 replays is one of the
+    collector's own tower ids), so each id is decoded to the dropping tower's placement ordinal (``ordinal``: the
+    extractor's game tower id -> ordinal map), the round and the drop's index in that round (``players.pro`` (n))."""
+    out: dict[str, list[list[Any]]] = {"0": [], "1": []}
+    for m in rep.events(F.EventType.OpponentCollectedCollectable):
+        if m.client not in (0, 1) or m.event is None or not m.event.ok:
+            continue
+        ids = sorted(int(x) for x in (m.event.fields.get("collectable_ids") or ()))
+        if not ids:
+            continue
+        om = ordinal[m.client] if ordinal is not None else {}
+        keys = [[om.get(i >> 32), (i >> 16) & 0xFFFF, i & 0xFFFF] for i in ids]
+        out[str(m.client)].append([int(m.tick), ids, keys])
+    for v in out.values():
+        v.sort(key=lambda e: e[0])
     return out
 
 
@@ -808,6 +838,7 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
         "attribution": {"status": "no_entry", "source": None, "entry_sha256": None},
         "rounds": [{"round": r, "start": [t, t]} for r, t in starts.items()],
         "host_schedule": _host_schedule(rep),
+        "collects": collect_events(rep, ordinal),
         "series": series, "round_state": round_state, "lives": {str(s): lives[s] for s in (0, 1)},
         "actions": decisions, "sends": sends, "counts": {str(s): counts[s] for s in (0, 1)},
         "result": {"final_lives": final_lives, "final_round": int(md.rounds_reached or (max(starts) if starts else 0)),

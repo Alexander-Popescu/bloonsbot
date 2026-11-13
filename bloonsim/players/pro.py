@@ -39,7 +39,8 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   low) waits again under the same cap. Purchases are not blocking: a later cheaper action may go first;
 * (c) a ``SendBloons`` refused as ``queue_full`` (seen in the player's own ``Observation.action_results``) is
   submitted again on the following ticks until ``queue_retry_ticks`` (``trace.propos.QUEUE_RETRY_TICKS``) after its
-  first submission, then counted refused;
+  first submission, then counted refused; [power-stamp] a recorded cross-field ``ActivatePower`` (split, rule (k))
+  refused as ``power_not_ready`` / ``power_locked`` likewise, up to ``power_retry_ticks`` (:data:`POWER_RETRY_TICKS`);
 * (d) ``ActivatePower`` passes through when the power is in ``MatchInfo.my_powers``, else it is dropped
   (``dropped_by["power"]``);
 * (e) open loop, by design;
@@ -83,8 +84,14 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   the defer cap count from the shifted tick (the sender also pays at the shifted tick).
   [recv-tick] with ``send_rtt`` not None (the league passes ``league.paths.PRO_SEND_RTT_TICKS``), an input that
   carries ``tick_recv`` (replay records v7: a send or a cross-field power, its relay time on the receiver's clock) is
-  due at ``tick_recv + send_rtt`` instead (``trace.inputs.due_tick``); inputs without it keep the rule above. The
-  sender also pays at that tick.
+  due at ``tick_recv + send_rtt`` instead (``trace.inputs.due_tick``); inputs without it keep the rule above.
+  [send-split] (option ``split_sends``, default on) a ``SendBloons`` is bought at its recorded tick (the sender's
+  click: cash, eco, lock and queue test there; at the shifted tick when that is earlier, the two clients' clocks being
+  up to 18 ticks apart) and its wave enters the receiver's queue at the shifted tick + 1, the
+  arrival the unsplit rule gave (``SendBloons.transit_ticks``, at least 1). Off: the sender pays at the shifted tick.
+  A cross-field power (an ``ActivatePower`` with ``tick_recv``) is split too: used at the sender's click always
+  (readiness, uses, lock there, also when the shifted tick is earlier) and its message delivered at the shifted tick
+  + 1, at least one tick after the click (``ActivatePower.transit_ticks``).
 * (l) [retime] (option ``retime``, default off; the league passes ``league.paths.PRO_PHASE_RETIME``) the recorded
   inputs on the simulator's round clock. At ``reset`` each input gets its record round r (the last round whose recorded
   start, ``record_round_starts``, is at or before its due tick of (k)) and its offset into r; in play it is due at the
@@ -98,6 +105,15 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   one match share them (:meth:`bind_match`). It waits while his tower is not placed yet; with no such seat (a bot
   opponent) or his tower refused, dropped or sold it is dropped (``dropped_by["power_no_target"]``); no tower is
   guessed.
+* (n) [collects] (option ``recorded_collects``, default on) a record carrying ``collects`` (replay records v9: every
+  event-31 pickup of the slot, its tick and the game's collectable ids decoded as (dropping tower's placement
+  ordinal, round, index in the round): ``replay.record.collect_events``) replays them and the player clicks none of
+  its own: a listed pickup is the index-th pickup the slot's tower of that ordinal drops in that round here
+  (``CollectableView.owner_tower``, spawn order); at a recorded collect tick (re-timed like the inputs) the mapped
+  pickups are collected exactly (``CollectIds``); one not dropped yet is collected in the tick it appears. Counters
+  ``collect_events``, ``collect_ids``, ``collects_done``, ``collects_late``, ``collects_expired`` (the mapped pickup was
+  already gone: the mapping is contradicted), ``collects_never_spawned``, ``collects_no_tower``.
+  A record without ``collects`` keeps the own clicks above.
 
 Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
 inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
@@ -138,6 +154,17 @@ MAX_DEFER_S = 10.0
 MAX_DEFER_TICKS = int(round(MAX_DEFER_S * TICK_RATE_HZ))
 #: (c) the queue-race limit of ``trace.propos.replay_record`` (``propos.QUEUE_RETRY_TICKS``)
 QUEUE_RETRY_TICKS = 60
+#: (c) [power-stamp] a recorded cross-field power refused as not ready / locked is submitted again on the next ticks
+#: up to this many ticks after its first submission. The opponent's stamps (the sender's tick, carried in the
+#: message) sit up to one tick early against the sender's use frame: DUAXCUA's third Eco Choke is stamped exactly
+#: 1200 ticks after the second and DUEKFFT's Salted Wounds exactly 240 after a Knock Out, while a use resets the
+#: float32 tracker / global lock before the tick's update so the game itself needs 1201 / 241 updates (15.0f + 900
+#: dt = 29.99977: engine_semantics.md §9.1). 0 = off. [stamp-jitter] 8: a stamp is the sender's game time plus the
+#: relay latency of the message minus that of the GT it is read on, so two stamps of one seat differ from the true
+#: gap by a few ticks: DUEKCRA seat 1's Jam Packed is stamped 237 ticks after its Budget Bloons, against the 241-update
+#: global lock (three refusals at 9470 with 2); the game accepted every recorded use, so the retry covers the jitter.
+POWER_RETRY_TICKS = 8
+_POWER_RETRY_REASONS = ("power_not_ready", "power_locked")
 #: engine refusals that mean "not yet" (the estimate was low): the action waits again under the defer cap
 _RETRY_REASONS = ("insufficient_cash", "send_locked")
 #: banana clicks: a pickup that moved less than this since the previous observation has settled
@@ -145,6 +172,11 @@ _SETTLE_PX = 0.5
 _EXPIRY_MARGIN_S = 1.0
 _RECLICK_TICKS = 30
 _COLLECT_TYPES = (A.CollectAt, A.HoverCollect)
+#: (n) [collects] a recorded collect of a pickup that left the board here at most this many ticks before is the same
+#: pickup taken by the slot's own collector (Monkey Farmer; the clients' clocks differ by up to 18 ticks)
+COLLECT_MATCH_TICKS = 20
+#: [collects-log] entries kept per kind (late / expired) in ``stats["collect_contradictions"]``
+COLLECT_LOG_CAP = 20
 #: (i) [ace-phase] presses of one tower's ``flight_path`` at most this far apart form one burst (the recorded micro:
 #: 3 presses within ~0.5 s)
 ACE_BURST_GAP_TICKS = 45
@@ -276,7 +308,9 @@ class ProReplayPlayer:
                  max_defer_ticks: int = MAX_DEFER_TICKS, queue_retry_ticks: int = QUEUE_RETRY_TICKS,
                  collect: bool = True, player_name: str | None = None, rank: int | None = None,
                  side: str | None = None, ace_phase: bool = True, withdrawals: bool = True,
-                 send_lag: int = 0, send_rtt: int | None = None, retime: bool = False) -> None:
+                 send_lag: int = 0, send_rtt: int | None = None, retime: bool = False,
+                 split_sends: bool = True, recorded_collects: bool = True,
+                 power_retry_ticks: int = POWER_RETRY_TICKS) -> None:
         if actions is None and (dataset is None or match_id is None):
             raise ValueError("ProReplayPlayer needs the inputs, or a dataset and a match id")
         self._source = None if actions is None else list(actions)
@@ -286,6 +320,8 @@ class ProReplayPlayer:
         self.gd = gd
         self.max_defer_ticks = int(max_defer_ticks)
         self.queue_retry_ticks = int(queue_retry_ticks)
+        #: (c) [power-stamp] retry window of a recorded cross-field power refused as not ready / locked
+        self.power_retry_ticks = max(0, int(power_retry_ticks))
         self.collect = bool(collect)
         self.ace_phase = bool(ace_phase)
         self.withdrawals = bool(withdrawals)
@@ -293,6 +329,12 @@ class ProReplayPlayer:
         self.send_lag = max(0, int(send_lag))
         #: (k) [recv-tick] inputs with ``tick_recv`` are played at ``tick_recv`` + this; None: ignore ``tick_recv``
         self.send_rtt = None if send_rtt is None else int(send_rtt)
+        #: (k) [send-split] a recorded send is bought at its recorded (click) tick and arrives at the shifted tick
+        self.split_sends = bool(split_sends)
+        #: (n) [collects] the record's pickups (records v9 ``collects``) replayed instead of the player's own clicks
+        self.recorded_collects = bool(recorded_collects)
+        #: (n) the slot's recorded collects [[tick, [game ids]], ...] (None: not loaded yet; []: none in the record)
+        self._rec_collects: list[list[Any]] | None = None
         #: (l) [retime] recorded inputs on the simulator's round clock (needs the record: ``dataset`` + ``match_id``)
         self.retime = bool(retime)
         #: (l) the record's round starts (round -> engine tick), loaded at the first ``reset``
@@ -319,7 +361,9 @@ class ProReplayPlayer:
                    side=p.get("side"), ace_phase=bool(int(p.get("ace_phase", 1))),
                    withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)),
                    send_rtt=None if p.get("send_rtt") is None else int(p["send_rtt"]),
-                   retime=bool(int(p.get("retime", 0))))
+                   retime=bool(int(p.get("retime", 0))), split_sends=bool(int(p.get("split_sends", 1))),
+                   recorded_collects=bool(int(p.get("recorded_collects", 1))),
+                   power_retry_ticks=int(p.get("power_retry_ticks", POWER_RETRY_TICKS)))
 
     def bind_match(self, rollout: Any, slot: int) -> None:
         """(m) [opp-ref] Join the match's table of replayed seats (one per live match: the seats bound to the same
@@ -349,7 +393,28 @@ class ProReplayPlayer:
         self._powers: frozenset[str] = frozenset()
         self._collect_prev: dict[int, tuple[float, float]] = {}
         self._clicked: dict[int, int] = {}
-        #: (i) [ace-phase] the re-path bursts (heads included, in recorded order), the held bursts' released presses
+        #: (n) [collects] the recorded collect events (item.action = the pickup ordinals k), the next one, the own pickup
+        #: ids in spawn order and those seen, the wanted (k, due tick) not spawned yet, the counters
+        self._cq: list[_Item] = []
+        self._cqi = 0
+        self._spawned: dict[tuple[int, int, int], int] = {}  # (own tower id, round, index) -> pickup id
+        self._drops: dict[tuple[int, int], int] = {}  # (own tower id, round) -> pickups seen so far
+        self._seen_ids: set[int] = set()
+        #: (n) [collects] pickups dropped by none of the slot's placed towers (an ability's or a sub-tower's: the record
+        #: lists them with ordinal None), by round in spawn order, and those already claimed
+        self._orphans: dict[int, list[int]] = {}
+        self._orphan_used: set[int] = set()
+        self._want: list[tuple[Any, int]] = []  # ((ordinal, round, index), due tick)
+        self.n_col_events = self.n_col_ids = self.n_col_done = self.n_col_late = self.n_col_expired = 0
+        self.n_col_never = self.n_col_no_tower = self.n_col_orphan = 0
+        #: [collects-log] the first COLLECT_LOG_CAP late and expired cases, each a dict (kind, tick, due, ordinal,
+        #: round, index, pickup, tower, spawned = its spawn tick here, gone = the tick it left the board here)
+        self._col_log: list[dict[str, Any]] = []
+        self._col_log_n: dict[str, int] = {}
+        self._spawn_tick: dict[int, int] = {}  # own pickup id -> the tick it appeared here
+        self._alive_prev: set[int] = set()
+        self._gone: dict[int, int] = {}  # own pickup id -> the tick it left the board (collected here or expired)
+        self.n_col_before = 0        #: (i) [ace-phase] the re-path bursts (heads included, in recorded order), the held bursts' released presses
         #: waiting for their shifted tick, each tracked plane's last (tick, position relative to its tower)
         self._bursts: list[_Burst] = []
         self._sched: list[_Item] = []
@@ -391,7 +456,13 @@ class ProReplayPlayer:
 
             if ref != REF_ORDINAL:
                 raise ValueError(f"pro record {self.match_id}: inputs with tower refs {ref!r}, not placement ordinals")
-            self._source = list(acts)
+            from bloonsim.replay.record import KIND as REPLAY_KIND
+            from bloonsim.trace.inputs import fill_aims
+
+            # [aim-fill] a replay record's Dartling cursor between its samples (trace.inputs.AIM_FILL); a trace record's
+            # aims are derived from the shots themselves and stay as they are
+            kind = (load_records(str(self.dataset)).get(str(self.match_id)) or {}).get("kind")
+            self._source = fill_aims(acts) if kind == REPLAY_KIND else list(acts)
         if self._wd is None:
             self._wd = []
             if self.withdrawals and self.dataset is not None and self.match_id is not None:
@@ -402,6 +473,13 @@ class ProReplayPlayer:
             self._rec_starts = {}
             if self.retime and self.dataset is not None and self.match_id is not None:
                 self._rec_starts = record_round_starts(load_records(str(self.dataset))[str(self.match_id)])
+        if self._rec_collects is None:
+            self._rec_collects = []
+            if self.recorded_collects and self.dataset is not None and self.match_id is not None:
+                rec = load_records(str(self.dataset)).get(str(self.match_id)) or {}
+                off = int(rec.get("tick_offset") or 0)
+                self._rec_collects = [[int(e[0]) - off, [tuple(k) for k in e[2]]]
+                                      for e in (rec.get("collects") or {}).get(str(self.slot), []) if len(e) > 2]
         return self._source
 
     def reset(self, info: "MatchInfo") -> None:
@@ -424,8 +502,28 @@ class ProReplayPlayer:
 
         lag, rtt = self.send_lag, self.send_rtt
 
-        def due(ta: "TimedAction") -> int:  # (k) a recorded send / cross-field power: lag or receiver's clock + rtt
+        def arrive(ta: "TimedAction") -> int:  # (k) a recorded send / cross-field power: lag or receiver's clock + rtt
             return due_tick(ta, lag, rtt)
+
+        def due(ta: "TimedAction") -> int:
+            # (k) [send-split] a send is bought at the sender's click (its recorded tick) and reaches the receiver at
+            # its arrival tick + 1 (SendBloons.transit_ticks); a cross-field power acts at its arrival tick
+            # (never after its arrival: the two clients' clocks differ by up to 18 ticks, so a receiver's tick_recv + rtt
+            # can fall before the sender's stamp; the purchase then happens at the arrival tick, as unsplit)
+            if self.split_sends and _split(ta):
+                if isinstance(ta.action, A.ActivatePower):
+                    # a cross-field power at the sender's click always: its readiness is the sender's tracker on the
+                    # sender's clock (DUDODGR Eco Choke: click 603, tick_recv 591 + rtt 7 = 598 < ready at 600); the
+                    # message then arrives at the shifted tick + 1, or one tick after the click when that is later
+                    return int(ta.tick)
+                return min(int(ta.tick), arrive(ta))
+            return arrive(ta)
+
+        def _split(ta: "TimedAction") -> bool:
+            # a send, or [send-split] a cross-field power (it carries tick_recv: the other client relayed it): its
+            # readiness and use are checked at the sender's click, the message travels to the arrival tick
+            a = ta.action
+            return isinstance(a, A.SendBloons) or (isinstance(a, A.ActivatePower) and ta.tick_recv is not None)
 
         for ta in sorted(src, key=due):
             a = ta.action
@@ -437,8 +535,11 @@ class ProReplayPlayer:
             if self.collect and isinstance(a, _COLLECT_TYPES):
                 self.n_skipped += 1
                 continue
+            if self.split_sends and _split(ta):
+                # the arrival the unsplit rule gave (bought / used and posted at the arrival tick, delivered one tick on)
+                a = dataclasses.replace(a, transit_ticks=max(1, arrive(ta) + 1 - due(ta)))
             it = _Item(idx=len(todo), tick=due(ta), action=a)
-            if it.tick != int(ta.tick):
+            if arrive(ta) != int(ta.tick):
                 self.n_lagged += 1
             if rtt is not None and ta.tick_recv is not None:
                 self.n_recv += 1
@@ -451,6 +552,16 @@ class ProReplayPlayer:
                     it.rnd, it.roff = int(rs[j][0]), int(it.tick) - int(rs_ticks[j])
             todo.append(it)
         self._n_actions = len(todo)
+        if self._rec_collects:
+            # (n) [collects] each listed pickup as (dropping tower's placement ordinal, round, index in that round)
+            for t0, keys in self._rec_collects:
+                it = _Item(idx=-1, tick=int(t0), action=tuple(keys))
+                if rs_ticks:
+                    j = bisect.bisect_right(rs_ticks, it.tick) - 1
+                    if j >= 0:
+                        it.rnd, it.roff = int(rs[j][0]), int(it.tick) - int(rs_ticks[j])
+                self._cq.append(it)
+            self.n_col_ids = sum(len(k) for _t, k in self._rec_collects)
         if self.ace_phase:
             held = self._group_bursts(todo)
             todo = [it for it in todo if it.idx not in held]
@@ -690,6 +801,12 @@ class ProReplayPlayer:
                 self.n_retried += 1
                 self._reopen(it)
                 continue
+            if (reason in _POWER_RETRY_REASONS and isinstance(s.action, A.ActivatePower)
+                    and getattr(s.action, "transit_ticks", None) is not None and it.first_submit is not None
+                    and int(obs.tick) <= it.first_submit + self.power_retry_ticks):
+                self.n_retried += 1  # [power-stamp] a cross-field power stamped up to a tick early: next tick
+                self._reopen(it)
+                continue
             if reason in _RETRY_REASONS:
                 if int(obs.tick) - it.tick <= self.max_defer_ticks:
                     if not it.waited:
@@ -886,9 +1003,106 @@ class ProReplayPlayer:
                 it.first_submit = t
             self.n_submitted += 1
         self._open = keep
-        if self.collect:
+        if self._rec_collects:
+            out.extend(self._replay_collects(obs, t))  # (n) the record's pickups; no clicks of its own
+        elif self.collect:
             out.extend(self._bananas(obs))
         return tuple(out)
+
+    def _replay_collects(self, obs: "Observation", t: int) -> list[Any]:
+        """(n) [collects] The recorded collect events due now. A listed pickup is (dropping tower's placement ordinal,
+        round, index); here it is the index-th pickup the slot's tower of that ordinal dropped in that round (own
+        pickups in spawn order: id order within a tick). It is collected (``CollectIds``); one not dropped yet is
+        collected in the tick it appears (``collects_late``), and given up two rounds on (``collects_never_spawned``);
+        one already gone (``collects_expired``) or whose tower is not standing here (``collects_no_tower``) is a
+        contradiction."""
+        cols = obs.my_board.collectables or ()
+        alive = {int(c.id) for c in cols}
+        for i in self._alive_prev - alive:
+            self._gone[i] = t
+        self._alive_prev = alive
+        rnd = int(obs.round or 0)
+        placed = {int(v) for v in self._placed.values() if v is not None}
+        for c in sorted((c for c in cols if int(c.id) not in self._seen_ids), key=lambda c: int(c.id)):
+            self._seen_ids.add(int(c.id))
+            self._spawn_tick[int(c.id)] = t
+            key = (int(getattr(c, "owner_tower", 0) or 0), rnd)
+            n = self._drops.get(key, 0)
+            self._drops[key] = n + 1
+            self._spawned[(key[0], rnd, n)] = int(c.id)
+            if key[0] not in placed:
+                self._orphans.setdefault(rnd, []).append(int(c.id))
+        while self._cqi < len(self._cq) and self._ready(self._cq[self._cqi], t):
+            it = self._cq[self._cqi]
+            self._cqi += 1
+            self.n_col_events += 1
+            self._want.extend((k, t) for k in it.action)
+        keep: list[tuple[Any, int]] = []
+        ids: list[int] = []
+        for k, t0 in self._want:
+            ordn, r, i = k
+            if ordn is None:
+                # a pickup no placed tower of the record dropped (an ability's, e.g. a Buccaneer's 1750 crate): the
+                # next unclaimed such pickup of that round here, in spawn order
+                sid = next((x for x in self._orphans.get(int(r), ()) if x not in self._orphan_used), None)
+                if sid is None:
+                    if rnd > int(r) + 1:
+                        self.n_col_no_tower += 1
+                    else:
+                        keep.append((k, t0))
+                    continue
+                self._orphan_used.add(sid)
+                if sid in alive:
+                    ids.append(sid)
+                    self.n_col_done += 1
+                    self.n_col_orphan += 1
+                    if t > t0:
+                        self.n_col_late += 1
+                elif t - self._gone.get(sid, -_NEVER) <= COLLECT_MATCH_TICKS:
+                    self.n_col_before += 1
+                else:
+                    self.n_col_expired += 1
+                continue
+            tw = self._placed.get(int(ordn))
+            if tw is None:
+                if ordn is not None and int(ordn) not in self._placed:
+                    keep.append((k, t0))  # its tower is not placed yet here
+                else:
+                    self.n_col_no_tower += 1
+                continue
+            sid = self._spawned.get((int(tw), int(r), int(i)))
+            if sid is None:
+                if rnd > int(r) + 1:
+                    self.n_col_never += 1
+                else:
+                    keep.append((k, t0))
+                continue
+            if sid in alive:
+                ids.append(sid)
+                self.n_col_done += 1
+                if t > t0:
+                    self.n_col_late += 1
+                    self._log_collect("late", t, t0, k, sid, tw)
+            elif t - self._gone.get(sid, -_NEVER) <= COLLECT_MATCH_TICKS:
+                # gone just before: taken here by the slot's own collector (a Monkey Farmer); event 31 reports every
+                # pickup of the client, the farmer's too, so this is the same pickup taken within the clocks' offset
+                self.n_col_before += 1
+            else:
+                self.n_col_expired += 1
+                self._log_collect("expired", t, t0, k, sid, tw)
+        self._want = keep
+        return [A.CollectIds(tuple(ids))] if ids else []
+
+    def _log_collect(self, kind: str, t: int, t0: int, k: Any, sid: int, tw: Any) -> None:
+        """[collects-log] One readable contradiction entry (the first :data:`COLLECT_LOG_CAP` of each kind)."""
+        n = self._col_log_n.get(kind, 0)
+        if n >= COLLECT_LOG_CAP:
+            return
+        self._col_log_n[kind] = n + 1
+        ordn, r, i = k
+        self._col_log.append({"kind": kind, "tick": int(t), "due": int(t0), "ordinal": ordn, "round": int(r),
+                              "index": int(i), "pickup": int(sid), "tower": int(tw),
+                              "spawned": self._spawn_tick.get(int(sid)), "gone": self._gone.get(int(sid))})
 
     def _bananas(self, obs: "Observation") -> list[A.CollectAt]:
         """Clicks on the player's own pickups once they settled (or are about to expire)."""
@@ -924,6 +1138,16 @@ class ProReplayPlayer:
         if self.send_lag or self.send_rtt is not None:
             wd = {**wd, "send_lag": self.send_lag, "send_rtt": self.send_rtt, "sends_lagged": self.n_lagged,
                   "sends_recv": self.n_recv}
+        if self._rec_collects:
+            # (n) [collects] events / ids of the record, ids collected (late: after the event, at their spawn), ids
+            # whose mapped pickup was gone (expired / collected) or never spawned: the mapping's contradictions
+            wd = {**wd, "collect_events": self.n_col_events, "collect_ids": self.n_col_ids,
+                  "collects_done": self.n_col_done, "collects_late": self.n_col_late,
+                  "collects_taken_before": self.n_col_before,
+                  "collects_expired": self.n_col_expired, "collects_never_spawned": self.n_col_never,
+                  "collects_no_tower": self.n_col_no_tower, "collects_orphan": self.n_col_orphan,
+                  "collects_waiting": len(self._want),
+                  "pickups_spawned": len(self._spawned), "collect_contradictions": list(self._col_log)}
         if self.retime:
             sh = sorted(self._shifts)
             wd = {**wd, "retime": True, "retimed": self.n_retimed,

@@ -330,6 +330,50 @@ def set_manual_target(tower: TowerState, x: float, y: float) -> None:
     tower.flags["rotation_deg"] = f32(math.degrees(heading_to(0.0, 0.0, dx, dy)) % 360.0)
 
 
+#: [aim-shared] ``CTowerManager::_HitTestTower(point, tower, d2, 1.0, 20.0)`` as the cursor input and the mirror call it
+#: (constants @0x100b0dfb0 = 1.0, @0x100b0dfcc = 20.0, read from the 6.24 binary): a radius tower is hit when the point
+#: lies strictly inside the circle of radius PlacementRadius * 1.0 + 20.0 around it
+AIM_HIT_SCALE, AIM_HIT_MARGIN = 1.0, 20.0
+
+
+def aim_hit_test(gd: "GameData", tower: TowerState, x: float, y: float) -> bool:
+    """[aim-shared] ``CTowerManager::_HitTestTower`` @0x10016cce2 with (1.0, 20.0): whether ``(x, y)`` is on ``tower``
+    for the cursor (a cursor point on a Dartling does not re-aim it). ``UseRadiusPlacement`` (+0x217):
+    ``PointWithinCircle`` @0x100852f97, ``r^2 > d^2`` in float32 with r = f32(PlacementRadius (+0x218) * 1.0 + 20.0)
+    (CONFIRMED). Without it the game tests the placement rect grown by the margin (rounded corners, line-circle
+    intersections): here the w x h box grown by 20 on every side, square corners (INFERRED; no ManualPassive tower of
+    the data has a rect footprint, so the branch is never run)."""
+    td = gd.towers.get(tower.type_name)
+    if td is None:
+        return False
+    if td.use_radius_placement:
+        r = f32(f32(f32(float(tower_field(gd, tower, "PlacementRadius", 0.0) or 0.0)) * f32(AIM_HIT_SCALE))
+                + f32(AIM_HIT_MARGIN))
+        dx, dy = f32(f32(tower.x) - f32(x)), f32(f32(tower.y) - f32(y))
+        return f32(r * r) > f32(f32(dx * dx) + f32(dy * dy))
+    hw, hh = float(td.placement_w) / 2.0 + AIM_HIT_MARGIN, float(td.placement_h) / 2.0 + AIM_HIT_MARGIN
+    return abs(float(x) - float(tower.x)) < hw and abs(float(y) - float(tower.y)) < hh
+
+
+def aim_passive_towers(side: "SideState", gd: "GameData", owner: int, x: float, y: float) -> list[TowerState]:
+    """[aim-shared] ``CTowerManager::SetManualTargetPositions`` @0x10016e1be (CONFIRMED, the 6.24 binary): EVERY tower
+    of the field whose target mode is ManualPassive (+0x244 == 0x80, the Dartling Gun family) and that the point does
+    not hit (:func:`aim_hit_test`) gets ``SetManualTargetPosition(point)``. The mirror's handler of event 26
+    (``CNetworkGameController::HandleEvent<26>`` @0x10021d2a6) calls it for a ManualPassive tower with the point = the
+    named tower's position + the wire offset (a ManualActive Mortar: that tower only), and the owner's own cursor
+    (``CTowerManager::Input`` @0x10016e238) does the same every frame: one shared point for every Dartling. Returns
+    the towers aimed, in the field's tower order."""
+    out = []
+    for t in list(side.towers.values()):
+        if t.kind not in ("tower", "subtower") or t.owner != owner or t.targeting != "ManualPassive":
+            continue
+        if aim_hit_test(gd, t, x, y):
+            continue
+        set_manual_target(t, f32(x), f32(y))
+        out.append(t)
+    return out
+
+
 def _sync_rotates_to_target(gd: "GameData", tower: TowerState, rt: Any) -> None:
     """[tv2-dartling] ``RotatesToTarget`` -> CBaseTower+0x261 (CTowerFactory::Create 0x10009c593, Replace by
     ApplyTowerUpgrade 0x1000a3d75): ``CWeapon::RotateToFaceTarget`` (0x10036cf1b) turns the tower only while it is

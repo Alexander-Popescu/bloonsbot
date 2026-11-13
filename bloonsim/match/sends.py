@@ -184,7 +184,8 @@ def _arrival_tick(deliver_at: float, now: float, tick: int, posted_tick: int) ->
     return max(tick + max(0, math.ceil((deliver_at - now) / DT - 1e-9)), posted_tick + 1)
 
 
-def queued_against(ms: "MatchState", sender: int, gd: "GameData | None" = None) -> int:
+def queued_against(ms: "MatchState", sender: int, gd: "GameData | None" = None,
+                   latency: float | None = None) -> int:
     """The sender's *mirror* of the receiver's queue size (``UnknownsConfig.sender_queue_check``, ES §8.1).
 
     "mirror" (default): ``SendBloons`` @0x1004b4bcc tests ``IsBloonSendQueueFull`` @0x100157302 (``size(rm+0x48) >=
@@ -197,7 +198,8 @@ def queued_against(ms: "MatchState", sender: int, gd: "GameData | None" = None) 
     minus the head when its last bloon spawns in this tick. Each wave's ticks follow the exact float32 recurrence
     (``spawning.wave_remaining_ticks``); an in-flight wave is costed with the receiver's live PlayerSent modifiers
     (without ``gd`` it is counted as present: with latency 0 it cannot finish before a later arrival).
-    "queue_plus_in_flight": the old approximation (no head subtraction)."""
+    "queue_plus_in_flight": the old approximation (no head subtraction). [send-split] ``latency``: this purchase's own
+    transit (``SendBloons.transit_ticks``; None: ``network_latency_s``)."""
     from bloonsim.engine.spawning import sent_wave_runtime, wave_remaining_ticks
     from bloonsim.match import network
 
@@ -209,7 +211,8 @@ def queued_against(ms: "MatchState", sender: int, gd: "GameData | None" = None) 
         return len(queue) + len(flight)
     now = ms.time
     t = ms.tick
-    arrive = _arrival_tick(now + float(ms.config.unknowns.network_latency_s), now, t, t)
+    lat = float(ms.config.unknowns.network_latency_s) if latency is None else float(latency)
+    arrive = _arrival_tick(now + lat, now, t, t)
     cursor = t  # first tick the next wave can tick (the head ticks in this tick's ROUND_SPAWNING)
     present = 0
     for w in queue:
@@ -255,13 +258,18 @@ def buy_send(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, 
     # (HandleSentBloonWave, no queue test), already accepted by the real sender's mirror check; [client] the same
     # for the mirror field's owner (the opponent's send arrives as event 18 on the local field)
     local = is_local(ms.config, player)
+    # [send-split] a recorded send's own transit to the receiver's queue (None: the network latency)
+    tt = getattr(action, "transit_ticks", None)
+    from bloonsim.match.network import transit_latency
+
+    lat = None if tt is None or local else transit_latency(int(tt))
     if not is_mirror(ms.config, player):
         if local:
             # [client] the local player's SendBloons tests IsBloonSendQueueFull on its own mirror of the opponent's
             # field (@0x1004b4bf8), which the sim's other slot is: its queue size as it stands before the tick
             full = len(ms.sides[1 - player].spawner.send_queue) >= SEND_QUEUE_SIZE
         else:
-            full = queued_against(ms, player, gd) >= SEND_QUEUE_SIZE
+            full = queued_against(ms, player, gd, lat) >= SEND_QUEUE_SIZE
         if full:
             return reject(RejectReason.QUEUE_FULL)
     if not economy.spend(ms, ctx, player, q.cost):
@@ -275,7 +283,7 @@ def buy_send(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, 
         # 18 one latency later, which this sim does not simulate (the other field is that mirror)
         network.deliver_sent_wave(ms, gd, ctx, player, payload, posted_tick=ctx.tick)
     else:
-        network.post(ms, ctx, player, "sent_wave", payload)
+        network.post(ms, ctx, player, "sent_wave", payload, latency=lat)
     st = ms.players[player].stats
     st["sends"] = st.get("sends", 0) + 1
     st["send_cost"] = st.get("send_cost", 0.0) + q.cost

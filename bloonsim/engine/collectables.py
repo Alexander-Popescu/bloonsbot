@@ -447,6 +447,18 @@ def collect_at(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int
     return total
 
 
+def collect_ids(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, ids: tuple[int, ...]) -> float:
+    """[collects] A recorded pickup event (replay event 31) replayed: the player's own uncollected pickups whose id is
+    listed are ``Collect()``ed, in task order (``fs_collectables.cpp`` col_collect_ids); returns the cash gained."""
+    side = ms.sides[player]
+    want = set(int(i) for i in ids)
+    total = 0.0
+    for c in collectables_of(side, player):
+        if c.uncollected and int(c.id) in want:
+            total += _collect(ms, gd, ctx, side, c)
+    return total
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # Cursor (mouse-hover) collection: CCollectCollectableTask
 # ------------------------------------------------------------------------------------------------------------------

@@ -16,14 +16,16 @@ Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first dep
 
 | # | item | state |
 |---|---|---|
-| A1 | Recorded tower and round seeds applied in base games (removes randomness from the comparison) | doing: `wt/sim-audit` |
-| A2 | A send is paid at the sender's click tick, arrives at `tick_recv + rtt` | doing: `wt/sim-audit` |
-| A3 | Recorded banana collections replayed at their ticks | doing: `wt/sim-audit` |
-| A4 | Round-complete message transit; the host's recorded round schedule in base games; latency parameter for bot games | doing: `wt/sim-audit` |
-| A5 | Lives: bloons that leak in the game and not here, and the reverse (by tower type; first suspect: Heli Pilot first attack) | doing: `wt/sim-audit` (after A1-A4) |
-| A6 | `switch_hand`, `overclock` tower commands | doing: `wt/sim-audit` |
-| A7 | Eco Choke readiness; Sentry targeting refs; send queue full after retries; Knock Out target; Jam Packed lock | doing: `wt/sim-audit` |
-| A8 | Dartling Gun and Mortar aim replay (then `POOL_EXCLUDE_TOWERS = ()`, 40 ZOMG records back) | doing: `wt/aim-replay` |
+| A1 | Recorded tower and round seeds applied in base games | done (main; seed spread 0 through round 10; libc rand and the Mega Boost seed are clock-seeded in the game and stay randomness) |
+| A2 | A send is paid at the sender's click tick, arrives at `tick_recv + rtt` | done (main) |
+| A3 | Recorded banana collections replayed at their ticks (dataset v9 carries every event-31 pickup) | done on v9; `PRO_RECORDS_DATASET` still v8 until the late-input regression seen on v9 is explained: doing `wt/sim-audit` |
+| A4 | Round-complete message transit (10 ticks in bot games); the record's round starts imposed in base games | done (main) |
+| A5 | **Now the first departures: the field clears earlier (25 records) or later (34); the simulator leaks less (21) or more (3).** Engine itself: bloon traversal time, spawn timing, towers' first shot / reload / range, by evidence from single-leak cases | doing: `wt/sim-audit` |
+| A6 | `switch_hand` (event 65) | done (0 refusals; was 29 in 15 records). `overclock`: open, in A5's agent's list |
+| A7 | Eco Choke and cross-field powers used at the sender's click (0 not-ready refusals left; `POWER_RETRY_TICKS` 2 for stamps one tick early). Open: upgrades dropped for cash (29 in 11 records), subtower targeting (17), queue full (4), DUEKDTO no_such_tower (85), Knock Out target, Jam Packed after Budget Bloons | doing: `wt/sim-audit` |
+| A0 | State after these (89 ZOMG records, v9, round starts imposed), records with no gameplay-affecting departure through rounds 1-5 / 6-10 / 11-15 / 16-20: inputs 83 / 72 / 64 / 34; income 72 / 55 / 48 / 27; cash 36 / 19 / 6 / 2; lives 9 / 0 / 0 / 0; own round start 4 / 0 / 0 / 0 | measured, not yet a pass |
+| A8 | Dartling Gun and Mortar aim replay. Done (main, 5204325a): one aim event now turns every Dartling on the field, as the game does (was: only the named tower); the cursor between samples is filled by a rule (`AIM_FILL` linear); ten seats' total error 297 -> 174. **Not exact and cannot be offline:** the record carries one cursor sample per ~13 ticks and nothing while the cursor is still or off the map, the game aims every frame. Mortar is not a cause in the five Mortar seats read. Two Dartling seats still die in the simulator where the pro lived. | part done; exactness needs a recorder change + harvest (owner's go) |
+| A8b | How the 40 Dartling / Mortar ZOMG records are used meanwhile: as opponents (their recorded sends are replayed exactly whatever their defence does), with the pro-in-seat judged from the record, not the simulator, where that seat holds the aimed tower; the audit (A11) run on them after A1-A7 to see what departs first (their first departures come before the aimed tower acts) | open: decide after A11 on these records |
 | A9 | Track powers: accepted on the path line (shipyard and 19 other maps); Robo Farmer allowed | done (main 2389d24b, f598e004; 0 recorded pro placements refused) |
 | A10 | Game moves an off-path power drop onto the path line; the simulator refuses it (range of the move unknown from records) | open: needs a decision (bot never clicks off the line) |
 | A11 | Exit: audit probe shows no (B) departure through rounds 1-5 on every ZOMG record; tolerance for (A) set from data | open (after A1-A8) |
@@ -49,9 +51,9 @@ Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first dep
 
 | # | item | state |
 |---|---|---|
-| C1 | Combine `r1-open` + `bugs-core` + main into `core-next`; engine tests; merge review | doing: `wt/core-next` |
-| C2 | Design of one decision rule and one evaluation for every round, no modes, no table of moves (`docs/league/DECISION_DESIGN_2026-11-13.md`) | doing: Fable design agent |
-| C3 | Build C2's migration steps (first: the opening is no longer a separate mode; fixes the Glue-only opening defect) | open (after C2) |
+| C1 | Combine `r1-open` + `bugs-core` + main into `core-next`; engine tests; merge review | done (no conflicts; conformance 1194 passed, fast 415 passed; smoke passed; seven review items fixed in M1) |
+| C2 | Design of one decision rule and one evaluation for every round (`docs/league/DECISION_DESIGN_2026-11-13.md`), with the owner's ruling on stored moves as its top note | done |
+| C3 | Build C2's migration steps on `core-next`. **M1 done** (b55aa158..eaf4cf0d: the evaluation module `decision_core/value.py`, options and lines in every round, the opening no longer a mode, `lines_decide` switch; offline check: value's forward wealth equals the ladder table's on 62 of 62 stored verdicts; one smoke game). Seen in that game, to be removed by M3 + M4: the old emergency rule spends the cash a save line is holding on a hypothetical rush; lines are valued on natural rounds only; a power use was free. M2-M5 in work; M6 (fit) needs the search and drills; M7 (stored sources as options, spots from the route) after | doing: `wt/core-next` |
 | C4 | Stored moves, spots and behaviours are allowed (owner's final ruling) on two conditions: always optimal, never without recourse. So: every stored source (`loadout/plans/pro/`, `maps_ai/book_pro.json`, opening lines, `opening_lines.json`, `spike_points.json`, later the search's and drills' best lines) enters as candidate options beside the generated ones, forked and valued alike, no preference; spots are also computed from the map so no map is without candidates | open (in C3; design note at the top of the decision design) |
 | C5 | Generator holes found from records: pro's spot not among generated spots in 64 of 132 ZOMG seats; pro's first purchase over the cash horizon in 4 | open (in C3) |
 | C6 | Life price: one definition, one place (ladder flat $20 vs core 20 x 150 / lives) | open (in C2) |
@@ -65,7 +67,7 @@ Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first dep
 |---|---|---|
 | D1 | Ladder: round-capped games, reference run, whole-position verdict judged after the next round, ZOMG filter, openings table, fail files | built; numbers void until A11 |
 | D2 | Scanner: ten checks, ladder logs, `--max-round` | built; seat comparison with the pro still missing (take from the ladder's reference run) : open |
-| D3 | Search v2 (S1 event-driven core, S2 spots; then S3-S9: policies, bound and proof, defence frontier, two-round window and longer play, all seats, loadouts, drill core) | doing: `wt/search2`, code only |
+| D3 | Search v2. **S1 + S2 done and merged** (exhaustive on two round-1 seats in 32-41 s with 24-26 thousand nodes, against 1.6 million non-exhaustive in 8-10 min for the old search). Defects from its check in fixing: "earlier is never worse" violated once through the round-end clock; canonical merge violated once (tower state outside the key); spot classes cluster; price cache; leaf merging. Then S3 (policies, eco streams), S4 (bound, proof, first round-3 timing), S5 (defence frontier); S6-S9 after | doing: `wt/search2` |
 | D4 | Verdict per the owner: better winning position than every recording unless a longer play explains it; "longer play" test (S6) | open (in D3) |
 | D5 | Defence drills and attack drills on the search core (S9, L6, L7) | open |
 | D6 | Fitting of the evaluation from search and drills, held-out fifth by match | open (design in C2) |

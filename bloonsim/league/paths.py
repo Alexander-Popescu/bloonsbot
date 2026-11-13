@@ -62,6 +62,14 @@ PRO_SEND_RTT_TICKS: int | None = 7
 #: round starts are imposed (``trace.propos.replay_record``, ``tools/probe_deaths.py --impose``,
 #: ``tools/probe_rounds.py``). False = the recorded (due) ticks. ``tools/validity_base.py --retime on|off`` overrides it.
 PRO_PHASE_RETIME = True
+#: [rc-transit] in bot games (league ``game.match_config``, ladder ``tools/ladder_lib/game.py::setup_game``) the guest
+#: field's round-complete message reaches the host this many ticks after the guest's field clears
+#: (``MatchConfig.round_complete_transit_ticks``). 10 = the median over the 89 ZOMG records of (the host's 4.0 s
+#: schedule tick - the guest's event-14 stamp), per-record medians median 10, p10 -3, p90 24
+#: (``tools/probe_diverge.py clears``, 2026-11-13). 0 = off (the next tick). Base games (both seats replayed:
+#: ``validity.run_match`` "base", ``tools/probe_diverge.py``) impose the record's round starts instead and play the
+#: inputs on the recorded ticks (``PRO_PHASE_RETIME`` off for them only).
+ROUND_COMPLETE_TRANSIT_TICKS = 10
 #: records where either seat's loadout (the lottery tower included) holds one of these towers are left out of the pool
 #: (``pool.build_pool``) and of the validity run (``validity.pool_records``); the takeover positions of such a seat are
 #: unusable (``takeover.unusable_reason``). Their recorded pointer aims replayed open loop pop far less than the real
@@ -87,7 +95,15 @@ POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: (inputs carry ``tick_recv``, :data:`PRO_SEND_RTT_TICKS`). None = the pool's dataset for every record.
 #: ``tools/validity_base.py --dataset DIR`` overrides it. ``real_matches_v8`` (2026-11-13, retime): extractor
 #: version 8, the Knock Out's victim tower named by his placement ordinal ([opp-ref]); otherwise as v7.
-PRO_RECORDS_DATASET: str | None = "real_matches_v8"
+#: ``real_matches_v9`` (2026-11-13, sim-audit): extractor version 9, every event-31 pickup per seat (``collects``:
+#: ``players.pro`` rule (n) replays them instead of the player's own clicks); withdrawal sidecars as v8's.
+#: ``real_matches_v10`` (2026-11-13, sim-audit 3): extractor version 10, the Temple's sacrifice echoes (event 16
+#: after a Temple Of The Monkey God upgrade) and the receiver's overclock echoes (event 30 on the other client's
+#: tower) dropped instead of refused as SellTower / TowerCommand inputs; otherwise as v9; sidecars as v9's.
+#: ``real_matches_v11`` (2026-11-13, sim-audit 3): extractor version 11, [clock-stall] a message whose stamp on a
+#: stalled client clock lay past the next GT's game time is stamped on the resumed clock (24 of the 89 probe records
+#: move, DUEFYPH's round-1 start 458 -> about 359); otherwise as v10; sidecars as v10's.
+PRO_RECORDS_DATASET: str | None = "real_matches_v11"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
 RECORDS_FALLBACK: set[str] = set()
 

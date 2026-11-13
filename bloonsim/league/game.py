@@ -184,7 +184,7 @@ def match_config(fixture: Mapping[str, Any], gd: Any) -> tuple[Any, dict[str, An
     cfg = MatchConfig(map_name=str(seat["map"]), loadouts=(los[0], los[1]), seed=int(fixture["seed"]),
                       map_sides=(sides[0], sides[1]), mode=str(seat["mode"]), ruleset=str(seat["ruleset"]),
                       visibility=visibility_preset("memory"), max_ticks=max_ticks, core="cpp_full",
-                      lottery_tower=lottery)
+                      lottery_tower=lottery, round_complete_transit_ticks=rc_transit())
     game = {"map": cfg.map_name, "bot_side": other, "bot_slot": bot, "mode": cfg.mode, "ruleset": cfg.ruleset,
             "seed": cfg.seed, "bot_towers": list(bot_towers), "opp_towers": list(pro_towers),
             "bot_powers": list(los[bot].powers), "opp_powers": list(pro_powers), "max_ticks": max_ticks}
@@ -216,16 +216,26 @@ def make_opponent(fixture: Mapping[str, Any], gd: Any, slot: int, dataset: str |
     seat = fixture["seat_row"]
     kind = opp_kind_of(fixture)
     dataset = paths.records_dataset(dataset, str(seat["match_id"]))
+    # [impose] a base game (validity "base": the record's round starts imposed) plays the recorded ticks
+    rt = fixture.get("retime")
+    retime = bool(getattr(paths, "PRO_PHASE_RETIME", False)) if rt is None else bool(rt)
     if kind == "pro_recorded":
         return ProReplayPlayer(slot=int(slot), gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
                                side=str(seat["side"]), withdrawals=bool(paths.PRO_WITHDRAWALS),
-                               send_lag=int(paths.PRO_SEND_LAG_TICKS), send_rtt=_rtt(paths),
-                               retime=bool(getattr(paths, "PRO_PHASE_RETIME", False)))
+                               send_lag=int(paths.PRO_SEND_LAG_TICKS), send_rtt=_rtt(paths), retime=retime)
     return ReactingProPlayer(slot=int(slot), gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
                              side=str(seat["side"]), seed=int(fixture["seed"]), strongest=kind == "pro_strongest",
                              withhold=bool(fixture.get("withhold", False)), dry=fixture.get("react_dry") or None,
                              withdrawals=bool(paths.PRO_WITHDRAWALS), send_lag=int(paths.PRO_SEND_LAG_TICKS),
-                             send_rtt=_rtt(paths), retime=bool(getattr(paths, "PRO_PHASE_RETIME", False)))
+                             send_rtt=_rtt(paths), retime=retime)
+
+
+def rc_transit() -> int:
+    """[rc-transit] ``league.paths.ROUND_COMPLETE_TRANSIT_TICKS`` (``MatchConfig.round_complete_transit_ticks`` of a
+    bot game; 0 = off)."""
+    from bloonsim.league import paths
+
+    return max(0, int(getattr(paths, "ROUND_COMPLETE_TRANSIT_TICKS", 0) or 0))
 
 
 def _rtt(paths: Any) -> int | None:

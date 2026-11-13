@@ -277,6 +277,21 @@ double col_collect_at(Ctx& c, i64 player, double x, double y) {
     return total;
 }
 
+// [collects] collectables.collect_ids: the player's own uncollected pickups whose id is listed, in task order
+double col_collect_ids(Ctx& c, i64 player, const std::vector<i64>& ids) {
+    Side& side = c.s.sides[(size_t)player];
+    double total = 0.0;
+    std::vector<Task*> cs;
+    collectables_of(side, player, &cs);
+    for (Task* t : cs) {
+        ColTask& k = *t->c;
+        if (!k.uncollected) continue;
+        if (std::find(ids.begin(), ids.end(), k.id) == ids.end()) continue;
+        total += do_collect(c, side, *t);
+    }
+    return total;
+}
+
 static Task make_hover(Ctx& c, i64 player, i64 target, double cx, double cy) {
     Task task;
     task.kind = TK_HOVER_COLLECT;

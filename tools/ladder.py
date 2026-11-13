@@ -23,6 +23,10 @@ if str(HERE) not in sys.path:
 SUBCOMMANDS = {"one": "game:main_one", "run": "game:main_run", "ref": "ref:main_ref", "ref-one": "ref:main_ref_one",
                "table": "table:main_table", "diff": "diff:main_diff", "search": "search:main_search",
                "search-one": "search:main_search_one", "search-show": "search:main_search_show"}
+SUBCOMMANDS["search2"] = "search2:main_search2"
+SUBCOMMANDS["search2-one"] = "search2:main_search2_one"
+SUBCOMMANDS["search2-show"] = "search2:main_search2_show"
+SUBCOMMANDS["spots"] = "spots2:main_spots"
 
 
 def usage() -> str:

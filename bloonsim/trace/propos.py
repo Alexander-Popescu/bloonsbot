@@ -273,6 +273,10 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
     from bloonsim.trace import inputs as I
 
     t0 = time.perf_counter()
+    from bloonsim.replay.record import KIND as _REPLAY_KIND
+
+    if rec.get("kind") == _REPLAY_KIND:
+        actions = I.fill_aims(actions)  # [aim-fill] the Dartling cursor between the recorded samples (I.AIM_FILL)
     if send_lag is None:
         from bloonsim.league.paths import PRO_SEND_LAG_TICKS
 

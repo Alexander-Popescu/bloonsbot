@@ -30,8 +30,9 @@ pointer (``held`` counts those decisions).
 
 Differences from the engine rule (accepted): the engine picks the bloon with the grid scan of
 ``targeting.select_target`` (live comparator over rebuild-time cells) and applies TargetingFilter / underground
-eligibility and the tower's range modifiers; the policy sees the Observation only (DESIGN rule B4a). The engine aims
-each Dartling separately; the client's shared point is a known gap (``docs/decision/DESIGN.md`` "Hand-aimed towers").
+eligibility and the tower's range modifiers; the policy sees the Observation only (DESIGN rule B4a). [aim-shared] The
+engine also aims every Dartling of the field at one ``SetAimPoint`` (``engine.towers.aim_passive_towers``), as the
+client does.
 ``live.loop.LiveLoop`` appends the policy's actions to every decision when our loadout has a manual-mode tower.
 """
 
@@ -58,15 +59,18 @@ def clamp_to_map(x: float, y: float, margin: float = 0.5) -> tuple[float, float]
 
 
 def in_footprint(gd: "GameData", type_name: str, tx: float, ty: float, x: float, y: float) -> bool:
-    """Whether ``(x, y)`` lies on the placement footprint of a ``type_name`` tower at ``(tx, ty)`` (radius or w x h
-    box: ``engine.placement.footprint_of``)."""
+    """Whether the cursor at ``(x, y)`` is on a ``type_name`` tower at ``(tx, ty)`` for the aim, i.e. does not re-aim
+    it: [aim-shared] ``CTowerManager::_HitTestTower(point, tower, d2, 1.0, 20.0)`` (``engine.towers.aim_hit_test``):
+    the placement radius * 1.0 + 20.0 (the base radius: the Observation has no upgrade-resolved PlacementRadius), or
+    the w x h box grown by 20."""
     from bloonsim.engine.placement import footprint_of
+    from bloonsim.engine.towers import AIM_HIT_MARGIN, AIM_HIT_SCALE
 
     fp = footprint_of(gd, type_name)
     dx, dy = float(x) - float(tx), float(y) - float(ty)
     if fp.use_radius:
-        return dx * dx + dy * dy < float(fp.radius) ** 2
-    return abs(dx) < float(fp.w) / 2.0 and abs(dy) < float(fp.h) / 2.0
+        return dx * dx + dy * dy < (float(fp.radius) * AIM_HIT_SCALE + AIM_HIT_MARGIN) ** 2
+    return abs(dx) < float(fp.w) / 2.0 + AIM_HIT_MARGIN and abs(dy) < float(fp.h) / 2.0 + AIM_HIT_MARGIN
 
 
 def loadout_aims(gd: "GameData", towers: Sequence[str]) -> bool:
