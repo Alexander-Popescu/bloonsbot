@@ -204,10 +204,12 @@ def spike_spots(state: Any, me: int, gd: Any, max_rows: int, *, jitter_px: float
     """B3: the candidate Red Hot Spikes points of the spike rows, at most ``max_rows``, as (x, y, source): the pros'
     recorded round-1/2 points on our side (:func:`pro_spike_points`), then :data:`SPIKE_FRACTIONS` of every lane the
     current round's natural bloons take (:func:`natural_nodes`), each placeable by the engine's track-power test; a
-    point within :data:`SPIKE_SAME_PX` of an earlier one is skipped. ``jitter_px`` > 0: each point moved by a seeded
+    point within :data:`SPIKE_SAME_PX` of an earlier one is skipped; then, beyond the cap, ``RHS_FRACTION`` of our
+    sent route (the switch-off's one row: his sends' lane) unless it is one of them. ``jitter_px`` > 0: each point
+    moved by a seeded
     offset of up to that many px per axis (the same for a seed, map, side and point: the row keys stay put across
     roots), kept only when the moved point is placeable (else the point itself); the row forks the moved point."""
-    from bloonsim.opponent.instant import RED_HOT_SPIKES, track_planner, track_point
+    from bloonsim.opponent.instant import RED_HOT_SPIKES, RHS_FRACTION, track_planner, track_point
 
     n = max(0, int(max_rows))
     if n == 0:
@@ -235,6 +237,12 @@ def spike_spots(state: Any, me: int, gd: Any, max_rows: int, *, jitter_px: float
         if any((x - a) ** 2 + (y - b) ** 2 <= SPIKE_SAME_PX ** 2 for a, b, _s in out):
             continue
         out.append((x, y, src))
+    # his sends enter on the sent route, which on some maps is another lane than the natural round's (frozen_river):
+    # the one row of the switch-off (RHS_FRACTION of the sent route) stays a candidate beside the capped ones
+    sent = track_point(gd, m, side, RED_HOT_SPIKES, RHS_FRACTION)
+    if sent is not None and geom.on_path(float(sent[0]), float(sent[1])) and not any(
+            (float(sent[0]) - a) ** 2 + (float(sent[1]) - b) ** 2 <= SPIKE_SAME_PX ** 2 for a, b, _s in out):
+        out.append((float(sent[0]), float(sent[1]), f"sent@{RHS_FRACTION:g}"))
     if jitter_px > 0.0:
         moved = []
         for x, y, src in out:
