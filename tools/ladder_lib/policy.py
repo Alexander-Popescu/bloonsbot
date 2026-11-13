@@ -1,0 +1,253 @@
+"""Search v2's free-move policies and eco streams (``docs/league/SEARCH_V2.md`` §7, §4.4, §3.4; brief S3).
+
+Each policy runs inside a node at every poll (:meth:`Policy.on_poll`); each has a switch that turns it into a branch
+(items the search decides on, :meth:`Policy.items`):
+
+| move | policy | switch |
+|---|---|---|
+| targeting | set once after the placement lands, to ``TARGET_DEFAULT[type]`` (default First, the engine's) | ``TARGET_BRANCH``: the place item of those types once per mode of ``TARGET_SET`` |
+| abilities | fired at the first poll the ability is ready and a bloon of our field is within the tower's base range (``ABILITY_RULE = "in_range"``; ``"never"``) | ``ABILITY_BRANCH``: ``ability:<type>@<spot>.<slot>`` items of cost 0 at wave ticks only |
+| powers | never used | ``POWER_BRANCH``: each defensive power with a use left (``AtomSource._power_action``) an item of cost 0 at wave ticks only |
+| sells | items from ``SELL_FROM_ROUND`` | ``SELLS``: rule (s), the tick the field became clear is a decision point |
+| eco | the node's eco mode: off, or (bloonset, protect) | ``ECO_COUNTS``: ``send:<set>x1/x2/x4`` items |
+
+**Eco modes** (§4.4). The bloonsets offered: unlocked sends of the node's menu with an income change above 0 not
+dominated on (income change / cost, income change per second of queue time = quantity x interval), at most
+``ECO_SETS``. Protect options: none, and the ``ECO_PROTECT`` cheapest awake unaffordable items y. Item
+``eco:<set>/<protect key or none>`` (kind ``eco``, cost one send's: sleep applies to it), ``eco:off`` when on (cost 0,
+never asleep). While on, at every poll: a send is submitted while the queue of our sends against him
+(``queued_against``) is below ``SEND_QUEUE_LIMIT`` and ``cash - cost >= 0``, and with a protected y also
+``cash - cost + income x (payouts before y's crossing tick, fixed when the mode was set) >= price(y)``. Each send
+is a purchase event for the sleep rule (sleepers dearer than the cash left wake).
+
+**Wave ticks** (§3.4): the round starts in the window, the ticks of the opponent's logged sends, and ``LEAK_LEAD``
+ticks before the first leak of the node's own wait line (a clone stepped to its first lost life). They are decision
+points when ``WAVE_POINTS`` (purchases; sleep off), ``POWER_BRANCH`` or ``ABILITY_BRANCH`` is on; the power and
+ability items are offered there only.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Sequence
+
+from ladder_lib.items import KIND_ORDER, Item, spot_id
+
+
+class Policy:
+    def __init__(self, search: Any, gd: Any, p2: Any, opp_send_ticks: Sequence[int]) -> None:
+        self.s = search
+        self.gd = gd
+        self.p = p2
+        self.send_ticks = sorted(set(int(t) for t in opp_send_ticks))
+        self.sets = {str(d.name): d for d in getattr(gd, "sends", ()) or ()}
+        self.tgt_default = {str(a): str(b) for a, b in (p2.TARGET_DEFAULT or ())}
+        self.refused_power: dict[str, int] = {}
+        self.counts = {"sends": 0, "abilities": 0, "targeting_set": 0, "wave_points": 0, "leak_probes": 0}
+        self._ranges: dict[str, float] = {}
+        self.eco_unlocked_seen = False
+        #: power -> the ActivatePower a logged line of this seat used (the bot's, else the pro's): its spot was
+        #: accepted by the engine, so the branch uses it before atoms' track point (refused on the pinned engine)
+        self.known_power: dict[str, Any] = {}
+
+    # ---- items (the branches) ----
+    def items(self, n: Any, obs: Any) -> list[Item]:
+        from bloonsim.match.actions import PlaceTower, SendBloons, UseAbility
+
+        p = self.p
+        out: list[Item] = []
+        cash = float(obs.me.cash or 0.0)
+        # eco modes
+        offered = self._eco_sets(obs)
+        if offered:
+            self.eco_unlocked_seen = True
+            awake_unaff = sorted((i for i in self.s._last_base if i.cost > cash + 1e-6 and i.key not in n.sleep
+                                  and i.kind in ("place", "up")), key=lambda i: (i.cost, i.key))
+            protects: list[Any] = [None] + awake_unaff[:int(p.ECO_PROTECT)]
+            for so in offered:
+                for y in protects:
+                    key = f"eco:{so.bloonset}/{'none' if y is None else y.key}"
+                    if n.eco is not None and n.eco[0] == str(so.bloonset) and n.eco[1] == (None if y is None else y.key):
+                        continue
+                    mode = (str(so.bloonset), None if y is None else y.key, 0.0 if y is None else float(y.cost))
+                    out.append(Item(key, "eco", float(so.cost), (), False, (KIND_ORDER["eco"], key),
+                                    ("", 0.0, 0.0), None, False, mode))
+                if p.ECO_COUNTS:
+                    for k in (1, 2, 4):
+                        key = f"send:{so.bloonset}x{k}"
+                        out.append(Item(key, "eco", float(so.cost) * k, tuple(SendBloons(str(so.bloonset))
+                                                                              for _ in range(k)), False,
+                                        (KIND_ORDER["eco"], key), ("", 0.0, 0.0)))
+        if n.eco is not None:
+            out.append(Item("eco:off", "eco", 0.0, (), False, (KIND_ORDER["eco"], "eco:off"), ("", 0.0, 0.0), None,
+                            True, "off"))
+        # targeting branches: the place items of TARGET_BRANCH types once per mode
+        if p.TARGET_BRANCH:
+            br = set(str(t) for t in p.TARGET_BRANCH)
+            allb = "all" in br
+            for it in list(self.s._last_base):
+                if it.kind != "place" or not (allb or it.spot[0] in br) or it.spot[0] in self.s.isrc.eco:
+                    continue
+                for m in self._modes(it.spot[0]):
+                    if m == self.tgt_default.get(it.spot[0], "First"):
+                        continue
+                    key = f"{it.key}/{m}"
+                    out.append(Item(key, "place", it.cost, it.acts, it.defence, (KIND_ORDER["place"], key), it.spot,
+                                    None, False, None, False, m))
+        # wave-tick items
+        if getattr(n, "at_wave", False):
+            if p.POWER_BRANCH:
+                for pw in getattr(obs.me, "powers", None) or ():
+                    a = self.known_power.get(str(pw.power)) or self.s.isrc.src._power_action(str(pw.power))
+                    if a is None or int(pw.uses_left) <= 0 or float(pw.ready_in) > 0.0:
+                        continue
+                    key = f"power:{str(pw.power).split('_', 1)[-1]}"
+                    # a refusal (e.g. power_invalid_target: the track spot taken on that line) belongs to its line:
+                    # counted in refused_power, the item is still offered on other lines
+                    out.append(Item(key, "power", 0.0, (a,), True, (KIND_ORDER["power"], key), ("", 0.0, 0.0),
+                                    None, True, None, True))
+            if p.ABILITY_BRANCH:
+                for tv in _towers(obs):
+                    for slot, left in tv.ability_ready or ():
+                        if float(left) <= 0.0:
+                            sp = self.s.isrc.spot_of(tv)
+                            key = f"ability:{tv.type_name}@{spot_id(sp[1], sp[2])}.{slot}"
+                            out.append(Item(key, "power", 0.0, (UseAbility(int(tv.id), int(slot)),), True,
+                                            (KIND_ORDER["power"], key), sp, int(tv.id), True))
+        _ = PlaceTower
+        return out
+
+    def _modes(self, t: str) -> list[str]:
+        try:
+            from bloonsim.loadout.targeting import NO_TARGET_TYPES
+
+            if t in NO_TARGET_TYPES:
+                return []
+        except Exception:  # noqa: BLE001
+            pass
+        return [str(m) for m in self.p.TARGET_SET]
+
+    def _eco_sets(self, obs: Any) -> list[Any]:
+        cands = []
+        for so in getattr(obs, "send_menu", None) or ():
+            if not so.unlocked or not float(so.income_change) > 0.0 or not float(so.cost) > 0.0:
+                continue
+            d = self.sets.get(str(so.bloonset))
+            qt = float(d.quantity) * float(d.interval) if d is not None else 0.0
+            per_cost = float(so.income_change) / float(so.cost)
+            per_q = float(so.income_change) / qt if qt > 0 else float("inf")
+            cands.append((per_cost, per_q, so))
+        keep = [c for c in cands if not any(o[0] >= c[0] and o[1] >= c[1] and (o[0] > c[0] or o[1] > c[1])
+                                            for o in cands)]
+        keep.sort(key=lambda c: (-c[0], -c[1], str(c[2].bloonset)))
+        return [c[2] for c in keep[:int(self.p.ECO_SETS)]]
+
+    # ---- at every poll ----
+    def on_poll(self, s: Any, n: Any) -> None:
+        from bloonsim.match.actions import SendBloons, SetTargeting, UseAbility
+
+        o = n.obs
+        r = n.r
+        tick = int(r.tick)
+        # targeting at placement
+        want = getattr(n, "tgt", None) or {}
+        if want or self.tgt_default:
+            for tv in _towers(o):
+                sp = s.isrc.spot_of(tv)
+                m = want.get((sp[0], spot_id(sp[1], sp[2]))) or self.tgt_default.get(str(tv.type_name))
+                if m and tv.targeting is not None and str(tv.targeting) != m and \
+                        (sp[0], spot_id(sp[1], sp[2])) not in n.tgt_done:
+                    r.submit(s.me, SetTargeting(int(tv.id), m), at_tick=tick)
+                    n.tgt_done = n.tgt_done | {(sp[0], spot_id(sp[1], sp[2]))}
+                    self.counts["targeting_set"] += 1
+        # abilities by rule
+        if self.p.ABILITY_RULE == "in_range" and not self.p.ABILITY_BRANCH:
+            bl = getattr(o.my_board, "bloons", None) or ()
+            for tv in _towers(o):
+                for slot, left in tv.ability_ready or ():
+                    if float(left) > 0.0 or not bl:
+                        continue
+                    rng = self._range(str(tv.type_name))
+                    if any((b.x - tv.x) ** 2 + (b.y - tv.y) ** 2 <= rng * rng for b in bl):
+                        r.submit(s.me, UseAbility(int(tv.id), int(slot)), at_tick=tick)
+                        self.counts["abilities"] += 1
+        # eco stream
+        if n.eco is not None:
+            b, ykey, yprice = n.eco[0], n.eco[1], n.eco[2]
+            ycross = n.eco[3] if len(n.eco) > 3 else None
+            so = next((x for x in (o.send_menu or ()) if str(x.bloonset) == b), None)
+            if so is None or not so.unlocked:
+                return
+            cost = float(so.cost)
+            cash = float(o.me.cash or 0.0)
+            inc = float(o.me.income or 0.0)
+            q = int(r.queued_against(s.me))
+            sent = 0
+            while q + sent < int(self.p.SEND_QUEUE_LIMIT) and cash - cost >= -1e-6:
+                if ykey is not None and ycross is not None:
+                    left_pay = max(0, s.payouts_between(n, tick, int(ycross)))
+                    if cash - cost + inc * left_pay < float(yprice) - 1e-6:
+                        break
+                r.submit(s.me, SendBloons(b), at_tick=tick)
+                cash -= cost
+                sent += 1
+            if sent:
+                self.counts["sends"] += sent
+                n.spend += cost * sent
+                woke = [k for k, v in n.sleep.items() if v > cash + 1e-6]
+                for k in woke:
+                    del n.sleep[k]
+                if woke:
+                    n.seen = frozenset(k for k in n.seen if k not in woke)
+                    s.c["woken"] += len(woke)
+
+    def _range(self, t: str) -> float:
+        v = self._ranges.get(t)
+        if v is None:
+            from bloonsim.maps_ai import placement as PL
+
+            try:
+                v = float(PL._tower_range(self.gd, t))
+            except Exception:  # noqa: BLE001
+                v = 0.0
+            self._ranges[t] = v
+        return v
+
+    # ---- wave ticks ----
+    def wave_ticks(self, s: Any, n: Any) -> list[int]:
+        """The wave ticks of a node from its tick on (module docstring); the leak probe only with a branch on."""
+        p = self.p
+        if not (p.WAVE_POINTS or p.POWER_BRANCH or p.ABILITY_BRANCH):
+            return []
+        t0 = int(n.r.tick)
+        out = set(t for t in self.send_ticks if t >= t0)
+        for rr, tt in s.T_main.items():
+            if rr == s.j and int(tt) >= t0:
+                out.add(int(tt) + 1)
+        lt = self._first_leak(s, n)
+        if lt is not None and lt - int(p.LEAK_LEAD) >= t0:
+            out.add(lt - int(p.LEAK_LEAD))
+        return sorted(out)
+
+    def _first_leak(self, s: Any, n: Any) -> int | None:
+        from bloonsim.fast.rollout import StopWhen
+
+        self.counts["leak_probes"] += 1
+        c = n.r.clone()
+        lives = int(c.lives(s.me))
+        lb: list[int | None] = [None, None]
+        lb[s.me] = lives
+        stop = StopWhen(lives_below=(lb[0], lb[1]), round_reached=s.j + 1)
+        s0 = s.c["step_ticks"]
+        s.c["step_ticks"] += int(c.step(40000, stop=stop))
+        s._move_ticks(s0, "check_ticks")
+        if c.stopped and str(c.stopped).startswith("lives"):
+            return int(c.tick)
+        return None
+
+
+def _towers(obs: Any) -> list[Any]:
+    return [t for t in (getattr(obs.my_board, "towers", None) or ()) if str(getattr(t, "kind", "tower")) == "tower"]
+
+
+__all__ = ["Policy"]

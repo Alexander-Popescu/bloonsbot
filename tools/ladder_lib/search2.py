@@ -59,12 +59,31 @@ class Node:
     ``r obs line forced T dead defspend spend``)."""
 
     __slots__ = ("r", "obs", "line", "seen", "sleep", "spend", "defspend", "done", "dead", "T", "forced", "name",
-                 "offer", "n_dp", "pending", "liquid", "farm_rate", "fw")
+                 "offer", "n_dp", "pending", "liquid", "farm_rate", "fw", "hist", "eco", "merged_leaf",
+                 "powers_used", "liquid_c", "tgt", "tgt_done", "at_wave", "waves", "busy", "path_ub", "eco_seen")
 
     def __init__(self, r: Any, line: list, seen: frozenset = frozenset(), sleep: dict | None = None,
-                 spend: float = 0.0, defspend: float = 0.0, n_dp: int = 0) -> None:
+                 spend: float = 0.0, defspend: float = 0.0, n_dp: int = 0, hist: dict | None = None,
+                 eco: Any = None) -> None:
         self.r, self.line, self.seen = r, line, seen
         self.sleep: dict[str, float] = dict(sleep or {})
+        #: A1: per spot (type, spot id), the purchases that landed there as (decision tick, what) in order
+        self.hist: dict[tuple, tuple] = dict(hist or {})
+        #: S3: the eco mode (None: off)
+        self.eco = eco
+        self.merged_leaf = False
+        self.powers_used = 0
+        self.liquid_c = 0.0
+        #: S3: the targeting chosen at placement per spot, the spots it was set on, wave ticks still ahead
+        self.tgt: dict[tuple, str] = {}
+        self.tgt_done: frozenset = frozenset()
+        self.at_wave = False
+        self.waves: list[int] = []
+        self.busy = False
+        #: S4: the bounds of the decision points on the line (BOUND_CHECK)
+        self.path_ub: list = []
+        #: S3: the eco mode keys offered on the line so far (an eco item is a decision only when new here)
+        self.eco_seen: frozenset = frozenset()
         self.spend, self.defspend, self.n_dp = spend, defspend, n_dp
         self.obs: Any = None
         self.done = self.dead = False
@@ -115,6 +134,10 @@ class Search2:
         self.T_main = {int(k): int(v) for k, v in T_main.items()}
         self.cap_s = float(cap_s)
         self.payout = float(payout_ticks(gd))
+        #: the common tick every end vector is moved to (A2)
+        self.Tc = int(self.T_main.get(self.j + 1, 0)) + 2 * int(round(self.payout))
+        self.exempt_keys: set[str] = set()
+        self.leaf_seen: dict[tuple, int] = {}
         lb: list[int | None] = [None, None]
         lb[self.me] = 1
         self.stop = StopWhen(lives_below=(lb[0], lb[1]), round_reached=self.j + 1)
@@ -125,7 +148,19 @@ class Search2:
             "nodes", "clones", "step_ticks", "decisions", "offers_sum", "offers_max", "subsets_sum", "asleep_cut",
             "woken", "merged_exact", "merged_canonical", "pruned_d1", "set_cut", "refused", "finished",
             "finished_dead", "final_merged", "final_dominated", "polls", "dp_sum", "dp_max", "check_ticks",
-            "forced_ticks")}
+            "forced_ticks", "leaves", "leaf_merged", "pruned_bound", "pruned_superset", "wave_decisions",
+            "clear_decisions", "seed_ticks")}
+        self._last_items: list = []
+        self._last_base: list = []
+        #: S3 policies, S4 bound (``bound.Bound``), S5 frontier: set by :func:`search2_round`
+        self.policy: Any = None
+        self.bound: Any = None
+        self.frontier_first: set[str] = set()
+        #: F: the Pareto set of finished lines on (lives, FW near, FW end[, -powers used]); seeds included
+        self.F: list[dict[str, Any]] = []
+        self.d2: dict[int, list] = {}
+        self.dom_on = bool(p2.DOM_SUPERSET)
+        self.bound_error: dict[str, Any] | None = None
         self.refused_by: dict[str, int] = {}
         self.t: dict[str, float] = {k: 0.0 for k in ("step", "observe", "items", "tt", "checks", "subsets")}
         self.capped = False
@@ -136,7 +171,9 @@ class Search2:
         self.checks: dict[str, dict[str, Any]] = {
             "M1": {"tried": 0, "violated": 0, "worst": None, "skipped": 0, "violations": []},
             "TT_exact": {"tried": 0, "violated": 0, "worst": None, "violations": []},
-            "TT_canonical": {"tried": 0, "violated": 0, "worst": None, "violations": []}}
+            "TT_canonical": {"tried": 0, "violated": 0, "worst": None, "violations": []},
+            "DOM": {"tried": 0, "violated": 0, "worst": None, "violations": []},
+            "BOUND": {"tried": 0, "violated": 0, "worst": None, "violations": []}}
         self.finished: list[dict[str, Any]] = []
         self.forced_done: dict[str, Node] = {}
         self.t0 = time.perf_counter()
@@ -186,10 +223,14 @@ class Search2:
         nxt = float(getattr(o, "next_income_in", 0.0) or 0.0)
         ticks = max(1, int(math.ceil(nxt * 60.0 - 1e-6)))
         ticks = min(ticks, int(self.p.INCOME_POLL_CAP))
-        busy = bool(getattr(o.my_board, "collectables", None)) or any(
+        busy = bool(getattr(o.my_board, "collectables", None)) or n.eco is not None or any(
             str(t.type_name) in self.isrc.eco for t in _towers(o))
+        if self.p.SELLS and int(n.r.round) >= int(self.p.SELL_FROM_ROUND):
+            busy = True  # rule (s) needs the field
         if busy:
             ticks = min(ticks, int(self.p.POLL_TICKS))
+        if n.waves:
+            ticks = min(ticks, max(1, int(n.waves[0]) - int(n.r.tick)))
         return ticks
 
     def _poll_refused(self, n: Node) -> bool:
@@ -207,12 +248,18 @@ class Search2:
     def _items(self, n: Node) -> list:
         t = time.perf_counter()
         its = self.isrc.items_for(n.obs, n.r, int(n.r.round))
+        self._last_base = its
+        if self.policy is not None:
+            extra = self.policy.items(n, n.obs)
+            if extra:
+                its = sorted(its + extra, key=lambda i: i.index)
         self.t["items"] += time.perf_counter() - t
         return its
 
     def _offer(self, n: Node) -> list:
         """The awake affordable items of ``n`` (sleeping keys that disappeared are dropped)."""
         its = self._items(n)
+        self._last_items = its
         if n.sleep:
             keys = {i.key for i in its}
             gone = [k for k in n.sleep if k not in keys]
@@ -242,10 +289,92 @@ class Search2:
                 n.T = int(n.r.tick)
                 return True
             self._collect(n)
+            self._policy(n)
+            # (w) a wave tick reached; (s) the field just became clear
+            tick = int(n.r.tick)
+            wave = False
+            while n.waves and int(n.waves[0]) <= tick:
+                n.waves.pop(0)
+                wave = True
+            n.at_wave = wave
+            clear = False
+            if self.p.SELLS and int(n.r.round) >= int(self.p.SELL_FROM_ROUND):
+                bl = bool(getattr(n.obs.my_board, "bloons", None))
+                clear = n.busy and not bl
+                n.busy = bl
             off = self._offer(n)
-            if any(i.key not in n.seen for i in off):
+            if wave and off and (self.p.WAVE_POINTS or any(i.kind == "power" for i in off)):
+                self.c["wave_decisions"] += 1
                 n.offer = off
                 return True
+            if clear and off:
+                self.c["clear_decisions"] += 1
+                n.offer = off
+                return True
+            n.at_wave = False
+            # an eco mode item is a new decision only the first time its key is offered on the line (the send
+            # unlocked, or a new protected item): else setting a mode and its "off" would each wake the other at the
+            # next landing (the flapping found on round 3, 2026-11-13: 722 decisions on one line)
+            if any(i.key not in n.seen and (i.kind != "eco" or i.key not in n.eco_seen) for i in off):
+                n.offer = off
+                return True
+            if self.p.LEAF_MERGE and self._is_leaf(n):
+                return self._leaf(n)
+
+    # ---- leaves (A4) ----
+    def _is_leaf(self, n: Node) -> bool:
+        """No awake item can become affordable before the window ends: cash now plus every payout to the main
+        run's T(j+1) + ``LEAF_PAD_TICKS`` plus a round of bananas and the pickups on the field is below the
+        cheapest awake item. Off with the switches that add items at wave ticks (S3)."""
+        p = self.p
+        if p.WAVE_POINTS or p.POWER_BRANCH or p.ABILITY_BRANCH or p.SELLS:
+            return False
+        its = self._last_items
+        awake = [i.cost for i in its if i.key not in n.sleep and i.cost > 0]
+        if any(i.cost <= 0 for i in its if i.key not in n.sleep and i.kind != "sell"):
+            return False
+        if not awake:
+            return True
+        o = n.obs
+        Tb = int(self.T_main.get(self.j + 1, int(n.r.tick))) + int(p.LEAF_PAD_TICKS)
+        x = Node(n.r, [])
+        x.obs = o
+        pays = max(0, self._payouts_to(x, Tb))
+        cols = sum(float(c.value) for c in (getattr(o.my_board, "collectables", None) or ()))
+        bound = float(o.me.cash or 0.0) + float(o.me.income or 0.0) * pays + cols + \
+            self.isrc.src.farm_rate(o) * float(p.LEAF_FARM_ROUNDS)
+        return min(awake) > bound + 1e-6
+
+    def _leaf(self, n: Node) -> bool:
+        """A leaf: merged with an earlier leaf of the same canonical key and vector (not stepped again), else
+        stepped once to the window end (polls for bananas and the eco policy only)."""
+        key = (self._group_key(n), self._vec(n))
+        hit = self.leaf_seen.get(key, False)
+        if hit is not False:
+            self.c["leaf_merged"] += 1
+            n.merged_leaf = True
+            n.done = True
+            if hit is not None and self.canon_on:
+                self._tt_check("TT_canonical", hit, [], n)
+            return True
+        self.leaf_seen[key] = n.r.clone() if _sample(self.p.TT_CHECK, "leaf", repr(key)) else None
+        self.c["leaves"] += 1
+        while True:
+            ran = self._step(n, self._chunk(n))
+            ended = self._ended(n)
+            self._observe(n)
+            if ended or ran <= 0:
+                if not n.done:
+                    n.done, n.T = True, int(n.r.tick)
+                return True
+            self._collect(n)
+            self._policy(n)
+
+    def _policy(self, n: Node) -> None:
+        """The free-move policies applied at every poll (S3: eco stream sends, abilities by rule)."""
+        pol = getattr(self, "policy", None)
+        if pol is not None:
+            pol.on_poll(self, n)
 
     # ---- subsets (§4.2) ----
     def subsets(self, offer: Sequence[Any], cash: float) -> list[tuple]:
@@ -293,9 +422,10 @@ class Search2:
     def _group_key(self, n: Node) -> tuple:
         r, o = n.r, n.obs
         cols = getattr(o.my_board, "collectables", None) or ()
-        return (int(r.tick), self.isrc.board_key(o), r.queue_len(self.me), r.queue_len(self.opp),
+        hist = tuple(sorted(n.hist.items())) if self.p.TT_HISTORY else None
+        return (int(r.tick), self.isrc.board_key(o), hist, r.queue_len(self.me), r.queue_len(self.opp),
                 r.inflight_sends(self.me), r.inflight_sends(self.opp), self._bloon_hash(o), len(cols),
-                round(sum(float(c.value) for c in cols), 1), _powers_left(o))
+                round(sum(float(c.value) for c in cols), 1), _powers_left(o), n.eco)
 
     def _vec(self, n: Node) -> tuple[int, int, float]:
         o = n.obs
@@ -308,6 +438,13 @@ class Search2:
         try:
             sl = frozenset(n.sleep)
             h = int(n.r.state_hash())
+            pend = tuple(sorted((k, v) for k, v in n.tgt.items() if k not in n.tgt_done))
+            if n.eco is not None or pend or n.waves:  # policy state the engine's hash lacks: the eco mode, the
+                # targeting still owed, the wave ticks ahead
+                import hashlib
+
+                h = int.from_bytes(hashlib.blake2b(repr((h, n.eco, pend, tuple(n.waves))).encode("utf-8"),
+                                                   digest_size=8).digest(), "little")
             lst = self.tt_exact.get(h)
             if lst is not None:
                 for e in lst:
@@ -354,18 +491,37 @@ class Search2:
                 return x
             self._collect(x)
 
-    def _fw_vec(self, x: Node) -> tuple[int, float, float]:
-        """(lives, FW near, FW end) of an end node, liquid moved to the main run's T(j+1) by income."""
+    def _payouts_to(self, x: Node, Tc: int) -> int:
+        """The income payouts between the end node's tick and ``Tc`` (negative when ``Tc`` is earlier), from its own
+        payout timer (``next_income_in``): the discrete clock correction of A2."""
+        t = int(x.r.tick)
+        first = t + max(0, int(math.ceil(float(x.obs.next_income_in or 0.0) * 60.0 - 1e-6)))
+        per = int(round(self.payout))
+        if Tc >= t:
+            return 0 if first > Tc else 1 + (int(Tc) - first) // per
+        last = first - per  # the last payout at or before t
+        return 0 if last <= Tc else -(1 + (last - int(Tc) - 1) // per)
+
+    def liquid_at(self, x: Node, Tc: int) -> float:
+        """Cash + sell value of an end node moved to tick ``Tc`` by its own payouts (discrete, A2)."""
         o = x.obs
         cash = float(o.me.cash or 0.0)
         sell = sum(float(t.sell_value or 0.0) for t in _towers(o))
+        return cash + sell + float(o.me.income or 0.0) * self._payouts_to(x, Tc)
+
+    def _fw_vec(self, x: Node, Tc: int | None = None) -> tuple[int, float, float]:
+        """(lives, FW near, FW end) of an end node, its liquid moved to the common tick ``Tc`` by its own income
+        payouts (A2: discrete, so a line that ended its round later and caught one more payout is not paid it
+        twice; default ``Tc``: the main run's T(j+1) plus two payouts, later than every line's end)."""
+        o = x.obs
         inc = float(o.me.income or 0.0)
-        Tm = int(self.T_main.get(self.j + 1, x.T or x.r.tick))
-        liq = cash + sell + inc * (Tm - int(x.T or x.r.tick)) / self.payout
+        if Tc is None:
+            Tc = self.Tc
+        liq = self.liquid_at(x, int(Tc))
         fr = self.isrc.src.farm_rate(o)
         pay, rounds = self.near
         fwn = liq + inc * pay + fr * rounds * float(self.lp.FARM_COLLECT)
-        pe, re_ = self.ctx.end(self.j, Tm, self.gd)
+        pe, re_ = self.ctx.end(self.j, int(Tc), self.gd)
         fwe = liq + inc * pe + fr * re_ * float(self.lp.FARM_COLLECT)
         return (0 if x.dead else max(0, int(x.r.lives(self.me))), round(fwn, 2), round(fwe, 2))
 
@@ -456,9 +612,10 @@ class Search2:
                 if len(ck["violations"]) < 20:
                     ck["violations"].append({"line": n.line, "tick": tick, "set": [i.key for i in C], "item": x.key,
                                              "late_tick": late_tick, "now": list(va), "late": list(vb)})
-                if x.kind not in self.exempt:
-                    self.exempt.add(x.kind)
-                    ck.setdefault("fallback", []).append(f"kind {x.kind} exempt from sleep from node "
+                # A2 fallback: the item (not its whole kind) never sleeps from now on
+                if x.key not in self.exempt_keys:
+                    self.exempt_keys.add(x.key)
+                    ck.setdefault("fallback", []).append(f"item {x.key} exempt from sleep from node "
                                                          f"{self.c['nodes']}")
         finally:
             self._move_ticks(s0, "check_ticks")
@@ -497,32 +654,219 @@ class Search2:
             if x.key in inC or x.cost > left + 1e-6:
                 continue
             seen.add(x.key)
-            if self.p.SLEEP and x.kind != "sell" and x.kind not in self.exempt:
+            if self.p.SLEEP and not self.p.WAVE_POINTS and x.kind != "sell" and x.kind not in self.exempt \
+                    and x.key not in self.exempt_keys and not x.nosleep and (self.p.SLEEP_DEFENCE or not x.defence):
                 sleep[x.key] = float(x.cost)
                 self.c["asleep_cut"] += 1
                 if _sample(self.p.M1_CHECK, "m1", tick, x.key, repr(n.line), repr(sorted(inC))):
                     self._m1_check(n, C, x)
         line = n.line + [[tick, sorted(inC), round(cost, 1)]] if C else n.line
-        ch = Node(r, line, frozenset(seen), sleep, n.spend + cost,
-                  n.defspend + sum(i.cost for i in C if i.defence), n.n_dp + 1)
+        hist = n.hist
+        eco = n.eco
+        if C:
+            from ladder_lib.items import spot_id
+
+            hist = dict(n.hist)
+            for it in C:
+                if it.kind in ("place", "up", "sell"):
+                    k = (it.spot[0], spot_id(it.spot[1], it.spot[2]))
+                    if it.kind == "place":
+                        hist[k] = ((tick, "place" if not it.tgt else f"place/{it.tgt}"),)
+                    elif it.kind == "up":
+                        hist[k] = hist.get(k, ()) + ((tick, it.key.rpartition("->")[2]),)
+                    else:
+                        hist.pop(k, None)
+                if it.mode is not None:
+                    eco = None if it.mode == "off" else self._eco_mode(n, it.mode, left)
+        spent = sum(i.cost for i in C if i.mode is None)  # an eco mode spends through its sends (policy)
+        ch = Node(r, line, frozenset(seen), sleep, n.spend + spent,
+                  n.defspend + sum(i.cost for i in C if i.defence), n.n_dp + 1, hist, eco)
+        ch.powers_used = n.powers_used + sum(1 for i in C if i.power)
+        ch.tgt = n.tgt
+        ch.tgt_done = n.tgt_done
+        ch.busy = n.busy
+        ch.path_ub = n.path_ub
+        eks = frozenset(i.key for i in n.offer if i.kind == "eco")
+        ch.eco_seen = n.eco_seen | eks if eks else n.eco_seen
+        tg = [it for it in C if it.kind == "place" and it.tgt]
+        if tg:
+            from ladder_lib.items import spot_id
+
+            ch.tgt = dict(n.tgt)
+            for it in tg:
+                ch.tgt[(it.spot[0], spot_id(it.spot[1], it.spot[2]))] = it.tgt
         ch.pending = seqs
         ch.obs = n.obs
+        if self.policy is not None:
+            ch.waves = [w for w in n.waves if w > tick] if not C else self.policy.wave_ticks(self, ch)
         self.c["nodes"] += 1
         if not self.advance(ch, bool(C)):
             self.c["refused"] += 1
+            if any(i.kind == "power" for i in C) and self.policy is not None:
+                for i in C:
+                    if i.kind == "power" and i.power:
+                        self.policy.refused_power[i.key] = self.policy.refused_power.get(i.key, 0) + 1
             return None
         return ch
+
+    def _eco_mode(self, n: Node, mode: tuple, left: float) -> tuple:
+        """The eco mode set at a decision (§4.4): (bloonset, protect key, protect price, crossing tick); the
+        protected item's crossing tick is the payout at which the cash left reaches its price without sends."""
+        b, ykey, yprice = mode[0], mode[1], float(mode[2])
+        if ykey is None:
+            return (b, None, 0.0, None)
+        inc = float(n.obs.me.income or 0.0)
+        need = max(0.0, yprice - left)
+        k = int(math.ceil(need / inc - 1e-9)) if inc > 0 else 10 ** 6
+        t = int(n.r.tick)
+        first = t + max(0, int(math.ceil(float(n.obs.next_income_in or 0.0) * 60.0 - 1e-6)))
+        cross = first + max(0, k - 1) * int(round(self.payout)) if k > 0 else t
+        return (b, ykey, yprice, int(cross))
+
+    def payouts_between(self, n: Node, t: int, T: int) -> int:
+        """Payouts of ``n`` in (now, T] (``t`` is the node's tick)."""
+        return self._payouts_to(n, int(T))
 
     def _enter(self, n: Node, stack: list) -> None:
         if self._tt(n):
             return
+        if self.dom_on and self._d2(n):
+            return
+        if self.bound is not None:
+            tb = time.perf_counter()
+            ub = self.bound.node(n)
+            ub = [tuple(tr) + ((-int(n.powers_used),) if self.p.POWER_BRANCH else ()) for tr in ub]
+            n.path_ub = n.path_ub + [ub]
+            self.t["bound"] = self.t.get("bound", 0.0) + time.perf_counter() - tb
+            if self.p.BOUND and self.F:
+                from ladder_lib.bound import dominated
+
+                if dominated(ub, [f["v"] for f in self.F]):
+                    self.c["pruned_bound"] += 1
+                    return
         cash = float(n.obs.me.cash or 0.0)
         subs = self.subsets(n.offer, cash)
+        if self.bound is not None and self.p.BOUND and len(subs) > 2:
+            subs = self._order(n, subs)
         self.c["decisions"] += 1
         self.c["offers_sum"] += len(n.offer)
         self.c["offers_max"] = max(self.c["offers_max"], len(n.offer))
         self.c["subsets_sum"] += len(subs)
         stack.append(_Frame(n, subs))
+
+    def _order(self, n: Node, subs: list[tuple]) -> list[tuple]:
+        """§6.4: the subsets holding items of the cheapest zero-leak frontier set first (S5), then by descending
+        estimated ``UB_FW_near`` of the child (the parent's bound with the set's cash, sell value and farm rate
+        applied); the empty set last."""
+        o = n.obs
+        cash = float(o.me.cash or 0.0)
+        inc = float(o.me.income or 0.0)
+        sell = sum(float(t.sell_value or 0.0) for t in _towers(o))
+        fr = self.isrc.src.farm_rate(o)
+        tick = int(n.r.tick)
+        nxt = tick + max(0, int(math.ceil(float(o.next_income_in or 0.0) * 60.0 - 1e-6)))
+        sends = [(float(x.cost), float(x.income_change)) for x in (getattr(o, "send_menu", None) or ())
+                 if x.unlocked and float(x.income_change) > 0.0]
+        lives = max(0, int(n.r.lives(self.me)))
+
+        def est(C: tuple) -> float:
+            cost = sum(i.cost for i in C)
+            s2 = sell + self.bound.sf * sum(i.cost for i in C if i.kind in ("place", "up"))
+            f2 = fr + sum(self.bound.farm_gain(i) for i in C if i.spot[0] in self.isrc.eco)
+            tr = self.bound.triples(lives, cash - cost, inc, f2, s2, tick, nxt, sends,
+                                    n.defspend + sum(i.cost for i in C if i.defence))
+            return max(t[1] for t in tr)
+
+        body = [s for s in subs if s]
+        body.sort(key=lambda C: (-sum(1 for i in C if i.key in self.frontier_first), -est(C)))
+        return body + [()]
+
+    def _flat(self, n: Node) -> dict:
+        out = {}
+        for sp, seq in n.hist.items():
+            for tk, what in seq:
+                out[(sp, what)] = int(tk)
+        return out
+
+    def _d2(self, n: Node) -> bool:
+        """D2 (§6.2): a stored node of the same decision tick holding every purchase of ``n`` landed no later and
+        more, with no less cash, lives, income and powers, the same eco mode and a sleep set within ``n``'s,
+        dominates it (A-D2). ``DOM_CHECK`` of the prunes against a stored clone run both to the window end."""
+        t0 = time.perf_counter()
+        tick = int(n.r.tick)
+        o = n.obs
+        fl = self._flat(n)
+        cash = float(o.me.cash or 0.0)
+        lives = max(0, int(n.r.lives(self.me)))
+        inc = float(o.me.income or 0.0)
+        pw = sum(u for _p, u in _powers_left(o))
+        sl = frozenset(n.sleep)
+        ents = self.d2.setdefault(tick, [])
+        try:
+            for a in ents:
+                afl, acash, alives, ainc, apw, asl, aeco, aclone, aline = a
+                if aeco != n.eco or acash < cash - 1e-6 or alives < lives or ainc < inc - 1e-9 or apw < pw \
+                        or not asl <= sl or len(afl) <= len(fl):
+                    continue
+                if all(k in afl and afl[k] <= tb for k, tb in fl.items()):
+                    self.c["pruned_superset"] += 1
+                    if aclone is not None and self.dom_on:
+                        self._dom_check(aclone, aline, n)
+                    return True
+            keep = n.r.clone() if _sample(self.p.DOM_CHECK, "d2", tick, repr(sorted(fl.items()))) else None
+            ents.append((fl, cash, lives, inc, pw, sl, n.eco, keep, n.line))
+            return False
+        finally:
+            self.t["d2"] = self.t.get("d2", 0.0) + time.perf_counter() - t0
+
+    def _dom_check(self, a_clone: Any, a_line: list, n: Node) -> None:
+        s0 = self.c["step_ticks"]
+        ck = self.checks["DOM"]
+        try:
+            ck["tried"] += 1
+            a = self._run_out(a_clone.clone())
+            b = self._run_out(n.r.clone())
+            va, vb = self._fw_vec(a), self._fw_vec(b)
+            tol = float(self.p.CHECK_TOL_CASH)
+            gap = max(1000.0 * (vb[0] - va[0]), vb[1] - va[1], vb[2] - va[2])
+            ck["worst"] = gap if ck["worst"] is None else max(float(ck["worst"]), gap)
+            if vb[0] > va[0] or vb[1] > va[1] + tol or vb[2] > va[2] + tol:
+                ck["violated"] += 1
+                if len(ck["violations"]) < 20:
+                    ck["violations"].append({"dominator": a_line, "pruned": n.line, "tick": int(n.r.tick),
+                                             "dominator_end": list(va), "pruned_end": list(vb)})
+                self.dom_on = False  # §11: superset pruning off for the rest of the search
+                ck["fallback"] = f"DOM_SUPERSET off from node {self.c['nodes']}"
+        finally:
+            self._move_ticks(s0, "check_ticks")
+
+    def vec_of(self, n: Node) -> tuple:
+        v = self._fw_vec(n)
+        return tuple(v) + ((-int(n.powers_used),) if self.p.POWER_BRANCH else ())
+
+    def add_F(self, n: Node, seed: str | None = None) -> bool:
+        """Insert an end node into F (False: dominated or equalled by a member)."""
+        v = self.vec_of(n)
+        keep = []
+        for x in self.F:
+            xv = x["v"]
+            if all(a >= b - 1e-9 for a, b in zip(xv, v)):
+                if all(abs(a - b) <= 1e-9 for a, b in zip(xv, v)):
+                    self.c["final_merged"] += 1
+                    if seed is None and x.get("seed") is not None:  # the search found the seed's end: kept as found
+                        x["found_seed"] = x["seed"]
+                        x["n"], x["seed"] = n, None
+                        return True
+                else:
+                    self.c["final_dominated"] += 1
+                return False
+            if not all(b >= a - 1e-9 for a, b in zip(xv, v)):
+                keep.append(x)
+            else:
+                self.c["final_dominated"] += 1
+        keep.append({"n": n, "v": v, "seed": seed, "lives": v[0]})
+        self.F = keep
+        return True
 
     # ---- finished lines ----
     def _finish(self, n: Node) -> None:
@@ -538,38 +882,44 @@ class Search2:
             self.c["finished_dead"] += 1
         self.c["dp_sum"] += n.n_dp
         self.c["dp_max"] = max(self.c["dp_max"], n.n_dp)
-        row = {"n": n, "lives": 0 if n.dead else max(0, int(n.r.lives(self.me))),
-               "income": round(float(o.me.income or 0.0), 2), "farm_rate": float(n.farm_rate),
-               "liquid": round(n.liquid, 2), "defspend": round(n.defspend, 2),
-               "powers": sum(u for _p, u in _powers_left(o))}
-        vec = [float(s) * float(row[k]) for k, s in PREHOLD_DIMS]
-        keep = []
-        for x in self.finished:
-            xv = x["_v"]
-            if all(a >= b - 1e-9 for a, b in zip(xv, vec)):
-                if all(abs(a - b) <= 1e-9 for a, b in zip(xv, vec)):
-                    self.c["final_merged"] += 1
-                else:
-                    self.c["final_dominated"] += 1
-                return
-            if not all(b >= a - 1e-9 for a, b in zip(xv, vec)):
-                keep.append(x)
-            else:
-                self.c["final_dominated"] += 1
-        row["_v"] = vec
-        keep.append(row)
-        self.finished = keep
+        n.liquid_c = self.liquid_at(n, self.Tc)
+        v = self.vec_of(n)
+        if self.bound is not None and self.p.BOUND_CHECK and n.path_ub:  # A-B1: no bound on the path is beaten
+            ck = self.checks["BOUND"]
+            ck["tried"] += 1
+            tol = float(self.p.CHECK_TOL_CASH)
+            for k, ub in enumerate(n.path_ub):
+                if not any(all(float(tr[i]) >= float(v[i]) - (tol if i in (1, 2) else 1e-9) for i in range(len(v)))
+                           for tr in ub):
+                    ck["violated"] += 1
+                    worst = max(float(v[1]) - max(float(tr[1]) for tr in ub), float(v[2]) - max(float(tr[2]) for tr in ub))
+                    ck["worst"] = worst if ck["worst"] is None else max(float(ck["worst"]), worst)
+                    if len(ck["violations"]) < 20:
+                        ck["violations"].append({"line": n.line, "decision": k, "end": list(v),
+                                                 "bound": [list(tr) for tr in ub]})
+                    if self.bound_error is None:
+                        self.bound_error = {"line": n.line, "decision": k, "end": list(v),
+                                            "bound": [list(tr) for tr in ub]}
+                    break
+        self.add_F(n)
 
     # ---- the loop ----
     def run(self) -> None:
         root = Node(self.root.clone(), [])
         self._observe(root)
+        if self.policy is not None:
+            root.waves = self.policy.wave_ticks(self, root)
+            if root.waves and int(root.waves[0]) <= int(root.r.tick):
+                root.waves.pop(0)
+                root.at_wave = True
         root.offer = self._offer(root)
         stack: list[_Frame] = []
         self._enter(root, stack)
         while stack:
             if (time.perf_counter() - self.t0) > self.cap_s:
                 self.capped = True
+                break
+            if self.bound_error is not None:  # A-B1: a bound bug is a defect, the search stops
                 break
             if self.c["nodes"] >= int(self.p.MAX_NODES):
                 self.node_capped = True
@@ -586,15 +936,19 @@ class Search2:
                 stack.pop()  # the parent's rollout is the last child's (or no longer needed)
             if ch is None:
                 continue
+            if ch.merged_leaf:
+                continue
             if ch.done:
                 self._finish(ch)
                 continue
             self._enter(ch, stack)
             if self.c["nodes"] % 2000 == 0:
                 print(f"nodes {self.c['nodes']} stack {len(stack)} finished {self.c['finished']} frontier "
-                      f"{len(self.finished)} ticks {self.c['step_ticks']} tt {len(self.tt_exact)} "
+                      f"{len(self.F)} ticks {self.c['step_ticks']} tt {len(self.tt_exact)} "
                       f"wall {time.perf_counter() - self.t0:.0f} s", flush=True)
         self.open_nodes = sum(len(f.subsets) - f.i for f in stack)
+        self.open_ubs = [f.node.path_ub[-1] for f in stack if f.i < len(f.subsets) and f.node.path_ub]
+        self.root_ub = root.path_ub[0] if root.path_ub else None
 
     # ---- forced lines (brief S1 item 8: replayed with all their own actions, prefixes not expanded) ----
     def forced(self, name: str, rows: Sequence[tuple]) -> Node:
@@ -612,6 +966,92 @@ class Search2:
         self._observe(n)
         self.forced_done[name] = n
         return n
+
+    # ---- the greedy seed lines (§6.4) ----
+    def greedy(self, plan: Sequence[str]) -> Node:
+        """The plan's items (item keys, in order) each bought as soon as it is offered and affordable, then the eco
+        stream on (the best offered eco set, no protected item) for the rest of the window; bananas collected and
+        the policies applied at every poll. An item of the plan never offered (its spot taken) is dropped and
+        listed in ``self.greedy_dropped``."""
+        from ladder_lib.items import submit_order
+
+        s0 = self.c["step_ticks"]
+        n = Node(self.root.clone(), [])
+        self._observe(n)
+        todo = list(plan)
+        bought_last = False
+        drop = getattr(self, "greedy_dropped", None)
+        if drop is None:
+            drop = self.greedy_dropped = []
+        while True:
+            its = self.isrc.items_for(n.obs, n.r, int(n.r.round))
+            byk = {i.key: i for i in its}
+            cash = float(n.obs.me.cash or 0.0)
+            C: list[Any] = []
+            while todo:
+                if not isinstance(todo[0], str):  # ("act", action, price): the pro's placement (no frontier)
+                    _k, act, price = todo[0]
+                    if price > cash - sum(c.cost for c in C) + 1e-6:
+                        break
+                    from ladder_lib.items import Item
+
+                    C.append(Item(f"act:{act}", "place", float(price), (act,), True, (0, f"act:{act}"),
+                                  (str(act.tower), float(act.x), float(act.y))))
+                    todo.pop(0)
+                    continue
+                it = byk.get(todo[0])
+                if it is None:
+                    if bought_last:
+                        break  # an up of a tower that is landing: offered at the next poll
+                    drop.append(todo.pop(0))
+                    continue
+                if it.cost > cash - sum(c.cost for c in C) + 1e-6 or not self.isrc.compatible(C + [it]):
+                    break
+                C.append(it)
+                todo.pop(0)
+            if not todo and n.eco is None and self.policy is not None:
+                offered = self.policy._eco_sets(n.obs)
+                if offered:
+                    n.eco = (str(offered[0].bloonset), None, 0.0, None)
+            tick = int(n.r.tick)
+            if C:
+                for it in submit_order(C):
+                    for act in it.actions():
+                        n.r.submit(self.me, act, at_tick=tick)
+                n.line = n.line + [[tick, sorted(i.key for i in C), round(sum(i.cost for i in C), 1)]]
+                n.spend += sum(i.cost for i in C)
+                n.defspend += sum(i.cost for i in C if i.defence)
+            bought_last = bool(C)
+            ran = self._step(n, int(self.p.LAND_TICKS) if C else self._chunk(n))
+            ended = self._ended(n)
+            self._observe(n)
+            if ended or ran <= 0:
+                if not n.done:
+                    n.done, n.T = True, int(n.r.tick)
+                break
+            self._collect(n)
+            self._policy(n)
+        n.name = "greedy"
+        self._move_ticks(s0, "seed_ticks")
+        return n
+
+
+def _plan_keys(keys: Sequence[str]) -> list[str]:
+    """The frontier's keys (``place:T@sid``, ``up:T@sid/p<path>t<tier>``, places first, tiers in order) as item
+    keys (``up:T@sid-><p1><p2>``, the tiers after each upgrade in that order)."""
+    tiers: dict[str, list[int]] = {}
+    out: list[str] = []
+    for k in keys:
+        if k.startswith("place:"):
+            out.append(k)
+            tiers.setdefault(k[len("place:"):], [0, 0])
+        elif k.startswith("up:"):
+            ts, _, pt = k[len("up:"):].rpartition("/")
+            path = int(pt[1])
+            a = tiers.setdefault(ts, [0, 0])
+            a[path] += 1
+            out.append(f"up:{ts}->{a[0]}{a[1]}")
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -701,25 +1141,102 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                   for tr in getattr(st.players[me], "powers", ()) or ())
     cap = float(p2.SEARCH_CAP_S if cap_s is None else cap_s) - (time.perf_counter() - t0) - 240.0
     s = Search2(root, gd, me, opp, j, isrc, p2, lp, near, ctx, T_main, max(60.0, cap))
-    s.run()
+    loadout_towers = tuple(gs.cfg.loadouts[me].towers)
+    # S3: the policies (always on: the defaults are the policies of §7; the switches make them branches)
+    from ladder_lib.policy import Policy
+
+    s.policy = Policy(s, gd, p2, [int(x[0]) for x in opp_rows
+                                  if int(x[1]) <= j and type(x[4]).__name__ == "SendBloons"])
+    for rows_ in (pro_rows, bot_rows):  # the bot's spot wins (written last)
+        for x in rows_:
+            if type(x[4]).__name__ == "ActivatePower" and getattr(x[4], "x", None) is not None:
+                s.policy.known_power[str(x[4].power)] = x[4]
+    res["known_power"] = {k: [getattr(v, "x", None), getattr(v, "y", None)] for k, v in s.policy.known_power.items()}
+    # S4: the bound; S5: the defence frontier
+    if p2.BOUND or p2.FRONTIER:
+        from ladder_lib.bound import Bound
+
+        s.bound = Bound(s, st, me, gd, loadout_towers, p2, lp)
+        s.bound.L0 = max(0, int(root.lives(me)))
+    plan: list[str] = []
+    if p2.FRONTIER:
+        from ladder_lib.mono import defence_frontier
+
+        tfr = time.perf_counter()
+        o0 = root.observe(me, since_tick=int(root.tick))
+        x0 = Node(root, [])
+        x0.obs = o0
+        budget = float(o0.me.cash or 0.0) + float(o0.me.income or 0.0) * max(0, s._payouts_to(x0, s.Tc))
+        sc, ltest, fitems = defence_frontier(s, root, isrc, gd, me, j, p2, budget, cap_s=min(300.0, cap / 3))
+        res["defence_frontier"] = sc.to_dict()
+        res["defence_frontier"]["budget"] = round(budget, 1)
+        res["defence_frontier"]["wall_s"] = round(time.perf_counter() - tfr, 1)
+        res["needed_defence"] = res["defence_frontier"]["needed_defence"]
+        if p2.BOUND_TIGHT and not p2.POWER_BRANCH and not sc.mono_check.get("violated"):
+            s.bound.staircase = sc.dmin()
+        zero = [x for x in sc.staircase if x[1] <= 1e-9]
+        if zero:
+            plan = _plan_keys(zero[0][2])
+            s.frontier_first = set(plan)
+        s.c["frontier_ticks"] = ltest.ticks
+    # S4 seeds of F (§6.4): the forced lines, the greedy-defence line, the greedy line with no defence
     for name, rows in (("bot", bot_rows), ("pro", pro_rows)):
-        s.forced(name, rows)
+        fn = s.forced(name, rows)
+        if p2.SEEDS:
+            s.add_F(fn, seed=name)
+    seeds_info = {}
+    if p2.SEEDS:
+        gplan: list[Any] = list(plan)
+        if not gplan:  # §14 S4: no frontier: the forced pro line's placements, each as soon as affordable
+            from bloonsim.lab.answers import price_actions
+
+            for x in pro_rows:
+                a = x[4]
+                if type(a).__name__ == "PlaceTower":
+                    c_ = price_actions(st, me, gd, (a,))
+                    if c_ is not None:
+                        gplan.append(("act", a, float(c_)))
+        for name, pl_ in (("greedy_defence", gplan), ("greedy_eco", [])):
+            if name == "greedy_defence" and not pl_:
+                continue
+            gn = s.greedy(pl_)
+            seeds_info[name] = {"plan": [p_ if isinstance(p_, str) else f"pro {p_[1]} ${p_[2]:.0f}" for p_ in pl_],
+                                "line": gn.line, "vector": list(s.vec_of(gn)), "kept": s.add_F(gn, seed=name)}
+    res["seeds"] = seeds_info
+    res["greedy_dropped"] = list(getattr(s, "greedy_dropped", []) or [])
+    res["frontier_plan"] = plan
+    if p2.FRONTIER_ONLY:  # the S5 check: the frontier and the seeds, no search
+        res["forced_vectors"] = {k: list(s.vec_of(v)) for k, v in s.forced_done.items()}
+        res["counts"] = dict(s.c)
+        res["wall_s"] = round(time.perf_counter() - t0, 1)
+        res["status"] = "frontier_only"
+        write_json(sdir / f"{sf}_r{j}{suffix}.json", res)
+        return res
+    s.t0 = time.perf_counter()
+    s.run()
     # finals (v1's columns)
     game_base = {"fid": fid, "seat": fixture.get("seat") or fixture["seat_row"].get("seat"), "map": gs.game["map"],
                  "bot_slot": me, "start": gs.start, "bot_towers": gs.game["bot_towers"],
                  "opp_towers": gs.game["opp_towers"],
                  "snaps": {k: v for k, v in main["snaps"].items() if int(k) < j}}
-    front = list(s.finished)
+    front = [x for x in s.F if x.get("seed") is None]
+    res["F_size"] = len(front)
     res["prehold_frontier"] = len(front)
     if len(front) > int(p2.FINALS):
         front = _round_robin(front, int(p2.FINALS))
     tf = time.perf_counter()
     kw = dict(me=me, opp=opp, j=j, gd=gd, hold_rows=hold_rows, T_main=T_main, params=lp, ref=ref, ctx=ctx,
               game_base=game_base, powers0=powers0)
-    lines = [score_line(x["n"], name="search2", **kw) for x in front]
+    lines = []
+    for x in front:
+        ln = score_line(x["n"], name="search2", **kw)
+        ln["v"] = list(x["v"])
+        ln["powers_used"] = int(x["n"].powers_used)
+        lines.append(ln)
     forced_scored = {}
     for name, n in s.forced_done.items():
         forced_scored[name] = score_line(n, name=f"forced:{name}", **kw)
+        forced_scored[name]["v"] = list(s.vec_of(n))
         forced_scored[name]["line"] = [[int(r_[0]), _act_str(r_[4])] for r_ in (bot_rows if name == "bot" else pro_rows)
                                        if type(r_[4]).__name__ not in ("CollectAt", "HoverCollect")]
     res["finals_wall_s"] = round(time.perf_counter() - tf, 2)
@@ -752,18 +1269,67 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     best_any_s = max(lines, key=fwn, default=None)
     dom_fw = [x for x in allx if P and dominates(x, P, ("fw_near", "fw_end"))]
     dp_n = max(1, s.c["finished"])
-    approx = {"built": list(BUILT_S1) + (list(BUILT_S2) if p2.SPOTS_V2 else []),
-              "window_rounds": [j], "look": "S1: round j only (LOOK_ROUNDS / LOOK_MODE are S6)",
-              "targeting": "engine default at placement, never changed (A-F1; TARGET_* are S3)",
-              "abilities": "none fired (ABILITY_RULE is S3)", "powers": "never used (A-F3)",
-              "eco_sends": "none (eco streams are S3)", "bananas": "collected at every poll",
-              "sells": f"items from round {p2.SELL_FROM_ROUND}; rule (s) not built",
-              "submit_order": "sells first, then canonical index",
-              "spots": "S2 coverage classes" if p2.SPOTS_V2 else "v1's spot lists (AtomSource)",
-              "POLL_TICKS": p2.POLL_TICKS, "MAX_SET": p2.MAX_SET, "SLEEP": p2.SLEEP,
-              "SLEEP_EXEMPT_KINDS_end": sorted(s.exempt), "TT_CANONICAL": p2.TT_CANONICAL,
-              "TT_CANONICAL_end": s.canon_on, "D1": "sleep-subset form (no intersection)",
-              "forced_lines": "replayed whole; prefixes not expanded"}
+    from ladder_lib.params2 import BUILT_S3, BUILT_S4, BUILT_S5
+
+    pol = s.policy
+    approx = {"built": list(BUILT_S1) + (list(BUILT_S2) if p2.SPOTS_V2 else []) + list(BUILT_S3) +
+              (list(BUILT_S4) if s.bound is not None else []) + (list(BUILT_S5) if p2.FRONTIER else []),
+              "window_rounds": [j], "look": "round j only (LOOK_ROUNDS / LOOK_MODE are S6)",
+              "targeting": ("TARGET_DEFAULT at placement " + repr(dict(p2.TARGET_DEFAULT)) + " else the engine's "
+                            "First; never changed") + (f"; TARGET_BRANCH {list(p2.TARGET_BRANCH)}"
+                                                       if p2.TARGET_BRANCH else ""),
+              "abilities": "branched at wave ticks" if p2.ABILITY_BRANCH else f"rule {p2.ABILITY_RULE}",
+              "powers": "branched at wave ticks (powers used is a dimension of F)" if p2.POWER_BRANCH
+              else "never used (A-F3)",
+              "eco": f"stream modes (ECO_SETS {p2.ECO_SETS}, ECO_PROTECT {p2.ECO_PROTECT}"
+                     f"{', ECO_COUNTS' if p2.ECO_COUNTS else ''}); an eco send unlocked on some node: "
+                     f"{pol.eco_unlocked_seen}", "bananas": "collected at every poll",
+              "sells": f"items from round {p2.SELL_FROM_ROUND}; rule (s) {'on' if p2.SELLS else 'off'}",
+              "wave_points": p2.WAVE_POINTS, "submit_order": "canonical index (place, up, eco, sell, power)",
+              "spots": "S2 coverage classes (farthest point)" if p2.SPOTS_V2 else "v1's spot lists (AtomSource)",
+              "POLL_TICKS": p2.POLL_TICKS, "MAX_SET": p2.MAX_SET, "SLEEP": p2.SLEEP and not p2.WAVE_POINTS,
+              "SLEEP_EXEMPT_KINDS_end": sorted(s.exempt), "sleep_exempt_items_end": sorted(s.exempt_keys),
+              "TT_CANONICAL": p2.TT_CANONICAL, "TT_HISTORY": p2.TT_HISTORY, "TT_CANONICAL_end": s.canon_on,
+              "D1": "sleep-subset form (no intersection)", "DOM_SUPERSET_end": s.dom_on,
+              "bound": ("tightened by the defence frontier" if s.bound is not None and s.bound.staircase else
+                        "untightened") if p2.BOUND else "off",
+              "end_vector": f"(lives, FW near, FW end) with the liquid moved to tick {s.Tc} by each line's own "
+                            "payouts (A2, discrete)",
+              "forced_lines": "replayed whole; prefixes not expanded; seeds of F" if p2.SEEDS else
+              "replayed whole; prefixes not expanded"}
+    # S4: status, gap, proof against P
+    status = "proved"
+    if s.bound_error is not None:
+        status = "bound_error"
+    elif s.c["set_cut"] or s.capped or s.node_capped:
+        status = "bound_gap"
+    gap = {"near": None, "end": None}
+    if status == "bound_gap" and s.open_ubs:
+        for h, idx in (("near", 1), ("end", 2)):
+            g = None
+            for ub in s.open_ubs:
+                for tr in ub:
+                    best = max((float(f["v"][idx]) for f in s.F if f["v"][0] >= tr[0]), default=0.0)
+                    g = max(g if g is not None else -1e18, float(tr[idx]) - best)
+            gap[h] = None if g is None else round(g, 1)
+    Pv = None
+    if P and P.get("lives") is not None and P.get("fw_near") is not None and P.get("fw_end") is not None:
+        Pv = (int(P["lives"]), float(P["fw_near"]), float(P["fw_end"]))
+    proves_P = None
+    if Pv is not None and s.root_ub:
+        proves_P = all(Pv[0] >= tr[0] and Pv[1] >= tr[1] and Pv[2] >= tr[2] for tr in s.root_ub)
+    Fv = [ln["v"] for ln in lines]
+    forced_beats = [name for name, x in forced_scored.items()
+                    if not any(all(a >= b - 1e-6 for a, b in zip(f, x["v"])) for f in Fv)]
+    res.update({"status": status, "gap": gap, "open_nodes": s.open_nodes, "proves_P_unbeatable": proves_P,
+                "P_vector": Pv, "root_bound": s.root_ub, "bound_error": s.bound_error,
+                "forced_beats_F": forced_beats, "F": [{"v": ln["v"], "line": ln["line"], "lives": ln["lives"],
+                                                        "fw_near": ln["fw_near"], "fw_end": ln["fw_end"],
+                                                        "towers": ln["towers"], "powers_used": ln["powers_used"]}
+                                                       for ln in lines],
+                "policy_counts": pol.counts, "power_refused": dict(pol.refused_power),
+                "price_cache": {"hits": isrc.price_hits, "misses": isrc.price_misses},
+                "bound_calls": s.bound.calls if s.bound is not None else 0})
     res.update({
         "bot": forced_scored.get("bot"), "pro_forced": forced_scored.get("pro"), "P": P,
         "best_at_start_lives": best_full, "best_economy": best_any,
@@ -779,7 +1345,7 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                    "capped": s.capped, "node_capped": s.node_capped, "open_nodes": s.open_nodes,
                    "price_exports": asrc.exports},
         "checks": s.checks, "approximations": approx,
-        "exhaustive": not (s.c["set_cut"] or s.capped or s.node_capped),
+        "exhaustive": not (s.c["set_cut"] or s.capped or s.node_capped or s.bound_error),
         "time": {**{k: round(v, 1) for k, v in s.t.items()}, "search_s": round(time.perf_counter() - s.t0, 1)},
         "wall_s": round(time.perf_counter() - t0, 1)})
     write_json(sdir / f"{sf}_r{j}{suffix}.json", res)
@@ -949,6 +1515,52 @@ def main_search2(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def main_frontier_one(argv: Sequence[str] | None = None) -> int:
+    """``ladder.py frontier-one --fid F --version V --round J [--set ...]``: the defence frontier of one seat alone
+    (S5's check): ``search2`` with ``FRONTIER_ONLY=True`` (tag ``frontier``), then the staircase printed."""
+    from ladder_lib.game import safe
+    from ladder_lib.params import out_dir
+
+    ap = argparse.ArgumentParser(prog="tools/ladder.py frontier-one", description="The defence frontier of a seat.")
+    ap.add_argument("--fid", required=True)
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--round", type=int, required=True, dest="j")
+    ap.add_argument("--loadout", default="own", choices=("own", "pro"))
+    ap.add_argument("--cap-s", type=float, default=1200.0)
+    ap.add_argument("--set", nargs="*", default=[])
+    ap.add_argument("--tag", default="frontier")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    rc = main_search2(["--version", a.version, "--round", str(a.j), "--fids", a.fid, "--loadout", a.loadout,
+                       "--cap-s", str(a.cap_s), "--tag", a.tag, "--set", "FRONTIER_ONLY=True", *a.set])
+    if rc:
+        return rc
+    from bloonsim.league import game as G
+
+    vid = str(G.resolve_version(a.version).get("id"))
+    f = out_dir(vid, a.loadout, a.j) / "search2" / f"{safe(a.fid)}_r{a.j}.{a.tag}.json"
+    if not f.is_file():
+        print(f"frontier-one: no result {f}", file=sys.stderr)
+        return 1
+    res = json.loads(f.read_text(encoding="utf-8"))
+    df = res.get("defence_frontier") or {}
+    print(f"frontier {a.fid} r{a.j}: budget {df.get('budget')} tested {df.get('tested')} wall {df.get('wall_s')} s "
+          f"counts {json.dumps(df.get('counts'))}")
+    mc = df.get("mono_check") or {}
+    print(f"MONO_CHECK tried {mc.get('tried')} violated {mc.get('violated')} superset pruning "
+          f"{mc.get('superset_pruning')}")
+    for v in mc.get("violations") or []:
+        print(f"    violation {json.dumps(v)}")
+    print(f"needed_defence {df.get('needed_defence')}")
+    for st in df.get("staircase") or []:
+        print(f"  cost {st['cost']:>8} leak {st['leak']:>4} set {st['set']}")
+    zero = [st for st in df.get("staircase") or [] if float(st["leak"]) <= 1e-9]
+    print(f"cheapest zero-leak set: {zero[0] if zero else None}")
+    for name, x in (res.get("seeds") or {}).items():
+        print(f"seed {name}: vector {x.get('vector')} line {x.get('line')}")
+    print(f"forced {res.get('forced_vectors')}")
+    return 0
+
+
 def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
     """A readable report of a search2 file: status, counts, checks (violations first), named lines, frontier."""
     def acts(x: Mapping[str, Any]) -> str:
@@ -980,12 +1592,56 @@ def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
                    f"skipped {ck.get('skipped')} fallback {ck.get('fallback')}")
         for v in (ck.get("violations") or [])[:5]:
             out.append(f"    {json.dumps(v)}")
+    out.append(f"status {res.get('status')} gap {res.get('gap')} open nodes {res.get('open_nodes')} proves P "
+               f"unbeatable {res.get('proves_P_unbeatable')} P vector {res.get('P_vector')} root bound "
+               f"{res.get('root_bound')} forced beats F {res.get('forced_beats_F')} F size {res.get('F_size')}")
+    if res.get("bound_error"):
+        out.append(f"BOUND ERROR {json.dumps(res.get('bound_error'))}")
+    out.append(f"policy {json.dumps(res.get('policy_counts'))} power refused {res.get('power_refused')} price cache "
+               f"{res.get('price_cache')} bound calls {res.get('bound_calls')}")
+    for name, x in (res.get("seeds") or {}).items():
+        out.append(f"seed {name}: vector {x.get('vector')} kept {x.get('kept')} plan {x.get('plan')}")
+    df = res.get("defence_frontier")
+    if df:
+        out.append(f"defence frontier: needed {df.get('needed_defence')} tested {df.get('tested')} budget "
+                   f"{df.get('budget')} wall {df.get('wall_s')} s counts {json.dumps(df.get('counts'))} mono "
+                   f"{json.dumps({k: v for k, v in (df.get('mono_check') or {}).items() if k != 'violations'})}")
+        for st in df.get("staircase") or []:
+            out.append(f"    staircase cost {st['cost']} leak {st['leak']} set {st['set']}")
     out += one("bot", res.get("bot")) + one("pro forced", res.get("pro_forced")) + one("P (run P)", res.get("P"))
     out += one("best at start lives", res.get("best_at_start_lives"))
     out += one(f"best economy (paid {res.get('best_economy_lives_paid')} lives)", res.get("best_economy"))
     if frontier:
         for i, x in enumerate(res.get("frontier") or []):
             out += one(f"frontier {i} ({x.get('name')})", x)
+        for i, x in enumerate(res.get("F") or []):
+            out.append(f"F {i}: v {x.get('v')} towers {x.get('towers')} powers {x.get('powers_used')}")
+            out.append(f"    actions: {acts(x)}")
+    return out
+
+
+def compare_F(res_a: Mapping[str, Any], res_b: Mapping[str, Any], tol_lives: int = 0,
+              tol_cash: float = 0.0) -> list[str]:
+    """F of run ``a`` against F of run ``b`` on (lives, FW near, FW end): the members of each not dominated by a
+    member of the other within the tolerances (a line of ``a`` beats ``b`` when no line of ``b`` has lives within
+    ``tol_lives`` and both FW within ``tol_cash``), and whether the two vector sets are equal."""
+    def vs(r: Mapping[str, Any]) -> list[tuple]:
+        return [(x, tuple(float(v) for v in x["v"][:3])) for x in (r.get("F") or [])]
+
+    A, B = vs(res_a), vs(res_b)
+
+    def covered(v: tuple, others: list) -> bool:
+        return any(o[0] >= v[0] - tol_lives and o[1] >= v[1] - tol_cash and o[2] >= v[2] - tol_cash
+                   for _x, o in others)
+
+    a_beats = [x for x, v in A if not covered(v, B)]
+    b_beats = [x for x, v in B if not covered(v, A)]
+    eq = sorted(v for _x, v in A) == sorted(v for _x, v in B)
+    out = [f"F a {len(A)} b {len(B)}; vector sets equal {eq}; tolerance lives {tol_lives} cash {tol_cash}",
+           f"lines of a not covered by b: {len(a_beats)}; lines of b not covered by a: {len(b_beats)}"]
+    for lab, xs in (("a beats b", a_beats), ("b beats a", b_beats)):
+        for x in xs[:10]:
+            out.append(f"  {lab}: v {x.get('v')} towers {x.get('towers')} line {x.get('line')}")
     return out
 
 
@@ -1049,8 +1705,18 @@ def main_search2_show(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--no-frontier", action="store_true")
     ap.add_argument("--compare-v1", action="store_true", help="check (b) of S1 against the v1 file (v1base, else "
                                                               "the stored search/)")
+    ap.add_argument("--against", default=None, help="compare F with the run of this tag (a = --tag, b = this)")
+    ap.add_argument("--tol-lives", type=int, default=0)
+    ap.add_argument("--tol-cash", type=float, default=0.0)
     a = ap.parse_args(list(argv) if argv is not None else None)
     od = out_dir(a.version, a.loadout, a.j)
+    if a.against is not None:
+        fa = od / "search2" / f"{safe(a.fid)}_r{a.j}{('.' + a.tag) if a.tag else ''}.json"
+        fb = od / "search2" / f"{safe(a.fid)}_r{a.j}{('.' + a.against) if a.against else ''}.json"
+        print(f"a {fa}\nb {fb}")
+        print("\n".join(compare_F(json.loads(fa.read_text(encoding="utf-8")),
+                                  json.loads(fb.read_text(encoding="utf-8")), a.tol_lives, a.tol_cash)))
+        return 0
     if a.v1:
         from ladder_lib.search import report_lines as v1_report
 

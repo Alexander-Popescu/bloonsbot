@@ -13,13 +13,16 @@ Per (map, map side, tower type), from the route alone:
 2. **Signature**: the route samples (``SpotPlanner.samples``) within the type's base range
    (``placement._tower_range``) of the spot; an aircraft: the samples its pattern reaches
    (``geom.aircraft[type].covered``). Covered length = samples x ``sample_step``; mean route fraction.
-3. **Classes**: in candidate order, a candidate joins the first kept class whose representative's signature has
-   Jaccard similarity at least ``SPOT_JACCARD``; otherwise it opens a class when its covered length is at least
-   ``SPOT_MIN_COVER`` of the best candidate's. The first member represents the class.
-4. **Kept**: the first ``N_SPOTS`` classes; ``SPOT_MEMBERS`` members each (walk order) for the replacement of a
-   blocked representative. Types with one spot: eco towers (``farm_spot`` on the root, plus the first pro spot
-   that does not overlap it, so a second farm fits), types whose range covers the field diagonal, and
-   ``SPOT_SINGLE_TYPES`` (Heli Pilot): their first candidate.
+3. **Representatives** (A3, farthest-point): among the grid candidates covering at least ``SPOT_MIN_COVER`` of
+   the best one's length: the best-coverage spot; then, best cover first, one spot per distinct track stretch (the
+   (route, ``SPOT_STRETCH`` share of it) holding most of the spot's covered samples) not within ``SPOT_JACCARD`` of a
+   kept one; then repeatedly the candidate whose least Jaccard distance to the kept ones is largest, while that
+   distance is at least ``1 - SPOT_JACCARD``; at most ``SPOT_MAX``. The pros' spots are added on top as extra
+   candidates (the owner, 2026-11-13: pros' spots stay in the search).
+4. **Members**: every other candidate joins its most similar representative when the similarity is at least
+   ``SPOT_JACCARD`` (``SPOT_MEMBERS`` each) for the replacement of a blocked representative. Types with one spot:
+   eco towers (``farm_spot`` on the root, plus the first member that does not overlap it, so a second farm fits),
+   types whose range covers the field diagonal, and ``SPOT_SINGLE_TYPES`` (Heli Pilot): their first candidate.
 5. The pro in the seat's recorded placements of the type are added per search when they fall in no kept class
    (their signature below the Jaccard threshold against every kept representative).
 
@@ -38,7 +41,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 
 @dataclass
@@ -165,32 +168,87 @@ def classes(gd: Any, map_name: str, map_side: str, tower_type: str, params: Any,
         return []
     sigs = [sg.of(p) for p, _w, _u in cands]
     covers = [sg.cover(s) for s in sigs]
-    best = max(covers) if covers else 0.0
     single = t in ECO_TOWERS or t in tuple(params.SPOT_SINGLE_TYPES) or \
         (sg.ar is None and sg.rng >= math.hypot(float(sp.geom.width), float(sp.geom.height)))
-    out: list[SpotClass] = []
-    reps: list[Any] = []
-    for (p, why, u), s, cv in zip(cands, sigs, covers):
-        if single and out:
-            if len(out[0].members) < int(params.SPOT_MEMBERS):
-                out[0].members.append(p)
-            continue
-        joined = False
-        for k, rs in enumerate(reps):
-            if _jaccard(s, rs) >= float(params.SPOT_JACCARD):
-                if len(out[k].members) < int(params.SPOT_MEMBERS):
-                    out[k].members.append(p)
-                joined = True
+    if single:  # one class: the first candidate (pros first), the rest its members in walk order
+        p, why, u = cands[0]
+        return [SpotClass(rep=p, members=[c[0] for c in cands[:int(params.SPOT_MEMBERS)]],
+                          cover_len=round(covers[0], 1), mean_frac=round(sg.frac(sigs[0]), 3), source=why,
+                          uses=int(u))]
+    return _farthest(cands, sigs, covers, sg, params)
+
+
+def _farthest(cands: list, sigs: list, covers: list, sg: Any, params: Any) -> list[SpotClass]:
+    """A3: the coverage representatives by farthest-point selection on the signatures (module docstring item 3),
+    then the pros' spots as extra candidates; every other candidate is a member of its most similar representative
+    (Jaccard at least ``SPOT_JACCARD``) for the replacement of a blocked one."""
+    np = sg.np
+    nb = len(cands)
+    grid = [i for i in range(nb) if cands[i][1] == "coverage"]
+    pro = [i for i in range(nb) if cands[i][1] != "coverage"]
+    best = max((covers[i] for i in grid), default=0.0)
+    elig = [i for i in grid if covers[i] >= float(params.SPOT_MIN_COVER) * best and covers[i] > 0.0]
+    if not elig and not pro:
+        return []
+    S = np.stack([sigs[i] for i in range(nb)]).astype(np.float64) if nb else np.zeros((0, 0))
+    sizes = S.sum(axis=1)
+    # the stretch of a candidate: (route, share bucket) holding most of its covered samples
+    sp = sg.sp
+    nbk = max(1, int(round(1.0 / max(1e-6, float(params.SPOT_STRETCH)))))
+    skey = np.asarray(sp.route_index, dtype=np.int64) * nbk + np.minimum(
+        nbk - 1, (np.asarray(sp.frac) * nbk).astype(np.int64))
+    nk = int(skey.max()) + 1 if len(skey) else 1
+    onehot = np.zeros((len(skey), nk))
+    onehot[np.arange(len(skey)), skey] = 1.0
+    counts = S @ onehot
+    stretch = counts.argmax(axis=1)
+
+    def jac(i: int, k: int) -> float:
+        inter = float(S[i] @ S[k])
+        u = float(sizes[i] + sizes[k] - inter)
+        return 1.0 if u <= 0 else inter / u
+
+    chosen: list[int] = []
+    cap = int(params.SPOT_MAX)
+    if elig:
+        chosen.append(max(elig, key=lambda i: (covers[i], -i)))
+        done_st = {int(stretch[chosen[0]])}
+        for i in sorted(elig, key=lambda i: (-covers[i], i)):  # one per distinct stretch, best cover first
+            if len(chosen) >= cap:
                 break
-        if joined:
+            st = int(stretch[i])
+            if st in done_st:
+                continue
+            if all(jac(i, k) < float(params.SPOT_JACCARD) for k in chosen):
+                chosen.append(i)
+                done_st.add(st)
+        while len(chosen) < cap:  # farthest point: maximise the least Jaccard distance to the kept ones
+            far, fi = -1.0, None
+            for i in elig:
+                if i in chosen:
+                    continue
+                d = min(1.0 - jac(i, k) for k in chosen)
+                if d > far + 1e-12:
+                    far, fi = d, i
+            if fi is None or far < 1.0 - float(params.SPOT_JACCARD):
+                break
+            chosen.append(fi)
+    reps = list(chosen)
+    for i in pro:  # the pros' spots on top (the owner 2026-11-13), unless one sits on a kept spot
+        if all(math.hypot(cands[i][0][0] - cands[k][0][0], cands[i][0][1] - cands[k][0][1]) > 1.0 for k in reps):
+            reps.append(i)
+    out = [SpotClass(rep=cands[i][0], members=[cands[i][0]], cover_len=round(covers[i], 1),
+                     mean_frac=round(sg.frac(sigs[i]), 3), source=f"{cands[i][1]}:stretch{int(stretch[i])}",
+                     uses=int(cands[i][2])) for i in reps]
+    for i in range(nb):
+        if i in reps:
             continue
-        if t not in ECO_TOWERS and cv < float(params.SPOT_MIN_COVER) * best:
+        sims = [jac(i, k) for k in reps]
+        if not sims:
             continue
-        if len(out) >= int(params.N_SPOTS):
-            continue
-        out.append(SpotClass(rep=p, members=[p], cover_len=round(cv, 1), mean_frac=round(sg.frac(s), 3),
-                             source=why, uses=int(u)))
-        reps.append(s)
+        b = int(np.argmax(sims))
+        if sims[b] >= float(params.SPOT_JACCARD) and len(out[b].members) < int(params.SPOT_MEMBERS):
+            out[b].members.append(cands[i][0])
     return out
 
 
@@ -201,8 +259,8 @@ def _cache_path(map_name: str, side: str) -> Path:
 
 
 def _shape(params: Any) -> dict[str, Any]:
-    return {k: getattr(params, k) for k in ("N_SPOTS", "SPOT_JACCARD", "SPOT_MIN_COVER", "SPOT_SINGLE_TYPES",
-                                            "SPOT_USE_PX", "SPOT_MEMBERS")}
+    return {k: getattr(params, k) for k in ("SPOT_MAX", "SPOT_STRETCH", "SPOT_JACCARD", "SPOT_MIN_COVER",
+                                            "SPOT_SINGLE_TYPES", "SPOT_USE_PX", "SPOT_MEMBERS")}
 
 
 def cached_classes(gd: Any, map_name: str, side: str, tower: str, params: Any, loadout: Sequence[str],
@@ -288,8 +346,8 @@ def apply_spots(asrc: Any, state: Any, me: int, gd: Any, params: Any, pro_places
                         rs.append(s)
             except Exception as e:  # noqa: BLE001
                 asrc.notes.append(f"spots2 pro seat {t}: {type(e).__name__}: {e}")
-        if params.SPOT_EXTRA == "v1":
-            have = {m for g in gs for m in g}
+        if params.SPOT_EXTRA == "v1":  # every v1 spot that is not a class's representative is its own item
+            have = {g[0] for g in gs if g}
             for x, y, _w in v1.get(t, ()):
                 if (x, y) not in have:
                     gs.append([(x, y)])
@@ -354,7 +412,7 @@ def main_spots(argv: Sequence[str] | None = None) -> int:
     from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
     from bloonsim.maps_ai import placement as PL
 
-    print(f"spots {map_name} {side} loadout {','.join(towers)}: N_SPOTS {p2.N_SPOTS} SPOT_JACCARD {p2.SPOT_JACCARD} "
+    print(f"spots {map_name} {side} loadout {','.join(towers)}: SPOT_MAX {p2.SPOT_MAX} SPOT_JACCARD {p2.SPOT_JACCARD} "
           f"SPOT_MIN_COVER {p2.SPOT_MIN_COVER}")
     for t in dict.fromkeys(towers):
         if t not in gd.towers or t in MANUAL_AIM_TOWERS:
