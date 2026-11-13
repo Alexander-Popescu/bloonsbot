@@ -41,7 +41,8 @@ def aircraft_spec(gd: "GameData", side: "SideState", aircraft: "TowerState") -> 
         return gd.resolved(aircraft.type_name, tuple(aircraft.upgrade_seq))
     parent = side.towers.get(aircraft.parent_id) if aircraft.parent_id is not None else None
     if parent is None:
-        return None
+        ps = aircraft.flags.get("parent_spec")  # [air-sold] the sold parent's definition, for its last run
+        return gd.resolved(ps[0], ps[1]).aircraft if ps is not None else None
     return gd.resolved(parent.type_name, parent.upgrade_seq).aircraft
 
 
@@ -133,6 +134,8 @@ def process_aircraft(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> No
             continue
         if air.state(a) is not None:
             _process_flying(side, gd, ctx, a, spec)
+            if a.flags.get("sold") and a.id in side.towers:
+                remove_tower(side, ctx, a.id)  # [air-sold] its parent was removed this tick: after this run
             continue
         if tick_lifetime(side, ctx, a):
             remove_tower(side, ctx, a.id)
@@ -146,6 +149,8 @@ def process_aircraft(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> No
                 if w is not None:
                     process_weapon(side, gd, ctx, a, ws, w)
         update_motion(side, gd, ctx, a)
+        if a.flags.get("sold") and a.id in side.towers:
+            remove_tower(side, ctx, a.id)  # [air-sold] its parent was removed this tick: after this run
 
 
 def _create(tctx: "TaskContext", type_name: str, x: float, y: float, kind: str, *,

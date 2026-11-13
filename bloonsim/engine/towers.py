@@ -602,6 +602,17 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
         if ch.kind == "subtower":
             ch.flags["sold"] = True  # +0x184: removed after its next Process (process_towers)
             ch.parent_id = None  # +0x320 nulled
+        elif ch.kind == "aircraft":
+            # [air-sold] a sold tower's aircraft runs once more in this tick's AIRCRAFT phase, then leaves
+            # (subtowers.process_aircraft): Battles TV trace btdb_20261027_230748 field 1, Heli 1898 sold in the tick of
+            # frame 2247; its aircraft 1899 is gone in that frame, and two darts it fired in that tick (1940 / 1941,
+            # owner 1899, pierce 2) are listed there. The aircraft keeps its parent's resolved definition for that run
+            # (a launched plane has its own). The same CBaseTower CTowerRemovedEvent path as the sentry above, so
+            # launched planes (carrier, Phoenix, Supply Drop) too; only the Heli case is seen in a trace.
+            ch.flags["sold"] = True
+            if not ch.flags.get("launched"):
+                ch.flags["parent_spec"] = (t.type_name, tuple(t.upgrade_seq))
+            ch.parent_id = None
         else:
             remove_tower(side, ctx, cid)
     if t.parent_id is not None and t.parent_id in side.towers:
