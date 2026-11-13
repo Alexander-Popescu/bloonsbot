@@ -30,7 +30,7 @@ result rows of that record's positions (:func:`clear_results`).
 the seat's OWN recorded inputs from ``S`` to ``E`` on the run's loop (no bot) and judged against his record at ``E``
 like the bot (:func:`compare_pro`): the self check. A position is not usable when the self check fails or crashed (the
 simulator does not reproduce that window: the pro himself would "lose" it), or when the seat's loadout holds a
-manual-aim tower (``loadouts.MANUAL_AIM_TOWERS``: the live bot plays none). Unusable positions stay in the index with
+tower of ``paths.POOL_EXCLUDE_TOWERS`` (the manual-aim towers: the live bot plays none). Unusable positions stay in the index with
 the reason; they are in neither the fixed set nor a sample. The fixed filter set of the verdict
 (:func:`fixed_set`) is :data:`FIXED_N` usable positions starting in rounds 1-15 (:data:`FIXED_BANDS`), even over the
 three bands (round robin), each band in winner-weighted sha1 order (a winner's position draws
@@ -560,19 +560,18 @@ def loadout_of(x: Mapping[str, Any]) -> list[str]:
     if not _SEAT_TOWERS:
         from bloonsim.league import pool as P
 
-        _SEAT_TOWERS.update({str(s["seat"]): list(s["towers"]) for s in P.load_pool()["seats"]})
+        _SEAT_TOWERS.update({str(s["seat"]): list(s.get("towers_full") or s["towers"])
+                             for s in P.load_pool()["seats"]})
     return list(_SEAT_TOWERS.get(str(x.get("seat")), []))
 
 
 def unusable_reason(x: Mapping[str, Any]) -> str | None:
-    """Why a position is not usable, None when it is: the seat's loadout holds a manual-aim tower
-    (``loadouts.MANUAL_AIM_TOWERS``: the live bot plays none); the self check crashed or failed (the seat's own
-    recorded inputs do not reach his record at ``E`` on the run's loop, :func:`compare_pro` computed here from the
-    stored summaries: the simulator does not reproduce that window, so the position measures nothing about the
-    bot)."""
-    from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
-
-    manual = [t for t in loadout_of(x) if t in MANUAL_AIM_TOWERS]
+    """Why a position is not usable, None when it is: the seat's loadout holds a tower of
+    ``paths.POOL_EXCLUDE_TOWERS`` (the manual-aim towers: the live bot plays none, and their recorded aims replayed
+    open loop pop far less than the real game); the self check crashed or failed (the seat's own recorded inputs do
+    not reach his record at ``E`` on the run's loop, :func:`compare_pro` computed here from the stored summaries: the
+    simulator does not reproduce that window, so the position measures nothing about the bot)."""
+    manual = [t for t in loadout_of(x) if t in paths.POOL_EXCLUDE_TOWERS]
     if manual:
         return f"manual-aim tower in the loadout ({', '.join(manual)})"
     s = x.get("self") or {}

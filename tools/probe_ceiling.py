@@ -6,7 +6,7 @@ Run from any checkout (``<repo>`` = the checkout root), one process, one core::
 
     python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/probe_ceiling.py MATCH_ID [--seat 0|1] [--withdrawals on|off]
         [--rows around|all|none] [--around 12] [--window 900] [--dataset DIR]
-        [--lottery] [--sync-cash 0,1] [--no-defer-cap] [--until TICK]
+        [--no-lottery] [--sync-cash 0,1] [--no-defer-cap] [--until TICK]
 
 Printed:
 
@@ -24,8 +24,8 @@ Printed:
 
 Counterfactuals (each changes one thing of the base game, nothing else):
 
-* ``--lottery``: both loadouts hold the record's full tower list (the lobby's random-roll 4th tower included) under
-  ``MatchConfig.lottery_tower``;
+* ``--no-lottery``: the loadouts hold the record's three towers only (the lobby's random-roll 4th tower dropped); the
+  base game (``validity.record_match_config``) plays the full list under ``MatchConfig.lottery_tower``;
 * ``--sync-cash S[,S]``: the seat's cash is set to the record's at every recorded sample (the state is edited and the
   C++ copy rebuilt, ``Rollout.invalidate``): "cash short" removed, everything else the simulator's own;
 * ``--no-defer-cap``: a purchase that waits for cash is never dropped (``max_defer_ticks`` unbounded).
@@ -81,18 +81,16 @@ def _kind(e: Any) -> str:
     return str(getattr(k, "value", k))
 
 
-def run(mid: str, ds: str, *, withdrawals: bool = True, lottery: bool = False, sync_cash: tuple[int, ...] = (),
+def run(mid: str, ds: str, *, withdrawals: bool = True, lottery: bool = True, sync_cash: tuple[int, ...] = (),
         no_defer_cap: bool = False, until: int | None = None, seed: int | None = None,
         auto_aim: bool = False) -> dict[str, Any]:
     """Play the base game of ``mid`` and return everything the report needs (module docstring)."""
     from bloonsim.fast import Rollout
     from bloonsim.league import game as G
     from bloonsim.league import validity as V
-    from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
     from bloonsim.match.match import new_state
     from bloonsim.match.runner import PlayerSlot, start_players
-    from bloonsim.players.pro import ProReplayPlayer, load_records, record_slot
-    from bloonsim.trace.diff import _rules_powers
+    from bloonsim.players.pro import ProReplayPlayer, load_records
 
     class Logged(ProReplayPlayer):
         """The replay player with its drops, late submissions and ordinal -> tower type kept."""
@@ -127,19 +125,10 @@ def run(mid: str, ds: str, *, withdrawals: bool = True, lottery: bool = False, s
     rec = load_records(ds)[mid]
     off = int(rec.get("tick_offset") or 0)
     gd = V._gd_of(rec)
-    seats = [record_slot(dict(rec), s) for s in (0, 1)]
-    towers = [tuple(seats[s]["towers"]) for s in (0, 1)]
+    # the validity run's own configuration (its lottery tower included); --no-lottery: the three towers only
+    cfg, seats = V.record_match_config(rec, gd, seed=seed, lottery=None if lottery else False)
+    towers = [tuple(cfg.loadouts[s].towers) for s in (0, 1)]
     full = [tuple(next(pl for pl in rec["players"] if pl.get("slot") == s).get("towers") or ()) for s in (0, 1)]
-    if lottery:
-        towers = full
-    los = tuple(Loadout(towers[s], tuple(_rules_powers(list(seats[s]["powers"]), gd, s, []))) for s in (0, 1))
-    end_tick = int((rec.get("ticks") or [0, 0])[1]) - off
-    max_ticks = max(0, end_tick) + G.END_PAD_TICKS
-    cfg = MatchConfig(map_name=str(seats[0]["map"]), loadouts=(los[0], los[1]),
-                      seed=V.match_seed(mid) if seed is None else int(seed),
-                      map_sides=(str(seats[0]["side"]), str(seats[1]["side"])), mode=str(seats[0]["mode"]),
-                      ruleset=str(seats[0]["ruleset"]), visibility=visibility_preset("memory"),
-                      max_ticks=max_ticks, core="cpp_full", lottery_tower=bool(lottery))
     players = []
     for s in (0, 1):
         kw: dict[str, Any] = {}
@@ -620,7 +609,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rows", choices=("around", "all", "none"), default="around")
     ap.add_argument("--around", type=int, default=12)
     ap.add_argument("--window", type=int, default=900)
-    ap.add_argument("--lottery", action="store_true")
+    ap.add_argument("--no-lottery", action="store_true",
+                    help="counterfactual: the record's three towers only (the lottery tower dropped, as before the "
+                         "league's lottery fix)")
     ap.add_argument("--sync-cash", default="")
     ap.add_argument("--no-defer-cap", action="store_true")
     ap.add_argument("--until", type=int, default=None)
@@ -663,11 +654,11 @@ def main(argv: list[str] | None = None) -> int:
         resync(a.match_id, ds, int(a.resync), a.withdrawals == "on")
         return 0
     sync = tuple(int(x) for x in a.sync_cash.split(",") if x.strip() != "")
-    cf = [x for x in (("lottery" if a.lottery else ""), (f"sync-cash {sync}" if sync else ""),
+    cf = [x for x in (("no-lottery" if a.no_lottery else ""), (f"sync-cash {sync}" if sync else ""),
                       ("no-defer-cap" if a.no_defer_cap else ""), ("auto-aim" if a.auto_aim else ""),
                       (f"seed {a.seed}" if a.seed is not None else "")) if x]
     print(f"probe_ceiling {a.match_id}: withdrawals {a.withdrawals}; counterfactual: {', '.join(cf) or 'none (base)'}")
-    o = run(a.match_id, ds, withdrawals=a.withdrawals == "on", lottery=a.lottery, sync_cash=sync,
+    o = run(a.match_id, ds, withdrawals=a.withdrawals == "on", lottery=not a.no_lottery, sync_cash=sync,
             no_defer_cap=a.no_defer_cap, until=a.until, seed=a.seed, auto_aim=a.auto_aim)
     report(o, a.seat, a.rows, a.around, a.window)
     return 0

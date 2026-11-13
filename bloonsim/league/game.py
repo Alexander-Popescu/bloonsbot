@@ -4,7 +4,8 @@
 
 **Configuration.** ``MatchConfig(map, map_sides, mode, ruleset, seed, loadouts, visibility=visibility_preset("memory"),
 max_ticks=last_tick + END_PAD_TICKS, core="cpp_full")``: the pro keeps his recorded slot and map side, the bot takes
-the other slot and side. Pro: his recorded towers and powers (made legal for the rules, ``trace.diff._rules_powers``),
+the other slot and side. Pro: his recorded towers (his lottery tower included, ``MatchConfig.lottery_tower``) and
+powers (made legal for the rules, ``trace.diff._rules_powers``),
 ``players.pro.ProReplayPlayer`` (unchanged) every tick with no delay. Bot (``bots.make_bot``): towers
 ``loadout.loadouts.best_for_map(map)`` (manual-aim towers banned), else :data:`DEFAULT_TOWERS`; powers
 :data:`BOT_POWERS` unless the rules force a set; actions stamped :data:`REACTION_DELAY_TICKS` (9, the live 0.15 s)
@@ -159,7 +160,10 @@ def bot_powers_for(gd: Any) -> tuple[str, ...]:
 
 
 def match_config(fixture: Mapping[str, Any], gd: Any) -> tuple[Any, dict[str, Any]]:
-    """(``MatchConfig``, the game facts of the row) of a fixture (``pool.fixture``: ``seat_row``, ``seed``)."""
+    """(``MatchConfig``, the game facts of the row) of a fixture (``pool.fixture``: ``seat_row``, ``seed``; ``dataset``
+    read for a seat row without ``towers_full``). The pro plays his loadout as recorded (``pool.seat_towers``: his
+    lottery tower included, under ``MatchConfig.lottery_tower``); the bot keeps its three."""
+    from bloonsim.league.pool import seat_towers
     from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
     from bloonsim.trace.diff import _rules_powers
 
@@ -170,7 +174,8 @@ def match_config(fixture: Mapping[str, Any], gd: Any) -> tuple[Any, dict[str, An
     other = "right" if side == "left" else "left"
     sides = [side, side]
     sides[bot] = other
-    pro_towers = tuple(seat["towers"])
+    pro_towers = tuple(seat_towers(seat, fixture.get("dataset")))
+    lottery = len(pro_towers) > int(getattr(gd.rules, "selectable_tower_count", 3) or 3)
     pro_powers = tuple(_rules_powers(list(seat.get("powers") or ()), gd, pro, []))
     bot_towers = bot_towers_for(str(seat["map"]), gd)
     los = [Loadout(pro_towers, pro_powers), Loadout(pro_towers, pro_powers)]
@@ -178,7 +183,8 @@ def match_config(fixture: Mapping[str, Any], gd: Any) -> tuple[Any, dict[str, An
     max_ticks = int(seat.get("last_tick") or 0) + END_PAD_TICKS
     cfg = MatchConfig(map_name=str(seat["map"]), loadouts=(los[0], los[1]), seed=int(fixture["seed"]),
                       map_sides=(sides[0], sides[1]), mode=str(seat["mode"]), ruleset=str(seat["ruleset"]),
-                      visibility=visibility_preset("memory"), max_ticks=max_ticks, core="cpp_full")
+                      visibility=visibility_preset("memory"), max_ticks=max_ticks, core="cpp_full",
+                      lottery_tower=lottery)
     game = {"map": cfg.map_name, "bot_side": other, "bot_slot": bot, "mode": cfg.mode, "ruleset": cfg.ruleset,
             "seed": cfg.seed, "bot_towers": list(bot_towers), "opp_towers": list(pro_towers),
             "bot_powers": list(los[bot].powers), "opp_powers": list(pro_powers), "max_ticks": max_ticks}

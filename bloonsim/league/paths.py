@@ -37,6 +37,15 @@ PINNED_PREFIX = "v-"
 #: the pro seats (``game.make_opponent``: recorded and reacting) play the bank withdrawals inferred from the record's
 #: cash samples (the sidecars ``<dataset>/withdrawals/<id>.json`` of ``trace.withdrawals``); False: none
 PRO_WITHDRAWALS = True
+#: records where either seat's loadout (the lottery tower included) holds one of these towers are left out of the pool
+#: (``pool.build_pool``) and of the validity run (``validity.pool_records``); the takeover positions of such a seat are
+#: unusable (``takeover.unusable_reason``). Their recorded pointer aims replayed open loop pop far less than the real
+#: game. () leaves none out.
+POOL_EXCLUDE_TOWERS: tuple[str, ...] = ("DartlingGun", "MortarTower")
+#: records that used the lobby's random-roll ("lottery") 4th tower slot are left out of the pool for the bot's games
+#: (``pool.build_pool``). False: they are in, the pro seat plays his 4 towers (``pool.record_towers``) under
+#: ``MatchConfig.lottery_tower`` and the bot keeps its 3. Validity's games always play the 4 towers.
+POOL_EXCLUDE_LOTTERY = False
 
 
 def main_checkout() -> Path:
