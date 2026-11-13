@@ -25,7 +25,7 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
 
 from bloonsim.constants import STATUS_FLAGS
 from bloonsim.match import actions as A
@@ -348,6 +348,34 @@ def _find_send(gd: "GameData | None", bloon: str, count: int, interval: float) -
     return f"?{bloon}x{count}@{interval:g}"
 
 
+#: [client-rc] thresholds of the host's round timers that follow a guest round-complete message:
+#: ``NEXT_ROUND_AFTER_GUEST_COMPLETE_S`` (the message's own timer) and ``NEXT_ROUND_BOTH_COMPLETE_HOST_LAST_S`` (the
+#: host completing after the guest's message arrived, whose own 4.0 s timer ``AddTimer`` may have dropped)
+_RC_GUEST_S = 4.0
+_RC_HOST_LAST_S = 2.0
+
+
+def _opponent_completions(fr: Frame, seen: set[int], emit: Callable[[int, int], None]) -> None:
+    """[client-rc] A host client's frame: a round timer added in this frame (``elapsed`` at most one tick) with the
+    guest-complete threshold 4.0 s is the guest's ``SOpponentRoundComplete`` for round ``timer.round - 1`` arriving
+    in this tick; a new 2.0 s timer (the host completing second) with no 4.0 s one seen for that round means the
+    message arrived earlier and its timer was dropped by ``AddTimer`` (it would have been listed otherwise): the
+    completion is emitted in this tick, before the host's own round-end check. Riverside trace 172851: (6, 4.0) at
+    6350; (3, 2.0) at 2814."""
+    from bloonsim.constants import DT
+
+    for tm in fr.timers or ():
+        try:
+            r, thr, el = int(tm.get("round")), float(tm.get("threshold")), float(tm.get("elapsed"))
+        except (TypeError, ValueError):
+            continue
+        if el > 1.5 * float(DT) or r - 1 in seen:
+            continue
+        if abs(thr - _RC_GUEST_S) < 1e-6 or abs(thr - _RC_HOST_LAST_S) < 1e-6:
+            seen.add(r - 1)
+            emit(int(fr.tick), r - 1)
+
+
 def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | None" = None, *,
                    tick_offset: int = 0, send_latency_ticks: int = 1,
                    loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None,
@@ -555,6 +583,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
 
     hover_full_step = 600.0 * float(DT)  # [p-hover] a cursor pull's step per tick (HOVER_PULL_SPEED)
     msg_scan = SpectatorMessageScan() if (spectator or guest) else None
+    # [client-rc] a host client: the guest's round completions from the recorded timer list
+    host_client = client and not guest
+    rc_seen: set[int] = set()
     lives_seen: list[int | None] = [None, None]
 
     for fr in frames:
@@ -563,6 +594,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             continue
         if msg_scan is not None:
             msg_scan.feed(fr)
+        if host_client and s == local_slot:
+            _opponent_completions(fr, rc_seen, lambda t_, r_: add(t_, int(mirror_of), A.OpponentRoundComplete(r_)))
         every = max(every, int(fr.frame.get("recorded_every", 1) or 1))
         nm = get_names()
         t = fr.tick

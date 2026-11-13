@@ -1006,7 +1006,8 @@ def _do_host_start_round(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
         return reject(RejectReason.UNSUPPORTED, why="HostStartRound needs MatchConfig.spectator")
     if n < 1:
         return reject(RejectReason.INVALID_ARGUMENT, why=f"round {n} < 1")
-    rounds.spectator_round_timer(ms, ctx, n)
+    # [spec-field] the acting player's field only: a spectator starts each mirror on its own (rounds.spectator_field_start)
+    rounds.spectator_round_timer(ms, ctx, n, slot=int(sa.player) if ms.config.spectator else None)
     return _ok(ctx, sa, round=n)
 
 
@@ -1036,6 +1037,23 @@ def _do_host_round_scheduled(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
         return _ok(ctx, sa, round=int(sa.action.round))
     kept = rounds.message_timer(ms, ctx, int(sa.action.round), float(thr))
     return _ok(ctx, sa, round=int(sa.action.round), timer_kept=kept)
+
+
+def _do_opponent_round_complete(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[client-rc] The guest's SOpponentRoundComplete arrives at a host client (``actions.OpponentRoundComplete``):
+    the same handling as the network message (``match.rounds.handle_round_complete``: +4.0 s for round + 1)."""
+    from bloonsim.match import rounds
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.client import is_guest
+
+    cfg = ms.config
+    if not getattr(cfg, "recorded_opponent_rounds", False) or cfg.local_slot is None or is_guest(
+            cfg, int(cfg.unknowns.host_slot)):
+        return reject(RejectReason.UNSUPPORTED, why="OpponentRoundComplete needs a host client with "
+                                                    "MatchConfig.recorded_opponent_rounds")
+    n = int(sa.action.round)
+    rounds.opponent_round_complete(ms, ctx, n)
+    return _ok(ctx, sa, round=n)
 
 
 def _do_set_lives(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
@@ -1125,7 +1143,7 @@ def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
             A.SandboxStartRound: _do_sandbox_start_round, A.SetCursor: _do_set_cursor,
             A.HostStartRound: _do_host_start_round, A.HostRoundScheduled: _do_host_round_scheduled,
             A.SetLives: _do_set_lives, A.SetCash: _do_set_cash, A.RemoveBloon: _do_remove_bloon,
-            A.CollectIds: _do_collect_ids}
+            A.CollectIds: _do_collect_ids, A.OpponentRoundComplete: _do_opponent_round_complete}
 
 
 _DISPATCH = _build_dispatch()

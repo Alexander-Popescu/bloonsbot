@@ -157,6 +157,11 @@ class MatchConfig:
     #: the mirror's queue in the purchase tick (``SendBloonWave(sendNet=1)``) and are queue-checked against that
     #: mirror. None = lockstep (both fields authoritative, the default); exclusive with ``spectator``.
     local_slot: int | None = field(default=None, metadata={"digest": "unless_default"})
+    #: [client-rc] A host client (``local_slot`` == the host slot) whose guest round completions are inputs
+    #: (``actions.OpponentRoundComplete``, read from the recorded timer list by ``trace.inputs.derive_actions``): the
+    #: host's mirror of the guest field then posts no ``round_complete`` of its own (the mirror lags the guest's own
+    #: field by the guest's command transit, so its clear is not the guest's). Off everywhere else.
+    recorded_opponent_rounds: bool = field(default=False, metadata={"digest": "unless_default"})
     #: [seeds] A record replayed on both seats (a league / audit **base game**: every input from the record, no bot):
     #: ``PlaceTower.rng_state`` (the owner's tower RNG of the build, replay event 15) is applied on an authoritative
     #: field too, as on a mirror (``match.match._do_place``), so the randomness of the recorded towers is the game's.

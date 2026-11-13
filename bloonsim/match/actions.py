@@ -199,6 +199,19 @@ class HostRoundScheduled:
 
 
 @dataclass(frozen=True, slots=True)
+class OpponentRoundComplete:
+    """[client-rc] A host client only (``MatchConfig.local_slot`` == the host slot, with
+    ``MatchConfig.recorded_opponent_rounds``): the guest's ``SOpponentRoundComplete`` for ``round`` arrives
+    (``match.rounds.handle_round_complete``: +4.0 s timer, and the guest counts as done for the host's +2.0 s). The
+    guest's own field is not the host's mirror of it (the mirror runs the guest's commands one transit late), so the
+    arrival is read from the recorded timer list instead of the mirror's clear: riverside trace 172851, the guest's
+    round-5 message arrives at 6350 while the host's mirror of that field clears only at 6412; frozen_river 003502,
+    round 1: arrival 1148, mirror clear 1150. Played by the guest's player."""
+
+    round: int
+
+
+@dataclass(frozen=True, slots=True)
 class SetLives:
     """[spectator] A mirror field only (``MatchConfig.spectator``, or [client] the other field of
     ``MatchConfig.local_slot``): network event 9 for the acting player's field
@@ -241,12 +254,13 @@ REMOVE_BLOON_TOL = 0.5
 
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
                SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound,
-               SetCursor, HostStartRound, HostRoundScheduled, SetLives, SetCash, RemoveBloon, CollectIds]
+               SetCursor, HostStartRound, HostRoundScheduled, SetLives, SetCash, RemoveBloon, CollectIds,
+               OpponentRoundComplete]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
                                   TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
                                   SandboxSpawn, SandboxStartRound, SetCursor, HostStartRound, HostRoundScheduled,
-                                  SetLives, SetCash, RemoveBloon, CollectIds)
+                                  SetLives, SetCash, RemoveBloon, CollectIds, OpponentRoundComplete)
 
 
 class RejectReason(enum.Enum):

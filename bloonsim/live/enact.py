@@ -106,6 +106,7 @@ UNSUPPORTED: dict[str, str] = {
     "SetLives": "a spectator / mirror engine input, never a player's",
     "SetCash": "a spectator / mirror engine input, never a player's",
     "RemoveBloon": "a spectator / mirror engine input, never a player's",
+    "OpponentRoundComplete": "a host client's recorded network input, never a player's",
 }
 #: the sub-capability of a Mortar's aim (the layout's target button)
 AIM_MORTAR = "SetAimPoint.mortar"
