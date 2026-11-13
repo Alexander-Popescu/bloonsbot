@@ -58,9 +58,13 @@ def main(argv=None) -> int:
     ap.add_argument("--reasons", action="store_true",
                     help="also every printed decision's reason, flags and P1 facts (hold P(death) at the horizon used, "
                          "expected leak, lives falling / lost in the window, falling_fail, eco_wait)")
+    ap.add_argument("--limit", type=int, default=None, help="stop after printing this many decisions")
     a = ap.parse_args(argv)
     rows = read(a.path)
+    printed = 0
     for i, r in enumerate(rows):
+        if a.limit is not None and printed >= a.limit:
+            break
         d = r.get("decision") or {}
         hold = r.get("hold") or {}
         if a.kind is not None:
@@ -68,6 +72,7 @@ def main(argv=None) -> int:
                 continue
         elif d.get("kind") in (None, "hold") and i % max(1, a.every):
             continue
+        printed += 1
         p1 = d.get("p1") or {}
         wt = p1.get("worst_threat") or {}
         p3 = (d.get("p3") or {}).get("best_p_kill") or {}
@@ -87,6 +92,15 @@ def main(argv=None) -> int:
             print(f"    cost {_f(d.get('cost'), 0)} sells {d.get('sells')} p1 {facts}")
             print(f"    flags {d.get('flags')}")
             print(f"    reason {d.get('reason')}")
+            ln = p1.get("lines") or {}
+            if ln:  # M1's line block: every line read on the root, its value, the choice
+                print(f"    lines root t{ln.get('root')} rows {ln.get('rows')} options {ln.get('options')} unread "
+                      f"{ln.get('unread')} wait V {ln.get('wait_value')} chosen {ln.get('chosen')}"
+                      + (" (saving)" if ln.get("saving") else ""))
+                for x in ln.get("values") or ():
+                    print(f"      {x.get('key')} [{x.get('funding') or '-'}] ${_f(x.get('cost'), 0)} V {_f(x.get('V'), 0)}"
+                          f" lives lost {x.get('lives_lost')} end r{x.get('end_round')}"
+                          + (" DEAD" if x.get("dead") else ""))
         if a.rows:
             for x in ((r.get("tables") or {}).get("answer") or [])[:3]:
                 print(f"    answer {x.get('key')} pd {_f(x.get('p_death_expected'))} cost {_f(x.get('cost'), 0)} "
