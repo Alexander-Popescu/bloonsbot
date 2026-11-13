@@ -382,12 +382,13 @@ P_DIFF_KEYS = ("lives", "cash", "income", "liquid", "sell_total", "farm_rate", "
 
 def _both_sources(out: dict[str, Any], pr: Mapping[str, Any], ps: Mapping[str, Any] | None, sim_T: Any, j: int,
                   ctx: Context, gd: Any, params: Any) -> None:
-    """``out["P_record"]`` / ``["P_sim"]`` (each with its own W at its own T: the record's share of pickups, run P's
-    ``FARM_COLLECT``) and ``["P_diff"]`` = record - run P, whatever ``P_SOURCE`` is."""
+    """``out["P_record"]`` / ``["P_sim"]`` (each with its own W at its own T, both with ``FARM_COLLECT``: the
+    coordinator 2026-11-13, B and P share one forward collection share; the record's pickup share ``collect`` is a
+    reported column only) and ``["P_diff"]`` = record - run P, whatever ``P_SOURCE`` is."""
     rec = None
     if pr and not pr.get("excluded") and pr.get("T") is not None:
         rec = dict(pr)
-        rec.update(p_wealth(rec, int(rec["T"]), float(rec.get("collect") or params.FARM_COLLECT), j, ctx, gd, params))
+        rec.update(p_wealth(rec, int(rec["T"]), float(params.FARM_COLLECT), j, ctx, gd, params))
     sm = None
     if ps is not None:
         sm = dict(ps)
@@ -407,7 +408,9 @@ def seat_whole_rows(games: Sequence[Mapping[str, Any]], ws: Sequence[Mapping[str
         pr = w.get("P_record") or {}
         rows.append({"fid": g.get("fid"), "rec": pr, "sim": w.get("P_sim"), "diff": w.get("P_diff"),
                      "simulated": w.get("p_simulated") or (pr.get("missing") if pr else None),
-                     "why": w.get("why") if not w.get("counted") else None})
+                     "why": None if w.get("counted") else
+                     (f"not counted: sim_off {w['sim_off']}" if w.get("sim_off") else
+                      f"not counted: {w.get('why')}")})
     return rows
 
 
@@ -421,8 +424,8 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     the near horizon). The frozen hold of round k+1 is reported with its natural / sent split, never a fail.
 
     ``params.P_SOURCE`` "record" (default): P's lives, cash, income, board and T(k+2) from the record itself
-    (``precord``), each quantity the record lacks from run P (listed in ``p_simulated``), the farm collection share
-    from P's recorded pickups; no seat is left out for ``sim_off`` or for a tower run P cannot play. "sim": run P
+    (``precord``), each quantity the record lacks from run P (listed in ``p_simulated``); no seat is left out for
+    ``sim_off`` or for a tower run P cannot play. FW uses ``FARM_COLLECT`` for B and P alike. "sim": run P
     (else the reference file's record part, not counted), the behaviour before. Both sources' P and their difference
     (record - run P) are always carried: ``P_record``, ``P_sim``, ``P_diff``."""
     from bloonsim.league.takeover import payout_ticks
@@ -458,8 +461,6 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
             P, simulated = merge(pr, P_sim, sim_T)
             src = "record" if not simulated else ("sim" if set(simulated) >= {"lives", "cash", "T"} else
                                                     "record+sim")
-            if pr.get("collect") is not None:
-                collect_P = float(pr["collect"])
         out["p_simulated"] = simulated
     else:
         if P_sim is not None:
@@ -791,7 +792,10 @@ def whole_lines(vs: Sequence[Mapping[str, Any]], k: int, params: Any) -> list[st
     return lines
 
 
-def write_table(vid: str, loadout: str, k: int, params: Any = None) -> tuple[str, list[dict[str, Any]]]:
+def write_table(vid: str, loadout: str, k: int, params: Any = None,
+                out_vid: str | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """Judge the games stored under ``vid`` and write TABLE / OPENINGS / verdict under ``out_vid`` (default ``vid``;
+    another id leaves the stored version's files as they are)."""
     from ladder_lib.params import LadderParams, out_dir
 
     params = params or LadderParams()
@@ -837,7 +841,7 @@ def write_table(vid: str, loadout: str, k: int, params: Any = None) -> tuple[str
                          + (f"; gaps: {'; '.join(v['gaps'])}" if v["gaps"] else ""))
         lines.append("")
     text = "\n".join(lines)
-    od = out_dir(vid, loadout, k)
+    od = out_dir(out_vid or vid, loadout, k)
     od.mkdir(parents=True, exist_ok=True)
     (od / f"TABLE_r{int(k)}.md").write_text(text, encoding="utf-8")
     try:
@@ -864,6 +868,9 @@ def main_table(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--rooms", default=None, help="room words, comma separated ('all' = every room; default ROOMS)")
     ap.add_argument("--p-source", default=None, choices=("record", "sim"),
                     help="P of the whole verdict (default LadderParams.P_SOURCE)")
+    ap.add_argument("--out-version", default=None,
+                    help="write TABLE / OPENINGS / verdict / fail files under ladder/<this id>/ instead of --version's "
+                         "folder (the stored games are read from --version)")
     a = ap.parse_args(list(argv) if argv is not None else None)
     vid = _vid(a.version)
     import dataclasses
@@ -876,12 +883,17 @@ def main_table(argv: Sequence[str] | None = None) -> int:
     if a.rooms is not None:
         rooms = () if a.rooms.strip().lower() == "all" else tuple(w.strip() for w in a.rooms.split(",") if w.strip())
         params = dataclasses.replace(params, ROOMS=rooms)
-    text, vk = write_table(vid, a.loadout, a.k, params)
+    out_vid = str(a.out_version) if a.out_version else None
+    text, vk = write_table(vid, a.loadout, a.k, params, out_vid=out_vid)
     if not a.no_fail_files:
         from ladder_lib.fail import main_fail
 
-        n = main_fail(vid, a.loadout, a.k, vk)
+        n = main_fail(vid, a.loadout, a.k, vk, out_vid=out_vid)
         text += f"\nper-fixture files: {n} written under fail/\n"
+    if out_vid:
+        from ladder_lib.params import out_dir
+
+        text += f"\nwritten to {out_dir(out_vid, a.loadout, a.k)}\n"
     print(text)
     return 0
 

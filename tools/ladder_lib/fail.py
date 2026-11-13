@@ -154,13 +154,15 @@ def fixture_md(game: Mapping[str, Any], ref: Mapping[str, Any] | None, v: Mappin
     return "\n".join(lines)
 
 
-def main_fail(vid: str, loadout: str, k: int, verdicts: Sequence[Mapping[str, Any]]) -> int:
-    """Write ``fail/<fid>_r<K>.md`` for every failing fixture of ``verdicts``; returns how many were written."""
+def main_fail(vid: str, loadout: str, k: int, verdicts: Sequence[Mapping[str, Any]], out_vid: str | None = None) -> int:
+    """Write ``fail/<fid>_r<K>.md`` for every failing fixture of ``verdicts``; returns how many were written. The games
+    are read from ``vid``'s folder, the files written under ``out_vid``'s (default the same)."""
     from ladder_lib.game import safe
     from ladder_lib.params import out_dir
     from ladder_lib.ref import load_ref
 
     od = out_dir(vid, loadout, k)
+    wd = out_dir(out_vid or vid, loadout, k)
     n = 0
     for v in verdicts:
         if not v.get("fail"):
@@ -174,7 +176,7 @@ def main_fail(vid: str, loadout: str, k: int, verdicts: Sequence[Mapping[str, An
             continue
         ref = load_ref(str(v.get("seat") or "").split("/")[0])
         text = fixture_md(game, ref, v, k)
-        p = od / "fail" / f"{safe(v['fid'])}_r{int(k)}.md"
+        p = wd / "fail" / f"{safe(v['fid'])}_r{int(k)}.md"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
         n += 1
