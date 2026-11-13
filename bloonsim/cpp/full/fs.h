@@ -1045,8 +1045,10 @@ struct PendingAction {
     bool has_target_tower = false;  // UseAbility.target_tower_id
     i64 target_tower = 0;
     int spec = -1;             // PlaceTower: the (type, ()) spec index, -1 = a type fs_actions.cpp cannot create
-    i64 transit = -1;          // [send-split] SendBloons.transit_ticks (-1 = None: the network latency)
+    i64 transit = -1;          // [send-split] SendBloons / ActivatePower .transit_ticks (-1 = None: the network latency)
     std::vector<i64> ids;      // [collects] CollectIds.ids
+    // [send-split] match.network.transit_latency of transit (< 0: the network latency)
+    double transit_latency() const { return transit < 0 ? -1.0 : ((double)(transit > 1 ? transit : 1) - 0.5) * DT; }
 };
 struct ActionRes {
     i64 tick = 0, player = 0, seq = 0;

@@ -94,6 +94,10 @@ class ActivatePower:
     x: float | None = None  # placement position for PlacementMode "Tower" (e.g. Red Hot Spikes)
     y: float | None = None
     target_tower_id: int | None = None  # PlacementMode "TargetTower"
+    #: [send-split] A recorded cross-field power replayed (``players.pro`` rule (k)): activated in the tick the action
+    #: is applied (the sender's click); its message reaches the other field ``transit_ticks`` ticks later (the
+    #: record's arrival on the receiver's clock) instead of one network latency later. None = the network latency.
+    transit_ticks: int | None = field(default=None, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)

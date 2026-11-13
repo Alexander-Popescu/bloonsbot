@@ -1183,7 +1183,14 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
             return None
         return PA_ABILITY, (a.tower_id, a.slot, a.target_tower_id)
     if t is A.TowerCommand:
-        return (PA_COMMAND, (a.tower_id, a.command)) if _int(a.tower_id) and type(a.command) is str else None
+        if not (_int(a.tower_id) and type(a.command) is str):
+            return None
+        if a.command == "switch_hand":  # [hand] (tower_id, command[, new hand]): fs_actions.cpp do_command
+            args = tuple(getattr(a, "args", ()) or ())
+            if args and not _int(args[0]):
+                return None
+            return PA_COMMAND, (a.tower_id, a.command) + ((int(args[0]),) if args else ())
+        return PA_COMMAND, (a.tower_id, a.command)
     if t is A.CollectAt:  # package 5 fs_collectables col_collect_at / col_hover_collect / bank_withdraw
         return (PA_COLLECT, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     if t is A.HoverCollect:
@@ -1228,7 +1235,9 @@ def pending_pack(sa: Any, gd: "GameData | None" = None) -> tuple:
                 kind = 0
             elif pd is not None and pd.category != "Bloon" and _power_action_reason(gd, a) is not None:
                 kind = 0  # [package 8] only the powers fs_powers.cpp ports (bloonsim/fast/powers.py)
-        return (sa, sa.tick, sa.player, sa.seq, kind, None, False, False, a.power, None)
+        tt = getattr(a, "transit_ticks", None)  # [send-split] fs_actions.cpp pending_extra_from kind 2
+        return (sa, sa.tick, sa.player, sa.seq, kind, None, False, False, a.power,
+                None if tt is None or kind != 2 else (int(tt),))
     tx = _tower_extra(sa, gd)
     if tx is not None:
         return (sa, sa.tick, sa.player, sa.seq, tx[0], None, False, False, None, tx[1])

@@ -227,6 +227,7 @@ bool pending_extra_from(PyObject* e, PendingAction* a) {
     };
     switch (a->kind) {
         case 1:  // [send-split] SendBloons: (transit_ticks,)
+        case 2:  // [send-split] ActivatePower: (transit_ticks,)
             return need(1) && as_i64(t[0], &a->transit);
         case PA_PLACE: {
             if (!need(4)) return false;
@@ -242,10 +243,22 @@ bool pending_extra_from(PyObject* e, PendingAction* a) {
         case PA_WITHDRAW:
             return need(1) && as_i64(t[0], &a->tower_id);
         case PA_TARGETING:
-        case PA_COMMAND:
             if (!need(2) || !as_i64(t[0], &a->tower_id)) return false;
             a->str_arg = intern(t[1]);
             return true;
+        case PA_COMMAND: {
+            // (tower_id, command[, int arg]): [hand] switch_hand carries the new hand (kept in ids)
+            if (t.size() != 2 && t.size() != 3) return need(2);
+            if (!as_i64(t[0], &a->tower_id)) return false;
+            a->str_arg = intern(t[1]);
+            a->ids.clear();
+            if (t.size() == 3) {
+                i64 v;
+                if (!as_i64(t[2], &v)) return false;
+                a->ids.push_back(v);
+            }
+            return true;
+        }
         case PA_AIM:
             return need(3) && as_i64(t[0], &a->tower_id) && as_f64(t[1], &a->x) && as_f64(t[2], &a->y);
         case PA_ABILITY:
@@ -1227,6 +1240,16 @@ static ActionRes do_command(Ctx& c, const PendingAction& a) {
     int reason;
     Tower* t = find_tower(c, (int)a.player, a.tower_id, &reason);
     if (!t) return reject(c, a, reason);
+    static const int k_switch_hand = intern("switch_hand"), k_hand = intern("hand");
+    if (a.str_arg == k_switch_hand) {  // [hand] subtowers.tower_command: CBaseTower+0x33e (0 right, 1 left)
+        const Val* cur = dget(t->flags, k_hand);
+        bool was_left = cur && ((cur->t == Val::INT && cur->i) || (cur->t == Val::BOOL && cur->b));
+        i64 hand = a.ids.empty() ? (was_left ? 0 : 1) : (a.ids[0] ? 1 : 0);
+        dset(t->flags, k_hand, Val::in(hand));
+        ActionRes res = make_result(c, a, true, -1);
+        res.info.push_back(KV{KA::tower_id, Val::in(a.tower_id)});
+        return res;
+    }
     ActionRes air_res;
     if (air_tower_command(c, a, *t, &air_res)) return air_res;  // package 6 flight commands: fs_aircraft.cpp
     c.report(K::unimplemented, intern("TowerCommand:" + str_of(a.str_arg)));

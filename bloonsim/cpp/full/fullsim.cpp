@@ -121,7 +121,8 @@ struct EngineWrite {
 // tick only reads the intern table. tests/fast/test_pool.py checks that every `intern("literal")` of the engine
 // sources is listed here.
 static const char* const PREWARM[] = {
-    "SetCursor", "action:UpgradeTower (native spec)", "air", "rotates_to_target", "AircraftSpeed", "parent_type",
+    "CollectIds", "hand", "switch_hand",  // [collects] [hand]
+    "SetCursor","action:UpgradeTower (native spec)", "air", "rotates_to_target", "AircraftSpeed", "parent_type",
     "child_spacing_px", "spawn_modifier_affects:", "ParticleEffect", "collectable_spawned", "collectable_expired",
     "collected", "bank_deposited", "bank_interest", "bank_withdrawn", "value", "tower", "balance", "before", "after",
     "lives", "collectable", "bank", "hover_collect", "randomfire", "lehmer", "path_only", "place_only", "full_range",

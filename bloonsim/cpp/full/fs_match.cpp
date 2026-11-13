@@ -604,7 +604,7 @@ static ActionRes do_send(Ctx& c, const PendingAction& a) {
     if (!unlocked) return make_result(c, a, false, K::R_SEND_LOCKED);
     if (!allowed) return make_result(c, a, false, K::R_MODIFIER_LOCKED);
     // [send-split] match.network.transit_latency: a recorded send's own transit (delivered transit ticks later)
-    double lat = a.transit < 0 ? -1.0 : ((double)(a.transit > 1 ? a.transit : 1) - 0.5) * DT;
+    double lat = a.transit_latency();
     if (queued_against(c.s, player, lat) >= 5) return make_result(c, a, false, K::R_QUEUE_FULL);
     if (!spend(c, player, cost)) {
         // [C10-1] the shadowed attacker earns no field cash: its cash is at most the two-field cash, so a refusal for
@@ -664,7 +664,7 @@ static ActionRes do_power(Ctx& c, const PendingAction& a) {
     pl.push_back(KV{K::source, Val::st(pd.name)});
     pl.push_back(KV{K::caster, Val::in(player)});
     pl.push_back(KV{K::target, Val::in(opponent)});
-    post(c, player, K::bloon_boost, std::move(pl));
+    post(c, player, K::bloon_boost, std::move(pl), a.transit_latency());  // [send-split] a recorded power's transit
     PyObject* act = PyObject_GetAttrString(a.obj, "action");
     PyObject* ax = PyObject_GetAttrString(act, "x");
     PyObject* ay = PyObject_GetAttrString(act, "y");

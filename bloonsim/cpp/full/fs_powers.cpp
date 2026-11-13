@@ -655,7 +655,7 @@ ActionRes pw_activate(Ctx& c, const PendingAction& a) {
         pl.push_back(KV{K::x, vx});
         pl.push_back(KV{K::y, vy});
         pl.push_back(KV{KP::target_tower_id, ttid});
-        post(c, player, KP::sabotage_power, std::move(pl));
+        post(c, player, KP::sabotage_power, std::move(pl), a.transit_latency());  // [send-split]
         target_side = 1 - player;
     } else if (ps.kind == PW_ECONOMY) {
         fire_power_tasks(c, player, player, spec, ps, false, 0.0, 0.0, false);  // the generic Self branch
@@ -667,7 +667,7 @@ ActionRes pw_activate(Ctx& c, const PendingAction& a) {
         pl.push_back(KV{K::target, Val::in(1 - player)});
         pl.push_back(KV{K::x, vx});
         pl.push_back(KV{K::y, vy});
-        post(c, player, eco_power_effect_key(), std::move(pl));
+        post(c, player, eco_power_effect_key(), std::move(pl), a.transit_latency());  // [send-split]
         fire_mirror_tasks(c, player, spec, ps);
         target_side = 1 - player;
     } else {

@@ -391,12 +391,13 @@ def knock_out_target(ms: "MatchState", victim: int, tower_id: int | None) -> "To
 
 
 def post_activation(ms: "MatchState", ctx: "StepContext", caster: int, power: str, x: float | None,
-                    y: float | None, target_tower_id: int | None = None) -> None:
-    """Post the cross-client activation (event 51 ``SOpponentPlayedAPower`` with the fire position)."""
+                    y: float | None, target_tower_id: int | None = None, latency: float | None = None) -> None:
+    """Post the cross-client activation (event 51 ``SOpponentPlayedAPower`` with the fire position). ``latency``:
+    [send-split] a recorded power's transit (None = the network latency)."""
     from bloonsim.match.network import post
 
     post(ms, ctx, caster, SABOTAGE_KIND, {"power": power, "caster": caster, "target": ms.opponent(caster),
-                                          "x": x, "y": y, "target_tower_id": target_tower_id})
+                                          "x": x, "y": y, "target_tower_id": target_tower_id}, latency=latency)
 
 
 def on_message(ms: "MatchState", gd: "GameData", ctx: "StepContext", msg: "NetMessage") -> None:

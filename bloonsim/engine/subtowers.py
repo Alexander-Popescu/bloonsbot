@@ -273,6 +273,15 @@ def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
         return RejectReason.NO_SUCH_TOWER
     if t.owner != player:
         return RejectReason.NOT_OWNER
+    if command == "switch_hand":
+        # [hand] CBaseTower::SwitchHand @0x1002b452c (the upgrade screen's button; replay event 65 carries the new hand
+        # u8): CBaseTower+0x33e, 0 = right (default), 1 = left. Read at fire by MotionCurve (mirrored curves, negated
+        # AngleOffset) and by RotateAroundTower (InitialAngle + 360, turning the other way): engine.projectiles.
+        # Only towers with CanSwitchHand (the Boomerang Thrower) show the button; the flag is accepted on any tower here
+        # (fs_actions.cpp do_command does the same) and changes only those two movements.
+        hand = int(args[0]) if args else (0 if t.flags.get("hand") else 1)
+        t.flags["hand"] = 1 if hand else 0
+        return None
     plane = t if t.kind == "aircraft" else next(
         (c for cid in t.children if (c := side.towers.get(cid)) is not None and c.kind == "aircraft"), None)
     st = air.state(plane) if plane is not None else None
