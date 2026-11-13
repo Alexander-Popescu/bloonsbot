@@ -921,7 +921,13 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                  "v4; a tower's later aircraft and the Chinook redeploy never), targets of powers that place no power "
                  "tower (positions only from a listed power tower, a Track power's spike pile or a Sandbox "
                  "PlacementMode Tower power's first task)")
-    out.sort(key=lambda e: (e[0], e[1], e[2]))
+    # [sell-first] a tower sold and a tower placed by one player in the same frame: the sale came first (the frame shows
+    # only the result, and the new tower may stand where the sold one stood). Battles TV trace btdb_20261027_230748
+    # field 1 tick 2691: the 0/4 Heli 1920 vanishes and Heli 1922 appears at the same point (467.03, 110.87); placed
+    # first, the placement was refused for overlap and the field's later Heli inputs found no tower.
+    places = {(e[0], e[1]) for e in out if isinstance(e[3].action, A.PlaceTower)}
+    out.sort(key=lambda e: (e[0], e[1], 0 if (isinstance(e[3].action, A.SellTower) and (e[0], e[1]) in places) else 1,
+                            e[2]))
     return [e[3] for e in out], notes
 
 
