@@ -69,9 +69,14 @@ def step_game() -> tuple[bool, str]:
     if not rows:
         return False, f"no row (exit {proc.returncode}): {(proc.stdout + proc.stderr)[-400:]}"
     row = rows[-1]
+    hr = [w for ln in proc.stdout.splitlines() if "hash_randomization" in ln
+          for w in [ln.split("hash_randomization", 1)[1].split()[0]]]
+    if hr != ["0"]:
+        return False, f"the game process ran with hash_randomization {hr or '?'} (PYTHONHASHSEED=0 not in effect)"
     lives = row.get("lives") or [None, None]
     msg = (f"{row['fid']} ({row['map']}, {row['ruleset']}): {row['result']} ({row['reason']}) round "
-           f"{row['end_round']} lives {lives[0]}-{lives[1]} forks {row['forks']} wall {row['wall_s']} s -> {out}")
+           f"{row['end_round']} lives {lives[0]}-{lives[1]} forks {row['forks']} wall {row['wall_s']} s, "
+           f"hash_randomization 0, digest {str(row.get('digest'))[:16]} -> {out}")
     if row.get("crash"):
         return False, msg + " crash: " + str(row["crash"]).splitlines()[0]
     return True, msg

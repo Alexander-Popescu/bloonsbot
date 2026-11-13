@@ -429,16 +429,14 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
 
 # ------------------------------------------------------------------------------------------------------------------
 def hash_seed_problem() -> str | None:
-    """None when string hashes are fixed (``PYTHONHASHSEED=0`` in the environment and in effect), else why not. Under
-    ``python3 -I`` (or ``-E``) the variable is ignored and hashes are random: the runner starts games with
-    ``version.game_cmd`` / ``game_env`` for that reason."""
-    env = os.environ.get("PYTHONHASHSEED")
-    if env != "0":
-        return (f"HashSeedError: PYTHONHASHSEED is {env!r}, not '0': a league game needs fixed string hashes to replay "
-                "(the runner, throughput and smoke start games with it; --allow-hash-seed plays anyway)")
+    """None when string hashes are fixed (``sys.flags.hash_randomization == 0``: ``PYTHONHASHSEED=0`` in effect), else
+    why not. Under ``python3 -I`` (or ``-E``) the variable is ignored and hashes are random: the runner starts games
+    with ``version.game_cmd`` / ``game_env`` for that reason."""
     if sys.flags.hash_randomization:
-        return ("HashSeedError: PYTHONHASHSEED=0 is set but ignored (python started with -I or -E): string hashes are "
-                "random (start the game as the runner does, or pass --allow-hash-seed)")
+        return (f"HashSeedError: sys.flags.hash_randomization is {sys.flags.hash_randomization} (PYTHONHASHSEED "
+                f"{os.environ.get('PYTHONHASHSEED')!r}; ignored under -I / -E): a league game needs fixed string hashes "
+                "to replay (the runner, throughput and smoke start games with PYTHONHASHSEED=0 and without -I; "
+                "--allow-hash-seed plays anyway)")
     return None
 
 
@@ -513,7 +511,7 @@ def main(argv: Sequence[str] | None = None) -> int:
           f"round {row['end_round']} lives {lives[0]}-{lives[1]} forks {row['forks']} wall {row['wall_s']} s"
           + (f" react {react.get('type')} triggers {len(react.get('triggers') or [])} bursts "
              f"{len(react.get('bursts') or [])} reads {react.get('forks')}" if react else "")
-          + f" digest {str(row.get('digest'))[:16]} -> {out}"
+          + f" digest {str(row.get('digest'))[:16]} hash_randomization {sys.flags.hash_randomization} -> {out}"
           + (f"\ncrash: {row['crash']}" if row.get("crash") else ""))
     return 0
 

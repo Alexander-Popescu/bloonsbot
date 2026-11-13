@@ -360,10 +360,11 @@ def main_repin(argv: Sequence[str] | None = None) -> int:
         return 0
     name = str(cv.get("name") or str(cv["id"]).rsplit("-", 2)[0])
     psha = str(cv.get("params_sha256") or V.params_sha256(cv.get("params") or {}))
-    nv = {**{k: x for k, x in cv.items() if k not in ("manual_crown",)},
-          "id": V.version_id(name, commit, psha), "name": name, "commit": commit, "worktree": str(wt),
+    nv = {**dict(cv), "id": V.version_id(name, commit, psha), "name": name, "commit": commit, "worktree": str(wt),
           "source_worktree": str(wt), "parent": cv["id"], "repinned_from": cv["id"], "status": "champion",
           "league_sha256": sub}
+    if isinstance(nv.get("manual_crown"), dict):  # a manual champion stays one (crown --remove queues the new id)
+        nv["manual_crown"] = {**nv["manual_crown"], "queue_file": None}
     print(f"repin {cv['id']} -> {nv['id']}: pinning {V.pinned_path(nv['id'])} at {commit[:7]} ...", flush=True)
     ok, msg = V.pin(nv)
     if not ok:

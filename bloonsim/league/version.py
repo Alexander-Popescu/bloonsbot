@@ -33,8 +33,9 @@ from differs from the champion's, waits for ``tools/league.py repin --worktree P
 as ``league_sha256``.
 
 **Game processes** (:func:`game_cmd`, :func:`game_env`): ``python3 -P -s <main>/tools/venv_run.py <worktree> ...`` with
-``PYTHONHASHSEED=0`` and no other ``PYTHON*`` variable. Not ``-I``: isolated mode ignores ``PYTHONHASHSEED``, and string
-hashes (set order) would then differ from game to game.
+a minimal explicit environment (:data:`GAME_ENV_KEEP` and ``PYTHONHASHSEED=0``). Not ``-I``: isolated mode ignores
+``PYTHONHASHSEED``, and string hashes (set order) would then differ from game to game. ``venv_run.py`` runs the
+script in its own interpreter (``runpy``, no re-exec), so the seed holds in the game.
 """
 
 from __future__ import annotations
@@ -288,10 +289,16 @@ def game_cmd(worktree: str | Path, *args: str) -> list[str]:
     return [sys.executable, "-P", "-s", str(paths.main_checkout() / "tools" / "venv_run.py"), str(worktree), *args]
 
 
+#: the variables a game process keeps from the caller's environment (``tools/venv_run.py`` reads only
+#: ``BLOONSIM_VENV``; ``TMPDIR`` is where the fork pool's workers put their sockets on macOS)
+GAME_ENV_KEEP = ("PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "BLOONSIM_VENV")
+
+
 def game_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The environment of a game process: ``base`` (default ``os.environ``) without any ``PYTHON*`` variable, plus
-    ``PYTHONHASHSEED=0``."""
-    env = {k: v for k, v in dict(os.environ if base is None else base).items() if not k.startswith("PYTHON")}
+    """The minimal explicit environment of a game process: :data:`GAME_ENV_KEEP` from ``base`` (default
+    ``os.environ``), plus ``PYTHONHASHSEED=0``."""
+    src = dict(os.environ if base is None else base)
+    env = {k: src[k] for k in GAME_ENV_KEEP if k in src}
     env["PYTHONHASHSEED"] = HASH_SEED
     return env
 
