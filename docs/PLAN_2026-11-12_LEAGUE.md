@@ -498,6 +498,21 @@ holds until the owner approves the change.
 
 ## 9. Open questions for the owner
 
+**Answered 2026-11-13 (these answers govern; the questions below are kept for the record):**
+1. The Dartling Gun / Mortar matches: the simulator is fixed so those towers replay accurately, then the matches are
+   added. A match is never left out for a simulator shortfall.
+2. The bar for a round: the bot is in a better winning position than every recording, unless the recording shows a
+   longer play (a later defence or rush) that explains the gap.
+3. The search: a better search algorithm (`docs/league/SEARCH_V2.md`: proves its answer or states the gap), not an
+   accepted lower bound.
+4. Loadout: the bot uses whatever loadout it chooses.
+5. The base version: "table core / table stack" in this document only names the bot's current decision code; the
+   method is the one of §5.A items 7-8 (no table of moves), designed in `docs/league/DECISION_DESIGN_2026-11-13.md`.
+6. Gate games are played to the end.
+7. The live block is the owner testing the work; it is not a step of this plan's sequence.
+8. `CLAUDE.md` was updated on the owner's go.
+Also: nothing runs (ladder, search for results, drills, league) until `docs/league/READINESS.md` is closed.
+
 1. **The 40 excluded ZOMG matches.** Admit those where only the opponent holds a Dartling Gun or Mortar (the bot
    never has to play one; the opponent's replayed aim pops less than the real game, OPEN_ISSUES 59), or harvest more
    ZOMG replays (opens the game), or both? With 31 records the held-out fifth is about 6 matches.
