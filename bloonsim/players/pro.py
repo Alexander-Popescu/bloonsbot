@@ -46,7 +46,10 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
 * (f) per-tower order: an ability, a bank withdrawal, a targeting mode beyond First / Last / Close / Strong or a
   flight mode on tower k waits while an earlier upgrade of k is still waiting (or has no result yet): the upgrade
   may grant the ability slot / mode it uses (pro replay fidelity results, doc removed 2026-11-06); it waits
-  under the same cap (``dropped_by["order"]``);
+  under the same cap (``dropped_by["order"]``). A bank withdrawal does not wait behind an upgrade of k that is only
+  waiting for cash ((j): the pro empties the bank and buys its upgrade in one sample; the inferred withdrawal is
+  stamped after the upgrade and pays for it), only behind one submitted with no result yet or held for another
+  reason;
 * (g) a sale supersedes: when the ``SellTower`` of k is submitted, the earlier inputs on k still waiting (an upgrade
   the pro bought just before selling and the player could not afford here) are dropped (``dropped_by["sold"]``), and
   so is any input on k after the sale was accepted, instead of being refused ``no_such_tower``;
@@ -70,7 +73,9 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
 * (j) [withdrawals] the record has none of the owner's bank withdrawals (a spectator never sees one); the inferred
   ones (``trace.withdrawals``, the sidecar ``<dataset>/withdrawals/<id>.json``) are played as the slot's
   ``WithdrawBank`` inputs at their ticks (option ``withdrawals``, default on). The engine withdraws what the bank holds
-  here; ``withdrawals_short`` counts those that paid more than ``TOL_ABS`` less than inferred.
+  here; ``withdrawals_short`` counts those that paid more than ``TOL_ABS`` less than inferred. The inferred
+  withdrawal is stamped up to a sample after a bank upgrade the pro bought with it; that upgrade waits for cash and
+  the withdrawal goes ahead of it ((f)).
 * (k) [send-lag] each recorded ``SendBloons`` is due ``send_lag`` ticks after its recorded tick (option ``send_lag``,
   default 0; the league passes ``league.paths.PRO_SEND_LAG_TICKS``): in the game the bloons reach the other field
   some ticks after the sender's click. The other inputs keep their recorded ticks; the cash, lock and queue rules and
@@ -659,6 +664,9 @@ class ProReplayPlayer:
             k = _ref_of(s.item.action)
             if k is not None and isinstance(s.action, A.UpgradeTower):
                 upgrading[k] = min(upgrading.get(k, _NEVER), s.item.idx)
+        # (f) the same without the upgrades only waiting for cash: what a bank withdrawal waits behind (it is the
+        # cash the upgrade waits for)
+        upg_held = dict(upgrading)
         for it in self._open:
             a = it.action
             if isinstance(a, A.ActivatePower) and a.power not in self._powers:
@@ -676,7 +684,11 @@ class ProReplayPlayer:
                 cost, why = self._cost(obs, act)
                 if why is None and cost > cash + 1e-6:
                     why = "cash"
-            if why is None and k is not None and upgrading.get(k, _NEVER) < it.idx and _after_upgrade(a):
+            if (isinstance(a, A.UpgradeTower) and k is not None and why != "cash"
+                    and t - it.tick <= self.max_defer_ticks):
+                upg_held[k] = min(upg_held.get(k, _NEVER), it.idx)  # submitted below, or held for another reason
+            before = upg_held if isinstance(a, A.WithdrawBank) else upgrading
+            if why is None and k is not None and before.get(k, _NEVER) < it.idx and _after_upgrade(a):
                 why = "order"
             if why is not None:
                 if t - it.tick > self.max_defer_ticks:
