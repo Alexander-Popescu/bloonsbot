@@ -37,6 +37,11 @@ Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first dep
 | B2 | `reference.json` (winners' ranges) rebuilt on the ZOMG pool | done (31 records; again at B5) |
 | B3 | Validity bands rebuilt on the ZOMG pool (after A11) | open |
 | B4 | `PRO_ROOM_WORDS` consumers made exact-room and rebuilt: pro tables, loadouts, cash model priors, rush tables, reacting-seat fit, propos callers (list in the pool-zomg hand-back, OPEN_ISSUES 83) | doing: `wt/zomg-data` |
+| B4 | (result) One definition `PRO_ROOMS_EXACT = ("ZOMG",)`; rebuilt on 98 ZOMG records: pro tables and priors, pro book spots (18 maps from data, was 37), pro opening lines (199, was 319), defender types and send model, human reactions, power use, rush burst, human timing, farm curve, loadouts (every map now falls to the pooled row), rush profile (89 records) | done (main, f2551af5) |
+| B7 | Not rebuilt because their builders run engine forks or replays: `search/calibration.json`, `lab/calibration_tables.json`, `opponent/counters/v1.json.gz`, positions; rebuild after A11 | open |
+| B8 | `economy/income_curve.json` uses all 320 records (ZOMG alone is under its 200-slot minimum); `economy/tower_count_curve.json` has no builder; `pro_holdout` report stale; the harvest code still fetches BFB / tournament / boss rooms | open |
+| B9 | Thin ZOMG data: loadout choice pooled for every map (BananaFarm + GlueGunner + HeliPilot everywhere); pro book spots fall back on 31 of 49 maps; defender-type refit weaker (held-out agreement 0.969 -> 0.870, one cluster mislabelled); rush profile pooled from round 22. Fix by A8 (40 more records), the search's own loadout and spot results (D3: S2, S8), and more ZOMG replays (owner's go) | open |
+| B10 | `search/candidates.py:234` reads a `"placements"` key the pro tables never had (the tier-path table has always been empty) | open |
 | B5 | Pool rebuilt again when A8 lands (Dartling / Mortar records in) | open |
 | B6 | Ladder `_ref` runs and stored round tables re-made after A11 (old ones are void) | open |
 
@@ -47,7 +52,7 @@ Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first dep
 | C1 | Combine `r1-open` + `bugs-core` + main into `core-next`; engine tests; merge review | doing: `wt/core-next` |
 | C2 | Design of one decision rule and one evaluation for every round, no modes, no table of moves (`docs/league/DECISION_DESIGN_2026-11-13.md`) | doing: Fable design agent |
 | C3 | Build C2's migration steps (first: the opening is no longer a separate mode; fixes the Glue-only opening defect) | open (after C2) |
-| C4 | Remove every stored table of moves or spots the bot reads (`loadout/plans/pro/`, `maps_ai/book_pro.json`, stored opening lines; `opening_lines.json`, `spike_points.json` already check-only); spots computed from the map | open (in C2 / C3) |
+| C4 | Stored moves, spots and behaviours are allowed (owner's final ruling) on two conditions: always optimal, never without recourse. So: every stored source (`loadout/plans/pro/`, `maps_ai/book_pro.json`, opening lines, `opening_lines.json`, `spike_points.json`, later the search's and drills' best lines) enters as candidate options beside the generated ones, forked and valued alike, no preference; spots are also computed from the map so no map is without candidates | open (in C3; design note at the top of the decision design) |
 | C5 | Generator holes found from records: pro's spot not among generated spots in 64 of 132 ZOMG seats; pro's first purchase over the cash horizon in 4 | open (in C3) |
 | C6 | Life price: one definition, one place (ladder flat $20 vs core 20 x 150 / lives) | open (in C2) |
 | C7 | Fixed and run once each: spike lane; opening wait not freezing other rules; no farm sale on a rush not on the field; farm tier submitted beside an eco chain; eco chain sized to the queue; committed cash seen by the answer list; threats re-read on a new send | done on branches (in C1) |

@@ -1,5 +1,15 @@
 # Decision design: one rule, one evaluation (replaces the R0-R10 ladder of `RuleCoreV2`)
 
+**Coordinator's note, 2026-11-13, after the owner's later ruling** ("you can store moves and behaviors. conditions
+are 1 you are always playing optimally and 2 the bot can react to anything in realtime, there are no surprises
+where it has no recourse"; plan §5.A items 7-8): this design stands, with these changes. (a) Stored moves, spots and
+behaviours (the search's and drills' best lines, ZOMG pros' lines and spots) are allowed as extra OPTIONS in line 1
+of the method, forked and valued like every generated option; they get no preference in the choice. (b) Step M7 no
+longer removes the stored tables from the decision; it makes each one a source of candidate options beside the
+generated ones and rebuilds it from ZOMG records and search results. (c) Owner questions 1 and 5 are answered by
+that ruling (stored numbers and stored spots are fine); defaults taken for 2-4: win probability replaces the hard
+death floor, the floor kept as a named switch (off); any tower may be sold if the forks say so; attacks from round 1.
+
 Status: design, 2026-11-13, by a Fable design agent. Docs only; no code changed; nothing run (the owner stopped all
 simulations: only files, greps and git reads were used); not committed.
 Read for it: `PLAN_2026-11-12_LEAGUE.md` §1, §5.A, §5.4, §5.5, §5.7; `ROUND1_READING.md`;
