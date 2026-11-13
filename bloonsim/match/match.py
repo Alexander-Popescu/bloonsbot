@@ -672,9 +672,10 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.match.client import is_mirror
 
     # [seeds] the event-15 seed is a mirror's copy of the owner's RNG: applied on a mirror field only; an authoritative
-    # field seeds its own tower (the recorded inputs replayed in a participant match keep working unchanged)
+    # field seeds its own tower (the recorded inputs replayed in a participant match keep working unchanged), unless
+    # MatchConfig.recorded_seeds (a base game: both seats replayed from the record take the recorded seeds)
     seed = getattr(a, "rng_state", None)
-    if seed is not None and not is_mirror(ms.config, p):
+    if seed is not None and not (is_mirror(ms.config, p) or getattr(ms.config, "recorded_seeds", False)):
         seed = None
     if farmer:
         # the farmer is a lobby-declared inventory tower: tower_placement::buy_tower 0x10053d7c8 TryUseInventoryTower

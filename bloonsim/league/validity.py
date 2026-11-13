@@ -336,8 +336,45 @@ def retimed_limit(death: Mapping[str, int] | None, players: Sequence[Any], pad: 
     return None
 
 
+def record_round_seeds(rec: Mapping[str, Any]) -> dict[int, int]:
+    """[seeds] ``round r -> seed`` of the record's ``HostStartingARound`` messages (``host_schedule`` 4th column,
+    replay extractor v6): the seed of the first message scheduling round r, i.e. the round-factory seed the host held
+    from the start of round r - 1 (``match.rounds.start_round``: round r is generated from it and the spawns of round
+    r - 1 adjust with it). Key 1 is the first message's seed (the seed held before round 1). {} without seeds."""
+    out: dict[int, int] = {}
+    for row in rec.get("host_schedule") or ():
+        if len(row) > 3 and row[3] is not None:
+            out.setdefault(int(row[1]), int(row[3]))
+    if out:
+        out.setdefault(1, out[min(out)])
+    return out
+
+
+def apply_round_seed(r: Any, seeds: Mapping[int, int], done: set[int]) -> None:
+    """[seeds] In a base game (``MatchConfig.recorded_seeds``) the round-factory seed is the record's: before round 1
+    the seed of key 1, and once round r has started the seed scheduled with round r + 1 (``RoundState.round_seed``;
+    the "constant" round-seed model keeps a seed once set). Called between ticks / chunks by the driver; ``done``
+    holds the rounds already applied. The state is edited only when the seed differs (most records hold one seed)."""
+    if not seeds:
+        return
+    cur = int(r.round or 0)
+    key = 1 if cur <= 0 else cur + 1
+    if key in done:
+        return
+    done.add(key)
+    want = seeds.get(key)
+    if want is None:
+        return
+    ms = r.state
+    if int(ms.round.round_seed) == int(want):
+        return
+    ms.round.round_seed = int(want)
+    r.invalidate()
+
+
 def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = None,
-                        lottery: bool | None = None, retime: bool | None = None) -> tuple[Any, list[dict[str, Any]]]:
+                        lottery: bool | None = None, retime: bool | None = None,
+                        seeds: bool = False) -> tuple[Any, list[dict[str, Any]]]:
     """(``MatchConfig``, the two ``record_slot`` rows) of a record's validity game: the recorded map, sides, rules and
     powers; each seat's loadout as played (``pool.record_towers``: his lottery tower included, under
     ``MatchConfig.lottery_tower``; ``lottery=False``: the three of ``record_slot`` only, the counterfactual); seed
@@ -345,7 +382,8 @@ def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = N
     ended by lives (:func:`record_death`) ends at its recorded death tick plus the same pad instead (the trace may go
     on long after it); with ``retime`` (None: ``paths.PRO_PHASE_RETIME``) the configuration keeps the record's end and
     the game loop stops at :func:`retimed_limit` (the pad after the simulator's start of the death round + the death's
-    offset)."""
+    offset). ``seeds``: ``MatchConfig.recorded_seeds`` (a base game, both seats replayed: the recorded tower seeds; the
+    driver adds the round seeds with :func:`apply_round_seed`)."""
     from bloonsim.league import game as G
     from bloonsim.league.pool import record_towers
     from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
@@ -371,7 +409,7 @@ def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = N
                       seed=match_seed(mid) if seed is None else int(seed),
                       map_sides=(str(seats[0]["side"]), str(seats[1]["side"])), mode=str(seats[0]["mode"]),
                       ruleset=str(seats[0]["ruleset"]), visibility=visibility_preset("memory"),
-                      max_ticks=max_ticks, core="cpp_full", lottery_tower=lot)
+                      max_ticks=max_ticks, core="cpp_full", lottery_tower=lot, recorded_seeds=bool(seeds))
     return cfg, seats
 
 
@@ -401,7 +439,10 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
         for s in (0, 1):
             rr = recorded_rounds(rec, s, gd)
             out["record"][str(s)] = {"rounds": rr, **record_outcome(rec, s, rr)}
-        cfg, seats = record_match_config(rec, gd)
+        base = rs is None  # [seeds] both seats replayed: the record's tower and round seeds
+        cfg, seats = record_match_config(rec, gd, seeds=base)
+        rseeds = record_round_seeds(rec) if base else {}
+        rdone: set[int] = set()
         for s in (0, 1):
             kind = "pro_reacting" if s == rs else "pro_recorded"
             fx = {"fid": f"{mid}/{s}#0", "seat": f"{mid}/{s}", "seed": seat_seed(mid, s), "opp_kind": kind,
@@ -425,6 +466,7 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
                 lim = retimed_limit(death, players, G.END_PAD_TICKS)
             if lim is not None and r.tick >= lim:
                 break
+            apply_round_seed(r, rseeds, rdone)
             G._drive(r, slots, G.CHUNK_TICKS if lim is None else min(G.CHUNK_TICKS, lim - int(r.tick)), -1, [])
             sampler.sample(r.state)
         ms = r.state

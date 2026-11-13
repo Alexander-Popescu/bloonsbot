@@ -48,6 +48,8 @@ print = functools.partial(print, flush=True)  # noqa: A001
 
 DT = 1.0 / 60.0
 WINDOW = 20
+#: [seeds] base games take the record's tower seeds (event 15) and round seeds (``--seeds off``: the simulator's own)
+SEEDS = True
 KEEP = ("round_started", "round_completed", "round_scheduled", "cash_changed", "tower_placed", "tower_upgraded",
         "tower_sold", "send_purchased", "send_queued", "collected", "collectable_expired", "bank_deposited",
         "bank_interest", "bank_withdrawn", "power_activated", "power_expired", "ability_used", "bloon_leaked",
@@ -133,7 +135,10 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
     off = int(rec.get("tick_offset") or 0)
     gd = V._gd_of(rec)
     cfg, seats = V.record_match_config(rec, gd, retime=not impose,
-                                       seed=None if not salt else V.match_seed(mid) + 7919 * int(salt))
+                                       seed=None if not salt else V.match_seed(mid) + 7919 * int(salt),
+                                       seeds=SEEDS)
+    rseeds = V.record_round_seeds(rec) if SEEDS else {}
+    rdone: set[int] = set()
     drops: list[list[Any]] = []
     orig_drop = PRO.ProReplayPlayer._drop
 
@@ -197,6 +202,7 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
                 break
             if impose and r.tick % 15 == 0:
                 impose_now()
+            V.apply_round_seed(r, rseeds, rdone)
             G._drive(r, slots, 1, -1, [])
             for s in (0, 1):  # index i = the state after tick i (r.tick == i + 1)
                 cash[s].append(float(r.cash(s)))
@@ -734,6 +740,8 @@ def report(a: Any) -> int:
 def cmd_run(a: Any) -> int:
     import traceback
 
+    global SEEDS
+    SEEDS = a.seeds != "off"
     out = Path(a.out)
     gs = json.loads((out / "groups.json").read_text(encoding="utf-8"))
     ids = [g["id"] for g in gs]
@@ -778,6 +786,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--force", action="store_true")
     p.add_argument("--salts", default="0", help="match seeds to play: 0 = validity's seed, N = that + 7919 N "
                                                 "(output folder <mode>_sN)")
+    p.add_argument("--seeds", choices=("on", "off"), default="on",
+                   help="the record's tower seeds (event 15) and round seeds applied (MatchConfig.recorded_seeds)")
     p = sub.add_parser("report")
     p.add_argument("--out", required=True)
     p.add_argument("--mode", choices=("impose", "free"), default="impose")
