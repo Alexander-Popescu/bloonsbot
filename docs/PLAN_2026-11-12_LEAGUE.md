@@ -227,6 +227,21 @@ death, so the early game is made perfect first and nothing later is tuned until 
    which defence, how much defence the position needs before eco is safe), and the values of the named parameters
    for that round. The real-time bot then looks the behaviour up and uses its forks to confirm, not to discover.
    Drills train and score the bot; the verdict games of §3 stay pro seats only.
+8. **Baked is never hard-coded** (the owner, 2026-11-13): the bot must produce the best decision in any situation,
+   seen in drills or not, and stay reactive. So what is baked is knowledge that makes the live decision better,
+   never a script that replaces it:
+   - the live decision is always made on the real position in front of the bot, by forking it; nothing is played
+     from a table without the live forecast agreeing;
+   - a baked entry is a candidate put first in the queue (the answer or send the drills found best for the nearest
+     drilled position), so the bot's limited real-time forks are spent on the likely best options instead of
+     cheapest-first guesses; the other candidates are still enumerated and a better one wins;
+   - what generalises is baked as prices and parameter values fitted on the drills (what a life is worth, how much
+     defence a position needs before eco is safe, when a send kills), which apply to every position, not as a list
+     of positions;
+   - where the position is far from anything drilled, or the forecast contradicts the entry, the bot falls back to
+     its full search and the case is recorded as a position to drill;
+   - the test of round k is therefore on positions and rushes held out of the drills as well as on the drilled
+     ones: the bot's live decision must match the unlimited search there too.
 
 ### 5.0 Scan first, league last (2026-11-13, the owner's instruction: the many-games loop does not scale)
 
