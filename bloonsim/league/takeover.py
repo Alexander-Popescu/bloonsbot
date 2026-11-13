@@ -4,8 +4,8 @@ his recorded match and plays two rounds; the other seat keeps playing its record
     tools/league.py takeover build [--limit N] [--procs P] [--force] [--match MID ...]
     tools/league.py takeover list [--limit N]
     tools/league.py takeover run (--pid PID ... | --sample K) [--version ID|worktree] [--bot tables] [--tier fast]
-                                 [--procs P] [--out FILE] [--rerun]
-    tools/league.py takeover stage --champion ID --challenger ID [--n 60] [--no-play]
+                                 [--procs P] [--out FILE] [--rerun] [--cap SECONDS]
+    tools/league.py takeover stage --champion ID --challenger ID [--n 60] [--no-play] [--procs P]
 
 A takeover result is a filter (verdict stage 1, :func:`position_stage`) and a report line; it is never a win or a
 loss counted anywhere else.
@@ -22,13 +22,23 @@ stored with ``fork.pool.dumps`` as ``positions/states/<match>_<S>.bin`` (shared 
 ``positions/parts/<match>.jsonl`` (one ``record`` line, then one ``position`` line per position): ``{pid, match_id,
 slot, won, S, E, round, band, map, ..., start: the seat at S, pro: {lives, income, cash, def_value, value, alive} at
 E, lost: his lives lost S..E, next: the v6 row's next, first: his first move (below), self: the self check}``. One
-process per record (``version.game_cmd``), ``--procs`` at a time.
+process per record (``version.game_cmd``), ``--procs`` at a time. A forced rebuild (``--force``) removes the old
+result rows of that record's positions (:func:`clear_results`).
 
-**Self check** (added to §8): each position is also played with the seat's OWN recorded inputs from ``S`` to ``E`` on
-the run's loop (no bot) and judged against his record at ``E`` like the bot (:func:`compare_pro`). A position whose
-self check fails (the simulator does not reproduce that window: the pro himself would "lose" it) is kept in the index
-but is not :func:`usable`: it is in neither the fixed set nor a sample. The fixed filter set of the verdict is the
-first :data:`FIXED_N` usable pids by ``sha1(pid)`` (:func:`fixed_set`); it is fixed only once every record is built.
+**Usable positions** (coordinator 2026-11-12; :func:`unusable_reason`). Each position is also played at build with
+the seat's OWN recorded inputs from ``S`` to ``E`` on the run's loop (no bot) and judged against his record at ``E``
+like the bot (:func:`compare_pro`): the self check. A position is not usable when the self check fails or crashed (the
+simulator does not reproduce that window: the pro himself would "lose" it), or when the seat's loadout holds a
+manual-aim tower (``loadouts.MANUAL_AIM_TOWERS``: the live bot plays none). Unusable positions stay in the index with
+the reason; they are in neither the fixed set nor a sample. The fixed filter set of the verdict
+(:func:`fixed_set`) is :data:`FIXED_N` usable positions starting in rounds 1-15 (:data:`FIXED_BANDS`), even over the
+three bands (round robin), each band in winner-weighted sha1 order (a winner's position draws
+:data:`FIXED_WINNER_DRAWS` keys). Later positions are for ``run --sample`` only. The set is fixed only once every
+record is built.
+
+**Cap.** A position process over :data:`POSITION_CAP_S` seconds is stopped with its process group by the parent; its
+row says ``timeout`` (``ok`` None, not dead) and is left out of the stage's comparison and counted in its note. A
+SIGTERM to the parent stops its children the same way (:func:`run_procs`), without rows.
 
 **A run** (:func:`run_position`). The state is loaded, ``propos.fork_base`` (a participant's configuration, auto-collect
 off), the league's visibility preset ``memory`` and the C++ core; the seat's state is checked again against the
@@ -43,7 +53,8 @@ his standing towers of the same type within :data:`BIND_PX` px (latest placement
 **Compared with the pro at E** (his v6 row at ``E``): ``ok`` when the bot is alive if he was, its lives >= his -
 :data:`OK_LIVES_SLACK`, its income >= :data:`OK_INCOME_FRAC` x his, its cash + board value (every tower at game-data
 prices, ``reference.tower_value``, eco towers included: :func:`value_of`) >= :data:`OK_VALUE_FRAC` x his. From a
-seat that did not win also ``survived``: alive at ``E`` where he lost :data:`SURVIVE_LOST` or more lives over ``S..E`` or died (else None).
+seat that did not win also ``survived``: alive at ``E`` where he lost :data:`SURVIVE_LOST` or more lives over ``S..E``
+or died (else None).
 
 **Play line.** A move is the first input of a type in :data:`MOVE_TYPES` (targeting changes and banana clicks are not
 moves) within :data:`PLAY_WINDOW_TICKS` of ``S``, classed farm (an eco tower placed or upgraded) / tower / upgrade /
@@ -61,7 +72,7 @@ row) is ``ok: false`` with the bot dead.
 
 **Stage** (:func:`position_stage`, design §6 stage 1): champion and challenger each play the fixed set at the fast
 tier (missing rows only; ``runner.read_cores()`` cores, ``cores // TIERS[tier]["workers"]`` processes); on the pids both
-have: fail when the challenger's ``ok`` count is more than :data:`STAGE_OK_SLACK` below the champion's, or it dies in
+have without a timeout: fail when the challenger's ``ok`` count is more than :data:`STAGE_OK_SLACK` below the champion's, or it dies in
 more than :data:`STAGE_DEATH_SLACK` positions where the champion lived. No positions built: the stage passes.
 
 Processes: ``version.game_cmd`` / ``game_env`` (``python3 -P -s``, ``PYTHONHASHSEED=0``); a position process refuses
@@ -100,8 +111,12 @@ SPAN_ROUNDS = 2
 #: positions per winner's seat / per other seat
 PER_WINNER = 3
 PER_LOSER = 2
-#: the verdict's fixed filter set: the first FIXED_N pids by sha1(pid)
+#: the verdict's fixed filter set: FIXED_N usable positions starting in FIXED_BANDS, even over the bands (round robin),
+#: each band in winner-weighted sha1 order (:func:`fixed_set`); later positions are for ``run --sample`` only
 FIXED_N = 60
+FIXED_BANDS = ("1-5", "6-10", "11-15")
+#: a winner's position gets this many draws in the weighted order (the pool's weights: winner 2, other 1)
+FIXED_WINNER_DRAWS = 2
 #: the pro's earlier placements bind to his standing towers of the same type within this distance (px)
 BIND_PX = 1.0
 #: compared with the pro at E
@@ -123,8 +138,10 @@ CLEARLY_WORSE_LIVES = 10
 STAGE_OK_SLACK = 2
 STAGE_DEATH_SLACK = 1
 STAGE_TIER = "fast"
-#: a position process over this many seconds is stopped (a crash row); a build process likewise
-TIMEOUT_S = 20 * 60
+#: a position process over this many seconds is stopped by the parent: its row says ``timeout`` (not ok, not dead,
+#: left out of the comparison)
+POSITION_CAP_S = 120
+#: a build process over this many seconds is stopped
 BUILD_TIMEOUT_S = 30 * 60
 #: the parent polls its processes this often
 POLL_S = 0.5
@@ -425,6 +442,7 @@ def build_record(mid: str, seats: Sequence[Mapping[str, Any]], ds: Path) -> dict
                 "slot": slot, "seat": seat["seat"], "won": seat.get("won"), "S": S, "E": E, "round": p["round"],
                 "band": _band(p["round"]), "map": rec.get("map"), "mode": rec.get("mode"),
                 "ruleset": rec.get("ruleset"), "room": seat.get("room"), "side": seat.get("side"),
+                "loadout": [str(t) for t in ms.config.loadouts[slot].towers],
                 "state": str(sp.relative_to(positions_dir())), "inputs_dir": str(where),
                 "start": start, "them_start": seat_summary(rows[(S, 1 - slot)], gd), "pro": pro,
                 "lost": max(0, int(start["lives"]) - int(pro["lives"])),
@@ -444,13 +462,17 @@ def build_record(mid: str, seats: Sequence[Mapping[str, Any]], ds: Path) -> dict
 
 
 def load_index() -> list[dict[str, Any]]:
-    """Every built position line, sorted by pid."""
+    """Every built position line, sorted by pid, with ``usable`` and ``unusable`` (the reason, None when usable:
+    :func:`unusable_reason`) set."""
     d = positions_dir() / PARTS
     out: list[dict[str, Any]] = []
     if d.is_dir():
         for f in sorted(d.glob("*.jsonl")):
             out += [x for x in _read_lines(f) if x.get("type") == "position"]
     out.sort(key=lambda x: str(x["pid"]))
+    for x in out:
+        x["unusable"] = unusable_reason(x)
+        x["usable"] = x["unusable"] is None
     return out
 
 
@@ -458,20 +480,70 @@ def by_pid(index: Sequence[Mapping[str, Any]] | None = None) -> dict[str, dict[s
     return {str(x["pid"]): dict(x) for x in (load_index() if index is None else index)}
 
 
-def usable(x: Mapping[str, Any]) -> bool:
-    """A position whose self check passed: the seat's own recorded inputs reach his record at ``E`` on the run's
-    loop (``ok`` of :func:`compare_pro`, computed here from the stored summaries). Where they do not, the simulator
-    does not reproduce that window and the position measures nothing about the bot."""
+_SEAT_TOWERS: dict[str, list[str]] = {}
+
+
+def loadout_of(x: Mapping[str, Any]) -> list[str]:
+    """The seat's loadout: the index line's ``loadout`` (the state's), else the pool seat's towers."""
+    if x.get("loadout"):
+        return [str(t) for t in x["loadout"]]
+    if not _SEAT_TOWERS:
+        from bloonsim.league import pool as P
+
+        _SEAT_TOWERS.update({str(s["seat"]): list(s["towers"]) for s in P.load_pool()["seats"]})
+    return list(_SEAT_TOWERS.get(str(x.get("seat")), []))
+
+
+def unusable_reason(x: Mapping[str, Any]) -> str | None:
+    """Why a position is not usable, None when it is: the seat's loadout holds a manual-aim tower
+    (``loadouts.MANUAL_AIM_TOWERS``: the live bot plays none); the self check crashed or failed (the seat's own
+    recorded inputs do not reach his record at ``E`` on the run's loop, :func:`compare_pro` computed here from the
+    stored summaries: the simulator does not reproduce that window, so the position measures nothing about the
+    bot)."""
+    from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
+
+    manual = [t for t in loadout_of(x) if t in MANUAL_AIM_TOWERS]
+    if manual:
+        return f"manual-aim tower in the loadout ({', '.join(manual)})"
     s = x.get("self") or {}
     if s.get("crash") or "lives" not in s or not x.get("pro"):
-        return False
-    return bool(compare_pro(s, x["pro"], game_data_of(x))["ok"])
+        return "self check crashed or missing"
+    if not compare_pro(s, x["pro"], game_data_of(x))["ok"]:
+        return "self check failed"
+    return None
+
+
+def usable(x: Mapping[str, Any]) -> bool:
+    """:func:`unusable_reason` is None (read from the line when :func:`load_index` set it)."""
+    if "usable" in x:
+        return bool(x["usable"])
+    return unusable_reason(x) is None
+
+
+def _weighted_order(xs: Sequence[Mapping[str, Any]]) -> list[str]:
+    """pids in winner-weighted sha1 order: a winner's position draws :data:`FIXED_WINNER_DRAWS` keys
+    ``sha1(pid#k)``, another one key; ordered by each pid's smallest key."""
+    keyed = []
+    for x in xs:
+        pid = str(x["pid"])
+        n = FIXED_WINNER_DRAWS if x.get("won") else 1
+        keyed.append((min(_sha1(f"{pid}#{k}") for k in range(n)), pid))
+    return [p for _k, p in sorted(keyed)]
 
 
 def fixed_set(index: Sequence[Mapping[str, Any]] | None = None, n: int = FIXED_N) -> list[str]:
-    """The verdict's filter set: the first ``n`` usable pids (:func:`usable`) by ``sha1(pid)``."""
-    pids = [str(x["pid"]) for x in (load_index() if index is None else index) if usable(x)]
-    return sorted(pids, key=lambda p: (_sha1(p), p))[: max(0, int(n))]
+    """The verdict's filter set: ``n`` usable pids starting in :data:`FIXED_BANDS`, even over the bands (round robin
+    over the bands, each in :func:`_weighted_order`; a band that runs out leaves its turns to the others)."""
+    xs = [x for x in (load_index() if index is None else index) if usable(x) and str(x.get("band")) in FIXED_BANDS]
+    lists = [_weighted_order([x for x in xs if str(x["band"]) == b]) for b in FIXED_BANDS]
+    out: list[str] = []
+    i = 0
+    while len(out) < max(0, int(n)) and any(i < len(l) for l in lists):
+        for l in lists:
+            if i < len(l) and len(out) < int(n):
+                out.append(l[i])
+        i += 1
+    return out
 
 
 def sample_by_band(index: Sequence[Mapping[str, Any]], k: int) -> list[str]:
@@ -623,12 +695,56 @@ def build_positions(workers: int, limit: int | None = None, force: bool = False,
              f"{head.get('wall_s')} s" + (f"; START MISMATCH {head['start_mismatch']}" if head.get("start_mismatch")
                                           else ""))
 
+    rebuilt = [m for m in todo if part_path(m).is_file()]
+    if rebuilt:
+        n = clear_results(rebuilt)
+        _say(f"takeover build: {len(rebuilt)} record(s) rebuilt; {n} old result row(s) of their positions removed")
+    t0 = time.monotonic()
     run_procs(jobs, workers, BUILD_TIMEOUT_S, done)
-    idx = load_index()
-    _say(f"takeover index: {len(idx)} position(s) in {len({x['match_id'] for x in idx})} record(s); by band "
-         f"{dict(sorted(Counter(x['band'] for x in idx).items(), key=lambda kv: int(kv[0].split('-')[0])))}; "
-         f"usable (self check ok) {sum(1 for x in idx if usable(x))}; fixed set {len(fixed_set(idx))}")
+    _say(f"takeover build: {len(todo)} record(s) in {time.monotonic() - t0:.0f} s")
+    for line in index_summary(load_index()):
+        _say(line)
     return heads
+
+
+def clear_results(mids: Sequence[str]) -> int:
+    """Remove the result rows of every version whose pid belongs to one of ``mids`` (a rebuilt record's positions
+    may differ); returns how many rows went."""
+    d = positions_dir() / RESULTS
+    if not d.is_dir():
+        return 0
+    pre = tuple(f"{m}/" for m in mids)
+    n = 0
+    for f in sorted(d.glob("*/*.jsonl")):
+        rows = _read_lines(f)
+        keep = [r for r in rows if not str(r.get("pid")).startswith(pre)]
+        if len(keep) != len(rows):
+            n += len(rows) - len(keep)
+            _write_lines(f, keep)
+    return n
+
+
+def index_summary(idx: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Printed lines: positions, usable, unusable by reason and the fixed set per round band; start mismatches."""
+    fx = set(fixed_set(idx))
+    bands = sorted({str(x["band"]) for x in idx}, key=lambda b: int(b.split("-")[0]))
+    out = [f"takeover index: {len(idx)} position(s) in {len({x['match_id'] for x in idx})} record(s), "
+           f"{sum(1 for x in idx if usable(x))} usable, {len(fx)} in the fixed set (bands {', '.join(FIXED_BANDS)})"]
+    for b in bands:
+        xs = [x for x in idx if str(x["band"]) == b]
+        why = Counter(str(unusable_reason(x) if "unusable" not in x else x["unusable"]) for x in xs
+                      if not usable(x))
+        why_s = ", ".join(f"{k} {v}" for k, v in sorted(why.items())) or "-"
+        out.append(f"  band {b}: {len(xs)} position(s), {sum(1 for x in xs if usable(x))} usable, "
+                   f"{sum(1 for x in xs if str(x['pid']) in fx)} fixed; dropped: {why_s}")
+    mism: list[str] = []
+    d = positions_dir() / PARTS
+    for f in sorted(d.glob("*.jsonl")) if d.is_dir() else []:
+        for x in _read_lines(f):
+            if x.get("type") == "record":
+                mism += list(x.get("start_mismatch") or [])
+    out.append(f"  start mismatches: {len(mism)}" + (f": {mism}" if mism else ""))
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -923,6 +1039,11 @@ def bot_alive(row: Mapping[str, Any]) -> bool:
     return bool(not row.get("crash") and (row.get("bot_end") or {}).get("alive"))
 
 
+def timed_out(row: Mapping[str, Any] | None) -> bool:
+    """A row the parent wrote when the position ran over its cap: not ok, not dead, left out of comparisons."""
+    return bool(row) and bool(row.get("timeout"))  # type: ignore[union-attr]
+
+
 def results_of(vid: str, tier: str) -> dict[str, dict[str, Any]]:
     """pid -> the first result row of ``vid`` at ``tier``."""
     out: dict[str, dict[str, Any]] = {}
@@ -932,10 +1053,11 @@ def results_of(vid: str, tier: str) -> dict[str, dict[str, Any]]:
 
 
 def run_positions(pids: Sequence[str], version: Mapping[str, Any], tier: str, procs: int,
-                  out: Path | None = None) -> dict[str, dict[str, Any]]:
+                  out: Path | None = None, cap_s: float = POSITION_CAP_S) -> dict[str, dict[str, Any]]:
     """Run ``pids`` for ``version`` in its worktree, ``procs`` processes at a time; each process appends its row to
-    ``out`` (default :func:`results_path`); a process without a row gets a crash row. Returns pid -> row (this
-    call's)."""
+    ``out`` (default :func:`results_path`). A process over ``cap_s`` seconds is stopped with its process group (the
+    path a SIGTERM to this process also takes, :func:`run_procs`) and gets a ``timeout`` row (``ok`` None, not dead);
+    a process that ends without a row gets a crash row. Returns pid -> row (this call's)."""
     from bloonsim.league import version as V
     from bloonsim.league.row import append_row
 
@@ -959,15 +1081,18 @@ def run_positions(pids: Sequence[str], version: Mapping[str, Any], tier: str, pr
         for x in _read_lines(out):
             if str(x.get("pid")) == pid and x.get("version") == vid and x.get("tier") == tier:
                 row = x
-        if row is None:
-            why = ("Timeout: stopped by the parent" if rc == "timeout" else f"ProcessError: exit {rc} without a row")
+        if row is None and rc == "timeout":
+            row = result_row(idx.get(pid, {"pid": pid}), version, tier, ok=None, timeout=True,
+                             wall_s=round(float(cap_s), 1), note=f"stopped by the parent at the {cap_s:g} s cap")
+            append_row(out, row)
+        elif row is None:
             row = result_row(idx.get(pid, {"pid": pid}), version, tier, bot_end={"alive": False},
-                             crash=why + "\n" + _tail(log))
+                             crash=f"ProcessError: exit {rc} without a row\n" + _tail(log))
             append_row(out, row)
         got[pid] = row
         _say(line_of(row))
 
-    run_procs(jobs, procs, TIMEOUT_S, done)
+    run_procs(jobs, procs, cap_s, done)
     return got
 
 
@@ -981,6 +1106,8 @@ def line_of(row: Mapping[str, Any]) -> str:
     """One printed line of a result row."""
     if row.get("crash"):
         return f"  {row.get('pid')} {row.get('map')} r{row.get('round')}: CRASH {str(row['crash']).splitlines()[0][:200]}"
+    if timed_out(row):
+        return f"  {row.get('pid')} {row.get('map')} r{row.get('round')}: TIMEOUT ({row.get('note')})"
     b, p = row.get("bot_end") or {}, row.get("pro") or {}
     fm = row.get("first_move") or {}
     s = (f"  {row.get('pid')} {row.get('map')} r{row.get('round')}-{int(row.get('round') or 0) + SPAN_ROUNDS} "
@@ -998,7 +1125,8 @@ def line_of(row: Mapping[str, Any]) -> str:
 # ------------------------------------------------------------------------------------------------------------------
 # the verdict's stage 1
 # ------------------------------------------------------------------------------------------------------------------
-def position_stage(champ: dict, chal: dict, *, n: int = FIXED_N, play: bool = True, tier: str = STAGE_TIER) -> dict:
+def position_stage(champ: dict, chal: dict, *, n: int = FIXED_N, play: bool = True, tier: str = STAGE_TIER,
+                   procs: int | None = None) -> dict:
     """Design §6 stage 1 (module docstring); returns ``{pass, note, ...}`` (``verdict.position`` reads ``pass``).
     ``play`` False: judge the rows on disk only (a check by hand)."""
     from bloonsim.league import version as V
@@ -1012,8 +1140,8 @@ def position_stage(champ: dict, chal: dict, *, n: int = FIXED_N, play: bool = Tr
     if play:
         from bloonsim.league.runner import read_cores
 
-        cores = read_cores()
-        procs = max(1, cores // int(TIERS[tier]["workers"]))
+        if procs is None:
+            procs = max(1, read_cores() // int(TIERS[tier]["workers"]))
         for v in (champ, chal):
             have = results_of(str(v["id"]), tier)
             miss = [p for p in pids if p not in have]
@@ -1026,11 +1154,16 @@ def position_stage(champ: dict, chal: dict, *, n: int = FIXED_N, play: bool = Tr
             _say(f"position stage: {v['id']} plays {len(miss)} takeover position(s), {procs} at a time")
             run_positions(miss, v, tier, procs)
     ra, rb = results_of(str(champ["id"]), tier), results_of(str(chal["id"]), tier)
-    common = [p for p in pids if p in ra and p in rb]
+    both = [p for p in pids if p in ra and p in rb]
+    timeouts = [sum(1 for p in pids if timed_out(r.get(p))) for r in (ra, rb)]
+    # a timeout on either side leaves the position out of the comparison
+    common = [p for p in both if not timed_out(ra[p]) and not timed_out(rb[p])]
     ok_a = sum(1 for p in common if ra[p].get("ok"))
     ok_b = sum(1 for p in common if rb[p].get("ok"))
     deaths = [p for p in common if bot_alive(ra[p]) and not bot_alive(rb[p])]
     crashes = [sum(1 for p in common if r[p].get("crash")) for r in (ra, rb)]
+    differ = [p for p in common if bool(ra[p].get("ok")) != bool(rb[p].get("ok"))
+              or bot_alive(ra[p]) != bot_alive(rb[p])]
     fail_ok = ok_b < ok_a - STAGE_OK_SLACK
     fail_dead = len(deaths) > STAGE_DEATH_SLACK
     passed = bool(common) and not (fail_ok or fail_dead)
@@ -1039,9 +1172,12 @@ def position_stage(champ: dict, chal: dict, *, n: int = FIXED_N, play: bool = Tr
         notes.append("no position has rows of both versions: the stage passes")
     note = (f"takeover on {len(common)} of {len(pids)} fixed positions: ok {ok_b} (champion {ok_a}, fail below "
             f"{ok_a - STAGE_OK_SLACK}); dead where the champion lived {len(deaths)} (fail above {STAGE_DEATH_SLACK}); "
-            f"crashes champion {crashes[0]} challenger {crashes[1]}" + ("; " + "; ".join(notes) if notes else ""))
+            f"crashes champion {crashes[0]} challenger {crashes[1]}; timeouts champion {timeouts[0]} challenger "
+            f"{timeouts[1]} (left out); positions that differ (ok or alive) {len(differ)}"
+            + ("; " + "; ".join(notes) if notes else ""))
     return {"pass": passed, "note": note, "positions": len(pids), "common": len(common), "ok_champion": ok_a,
-            "ok_challenger": ok_b, "deaths_where_champion_lived": deaths, "crashes": crashes, "tier": tier}
+            "ok_challenger": ok_b, "deaths_where_champion_lived": deaths, "crashes": crashes, "timeouts": timeouts,
+            "differ": differ, "tier": tier}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -1084,9 +1220,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         idx = load_index()
         fx = set(fixed_set(idx))
         bp = by_pid(idx)
-        order = sorted(bp, key=lambda p: (_sha1(p), p))
-        _say(f"{len(idx)} position(s), {sum(1 for x in idx if usable(x))} usable (self check ok), {len(fx)} in the "
-             f"verdict's fixed set (F); in sha1(pid) order:")
+        for line in index_summary(idx):
+            _say(line)
+        order = [p for p in fixed_set(idx)] + sorted((p for p in bp if p not in fx), key=lambda p: (_sha1(p), p))
+        _say(f"positions (F: the fixed set, in its order; then the rest in sha1 order), first {a.limit}:")
         for pid in order[: a.limit]:
             x = bp[pid]
             gd = game_data_of(x)
@@ -1094,9 +1231,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             _say(f"  {'F' if pid in fx else ' '} {pid} {x['map']} round {x['round']} band {x['band']} "
                  f"{'winner' if x.get('won') else 'loser'} "
                  f"pro at E: lives {x['pro']['lives']} income {x['pro']['income']} value "
-                 f"{value_of(x['pro'], gd):.0f} first move {x['first'].get('class')} | self check: ok {usable(x)} "
-                 f"lives {sf.get('lives')} income {sf.get('income')} value "
-                 f"{value_of(sf, gd) if 'towers' in sf else None}")
+                 f"{value_of(x['pro'], gd):.0f} first move {x['first'].get('class')} | self check lives "
+                 f"{sf.get('lives')} income {sf.get('income')} value "
+                 f"{value_of(sf, gd) if 'towers' in sf else None}"
+                 + ("" if x["usable"] else f" | NOT USABLE: {x['unusable']}"))
         return 0
     if cmd in ("run", "one"):
         ap = argparse.ArgumentParser(prog=f"tools/league.py takeover {cmd}")
@@ -1109,6 +1247,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             ap.add_argument("--sample", type=int, default=None, help="K positions spread over round bands")
             ap.add_argument("--procs", type=int, default=None, help="default: cores // the tier's workers")
             ap.add_argument("--rerun", action="store_true", help="also positions with a row already")
+            ap.add_argument("--cap", type=float, default=POSITION_CAP_S,
+                            help="seconds per position before the parent stops it (a timeout row)")
         else:
             ap.add_argument("--allow-hash-seed", action="store_true")
         a = ap.parse_args(args)
@@ -1157,8 +1297,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         _say(f"takeover run: {version['id']} ({version.get('bot')}, {version['worktree']}) {a.tier} on {len(pids)} "
              f"position(s), {procs} at a time -> {out}")
         t0 = time.monotonic()
-        run_positions(pids, version, a.tier, procs, out)
-        _say(f"takeover run: {len(pids)} position(s) in {time.monotonic() - t0:.0f} s")
+        got = run_positions(pids, version, a.tier, procs, out, cap_s=a.cap)
+        _say(f"takeover run: {len(pids)} position(s) in {time.monotonic() - t0:.0f} s; "
+             f"{sum(1 for r in got.values() if r.get('timeout'))} timeout(s) (cap {a.cap:g} s), "
+             f"{sum(1 for r in got.values() if r.get('crash'))} crash(es)")
         return 0
     if cmd == "stage":
         ap = argparse.ArgumentParser(prog="tools/league.py takeover stage")
@@ -1166,9 +1308,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap.add_argument("--challenger", required=True)
         ap.add_argument("--n", type=int, default=FIXED_N)
         ap.add_argument("--no-play", action="store_true", help="judge the rows on disk only")
+        ap.add_argument("--procs", type=int, default=None, help="default: cores // the tier's workers")
         a = ap.parse_args(args)
-        res = position_stage(_resolve(a.champion, None), _resolve(a.challenger, None), n=a.n, play=not a.no_play)
+        t0 = time.monotonic()
+        res = position_stage(_resolve(a.champion, None), _resolve(a.challenger, None), n=a.n, play=not a.no_play,
+                             procs=a.procs)
         _say(json.dumps(res, sort_keys=True, default=str))
+        _say(f"takeover stage: wall {time.monotonic() - t0:.0f} s")
         return 0
     print(f"takeover: unknown subcommand {cmd!r} (build, build-one, list, run, one, stage)", file=sys.stderr)
     return 2
