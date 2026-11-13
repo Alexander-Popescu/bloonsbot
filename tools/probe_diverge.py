@@ -274,13 +274,19 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
             s0 = sim_start.get(rn)
             return None if s0 is None else s0 + (t - st)
 
-        def best(arr: list[Any], t: int, v: float) -> tuple[Any, Any] | None:
-            """(value at the sample tick, signed nearest difference within WINDOW); None past the game's end."""
+        def best(arr: list[Any], t: int, v: float, bracket: bool = False) -> tuple[Any, Any] | None:
+            """(value at the sample tick, signed nearest difference within WINDOW); None past the game's end.
+            [lives-bracket] ``bracket``: 0 when the simulator's values within the window straddle ``v`` (lives only
+            fall: the simulator's one drop of 3 over the record's 1 then 2 two ticks apart, DUAATBU 2297-2299)."""
             i = t - 1  # the state at the start of tick t = after tick t - 1
             if i >= n_t:
                 return None
             i = max(0, i)
             lo, hi = max(0, i - WINDOW), min(n_t - 1, i + WINDOW)
+            if bracket:
+                win = arr[lo:hi + 1]
+                if min(win) <= v <= max(win):
+                    return arr[i], 0
             bd = None
             for j in range(lo, hi + 1):
                 d = arr[j] - v
@@ -302,7 +308,7 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
                 if c is None:
                     break
                 i_ = best(inc[s], st, float(row[2] or 0.0))
-                lv = best(lives[s], st, int(row[3])) if row[3] is not None else (None, None)
+                lv = best(lives[s], st, int(row[3]), True) if row[3] is not None else (None, None)
                 samples[s].append([t, st, rnd[min(n_t - 1, max(0, st - 1))], row[1], round(c[0], 2), round(c[1], 2),
                                    row[2], round(i_[0], 2), round(i_[1], 2), row[3], lv[0], lv[1]])
             for t0, v in (rec.get("lives") or {}).get(str(s), []):
@@ -310,7 +316,7 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
                 st = sim_tick(t) if t >= 0 else None
                 if st is None or v is None:
                     continue
-                lv = best(lives[s], st, int(v))
+                lv = best(lives[s], st, int(v), True)
                 if lv is None:
                     break
                 lev[s].append([t, st, rnd[min(n_t - 1, max(0, st - 1))], int(v), lv[0], lv[1]])
