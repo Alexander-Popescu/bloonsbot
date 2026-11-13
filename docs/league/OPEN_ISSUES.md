@@ -31,6 +31,19 @@ and where it is measured).
 | 31 | The live executor cannot place under the three power buttons although pros do (two recorded farm spots on park right are there). | farm-spot hand-back | accepted for the league (the bot's spot choice skips the zones, shown on 8 map sides); listed for the live block: another input path would be needed to use those spots |
 | 27 | closed: HUD zones built from the screen layout and 33 recorded sessions (`bloonsim/maps_ai/hud_zones.json`): all 73 refused placements fall inside a zone, none of 267 accepted ones; spot choice for farms and defence towers skips them. | farm-spot 9858ef88 | closed (remaining limit: widgets the bot never met, other window sizes) |
 
+### League integration run (2026-11-12, about 80 games; league merged to main)
+
+| # | State after the run |
+|---|---|
+| 2, 5, 7, 8, 29 | closed: survival ids parse; the stale entry is dropped and its rows shown "not counted"; the search core replays (three plays, one digest); game processes run `python3 -P -s` with `PYTHONHASHSEED=0` and `game.main` refuses a random hash seed (crash row seen). |
+| 3 | closed except two paths: seen running were pinning, baseline step with survival scores, scoring hand-checked on 4 rows, confirm games (2 of 4 kills confirmed), the challenger wait, the paired SPRT (0-8-0, undecided), stop and restart without duplicate rows. **Never run: `repin`, the survival gate** (it runs only after an SPRT pass). Open until both have run. |
+| 4 | closed: `submit` refuses other league code (seen), `run` marks versions with other league code stale (seen). |
+| 6 | open in part: every report section read with real rows except the `p_kill` table (the table core never attacked) and promotions (none yet). |
+| 9 | closed: fast 135-161 games/h on 8 cores (89.5 s a game against reacting seats), full 22-26 games/h. |
+| 42 | open: the league code changed after the baselines were pinned (and main has newer engine and core fixes): `tables-v2`, `search` and `never-attack` at e57782f go stale at the next `run`. Baselines are submitted again from main once the withdrawal sidecar (37) and core-fix2 (33, 34) are merged, so they are pinned once. |
+| 43 | open: a survival opponent's lives go below zero in the row (80 / -128); unclamped, `opp_dead_tick` is set. Clamp in `row.py` with the next league change. |
+| 44 | open, the main finding: `tables-v2` lost all 16 games (dead in rounds 3-10, never attacked, 0 % held back, no refusals for cash); `search` had 5 kills (untrusted), 3 limit wins and died in 2 survival games. Champion 0 will be named on survival scores; the table core's early deaths are the first loss reading (M1). |
+
 ## Blocking the economy challenger (M3, list A)
 
 | # | issue | found | state |
