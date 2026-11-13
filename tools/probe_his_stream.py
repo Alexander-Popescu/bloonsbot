@@ -50,15 +50,74 @@ def _hold_view(row: Any, lives: int = 150) -> dict[str, Any]:
             "passes_p1": h.get("passes_p1"), "his_stream": h.get("his_stream")}
 
 
-def _recompute(cap: dict[str, Any], window: int, hold_only: bool) -> dict[str, Any]:
+class _Counter:
+    """Per fork job (``fork.pool.run_job``): rollout ``step`` calls, ticks stepped, ``submit`` calls, the fork's
+    ticks (``ticks`` of its record). Patches ``Rollout.step`` / ``Rollout.submit`` and ``pool.run_job`` while on."""
+
+    def __init__(self) -> None:
+        self.jobs: list[dict[str, Any]] = []
+        self.cur: dict[str, Any] | None = None
+
+    def __enter__(self) -> "_Counter":
+        from bloonsim.fast import rollout as RO
+        from bloonsim.fork import pool as PL
+
+        self._RO, self._PL = RO, PL
+        self._step, self._submit, self._run_job = RO.Rollout.step, RO.Rollout.submit, PL.run_job
+        c = self
+
+        def step(r: Any, n: int = 1, *, stop: Any = None) -> Any:
+            t0 = int(r.tick)
+            out = c._step(r, n, stop=stop)
+            if c.cur is not None:
+                c.cur["steps"] += 1
+                c.cur["step_ticks"] += int(r.tick) - t0
+            return out
+
+        def submit(r: Any, player: int, action: Any, at_tick: Any = None) -> Any:
+            if c.cur is not None:
+                c.cur["submits"] += 1
+            return c._submit(r, player, action, at_tick)
+
+        def run_job(forker: Any, job: Any) -> Any:
+            c.cur = {"key": str(getattr(job, "set_key", "")), "steps": 0, "step_ticks": 0, "submits": 0}
+            rec = c._run_job(forker, job)
+            c.cur["fork_ticks"] = int(getattr(rec, "ticks", 0) or 0)
+            c.jobs.append(c.cur)
+            c.cur = None
+            return rec
+
+        RO.Rollout.step, RO.Rollout.submit, PL.run_job = step, submit, run_job
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self._RO.Rollout.step, self._RO.Rollout.submit, self._PL.run_job = self._step, self._submit, self._run_job
+
+    def summary(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for kind in ("natural", "threat"):
+            js = [j for j in self.jobs if j["key"].endswith("|natural") == (kind == "natural")]
+            n = max(1, len(js))
+            out[kind] = {"forks": len(js), **{k: round(sum(j[k] for j in js) / n, 1)
+                                              for k in ("steps", "step_ticks", "submits", "fork_ticks")}}
+        return out
+
+
+def _recompute(cap: dict[str, Any], window: int, hold_only: bool, count: bool = False,
+               extra_kw: dict[str, Any] | None = None) -> dict[str, Any]:
     from bloonsim.fork.pool import InProcessExecutor
     from bloonsim.lab.defence import DefenceLab
     from bloonsim.lab.scheduler import LabScheduler
     from bloonsim.lab.store import TableStore
 
+    if count:
+        with _Counter() as c:
+            out = _recompute(cap, window, hold_only, False, extra_kw)
+        out["counts"] = c.summary()
+        return out
     store = TableStore()
     sch = LabScheduler(InProcessExecutor(strict=False), store)
-    kw = dict(cap["lab_kw"], his_stream_window_ticks=int(window))
+    kw = dict(cap["lab_kw"], his_stream_window_ticks=int(window), **dict(extra_kw or {}))
     if hold_only:
         kw["max_answers"] = 1
     lab = DefenceLab(cap["gd"], store, sch, **kw)
@@ -83,7 +142,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-dir", default=str(ROOT / "tmp_check"))
     ap.add_argument("--roots", type=int, default=3)
     ap.add_argument("--hold-only", action="store_true")
+    ap.add_argument("--ticks", default=None, help="comma list: recompute the captured roots at these ticks instead")
+    ap.add_argument("--count", default=None, help="comma list of root ticks whose forks are counted (steps, ticks, "
+                                                  "submits per fork; stream on and off)")
+    ap.add_argument("--lab-kw", default=None, help='JSON: extra DefenceLab arguments for the stream-on recompute and '
+                                                   'its counted run (e.g. {"his_stream_retry_ticks": 1})')
     a = ap.parse_args(argv)
+    ticks = {int(x) for x in a.ticks.split(",")} if a.ticks else None
+    count = {int(x) for x in a.count.split(",")} if a.count else set()
+    on_kw = json.loads(a.lab_kw) if a.lab_kw else {}
 
     from bloonsim.lab import defence as D
     from bloonsim.league import game as G
@@ -122,7 +189,9 @@ def main(argv: list[str] | None = None) -> int:
                                     "inherit_eps": self.inherit_eps, "validate_answers": self.validate_answers,
                                     "calib_family": self.calib_family, "seed": self.seed,
                                     "inherit_on_fail": self.inherit_on_fail,
-                                    "dead_fork_is_death": self.dead_fork_is_death}})
+                                    "dead_fork_is_death": self.dead_fork_is_death,
+                                    **{k: getattr(self, k) for k in ("his_stream_retry_ticks",)
+                                       if hasattr(self, k)}}})
         return out
 
     def write(self: Any, record: dict[str, Any]) -> None:
@@ -163,14 +232,21 @@ def main(argv: list[str] | None = None) -> int:
 
     # spread the recomputed roots over the game (first, middle, last of the captured roots)
     pick: list[dict[str, Any]] = []
-    if caps:
+    if caps and ticks is not None:
+        pick = [c for c in caps if c["tick"] in ticks]
+    elif caps:
         k = max(1, int(a.roots))
         idx = sorted({round(i * (len(caps) - 1) / max(1, k - 1)) for i in range(k)}) if k > 1 else [0]
         pick = [caps[i] for i in idx]
     res: list[dict[str, Any]] = []
     for cap in pick:
-        on = _recompute(cap, int(cap["window"]), a.hold_only)
+        on = _recompute(cap, int(cap["window"]), a.hold_only, extra_kw=on_kw)
         off = _recompute(cap, 0, a.hold_only)
+        if cap["tick"] in count:
+            for tag, w, kw in (("on", int(cap["window"]), on_kw), ("off", 0, {})):
+                cnt = _recompute(cap, w, a.hold_only, True, kw)["counts"]
+                print(f"  counts {tag}: {cnt}")
+                (on if tag == "on" else off)["counts"] = cnt
         res.append({"tick": cap["tick"], "round": cap["round"], "his_stream_in_game": cap["his_stream"],
                     "on": on, "off": off})
         print(f"root t{cap['tick']} r{cap['round']} stream {on.get('his_stream')}")

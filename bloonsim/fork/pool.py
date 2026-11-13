@@ -428,7 +428,7 @@ def _apply_post(f: Any, op: tuple) -> None:
     if op[0] == "eco_stream":
         f.set_eco_stream(op[1])
     elif op[0] == "his_stream":  # [def-stream] VulnForker.set_his_stream
-        f.set_his_stream(op[1])
+        f.set_his_stream(*op[1:])
     elif op[0] == "submit":
         f.submit_base(int(op[1]), op[2])
     else:

@@ -492,6 +492,7 @@ class VulnForker(KillFinder):
         #: [def-stream] his observed send stream replayed in every fork (absolute purchase tick, bloonset):
         #: :meth:`set_his_stream`
         self._his_stream: tuple[tuple[int, str], ...] = ()
+        self._his_retry = 1
         self.period = max(1, int(period))
         self.next_decision = int(self.tick0 + self.period if next_decision is None else next_decision)
         self.stamp_delay = max(0, int(stamp_delay))
@@ -536,21 +537,26 @@ class VulnForker(KillFinder):
                     pl.cash = float(pl.cash) + bonus
                     self.base.invalidate()
 
-    def set_his_stream(self, rows: Iterable[tuple[int, str]]) -> float:
+    def set_his_stream(self, rows: Iterable[tuple[int, str]], retry_ticks: int = 1) -> float:
         """[def-stream] The opponent's observed send stream every :meth:`run_plan` fork plays (``rows``: absolute
         purchase tick, bloonset; ``lab.defence.his_stream_rows``): each row is a plain ``SendBloons`` of the attacker
         submitted at its tick (a row before the fork start at the start), a ``queue_full`` refusal retried on the next
         tick, rows at or after the fork's end tick not sent (unlike :meth:`set_eco_stream`, not cut at the plan's last
         purchase). The attacker gets their plain price as extra cash (the stream is what he was seen paying for; the
-        cash the plans were built for stays theirs). Call it before the first fork. Recorded in the recipe
-        (``("his_stream", rows)``): a worker replays it on the rebuilt forker. Returns the cash added."""
+        cash the plans were built for stays theirs). ``retry_ticks`` (> 1): a stream send refused ``queue_full`` is
+        submitted again that many ticks later and the fork steps in its normal chunks meanwhile (1: the next tick,
+        with the one-tick step after every send, as the plan's sends; measured 2026-11-13 on the smoke game's t4002
+        root: 1,120 steps and 6,223 submits per threat fork against 71 and 20 without the stream, the fork's ticks
+        +1 %). Call it before the first fork. Recorded in the recipe (``("his_stream", rows, retry_ticks)``): a
+        worker replays it on the rebuilt forker. Returns the cash added."""
         from bloonsim.fork.pool import recipe_op
 
         assert self._session is None, "set_his_stream before the first fork"
         rows = tuple(sorted((int(t), str(b)) for t, b in rows))
         bonus = 0.0
-        with recipe_op(self, ("his_stream", rows)):
+        with recipe_op(self, ("his_stream", rows, max(1, int(retry_ticks)))):
             self._his_stream = rows
+            self._his_retry = max(1, int(retry_ticks))
             if rows:
                 from bloonsim.analysis.sends import catalogue
 
@@ -622,10 +628,13 @@ class VulnForker(KillFinder):
                 if start <= t <= cut and t < end:
                     ev.append((t, 100_000 + j, SendBloons(bs), ("eco", j)))
         his_rows = tuple(getattr(self, "_his_stream", ()))
+        his_retry = max(1, int(getattr(self, "_his_retry", 1) or 1))
         for j, (t, bs) in enumerate(his_rows):
             # [def-stream] his observed stream (set_his_stream): a wave toward us like an eco wave, to the fork's end
+            # (retry 1: an eco wave exactly; retry > 1: kind "his", a full queue retried his_retry ticks later)
             if int(t) < end:
-                ev.append((max(int(t), int(start)), 200_000 + j, SendBloons(bs), ("eco", 200_000 + j)))
+                kd = ("eco", 200_000 + j) if his_retry <= 1 else ("his", 200_000 + j)
+                ev.append((max(int(t), int(start)), 200_000 + j, SendBloons(bs), kd))
         ev.sort(key=lambda e: (e[0], e[1]))
         sent_total = len(plan.sends) if plan is not None else 0
         order = list(self._pre)  # (RBE, bloonset) of the waves toward us, in arrival order (FIFO queue)
@@ -765,6 +774,16 @@ class VulnForker(KillFinder):
                                 order.append((send_rbe(self.gd, act.bloonset), str(act.bloonset)))
                             elif why == "queue_full":
                                 ev.insert(ei, (r.tick, o, act, kind))
+                        elif kind[0] == "his":  # [def-stream] a stream wave; a full queue: his_retry ticks later
+                            if ok:
+                                accepted += 1
+                                eco_n += 1
+                                order.append((send_rbe(self.gd, act.bloonset), str(act.bloonset)))
+                            elif why == "queue_full":
+                                from bloonsim.fork.killfinder import _insert_event
+
+                                # the run_vuln events are (tick, order, action, kind): _insert_event keys on [0], [1]
+                                _insert_event(ev, ei, (int(r.tick) + his_retry, o, act, kind))
                         elif kind[0] == "react":
                             pol_results.append((act, bool(ok), why))
                         elif not ok and kind[0] == "boost":
@@ -1168,12 +1187,14 @@ class VulnForker(KillFinder):
                 else:
                     kind = ("ours", 0)
                 extra.append((int(t), 10_000 + j, me, act, kind))
+            his_retry = max(1, int(getattr(self, "_his_retry", 1) or 1))
             for j, (t, bs) in enumerate(getattr(self, "_his_stream", ())):
-                # [def-stream] his observed stream (set_his_stream): the attacker's sends to this forker's side, retried
-                # on a full queue like the plan's; none at or after the fork's end (T_clear would keep sending them)
+                # [def-stream] his observed stream (set_his_stream): the attacker's sends to this forker's side, a full
+                # queue retried on the next tick like the plan's (retry 1) or his_retry ticks later (kind "his",
+                # KillFinder._drive); none at or after the fork's end (T_clear would keep sending them)
                 if int(t) < int(end_):
-                    extra.append((max(int(t), int(r.tick)), 50_000 + j, int(self.attacker), SendBloons(bs),
-                                  ("send", 50_000 + j)))
+                    kd = ("send", 50_000 + j) if his_retry <= 1 else ("his", 50_000 + j, his_retry)
+                    extra.append((max(int(t), int(r.tick)), 50_000 + j, int(self.attacker), SendBloons(bs), kd))
                     n_send += 1
             if extra:
                 st.ev = sorted(list(st.ev) + extra, key=lambda e: (e[0], e[1]))

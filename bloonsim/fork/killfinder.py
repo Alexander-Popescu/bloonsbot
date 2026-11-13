@@ -1153,6 +1153,14 @@ class KillFinder:
                             ev.insert(st.ei, (r.tick, order, p, act, kind))
                         else:
                             st.rejected.append(f"{act.bloonset}:{why}")
+                    elif kind[0] == "his":  # [def-stream] a stream send ("his", order, retry ticks): a full queue
+                        # retried kind[2] ticks later (VulnForker.set_his_stream)
+                        if ok:
+                            st.bought += 1
+                        elif why == "queue_full":
+                            _insert_event(ev, st.ei, (int(r.tick) + int(kind[2]), order, p, act, kind))
+                        else:
+                            st.rejected.append(f"{act.bloonset}:{why}")
                     elif kind[0] == "react" and not ok and why == "power_not_ready" and kind[1] > 0:
                         ev.insert(st.ei, (r.tick, order, p, act, ("react", kind[1] - 1)))
                     elif kind[0] == "react" and not ok and isinstance(act, PlaceTower) and why != "insufficient_cash":

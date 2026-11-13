@@ -549,6 +549,9 @@ class RuleCoreV2:
     #: ticks once more in every fork (hold, natural, answers): same sequence and spacing from the root tick, plain
     #: sends, only bloonsets still unlocked (``lab.defence.his_stream_rows``); 0 = off (the forks as before)
     his_stream_window_ticks: int = 600
+    #: a stream send refused for a full queue is retried this many ticks later, the fork stepping in its normal
+    #: chunks meanwhile (1: the next tick, one-tick steps, as the plan's sends)
+    his_stream_retry_ticks: int = 10
     #: R9: rows that predate our last action hold back at most this many ticks after it (never while lives fall)
     max_holdback_ticks: int = 120
     #: the reserve's floor by round: (round, dollars), the last entry whose round <= the round applies. The numbers

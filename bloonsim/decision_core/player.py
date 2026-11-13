@@ -203,12 +203,13 @@ class TablesPlayer(RootPlayer):
             dk = dict(kw.get("defence_kw") or {})
             dk.setdefault("inherit_on_fail", False)
             kw["defence_kw"] = dk
-        w = getattr(self.core, "his_stream_window_ticks", None)
-        if w is not None:
-            # T2 (loss reading 2026-11-13): the DefenceLab's forks replay his observed stream of the last w ticks
-            dk = dict(kw.get("defence_kw") or {})
-            dk.setdefault("his_stream_window_ticks", int(w))
-            kw["defence_kw"] = dk
+        # T2 (loss reading 2026-11-13): the DefenceLab's forks replay his observed stream (the core's fields)
+        for f in ("his_stream_window_ticks", "his_stream_retry_ticks"):
+            v = getattr(self.core, f, None)
+            if v is not None:
+                dk = dict(kw.get("defence_kw") or {})
+                dk.setdefault(f, v)
+                kw["defence_kw"] = dk
         self.runner = LabRunner(self.gd, **kw)
 
     def _close_runner(self) -> None:

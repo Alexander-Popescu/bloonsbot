@@ -97,7 +97,8 @@ waves he sent onto our field in the last ``his_stream_window_ticks`` ticks, as w
 every fork of the generation (the hold, the natural fork, every answer's forks): the same sequence shifted so its
 first send is bought at the root tick, the same spacing, plain sends (camo / regrow are not observed), only the
 bloonsets his catalogue still unlocks at the root (:func:`his_stream_rows`), sent as his ``SendBloons`` through the
-fork's input path (``VulnForker.set_his_stream``; his cash gets their price). No scaling and no guess at his cash: he
+fork's input path (``VulnForker.set_his_stream``; his cash gets their price; a stream send refused for a full queue
+is retried ``his_stream_retry_ticks`` later, default 10, the fork stepping in its normal chunks meanwhile). No scaling and no guess at his cash: he
 keeps doing for the next window what he did in the last one; nothing seen, nothing added. Every row carries
 ``his_stream`` = {window_ticks, seen, sends, cost, illegal, span_ticks}.
 
@@ -555,7 +556,8 @@ class DefenceLab:
                  max_threats: int = MAX_THREATS, max_answers: int = MAX_ANSWERS, self_policy: bool = True,
                  fork_mode: str = "stamp", inherit_eps: float = INHERIT_EPS, validate_answers: bool = True,
                  calib_family: str = "evaluate", seed: int = 1, inherit_on_fail: bool = True,
-                 dead_fork_is_death: bool = True, his_stream_window_ticks: int = 600) -> None:
+                 dead_fork_is_death: bool = True, his_stream_window_ticks: int = 600,
+                 his_stream_retry_ticks: int = 10) -> None:
         if fork_mode not in ("stamp", "applied"):
             raise ValueError(f"fork_mode {fork_mode!r}: 'stamp' or 'applied'")
         if calib_family not in ("evaluate", "send_model"):
@@ -590,6 +592,9 @@ class DefenceLab:
         #: T2 (loss reading 2026-11-13): his waves on our field in the last this many ticks are sent once more in
         #: every fork (module docstring "His stream"); 0 = off (no stream, as before)
         self.his_stream_window_ticks = max(0, int(his_stream_window_ticks))
+        #: a stream send refused for a full queue is retried this many ticks later (the fork steps in its normal
+        #: chunks meanwhile; 1: the next tick with one-tick steps, as the plan's sends)
+        self.his_stream_retry_ticks = max(1, int(his_stream_retry_ticks))
         self.validate_answers = bool(validate_answers)
         self.seed = int(seed)
         self._lock = threading.RLock()
@@ -675,7 +680,7 @@ class DefenceLab:
             stream, sinfo = (), {"window_ticks": self.his_stream_window_ticks, "seen": 0, "sends": 0, "cost": 0.0,
                                  "illegal": 0, "span_ticks": 0, "error": f"{type(e).__name__}"}
         if stream:
-            forker.set_his_stream(stream)
+            forker.set_his_stream(stream, self.his_stream_retry_ticks)
         policy, pnote = None, "self policy off"
         if self.self_policy:
             policy, pnote = self._our_policy(state, me, tick, rnd, loadout, his_loadout, notes)
@@ -815,7 +820,7 @@ class DefenceLab:
             fk = make_forker(applied, g.me, self.gd, sim_s=max(1, g.nat_end - int(applied.tick)) / 60.0,
                              executor=getattr(self.scheduler, "executor", None), me=g.me)
             if g.stream:
-                fk.set_his_stream(g.stream)
+                fk.set_his_stream(g.stream, self.his_stream_retry_ticks)
             ours = ()
         by = {t.key: t for t in g.threats}
         sk = f"def|g{g.gen}|{key}"
