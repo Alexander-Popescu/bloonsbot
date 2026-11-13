@@ -317,6 +317,21 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
 # ----------------------------------------------------------------------------------------------------------------------
 BLOCKS = (("1-5", 1, 5), ("6-10", 6, 10), ("11-15", 11, 15), ("16-20", 16, 20), ("21+", 21, 999))
 TOL = {"cash": 0.5, "income": 0.05, "lives": 0, "round": 2}
+#: departures that are replay timing, not a (B) difference: a send paid at the receiver's tick; a round start whose
+#: fields' clears agree with the record (the guest-completion message's transit varies, the replay's is constant);
+#: a round start caused by a field clear (the [clear] departure is the (B) one)
+NON_B_Q = ("sendpay", "roundnet", "roundclr")
+_CLEARS: dict[str, dict[str, Any]] = {}
+
+
+def _clears_of(mid: str) -> dict[str, Any]:
+    """:func:`record_clears` of a record, cached; {} when its replay file is unreadable."""
+    if mid not in _CLEARS:
+        try:
+            _CLEARS[mid] = record_clears(mid)
+        except Exception:  # noqa: BLE001
+            _CLEARS[mid] = {}
+    return _CLEARS[mid]
 RETRY = ("insufficient_cash", "send_locked", "queue_full")
 #: [power-stamp] power refusals players.pro retries for a recorded cross-field power (``POWER_RETRY_TICKS``)
 POWER_RETRY = ("power_not_ready", "power_locked")
@@ -402,14 +417,34 @@ def analyse(mid: str, runs: list[dict[str, Any]], rec: dict[str, Any] | None = N
     o = runs[0]
     pairs = _send_pairs(o, rec) if rec is not None else [[], []]
     deps: list[dict[str, Any]] = []  # every departure: tick, round, q, seat, size, ab
-    # round starts
+    # [clear] each field's clear tick against the record's (record_clears: host field = slot 0, guest = slot 1)
+    rc = _clears_of(mid)
+    for r_s, comp in sorted(o["completed"].items(), key=lambda x: int(x[0])):
+        r = int(r_s)
+        for s, key in ((0, "host"), (1, "guest")):
+            rt = (rc.get(key) or {}).get(r)
+            if rt is None or str(s) not in comp:
+                continue
+            ds = [float(x["completed"][r_s][str(s)] - rt) for x in runs
+                  if str(s) in (x["completed"].get(r_s) or {})]
+            ab = _ab(ds, TOL["round"])
+            if ab:
+                deps.append({"t": int(rt), "r": r, "q": "clear", "s": s, "d": ds[0], "ab": ab, "ds": ds})
+    # round starts: (B) only when neither field's clear is known; with known clears that agree, the start's
+    # difference is the guest-completion message's transit (replay timing, "roundnet"); with a clear that departs,
+    # the [clear] departure carries it ("roundclr")
     for r_s, rt in sorted(o["rec_start"].items(), key=lambda x: x[1]):
         if int(r_s) < 2 or r_s not in o["own_start"]:
             continue
         ds = [float(x["own_start"][r_s] - rt) for x in runs if r_s in x["own_start"]]
         ab = _ab(ds, TOL["round"])
         if ab:
-            deps.append({"t": int(rt), "r": int(r_s) - 1, "q": "round", "s": -1, "d": ds[0], "ab": ab, "ds": ds})
+            r = int(r_s) - 1
+            comp = o["completed"].get(str(r)) or {}
+            known = [comp[str(s)] - (rc.get(key) or {})[r] for s, key in ((0, "host"), (1, "guest"))
+                     if str(s) in comp and r in (rc.get(key) or {})]
+            q = "round" if not known else ("roundnet" if all(abs(x) <= TOL["round"] for x in known) else "roundclr")
+            deps.append({"t": int(rt), "r": r, "q": q, "s": -1, "d": ds[0], "ab": ab, "ds": ds})
     for s in (0, 1):
         n = min(len(x["samples"][s]) for x in runs)
         for i in range(n):
@@ -464,15 +499,22 @@ def analyse(mid: str, runs: list[dict[str, Any]], rec: dict[str, Any] | None = N
             k = "send paid at the receiver's tick (replay timing)"
         elif q == "round":
             k = "round start (field clears " + ("later" if d["d"] > 0 else "earlier") + " in the simulator)"
+        elif q == "roundnet":
+            k = "round start (guest-completion transit, replay timing)"
+        elif q == "roundclr":
+            k = "round start (from a field clear)"
+        elif q == "clear":
+            k = ("host" if d["s"] == 0 else "guest") + " field clears " + ("later" if d["d"] > 0 else "earlier") + \
+                " in the simulator"
         elif q == "cash":
             k = "cash, farm standing" if farm_at[d["s"]] <= d["t"] else "cash, no farm"
         elif q == "income":
             k = "income"
         else:
             k = "lives (simulator leaks " + ("more" if d["d"] < 0 else "less") + ")"
-        d["k"] = k + ("" if q in ("input", "sendpay") else " [" + d["ab"] + "]")
-    deps.sort(key=lambda x: (x["t"], {"input": 0, "sendpay": 1, "income": 1, "cash": 2, "round": 3,
-                                      "lives": 4}[x["q"]]))
+        d["k"] = k + ("" if q in ("input",) + NON_B_Q else " [" + d["ab"] + "]")
+    deps.sort(key=lambda x: (x["t"], {"input": 0, "sendpay": 1, "income": 1, "cash": 2, "clear": 3, "round": 3,
+                                      "roundnet": 3, "roundclr": 3, "lives": 4}[x["q"]]))
     first: dict[str, Any] = {}
     for d in deps:
         first.setdefault("any", d)
@@ -498,7 +540,7 @@ def _standing(o: dict[str, Any], s: int, t: int) -> list[str]:
 
 def classify(o: dict[str, Any], a: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
     """The class of the record's first (B) departure (None: there is none)."""
-    d = next((x for x in a["deps"] if x["ab"] == "B" and x["q"] != "sendpay"), None)
+    d = next((x for x in a["deps"] if x["ab"] == "B" and x["q"] not in NON_B_Q), None)
     if d is None:
         return "none", None
     return d["k"], d
@@ -608,10 +650,10 @@ def report(a: Any) -> int:
             reach = [r for r in rr if r["an"]["last_round"] >= lo]
             ex = sum(1 for r in reach if not any(d["r"] <= hi for d in r["an"]["deps"]))
             exa = sum(1 for r in reach if not any(d["r"] <= hi and d["ab"] == "B" for d in r["an"]["deps"]))
-            exs = sum(1 for r in reach if not any(d["r"] <= hi and d["ab"] == "B" and d["q"] != "sendpay"
+            exs = sum(1 for r in reach if not any(d["r"] <= hi and d["ab"] == "B" and d["q"] not in NON_B_Q
                                                   for d in r["an"]["deps"]))
             exr = sum(1 for r in reach if not any(d["r"] <= hi and d["ab"] == "B" and d["q"] not in
-                                                  ("sendpay", "round") for d in r["an"]["deps"]))
+                                                  NON_B_Q + ("round", "clear") for d in r["an"]["deps"]))
             line.append(f"{label}: {ex} / {exa} / {exs} / {exr} of {len(reach)}")
         ex = sum(1 for r in rr if not r["an"]["deps"])
         exa = sum(1 for r in rr if not any(d["ab"] == "B" for d in r["an"]["deps"]))
@@ -653,7 +695,7 @@ def report(a: Any) -> int:
             print(f"  {label}: n {len(xs)} within 2 ticks {sum(1 for x in xs if x <= 2)}, within 8 "
                   f"{sum(1 for x in xs if x <= 8)}; {_pct(xs, .5):.0f} / {_pct(xs, .9):.0f} / {max(xs):.0f}")
     print("\n== per quantity: records with no (B) departure of that quantity through each block (all records)")
-    for q in ("input", "round", "income", "cash", "lives"):
+    for q in ("input", "round", "clear", "income", "cash", "lives"):
         line = [f"{q}:"]
         for label, lo, hi in BLOCKS:
             reach = [r for r in res if r["an"]["last_round"] >= lo]
