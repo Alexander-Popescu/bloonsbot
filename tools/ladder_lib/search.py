@@ -106,11 +106,11 @@ def signature(n: Node, me: int, opp: int, params: Any) -> tuple:
 # the main run, replayed in process
 # ------------------------------------------------------------------------------------------------------------------
 def replay_main(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, loadout: str, j: int,
-                sink_path: Path) -> dict[str, Any]:
-    """Play the ladder game of ``fixture`` to T(j+2) (the bot acting), keep a clone at T(j) (round 1: right after
-    ``start_players``) and the logs. ``{gs, root, bot_rows, pro_rows, round_ticks, stop_ticks, snaps, digest,
-    wall_s}``; ``bot_rows`` / ``pro_rows``: the submissions made after the clone point, ``(apply tick, round at
-    submission, slot, seq, action)``."""
+                sink_path: Path, root_round: int | None = None) -> dict[str, Any]:
+    """Play the ladder game of ``fixture`` to T(j+2) (the bot acting), keep a clone at T(root_round) (default j;
+    round 1: right after ``start_players``) and the logs. ``{gs, root, bot_rows, pro_rows, round_ticks, stop_ticks,
+    snaps, digest, wall_s}``; ``bot_rows`` / ``pro_rows``: the submissions made after the clone point, ``(apply tick,
+    round at submission, slot, seq, action)``."""
     from bloonsim.league import game as G
     from bloonsim.league import row as R
     from bloonsim.league.bots import close_bot
@@ -129,14 +129,15 @@ def replay_main(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: st
         snaps: dict[str, Any] = {}
         root = None
         nb = npro = 0
-        if int(j) <= 1:
+        rr = int(j if root_round is None else root_round)
+        if rr <= 1:
             root = r.clone()
         for jj in range(1, int(j) + 2):
             if not drv.to_round(jj + 1):
                 break
             snaps[str(jj)] = {"bot": snapshot(r.state, gs.b, gs.gd, gs.sampler),
                               "opp": snapshot(r.state, gs.p, gs.gd, gs.sampler)}
-            if jj + 1 == int(j):
+            if jj + 1 == rr:
                 root = r.clone()
                 nb, npro = len(bot_log), len(pro_log)
         rep = gs.bot.report() if hasattr(gs.bot, "report") else {}

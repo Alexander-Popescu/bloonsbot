@@ -126,6 +126,17 @@ class ItemSource:
 
         rnd = int(obs.round if rnd is None else rnd)
         towers = _towers(obs)
+        sells = rnd >= int(self.p.SELL_FROM_ROUND)
+        ck = (rnd if sells else min(rnd, int(self.p.SELL_FROM_ROUND)),
+              tuple(sorted((int(tv.id), str(tv.type_name), int(tv.p1), int(tv.p2), round(float(tv.x), 1),
+                            round(float(tv.y), 1), float(tv.sell_value or 0.0) if sells else 0.0) for tv in towers)))
+        cache = getattr(self, "_items_cache", None)
+        if cache is None:
+            cache = self._items_cache = {}
+        hit = cache.get(ck)
+        if hit is not None and not self.extra:
+            self.items_hits = getattr(self, "items_hits", 0) + 1
+            return list(hit)
         pr = self.prices(obs, rollout)
         out: list[Item] = []
         groups = getattr(self.src, "spot_classes", None)
@@ -178,6 +189,10 @@ class ItemSource:
         for fn in self.extra:
             out.extend(fn(obs, rollout, rnd))
         out.sort(key=lambda i: i.index)
+        if not self.extra:
+            if len(cache) > 200000:
+                cache.clear()
+            cache[ck] = tuple(out)
         return out
 
     def compatible(self, items: Sequence[Item]) -> bool:

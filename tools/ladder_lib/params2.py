@@ -48,8 +48,13 @@ class SearchV2Params:
     SLEEP_EXEMPT_KINDS: tuple[str, ...] = ()
     #: A2: defence items (places and upgrades of attack towers) sleep too. A later purchase of one can leak fewer
     #: lives (DUDOLCK/0~s r1, run s3d: Glue placed at 1081 kept 147 lives, at 720 146), so the A-M1 claim holds
-    #: only for eco items (money only); False = only eco items sleep (exact, more nodes)
-    SLEEP_DEFENCE: bool = True
+    #: only for eco items (money only); False = only eco items sleep (exact, more nodes). Default False (item 6,
+    #: 2026-11-13): a run that claims a proof has defence sleep off
+    SLEEP_DEFENCE: bool = False
+    #: with SLEEP_DEFENCE off: a first pass with defence sleep on, given this share of the stage's wall, fills F
+    #: with incumbents (real lines); the tables are cleared and the exact pass runs against that F
+    INCUMBENT_PASS: bool = True
+    INCUMBENT_SHARE: float = 0.25
     # ---- §4 canonical sets, transposition ----
     MAX_SET: int = 4
     #: A1 (2026-11-13): off by default. With the purchase history in the key (TT_HISTORY) the check run a124 had 0
@@ -65,7 +70,12 @@ class SearchV2Params:
     LEAF_PAD_TICKS: int = 600
     LEAF_FARM_ROUNDS: float = 1.0
     # ---- §4.4 eco streams (S3) ----
-    ECO_SETS: int = 2
+    #: eco sets offered as stream modes (the non-dominated first). 4 (2026-11-13, item 1: the pros' BlueSpaced1
+    #: sends had no item at 2)
+    ECO_SETS: int = 4
+    #: drop an eco set dominated on (income per $, income per second of queue): off (2026-11-13, item 1: the pros
+    #: send BlueSpaced1, dominated so, for reasons the window's measure does not see)
+    ECO_DOMINANCE: bool = False
     ECO_PROTECT: int = 2
     SEND_QUEUE_LIMIT: int = 5
     ECO_COUNTS: bool = False
@@ -105,20 +115,47 @@ class SearchV2Params:
     FRONTIER_SLACK: float = 1.25
     FRONTIER_K2: int = 5
     #: the frontier's tiers per path and its cap on tested sets
-    FRONTIER_MAX_TIER: int = 2
+    #: 4 (2026-11-13, item 8: tiers 3+ and their abilities, fired by ABILITY_RULE in the test runs)
+    FRONTIER_MAX_TIER: int = 4
     FRONTIER_MAX_SETS: int = 5000
     #: the S5 check: compute the defence frontier (and the greedy seeds) only, write the file, no search
     FRONTIER_ONLY: bool = False
+    # ---- 2026-11-13 round: the window, P inside the space, seeds ----
+    #: item 1: translate the recorded lines into items and replay them (``search2-covers``), no search
+    COVERS_ONLY: bool = False
+    #: item 2: a window of round j > 1 runs rounds 1..j from the round-1 start, stage by stage, each stage's F carried
+    #: as the next stage's start states (False: round j alone from the bot's own position at T(j))
+    WINDOW_FROM_ROUND1: bool = True
+    #: item 3: the other recordings' lines on the map and seat side seed F (at most this many)
+    SEED_RECORDS: bool = True
+    SEED_RECORDS_MAX: int = 8
+    #: S6 (§9.3): the longer-play test of the pro in the seat against F's best line, two rounds past the window
+    LONGER: bool = False
     #: S4: F is seeded with the forced lines and the greedy lines (§6.4)
     SEEDS: bool = True
     # ---- §7 free-move policies (S3) ----
     #: per-type default targeting at placement ((type, mode) pairs; a type not listed: First, the engine's default)
     TARGET_DEFAULT: tuple[tuple[str, str], ...] = ()
-    TARGET_BRANCH: tuple[str, ...] = ()
+    #: ("all",) by default (2026-11-13, item 1: the pros set targeting right after placing; their lines are not in
+    #: the space without it)
+    TARGET_BRANCH: tuple[str, ...] = ("all",)
+    #: item 7: a targeting change of a standing tower is an item at the polls where the set of bloon classes in its
+    #: range changes (a decision point then: a (tower, class) pair first in range on the line), modes of TARGET_SET.
+    #: On by default (item 1: the pros change targeting after placement; t7b 2026-11-13: 971 range points on DUDOLCK
+    #: r1, 5250 items, BOUND_CHECK 0 violations)
+    TARGET_CHANGES: bool = True
+    #: field points (2026-11-13): a node with bloons on our field is polled every POLL_TICKS, and a poll where a
+    #: bloon class appears that was not on the field at the last poll is a decision point with the defence items
+    #: offered again (A-M1 is false for defence: a later placement can leak fewer lives)
+    FIELD_POINTS: bool = True
+    #: the poll period while bloons are on our field (field points; 30 cost 3 lives on DUAGFDM/0~s r1, covers)
+    FIELD_POLL_TICKS: int = 10
     TARGET_SET: tuple[str, ...] = ("First", "Last", "Strong", "Close")
     ABILITY_RULE: str = "in_range"
     ABILITY_BRANCH: bool = False
     POWER_BRANCH: bool = False
+    #: a track power is placed at the spot a logged line of the seat used (else atoms' track point)
+    POWER_KNOWN_SPOT: bool = True
     # ---- §9 window (S6) ----
     LOOK_MODE: str = "exact"
     LOOK_ROUNDS: int = 2

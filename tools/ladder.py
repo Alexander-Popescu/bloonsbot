@@ -28,6 +28,7 @@ SUBCOMMANDS["search2-one"] = "search2:main_search2_one"
 SUBCOMMANDS["search2-show"] = "search2:main_search2_show"
 SUBCOMMANDS["spots"] = "spots2:main_spots"
 SUBCOMMANDS["frontier-one"] = "search2:main_frontier_one"
+SUBCOMMANDS["search2-covers"] = "search2:main_search2_covers"
 
 
 def usage() -> str:

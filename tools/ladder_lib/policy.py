@@ -94,11 +94,36 @@ class Policy:
                     key = f"{it.key}/{m}"
                     out.append(Item(key, "place", it.cost, it.acts, it.defence, (KIND_ORDER["place"], key), it.spot,
                                     None, False, None, False, m))
+        # item 7: targeting changes of standing towers at the field points (a bloon class appeared on our field):
+        # every other mode of TARGET_SET for a tower with a bloon in its range
+        if p.TARGET_CHANGES and getattr(n, "at_field", False):
+            from bloonsim.match.actions import SetTargeting
+
+            bl = getattr(obs.my_board, "bloons", None) or ()
+            self._cnt("tgt_field_calls")
+            for tv in _towers(obs):
+                t = str(tv.type_name)
+                if t in self.s.isrc.eco or tv.targeting is None:
+                    self._cnt("tgt_skip_eco_or_hidden")
+                    continue
+                rng = self._range(t)
+                if not any((b.x - tv.x) ** 2 + (b.y - tv.y) ** 2 <= rng * rng for b in bl):
+                    self._cnt("tgt_skip_out_of_range")
+                    continue
+                sp = self.s.isrc.spot_of(tv)
+                for m in self._modes(t):
+                    if m == str(tv.targeting):
+                        continue
+                    key = f"tgt:{t}@{spot_id(sp[1], sp[2])}/{m}"
+                    out.append(Item(key, "power", 0.0, (SetTargeting(int(tv.id), m),), True,
+                                    (KIND_ORDER["power"], key), sp, int(tv.id), True))
+                    self.counts["targeting_items"] = self.counts.get("targeting_items", 0) + 1
         # wave-tick items
         if getattr(n, "at_wave", False):
             if p.POWER_BRANCH:
                 for pw in getattr(obs.me, "powers", None) or ():
-                    a = self.known_power.get(str(pw.power)) or self.s.isrc.src._power_action(str(pw.power))
+                    a = (self.known_power.get(str(pw.power)) if p.POWER_KNOWN_SPOT else None) or \
+                        self.s.isrc.src._power_action(str(pw.power))
                     if a is None or int(pw.uses_left) <= 0 or float(pw.ready_in) > 0.0:
                         continue
                     key = f"power:{str(pw.power).split('_', 1)[-1]}"
@@ -116,6 +141,9 @@ class Policy:
                                             (KIND_ORDER["power"], key), sp, int(tv.id), True))
         _ = PlaceTower
         return out
+
+    def _cnt(self, k: str) -> None:
+        self.counts[k] = self.counts.get(k, 0) + 1
 
     def _modes(self, t: str) -> list[str]:
         try:
@@ -137,8 +165,8 @@ class Policy:
             per_cost = float(so.income_change) / float(so.cost)
             per_q = float(so.income_change) / qt if qt > 0 else float("inf")
             cands.append((per_cost, per_q, so))
-        keep = [c for c in cands if not any(o[0] >= c[0] and o[1] >= c[1] and (o[0] > c[0] or o[1] > c[1])
-                                            for o in cands)]
+        keep = [c for c in cands if not self.p.ECO_DOMINANCE or
+                not any(o[0] >= c[0] and o[1] >= c[1] and (o[0] > c[0] or o[1] > c[1]) for o in cands)]
         keep.sort(key=lambda c: (-c[0], -c[1], str(c[2].bloonset)))
         return [c[2] for c in keep[:int(self.p.ECO_SETS)]]
 
