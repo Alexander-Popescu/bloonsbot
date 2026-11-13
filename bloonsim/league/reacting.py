@@ -19,31 +19,41 @@ the model decides only when and how much.
   incoming queue are clear (cap ``dataset_tables.RUSH_WINDOW_TICKS``). None lost: he buys nothing and the threat
   closes.
 * **What he buys**: his remaining recorded defence purchases (non-eco placements at his recorded spots, upgrades of
-  non-eco towers; withheld ones included) in recorded order, brought forward. Camo / lead on his field that nothing
-  he has or brings forward pops: the first recorded purchase that does (with its tower's earlier steps) goes first;
-  without one, the cheapest loadout tower that does at 0-0 (at its ``policy.menu_for`` spot). An empty record list:
-  the type's menu (``policy.menu_for``: next tiers of the most invested towers, a new tower at the pro book spot).
-* **How much**: budget = the spend-fraction draw x (cash + ``policy._sell_menu`` value; cash only after the first
-  burst); spendable = the budget when he may sell, else at most his cash. The affordable list is the longest prefix
-  within it; he takes the shortest prefix that loses at most :data:`TOLERANCE_LIVES` more than the whole affordable
-  prefix (binary search over prefixes, each read on a clone).
-* **Free actions** (first burst): Tower Boost when ``DefenderType.fires_boost(rush RBE)``, Red Hot Spikes, abilities
-  and other defensive powers when the type uses them; his next recorded use of that power is brought forward, else a
-  new use (``policy._power_menu``: ``instant.rhs_point`` for the spikes). Only a power with a use left and ready.
-* **Sells**: only if the type sells, only in the first burst, only as far as the chosen purchases need (farms first,
-  never a tier-3 bank). ``strongest``: every burst.
+  non-eco towers; withheld ones included) in recorded order, brought forward, up to the first one recorded more than
+  :data:`BRING_FORWARD_TICKS` after now. A placement whose spot is held now by a tower his record sells later is left
+  out with its upgrades (:data:`SKIP_SPOT_SOLD_LATER`; they stay for their recorded ticks). Camo / lead on his field
+  that nothing he has or brings forward pops: the first recorded purchase that does (with its tower's earlier steps)
+  goes first; without one, the cheapest loadout tower that does at 0-0 (at its ``policy.menu_for`` spot). No
+  recorded defence purchase left at all: the type's menu (``policy.menu_for``: next tiers of the most invested
+  towers, a new tower at the pro book spot).
+* **How much**: budget = the spend-fraction draw (clipped to :data:`SPEND_CLIP_Q` percentiles; default unclipped) x
+  (cash + the
+  ``policy._sell_menu`` value in a burst that may sell); spendable = the budget when he may sell, else at most his
+  cash. The affordable list is the longest prefix within it; he takes the shortest prefix that loses at most
+  :data:`TOLERANCE_LIVES` more than the whole affordable prefix (binary search over prefixes, each read on a clone).
+  With :data:`DEATH_ALL_IN` (off by default), a death reading (lives lost >= his lives): fraction 1, the whole
+  affordable list, no search.
+* **Free actions** (first burst; only with :data:`REACT_POWERS`, off by default, and for ``strongest``): Tower Boost
+  when ``DefenderType.fires_boost(rush RBE)``, Red Hot Spikes, abilities and other defensive powers when the type
+  uses them; his next recorded use of that power is brought forward, else a new use (``policy._power_menu``:
+  ``instant.rhs_point`` for the spikes). Only a power with a use left and ready. Off: his recorded uses fire at their
+  recorded ticks.
+* **Sells**: only if the type sells, only in the first burst, only on a death reading
+  (:data:`REACT_SELL_ONLY_ON_DEATH`), only as far as the chosen purchases need (farms first, never a tier-3 bank).
+  ``strongest``: every burst.
 * **Again**: while the threat is on, a new reading and burst every ``reburst_ticks`` from cash only (``strongest``:
   every 60 ticks while he leaks, budget all cash and sellable farms); the threat ends after ``reburst_ticks`` without
   a life lost, or when a reading finds nothing to lose.
-* **Economy under threat**: his recorded farm placements and farm upgrades (:data:`ECO` towers) wait while a threat
-  is on and are released in order when it ends; a recorded farm purchase is never dropped for lack of cash (it waits
-  until the cash is there).
+* **Economy under threat**: his recorded farm placements and farm upgrades (:data:`ECO` towers) wait, in order,
+  while a threat is on (:data:`FARM_GATE_LIMITED`, off by default: only between a threat's opening and its first
+  burst, at most :data:`FARM_GATE_MAX_TICKS` past their recorded tick); a recorded farm purchase is never dropped for
+  lack of cash (it waits until the cash is there).
 * **Withhold** (``withhold=True``, the validity run): his own recorded defence purchases and defensive power uses
   inside a recorded rush window against him (``dataset_tables.rush_events``, first spawn to window end, engine ticks
-  = record ticks - ``tick_offset``) do not fire at their ticks; they stay in his list for the model to bring forward,
-  and each fires by itself at its tick + min(the :data:`WITHHOLD_RELEASE_Q` latency of the type's cell for the
-  covering rush's round band and ``family``, :data:`WITHHOLD_RELEASE_CAP` ticks) if the model has not brought it
-  forward by then. A seat whose type never reacts (``no_reaction``) is not withheld at all.
+  = record ticks - ``tick_offset``) do not fire unless due; they stay in his list for a burst to bring forward, and
+  each fires by itself at its tick + min(the :data:`WITHHOLD_RELEASE_Q` latency of the type's cell for the covering
+  rush's round band and ``family``, :data:`WITHHOLD_RELEASE_CAP` ticks; default 0: at its recorded tick) if no burst
+  took it earlier. A seat whose type never reacts (``no_reaction``) is not withheld at all.
 * **Parking**: a due recorded input that names a tower whose placement is not handed to the parent yet (withheld, or a
   farm waiting in the economy gate) is parked instead of waiting out the parent's defer cap and being dropped as
   ``ref``; parked inputs count in his list and are released in recorded order once every placement they name is
@@ -87,9 +97,38 @@ STRONGEST_LATENCY_Q = 0.10
 DELAY_CLIP_Q = (0.10, 0.90)
 #: ``withhold``: a withheld recorded input fires at its recorded tick plus min(this percentile of the type's latency
 #: cell for the recorded rush that covers it (round band, threat class), :data:`WITHHOLD_RELEASE_CAP` ticks), unless
-#: the model brought it forward earlier (coordinator 2026-11-13: many withheld purchases are scheduled build)
+#: a burst brought it forward earlier. Default cap 0: it fires at its recorded tick (coordinator 2026-11-13, the
+#: reacting-dx analysis; the old rule was cap 600 with the 50th percentile)
 WITHHOLD_RELEASE_Q = 0.5
-WITHHOLD_RELEASE_CAP = 600
+WITHHOLD_RELEASE_CAP = 0
+#: False: a burst neither brings a recorded power use forward nor makes a power use (or a tower ability use) the
+#: record never made; recorded uses fire at their recorded ticks. True: the free actions of a first burst (module
+#: docstring). ``strongest`` keeps its free actions either way (§2.2)
+REACT_POWERS = False
+#: True: a burst may sell only when the reading without the sale is death (lives lost >= his lives), and the sellable
+#: value counts in the budget only in a burst that may sell. False: the old rule (the type sells, first burst; the
+#: first burst's budget counts the sellable value either way)
+REACT_SELL_ONLY_ON_DEATH = True
+#: a burst brings forward only recorded purchases up to the first one recorded more than this many ticks after now
+#: (None: no limit, the old rule); the type's menu is used only when the record has no defence purchase left at all
+BRING_FORWARD_TICKS: int | None = 600
+#: True: a recorded placement whose spot is held now by a tower his record sells later is not brought forward (nor its
+#: upgrades: they stay for their recorded ticks). False: listed anyway (the old rule; the engine refuses it)
+SKIP_SPOT_SOLD_LATER = True
+#: True: a death reading (lives lost >= his lives) spends all his cash (and the sellable value when he may sell) on the
+#: whole affordable list, with no spend fraction and no prefix search. False: the old rule. Off by default with
+#: :data:`SPEND_CLIP_Q` (2026-11-13 sweep: on, death agreement fell 0.10 / 0.23 / 0.10 in bands 6-10 / 11-15 / 16-20)
+DEATH_ALL_IN = False
+#: the spend-fraction draw is clipped to these percentiles of the type's spend fraction (as :data:`DELAY_CLIP_Q` clips
+#: the delay; the tried value (0.10, 0.90)); (0.0, 1.0): unclipped, the old rule and the default (with DEATH_ALL_IN)
+SPEND_CLIP_Q = (0.0, 1.0)
+#: True: the economy gate holds a farm input under a threat only between the threat's opening and its first burst, and
+#: at most :data:`FARM_GATE_MAX_TICKS` past its recorded tick. False: the old rule (held while any threat is on), the
+#: default until it is measured without :data:`DEATH_ALL_IN` (2026-11-13)
+FARM_GATE_LIMITED = False
+#: the longest a farm input is held under a threat past its recorded tick (None: the type's ``reburst_ticks``, else
+#: :data:`DEFAULT_GAP_TICKS`)
+FARM_GATE_MAX_TICKS: int | None = None
 #: a type without a re-burst gap (the policy's fallback, ``opponent/policy.py``)
 DEFAULT_GAP_TICKS = 180
 #: the economy towers: their purchases are economy, never defence (``opponent/fit.py`` ``ECO``)
@@ -271,6 +310,11 @@ class ReactingProPlayer(ProReplayPlayer):
         #: due recorded inputs on a tower whose placement is not issued yet (withheld or a waiting farm), in order
         self._parked: list[Any] = []
         self._ord_type: dict[int, str] = {}
+        #: input index -> its recorded (engine) tick; an item's ``tick`` is moved when it is brought forward or released
+        self._rec_tick: dict[int, int] = {}
+        #: the last ``_recorded_list``: whether the record had a defence purchase left (before the horizon)
+        self._rec_left = False
+        self.r_skipped_spot = 0
         self._syn = 0
         self._loadout: tuple[str, ...] = ()
         self.r_triggers: list[list[Any]] = []
@@ -302,6 +346,7 @@ class ReactingProPlayer(ProReplayPlayer):
         self._react_init()
         self._loadout = tuple(info.my_towers)
         for it in self._todo:
+            self._rec_tick[int(it.idx)] = int(it.tick)
             if isinstance(it.action, A.PlaceTower) and it.ordinal is not None:
                 self._ord_type[int(it.ordinal)] = str(it.action.tower)
         rec = load_records(str(self.dataset))[str(self.match_id)]
@@ -558,15 +603,22 @@ class ReactingProPlayer(ProReplayPlayer):
         self._threat = None
 
     # ------------------------------------------------------------------------------------------------ economy
+    def _farm_cap(self) -> int:
+        return int(FARM_GATE_MAX_TICKS) if FARM_GATE_MAX_TICKS is not None else self._close_window()
+
     def _farm_gate(self, obs: Any, t: int) -> None:
-        """His due farm purchases wait in recorded order while a threat is on, and until the cash is there."""
+        """His due farm purchases wait in recorded order under a threat (:data:`FARM_GATE_LIMITED`: only between the
+        threat's opening and its first burst, at most :data:`FARM_GATE_MAX_TICKS` past the recorded tick), and until
+        the cash is there."""
+        th = self._threat
+        hold = th is not None and not (FARM_GATE_LIMITED and th.first_done)
         j = self._qi
         while j < len(self._todo) and self._todo[j].tick <= t:
             it = self._todo[j]
             if self._is_farm(it):
                 self._todo.pop(j)
                 self._farm_wait.append(it)
-                if self._threat is not None:
+                if hold:
                     self.r_held_eco += 1
             else:
                 j += 1
@@ -574,11 +626,14 @@ class ReactingProPlayer(ProReplayPlayer):
         if back:  # about to be dropped for cash by the parent: it waits here instead
             self._open = [it for it in self._open if all(it is not b for b in back)]
             self._farm_wait = sorted(self._farm_wait + back, key=lambda x: x.idx)
-        if self._threat is not None or not self._farm_wait:
+        if not self._farm_wait:
             return
+        cap = self._farm_cap()
         cash = float(obs.me.cash or 0.0) - self._pending()
         while self._farm_wait:
             it = self._farm_wait[0]
+            if hold and not (FARM_GATE_LIMITED and t - self._rec_tick.get(int(it.idx), int(it.tick)) >= cap):
+                return
             act, why = self._resolve(it.action)
             if why in (None, "dead", "sold", "sub_gone"):
                 if why is None:
@@ -634,14 +689,37 @@ class ReactingProPlayer(ProReplayPlayer):
         prices = td.upgrade_prices[path]
         return self._price(float(prices[tier]), rnd) if 0 <= tier < len(prices) else None
 
-    def _recorded_list(self, obs: Any) -> list[_Cand]:
-        """His remaining recorded defence purchases, in recorded order, priced along the list."""
+    def _spot_blocked(self, ms: Any, a: Any, typ: str, sold_later: set[int], rev: dict[int, int]) -> bool:
+        """The placement ``a`` would overlap one of his towers that his record sells later (the spot frees only then)."""
+        if not SKIP_SPOT_SOLD_LATER or ms is None or not sold_later:
+            return False
+        try:
+            from bloonsim.engine.placement import can_place
+
+            side = ms.sides[self.slot]
+            chk = can_place(side, self.gd, str(side.map_name), typ, float(a.x), float(a.y))
+        except Exception:  # noqa: BLE001 - no check: the old rule (listed)
+            return False
+        return (not chk.ok and chk.reason == "overlap" and chk.blocking_tower is not None
+                and rev.get(int(chk.blocking_tower)) in sold_later)
+
+    def _recorded_list(self, obs: Any, ms: Any = None) -> list[_Cand]:
+        """His remaining recorded defence purchases, in recorded order, priced along the list, up to the first one
+        recorded more than :data:`BRING_FORWARD_TICKS` after now. A placement on a spot held by a tower his record sells
+        later is left out with its upgrades (they stay for their recorded ticks). Sets ``_rec_left``: the record had
+        a defence purchase left at all."""
         board = {int(tv.id): tv for tv in obs.my_board.towers or () if tv.kind == "tower"}
         tiers: dict[int, list[int]] = {}
         in_list: set[int] = set()
         out: list[_Cand] = []
         rnd = int(obs.round)
-        for it in self._remaining():
+        rem = self._remaining()
+        sold_later = {int(k) for it in rem if isinstance(it.action, A.SellTower)
+                      for k in [_ref_of(it.action)] if k is not None}
+        rev = self._rev() if sold_later else {}
+        skip: set[int] = set()
+        self._rec_left = False
+        for it in rem:
             if not self._is_def(it):
                 continue
             a = it.action
@@ -651,6 +729,11 @@ class ReactingProPlayer(ProReplayPlayer):
                 td = self.gd.towers.get(typ)
                 if td is None or k in self._placed:
                     continue
+                if self._spot_blocked(ms, a, typ, sold_later, rev):
+                    skip.add(k)
+                    self._rec_left = True
+                    self.r_skipped_spot += 1
+                    continue
                 tiers[k] = [0, 0]
                 in_list.add(k)
                 out.append(_Cand(it, a, dataclasses.replace(a, rng_state=None),
@@ -659,6 +742,8 @@ class ReactingProPlayer(ProReplayPlayer):
             k = int(_ref_of(a))  # type: ignore[arg-type]
             if k in self._sold or self._placed.get(k, 0) is None:
                 continue  # the parent drops it
+            if k in skip:
+                continue  # its placement waits for the spot: the upgrade stays for its recorded tick
             read = None
             if k in in_list:
                 read = ("local", k, int(a.path))
@@ -679,6 +764,13 @@ class ReactingProPlayer(ProReplayPlayer):
                 continue
             tr[p] += 1
             out.append(_Cand(it, a, read, price, k, typ, "rec", p))
+        if out:
+            self._rec_left = True
+        if BRING_FORWARD_TICKS is not None:
+            lim = int(obs.tick) + int(BRING_FORWARD_TICKS)
+            for i, c in enumerate(out):
+                if self._rec_tick.get(int(c.item.idx), int(c.item.tick)) > lim:
+                    return out[:i]
         return out
 
     def _rev(self) -> dict[int, int]:
@@ -766,9 +858,12 @@ class ReactingProPlayer(ProReplayPlayer):
         return [_Cand(None, best[1], best[1], best[0], None, str(best[1].tower), "camo")] + cands
 
     def _free(self, obs: Any, ms: Any, th: _Threat) -> list[_Cand]:
-        """Tower Boost, Red Hot Spikes, other defensive powers, abilities (module docstring)."""
+        """Tower Boost, Red Hot Spikes, other defensive powers, abilities (module docstring); none unless
+        :data:`REACT_POWERS` or ``strongest``."""
         from bloonsim.opponent.policy import _power_menu
 
+        if not (REACT_POWERS or self.strongest):
+            return []
         t = self._dtype
         ready = {pv.power for pv in (obs.me.powers or ()) if int(pv.uses_left) > 0 and float(pv.ready_in) <= 0.0}
         boost, spikes, other = _power_menu(ms, self.slot, self.gd) if ms is not None else (None, None, ())
@@ -818,7 +913,11 @@ class ReactingProPlayer(ProReplayPlayer):
             return
         ms = self._state()
         cash = max(0.0, float(obs.me.cash or 0.0) - self._pending())
-        sell_ok = self.strongest or (bool(self._dtype.sells) and first)
+        death = lost0 is not None and lost0 >= int(obs.me.lives or 0)
+        sell_ok = self.strongest or (bool(self._dtype.sells) and first
+                                     and (death or not REACT_SELL_ONLY_ON_DEATH))
+        all_in = DEATH_ALL_IN and death  # no spend fraction, no prefix search
+        rec["death"] = death
         rev = self._rev()
         sells: list[tuple[float, int, int]] = []  # (value, sim id, ordinal)
         if ms is not None:
@@ -829,11 +928,18 @@ class ReactingProPlayer(ProReplayPlayer):
                 if k is not None:
                     sells.append((float(v), int(act.tower_id), k))
         sellable = sum(v for v, _s, _k in sells)
-        frac = 1.0 if self.strongest else float(self._dtype.spend_draw(th.u_spend))
-        budget = frac * (cash + (sellable if (first or self.strongest) else 0.0))
+        if all_in or self.strongest:
+            frac = 1.0
+        else:
+            lo, hi = SPEND_CLIP_Q
+            frac = float(self._dtype.spend_draw(max(float(lo), min(float(hi), th.u_spend))))
+        if REACT_SELL_ONLY_ON_DEATH:
+            budget = frac * (cash + (sellable if sell_ok else 0.0))
+        else:
+            budget = frac * (cash + (sellable if (first or self.strongest) else 0.0))
         spendable = budget if sell_ok else min(budget, cash)
-        cands = self._recorded_list(obs)
-        if not cands:
+        cands = self._recorded_list(obs, ms)
+        if not cands and not (BRING_FORWARD_TICKS is not None and self._rec_left):
             cands = self._menu_list(ms)
             rec["menu"] = True
         cands = self._field_fix(obs, ms, cands, spendable)
@@ -885,7 +991,7 @@ class ReactingProPlayer(ProReplayPlayer):
         N = len(aff)
         full = lost(N)
         n = N
-        if full is not None and N > 0:
+        if full is not None and N > 0 and not all_in:
             lo, hi = 0, N
             while lo < hi:
                 mid = (lo + hi) // 2
@@ -942,6 +1048,7 @@ class ReactingProPlayer(ProReplayPlayer):
                 + ([[self._threat.t0, None, self._threat.kind, self._threat.cls,
                      self._threat.react_at - self._threat.t0, self._threat.n, "open"]] if self._threat else []),
                 "held_eco": self.r_held_eco, "eco_waiting": len(self._farm_wait), "sold": self.r_sold,
+                "skipped_spot": self.r_skipped_spot,
                 "forks": self.r_forks, "clone_ok": self.r_clone_ok, "fallback": self.r_fallback}
 
     def stats(self) -> dict[str, Any]:

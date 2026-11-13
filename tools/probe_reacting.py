@@ -41,13 +41,18 @@ Variant flags (each changes one thing of the reacting seat in this process only;
 * ``--horizon H``: a burst may bring forward only recorded purchases due within H ticks of now (and takes the menu
   only when the record has none left at all);
 * ``--no-menu``: no menu purchases; ``--no-free``: no powers / abilities from a burst; ``--no-sell``: the type never
-  sells (the budget still counts the sellable value, the spendable is his cash).
+  sells (the budget still counts the sellable value, the spendable is his cash);
+* ``--set NAME=VALUE`` (repeatable): a module constant of ``bloonsim.league.reacting`` for this run (a Python
+  literal), e.g. the old rules: ``WITHHOLD_RELEASE_CAP=600 REACT_POWERS=True REACT_SELL_ONLY_ON_DEATH=False
+  BRING_FORWARD_TICKS=None SKIP_SPOT_SOLD_LATER=False DEATH_ALL_IN=False SPEND_CLIP_Q=(0.0,1.0)
+  FARM_GATE_LIMITED=False`` (each as its own ``--set``). The values in force are printed first.
 
 ``--start T``: the log from tick T (negative: its last -T lines); ``--brief``: a shorter round table.
 
 ``--sweep``: every pool record (``validity.pool_records``), modes A and B with the variant, one after the other in
-this process; the base games and (``--ref``) the installed run come from ``game_data/league/validity.json``. Prints
-``validity.band_table`` of the variant. ``--part i/n`` plays records ``i::n`` only.
+this process; the base games and (``--ref``) the installed run come from ``game_data/league/validity.json``
+(``--rerun-base``: the base games are played here too). Prints ``validity.band_table`` of the variant. ``--part i/n``
+plays records ``i::n`` only.
 """
 
 from __future__ import annotations
@@ -166,9 +171,9 @@ def _classes(o: Opts) -> tuple[Any, Any]:
                 return
             super()._burst(obs, t, first=first)
 
-        def _recorded_list(self, obs: Any) -> list[Any]:
-            out = super()._recorded_list(obs)
-            self.p_rec_left = bool(out)
+        def _recorded_list(self, obs: Any, ms: Any = None) -> list[Any]:
+            out = super()._recorded_list(obs, ms)
+            self.p_rec_left = bool(out) or bool(self._rec_left)
             if o.horizon is None:
                 return out
             lim = int(obs.tick) + int(o.horizon)
@@ -445,7 +450,8 @@ def one(mid: str, seat: int, ds: str, o: Opts, full: bool, after: int, max_lines
         shown += 1
 
 
-def sweep(ds: str, o: Opts, limit: int | None, part: str | None, ref: bool, seats: bool) -> None:
+def sweep(ds: str, o: Opts, limit: int | None, part: str | None, ref: bool, seats: bool,
+          rerun_base: bool = False) -> None:
     from bloonsim.league import paths
     from bloonsim.league import validity as V
     from bloonsim.league.pool import load_pool
@@ -483,11 +489,13 @@ def sweep(ds: str, o: Opts, limit: int | None, part: str | None, ref: bool, seat
     t0 = time.monotonic()
     new: list[dict[str, Any]] = []
     devs: Counter = Counter()
+    if rerun_base:
+        base = []
     for j, mid in enumerate(mids):
-        for mode in ("A", "B"):
+        for mode in ("A", "B") + (("base",) if rerun_base else ()):
             del keep[:]
             g = V.run_match(recs[mid], mode, ds)
-            new.append(g)
+            (base if mode == "base" else new).append(g)
             if g.get("crash"):
                 print(f"CRASH {mid} {mode}: {str(g['crash']).splitlines()[0][:200]}")
         if (j + 1) % 20 == 0:
@@ -523,6 +531,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-menu", action="store_true")
     ap.add_argument("--no-free", action="store_true")
     ap.add_argument("--no-sell", action="store_true")
+    ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
+                    help="set a module constant of bloonsim.league.reacting for this run (a Python literal), e.g. "
+                         "DEATH_ALL_IN=False, SPEND_CLIP_Q=(0.0,1.0), FARM_GATE_LIMITED=False, BRING_FORWARD_TICKS=None")
     ap.add_argument("--full", action="store_true")
     ap.add_argument("--after", type=int, default=900)
     ap.add_argument("--max-lines", type=int, default=160)
@@ -533,6 +544,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--part", default=None)
     ap.add_argument("--ref", action="store_true", help="--sweep: also print the installed run's table")
     ap.add_argument("--seats", action="store_true", help="--sweep: list every failing seat-band")
+    ap.add_argument("--rerun-base", action="store_true",
+                    help="--sweep: play the base games (both seats recorded) here instead of reading validity.json's")
     a = ap.parse_args(argv)
     o = Opts()
     o.withhold = a.withhold == "on"
@@ -549,9 +562,22 @@ def main(argv: list[str] | None = None) -> int:
         RX.WITHHOLD_RELEASE_CAP = int(a.release_cap)
     if a.release_q is not None:
         RX.WITHHOLD_RELEASE_Q = float(a.release_q)
+    import ast
+
+    for s in a.set:
+        name, _eq, val = s.partition("=")
+        name = name.strip()
+        if not name.isupper() or not hasattr(RX, name):
+            ap.error(f"--set: no constant {name!r} in bloonsim.league.reacting")
+        setattr(RX, name, ast.literal_eval(val.strip()))
+    print("reacting constants: " + ", ".join(
+        f"{n}={getattr(RX, n)!r}" for n in ("WITHHOLD_RELEASE_CAP", "WITHHOLD_RELEASE_Q", "REACT_POWERS",
+                                            "REACT_SELL_ONLY_ON_DEATH", "BRING_FORWARD_TICKS",
+                                            "SKIP_SPOT_SOLD_LATER", "DEATH_ALL_IN",
+                                            "SPEND_CLIP_Q", "FARM_GATE_LIMITED", "FARM_GATE_MAX_TICKS")))
     ds = _dataset(a.dataset)
     if a.sweep:
-        sweep(ds, o, a.limit, a.part, a.ref, a.seats)
+        sweep(ds, o, a.limit, a.part, a.ref, a.seats, bool(a.rerun_base))
         return 0
     if not a.match_id:
         ap.error("a match id, or --sweep")
