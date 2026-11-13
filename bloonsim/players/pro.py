@@ -95,7 +95,7 @@ still waiting when the match ended), ``phase_locked`` / ``phase_fallback`` ((i):
 plane's phase / at the window end or the recorded tick), ``withdrawals_inferred`` / ``withdrawals_done`` /
 ``withdrawals_short`` / ``withdrawals_not_bank`` ((j), (f); only when the slot has inferred withdrawals),
 ``send_lag`` / ``send_rtt`` / ``sends_lagged`` ((k); only when ``send_lag`` or ``send_rtt`` is on; ``sends_lagged``
-counts the inputs played off their recorded tick).
+counts the inputs played off their recorded tick; ``sends_recv`` the inputs played at ``tick_recv + send_rtt``).
 """
 
 from __future__ import annotations
@@ -322,6 +322,8 @@ class ProReplayPlayer:
         self._wd_not_bank: set[int] = set()
         #: (k) recorded sends whose tick was shifted by ``send_lag``
         self.n_lagged = 0
+        #: (k) [recv-tick] recorded inputs played at ``tick_recv + send_rtt`` (they carry ``tick_recv``, send_rtt on)
+        self.n_recv = 0
         self._wd_amount: dict[int, float] = {}  # input index -> inferred amount
         self.dropped_by: Counter[str] = Counter()
         #: final engine refusals keyed ``<reason>:<input kind>`` (:func:`input_kind`); ``stats`` sums them per reason
@@ -377,6 +379,8 @@ class ProReplayPlayer:
             it = _Item(idx=len(todo), tick=due(ta), action=a)
             if it.tick != int(ta.tick):
                 self.n_lagged += 1
+            if rtt is not None and ta.tick_recv is not None:
+                self.n_recv += 1
             if isinstance(a, A.PlaceTower):
                 it.ordinal = k
                 k += 1
@@ -782,7 +786,8 @@ class ProReplayPlayer:
                "withdrawals_short": self.n_wd_short, "withdrawals_not_bank": len(self._wd_not_bank)}
               if self.n_wd else {})
         if self.send_lag or self.send_rtt is not None:
-            wd = {**wd, "send_lag": self.send_lag, "send_rtt": self.send_rtt, "sends_lagged": self.n_lagged}
+            wd = {**wd, "send_lag": self.send_lag, "send_rtt": self.send_rtt, "sends_lagged": self.n_lagged,
+                  "sends_recv": self.n_recv}
         return {"actions": self._n_actions, "submitted": self.n_submitted, "accepted": self.n_accepted,
                 "deferred": self.n_deferred, "deferred_done": self.n_deferred_done,
                 "dropped": sum(self.dropped_by.values()), "dropped_by": dict(sorted(self.dropped_by.items())),

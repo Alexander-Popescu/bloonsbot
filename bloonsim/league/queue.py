@@ -228,6 +228,30 @@ def _pin_text(v: Mapping[str, Any], queued: bool = False) -> str:
     return f"pinned {wt} at {str(v.get('commit'))[:7]}{eng}"
 
 
+def _records_dataset_text() -> str:
+    """[records-dataset] The pool's dataset and the records dataset (``pool.json`` ``dataset`` / ``records_dataset``)
+    with their manifest hashes; the records dataset's manifest is hashed again now, so a rebuilt folder (or a changed
+    ``paths.PRO_RECORDS_DATASET``) shows as CHANGED."""
+    from bloonsim.league import pool as P
+
+    try:
+        pool = P.load_pool()
+    except (OSError, ValueError) as e:
+        return f"pool: none or unreadable ({e})"
+    ds = pool.get("dataset") or {}
+    head = f"pool dataset {ds.get('path')} (manifest sha256 {str(ds.get('manifest_sha256'))[:12]}); "
+    rd = pool.get("records_dataset")
+    now = paths.records_dataset_facts(list(pool.get("records") or ()))
+    if rd is None:
+        return head + (f"records dataset: not in pool.json (built before [records-dataset]); this checkout plays from "
+                       f"{now['path'] or 'the pool dataset'}")
+    text = head + P.records_dataset_line(pool)
+    if (rd.get("path"), rd.get("manifest_sha256")) != (now["path"], now["manifest_sha256"]):
+        text += (f"; CHANGED: this checkout plays from {now['path'] or 'the pool dataset'} (manifest sha256 "
+                 f"{str(now['manifest_sha256'])[:12]}): rebuild the pool")
+    return text
+
+
 def main_status(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tools/league.py status", description="The league's state.")
     ap.parse_args(list(argv) if argv is not None else None)
@@ -246,6 +270,7 @@ def main_status(argv: Sequence[str] | None = None) -> int:
               f"{str(ref.get('commit'))[:7]}); this checkout ({V.code_root()}) "
               + ("the same" if own == ref["sha256"] else f"{own[:12]}: DIFFERS (the league code changed)"))
     print("validity: " + SC.validity_text())
+    print(_records_dataset_text())
     champ = RN.load_champion()
     if champ is None:
         print("champion: none (champion 0 is chosen from the queued baseline versions)")

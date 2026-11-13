@@ -711,8 +711,10 @@ def pool_records(pool: Mapping[str, Any]) -> list[str]:
             from bloonsim.trace.dataset import default_dataset_dir
 
             ds = str(default_dataset_dir())
-        allrecs = load_records(ds)
-        recs = {m for m in recs if m not in allrecs or not excluded_towers(allrecs[m])}
+        def _rec(m: str) -> Mapping[str, Any] | None:  # [records-dataset] the record the games play
+            return load_records(str(paths.records_dataset(ds, m))).get(m)
+
+        recs = {m for m in recs if (r := _rec(m)) is None or not excluded_towers(dict(r))}
     for f in schedule(dict(pool)):
         mid = str(f["seat"]).rsplit("/", 1)[0]
         if mid in recs and mid not in have:
@@ -736,7 +738,8 @@ def _worker() -> int:
             continue
         job = json.loads(line)
         try:
-            rec = load_records(str(job["dataset"]))[str(job["match_id"])]
+            # [records-dataset] the record from the records dataset; run_match's seats resolve theirs the same way
+            rec = load_records(str(paths.records_dataset(job["dataset"], str(job["match_id"]))))[str(job["match_id"])]
             res = run_match(rec, str(job["mode"]), str(job["dataset"]))
         except Exception as e:  # noqa: BLE001
             res = {"match_id": job["match_id"], "mode": job["mode"], "crash": _crash_text(e)}
@@ -1115,6 +1118,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                       "spend_lo": SPEND_LO, "spend_hi": SPEND_HI, "base_tol": BASE_TOL, "death_rounds": DEATH_ROUNDS,
                       "min_seat_bands": MIN_SEAT_BANDS, "limit": a.limit},
            "dataset": {"path": ds, "manifest_sha256": (pool.get("dataset") or {}).get("manifest_sha256")},
+           "records_dataset": paths.records_dataset_facts(list(mids)),
            "records": list(mids), "games": len(results), "crashes": m["crashes"], "bands": m["bands"],
            "base": m["base"], "seats": m["seats"], "detail": [_detail_row(g) for g in results]}
     write_json(out_path, doc)
