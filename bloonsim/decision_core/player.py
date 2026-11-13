@@ -28,15 +28,19 @@ ANSWER table's hold row is missing or older than ``max_staleness_ticks`` (600) â
 ``stale_rows_lives_falling``). It is also held back while the hold row is not newer than our last enacted decision
 (plus, live, the enact latency ``lab.answers.ENACT_TICKS``): rows computed before an action do not know it and would
 choose it again (an upgrade bought twice); after every action both labs are re-based on the next state
-(``LabRunner.invalidate``). That hold-back never applies while our lives fall and lasts at most
+(``LabRunner.invalidate``, once per action; the DefenceLab's current hold job runs to its end first, and the headless
+``LabRunner.step`` finishes it past its budget, taking the overrun from the next decisions' budgets; ``report``:
+``held_stale_hold``, ``abandoned_generations``). That hold-back never applies while our lives fall and lasts at most
 ``max_holdback_ticks`` (120) after the action; then the core decides on the rows it has (flag
 ``rows_predate_last_action``; the core's 600-tick label ban keeps it from choosing the same row). Live, a decision
 whose transaction the loop held behind a running one, dropped before any step, or that ended in the loop's Runner
 with no step sent (cancelled, failed before submit) is forgotten by its token (:meth:`TablesPlayer.not_enacted`,
 called by the loop): that decision's memory only. A chosen row's actions are stamped with the decision's
 token (``search.root.stamp``: the live enactor guard) and become ``Decision.transaction`` (live: :attr:`transaction`,
-the loop's Runner; a P1 answer sets ``tx_cancel`` ``p1_flip``, a kill ``p3_flip``) or, in the harness, the queue ``_due`` issues. A running queue is
-pre-empted by a P1 answer (``how`` ``p1`` / ``lethal``) or a kill (``p3``); any other choice waits behind it.
+the loop's Runner; a P1 answer sets ``tx_cancel`` ``p1_flip``, a kill ``p3_flip`` unless our last rush is still being
+sent) or, in the harness, the queue ``_due`` issues. A running queue is pre-empted by a P1 answer (``how`` ``p1`` /
+``lethal``) or a kill (``p3``) â€” a kill never pre-empts a running rush (it is not enacted and forgotten); any other
+choice waits behind it.
 
 Every decision writes one ``tables/1`` row (``decision_core.record``) to ``log_sink`` (after a ``header`` row of
 schema ``tables/1``), with the extra fields ``held_back`` (None or the reason), ``hold_age_ticks``, ``lives_falling``
@@ -114,6 +118,8 @@ class TablesPlayer(RootPlayer):
 
     def _t_reset(self) -> None:
         self.held_back = 0
+        #: decisions held for a stale (older than ``max_staleness_ticks``) or missing hold row
+        self.held_stale_hold = 0
         self.records: list[dict[str, Any]] = []  # the last decisions' summaries (report)
         self.decide_wall_s: list[float] = []
         self.hold_ages: list[int] = []
@@ -131,6 +137,9 @@ class TablesPlayer(RootPlayer):
         self.partly_run: list[tuple[str, list[str]]] = []
         #: live: the actions of the last decisions handed to the loop, by token (``not_run``)
         self._live_acts: dict[str, list[Any]] = {}
+        #: live: (token, the tick its last step is due, plus the enact latency) of the last rush handed to the loop: a
+        #: kill before then is no flip (the Runner holds it behind the rush)
+        self._live_rush: tuple[str, int] | None = None
 
     # ---- lifecycle ----
     def reset(self, info: Any) -> None:
@@ -164,7 +173,8 @@ class TablesPlayer(RootPlayer):
 
         self._close_runner()
         kw: dict[str, Any] = {"incremental": True, "loadout": tuple(self.cfg.towers),
-                              "p_floor": float(getattr(self.core, "p_floor", 0.02))}
+                              "p_floor": float(getattr(self.core, "p_floor", 0.02)),
+                              "max_staleness_ticks": self.max_staleness_ticks}
         if self.executor is not None:
             kw["executor"] = self.executor
         else:
@@ -229,13 +239,17 @@ class TablesPlayer(RootPlayer):
             st = base
         runner.bad_spots = tuple(sorted(self._bad_spots))
         timings: dict[str, Any] = {}
+        lives = int(getattr(obs.me, "lives", st.players[me].lives) or 0)
+        falling = self._lives_falling(tick, lives)
         after = self._fresh_after()
         if after is not None:
             h0 = runner.latest().row("answer", "hold")
             if h0 is None or int(h0["base_tick"]) <= after:
-                runner.invalidate()  # rows that know our last action: both labs re-based on this state
+                # rows that know our last action: both labs re-based on a state after it, once per action (a
+                # re-base requested on every decision discarded the unfinished hold each time, park 2026-11-12)
+                runner.invalidate(acted=int(self._acted_tick))
         try:
-            runner.on_state(st, me, tick, self.belief)
+            runner.on_state(st, me, tick, self.belief, lives_falling=falling)
             timings["on_state_s"] = round(time.perf_counter() - t0, 4)
             if self.background:
                 if not runner.running:
@@ -248,8 +262,6 @@ class TablesPlayer(RootPlayer):
             return []
         t1 = time.perf_counter()
         snap = runner.latest()
-        lives = int(getattr(obs.me, "lives", st.players[me].lives) or 0)
-        falling = self._lives_falling(tick, lives)
         hold = snap.row("answer", "hold")
         age = None if hold is None else max(0, tick - int(hold["base_tick"]))
         held: str | None = None
@@ -292,6 +304,8 @@ class TablesPlayer(RootPlayer):
             self.last_decision = d
         else:
             self.held_back += 1
+            if held is not None and (held.startswith(("no hold row", "the core had nothing")) or "ticks old" in held):
+                self.held_stale_hold += 1  # held for a stale or missing hold row
         self._log(d, snap, st, me, tick, ctx, timings, held=held, age=age, falling=falling, record_fn=record,
                   line_fn=line)
         if hold is not None and after is not None and int(hold["base_tick"]) > after:
@@ -303,7 +317,7 @@ class TablesPlayer(RootPlayer):
         if self.transaction is not None:  # enacted (queued or handed to the loop): the next rows must know it
             self._acted[str(d.token)] = tick
             self._acted_tick = tick
-            runner.invalidate()
+            runner.invalidate(acted=tick)
         return out
 
     def _fresh_after(self) -> int | None:
@@ -328,6 +342,8 @@ class TablesPlayer(RootPlayer):
         if not token:
             return False
         tok = str(token)
+        if self._live_rush is not None and self._live_rush[0] == tok:
+            self._live_rush = None  # that rush never ran
         drop = getattr(self.core, "drop", None)
         undone = bool(drop(tok)) if callable(drop) else False
         cleared = self._acted.pop(tok, None) is not None
@@ -344,6 +360,8 @@ class TablesPlayer(RootPlayer):
         Returns the memory keys undone."""
         if not token:
             return []
+        if self._live_rush is not None and self._live_rush[0] == str(token):
+            self._live_rush = None  # that rush stopped part way: nothing of it is still being sent
         fn = getattr(self.core, "not_run", None)
         if not callable(fn):
             return []
@@ -359,20 +377,36 @@ class TablesPlayer(RootPlayer):
         stamp([a for _o, a in acts], d.token)
         urgent = d.how in ("p1", "lethal")
         kill = str(d.how).startswith("p3") and d.kind == "rush" and bool((d.p3 or {}).get("kills"))
-        if d.kind == "rush":
-            self._rush_tick = self._rush_first_spawn(d, snap, tick)
         if not self.own_schedule:  # live: the loop's Runner holds it behind a running one, or cancels on a flip
+            if d.kind == "rush":
+                self._rush_tick = self._rush_first_spawn(d, snap, tick)
             self.transaction = d.transaction(obs)
             self._live_acts[str(d.token)] = [a for _o, a in acts]  # for a partly sent transaction (not_run)
             while len(self._live_acts) > 256:
                 self._live_acts.pop(next(iter(self._live_acts)))
+            live_rush = self._live_rush is not None and int(tick) <= int(self._live_rush[1])
             if urgent:
                 self.tx_cancel = "p1_flip"
-            elif kill:
+            elif kill and not live_rush:
                 self.tx_cancel = "p3_flip"
+            # a kill while our rush is being sent is not a flip: the Runner holds it behind the rush and reports it
+            # not enacted (the core forgets it)
+            if d.kind == "rush" and (self.tx_cancel or not live_rush):
+                from bloonsim.lab.answers import ENACT_TICKS
+
+                last = max((int(o) for o, _a in acts), default=0)
+                self._live_rush = (str(d.token), int(tick) + last + int(ENACT_TICKS))
             return [a for _o, a in acts]
         if busy:
             prev = getattr(self._running, "id", "?")
+            if kill and not urgent and getattr(self._running, "kind", None) == "rush":
+                # a kill never cancels a running rush (each kill cancelled the last and sold farms again, park
+                # 2026-11-12 t15123): the running rush is sent to its end, this one is not enacted and forgotten
+                self._note(f"t{tick} tx: held {d.id} behind running rush {prev} (no p3_flip of a rush)")
+                drop = getattr(self.core, "drop", None)
+                if callable(drop):
+                    drop(d.token)
+                return []
             if urgent or kill:
                 self.tx_cancel = "p1_flip" if urgent else "p3_flip"
                 self._note(f"t{tick} tx: cancel {prev} {self.tx_cancel} for {d.id}")
@@ -385,6 +419,8 @@ class TablesPlayer(RootPlayer):
                 if callable(drop):
                     drop(d.token)  # not enacted: the core's memory of this decision (anti-churn, last action) undone
                 return []
+        if d.kind == "rush":
+            self._rush_tick = self._rush_first_spawn(d, snap, tick)
         self.transaction = d.transaction(obs)
         self._running = d
         self._queue = sorted(((tick + int(o), a) for o, a in acts), key=lambda x: x[0])
@@ -538,12 +574,18 @@ class TablesPlayer(RootPlayer):
         p95 = walls[max(0, int(0.95 * len(walls) + 0.999) - 1)] if walls else None
         sch = (self.runner.scheduler.stats() if self.runner is not None
                else (getattr(self, "final_stats", None) or {}).get("scheduler") or {})
+        rn = self.runner
+        fin = getattr(self, "final_stats", None) or {}
+        lab = {k: (getattr(rn, a, None) if rn is not None else fin.get(k))
+               for k, a in (("abandoned_generations", "abandoned"), ("abandoned_falling", "abandoned_falling"),
+                            ("defence_rebase_deferred", "deferred"))}
         by: dict[str, int] = {}
         for r in self.records:
             k = str(r.get("id") or "held")
             k = k.split(":", 1)[0] if k != "hold" else k
             by[k] = by.get(k, 0) + 1
-        return {"decisions": int(self.decisions), "held_back": int(self.held_back), "by_kind": by,
+        return {"decisions": int(self.decisions), "held_back": int(self.held_back),
+                "held_stale_hold": int(self.held_stale_hold), **lab, "by_kind": by,
                 "last": None if d is None else d.id,
                 "decide_wall_s": {"n": len(walls), "mean": round(sum(walls) / len(walls), 4) if walls else None,
                                   "p95": None if p95 is None else round(p95, 4)},

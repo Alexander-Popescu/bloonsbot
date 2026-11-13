@@ -397,14 +397,15 @@ class _V2Memory:
     power_tick: int | None = None                  # the last power use chosen
     lives: list = field(default_factory=list)      # (tick, our lives)
     attack_round: int | None = None                # the round of the last non-kill attack
-    rush_until: int | None = None                  # our last rush is on his field until this tick (approximation)
+    rush_until: int | None = None                  # our last rush is sent / on his field until this tick (approx.)
+    farm_sale_rush: tuple | None = None            # (round, rushes funded by farm sales chosen in that round)
     touched: dict = field(default_factory=dict)    # tower id -> the round it was placed / upgraded
     targeted: dict = field(default_factory=dict)   # tower id -> the round of its last targeting change
     seen: set = field(default_factory=set)         # tower ids seen on our board
     spiked: bool = False                           # the opening spikes chosen (offline: no state to read)
     spike_at: int | None = None                    # the opening spikes wait for this tick (random in round 1)
     spike_frac: float | None = None                # the opening spikes' route fraction (random near the exit)
-    rng: Any = None                                # the match's random.Random (RuleCoreV2.seed), made on first use
+    rng: Any = None                                # the match's spike draws (spike_draws(seed)), made on first use
     opening_done: bool = False
     last_tick: int | None = None
     last_action_tick: int | None = None            # the tick of our last chosen action (rows must be newer)
@@ -449,6 +450,17 @@ _ABSENT = _Absent()
 UNDO_KEEP = 256
 
 
+def spike_draws(seed: int) -> tuple[int, float]:
+    """The opening spikes' two draws from ``seed`` without the ``random`` module (``tests/conformance``
+    ``test_no_nondeterministic_imports``): sha256 of ``"<seed>:spikes"``; its first 8 bytes give the tick offset into
+    round 1 (60-480, both included: 1-8 s), the next 8 the route fraction (0.78-0.92, near the end of the track).
+    Equal for the same seed, different across seeds."""
+    d = hashlib.sha256(f"{int(seed)}:spikes".encode()).digest()
+    tick = 60 + int.from_bytes(d[:8], "big") % 421
+    frac = 0.78 + 0.14 * (int.from_bytes(d[8:16], "big") / float(2 ** 64))
+    return int(tick), float(frac)
+
+
 @dataclass
 class RuleCoreV2:
     """The owner's rules (brief 2026-11-07), every rule named in ``Decision.reason``; one rule acts per decision, in
@@ -470,7 +482,10 @@ class RuleCoreV2:
       cash left covers the reserve ("kill funded by farm sells"); (b) a pro-template-round rush at L0 forcing at least
       ``template_forced_x`` x its cost with a mean kill fraction >= ``template_frac``, once a round. **R7**: a boosted
       (or bait) row only when its unboosted twin fails and it meets (a), or (b) with forced spend >=
-      ``boost_forced_x`` x cost and >= ``boost_forced_min``.
+      ``boost_forced_x`` x cost and >= ``boost_forced_min``. No new rush (kill or template) while our last one is
+      still being sent or on his field (``rush_until``: its last action's offset plus ``rush_field_ticks``; a second
+      wave is a new decision once the first has landed); at most ``farm_sale_rush_per_round`` rushes funded by farm
+      sells a round.
     * **R3 pre-emptive defence**: when the hold's +1 / +2 P(death) exceeds the floor or our defence value is below
       ``defence_floor_share`` x the pros' p50 defence value of the round, the cheapest passing upgrade (else new
       tower) the cash pays while keeping the reserve.
@@ -511,6 +526,9 @@ class RuleCoreV2:
     early_eco_round: int = 8
     early_eco_keep: float = 0.25
     rush_field_ticks: int = 600
+    #: R6: rushes funded by farm sales chosen per round at most (each sells farms; a kill that did not land is not
+    #: paid for again with more farms in the same round)
+    farm_sale_rush_per_round: int = 1
     opening_rounds: int = 2
     #: R10: the DefenceLab forks every THREAT row of an answer when the hold fails P1 (no inherited hold readings)
     inherit_on_fail: bool = False
@@ -929,16 +947,14 @@ class RuleCoreV2:
         """The opening's next step as (action, cash cost, label, decision kind); None when the opening is done;
         "wait" when only the spikes are left and their random round-1 tick has not come. The spikes stay due from
         that tick until the end of round 2 (a round 1 that ends before it does not lose them)."""
-        import random
-
         from bloonsim.opponent.instant import RED_HOT_SPIKES
 
         m = self.mem
         if m.rng is None:
-            m.rng = random.Random(int(self.seed))  # once per match (the memory is cleared with the match)
+            m.rng = spike_draws(int(self.seed))  # once per match (the memory is cleared with the match)
         if rnd == 1 and m.spike_at is None:
-            m.spike_at = int(now) + m.rng.randint(60, 480)  # 1-8 s into round 1
-            m.spike_frac = m.rng.uniform(0.78, 0.92)       # near the end of the track
+            m.spike_at = int(now) + int(m.rng[0])  # 1-8 s into round 1
+            m.spike_frac = float(m.rng[1])         # near the end of the track
         # before round 1 (the pre-game, round 0) the spikes wait for round 1's draw: a decision at round 0 took them
         # at once at the default spot (probe_core spikes, 2026-11-12)
         spike_wait = rnd < 1 or (rnd <= 2 and m.spike_at is not None and int(now) < m.spike_at)
@@ -982,8 +998,18 @@ class RuleCoreV2:
     def _attack(self, rows: Sequence[Mapping[str, Any]], *, ours: Any, cash: float, reserve: float,
                 eco_ids: set[int], recent: set[int], me: int, fin: dict[str, Any]) -> Decision | None:
         rnd, now, p3, flags = fin["rnd"], fin["now"], fin["p3"], fin["flags"]
+        mem = self.mem
+        if mem.rush_until is not None and int(now) < int(mem.rush_until):
+            # our last rush is still being sent or is on his field: no new rush until it has landed (a kill chosen at
+            # every decision cancelled the one running, sold farms again for each and held every other decision,
+            # park 2026-11-12 t15123)
+            p3["note"] = f"our last rush is sent / on his field until t{int(mem.rush_until)}: no new rush"
+            flags.append("r6_rush_running")
+            return None
         template_round = rnd in _pro_rush_rounds()
         proceeds = _proceeds(ours)
+        fs = mem.farm_sale_rush
+        farm_sales_left = int(self.farm_sale_rush_per_round) - (int(fs[1]) if fs and int(fs[0]) == rnd else 0)
 
         def boosted(r: Mapping[str, Any]) -> bool:
             return str(r.get("boost") or "none") != "none" or bool(r.get("bait"))
@@ -1027,6 +1053,10 @@ class RuleCoreV2:
             elif tier in ("L1", "L1b") and kills:
                 funded = "farm sells"
             else:
+                continue
+            if (sells or funded == "farm sells") and farm_sales_left <= 0:
+                if "r6_farm_sale_rush_per_round" not in flags:
+                    flags.append("r6_farm_sale_rush_per_round")  # this round's rush funded by farm sells was chosen
                 continue
             c = _num(r.get("cost"), 0.0)
             got = sum(proceeds.get(t, 0.0) for t in sells)
@@ -1078,6 +1108,9 @@ class RuleCoreV2:
                        reason=reason, **fin)
         if not kills:
             self._remember(d, "attack_round", rnd)
+        if r.get("sells") or str(r.get("funding_tier") or "") in ("L1", "L1b"):
+            self._remember(d, "farm_sale_rush", (rnd, int(self.farm_sale_rush_per_round) - farm_sales_left + 1))
+        # the whole sending time (the last action's offset: its last send or boost) plus the time on his field
         last = max((int(o) for o, _a in acts), default=0)
         self._remember(d, "rush_until", int(now) + last + int(self.rush_field_ticks))
         return d

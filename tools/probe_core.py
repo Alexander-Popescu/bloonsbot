@@ -1086,7 +1086,7 @@ def _probe_player(gd: Any, **kw: Any) -> Any:
 
 def keepalive_game(*, map_name: str, seed: int, max_round: int, towers: str, lab_budget_s: float, workers: int,
                    out: Path, his_lives: int = 150, max_ticks: int | None = None) -> tuple[Any, Any, float]:
-    """The table player (p0, ``towers``) against the idle player on ``map_name``; every 60 ticks the idle player's
+    """The table player (p0, ``towers``) against the idle player on ``map_name``; every 10 ticks the idle player's
     lives are set back to ``his_lives`` and our bloons on his field are popped (no cash, no lives), so neither our eco
     sends nor a rush end the game before ``max_round``: a kill rush never lands (the game that showed the kill-rush
     loop)."""
@@ -1114,7 +1114,7 @@ def keepalive_game(*, map_name: str, seed: int, max_round: int, towers: str, lab
     start_players(match, slots)
     try:
         while match.result is None:
-            drive(match, slots, 60)
+            drive(match, slots, 10)  # 10 ticks: a fast rush on his short field lands no kill between two refills
             if max_ticks is not None and int(match.tick) >= int(max_ticks):
                 break
             if match.result is None and int(match.state.players[1].lives) < int(his_lives):
@@ -1165,7 +1165,7 @@ def cmd_killloop(a: Any) -> int:
         e["sent"] = sum(1 for _t, k in p0.issued.get(e["token"], ()) if k == "SendBloons")
     farm_sale: dict[int, int] = {}
     for e in rushes:
-        if e["sells"]:
+        if e["sells"] or any(t in ("L1", "L1b") for t in str(e["id"]).split("|")):  # funded by farm sells
             farm_sale[e["round"]] = farm_sale.get(e["round"], 0) + 1
     say(f"farm-sale rushes enacted per round: {dict(sorted(farm_sale.items()))}")
     others: dict[str, int] = {}
@@ -1173,11 +1173,15 @@ def cmd_killloop(a: Any) -> int:
         if first is not None and e["tick"] >= first and e["kind"] != "rush":
             others[f"{e['kind']}:{e['how']}"] = others.get(f"{e['kind']}:{e['how']}", 0) + 1
     say(f"other decisions enacted from the first rush on: {others}")
-    cut = [e for e in rushes if e.get("sent", 0) < e["sends"]]
-    say(f"rushes not sent to their end: {len(cut)} {[(e['tick'], e['id'], e['sent'], e['sends']) for e in cut[:6]]}")
+    end = int(match.tick)
+    cut = [e for e in rushes if e.get("sent", 0) < e["sends"] and e["tick"] + e["last_offset"] < end]
+    say(f"rushes not sent to their end (their last send due before the game ended at t{end}): {len(cut)} "
+        f"{[(e['tick'], e['id'], e['sent'], e['sends']) for e in cut[:6]]}")
+    p3r = [n for n in p3c if " p3_flip for " in n and n.split(" tx: cancel ", 1)[1].startswith("rush:")]
+    say(f"p3_flip cancels of a running rush: {len(p3r)} {p3r[:4]}")
     ok = verdict(bool(rushes), "a rush was chosen and enacted (the loop's precondition)")
-    ok &= verdict(not p3c, "no kill cancelled a running transaction (p3_flip)")
-    ok &= verdict(not cut, "every enacted rush was sent to its end")
+    ok &= verdict(not p3r, "no kill cancelled a running rush (p3_flip)")
+    ok &= verdict(not cut, "every enacted rush was sent to its end (unless the game ended first)")
     ok &= verdict(all(v <= 1 for v in farm_sale.values()), "farms sold for a rush at most once per round")
     ok &= verdict(sum(others.values()) > 0, "other decisions (economy, defence) enacted between the rushes")
     say(f"player report: { {k: v for k, v in p0.report().items() if k != 'notes'} }")
