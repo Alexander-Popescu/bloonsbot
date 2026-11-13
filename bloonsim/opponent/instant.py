@@ -78,24 +78,90 @@ ECO_MEMORY_TICKS = 300 * 60
 # shared helpers (also used by the kill finder for the opponent's reactions)
 # ------------------------------------------------------------------------------------------------------------------
 
-_TRACK_POINTS: dict[tuple[str, str, str, int], tuple[float, float] | None] = {}
+_TRACK_POINTS: dict[tuple[Any, ...], tuple[float, float] | None] = {}
+_TRACK_PLANNERS: dict[tuple[str, str, str], tuple[Any, Any]] = {}
+#: a point of the first natural route within this many px of every other natural route is on their shared track
+SHARED_TRACK_PX = 8.0
 
 
-def track_point(gd: "GameData", map_name: str, map_side: str, power: str = RED_HOT_SPIKES,
-                fraction: float = RHS_FRACTION) -> tuple[float, float] | None:
-    """A valid placement spot for track power ``power`` on ``map_side``'s sent route near ``fraction`` of its length
-    (the leak path near the exit; cached)."""
-    key = (power, map_name, map_side, int(round(fraction * 1000)))
-    if key not in _TRACK_POINTS:
+def track_planner(gd: "GameData", map_name: str, map_side: str, power: str = RED_HOT_SPIKES) -> tuple[Any, Any] | None:
+    """(FieldGeometry, SpotPlanner at 8 px) of ``map_side`` for track power ``power``'s placement test (cached); None
+    without the power. The geometry's routes are the sent route (index 0), then the spawn nodes' routes, duplicates
+    dropped (:func:`route_index`)."""
+    key = (power, map_name, map_side)
+    if key not in _TRACK_PLANNERS:
         from bloonsim.maps_ai.placement import FieldGeometry, SpotPlanner
 
         pd = gd.powers.get(power)
         if pd is None:
+            return None
+        geom = FieldGeometry.from_game_data(gd, map_name, map_side, (), pd.tower_type)
+        _TRACK_PLANNERS[key] = (geom, SpotPlanner(geom, 8.0))
+    return _TRACK_PLANNERS[key]
+
+
+def route_index(gd: "GameData", map_name: str, map_side: str, node: int) -> int | None:
+    """The index in ``FieldGeometry.routes`` of the route that starts at path node ``node`` (its dedupe order: the
+    sent route, then each spawn node's route); None when the route is not among them."""
+    ms = gd.map(map_name).sides[map_side]
+    seen: list[tuple[int, ...]] = []
+    for r in [ms.sent_route()] + [ms.route_from(n) for n in ms.spawn_nodes]:
+        if r.nodes not in seen:
+            seen.append(r.nodes)
+    want = ms.route_from(int(node)).nodes
+    return seen.index(want) if want in seen else None
+
+
+def track_point(gd: "GameData", map_name: str, map_side: str, power: str = RED_HOT_SPIKES,
+                fraction: float = RHS_FRACTION, route_nodes: Sequence[int] | None = None
+                ) -> tuple[float, float] | None:
+    """A valid placement spot for track power ``power`` near ``fraction`` of a route's length (cached). Default: our
+    sent route (the leak path of his sends). ``route_nodes``: the start nodes of the routes to cover (the natural
+    round's spawn nodes, ``decision_core.opening.natural_nodes``): the point at ``fraction`` of the first one's
+    length, preferring the points it shares with every other one (within :data:`SHARED_TRACK_PX`)."""
+    nodes = tuple(int(n) for n in route_nodes) if route_nodes else ()
+    key = (power, map_name, map_side, int(round(fraction * 1000)), nodes)
+    if key not in _TRACK_POINTS:
+        pl = track_planner(gd, map_name, map_side, power)
+        if pl is None:
             _TRACK_POINTS[key] = None
         else:
-            geom = FieldGeometry.from_game_data(gd, map_name, map_side, (), pd.tower_type)
-            _TRACK_POINTS[key] = SpotPlanner(geom, 8.0).route_point(fraction, geom.on_path)
+            geom, sp = pl
+            if not nodes:
+                _TRACK_POINTS[key] = sp.route_point(fraction, geom.on_path)
+            else:
+                _TRACK_POINTS[key] = _route_nodes_point(gd, map_name, map_side, geom, sp, fraction, nodes)
     return _TRACK_POINTS[key]
+
+
+def _route_nodes_point(gd: "GameData", map_name: str, map_side: str, geom: Any, sp: Any, fraction: float,
+                       nodes: tuple[int, ...]) -> tuple[float, float] | None:
+    import numpy as np
+
+    idx = [route_index(gd, map_name, map_side, n) for n in nodes]
+    idx = [i for i in idx if i is not None]
+    if not idx:
+        return sp.route_point(fraction, geom.on_path)
+    first, others = idx[0], sorted(set(idx[1:]) - {idx[0]})
+    if others:
+        sel = np.nonzero(sp.route_index == first)[0]
+        shared = []
+        for i in sel:
+            p = sp.samples[i]
+            ok = True
+            for o in others:
+                q = sp.samples[sp.route_index == o]
+                if len(q) == 0 or float(np.min(np.hypot(q[:, 0] - p[0], q[:, 1] - p[1]))) > SHARED_TRACK_PX:
+                    ok = False
+                    break
+            if ok:
+                shared.append(int(i))
+        order = sorted(shared, key=lambda i: (abs(float(sp.frac[i]) - float(fraction)), i))
+        for i in order:
+            x, y = float(sp.samples[i, 0]), float(sp.samples[i, 1])
+            if geom.on_path(x, y):
+                return (x, y)
+    return sp.route_point(fraction, geom.on_path, route=first)
 
 
 def rhs_point(gd: "GameData", map_name: str, map_side: str, fraction: float = RHS_FRACTION

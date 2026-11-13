@@ -73,6 +73,8 @@ class SideRead:
     death_tick: int | None = None
     #: the non-eco towers' invested dollars (base + bought tiers): P3's forced-spend estimate reads its growth
     def_value: float = 0.0
+    #: the player's income multiplier (an Eco Boost raises it): a payout pays ``income x income_multiplier``
+    income_multiplier: float = 1.0
 
 
 def _powers_left(player: Any) -> int:
@@ -112,7 +114,8 @@ def features_at(state: Any, side: int, gd: Any, *, expired: float = 0.0, death_t
                     def_steps=int(sum(int(t.p1) + int(t.p2) for t in nonfarm) + len(nonfarm)),
                     powers_left=_powers_left(pl), farms=len(farms), farm_tiers=int(sum(a + b for _, a, b in farms)),
                     dead=lives <= 0 or bool(getattr(pl, "game_over", False)), death_tick=death_tick,
-                    def_value=invested(gd, nonfarm))
+                    def_value=invested(gd, nonfarm),
+                    income_multiplier=float(getattr(pl, "income_multiplier", 1.0)))
 
 
 def invested(gd: Any, towers: Sequence[Any]) -> float:

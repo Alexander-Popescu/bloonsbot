@@ -1,7 +1,14 @@
-"""The opening of :class:`~.rules.RuleCoreV2` (rule R0): Red Hot Spikes near the end of the track (from a random
-round-1 tick, due until the end of round 2), then the pro line's first purchases for this map and loadout
-(``loadout/plans/pro/<map>/<loadout key>.json``, the ``build`` steps with ``min_round`` <= 2, read as data), each step
-taken as soon as it is affordable.
+"""Spike spots for every reader, and the stored-line opening of the oldest R0.
+
+**Read by the live default** (M1, ``RuleCoreV2.lines_decide``): :func:`spike_spots` (the Red Hot Spikes candidates:
+route fractions of every lane the current round's natural bloons take, then our sent route's point; the line
+options' power options and B3's ANSWER rows), :func:`natural_nodes`, :func:`spot_fraction`, :class:`OpeningStep` /
+:func:`step_done` (the pre-M1 R0 and B1 opening), ``_main_loadout`` / ``_farm_type``.
+
+**Read only with** ``opening_by_fork`` **and** ``spikes_by_fork`` **off** (``lines_decide`` False): the stored-line
+opening of R0: Red Hot Spikes near the end of the track (from a random round-1 tick, due until the end of round 2),
+then the pro line's first purchases for this map and loadout (``loadout/plans/pro/<map>/<loadout key>.json``, the
+``build`` steps with ``min_round`` <= 2, read as data), each step taken as soon as it is affordable.
 
 :func:`opening_plan` is the static step list of a (map, loadout); :func:`opening_steps` binds the steps not yet done
 to the current state as ``(Action, cost)`` rows, in order:
@@ -139,15 +146,123 @@ def _power_entry(state: Any, me: int, power: str) -> Any:
     return None
 
 
+def natural_nodes(state: Any, me: int, gd: Any) -> tuple[int, ...]:
+    """The path nodes our field's natural bloons of the current round spawn from, in rotation order (the map's
+    pattern row at the field's ``pattern_round``, else the first spawn node: ``MapSideDef
+    .natural_spawn_nodes_for_round``, the engine's ``natural_spawn_node``); () when the state cannot say."""
+    try:
+        sd = state.sides[int(me)]
+        ms = gd.map(sd.map_name).sides[sd.map_side]
+        pr = int(getattr(getattr(sd, "round", None), "pattern_round", 0) or 0)
+        return tuple(int(n) for n in ms.natural_spawn_nodes_for_round(pr, "first_spawn_flagged"))
+    except Exception:  # noqa: BLE001 - a stand-in state
+        return ()
+
+
 def spikes_action(state: Any, me: int, gd: Any, fraction: float | None = None) -> Any | None:
-    """Red Hot Spikes at ``fraction`` of our sent route (default ``RHS_FRACTION``), None without a track point."""
+    """Red Hot Spikes at ``fraction`` (default ``RHS_FRACTION``) of the route the current round's natural bloons take
+    (:func:`natural_nodes`; the opening spikes are against the natural round, and on maps whose sends enter on another
+    lane, e.g. frozen_river, the sent route's point at 0.85 is 42 px off the natural lane and pops nothing), the sent
+    route when the state cannot say; None without a track point."""
     from bloonsim.match.actions import ActivatePower
     from bloonsim.opponent.instant import RED_HOT_SPIKES, RHS_FRACTION, track_point
 
     sd = state.sides[int(me)]
     pt = track_point(gd, sd.map_name, sd.map_side, RED_HOT_SPIKES,
-                     RHS_FRACTION if fraction is None else float(fraction))
+                     RHS_FRACTION if fraction is None else float(fraction),
+                     route_nodes=natural_nodes(state, me, gd) or None)
     return None if pt is None else ActivatePower(RED_HOT_SPIKES, x=float(pt[0]), y=float(pt[1]))
+
+
+#: B3: the route fractions of the spike rows on every natural lane (the owner 2026-11-13: no stored table of moves;
+#: ``spike_points.json`` / ``tools/build_spike_points.py`` only check this generator, the bot never reads them)
+SPIKE_FRACTIONS = (0.5, 0.65, 0.75, 0.85, 0.95)
+#: B3: a spike candidate within this many px of an earlier one is the same row
+SPIKE_SAME_PX = 6.0
+
+
+def _jitter(seed: int, map_name: str, side: str, x: float, y: float, px: float) -> tuple[float, float]:
+    import hashlib
+
+    d = hashlib.sha256(f"{int(seed)}:{map_name}:{side}:{x:.1f}:{y:.1f}:spike-jitter".encode()).digest()
+    u = int.from_bytes(d[:8], "big") / float(2 ** 64)
+    v = int.from_bytes(d[8:16], "big") / float(2 ** 64)
+    return float(x) + (2.0 * u - 1.0) * float(px), float(y) + (2.0 * v - 1.0) * float(px)
+
+
+def spike_spots(state: Any, me: int, gd: Any, max_rows: int, *, jitter_px: float = 0.0,
+                seed: int = 1) -> list[tuple[float, float, str]]:
+    """B3: the candidate Red Hot Spikes points of the spike rows, at most ``max_rows``, as (x, y, source):
+    :data:`SPIKE_FRACTIONS` of every lane the
+    current round's natural bloons take (:func:`natural_nodes`), each placeable by the engine's track-power test; a
+    point within :data:`SPIKE_SAME_PX` of an earlier one is skipped; then, beyond the cap, ``RHS_FRACTION`` of our
+    sent route (the switch-off's one row: his sends' lane) unless it is one of them. ``jitter_px`` > 0: each point
+    moved by a seeded
+    offset of up to that many px per axis (the same for a seed, map, side and point: the row keys stay put across
+    roots), kept only when the moved point is placeable (else the point itself); the row forks the moved point."""
+    from bloonsim.opponent.instant import RED_HOT_SPIKES, RHS_FRACTION, track_planner, track_point
+
+    n = max(0, int(max_rows))
+    if n == 0:
+        return []
+    sd = state.sides[int(me)]
+    m, side = str(sd.map_name), str(sd.map_side)
+    pl = track_planner(gd, m, side, RED_HOT_SPIKES)
+    if pl is None:
+        return []
+    geom = pl[0]
+    cands: list[tuple[float, float, str]] = []
+    for node in dict.fromkeys(natural_nodes(state, me, gd)):
+        for f in SPIKE_FRACTIONS:
+            pt = track_point(gd, m, side, RED_HOT_SPIKES, f, route_nodes=(int(node),))
+            if pt is not None:
+                cands.append((float(pt[0]), float(pt[1]), f"n{int(node)}@{f:g}"))
+    out: list[tuple[float, float, str]] = []
+    for x, y, src in cands:
+        if len(out) >= n:
+            break
+        if not geom.on_path(x, y):
+            continue
+        if any((x - a) ** 2 + (y - b) ** 2 <= SPIKE_SAME_PX ** 2 for a, b, _s in out):
+            continue
+        out.append((x, y, src))
+    # his sends enter on the sent route, which on some maps is another lane than the natural round's (frozen_river):
+    # the one row of the switch-off (RHS_FRACTION of the sent route) stays a candidate beside the capped ones
+    sent = track_point(gd, m, side, RED_HOT_SPIKES, RHS_FRACTION)
+    if sent is not None and geom.on_path(float(sent[0]), float(sent[1])) and not any(
+            (float(sent[0]) - a) ** 2 + (float(sent[1]) - b) ** 2 <= SPIKE_SAME_PX ** 2 for a, b, _s in out):
+        out.append((float(sent[0]), float(sent[1]), f"sent@{RHS_FRACTION:g}"))
+    if jitter_px > 0.0:
+        moved = []
+        for x, y, src in out:
+            jx, jy = _jitter(seed, m, side, x, y, jitter_px)
+            moved.append((round(jx, 1), round(jy, 1), src + "~j") if geom.on_path(jx, jy) else (x, y, src))
+        out = moved
+    return out
+
+
+def spot_fraction(state: Any, me: int, gd: Any, x: float, y: float) -> float:
+    """B3's tie-break: the route fraction, on the current round's first natural lane (else the sent route), of the
+    route sample nearest ``(x, y)``; -1 without the geometry."""
+    from bloonsim.opponent.instant import RED_HOT_SPIKES, route_index, track_planner
+
+    try:
+        sd = state.sides[int(me)]
+        pl = track_planner(gd, str(sd.map_name), str(sd.map_side), RED_HOT_SPIKES)
+        if pl is None:
+            return -1.0
+        sp = pl[1]
+        nodes = natural_nodes(state, me, gd)
+        ri = route_index(gd, str(sd.map_name), str(sd.map_side), nodes[0]) if nodes else 0
+        import numpy as np
+
+        sel = np.nonzero(sp.route_index == (0 if ri is None else ri))[0]
+        if len(sel) == 0:
+            return -1.0
+        d2 = (sp.samples[sel, 0] - float(x)) ** 2 + (sp.samples[sel, 1] - float(y)) ** 2
+        return float(sp.frac[sel[int(np.argmin(d2))]])
+    except Exception:  # noqa: BLE001 - a stand-in state
+        return -1.0
 
 
 def step_done(step: OpeningStep, state: Any, me: int, *, rnd: int, spiked: bool = False) -> bool | None:
@@ -211,14 +326,19 @@ def bind_step(step: OpeningStep, state: Any, me: int, gd: Any, loadout: Sequence
 
 def opening_steps(map_name: str, side: str, loadout: Sequence[str], *, state: Any, me: int, gd: Any,
                   bad_spots: Sequence[Any] = (), rnd: int | None = None, spiked: bool = False,
-                  rounds: int = OPENING_ROUNDS, spike_fraction: float | None = None
+                  rounds: int = OPENING_ROUNDS, spike_fraction: float | None = None,
+                  skip_types: Sequence[str] = (), flags: list[str] | None = None
                   ) -> list[tuple[Any, float, OpeningStep]]:
     """The opening steps not yet done on ``state`` as (Action, cash cost, step), in order (module docstring). ``side``
     is our map side (the spots are read from ``state``'s, which it must match). Stops at the first step that cannot
-    be bound yet; a step that can never be bound (no spot, an illegal tier) is skipped."""
+    be bound yet; a step that can never be bound (no spot, an illegal tier) is skipped. ``skip_types`` (B4 (b)): the
+    place and upgrade steps of these tower types are done (R2 sold one this match)."""
     r = int(rnd if rnd is not None else (state.round.current or 1))
+    skip = {str(t) for t in skip_types}
     out: list[tuple[Any, float, OpeningStep]] = []
     for s in opening_plan(map_name, loadout, rounds=rounds):
+        if skip and s.kind in ("place", "upgrade") and s.tower in skip:
+            continue
         done = step_done(s, state, me, rnd=r, spiked=spiked)
         if done:
             continue
@@ -227,10 +347,12 @@ def opening_steps(map_name: str, side: str, loadout: Sequence[str], *, state: An
             break
         b = bind_step(s, state, me, gd, loadout, bad_spots, spike_fraction)
         if b is None:
+            if s.kind == "power" and flags is not None and "r0_spikes_unbindable" not in flags:
+                flags.append("r0_spikes_unbindable")  # due, but no track point takes them (e.g. a map mask)
             continue
         out.append((b[0], b[1], s))
     return out
 
 
-__all__ = ["OPENING_ROUNDS", "OpeningStep", "bind_step", "opening_plan", "opening_steps", "spikes_action",
-           "step_done"]
+__all__ = ["OPENING_ROUNDS", "OpeningStep", "SPIKE_FRACTIONS", "bind_step", "natural_nodes", "opening_plan",
+           "opening_steps", "spike_spots", "spikes_action", "spot_fraction", "step_done"]

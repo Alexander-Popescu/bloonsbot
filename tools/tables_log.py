@@ -39,7 +39,59 @@ def summary(rows):
         by[k] = by.get(k, 0) + 1
     forks = max([int(((r.get("lab") or {}).get("scheduler") or {}).get("forks_run") or 0) for r in rows] or [0])
     p95 = walls[max(0, int(math.ceil(0.95 * len(walls))) - 1)] if walls else None
-    return {"records": len(rows), "decisions": sum(1 for r in rows if r.get("decision")),
+    # M3: the line roots whose forks replayed his stream / played rush scenarios (by root, once)
+    se = {}
+    for r in rows:
+        s = ((((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("search") or {})
+        if s.get("base_tick") is not None:
+            se[int(s["base_tick"])] = s
+    extra = {}
+    if se:
+        extra = {"line_roots": len(se),
+                 "line_roots_his_stream": sum(1 for s in se.values() if int((s.get("his_stream") or {}).get("sends")
+                                                                           or 0) > 0),
+                 "line_roots_scenarios": sum(1 for s in se.values() if int(s.get("scenarios") or 0) > 0)}
+    # the L flags by name (a flag ``name:n`` counted under its name; ``unread_at_act`` sums the counts of the
+    # deadline case, follow-up item 1)
+    fl: dict[str, int] = {}
+    for r in rows:
+        for f in (r.get("decision") or {}).get("flags") or ():
+            n = str(f).split(":", 1)[0]
+            if n.startswith("lines_") or n in ("acted_before_read", "rush_in_flight"):
+                fl[n] = fl.get(n, 0) + 1
+                if n == "acted_before_read" and ":" in str(f):
+                    fl["unread_at_act"] = fl.get("unread_at_act", 0) + int(str(f).split(":", 1)[1] or 0)
+    if fl:
+        extra["flags"] = dict(sorted(fl.items()))
+    # the line rows logged (``rows_full``) by option kind, and the search meta's inherited / duplicate counts
+    ok: dict[str, int] = {}
+    for r in rows:
+        for row in ((((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("rows_full") or ()):
+            ok[str(row.get("option"))] = ok.get(str(row.get("option")), 0) + 1
+    if ok:
+        extra["rows_by_option"] = dict(sorted(ok.items()))
+    pi = [a for r in rows for a in (r.get("pi") or ())]
+    if pi:  # item 6: the live reaction's actions
+        kinds: dict[str, int] = {}
+        for _t, a in pi:
+            n = str(a).split("(", 1)[0]
+            kinds[n] = kinds.get(n, 0) + 1
+        extra["pi_actions"] = {"n": len(pi), **dict(sorted(kinds.items()))}
+    if se:
+        # item 9: why a root's forks replayed no stream of his: none known yet, none in the window (the ticks since
+        # his newest send), sends in it locked for him now
+        hs = [s.get("his_stream") or {} for s in se.values()]
+        lag = sorted(int(h["last_age"]) for h in hs if h.get("last_age") is not None)
+        extra["his_stream_why"] = {
+            "roots": len(hs), "replayed": sum(1 for h in hs if int(h.get("sends") or 0) > 0),
+            "none_known": sum(1 for h in hs if not int(h.get("known") or 0)),
+            "known_none_in_window": sum(1 for h in hs if int(h.get("known") or 0) and not int(h.get("seen") or 0)),
+            "in_window_all_locked": sum(1 for h in hs if int(h.get("seen") or 0) and not int(h.get("sends") or 0)),
+            "unknown_first_tick": sum(int(h.get("unknown_tick") or 0) for h in hs),
+            "last_age_median": lag[len(lag) // 2] if lag else None}
+        extra["inherited"] = sum(int(s.get("inherited") or 0) for s in se.values())
+        extra["dups"] = sum(int(s.get("dups") or 0) for s in se.values())
+    return {**extra, "records": len(rows), "decisions": sum(1 for r in rows if r.get("decision")),
             "held_back": sum(1 for r in rows if not r.get("decision")), "by_kind": by,
             "decide_wall_mean_s": round(sum(walls) / len(walls), 4) if walls else None,
             "decide_wall_p95_s": None if p95 is None else round(p95, 4),
@@ -58,9 +110,16 @@ def main(argv=None) -> int:
     ap.add_argument("--reasons", action="store_true",
                     help="also every printed decision's reason, flags and P1 facts (hold P(death) at the horizon used, "
                          "expected leak, lives falling / lost in the window, falling_fail, eco_wait)")
+    ap.add_argument("--limit", type=int, default=None, help="stop after printing this many decisions")
+    ap.add_argument("--from-tick", type=int, default=None, help="skip the decisions before this tick")
     a = ap.parse_args(argv)
     rows = read(a.path)
+    printed = 0
     for i, r in enumerate(rows):
+        if a.limit is not None and printed >= a.limit:
+            break
+        if a.from_tick is not None and int(r.get("tick") or 0) < a.from_tick:
+            continue
         d = r.get("decision") or {}
         hold = r.get("hold") or {}
         if a.kind is not None:
@@ -68,6 +127,7 @@ def main(argv=None) -> int:
                 continue
         elif d.get("kind") in (None, "hold") and i % max(1, a.every):
             continue
+        printed += 1
         p1 = d.get("p1") or {}
         wt = p1.get("worst_threat") or {}
         p3 = (d.get("p3") or {}).get("best_p_kill") or {}
@@ -87,6 +147,23 @@ def main(argv=None) -> int:
             print(f"    cost {_f(d.get('cost'), 0)} sells {d.get('sells')} p1 {facts}")
             print(f"    flags {d.get('flags')}")
             print(f"    reason {d.get('reason')}")
+            ln = p1.get("lines") or {}
+            if ln:  # M1's line block: every line read on the root, its value, the choice
+                print(f"    lines root t{ln.get('root')} rows {ln.get('rows')} options {ln.get('options')} unread "
+                      f"{ln.get('unread')} wait V {ln.get('wait_value')} chosen {ln.get('chosen')}"
+                      + (" (saving)" if ln.get("saving") else "")
+                      + (f" sends valued {ln['rush_rows']}" if ln.get("rush_rows") is not None else ""))
+                se = ln.get("search") or {}
+                if se.get("scenarios") is not None or se.get("his_stream"):
+                    # M3: the root's scenarios, wait's worst one (stage 1), the options given stage 2, his stream
+                    print(f"      scenarios {se.get('scenarios')} ({se.get('timing')}) stage1 {se.get('stage1')} "
+                          f"stage2 {se.get('stage2')} his stream {se.get('his_stream')} pruned {se.get('pruned')}")
+                for x in ln.get("values") or ():
+                    sc = (f" scen {x['scen_read']} read / {x['scen_est']} est, E[lost] {_f(x.get('e_lives_lost'), 1)}"
+                          f", dead w {_f(x.get('dead_w'), 3)}") if x.get("scen_read") is not None else ""
+                    print(f"      {x.get('key')} [{x.get('funding') or '-'}] ${_f(x.get('cost'), 0)} V {_f(x.get('V'), 0)}"
+                          f" lives lost {x.get('lives_lost')} end r{x.get('end_round')}"
+                          + (" DEAD" if x.get("dead") else "") + sc)
         if a.rows:
             for x in ((r.get("tables") or {}).get("answer") or [])[:3]:
                 print(f"    answer {x.get('key')} pd {_f(x.get('p_death_expected'))} cost {_f(x.get('cost'), 0)} "

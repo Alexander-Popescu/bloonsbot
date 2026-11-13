@@ -82,8 +82,12 @@ Order (explicit priorities on the scheduler's tiers): (1) the hold x every THREA
 the answers are submitted: (2) when the hold fails P1, every answer by priced cost ascending (the cheapest first) in the
 dirty tier (:data:`PRIO_ANSWER_URGENT` 4.0-4.9), (3) otherwise by priced cost ascending between the overdue and the
 never-computed tier (3.0-3.85; the value of information of an answer when the hold passes is whether it is cheap enough
-to matter). A monotone answer (no defence tower sold, no targeting change) inherits the hold's reading of every THREAT
-row the hold survives (P(death) <= :data:`INHERIT_EPS`); the others fork every row.
+to matter). B1 (``urgent_order``, loss reading 2026-11-13 §7.5): in (2) the answers go strongest first
+(:meth:`DefenceLab._strong_order`) and, on a new root whose hold still fails, the rows not read since the hold last
+passed go before those already read. B2 (``answer_forks_min``, ``answer_cash_trigger``): in (3), while the hold's
+expected leak is above 0 or our cash is above the trigger x the core's reserve, ``answer_forks_min`` rows a decision
+(B1's order) run at :data:`PRIO_ANSWER_FIRST`, ahead of the offence lab. A monotone answer (no defence tower sold,
+no targeting change) inherits the hold's reading of every THREAT row the hold survives (P(death) <= :data:`INHERIT_EPS`); the others fork every row.
 
 His side: **his defender types' policies are not run in these forks.** ``VulnForker.run_plan`` has one policy slot,
 the forker side's (ours); his rush (sends, spacing, his Bloon Boost tick) is played exactly, his towers and natural
@@ -91,12 +95,36 @@ rounds run natively, but his own reactions (his Tower Boost, his purchases) are 
 only, where nothing of ours is sent in a THREAT fork, so the lives we lose do not depend on it; the rows carry the
 belief's top type for the record (``his_type``). ``tests/lab/test_defence.py`` pins this as an xfail.
 
+His stream (T2 of the 2026-11-13 takeover loss reading, ``his_stream_window_ticks``, default 600, 0 = off): the
+waves he sent onto our field in the last ``his_stream_window_ticks`` ticks, as we observed them (``refresh(his_sends=)``:
+(first tick on our track, bloonset), the player's memory of ``Observation.own_field_sends``), are sent once more in
+every fork of the generation (the hold, the natural fork, every answer's forks): the same sequence shifted so its
+first send is bought at the root tick, the same spacing, plain sends (camo / regrow are not observed), only the
+bloonsets his catalogue still unlocks at the root (:func:`his_stream_rows`), sent as his ``SendBloons`` through the
+fork's input path (``VulnForker.set_his_stream``; his cash gets their price; a stream send refused for a full queue
+is retried ``his_stream_retry_ticks`` later, default 10, the fork stepping in its normal chunks meanwhile). No scaling and no guess at his cash: he
+keeps doing for the next window what he did in the last one; nothing seen, nothing added. Every row carries
+``his_stream`` = {window_ticks, seen, sends, cost, illegal, span_ticks}.
+
 Limits: the future horizons keep this round's send model cell and unlocks (no next-round view as
-``evaluate.future_rushes`` takes at a round start); his ongoing eco stream is not replayed; the natural fork runs no
+``evaluate.future_rushes`` takes at a round start); his stream is replayed once (one window), not to the fork's end,
+and a stream send that his catalogue locks during the fork is refused there; the natural fork runs no
 policy (the self policy answers rushes only); a ``place_chain`` row's tiers name the id its placement got on the
 clone, so a self-policy placement landing first in the fork makes those tiers refused there (the row reads weaker);
 the self policy is armed on the root board, so in an answer's fork it may spend the cash the answer already spent
 (its purchases are then refused for cash).
+
+LINE rows (``kind`` "line", M1 of the decision design, :meth:`DefenceLab._submit_lines`): on every root one fork per
+option of ``decision_core.options.generate`` plus the wait line, the natural rounds to the start of round ``rnd +
+line_horizon_rounds``, both sides' end states kept; read by ``RuleCoreV2``'s line block, never by :func:`rows_for_core`.
+M2: the wait line first, then the options by the evaluation's bound, pruned below the best value read. M3
+(``line_scenarios``): the scenarios of the design's §1.3 (:meth:`DefenceLab._line_scenarios`): the natural rounds with
+his stream (``line_stream_window_ticks`` of his sends seen on our track, replayed by the line policy, whatever the
+root forker's ``his_stream_window_ticks``) and his rushes of the THREAT rows (mass above 0, template rushes left out
+unless ``line_pro_templates``), each line fork running our reaction (the self policy, trigger ``pi_react_rbe``)
+before the line's own steps; staged by §3.3: the wait line on every scenario, an option on the natural rounds and
+wait's worst scenario, the best three on the rest (``_line_stage2``); one row per option, the rush scenarios in
+``row["scen"]``, valued by ``value.line_scen_value``.
 
 The labs must be refreshed at least every ``max_age_ticks`` of the scheduler (600): its overdue re-queue re-runs a
 row's last job, which forks the root that job was built on.
@@ -135,6 +163,24 @@ PRIO_HOLD = TIER_DIRTY + 0.99
 #: the answers' priority band when the hold fails P1 (dirty tier, cheapest first) / when it passes
 PRIO_ANSWER_URGENT = (4.0, 4.9)
 PRIO_ANSWER = (3.0, 3.85)
+#: B2 (loss reading 2026-11-13 §7.5): the ``answer_forks_min`` answer rows a decision forked while the hold passes run
+#: at this priority: below the hold (:data:`PRIO_HOLD`), above the offence lab's rows (never computed 3.9, dirty
+#: 4.0-4.999 by age: a dirty RUSH row older than 98.5 % of the scheduler's ``max_age_ticks`` still goes first)
+PRIO_ANSWER_FIRST = TIER_DIRTY + 0.985
+#: B1 (round-1 reading §7, the coordinator's decisions of 2026-11-13): the opening rows are queued first on a new root
+#: (right below the hold, above every answer row); ``OPENING_SCHEMA`` their rows (kind "opening" in the ANSWER table,
+#: never read by ``rows_for_core``: the core's R0 reads them by kind)
+PRIO_OPENING = TIER_DIRTY + 0.989
+OPENING_SCHEMA = "opening/1"
+#: M1 (decision design 2026-11-13): the line rows (kind "line" in the ANSWER table, never read by ``rows_for_core``:
+#: the core's line block reads them by kind), queued at :data:`PRIO_OPENING`
+LINE_SCHEMA = "line/1"
+#: B1: the free rows (targeting changes) a failing hold forks right after the strongest rows (``urgent_free_rows``)
+URGENT_FREE_ROWS = 2
+#: B2: answer rows forked ahead of the offence lab per decision while the hold passes (0: today's order)
+ANSWER_FORKS_MIN = 1
+#: B2: ... when the hold's expected leak is above 0 or our cash is above this x the core's reserve
+ANSWER_CASH_TRIGGER = 1.0
 #: the measured refresh of the r20 board (module docstring; ``test_r20_refresh_two_workers``, 2026-11-07)
 MEASURED: dict[str, Any] = {"date": "2026-11-07", "workers": 2, "board": "volcano r20 synthetic", "wall_s": 5.1,
                             "hold_s": 0.69, "enumerate_s": 0.55, "threat_rows": 12, "answer_rows": 58, "forks": 559,
@@ -415,6 +461,40 @@ def threat_candidates(state: Any, me: int, gd: Any, his_row: Any, *, tick: int, 
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# his stream (module docstring "His stream")
+# ------------------------------------------------------------------------------------------------------------------
+
+def his_stream_rows(state: Any, me: int, gd: Any, sends: Iterable[tuple[int, str]], *, tick: int,
+                    window_ticks: int) -> tuple[tuple[tuple[int, str], ...], dict[str, Any]]:
+    """(rows, info): his waves seen on our track (``sends``: (first tick, bloonset); a first tick below 0, unknown,
+    is skipped) with a first tick in ``[tick - window_ticks, tick]``, in tick order, shifted so the first one is
+    bought at ``tick`` (each row ``tick + first tick - the window's first first tick``), kept when his plain send of
+    that bloonset is unlocked now (``analysis.sends.catalogue``). ``info`` = {window_ticks, seen, sends, cost (his
+    plain price of the rows), illegal (seen but locked now), span_ticks}. ``window_ticks`` <= 0: nothing."""
+    W = int(window_ticks)
+    T = int(tick)
+    allk = [(int(f), str(b)) for f, b in (sends or ())]
+    known = [f for f, _b in allk if f >= 0 and f <= T]
+    info: dict[str, Any] = {"window_ticks": W, "seen": 0, "sends": 0, "cost": 0.0, "illegal": 0, "span_ticks": 0,
+                            "known": len(allk), "unknown_tick": sum(1 for f, _b in allk if f < 0),
+                            "last_age": (T - max(known)) if known else None}
+    if W <= 0:
+        return (), info
+    seen = sorted({(int(f), str(b)) for f, b in (sends or ()) if int(f) >= 0 and T - W <= int(f) <= T})
+    info["seen"] = len(seen)
+    if not seen:
+        return (), info
+    from bloonsim.analysis.sends import catalogue
+
+    cat = {v.bloonset: v for v in catalogue(state, 1 - int(me), gd, modifiers=((False, False),))}
+    f0 = seen[0][0]
+    rows = tuple((T + f - f0, b) for f, b in seen if b in cat)
+    info.update(sends=len(rows), cost=round(sum(float(cat[b].cost) for _t, b in rows), 2),
+                illegal=len(seen) - len(rows), span_ticks=(rows[-1][0] - rows[0][0]) if rows else 0)
+    return rows, info
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # the lab's per-root context
 # ------------------------------------------------------------------------------------------------------------------
 
@@ -449,6 +529,9 @@ class _Gen:
     notes: list[str]
     t_start: float
     eco_types: frozenset[str] = frozenset()
+    #: his stream replayed in this generation's forks (:func:`his_stream_rows`): rows and info
+    stream: tuple[tuple[int, str], ...] = ()
+    stream_info: dict[str, Any] = field(default_factory=dict)
     hold: dict[str, Any] | None = None
     dying: frozenset[str] = frozenset()
     pending: set[str] = field(default_factory=set)
@@ -457,6 +540,53 @@ class _Gen:
     t_hold: float | None = None
     t_done: float | None = None
     submitted: int = 0
+    #: B2: the answers in B1's order (the promotion order) and the keys promoted ahead of the offence lab
+    queue: list[str] = field(default_factory=list)
+    promoted: set[str] = field(default_factory=set)
+    #: the answer rows landed on this root and the dearest of them (priced cost, key; the decision log's ``lab``)
+    landed: int = 0
+    dearest: tuple[float, str] | None = None
+    #: B1 (round-1 reading §7, ``RuleCoreV2.opening_by_fork``): the opening rows of this root, key -> (candidate or
+    #: None for "open:stop", its fork policy); M1: the line rows of this root, key -> (option or None for the wait
+    #: line, its fork policy)
+    openings: dict = field(default_factory=dict)
+    #: M1: the root's reads for the line rows (both sides' ``SideRead``, the cash after pending actions, the save
+    #: limit, the horizon estimate, the round's start tick, the stop round)
+    line_root: dict = field(default_factory=dict)
+    #: M2: the line rows' values read on this root, the options' bounds, the keys submitted / pruned, the options
+    #: carried from the previous root, the fork's tick cap
+    line_v: dict = field(default_factory=dict)
+    line_ub: dict = field(default_factory=dict)
+    #: follow-up item 1: the reading order's key (the bound without the price's sell-rule loss)
+    line_ord: dict = field(default_factory=dict)
+    line_submitted: set = field(default_factory=set)
+    line_pruned: set = field(default_factory=set)
+    line_carried: int = 0
+    line_end: int = 0
+    #: M3: the root's scenarios (``value.scenario_weights``' ``scen``), every scenario name (``"nat"`` first), the
+    #: rush plans by key, the line rows as merged over the stages, the options' closed-form dFW, wait's worst
+    #: scenario (stage 1), the options given their stage 2, the carried options (queued behind wait), his stream info
+    line_scen: dict = field(default_factory=dict)
+    line_scen_all: tuple = ("nat",)
+    line_threats: dict = field(default_factory=dict)
+    line_rows: dict = field(default_factory=dict)
+    line_dfw: dict = field(default_factory=dict)
+    line_sstar: str | None = None
+    line_stage2: set = field(default_factory=set)
+    line_carry: list = field(default_factory=list)
+    line_stream_info: dict = field(default_factory=dict)
+    #: item 11: the one-step options dropped as duplicates; the scenario rows inherited from wait's (no fork); the
+    #: options given their stage 3 (the base scenario to the start of round ``rnd + hr + 1``)
+    line_dups: int = 0
+    line_inherited: int = 0
+    line_stage3: dict = field(default_factory=dict)
+
+
+@dataclass
+class _Inherited:
+    """Item 11: a scenario row of an option taken from wait's (``DefenceLab._line_inherit``): the fork fields."""
+
+    fields: dict
 
 
 @dataclass
@@ -511,7 +641,11 @@ class DefenceLab:
                  max_threats: int = MAX_THREATS, max_answers: int = MAX_ANSWERS, self_policy: bool = True,
                  fork_mode: str = "stamp", inherit_eps: float = INHERIT_EPS, validate_answers: bool = True,
                  calib_family: str = "evaluate", seed: int = 1, inherit_on_fail: bool = True,
-                 dead_fork_is_death: bool = True) -> None:
+                 dead_fork_is_death: bool = True, urgent_order: bool = True,
+                 urgent_free_rows: int = URGENT_FREE_ROWS, answer_forks_min: int = ANSWER_FORKS_MIN,
+                 answer_cash_trigger: float = ANSWER_CASH_TRIGGER,
+                 reserve_fn: Callable[[int], float] | None = None, his_stream_window_ticks: int = 0,
+                 his_stream_retry_ticks: int = 10) -> None:
         if fork_mode not in ("stamp", "applied"):
             raise ValueError(f"fork_mode {fork_mode!r}: 'stamp' or 'applied'")
         if calib_family not in ("evaluate", "send_model"):
@@ -543,6 +677,31 @@ class DefenceLab:
         #: F1 (loss reading 2026-11-12): a fork reading in which we are dead (raw lives lost >= need) reads P(death)
         #: 1.0, not the calibrated value; False: the calibration as before (``runner_kw.defence_kw`` switches it)
         self.dead_fork_is_death = bool(dead_fork_is_death)
+        #: B1 (loss reading 2026-11-13 §7.5): when the hold fails P1 the answers are forked strongest first
+        #: (:meth:`_strong_order`) and a new root whose hold still fails forks the rows not yet read before the ones
+        #: read on an older root; False: cheapest first, every root from the start (as before)
+        self.urgent_order = bool(urgent_order)
+        #: B1: the free rows (targeting changes) forked right after the strongest rows; the rest come later
+        self.urgent_free_rows = max(0, int(urgent_free_rows))
+        #: B2: while the hold passes and its expected leak is above 0 or our cash is above ``answer_cash_trigger`` x
+        #: the reserve, this many answer rows a decision (B1's order) are forked ahead of the offence lab; 0: off
+        self.answer_forks_min = max(0, int(answer_forks_min))
+        self.answer_cash_trigger = float(answer_cash_trigger)
+        #: the core's reserve floor by round (``RuleCoreV2._reserve_floor``; the player passes it), raised to the
+        #: cheapest passing paid cash answer as the core does; None: that answer alone
+        self.reserve_fn = reserve_fn
+        #: B1: answer keys read (row landed) on a root whose hold failed, since the last passing hold
+        self._urgent_seen: set[str] = set()
+        #: B2: the latest promotion's summary (``stats``)
+        self.b2_last: dict[str, Any] = {}
+        #: T2 (loss reading 2026-11-13): his waves on our field in the last this many ticks are sent once more in
+        #: every fork of the root forker (the hold and the answers; module docstring "His stream"); 0 = off (no
+        #: stream, as before; the default: the league dropped def-stream at the position stage, run 4). The line
+        #: forks carry their own stream (``line_stream_window_ticks``, M3), whatever this is
+        self.his_stream_window_ticks = max(0, int(his_stream_window_ticks))
+        #: a stream send refused for a full queue is retried this many ticks later (the fork steps in its normal
+        #: chunks meanwhile; 1: the next tick with one-tick steps, as the plan's sends)
+        self.his_stream_retry_ticks = max(1, int(his_stream_retry_ticks))
         self.validate_answers = bool(validate_answers)
         self.seed = int(seed)
         self._lock = threading.RLock()
@@ -556,14 +715,16 @@ class DefenceLab:
     # ---- refresh ----
     def refresh(self, state: Any, me: int, tick: int, eco_rows: Sequence[Any] | None = None, *,
                 loadout: Sequence[str], his_loadout: Sequence[str] | None = None,
-                extra_answers: Sequence[Any] = (), bad_spots: Sequence[Any] = ()) -> dict[str, Any]:
+                extra_answers: Sequence[Any] = (), bad_spots: Sequence[Any] = (),
+                his_sends: Sequence[tuple[int, str]] = ()) -> dict[str, Any]:
         """A new root: enumerate the THREAT rows (published at once, their fork fields kept from the previous root
         for keys that persist) and the ANSWER specs, build the root forker and our self policy, submit the hold job
         (the answers follow when it lands). ``extra_answers``: further AnswerSpec rows forked like the enumerated
         ones (T7: the economy moves, ``economy.moves.EconomyMove.as_answer``, kind "economy"), appended after them
         (a key already enumerated is skipped; not counted against ``max_answers``); ``bad_spots``: (type, x, y)
-        placements the game refused this match (``enumerate_answers(bad_spots=)``, T9). Returns the refresh
-        summary."""
+        placements the game refused this match (``enumerate_answers(bad_spots=)``, T9); ``his_sends``: (first tick,
+        bloonset) of his waves seen on our track (module docstring "His stream"; empty: no stream). Returns the
+        refresh summary."""
         from bloonsim.economy.eco_table import eco_rows as _eco_rows
         from bloonsim.economy.sells import ECO_TOWERS
         from bloonsim.fork.forker import make_forker, plan_at_offset
@@ -598,7 +759,15 @@ class DefenceLab:
         nat_end = max([H] + [t.end_tick for t in threats])
         try:
             specs = A.enumerate_answers(state, me, gd, loadout=tuple(loadout), round=rnd,
-                                        max_specs=self.max_answers, notes=notes, bad_spots=tuple(bad_spots or ()))
+                                        max_specs=self.max_answers, notes=notes, bad_spots=tuple(bad_spots or ()),
+                                        # B6 / B4: set on the lab by the player from the core (default off / 2.0)
+                                        swap_defence_sells=bool(getattr(self, "swap_defence_sells", False)),
+                                        swap_min_x=float(getattr(self, "swap_min_x", 2.0)),
+                                        horizon_ticks=max(0, int(nat_end) - tick),
+                                        # B3: set on the lab by the player from the core (default 0: one spike row)
+                                        spike_rows=int(getattr(self, "spike_rows_max", 0)),
+                                        spike_jitter_px=float(getattr(self, "spike_jitter_px", 0.0)),
+                                        spike_seed=int(getattr(self, "spike_seed", 1)))
         except Exception as e:  # noqa: BLE001 - the hold alone
             notes.append(f"enumerate_answers: {type(e).__name__}: {e}")
             specs = [A.HOLD]
@@ -618,6 +787,15 @@ class DefenceLab:
         ex = getattr(self.scheduler, "executor", None)
         forker = make_forker(state, me, gd, sim_s=max(1, nat_end - tick) / 60.0, executor=ex,
                              his_loadout=tuple(his_loadout), me=me)
+        try:
+            stream, sinfo = his_stream_rows(state, me, gd, his_sends, tick=tick,
+                                            window_ticks=self.his_stream_window_ticks)
+        except Exception as e:  # noqa: BLE001 - no stream this root (noted)
+            notes.append(f"his stream: {type(e).__name__}: {e}")
+            stream, sinfo = (), {"window_ticks": self.his_stream_window_ticks, "seen": 0, "sends": 0, "cost": 0.0,
+                                 "illegal": 0, "span_ticks": 0, "error": f"{type(e).__name__}"}
+        if stream:
+            forker.set_his_stream(stream, self.his_stream_retry_ticks)
         policy, pnote = None, "self policy off"
         if self.self_policy:
             policy, pnote = self._our_policy(state, me, tick, rnd, loadout, his_loadout, notes)
@@ -627,7 +805,8 @@ class DefenceLab:
                      threats=threats, hinfo=hinfo, specs={s.key: s for s in specs}, order=[s.key for s in specs],
                      forker=forker, policy=policy, policy_note=pnote, nat_end=int(nat_end), H=H, eco_ours=ours,
                      his_type=his_type, notes=notes, t_start=t0,
-                     eco_types=frozenset(t for t in ECO_TOWERS if t in gd.towers))
+                     eco_types=frozenset(t for t in ECO_TOWERS if t in gd.towers), stream=tuple(stream),
+                     stream_info=dict(sinfo))
             old = self._g
             self._g = g
             keep = set(g.specs)
@@ -636,7 +815,7 @@ class DefenceLab:
                 self._answers.pop(k, None)
                 self._answer_gen.pop(k, None)
             # the previous root's queued answers are dropped (this root's hold submits them again)
-            for k in set(gone) | (set(old.pending) if old is not None else set()):
+            for k in set(gone) | (set(old.pending) | set(old.openings) if old is not None else set()):
                 try:
                     self.scheduler.forget(_TABLE_ANSWER, k)
                 except Exception:  # noqa: BLE001 - a scheduler without forget
@@ -659,8 +838,10 @@ class DefenceLab:
             self.store.publish(mut, tick=tick)
             g.pending = {"hold"}
             self.scheduler.submit(self._job(g, "hold", PRIO_HOLD))
+            self._his_sends_root = tuple(his_sends or ())  # M3: the line forks' own stream of his
+            self._submit_openings(g, state, me, loadout, bad_spots, rnd)
         out = {"gen": g.gen, "tick": tick, "round": rnd, "threats": len(threats), "answers": len(specs),
-               "H": H, "nat_end": nat_end, "policy": pnote, "notes": list(notes),
+               "H": H, "nat_end": nat_end, "policy": pnote, "his_stream": dict(sinfo), "notes": list(notes),
                "enumerate_s": round(time.perf_counter() - t0, 4), "horizons": hinfo}
         return out
 
@@ -691,7 +872,7 @@ class DefenceLab:
                                 for h, d in g.hinfo.items()},
                 "threats": len(g.threats), "answers": len(g.specs), "policy": g.policy_note,
                 "his_type": g.his_type, "his_policy": HIS_POLICY, "fork_mode": self.fork_mode,
-                "notes": list(g.notes)[:20]}
+                "his_stream": dict(g.stream_info), "notes": list(g.notes)[:20]}
 
     # ---- jobs ----
     def _job(self, g: _Gen, key: str, prio: float) -> LabJob:
@@ -699,6 +880,842 @@ class DefenceLab:
         return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio),
                       build=lambda: self._build(g, key, bx), on_result=lambda recs: self._on_result(g, key, bx, recs),
                       base_tick=int(g.tick), kind="answer")
+
+    # ---- B1: the opening rows ----
+    def _submit_openings(self, g: _Gen, state: Any, me: int, loadout: Sequence[str], bad_spots: Sequence[Any],
+                         rnd: int) -> None:
+        """B1 (``RuleCoreV2.opening_by_fork``; set on the lab by the player: ``opening_rows_max`` > 0,
+        ``opening_fork_ticks``, ``opening_rounds``, ``opening_value_rounds``, ``opening_open_fn`` /
+        ``opening_skip_fn`` / ``opening_limit_fn`` from the core): while the opening is not done (rounds <=
+        opening_rounds + 1) one row per candidate generated from the root (``decision_core.options
+        .opening_candidates``, at most ``opening_rows_max``, the cash limit from the core), each a fork of the natural
+        rounds to ``tick + opening_fork_ticks`` with the candidate's purchase and the greedy eco continuation, plus
+        "open:stop" (no purchase at all). Queued first (:data:`PRIO_OPENING`). The pre-M1 path (``RuleCoreV2
+        .lines_decide`` False); with the lines on, :meth:`_submit_lines` makes the rows instead."""
+        if bool(getattr(self, "lines_on", False)):
+            self._submit_lines(g, state, me, loadout, bad_spots, rnd)
+            return
+        n = int(getattr(self, "opening_rows_max", 0))
+        rounds = int(getattr(self, "opening_rounds", 2))
+        if n <= 0 or int(rnd) > rounds + 1:
+            return
+        fn = getattr(self, "opening_open_fn", None)
+        try:
+            if callable(fn) and not fn():
+                return
+        except Exception:  # noqa: BLE001 - the core cannot say: the rows are made
+            pass
+        from bloonsim.decision_core.options import continuation_farm_spots
+        from bloonsim.decision_core.options import make_opening_policy as make_policy
+        from bloonsim.decision_core.options import opening_candidates as generate
+        from bloonsim.decision_core.rules import _sell_mod
+
+        sk = getattr(self, "opening_skip_fn", None)
+        lf = getattr(self, "opening_limit_fn", None)
+        try:
+            skip = tuple(sk()) if callable(sk) else ()
+        except Exception:  # noqa: BLE001
+            skip = ()
+        pl = state.players[me]
+        try:
+            from bloonsim.decision_core.options import cash_after_pending
+
+            cash0 = cash_after_pending(state, me, self.gd)  # review item 4: the cash our pending actions leave
+        except Exception:  # noqa: BLE001 - a stand-in state
+            cash0 = float(pl.cash)
+        try:
+            limit = (float(lf(cash0, float(pl.income), self.gd, float(getattr(pl, "income_multiplier", 1.0))))
+                     if callable(lf) else cash0)
+        except Exception:  # noqa: BLE001
+            limit = cash0
+        bad = tuple(bad_spots or ())
+        try:
+            cands = generate(state, me, self.gd, tuple(loadout), limit, max_rows=n, bad_spots=bad, skip_types=skip)
+            spots = continuation_farm_spots(state, me, self.gd, tuple(loadout), bad_spots=bad)
+        except Exception as e:  # noqa: BLE001 - no opening rows this root (noted)
+            g.notes.append(f"opening candidates: {type(e).__name__}: {e}")
+            return
+        vr = float(getattr(self, "opening_value_rounds", 5))
+        sm = _sell_mod(self.gd)
+        for c in [None] + list(cands):
+            k = "open:stop" if c is None else c.key
+            try:
+                g.openings[k] = (c, make_policy(c, state, me, self.gd, tuple(loadout), value_rounds=vr, sell_mod=sm,
+                                                farm_spots=spots, skip_types=skip))
+            except Exception as e:  # noqa: BLE001 - this candidate has no row this root (noted)
+                g.notes.append(f"opening {k}: {type(e).__name__}: {e}")
+        end = int(g.tick) + max(1, int(getattr(self, "opening_fork_ticks", 2400)))
+        for i, k in enumerate(list(g.openings)):
+            self.scheduler.submit(self._opening_job(g, k, end, PRIO_OPENING - 0.0001 * i))
+
+    # ---- M1: the line rows (every root, every round) ----
+    def _submit_lines(self, g: _Gen, state: Any, me: int, loadout: Sequence[str], bad_spots: Sequence[Any],
+                      rnd: int) -> None:
+        """M1 (decision design 2026-11-13 §6; ``RuleCoreV2.lines_decide``, set on the lab by the player: ``lines_on``,
+        ``line_rows_max``, ``line_horizon_rounds``, ``line_horizon_cap_ticks``, ``line_value_params`` (the
+        continuation's income tail: ``value.ValueParams.fw_tail_rounds_by_round``),
+        ``spike_jitter_px`` / ``spike_seed``): on every root one row per option generated from the root
+        (``decision_core.options.generate`` on the cash after our pending actions, the save limit to the horizon,
+        at most ``line_rows_max``) plus the wait line (``options.WAIT_KEY``: the continuation alone). Each is one fork
+        of the natural rounds (his stream not replayed: M3) from the root to the start of round ``rnd +
+        line_horizon_rounds`` (``LinePolicy.stop_round``; ``tick + line_horizon_cap_ticks`` at the latest): the
+        option's steps as the cash covers them, then the greedy eco continuation. Both sides' end states are kept in
+        the row (``_line_row``). Queued first (:data:`PRIO_OPENING`), the wait line first."""
+        from bloonsim.decision_core import options as O
+        from bloonsim.decision_core.rules import _sell_mod
+        from bloonsim.search.value import features_at
+
+        bound = bool(getattr(self, "lines_bound_order", False))
+        n = None if bound else int(getattr(self, "line_rows_max", 16))
+        hr = int(getattr(self, "line_horizon_rounds", 2))
+        cap = max(1, int(getattr(self, "line_horizon_cap_ticks", 6000)))
+        from bloonsim.decision_core.value import ValueParams, by_round
+
+        vp = getattr(self, "line_value_params", None) or ValueParams()
+        vr = float(by_round(vp.fw_tail_rounds_by_round, int(rnd), 0.0) or 0.0)  # the same tail as the value
+        stop_round = int(rnd) + hr
+        bad = tuple(bad_spots or ())
+        gd = self.gd
+        try:
+            cash = O.cash_after_pending(state, me, gd)
+            horizon = self._line_horizon_ticks(state, int(rnd), hr, cap)
+            limit = O.save_limit(state, me, gd, cash, horizon, round_ticks=self._line_round_clock(int(rnd)))
+            opts = O.generate(state, me, gd, tuple(loadout), cash=cash, limit=limit, max_rows=n, bad_spots=bad,
+                              spike_jitter_px=float(getattr(self, "spike_jitter_px", 0.0)),
+                              seed=int(getattr(self, "spike_seed", 1)),
+                              stored=bool(getattr(self, "line_stored", True)),
+                              route_n=int(getattr(self, "line_route_spots", 0)))
+            spots = O.continuation_farm_spots(state, me, gd, tuple(loadout), bad_spots=bad)
+            if bool(getattr(self, "line_answers", False)):
+                # M4: the ANSWER enumeration's rows are options too (sale-funded and defence-sale rows included)
+                have = {o.key for o in opts}
+                mx = getattr(self, "line_answer_rows_max", None)
+                opts = list(opts) + [o for o in O.answer_options(
+                    [g.specs[k] for k in g.order if k in g.specs], state, me, gd, cash=cash,
+                    max_rows=None if mx is None else int(mx),
+                    include_economy=bool(getattr(self, "line_sends", False))) if o.key not in have]
+            if bool(getattr(self, "line_sends", False)) and bool(getattr(self, "line_eco_sends", True)):
+                # item 8: every unlocked eco send (the modal chain among them), dominated ones left out
+                es = O.eco_send_options(state, me, gd, cash=cash)
+                if es:
+                    opts = [o for o in opts if str(getattr(getattr(o, "spec", None), "base", "")) != "eco.chain"] + es
+            if bool(getattr(self, "line_rush", False)):
+                opts = list(opts) + self._rush_options(g, state, me, cash)
+            # item 11: one line per action: a one-step option the generator and the enumeration both made (the same
+            # first action at the same price) is forked once (the first made is kept)
+            seen: set = set()
+            uniq = []
+            for o in opts:
+                sig = ((repr(o.first), round(float(o.cost), 2)) if len(o.steps) <= 1 and o.kind != "rush"
+                       else ("key", o.key))
+                if sig in seen:
+                    g.line_dups += 1
+                    continue
+                seen.add(sig)
+                uniq.append(o)
+            opts = uniq
+            g.line_root = {"ours": features_at(state, me, gd), "his": features_at(state, 1 - me, gd),
+                           "cash": float(cash), "limit": float(limit), "horizon_est": int(horizon),
+                           "round_start": self._round_start_tick(state), "stop_round": stop_round,
+                           "options": len(opts), "first_payout_tick": self._first_payout_tick(state, me)}
+        except Exception as e:  # noqa: BLE001 - no line rows this root (noted)
+            g.notes.append(f"line options: {type(e).__name__}: {e}")
+            return
+        sm = _sell_mod(gd)
+        scen_on = bool(getattr(self, "line_scenarios", False))
+        react = stream = None
+        scash = 0.0
+        rearm = None
+        if scen_on:
+            react, stream, scash = self._line_scenarios(g, state, me)
+            if react is not None and bool(getattr(self, "line_rearm", True)):
+                # item 5: the reaction re-armed on each fork's board when it may fire: the root's new-tower buys
+                from bloonsim.match.actions import PlaceTower
+                from bloonsim.search.evaluate import P1_KINDS
+
+                cands = []
+                for rx in getattr(g.policy, "armed", ()) or ():
+                    if rx.kind == "buy":
+                        acts = tuple(a for a in rx.actions if isinstance(a, PlaceTower))
+                        if acts:
+                            cands.append(SimpleNamespace(actions=acts, cost=float(rx.buy_cost or rx.cost),
+                                                         label=str(rx.key)))
+                rearm = {"me": int(me), "candidates": tuple(cands), "kinds": tuple(sorted(P1_KINDS))}
+        wpol = None
+        for o in [None] + list(opts):
+            k = O.WAIT_KEY if o is None else o.key
+            try:
+                if o is not None and o.source in ("answers", "economy", "offence") and wpol is not None:
+                    # M4: the root's board and continuation as wait's (built once: hundreds of answer rows)
+                    from bloonsim.decision_core.line_policy import LinePolicy
+
+                    pol = LinePolicy(steps=tuple(o.steps), board=wpol.board, known=wpol.known, cont=wpol.cont,
+                                     stop_round=stop_round)
+                else:
+                    pol = O.make_line_policy(o, state, me, gd, tuple(loadout), value_rounds=vr, sell_mod=sm,
+                                             farm_spots=spots, stop_round=stop_round)
+                if o is None:
+                    wpol = pol
+                if scen_on:  # M3: the reaction and his stream inside every fork of the line
+                    pol.react = react
+                    pol.rearm = rearm
+                    pol.his_stream = stream
+                    pol.his_stream_retry = int(self.his_stream_retry_ticks)
+                    pol.his_stream_cash = float(scash)
+                g.openings[k] = (o, pol)
+            except Exception as e:  # noqa: BLE001 - this option has no row this root (noted)
+                g.notes.append(f"line {k}: {type(e).__name__}: {e}")
+        end = int(g.tick) + cap
+        g.line_end = end
+        if not bound:  # M1's order: every (capped) option at once, the wait line first
+            for i, k in enumerate(list(g.openings)):
+                self.scheduler.submit(self._line_job(g, k, end, PRIO_OPENING - 0.0001 * i))
+            return
+        # M2 (design §3.2 / §3.4): the wait line first; the previous root's best and unread options right behind it
+        # (order only: their rows are never compared across roots); the rest by the bound once wait's row is back
+        prev = getattr(self, "_line_prev", None)
+        carry: list[str] = []
+        if prev is not None and prev is not g:
+            best = sorted(prev.line_v.items(), key=lambda kv: -kv[1])[:3]
+            carry = [k for k, _v in best] + [k for k in prev.openings if k not in prev.line_v
+                                             and k not in prev.line_pruned]
+        self._line_prev = g
+        carried = [k for k in dict.fromkeys(carry) if k in g.openings and k != O.WAIT_KEY]
+        if scen_on:
+            # M3: an option's first stage needs wait's rows (its worst scenario): wait (every scenario) alone first,
+            # the carried options at the head of the bound's queue (``_line_bound``)
+            g.line_carry = carried
+            first = [O.WAIT_KEY]
+        else:
+            first = [O.WAIT_KEY] + carried
+        for i, k in enumerate(first):
+            g.line_submitted.add(k)
+            sc = g.line_scen_all if (scen_on and k == O.WAIT_KEY) else None
+            self.scheduler.submit(self._line_job(g, k, end, PRIO_OPENING - 0.0001 * i, sc))
+        g.line_carried = len(carried)
+
+    def _line_round_clock(self, rnd: int) -> float | None:
+        """The round length the line forks measured last (ticks), None before any did."""
+        rt = getattr(self, "_line_round_ticks", None)
+        return None if rt is None else float(rt)
+
+    def _first_payout_tick(self, state: Any, me: int) -> int | None:
+        """The tick of our next income payout (the engine's schedule from the player's ``income_timer``)."""
+        try:
+            from bloonsim.analysis.eco import payout_ticks as schedule
+
+            t0 = int(state.tick)
+            pays = schedule(float(state.players[int(me)].income_timer), t0, t0 + 2000,
+                            period=float(self.gd.rules.give_cash_timer))
+            return int(pays[0]) if pays else None
+        except Exception:  # noqa: BLE001 - a stand-in state
+            return None
+
+    def _line_bound(self, g: _Gen, wait: Mapping[str, Any], wait_v: Mapping[str, Any]) -> None:
+        """M2: the bound of every option of ``g`` (``value.upper_bound`` on wait's row: its margin, its lives, the
+        closed-form wealth change of the option), then the options not yet submitted queued by it, highest first."""
+        from bloonsim.decision_core import value as VAL
+
+        vp = getattr(self, "line_value_params", None) or VAL.ValueParams()
+        rt = float(wait.get("round_ticks") or 0.0) or None
+        span = max(0, int(wait.get("end_tick") or g.tick) - int(g.tick))
+        rounds_left = span / rt if rt else 0.0
+        root_lives = int(g.lives0)
+        wl = int(wait.get("lives") or root_lives)
+        scen = g.line_scen if bool(getattr(self, "line_scenarios", False)) else {}
+        per = wait_v.get("per") or {}
+        timing = str(getattr(self, "threat_timing", "equal"))
+        # M3: where wait dies in a scenario the bound is the natural one plus his price of the rush (his cash gone
+        # into it: an upper end, not a read); item 2: plus what wait's own line gave up (``value.wait_back``) and an
+        # eco send's take of his lives (``his_back``)
+        dead_extra = dict(scen.get("cost") or {})
+        his_lives = int((wait.get("his") or {}).get("lives") or 0)
+        for k, (o, _pol) in g.openings.items():
+            if o is None:
+                continue
+            # an eco send's bloons on his field: his lives they can take (all of his wealth when they can kill him)
+            hb = VAL.take_bound(int(getattr(o, "his_lives_max", 0) or 0), wait, wait_v, int(g.rnd), vp)
+            if o.kind == "rush":  # item 4: the most the send's branches take from his side
+                hb = VAL.send_bound(o.send, wait, wait_v, int(g.rnd), vp)
+            ub, dfw = VAL.option_bound(eco=bool(o.eco), cost=float(o.cost), rate_added=float(o.rate_added),
+                                       power=o.kind == "power", adds_defence=not o.eco and o.kind != "rush",
+                                       wait=wait, wait_v=wait_v,
+                                       gd=self.gd, rnd=int(g.rnd), p=vp, scen=scen, timing=timing,
+                                       rounds_left=rounds_left, root_lives=root_lives, dead_extra=dead_extra,
+                                       his_back=hb, pay_added=float(getattr(o, "pay_added", 0.0) or 0.0),
+                                       base_tick=int(g.tick),
+                                       eco_back=bool(getattr(self, "line_bound_eco_back", True)))
+            g.line_dfw[k] = float(dfw)
+            g.line_ub[k] = float(ub)
+        # follow-up item 1: the reading order is the bound without the price's sell-rule loss (a looser bound, still
+        # above the value: every option of the same lives back ties, never the cheapest first), ties the dearest
+        # first; the tight bound (``line_ub``) prunes and holds the root (``best_unread_ub``)
+        sm = VAL.sell_modifier(self.gd)
+        g.line_ord = {}
+        for k, (o, _pol) in g.openings.items():
+            if o is None or k not in g.line_ub:
+                continue
+            loose = 0.0 if o.kind == "power" else (1.0 - sm) * float(o.cost)
+            g.line_ord[k] = float(g.line_ub[k]) + (loose if VAL.win_scale(int(g.rnd), vp) is None else 0.0)
+        head = [k for k in g.line_carry if k in g.openings and k not in g.line_submitted]
+        rest = head + sorted((k for k in g.openings if k not in g.line_submitted and k not in head),
+                             key=lambda k: (-round(g.line_ord.get(k, -math.inf), 6),
+                                            -float(getattr(g.openings[k][0], "cost", 0.0) or 0.0), k))
+        if scen.get("keys") and per:
+            # M3 stage 1 (design §3.3): the natural rounds and the scenario where wait loses most (w_s x (V of
+            # wait's natural row - V of wait's row s)); none when wait loses nothing in any rush
+            wn = float((per.get(VAL.NAT) or {}).get("V", wait_v["V"]))
+            loss = {s: float((per.get(s) or {}).get("w", 0.0)) * (wn - float((per.get(s) or {}).get("V", wn)))
+                    for s in scen["keys"]}
+            best = max(loss.items(), key=lambda kv: (kv[1], kv[0]), default=(None, 0.0))
+            g.line_sstar = best[0] if best[1] > 1e-9 else None
+        st1 = (VAL.NAT,) if g.line_sstar is None else (VAL.NAT, g.line_sstar)
+        base = PRIO_OPENING - 0.0001 * (len(g.line_submitted) + 1)
+        for i, k in enumerate(rest):
+            g.line_submitted.add(k)
+            self.scheduler.submit(self._line_job(g, k, int(g.line_end), base - 0.00001 * i,
+                                                 st1 if scen.get("keys") else None))
+
+    def _line_prune(self, g: _Gen) -> None:
+        """M2 (design §1.2 item 4): an option still queued whose bound is below the best value read on this root is
+        not forked (forgotten; it stays in the list as pruned, ``lines`` meta)."""
+        if not g.line_v:
+            return
+        best = max(g.line_v.values())
+        for k in list(g.line_submitted):
+            if k in g.line_v or k in g.line_pruned or k not in g.line_ub:
+                continue
+            if g.line_ub[k] < best - 1e-6:
+                g.line_pruned.add(k)
+                try:
+                    self.scheduler.forget(_TABLE_ANSWER, k)
+                except Exception:  # noqa: BLE001 - a scheduler without forget: it is forked anyway
+                    pass
+
+    def _line_stage2(self, g: _Gen) -> None:
+        """M3 stage 2 (design §3.3): the best three options read on this root (by their value with the unread
+        scenarios at wait's row plus their dFW) get their remaining scenarios, wait's largest weight x loss first, at
+        a priority below every stage-1 row; each option once a root."""
+        from bloonsim.decision_core.options import WAIT_KEY
+        from bloonsim.decision_core.value import NAT
+
+        wait = g.line_rows.get(WAIT_KEY) or {}
+        top = sorted((k for k in g.line_v if k != WAIT_KEY), key=lambda k: (-g.line_v[k], k))[:3]
+        wper = {}
+        try:
+            from bloonsim.decision_core import value as VAL
+
+            vp = getattr(self, "line_value_params", None) or VAL.ValueParams()
+            wv = VAL.line_scen_value(wait, self.gd, int(g.rnd), vp,
+                                     timing=str(getattr(self, "threat_timing", "equal"))) if wait else None
+            wper = (wv or {}).get("per") or {}
+        except Exception:  # noqa: BLE001 - the order falls back to the scenario list's
+            wper = {}
+        wn = float((wper.get(NAT) or {}).get("V", 0.0))
+        for j, k in enumerate(k for k in top if k not in g.line_stage2):
+            row = g.line_rows.get(k) or {}
+            have = set((row.get("scen") or {}).keys())
+            rest = [s for s in g.line_scen.get("keys") or () if s not in have]
+            g.line_stage2.add(k)
+            if not rest:
+                continue
+            rest.sort(key=lambda s: (-float((wper.get(s) or {}).get("w", 0.0))
+                                     * (wn - float((wper.get(s) or {}).get("V", wn))), s))
+            self.scheduler.submit(self._line_job(g, k, int(g.line_end), PRIO_OPENING - 0.0035 - 0.00001 * j, rest))
+
+    def _line_stage3(self, g: _Gen) -> None:
+        """Item 11 (design §3.3 item 4): once every option of the root is read or pruned and its stage-2 forks are
+        back, the best two options and wait are forked once more in the base scenario to the start of round
+        ``stop_round + 1`` (``line_stage3``: once a root); the row carries it as ``stage3`` and the core compares those
+        three on it (``value.stage3_value``)."""
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        if g.line_stage3 or not bool(getattr(self, "line_stage3_on", True)) or WAIT_KEY not in g.line_v:
+            return
+        if any(k not in g.line_v and k not in g.line_pruned for k in g.openings):
+            return
+        top =[k for k in sorted((k for k in g.line_v if k != WAIT_KEY), key=lambda k: (-g.line_v[k], k))[:2]]
+        if not top:
+            return
+        cap = int(getattr(self, "line_horizon_cap_ticks", 6000))
+        end3 = int(g.tick) + int(cap * 1.5)
+        for j, k in enumerate([WAIT_KEY] + top):
+            g.line_stage3[k] = None
+            self.scheduler.submit(self._stage3_job(g, k, end3, PRIO_OPENING - 0.004 - 0.00001 * j))
+
+    def _stage3_job(self, g: _Gen, key: str, end: int, prio: float) -> LabJob:
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        _o, pol = g.openings[key]
+        ours = tuple((int(g.tick) + int(off), a) for off, a in (getattr(_o, "rush_acts", ()) or ()))
+        p3 = pol.fork_copy()
+        if getattr(p3, "stop_round", None) is not None:
+            p3.stop_round = int(p3.stop_round) + 1
+
+        def build() -> Any:
+            fk = g.forker
+            return (fk, [fk.plan_job(ours, None, (), int(end), f"line3|g{g.gen}|{key}", 0, me=g.me, policy=p3)])
+
+        def on_result(recs: Any) -> Any:
+            rec = recs[0] if isinstance(recs, (list, tuple)) and recs else recs
+            with self._lock:
+                if g is not self._g or key not in g.line_rows:
+                    return None
+                row = dict(g.line_rows[key])
+                fx = self._line_read(g, p3, rec, end)
+                if row.get("send") and not fx.get("refused"):
+                    w3 = (g.line_rows.get(WAIT_KEY) or {}).get("stage3") or {}
+                    if w3 and not w3.get("refused"):
+                        fx["his"], fx["his_dead"] = w3.get("his"), w3.get("his_dead")
+                row["stage3"] = fx
+                g.line_rows[key] = row
+                g.line_stage3[key] = 0.0 if fx.get("refused") else 1.0
+                return row
+
+        return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio), build=build,
+                      on_result=on_result, base_tick=int(g.tick), kind="line")
+
+    def _line_meta(self, g: _Gen) -> dict[str, Any]:
+        """The root's search control for the log and the core: options, submitted, read, pruned, carried, the best
+        value read and the best bound unread (pruned options are not unread); M3: the scenarios, the stage-1 rush
+        scenario, the options given their stage 2, his stream."""
+        unread = [k for k in g.openings if k not in g.line_v and k not in g.line_pruned]
+        bu = max((g.line_ub[k] for k in unread if k in g.line_ub), default=None)
+        out = {"gen": g.gen, "base_tick": int(g.tick), "options": len(g.openings) - 1, "read": len(g.line_v),
+               "submitted": len(g.line_submitted), "pruned": len(g.line_pruned), "carried": int(g.line_carried),
+               "unread": len(unread), "best_unread_ub": None if bu is None else round(bu, 2),
+               "best_v": None if not g.line_v else round(max(g.line_v.values()), 2),
+               "dups": int(g.line_dups), "inherited": int(g.line_inherited)}
+        if g.line_stage3:
+            out["stage3"] = {k: (None if v is None else round(float(v), 2)) for k, v in g.line_stage3.items()}
+        if g.line_scen.get("keys"):
+            out.update(scenarios=len(g.line_scen["keys"]), stage1=g.line_sstar, stage2=sorted(g.line_stage2),
+                       timing=g.line_scen.get("timing"))
+        if g.line_stream_info:
+            # item 9: what the window saw (all of his sends known at the root, those in the window, those locked now,
+            # the ticks since his newest send)
+            out["his_stream"] = {k: g.line_stream_info.get(k) for k in ("sends", "cost", "seen", "illegal", "known",
+                                                                        "unknown_tick", "last_age")}
+        return out
+
+    @staticmethod
+    def _round_start_tick(state: Any) -> int | None:
+        """The tick the current round started (``round.round_started_at``, seconds), None when unknown."""
+        from bloonsim.constants import DT
+
+        try:
+            v = getattr(state.round, "round_started_at", None)
+            return None if v is None else int(round(float(v) / float(DT)))
+        except Exception:  # noqa: BLE001 - a stand-in state
+            return None
+
+    def _line_horizon_ticks(self, state: Any, rnd: int, hr: int, cap: int) -> int:
+        """The ticks from the root to the line horizon (the start of round ``rnd + hr``) as the last line forks
+        measured it (their round clock, :attr:`_line_round_ticks`); before any fork measured one, the game data's
+        round lengths (``economy.ledger.round_ticks`` of rounds ``rnd`` .. ``rnd + hr - 1``); at most the cap."""
+        rt = getattr(self, "_line_round_ticks", None)
+        start = self._round_start_tick(state)
+        if start is None:
+            start = int(state.tick)
+        if rt is not None:
+            total = int(hr) * float(rt)
+        else:
+            try:
+                from bloonsim.economy import ledger as L
+
+                total = sum(float(L.round_ticks(self.gd, max(1, int(r)))) for r in range(int(rnd), int(rnd) + int(hr)))
+            except Exception:  # noqa: BLE001 - no round data: the cap
+                return int(cap)
+        return int(max(0, min(int(cap), int(start) + total - int(state.tick))))
+
+    def _line_scenarios(self, g: _Gen, state: Any, me: int) -> tuple[Any, Any, float]:
+        """M3 (design §1.3, §1.4; ``RuleCoreV2.lines_scenarios``, set on the lab by the player:
+        ``line_scenarios``, ``threat_timing``, ``line_stream_window_ticks``, ``pi_react_rbe``,
+        ``line_pro_templates``): the root's scenarios for the line forks (``g.line_scen``): the natural rounds with
+        his stream going on (``"nat"``) and his rushes of this root's THREAT rows (``threat_candidates``, the send
+        model's masses per horizon) with a mass above 0; the fixed template rushes (``PRO_RUSH_ROUNDS``) are not a
+        scenario of their own unless ``line_pro_templates`` (their mass joins the rows left out at their horizon,
+        given to the worst kept row there). Returns (the reaction every line fork runs: a fork copy of the lab's
+        self policy armed at the root with the trigger ``pi_react_rbe``, or None; his stream for the line forks or
+        None; his price of it)."""
+        from bloonsim.decision_core.value import NAT
+
+        templates = bool(getattr(self, "line_pro_templates", False))
+        keys: list[str] = []
+        p: dict[str, float] = {}
+        h: dict[str, str] = {}
+        drop = {hz: float((g.hinfo.get(hz) or {}).get("p_drop", 0.0)) for hz in self.horizons}
+        for t in g.threats:
+            c = t.cand
+            if str(c.source) == "template" and not templates:
+                drop[str(c.horizon)] = drop.get(str(c.horizon), 0.0) + float(c.p)
+                continue
+            if float(c.p) <= 0.0:
+                continue
+            keys.append(t.key)
+            p[t.key] = float(c.p)
+            h[t.key] = str(c.horizon)
+            g.line_threats[t.key] = t
+        g.line_scen = {"keys": keys, "p": p, "h": h, "p_drop": {k: round(v, 6) for k, v in drop.items()},
+                       "horizons": list(self.horizons), "timing": str(getattr(self, "threat_timing", "equal")),
+                       "cost": {k: float(getattr(g.line_threats[k].plan, "cost", 0.0) or 0.0) for k in keys}}
+        g.line_scen_all = (NAT,) + tuple(keys)
+        react = None
+        if g.policy is not None:
+            pi = getattr(self, "pi_react_rbe", None)
+            try:
+                react = (g.policy.fork_copy() if pi is None else
+                         g.policy.fork_copy(reactions=tuple(g.policy.armed), from_tick=int(g.tick), gate_rbe=float(pi)))
+            except Exception as e:  # noqa: BLE001 - no reaction in the line forks this root (noted)
+                g.notes.append(f"line reaction: {type(e).__name__}: {e}")
+        stream, scash = None, 0.0
+        win = int(getattr(self, "line_stream_window_ticks", 0) or 0)
+        if win > 0:
+            try:
+                rows, info = his_stream_rows(state, me, self.gd, getattr(self, "_his_sends_root", ()), tick=int(g.tick),
+                                             window_ticks=win)
+                stream, scash = tuple(rows), float(info.get("cost") or 0.0)
+                g.line_stream_info = dict(info)
+            except Exception as e:  # noqa: BLE001 - no stream in the line forks this root (noted)
+                g.notes.append(f"line stream: {type(e).__name__}: {e}")
+                stream = ()
+        return react, stream, scash
+
+    def _rush_options(self, g: _Gen, state: Any, me: int, cash: float) -> list[Any]:
+        """Follow-up items 3-4 ([A-SEP]; ``RuleCoreV2.sends_as_lines``, set on the lab by the player:
+        ``line_rush``): the offence lab's RUSH rows (``lab.offence.rows_for_core``, at least one branch back, at most
+        ``line_rush_staleness_ticks`` older than this root) as options of this root: our side forked like any line
+        with the send's actions stamped at their offsets from the root (its sales, its sends, its boost:
+        ``rules.rush_actions``), under the same scenarios as wait; his side = wait's of each scenario, cut by the
+        offence lab's branches (``value.send_branches``). A rush funded by a defence sale, one the cash and its sales
+        cannot pay, or one without a branch is not an option."""
+        from types import SimpleNamespace
+
+        from bloonsim.decision_core import value as VAL
+        from bloonsim.decision_core.options import Option
+        from bloonsim.decision_core.rules import rush_actions
+        from bloonsim.economy.sells import ECO_TOWERS, sell_values
+        from bloonsim.lab.offence import rows_for_core
+        from bloonsim.lab.store import thaw
+
+        towers = state.sides[int(me)].towers
+        eco_ids = {int(t) for t, tw in towers.items() if str(getattr(tw, "type_name", "")) in ECO_TOWERS}
+        banks = [SimpleNamespace(tower_id=int(t)) for t, tw in towers.items()
+                 if str(getattr(tw, "type_name", "")) == "MonkeyBank"]
+        try:
+            proceeds = {int(t): float(v) for t, v in sell_values(state, self.gd, int(me))}
+        except Exception:  # noqa: BLE001 - a stand-in state: no sale proceeds
+            proceeds = {}
+        rows = rows_for_core(self.store, min_confidence_forks=1,
+                             max_staleness_ticks=int(getattr(self, "line_rush_staleness_ticks", 600)),
+                             now_tick=int(g.tick))
+        out = []
+        for r0 in rows:
+            rr = thaw(r0)
+            sells = [int(t) for t in rr.get("sells") or ()]
+            if any(t not in eco_ids for t in sells):
+                continue  # the offence lab funds a rush by eco sales only; a defence sale is not a send
+            cost = float(rr.get("cost") or 0.0)
+            if cost > float(cash) + sum(proceeds.get(t, 0.0) for t in sells) + 1e-6:
+                continue
+            send = VAL.send_branches(rr, self.gd)
+            if send is None:
+                continue
+            try:
+                acts = tuple(rush_actions(rr, state, int(me), self.gd, SimpleNamespace(banks=banks)))
+            except Exception as e:  # noqa: BLE001 - a row whose plan cannot be rebuilt (noted)
+                g.notes.append(f"line rush {rr.get('key')}: {type(e).__name__}: {e}")
+                continue
+            if not acts:
+                continue
+            pay = -float(((rr.get("spec") or {}).get("eco_cost")) or 0.0)
+            out.append(Option(key=f"line:rush:{rr['key']}", kind="rush", funding="sell" if sells else "now",
+                              label=f"send {rr['key']}", steps=(), first=acts[0][1], cost=cost, first_cost=cost,
+                              source="offence", pay_added=max(0.0, pay), rush=rr, rush_acts=acts, send=send))
+        return out
+
+    def _line_job(self, g: _Gen, key: str, end: int, prio: float, scen: Sequence[str] | None = None) -> LabJob:
+        """One job of a line row: one fork per scenario of ``scen`` (default the natural rounds alone), each the
+        line's policy to its horizon; the scenario's rush (his THREAT plan) played on our field."""
+        from bloonsim.decision_core.value import NAT
+
+        _o, pol = g.openings[key]
+        sc = tuple(scen) if scen else (NAT,)
+        # item 4: a send's actions at their offsets from the root, in every fork of its line
+        ours = tuple((int(g.tick) + int(off), a) for off, a in (getattr(_o, "rush_acts", ()) or ()))
+        # item 11 (design §3.3 item 3): a scenario inherited from wait's row is not forked
+        inh = self._line_inherit(g, _o, sc) if bool(getattr(self, "line_inherit", True)) else {}
+        fsc = tuple(s for s in sc if s not in inh)
+
+        def build() -> Any:
+            fk = g.forker
+            jobs = []
+            for s in fsc:
+                plan = None if s == NAT else g.line_threats[s].plan
+                lab = f"line|g{g.gen}|{key}" if s == NAT else f"line|g{g.gen}|{key}|{s}"
+                jobs.append(fk.plan_job(ours, plan, (), int(end), lab, 0, me=g.me, policy=pol))
+            return (fk, jobs)
+
+        def on_result(recs: Any) -> Any:
+            got = list(recs) if isinstance(recs, (list, tuple)) else [recs]
+            it = iter(got)
+            full = [inh[s] if s in inh else next(it, None) for s in sc]
+            return self._line_row(g, key, end, full, sc)
+
+        return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio), build=build,
+                      on_result=on_result, base_tick=int(g.tick), kind="line")
+
+    def _line_inherit(self, g: _Gen, o: Any, sc: Sequence[str]) -> dict[str, "_Inherited"]:
+        """Item 11 (design §3.3 item 3): the scenarios of ``sc`` in which option ``o``'s row is wait's row with the
+        price moved from cash to board, not forked: ``o`` adds defence only (no eco tower, no sale, no send; paid now)
+        and in wait's row of the scenario we lose no life and ``pi`` (the reaction and the continuation) buys
+        nothing. A power use moves a use instead of cash. Counted (``inherited`` in the lines meta)."""
+        from bloonsim.decision_core.options import WAIT_KEY
+        from bloonsim.decision_core.value import NAT
+
+        wait = g.line_rows.get(WAIT_KEY)
+        if o is None or not wait or wait.get("refused") or o.eco or o.kind == "rush" or o.funding != "now":
+            return {}
+        sp = getattr(o, "spec", None)
+        if sp is not None and (getattr(sp, "sells", ()) or str(getattr(sp, "kind", "")) == "economy"):
+            return {}
+        out: dict[str, _Inherited] = {}
+        for s in sc:
+            w = wait if s == NAT else (wait.get("scen") or {}).get(s)
+            if not w or w.get("refused") or int(w.get("lives_lost") or 0) > 0 or w.get("bought") \
+                    or w.get("ours") is None:
+                continue
+            ours = dict(w["ours"])
+            if o.kind == "power":
+                ours["powers_left"] = max(0, int(ours.get("powers_left") or 0) - 1)
+            cost = float(o.cost)
+            ours["cash"] = float(ours.get("cash") or 0.0) - cost
+            ours["def_value"] = float(ours.get("def_value") or 0.0) + cost
+            f = {k: w.get(k) for k in ("end_tick", "end_round", "reached", "round_ticks", "lives", "lives_lost",
+                                       "dead", "his_dead", "death_tick", "leak_tick")}
+            f.update(refused=False, ours=ours, his=w.get("his"), bought=[], inherited=True)
+            out[s] = _Inherited(f)
+        if out:
+            g.line_inherited += len(out)
+        return out
+
+    def _line_read(self, g: _Gen, pol: Any, rec: Any, end: int) -> dict[str, Any]:
+        """The fork fields of one line fork's record (``_line_row``); ``{"refused": True, "error"}`` for a fork with
+        no read."""
+        from dataclasses import asdict
+
+        if isinstance(rec, _Inherited):  # item 11: wait's row with the price moved (no fork)
+            return dict(rec.fields)
+        root = getattr(g, "line_root", None) or {}
+        ours = None if rec is None or getattr(rec, "verdict", "") == "error" else getattr(rec, "ours", None)
+        his = None if ours is None else getattr(rec, "his", None)
+        if ours is None or his is None:
+            return {"refused": True,
+                    "error": str(getattr(rec, "error", "") or getattr(rec, "note", "") or "no read")[:200]}
+        et = int(getattr(rec, "end_tick", end))
+        er = int(getattr(rec, "round", g.rnd) or g.rnd)
+        start = root.get("round_start")
+        played = max(1, er - int(g.rnd))
+        rt = None if start is None or et <= int(start) else (et - int(start)) / float(played)
+        reached = pol is not None and getattr(pol, "stop_round", None) is not None and er >= int(pol.stop_round)
+        return {"refused": False, "ours": asdict(ours), "his": asdict(his), "end_tick": et, "end_round": er,
+                "reached": bool(reached), "round_ticks": rt, "lives": int(ours.lives),
+                "lives_lost": max(0, int(g.lives0) - int(ours.lives)), "dead": bool(ours.dead),
+                "his_dead": bool(his.dead), "death_tick": ours.death_tick,
+                "leak_tick": getattr(rec, "leak_tick", None),
+                "bought": [str(x) for x in list(getattr(rec, "choices", ()) or ())[:8]]}
+
+    def _line_row(self, g: _Gen, key: str, end: int, recs: Any,
+                  scen: Sequence[str] = ("nat",)) -> dict[str, Any] | None:
+        """The line row of ``key`` (kind "line", :data:`LINE_SCHEMA`): the option (kind, funding, label, cost, its
+        first action), the fork's end (tick, round, whether it reached the horizon round), the round clock it measured
+        (``round_ticks``: ticks from the root round's start to its end / rounds played), both sides' end states
+        (``ours`` / ``his``, ``search.value.SideRead`` fields), both at the root (``root_ours`` / ``root_his``), the
+        lives the fork lost and its purchases: of the natural rounds. M3: ``scen`` = the scenario of each record
+        (``"nat"`` or a THREAT key); the rush scenarios' fork fields go to ``row["scen"][key]``, merged into the row
+        of an earlier stage of the same root (``stage`` 2), with the root's scenarios (``scen_def``) and his stream
+        (``his_stream``). None when a newer root is in."""
+        from dataclasses import asdict
+
+        from bloonsim.decision_core.value import NAT
+        from bloonsim.lab.answers import action_to_dict
+
+        with self._lock:
+            if g is not self._g:
+                return None
+        recs = list(recs) if isinstance(recs, (list, tuple)) else [recs]
+        sc = list(scen) or [NAT]
+        o, pol = g.openings[key]
+        prev = g.line_rows.get(key)
+        if prev is not None and NAT not in sc:
+            # a later stage of this root: its scenarios join the row
+            row = dict(prev)
+            subs = dict(row.get("scen") or {})
+            for s, rec in zip(sc, recs):
+                subs[s] = self._line_read(g, pol, rec, end)
+            row.update(scen=subs, stage=2,
+                       confidence={"forks": int((prev.get("confidence") or {}).get("forks", 0) or 0)
+                                   + sum(1 for s in sc if not subs[s].get("refused"))})
+            if o is not None and o.kind == "rush":
+                self._rush_his(g, row)
+            g.line_rows[key] = row
+            if bool(getattr(self, "lines_bound_order", False)):
+                self._line_landed(g, key, row)
+            return row
+        rec = recs[sc.index(NAT)] if NAT in sc and len(recs) > sc.index(NAT) else (recs[0] if recs else None)
+        root = getattr(g, "line_root", None) or {}
+        row: dict[str, Any] = {
+            "schema": LINE_SCHEMA, "key": key, "base_tick": int(g.tick), "kind": "line", "round": int(g.rnd),
+            "option": "wait" if o is None else o.kind, "funding": "" if o is None else o.funding,
+            "label": "wait" if o is None else o.label, "cost": 0.0 if o is None else float(o.cost),
+            "first_cost": 0.0 if o is None else float(o.first_cost),
+            "first_action": None if o is None else action_to_dict(o.first),
+            "steps": 0 if o is None else len(o.steps), "stop_round": getattr(pol, "stop_round", None),
+            "cap_tick": int(end), "refused": False, "confidence": {"forks": 1},
+            "root_ours": asdict(root["ours"]) if root.get("ours") is not None else None,
+            "root_his": asdict(root["his"]) if root.get("his") is not None else None,
+            "save_limit": root.get("limit"), "cash_root": root.get("cash"), "options": root.get("options"),
+            "eco": False if o is None else bool(o.eco), "rate_added": 0.0 if o is None else float(o.rate_added),
+            "pay_added": 0.0 if o is None else float(getattr(o, "pay_added", 0.0) or 0.0),
+            "his_lives_max": 0 if o is None else int(getattr(o, "his_lives_max", 0) or 0),
+            "lives_root": int(g.lives0)}
+        sp = None if o is None else getattr(o, "spec", None)
+        if sp is not None:  # M4: the answer the core enacts whole
+            row.update(spec=sp.to_dict(), answer_kind=str(sp.kind), sells=[[int(t), float(v)] for t, v in sp.sells],
+                       net_cash=float(sp.net_cash))
+        fx = self._line_read(g, pol, rec, end)
+        if fx.get("refused"):
+            row.update(refused=True, error=fx.get("error"), confidence={"forks": 0})
+            if o is None and bool(getattr(self, "lines_bound_order", False)):
+                # no wait row on this root: no bound either; the options go in their generated order, natural
+                # rounds only (the M1 order), so the root still gets rows
+                with self._lock:
+                    if g is self._g:
+                        rest = [k for k in g.openings if k not in g.line_submitted]
+                        base = PRIO_OPENING - 0.0001 * (len(g.line_submitted) + 1)
+                        for i, k in enumerate(rest):
+                            g.line_submitted.add(k)
+                            self.scheduler.submit(self._line_job(g, k, int(g.line_end), base - 0.00001 * i))
+                g.notes.append(f"line wait refused: {str(fx.get('error'))[:80]}")
+            return row
+        if fx["round_ticks"] is not None and fx["reached"]:
+            self._line_round_ticks = float(fx["round_ticks"])  # the next roots' save limit reads the measured clock
+        row.update(fx)
+        row.update(first_payout_tick=root.get("first_payout_tick"), scenario="nat", weight=1.0, stage=1,
+                   source="generated" if o is None else o.source)
+        if g.line_scen.get("keys"):
+            subs = {s: self._line_read(g, pol, r, end) for s, r in zip(sc, recs) if s != NAT}
+            row.update(scen=subs, scen_def=dict(g.line_scen),
+                       confidence={"forks": 1 + sum(1 for v in subs.values() if not v.get("refused"))})
+        if g.line_stream_info:
+            row["his_stream"] = {k: g.line_stream_info.get(k) for k in ("sends", "cost", "span_ticks")}
+        if o is not None and o.kind == "rush":
+            # item 4: the send's branches on his side and the offence row the core enacts
+            row.update(send=o.send, rush_row=o.rush)
+            self._rush_his(g, row)
+        g.line_rows[key] = row
+        if bool(getattr(self, "lines_bound_order", False)):
+            self._line_landed(g, key, row)
+        return row
+
+    @staticmethod
+    def _rush_his(g: _Gen, row: dict[str, Any]) -> None:
+        """Item 4 ([A-SEP]): a send's line row reads his side off wait's row of the same scenario (the fork's his side
+        has our bloons on his static board; the offence lab's branches price his reaction to them,
+        ``value.send_branches``)."""
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        wait = g.line_rows.get(WAIT_KEY)
+        if not wait or wait.get("refused"):
+            return
+        row["his"], row["his_dead"] = wait.get("his"), wait.get("his_dead")
+        wsc = wait.get("scen") or {}
+        for s, sub in (row.get("scen") or {}).items():
+            ws = wsc.get(s)
+            if sub and not sub.get("refused") and ws and not ws.get("refused"):
+                sub["his"], sub["his_dead"] = ws.get("his"), ws.get("his_dead")
+
+    def _line_landed(self, g: _Gen, key: str, row: dict[str, Any]) -> None:
+        """M2: a line row of ``g`` landed: its value (``value.line_row_value``, the core's reading), the bound of the
+        other options when it is the wait line's (and their queue), the pruning, the root's search meta."""
+        from bloonsim.decision_core import value as VAL
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        vp = getattr(self, "line_value_params", None) or VAL.ValueParams()
+        scen = bool(g.line_scen.get("keys"))
+        if scen or row.get("send"):
+            wait = None if key == WAIT_KEY else g.line_rows.get(WAIT_KEY)
+            rv = VAL.line_scen_value(row, self.gd, int(g.rnd), vp, wait=wait, dfw=g.line_dfw.get(key, 0.0),
+                                     timing=str(getattr(self, "threat_timing", "equal")))
+        else:
+            w0 = None if key == WAIT_KEY else g.line_rows.get(WAIT_KEY)
+            rv = VAL.line_row_value(row, self.gd, int(g.rnd), vp,
+                                    ref_end_tick=None if not w0 or w0.get("refused") else w0.get("end_tick"))
+        if rv is None:
+            return
+        row.update(V=round(float(rv["V"]), 4), D=round(float(rv["D"]), 4))
+        if scen:
+            row.update(dfw=round(float(g.line_dfw.get(key, 0.0)), 4), scen_read=int(rv["read"]), scen_est=int(rv["est"]),
+                       e_lives_lost=round(float(rv["e_lives_lost"]), 3), dead_w=round(float(rv["dead_w"]), 6))
+        with self._lock:
+            if g is not self._g:
+                return
+            g.line_v[key] = float(rv["V"])
+            if key == WAIT_KEY:
+                self._line_bound(g, row, rv)
+            elif scen:
+                self._line_stage2(g)
+            if key in g.line_ub:
+                row["UB"] = round(g.line_ub[key], 4)
+            self._line_prune(g)
+            self._line_stage3(g)
+            meta = self._line_meta(g)
+
+        def mut(d: Any) -> None:
+            d.meta["lines"] = meta
+
+        try:
+            self.store.publish(mut, tick=int(g.tick))
+        except Exception:  # noqa: BLE001 - the meta is for the log; the rows land anyway
+            pass
+
+    def _opening_job(self, g: _Gen, key: str, end: int, prio: float) -> LabJob:
+        _c, pol = g.openings[key]
+
+        def build() -> Any:
+            fk = g.forker
+            return (fk, [fk.plan_job((), None, (), int(end), f"open|g{g.gen}|{key}", 0, me=g.me, policy=pol)])
+
+        return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio), build=build,
+                      on_result=lambda recs: self._opening_row(g, key, end, recs), base_tick=int(g.tick),
+                      kind="opening")
+
+    def _opening_row(self, g: _Gen, key: str, end: int, recs: Any) -> dict[str, Any] | None:
+        """The opening row of ``key``: its fork's end state (our side), the lives the fork lost, the purchases it made
+        (``choices``). None when a newer root is in (its own rows follow)."""
+        with self._lock:
+            if g is not self._g:
+                return None
+        rec = recs[0] if isinstance(recs, (list, tuple)) and recs else recs
+        c, pol = g.openings[key]
+        row: dict[str, Any] = {
+            "schema": OPENING_SCHEMA, "key": key, "base_tick": int(g.tick), "kind": "opening",
+            "cls": "stop" if c is None else c.cls, "step": "" if c is None else c.label,
+            "cost": 0.0 if c is None else float(c.cost), "horizon_ticks": int(end) - int(g.tick),
+            "farm_spots": [[round(p[0], 1), round(p[1], 1)] for p in ((getattr(pol, "cont", None) or {}).get("spots")
+                                                                        or ())],
+            "refused": False, "confidence": {"forks": 1}}
+        o = None if rec is None or getattr(rec, "verdict", "") == "error" else getattr(rec, "ours", None)
+        if o is None:
+            row.update(refused=True, error=str(getattr(rec, "error", "") or getattr(rec, "note", "") or "no read")[:200],
+                       confidence={"forks": 0})
+            return row
+        row.update(cash=float(o.cash), uncollected=float(o.uncollected), bank=float(o.bank), sell=float(o.sell),
+                   def_value=float(o.def_value), income=float(o.income),
+                   income_multiplier=float(getattr(o, "income_multiplier", 1.0)), farm_rate=float(o.farm_rate),
+                   lives=int(o.lives), lives_lost=max(0, int(g.lives0) - int(o.lives)), dead=bool(o.dead),
+                   end_tick=int(getattr(rec, "end_tick", end)), bought=list(getattr(rec, "choices", ()) or ())[:8])
+        return row
 
     def _build(self, g: _Gen, key: str, bx: _Build) -> Any:
         from bloonsim.lab import answers as A
@@ -727,6 +1744,9 @@ class DefenceLab:
             abil = tuple(sorted((int(a.tower_id), int(a.slot or 0)) for _o, a in spec.actions
                                 if type(a).__name__ == "UseAbility"))
             sig = (A.board_signature(applied, g.me), spec.power, abil)
+            spots = A.power_spots(spec)
+            if spots:  # B3: the same power at another spot is another answer (its own forks)
+                sig = sig + (spots,)
             if spec.kind == "economy":
                 # an eco send or a withdraw leaves the board as it is but not the cash: its own forks (T7)
                 sig = sig + (spec.key,)
@@ -755,6 +1775,8 @@ class DefenceLab:
 
             fk = make_forker(applied, g.me, self.gd, sim_s=max(1, g.nat_end - int(applied.tick)) / 60.0,
                              executor=getattr(self.scheduler, "executor", None), me=g.me)
+            if g.stream:
+                fk.set_his_stream(g.stream, self.his_stream_retry_ticks)
             ours = ()
         by = {t.key: t for t in g.threats}
         sk = f"def|g{g.gen}|{key}"
@@ -769,6 +1791,26 @@ class DefenceLab:
             return None
         return max(0, int(g.lives0) - int(rec.ours.lives))
 
+    def _uncapped(self, g: _Gen, rec: Any, end_tick: int) -> float | None:
+        """B5 (loss reading 2026-11-13 §7.5): the leak of a fork in which we die, uncapped by our lives. The fork
+        stops at the death and its record carries the tick of death (``ours.death_tick``; else its ``end_tick``), not
+        the leak past it, so a later death ranks better: ``lives + (end - death) / (end - root) x lives`` with ``end``
+        the fork's planned end (its horizon), in [lives, 2 x lives]. None: we survive the fork (or it failed)."""
+        if rec is None or getattr(rec, "verdict", "") == "error" or getattr(rec, "ours", None) is None:
+            return None
+        o = rec.ours
+        if not (bool(getattr(o, "dead", False)) or int(o.lives) <= 0):
+            return None
+        dt = getattr(o, "death_tick", None)
+        if dt is None:
+            dt = getattr(rec, "end_tick", None)
+        L = float(g.lives0)
+        span = max(1, int(end_tick) - int(g.tick))
+        if dt is None:
+            return 2.0 * L
+        frac = min(1.0, max(0.0, (int(end_tick) - int(dt)) / float(span)))
+        return L + frac * L
+
     def _on_result(self, g: _Gen, key: str, bx: _Build, recs: Any) -> dict[str, Any] | None:
         recs = list(recs) if isinstance(recs, (list, tuple)) else [recs]
         with self._lock:
@@ -780,6 +1822,16 @@ class DefenceLab:
             self._answers[key] = row
             self._answer_gen[key] = g.gen
             g.pending.discard(key)
+            if key == "hold":
+                if g is self._g and row.get("passes_p1"):
+                    self._urgent_seen.clear()  # B1: a passing hold ends the failing streak
+            elif g.hold is not None and not g.hold.get("passes_p1"):
+                self._urgent_seen.add(key)
+            if key != "hold" and int((row.get("confidence") or {}).get("own_forks") or 0) > 0:
+                g.landed += 1
+                pc = float(row.get("priced_cost") or 0.0)
+                if g.dearest is None or pc > g.dearest[0]:
+                    g.dearest = (pc, key)
             changed = self._rerank()
             threat_rows = []
             if g is self._g:
@@ -808,9 +1860,17 @@ class DefenceLab:
             return row
 
     def _submit_answers(self, g: _Gen, hold: Mapping[str, Any]) -> None:
+        if bool(getattr(self, "line_answers", False)):
+            return  # M4: the answers are options of the line forks (``_submit_lines``); no ANSWER row of their own
         urgent = not bool(hold.get("passes_p1"))
         keys = [k for k in g.order if k != "hold"]
         keys.sort(key=lambda k: (float(g.specs[k].cost) + float(g.specs[k].power_price), k))
+        strong = self._strong_order(g, keys) if self.urgent_order else list(keys)
+        if urgent and self.urgent_order:
+            # B1: strongest first; a new root whose hold still fails forks the rows not read yet first
+            seen = self._urgent_seen
+            keys = [k for k in strong if k not in seen] + [k for k in strong if k in seen]
+        g.queue = list(strong)
         lo, hi = PRIO_ANSWER_URGENT if urgent else PRIO_ANSWER
         n = max(1, len(keys))
         for i, k in enumerate(keys):
@@ -818,6 +1878,141 @@ class DefenceLab:
             g.pending.add(k)
             self.scheduler.submit(self._job(g, k, prio))
             g.submitted += 1
+        if not urgent:
+            self._promote(g, float(g.state.players[g.me].cash))
+
+    def _strong_order(self, g: _Gen, keys: Sequence[str]) -> list[str]:
+        """B1's order of the answer ``keys`` (given cheapest first): (1) per standing tower and path the dearest
+        upgrade / chain row that cash plus farm / bank sales pay, dearest first; (2) per placed type and path the
+        dearest place / place_chain row the same way (a bare placement only when its type has no chain row); (3) at
+        most ``urgent_free_rows`` free targeting rows; (4) the other rows of those groups (second dearest of each group
+        first, then the next); (5) the remaining rows (powers, abilities, economy moves, the other free rows, compounds
+        without a targeting change) cheapest first; (6) compounds with a targeting change; (7) rows whose funding
+        sells a defence tower (the core never takes them), cheapest first.
+
+        Deep rows (B3, ``answers.is_deep``) and rows that fire a newly granted ability (B4) are keyed like any other
+        chain: a deep ``chain`` on a standing tower by (tower, path), a deep ``place_chain`` by (type, its main path:
+        the path with the most tiers, the last one bought on a tie), so the dearest affordable row of each group goes
+        first whether it is deep or not. With the swap on (``swap_defence_sells``, B6) a deep row that sells a defence
+        tower is one the core may take: it joins its group instead of (7)."""
+        from bloonsim.lab import answers as A
+
+        towers = g.state.sides[g.me].towers
+        swap = bool(getattr(self, "swap_defence_sells", False))
+
+        def main_path(s: Any) -> int:
+            top: dict[int, int] = {}
+            last = -1
+            for _t, p, n in s.upgraded:
+                top[int(p)] = max(top.get(int(p), 0), int(n))
+                last = int(p)
+            if not top:
+                return -1
+            hi = max(top.values())
+            return last if top.get(last) == hi else min(p for p, n in top.items() if n == hi)
+
+        def eco_sells(s: Any) -> bool:
+            for t, _v in s.sells:
+                tw = towers.get(int(t))
+                if tw is None or str(tw.type_name) not in g.eco_types:
+                    return False
+            return True
+
+        def pcost(k: str) -> float:
+            s = g.specs[k]
+            return float(s.cost) + float(s.power_price)
+
+        groups: dict[tuple, list[str]] = {}
+        free: list[str] = []
+        other: list[str] = []
+        cmp_tgt: list[str] = []
+        unpaid: list[str] = []
+        for k in keys:
+            s = g.specs[k]
+            kind = (s.base or s.kind) if s.kind == "sell_fund" else s.kind
+            deep = A.is_deep(s)
+            if s.sells and not eco_sells(s) and not (swap and deep):
+                unpaid.append(k)
+                continue
+            ups = {(int(t), int(p)) for t, p, _n in s.upgraded}
+            if kind in ("upgrade", "chain") and len(ups) == 1 and not s.targeting and not s.power:
+                t, p = next(iter(ups))
+                groups.setdefault((0, str(t), p), []).append(k)
+            elif kind in ("place", "place_chain") and s.new_types and not s.targeting and not s.power:
+                groups.setdefault((1, str(s.new_types[0]), main_path(s)), []).append(k)
+            elif kind == "compound" and s.targeting:
+                cmp_tgt.append(k)
+            elif kind == "targeting" and not s.sells and pcost(k) <= 0.0:
+                free.append(k)
+            else:
+                other.append(k)
+        chained = {gk[1] for gk in groups if gk[0] == 1 and gk[2] >= 0}
+        ranked: list[tuple[tuple, str]] = []
+        for gk, ks in groups.items():
+            ks = sorted(ks, key=lambda k: (-pcost(k), k))
+            base = 1 if (gk[0] == 1 and gk[2] < 0 and gk[1] in chained) else 0
+            for i, k in enumerate(ks):
+                ranked.append(((base + i, gk[0], -pcost(k), k), k))
+        ranked.sort(key=lambda x: x[0])
+        first = [k for r, k in ranked if r[0] == 0]
+        later = [k for r, k in ranked if r[0] > 0]
+        n_free = self.urgent_free_rows
+        rest = sorted(other + free[n_free:], key=lambda k: (pcost(k), k))
+        return (first + free[:n_free] + later + rest + sorted(cmp_tgt, key=lambda k: (pcost(k), k))
+                + sorted(unpaid, key=lambda k: (pcost(k), k)))
+
+    def _reserve(self, rnd: int, cash: float) -> float:
+        """The core's reserve as the lab can see it: ``reserve_fn(round)`` raised to the cheapest passing paid cash
+        answer (no sells, no power, not an economy move) of the rows held (``RuleCoreV2.decide``'s ``reserve``)."""
+        floor = 0.0
+        if self.reserve_fn is not None:
+            try:
+                floor = float(self.reserve_fn(int(rnd)))
+            except Exception:  # noqa: BLE001 - no reserve: the answers alone
+                floor = 0.0
+        paid = [float(r.get("cost") or 0.0) for k, r in self._answers.items()
+                if k != "hold" and r.get("passes_p1") and not r.get("sells") and not r.get("power")
+                and not r.get("refused") and r.get("answer_kind") != "economy"
+                and 0.0 < float(r.get("cost") or 0.0) <= cash + 1e-6]
+        return max(floor, min(paid, default=0.0))
+
+    def _promote(self, g: _Gen, cash: float) -> None:
+        """B2: while ``g``'s hold passes and its expected leak is above 0 or ``cash`` is above
+        ``answer_cash_trigger`` x the reserve, the first ``answer_forks_min`` answers of B1's order still queued are
+        re-queued at :data:`PRIO_ANSWER_FIRST` (ahead of the offence lab). Called once when the answers are submitted
+        and once per decision (:meth:`on_decision`)."""
+        if self.answer_forks_min <= 0 or g.hold is None or not g.hold.get("passes_p1"):
+            return
+        from bloonsim.decision_core.rules import expected_leak
+
+        leak = float(expected_leak(g.hold, lives=int(g.lives0)))
+        reserve = self._reserve(g.rnd, cash)
+        due = leak > 1e-9 or cash > self.answer_cash_trigger * reserve + 1e-9
+        out: dict[str, Any] = {"gen": g.gen, "tick": g.tick, "hold_leak": round(leak, 3), "cash": round(cash, 1),
+                               "reserve": round(reserve, 1), "due": bool(due), "promoted": []}
+        if due:
+            try:
+                queued = {k for t, k, _p in self.scheduler.queued() if t == _TABLE_ANSWER}
+            except Exception:  # noqa: BLE001 - a scheduler without the listing: the pending rows
+                queued = set(g.pending)
+            for k in g.queue:
+                if len(out["promoted"]) >= self.answer_forks_min:
+                    break
+                if k in g.promoted or k not in g.pending or k not in queued:
+                    continue
+                g.promoted.add(k)
+                self.scheduler.submit(self._job(g, k, PRIO_ANSWER_FIRST))
+                out["promoted"].append(k)
+        self.b2_last = out
+
+    def on_decision(self, cash: float | None = None) -> None:
+        """B2, once per decision (``LabRunner.apply_pending`` after a new state): promote the next
+        ``answer_forks_min`` answers of the current root (:meth:`_promote`; ``cash`` default the root's)."""
+        with self._lock:
+            g = self._g
+            if g is None or g.hold is None:
+                return
+            self._promote(g, float(g.state.players[g.me].cash) if cash is None else float(cash))
 
     def _answer_row(self, g: _Gen, key: str, spec: Any, bx: _Build, recs: list) -> dict[str, Any]:
         from bloonsim.economy.eco_table import eco_delta
@@ -841,7 +2036,8 @@ class DefenceLab:
             per = {k: dict(v) for k, v in (shared.get("per_threat") or {}).items()}
             nat = {"p_death": shared.get("p_death_natural", 1.0),
                    "lives": (shared.get("natural_lives_lost") or {}).get("fork"),
-                   "lives_p50": (shared.get("natural_lives_lost") or {}).get("p50")}
+                   "lives_p50": (shared.get("natural_lives_lost") or {}).get("p50"),
+                   "uncapped": (shared.get("natural_lives_lost") or {}).get("uncapped")}
         else:
             for tk, rec in zip(bx.tkeys, recs):
                 fam = by[tk].cand.cal_family
@@ -852,6 +2048,9 @@ class DefenceLab:
                 per[tk] = {"p_death": p_death_of(calib, rnd, fam, f, need,
                                                  dead_fork_is_death=self.dead_fork_is_death), "lives_lost": f,
                            "lives_p50": li["p50"], "inherited": False}
+                unc = self._uncapped(g, rec, by[tk].end_tick)
+                if unc is not None:
+                    per[tk]["lives_uncapped"] = round(unc, 3)  # B5: read by the core's expected leak
                 if f is None:
                     notes.append(f"fork failed vs {tk}: {getattr(rec, 'error', '') or getattr(rec, 'note', '')}"[:160])
             hold = g.hold or {}
@@ -867,9 +2066,17 @@ class DefenceLab:
                 li = lives_interval(calib, rnd, "natural", f)
                 nat = {"p_death": p_death_of(calib, rnd, "natural", f, need,
                                              dead_fork_is_death=self.dead_fork_is_death),
-                       "lives": f, "lives_p50": li["p50"]}
+                       "lives": f, "lives_p50": li["p50"], "uncapped": self._uncapped(g, rec, g.nat_end)}
+        # each reading carries its THREAT row's mass and horizon (the core's expected leak, F2 of the 2026-11-12 loss
+        # reading, weighs the raw fork leaks with them)
+        for t in g.threats:
+            v = per.get(t.key)
+            if v is not None:
+                per[t.key] = dict(v, p=float(t.cand.p), horizon=str(t.cand.horizon))
         nat_li = lives_interval(calib, rnd, "natural", nat["lives"]) if nat["lives"] is not None else \
             {"fork": None, "lo": None, "p50": None, "hi": None}
+        if nat.get("uncapped") is not None:
+            nat_li = dict(nat_li, uncapped=round(float(nat["uncapped"]), 3))  # B5
         p_nat = float(nat["p_death"])
         l_nat = _num(nat["lives_p50"], float(g.lives0))
         by_h: dict[str, float] = {}
@@ -909,10 +2116,12 @@ class DefenceLab:
             "power": spec.power, "power_price": float(spec.power_price), "priced_cost": priced, "eco_delta": ed,
             "p_death_natural": p_nat, "natural_lives_lost": nat_li, "per_threat": per,
             "p_death_by_horizon": {h: float(v) for h, v in by_h.items()}, "worst_horizon": hstar,
+            "p_none_by_horizon": {h: float((g.hinfo.get(h) or {}).get("p_none", 1.0)) for h in self.horizons},
+            "p_drop_by_horizon": {h: float((g.hinfo.get(h) or {}).get("p_drop", 0.0)) for h in self.horizons},
             "p_death_expected": pde, "e_lives_lost": float(el_h[hstar]), "passes_p1": bool(pde <= self.p_floor),
             "rank_survive_now": None, "rank_survive_rush": None, "rank_eco": None, "rank": None,
             "boundary": abs(pde - self.p_floor), "refused": bool(bx.refused), "shared_with": bx.shared_with,
-            "monotone": bool(mono),
+            "monotone": bool(mono), "his_stream": dict(g.stream_info),
             "confidence": {"forks": int(forks), "own_forks": int(own), "inherited": int(n_inh),
                            "shared": bx.shared_with is not None, "threats": len(g.threats),
                            "calib_n": int(min(cal_n)) if cal_n else 0},
@@ -998,11 +2207,22 @@ class DefenceLab:
 
     def _summary(self, g: _Gen) -> dict[str, Any]:
         end = g.t_done if g.t_done is not None else time.perf_counter()
+        # B3: the deep rows of this root, those read on it, and the forks they ran (shared / refused rows run none)
+        deep = [k for k, s in g.specs.items() if getattr(s, "deep", False)]
+        read = [k for k in deep if self._answer_gen.get(k) == g.gen]
         return {"gen": g.gen, "tick": g.tick, "round": g.rnd, "threats": len(g.threats), "answers": len(g.specs),
                 "answers_done": sum(1 for k in g.specs if self._answer_gen.get(k) == g.gen),
                 "forks": g.forks, "pending": len(g.pending),
                 "hold_s": None if g.t_hold is None else round(g.t_hold - g.t_start, 3),
-                "refresh_s": round(end - g.t_start, 3), "done": g.t_done is not None}
+                "refresh_s": round(end - g.t_start, 3), "done": g.t_done is not None,
+                "hold_passes": None if g.hold is None else bool(g.hold.get("passes_p1")),
+                "answers_landed": int(g.landed),
+                "dearest_landed": None if g.dearest is None else [round(g.dearest[0], 1), g.dearest[1]],
+                "promoted": len(g.promoted), "b2": dict(self.b2_last),
+                "deep_enumerated": len(deep), "deep_forked": len(read),
+                "deep_forks": sum(int(((self._answers.get(k) or {}).get("confidence") or {}).get("own_forks", 0) or 0)
+                                  for k in read),
+                "his_stream": {k: g.stream_info.get(k) for k in ("sends", "cost")}}
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -1046,6 +2266,7 @@ def rows_for_core(store: TableStore, *, min_confidence_forks: int = 1, max_stale
 
 
 __all__ = ["ANSWER_SCHEMA", "DefenceLab", "HIS_POLICY", "HORIZONS", "INHERIT_EPS", "MAX_ANSWERS", "MAX_THREATS",
-           "MEASURED", "PRIO_ANSWER", "PRIO_ANSWER_URGENT", "PRIO_HOLD", "P_FLOOR", "THREAT_SCHEMA",
-           "horizon_payouts", "lives_interval", "lives_need", "p_death_of", "partition", "rows_for_core",
+           "MEASURED", "PRIO_ANSWER", "PRIO_ANSWER_FIRST", "PRIO_ANSWER_URGENT", "PRIO_HOLD", "P_FLOOR", "THREAT_SCHEMA",
+           "his_stream_rows", "horizon_payouts", "lives_interval", "lives_need", "p_death_of", "partition",
+           "rows_for_core",
            "size_cdf", "threat_candidates"]

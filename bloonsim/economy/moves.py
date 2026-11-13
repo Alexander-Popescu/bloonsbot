@@ -378,12 +378,24 @@ def _gap() -> int:
 
 def eco_chain_move(state: Any, me: int, gd: Any, hz: _Horizon | None = None, *, loadout: Sequence[str],
                    rnd: int) -> EconomyMove | None:
-    """The eco chain of the round's modal eco set, sized by ``search.candidates.eco_model`` (module docstring);
-    None without an eco send or the cash for one."""
+    """The eco chain of the round's modal eco set, sized by ``search.candidates.eco_model`` (module docstring) and
+    capped at the send queue's free room now (``analysis.sends.queue_free`` less our sends submitted and not applied,
+    as ``search.candidates.eco_chain`` caps it); None without an eco send, the cash for one or room in the queue.
+    Uncapped, a chain of 5 chosen into a full queue went out one send per ~55 ticks as the queue drained and held
+    every later economy choice behind it (DUEKGRF/0 r3: two farm tiers chosen, never submitted)."""
+    from bloonsim.analysis.sends import queue_free
     from bloonsim.search import candidates as C
 
+    try:
+        mine = sum(1 for sa in getattr(state, "pending_actions", ()) or ()
+                   if int(sa.player) == int(me) and type(sa.action).__name__ == "SendBloons")
+        room = int(queue_free(state, me)) - int(mine)
+    except Exception:  # noqa: BLE001 - no queue to read: the model's own cap
+        room = 5
+    if room <= 0:
+        return None
     ctx = _search_ctx(state, me, gd, loadout, rnd)
-    model, start = C.eco_model(ctx, _priors())
+    model, start = C.eco_model(ctx, _priors(), quota=min(5, room))
     ecos = [m for m in model.moves(start, 0) if str(m.key).startswith("eco:") and m.cost > 0]
     if not ecos:
         return None
@@ -397,7 +409,7 @@ def eco_chain_move(state: Any, me: int, gd: Any, hz: _Horizon | None = None, *, 
     ret = (-float(m.cost) + float(m.d_flow) * (n_left + float(model.p_rem))) / float(m.cost)
     bound = {"upper_bound": round(float(C.upper_bound(model, start, 0)), 2),
              "nothing_score": round(float(C.nothing_score(model, start, 0)), 2),
-             "return_per_dollar": round(ret, 4), "payouts": n_left, "quota": 5,
+             "return_per_dollar": round(ret, 4), "payouts": n_left, "quota": min(5, room),
              "cash": round(float(start.cash), 2)}
     a0 = m.actions[0][1]
     name = f"{a0.bloonset}{'+c' if a0.camo else ''}{'+r' if a0.regrow else ''}"

@@ -97,6 +97,8 @@ HOLD_KEY = "__hold__"
 HOLD_PRIORITY = 9.0
 #: the dominance bonus per step inside a priority tier (2 steps at most: below the 0.1 gap of the tiers' tops)
 DOMINANCE_STEP = 0.03
+#: item 10: the rounds of income a send's bound counts before the value's tail (the line horizon, two rounds)
+BOUND_ROUNDS = 2.0
 #: |p_kill - 0.5| below this is a decision-boundary row
 BOUNDARY_BAND = 0.1
 #: the eco_delta tie-break factor of ``rank``
@@ -408,12 +410,14 @@ class OffenceLab:
         snap = self.store.latest()
         now = self.scheduler.now_tick() if hasattr(self.scheduler, "now_tick") else tick
         n_dirty = 0
+        ub = self._send_bounds(state, me, specs) if bool(getattr(self, "bound_order", False)) else None
         for s in specs:
             deps = self.deps_signature(base, s)
             row = snap.row("rush", s.key)
             dirty = row is not None and row.get("deps_signature") != freeze(deps)
             n_dirty += int(dirty)
-            self.scheduler.submit(self._job(base, s, deps, self._priority(row, now, dirty, s)))
+            self.scheduler.submit(self._job(base, s, deps, self._priority(row, now, dirty, s,
+                                                                          None if ub is None else ub.get(s.key))))
         t_end = time.perf_counter()
         return {"specs": len(specs), "dirty": n_dirty, "dropped": len(gone), "base_tick": tick,
                 "base_s": float(f"{t_base - t0:.4f}"), "enumerate_s": float(f"{t_enum - t_base:.4f}"),
@@ -425,7 +429,32 @@ class OffenceLab:
         steps = int(math.floor(float(spec.funding_amount) / unit + 1e-9)) if unit > 0 else 0
         return (base.his_sig, (spec.funding_tier, steps), int(base.rnd), tuple(n for n, _w in base.support))
 
-    def _priority(self, row: Any, now: int, dirty: bool, spec: Any) -> float:
+    def _send_bounds(self, state: Any, me: int, specs: Sequence[Any]) -> dict[str, float]:
+        """Follow-up item 10 (design §3.2 for sends): each spec's bound, scaled to [0, 1] over the specs: the most it
+        can take from him (``LV`` of his lives at the lives its RBE could take) plus the income per payout it adds over
+        the payouts of the line horizon and the tail (``value``'s defaults; :data:`BOUND_ROUNDS`), less its price."""
+        from bloonsim.decision_core import value as VAL
+        from bloonsim.economy import ledger as L
+
+        vp = getattr(self, "value_params", None) or VAL.ValueParams()
+        try:
+            his = int(state.players[1 - int(me)].lives)
+            rnd = int(getattr(state.round, "current", 1) or 1)
+            ppr = VAL.payouts_per_round(self.gd, float(L.round_ticks(self.gd, max(1, rnd))))
+            mult = float(getattr(state.players[int(me)], "income_multiplier", 1.0) or 1.0)
+        except Exception:  # noqa: BLE001 - a stand-in state: no bound order
+            return {}
+        tail = float(VAL.by_round(vp.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+        raw = {}
+        for s in specs:
+            take = VAL.lives_value(his, rnd, vp) - VAL.lives_value(max(0, his - int(s.rbe)), rnd, vp)
+            raw[s.key] = take - float(s.eco_cost) * mult * ppr * (BOUND_ROUNDS + tail) - float(s.cost)
+        if not raw:
+            return {}
+        lo, hi = min(raw.values()), max(raw.values())
+        return {k: (0.5 if hi - lo < 1e-9 else (v - lo) / (hi - lo)) for k, v in raw.items()}
+
+    def _priority(self, row: Any, now: int, dirty: bool, spec: Any, ub: float | None = None) -> float:
         sch = self.scheduler
         if hasattr(sch, "priority_for"):
             p = float(sch.priority_for(row, now, dirty))
@@ -434,6 +463,9 @@ class OffenceLab:
 
             p = float(priority_for(row, now, dirty))
         top = math.floor(p) + 0.9999
+        if ub is not None:
+            # item 10: inside its priority tier a spec goes by its bound (highest first), not by its dominance class
+            return min(top, p + 2.0 * DOMINANCE_STEP * float(ub))
         return min(top, p + DOMINANCE_STEP * dominance(spec))
 
     def _base(self, state: Any, me: int, tick: int, eco_rows: Any) -> _Base:

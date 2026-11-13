@@ -78,13 +78,16 @@ class Decision:
 class CoreContext:
     """What a core needs beyond the tables: ``gd``; ``economy_moves`` (``economy.moves.EconomyMove`` rows of this
     state, :class:`~bloonsim.decision_core.runner.LabRunner` enumerates them); ``cash`` (default the ECO row's);
-    ``seq`` (the decision counter, for the token); ``notes`` (appended to)."""
+    ``seq`` (the decision counter, for the token); ``notes`` (appended to); ``inflight`` (enact-fix: the player's
+    in-flight defence rows, ``{"tokens", "spend", "proceeds", "paths": [(tower, path)], "selling": [tower]}``, read
+    by ``RuleCoreV2`` when its ``inflight_guard`` is on; None: nothing in flight)."""
 
     gd: Any = None
     economy_moves: Sequence[Any] = ()
     cash: float | None = None
     seq: int = 0
     notes: list[str] = field(default_factory=list)
+    inflight: Mapping[str, Any] | None = None
 
 
 @runtime_checkable

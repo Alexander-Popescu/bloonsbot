@@ -6,7 +6,8 @@ runs.
 1. ``import bloonsim``;
 2. one fast-tier league game on the first fixture of the schedule with this working tree as the version, as its own
    process started as the runner starts games (``tools/league.py game``, ``PYTHONHASHSEED=0``), its row written to
-   ``game_data/league/smoke/game.jsonl`` (replaced each run; never into ``games/``); it passes when the row has no
+   ``<this worktree>/game_data/league/smoke/game.jsonl`` and its decision log under ``.../smoke/logs`` (replaced each
+   run; inside the worktree that ran it, never shared; never into ``games/``); it passes when the row has no
    ``crash``;
 3. ``bloonsim.live.loop`` replay mode (``run_trace``, the trace's tick clock, in-process labs) started on the newest
    recorded session under the main checkout's ``game_data/live_sessions/`` and run for :data:`LIVE_TICKS` ticks
@@ -44,12 +45,11 @@ def step_import() -> tuple[bool, str]:
     return True, f"bloonsim from {Path(bloonsim.__file__).parent}"
 
 
-def step_game() -> tuple[bool, str]:
+def step_game(core: str | None = None) -> tuple[bool, str]:
     """One fast game as its own process, started as the runner starts games (``version.game_cmd`` / ``game_env``:
-    ``PYTHONHASHSEED=0``)."""
+    ``PYTHONHASHSEED=0``); ``core``: a JSON object of ``RuleCoreV2`` fields over the defaults (a switch's check)."""
     import subprocess
 
-    from bloonsim.league import paths
     from bloonsim.league import pool as P
     from bloonsim.league import row as R
     from bloonsim.league import version as V
@@ -58,12 +58,15 @@ def step_game() -> tuple[bool, str]:
     fx = P.schedule(pool)
     if not fx:
         return False, "the pool has no fixtures"
-    smoke = paths.path("smoke")
+    # the run's own files inside the worktree that ran it (never a file shared between worktrees)
+    smoke = ROOT / "game_data" / "league" / "smoke"
+    smoke.mkdir(parents=True, exist_ok=True)
     out = smoke / "game.jsonl"
     if out.is_file():
         out.unlink()
     cmd = V.game_cmd(ROOT, "tools/league.py", "game", "--fid", str(fx[0]["fid"]), "--version", "worktree", "--tier",
-                     "fast", "--out", str(out), "--log-dir", str(smoke / "logs"))
+                     "fast", "--out", str(out), "--log-dir", str(smoke / "logs"), "--keep-log",
+                     *(("--core", core) if core else ()))
     proc = subprocess.run(cmd, capture_output=True, text=True, env=V.game_env(), check=False)
     rows = R.read_rows(out)
     if not rows:
@@ -121,10 +124,14 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="the smoke check: import, one fast league game, the live replay starts")
     ap.add_argument("--skip-game", action="store_true")
     ap.add_argument("--skip-live", action="store_true")
+    ap.add_argument("--core", default=None, help="the game with these RuleCoreV2 fields (a JSON object, or a JSON "
+                                                 "file holding one) over the defaults: a switch's never-run path")
     a = ap.parse_args(argv)
+    if a.core and Path(a.core).is_file():  # a JSON file of the fields (no quoting on the command line)
+        a.core = Path(a.core).read_text(encoding="utf-8").strip()
     steps = [("import", step_import)]
     if not a.skip_game:
-        steps.append(("game", step_game))
+        steps.append(("game", lambda: step_game(a.core)))
     if not a.skip_live:
         steps.append(("live replay", step_live))
     ok_all = True

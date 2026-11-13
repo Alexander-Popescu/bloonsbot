@@ -1698,6 +1698,175 @@ def _fix3_i47(gd: Any) -> bool:
                        f"t{max(sends) if sends else None}); before, it waited until t{t0 + 1350}")
 
 
+# ==================================================================================================================
+# leak: F2 + F3 + F6 (the def-leak challenger)
+# ==================================================================================================================
+
+def _leak_row(key: str, pde: float, *, cost: float, raw: dict, nat: int, kind: str = "upgrade", tid: int = 56,
+              place: str | None = None, threats: dict | None = None) -> dict:
+    """A synthetic ANSWER row carrying what ``rules.expected_leak`` reads: per THREAT key its mass / horizon and the
+    raw fork leak, the natural fork leak and p_none per horizon."""
+    r = _answer(key, pde, cost=cost, kind=kind, tid=tid, place=place)
+    th = threats or {}
+    r["per_threat"] = {k: {"p_death": pde, "lives_lost": int(raw[k]), "p": th[k][0], "horizon": th[k][1],
+                           "inherited": False} for k in raw}
+    r["natural_lives_lost"] = {"fork": int(nat)}
+    hs = sorted({h for _p, h in th.values()})
+    r["p_none_by_horizon"] = {h: max(0.0, 1.0 - sum(p for p, hh in th.values() if hh == h)) for h in hs}
+    return r
+
+
+def _leak_synthetic() -> bool:
+    from bloonsim.decision_core.rules import LIVE_CORE, expected_leak
+
+    say("== F2 + F3 (synthetic tables, Farm / Glue Gunner / Heli Pilot, round 6, 150 lives, cash $1,300): the hold "
+        "dies (P(death) 0.30)")
+    th = {"40xBlueSpaced1|now": (0.3, "now"), "60xGreenSpaced1|now": (0.2, "now")}
+    rows = [_leak_row("hold", 0.30, cost=0.0, kind="hold", raw={"40xBlueSpaced1|now": 150, "60xGreenSpaced1|now": 150},
+                      nat=20, threats=th),
+            _leak_row("up:56.0->10", 0.010, cost=120.0, raw={"40xBlueSpaced1|now": 145, "60xGreenSpaced1|now": 148},
+                      nat=19, threats=th),
+            _leak_row("place:GlueGunner@60,196", 0.015, cost=275.0, kind="place", place="GlueGunner",
+                      raw={"40xBlueSpaced1|now": 140, "60xGreenSpaced1|now": 145}, nat=17, threats=th),
+            _leak_row("place:HeliPilot@120,150", 0.000, cost=1200.0, kind="place", place="HeliPilot",
+                      raw={"40xBlueSpaced1|now": 4, "60xGreenSpaced1|now": 10}, nat=0, threats=th),
+            _leak_row("tgt:56->Strong", 0.050, cost=0.0, kind="targeting", tid=56,
+                      raw={"40xBlueSpaced1|now": 147, "60xGreenSpaced1|now": 148}, nat=19, threats=th),
+            _leak_row("tgt:57->Close", 0.060, cost=0.0, kind="targeting", tid=57,
+                      raw={"40xBlueSpaced1|now": 150, "60xGreenSpaced1|now": 150}, nat=20, threats=th)]
+    for r in rows:
+        if r["key"].startswith("tgt:"):
+            from bloonsim.lab.answers import AnswerSpec
+            from bloonsim.match.actions import SetTargeting
+
+            spec = AnswerSpec(kind="targeting", actions=((0, SetTargeting(int(r["key"][4:6]), r["key"].split(">")[1])),),
+                              cost=0.0, sells=(), net_cash=0.0, key=r["key"])
+            r["spec"] = spec.to_dict()
+    hold_leak = expected_leak(rows[0])
+    for r in rows:
+        el = expected_leak(r)
+        say(f"  {r['key']:<26} cost ${r['cost']:>6,.0f} P(death) {r['p_death_expected']:.3f} expected leak {el:6.1f} "
+            f"saves {hold_leak - el:6.1f} net ${20.0 * (hold_leak - el) - r['cost']:,.0f} (life $20)")
+    ours = _ours(cash=1300.0, rnd=6, defence=(SimpleNamespace(tower_id=56, sell_value=200.0),
+                                               SimpleNamespace(tower_id=57, sell_value=200.0)))
+    got = {}
+    for flag in (False, True):
+        d = _d2(LIVE_CORE(leak_priced_defence=flag), _tables(rows, ours=ours))
+        got[flag] = d
+        say(f"  leak_priced_defence={flag}: t{TICK} {d.id} ({d.how}) ${d.cost:,.0f} actions "
+            f"{[type(x).__name__ for _o, x in d.actions]} flags {list(d.flags)}\n      reason: {d.reason}")
+    ok = got[False].keys.get("answer") == "up:56.0->10" and got[True].keys.get("answer") == "place:HeliPilot@120,150" \
+        and any(f == "free_row_compounded:tgt:56->Strong" for f in got[True].flags)
+    # R3 (the hold passes P1, its expected leak is above 0): the old rule's cheapest passing upgrade, the new one's
+    ok3 = True
+    small = None
+    for tag, hraw, hnat, uraw in (("big leak", 150, 20, 148), ("small leak", 60, 5, 58)):
+        th3 = {"40xBlueSpaced1|+1": (0.5, "+1")}
+        rows3 = [_leak_row("hold", 0.010, cost=0.0, kind="hold", raw={"40xBlueSpaced1|+1": hraw}, nat=hnat,
+                           threats=th3),
+                 _leak_row("up:56.0->10", 0.008, cost=120.0, raw={"40xBlueSpaced1|+1": uraw}, nat=hnat, threats=th3),
+                 _leak_row("place:HeliPilot@120,150", 0.000, cost=1200.0, kind="place", place="HeliPilot",
+                           raw={"40xBlueSpaced1|+1": 0}, nat=0, threats=th3)]
+        ours3 = _ours(cash=2000.0, rnd=6, defence=(SimpleNamespace(tower_id=56, sell_value=200.0),))
+        hl3 = expected_leak(rows3[0])
+        for r in rows3:
+            el = expected_leak(r)
+            say(f"  R3 ({tag}) rows: {r['key']:<26} cost ${r['cost']:>6,.0f} expected leak {el:5.1f} net "
+                f"${20.0 * (hl3 - el) - r['cost']:,.0f}")
+        got3 = {}
+        for flag in (False, True):
+            d = _d2(LIVE_CORE(leak_priced_defence=flag), _tables(rows3, ours=ours3))
+            got3[flag] = d
+            say(f"  R3 ({tag}) leak_priced_defence={flag}: t{TICK} {d.id} ({d.how}) flags {list(d.flags)} | "
+                f"{d.reason}")
+        if tag == "big leak":
+            ok3 &= got3[False].keys.get("answer") == "up:56.0->10" and got3[True].keys.get("answer") == \
+                "place:HeliPilot@120,150" and got3[True].how == "r3"
+            big = got3
+        else:
+            ok3 &= got3[True].how != "r3" and "r3_no_positive_net" in got3[True].flags
+            small = got3
+    ok &= verdict(ok, f"F2/F3 t{TICK}: the old rule bought {got[False].id} (${got[False].cost:,.0f}); the new one "
+                      f"{got[True].id} (${got[True].cost:,.0f}) with the largest net value, the free row "
+                      f"tgt:56->Strong compounded (flag free_row_not_forked); tgt:57->Close (saves 0) dropped")
+    ok &= verdict(ok3, f"F6 t{TICK}: the hold passes P1; the old R3 buys {big[False].id} on the dollar trigger; the new "
+                       f"R3 buys {big[True].id} (net > 0) and nothing when every net is <= 0 ({small[True].id}, "
+                       f"flag r3_no_positive_net)")
+    return ok
+
+
+def _leak_real(a: Any) -> bool:
+    """The real DefenceLab on a Farm / Glue / Heli board; RuleCoreV2 with the switch off and on, same rows."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision_core.interface import CoreContext
+    from bloonsim.decision_core.rules import LIVE_CORE, expected_leak
+    from bloonsim.economy.eco_table import eco_rows
+    from bloonsim.fork.pool import InProcessExecutor
+    from bloonsim.lab import defence as D
+    from bloonsim.lab.scheduler import LabScheduler
+    from bloonsim.lab.store import TableStore
+    from bloonsim.maps_ai.book import load_book, side_spots
+    from bloonsim.match.scenario import TowerSpec
+
+    gd = load_game_data()
+    spots = side_spots(load_book(), "park", "left")
+    fx, fy = spots["BananaFarm"][0]
+    gx, gy = (spots.get("GlueGunner") or spots["Bloonchipper"])[0]  # the book has no Glue spot on park
+    st = _scenario(gd, rnd=a.round, cash=a.cash, lives=150, his_cash=a.his_cash, his_income=a.his_income,
+                   towers=(TowerSpec("BananaFarm", fx, fy, (1, 0)), TowerSpec("GlueGunner", gx, gy, (1, 0))))
+    say(f"\n== real DefenceLab: park round {a.round}, Farm 1-0 + Glue 1-0, cash ${a.cash:,.0f}, his cash "
+        f"${a.his_cash:,.0f} income ${a.his_income:,.0f}")
+    store = TableStore()
+    sch = LabScheduler(InProcessExecutor(strict=False), store)
+    lab = D.DefenceLab(gd, store, sch)
+    t0 = time.perf_counter()
+    lab.refresh(st, 0, int(st.tick), loadout=FGH)
+    lab.run_until_idle(timeout_s=1800)
+    snap = store.latest()
+    ans = [r for r in snap.answer if r.get("kind") == "answer"]
+    hold = snap.row("answer", "hold")
+    hl = expected_leak(hold)
+    say(f"  {len(ans)} answer rows in {time.perf_counter() - t0:.0f} s; hold P(death) {hold['p_death_expected']:.3f} "
+        f"expected leak {hl:.1f}")
+    eco = tuple(eco_rows(st, gd, me=0))
+    got = {}
+    for flag in (False, True):
+        core = LIVE_CORE(leak_priced_defence=flag)
+        core.mem.opening_done = True
+        d = core.decide(snap, eco=eco, state=st, me=0, tick=int(st.tick), ctx=CoreContext(gd=gd))
+        got[flag] = d
+        say(f"  leak_priced_defence={flag}: {d.id} ({d.how}) ${d.cost:,.0f} | {d.reason}")
+    for flag, d in got.items():
+        k = d.keys.get("answer")
+        r = snap.row("answer", k) if k else None
+        if r is not None:
+            say(f"    {k}: cost ${r['cost']:,.0f} expected leak {expected_leak(r):.1f} (saves {hl - expected_leak(r):.1f})"
+                f" P(death) {r['p_death_expected']:.3f}")
+    keys = [k for k in (got[False].keys.get("answer"), got[True].keys.get("answer")) if k]
+    keys += [r["key"] for r in sorted(ans, key=lambda r: hl - expected_leak(r), reverse=True)[:1] if r["key"] not in keys]
+    for k in keys:
+        r = snap.row("answer", k)
+        s = hl - expected_leak(r)
+        pc = float(r.get("priced_cost") or r["cost"])
+        say(f"    net of {k} (P(death) {r['p_death_expected']:.3f}, saves {s:.1f}, ${pc:,.0f}): at 150 lives "
+            f"${20.0 * s - pc:,.0f}, at 40 lives ${20.0 * 150.0 / 40.0 * s - pc:,.0f}")
+    top = sorted(ans, key=lambda r: hl - expected_leak(r), reverse=True)[:6]
+    say("  rows saving the most: " + "; ".join(f"{r['key']} ${r['cost']:,.0f} saves {hl - expected_leak(r):.1f}"
+                                               for r in top))
+    sch.close()
+    # informational (no verdict): what the two rules choose on real rows of this state
+    say(f"INFO: real rows (round {a.round}): the switch off chose {got[False].id} ({got[False].how}), on "
+        f"{got[True].id} ({got[True].how})")
+    return True
+
+
+def cmd_leak(a: Any) -> int:
+    ok = _leak_synthetic()
+    if a.real:
+        ok &= _leak_real(a)
+    return 0 if ok else 2
+
+
 def _fix3_stall(gd: Any) -> bool:
     """A rush send stalled past STALL_TICKS drops the rush's rows only; a decision queued alongside keeps its rows."""
     from bloonsim.match.actions import SendBloons, SetTargeting
@@ -1895,12 +2064,18 @@ def main(argv: list[str] | None = None) -> int:
     la.add_argument("path")
     fx = sub.add_parser("fix3")
     fx.add_argument("--items", default="f1,f4,f7,f8,i47,stall,r0lock,rebuy")
+    lk = sub.add_parser("leak")
+    lk.add_argument("--real", action="store_true")
+    lk.add_argument("--round", type=int, default=6)
+    lk.add_argument("--cash", type=float, default=1300.0)
+    lk.add_argument("--his-cash", type=float, default=1500.0)
+    lk.add_argument("--his-income", type=float, default=450.0)
     a = ap.parse_args(argv)
     if a.cmd == "livelock-analyse":
         return livelock_analyse(Path(a.path))
     fn = {"game": cmd_game, "analyse": cmd_analyse, "reserve": cmd_reserve, "emergency": cmd_emergency,
           "live": cmd_live, "stall": cmd_stall, "spikes": cmd_spikes, "replay": cmd_replay, "show": cmd_show,
-          "killloop": cmd_killloop, "livelock": cmd_livelock, "fix3": cmd_fix3}[a.cmd]
+          "killloop": cmd_killloop, "livelock": cmd_livelock, "fix3": cmd_fix3, "leak": cmd_leak}[a.cmd]
     return fn(a)
 
 

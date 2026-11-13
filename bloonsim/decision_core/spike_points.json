@@ -1,0 +1,12 @@
+{
+ "dataset": "real_matches_v8",
+ "maps": {},
+ "merge_px": 6.0,
+ "records": 98,
+ "rooms": [
+  "ZOMG"
+ ],
+ "rounds": 2,
+ "schema": "spike_points/1",
+ "uses": 0
+}

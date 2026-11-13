@@ -400,10 +400,14 @@ class _V2Memory:
     rush_until: int | None = None                  # our last rush is sent / on his field until this tick (approx.)
     farm_sale_rush: tuple | None = None            # (round, rushes funded by farm sales chosen in that round)
     emergency_farm_sale: int | None = None         # the round R2's emergency / lethal last sold a farm or bank
+    sold_types: dict = field(default_factory=dict)  # B4 (b): tower type -> the round R2's emergency / lethal sold one
     touched: dict = field(default_factory=dict)    # tower id -> the round it was placed / upgraded
     targeted: dict = field(default_factory=dict)   # tower id -> the round of its last targeting change
     seen: set = field(default_factory=set)         # tower ids seen on our board
     spiked: bool = False                           # the opening spikes chosen (offline: no state to read)
+    saving: tuple | None = None                    # L: (line key, first step's cost, root tick) of the save chosen
+    lines_logged_root: int | None = None           # M2: the line root whose rows the log carries already
+    reading_holds: int = 0                         # item 1: L's reading holds in a row (0 once a root is read)
     spike_at: int | None = None                    # the opening spikes wait for this tick (random in round 1)
     spike_frac: float | None = None                # the opening spikes' route fraction (random near the exit)
     rng: Any = None                                # the match's spike draws (spike_draws(seed)), made on first use
@@ -449,6 +453,24 @@ class _Absent:
 _ABSENT = _Absent()
 #: the decisions' undo records kept (a transaction that never ran is reported within seconds)
 UNDO_KEEP = 256
+#: the income payout period in ticks (6 s: cash +income every 360 ticks, the round-1 clock of the 2026-11-13 reading)
+PAYOUT_TICKS = 360
+
+
+def payout_period(gd: Any) -> float:
+    """The income payout period in ticks (``value.payout_ticks``: the game data's ``give_cash_timer`` x the tick
+    rate, the one definition); :data:`PAYOUT_TICKS` only for a stand-in game data without rules."""
+    from bloonsim.decision_core.value import payout_ticks
+
+    try:
+        return float(payout_ticks(gd))
+    except AttributeError:  # a stand-in game data (offline tables)
+        return float(PAYOUT_TICKS)
+
+
+def payouts_per_round(gd: Any, round_ticks: float) -> float:
+    """B1: income payouts in a round of ``round_ticks`` ticks (:func:`payout_period`)."""
+    return float(round_ticks) / max(1.0, payout_period(gd))
 
 
 def spike_draws(seed: int) -> tuple[int, float]:
@@ -464,8 +486,13 @@ def spike_draws(seed: int) -> tuple[int, float]:
 
 @dataclass
 class RuleCoreV2:
-    """The owner's rules (brief 2026-11-07), every rule named in ``Decision.reason``; one rule acts per decision, in
-    this order:
+    """The owner's rules (brief 2026-11-07), every rule named in ``Decision.reason``; one rule acts per decision.
+
+    **M1 of the decision design** (``lines_decide``, the default; ``docs/league/DECISION_DESIGN_2026-11-13.md`` §6):
+    R9, R2 as below; then **L**: the best of this root's line rows by ``decision_core.value`` (every option generated
+    from the position and the wait line, each forked to the start of round ``rnd + line_horizon_rounds``): its first
+    step when the cash pays it, a hold while it saves for it, the rules below when the wait line is best; then R6 / R7
+    and R5. R0, R3 and R4 do not act (their fields are read only with ``lines_decide`` False). The pre-M1 order:
 
     * **R2 survival** first: P1 = the hold row's ``p_death_expected`` (``now`` / ``+1`` / ``+2``; ``now`` only while
       our lives fell in the last ``falling_window_ticks``), floor ``p_floor``. A failing hold takes the cheapest
@@ -506,6 +533,17 @@ class RuleCoreV2:
     transaction ended live with no step sent) is undone by :meth:`drop` with its token, that decision's writes
     only. The reserve = the larger of ``reserve_by_round`` (the dollars of the last entry whose round
     <= the round) and the cheapest passing cash answer's cost above $0 (powers aside); R2 and the emergency ignore it.
+    **Leak-priced defence** (``leak_priced_defence``, on by default; F2 / F3 / F6 of the 2026-11-12 loss reading):
+    every defensive row whose :func:`expected_leak` is not ``min_leak_drop`` lives below the hold's is dropped; R2's
+    cash answer, its bank-withdrawal and farm-sale emergencies and R3 take, among the rows that pass the floor and the
+    cash (plus allowed sells) pays, the largest net value ``life_price x 150 / lives x lives saved - priced cost``
+    (R3 only above 0); "lethal" (nothing passes) takes the lowest P(death) among the affordable rows that lower
+    P(death) or the leak, rows within ``lethal_p_band`` tied to the largest net, never the hold while one exists; the
+    free row that saves the most is compounded into a paid choice (flag ``free_row_not_forked``); R3 triggers on the
+    hold's expected leak above ``r3_leak_trigger`` (``defence_floor_share`` 0; ``defence_floor_share_v1`` applies with
+    the switch off). Off: the rules above exactly. B7 / B8 (loss reading 2026-11-13 §7.5): ``keep_passing_rows`` keeps
+    a row the leak filter would drop when it passes the floor and the hold fails; ``same_root_rows_only`` leaves out
+    of every comparison the rows read on an older root than the hold's (p1 ``older_root_rows``).
     No row is chosen whose cash cost exceeds our cash plus its own sells' proceeds (plus, in the bank-withdrawal
     branch, the withdrawal); the hold always can be."""
 
@@ -523,7 +561,9 @@ class RuleCoreV2:
     boost_forced_x: float = 3.0
     boost_forced_min: float = 3000.0
     min_attack_round: int = 6
-    defence_floor_share: float = 0.5
+    #: R3's dollar trigger "defence value below this x the pros' p50" (F6: 0 with ``leak_priced_defence``, kept as a
+    #: field; ``defence_floor_share_v1`` applies when the switch is off)
+    defence_floor_share: float = 0.0
     eco_horizon: int | str = "end"
     early_eco_round: int = 8
     early_eco_keep: float = 0.25
@@ -534,6 +574,15 @@ class RuleCoreV2:
     opening_rounds: int = 2
     #: R10: the DefenceLab forks every THREAT row of an answer when the hold fails P1 (no inherited hold readings)
     inherit_on_fail: bool = False
+    #: T2 (takeover loss reading 2026-11-13): the DefenceLab replays his waves seen on our track in the last this many
+    #: ticks once more in every fork (hold, natural, answers): same sequence and spacing from the root tick, plain
+    #: sends, only bloonsets still unlocked (``lab.defence.his_stream_rows``); 0 = off (the forks as before; the
+    #: default on core-next: the league dropped def-stream at the position stage, run 4, and R2's forks stay the
+    #: champion's until M4; the line forks replay his stream by ``stream_window_ticks``)
+    his_stream_window_ticks: int = 0
+    #: a stream send refused for a full queue is retried this many ticks later, the fork stepping in its normal
+    #: chunks meanwhile (1: the next tick, one-tick steps, as the plan's sends)
+    his_stream_retry_ticks: int = 10
     #: R9: rows that predate our last action hold back at most this many ticks after it (never while lives fall)
     max_holdback_ticks: int = 120
     #: the reserve's floor by round: (round, dollars), the last entry whose round <= the round applies. The numbers
@@ -548,13 +597,606 @@ class RuleCoreV2:
     #: R4 buys no farm / bank in a round in which R2's emergency or "lethal" sold one for defence (the smoke game
     #: 2026-11-12: farm sold at t1758 for a Glue Gunner, a new farm bought by R4 at t1800). False: no such wait
     no_farm_rebuy_after_emergency_sale: bool = True
-    #: the match's random draws (the opening spikes' tick and route fraction)
+    #: F2 + F3 + F6 of the 2026-11-12 loss reading (one challenger): R2, its emergencies (bank withdrawal, farm
+    #: sale) and R3 choose the largest net value (``life price x (expected_leak(hold) - expected_leak(row)) - priced
+    #: cost``) among the rows that pass the death floor (R3: only a net above 0); "lethal" takes the lowest P(death)
+    #: with ``lethal_p_band`` ties to the largest net; rows that do not lower the expected leak by ``min_leak_drop``
+    #: lives are dropped, the best free row is compounded into the chosen paid row, and R3 triggers on the hold's
+    #: expected leak above ``r3_leak_trigger``. False: core-fix3's choices exactly
+    leak_priced_defence: bool = True
+    #: dollars per life at 150 lives (scaled by 150 / our lives); no trusted price yet: a parameter (tuner $5-100)
+    life_price: float = 20.0
+    #: "lethal": rows within this P(death) of the lowest are tied (the tie goes to the largest net value)
+    lethal_p_band: float = 0.02
+    #: F3: a row whose expected leak is not at least this many lives below the hold's is no answer
+    min_leak_drop: float = 1.0
+    #: F6: R3 acts while the hold's expected leak (lives) is above this
+    r3_leak_trigger: float = 0.0
+    #: core-fix3's ``defence_floor_share`` (R3's dollar trigger), used only when ``leak_priced_defence`` is False
+    defence_floor_share_v1: float = 0.5
+    #: B7 (loss reading 2026-11-13 §7.5): ``min_leak_drop`` never drops a row whose P(death) passes the floor while
+    #: the hold's fails. False: the leak filter alone (as before)
+    keep_passing_rows: bool = True
+    #: B8: an ANSWER row whose ``base_tick`` is older than the hold row's is not compared with that hold (kept in the
+    #: table, neither chosen nor counted as a saving; it waits for its own reading on the hold's root). False: every
+    #: row is compared (as before)
+    same_root_rows_only: bool = True
+    #: B5: in a fork where we die the expected leak reads the leak uncapped by our lives (``lives_uncapped``: a later
+    #: death reads less, ``DefenceLab._uncapped``), so a row that delays the death saves lives against the hold.
+    #: False: a dead fork reads the lives we had (as before)
+    uncapped_leak: bool = True
+    #: B5: in "lethal" a row that lowers neither P(death) nor the capped leak (it only delays the death) is a candidate
+    #: only when its net value (life price x uncapped lives saved - priced cost) is at least this many dollars; the
+    #: replay DUDOLCK/0@12374 spent $1,900 / $1,250 / $1,400 / $2,000 on rows saving 1-5 uncapped lives without it.
+    #: ``-inf``: any such row (B5 as first built)
+    delay_net_min: float = 0.0
+    #: B6 (loss reading 2026-11-13 §7.5): R2's emergency and "lethal" may take a deep row (``AnswerSpec.deep``) of a
+    #: standing tower (not a place row: its tiers are deferred) that sells our other defence towers (not its own, none
+    #: placed / tiered in the last two rounds) when its cost is at least ``swap_min_x`` x their sell value; the
+    #: decision records them (``p1.swap_sold``, flag ``swap_sold:<ids>``).
+    #: The player passes both to the DefenceLab, which then also makes the swap rows. False: no defence sale (as before)
+    swap_defence_sells: bool = False
+    swap_min_x: float = 2.0
+    #: enact-fix (2026-11-13: DUDOLCK/0@12374 t13478, a sell-funded R2 row cancelled by the next decision after its
+    #: sale, the next rows selling more farms): a chosen defence row whose first action went out is a transaction.
+    #: The player (``TablesPlayer``) completes its remaining actions before another defence row (a later choice is
+    #: queued behind it; a passing hold cancels it only with ``inflight_hold_cancels``) and hands the core its pending
+    #: cash (``CoreContext.inflight``): the core chooses on cash + the proceeds still due - the spend still due, and
+    #: leaves out every defensive row
+    #: that upgrades a (tower, path) the in-flight row upgrades or sells / names a tower it sells (p1 ``inflight``,
+    #: flag ``inflight_guard``). False: as before (a p1 / lethal / kill choice cancels the running queue)
+    inflight_guard: bool = True
+    #: with ``inflight_guard``: a passing hold (``how`` ``hold``) cancels the in-flight row's remaining actions. Off
+    #: by default: in DUEKEUL/1@9916 it cancelled a sell-funded chain at t10048 right after its farm sale landed (the
+    #: proceeds went to eco sends; the next lethal decision sold another farm), the very defect the guard is for
+    inflight_hold_cancels: bool = False
+    #: with ``inflight_guard``: while a defence row is in flight (an action of it still due) and our lives are not
+    #: falling, no defence row funded by a sale is chosen: the rows (the hold too) were read on roots without the
+    #: in-flight row's remaining actions, so they read a death the in-flight row answers (DUEKEUL/1@9916 t10192: farm
+    #: 25 sold for a new Sub 3 ticks before the in-flight Sub 0-3 landed). False: sale-funded rows stay eligible
+    inflight_no_new_sales: bool = True
+    #: B3 (round-1 reading 2026-11-13 §7): the spikes' spot and tick come from forks. The DefenceLab makes at most
+    #: ``spike_rows_max`` Red Hot Spikes ANSWER rows (``opening.spike_spots``: route fractions of every lane the
+    #: current round's natural bloons take, then our sent route's ``RHS_FRACTION`` point; no stored point is read),
+    #: each moved by a seeded ``spike_jitter_px`` (kept only where the moved point is placeable; the row forks the
+    #: moved point); R2's power branch reads them. Pre-M1 (``lines_decide`` False) R0 also takes the spikes in rounds
+    #: 1-2 when the hold's expected leak of the current round ("now") is above 0, the row with the lowest expected leak
+    #: (tie: the later spot on the natural lane), and only when it is below the hold's; with the lines on, the spikes
+    #: are L's power options (every spot of ``spike_spots``, no cap; ``spike_jitter_px`` applies). False: the random
+    #: tick and route fraction (``spike_draws``) and the one row at ``RHS_FRACTION`` (as before)
+    spikes_by_fork: bool = True
+    spike_rows_max: int = 6
+    spike_jitter_px: float = 6.0
+    #: B4 (a) (round-1 reading §7, H3 cause 2: R0 held "waiting for $1,200" with $610-670 in hand to the end of round
+    #: 1, the farm tier never reached): while R0 waits for cash for its next step, R6 / R3 / R4 / R5 act on a spend
+    #: that moves that step's purchase by at most this many ticks (the payouts it needs, recomputed from our cash and
+    #: income per payout, may grow by ``opening_delay_max_ticks // payout period``). 0: R0 holds while it waits (as
+    #: before)
+    opening_delay_max_ticks: int = 360
+    #: B4 (b) (D2: R0 re-bought the farm R2 had sold): False: an opening place step (and its upgrade steps) of a tower
+    #: type that R2's emergency or "lethal" sold this match is done. True: R0 buys it again (as before)
+    opening_rebuys_sold: bool = False
+    #: B2 (round-1 reading §7, D1: the round-1 farm, valued "eco_value 978 at end", was sold 30-70 ticks into round 2
+    #: in 8 of 8 games read): when a farm move's own ANSWER row (the board after the purchase) fails the floor at +1
+    #: or +2 and no cash answer passes there with the cash the purchase leaves (only sale-funded rows would), R4 and
+    #: R0's farm step value it only to that horizon: the bananas it adds until then (rate added x the rounds to the
+    #: horizon x the collect rate) less what the forced sale loses (price x (1 - the sell modifier)); R4 takes it only
+    #: above 0, R0 lets the other rules act instead. Real quantities only. False: ``eco_value`` at ``eco_horizon``
+    #: (as before)
+    farm_value_to_forced_sale: bool = True
+    #: the round-2 brief beside B1 (round-1 reading §7 B2, D1: DUACGGB/0 sold its farm with a frozen hold of 0 on
+    #: "worst threat 40xBlueSpaced1 p 0.086"): R2's emergency sales (farm-sell funded rows) and the "lethal" rows that
+    #: sell are taken only while a rush of his is on our field: the RBE of his sent bloons alive on our track plus the
+    #: waves in our send queue at least ``emergency_sale_rush_rbe`` (the live policy's sell gate, ``ReactionConfig
+    #: .sell_rush_only`` / ``min_rbe``; owner 2026-11-04: "sell if it DOES come"), or when the hold's natural fork
+    #: alone kills us (the natural round is no hypothesis). A natural leak short of death is not a rush; a state the
+    #: core cannot read keeps the sale. False: a weighted hypothetical rush may fund a sale (as before)
+    emergency_sale_needs_rush_on_field: bool = True
+    emergency_sale_rush_rbe: float = 60.0
+    #: B1 (round-1 reading §7, the coordinator's decisions and the owner's rule of 2026-11-13: no table of stored
+    #: moves): R0's next purchase in the opening is chosen by fork among candidates generated from the live position
+    #: (``decision_core.opening_fork.generate``: each placement of a loadout type at each spot class of the lab's spot
+    #: list and each next tier of a tower on our board, within cash + the income of ``opening_wait_ticks``; by cost
+    #: descending, at most ``opening_candidates_max`` rows). The DefenceLab forks each on every new root (queued first;
+    #: the natural rounds to ``tick + opening_fork_ticks``: the purchase as soon as the cash allows, then the greedy
+    #: eco continuation) plus "open:stop" (no purchase at all); R0 takes the row of the largest value, cash + bananas
+    #: on the ground + bank balances + the board's sell value + (income per payout x the payouts in a round + farm
+    #: income per round) x ``opening_value_rounds`` (``payouts_per_round``) - the life price x the fork's lives lost,
+    #: and enacts that purchase, re-chosen every decision; "open:stop" ends the opening. No row of the hold's root yet:
+    #: R0 waits as it waits for cash (B4's cap). False: today's stored line (``opening.opening_steps``)
+    opening_by_fork: bool = True
+    opening_candidates_max: int = 6
+    #: B1: the wait R0 tolerates for a candidate: its cost may reach our cash + the income of the payouts in this many
+    #: ticks (720: two payouts, the round-0 farm's $1,100 from $650 at $250 a payout)
+    opening_wait_ticks: int = 720
+    opening_value_rounds: int = 5
+    opening_fork_ticks: int = 2400
+    #: the round length the opening forks see (ticks): the median length of rounds 1 and 2 in the 232 round-1 ladder
+    #: games of 3ba5196 (round 1 1,350.5, round 2 1,243.5, both 1,269; ``economy.ledger.round_ticks`` models 821 /
+    #: 669, spawn window + gap only, without the clearing); with the 360-tick payout 3.525 payouts a round
+    opening_round_ticks: float = 1269.0
+    #: M1 of the decision design (``docs/league/DECISION_DESIGN_2026-11-13.md`` §6): the line block L replaces R0 (the
+    #: opening), R3 (pre-emptive defence) and R4 (farms): on every root of every round the DefenceLab forks the line of
+    #: every option generated from the position (``decision_core.options.generate``: placements, next tiers, target
+    #: boards, spikes, each payable now or saved for before the horizon) and the wait line, to the start of round
+    #: ``rnd + line_horizon_rounds`` (``line_horizon_cap_ticks`` at most), at most ``line_rows_max`` options; L takes
+    #: the line of the largest value (``decision_core.value``: the dollar margin of both sides' forward wealth and
+    #: lives while ``win_scale_by_round`` is unset) and enacts its first step, holds while it saves for it, and lets
+    #: R6 / R7 / R5 act when the wait line is best. False: the pre-M1 rules (R0 / R3 / R4 and B1's opening rows) exactly
+    lines_decide: bool = True
+    line_rows_max: int = 16
+    line_horizon_rounds: int = 2
+    line_horizon_cap_ticks: int = 6000
+    #: the evaluation's parameters (``value.ValueParams``, design §4.1 at their starting values): dollars per life at
+    #: 150 lives by round (the one life price, ``value.life_price``; the ladder's ``LIFE_PRICE_BY_ROUND``), rounds of
+    #: income past the fork by round, dollars per logit of winning by round (() = unset: the dollar margin), a power
+    #: use's worth by round (() = 0), the ordering of dying lines, and the hard death floor as a named switch (None:
+    #: off; a weight: a line whose dying rows weigh more is never chosen)
+    life_price_by_round: tuple = ((1, 20.0),)
+    fw_tail_rounds_by_round: tuple = ((1, 5.0),)
+    win_scale_by_round: tuple = ()
+    use_worth_by_round: tuple = ()
+    death_delay_eps: float = 0.01
+    death_floor: float | None = None
+    #: review item 6 (core-next 2026-11-13): a new send of his against us re-bases the DefenceLab this many ticks
+    #: after its last base at the earliest (``LabRunner.rebase_on_send_min_ticks``; the player passes it). M2 (design
+    #: §5.1: an event re-bases at once): 0
+    rebase_on_send_min_ticks: int = 0
+    #: coordinator 2026-11-13 (5): with ``use_worth_by_round`` unset a power use left is worth the placement price of
+    #: the cheapest non-eco tower type of the loadout (what the same effect costs bought as a tower; the design's
+    #: drill fit replaces it, M6). False: a use is free (M1)
+    use_worth_cheapest_tower: bool = True
+    #: coordinator (5): no power in the pre-game round 0 unless the wait line forecasts a leak before our first payout
+    no_pregame_power: bool = True
+    #: M2 (design §3.2-§3.4): the DefenceLab forks the wait line first, the previous root's best and unread options
+    #: next, the rest by the evaluation's bound (``value.upper_bound``), and skips an option whose bound is below the
+    #: best value read (``line_rows_max`` no longer applies). False: M1's capped round robin
+    lines_bound_order: bool = True
+    #: M2 (design §5.3): the least gain of the best line over the wait line that moves the bot, by round (dollars
+    #: while the win scale is unset); ((1, 0.0),) = off
+    act_margin_by_round: tuple = ((1, 0.0),)
+    #: coordinator (2), until M4: R2 may not spend the cash the chosen save line holds unless a rush of his is on
+    #: our field, queued or in flight (``his_sends``, ``emergency_sale_rush_rbe``). False: R2 spends it (M1)
+    r2_keeps_saved_cash: bool = True
+    #: M3 (design §1.3, §1.4, §3.3): the line forks play scenarios: the natural rounds with his stream going on, and
+    #: his rushes of the THREAT rows weighted by the send model; our reaction (the self policy) answers inside every
+    #: fork; staged (wait on every scenario; an option on the natural rounds and wait's worst scenario, the best three
+    #: on the rest; an unread scenario at wait's row plus the option's dFW). Needs ``lines_bound_order``. False: M2
+    lines_scenarios: bool = True
+    #: M3: a rush family's mass over the horizons now / +1 / +2 payouts of his: "equal" (thirds, the design's start)
+    #: or "worst" (today's P1 reading: the worst horizon takes it all)
+    threat_timing: str = "equal"
+    #: M3: his sends seen on our track in the last this many ticks replayed in every line fork (``def-stream``'s
+    #: replay, ``lab.defence.his_stream_rows``); 0 = no stream in the line forks
+    stream_window_ticks: int = 600
+    #: M3: the RBE of his sends started on our field that triggers our reaction in a line fork (the self policy's
+    #: gate; ``emergency_sale_rush_rbe`` today, 60); None = the self policy's own arming
+    pi_react_rbe: float | None = 60.0
+    #: M3: the fixed template rushes (``opponent.sends.PRO_RUSH_ROUNDS``) as scenarios of their own in the line forks;
+    #: False (the design): their mass goes with the rows left out at their horizon (R2's THREAT rows keep them)
+    line_pro_templates: bool = False
+    #: M4 (design §6 M4): R2 is removed: the ANSWER enumeration's rows (upgrade, chain, place, place_chain, deep,
+    #: targeting, ability, power, sale-funded with farm and defence sales, compound) are options of the line forks,
+    #: valued by the same ``V`` (one life price: ``life_price_by_round``), the DefenceLab forks no ANSWER row but the
+    #: hold; a chosen answer is enacted whole (a transaction). Needs ``lines_scenarios``. False: M3 (R2 as before)
+    answers_as_options: bool = True
+    #: M4: at most this many of the enumeration's rows become options a root (its order); None = all
+    line_answer_rows_max: int | None = None
+    #: M5 (design §6 M5): sends are options: R5, R6, R7 are off; the economy moves (the eco chain, farm moves,
+    #: withdrawals) are line options of the DefenceLab, the offence lab's RUSH rows are valued in L by the same V
+    #: (our side: wait's row with the send's forward-economy change; his: each branch's lives lost, forced spend and
+    #: death, design §2.4, [A-SEP]) from round 1. Needs ``answers_as_options``. False: M4 (R5 / R6 / R7 as before)
+    sends_as_options: bool = True
+    #: M5, until our rush in flight is a pending action of the root (design §5.2, not built): no new rush while our
+    #: last one is being sent / on his field (``_V2Memory.rush_until``, ``rush_field_ticks``); False: off
+    rush_in_flight_blocks: bool = True
+    #: follow-up items 3-4 ([A-SEP], design §2.4): a send is a line like any other: the offence lab's RUSH rows are
+    #: options of the DefenceLab's root (our side forked with the send under wait's scenarios, his side wait's cut by
+    #: the offence branches; ``DefenceLab._rush_options``), valued by the one ``V`` against wait's row of the same
+    #: root; L's separate send value (``_rush_value``) is off. Needs ``sends_as_options``. False: M5's ``_rush_value``
+    sends_as_lines: bool = True
+    #: follow-up item 1 (design §3.4): L holds while an unread option's bound (the lab's ``best_unread_ub``) is above
+    #: the best value read on the root, unless a deadline comes first (``_read_deadline``); False: L acts on what is
+    #: read (M5)
+    read_before_act: bool = True
+    #: item 1: the deadline's reach: wait's natural row leaks within this many ticks (the runner's longest gap between
+    #: roots, ``runner.REBASE_TICKS``), our lives fall, or his sends on our field reach ``pi_react_rbe``
+    read_deadline_ticks: int = 300
+    #: item 1: the most reading holds in a row; then L acts on what is read (deadline ``read_holds:n``, counted in
+    #: ``acted_before_read``) until a root is read to its bound. A root is read afresh at every decision with the same
+    #: budget, so a hold does not read the options it lacks: in the M7 smoke (admissible bound: a wait-dead scenario
+    #: bounds every option alive) 341 of 411 decisions were reading holds and $5,800 sat unspent at P(death) 0.2.
+    #: None: no cap (holds until a deadline)
+    read_hold_roots: int | None = 2
+    #: item 2: the bound counts the sell-rule loss of the eco purchases wait's continuation made (``value.wait_back``
+    #: ``eco_back``: the continuation's choices differ between forks; without it 22 of 6,301 read rows of the item-1
+    #: smoke were above their bound, with it 1); False: only wait's defence purchases, powers and sales
+    bound_eco_back: bool = True
+    #: item 11 (design §3.3 items 3-4): an option that adds defence only takes wait's row of a scenario where wait
+    #: loses no life and buys nothing (no fork; ``DefenceLab._line_inherit``); once a root is read, wait and its best
+    #: two lines are forked one round further in the base scenario and compared on it (``DefenceLab._line_stage3``)
+    line_inherit: bool = True
+    line_stage3: bool = True
+    #: item 5 (design §1.4 item 2): the reaction inside a line fork is re-armed on the fork's board at the tick it may
+    #: fire, so it sees the option's new towers (``LinePolicy.see_state``); False: armed on the root's board (M3)
+    line_rearm: bool = True
+    #: item 6 (reaction parity): live, the player runs the reaction the line forks assume (the DefenceLab's self
+    #: policy, trigger ``pi_react_rbe``) on the real match (``TablesPlayer._live_react``); False: only L reacts
+    live_react: bool = True
+    #: item 7 (design §5.2): our pending actions (an answer's rows still due, a rush's sends still to go, queued
+    #: economy moves; issued or not) are stamped on the labs' fork base (both labs: his-side forks carry our rush in
+    #: flight) and their spend leaves the core's cash; L chooses only on a root made after our last action. R9, the
+    #: player's hold-back on rows that predate our action and ``rush_in_flight_blocks`` are dormant while it is on.
+    #: Harness only (``own_schedule``): live, the queued rows are the loop's and are not stamped. False: as M5
+    pending_in_root: bool = True
+    #: item 8: every unlocked eco send is an economy option (``options.eco_send_options``; the modal eco chain among
+    #: them), the dominated ones left out; False: the modal chain alone (M5)
+    eco_sends_all: bool = True
+    #: item 10: the offence lab forks its rush specs by their bound inside a priority tier (``OffenceLab._send_bounds``:
+    #: his lives the RBE could take at ``LV``, the income added, less the price); False: by dominance class (M5)
+    offence_bound_order: bool = True
+    #: M7 (READINESS C4): every stored source enters as candidate options beside the generated ones, valued alike
+    #: (``options.generate`` ``stored``: the pro line and every pro spot of ``loadout/plans/pro``, the pro spot book
+    #: ``maps_ai/book_pro.json``, the pros' openings ``opening_lines.json``, the pros' spike points
+    #: ``spike_points.json``); the log row's ``source`` names it. False: only the pro line (M5) and the spot classes
+    stored_as_options: bool = True
+    #: M7: placements at this many spots from the map's route per tower type (``options.route_spots``); 0: none
+    route_spots: int = 3
+    #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
 
     def reset(self) -> None:
         """A new match: the per-match state cleared."""
         self.mem.clear()
+
+    def value_params(self, gd: Any = None, loadout: Sequence[str] = ()) -> Any:
+        """The evaluation's parameters (``value.ValueParams``) from this core's fields; with ``use_worth_by_round``
+        unset and ``use_worth_cheapest_tower`` a power use is worth the cheapest non-eco loadout tower's placement
+        price (``gd`` and ``loadout`` needed; else 0)."""
+        from bloonsim.decision_core.value import ValueParams
+
+        uw = tuple(self.use_worth_by_round)
+        if not uw and self.use_worth_cheapest_tower and gd is not None and loadout:
+            c = cheapest_tower_price(gd, loadout)
+            if c is not None:
+                uw = ((1, float(c)),)
+        return ValueParams(life_price_by_round=tuple(self.life_price_by_round),
+                           fw_tail_rounds_by_round=tuple(self.fw_tail_rounds_by_round),
+                           win_scale_by_round=tuple(self.win_scale_by_round),
+                           use_worth_by_round=uw,
+                           death_delay_eps=float(self.death_delay_eps), death_floor=self.death_floor)
+
+    def _rush_value(self, r: Mapping[str, Any], wait: Mapping[str, Any], wait_v: Mapping[str, Any], gd: Any, rnd: int,
+                    vp: Any, ours: Any) -> dict[str, Any] | None:
+        """M5 (design §2.4, [A-SEP]): ``V`` of sending the RUSH row ``r``: per branch ``b`` of the offence lab (his
+        reaction to it on his field) ``V_b`` from wait's margin ``D`` plus our change (its price, the income per
+        payout it adds over the rounds to the horizon and the tail, the income of the farms it sells) less his (the
+        lives he loses beyond the hold, at ``LV``; 20 % of his forced spend beyond the hold's, the sell rule's loss);
+        his death in a branch: his ``W`` is 0. ``V = sum_b w_b V_b``. None without a branch."""
+        from bloonsim.decision_core import value as VAL
+
+        brs = [b for b in r.get("branches") or () if b.get("his_lives_lost") is not None
+               and _num(b.get("weight"), 0.0) > 0.0]
+        if not brs:
+            return None
+        sm = VAL.sell_modifier(gd)
+        rt = float(wait.get("round_ticks") or 0.0)
+        if rt <= 0.0:
+            from bloonsim.economy import ledger as L
+
+            rt = float(L.round_ticks(gd, max(1, int(rnd))))
+        span = max(0, int(wait.get("end_tick") or wait["base_tick"]) - int(wait["base_tick"]))
+        tail = float(VAL.by_round(vp.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+        rounds = span / rt + tail
+        spec = r.get("spec") or {}
+        d_inc = -_num(spec.get("eco_cost"), 0.0)  # the income per payout the sends add (``-plan.eco``)
+        mult = _num(getattr(ours, "income_multiplier", None), 1.0) if ours is not None else 1.0
+        sold = {int(t) for t in r.get("sells") or ()}
+        farm_loss = sum(float(f.rate_per_round) for f in (getattr(ours, "farms", ()) or ())
+                        if int(f.tower_id) in sold) * VAL.COLLECT_RATE * rounds
+        d_me = -_num(r.get("cost"), 0.0) + d_inc * mult * VAL.payouts_per_round(gd, rt) * rounds - farm_loss
+        his0 = int(r.get("his_lives") or 0)
+        h = r.get("hold") or {}
+        hl, hs = int(h.get("his_lives_lost") or 0), _num(h.get("his_spend"), 0.0)
+        w_me = float(wait_v.get("W_me", 0.0)) if "W_me" in wait_v else None
+        tot = vs = ds = 0.0
+        dead_w = 0.0
+        for b in brs:
+            w = _num(b.get("weight"), 0.0)
+            lost = int(b.get("his_lives_lost") or 0)
+            dead = his0 > 0 and lost >= his0
+            d_lives = VAL.lives_value(max(0, his0 - hl), rnd, vp) - VAL.lives_value(max(0, his0 - lost), rnd, vp)
+            d_spend = (1.0 - sm) * max(0.0, _num(b.get("his_spend"), 0.0) - hs)
+            d = float(wait_v["D"]) + d_me + max(0.0, d_lives) + d_spend
+            if dead:
+                dead_w += w
+                d = (w_me if w_me is not None else float(wait_v["D"])) + d_me  # his W is 0
+            pr = VAL.win_prob(d, rnd, vp)
+            v = d if pr is None else (1.0 if dead else float(pr))
+            tot, vs, ds = tot + w, vs + w * v, ds + w * d
+        if tot <= 0.0:
+            return None
+        return {"V": vs / tot, "D": ds / tot, "dead": False, "his_dead_w": dead_w / tot, "d_me": d_me,
+                "branches": len(brs)}
+
+    def _read_deadline(self, wait: Mapping[str, Any], state: Any, me: int, gd: Any, now: int,
+                       falling: bool) -> str | None:
+        """Item 1: why the root cannot wait for its unread options (None: it can): our lives fall now, wait's natural
+        row leaks within ``read_deadline_ticks``, or his sends on our field (in flight, queued, alive) reach the
+        reaction's gate (``pi_react_rbe``, else ``emergency_sale_rush_rbe``)."""
+        if falling:
+            return "lives_falling"
+        lt = wait.get("leak_tick")
+        if lt is not None and int(lt) <= int(now) + int(self.read_deadline_ticks):
+            return f"leak_t{int(lt)}"
+        if state is not None and gd is not None:
+            from bloonsim.decision_core.his_sends import his_sends
+
+            s = his_sends(state, me, gd)
+            gate = self.pi_react_rbe if self.pi_react_rbe is not None else self.emergency_sale_rush_rbe
+            if s.ok and float(s.rbe) >= float(gate) - 1e-9:
+                return f"his_rush_rbe{float(s.rbe):.0f}"
+        return None
+
+    def _lines(self, snap: Any, hold: Mapping[str, Any], state: Any, me: int, ctx: CoreContext, rnd: int, now: int,
+               cash: float, p1: dict[str, Any], flags: list[str], fin: dict[str, Any], *,
+               rush_rows: Sequence[Mapping[str, Any]] = (), ours: Any = None, eco_ids: set[int] | None = None,
+               recent: set[int] | None = None, falling: bool = False) -> Decision | None:
+        """L (M1): the line rows of the hold's root valued by ``value.row_value``; the decision of the best line's
+        first step, a hold while saving for it or while this root's wait line is not back; None when the wait line
+        is the best (the rules below act). ``cash``: after the in-flight rows' pending cash."""
+        from bloonsim.decision_core import value as VAL
+        from bloonsim.decision_core.options import WAIT_KEY
+        from bloonsim.economy.sells import ECO_TOWERS
+        from bloonsim.lab.answers import action_from_dict, price_actions
+
+        gd = ctx.gd
+        hb = int(hold["base_tick"])
+        rows = [r for r in getattr(snap, "answer", ()) or () if r.get("kind") == "line"
+                and int(r.get("base_tick", -1)) >= hb]
+        if rows:
+            top = max(int(r["base_tick"]) for r in rows)
+            rows = [r for r in rows if int(r["base_tick"]) == top]  # one root's rows, never mixed
+        info: dict[str, Any] = {"rows": len(rows), "root": None if not rows else int(rows[0]["base_tick"])}
+        p1["lines"] = info
+        wait = next((r for r in rows if r["key"] == WAIT_KEY and not r.get("refused")), None)
+        if wait is None or gd is None:
+            flags.append("lines_pending")
+            return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                              reason=f"L: waiting for the wait line of this root ({len(rows)} line rows back)", **fin)
+        la = self.mem.last_action_tick
+        if self.pending_in_root and la is not None and int(info["root"]) <= int(la) and not falling:
+            # item 7 (design §5.2): our pending actions are part of a root made after them (the player stamps them on
+            # the fork base); a root from before our last action does not know it: no choice on it (R9's work)
+            flags.append("lines_root_predates_action")
+            return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                              reason=f"L: the rows of root t{info['root']} predate our last action (t{int(la)}): "
+                                     f"waiting for the root that carries it", **fin)
+        try:
+            loadout = tuple(state.config.loadouts[int(me)].towers) if state is not None else ()
+        except (AttributeError, IndexError):
+            loadout = ()
+        vp = self.value_params(gd, loadout)
+        # coordinator (5): no power in the pre-game round 0 unless the wait line leaks before our first payout
+        lt, fp = wait.get("leak_tick"), wait.get("first_payout_tick")
+        pregame_block = (bool(self.no_pregame_power) and int(rnd) == 0
+                         and not (lt is not None and fp is not None and int(lt) <= int(fp)))
+
+        scored = []
+        for r in rows:
+            if r.get("scen_def") or r.get("send"):
+                # M3: the weighted mean over the scenarios; one not forked for this option at wait's row plus the
+                # option's closed-form dFW (staging, design §3.3)
+                rv = VAL.line_scen_value(r, gd, rnd, vp, wait=None if r is wait else wait,
+                                         dfw=float(r.get("dfw") or 0.0), timing=str(self.threat_timing),
+                                         wait_round_ticks=wait.get("round_ticks"))
+                ws = [] if rv is None else [(float(v["w"]), v) for v in rv["per"].values()]
+            else:
+                rv = VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks"),
+                                        ref_end_tick=None if r is wait else wait.get("end_tick"))
+                ws = [(1.0, rv)]
+            if rv is None:
+                continue
+            ok = VAL.line_allowed(ws, vp)
+            if pregame_block and r.get("option") == "power":
+                ok = False
+            scored.append((float(rv["V"]), float(rv["D"]), r, rv, ok))
+        if pregame_block:
+            flags.append("lines_no_pregame_power")
+        if rush_rows:
+            # M5: the sends of the offence lab's RUSH rows, valued by the same V against wait's row of this root
+            wsc = next((x for x in scored if x[2]["key"] == WAIT_KEY), None)
+            busy = (self.rush_in_flight_blocks and not self.pending_in_root and self.mem.rush_until is not None
+                    and int(now) < int(self.mem.rush_until))
+            if busy:
+                flags.append("rush_in_flight")
+            elif wsc is not None:
+                wn = VAL.line_row_value(wait, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks")) or {}
+                wv = {"D": float(wsc[1]), "W_me": float(wn.get("W_me", 0.0))}
+                n_r = 0
+                for rr in rush_rows:
+                    if any(int(t) not in (eco_ids or set()) for t in rr.get("sells") or ()):
+                        continue  # the offence lab funds a rush by eco sales only; a defence sale is not a send
+                    rv = self._rush_value(rr, wait, wv, gd, rnd, vp, ours)
+                    if rv is None:
+                        continue
+                    n_r += 1
+                    pr = {"key": "rush:" + str(rr["key"]), "label": f"send {rr['key']}", "option": "rush",
+                          "funding": str(rr.get("funding_tier") or ""), "cost": _num(rr.get("cost"), 0.0),
+                          "lives_lost": None, "end_round": None, "base_tick": int(rr["base_tick"]), "rush_row": rr}
+                    scored.append((float(rv["V"]), float(rv["D"]), pr, rv, True))
+                info["rush_rows"] = n_r
+        meta = dict((getattr(snap, "meta", None) or {}).get("lines") or {})
+        if meta and int(meta.get("base_tick", -1)) != int(info["root"]):
+            meta = {}
+        n_opt = rows[0].get("options") if rows else None
+        unread = None if n_opt is None else max(0, int(n_opt) + 1 - len(rows))
+        if meta:
+            info["search"] = meta
+            if meta.get("unread") is not None:
+                unread = int(meta["unread"])  # M3: pruned options are not unread (the lab's count)
+        # M2: the log carries every line row of a root once (both sides' end states, scenario, weight, stage, UB), at
+        # the first decision that reads it
+        lg = self.mem.lines_logged_root
+        if not lg or lg[0] != info["root"]:
+            lg = (info["root"], set())
+        # M3: a row merged with its stage-2 scenarios is logged again
+        new = [r for r in rows if (r["key"], int(r.get("stage") or 1)) not in lg[1]]
+        if new:
+            info["rows_full"] = [dict(r) for r in new]
+            lg[1].update((r["key"], int(r.get("stage") or 1)) for r in new)
+        self.mem.lines_logged_root = lg
+        scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1, str(x[2]["key"])))
+        # item 11 (design §3.3 item 4): when wait and the best two lines carry their stage-3 read (the base scenario
+        # one round further), those three are compared on it
+        top2 = [x for x in scored if x[2]["key"] != WAIT_KEY][:2]
+        s3 = [x for x in scored if x[2]["key"] == WAIT_KEY] + top2
+        if top2 and all(x[2].get("stage3") for x in s3):
+            v3 = {x[2]["key"]: VAL.stage3_value(x[2], wait, x[3], gd, rnd, vp, wait.get("round_ticks")) for x in s3}
+            if all(v is not None for v in v3.values()):
+                info["stage3"] = {k: round(float(v), 2) for k, v in v3.items()}
+                flags.append("lines_stage3")
+                scored = [(float(v3[x[2]["key"]]), x[1], x[2], x[3], x[4]) if x[2]["key"] in v3 else x
+                          for x in scored]
+                scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1,
+                                           str(x[2]["key"])))
+        vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
+        info.update(options=n_opt, unread=unread, wait_value=round(vw[0], 2),
+                    values=[{"key": x[2]["key"], "label": x[2].get("label"), "funding": x[2].get("funding"),
+                             "cost": x[2].get("cost"), "V": round(x[0], 2), "D": round(x[1], 2),
+                             "lives_lost": x[2].get("lives_lost"), "dead": bool(x[3]["dead"]),
+                             "end_round": x[2].get("end_round"), "allowed": bool(x[4]),
+                             **({"scen_read": x[3]["read"], "scen_est": x[3]["est"],
+                                 "e_lives_lost": round(float(x[3]["e_lives_lost"]), 2),
+                                 "dead_w": round(float(x[3]["dead_w"]), 4)} if "per" in x[3] else {})}
+                            for x in scored])
+        if unread:
+            flags.append(f"lines_unread:{unread}")
+
+        def top_note(k: int = 5) -> str:
+            return "; ".join(f"{x[2].get('label')} {x[0]:,.0f}" for x in scored[:k])
+
+        margin = float(VAL.by_round(self.act_margin_by_round, rnd, 0.0) or 0.0)
+        self.mem.saving = None
+        # follow-up item 1 (design §3.4): the root does not act while an unread option's bound is above the best value
+        # read; a deadline (a leak or his rush on our field before the next root) acts on what is read, counted
+        bu = meta.get("best_unread_ub") if meta else None
+        n_unread = int(meta.get("unread") or 0) if meta else 0
+        best_read = max((x[0] for x in scored if x[4]), default=vw[0])
+        if self.read_before_act and bu is not None and n_unread > 0 and float(bu) > best_read + 1e-6:
+            dl = self._read_deadline(wait, state, me, gd, now, falling)
+            if dl is None and self.read_hold_roots is not None and self.mem.reading_holds >= int(self.read_hold_roots):
+                dl = f"read_holds:{self.mem.reading_holds}"
+            if dl is None:
+                self.mem.reading_holds += 1
+            info["reading"] = {"unread": n_unread, "best_unread_ub": round(float(bu), 2),
+                               "best_read": round(best_read, 2), "deadline": dl}
+            if dl is None:
+                flags.append(f"lines_reading:{n_unread}")
+                return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                                  reason=f"L: reading this root: {n_unread} options unread, the best bound "
+                                         f"{float(bu):,.0f} above the best value read {best_read:,.0f} "
+                                         f"(top: {top_note()})", **fin)
+            abr = n_unread
+        else:
+            abr = 0
+            self.mem.reading_holds = 0
+        for v, _dd, r, _rv, ok in scored:
+            if not ok:
+                continue
+            if r["key"] == WAIT_KEY or v <= vw[0] + max(1e-9, margin):
+                info.update(chosen=WAIT_KEY)
+                flags.append("lines_wait_best")
+                return None
+            if abr:
+                flags.append(f"acted_before_read:{abr}")  # the deadline case only, with the count unread
+                abr = 0
+            if r.get("rush_row") is not None:
+                # M5: a send of the offence lab: its sales, then its sends (and boost) at their offsets
+                rr = r["rush_row"]
+                if (self.rush_in_flight_blocks and not self.pending_in_root and self.mem.rush_until is not None
+                        and int(now) < int(self.mem.rush_until)):
+                    flags.append("rush_in_flight")
+                    continue  # until our rush in flight is a pending action of the root (item 7)
+                cost = _num(rr.get("cost"), 0.0)
+                prc = _proceeds(ours)
+                sells = [int(t) for t in rr.get("sells") or ()]
+                got = sum(prc.get(t, 0.0) for t in sells)
+                if cost > cash + got + 1e-6:
+                    flags.append(f"lines_rush_unaffordable:{rr['key']}")
+                    continue  # a send is not saved for (its timing is the root's): the next best
+                acts = rush_actions(rr, state, int(me), gd, ours)
+                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
+                d = self._make(kind="rush", how="line", key=str(rr["key"]), actions=acts, cost=cost,
+                               sells=tuple(sells),
+                               reason=(f"L: send {rr['key']} value {v:,.0f} vs wait {vw[0]:,.0f} (his death in "
+                                       f"{_num(_rv.get('his_dead_w'), 0.0):.0%} of the branches, our change "
+                                       f"${_num(_rv.get('d_me'), 0.0):,.0f}; top: {top_note()})"), **fin)
+                last = max((int(o) for o, _a in acts), default=0)
+                self._remember(d, "rush_until", int(now) + last + int(self.rush_field_ticks))
+                return d
+            if r.get("spec"):
+                # M4: an answer of the enumeration, enacted whole (its sales, then its purchases: a transaction);
+                # payable when the cash and its own sales cover it, else saved for
+                head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vw[0]:,.0f} (best of {len(scored)} lines "
+                        f"read" + (f", {unread} unread" if unread else "") + f"; top: {top_note()})")
+                cost = float(r.get("cost") or 0.0)
+                got = sum(float(s[1]) for s in r.get("sells") or () if isinstance(s, (list, tuple)) and len(s) > 1)
+                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
+                if cost > cash + got + 1e-6:
+                    info["saving"] = True
+                    flags.append("lines_saving")
+                    self.mem.saving = (str(r["key"]), float(cost - got), int(r["base_tick"]))
+                    return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                                      reason=f"{head}: saving for it (${cost:,.0f}, cash ${cash:,.0f} + sales "
+                                             f"${got:,.0f})", **fin)
+                row = {"key": str(r["key"]), "spec": r["spec"], "cost": cost, "sells": r.get("sells") or []}
+                if r.get("answer_kind") == "economy":
+                    # M5: an economy move (the eco chain, a farm move, a withdrawal) is a line like any other
+                    acts, fl = answer_actions(row)
+                    flags.extend(fl)
+                    return self._make(kind="economy", how="line", key=str(r["key"]), actions=acts, cost=cost,
+                                      sells=tuple(int(s[0]) for s in row["sells"]),
+                                      reason=f"{head}: the economy move ${cost:,.0f}", **fin)
+                d = self._answer(row, how="line", reason=f"{head}: the answer ${cost:,.0f}"
+                                 + (f" funded by sales ${got:,.0f}" if got else ""), **fin)
+                if row["sells"]:
+                    self._emergency_sale(d, row, state, me, rnd)
+                return d
+            try:
+                act = action_from_dict(r["first_action"])
+            except Exception:  # noqa: BLE001 - a row whose action cannot be rebuilt (noted): the next one
+                flags.append(f"lines_unbindable:{r['key']}")
+                continue
+            n = type(act).__name__
+            if n in ("PlaceTower", "UpgradeTower"):
+                c = price_actions(state, me, gd, (act,)) if state is not None else r.get("first_cost")
+                if c is None:
+                    flags.append(f"lines_unbindable:{r['key']}")
+                    continue
+                cost = float(c)
+            else:
+                cost = 0.0
+            info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
+            head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vw[0]:,.0f} (best of {len(scored)} lines read"
+                    + (f", {unread} unread" if unread else "") + f"; top: {top_note()})")
+            if cost > cash + 1e-6:
+                info["saving"] = True
+                flags.append("lines_saving")
+                self.mem.saving = (str(r["key"]), float(cost), int(r["base_tick"]))
+                return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                                  reason=f"{head}: saving for its first step (${cost:,.0f}, cash ${cash:,.0f})", **fin)
+            typ = str(getattr(act, "tower", "") or "")
+            if n == "UpgradeTower" and state is not None:
+                t = state.sides[int(me)].towers.get(int(act.tower_id))
+                typ = str(getattr(t, "type_name", ""))
+            kind = "economy" if typ in ECO_TOWERS else "answer"
+            return self._make(kind=kind, how="line", key=str(r["key"]), actions=((0, act),), cost=cost, sells=(),
+                              reason=f"{head}: its first step ${cost:,.0f}", **fin)
+        info.update(chosen=WAIT_KEY)
+        flags.append("lines_wait_best")
+        return None
 
     def drop(self, decision: Any = None) -> bool:
         """A decision that never ran (the player held it behind a running transaction, the live loop held or
@@ -732,14 +1374,163 @@ class RuleCoreV2:
 
         def emergency_sells_ok(r: Mapping[str, Any]) -> bool:
             # R2's emergency and "lethal": a farm / bank placed or tiered in the last two rounds may be sold
-            # (``emergency_sells_recent_farms``); a defence tower never is
-            if self.emergency_sells_recent_farms:
-                return all(t in eco_ids for t in sell_ids(r))
-            return sells_ok(r)
+            # (``emergency_sells_recent_farms``); a defence tower never is, but by B6's swap (``swap_defence_sells``)
+            ids = sell_ids(r)
+            ok_eco = (lambda t: t in eco_ids) if self.emergency_sells_recent_farms else \
+                (lambda t: t in eco_ids and t not in recent)
+            if all(ok_eco(t) for t in ids):
+                return True
+            if not self.swap_defence_sells:
+                return False
+            spec = thaw(r.get("spec")) or {}
+            own = {int(t) for t in spec.get("targets") or ()}
+            dfn = [t for t in ids if t not in eco_ids]
+            if not spec.get("deep") or spec.get("new_types") or any(t in own or t in recent for t in dfn):
+                return False  # a place row's new tower tiers are deferred (answer_actions): no defence sale for it
+            if not all(ok_eco(t) for t in ids if t in eco_ids):
+                return False
+            val = {int(s[0]): _num(s[1], 0.0) for s in r.get("sells") or () if isinstance(s, (list, tuple))
+                   and len(s) > 1}
+            return _num(r.get("cost"), 0.0) >= float(self.swap_min_x) * sum(val.get(t, 0.0) for t in dfn) - 1e-6
+
+        # ---- enact-fix: the in-flight defence row (its pending cash, its towers and paths) ----
+        inf = getattr(ctx, "inflight", None) if self.inflight_guard else None
+        busy_paths: set[tuple[int, int]] = set()
+        busy_sells: set[int] = set()
+        if inf:
+            ps, pp = _num(inf.get("spend"), 0.0), _num(inf.get("proceeds"), 0.0)
+            busy_paths = {(int(t), int(p)) for t, p in inf.get("paths") or ()}
+            busy_sells = {int(t) for t in inf.get("selling") or ()}
+            p1["inflight"] = {"tokens": list(inf.get("tokens") or ()), "spend": round(ps, 2),
+                              "proceeds": round(pp, 2), "cash_seen": round(cash, 2),
+                              "paths": sorted(busy_paths), "selling": sorted(busy_sells)}
+            cash = cash + pp - ps
+            flags.append("inflight_guard")
+
+        def inflight_clash(r: Mapping[str, Any]) -> bool:
+            """The row upgrades a (tower, path) the in-flight row upgrades, or sells / names a tower it sells."""
+            if not busy_paths and not busy_sells:
+                return False
+            if any(t in busy_sells for t in sell_ids(r)):
+                return True
+            for a in _spec_actions(r):
+                tid = a.get("tower_id")
+                if tid is None:
+                    continue
+                if int(tid) in busy_sells:
+                    return True
+                if str(a.get("type")) == "UpgradeTower" and (int(tid), int(a.get("path", -1))) in busy_paths:
+                    return True
+            return False
 
         defensive = [r for r in answers if r["key"] != "hold" and r.get("answer_kind") != "economy"
                      and not r.get("refused") and not self._churn(r["key"], now) and not self._tgt_blocked(r, rnd)]
-        cash_rows = [r for r in defensive if not r.get("sells") and _num(r.get("cost"), 0.0) <= cash + 1e-6]
+        if busy_paths or busy_sells:
+            clash = [r["key"] for r in defensive if inflight_clash(r)]
+            if clash:
+                defensive = [r for r in defensive if not inflight_clash(r)]
+                p1["inflight"]["excluded"] = len(clash)
+        if inf and self.inflight_no_new_sales and not falling:
+            held_sales = [r["key"] for r in defensive if sell_ids(r)]
+            if held_sales:
+                defensive = [r for r in defensive if not sell_ids(r)]
+                p1["inflight"]["sales_held"] = len(held_sales)
+        if self.same_root_rows_only:
+            # B8: a row read on an older root than the hold is not compared with it (it waits for its own reading)
+            hb = int(hold["base_tick"])
+            older = [r for r in defensive if int(r["base_tick"]) < hb]
+            if older:
+                defensive = [r for r in defensive if int(r["base_tick"]) >= hb]
+                p1["older_root_rows"] = len(older)
+        # ---- F2 / F3: the expected leak (raw fork lives, weighted by his rush masses) and net value ----
+        lp = bool(self.leak_priced_defence)
+        lives_now = _lives_of(obs, state, me) or 150
+        leak_hs = ("now",) if falling else None
+        _leaks: dict[str, float] = {}
+
+        def leak(r: Mapping[str, Any]) -> float:
+            k = str(r["key"])
+            if k not in _leaks:
+                _leaks[k] = expected_leak(r, lives=lives_now, horizons=leak_hs,
+                                          uncapped=bool(self.uncapped_leak))
+            return _leaks[k]
+
+        hold_leak = leak(hold) if lp else 0.0
+        price = float(self.life_price) * 150.0 / float(max(1, int(lives_now)))
+
+        def saved(r: Mapping[str, Any]) -> float:
+            return hold_leak - leak(r)
+
+        _capped: dict[str, float] = {}
+
+        def capped_saved(r: Mapping[str, Any]) -> float:
+            """The lives saved with a dead fork read at the lives we had (B5 off: ``saved`` itself)."""
+            if not self.uncapped_leak:
+                return saved(r)
+            for x in (hold, r):
+                kx = str(x["key"])
+                if kx not in _capped:
+                    _capped[kx] = expected_leak(x, lives=lives_now, horizons=leak_hs)
+            return _capped[str(hold["key"])] - _capped[str(r["key"])]
+
+        def pcost(r: Mapping[str, Any]) -> float:
+            return _num(r.get("priced_cost"), _num(r.get("cost"), 0.0))
+
+        def net(r: Mapping[str, Any]) -> float:
+            """The lives it saves at the life price, less its priced cost (dollars)."""
+            return price * saved(r) - pcost(r)
+
+        def best(rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+            """The row with the largest net value (then more lives saved, cheaper, key); None: no row."""
+            if not rows:
+                return None
+            return min(rows, key=lambda r: (-net(r), -saved(r), pcost(r), repr(r["key"])))
+
+        if lp:
+            # F3: an answer that does not lower the expected leak by min_leak_drop lives is no answer
+            def keeps(r: Mapping[str, Any]) -> bool:
+                if saved(r) >= float(self.min_leak_drop) - 1e-9:
+                    return True
+                # B7: a row that passes the floor while the hold fails is an answer whatever its leak reads
+                return bool(self.keep_passing_rows) and hold_pd > floor and pd(r) <= floor
+
+            dropped = [r["key"] for r in defensive if not keeps(r)]
+            defensive = [r for r in defensive if keeps(r)]
+            p1.update(hold_expected_leak=round(hold_leak, 3), life_price=round(price, 3),
+                      leak_dropped=len(dropped))
+        free_rows = [r for r in defensive if lp and not r.get("sells") and pcost(r) <= 0.0
+                     and answer_category(r) != 3]
+        best_free = min(free_rows, key=lambda r: (-saved(r), repr(r["key"]))) if free_rows else None
+
+        def with_free(row: Mapping[str, Any]) -> Mapping[str, Any] | None:
+            """F3: the best free row compounded into a chosen paid row (not one it conflicts with)."""
+            if not lp or best_free is None or row is best_free or pcost(row) <= 0.0:
+                return None
+            mine = {int(a.get("tower_id")) for a in _spec_actions(row) if a.get("tower_id") is not None
+                    and str(a.get("type")) in ("SetTargeting", "TowerCommand", "UseAbility", "SellTower")}
+            theirs = {int(a.get("tower_id")) for a in _spec_actions(best_free) if a.get("tower_id") is not None}
+            sold = set(sell_ids(row))
+            return None if (mine & theirs) or (sold & theirs) else best_free
+
+        def leak_note(row: Mapping[str, Any], extra: Mapping[str, Any] | None) -> str:
+            s = (f"; expected leak {leak(row):.1f} vs hold {hold_leak:.1f} lives (saves {saved(row):.1f} for "
+                 f"${pcost(row):,.0f}, life ${price:.1f}: net ${net(row):,.0f})")
+            if extra is not None:
+                s += f" + free {extra['key']} (saves {saved(extra):.1f})"
+            return s
+
+        # coordinator (2), until M4: the cash the chosen save line holds is not R2's unless his rush is here or coming
+        held = 0.0
+        if self.lines_decide and self.r2_keeps_saved_cash and mem.saving is not None:
+            rush = self._rush_on_field(state, me, ctx.gd)
+            nat = (thaw(hold.get("natural_lives_lost")) or {}).get("fork")
+            nat_death = nat is not None and _num(nat, 0.0) >= float(lives_now) - 1e-9  # the natural round is no hypothesis
+            if (rush is None or not rush[0]) and not nat_death:
+                held = max(0.0, min(float(cash), float(mem.saving[1])))
+                p1["r2_saved_cash_kept"] = {"line": mem.saving[0], "held": round(held, 2),
+                                            "rush_rbe": None if rush is None else round(rush[1], 1)}
+        cash_r2 = float(cash) - held
+        cash_rows = [r for r in defensive if not r.get("sells") and _num(r.get("cost"), 0.0) <= cash_r2 + 1e-6]
         passing_cash = [r for r in cash_rows if pd(r) <= floor]
         nonpower = [r for r in passing_cash if answer_category(r) != 3]
         reserve_floor = self._reserve_floor(rnd)
@@ -748,7 +1539,9 @@ class RuleCoreV2:
             paid = [c for c in (_num(r.get("cost"), 0.0) for r in rows) if c > 0.0]
             return max(reserve_floor, min(paid, default=0.0))
 
-        reserve = reserve_of(nonpower)
+        m4 = bool(self.lines_decide and self.lines_scenarios and self.answers_as_options)
+        # M4: no P(death) reading sets the reserve (the schedule alone, for R5 / R6 / R7 until M5)
+        reserve = reserve_floor if m4 else reserve_of(nonpower)
         p1.update(reserve=round(reserve, 2), reserve_floor=round(reserve_floor, 2), passing_cash=len(passing_cash))
         fin = dict(ctx=ctx, rnd=rnd, now=now, p1=p1, flags=flags, base=base, state=state)
         proceeds = _proceeds(ours)
@@ -760,10 +1553,11 @@ class RuleCoreV2:
                     got += proceeds.get(int(s[0]), _num(s[1], 0.0) if len(s) > 1 else 0.0)
                 else:
                     got += proceeds.get(int(s), 0.0)
-            return _num(r.get("cost"), 0.0) <= cash + got + 1e-6
+            return _num(r.get("cost"), 0.0) <= cash_r2 + got + 1e-6
 
         # ---- R9: rows that predate our last action do not know it (they would choose it again) ----
-        if mem.last_action_tick is not None and int(hold["base_tick"]) <= int(mem.last_action_tick):
+        if mem.last_action_tick is not None and int(hold["base_tick"]) <= int(mem.last_action_tick) \
+                and not (self.pending_in_root and self.lines_decide):
             waited = now - int(mem.last_action_tick)
             if not falling and waited < int(self.max_holdback_ticks):  # a decision max_holdback_ticks on is free
                 return self._make(kind="hold", how="r9", key="hold", actions=(), cost=0.0, sells=(),
@@ -772,8 +1566,17 @@ class RuleCoreV2:
             flags.append("rows_predate_last_action")  # lives fall, or the hold-back ran out: the rows we have
 
         # ---- R2: the hold dies -> the cheapest passing answer (cash first, sells only in the emergency) ----
-        if hold_pd > floor:
+        # M4: R2 is off; the answers are line options (L below)
+        if hold_pd > floor and not m4:
             head = f"R2: hold P(death) {hold_pd:.3f} > {floor} ({p1['horizon']})"
+            if nonpower and lp:
+                row = best(nonpower)
+                ex = with_free(row)
+                cat = CATEGORY_NAMES[answer_category(row)]
+                return self._answer(row, how="p1", extra=ex,
+                                    reason=f"{head}: the passing cash answer with the largest net value, "
+                                           f"{cat} {row['key']} P(death) {pd(row):.3f} "
+                                           f"${_num(row.get('cost'), 0):,.0f}{leak_note(row, ex)}", **fin)
             if nonpower:
                 row = self._prefer(nonpower)
                 cat = CATEGORY_NAMES[answer_category(row)]
@@ -789,7 +1592,11 @@ class RuleCoreV2:
                                        or now - int(mem.power_tick) >= self.power_gap_ticks)
             powers = [r for r in passing_cash if answer_category(r) == 3]
             if powers and power_ok:
-                row = min(powers, key=lambda r: (_num(r.get("priced_cost")), repr(r["key"])))
+                if lp and self._spike_rows_on():
+                    # B3: several spike spots: the one that saves the most (then the cheapest priced use)
+                    row = min(powers, key=lambda r: (-saved(r), _num(r.get("priced_cost")), repr(r["key"])))
+                else:
+                    row = min(powers, key=lambda r: (_num(r.get("priced_cost")), repr(r["key"])))
                 return self._answer(row, how="p1", reason=f"{head}; no cash answer passes without a power (R8): "
                                     f"{row['key']} P(death) {pd(row):.3f}", **fin)
             if powers:
@@ -801,9 +1608,10 @@ class RuleCoreV2:
             if wds:
                 fund = [r for r in defensive if r.get("sells") and pd(r) <= floor
                         and (answer_category(r) != 3 or power_ok)
-                        and _num(r.get("cost"), math.inf) <= cash + w_cash + 1e-6]  # its sells are not enacted here
+                        and _num(r.get("cost"), math.inf) <= cash_r2 + w_cash + 1e-6]  # its sells are not enacted here
                 if fund:
-                    row = min(fund, key=lambda r: (_num(r.get("cost")), repr(r["key"])))
+                    # leak-priced: the largest net value (item 7); else the cheapest
+                    row = best(fund) if lp else min(fund, key=lambda r: (_num(r.get("cost")), repr(r["key"])))
                     acts, fl = answer_actions(row)
                     keep = [(o, a) for o, a in acts if type(a).__name__ != "SellTower"]
                     w_acts = [(0, a) for m in wds for _o, a in m.actions]
@@ -812,19 +1620,68 @@ class RuleCoreV2:
                                       actions=_shift(w_acts + [(o + 1, a) for o, a in keep]),
                                       cost=_num(row.get("cost"), 0.0), sells=(),
                                       reason=f"{head}; emergency: no cash answer passes, the bank withdrawal "
-                                             f"(${w_cash:,.0f}) funds {row['key']} P(death) {pd(row):.3f}", **fin)
+                                             f"(${w_cash:,.0f}) funds {row['key']} P(death) {pd(row):.3f}"
+                                             + (leak_note(row, None) if lp else ""), **fin)
+            sale_ok = True
+            if self.emergency_sale_needs_rush_on_field:
+                rush = self._rush_on_field(state, me, ctx.gd)
+                if rush is not None:
+                    # the natural round is no hypothesis: its fork alone killing us lets a sale fund the answer
+                    nat = (thaw(hold.get("natural_lives_lost")) or {}).get("fork")
+                    nat_death = nat is not None and _num(nat, 0.0) >= float(lives_now) - 1e-9
+                    p1["rush_on_field"] = {"rbe": round(rush[1], 1), "on": bool(rush[0]),
+                                           "min_rbe": float(self.emergency_sale_rush_rbe),
+                                           "natural_death": bool(nat_death)}
+                    sale_ok = bool(rush[0]) or bool(nat_death)
+                    if not sale_ok:
+                        flags.append("r2_no_rush_on_field_no_sale")
             farm = [r for r in defensive if r.get("sells") and emergency_sells_ok(r) and pd(r) <= floor
-                    and (answer_category(r) != 3 or power_ok) and affordable(r)]
+                    and (answer_category(r) != 3 or power_ok) and affordable(r)] if sale_ok else []
+            if farm and lp:
+                # farms before banks, then the largest net value (priced cost: the sells fund it)
+                row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), -net(r), -saved(r),
+                                               pcost(r), repr(r["key"])))
+                ex = with_free(row)
+                d = self._answer(row, how="p1", extra=ex,
+                                 reason=f"{head}; emergency: no cash answer passes, the passing answer funded by "
+                                        f"farm sells with the largest net value {row['key']} P(death) "
+                                        f"{pd(row):.3f}{leak_note(row, ex)}", **fin)
+                self._emergency_sale(d, row, state, me, rnd)
+                return d
             if farm:
                 row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), _num(r.get("cost")),
                                                repr(r["key"])))
                 d = self._answer(row, how="p1", reason=f"{head}; emergency: no cash answer passes, the cheapest "
                                  f"passing answer funded by farm sells {row['key']} P(death) {pd(row):.3f}", **fin)
-                self._remember(d, "emergency_farm_sale", rnd)
+                self._emergency_sale(d, row, state, me, rnd)
                 return d
             # never a row we cannot pay (cash + its own sells' proceeds); the hold is always eligible
             pool = [r for r in defensive if emergency_sells_ok(r) and (answer_category(r) != 3 or power_ok)
-                    and affordable(r)] + [hold]
+                    and affordable(r) and (sale_ok or not sell_ids(r))] + [hold]
+            if lp:
+                # nothing passes the floor: the lowest P(death) among the affordable rows that lower P(death) or the
+                # expected leak; rows within lethal_p_band of it are tied and the tie goes to the largest net value;
+                # never the hold while such a row exists
+                # B5: a row whose only gain is a later death (its saving is on the uncapped leak alone) is a candidate
+                # only when that saving pays for it (net >= delay_net_min)
+                cand = [r for r in pool if r is not hold and (
+                    pd(r) < hold_pd or capped_saved(r) > 0.0
+                    or (saved(r) > 0.0 and net(r) >= float(self.delay_net_min) - 1e-9))]
+                row = hold
+                if cand:
+                    pmin = min(pd(r) for r in cand)
+                    row = best([r for r in cand if pd(r) <= pmin + float(self.lethal_p_band) + 1e-12])
+                ex = with_free(row) if row is not hold else None
+                why = (f"{head}; emergency: nothing passes, the lowest P(death) (band {self.lethal_p_band:g}) with the "
+                       f"largest net value {row['key']} P(death) {pd(row):.3f} (no defence sale)"
+                       + (leak_note(row, ex) if row is not hold else f"; hold expected leak {hold_leak:.1f}"))
+                if row["key"] == "hold":
+                    return self._make(kind="hold", how="lethal", key="hold", actions=(), cost=0.0, sells=(),
+                                      reason=why, **fin)
+                d = self._answer(row, how="lethal", extra=ex, reason=why, **fin)
+                if sell_ids(row):
+                    self._emergency_sale(d, row, state, me, rnd)
+                return d
             row = min(pool, key=lambda r: (pd(r), _num(r.get("e_lives_lost")), _num(r.get("priced_cost")),
                                            repr(r["key"])))
             why = (f"{head}; emergency: nothing passes, the lowest P(death) {row['key']} {pd(row):.3f} "
@@ -834,12 +1691,58 @@ class RuleCoreV2:
                                   **fin)
             d = self._answer(row, how="lethal", reason=why, **fin)
             if sell_ids(row):
-                self._remember(d, "emergency_farm_sale", rnd)
+                self._emergency_sale(d, row, state, me, rnd)
             return d
 
-        # ---- R0: the opening ----
-        if not mem.opening_done and rnd <= self.opening_rounds + 1:
-            nxt = self._opening_next(answers, state, me, ctx, rnd, now)
+        # ---- L (M1): the best line by the value; it replaces R0, R3 and R4 ----
+        pre_m1 = not self.lines_decide
+        m5 = bool(m4 and self.sends_as_options)
+        if self.lines_decide:
+            d = self._lines(snap, hold, state, me, ctx, rnd, now, cash, p1, flags, fin,
+                            rush_rows=(offence_rows(store, min_confidence_forks=1,
+                                                    max_staleness_ticks=self.max_staleness_ticks, now_tick=now)
+                                       if m5 and not self.sends_as_lines else ()), ours=ours, eco_ids=eco_ids,
+                            recent=recent,
+                            falling=bool(falling))
+            if d is not None:
+                return d  # the line's first step, or a hold while saving for it / waiting for the wait line
+        if m5:
+            # M5: the wait line is best over every line, answer, economy move and send: hold (R5, R6, R7 are off)
+            return self._make(kind="hold", how="hold", key="hold", actions=(), cost=0.0, sells=(),
+                              reason="hold: the wait line is the best of the lines, answers, economy moves and sends "
+                                     "(L)", **fin)
+
+        # ---- R0: the opening (pre-M1) ----
+        spend_cap = math.inf  # B4 (a): the most the other rules may spend while R0 waits for cash
+        if pre_m1 and not mem.opening_done and rnd <= self.opening_rounds + 1:
+            if self._spike_rows_on() and state is not None:
+                sp = self._spike_row(answers, hold, state, me, ctx, rnd, now, int(lives_now), p1, flags,
+                                     raw=tuple(getattr(snap, "answer", ()) or ()))
+                if sp is not None:
+                    row, lk, hl, fr = sp
+                    return self._answer(row, how="r0",
+                                        reason=f"R0: opening spikes by fork: {row['key']} expected leak {lk:.1f} vs "
+                                               f"hold {hl:.1f} lives this round (lowest of the spike rows, spot at "
+                                               f"{fr:.2f} of the natural lane)", **fin)
+            if self.opening_by_fork and int(self.opening_candidates_max) > 0 and state is not None \
+                    and ctx.gd is not None:
+                nxt = self._opening_by_fork(snap, hold, state, me, ctx, rnd, now, int(lives_now), p1, flags)
+            else:
+                nxt = self._opening_next(answers, state, me, ctx, rnd, now, flags)
+            if isinstance(nxt, tuple) and nxt and nxt[0] == "rows_pending":
+                # B1: this root's opening forks are not back: R0 waits as it waits for cash (B4's cap below)
+                _tag, cost, label = nxt
+                cap = self._opening_spend_cap(cost, cash, ours, ctx.gd)
+                if cap is None:
+                    return self._make(kind="hold", how="r0", key="hold", actions=(), cost=0.0, sells=(),
+                                      reason=f"R0: opening by fork, waiting for the opening rows of this root "
+                                             f"({label} ${cost:,.0f}, cash ${cash:,.0f})", **fin)
+                spend_cap = cap
+                p1["r0_wait"] = {"step": label, "cost": round(cost, 2), "cash": round(cash, 2),
+                                 "spend_cap": round(cap, 2), "delay_max_ticks": int(self.opening_delay_max_ticks),
+                                 "rows_pending": True}
+                flags.append("r0_wait_others_act")
+                nxt = "wait"
             if nxt is None:
                 mem.opening_done = True
                 flags.append("r0_opening_done")
@@ -857,21 +1760,51 @@ class RuleCoreV2:
                                       reason=f"R0: opening step {label} issued at t{mem.acted.get(label)}, waiting "
                                              f"for it to land", **fin)
                 if cost > cash + 1e-6:
-                    return self._make(kind="hold", how="r0", key="hold", actions=(), cost=0.0, sells=(),
-                                      reason=f"R0: opening, waiting for ${cost:,.0f} for {label} (cash "
-                                             f"${cash:,.0f})", **fin)
-                return self._make(kind=kind, how="r0", key=label, actions=((0, act),), cost=cost, sells=(),
-                                  reason=f"R0: opening step {label} ${cost:,.0f}", **fin)
+                    cap = self._opening_spend_cap(cost, cash, ours, ctx.gd)
+                    if cap is None:
+                        return self._make(kind="hold", how="r0", key="hold", actions=(), cost=0.0, sells=(),
+                                          reason=f"R0: opening, waiting for ${cost:,.0f} for {label} (cash "
+                                                 f"${cash:,.0f})", **fin)
+                    # B4 (a): the other rules act, on a spend of at most ``cap`` (the step's purchase moves by at most
+                    # opening_delay_max_ticks)
+                    spend_cap = cap
+                    p1["r0_wait"] = {"step": label, "cost": round(cost, 2), "cash": round(cash, 2),
+                                     "spend_cap": round(cap, 2), "delay_max_ticks": int(self.opening_delay_max_ticks)}
+                    flags.append("r0_wait_others_act")
+                else:
+                    fs = None
+                    ro = p1.get("r0_open") or {}
+                    if ro.get("chosen"):
+                        # B1: the opening rows compete only with each other (their forks price the board and lives)
+                        return self._make(kind=kind, how="r0", key=label, actions=((0, act),), cost=cost, sells=(),
+                                          reason=f"R0: opening by fork: {ro['chosen']} ({ro.get('cls')}, value "
+                                                 f"${float(ro.get('value', 0.0)):,.0f}, best of {ro.get('rows')} "
+                                                 f"rows) step {label} ${cost:,.0f}", **fin)
+                    if kind == "economy" and self.farm_value_to_forced_sale:
+                        # B2: the farm step is valued by the farm placement's own row (the board after the purchase)
+                        mv = next((x for x in ctx.economy_moves if getattr(x, "move", "") == "farm.place"), None)
+                        fs = None if mv is None else self._forced_sale_value(mv, answers, cash, state, ctx.gd, now,
+                                                                              rnd, me)
+                    if fs is not None and fs[0] <= 0.0:
+                        p1["r0_forced_sale"] = {"step": label, "value": round(fs[0], 2), "horizon": fs[1]}
+                        flags.append("r0_farm_forced_sale")  # the other rules act on the cash instead
+                    else:
+                        return self._make(kind=kind, how="r0", key=label, actions=((0, act),), cost=cost, sells=(),
+                                          reason=f"R0: opening step {label} ${cost:,.0f}"
+                                                 + ("" if fs is None else f" (value to its forced sale at {fs[1]}: "
+                                                                          f"${fs[0]:,.0f})"), **fin)
 
         # ---- R6 / R7: attacks ----
         p3: dict[str, Any] = {"kill_frac": self.kill_frac, "template_rounds": list(_pro_rush_rounds())}
         fin["p3"] = p3
-        if rnd >= self.min_attack_round:
+        if rnd >= self.min_attack_round and math.isinf(spend_cap):
             d = self._attack(offence_rows(store, min_confidence_forks=self.min_rush_forks,
                                           max_staleness_ticks=self.max_staleness_ticks, now_tick=now),
                              ours=ours, cash=cash, reserve=reserve, eco_ids=eco_ids, recent=recent, me=me, fin=fin)
             if d is not None:
                 return d
+        elif rnd >= self.min_attack_round:
+            p3["note"] = "R0 waits for cash: no attack"
         else:
             p3["note"] = f"no attack before round {self.min_attack_round}"
 
@@ -881,13 +1814,36 @@ class RuleCoreV2:
             sm = _sell_mod(ctx.gd)
             dval = sum(float(x.sell_value) for x in getattr(ours, "defence", ()) or ()) / sm
         curve = defence_curve_value(rnd)
-        dfloor = None if curve is None else self.defence_floor_share * curve
-        ahead = max(_num(hold_h.get("+1"), 0.0), _num(hold_h.get("+2"), 0.0)) > floor
+        share = self.defence_floor_share if lp else self.defence_floor_share_v1
+        dfloor = None if curve is None else share * curve
+        if lp:  # F6: the hold's expected leak over the horizons above the trigger
+            ahead = hold_leak > float(self.r3_leak_trigger)
+        else:
+            ahead = max(_num(hold_h.get("+1"), 0.0), _num(hold_h.get("+2"), 0.0)) > floor
         below = dfloor is not None and dval < dfloor
         p1.update(defence_value=round(dval, 2), defence_floor=None if dfloor is None else round(dfloor, 2))
-        if ahead or below:
+        if pre_m1 and (ahead or below) and lp:
+            why0 = (f"hold expected leak {hold_leak:.1f} lives > {self.r3_leak_trigger:g}" if ahead else
+                    f"defence ${dval:,.0f} below {share:g} x the pros' p50 ${curve:,.0f}")
+            group = [r for r in nonpower if pcost(r) > 0.0]
+            ok = [r for r in group if cash - _num(r.get("cost"), 0.0)
+                  >= reserve_of([x for x in nonpower if x is not r]) - 1e-6
+                  and _num(r.get("cost"), 0.0) <= spend_cap + 1e-6]
+            pos = [r for r in ok if net(r) > 0.0]  # a pre-emptive buy whose lives are worth less than it costs: none
+            if pos:
+                row = best(pos)
+                ex = with_free(row)
+                return self._answer(row, how="r3", extra=ex,
+                                    reason=f"R3: {why0}: the passing {CATEGORY_NAMES[answer_category(row)]} with "
+                                           f"the largest net value {row['key']} "
+                                           f"${_num(row.get('cost'), 0):,.0f}{leak_note(row, ex)}", **fin)
+            if ok:
+                flags.append("r3_no_positive_net")
+            elif group:
+                flags.append("r3_unaffordable")
+        elif pre_m1 and (ahead or below):
             why0 = ("hold P(death) at +1/+2 above the floor" if ahead else
-                    f"defence ${dval:,.0f} below {self.defence_floor_share:g} x the pros' p50 ${curve:,.0f}")
+                    f"defence ${dval:,.0f} below {share:g} x the pros' p50 ${curve:,.0f}")
             for cat in (0, 2):  # upgrades over towers: a new tower only when no upgrade row passes
                 group = [r for r in nonpower if answer_category(r) == cat and _num(r.get("cost"), 0.0) > 0.0]
                 pure = [r for r in group if _pure_kind(r, "UpgradeTower" if cat == 0 else "PlaceTower")]
@@ -896,7 +1852,7 @@ class RuleCoreV2:
                 for r in group:
                     c = _num(r.get("cost"), 0.0)
                     rest = reserve_of([x for x in nonpower if x is not r])
-                    if cash - c >= rest - 1e-6:
+                    if cash - c >= rest - 1e-6 and c <= spend_cap + 1e-6:
                         ok.append(r)
                 if ok:
                     row = min(ok, key=lambda r: (_num(r.get("cost")), repr(r["key"])))
@@ -910,7 +1866,7 @@ class RuleCoreV2:
         by_key = {r["key"]: r for r in answers}
         p2: dict[str, Any] = {"moves": len(ctx.economy_moves)}
         fin["p2"] = p2
-        if ours is not None:
+        if ours is not None and pre_m1:
             from bloonsim.economy.moves import eco_value
 
             scored = []
@@ -922,13 +1878,18 @@ class RuleCoreV2:
                     if "r4_farm_sold_this_round" not in flags:
                         flags.append("r4_farm_sold_this_round")
                     continue
-                if float(m.net_cash) > cash + 1e-6 or self._churn(m.key, now):
+                if float(m.net_cash) > min(cash, spend_cap) + 1e-6 or self._churn(m.key, now):
                     continue
                 try:
                     v = float(eco_value(m, ours, horizon=self.eco_horizon))
                 except Exception as e:  # noqa: BLE001 - a move the ECO row cannot price (noted)
                     ctx.notes.append(f"eco_value {m.key}: {type(e).__name__}: {e}")
                     continue
+                fs = self._forced_sale_value(m, answers, cash, state, ctx.gd, now, rnd, me)
+                if fs is not None:  # B2: the forecast forces its sale: valued to that horizon
+                    p2.setdefault("forced_sale", {})[m.key] = {"value": round(fs[0], 2), "horizon": fs[1],
+                                                               "eco_value": round(v, 2)}
+                    v = float(fs[0])
                 if v <= 0.0:
                     continue
                 own = by_key.get(m.key)
@@ -946,9 +1907,11 @@ class RuleCoreV2:
             if scored:
                 _k, m, v, mode = min(scored, key=lambda x: x[0])
                 p2.update(chosen=m.key, eco_value=round(v, 2), spend_p1=mode)
+                fsd = (p2.get("forced_sale") or {}).get(m.key)
+                at = f"its forced sale at {fsd['horizon']}" if fsd else f"{self.eco_horizon}"
                 return self._make(kind="economy", how="r4", key=m.key, actions=_shift(m.actions), cost=float(m.cost),
                                   sells=(), reason=f"R4: farms first: {m.key} eco_value {v:,.0f} at "
-                                                   f"{self.eco_horizon} ({m.note}; survival: {mode})", **fin)
+                                                   f"{at} ({m.note}; survival: {mode})", **fin)
 
         # ---- R5: the eco send ----
         on_field = mem.rush_until is not None and now < int(mem.rush_until)
@@ -959,7 +1922,7 @@ class RuleCoreV2:
                 flags.append("r5_rush_on_his_field")
                 break
             after = cash - float(m.cost)
-            ok = after >= -1e-6 and after >= reserve - 1e-6 and (
+            ok = after >= -1e-6 and after >= reserve - 1e-6 and float(m.cost) <= spend_cap + 1e-6 and (
                 rnd >= self.early_eco_round or after >= self.early_eco_keep * cash - 1e-6)
             if not ok:
                 flags.append(f"r5_keeps_too_little:{m.key}")
@@ -969,7 +1932,9 @@ class RuleCoreV2:
                               sells=(), reason=f"R5: eco send {m.key} (${float(m.cost):,.0f}, cash left "
                                                f"${after:,.0f} >= reserve ${reserve:,.0f})", **fin)
         return self._make(kind="hold", how="hold", key="hold", actions=(), cost=0.0, sells=(),
-                          reason="hold: the hold passes; no opening step, attack, defence, farm or eco move", **fin)
+                          reason=("hold: the hold passes; the wait line is the best line (L), no attack or eco send"
+                                  if not pre_m1 else
+                                  "hold: the hold passes; no opening step, attack, defence, farm or eco move"), **fin)
 
     # ---- pieces ----
     def _prefer(self, rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
@@ -979,22 +1944,279 @@ class RuleCoreV2:
         return min(near, key=lambda r: (answer_category(r), _num(r.get("priced_cost"), _num(r.get("cost"), 0.0)),
                                         repr(r["key"])))
 
+    def _rush_on_field(self, state: Any, me: int, gd: Any) -> tuple[bool, float] | None:
+        """(a rush of his is on our field, its RBE): the RBE of his sends in network flight toward us, the bloons
+        still to spawn from his waves in our send queue and his sent bloons alive on our track
+        (``decision_core.his_sends.his_sends``, the reading the DefenceLab's re-base trigger uses too), against
+        ``emergency_sale_rush_rbe``; None when the state cannot be read."""
+        from bloonsim.decision_core.his_sends import his_sends
+
+        if gd is None:
+            return None
+        s = his_sends(state, me, gd)
+        if not s.ok:
+            return None  # a stand-in state: the sale is kept (as before)
+        rbe = s.rbe
+        return rbe >= float(self.emergency_sale_rush_rbe) - 1e-9, float(rbe)
+
+    def _forced_sale_value(self, m: Any, answers: Sequence[Mapping[str, Any]], cash: float, state: Any, gd: Any,
+                           now: int, rnd: int, me: int = 0) -> tuple[float, str] | None:
+        """B2: (the farm move's value to its forced sale, the horizon) when the forecast forces the sale, else None
+        (``eco_value`` stands): the move's own ANSWER row fails ``p_floor`` at "+1" (else "+2") and no defensive row
+        without sells that the cash left after the move pays (``cash - net_cash``) passes at that horizon. The value
+        is ``(rate after - rate before) x R x COLLECT_RATE - price x (1 - sell modifier)``, ``R`` = the share of this
+        round still to play (+1) plus one round (+2); a bank's interest is not counted (its deposits are in the
+        rate). None also without the row's reading or the farm levels."""
+        if not self.farm_value_to_forced_sale or state is None or gd is None:
+            return None
+        if getattr(m, "after", None) is None:
+            return None
+        own = next((r for r in answers if r["key"] == m.key), None)
+        if own is None:
+            return None
+        bh = own.get("p_death_by_horizon") or {}
+        floor = float(self.p_floor)
+        h = next((x for x in ("+1", "+2") if x in bh and _num(bh.get(x), 0.0) > floor), None)
+        if h is None:
+            return None
+        left = float(cash) - float(m.net_cash)
+        for r in answers:
+            if r["key"] in ("hold", m.key) or r.get("answer_kind") == "economy" or r.get("refused") or r.get("sells"):
+                continue
+            if _num(r.get("cost"), math.inf) > left + 1e-6:
+                continue
+            if r.get("power") and _num(r.get("cost"), 0.0) <= 1e-6 and not self._power_free(r, state, gd, now, me):
+                continue  # a $0 power row is a cash answer only while that power is there to use
+            rb = r.get("p_death_by_horizon") or {}
+            if h in rb and _num(rb.get(h), 1.0) <= floor:
+                return None  # a cash answer still passes there: the sale is not forced
+        try:
+            from bloonsim.constants import DT
+            from bloonsim.economy import ledger as L
+            from bloonsim.economy.moves import COLLECT_RATE, _level_parts
+
+            r1, _ic1 = _level_parts(gd, *m.after)
+            r0, _ic0 = _level_parts(gd, *m.before) if m.before is not None else (0.0, 0.0)
+            start = float(getattr(state.round, "round_started_at", 0.0) or 0.0) / float(DT)
+            length = float(L.round_ticks(gd, max(1, int(rnd))))
+            share = max(0.0, min(1.0, 1.0 - (float(now) - start) / max(1.0, length)))
+        except Exception:  # noqa: BLE001 - no farm data: eco_value stands
+            return None
+        rounds = share + (1.0 if h == "+2" else 0.0)
+        loss = float(m.cost) * (1.0 - _sell_mod(gd))
+        return (r1 - r0) * rounds * float(COLLECT_RATE) - loss, h
+
+    def _power_free(self, r: Mapping[str, Any], state: Any, gd: Any, now: int, me: int) -> bool:
+        """Fix (a) of B2 (coordinator 2026-11-13): the row's power is available and unused: our tracker of it has
+        no use spent (and uses to spend) and the engine's global power lock since our last power is off."""
+        try:
+            tr = next((t for t in getattr(state.players[int(me)], "powers", ()) or () if str(t.power) == str(r["power"])),
+                      None)
+        except Exception:  # noqa: BLE001 - a stand-in state: not counted
+            return False
+        if tr is None or int(tr.uses) > 0 or int(tr.uses) >= int(tr.max_uses):
+            return False
+        lock = _power_lock_ticks(gd)
+        return not (self.mem.power_tick is not None and lock > 0 and int(now) - int(self.mem.power_tick) <= lock)
+
+    def _opening_spend_cap(self, cost: float, cash: float, ours: Any, gd: Any = None) -> float | None:
+        """B4 (a): the most the other rules may spend while R0 waits for ``cost`` with ``cash``: the spend after which
+        the payouts the step needs grow by at most ``opening_delay_max_ticks // payout period``: ``cash - cost + (n0
+        + k) x income`` (``n0`` payouts needed now, ``k`` the extra ones allowed, ``income`` per payout x its
+        multiplier, the payout period from the game data: :func:`payout_period`, as :meth:`opening_limit`; banana
+        collections not counted), at most our cash. None: off (``opening_delay_max_ticks`` 0), no income, or nothing
+        to spend (R0 holds as before)."""
+        d = int(self.opening_delay_max_ticks)
+        if d <= 0 or ours is None:
+            return None
+        period = payout_period(gd) if gd is not None else float(PAYOUT_TICKS)
+        inc = _paid_income(ours)
+        if inc <= 0.0:
+            return None
+        n0 = max(0, int(math.ceil((float(cost) - float(cash)) / inc - 1e-9)))
+        k = d // max(1, int(period))
+        cap = min(float(cash), float(cash) - float(cost) + (n0 + k) * inc)
+        return cap if cap > 1e-6 else None
+
+    def _spike_rows_on(self) -> bool:
+        return bool(self.spikes_by_fork) and int(self.spike_rows_max) > 0
+
+    def _spike_row(self, answers: Sequence[Mapping[str, Any]], hold: Mapping[str, Any], state: Any, me: int,
+                   ctx: CoreContext, rnd: int, now: int, lives: int, p1: dict[str, Any], flags: list[str],
+                   raw: Sequence[Mapping[str, Any]] = ()) -> tuple[Mapping[str, Any], float, float, float] | None:
+        """B3: the opening spikes row R0 takes now, as (row, its expected leak, the hold's, its spot's route fraction),
+        or None: rounds 1-2 only, while a use is left and none spent; the hold's expected leak of the current round
+        ("now") above 0; among the Red Hot Spikes rows read on the hold's root (no sells, not refused, not churned)
+        the lowest expected leak "now", ties to the later spot on the natural lane; and that leak below the hold's
+        (a spot that saves nothing waits). The engine's power lock holds it back like the step list's spikes."""
+        from bloonsim.decision_core.opening import OpeningStep, spot_fraction, step_done
+        from bloonsim.opponent.instant import RED_HOT_SPIKES
+
+        if not 1 <= int(rnd) <= 2:
+            return None
+        try:
+            if step_done(OpeningStep(kind="power"), state, me, rnd=rnd):
+                return None
+        except Exception:  # noqa: BLE001 - a stand-in state
+            return None
+        hb = int(hold["base_tick"])
+        rows = [r for r in answers if r.get("power") == RED_HOT_SPIKES and not r.get("refused") and not r.get("sells")
+                and str(r["key"]).startswith("power:") and int(r.get("base_tick", hb)) >= hb
+                and not self._churn(r["key"], now)]
+        unc = bool(self.uncapped_leak)
+        hl = expected_leak(hold, lives=lives, horizons=("now",), uncapped=unc)
+        info: dict[str, Any] = {"hold_leak_now": round(hl, 3), "rows": len(rows)}
+        p1["r0_spikes"] = info
+        same = [r for r in raw if r.get("kind") == "answer" and r.get("power") == RED_HOT_SPIKES
+                and int(r.get("base_tick", -1)) >= hb]
+        if same and all(r.get("refused") for r in same):
+            # due, but every spike row of this root was refused (no spot the engine takes, e.g. a map mask)
+            flags.append("r0_spikes_unbindable")
+        if hl <= 0.0 or not rows:
+            return None
+        scored = []
+        for r in rows:
+            acts = _spec_actions(r)
+            a = next((x for x in acts if str(x.get("type")) == "ActivatePower"), None)
+            fr = spot_fraction(state, me, ctx.gd, float(a.get("x") or 0.0), float(a.get("y") or 0.0)) \
+                if a is not None else -1.0
+            scored.append((expected_leak(r, lives=lives, horizons=("now",), uncapped=unc), -fr, repr(r["key"]), r))
+        lk, nfr, _k, row = min(scored, key=lambda x: (round(x[0], 6), x[1], x[2]))
+        info.update(best=row["key"], best_leak=round(lk, 3),
+                    leaks={str(x[3]["key"]): round(x[0], 3) for x in scored})
+        if lk >= hl - 1e-9:
+            flags.append("r0_spikes_no_saving")
+            return None
+        lock = _power_lock_ticks(ctx.gd)
+        if self.mem.power_tick is not None and lock > 0 and now - int(self.mem.power_tick) <= lock:
+            flags.append("r0_power_global_lock")
+            return None
+        return row, float(lk), float(hl), float(-nfr)
+
+    def _opening_skip_types(self) -> tuple[str, ...]:
+        """B4 (b): the tower types whose opening steps are done because R2 sold one this match (() when R0 re-buys)."""
+        return () if self.opening_rebuys_sold else tuple(sorted(self.mem.sold_types))
+
+    def opening_limit(self, cash: float, income: float, gd: Any = None, multiplier: float = 1.0) -> float:
+        """B1: the most a generated opening candidate may cost: our cash + the income paid (``income`` per payout x
+        its ``multiplier``, as :meth:`_opening_spend_cap`) by the payouts within ``opening_wait_ticks`` (the wait R0
+        tolerates for its purchase; the period from the game data, :func:`payout_period`)."""
+        period = max(1, int(round(payout_period(gd)))) if gd is not None else PAYOUT_TICKS
+        paid = max(0.0, float(income)) * float(multiplier)
+        return float(cash) + paid * (max(0, int(self.opening_wait_ticks)) // period)
+
+    def opening_open(self) -> bool:
+        """Whether R0's opening is still on (the DefenceLab makes the opening rows only then)."""
+        return not self.mem.opening_done
+
+    def _opening_value(self, r: Mapping[str, Any], lives: int, gd: Any) -> float:
+        """B1: an opening row's value from its fork's end state (no eco_value): cash + the bananas on the ground +
+        the bank balances + the board's sell value (the eco towers' sell-back + the defence's invested dollars x the
+        sell modifier) + the economy per round x ``opening_value_rounds`` - the life price (``life_price`` x 150 /
+        lives) x the lives the fork lost. Economy per round = income per payout x :func:`payouts_per_round` of
+        ``opening_round_ticks`` + farm income per round."""
+        price = float(self.life_price) * 150.0 / float(max(1, int(lives)))
+        board = float(r.get("sell") or 0.0) + float(r.get("def_value") or 0.0) * _sell_mod(gd)
+        liquid = float(r.get("cash") or 0.0) + float(r.get("uncollected") or 0.0) + float(r.get("bank") or 0.0)
+        per_round = (_paid_income(r) * payouts_per_round(gd, float(self.opening_round_ticks))
+                     + float(r.get("farm_rate") or 0.0))
+        return liquid + board + per_round * float(self.opening_value_rounds) - price * float(r.get("lives_lost") or 0.0)
+
+    def _opening_by_fork(self, snap: Any, hold: Mapping[str, Any], state: Any, me: int, ctx: CoreContext, rnd: int,
+                         now: int, lives: int, p1: dict[str, Any], flags: list[str]
+                         ) -> tuple[Any, ...] | str | None:
+        """B1 (``opening_by_fork``): R0's next opening purchase as (action, cash cost, label, decision kind), the row
+        chosen in ``p1["r0_open"]``; None: the opening is done ("open:stop", no purchase, has the largest value);
+        ("rows_pending", cost, label): no opening row of the hold's root is back yet (the cheapest candidate);
+        "wait": no candidate now (none within the cash limit, or none of the rows' candidates on this state)."""
+        from bloonsim.decision_core.options import opening_candidates as generate
+        from bloonsim.economy.sells import ECO_TOWERS
+
+        gd = ctx.gd
+        try:
+            loadout = tuple(state.config.loadouts[int(me)].towers)
+        except (AttributeError, IndexError):
+            loadout = ()
+        skip = self._opening_skip_types()
+        bad = tuple(getattr(ctx, "bad_spots", ()) or ())
+        pl = state.players[int(me)]
+        try:
+            from bloonsim.decision_core.options import cash_after_pending
+
+            cash0 = cash_after_pending(state, me, gd)  # review item 4: the cash our pending actions leave
+        except Exception:  # noqa: BLE001 - a stand-in state
+            cash0 = float(pl.cash)
+        limit = self.opening_limit(cash0, float(pl.income), gd, float(getattr(pl, "income_multiplier", 1.0)))
+        try:
+            # every candidate of this state (no cap: a row the lab capped on its root still finds its own here)
+            open_ = {c.key: c for c in generate(state, me, gd, loadout, limit, max_rows=10 ** 6, bad_spots=bad,
+                                                 skip_types=skip)}
+        except Exception as e:  # noqa: BLE001 - no opening on this state (noted): the opening is over
+            ctx.notes.append(f"opening by fork: {type(e).__name__}: {e}")
+            return None
+        info: dict[str, Any] = {"open": len(open_), "limit": round(limit, 2)}
+        p1["r0_open"] = info
+
+        def done() -> str | None:
+            # the opening ends, unless the spikes (B3's fork choice) are still due: then it waits for them, as the
+            # step list does
+            from bloonsim.decision_core.opening import OpeningStep, step_done
+
+            try:
+                due = self._spike_rows_on() and not step_done(OpeningStep(kind="power"), state, me, rnd=rnd)
+            except Exception:  # noqa: BLE001 - a stand-in state
+                due = False
+            return "wait" if due else None
+
+        order = {k: i for i, k in enumerate(sorted(open_, key=lambda k: (-open_[k].cost, k)))}
+        order["open:stop"] = len(order)
+        hb = int(hold["base_tick"])
+        rows = [r for r in getattr(snap, "answer", ()) or () if r.get("kind") == "opening" and not r.get("refused")
+                and int(r.get("base_tick", -1)) >= hb and r["key"] in order]
+        info["rows"] = len(rows)
+        if not rows:
+            if not open_:
+                flags.append("r0_open_none")
+                return "wait"
+            flags.append("r0_open_rows_pending")
+            c = min(open_.values(), key=lambda c: (c.cost, c.key))
+            return "rows_pending", float(c.cost), f"open:{c.label}"
+        vals = {r["key"]: self._opening_value(r, lives, gd) for r in rows}
+        info["values"] = {k: round(v, 2) for k, v in vals.items()}
+        for r in sorted(rows, key=lambda x: (-round(vals[x["key"]], 6), order[x["key"]])):
+            k = r["key"]
+            if k == "open:stop":
+                info.update(chosen=k, cls="stop", value=round(vals[k], 2))
+                flags.append("r0_open:stop")
+                return done()
+            c = open_[k]
+            info.update(chosen=k, cls=c.cls, value=round(vals[k], 2), step=c.label)
+            flags.append(f"r0_open:{c.cls}")
+            kind = "economy" if c.step.tower in ECO_TOWERS else "answer"
+            return c.action, float(c.cost), f"open:{c.label}", kind
+        return "wait"
+
     def _opening_next(self, answers: Sequence[Mapping[str, Any]], state: Any, me: int, ctx: CoreContext,
-                      rnd: int, now: int) -> tuple[Any, float, str, str] | str | None:
+                      rnd: int, now: int, flags: list[str] | None = None) -> tuple[Any, float, str, str] | str | None:
         """The opening's next step as (action, cash cost, label, decision kind); None when the opening is done;
         "wait" when only the spikes are left and their random round-1 tick has not come. The spikes stay due from
         that tick until the end of round 2 (a round 1 that ends before it does not lose them)."""
         from bloonsim.opponent.instant import RED_HOT_SPIKES
 
         m = self.mem
-        if m.rng is None:
-            m.rng = spike_draws(int(self.seed))  # once per match (the memory is cleared with the match)
-        if rnd == 1 and m.spike_at is None:
-            m.spike_at = int(now) + int(m.rng[0])  # 1-8 s into round 1
-            m.spike_frac = float(m.rng[1])         # near the end of the track
-        # before round 1 (the pre-game, round 0) the spikes wait for round 1's draw: a decision at round 0 took them
-        # at once at the default spot (probe_core spikes, 2026-11-12)
-        spike_wait = rnd < 1 or (rnd <= 2 and m.spike_at is not None and int(now) < m.spike_at)
+        by_fork = self._spike_rows_on() and state is not None
+        if by_fork:
+            # B3: the spikes are R0's fork choice (``_spike_row``), never a step of the list: the other steps go on
+            spike_wait = True
+        else:
+            if m.rng is None:
+                m.rng = spike_draws(int(self.seed))  # once per match (the memory is cleared with the match)
+            if rnd == 1 and m.spike_at is None:
+                m.spike_at = int(now) + int(m.rng[0])  # 1-8 s into round 1
+                m.spike_frac = float(m.rng[1])         # near the end of the track
+            # before round 1 (the pre-game, round 0) the spikes wait for round 1's draw: a decision at round 0 took
+            # them at once at the default spot (probe_core spikes, 2026-11-12)
+            spike_wait = rnd < 1 or (rnd <= 2 and m.spike_at is not None and int(now) < m.spike_at)
         gd = ctx.gd
         if state is not None and gd is not None:
             from bloonsim.decision_core.opening import opening_steps
@@ -1008,7 +2230,9 @@ class RuleCoreV2:
             try:
                 steps = opening_steps(str(sd.map_name), str(sd.map_side), loadout, state=state, me=me, gd=gd,
                                       bad_spots=tuple(getattr(ctx, "bad_spots", ()) or ()), rnd=rnd,
-                                      rounds=self.opening_rounds, spike_fraction=m.spike_frac)
+                                      rounds=self.opening_rounds, spike_fraction=m.spike_frac,
+                                      skip_types=() if self.opening_rebuys_sold else tuple(sorted(m.sold_types)),
+                                      flags=flags)
             except Exception as e:  # noqa: BLE001 - no opening on this state (noted): the opening is over
                 ctx.notes.append(f"opening: {type(e).__name__}: {e}")
                 return None
@@ -1152,14 +2376,37 @@ class RuleCoreV2:
         self._remember(d, "rush_until", int(now) + last + int(self.rush_field_ticks))
         return d
 
-    def _answer(self, row: Mapping[str, Any], *, how: str, reason: str, **fin: Any) -> Decision:
+    def _answer(self, row: Mapping[str, Any], *, how: str, reason: str, extra: Mapping[str, Any] | None = None,
+                **fin: Any) -> Decision:
+        """The ANSWER row's decision; ``extra``: a free row (F3) whose actions follow the row's, its label banned
+        with the row's."""
         acts, fl = answer_actions(row)
         fin["flags"].extend(fl)
+        if extra is not None:
+            eacts, efl = answer_actions(extra)
+            off = max((int(o) for o, _a in acts), default=0)
+            acts = tuple(acts) + tuple((off + int(o), a) for o, a in eacts)
+            fin["flags"].extend(efl)
+            fin["flags"].append(f"free_row_compounded:{extra['key']}")
+            fin["flags"].append("free_row_not_forked")  # the pair was never forked together
         sells = []
         for s in row.get("sells") or ():
             sells.append(int(s[0]) if isinstance(s, (list, tuple)) else int(s))
-        return self._make(kind="answer", how=how, key=row["key"], actions=acts, cost=_num(row.get("cost"), 0.0),
-                          sells=tuple(sells), reason=reason, **fin)
+        if self.swap_defence_sells:  # B6: the defence towers a deep row sells (only R2's swap admits such a row)
+            from bloonsim.lab.store import thaw
+
+            sold = [int(t) for t in (thaw(row.get("spec")) or {}).get("defence_sells") or ()]
+            if sold:
+                fin["p1"]["swap_sold"] = sold
+                fin["flags"].append("swap_sold:" + "+".join(str(t) for t in sold))
+        d = self._make(kind="answer", how=how, key=row["key"], actions=acts, cost=_num(row.get("cost"), 0.0),
+                       sells=tuple(sells), reason=reason, **fin)
+        if extra is not None:
+            m = self.mem
+            rec = next((r for r in reversed(m.undo) if r["token"] == d.token), None)
+            if rec is not None:
+                m.write(rec, "acted", str(extra["key"]), int(fin["now"]))
+        return d
 
     def _make(self, *, kind: str, how: str, key: str, actions: Sequence[tuple[int, Any]], cost: float,
               sells: Sequence[int], reason: str, ctx: CoreContext, rnd: int, now: int, p1: Mapping[str, Any],
@@ -1189,6 +2436,29 @@ class RuleCoreV2:
                         m.write(rec, "spiked", None, True)
         return d
 
+    def _emergency_sale(self, d: Decision, row: Mapping[str, Any], state: Any, me: int, rnd: int) -> None:
+        """R2's emergency / "lethal" chose a row that sells: the round noted (``emergency_farm_sale``) and, for B4
+        (b), the sold towers' types (``sold_types``), both in ``d``'s undo record."""
+        self._remember(d, "emergency_farm_sale", rnd)
+        if state is None:
+            return
+        m = self.mem
+        rec = next((r for r in reversed(m.undo) if r["token"] == d.token), None)
+        try:
+            towers = state.sides[int(me)].towers
+        except Exception:  # noqa: BLE001 - a stand-in state
+            return
+        for s in row.get("sells") or ():
+            tid = int(s[0]) if isinstance(s, (list, tuple)) else int(s)
+            t = towers.get(tid)
+            typ = getattr(t, "type_name", None)
+            if typ is None:
+                continue
+            if rec is None:
+                m.put("sold_types", str(typ), int(rnd))
+            else:
+                m.write(rec, "sold_types", str(typ), int(rnd))
+
     def _remember(self, d: Decision, fld: str, value: Any) -> None:
         """``fld`` = ``value`` in the memory, noted in decision ``d``'s undo record (so :meth:`drop` undoes it)."""
         m = self.mem
@@ -1216,6 +2486,53 @@ def _lives_of(obs: Any, state: Any, me: int) -> int | None:
         return None
 
 
+def expected_leak(row: Mapping[str, Any], *, lives: int = 150, horizons: Sequence[str] | None = None,
+                  uncapped: bool = False) -> float:
+    """F2 (loss reading 2026-11-12): an ANSWER row's expected lives lost, raw fork leaks (not calibrated): per
+    horizon ``natural fork leak x p_none + sum over its THREAT readings of p x raw lives lost + p_drop x the row's
+    largest read leak at that horizon (its readings and the natural fork)``, the worst horizon (of ``horizons`` when
+    given and present: "now" while our lives fall, as P1). A failed fork (no reading) counts ``lives``. The masses
+    come from the row (``per_threat[k].p`` / ``.horizon``, ``p_none_by_horizon``, ``p_drop_by_horizon``; the
+    DefenceLab stamps them); a row without them: every reading at one horizon, ``p_none = 1 - sum p``, no drop.
+    ``uncapped`` (B5, ``RuleCoreV2.uncapped_leak``): a reading in which we die counts its ``lives_uncapped`` (the
+    natural fork its ``natural_lives_lost.uncapped``) instead of the lives we had, so a row that delays the death
+    reads a smaller leak (``DefenceLab._uncapped``)."""
+    from bloonsim.lab.store import thaw
+
+    per = thaw(row.get("per_threat")) or {}
+    nll = thaw(row.get("natural_lives_lost")) or {}
+    nat = nll.get("fork")
+    if uncapped and nll.get("uncapped") is not None:
+        nat = nll.get("uncapped")
+    nat_l = float(lives) if nat is None else float(nat)
+    pn = thaw(row.get("p_none_by_horizon")) or {}
+    pdrop = thaw(row.get("p_drop_by_horizon")) or {}
+    by_h: dict[str, list[tuple[float, float]]] = {}
+    for v in per.values():
+        if not isinstance(v, Mapping):
+            continue
+        h = str(v.get("horizon") or "?")
+        raw = v.get("lives_lost")
+        if uncapped and v.get("lives_uncapped") is not None:
+            raw = v.get("lives_uncapped")
+        by_h.setdefault(h, []).append((_num(v.get("p"), 0.0), float(lives) if raw is None else float(raw)))
+    hs = set(pn) | set(by_h)
+    if not hs:
+        hs = {"now"}
+    if horizons:
+        want = [h for h in hs if h in set(horizons)]
+        if want:
+            hs = set(want)
+    out = 0.0
+    for h in hs:
+        rows = by_h.get(h, [])
+        p_none = _num(pn.get(h), max(0.0, 1.0 - sum(p for p, _l in rows))) if h in pn else \
+            max(0.0, 1.0 - sum(p for p, _l in rows))
+        worst = max([lv for _p, lv in rows] + [nat_l])
+        out = max(out, sum(p * lv for p, lv in rows) + p_none * nat_l + _num(pdrop.get(h), 0.0) * worst)
+    return float(out)
+
+
 def _power_lock_ticks(gd: Any) -> int:
     """The rules' global power cooldown (``PowerGlobalCooldown``: 4 s in Default, 0 in Boosts Only) in ticks (0: no
     game data)."""
@@ -1225,6 +2542,30 @@ def _power_lock_ticks(gd: Any) -> int:
         return int(math.ceil(float(getattr(gd.rules, "power_global_cooldown", 0.0) or 0.0) / float(DT) - 1e-9))
     except Exception:  # noqa: BLE001 - no game data (synthetic tables)
         return 0
+
+
+def cheapest_tower_price(gd: Any, loadout: Sequence[str]) -> float | None:
+    """The placement price (base cost x the price modifier, multiples of 5) of the cheapest non-eco, non-manual-aim
+    tower type of ``loadout``; None when it has none (coordinator 2026-11-13 (5): a power use's starting worth)."""
+    from bloonsim.economy.sells import ECO_TOWERS
+
+    try:
+        from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
+    except Exception:  # noqa: BLE001
+        MANUAL_AIM_TOWERS = ()  # noqa: N806
+    pm = float(getattr(gd.rules, "price_modifier", 1.0))
+    prices = [round(float(gd.towers[t].base_cost) * pm / 5.0) * 5.0 for t in loadout
+              if t in gd.towers and t not in ECO_TOWERS and t not in MANUAL_AIM_TOWERS]
+    return min(prices) if prices else None
+
+
+def _paid_income(x: Any) -> float:
+    """What one payout pays: ``income`` x ``income_multiplier`` (1 when the record has none) of an ECO row, a
+    ``SideRead`` or an opening row (mapping)."""
+    get = x.get if isinstance(x, Mapping) else (lambda k, d=None: getattr(x, k, d))
+    inc = get("income", 0.0)
+    mult = get("income_multiplier", 1.0)
+    return float(0.0 if inc is None else inc) * float(1.0 if mult is None else mult)
 
 
 def _sell_mod(gd: Any) -> float:
@@ -1245,9 +2586,10 @@ def _ctx(ctx: Any) -> CoreContext:
         return ctx
     if isinstance(ctx, Mapping):
         return CoreContext(gd=ctx.get("gd"), economy_moves=tuple(ctx.get("economy_moves") or ()),
-                           cash=ctx.get("cash"), seq=int(ctx.get("seq", 0) or 0))
+                           cash=ctx.get("cash"), seq=int(ctx.get("seq", 0) or 0), inflight=ctx.get("inflight"))
     return CoreContext(gd=getattr(ctx, "gd", None), economy_moves=tuple(getattr(ctx, "economy_moves", ()) or ()),
-                       cash=getattr(ctx, "cash", None), seq=int(getattr(ctx, "seq", 0) or 0))
+                       cash=getattr(ctx, "cash", None), seq=int(getattr(ctx, "seq", 0) or 0),
+                       inflight=getattr(ctx, "inflight", None))
 
 
 def _worst_threat(threats: Sequence[Any]) -> dict[str, Any] | None:
@@ -1309,4 +2651,4 @@ def rush_actions(row: Mapping[str, Any], state: Any, me: int, gd: Any, ours: Any
 
 __all__ = ["BOOST_MARGIN", "CATEGORY_NAMES", "LIVE_CORE", "P3_MIN", "P3_MIN_NARROW", "P3_WORST_MIN", "P_FLOOR",
            "RuleCore", "RuleCoreV1", "RuleCoreV2", "answer_actions", "answer_category", "belief_support",
-           "branch_kill_fractions", "defence_curve_value", "make_token", "rush_actions"]
+           "branch_kill_fractions", "defence_curve_value", "expected_leak", "make_token", "rush_actions"]

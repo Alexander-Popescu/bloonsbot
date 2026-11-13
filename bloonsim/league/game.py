@@ -114,10 +114,13 @@ def worktree_version(bot: str = "tables", params: Mapping[str, Any] | None = Non
             "stage": None, "verdict": None}
 
 
-def resolve_version(vid: str, bot: str | None = None) -> dict[str, Any]:
-    """``worktree`` (with ``bot``, default ``tables``), else ``version.load_version(vid)`` once M0-C built it."""
+def resolve_version(vid: str, bot: str | None = None, core: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """``worktree`` (with ``bot``, default ``tables``; ``core``: ``RuleCoreV2`` fields for its params, a check of a
+    switch, never a row that counts), else ``version.load_version(vid)`` once M0-C built it."""
     if vid == "worktree":
-        return worktree_version(bot or "tables")
+        return worktree_version(bot or "tables", {"core": dict(core)} if core else None)
+    if core:
+        raise ValueError("--core is for the worktree version only")
     try:
         from bloonsim.league import version as V  # type: ignore[attr-defined]
     except ImportError as e:
@@ -313,7 +316,8 @@ def _safe(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(s))
 
 
-def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, log_dir: Path | None) -> dict:
+def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, log_dir: Path | None,
+             keep_log: bool = False) -> dict:
     """Play one game and return its row (``row.build_row``); never raises. ``fixture``: ``pool.fixture`` (plus
     ``dataset``: the dataset path, default the main checkout's); ``log_dir``: where the full decision log is kept
     for a loss or a crash (None: no log file)."""
@@ -437,7 +441,7 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
                     pass
             close_bot(bot)
     wall = time.perf_counter() - t0
-    keep = crash is not None or float(out.get("score", 0.0)) < 0.5
+    keep = crash is not None or float(out.get("score", 0.0)) < 0.5 or bool(keep_log)
     log_str = None
     if sink is not None:
         if keep and log_path is not None:
@@ -496,6 +500,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--opp-kind", default=None, choices=KINDS, help="the opponent kind (overrides the fixture's)")
     ap.add_argument("--react-dry", default=None, choices=("read", "none"),
                     help="check only: the reacting seat reads but never acts (read) / neither reads nor acts (none)")
+    ap.add_argument("--keep-log", action="store_true",
+                    help="keep the decision log of a won or drawn game too (the smoke check reads it)")
+    ap.add_argument("--core", default=None,
+                    help="with --version worktree: a JSON object of RuleCoreV2 fields over the defaults (the smoke's "
+                         "check of a switch; the version id carries them)")
     ap.add_argument("--allow-hash-seed", action="store_true",
                     help="play although the hash seed is not fixed (PYTHONHASHSEED=0 in effect); never for a row "
                          "that counts")
@@ -508,7 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         hs = hash_seed_problem()
         if hs is not None and not a.allow_hash_seed:
             raise RuntimeError(hs)
-        version = resolve_version(a.version, a.bot)
+        version = resolve_version(a.version, a.bot, json.loads(a.core) if a.core else None)
         from bloonsim.league import pool as P
 
         pool = P.load_pool()
@@ -528,7 +537,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         log_dir = paths.path(paths.LOGS, str(version.get("id")))
     if crash is None:
-        row = run_game(fixture, version, a.tier, log_dir)
+        row = run_game(fixture, version, a.tier, log_dir, keep_log=bool(a.keep_log))
     else:
         row = R.build_row(version=version, fixture=fixture, tier=a.tier, crash=crash)
     try:

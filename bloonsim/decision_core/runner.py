@@ -29,7 +29,8 @@ decision's lab budget) applies it (:meth:`apply_pending`, the newest state per l
 * the DefenceLab (``DefenceLab.refresh``: a new generation, its hold first; the previous generation's queued answers
   are dropped) on a major change (the round, our board, our lives in steps of :data:`LIVES_STEP`, his board), on a
   minor one (his cash in $250 steps, the affordable economy moves, our exact lives) only once the current
-  generation has finished, and at least every ``rebase_ticks``. A generation restarted every second never finishes
+  generation has finished, on a new send of his against us (``rebase_on_send_min_ticks`` after its last base, the
+  generation finished or not), and at least every ``rebase_ticks``. A generation restarted every second never finishes
   its answers, which is why the minor changes wait for the generation. No re-base at all (a forced one stays
   queued) while the current generation's hold row has not landed, unless our lives fall (``on_state(lives_falling=)``)
   and the generation is older than ``max_staleness_ticks``: a re-base after each action of ours discarded the
@@ -54,6 +55,12 @@ from bloonsim.decision_core.interface import CoreContext
 #: incremental mode: a lab is re-based at least this often (ticks since its base; below the core's 600-tick
 #: staleness so the hold row of a quiet board never ages out)
 REBASE_TICKS = 300
+#: incremental mode: a new send of his against us (his purchase counter ``stats["sends"]`` grew, else a wave in
+#: flight / in our queue not there at the last base; a wave leaving the queue is none) re-bases the DefenceLab once
+#: this many ticks passed since its last base (0: on every new send; a large value: no send trigger, the round /
+#: board / lives / ``rebase_ticks`` triggers only). On a quiet board his rush was otherwise read only at the 300-tick
+#: re-base (DUDOLCK/0@12374, fixes 1+2: hold row t13328 read until t13610, the rush first read at t13670, dead)
+REBASE_ON_SEND_MIN_TICKS = 30
 #: incremental mode: a minor input change re-bases the OffenceLab at most this often
 MIN_REBASE_TICKS = 60
 #: incremental mode: lives in steps of this many are a major change (each life lost is a minor one: a leaking
@@ -78,7 +85,8 @@ class LabRunner:
                  defence_kw: Mapping[str, Any] | None = None, scheduler_kw: Mapping[str, Any] | None = None,
                  economy: bool = True, incremental: bool = False, rebase_ticks: int = REBASE_TICKS,
                  min_rebase_ticks: int = MIN_REBASE_TICKS, reserve_core_workers: int | None = None,
-                 max_staleness_ticks: int = MAX_STALENESS_TICKS, hold_wait_cap_s: float = HOLD_WAIT_CAP_S) -> None:
+                 max_staleness_ticks: int = MAX_STALENESS_TICKS, hold_wait_cap_s: float = HOLD_WAIT_CAP_S,
+                 rebase_on_send_min_ticks: int = REBASE_ON_SEND_MIN_TICKS) -> None:
         from bloonsim.lab.defence import DefenceLab
         from bloonsim.lab.offence import OffenceLab
         from bloonsim.lab.scheduler import LabScheduler
@@ -122,9 +130,17 @@ class LabRunner:
         self.incremental = bool(incremental)
         self.rebase_ticks = max(1, int(rebase_ticks))
         self.min_rebase_ticks = max(0, int(min_rebase_ticks))
+        #: a new send of his against us re-bases the DefenceLab this many ticks after its last base at the earliest
+        #: (:data:`REBASE_ON_SEND_MIN_TICKS`)
+        self.rebase_on_send_min_ticks = max(0, int(rebase_on_send_min_ticks))
+        #: his sends against us at the DefenceLab's last base (``_his_sends``)
+        self._sends_base: tuple[int | None, frozenset] | None = None
         #: (type, x, y) placements the game refused this match (the player's ``_bad_spots``): the answers and the
         #: farm spot skip them
         self.bad_spots: tuple = ()
+        #: (first tick, bloonset) of his waves seen on our track (the player's ``_his_sends``): the DefenceLab replays
+        #: the last ``his_stream_window_ticks`` of them in its forks (``DefenceLab.refresh(his_sends=)``)
+        self.his_sends: tuple = ()
         #: incremental mode: per lab (major signature, minor signature, base tick) of its last re-base
         self._bases: dict[str, tuple[Any, Any, int]] = {}
         self._forced: set[str] = set()
@@ -155,6 +171,9 @@ class LabRunner:
         self.deferred = 0
         #: :meth:`step`: seconds a step ran past its budget to finish a hold job, taken from the next steps' budget
         self.step_debt_s = 0.0
+        #: B2: a new state (one decision) whose DefenceLab promotion (``DefenceLab.on_decision``) is still to run;
+        #: :meth:`apply_pending` runs it once, after the re-bases, with that state's cash
+        self._decision_cash: float | None = None
 
     def _offence_belief(self, state: Any, me: int, tick: int) -> Any:
         if self._belief is None:
@@ -216,6 +235,8 @@ class LabRunner:
 
         self.store.publish(mut, tick=tick)
         cash = float(state.players[me].cash)
+        with self._pending_lock:
+            self._decision_cash = cash
         affordable = [m for m in moves if m.net_cash <= cash + 1e-6]
         if self.incremental:
             why_off = self._due("offence", *self._offence_sigs(state, me, rnd, eco, belief), tick)
@@ -229,11 +250,17 @@ class LabRunner:
                     self.deferred += 1
             else:
                 why_def = self._due("defence", *dsig, tick, minor_waits=not self._defence_done())
+                if not why_def and self._new_send(state, me, tick):
+                    why_def = "send"
+                    self._bases["defence"] = (dsig[0], dsig[1], int(tick))
+            if why_def:
+                self._sends_base = self._his_sends(state, me)
             with self._pending_lock:
                 if why_off:
                     self._pending["offence"] = (why_off, state, me, tick, eco, rnd)
                 if why_def:
-                    self._pending["defence"] = (why_def, state, me, tick, eco, tuple(affordable), self.bad_spots)
+                    self._pending["defence"] = (why_def, state, me, tick, eco, tuple(affordable), self.bad_spots,
+                                                tuple(self.his_sends))
             t_end = time.perf_counter()
             self.timings = dict(self.timings, eco_s=round(t_eco - t0, 4), moves_s=round(t_moves - t_eco, 4),
                                 on_state_s=round(t_end - t0, 4), queued_rebase=[x for x in (
@@ -246,7 +273,8 @@ class LabRunner:
         self.rebases["offence"] += 1
         t_off = time.perf_counter()
         dfn = self.defence.refresh(state, me, tick, eco, loadout=self.loadout,
-                                   extra_answers=[m.as_answer() for m in affordable], bad_spots=self.bad_spots)
+                                   extra_answers=[m.as_answer() for m in affordable], bad_spots=self.bad_spots,
+                                   his_sends=tuple(self.his_sends))
         self.rebases["defence"] += 1
         t_def = time.perf_counter()
         self.timings = {"eco_s": round(t_eco - t0, 4), "moves_s": round(t_moves - t_eco, 4),
@@ -269,11 +297,20 @@ class LabRunner:
         with self._pending_lock:
             todo, self._pending = self._pending, {}
             self._applying = set(todo)
+            dcash, self._decision_cash = self._decision_cash, None
         try:
             return self._apply(todo)
         finally:
             with self._pending_lock:
                 self._applying = set()
+            if dcash is not None:
+                on_dec = getattr(self.defence, "on_decision", None)
+                if callable(on_dec):
+                    try:
+                        on_dec(dcash)  # B2: this decision's answer rows ahead of the offence lab
+                    except Exception as e:  # noqa: BLE001 - a promotion failure never stops the labs
+                        self.errors += 1
+                        self.last_error = f"defence.on_decision: {type(e).__name__}: {e}"
 
     def _apply(self, todo: Mapping[str, tuple]) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -286,14 +323,15 @@ class LabRunner:
             self.last = dict(self.last, offence=off)
         t_off = time.perf_counter()
         if "defence" in todo:
-            why, state, me, tick, eco, affordable, bad = todo["defence"]
+            why, state, me, tick, eco, affordable, bad, his_sends = todo["defence"]
             if self._defence_hold_open()[0]:  # this re-base replaces a generation whose hold row never landed
                 if self.lives_falling:
                     self.abandoned_falling += 1
                 else:
                     self.abandoned += 1
             dfn = self.defence.refresh(state, me, tick, eco, loadout=self.loadout,
-                                       extra_answers=[m.as_answer() for m in affordable], bad_spots=bad)
+                                       extra_answers=[m.as_answer() for m in affordable], bad_spots=bad,
+                                       his_sends=his_sends)
             self.rebases["defence"] += 1
             out["defence"] = {k: v for k, v in dict(dfn, rebased=why).items() if k != "horizons"}
             self.last = dict(self.last, defence=out["defence"])
@@ -391,6 +429,31 @@ class LabRunner:
         minor = (int(math.floor(float(state.players[him].cash) / 250.0)), tuple(sorted(m.key for m in affordable)),
                  lives)
         return major, minor
+
+    @staticmethod
+    def _his_sends(state: Any, me: int) -> tuple[int | None, frozenset]:
+        """His sends against us (``decision_core.his_sends.his_sends``, the one reading the core's farm-sale gate
+        uses too): (his purchase counter, None when the state keeps none; the waves in flight toward our field and in
+        our send queue, as (in flight, id) keys)."""
+        from bloonsim.decision_core.his_sends import his_sends
+
+        s = his_sends(state, me)
+        return s.counter, s.keys
+
+    def _new_send(self, state: Any, me: int, tick: int) -> bool:
+        """A send of his against us is new since the DefenceLab's last base (his purchase counter grew; without one,
+        a wave in flight / in our queue that was not there, a wave that went from flight to the queue excepted) and
+        ``rebase_on_send_min_ticks`` passed since that base."""
+        base, prev = self._bases.get("defence"), self._sends_base
+        if base is None or prev is None or int(tick) - int(base[2]) < self.rebase_on_send_min_ticks:
+            return False
+        n, keys = self._his_sends(state, me)
+        if n is not None and prev[0] is not None:
+            return n > prev[0]
+        flying = sum(1 for k in prev[1] if k[0] == 1)
+        new_q = [k for k in keys - prev[1] if k[0] == 0]
+        new_f = [k for k in keys - prev[1] if k[0] == 1]
+        return bool(new_f) or len(new_q) > flying
 
     def _defence_done(self) -> bool:
         try:
