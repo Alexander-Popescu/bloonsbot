@@ -97,7 +97,10 @@ POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: version 8, the Knock Out's victim tower named by his placement ordinal ([opp-ref]); otherwise as v7.
 #: ``real_matches_v9`` (2026-11-13, sim-audit): extractor version 9, every event-31 pickup per seat (``collects``:
 #: ``players.pro`` rule (n) replays them instead of the player's own clicks); withdrawal sidecars as v8's.
-PRO_RECORDS_DATASET: str | None = "real_matches_v9"
+#: ``real_matches_v10`` (2026-11-13, sim-audit 3): extractor version 10, the Temple's sacrifice echoes (event 16
+#: after a Temple Of The Monkey God upgrade) and the receiver's overclock echoes (event 30 on the other client's
+#: tower) dropped instead of refused as SellTower / TowerCommand inputs; otherwise as v9; sidecars as v9's.
+PRO_RECORDS_DATASET: str | None = "real_matches_v10"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
 RECORDS_FALLBACK: set[str] = set()
 

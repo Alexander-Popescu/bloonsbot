@@ -95,7 +95,10 @@ KIND = "battles_tv_replay"
 #: 9 (2026-11-13, sim-audit): [collects] every banana / collectable pickup of a client (event 31) with its tick, the
 #: game's collectable ids and their decoding (dropping tower's placement ordinal, round, index: ``collects``,
 #: :func:`collect_events`); ``players.pro`` replays them instead of its own clicks
-REPLAY_EXTRACTOR_VERSION = 9
+#: 10 (2026-11-13, sim-audit): ``mapping`` [sacrifice] the 16 messages of the towers a Temple Of The Monkey God upgrade
+#: sacrifices are not SellTower inputs; [overclock-echo] an event 30 on the other client's tower (the receiver's echo
+#: of the opponent's Overclock pick) is not an input
+REPLAY_EXTRACTOR_VERSION = 10
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",

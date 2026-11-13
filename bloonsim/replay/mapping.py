@@ -57,6 +57,8 @@ class _PlayerState:
     last_ability: dict[int, int] = field(default_factory=dict)
     #: [ace-path] FollowPath tower id -> its aircraft's path index after the latest event 24 (DefaultFlightPath 0)
     air_path: dict[int, int] = field(default_factory=dict)
+    #: [sacrifice] tick of the client's latest Temple Of The Monkey God upgrade (None: none yet)
+    temple_tick: int | None = None
 
 
 #: [air-cmd] flight-mode bit -> the sim's ``flight_mode`` name (engine.aircraft.MODE_BITS)
@@ -80,6 +82,17 @@ DROP_LAUNCHED = "move_target_launched"
 KEPT_UNRESOLVED = "aircraft_unresolved"
 #: [sub-ids] counted: event 23 on an Engineer sentry -> a sub-tower ref (``trace.inputs.subtower_ref``)
 MAPPED_SENTRY = "sentry_targeting"
+#: [overclock-echo] counted, left out: an event 30 on a tower id of the OTHER client's stream (the receiver's echo of
+#: the opponent's Overclock pick: DUEKDTO 52262 in the Engineer owner's stream, 52291 in the other's, 38 of them)
+DROP_OVERCLOCK_ECHO = "overclock_echo"
+#: [sacrifice] counted, left out: the 16 messages of the towers a Temple Of The Monkey God upgrade sacrifices (the
+#: game removes each sacrificed tower with one: DUDLYPA 91630 temple, 5 sells 91631-91638; DUEKDTO 51105 temple, 13
+#: sells 51168-51186, the very towers the simulator's sacrifice takes; 13 sells in 18 ticks are not a player's clicks)
+DROP_SACRIFICE = "sacrifice_sell"
+#: [sacrifice] the sells within this many ticks after a temple upgrade of the same client are its sacrifices
+SACRIFICE_ECHO_TICKS = 120
+#: [sacrifice] the upgrade that sacrifices: Super Monkey path 0 (Laser Blasts line) tier 4
+SACRIFICE_TOWER, SACRIFICE_PATH, SACRIFICE_TIER = "SuperMonkey", 0, 4
 
 
 def _u32_f32(u: Any) -> float:
@@ -149,6 +162,11 @@ def map_actions(msgs: Iterable[DecodedMessage], dropped: dict[str, int] | None =
             # None of them is a player's SellTower (the trace deriver sees one sale per placed tower).
             if tid in st.sub_to_parent or tw is None or tw.sold:
                 continue
+            if st.temple_tick is not None and 0 <= m.tick - st.temple_tick <= SACRIFICE_ECHO_TICKS:
+                # [sacrifice] a tower the temple took (the simulator's upgrade sacrifices it itself)
+                count(DROP_SACRIFICE)
+                tw.sold = True
+                continue
             add(m, A.SellTower(tid), tid, ref)
             tw.sold = True
         elif t == ET.OpponentUpgradedATower:
@@ -159,6 +177,9 @@ def map_actions(msgs: Iterable[DecodedMessage], dropped: dict[str, int] | None =
                 while old[path] < new[path]:
                     old[path] += 1
                     add(m, A.UpgradeTower(tid, path), tid, ref, note)
+                    if tw is not None and tw.name == SACRIFICE_TOWER and path == SACRIFICE_PATH \
+                            and old[path] == SACRIFICE_TIER:
+                        st.temple_tick = int(m.tick)  # [sacrifice]
             if tw is None:
                 st.towers[tid] = _Tower("?", 0.0, 0.0, old, -1)
         elif t == ET.OpponentTowerTargetModeChanged:
@@ -251,6 +272,9 @@ def map_actions(msgs: Iterable[DecodedMessage], dropped: dict[str, int] | None =
             # read as u32 the two fields were float bits). It is the pick after the button tap (event 25 of the
             # same tower, its ability index): -> ``UseAbility(engineer, slot, target_tower_id)``, the trace
             # deriver's [seg-a] form.
+            if tw is None and tid in states[1 - m.client].towers:
+                count(DROP_OVERCLOCK_ECHO)  # [overclock-echo] the opponent's pick, echoed by this client
+                continue
             dx, dy = _u32_f32(f["target_tower_id"]), _u32_f32(f["u14"])
             target = None
             if tw is not None and tw.place_ref >= 0:
