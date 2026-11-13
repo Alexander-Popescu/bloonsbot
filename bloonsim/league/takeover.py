@@ -5,7 +5,8 @@ his recorded match and plays two rounds; the other seat keeps playing its record
     tools/league.py takeover list [--limit N]
     tools/league.py takeover run (--pid PID ... | --sample K) [--version ID|worktree] [--bot tables] [--tier fast]
                                  [--procs P] [--out FILE] [--rerun] [--cap SECONDS]
-    tools/league.py takeover stage --champion ID --challenger ID [--n 60] [--no-play] [--procs P]
+    tools/league.py takeover stage --champion ID --challenger ID [--n 60] [--no-play] [--procs 3]
+    tools/league.py takeover rejudge --version ID [--tier fast]
 
 A takeover result is a filter (verdict stage 1, :func:`position_stage`) and a report line; it is never a win or a
 loss counted anywhere else.
@@ -50,10 +51,14 @@ loadout, the version's bot and params, seed ``sha1(pid)``) takes ``slot``; the o
 his standing towers of the same type within :data:`BIND_PX` px (latest placement first), the rest marked sold. Play to
 ``E`` (or a death).
 
-**Compared with the pro at E** (his v6 row at ``E``): ``ok`` when the bot is alive if he was, its lives >= his -
-:data:`OK_LIVES_SLACK`, its income >= :data:`OK_INCOME_FRAC` x his, its cash + board value (every tower at game-data
-prices, ``reference.tower_value``, eco towers included: :func:`value_of`) >= :data:`OK_VALUE_FRAC` x his. From a
-seat that did not win also ``survived``: alive at ``E`` where he lost :data:`SURVIVE_LOST` or more lives over ``S..E``
+**Compared with the pro at E** (his v6 row at ``E``; coordinator 2026-11-12: income bought is priced): ``ok`` when
+the bot is alive if he was, its lives >= his - :data:`OK_LIVES_SLACK`, and its wealth >= :data:`OK_WEALTH_FRAC` x his,
+``wealth = cash + every tower's sell value + income x expected remaining payouts`` (:func:`wealth_of`; the payouts
+left after ``E`` = the seat-weighted mean of ``(game end - E) / payout interval`` over the pool's games that end after
+``E``, :func:`remaining_payouts`; the interval is ``GiveCashTimer``, ``data/rules.py`` ``give_cash_timer``, paid in
+``match/economy.py`` ``process_income``). The same formula for both, computed at compare time from a summary's cash,
+towers and income (:func:`judge`), so older rows are judged by the current measure. The old cash + board value stays
+in the row as ``value_board`` (report only). From a seat that did not win also ``survived``: alive at ``E`` where he lost :data:`SURVIVE_LOST` or more lives over ``S..E``
 or died (else None).
 
 **Play line.** A move is the first input of a type in :data:`MOVE_TYPES` (targeting changes and banana clicks are not
@@ -62,7 +67,8 @@ send / other, else hold. The bot's from its submissions; the pro's from his reco
 ``next`` is kept beside it but also counts targeting changes, which the bot's class never does). Same class = agree.
 Where they differ a second run B: the seat's own recorded inputs (:class:`TakeoverProPlayer` on the seat) up to and
 including the tick of his first move after ``S`` (any distance; none before ``E``: the whole window), then the bot
-(reset at that tick). A against B: better / equal / worse by lives, then by income + cash + board value (equal within
+(reset at that tick); ``run`` only, never in the stage. A against B: better / equal / worse by lives, then by wealth
+(equal within
 :data:`EQUAL_FRAC`); ``clearly_worse`` = A dead where B lives, or A :data:`CLEARLY_WORSE_LIVES` or more lives below B.
 
 **Result row** (``positions/results/<version id>/<tier>.jsonl``, one per pid, appended by the process that ran it):
@@ -71,9 +77,11 @@ clearly_worse, digest, start_diff, wall_s, crash}``. A crash (or a process witho
 row) is ``ok: false`` with the bot dead.
 
 **Stage** (:func:`position_stage`, design §6 stage 1): champion and challenger each play the fixed set at the fast
-tier (missing rows only; ``runner.read_cores()`` cores, ``cores // TIERS[tier]["workers"]`` processes); on the pids both
-have without a timeout: fail when the challenger's ``ok`` count is more than :data:`STAGE_OK_SLACK` below the champion's, or it dies in
-more than :data:`STAGE_DEATH_SLACK` positions where the champion lived. No positions built: the stage passes.
+tier, run A only (missing rows only; :data:`STAGE_PROCS` processes, fewer when ``runner.read_cores() //
+TIERS[tier]["workers"]`` is smaller); on the pids both have without a timeout, ``ok`` judged at compare time: fail
+when the challenger's ``ok`` count is more than :data:`STAGE_OK_SLACK` below the champion's, or it dies in more than
+:data:`STAGE_DEATH_SLACK` positions where the champion lived. No positions built: the stage passes.
+``takeover rejudge --version ID`` judges a version's rows on disk by the current measure (no game).
 
 Processes: ``version.game_cmd`` / ``game_env`` (``python3 -P -s``, ``PYTHONHASHSEED=0``); a position process refuses
 to play (a crash row) when string hashes are not fixed (``game.hash_seed_problem``).
@@ -121,8 +129,9 @@ FIXED_WINNER_DRAWS = 2
 BIND_PX = 1.0
 #: compared with the pro at E
 OK_LIVES_SLACK = 3
-OK_INCOME_FRAC = 0.95
-OK_VALUE_FRAC = 0.90
+#: wealth (cash + sell values + income x expected remaining payouts) at least this share of his (the old value
+#: check's tolerance)
+OK_WEALTH_FRAC = 0.90
 #: from a seat that did not win: "survived" is judged where he lost this many lives over S..E (or died)
 SURVIVE_LOST = 20
 #: play line: a move within this many ticks of S
@@ -138,6 +147,8 @@ CLEARLY_WORSE_LIVES = 10
 STAGE_OK_SLACK = 2
 STAGE_DEATH_SLACK = 1
 STAGE_TIER = "fast"
+#: the stage plays this many positions at a time (each also runs the tier's lab workers), run A only
+STAGE_PROCS = 3
 #: a position process over this many seconds is stopped by the parent: its row says ``timeout`` (not ok, not dead,
 #: left out of the comparison)
 POSITION_CAP_S = 120
@@ -287,11 +298,69 @@ def first_move(rec: Mapping[str, Any], slot: int, S: int, E: int) -> dict[str, A
 
 
 def value_of(s: Mapping[str, Any], gd: Any) -> float:
-    """Cash + the board value of every tower (``reference.tower_value``, eco towers included) of a summary."""
+    """Cash + the board value of every tower (``reference.tower_value``, eco towers included) of a summary: the
+    row's ``value_board`` (report only; ``ok`` reads :func:`wealth_of`)."""
     from bloonsim.league.reference import tower_value
 
     return float(s.get("cash") or 0.0) + sum(float(tower_value(gd, str(t[0]), int(t[1]), int(t[2])))
                                              for t in s.get("towers") or [])
+
+
+def sell_value_of(gd: Any, typ: str, p1: int, p2: int) -> float:
+    """What selling a tower ``[type, p1, p2]`` pays, from the tower list alone: ``trunc(spent x SellPriceModifier)``
+    (``engine.towers.sell_value``) with ``spent`` = its base and bought tiers at game-data prices x
+    ``PriceModifier`` (``reference.tower_value``; the round price term and discounts are not in a tower list)."""
+    from bloonsim.league.reference import tower_value
+
+    r = gd.rules
+    spent = float(tower_value(gd, typ, p1, p2)) * float(getattr(r, "price_modifier", 1.0) or 1.0)
+    return float(math.trunc(spent * float(getattr(r, "sell_price_modifier", 1.0) or 1.0)))
+
+
+_ENDS: list[tuple[int, int]] = []
+
+
+def game_ends() -> list[tuple[int, int]]:
+    """(game-end engine tick, seat weight) of every pool seat (weight 2 a winner's seat, else 1, as the pool
+    weighs them); the end tick is the record's last tick (``positions_v6/_index.json`` ``last_tick``)."""
+    if not _ENDS:
+        from bloonsim.league import pool as P
+        from bloonsim.trace import positions as PS
+
+        index = PS.load_index(dataset_dir() / PS.POSITIONS_V6)
+        for s in P.load_pool()["seats"]:
+            e = (index.get(str(s["match_id"])) or {}).get("last_tick")
+            if e is not None:
+                _ENDS.append((int(e), int(s.get("weight") or 1)))
+    return _ENDS
+
+
+def payout_ticks(gd: Any) -> float:
+    """The income payout interval in ticks: ``GiveCashTimer`` (``data/rules.py`` ``give_cash_timer``, read by
+    ``match/economy.py`` ``process_income``) x the tick rate."""
+    from bloonsim.constants import TICK_RATE_HZ
+
+    return float(gd.rules.give_cash_timer) * float(TICK_RATE_HZ)
+
+
+def remaining_payouts(E: int, gd: Any) -> float:
+    """Expected income payouts left after tick ``E``: the seat-weighted mean of ``(end - E) / payout interval`` over
+    the pool's games that end after ``E`` (0 when none does)."""
+    num = den = 0.0
+    for end, w in game_ends():
+        if end > int(E):
+            num += w * (end - int(E))
+            den += w
+    per = payout_ticks(gd)
+    return (num / den) / per if den > 0 and per > 0 else 0.0
+
+
+def wealth_of(s: Mapping[str, Any], gd: Any, E: int) -> float:
+    """``cash + every tower's sell value + income x expected remaining payouts at E`` (:func:`sell_value_of`,
+    :func:`remaining_payouts`): the same formula for the pro and the bot; read from a summary's cash, towers and
+    income."""
+    sell = sum(sell_value_of(gd, str(t[0]), int(t[1]), int(t[2])) for t in s.get("towers") or [])
+    return float(s.get("cash") or 0.0) + sell + float(s.get("income") or 0.0) * remaining_payouts(int(E), gd)
 
 
 def _summary(lives: int, income: Any, cash: float, board: Sequence[Sequence[Any]], gd: Any) -> dict[str, Any]:
@@ -300,7 +369,7 @@ def _summary(lives: int, income: Any, cash: float, board: Sequence[Sequence[Any]
     dv = float(board_value(gd, board))
     s = {"lives": int(lives), "income": _r2(income or 0.0), "cash": _r2(cash), "def_value": _r2(dv),
          "alive": int(lives) > 0, "towers": sorted([str(t[0]), int(t[1]), int(t[2])] for t in board)}
-    s["value"] = _r2(value_of(s, gd))
+    s["value_board"] = _r2(value_of(s, gd))
     return s
 
 
@@ -451,7 +520,8 @@ def build_record(mid: str, seats: Sequence[Mapping[str, Any]], ds: Path) -> dict
     for x in lines:
         try:
             got = play_once(x, None, STAGE_TIER, handover=int(x["E"]))
-            x["self"] = {**got["bot"], **compare_pro(got["bot"], x["pro"], gd), "start_diff": got["start_diff"],
+            x["self"] = {**got["bot"], **compare_pro(got["bot"], x["pro"], gd, int(x["E"])),
+                         "start_diff": got["start_diff"],
                          "seat_pro": got.get("seat_pro"), "opp": got.get("opp")}
         except Exception as e:  # noqa: BLE001 - recorded, the position stays
             x["self"] = {"ok": None, "crash": _crash_text(e)}
@@ -508,7 +578,7 @@ def unusable_reason(x: Mapping[str, Any]) -> str | None:
     s = x.get("self") or {}
     if s.get("crash") or "lives" not in s or not x.get("pro"):
         return "self check crashed or missing"
-    if not compare_pro(s, x["pro"], game_data_of(x))["ok"]:
+    if not compare_pro(s, x["pro"], game_data_of(x), int(x["E"]))["ok"]:
         return "self check failed"
     return None
 
@@ -944,16 +1014,17 @@ def play_once(pos: Mapping[str, Any], version: Mapping[str, Any], tier: str, han
             close_bot(bot)
 
 
-def compare_pro(bot: Mapping[str, Any], pro: Mapping[str, Any], gd: Any) -> dict[str, Any]:
-    """``ok`` and its parts (module docstring); the values are computed here (:func:`value_of`) from each summary's
-    cash and towers."""
+def compare_pro(bot: Mapping[str, Any], pro: Mapping[str, Any], gd: Any, E: int) -> dict[str, Any]:
+    """``ok`` and its parts (module docstring): alive if he was, lives >= his - :data:`OK_LIVES_SLACK`, wealth
+    (:func:`wealth_of` at ``E``) >= :data:`OK_WEALTH_FRAC` x his; computed here from each summary's cash, towers and
+    income. ``values`` = [bot, pro] ``value_board`` (:func:`value_of`, report only)."""
     alive_ok = bool(bot["alive"]) or not bool(pro["alive"])
     lives_ok = int(bot["lives"]) >= int(pro["lives"]) - OK_LIVES_SLACK
-    income_ok = float(bot["income"] or 0.0) >= OK_INCOME_FRAC * float(pro["income"] or 0.0)
-    vb, vp = value_of(bot, gd), value_of(pro, gd)
-    value_ok = vb >= OK_VALUE_FRAC * vp
-    return {"ok": alive_ok and lives_ok and income_ok and value_ok, "values": [_r2(vb), _r2(vp)],
-            "parts": {"alive": alive_ok, "lives": lives_ok, "income": income_ok, "value": value_ok}}
+    wb, wp = wealth_of(bot, gd, E), wealth_of(pro, gd, E)
+    wealth_ok = wb >= OK_WEALTH_FRAC * wp
+    return {"ok": alive_ok and lives_ok and wealth_ok, "wealth": [_r2(wb), _r2(wp)],
+            "values": [_r2(value_of(bot, gd)), _r2(value_of(pro, gd))],
+            "parts": {"alive": alive_ok, "lives": lives_ok, "wealth": wealth_ok}}
 
 
 _GD: dict[tuple[str, str], Any] = {}
@@ -969,14 +1040,14 @@ def game_data_of(pos: Mapping[str, Any]) -> Any:
     return _GD[key]
 
 
-def compare_runs(a: Mapping[str, Any], b: Mapping[str, Any], gd: Any) -> tuple[str, bool]:
-    """(better / equal / worse of run A against run B, clearly worse)."""
+def compare_runs(a: Mapping[str, Any], b: Mapping[str, Any], gd: Any, E: int) -> tuple[str, bool]:
+    """(better / equal / worse of run A against run B by lives, then wealth at ``E``; clearly worse)."""
     la, lb = int(a["lives"]) if a["alive"] else 0, int(b["lives"]) if b["alive"] else 0
     clearly = (not a["alive"] and bool(b["alive"])) or la <= lb - CLEARLY_WORSE_LIVES
     if la != lb:
         return ("better" if la > lb else "worse"), clearly
-    va = float(a["income"] or 0.0) + value_of(a, gd)
-    vb = float(b["income"] or 0.0) + value_of(b, gd)
+    va = wealth_of(a, gd, E)
+    vb = wealth_of(b, gd, E)
     if abs(va - vb) <= EQUAL_FRAC * max(1.0, abs(vb)):
         return "equal", clearly
     return ("better" if va > vb else "worse"), clearly
@@ -989,7 +1060,8 @@ def _crash_text(e: BaseException) -> str:
 def result_row(pos: Mapping[str, Any], version: Mapping[str, Any], tier: str, **kw: Any) -> dict[str, Any]:
     row = {"schema": SCHEMA_RESULT, "pid": pos.get("pid"), "version": version.get("id"),
            "commit": version.get("commit"), "bot": version.get("bot"), "tier": tier, "match_id": pos.get("match_id"),
-           "slot": pos.get("slot"), "won": pos.get("won"), "map": pos.get("map"), "round": pos.get("round"),
+           "slot": pos.get("slot"), "won": pos.get("won"), "map": pos.get("map"), "mode": pos.get("mode"),
+           "ruleset": pos.get("ruleset"), "round": pos.get("round"),
            "band": pos.get("band"), "S": pos.get("S"), "E": pos.get("E"), "pro": pos.get("pro"), "ok": False,
            "parts": None, "survived": None, "bot_end": None, "first_move": None, "b": None, "play": None,
            "clearly_worse": None, "digest": None, "start_diff": None, "wall_s": None, "crash": None}
@@ -997,18 +1069,23 @@ def result_row(pos: Mapping[str, Any], version: Mapping[str, Any], tier: str, **
     return row
 
 
-def run_position(pos: dict, version: dict, tier: str) -> dict:
-    """Run one position for ``version`` at ``tier`` (run A; run B where the first moves differ) and return its
-    result row (module docstring); never raises (a failure is a crash row: ``ok`` False, the bot dead)."""
+def run_position(pos: dict, version: dict, tier: str, run_b: bool = True) -> dict:
+    """Run one position for ``version`` at ``tier`` (run A; with ``run_b``, run B where the first moves differ) and
+    return its result row (module docstring); never raises (a failure is a crash row: ``ok`` False, the bot dead).
+    ``wall_a_s`` is run A's wall time alone."""
     t0 = time.perf_counter()
     try:
         a = play_once(pos, version, tier)
+        wall_a = round(time.perf_counter() - t0, 1)
         if a["start_diff"]:
             raise RuntimeError(f"StartMismatch: the seat at S differs from its record row: {a['start_diff']}")
         gd = game_data_of(pos)
-        bot, pro = a["bot"], dict(pos["pro"])
-        pro["value"] = _r2(value_of(pro, gd))
-        cmp = compare_pro(bot, pro, gd)
+        E = int(pos["E"])
+        bot, pro = dict(a["bot"]), dict(pos["pro"])
+        pro.pop("value", None)
+        pro["value_board"] = _r2(value_of(pro, gd))
+        cmp = compare_pro(bot, pro, gd, E)
+        bot["wealth"], pro["wealth"] = cmp["wealth"]
         survived = None
         if not pos.get("won") and (int(pos.get("lost") or 0) >= SURVIVE_LOST or not pro["alive"]):
             survived = bool(bot["alive"])
@@ -1017,19 +1094,19 @@ def run_position(pos: dict, version: dict, tier: str) -> dict:
         agree = pf.get("class") == bf.get("class")
         b = None
         play = clearly = None
-        if not agree:
+        if not agree and run_b:
             hand = pf.get("tick")
-            hand = int(hand) if hand is not None and int(hand) < int(pos["E"]) else int(pos["E"])
+            hand = int(hand) if hand is not None and int(hand) < E else E
             rb = play_once(pos, version, tier, handover=hand)
-            play, clearly = compare_runs(bot, rb["bot"], gd)
+            play, clearly = compare_runs(bot, rb["bot"], gd, E)
             b = {"bot_end": rb["bot"], "handover": rb["handover"], "first": rb["first"], "digest": rb["digest"],
                  "seat_pro": rb.get("seat_pro"), "forks": rb.get("forks")}
         return result_row(pos, version, tier, pro=pro, ok=cmp["ok"], parts=cmp["parts"], survived=survived, bot_end=bot,
                           first_move={"bot": bf, "pro": pf, "pro_next_v6": pos.get("next"), "agree": agree},
                           b=b, play=play, clearly_worse=clearly, digest=a["digest"], start_diff=a["start_diff"],
                           opp=a["opp"], forks=a.get("forks"), moves=a["moves"], end_tick=a["tick"],
-                          native=a["native"], python_ticks=a["python_ticks"],
-                          self_ok=usable(pos), wall_s=round(time.perf_counter() - t0, 1))
+                          native=a["native"], python_ticks=a["python_ticks"], run_b=bool(run_b),
+                          self_ok=usable(pos), wall_a_s=wall_a, wall_s=round(time.perf_counter() - t0, 1))
     except Exception as e:  # noqa: BLE001 - a crash row
         return result_row(pos, version, tier, bot_end={"alive": False}, crash=_crash_text(e),
                           wall_s=round(time.perf_counter() - t0, 1))
@@ -1037,6 +1114,16 @@ def run_position(pos: dict, version: dict, tier: str) -> dict:
 
 def bot_alive(row: Mapping[str, Any]) -> bool:
     return bool(not row.get("crash") and (row.get("bot_end") or {}).get("alive"))
+
+
+def judge(row: Mapping[str, Any], pos: Mapping[str, Any] | None = None) -> bool:
+    """``ok`` of a result row by the current measure (:func:`compare_pro`), from the row's end state (cash, towers,
+    income, lives) and the pro's; False for a crash, a timeout or a row without an end state."""
+    b, p = row.get("bot_end") or {}, row.get("pro") or {}
+    if row.get("crash") or timed_out(row) or "lives" not in b or "lives" not in p:
+        return False
+    src = pos if pos is not None else row
+    return bool(compare_pro(b, p, game_data_of(src), int(row.get("E") or src["E"]))["ok"])
 
 
 def timed_out(row: Mapping[str, Any] | None) -> bool:
@@ -1053,7 +1140,8 @@ def results_of(vid: str, tier: str) -> dict[str, dict[str, Any]]:
 
 
 def run_positions(pids: Sequence[str], version: Mapping[str, Any], tier: str, procs: int,
-                  out: Path | None = None, cap_s: float = POSITION_CAP_S) -> dict[str, dict[str, Any]]:
+                  out: Path | None = None, cap_s: float = POSITION_CAP_S,
+                  run_b: bool = True) -> dict[str, dict[str, Any]]:
     """Run ``pids`` for ``version`` in its worktree, ``procs`` processes at a time; each process appends its row to
     ``out`` (default :func:`results_path`). A process over ``cap_s`` seconds is stopped with its process group (the
     path a SIGTERM to this process also takes, :func:`run_procs`) and gets a ``timeout`` row (``ok`` None, not dead);
@@ -1073,6 +1161,8 @@ def run_positions(pids: Sequence[str], version: Mapping[str, Any], tier: str, pr
                 "--tier", tier, "--out", str(out)]
         if wt and version.get("bot"):
             args += ["--bot", str(version["bot"])]
+        if not run_b:
+            args += ["--no-b"]
         jobs.append((pid, V.game_cmd(str(version["worktree"]), *args), logs / f"{_safe(pid)}__{tier}.out"))
     got: dict[str, dict[str, Any]] = {}
 
@@ -1112,8 +1202,8 @@ def line_of(row: Mapping[str, Any]) -> str:
     fm = row.get("first_move") or {}
     s = (f"  {row.get('pid')} {row.get('map')} r{row.get('round')}-{int(row.get('round') or 0) + SPAN_ROUNDS} "
          f"{'winner' if row.get('won') else 'loser'}: pro lives {p.get('lives')} cash {p.get('cash')} income "
-         f"{p.get('income')} value {p.get('value')} | bot lives {b.get('lives')} cash {b.get('cash')} income "
-         f"{b.get('income')} value {b.get('value')}{'' if b.get('alive') else ' DEAD'} | ok {row.get('ok')} "
+         f"{p.get('income')} wealth {p.get('wealth')} | bot lives {b.get('lives')} cash {b.get('cash')} income "
+         f"{b.get('income')} wealth {b.get('wealth')}{'' if b.get('alive') else ' DEAD'} | ok {row.get('ok')} "
          f"{''.join(k[0] if v else '-' for k, v in (row.get('parts') or {}).items())}"
          + (f" survived {row.get('survived')}" if row.get("survived") is not None else "")
          + f" | first bot {(fm.get('bot') or {}).get('class')} pro {(fm.get('pro') or {}).get('class')}"
@@ -1140,8 +1230,8 @@ def position_stage(champ: dict, chal: dict, *, n: int = FIXED_N, play: bool = Tr
     if play:
         from bloonsim.league.runner import read_cores
 
-        if procs is None:
-            procs = max(1, read_cores() // int(TIERS[tier]["workers"]))
+        procs = max(1, min(int(procs if procs is not None else STAGE_PROCS),
+                           read_cores() // int(TIERS[tier]["workers"])))
         for v in (champ, chal):
             have = results_of(str(v["id"]), tier)
             miss = [p for p in pids if p not in have]
@@ -1151,19 +1241,23 @@ def position_stage(champ: dict, chal: dict, *, n: int = FIXED_N, play: bool = Tr
             if why is not None:
                 notes.append(f"{v['id']} cannot play its {len(miss)} missing position(s): {why}")
                 continue
-            _say(f"position stage: {v['id']} plays {len(miss)} takeover position(s), {procs} at a time")
-            run_positions(miss, v, tier, procs)
+            _say(f"position stage: {v['id']} plays {len(miss)} takeover position(s), run A only, {procs} at a time")
+            run_positions(miss, v, tier, procs, run_b=False)
     ra, rb = results_of(str(champ["id"]), tier), results_of(str(chal["id"]), tier)
     both = [p for p in pids if p in ra and p in rb]
     timeouts = [sum(1 for p in pids if timed_out(r.get(p))) for r in (ra, rb)]
     # a timeout on either side leaves the position out of the comparison
     common = [p for p in both if not timed_out(ra[p]) and not timed_out(rb[p])]
-    ok_a = sum(1 for p in common if ra[p].get("ok"))
-    ok_b = sum(1 for p in common if rb[p].get("ok"))
+    bp = by_pid(idx)
+    # ok is judged here, at compare time, from each row's end state (:func:`judge`): rows written under an older
+    # measure are judged by the current one
+    ja = {p: judge(ra[p], bp.get(p)) for p in common}
+    jb = {p: judge(rb[p], bp.get(p)) for p in common}
+    ok_a = sum(1 for p in common if ja[p])
+    ok_b = sum(1 for p in common if jb[p])
     deaths = [p for p in common if bot_alive(ra[p]) and not bot_alive(rb[p])]
     crashes = [sum(1 for p in common if r[p].get("crash")) for r in (ra, rb)]
-    differ = [p for p in common if bool(ra[p].get("ok")) != bool(rb[p].get("ok"))
-              or bot_alive(ra[p]) != bot_alive(rb[p])]
+    differ = [p for p in common if ja[p] != jb[p] or bot_alive(ra[p]) != bot_alive(rb[p])]
     fail_ok = ok_b < ok_a - STAGE_OK_SLACK
     fail_dead = len(deaths) > STAGE_DEATH_SLACK
     passed = bool(common) and not (fail_ok or fail_dead)
@@ -1178,6 +1272,39 @@ def position_stage(champ: dict, chal: dict, *, n: int = FIXED_N, play: bool = Tr
     return {"pass": passed, "note": note, "positions": len(pids), "common": len(common), "ok_champion": ok_a,
             "ok_challenger": ok_b, "deaths_where_champion_lived": deaths, "crashes": crashes, "timeouts": timeouts,
             "differ": differ, "tier": tier}
+
+
+def rejudge(vid: str, tier: str = STAGE_TIER) -> dict[str, Any]:
+    """Judge the result rows of ``vid`` on disk by the current measure (:func:`judge`, no game) and print: rows,
+    ok as stored and as judged now, the rows that failed on the old value check and how many pass now, the rows in
+    the current fixed set, and the stage's expected wall from the rows' run-A times at :data:`STAGE_PROCS`."""
+    rows = list(results_of(vid, tier).values())
+    bp = by_pid()
+    fx = set(fixed_set())
+    rows = [r for r in rows if not r.get("crash") and not timed_out(r)]
+    now = {str(r["pid"]): judge(r, bp.get(str(r["pid"]))) for r in rows}
+    old_ok = [r for r in rows if r.get("ok")]
+    old_value_fail = [r for r in rows if (r.get("parts") or {}).get("value") is False]
+    pass_now = [r for r in old_value_fail if now[str(r["pid"])]]
+    lost = [str(r["pid"]) for r in old_ok if not now[str(r["pid"])]]
+    a_only = [float(r["wall_s"]) for r in rows if not r.get("b") and r.get("wall_s") is not None]
+    a_known = [float(r.get("wall_a_s") or 0) for r in rows if r.get("wall_a_s") is not None]
+    mean_a = (sum(a_known) / len(a_known)) if a_known else (sum(a_only) / len(a_only) if a_only else None)
+    n_fixed = len(fx)
+    _say(f"rejudge {vid} {tier}: {len(rows)} row(s) (crashes and timeouts left out)")
+    _say(f"  ok as stored (old measure: lives, income, cash + board value): {len(old_ok)}")
+    _say(f"  ok now (lives, wealth = cash + sell values + income x expected remaining payouts): "
+         f"{sum(1 for v in now.values() if v)}")
+    _say(f"  failed on the old value check: {len(old_value_fail)}; of those ok now: {len(pass_now)}"
+         + (f" ({', '.join(str(r['pid']) for r in pass_now)})" if pass_now else ""))
+    _say(f"  ok before, not ok now: {len(lost)}" + (f" ({', '.join(lost)})" if lost else ""))
+    _say(f"  rows in the current fixed set: {sum(1 for r in rows if str(r['pid']) in fx)} of {n_fixed}")
+    if mean_a is not None:
+        src = "wall_a_s" if a_known else f"the {len(a_only)} rows without run B (wall = run A)"
+        _say(f"  run A wall per position: mean {mean_a:.1f} s (from {src}); the stage's {FIXED_N} positions at "
+             f"{STAGE_PROCS} at a time: about {FIXED_N * mean_a / STAGE_PROCS / 60:.1f} min per version")
+    return {"rows": len(rows), "ok_old": len(old_ok), "ok_now": sum(1 for v in now.values() if v),
+            "value_failed": len(old_value_fail), "value_failed_ok_now": len(pass_now), "lost": lost}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -1251,6 +1378,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             help="seconds per position before the parent stops it (a timeout row)")
         else:
             ap.add_argument("--allow-hash-seed", action="store_true")
+            ap.add_argument("--no-b", action="store_true", help="run A only (the stage)")
         a = ap.parse_args(args)
         if cmd == "one":
             from bloonsim.league.game import hash_seed_problem
@@ -1264,7 +1392,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raise RuntimeError(hs)
                 version = _resolve(a.version, a.bot)
                 pos = by_pid()[pos["pid"]]
-                row = run_position(pos, version, a.tier)
+                row = run_position(pos, version, a.tier, run_b=not a.no_b)
             except Exception as e:  # noqa: BLE001 - a crash row
                 row = result_row(pos, version, a.tier, bot_end={"alive": False}, crash=_crash_text(e))
             out = Path(a.out) if a.out else results_path(str(version.get("id")), a.tier)
@@ -1302,6 +1430,14 @@ def main(argv: Sequence[str] | None = None) -> int:
              f"{sum(1 for r in got.values() if r.get('timeout'))} timeout(s) (cap {a.cap:g} s), "
              f"{sum(1 for r in got.values() if r.get('crash'))} crash(es)")
         return 0
+    if cmd == "rejudge":
+        ap = argparse.ArgumentParser(prog="tools/league.py takeover rejudge",
+                                     description="Judge a version's result rows on disk by the current measure (no game)")
+        ap.add_argument("--version", required=True, help="the results folder's version id, as written")
+        ap.add_argument("--tier", default=STAGE_TIER, choices=sorted(TIERS))
+        a = ap.parse_args(args)
+        rejudge(a.version, a.tier)
+        return 0
     if cmd == "stage":
         ap = argparse.ArgumentParser(prog="tools/league.py takeover stage")
         ap.add_argument("--champion", required=True)
@@ -1311,8 +1447,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap.add_argument("--procs", type=int, default=None, help="default: cores // the tier's workers")
         a = ap.parse_args(args)
         t0 = time.monotonic()
-        res = position_stage(_resolve(a.champion, None), _resolve(a.challenger, None), n=a.n, play=not a.no_play,
-                             procs=a.procs)
+        def ver(vid: str) -> dict[str, Any]:
+            try:
+                return _resolve(vid, None)
+            except (OSError, ValueError):
+                if a.no_play:  # judging rows on disk: a results folder's id is enough
+                    return {"id": vid, "status": "rows"}
+                raise
+
+        res = position_stage(ver(a.champion), ver(a.challenger), n=a.n, play=not a.no_play, procs=a.procs)
         _say(json.dumps(res, sort_keys=True, default=str))
         _say(f"takeover stage: wall {time.monotonic() - t0:.0f} s")
         return 0
