@@ -45,6 +45,10 @@ For every agent:
 - Agents run no games and judge no change. A code change is handed to the league (`tools/league.py submit`) as a
   challenger; it is accepted when the league promotes it. The league runs in the background on the free cores and
   is the only thing that plays games.
+- Bugs are corrected as they come up. Hand nothing back with a known defect open inside the brief; list every
+  defect, doubt and never-run path you know of. The coordinator keeps them in `docs/league/OPEN_ISSUES.md`; an issue
+  closes only when the fix has run and its output was read, and no step is called done or built on while an issue
+  blocking it is open.
 - Report in the final message: files changed, the smoke check's result, anything skipped and why.
 - The identical-decision-records gate (`tools/prune_gate.py`) applies only to a pure file move.
 

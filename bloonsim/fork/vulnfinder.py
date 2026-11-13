@@ -885,7 +885,7 @@ class VulnForker(KillFinder):
             from bloonsim.economy.sells import sell_values
 
             # the eco towers' sell-back (the kill finder's / sell_to_defend's rule: engine.towers.sell_value)
-            sell = sum(v for _, v in sell_values(ms, self.gd, d))
+            sell = sum(v for _, v in sell_values(ms, self.gd, d, proceeds=False))  # the balances are ``bank``
             cash, income = float(r.cash(d)), float(r.income(d))
         except NativeRequired as e:
             return EconOutcome(set_key=set_key, verdict="error", note=f"NativeRequired: {e}", lives_before=lives0,

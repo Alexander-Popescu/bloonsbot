@@ -23,7 +23,8 @@ enum PendingKind : int {
 };
 
 namespace KA {
-int tower_id, path, tier, upgrade_seq, value, mode, slot, why, blocking_tower, sell, cash_sell, abilities_blocked;
+int tower_id, path, tier, upgrade_seq, value, mode, slot, why, blocking_tower, sell, cash_sell, abilities_blocked,
+    bank, cash_bank;
 int EV_TOWER_PLACED, EV_TOWER_UPGRADED, EV_TOWER_SOLD, EV_TARGETING_CHANGED, EV_ABILITY_USED;
 int R_INVALID_PLACEMENT, R_NO_SUCH_TOWER, R_NOT_OWNER, R_MAX_TIER, R_ILLEGAL_CROSSPATH, R_UPGRADE_LOCKED,
     R_SELL_BLOCKED, R_INVALID_TARGET_MODE, R_NO_ABILITY, R_ABILITY_NOT_READY, R_ABILITIES_BLOCKED, R_INVALID_ARGUMENT;
@@ -38,7 +39,7 @@ void init_keys_actions() {
 #define I(v, s) v = intern(s);
     I(tower_id, "tower_id") I(path, "path") I(tier, "tier") I(upgrade_seq, "upgrade_seq") I(value, "value")
     I(mode, "mode") I(slot, "slot") I(why, "why") I(blocking_tower, "blocking_tower") I(sell, "sell")
-    I(cash_sell, "cash_sell") I(abilities_blocked, "abilities_blocked")
+    I(cash_sell, "cash_sell") I(abilities_blocked, "abilities_blocked") I(bank, "bank") I(cash_bank, "cash_bank")
     I(EV_TOWER_PLACED, "tower_placed") I(EV_TOWER_UPGRADED, "tower_upgraded") I(EV_TOWER_SOLD, "tower_sold")
     I(EV_TARGETING_CHANGED, "targeting_changed") I(EV_ABILITY_USED, "ability_used")
     I(R_INVALID_PLACEMENT, "invalid_placement") I(R_NO_SUCH_TOWER, "no_such_tower") I(R_NOT_OWNER, "not_owner")
@@ -1039,15 +1040,44 @@ static ActionRes do_sell(Ctx& c, const PendingAction& a) {
     dset(t->flags, K2::sold, Val::bo(true));  // [verify2] removed after its Process in this tick's TOWERS phase
     i64 tid = t->id;
     int type = t->type_name;
+    static const int k_uns = intern("unsellable"), k_sac = intern("sacrificed");
+    const Val* uns = dget(t->flags, k_uns);
+    if (uns && uns->truthy()) {
+        // [sacrifice] a Temple's victim pays nothing (match.match._do_sell; reachable on a mirror only, which the
+        // native engine never runs: a native field's sacrifice flags the victim sold, so find_tower refuses it)
+        dset(t->flags, k_sac, Val::bo(true));
+        Dict sd;
+        sd.push_back(KV{KA::tower_id, Val::in(tid)});
+        sd.push_back(KV{K::type, Val::st(type)});
+        sd.push_back(KV{KA::value, Val::in((i64)0)});
+        sd.push_back(KV{k_sac, Val::bo(true)});
+        c.emit(KA::EV_TOWER_SOLD, p, p, std::move(sd));
+        ActionRes res = make_result(c, a, true, -1);
+        res.info.push_back(KV{KA::tower_id, Val::in(tid)});
+        res.info.push_back(KV{KA::value, Val::in((i64)0)});
+        return res;
+    }
     add_cash(c, p, (double)value, KA::sell, KA::cash_sell);
+    // [bank-sale] a bank's sale pays its balance on top of the sell value (match.match._do_sell; pro replays,
+    // tools/probe_cycle.py, engine_semantics §6.4, 2026-11-12): the stored balance as is, through the bank source
+    bool has_bank = t->bank.present;
+    double bank = 0.0;
+    if (has_bank) {
+        bank = t->bank.balance;
+        t->bank.balance = 0.0;
+        t->bank.last_round_end_balance = 0.0;
+        if (bank > 0.0) add_cash(c, p, bank, KA::bank, KA::cash_bank);
+    }
     Dict data;
     data.push_back(KV{KA::tower_id, Val::in(tid)});
     data.push_back(KV{K::type, Val::st(type)});
     data.push_back(KV{KA::value, Val::in(value)});
+    if (has_bank) data.push_back(KV{KA::bank, Val::fl(bank)});
     c.emit(KA::EV_TOWER_SOLD, p, p, std::move(data));
     ActionRes res = make_result(c, a, true, -1);
     res.info.push_back(KV{KA::tower_id, Val::in(tid)});
     res.info.push_back(KV{KA::value, Val::in(value)});
+    if (has_bank) res.info.push_back(KV{KA::bank, Val::fl(bank)});
     return res;
 }
 

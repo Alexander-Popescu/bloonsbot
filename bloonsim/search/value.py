@@ -104,7 +104,7 @@ def features_at(state: Any, side: int, gd: Any, *, expired: float = 0.0, death_t
     unc = sum(float(c.value) * float(c.money_multiplier) for c in collectables_of(sd, d)
               if not getattr(c, "gives_lives", False))
     bank = sum(float(t.bank.balance) for t in sd.towers.values() if getattr(t, "bank", None) is not None)
-    sell = sum(v for _, v in sell_values(state, gd, d))
+    sell = sum(v for _, v in sell_values(state, gd, d, proceeds=False))  # the balances are ``bank``
     lives = int(pl.lives)
     return SideRead(lives=lives, cash=float(pl.cash), income=float(pl.income), uncollected=float(unc),
                     expired=float(expired), bank=float(bank), sell=float(sell),

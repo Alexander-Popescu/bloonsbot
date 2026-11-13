@@ -2,8 +2,8 @@
 2026-11-07; the re-export shim is gone).
 
 * :data:`ECO_TOWERS`: the tower types a defender sells for cash under pressure;
-* :func:`sell_values`: (tower id, sell value) of a side's towers of those types, the engine's rule
-  (``engine.towers.sell_value``);
+* :func:`sell_values`: (tower id, what a sale pays) of a side's towers of those types, the engine's rule
+  (``engine.towers.sale_proceeds``: the sell value + a bank's balance);
 * :data:`ECO_GROUP_SETS`: the plain eco groups (an opponent's eco stream is a window made only of these).
 """
 
@@ -29,15 +29,20 @@ def _towers(ms: "MatchState", gd: "GameData", side: int) -> list[Any]:
                   key=lambda t: t.id)
 
 
-def sell_values(ms: "MatchState", gd: "GameData", side: int, types: Iterable[str] = ECO_TOWERS
-                ) -> list[tuple[int, float]]:
-    """(tower id, sell value) of ``side``'s towers of ``types``, by id."""
-    from bloonsim.engine.towers import sell_value
+def sell_values(ms: "MatchState", gd: "GameData", side: int, types: Iterable[str] = ECO_TOWERS, *,
+                proceeds: bool = True) -> list[tuple[int, float]]:
+    """(tower id, what selling it pays) of ``side``'s towers of ``types``, by id: ``engine.towers.sale_proceeds``
+    (the sell value + a bank's balance, which the engine's sale credits). ``proceeds=False``: the sell value alone,
+    for a valuation that counts the banks' balances as a term of its own (``search.value.features_at``)."""
+    from bloonsim.engine.towers import sale_proceeds, sell_value
 
     sd = ms.sides[side]
     eco = {t for t in types if t in gd.towers}
-    return [(t.id, float(sell_value(t, gd, int(sd.round.round), unknowns=ms.config.unknowns)))
-            for t in _towers(ms, gd, side) if t.type_name in eco]
+    rnd = int(sd.round.round)
+    unk = ms.config.unknowns
+    if not proceeds:
+        return [(t.id, float(sell_value(t, gd, rnd, unknowns=unk))) for t in _towers(ms, gd, side) if t.type_name in eco]
+    return [(t.id, float(sale_proceeds(t, gd, rnd, unknowns=unk))) for t in _towers(ms, gd, side) if t.type_name in eco]
 
 
 __all__ = ["ECO_GROUP_SETS", "ECO_TOWERS", "sell_values"]

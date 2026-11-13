@@ -30,7 +30,8 @@ by the live bot yet):
   payout cycle, uncollected, sell value, next tier price and payback ticks, ``hold_value`` per horizon); ``banks``
   (``BankRow``: balance lower bound, capacity, withdrawable, ``withdraw_delta``); ``defence`` (``DefenceRow``,
   least coverage loss first; coverage = sell-value share, a flagged proxy); ``sellable_eco`` / ``sellable_defence``;
-  the liquid tiers ``liquid_l0`` (cash) <= ``liquid_l1`` (+ eco sells) <= ``liquid_l1_banks`` (+ bank balances) and
+  the liquid tiers ``liquid_l0`` (cash) <= ``liquid_l1`` (+ eco sells, a bank's sale paying its balance) =
+  ``liquid_l1_banks`` and
   ``liquid_l2`` (L1 + the defence sells, cumulative); ``eco_sell_order`` (farms by tier, banks last).
 * ``e_hold`` per ``horizons`` ("+1", "+2", "+3", "end"): ``search.value.economy`` of the side as it will stand
   right after its k-th payout (cash + payouts, bananas x 0.98, bank deposits and interest, IncomeChange, the
