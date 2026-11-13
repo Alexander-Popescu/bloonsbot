@@ -1,0 +1,56 @@
+# Live results
+
+Every live match, one line per session folder under `game_data/live_sessions/` that holds a `reading.md`, newest first. Written by `tools/league.py ledger` (`bloonsim/league/ledger.py`) from the readings alone: a field a reading does not carry is "not read". Core: `tables` when the reading says the decision log holds `tables/1` rows, `search` when it shows `search/1` decision rows at a moment, else not read. Loss label: the reading's classification (`tools/match_reading.py` section 6), for a loss only. The positions of the newest losses are kept in `game_data/league/live_positions.jsonl` for reproducing a loss; they are never counted.
+
+30 session(s) with a reading.
+
+## Totals by core
+
+| core | sessions | wins | losses | other result | mean round reached | loss labels |
+|---|---|---|---|---|---|---|
+| search | 22 | 7 | 14 | 1 | 17.5 | actuation 9, perception 4, strategy 1 |
+| not read | 6 | 2 | 3 | 1 | 22.4 | perception 2, actuation 1 |
+| tables | 2 | 0 | 2 | 0 | 14.5 | perception 1, actuation 1 |
+
+## Sessions
+
+<!-- ledger:begin -->
+| session | date | core | map | result | round | loss label |
+|---|---|---|---|---|---|---|
+| `arena_20261107T210808Z` | 2026-11-07 | tables | ying_yang | loss | 8 | perception |
+| `arena_20261107T170852Z` | 2026-11-07 | tables | park | loss | 21 | actuation |
+| `arena_20261107T053406Z` | 2026-11-07 | not read | frozen_river | loss | 21 | perception |
+| `arena_20261107T030143Z` | 2026-11-07 | not read | game | loss | 14 | perception |
+| `arena_20261107T021257Z` | 2026-11-07 | not read | frozen_river | win | 22 | - |
+| `arena_20261107T014730Z` | 2026-11-07 | not read | sprinkler | win | 21 | - |
+| `arena_20261107T000608Z` | 2026-11-07 | not read | volcano | loss | 34 | actuation |
+| `arena_20261106T043203Z` | 2026-11-06 | search | farmyard | loss | 10 | actuation |
+| `arena_20261106T040549Z` | 2026-11-06 | search | ink_blot | loss | 4 | perception |
+| `e10_match21_ceramic` | 2026-11-06 | search | supermonkey | loss | 23 | actuation |
+| `e10_match20_ceramic` | 2026-11-06 | search | farmyard | loss | 16 | actuation |
+| `e10_match19_moab` | 2026-11-05 | search | cards | loss | 12 | actuation |
+| `e10_match18_ceramic` | 2026-11-05 | search | wattle_resorts | win | 16 | - |
+| `e10_match17_ceramic` | 2026-11-05 | search | cards | win | 21 | - |
+| `e10_match16_ceramic` | 2026-11-05 | search | riverside | unknown | 20 | - |
+| `e10_match15_ceramic` | 2026-11-05 | search | battle_sands | loss | 30 | strategy |
+| `e10_match14_ceramic` | 2026-11-05 | search | battle_sands | loss | 25 | actuation |
+| `e10_match13_ceramic` | 2026-11-05 | search | swamp | win | 28 | - |
+| `e10_match12` | 2026-11-05 | search | battle_sands | win | 19 | - |
+| `e10_match11` | 2026-11-05 | search | mine | win | 17 | - |
+| `e10_match10b` | 2026-11-05 | search | yellow_brick | loss | 23 | actuation |
+| `e10_match10` | 2026-11-05 | not read | yellow_brick (trace name) | not read (reading failed) | not read | not read |
+| `e10_match9b` | 2026-11-05 | search | park | loss | 34 | perception |
+| `e10_match8` | 2026-11-05 | search | battle_river | loss | 5 | perception |
+| `e10_match7c` | 2026-11-05 | search | ying_yang | win | 19 | - |
+| `e10_match6` | 2026-11-05 | search | glacier | loss | 18 | perception |
+| `e10_match5` | 2026-11-05 | search | ying_yang | win | 21 | - |
+| `e10_match3` | 2026-11-04 | search | concrete_alley | loss | 4 | actuation |
+| `e10_match2` | 2026-11-03 | search | frozen_river | loss | 16 | actuation |
+| `e10_match1` | 2026-11-03 | search | patch | loss | 3 | actuation |
+<!-- ledger:end -->
+
+Readings that failed (their fields are not read):
+
+- `e10_match10`: FileNotFoundError: /Users/alex/Documents/Programming Projects/bloonsBot/game_data/live_sessions/e10_match10: no session summary or logs
+
+Session folders without a `reading.md` (not in the ledger; some are not matches): `_prune_gate`, `e10_match22_ceramic`, `e10_match4`, `e10_match7`, `e10_match7b`, `e10_match9`, `e4_armed1`, `e4_armed2`, `e4_armed3`, `e4_armed4`, `e4_dry1`, `observe_1`, `observe_rooms_1`, `observe_rooms_2`, `observe_rooms_3`, `ui_walk_fix_main_menu`.

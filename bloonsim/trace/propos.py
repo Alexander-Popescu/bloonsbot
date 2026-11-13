@@ -218,6 +218,9 @@ class Recon:
     leaked: list[tuple[int, int]] = field(default_factory=list)
     #: [queue-race] participant replays: sends refused as queue_full and retried, [stamp, accepted tick or None]
     retried: list[list[int | None]] = field(default_factory=list)
+    #: [withdrawals] the inferred bank withdrawals played (``trace.withdrawals`` sidecar): {tick, slot, tower,
+    #: inferred, paid, accepted}; ``paid`` < ``inferred``: the sim's bank held less (it withdraws what is there)
+    withdrawals: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _leaked(ms: "MatchState") -> tuple[int, int]:
@@ -227,7 +230,8 @@ def _leaked(ms: "MatchState") -> tuple[int, int]:
 def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "GameData", want: Iterable[int], *,
                   config: "MatchConfig | None" = None, until: int | None = None,
                   probes: Iterable[int] = (), resync: bool | None = None,
-                  on_state: Any = None) -> Recon:
+                  on_state: Any = None, withdrawals: Any = True, dataset: Any = None,
+                  inject: Any = None) -> Recon:
     """Play ``actions`` (both players' stored inputs, placement-ordinal references) forward from tick 0 and clone the
     state at every engine tick of ``want`` (before that tick's inputs); stop after the last wanted or probe tick (or
     ``until``). ``samples`` holds the simulator's ledger at the record's ``series`` ticks, ``lives`` both players'
@@ -243,7 +247,15 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
 
     [positions-v6] ``on_state(tick, ms)``: called at every wanted tick with the LIVE state instead of cloning it
     (``states[tick]`` is then None, so :func:`fidelity` still sees the tick as reached); the callback must not change
-    ``ms`` (clone it to fork)."""
+    ``ms`` (clone it to fork).
+
+    [withdrawals] A spectator record carries no ``WithdrawBank`` of the owner (the mirror never sees one), so the
+    inferred withdrawals of :mod:`bloonsim.trace.withdrawals` (the sidecar ``<dataset>/withdrawals/<id>.json``,
+    ``dataset`` default ``trace.dataset.default_dataset_dir()``) are played as inputs: ``withdrawals`` True (default)
+    loads the sidecar when it exists, a sequence of ``(TimedAction, inferred amount)`` plays those, False none.
+    ``Recon.withdrawals`` lists what each paid. ``inject(tick, ms, resolver)`` (the inference's hook): called at
+    every tick before that tick's inputs; the ``TimedAction`` s it returns are submitted first (before the tick's
+    SetCash)."""
     from bloonsim.match import actions as A
     from bloonsim.match.snapshot import clone_state
     from bloonsim.trace import diff as D
@@ -260,6 +272,16 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
         from bloonsim.replay.record import mirror_inputs
 
         actions = list(mirror_inputs(rec)) + list(actions)  # mirror inputs first inside a tick (stable sort)
+    wd: list[tuple[I.TimedAction, float]] = []
+    if withdrawals is True:
+        from bloonsim.trace import withdrawals as W
+
+        wd = W.timed_actions(dataset, str(rec.get("match_id")))
+    elif withdrawals:
+        wd = [(ta, float(x)) for ta, x in withdrawals]
+    wd_amount = {id(ta): x for ta, x in wd}
+    if wd:
+        actions = list(actions) + [ta for ta, _x in wd]
     match, _rr = D._new_match(cfg, gd, I.REF_ORDINAL, [a for a in actions if a.late],
                               [a for a in actions if a.rng_after])
     ms = match.state
@@ -279,6 +301,7 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
     pending: list[tuple[I.TimedAction, int]] = []  # [queue-race] (input, its stamp) to submit again this tick
     tries: dict[int, tuple[I.TimedAction, int]] = {}  # seq -> (input, stamp) of a submitted send
     superseded: set[int] = set()
+    wd_seq: dict[int, tuple[I.TimedAction, float]] = {}  # [withdrawals] seq -> (input, inferred amount)
     while ms.result is None and ms.tick <= stop:
         t = ms.tick
         lk = _leaked(ms)
@@ -305,6 +328,8 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
             out.samples[s].setdefault(rt, []).append((cash, float(p.income), int(p.lives)))
         due: list[tuple[I.TimedAction, int]] = pending
         pending = []
+        if inject is not None:
+            due.extend((ta, t) for ta in inject(t, ms, _rr) or ())
         while qi < len(queue) and queue[qi].tick <= t:
             due.append((queue[qi], int(queue[qi].tick)))
             qi += 1
@@ -316,10 +341,21 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
             if retry_ok and isinstance(ta.action, A.SendBloons):
                 for sa in sas:
                     tries[int(sa.seq)] = (ta, stamp)
+            if id(ta) in wd_amount:
+                for sa in sas:
+                    wd_seq[int(sa.seq)] = (ta, wd_amount[id(ta)])
         if t == stop:
             break
         n0 = len(ms.action_results)
         match.step()
+        if wd_seq:
+            for res in ms.action_results[n0:]:
+                got = wd_seq.pop(int(res.seq), None)
+                if got is not None:
+                    out.withdrawals.append({"tick": int(res.tick), "slot": int(res.player),
+                                            "tower": I.ref_ordinal(got[0].action.tower_id),
+                                            "inferred": float(got[1]), "accepted": bool(res.accepted),
+                                            "paid": float((res.info or {}).get("cash", 0.0) or 0.0)})
         if tries:
             for res in ms.action_results[n0:]:
                 k = int(res.seq)

@@ -22,8 +22,24 @@ Scores come from ``scoring.py`` only: a reacting row's ``final_score`` (with its
 
 M0 sections: header, 1 strength after each promotion (win / loss games: reacting and legacy rows), 2 results split
 by opponent kind, then by map / bot side / room / ruleset, 5 forecast honesty, 6 action health, 10 crashes, 11 queue
-and verdict log, 12 opponent validity, 13 kills (``DESIGN_OPPONENT.md`` §4 "§9 report"). Sections 3, 4, 7, 8, 9 are
-headings with "not built yet (M1)". The fast and full tiers are always reported separately.
+and verdict log, 12 opponent validity (with no ``validity.json``: the newest ``validity_full_try*.json`` shown,
+marked not installed), 13 kills (``DESIGN_OPPONENT.md`` §4 "§9 report"). The fast and full tiers are always reported
+separately.
+
+M1 sections (``docs/league/DESIGN.md`` §10 M1-C), over the champion, each queued version and the versions of
+``--rows`` files (:meth:`Inputs.compared`):
+
+* 3 how it loses: ``losses.label`` of every lost game, one table by ``label`` and one by ``cause`` (first rule with
+  share and example fixtures, and every rule that holds); a loss with an unread rule and nothing read holding is
+  "not read", never "other";
+* 4 seat takeover: the result rows under ``positions/results/<version>/<tier>.jsonl`` (``takeover.results_of``) by
+  round band, ``ok`` judged at read time (``takeover.judge``): ok share (winners' / losers' seats), survived, dead
+  where the pro lived, timeouts, crashes, first-move agreement;
+* 7 sim against live: the live ledger (``ledger.py``, ``docs/RESULTS.md``) totals and newest sessions beside the
+  champion's league score, and the kept live positions (``live_positions.jsonl``, never counted);
+* 8 scorecard: ``scorecard.card`` per version side by side (status, ``d``, games; ``gated`` shown), one detail table
+  per version with the winners' p25-p75; the play line is the takeover ok share;
+* 9 clearly-worse positions: takeover rows with run B, better / equal / worse, and the clearly-worse ones.
 
 Choices where §9 is silent:
 
@@ -126,6 +142,9 @@ class Inputs:
             else:
                 self.missing.append(f"extra row file not found ({fp})")
         self.confirm: dict[Key, list[dict[str, Any]]] = defaultdict(list)
+        #: versions of the rows read from ``--rows`` files (shown beside the champion in sections 3 and 8)
+        self.extra_vids: list[str] = []
+        extra_set = {Path(f) for f in extra}
         for f in files:
             rows = read_rows(f)
             if rows:
@@ -135,6 +154,8 @@ class Inputs:
                 vid = str(r.get("version") or (f.parent.name if f.parent.parent.name == paths.GAMES else "?"))
                 tier = str(r.get("tier") or f.name.split(".", 1)[0])
                 (self.confirm if conf else self.rows)[(vid, tier)].append(r)
+                if f in extra_set and not conf and vid not in self.extra_vids:
+                    self.extra_vids.append(vid)
         self.champion = _json_file(self.dir / paths.CHAMPION)
         if not isinstance(self.champion, dict):
             self.champion = None
@@ -221,6 +242,24 @@ class Inputs:
         c = self.champion
         if c and c.get("id") and (not out or out[-1].get("id") != c.get("id")):
             out.append(c)
+        return out
+
+    def compared(self) -> list[tuple[str, str]]:
+        """(version, role) of the versions sections 3, 4 and 8 set side by side: the champion, then each queued
+        version (queue order), then the versions of ``--rows`` files; with no champion, every version with rows."""
+        out: list[tuple[str, str]] = []
+        c = self.champion or (self.champions()[-1] if self.champions() else None)
+        if c and c.get("id"):
+            out.append((str(c["id"]), "champion"))
+        else:
+            out += [(v, "version with rows") for v in self.version_ids()]
+        for _stem, q in self.queue:
+            vid = str(q.get("id") or "")
+            if vid and vid not in [v for v, _r in out]:
+                out.append((vid, "queued"))
+        for vid in self.extra_vids:
+            if vid not in [v for v, _r in out]:
+                out.append((vid, "--rows file"))
         return out
 
     def reported(self) -> tuple[list[str], str]:
@@ -587,8 +626,452 @@ def _s6_health(inp: Inputs) -> list[str]:
     return out + _table(head, lines) + [""]
 
 
-def _m1(n: int, title: str) -> list[str]:
-    return [f"## {n}. {title}", "", "Not built yet (M1).", ""]
+def _role(role: str) -> str:
+    return {"champion": "champion", "queued": "queued", "--rows file": "from a --rows file"}.get(role, role)
+
+
+# ---- 3. how it loses -------------------------------------------------------------------------------------------
+#: the rules of ``losses.label`` whose missing field leaves "how it died" unread (``fatal`` has a fallback)
+LABEL_RULES = ("rushed / eco_leak / natural_round", "drained", "failed_attack", "starved")
+#: the rules whose missing field leaves "cause" unread
+CAUSE_RULES = ("nonpopping_defence", "forecast_wrong", "eco_ahead")
+NOT_READ = "not read"
+#: example fixtures per label
+EXAMPLES = 3
+
+
+def _unread(res: Mapping[str, Any], rules: Sequence[str]) -> list[str]:
+    """The rules of ``rules`` that ``losses.label`` could not evaluate on this row (field missing)."""
+    out = []
+    for m in res.get("missing") or []:
+        name, _, rest = str(m).partition(":")
+        if "field missing" in rest and name.strip() in rules:
+            out.append(name.strip())
+    return out
+
+
+def shown_label(res: Mapping[str, Any]) -> str:
+    """The label as the report counts it: ``other`` with a rule left unread is "not read"."""
+    lab = str(res.get("label"))
+    return NOT_READ if lab == "other" and _unread(res, LABEL_RULES) else lab
+
+
+def shown_cause(res: Mapping[str, Any]) -> str:
+    """The cause as the report counts it: none found with a rule left unread is "not read", else "none"."""
+    if res.get("cause"):
+        return str(res["cause"])
+    return NOT_READ if _unread(res, CAUSE_RULES) else "none"
+
+
+def _loss_table(results: Sequence[Mapping[str, Any]], names: Sequence[str], first: Callable[[Mapping[str, Any]], str],
+                every: str, title: str) -> list[str]:
+    n = len(results)
+    first_c = Counter(first(r) for r in results)
+    # "other" in ``labels`` is "no rule holds", not a rule: it is not counted as one
+    any_c = Counter(x for r in results for x in (r.get(every) or []) if x != "other")
+    order = [k for k in names if first_c.get(k) or any_c.get(k)]
+    order += sorted(k for k in first_c if k not in order)
+    lines = []
+    for k in order:
+        fids = [str(r.get("fid")) for r in results if first(r) == k][:EXAMPLES]
+        lines.append([k, first_c.get(k, 0), _pct(first_c.get(k, 0) / n) if n else "-", ", ".join(fids) or "-",
+                      any_c.get(k, 0) if k not in (NOT_READ, "none", "other") else "-"])
+    return _table([title, "losses (first rule)", "share", "example fixtures", "every rule that holds (losses)"], lines)
+
+
+def _s3_losses(inp: Inputs) -> list[str]:
+    out = ["## 3. How it loses", "",
+           "Every lost game read by the loss reader (`bloonsim/league/losses.py`, from the row's facts) in two "
+           "dimensions: how it died (`label`: crash, rushed, eco_leak, natural_round, drained, failed_attack, idle, "
+           "starved, other) and the cause (`cause`: nothing_early, nonpopping_defence, forecast_wrong, eco_ahead, "
+           "free_targeting). Each table: the first rule that holds per loss with its share and up to "
+           f"{EXAMPLES} example fixtures, and how many losses each rule holds in at any place. A loss whose rules "
+           "could not all be read (a field the row lacks, e.g. a row written before M1) and where none of the read "
+           "ones holds is counted as \"not read\", never as \"other\" or \"none\"; a label after an unread rule may "
+           "hide that earlier rule.", ""]
+    vs = inp.compared()
+    if not vs:
+        return out + ["No game rows.", ""]
+    try:
+        from bloonsim.league import losses as LS
+    except Exception as e:  # noqa: BLE001 - the section says why
+        return out + [f"Missing: the loss reader does not import ({type(e).__name__}: {e}).", ""]
+    for vid, role in vs:
+        tiers = inp.tiers_of(vid)
+        if not tiers:
+            out += [f"### `{vid}` ({_role(role)})", "", "No game rows of this version.", ""]
+            continue
+        for t in tiers:
+            rows = inp.rows[(vid, t)]
+            lost = [r for r in rows if r.get("result") == "loss"]
+            kinds = Counter(inp.kind(r) for r in lost)
+            out.append(f"### `{vid}` ({_role(role)}), {t} tier: {len(lost)} loss(es) in {len(rows)} game(s)")
+            out.append("")
+            if not lost:
+                out += ["No lost game.", ""]
+                continue
+            out += ["Losses by opponent kind: " + ", ".join(f"{k} {v}" for k, v in kinds.most_common()) + ".", ""]
+            results = []
+            for r in lost:
+                try:
+                    results.append(LS.label(r, inp.reference))
+                except Exception as e:  # noqa: BLE001 - a row the reader cannot read is "not read"
+                    results.append({"fid": r.get("fid"), "label": "other", "labels": [], "cause": None,
+                                    "causes": [], "missing": [f"rushed / eco_leak / natural_round: field missing "
+                                                              f"(reader error {type(e).__name__}: {e})",
+                                                              "forecast_wrong: field missing (reader error)"]})
+            out += ["How it died (`label`):", ""]
+            out += _loss_table(results, [*LS.LABELS, NOT_READ], shown_label, "labels", "label")
+            out += ["", "Cause (`cause`):", ""]
+            out += _loss_table(results, [*LS.CAUSES, NOT_READ, "none"], shown_cause, "causes", "cause")
+            miss = Counter(str(m).split(":")[0] for r in results for m in r.get("missing") or []
+                           if "field missing" in str(m))
+            if miss:
+                out += ["", "Rules not evaluated (field missing), losses: "
+                        + ", ".join(f"{k} {v}" for k, v in sorted(miss.items())) + "."]
+            out.append("")
+    return out
+
+
+# ---- 4 and 9. seat takeover ------------------------------------------------------------------------------------
+class Takeover:
+    """The takeover result rows on disk (``positions/results/<version>/<tier>.jsonl``) with ``ok`` judged now
+    (``takeover.judge``), and the position index."""
+
+    def __init__(self) -> None:
+        self.error: str | None = None
+        self.index: list[dict[str, Any]] = []
+        self.fixed: list[str] = []
+        self.rows: dict[Key, list[dict[str, Any]]] = {}
+        self.ok: dict[tuple[str, str, str], bool] = {}
+        try:
+            from bloonsim.league import takeover as TK
+        except Exception as e:  # noqa: BLE001
+            self.error = f"takeover.py does not import ({type(e).__name__}: {e})"
+            return
+        self.TK = TK
+        try:
+            self.index = TK.load_index()
+        except Exception as e:  # noqa: BLE001
+            self.error = f"the position index is unreadable ({type(e).__name__}: {e})"
+            return
+        self.by_pid = TK.by_pid(self.index)
+        try:
+            self.fixed = TK.fixed_set(self.index) if self.index else []
+        except Exception as e:  # noqa: BLE001
+            self.fixed = []
+            self.error = f"fixed set not computed ({type(e).__name__}: {e})"
+        res = TK.positions_dir() / TK.RESULTS
+        if res.is_dir():
+            for vdir in sorted(p for p in res.iterdir() if p.is_dir()):
+                for f in sorted(vdir.glob("*.jsonl")):
+                    rows = list(TK.results_of(vdir.name, f.stem).values())
+                    if rows:
+                        self.rows[(vdir.name, f.stem)] = rows
+        self.judge_errors: list[str] = []
+        for (vid, t), rows in self.rows.items():
+            for r in rows:
+                pid = str(r.get("pid"))
+                try:
+                    self.ok[(vid, t, pid)] = bool(TK.judge(r, self.by_pid.get(pid)))
+                except Exception as e:  # noqa: BLE001 - judged not ok, said once
+                    self.ok[(vid, t, pid)] = False
+                    if len(self.judge_errors) < 3:
+                        self.judge_errors.append(f"{pid}: {type(e).__name__}: {e}")
+
+    def tiers_of(self, vid: str) -> list[str]:
+        return sorted({t for v, t in self.rows if v == vid}, key=_tier_rank)
+
+    def versions(self) -> list[str]:
+        return sorted({v for v, _t in self.rows})
+
+    def timeout(self, r: Mapping[str, Any]) -> bool:
+        return bool(r.get("timeout"))
+
+    def dead(self, r: Mapping[str, Any]) -> bool:
+        """The bot dead at E where the pro was alive (crashes and timeouts left out)."""
+        if r.get("crash") or self.timeout(r):
+            return False
+        return not bool((r.get("bot_end") or {}).get("alive")) and bool((r.get("pro") or {}).get("alive"))
+
+    def ok_share(self, vid: str) -> tuple[int, int] | None:
+        """(ok, judged) over every tier of ``vid`` (timeouts left out), None without rows."""
+        n = k = 0
+        for t in self.tiers_of(vid):
+            for r in self.rows[(vid, t)]:
+                if self.timeout(r):
+                    continue
+                n += 1
+                k += 1 if self.ok.get((vid, t, str(r.get("pid")))) else 0
+        return (k, n) if n else None
+
+
+def _band_key(b: str) -> tuple[int, str]:
+    return _band_rank(b)
+
+
+def _takeover_table(tk: Takeover, vid: str, t: str) -> list[str]:
+    rows = tk.rows[(vid, t)]
+    by: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by[str(r.get("band") or "?")].append(r)
+
+    def line(name: str, rs: Sequence[Mapping[str, Any]]) -> list[Any]:
+        judged = [r for r in rs if not tk.timeout(r)]
+        ok = [r for r in judged if tk.ok.get((vid, t, str(r.get("pid"))))]
+        win = [r for r in judged if r.get("won")]
+        lose = [r for r in judged if not r.get("won")]
+        okw = sum(1 for r in win if tk.ok.get((vid, t, str(r.get("pid")))))
+        okl = sum(1 for r in lose if tk.ok.get((vid, t, str(r.get("pid")))))
+        surv = [r for r in lose if r.get("survived") is not None]
+        agree = [r for r in judged if (r.get("first_move") or {}).get("agree") is not None]
+        return [name, len(rs), f"{len(ok)} ({_pct(len(ok) / len(judged)) if judged else '-'})",
+                f"{okw}/{len(win)}" if win else "-", f"{okl}/{len(lose)}" if lose else "-",
+                f"{sum(1 for r in surv if r.get('survived'))}/{len(surv)}" if surv else "-",
+                sum(1 for r in judged if tk.dead(r)), sum(1 for r in rs if tk.timeout(r)),
+                sum(1 for r in rs if r.get("crash")),
+                (f"{sum(1 for r in agree if r['first_move']['agree'])}/{len(agree)}" if agree else "-")]
+
+    lines = [line(b, by[b]) for b in sorted(by, key=_band_key)]
+    lines.append(line("all", rows))
+    return _table(["round band", "positions", "ok (judged now)", "ok, winners' seats", "ok, losers' seats",
+                   "survived (losers' seats where he lost 20+ or died)", "dead where the pro lived", "timeouts",
+                   "crashes", "first move agrees"], lines)
+
+
+def _s4_takeover(inp: Inputs, tk: Takeover) -> list[str]:
+    out = ["## 4. Seat takeover by round band", "",
+           "The bot takes a pro's seat at a round start of his recorded match and plays two rounds against the other "
+           "seat's recorded inputs (`bloonsim/league/takeover.py`, design §8). `ok`: alive if he was, lives at least "
+           "his - 3, wealth (cash + sell values + income x expected remaining payouts) at least 0.9 x his; judged now "
+           "from each row's end state (`takeover.judge`), so rows written under an older measure are judged by the "
+           "current one. Timeouts (over the position cap) are left out of `ok` and counted apart; a crash is not ok. "
+           "Rows: `positions/results/<version>/<tier>.jsonl`.", ""]
+    if tk.error and not tk.index:
+        return out + [f"Missing: {tk.error}.", ""]
+    usable = 0
+    if tk.index:
+        try:
+            usable = sum(1 for x in tk.index if tk.TK.usable(x))
+        except Exception:  # noqa: BLE001
+            usable = 0
+    out.append(f"Positions built: {len(tk.index)} ({usable} usable); fixed filter set of the verdict: "
+               f"{len(tk.fixed)} positions." if tk.index else
+               "Missing: no takeover positions built (`tools/league.py takeover build`).")
+    if tk.error:
+        out.append(f"Note: {tk.error}.")
+    if getattr(tk, "judge_errors", None):
+        out.append("Rows that could not be judged (counted not ok): " + "; ".join(tk.judge_errors) + ".")
+    out.append("")
+    shown = [(v, r) for v, r in inp.compared()]
+    shown += [(v, "takeover rows only") for v in tk.versions() if v not in [x for x, _ in shown]]
+    fixed = set(tk.fixed)
+    for vid, role in shown:
+        tiers = tk.tiers_of(vid)
+        if not tiers:
+            out += [f"### `{vid}` ({_role(role)})", "", f"No takeover rows (positions/results/{vid}/ is missing or "
+                    "empty).", ""]
+            continue
+        for t in tiers:
+            rows = tk.rows[(vid, t)]
+            stored = sum(1 for r in rows if r.get("ok"))
+            now = sum(1 for r in rows if tk.ok.get((vid, t, str(r.get("pid")))))
+            in_fixed = sum(1 for r in rows if str(r.get("pid")) in fixed)
+            out += [f"### `{vid}` ({_role(role)}), {t} tier: {len(rows)} position(s)", "",
+                    f"In the current fixed set: {in_fixed} of {len(tk.fixed)}. ok as stored in the rows: {stored}; "
+                    f"judged now: {now}.", ""]
+            out += _takeover_table(tk, vid, t)
+            out.append("")
+    return out
+
+
+def _s9_worse(tk: Takeover) -> list[str]:
+    out = ["## 9. Clearly-worse positions", "",
+           "Positions where the bot's first move differed in kind from the winner's and run B (the seat's own inputs "
+           "up to his first move, then the bot) was played (`takeover run`, never the stage): run A against run B, "
+           "and the ones where A was clearly worse (A dead where B lived, or 10 or more lives below B). These are "
+           "the agents' work list beside the loss labels.", ""]
+    if tk.error and not tk.index:
+        return out + [f"Missing: {tk.error}.", ""]
+    if not tk.rows:
+        return out + ["Missing: no takeover rows (positions/results/ is empty).", ""]
+    lines = []
+    worse = []
+    for (vid, t), rows in sorted(tk.rows.items()):
+        withb = [r for r in rows if r.get("b")]
+        plays = Counter(str(r.get("play")) for r in withb)
+        cw = [r for r in withb if r.get("clearly_worse")]
+        differ = sum(1 for r in rows if (r.get("first_move") or {}).get("agree") is False)
+        lines.append([f"`{vid}`", t, len(rows), differ, len(withb), plays.get("better", 0), plays.get("equal", 0),
+                      plays.get("worse", 0), len(cw)])
+        worse += [(vid, t, r) for r in cw]
+    out += _table(["version", "tier", "positions", "first move differs", "run B played", "A better", "A equal",
+                   "A worse", "clearly worse"], lines)
+    out.append("")
+    if not worse:
+        n_b = sum(int(x[4]) for x in lines)
+        out += [("No clearly-worse position." if n_b else
+                 "No run B on file (the stage plays run A only; `tools/league.py takeover run` plays B), so nothing "
+                 "is judged clearly worse yet."), ""]
+        return out
+    wl = []
+    for vid, t, r in worse:
+        fm = r.get("first_move") or {}
+        a, b = r.get("bot_end") or {}, (r.get("b") or {}).get("bot_end") or {}
+        wl.append([f"`{vid}`", t, r.get("pid"), r.get("map"), r.get("round"), "winner" if r.get("won") else "loser",
+                   f"{(fm.get('bot') or {}).get('class')} ({(fm.get('bot') or {}).get('type')})",
+                   f"{(fm.get('pro') or {}).get('class')} ({(fm.get('pro') or {}).get('type')})",
+                   f"{a.get('lives')}{'' if a.get('alive') else ' dead'}",
+                   f"{b.get('lives')}{'' if b.get('alive') else ' dead'}"])
+    out += _table(["version", "tier", "position", "map", "round", "seat", "bot's first move", "pro's first move",
+                   "A lives at E", "B lives at E"], wl)
+    return out + [""]
+
+
+# ---- 7. sim against live ---------------------------------------------------------------------------------------
+#: the live ledger's newest sessions shown
+LEDGER_LAST = 5
+
+
+def _s7_live(inp: Inputs) -> list[str]:
+    out = ["## 7. Simulation against live", "",
+           "The live ledger (`docs/RESULTS.md`, rewritten by `tools/league.py ledger` from each session's "
+           "`reading.md`): totals by core and the newest sessions, beside the champion's league score. The ledger "
+           "names the decision core, not a league version, so the plan's check (league says better, live says worse "
+           "twice running) cannot be made per version yet.", ""]
+    try:
+        from bloonsim.league import ledger as LG
+
+        entries = LG.read_all()
+        kept = LG.read_live_positions()
+    except Exception as e:  # noqa: BLE001
+        return out + [f"Missing: the ledger is unreadable ({type(e).__name__}: {e}).", ""]
+    champs = inp.champions()
+    c = inp.champion or (champs[-1] if champs else None)
+    if c and c.get("id"):
+        vid = str(c["id"])
+        parts = []
+        for t in inp.tiers_of(vid):
+            ws = [inp.score(vid, t, r) for r in inp.win_rows(vid, t)]
+            rec = [r for r in inp.rows[(vid, t)] if inp.kind(r) == SC.RECORDED]
+            cells = _strength_cells(ws)
+            surv = (f"; survival games {len(rec)}, mean survival score "
+                    f"{sum(float(inp.survival(r)['score']) for r in rec) / len(rec):.3f}") if rec else ""
+            parts.append(f"{t} tier: win / loss games {cells[0]}, W-D-L {cells[1]}, score {cells[2]} "
+                         f"({cells[3]}){surv}")
+        out += [f"Champion `{vid}`: " + ("; ".join(parts) if parts else "no game rows") + ".", ""]
+    else:
+        out += ["No champion yet: no league score to set beside the ledger.", ""]
+    if not entries:
+        out += ["Missing: no live session with a reading.md.", ""]
+    else:
+        out += [f"Live ledger: {len(entries)} session(s) with a reading. Totals by core:", ""]
+        out += LG.totals_table(entries)
+        out += ["", f"The newest {min(LEDGER_LAST, len(entries))}:", ""]
+        out += LG.ledger_table(entries[:LEDGER_LAST])
+        out.append("")
+    out += ["Live positions kept for reproducing a loss, never counted (`game_data/league/live_positions.jsonl`, the "
+            "fatal moment of `tools/match_reading.read_match`):", ""]
+    if kept is None:
+        out += ["Missing: no live_positions.jsonl (`tools/league.py ledger` writes it).", ""]
+    elif not kept:
+        out += ["The file is empty: no live loss.", ""]
+    else:
+        out += _table(["session", "date", "map", "trace", "fatal tick", "round", "moment", "lives lost", "died"],
+                      [[f"`{x.get('session')}`", x.get("date"), x.get("map"), x.get("trace") or
+                        f"none ({x.get('from') or x.get('error') or '-'})", x.get("fatal_tick"), x.get("fatal_round"),
+                        x.get("fatal_id") or (x.get("error") or "-"), x.get("lives_lost"), x.get("died")]
+                       for x in kept])
+        out.append("")
+    return out
+
+
+# ---- 8. scorecard ------------------------------------------------------------------------------------------------
+def _sc_fmt(v: Any) -> str:
+    from bloonsim.league.scorecard import _fmt as f
+
+    return f(v)
+
+
+def _sc_cell(e: Mapping[str, Any]) -> str:
+    """One version's cell of the side-by-side table: status, d, games."""
+    d = e.get("d")
+    return f"{e.get('status')}" + (f", d {d:.2f}" if isinstance(d, (int, float)) else "") + f" (n {e.get('n')})"
+
+
+def _s8_scorecard(inp: Inputs, tk: Takeover) -> list[str]:
+    try:
+        from bloonsim.league import scorecard as SCC
+    except Exception as e:  # noqa: BLE001
+        return ["## 8. Scorecard against the winners' range", "",
+                f"Missing: scorecard.py does not import ({type(e).__name__}: {e}).", ""]
+    rounds = SCC.PRINT_ROUNDS
+    out = ["## 8. Scorecard against the winners' range", "",
+           "The pro scorecard (`bloonsim/league/scorecard.py`, `card`): each line of the bot's league games (crash "
+           "rows left out) beside the winners' range (p25-p75 of the winning seats of the pool's records, "
+           "`reference.json`, split `all`). Per round line: the bot's median over the games that reached the round; "
+           "`d` = mean distance outside the band on the worse side in band widths; status inside / below / above / "
+           "mixed. `gated` = the line counts in the verdict's scorecard stage (lines with a known better direction "
+           "only). The play line is the seat-takeover ok share (section 4).", ""]
+    if inp.reference is None:
+        out += ["Missing: no reference.json (`tools/league.py reference`): bot values only, no winners' range.", ""]
+    vs = [(v, r) for v, r in inp.compared() if inp.tiers_of(v)]
+    if not vs:
+        return out + ["No game rows.", ""]
+    tiers = sorted({t for v, _r in vs for t in inp.tiers_of(v)}, key=_tier_rank)
+    for t in tiers:
+        cards = [(v, r, SCC.card([x for x in inp.rows[(v, t)]], inp.reference)) for v, r in vs if (v, t) in inp.rows]
+        if not cards:
+            continue
+        out += [f"### {t} tier, side by side", ""]
+        head = ["area", "line", "better", "gated"] + [f"`{v}` ({_role(r)}), {len(inp.rows[(v, t)])} games"
+                                                      for v, r, _c in cards]
+        lines = []
+        for i, (area, line, _kind) in enumerate(SCC.LINES):
+            e0 = cards[0][2][i]
+            lines.append([area, line, e0["better"], "yes" if e0.get("gated") else "no",
+                          *[_sc_cell(c[i]) for _v, _r, c in cards]])
+        play = []
+        for v, _r, _c in cards:
+            s = tk.ok_share(v)
+            play.append(f"ok {s[0]}/{s[1]} ({_pct(s[0] / s[1])})" if s else "no takeover rows")
+        lines.append(["play", "takeover ok share", "high", "no", *play])
+        out += _table(head, lines)
+        out.append("")
+        for v, r, c in cards:
+            out += [f"#### `{v}` ({_role(r)}), {t} tier: bot median [winners p25-p75] per round (`<` below, `>` "
+                    "above)", ""]
+            dl = []
+            for e in c:
+                if e["kind"] == "round":
+                    cells = []
+                    for rr in rounds:
+                        x = (e.get("rounds") or {}).get(rr)
+                        if not x:
+                            cells.append("-")
+                            continue
+                        mark = {"below": "< ", "above": "> "}.get(str(x.get("side")), "")
+                        band = (f"[{_sc_fmt(x.get('p25'))}-{_sc_fmt(x.get('p75'))}]" if x.get("p25") is not None
+                                else "[no ref]")
+                        cells.append(f"{mark}{_sc_fmt(x.get('bot'))} {band}")
+                elif e["kind"] == "scalar":
+                    cl = e.get("cell") or {}
+                    band = f"[{_sc_fmt(cl.get('p25'))}-{_sc_fmt(cl.get('p75'))}]" if cl else "[no ref]"
+                    cells = [f"per game: {_sc_fmt(e.get('value'))} {band}" if e.get("value") is not None else "-"]
+                    cells += ["" for _ in rounds[1:]]
+                else:
+                    cells = []
+                    for rr in rounds:
+                        x = (e.get("rounds") or {}).get(rr)
+                        cells.append(f"{_sc_fmt(x.get('bot'))} vs {_sc_fmt(x.get('winners'))}" if x else "-")
+                d = e.get("d")
+                miss = f"{e['missing_rows']} ({e['missing']})" if e.get("missing_rows") else "-"
+                dl.append([e["line"], "yes" if e.get("gated") else "no", e["n"],
+                           f"{d:.2f}" if isinstance(d, (int, float)) else "-", e["status"], *cells, miss])
+            out += _table(["line", "gated", "games", "d", "status", *[f"r{x}" for x in rounds],
+                           "rows lacking the field"], dl)
+            out.append("")
+    return out
 
 
 def _s10_crashes(inp: Inputs) -> list[str]:
@@ -676,26 +1159,39 @@ def _s12_validity(inp: Inputs) -> list[str]:
            "the band is trusted, and how many seats are trusted in it. Wins count only when bands 1-5, 6-10 and 11-15 "
            "are trusted; a kill counts only in a band where its seat is trusted.", ""]
     v = inp.validity
+    vfile = inp.validity_file
+    try_file = False
     if v is None:
-        return out + [f"Missing: no validity.json ({inp.validity_file}); the validity run has not been made, so no "
-                      "band is trusted, wins are not trusted, and the verdict runs on survival games and positions "
-                      "only.", ""]
+        out += [f"Missing: no validity.json ({inp.validity_file}); no validity run is installed, so no band is "
+                "trusted, wins are not trusted, and the verdict runs on survival games and positions only.", ""]
+        tries = sorted(inp.dir.glob("validity_full_try*.json"), key=lambda p: (p.stat().st_mtime, p.name))
+        v = SC.load_validity(tries[-1]) if tries else None
+        if v is None:
+            return out
+        vfile, try_file = tries[-1], True
+        out += [f"**NOT INSTALLED**: the newest try run `{vfile.name}` is shown below for reading only; nothing in "
+                "this report or the verdict reads it.", ""]
     if SC.is_stub(v):
         out += [f"**{SC.STUB_BANNER}**: written by `tools/league.py validity-stub` ({v.get('note')}); the table below "
                 "is not a validity run.", ""]
     at = v.get("at") or v.get("date") or v.get("created") or v.get("written_at")
     if at is None:
         try:
-            at = _dt.datetime.fromtimestamp(inp.validity_file.stat().st_mtime, tz=_dt.timezone.utc).strftime(
+            at = _dt.datetime.fromtimestamp(vfile.stat().st_mtime, tz=_dt.timezone.utc).strftime(
                 "%Y-%m-%d %H:%M UTC (file date)")
         except OSError:
             at = "-"
     tb = SC.trusted_bands(v)
-    out.append(f"Run: {at}. Wins trusted: {'yes' if SC.wins_trusted(v) else 'no'}; trusted bands: "
+    out.append(f"Run: {at}. " + ("Would trust wins if installed: " if try_file else "Wins trusted: ")
+               + f"{'yes' if SC.wins_trusted(v) else 'no'}; trusted bands: "
                f"{', '.join(sorted(tb, key=_band_rank)) or 'none'}.")
     out.append("")
     bands = SC.band_table(v)
-    seats_in: Counter = Counter(b for s in inp.seats.values() for b in (s.get("win_bands") or []))
+    if try_file:
+        # the try file's own seats (the pool's win_bands come from the installed file only)
+        seats_in = Counter(b for s in inp.seats for b in (SC.seat_win_bands(v, s) or []))
+    else:
+        seats_in = Counter(b for s in inp.seats.values() for b in (s.get("win_bands") or []))
     if not bands:
         out += ["Missing: validity.json has no per-band table (`bands`).", ""]
     else:
@@ -713,6 +1209,10 @@ def _s12_validity(inp: Inputs) -> list[str]:
             out += ["What the failing bands name to fix:", ""] + [f"- {b}: {_short(f, 200)}" for b, f in fails] + [""]
     if not inp.pool:
         out += ["Missing: no pool/pool.json, so the trusted seats per band cannot be counted.", ""]
+    elif try_file:
+        n = len(inp.seats)
+        no_band = sum(1 for s in inp.seats if not SC.seat_win_bands(v, s))
+        out += [f"Seats with no trusted band in this try run: {no_band} of {n}.", ""]
     else:
         n = len(inp.seats)
         no_band = sum(1 for s in inp.seats.values() if not s.get("win_bands"))
@@ -746,7 +1246,8 @@ def _s13_kills(inp: Inputs) -> list[str]:
             out.append(f"### `{vid}`, {t} tier")
             out.append("")
             if not react:
-                out += ["Missing: no `pro_reacting` rows (games before the reacting seat are league-game/1 rows).", ""]
+                out += ["Missing: no `pro_reacting` rows of this version (it played recorded seats only, or its "
+                        "games are league-game/1 rows from before the reacting seat).", ""]
                 continue
             by_round: dict[Any, Counter] = defaultdict(Counter)
             confirmed_rounds: list[int] = []
@@ -761,7 +1262,11 @@ def _s13_kills(inp: Inputs) -> list[str]:
                 if kind == "confirmed":
                     confirmed_rounds.append(int(k.get("round") or 0))
             total = sum(sum(c.values()) for c in by_round.values())
-            out.append(f"{total} kill(s) in {len(react)} reacting game(s); "
+            kinds = Counter()
+            for c in by_round.values():
+                kinds.update(c)
+            out.append(f"{total} kill(s) in {len(react)} reacting game(s) (confirmed {kinds.get('confirmed', 0)}, "
+                       f"unconfirmed {kinds.get('unconfirmed', 0)}, untrusted {kinds.get('untrusted', 0)}); "
                        f"{len(inp.confirm.get((vid, t), []))} confirm game(s) on file.")
             out.append("")
             if by_round:
@@ -788,11 +1293,10 @@ def _s13_kills(inp: Inputs) -> list[str]:
 def build_report(extra: Sequence[str | Path] = ()) -> str:
     """The report's text (module docstring)."""
     inp = Inputs(extra)
-    parts = [_header(inp), _s1_strength(inp), _s2_results(inp), _m1(3, "How it loses"),
-             _m1(4, "Seat takeover by round band"), _s5_forecast(inp), _s6_health(inp),
-             _m1(7, "Simulation against live"), _m1(8, "Scorecard against the winners' range"),
-             _m1(9, "Clearly-worse positions"), _s10_crashes(inp), _s11_queue(inp), _s12_validity(inp),
-             _s13_kills(inp)]
+    tk = Takeover()
+    parts = [_header(inp), _s1_strength(inp), _s2_results(inp), _s3_losses(inp), _s4_takeover(inp, tk),
+             _s5_forecast(inp), _s6_health(inp), _s7_live(inp), _s8_scorecard(inp, tk), _s9_worse(tk),
+             _s10_crashes(inp), _s11_queue(inp), _s12_validity(inp), _s13_kills(inp)]
     return "\n".join(line for part in parts for line in part).rstrip() + "\n"
 
 

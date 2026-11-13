@@ -67,6 +67,10 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   burst fired (``phase_locked``); without a pass in the window it fires at the window's end, and without a visible
   plane or reference at its recorded tick (``phase_fallback``). The plane is the own aircraft with the lowest id
   above its tower's id (the list aircraft is created right after its tower), as the Observation has no parent id.
+* (j) [withdrawals] the record has none of the owner's bank withdrawals (a spectator never sees one); the inferred
+  ones (``trace.withdrawals``, the sidecar ``<dataset>/withdrawals/<id>.json``) are played as the slot's
+  ``WithdrawBank`` inputs at their ticks (option ``withdrawals``, default on). The engine withdraws what the bank holds
+  here; ``withdrawals_short`` counts those that paid more than ``TOL_ABS`` less than inferred.
 
 Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
 inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
@@ -74,7 +78,8 @@ accepted later), ``dropped`` / ``dropped_by``, ``refused`` / ``refused_by`` (fin
 ``refused_by_kind`` (by ``<reason>:<input kind>``, :func:`input_kind`; ``refused_by`` is its sum per reason),
 ``retried`` (queue-full resubmissions), ``skipped`` (recorded banana pulls), ``unplayed`` (inputs not yet due or
 still waiting when the match ended), ``phase_locked`` / ``phase_fallback`` ((i): later re-path bursts fired on their
-plane's phase / at the window end or the recorded tick).
+plane's phase / at the window end or the recorded tick), ``withdrawals_inferred`` / ``withdrawals_done`` /
+``withdrawals_short`` ((j); only when the slot has inferred withdrawals).
 """
 
 from __future__ import annotations
@@ -219,7 +224,7 @@ class ProReplayPlayer:
                  dataset: str | Path | None = None, match_id: str | None = None,
                  max_defer_ticks: int = MAX_DEFER_TICKS, queue_retry_ticks: int = QUEUE_RETRY_TICKS,
                  collect: bool = True, player_name: str | None = None, rank: int | None = None,
-                 side: str | None = None, ace_phase: bool = True) -> None:
+                 side: str | None = None, ace_phase: bool = True, withdrawals: bool = True) -> None:
         if actions is None and (dataset is None or match_id is None):
             raise ValueError("ProReplayPlayer needs the inputs, or a dataset and a match id")
         self._source = None if actions is None else list(actions)
@@ -231,6 +236,9 @@ class ProReplayPlayer:
         self.queue_retry_ticks = int(queue_retry_ticks)
         self.collect = bool(collect)
         self.ace_phase = bool(ace_phase)
+        self.withdrawals = bool(withdrawals)
+        #: (j) [withdrawals] the inferred withdrawals of the slot: (timed input, inferred amount)
+        self._wd: list[tuple["TimedAction", float]] | None = None
         self.player_name = player_name
         self.rank = rank
         self.side = side  # the recorded map side (report only)
@@ -246,7 +254,8 @@ class ProReplayPlayer:
                    max_defer_ticks=int(round(float(p.get("max_defer_s", MAX_DEFER_S)) * TICK_RATE_HZ)),
                    queue_retry_ticks=int(p.get("queue_retry_ticks", QUEUE_RETRY_TICKS)),
                    collect=bool(p.get("collect", True)), player_name=p.get("name"), rank=p.get("rank"),
-                   side=p.get("side"), ace_phase=bool(int(p.get("ace_phase", 1))))
+                   side=p.get("side"), ace_phase=bool(int(p.get("ace_phase", 1))),
+                   withdrawals=bool(int(p.get("withdrawals", 1))))
 
     # ------------------------------------------------------------------------------------------------ setup
     def _init_state(self) -> None:
@@ -273,6 +282,10 @@ class ProReplayPlayer:
         self.n_phase_locked = self.n_phase_fallback = 0
         self.n_submitted = self.n_accepted = self.n_deferred = self.n_deferred_done = 0
         self.n_retried = self.n_skipped = 0
+        #: (j) inferred withdrawals among the inputs, accepted, and accepted paying less than inferred (the sim's
+        #: bank held less: it withdraws what is there)
+        self.n_wd = self.n_wd_done = self.n_wd_short = 0
+        self._wd_amount: dict[int, float] = {}  # input index -> inferred amount
         self.dropped_by: Counter[str] = Counter()
         #: final engine refusals keyed ``<reason>:<input kind>`` (:func:`input_kind`); ``stats`` sums them per reason
         self.refused_by: Counter[str] = Counter()
@@ -287,6 +300,12 @@ class ProReplayPlayer:
             if ref != REF_ORDINAL:
                 raise ValueError(f"pro record {self.match_id}: inputs with tower refs {ref!r}, not placement ordinals")
             self._source = list(acts)
+        if self._wd is None:
+            self._wd = []
+            if self.withdrawals and self.dataset is not None and self.match_id is not None:
+                from bloonsim.trace.withdrawals import timed_actions
+
+                self._wd = timed_actions(self.dataset, str(self.match_id), self.slot)
         return self._source
 
     def reset(self, info: "MatchInfo") -> None:
@@ -298,8 +317,14 @@ class ProReplayPlayer:
         self._powers = frozenset(info.my_powers)
         todo: list[_Item] = []
         k = 0
-        for ta in sorted((a for a in self._load() if int(a.player) == self.slot), key=lambda a: int(a.tick)):
+        src = [a for a in self._load() if int(a.player) == self.slot]
+        amount = {id(ta): x for ta, x in self._wd or ()}
+        src += [ta for ta, _x in self._wd or ()]
+        for ta in sorted(src, key=lambda a: int(a.tick)):
             a = ta.action
+            if id(ta) in amount:  # (j) an inferred withdrawal
+                self._wd_amount[len(todo)] = amount[id(ta)]
+                self.n_wd += 1
             if type(a).__name__ in MIRROR_TYPES or ta.tracker_only:
                 continue
             if self.collect and isinstance(a, _COLLECT_TYPES):
@@ -479,6 +504,12 @@ class ProReplayPlayer:
                     self._placed[it.ordinal] = int(tid) if tid is not None else None
                 if isinstance(s.action, A.SellTower) and _ref_of(it.action) is not None:
                     self._sold.add(int(_ref_of(it.action)))  # type: ignore[arg-type]
+                if it.idx in self._wd_amount:
+                    from bloonsim.trace.withdrawals import TOL_ABS
+
+                    self.n_wd_done += 1
+                    if float((r.info or {}).get("cash", 0.0) or 0.0) < self._wd_amount[it.idx] - TOL_ABS:
+                        self.n_wd_short += 1
                 continue
             reason = r.reason.value if r.reason is not None else "unknown"
             if (reason == "queue_full" and isinstance(s.action, A.SendBloons) and it.first_submit is not None
@@ -688,13 +719,15 @@ class ProReplayPlayer:
         by_reason: Counter[str] = Counter()
         for key, n in self.refused_by.items():
             by_reason[key.split(":", 1)[0]] += n
+        wd = ({"withdrawals_inferred": self.n_wd, "withdrawals_done": self.n_wd_done,
+               "withdrawals_short": self.n_wd_short} if self.n_wd else {})
         return {"actions": self._n_actions, "submitted": self.n_submitted, "accepted": self.n_accepted,
                 "deferred": self.n_deferred, "deferred_done": self.n_deferred_done,
                 "dropped": sum(self.dropped_by.values()), "dropped_by": dict(sorted(self.dropped_by.items())),
                 "refused": sum(self.refused_by.values()), "refused_by": dict(sorted(by_reason.items())),
                 "refused_by_kind": dict(sorted(self.refused_by.items())),
                 "retried": self.n_retried, "skipped": self.n_skipped, "unplayed": unplayed,
-                "phase_locked": self.n_phase_locked, "phase_fallback": self.n_phase_fallback}
+                "phase_locked": self.n_phase_locked, "phase_fallback": self.n_phase_fallback, **wd}
 
     def eval_report(self) -> dict[str, Any]:
         return {"pro": {"match_id": self.match_id, "slot": self.slot, "name": self.player_name, "rank": self.rank,
