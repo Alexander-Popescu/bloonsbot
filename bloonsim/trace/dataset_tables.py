@@ -165,6 +165,13 @@ def sends_attributed(rec: dict[str, Any]) -> bool:
     return bool(v) if v is not None else rules_attribute_sends(rec.get("rules"))
 
 
+def modified_client(rec: dict[str, Any]) -> list[int]:
+    """[modified-client] The seats the replay extractor (v12, ``replay.record.modified_client``) marked as playing a
+    modified client (an input the game cannot send); [] for every other record. Such a record is never pro data: the
+    tables, the league pool and the simulator probe leave it out."""
+    return sorted(int(s) for s in (rec.get("modified_client") or {}))
+
+
 def match_signature(rec: dict[str, Any]) -> tuple:
     """What two recordings of one match share exactly: map, mode, ruleset, player names and loadouts by slot."""
     pls = sorted(rec.get("players") or [], key=lambda pl: pl.get("slot", 0))
@@ -941,8 +948,12 @@ def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None,
     dups = duplicates(recs)
     rooms = known_rooms(recs, dups)
     excluded: list[str] = []
+    modified: list[str] = []
     for rec in recs:
         if rec.get("kind") not in HUMAN_KINDS or rec["match_id"] in dups:
+            continue
+        if modified_client(rec):  # [modified-client] never pro (or human-table) data
+            modified.append(rec["match_id"])
             continue
         # [pro-rooms] pro only by construction (user, 2026-10-29): a match whose room is unknown (traces before
         # recorder v8 without a replay twin) is left out of the pro tables too, not only a known non-pro room
@@ -958,6 +969,7 @@ def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None,
             groups[group_of(rec)].append(rec)
     out: dict[str, Any] = {"version": TABLES_VERSION, "params": params(), "rank_max": rank_max,
                            "pro_rooms": pro_rooms, "room_excluded": sorted(excluded),
+                           "modified_client": sorted(modified),
                            "duplicates": dict(sorted(dups.items())), "groups": {}}
     for g, rs in sorted(groups.items()):
         rs = sorted(rs, key=lambda r: r["match_id"])

@@ -103,7 +103,11 @@ POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: ``real_matches_v11`` (2026-11-13, sim-audit 3): extractor version 11, [clock-stall] a message whose stamp on a
 #: stalled client clock lay past the next GT's game time is stamped on the resumed clock (24 of the 89 probe records
 #: move, DUEFYPH's round-1 start 458 -> about 359); otherwise as v10; sidecars as v10's.
-PRO_RECORDS_DATASET: str | None = "real_matches_v11"
+#: ``real_matches_v12`` (2026-11-13, sim-audit 6): extractor version 12, [end-tick] ``result.end_tick`` (the message
+#: that ended the match; a surrender / disconnect stops there: ``validity.record_end_tick``) and [modified-client]
+#: ``modified_client`` (``dataset_tables.modified_client``: DUEKSOE seat 0, left out of the pool and the probe);
+#: every other field and every inputs file as v11's (310 records); sidecars as v11's.
+PRO_RECORDS_DATASET: str | None = "real_matches_v12"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
 RECORDS_FALLBACK: set[str] = set()
 

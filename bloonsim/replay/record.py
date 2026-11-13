@@ -99,7 +99,10 @@ KIND = "battles_tv_replay"
 #: sacrifices are not SellTower inputs; [overclock-echo] an event 30 on the other client's tower (the receiver's echo
 #: of the opponent's Overclock pick) is not an input; 11: [clock-stall] a message sent while its client's game clock
 #: stood still between two GTs is stamped on the resumed clock (``parser.CLOCK_STALL_S``)
-REPLAY_EXTRACTOR_VERSION = 11
+#: 12 (2026-11-13, sim-audit): [end-tick] ``result.end_tick``, the tick of the message that ended the match
+#: (``parser.MatchMetadata.end_tick``); [modified-client] ``modified_client`` ``{slot: reasons}``
+#: (:func:`modified_client`)
+REPLAY_EXTRACTOR_VERSION = 12
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
@@ -842,7 +845,9 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
         "series": series, "round_state": round_state, "lives": {str(s): lives[s] for s in (0, 1)},
         "actions": decisions, "sends": sends, "counts": {str(s): counts[s] for s in (0, 1)},
         "result": {"final_lives": final_lives, "final_round": int(md.rounds_reached or (max(starts) if starts else 0)),
-                   "winner": md.winner, "ended": ended, "end_reason": md.end_reason, "leader": leader},
+                   "winner": md.winner, "ended": ended, "end_reason": md.end_reason, "leader": leader,
+                   "end_tick": md.end_tick},
+        "modified_client": modified_client(gd, decisions),
         "derive_notes": notes + [cash_note],
         "source": {"replay": path.name if path else None, "dir": path.parent.name if path else None,
                    "size": path.stat().st_size if path else None, "format_version": None,
@@ -859,6 +864,30 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
     rec["fingerprint"] = {"inputs_sha256": DS.sha256_json(inputs_json), "actions_sha256": DS.sha256_json(decisions),
                           "sends_sha256": DS.sha256_json(sends)}
     return rec, inputs_json
+
+
+def modified_client(gd: "GameData", decisions: Sequence[dict[str, Any]]) -> dict[str, list[str]]:
+    """[modified-client] v12: ``{slot: reasons}`` of the seats whose stream holds an input the unmodified game cannot
+    send: an UpgradeTower to a tier the tower's path does not have in the game data (DUEKSOE seat 0, tick 93 before
+    round 1: Monkey Apprentice to 5/5 on both paths, the tier-5 upgrades nameless, the seat's cash never falling). The
+    record is kept and marked; ``dataset_tables.modified_client`` reads the flag (the pool, the tables and the
+    simulator probe leave it out)."""
+    out: dict[str, list[str]] = {}
+    for e in decisions:
+        if e.get("type") != "UpgradeTower" or e.get("tier") is None or e.get("path") is None:
+            continue
+        td = gd.towers.get(str(e.get("tower_type") or ""))
+        if td is None:
+            continue
+        try:
+            n = len(td.upgrade_names[int(e["path"])])
+        except (IndexError, TypeError):
+            n = 0
+        if int(e["tier"]) > n:
+            out.setdefault(str(int(e["p"])), []).append(
+                f"tick {int(e['tick'])}: {e.get('tower_type')} path {int(e['path'])} tier {int(e['tier'])} "
+                f"(the game has {n})")
+    return out
 
 
 def acts_on_opponent(gd: "GameData", power: str | None) -> bool:

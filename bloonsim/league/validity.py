@@ -297,6 +297,18 @@ def _pro_summary(st: Mapping[str, Any]) -> dict[str, Any]:
                                    "refused_by", "unplayed", "retimed", "retime_shift_p50", "retime_shift_max")}
 
 
+def record_end_tick(rec: Mapping[str, Any]) -> int | None:
+    """[end-tick] The engine tick a record that ended by surrender or disconnect stopped at: ``result.end_tick``
+    (replay extractor v12: the message that ended the match) minus ``tick_offset``; None for a death (its lives
+    timeline is the end, :func:`record_death`: the end message is stamped on another client's clock and the loser's
+    last lives events land up to ~50 ticks after it) and for a record without the field. DUEKWGM: the surrender at
+    171, both clients' GTs go on to 469 without round 1's payout."""
+    res = rec.get("result") or {}
+    if res.get("end_tick") is None or res.get("ended") == "lives":
+        return None
+    return int(res["end_tick"]) - int(rec.get("tick_offset") or 0)
+
+
 def record_death(rec: Mapping[str, Any]) -> dict[str, int] | None:
     """[end-at-death] When the record ended by lives: ``{slot, tick, round, offset}`` of the first seat whose recorded
     lives reach 0 (engine ticks; ``round`` the last record round started at or before it, ``offset`` the ticks since
@@ -430,7 +442,10 @@ def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = N
     lot = any(len(t) > n for t in towers)
     los = tuple(Loadout(towers[s], tuple(_rules_powers(list(seats[s]["powers"]), gd, s, []))) for s in (0, 1))
     end_tick = int((rec.get("ticks") or [0, 0])[1]) - int(rec.get("tick_offset") or 0)
-    rt = bool(getattr(paths, "PRO_PHASE_RETIME", False)) if retime is None else bool(retime)
+    rend = record_end_tick(rec)
+    if rend is not None:
+        end_tick = min(end_tick, rend)
+    rt =bool(getattr(paths, "PRO_PHASE_RETIME", False)) if retime is None else bool(retime)
     death = record_death(rec)
     if death is not None and not rt:
         end_tick = min(end_tick, int(death["tick"]))
