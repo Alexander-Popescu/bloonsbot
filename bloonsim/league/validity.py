@@ -372,6 +372,36 @@ def apply_round_seed(r: Any, seeds: Mapping[int, int], done: set[int]) -> None:
     r.invalidate()
 
 
+#: [impose] a base game checks the next round's timer at least this often (ticks); a round-start timer is never
+#: shorter than 2 s (120 ticks: the host's +2.0 s), so a timer of the simulator's own is replaced before it fires
+IMPOSE_EVERY_TICKS = 60
+
+
+def impose_round_start(r: Any, starts: Mapping[int, int], done: dict[int, int]) -> bool:
+    """[impose] In a base game the host's ``HostStartingARound`` is an input of the replay: the next round starts at
+    the record's start tick (``players.pro.record_round_starts``). The round-start timers of the next round are
+    replaced by one that fires at that tick (``RoundTimer`` reason "failsafe", so the simulator's own scheduling
+    events, ``round_scheduled``, still show when its fields cleared). ``done``: round -> tick already imposed. Returns
+    whether the state was edited. Call at least every :data:`IMPOSE_EVERY_TICKS` ticks."""
+    from bloonsim.constants import DT
+    from bloonsim.match.state import RoundTimer
+
+    ms = r.state
+    nxt = int(ms.round.current) + 1
+    T = starts.get(nxt)
+    if T is None:
+        return False
+    mine = [t for t in ms.round.timers if t.round == nxt]
+    if done.get(nxt) == T and len(mine) == 1:
+        return False
+    n = max(1, int(T) - int(r.tick) + 1)
+    ms.round.timers = [t for t in ms.round.timers if t.round != nxt]
+    ms.round.timers.append(RoundTimer(threshold=(n - 0.5) * DT, elapsed=0.0, round=nxt, reason="failsafe"))
+    done[nxt] = int(T)
+    r.invalidate()
+    return True
+
+
 def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = None,
                         lottery: bool | None = None, retime: bool | None = None,
                         seeds: bool = False) -> tuple[Any, list[dict[str, Any]]]:
@@ -409,7 +439,8 @@ def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = N
                       seed=match_seed(mid) if seed is None else int(seed),
                       map_sides=(str(seats[0]["side"]), str(seats[1]["side"])), mode=str(seats[0]["mode"]),
                       ruleset=str(seats[0]["ruleset"]), visibility=visibility_preset("memory"),
-                      max_ticks=max_ticks, core="cpp_full", lottery_tower=lot, recorded_seeds=bool(seeds))
+                      max_ticks=max_ticks, core="cpp_full", lottery_tower=lot, recorded_seeds=bool(seeds),
+                      round_complete_transit_ticks=G.rc_transit())
     return cfg, seats
 
 
@@ -439,14 +470,21 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
         for s in (0, 1):
             rr = recorded_rounds(rec, s, gd)
             out["record"][str(s)] = {"rounds": rr, **record_outcome(rec, s, rr)}
-        base = rs is None  # [seeds] both seats replayed: the record's tower and round seeds
-        cfg, seats = record_match_config(rec, gd, seeds=base)
+        # [seeds] both seats replayed: the record's tower and round seeds; [impose] and the record's round starts, the
+        # inputs on their recorded ticks (PRO_PHASE_RETIME off for this mode only)
+        base = rs is None
+        retime = False if base else bool(getattr(paths, "PRO_PHASE_RETIME", False))
+        cfg, seats = record_match_config(rec, gd, seeds=base, retime=retime)
         rseeds = record_round_seeds(rec) if base else {}
         rdone: set[int] = set()
+        from bloonsim.players.pro import record_round_starts
+
+        rstarts = record_round_starts(rec) if base else {}
+        idone: dict[int, int] = {}
         for s in (0, 1):
             kind = "pro_reacting" if s == rs else "pro_recorded"
             fx = {"fid": f"{mid}/{s}#0", "seat": f"{mid}/{s}", "seed": seat_seed(mid, s), "opp_kind": kind,
-                  "withhold": True, "seat_row": {**seats[s], "match_id": mid}}
+                  "withhold": True, "seat_row": {**seats[s], "match_id": mid}, "retime": retime}
             players.append(G.make_opponent(fx, gd, s, str(dataset)))
         slots = [PlayerSlot(p, decision_period_ticks=1, reaction_delay_ticks=0) for p in players]
         r = Rollout(new_state(cfg, gd), gd, copy=False, require_native=False)
@@ -459,7 +497,7 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
         sampler = Sampler(gd, 0)
         cap = int(cfg.max_ticks) + G.CHUNK_TICKS
         # [end-at-death] with [retime]: the game ends the pad after the recorded death, re-timed like the inputs
-        death = record_death(rec) if bool(getattr(paths, "PRO_PHASE_RETIME", False)) else None
+        death = record_death(rec) if retime else None
         lim: int | None = None
         while not r.over and r.tick < cap:
             if death is not None and lim is None:
@@ -467,6 +505,8 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
             if lim is not None and r.tick >= lim:
                 break
             apply_round_seed(r, rseeds, rdone)
+            if rstarts:
+                impose_round_start(r, rstarts, idone)  # every chunk (G.CHUNK_TICKS <= IMPOSE_EVERY_TICKS)
             G._drive(r, slots, G.CHUNK_TICKS if lim is None else min(G.CHUNK_TICKS, lim - int(r.tick)), -1, [])
             sampler.sample(r.state)
         ms = r.state

@@ -125,7 +125,6 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
     from bloonsim.league import validity as V
     from bloonsim.match.match import new_state
     from bloonsim.match.runner import PlayerSlot, start_players
-    from bloonsim.match.state import RoundTimer
     from bloonsim.players import pro as PRO
 
     t_wall = time.perf_counter()
@@ -174,22 +173,10 @@ def play(mid: str, mode: str, salt: int = 0) -> dict[str, Any]:
         set_for: dict[int, int] = {}
         n_edit = 0
 
-        def impose_now() -> None:
+        def impose_now() -> None:  # [impose] validity.impose_round_start (the league's base game does the same)
             nonlocal n_edit
-            ms = r.state
-            nxt = int(ms.round.current) + 1
-            T = rst.get(nxt)
-            if T is None:
-                return
-            mine = [t for t in ms.round.timers if t.round == nxt]
-            if set_for.get(nxt) == T and len(mine) == 1:
-                return
-            n = max(1, T - int(r.tick) + 1)
-            ms.round.timers = [t for t in ms.round.timers if t.round != nxt]
-            ms.round.timers.append(RoundTimer(threshold=(n - 0.5) * DT, elapsed=0.0, round=nxt, reason="failsafe"))
-            set_for[nxt] = T
-            n_edit += 1
-            r.invalidate()
+            if V.impose_round_start(r, rst, set_for):
+                n_edit += 1
 
         cash: list[list[float]] = [[], []]
         inc: list[list[float]] = [[], []]

@@ -543,7 +543,8 @@ static void complete_round(Ctx& c, int slot) {
     } else {
         Dict p;
         p.push_back(KV{K::round, Val::in(sr.round)});
-        post(c, slot, K::round_complete, std::move(p));
+        // [rc-transit] match.rounds.complete_round: the guest's message after its transit (0: the network latency)
+        post(c, slot, K::round_complete, std::move(p), s.rc_transit > 0 ? ((double)s.rc_transit - 0.5) * DT : -1.0);
     }
 }
 

@@ -1110,6 +1110,7 @@ struct State {
     bool has_max_round = false, has_max_ticks = false;
     double network_latency = 0.0;
     i64 host_slot = 0;
+    i64 rc_transit = 0;  // [rc-transit] MatchConfig.round_complete_transit_ticks (0 = the network latency)
     // [C10-1] reference recording (Sim.record_reference): ref_slot >= 0 records S = ref_slot into ref_rec
     int ref_slot = -1;
     ShadowRef ref_rec;

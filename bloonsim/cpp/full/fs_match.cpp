@@ -855,7 +855,7 @@ State::State(const State& o)
       round(o.round), next_id(o.next_id), pending(o.pending), action_seq(o.action_seq), new_results(o.new_results),
       network(o.network), net_seq(o.net_seq), new_events(o.new_events), result(o.result), reported(o.reported),
       max_round(o.max_round), max_ticks(o.max_ticks), has_max_round(o.has_max_round),
-      has_max_ticks(o.has_max_ticks), network_latency(o.network_latency), host_slot(o.host_slot),
+      has_max_ticks(o.has_max_ticks), network_latency(o.network_latency), host_slot(o.host_slot), rc_transit(o.rc_transit),
       // [C10-1] a clone of a recording fork records on (its own copy); a clone of a shadow fork stays a shadow fork
       // (the kill `income` lookahead sub-forks) with the same reference and progress
       ref_slot(o.ref_slot), ref_rec(o.ref_rec), sh_slot(o.sh_slot), sh_ref(o.sh_ref), sh_bad(o.sh_bad),

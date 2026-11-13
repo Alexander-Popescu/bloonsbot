@@ -163,6 +163,12 @@ class MatchConfig:
     #: The round-factory seed of the record's ``HostStartingARound`` messages is applied by the driver
     #: (``league.validity.apply_round_seed``). Off in every game with a bot or a reacting seat (their own RNG).
     recorded_seeds: bool = field(default=False, metadata={"digest": "unless_default"})
+    #: [rc-transit] The guest field's round-complete message (``SOpponentRoundComplete``, event 14) reaches the host
+    #: this many ticks after the guest's field clears (``match.rounds.complete_round``; the records show the relay and
+    #: the two clients' clock offset together: median 10 ticks over the 89 ZOMG records). 0 = one
+    #: ``UnknownsConfig.network_latency_s`` (the next tick with latency 0). The league / ladder set
+    #: ``league.paths.ROUND_COMPLETE_TRANSIT_TICKS`` in bot games; base games impose the record's round starts.
+    round_complete_transit_ticks: int = field(default=0, metadata={"digest": "unless_default"})
     #: [dec-aim] Hand-aimed towers (ManualPassive Dartling Gun, ManualActive Mortar). In the real game the player
     #: aims them by hand (the pointer / a ground target); a tower nobody aimed keeps its placement default and fires
     #: at (x + 1, y) (Dartling) or (x, y - 1) (Mortar) forever. ``"auto"`` (default): the **bot's aim policy stand-in**,
