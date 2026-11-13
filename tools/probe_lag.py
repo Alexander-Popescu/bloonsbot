@@ -15,6 +15,15 @@ drop i (``delta`` = record tick - sim tick); when only the sums agree, the first
 
 ``agg``: the distribution of delta overall and by kind (sent / natural), bloon type, round, map, sender (host /
 guest), position in its cluster.
+
+[recv-tick] (replay records v7, inputs with ``tick_recv``): ``run --send-rtt N`` plays every input with ``tick_recv`` at
+``tick_recv + N`` (default 0; ``off`` = the constant ``--send-lag``); each sent pair names the send it came from (the
+sender's latest send of that bloon due by the bloon's spawn: ``stamp``, ``tick_recv``, ``cs`` = tick_recv - stamp).
+Single-leak clusters pair like any other (``cluster_bloons``). ``resid FILES`` on ``--send-rtt 0`` runs: the residual
+(record - sim leak tick) overall, by sender, by |cross - stamp| bucket, by cluster size and round, with its slope on
+cross - stamp. ``diffds --dataset A --other B --ids ...``: records / inputs of two datasets compared (``tick_recv``
+aside). ``powers``: the cross-field powers (``replay.record.acts_on_opponent``) and the dataset's power inputs with and
+without ``tick_recv``. ``clock`` / ``cross_ticks`` read the clocks with ``replay.parser.GameClocks`` (the extractor's).
 """
 
 from __future__ import annotations
@@ -35,6 +44,25 @@ print = functools.partial(print, flush=True)  # noqa: A001
 
 GAP = 45
 WIN = 75
+#: [recv-tick] ``sub`` pairing (a cluster whose window also holds a neighbour's drops, e.g. a single leak among
+#: natural Reds 35 ticks apart): the record's drops of the same size sequence, each within [-SUB_LO, +SUB_HI] ticks of
+#: its sim leak, taken only when exactly one such contiguous run exists
+SUB_LO = 15
+SUB_HI = 45
+
+
+def _sub_match(rows: list[tuple[int, int, Any]], drops: list[tuple[int, int]]) -> list[tuple[int, int]] | None:
+    """[recv-tick] The record drops matching the cluster ``rows`` one to one (sizes equal, each within
+    [-SUB_LO, +SUB_HI] of its sim leak) when that run is unique; else None."""
+    n = len(rows)
+    if not n:
+        return None
+    sizes = [x[1] for x in rows]
+    dr = [x for x in drops if rows[0][0] - SUB_LO <= x[0] <= rows[-1][0] + SUB_HI]
+    cands = [j for j in range(len(dr) - n + 1)
+             if [x[1] for x in dr[j:j + n]] == sizes
+             and all(-SUB_LO <= dr[j + i][0] - rows[i][0] <= SUB_HI for i in range(n))]
+    return dr[cands[0]:cands[0] + n] if len(cands) == 1 else None
 
 
 def _dataset(ds: str | None) -> str:
@@ -53,14 +81,25 @@ def _dataset(ds: str | None) -> str:
     return ds
 
 
-def one(rec: dict[str, Any], ds: str, max_round: int, send_lag: int) -> dict[str, Any]:
+def one(rec: dict[str, Any], ds: str, max_round: int, send_lag: int, send_rtt: int | None = 0) -> dict[str, Any]:
+    from bloonsim.match import actions as A
     from bloonsim.trace import dataset as DS
+    from bloonsim.trace import inputs as I
     from bloonsim.trace import propos as P
 
     mid = str(rec["match_id"])
     off = int(rec.get("tick_offset") or 0)
     acts = DS.load_inputs(Path(ds), mid)[0]
     gd = P.game_data(rec)
+    bloon_of = {sd.name: sd.bloon for sd in gd.sends}
+    # [recv-tick] each player's recorded sends: (due tick in this replay, stamp, tick_recv, bloon type)
+    sends_of: dict[int, list[tuple[int, int, int | None, str | None]]] = {0: [], 1: []}
+    for ta in acts:
+        if isinstance(ta.action, A.SendBloons) and int(ta.player) in sends_of:
+            sends_of[int(ta.player)].append((I.due_tick(ta, send_lag, send_rtt), int(ta.tick), ta.tick_recv,
+                                             bloon_of.get(ta.action.bloonset)))
+    for v in sends_of.values():
+        v.sort()
     rst = {int(r["round"]): int(r["start"][0]) - off for r in rec.get("rounds") or []
            if (r.get("start") or [None])[0] is not None}
     last = int((rec.get("ticks") or [0, 0])[1]) - off
@@ -94,7 +133,7 @@ def one(rec: dict[str, Any], ds: str, max_round: int, send_lag: int) -> dict[str
                 L[7], L[8] = d, t
 
     recon = P.replay_record(rec, acts, gd, range(0, until + 1), until=until, withdrawals=True, dataset=ds,
-                            on_state=on_state, send_lag=send_lag)
+                            on_state=on_state, send_lag=send_lag, send_rtt=send_rtt)
     ms = keep.get("ms")
     sched = rec.get("host_schedule") or []
     host = int(sched[0][2]) if sched and len(sched[0]) > 2 else None
@@ -107,7 +146,7 @@ def one(rec: dict[str, Any], ds: str, max_round: int, send_lag: int) -> dict[str
         return r0
 
     pairs: list[dict[str, Any]] = []
-    stats = {"clusters": 0, "pure": 0, "paired": 0, "ends": 0, "nomatch": 0}
+    stats = {"clusters": 0, "pure": 0, "paired": 0, "sub": 0, "ends": 0, "nomatch": 0}
     for s in (0, 1):
         by_tick: dict[int, list[tuple[int, str, int, bool]]] = defaultdict(list)
         for e in ms.events.events if ms is not None else ():
@@ -150,9 +189,14 @@ def one(rec: dict[str, Any], ds: str, max_round: int, send_lag: int) -> dict[str
             sim_sizes = [x[1] for x in rows]
             rec_sizes = [x[1] for x in dr]
             idx: list[tuple[int, int, str]] = []
+            sub = None if sim_sizes == rec_sizes else _sub_match(rows, drops)
             if sim_sizes == rec_sizes:
                 idx = [(i, i, "seq") for i in range(len(rows))]
                 stats["paired"] += 1
+            elif sub is not None:
+                dr = sub
+                idx = [(i, i, "sub") for i in range(len(rows))]
+                stats["sub"] += 1
             elif sum(sim_sizes) == sum(rec_sizes) and rows and dr:
                 idx = [(0, 0, "ends")] + ([(len(rows) - 1, len(dr) - 1, "ends")] if len(rows) > 1 and len(dr) > 1 else [])
                 stats["ends"] += 1
@@ -166,12 +210,19 @@ def one(rec: dict[str, Any], ds: str, max_round: int, send_lag: int) -> dict[str
                 t, size, items = rows[i]
                 bid, typ = items[0][0], items[0][1]
                 L = life[s][bid]
+                src = None
+                if sent:  # [recv-tick] the send it came from: the sender's latest send of that bloon due by its spawn
+                    cand = [x for x in sends_of[1 - s] if x[0] <= L[0] and x[3] == typ]
+                    src = cand[-1] if cand else None
                 pairs.append({"m": mid, "map": rec.get("map"), "seat": s, "kind": "sent" if sent else "nat",
                               "type": typ, "n_at_tick": len(items), "size": size, "sim": t, "rec": dr[j][0],
                               "delta": dr[j][0] - t, "round": round_of(t), "spawn": L[0], "spawn_round": round_of(L[0]),
-                              "k": i, "of": len(rows), "how": how,
+                              "k": i, "of": len(rows), "how": how, "cluster_bloons": sum(len(x[2]) for x in rows),
                               "sender": None if not sent or host is None else ("host" if (1 - s) == host else "guest"),
-                              "field": None if host is None else ("host" if s == host else "guest")})
+                              "field": None if host is None else ("host" if s == host else "guest"),
+                              "send_due": None if src is None else src[0], "stamp": None if src is None else src[1],
+                              "tick_recv": None if src is None else src[2],
+                              "cs": None if src is None or src[2] is None else src[2] - src[1]})
     return {"m": mid, "map": rec.get("map"), "host": host, "until": until, "wall": round(recon.wall_s, 1),
             "stats": stats, "pairs": pairs,
             "players": [{k: v for k, v in pl.items() if k in ("slot", "client", "name", "host", "side")}
@@ -243,32 +294,18 @@ def cross_ticks(path: Path) -> dict[str, Any]:
     send message, its tick on the sender's clock (the record's stamp) and the tick the same relay time has on the
     RECEIVER's GT clock (``cross``). ``cross - stamp`` is the send's arrival on the receiver's clock up to the
     receiver's round trip to the relay."""
-    import bisect
-
     from bloonsim.replay import format as F
-    from bloonsim.replay.parser import load_replay, time_to_tick
+    from bloonsim.replay.parser import GameClocks, load_replay
 
     rep = load_replay(path, with_actions=False)
-    gts: dict[int, list[tuple[float, float]]] = {0: [], 1: []}
-    for m in rep.messages:
-        if m.kind == "net_tick" and m.net_tick is not None and m.client in gts and F.float_ok(m.net_tick.game_time):
-            gts[m.client].append((m.time, m.net_tick.game_time))
-    keys = {c: [t for t, _ in v] for c, v in gts.items()}
-
-    def on_clock(c: int, time: float) -> int | None:
-        if not gts[c]:
-            return None
-        i = bisect.bisect_right(keys[c], time) - 1
-        t0, g0 = gts[c][max(i, 0)]
-        return time_to_tick(time - (t0 - g0))
-
+    clocks = GameClocks(rep.messages)  # the extractor's [recv-tick] clocks (replay.record v7)
     sends = []
     for m in rep.messages:
         if m.kind == "event" and m.event is not None and m.event.ok and m.client in (0, 1) \
                 and m.event.type == F.EventType.OpponentSentBloonWave:
-            sends.append({"p": int(m.client), "tick": int(m.tick), "cross": on_clock(1 - int(m.client), m.time)})
-    offs = {c: [t - g for t, g in v] for c, v in gts.items()}
-    return {"sends": sends, "offs": offs, "gt_times": keys}
+            sends.append({"p": int(m.client), "tick": int(m.tick), "cross": clocks.tick(1 - int(m.client), m.time)})
+    offs = {c: [t - g for t, g in v] for c, v in clocks.series.items()}
+    return {"sends": sends, "offs": offs, "gt_times": clocks.keys}
 
 
 def clock(recs: dict[str, Any], ids: list[str], out: str) -> None:
@@ -308,63 +345,144 @@ def clock(recs: dict[str, Any], ids: list[str], out: str) -> None:
         Path(out).write_text(json.dumps(res), encoding="utf-8")
 
 
-def resid(recs: dict[str, Any], files: list[str], kind: str = "sent") -> None:
-    """Per sent pair of ``run`` files: the send it came from (the sender's latest send of that bloon stamped before the
-    bloon's spawn), that send's ``cross - stamp`` from the raw replay, and ``delta - (cross - stamp)``: what is left
-    when the send is played at the tick its relay time has on the receiver's clock."""
-    from bloonsim.trace import dataset as DS
+#: [recv-tick] |cross - stamp| buckets of ``resid``
+CS_BUCKETS = ((0, 2), (3, 5), (6, 9), (10, 14), (15, 10**6))
 
-    root = DS.default_traces_root()
-    pairs = []
+
+def _slope(xs: list[float], ys: list[float]) -> tuple[float, float] | None:
+    """Least-squares (slope, intercept) of ys on xs; None when xs do not vary."""
+    n = len(xs)
+    if n < 2:
+        return None
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    if sxx <= 0:
+        return None
+    b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    return b, my - b * mx
+
+
+def resid(files: list[str], max_abs: int = 40, show: bool = False, hows: tuple[str, ...] = ("seq", "sub")) -> None:
+    """[recv-tick] The residual of ``run`` files made with ``--send-rtt 0`` (each send played at its ``tick_recv``):
+    per sent pair (seq-matched, a send found, |delta| <= ``max_abs``) ``delta`` = record leak tick - sim leak tick, the
+    transit left after the receiver's clock. Printed overall, by sender, by |cross - stamp| bucket (cross - stamp =
+    ``tick_recv - tick`` of the pair's send), by cluster size, with the least-squares slope of the residual on
+    cross - stamp. ``ends`` pairs (only the sums agree) are counted apart."""
+    pairs: list[dict[str, Any]] = []
+    rtts = set()
+    seen: set[str] = set()  # overlapping chunks: a record counts once
     for f in files:
         for g in json.loads(Path(f).read_text(encoding="utf-8")):
-            pairs += [p for p in g["pairs"] if not p.get("nomatch") and p["kind"] == "sent" and p["how"] == "seq"]
-    cache: dict[str, Any] = {}
-    rows = []
-    for p in pairs:
-        mid = p["m"]
-        if mid not in cache:
-            cands = [x for sub in ("replays", "battles_tv", "private", "validation", ".")
-                     for x in sorted((root / sub).glob(f"*{mid}*.btdbreplay"))]
-            try:
-                cache[mid] = cross_ticks(cands[0]) if cands else None
-            except Exception:  # noqa: BLE001
-                cache[mid] = None
-        c = cache[mid]
-        if c is None:
+            if g["m"] in seen:
+                continue
+            seen.add(g["m"])
+            rtts.add(g.get("send_rtt", "?"))
+            pairs += [p for p in g["pairs"] if not p.get("nomatch") and p["kind"] == "sent"]
+    print(f"records {len(seen)}")
+    seq = [p for p in pairs if p["how"] in hows]
+    nosrc = [p for p in seq if p.get("cs") is None]
+    big = [p for p in seq if p.get("cs") is not None and abs(p["delta"]) > max_abs]
+    ok = [p for p in seq if p.get("cs") is not None and abs(p["delta"]) <= max_abs]
+    print(f"run files {len(files)} (send_rtt {sorted(map(str, rtts))}); sent pairs {len(pairs)}: {'+'.join(hows)} "
+          f"{len(seq)} (no send found / no tick_recv {len(nosrc)}, |delta| > {max_abs}: {len(big)}), other "
+          f"{len(pairs) - len(seq)}; used {len(ok)}")
+    if show:
+        for p in ok:
+            print(f"  {p['m']} field {p['seat']} r{p['round']} {p['type']} stamp {p['stamp']} recv {p['tick_recv']} "
+                  f"(cs {p['cs']:+d}) spawn {p['spawn']} leak sim {p['sim']} rec {p['rec']} resid {p['delta']:+d} "
+                  f"k {p['k']}/{p['of']} sender {p['sender']}")
+    print(f"resid (record - sim leak tick, sends at tick_recv): {_dist([p['delta'] for p in ok])}")
+    groups: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+    for p in ok:
+        groups[("sender", str(p.get("sender")))].append(p)
+        a = abs(int(p["cs"]))
+        lo, hi = next(b for b in CS_BUCKETS if b[0] <= a <= b[1])
+        groups[("|cs|", f"{lo}-{hi}" if hi < 10**6 else f">={lo}")].append(p)
+        groups[("cs sign", "neg" if p["cs"] < 0 else ("zero" if p["cs"] == 0 else "pos"))].append(p)
+        groups[("cluster bloons", "1" if p.get("cluster_bloons", p["of"]) == 1 else ">1")].append(p)
+        groups[("round", int(p["round"]))].append(p)
+        groups[("how", p["how"])].append(p)
+    for key in sorted(groups, key=lambda k: (k[0], str(k[1]).zfill(4))):
+        ps = groups[key]
+        sl = _slope([float(p["cs"]) for p in ps], [float(p["delta"]) for p in ps])
+        print(f"   by {key[0]:>14} {str(key[1]):>6}: {_dist([p['delta'] for p in ps])}"
+              + (f"  slope on cs {sl[0]:+.3f}" if sl else ""))
+    sl = _slope([float(p["cs"]) for p in ok], [float(p["delta"]) for p in ok])
+    if sl:
+        print(f"slope of resid on (cross - stamp), all used pairs: {sl[0]:+.3f} per tick (intercept {sl[1]:+.2f}), "
+              f"n {len(ok)}; cross - stamp {_dist([int(p['cs']) for p in ok])}")
+    # the same pairs read as the old constant lag: delta + cs = record leak - sim leak with the send at its stamp
+    print(f"for comparison, record - sim leak tick with the send at its STAMP (delta + cs): "
+          f"{_dist([p['delta'] + int(p['cs']) for p in ok])}")
+
+
+def diffds(a_dir: str, b_dir: str, ids: list[str]) -> None:
+    """[recv-tick] Records and inputs of ``ids`` in dataset ``a_dir`` against ``b_dir``: the record keys that differ
+    (``extractor_version`` and ``fingerprint`` listed apart) and, in the inputs, entries that differ once
+    ``tick_recv`` is dropped, plus how many inputs carry ``tick_recv`` by type."""
+    from bloonsim.players.pro import load_records
+
+    ra, rb = load_records(a_dir), load_records(b_dir)
+    for mid in ids:
+        x, y = ra.get(mid), rb.get(mid)
+        if x is None or y is None:
+            print(f"{mid}: missing in {'A' if x is None else 'B'}")
             continue
-        rec = recs[mid]
-        off = int(rec.get("tick_offset") or 0)
-        sender = 1 - int(p["seat"])
-        ss = [s for s in rec.get("sends") or () if int(s["p"]) == sender and str(s.get("bloon")) == p["type"]
-              and int(s["tick"]) - off < int(p["spawn"])]
-        if not ss:
-            continue
-        s = max(ss, key=lambda s: int(s["tick"]))
-        cr = [x for x in c["sends"] if x["p"] == sender and x["tick"] == int(s["tick"]) and x["cross"] is not None]
-        if not cr:
-            continue
-        x = cr[0]["cross"] - cr[0]["tick"]
-        rows.append({**p, "send": int(s["tick"]) - off, "set": s.get("bloonset"), "cross": x, "resid": p["delta"] - x,
-                     "spawn_after": int(p["spawn"]) - (int(s["tick"]) - off)})
-    for r in rows:
-        print(f"  {r['m']} field {r['seat']} r{r['round']} {r['type']} ({r['set']}) send {r['send']} sim spawn +"
-              f"{r['spawn_after']} leak sim {r['sim']} rec {r['rec']} delta {r['delta']:+d} cross-stamp {r['cross']:+d} "
-              f"resid {r['resid']:+d} k {r['k']}/{r['of']} sender {r['sender']}")
-    ok = [r for r in rows if abs(r["delta"]) <= 40]
-    print(f"delta (record - sim, send lag 0):        {_dist([r['delta'] for r in ok])}")
-    print(f"resid (delta - (cross - stamp)):         {_dist([r['resid'] for r in ok])}")
-    for key in ("type", "sender", "round"):
-        groups: dict[Any, list[int]] = defaultdict(list)
-        for r in ok:
-            groups[r[key]].append(r["resid"])
-        for g in sorted(groups, key=str):
-            print(f"   resid by {key} {str(g):>8}: {_dist(groups[g])}")
+        keys = sorted(set(x) | set(y))
+        diff = [k for k in keys if x.get(k) != y.get(k)]
+        ia = json.loads((Path(a_dir) / "inputs" / f"{mid}.json").read_text(encoding="utf-8"))
+        ib = json.loads((Path(b_dir) / "inputs" / f"{mid}.json").read_text(encoding="utf-8"))
+        aa, bb = ia["actions"], ib["actions"]
+        recv: dict[str, int] = defaultdict(int)
+        for e in aa:
+            if "tick_recv" in e:
+                recv[e["type"] + ("" if e["type"] != "ActivatePower" else " " + str(e["args"].get("power")))] += 1
+        strip = [{k: v for k, v in e.items() if k != "tick_recv"} for e in aa]
+        strip_b = [{k: v for k, v in e.items() if k != "tick_recv"} for e in bb]
+        nd = sum(1 for u, v in zip(strip, strip_b) if u != v) + abs(len(strip) - len(strip_b))
+        other = {k: (ia.get(k) == ib.get(k)) for k in sorted(set(ia) | set(ib)) if k != "actions"}
+        detail = []
+        for k in diff:
+            if isinstance(x.get(k), dict) and isinstance(y.get(k), dict):
+                detail.append(f"{k}[{','.join(sorted(s for s in set(x[k]) | set(y[k]) if x[k].get(s) != y[k].get(s)))}]")
+            else:
+                detail.append(k)
+        print(f"{mid}: record keys differing: {detail or 'none'}; inputs {len(aa)} vs {len(bb)}, differing without "
+              f"tick_recv {nd}, other inputs-file keys equal {other}; tick_recv on {dict(recv)}")
+        if nd:
+            shown = 0
+            for i, (u, v) in enumerate(zip(strip, strip_b)):
+                if u != v and shown < 3:
+                    print(f"    input {i}: A {json.dumps(u)[:160]} | B {json.dumps(v)[:160]}")
+                    shown += 1
+
+
+def powers(ds: str) -> None:
+    """[recv-tick] The powers ``replay.record.acts_on_opponent`` counts as cross-field, and the ActivatePower inputs of
+    the dataset by power with and without ``tick_recv``."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.replay.record import acts_on_opponent
+
+    gd = load_game_data()
+    cross = sorted(n for n in gd.powers if acts_on_opponent(gd, n))
+    print("cross-field powers (" + str(len(cross)) + "): " + ", ".join(
+        f"{n} ({gd.powers[n].category}/{gd.powers[n].targeting_side})" for n in cross))
+    own = sorted(n for n in gd.powers if not acts_on_opponent(gd, n))
+    print("own-field powers (" + str(len(own)) + "): " + ", ".join(
+        f"{n} ({gd.powers[n].category}/{gd.powers[n].targeting_side})" for n in own))
+    cnt: dict[tuple[str, str], int] = defaultdict(int)
+    for f in sorted((Path(ds) / "inputs").glob("*.json")):
+        for e in json.loads(f.read_text(encoding="utf-8"))["actions"]:
+            if e["type"] in ("ActivatePower", "SendBloons"):
+                name = e["type"] if e["type"] == "SendBloons" else str(e["args"].get("power"))
+                cnt[(name, "tick_recv" if "tick_recv" in e else "none")] += 1
+    for (name, k), n in sorted(cnt.items()):
+        print(f"  {name:>32} {k:>9}: {n}")
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=("run", "agg", "keys", "clock", "resid"))
+    ap.add_argument("cmd", choices=("run", "agg", "keys", "clock", "resid", "diffds", "powers"))
     ap.add_argument("files", nargs="?", default="")
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--skip", type=int, default=0)
@@ -372,13 +490,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ids", default="")
     ap.add_argument("--max-round", type=int, default=6)
     ap.add_argument("--send-lag", type=int, default=0)
+    ap.add_argument("--send-rtt", default="0",
+                    help="run: inputs with tick_recv play at tick_recv + N (default 0); off = ignore tick_recv")
     ap.add_argument("--out", default="")
     ap.add_argument("--dataset", default=None)
+    ap.add_argument("--other", default=None, help="diffds: the dataset to compare --dataset with")
     ap.add_argument("--pairs", action="store_true")
     ap.add_argument("--max-abs", type=int, default=40)
+    ap.add_argument("--hows", default="seq,sub", help="resid: the pairings used (seq, sub, ends)")
     a = ap.parse_args(argv)
+    send_rtt = None if a.send_rtt == "off" else int(a.send_rtt)
     if a.cmd == "agg":
         agg([x for x in a.files.split(",") if x], a.pairs, a.max_abs)
+        return 0
+    if a.cmd == "resid":
+        resid([x for x in a.files.split(",") if x], a.max_abs, a.pairs, tuple(a.hows.split(",")))
+        return 0
+    if a.cmd == "diffds":
+        diffds(_dataset(a.dataset), str(a.other), [x for x in a.ids.split(",") if x])
+        return 0
+    if a.cmd == "powers":
+        powers(_dataset(a.dataset))
         return 0
     from bloonsim.players.pro import load_records
 
@@ -393,9 +525,6 @@ def main(argv: list[str] | None = None) -> int:
         sends = [x for x in rec.get("actions") or () if x["type"] == "SendBloons"][:3]
         print(f"  first sends: {sends}")
         return 0
-    if a.cmd == "resid":
-        resid(recs, [x for x in a.files.split(",") if x])
-        return 0
     if a.cmd == "clock":
         clock(recs, [x for x in a.ids.split(",") if x], a.files)
         return 0
@@ -407,11 +536,15 @@ def main(argv: list[str] | None = None) -> int:
         ids = sorted(load_pool()["records"])[a.skip::a.stride][: a.n]
     out = []
     for mid in ids:
+        if mid not in recs:
+            print(f"{mid}: not in the dataset {ds}")
+            continue
         try:
-            g = one(recs[mid], ds, a.max_round, a.send_lag)
+            g = one(recs[mid], ds, a.max_round, a.send_lag, send_rtt)
         except Exception as e:  # noqa: BLE001 - a probe: one record never stops the run
             print(f"{mid}: failed {type(e).__name__}: {str(e)[:120]}")
             continue
+        g["send_rtt"] = "off" if send_rtt is None else send_rtt
         out.append(g)
         ds_ = [p["delta"] for p in g["pairs"] if not p.get("nomatch") and p["kind"] == "sent"]
         dn = [p["delta"] for p in g["pairs"] if not p.get("nomatch") and p["kind"] == "nat"]

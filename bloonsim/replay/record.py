@@ -85,7 +85,10 @@ KIND = "battles_tv_replay"
 #: ``HostStartingARound`` (event 13 ``seed`` -> ``host_schedule`` 4th column -> ``HostRoundScheduled.seed``);
 #: [bananas] ``bananas`` per slot and round: the event-31 collects against the bananas the farms standing in that
 #: round drop (:func:`banana_table`)
-REPLAY_EXTRACTOR_VERSION = 6
+#: 7 (2026-11-13, lives-dx): [recv-tick] every input that acts on the other player's field (``SendBloons``: event 18;
+#: a cross-field ``ActivatePower``: :func:`acts_on_opponent`) also carries ``tick_recv`` in the inputs file: its
+#: message's relay time on the RECEIVER's game clock (``parser.GameClocks``); ``tick`` stays the sender's stamp
+REPLAY_EXTRACTOR_VERSION = 7
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
@@ -639,6 +642,10 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
     dec_msg: list[int] = []  # message index of each decision ([cash]: message order)
     counts: list[dict[str, dict[str, int]]] = [{}, {}]
     timed: list[Any] = []
+    # [recv-tick] v7: the receiver's clock of a cross-field input (only on the net_tick time base)
+    from bloonsim.replay.parser import GameClocks
+
+    clocks = GameClocks(rep.messages) if (md.tick_base or "net_tick") == "net_tick" else None
     for a in rep.actions:
         p = int(a.player)
         if p not in (0, 1):
@@ -658,7 +665,12 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
         if typ == "PlaceTower" and a.game_tower_id is not None:
             ordinal[p][int(a.game_tower_id)] = len(placed[p])
             refs[p][int(a.game_tower_id)] = I.ordinal_ref(len(placed[p]))
-        timed.append(I.TimedAction(t, p, remap_tower_ids(act, refs[p])))
+        t_recv = None
+        if clocks is not None and (typ == "SendBloons" or (typ == "ActivatePower" and acts_on_opponent(gd, act.power))):
+            msg = rep.messages[a.message_index] if 0 <= a.message_index < len(rep.messages) else None
+            if msg is not None:
+                t_recv = clocks.tick(1 - p, msg.time)
+        timed.append(I.TimedAction(t, p, remap_tower_ids(act, refs[p]), tick_recv=t_recv))
         if typ == "SetAimPoint":
             c = counts[p].setdefault(str(r), {})
             c[typ] = c.get(typ, 0) + 1
@@ -800,6 +812,19 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
     rec["fingerprint"] = {"inputs_sha256": DS.sha256_json(inputs_json), "actions_sha256": DS.sha256_json(decisions),
                           "sends_sha256": DS.sha256_json(sends)}
     return rec, inputs_json
+
+
+def acts_on_opponent(gd: "GameData", power: str | None) -> bool:
+    """[recv-tick] Whether a power acts on the OTHER player's field (``match.powers.activate``'s branches): a Bloon power
+    whose TargetingSide is not Self (Bloon Boost and the like: the boost message fires on the receiver's field), every
+    Sabotage power (event 51 -> FirePowerTasks on the victim's field) and any other power targeting the Opponent
+    (EconomyPower_SaltedWounds, the Card powers Kidnap / MonkeyChill / Tax). Tower, Track, the other Economy powers and
+    the Self Bloon power (CamoRegrowEfficiency) act on the caster's field."""
+    pd = gd.powers.get(power) if power else None
+    if pd is None:
+        return False
+    return ((pd.category == "Bloon" and pd.targeting_side != "Self") or pd.category == "Sabotage"
+            or pd.targeting_side == "Opponent")
 
 
 def _lives_at(lives: Sequence[Sequence[int]], tick: int) -> int | None:

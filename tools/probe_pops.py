@@ -21,6 +21,8 @@ the field every N ticks.
 * ``unk:NAME=VALUE``   one field of ``UnknownsConfig`` (e.g. ``unk:aoe_center_on_hit=bloon``)
 * ``send_delay=N``     every recorded SendBloons is played N ticks later (default: ``league.paths.PRO_SEND_LAG_TICKS``,
   ``replay_record``'s own; ``send_delay=0`` plays them at their recorded ticks)
+* ``send_rtt=N|off``   an input with ``tick_recv`` (replay records v7) is played at ``tick_recv + N`` (default:
+  ``league.paths.PRO_SEND_RTT_TICKS``); ``off`` ignores ``tick_recv`` (``send_delay`` for every send)
 
 ``--summary``: only the header, the per-round leak totals against the record and the leak list (no per-bloon table).
 """
@@ -141,6 +143,7 @@ def run(a: argparse.Namespace) -> int:
     gd = P.game_data(rec)
     cfg = None
     send_lag: int | None = None  # None: replay_record's default, league.paths.PRO_SEND_LAG_TICKS
+    send_rtt: Any = "paths"  # replay_record's default, league.paths.PRO_SEND_RTT_TICKS
     if a.lottery:
         import dataclasses
 
@@ -182,6 +185,10 @@ def run(a: argparse.Namespace) -> int:
         if x.startswith("send_delay="):
             send_lag = int(x.split("=", 1)[1])  # replay_record's own send lag (instead of PRO_SEND_LAG_TICKS)
             done.append(f"every SendBloons {send_lag:+d} ticks")
+        if x.startswith("send_rtt="):
+            v = x.split("=", 1)[1]
+            send_rtt = None if v == "off" else int(v)  # instead of PRO_SEND_RTT_TICKS
+            done.append("tick_recv ignored" if send_rtt is None else f"tick_recv inputs at tick_recv {send_rtt:+d}")
     seat = int(a.seat)
     t0, t1 = int(a.t0), int(a.t1)
     names = {v: k for k, v in S.STATUS_FLAGS.items()}
@@ -265,7 +272,7 @@ def run(a: argparse.Namespace) -> int:
             tl[t] = [" ".join(line), " ".join(ws)]
 
     recon = P.replay_record(rec, acts, gd, range(t0, t1 + 1), until=t1, withdrawals=True, dataset=ds,
-                            on_state=on_state, config=cfg, send_lag=send_lag)
+                            on_state=on_state, config=cfg, send_lag=send_lag, send_rtt=send_rtt)
     ms = keep.get("ms")
     print(f"probe_pops {a.match_id} seat {seat} ticks {t0}..{t1}: resync {recon.resync}, ended {recon.end_tick}, "
           f"wall {recon.wall_s:.0f} s; overrides {done or 'none'}; lottery {bool(a.lottery)}")

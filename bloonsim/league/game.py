@@ -216,11 +216,18 @@ def make_opponent(fixture: Mapping[str, Any], gd: Any, slot: int, dataset: str |
     if kind == "pro_recorded":
         return ProReplayPlayer(slot=int(slot), gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
                                side=str(seat["side"]), withdrawals=bool(paths.PRO_WITHDRAWALS),
-                               send_lag=int(paths.PRO_SEND_LAG_TICKS))
+                               send_lag=int(paths.PRO_SEND_LAG_TICKS), send_rtt=_rtt(paths))
     return ReactingProPlayer(slot=int(slot), gd=gd, dataset=str(dataset), match_id=str(seat["match_id"]),
                              side=str(seat["side"]), seed=int(fixture["seed"]), strongest=kind == "pro_strongest",
                              withhold=bool(fixture.get("withhold", False)), dry=fixture.get("react_dry") or None,
-                             withdrawals=bool(paths.PRO_WITHDRAWALS), send_lag=int(paths.PRO_SEND_LAG_TICKS))
+                             withdrawals=bool(paths.PRO_WITHDRAWALS), send_lag=int(paths.PRO_SEND_LAG_TICKS),
+                             send_rtt=_rtt(paths))
+
+
+def _rtt(paths: Any) -> int | None:
+    """``league.paths.PRO_SEND_RTT_TICKS`` (None: off)."""
+    v = getattr(paths, "PRO_SEND_RTT_TICKS", None)
+    return None if v is None else int(v)
 
 
 # ------------------------------------------------------------------------------------------------------------------
