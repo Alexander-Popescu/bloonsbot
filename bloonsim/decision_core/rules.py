@@ -487,8 +487,11 @@ class RuleCoreV2:
     inherit_on_fail: bool = False
     #: R9: rows that predate our last action hold back at most this many ticks after it (never while lives fall)
     max_holdback_ticks: int = 120
-    #: the reserve's floor by round: (round, dollars), the last entry whose round <= the round applies
-    reserve_by_round: tuple[tuple[int, float], ...] = ((1, 0.0), (7, 1000.0), (18, 1500.0))
+    #: the reserve's floor by round: (round, dollars), the last entry whose round <= the round applies. The numbers
+    #: are the pro winners' median lowest cash inside a round (Boosts Only: $156 at round 5, $296 at 10, $578 at 15,
+    #: $309 at 20; Default within $170 of those), rounded; the first values (1,000 from round 7) came from a strategy
+    #: survey and sat above the winners' 75th percentile
+    reserve_by_round: tuple[tuple[int, float], ...] = ((1, 0.0), (4, 150.0), (10, 300.0), (15, 500.0), (20, 350.0))
     #: the match's random draws (the opening spikes' tick and route fraction)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
