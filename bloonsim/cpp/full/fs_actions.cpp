@@ -1326,11 +1326,9 @@ static ActionRes do_command(Ctx& c, const PendingAction& a) {
         const Val* cur = dget(t->flags, k_hand);
         bool was_left = cur && ((cur->t == Val::INT && cur->i) || (cur->t == Val::BOOL && cur->b));
         i64 hand = a.ids.empty() ? (was_left ? 0 : 1) : (a.ids[0] ? 1 : 0);
-        if ((hand != 0) != was_left) {  // [hand-launch] the switch mirrors the stored FirePosition (subtowers.tower_command)
-            static const int k_lm = intern("launch_mirror");
-            const Val* lm = dget(t->flags, k_lm);
-            bool on = lm && ((lm->t == Val::INT && lm->i) || (lm->t == Val::BOOL && lm->b));
-            dset(t->flags, k_lm, Val::in(on ? 0 : 1));
+        if ((hand != 0) != was_left) {  // [hand-launch2] the switch sets the FirePosition mirror by the new hand
+            static const int k_lm = intern("launch_mirror");  // (subtowers.tower_command)
+            dset(t->flags, k_lm, Val::in(hand ? 1 : 0));
         }
         dset(t->flags, k_hand, Val::in(hand));
         ActionRes res = make_result(c, a, true, -1);
