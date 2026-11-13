@@ -30,6 +30,7 @@ records every step (``stages_ms``: capture = delivery delay, perceive = import, 
 
 from __future__ import annotations
 
+import collections
 import json
 import math
 import struct
@@ -392,6 +393,8 @@ class _FeedBase:
         self.last: StampedObservation | None = None
         self.since_tick: int | None = None
         self.snapshots = 0
+        #: [send-verify] (engine tick, source time, our sends queued on his field) of every imported snapshot
+        self.snap_log: collections.deque[tuple[int, float, int | None]] = collections.deque(maxlen=1200)
 
     # the source: subclasses return (new snapshots, t_source of the newest)
     def _poll(self) -> list[LiveSnapshot]:
@@ -428,8 +431,16 @@ class _FeedBase:
             snaps = self._poll()
         newest = snaps[-1]
         t_q = self.clock()
+        opp = 1 - self.player
         for s in snaps:
             import_snapshot(s, self.importer)
+            # [send-verify] every imported snapshot: engine tick, source time, our sends queued on his field
+            # (``live.actuate.SendLedger``: which send a wave of ours belongs to, and the queue a click met)
+            try:
+                q = len(self.importer.ms.sides[opp].spawner.send_queue)
+            except (AttributeError, IndexError, TypeError):
+                q = None
+            self.snap_log.append((int(self.importer.ms.tick), float(self._t_source(s)), q))
         self.snapshots += len(snaps)
         t_p = self.clock()
         ms = self.importer.ms

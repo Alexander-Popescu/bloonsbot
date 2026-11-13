@@ -55,14 +55,19 @@ docs/io/LIVE_CALIBRATION.md §7b has the user's steps. ``bloonsim.live.run`` is 
   (``Observation.action_results``). Every input event passes the gate (:class:`InputGate`): once the actuator is
   disarmed (the stop file, the rate caps, a calibration mismatch, Ctrl-C, ``close``) no event reaches the backend.
   The executor's queue rules (``screen.actuator`` module docstring; E10 match 2: failing send verifications held
-  every later order 3-11 s): verification detached from the clicks (``verify_bounds``: sends 2 s, placements 3 s),
+  every later order 3-11 s): verification detached from the clicks (``verify_bounds``: sends
+  :data:`SEND_VERIFY_BOUND_S`, placements 3 s),
   orders on one tower serialised, stale (more than ``max_order_age_s`` behind their paced time; a sampled pro gap is
   pacing, not age) or superseded orders dropped with their reason, an order whose decision's frame is older than
-  ``max_frame_age_s`` re-planned on the newest frame as it goes out. A send
+  ``max_frame_age_s`` re-planned on the newest frame as it goes out. [send-verify] A send's wave is the one
+  :class:`SendLedger` anchors to its own cell click (``tools/probe_send_verify.py``: in the recorded arena sessions
+  every landed send showed in the first snapshot after its click, and every send that did not land met his queue of
+  our sends full); a send that did not land is a failed row ``verify failed: ... (not sent: ...)``. A send
   whose verification fails is not retried blindly (:meth:`ScreenActuator.send_refusal`): after a failure of its set
   (bloonset + modifiers) one re-plan is let through within ``send_retry_decisions`` decisions; a second failure in
   the round refuses the set until the round changes (round unknown: for ``send_retry_decisions`` decisions), each
-  refusal a row ``"refused: ..."``. ``close`` writes a row for every submitted order.
+  refusal a row ``"refused: ..."``; a send refused by the game because his queue of our sends was full
+  (:data:`SEND_QUEUE_FULL`) is no strike. ``close`` writes a row for every submitted order.
 """
 
 from __future__ import annotations
@@ -696,7 +701,8 @@ class MemCheck:
     def __init__(self, kind: str, note: str, since_tick: int, *, match: Callable[[Any], bool] | None = None,
                  state: Callable[[Any], bool] | None = None,
                  after: Callable[["MemCheck", Any], None] | None = None,
-                 frame: Callable[[Any], bool] | None = None) -> None:
+                 frame: Callable[[Any], bool] | None = None, ledger: "SendLedger | None" = None,
+                 key: int | None = None) -> None:
         self.kind = kind
         self.note = note
         self.since_tick = int(since_tick)
@@ -704,6 +710,10 @@ class MemCheck:
         self._state = state
         self._frame = frame
         self._after = after
+        #: [send-verify] a send: its wave is the one :class:`SendLedger` assigns to order ``key`` (``match`` then
+        #: only gathers ``seen_meanwhile``, it claims nothing)
+        self.ledger = ledger
+        self.key = key
         self.event: Any = None
         self.frame_tick: int | None = None
         self.info: dict[str, Any] = {}
@@ -721,6 +731,21 @@ class MemCheck:
             return True
         self.checks += 1
         obs = est.observation
+        if self.ledger is not None and self.key is not None:
+            log = getattr(est, "events", None)
+            if self._match is not None and log is not None:
+                for _k, ev in log.after(self.since_tick):
+                    self._match(ev)  # the own effects meanwhile (diagnostics); nothing is claimed
+            got = self.ledger.verdict(self.key)
+            if got is None or got[0] != "sent":
+                return False
+            ev = got[1]
+            self.event = ev
+            self.frame_tick = int(obs.tick)
+            self.info = {"event": _ev_kind(ev), "event_tick": int(ev.tick), **dict(getattr(ev, "data", {}) or {})}
+            if self._after is not None:
+                self._after(self, ev)
+            return True
         if self._match is not None:
             log = getattr(est, "events", None)
             if log is not None:
@@ -754,6 +779,131 @@ class MemCheck:
         if self.mismatch:
             out["mismatch"] = self.mismatch
         return out
+
+
+#: [send-verify] a landed send's wave is in the first snapshot captured after its send-cell click (tools/
+#: probe_send_verify.py over the recorded arena sessions: 0 ticks in every landed send); a send order whose last
+#: input is this long before the newest snapshot, with no wave of its set assigned, did not go out
+SEND_LAND_S = 0.5
+#: the loop clock (input times) against the snapshots' source time (``feed.snap_log``): at most this apart (s)
+SEND_CLOCK_TOL_S = 0.005
+#: the verification bound of a send (``verify_bounds["SendBloons"]``, capture time from the click): the executor
+#: judges a send only on a published frame captured inside it (the file channel publishes about once a second: the
+#: verifying frames of the recorded sessions were captured up to 1.99 s after the click, the old bound 2.0); the
+#: ledger decides which wave is the send's, so a longer window no longer lets a send take another send's wave
+SEND_VERIFY_BOUND_S = 3.0
+#: the game's queue of our sends on his field (``constants.SEND_QUEUE_SIZE``: ``IsBloonSendQueueFull``): a click
+#: while it is full buys nothing
+SEND_QUEUE_FULL = "send queue full"
+
+
+@dataclass
+class _SendOrder:
+    key: int
+    bloonset: str
+    anchor: float  # when its newest input started (the send cell's click is an order's last input)
+    t_last: float  # when its newest input was done
+    event: Any = None
+    capture: float | None = None
+    queued: int | None = None  # our sends queued on his field in the last snapshot before its newest input
+
+
+class SendLedger:
+    """[send-verify] Which send order a wave of ours on his field belongs to: the anchored rule.
+
+    The old send predicate claimed the first unclaimed ``send_queued`` of the set in a 2 s window from the plan's
+    frame: a send that did not go out (his queue of our sends full: ``SEND_QUEUE_SIZE``) took the wave of the next
+    send of the set, which then failed in turn (arena_20261107T053406Z seq 13-18: 13 verified on 14's wave ... 16
+    on 18's; 17 failed and did not go out, 18 failed and had gone out). Here every own wave goes to the send order of
+    its bloonset whose newest input (the cell click) started last before the snapshot that first shows it (an input
+    acts at its mouse-down: the wave can show 50 ms before the click call returns, so the start counts), within
+    :data:`SEND_LAND_S` after that input was done; an order with no wave once a snapshot captured
+    :data:`SEND_LAND_S` after its last input has been seen did not go out (``queued``: the queue it met).
+
+    ``input(key, bloonset, t0, t1)``: an input of send order ``key`` started at ``t0`` and was done at ``t1`` (the
+    loop clock; the input gate, executor thread). ``snapshot(capture, events, queued)``: one imported snapshot in
+    order, its source time, our ``send_queued`` events it first shows and our sends queued on his field (loop
+    thread). ``verdict(key)``: ("sent", event, capture) / ("not sent", queued, None) / None (open). Thread-safe."""
+
+    def __init__(self, land_s: float = SEND_LAND_S, tol_s: float = SEND_CLOCK_TOL_S, keep_s: float = 120.0) -> None:
+        self.land_s = float(land_s)
+        self.tol_s = float(tol_s)
+        self.keep_s = float(keep_s)
+        self._lock = threading.Lock()
+        self._orders: dict[int, _SendOrder] = {}
+        self._loose: list[tuple[float, Any]] = []  # (capture, event) no order took (yet)
+        self._queue: deque[tuple[float, int | None]] = deque(maxlen=4096)  # (capture, queued) per snapshot
+        self.newest: float = -math.inf
+        self.unexplained: int = 0  # own waves no order took
+
+    def input(self, key: int, bloonset: str, t0: float, t1: float | None = None) -> None:
+        t0 = float(t0)
+        t1 = t0 if t1 is None else max(t0, float(t1))
+        with self._lock:
+            o = self._orders.get(int(key))
+            if o is None:
+                o = _SendOrder(int(key), str(bloonset), t0, t1)
+                self._orders[int(key)] = o
+            elif o.event is None:
+                o.anchor, o.t_last = max(o.anchor, t0), max(o.t_last, t1)
+            # the queue the click met: the last snapshot captured before it (now, when a later one is in already;
+            # else when the first later one comes in: :meth:`snapshot`)
+            o.queued = None
+            if self._queue and self._queue[-1][0] > o.anchor + self.tol_s:
+                o.queued = next((n for c, n in reversed(self._queue) if c <= o.anchor + self.tol_s), None)
+            loose, self._loose = self._loose, []
+            for c, e in loose:  # a wave seen before its input was noted (thread race)
+                if not self._assign(c, e):
+                    self._loose.append((c, e))
+
+    def _assign(self, capture: float, e: Any) -> bool:
+        bs = (getattr(e, "data", None) or {}).get("bloonset")
+        cands = [o for o in self._orders.values() if o.event is None and o.bloonset == bs
+                 and o.anchor <= capture + self.tol_s and capture <= o.t_last + self.land_s + self.tol_s]
+        if not cands:
+            return False
+        o = max(cands, key=lambda x: x.anchor)
+        o.event, o.capture = e, float(capture)
+        return True
+
+    def snapshot(self, capture: float, events: Iterable[Any] = (), queued: int | None = None) -> None:
+        c = float(capture)
+        with self._lock:
+            if self._queue:
+                pc, pq = self._queue[-1]
+                for o in self._orders.values():  # the first snapshot after a click: the one before is what it met
+                    if o.queued is None and pc <= o.anchor + self.tol_s < c:
+                        o.queued = pq
+            for e in events:
+                if not self._assign(c, e):
+                    self._loose.append((c, e))
+            self._queue.append((c, None if queued is None else int(queued)))
+            self.newest = max(self.newest, c)
+            keep = []
+            for lc, e in self._loose:
+                if lc >= self.newest - self.land_s:
+                    keep.append((lc, e))
+                else:
+                    self.unexplained += 1
+            self._loose = keep
+            old = [k for k, o in self._orders.items() if o.t_last < self.newest - self.keep_s]
+            for k in old:
+                del self._orders[k]
+
+    def verdict(self, key: int) -> tuple[str, Any, float | None] | None:
+        with self._lock:
+            o = self._orders.get(int(key))
+            if o is None:
+                return None
+            if o.event is not None:
+                return "sent", o.event, o.capture
+            if self.newest >= o.t_last + self.land_s:
+                return "not sent", o.queued, None
+            return None
+
+    def order(self, key: int) -> _SendOrder | None:
+        with self._lock:
+            return self._orders.get(int(key))
 
 
 def _ability_left(tv: Any, slot: int | None) -> float | None:
@@ -798,6 +948,10 @@ class MemoryActionPlanner(ActionPlanner):
 
     tracker: ToggleTracker | None = None
     events: EventLog | None = None
+    #: [send-verify] the anchored send rule (:class:`SendLedger`) and the order being planned (a callable -> its
+    #: ticket); set by :class:`ScreenActuator`. None: the old claim-in-a-window send predicate
+    send_ledger: Any = None
+    current_ticket: Any = None
     screen_estimator: Any = None
     panel_wait_s: float = 0.15
     #: [e10_match11] hovers per own pickup id, counted as the CollectAt's hover steps are planned (go time);
@@ -1330,8 +1484,13 @@ class MemoryActionPlanner(ActionPlanner):
                 if tracker is not None:
                     tracker.correct(believed, actual)
 
+            # [send-verify] the anchored rule when the actuator keeps a ledger: this order's own wave, never a later
+            # send's (the order is the executor's current ticket: plan runs on its worker inside the order)
+            tk = self.current_ticket() if callable(self.current_ticket) else None
+            key = getattr(tk, "seq", None) if tk is not None and getattr(tk, "action", None) is action else None
+            ledger = self.send_ledger if key is not None else None
             chk_box = [MemCheck("send", f"send_queued {bs} on the opponent's field", t0, match=m_send,
-                                after=after_send)]
+                                after=after_send, ledger=ledger, key=key)]
             return chk_box[0]
         if isinstance(action, ActivatePower):
             pw = action.power
@@ -1468,9 +1627,15 @@ class InputGate:
         if why is not None:
             raise Disarmed(why)
 
-    def _stamp(self) -> None:
+    def _stamp(self, t0: float | None = None) -> None:
+        """An input was posted (``t0``: when its posting started; the in-process click returns after its 50 ms hold
+        and the game's acknowledgement, and acts at its mouse-down)."""
+        now = self.owner.clock()
         with self._lock:
-            self.posted.append(self.owner.clock())
+            self.posted.append(now)
+        note = getattr(self.owner, "note_send_input", None)
+        if note is not None:
+            note(now if t0 is None else t0, now)
 
     def first_input(self, t0: float | None, t1: float | None) -> float | None:
         if t0 is None:
@@ -1483,8 +1648,9 @@ class InputGate:
 
     def move(self, x: float, y: float) -> None:
         self._gate()
+        t0 = self.owner.clock()
         self.inner.move(x, y)
-        self._stamp()  # a Dartling's aim is a move only
+        self._stamp(t0)  # a Dartling's aim is a move only
 
     def _panel_guard(self, x: float, y: float) -> None:
         """The planner's tower-panel guard before a click (``MemoryActionPlanner.before_click``); a row when it
@@ -1504,26 +1670,30 @@ class InputGate:
     def click(self, x: float, y: float, button: str = "left") -> None:
         self._gate()
         self._panel_guard(x, y)
+        t0 = self.owner.clock()
         self.inner.click(x, y, button)
-        self._stamp()
+        self._stamp(t0)
         for key, (px, py) in self.toggle_pts.items():
             if abs(px - x) < 1e-6 and abs(py - y) < 1e-6:
                 self.owner.tracker.clicked(key)
 
     def down(self, x: float, y: float) -> None:
         self._gate()
+        t0 = self.owner.clock()
         self.inner.down(x, y)
-        self._stamp()
+        self._stamp(t0)
 
     def up(self, x: float, y: float) -> None:
         self._gate()
+        t0 = self.owner.clock()
         self.inner.up(x, y)
-        self._stamp()
+        self._stamp(t0)
 
     def key(self, name: str) -> None:
         self._gate()
+        t0 = self.owner.clock()
         self.inner.key(name)
-        self._stamp()
+        self._stamp(t0)
 
     def sleep(self, seconds: float) -> None:
         self.inner.sleep(seconds)
@@ -1590,9 +1760,14 @@ class ScreenActuator:
             tracker = getattr(self.planner, "tracker", None)
         self.tracker = tracker if tracker is not None else ToggleTracker()
         self.events = EventLog()  # the actuator is the log's only writer (observe): each event once
+        #: [send-verify] the anchored send rule: inputs noted by the gate, snapshots by :meth:`observe`
+        self.send_ledger = SendLedger()
+        self._ledger_tick: int | None = None
         if isinstance(self.planner, MemoryActionPlanner):
             self.planner.tracker = self.tracker
             self.planner.events = self.events
+            self.planner.send_ledger = self.send_ledger
+            self.planner.current_ticket = lambda: getattr(executor, "_current", None)
         self.gate = InputGate(inner, self)
         for key in _TOGGLE_KEYS:
             try:
@@ -1602,7 +1777,8 @@ class ScreenActuator:
         executor.backend = self.gate
         if hasattr(executor, "async_verify"):  # the queue rules (screen.actuator.AsyncExecutor)
             executor.async_verify = bool(detach_verify) and not synchronous
-            executor.verify_bounds = {**DEFAULT_VERIFY_BOUNDS, **dict(verify_bounds or {})}
+            executor.verify_bounds = {**DEFAULT_VERIFY_BOUNDS, "SendBloons": SEND_VERIFY_BOUND_S,
+                                      **dict(verify_bounds or {})}
             # lockstep: an order runs at its submit, nothing waits in a queue to go stale
             executor.max_age_s = None if synchronous else max_order_age_s
             if max_frame_age_s != "default":
@@ -1728,6 +1904,40 @@ class ScreenActuator:
         if why is not None:
             self.disarm(why)
         return why
+
+    def note_send_input(self, t0: float, t1: float) -> None:
+        """[send-verify] An input started at ``t0`` and was done at ``t1`` (the gate, executor thread): while the
+        current order is a send whose inputs are not done, it is that order's (:class:`SendLedger`; its last one is
+        the cell's click)."""
+        tk = getattr(self.executor, "_current", None)
+        if tk is None or not isinstance(tk.action, SendBloons) or getattr(tk, "t_inputs_done", None) is not None:
+            return
+        self.send_ledger.input(int(tk.seq), str(tk.action.bloonset), float(t0), float(t1))
+
+    def _feed_ledger(self, stamped: Any, new: Sequence[Any]) -> None:
+        """[send-verify] The snapshots imported since the last frame, in order, to the ledger: each one's source time
+        and our sends queued on his field (``feed.snap_log``: every imported snapshot), with our ``send_queued``
+        events it first shows (an event's snapshot is its tick + 1). Without a snapshot log (a test double's feed):
+        the frame itself, and an event's snapshot time extrapolated from the frame at 60 ticks/s."""
+        obs = stamped.observation
+        me = int(getattr(obs, "player", 0) or 0)
+        tf, cf = int(obs.tick), float(stamped.t_capture_start)
+        tps = 60.0 * float(getattr(self.feed, "speed", 1.0) or 1.0)
+        by_tick: dict[int, list[Any]] = {}
+        for e in new:
+            if _ev_kind(e) == "send_queued" and e.player == me and e.side == 1 - me:
+                by_tick.setdefault(int(e.tick) + 1, []).append(e)
+        last = self._ledger_tick
+        log = getattr(self.feed, "snap_log", None)
+        snaps = [s for s in list(log or ()) if last is None or int(s[0]) > last]
+        if not snaps:
+            snaps = [(tf, cf, None)]
+        known = {int(s[0]) for s in snaps}
+        snaps += [(t, cf + (t - tf) / tps, None) for t in by_tick if t not in known]
+        snaps.sort(key=lambda s: int(s[0]))
+        for t, c, q in snaps:
+            self.send_ledger.snapshot(float(c), by_tick.get(int(t), ()), q)
+        self._ledger_tick = max(int(snaps[-1][0]), tf if last is None else max(last, tf))
 
     @staticmethod
     def _counts(action: Any) -> bool:
@@ -1907,6 +2117,8 @@ class ScreenActuator:
             return
         if not reason.startswith("verify failed"):
             return
+        if SEND_QUEUE_FULL in reason:
+            return  # [send-verify] the game refused it (his queue of our sends full): the cell works
         d, rnd = int(row.get("decision", -1)), self._round()
         st = self._send_strikes.get(key)
         if st is not None and self._strike_expired(st, d, rnd):
@@ -1927,7 +2139,9 @@ class ScreenActuator:
         if len(self._src) > 4096:
             for k in sorted(self._src)[:1024]:
                 del self._src[k]
-        self.events.extend(self._new_events(obs))
+        new = self._new_events(obs)
+        self.events.extend(new)
+        self._feed_ledger(stamped, new)
         if self._first:
             self._first = False
             self._check_calibration(obs)
@@ -2053,6 +2267,17 @@ class ScreenActuator:
             chk.info["seen_meanwhile"] = seen
             if seen:
                 reason += f" (memory saw meanwhile: {'; '.join(seen)})"
+        send_verdict = None
+        if chk is not None and chk.ledger is not None and chk.key is not None:
+            v = chk.ledger.verdict(chk.key)
+            send_verdict = "open" if v is None else v[0]
+            if not ok and reason.startswith("verify failed") and v is not None and v[0] == "not sent":
+                from bloonsim.constants import SEND_QUEUE_SIZE
+
+                q = v[1]
+                reason += (f" (not sent: no wave of the set within {chk.ledger.land_s:g} s of the click; our sends "
+                           f"queued on his field at the click: {'?' if q is None else q} of {SEND_QUEUE_SIZE}"
+                           + (f": {SEND_QUEUE_FULL})" if q is not None and q >= SEND_QUEUE_SIZE else ")"))
         rejected = None
         if reason.startswith("plan: " + REFUSED_PREFIX):  # GameRefusal: the engine's rejection, nothing clicked
             reason = reason[len("plan: "):]
@@ -2089,6 +2314,8 @@ class ScreenActuator:
             "t_done": _r(getattr(t, "t_done", None)),
             "gaps": list(getattr(t, "gaps", None) or []),
         }
+        if send_verdict is not None:
+            row["send_verdict"] = send_verdict
         if self.echo is not None:
             self.echo(f"action {row['seq']} d{row['decision']} t{row['tick']} {row['action']}: "
                       f"{'ok' if ok else 'FAILED'}{(' (' + reason + ')') if reason else ''}")
@@ -2209,5 +2436,5 @@ __all__ = ["ACTUATION_EXTRA", "ACTUATION_FIELDS", "AIM_BUTTON", "DEFAULT_ALLOW_M
            "Disarmed", "EventLog", "GameRefusal", "GuardResult", "InputGate", "MATCHMAKING_MODE", "MemCheck",
            "MemEstimateShim", "MemoryActionPlanner", "ONLINE_CONFIRM", "OfflineGuard", "PRIVATE_NOTE", "PRIVATE_RULE",
            "PRO_BURST_PER_S", "PowerReadiness", "RATE_CAP_FALLBACK", "RATE_CAP_MARGIN", "REFUSED_PREFIX", "RateCap",
-           "ScreenActuator", "ToggleTracker", "burst_gaps", "manual_aim", "power_refusal", "pro_rate_caps",
-           "read_actuation", "read_mode_file"]
+           "SEND_LAND_S", "SEND_QUEUE_FULL", "SEND_VERIFY_BOUND_S", "ScreenActuator", "SendLedger", "ToggleTracker",
+           "burst_gaps", "manual_aim", "power_refusal", "pro_rate_caps", "read_actuation", "read_mode_file"]
