@@ -454,6 +454,18 @@ UNDO_KEEP = 256
 PAYOUT_TICKS = 360
 
 
+def payouts_per_round(gd: Any, round_ticks: float) -> float:
+    """B1: income payouts in a round of ``round_ticks`` ticks: over the payout period, the rules'
+    ``give_cash_timer`` seconds / DT (6 s = 360 ticks); :data:`PAYOUT_TICKS` when the data cannot say."""
+    try:
+        from bloonsim.constants import DT
+
+        period = float(getattr(gd.rules, "give_cash_timer", 6.0) or 6.0) / float(DT)
+    except Exception:  # noqa: BLE001 - a stand-in game data
+        period = float(PAYOUT_TICKS)
+    return float(round_ticks) / max(1.0, period)
+
+
 def spike_draws(seed: int) -> tuple[int, float]:
     """The opening spikes' two draws from ``seed`` without the ``random`` module (``tests/conformance``
     ``test_no_nondeterministic_imports``): sha256 of ``"<seed>:spikes"``; its first 8 bytes give the tick offset into
@@ -665,7 +677,8 @@ class RuleCoreV2:
     #: root (queued first; the natural rounds to ``tick + opening_fork_ticks``, the line's steps bought in order as soon
     #: as the cash allows, no recorded ticks) plus "open:stop" (no purchase) once a line is complete; R0 takes the row
     #: of the largest value, cash + bananas on the ground + bank balances + the board's sell value + (income per
-    #: payout + farm income per round) x ``opening_value_rounds`` - the life price x the fork's lives lost, and enacts
+    #: payout x the payouts in a round + farm income per round) x ``opening_value_rounds`` (``payouts_per_round``) -
+    #: the life price x the fork's lives lost, and enacts
     #: its first undone step only (matched by type, the spot from the lab's spot list), re-chosen every decision;
     #: "open:stop" ends the opening. No row of the hold's root yet: R0 waits as it waits for cash (B4's cap). False:
     #: today's stored line (``opening.opening_steps``)
@@ -673,6 +686,10 @@ class RuleCoreV2:
     opening_candidates_max: int = 6
     opening_value_rounds: int = 5
     opening_fork_ticks: int = 2400
+    #: the round length the opening forks see (ticks): the median length of rounds 1 and 2 in the 232 round-1 ladder
+    #: games of 3ba5196 (round 1 1,350.5, round 2 1,243.5, both 1,269; ``economy.ledger.round_ticks`` models 821 /
+    #: 669, spawn window + gap only, without the clearing); with the 360-tick payout 3.525 payouts a round
+    opening_round_ticks: float = 1269.0
     #: the match's random draws (the opening spikes' tick and route fraction; the spike jitter)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -1560,13 +1577,15 @@ class RuleCoreV2:
     def _opening_value(self, r: Mapping[str, Any], lives: int, gd: Any) -> float:
         """B1: an opening row's value from its fork's end state (no eco_value): cash + the bananas on the ground +
         the bank balances + the board's sell value (the eco towers' sell-back + the defence's invested dollars x the
-        sell modifier) + (income per payout + farm income per round) x ``opening_value_rounds`` - the life price
-        (``life_price`` x 150 / lives) x the lives the fork lost."""
+        sell modifier) + the economy per round x ``opening_value_rounds`` - the life price (``life_price`` x 150 /
+        lives) x the lives the fork lost. Economy per round = income per payout x :func:`payouts_per_round` of
+        ``opening_round_ticks`` + farm income per round."""
         price = float(self.life_price) * 150.0 / float(max(1, int(lives)))
         board = float(r.get("sell") or 0.0) + float(r.get("def_value") or 0.0) * _sell_mod(gd)
         liquid = float(r.get("cash") or 0.0) + float(r.get("uncollected") or 0.0) + float(r.get("bank") or 0.0)
-        flow = (float(r.get("income") or 0.0) + float(r.get("farm_rate") or 0.0)) * float(self.opening_value_rounds)
-        return liquid + board + flow - price * float(r.get("lives_lost") or 0.0)
+        per_round = (float(r.get("income") or 0.0) * payouts_per_round(gd, float(self.opening_round_ticks))
+                     + float(r.get("farm_rate") or 0.0))
+        return liquid + board + per_round * float(self.opening_value_rounds) - price * float(r.get("lives_lost") or 0.0)
 
     def _opening_by_fork(self, snap: Any, hold: Mapping[str, Any], state: Any, me: int, ctx: CoreContext, rnd: int,
                          now: int, lives: int, p1: dict[str, Any], flags: list[str]
