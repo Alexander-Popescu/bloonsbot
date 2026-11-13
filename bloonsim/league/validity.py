@@ -4,9 +4,11 @@
         [--detail K] [--game-timeout S]
 
 **Games.** For every pool record (``pool.json`` ``records``, taken in the order their first fixture appears in
-``pool.schedule``: the pool's deterministic order, any prefix a spread sample) three games on the recorded map, sides,
-loadouts and rules, to the record's end (``ticks[1] - tick_offset + game.END_PAD_TICKS``), in the league's own loop
-(``game._drive`` in ``game.CHUNK_TICKS`` chunks with a ``row.Sampler`` after each, on a ``fast.Rollout``):
+``pool.schedule``: the pool's deterministic order, any prefix a spread sample; without the records holding a tower of
+``paths.POOL_EXCLUDE_TOWERS``, :func:`pool_records`) three games on the recorded map, sides, loadouts (a lottery tower
+included, :func:`record_match_config`) and rules, to the record's end (``ticks[1] - tick_offset +
+game.END_PAD_TICKS``), in the league's own loop (``game._drive`` in ``game.CHUNK_TICKS`` chunks with a
+``row.Sampler`` after each, on a ``fast.Rollout``):
 
 | mode | slot 0 | slot 1 |
 |---|---|---|
@@ -293,6 +295,37 @@ def _pro_summary(st: Mapping[str, Any]) -> dict[str, Any]:
                                    "refused_by", "unplayed")}
 
 
+def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = None,
+                        lottery: bool | None = None) -> tuple[Any, list[dict[str, Any]]]:
+    """(``MatchConfig``, the two ``record_slot`` rows) of a record's validity game: the recorded map, sides, rules and
+    powers; each seat's loadout as played (``pool.record_towers``: his lottery tower included, under
+    ``MatchConfig.lottery_tower``; ``lottery=False``: the three of ``record_slot`` only, the counterfactual); seed
+    :func:`match_seed` unless given; to the record's end plus ``game.END_PAD_TICKS``."""
+    from bloonsim.league import game as G
+    from bloonsim.league.pool import record_towers
+    from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
+    from bloonsim.players.pro import record_slot
+    from bloonsim.trace.diff import _rules_powers
+
+    mid = str(rec["match_id"])
+    seats = [record_slot(dict(rec), s) for s in (0, 1)]
+    if lottery is False:
+        towers = [tuple(seats[s]["towers"]) for s in (0, 1)]
+    else:
+        towers = [tuple(record_towers(dict(rec), s)) for s in (0, 1)]
+    n = int(getattr(gd.rules, "selectable_tower_count", 3) or 3)
+    lot = any(len(t) > n for t in towers)
+    los = tuple(Loadout(towers[s], tuple(_rules_powers(list(seats[s]["powers"]), gd, s, []))) for s in (0, 1))
+    end_tick = int((rec.get("ticks") or [0, 0])[1]) - int(rec.get("tick_offset") or 0)
+    max_ticks = max(0, end_tick) + G.END_PAD_TICKS
+    cfg = MatchConfig(map_name=str(seats[0]["map"]), loadouts=(los[0], los[1]),
+                      seed=match_seed(mid) if seed is None else int(seed),
+                      map_sides=(str(seats[0]["side"]), str(seats[1]["side"])), mode=str(seats[0]["mode"]),
+                      ruleset=str(seats[0]["ruleset"]), visibility=visibility_preset("memory"),
+                      max_ticks=max_ticks, core="cpp_full", lottery_tower=lot)
+    return cfg, seats
+
+
 def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[str, Any]:
     """Play one validity game of ``rec`` (``mode`` in :data:`MODES`) and return ``{match_id, mode, react_slot, seed,
     end: {reason, winner, round, tick}, lives, rounds: [per slot [[r, lives, lost, def_value, cash, income, tick], ...]],
@@ -312,25 +345,14 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
     try:
         from bloonsim.fast import Rollout
         from bloonsim.league.row import Sampler
-        from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
         from bloonsim.match.match import new_state
         from bloonsim.match.runner import PlayerSlot, start_players
-        from bloonsim.players.pro import record_slot
-        from bloonsim.trace.diff import _rules_powers
 
         gd = _gd_of(rec)
         for s in (0, 1):
             rr = recorded_rounds(rec, s, gd)
             out["record"][str(s)] = {"rounds": rr, **record_outcome(rec, s, rr)}
-        seats = [record_slot(dict(rec), s) for s in (0, 1)]
-        los = tuple(Loadout(tuple(seats[s]["towers"]), tuple(_rules_powers(list(seats[s]["powers"]), gd, s, [])))
-                    for s in (0, 1))
-        end_tick = int((rec.get("ticks") or [0, 0])[1]) - int(rec.get("tick_offset") or 0)
-        max_ticks = max(0, end_tick) + G.END_PAD_TICKS
-        cfg = MatchConfig(map_name=str(seats[0]["map"]), loadouts=(los[0], los[1]), seed=match_seed(mid),
-                          map_sides=(str(seats[0]["side"]), str(seats[1]["side"])), mode=str(seats[0]["mode"]),
-                          ruleset=str(seats[0]["ruleset"]), visibility=visibility_preset("memory"),
-                          max_ticks=max_ticks, core="cpp_full")
+        cfg, seats = record_match_config(rec, gd)
         for s in (0, 1):
             kind = "pro_reacting" if s == rs else "pro_recorded"
             fx = {"fid": f"{mid}/{s}#0", "seat": f"{mid}/{s}", "seed": seat_seed(mid, s), "opp_kind": kind,
@@ -673,12 +695,24 @@ def measure(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 # records and workers
 # ------------------------------------------------------------------------------------------------------------------
 def pool_records(pool: Mapping[str, Any]) -> list[str]:
-    """The pool's records in the order their first fixture appears in ``pool.schedule``."""
-    from bloonsim.league.pool import schedule
+    """The pool's records in the order their first fixture appears in ``pool.schedule``, without the records where
+    either seat's loadout as played holds a tower of ``paths.POOL_EXCLUDE_TOWERS`` (``pool.excluded_towers``, read from
+    the dataset's records: a pool built before the switch still holds them)."""
+    from bloonsim.league.pool import excluded_towers, schedule
 
     seen: list[str] = []
     have: set[str] = set()
     recs = set(pool.get("records") or ())
+    if paths.POOL_EXCLUDE_TOWERS and recs:
+        from bloonsim.players.pro import load_records
+
+        ds = str((pool.get("dataset") or {}).get("path") or "")
+        if not ds:
+            from bloonsim.trace.dataset import default_dataset_dir
+
+            ds = str(default_dataset_dir())
+        allrecs = load_records(ds)
+        recs = {m for m in recs if m not in allrecs or not excluded_towers(allrecs[m])}
     for f in schedule(dict(pool)):
         mid = str(f["seat"]).rsplit("/", 1)[0]
         if mid in recs and mid not in have:
@@ -1107,5 +1141,5 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = ["BASE_TOL", "DEATH_MIN", "DEATH_ROUNDS", "LIVES_ERROR_MAX", "MIN_SEAT_BANDS", "MODES", "SPEND_HI",
-           "SPEND_LO", "SURVIVE_MIN", "bands", "main", "measure", "pool_records", "record_outcome",
-           "recorded_rounds", "run_jobs", "run_match", "seat_cells"]
+           "SPEND_LO", "SURVIVE_MIN", "bands", "main", "measure", "pool_records", "record_match_config",
+           "record_outcome", "recorded_rounds", "run_jobs", "run_match", "seat_cells"]

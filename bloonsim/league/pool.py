@@ -10,10 +10,16 @@
    ruleset is ``Default`` or ``FreePowerups_BoostsOnly``;
 3. ``inputs/<id>.json`` loads with placement-ordinal tower refs (``dataset.load_inputs``);
 4. it ended by lives, or reached round :data:`MIN_FINAL_ROUND` (an early surrender is not a strong seat);
-5. its ``positions_v6/_index.json`` entry has ``fidelity_ok_rows / rows >= MIN_SEAT_FIDELITY``.
+5. its ``positions_v6/_index.json`` entry has ``fidelity_ok_rows / rows >= MIN_SEAT_FIDELITY``;
+6. neither seat's loadout as played (:func:`record_towers`, the lottery tower included) holds a tower of
+   ``paths.POOL_EXCLUDE_TOWERS``, and, with ``paths.POOL_EXCLUDE_LOTTERY``, it did not use the lottery slot.
 
-**Seats.** A slot of an entered record is a seat when its towers (``players.pro.record_slot``: the lottery tower
-dropped) are all in ``fast.bridge.native_tower_types()``. Weight 2 for the winner's seat, else 1.
+``--dry-run`` builds and prints without writing ``pool.json`` (a running league reads it).
+
+**Seats.** A slot of an entered record is a seat when its loadout as played (:func:`record_towers`: the record's three
+towers plus its lottery tower when the record used the lottery slot) is all in ``fast.bridge.native_tower_types()``.
+The row keeps ``towers`` (the three, ``players.pro.record_slot``) and ``towers_full`` (as played; the league's games
+give the pro seat these, :func:`seat_towers`). Weight 2 for the winner's seat, else 1.
 
 **Schedule** (``docs/league/DESIGN_OPPONENT.md`` §4). A fixture is ``{fid, seat, seed, opp_kind}`` with ``seed =
 int(sha1(fid)[:8], 16)``, in two forms: ``"<match_id>/<slot>#<k>"`` for ``k`` in ``0..weight-1`` is ``pro_reacting``
@@ -148,8 +154,53 @@ def screen_records(ds: Path, min_fidelity: float = MIN_SEAT_FIDELITY) -> tuple[l
     return out, skipped, facts
 
 
+def record_towers(rec: dict[str, Any], slot: int) -> list[str]:
+    """Seat ``slot``'s loadout as played: when the record used the lobby's lottery slot (``rec["lottery_tower"]``) the
+    record's full tower list (its lottery tower included, record order, duplicates dropped; ``tools/probe_ceiling.py``'s
+    and ``trace.propos.record_config``'s), else ``players.pro.record_slot``'s towers (at most 3)."""
+    from bloonsim.players.pro import record_slot
+    from bloonsim.trace import dataset_tables as DT
+
+    if rec.get("lottery_tower"):
+        out: list[str] = []
+        for t in DT._player(rec, slot).get("towers") or ():
+            if str(t) not in out:
+                out.append(str(t))
+        if out:
+            return out
+    return list(record_slot(rec, slot)["towers"])
+
+
+def lottery_of(rec: dict[str, Any], selectable: int = 3) -> bool:
+    """The record used the lottery slot and a seat plays more than ``selectable`` towers (:func:`record_towers`)."""
+    return bool(rec.get("lottery_tower")) and any(len(record_towers(rec, s)) > int(selectable) for s in (0, 1))
+
+
+def excluded_towers(rec: dict[str, Any]) -> list[str]:
+    """The towers of ``paths.POOL_EXCLUDE_TOWERS`` either seat's loadout (:func:`record_towers`) holds."""
+    ban = set(paths.POOL_EXCLUDE_TOWERS)
+    return sorted({t for s in (0, 1) for t in record_towers(rec, s) if t in ban})
+
+
+#: towers whose play depends on recorded flight / pointer inputs too; counted by ``tools/league.py pool``, not excluded
+REPORTED_TOWERS = ("HeliPilot", "MonkeyAce")
+
+
+def seat_towers(seat_row: dict[str, Any], dataset: str | Path | None = None) -> list[str]:
+    """A pool seat's loadout as played: its ``towers_full`` (pools built since the lottery fix), else
+    :func:`record_towers` of its record read from ``dataset`` (default: the default dataset)."""
+    if seat_row.get("towers_full"):
+        return [str(t) for t in seat_row["towers_full"]]
+    from bloonsim.players.pro import load_records
+
+    rec = load_records(str(_dataset(Path(dataset) if dataset else None)))[str(seat_row["match_id"])]
+    return record_towers(rec, int(seat_row["slot"]))
+
+
 def seats_of(entry: dict[str, Any], native: frozenset[str] | None) -> tuple[list[dict[str, Any]], int]:
-    """(seat rows of one entered record, slots dropped for a non-native tower)."""
+    """(seat rows of one entered record, slots dropped for a non-native tower). ``towers``: the record's three
+    (``record_slot``); ``towers_full``: the loadout as played (:func:`record_towers`, the lottery tower included);
+    ``lottery``: the record used the lottery slot."""
     from bloonsim.players.pro import record_slot
 
     rec = entry["rec"]
@@ -159,13 +210,15 @@ def seats_of(entry: dict[str, Any], native: frozenset[str] | None) -> tuple[list
     for slot in (0, 1):
         row = record_slot(rec, slot)
         towers = list(row["towers"])
-        if not towers or (native is not None and not all(t in native for t in towers)):
+        full = record_towers(rec, slot)
+        if not towers or (native is not None and not all(t in native for t in full)):
             dropped += 1
             continue
         won = None if winner is None else int(winner) == slot
         out.append({
             "seat": f"{rec['match_id']}/{slot}", "match_id": str(rec["match_id"]), "slot": slot,
-            "map": row["map"], "side": row["side"], "towers": towers, "powers": list(row["powers"]),
+            "map": row["map"], "side": row["side"], "towers": towers, "towers_full": full,
+            "lottery": bool(rec.get("lottery_tower")), "powers": list(row["powers"]),
             "mode": row["mode"], "ruleset": row["ruleset"], "room": _room(rec), "won": won,
             "final_round": int(res.get("final_round") or 0), "ended": res.get("ended"),
             "last_tick": int(entry["last_ticks"].get(slot, 0)), "fidelity": entry["fidelity"],
@@ -186,10 +239,38 @@ def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FI
     records: list[str] = []
     probes: dict[str, dict[str, int]] = {}
     dropped_native = 0
+    # the records each switch leaves out (counted independently: a record can be under both), at min_fidelity
+    excluded = {k: {"records": 0, "seats": 0, "fixtures": 0, "on": bool(on)}
+                for k, on in (("towers", paths.POOL_EXCLUDE_TOWERS), ("lottery", paths.POOL_EXCLUDE_LOTTERY))}
+    excluded["towers"]["list"] = list(paths.POOL_EXCLUDE_TOWERS)
+    excluded["both"] = {"records": 0}
+    excluded["by_tower"] = {}
+    reported: dict[str, int] = {}
     for thr in FIDELITY_PROBES:
         probes[f"{thr:g}"] = {"records": 0, "seats": 0, "fixtures": 0}
     for e in entries:
         ss, dropped = seats_of(e, native)
+        aimed = excluded_towers(e["rec"])
+        lot = lottery_of(e["rec"])
+        if not e["below"]:
+            nfx = sum(s["weight"] for s in ss) + len(ss)
+            for k, hit in (("towers", bool(aimed)), ("lottery", lot)):
+                if hit:
+                    excluded[k]["records"] += 1
+                    excluded[k]["seats"] += len(ss)
+                    excluded[k]["fixtures"] += nfx
+            if aimed and lot:
+                excluded["both"]["records"] += 1
+            for t in aimed:
+                excluded["by_tower"][t] = excluded["by_tower"].get(t, 0) + 1
+        if aimed or (lot and paths.POOL_EXCLUDE_LOTTERY):  # out of the pool and of the fidelity probes
+            if e["below"]:
+                skipped[f"fidelity below {min_fidelity:g}"] += 1
+            elif aimed:
+                skipped["aimed tower in a loadout (paths.POOL_EXCLUDE_TOWERS)"] += 1
+            else:
+                skipped["lottery tower (paths.POOL_EXCLUDE_LOTTERY)"] += 1
+            continue
         for thr in FIDELITY_PROBES:
             if e["fidelity"] >= thr:
                 pr = probes[f"{thr:g}"]
@@ -203,12 +284,20 @@ def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FI
         records.append(e["rec"]["match_id"])
         dropped_native += dropped
         seats += ss
+        for t in REPORTED_TOWERS:
+            if any(t in record_towers(e["rec"], s) for s in (0, 1)):
+                reported[t] = reported.get(t, 0) + 1
+        if any(t in record_towers(e["rec"], s) for t in REPORTED_TOWERS for s in (0, 1)):
+            reported["any"] = reported.get("any", 0) + 1
+        if lot:
+            reported["lottery_in_pool"] = reported.get("lottery_in_pool", 0) + 1
     seats.sort(key=lambda s: s["seat"])
     pool = {
         "schema": SCHEMA, "min_seat_fidelity": min_fidelity,
         "dataset": {**facts, "native_towers": sorted(native) if native is not None else None},
         "records": sorted(records), "skipped": dict(sorted(skipped.items())),
         "seats_dropped_non_native": dropped_native, "fidelity_probes": probes,
+        "excluded": excluded, "reported_towers": dict(sorted(reported.items())),
         "seats": seats, "death_round_q": death_round_q(seats),
     }
     apply_validity(pool)
@@ -338,6 +427,20 @@ def summary(pool: dict) -> str:
              vline,
              "records skipped:"]
     lines += [f"  {k}: {v}" for k, v in pool["skipped"].items()]
+    ex = pool.get("excluded")
+    if ex:
+        for k, name in (("towers", f"paths.POOL_EXCLUDE_TOWERS {tuple(ex['towers'].get('list') or ())}"),
+                        ("lottery", "paths.POOL_EXCLUDE_LOTTERY")):
+            e = ex[k]
+            lines.append(f"{name} {'on: left out' if e['on'] else 'off: would leave out'} {e['records']} records, "
+                         f"{e['seats']} seats, {e['fixtures']} fixtures (fidelity >= {pool['min_seat_fidelity']:g})")
+        lines.append(f"  records under both switches: {ex['both']['records']}; aimed-tower records by tower: "
+                     f"{dict(sorted(ex['by_tower'].items()))}")
+    rt = pool.get("reported_towers")
+    if rt is not None:
+        lines.append(f"records in the pool holding {' / '.join(REPORTED_TOWERS)} (reported, not excluded): "
+                     + ", ".join(f"{t} {rt.get(t, 0)}" for t in REPORTED_TOWERS) + f", either {rt.get('any', 0)}; "
+                     f"lottery records in the pool (pro plays 4 towers): {rt.get('lottery_in_pool', 0)}")
     lines.append("pool size by fidelity threshold:")
     for thr, pr in pool["fidelity_probes"].items():
         lines.append(f"  >= {thr}: {pr['records']} records, {pr['seats']} seats, {pr['fixtures']} fixtures")
@@ -351,8 +454,19 @@ def summary(pool: dict) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tools/league.py pool", description="Build the league's pool of pro seats.")
     ap.add_argument("--dataset", default=None, help="real-match dataset (default: the main checkout's)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="build and print only: pool.json (read by a running league) is not written")
     a = ap.parse_args(list(argv) if argv is not None else None)
-    pool = build_pool(Path(a.dataset) if a.dataset else None)
-    print(f"wrote {paths.path(paths.POOL, POOL_FILE)}")
+    pool = build_pool(Path(a.dataset) if a.dataset else None, write=not a.dry_run)
+    if a.dry_run:
+        print(f"dry run: {paths.path(paths.POOL, POOL_FILE)} not written")
+        try:
+            old = json.loads(paths.path(paths.POOL, POOL_FILE).read_text(encoding="utf-8"))
+            print(f"current pool.json: {len(old.get('records') or ())} records, {len(old.get('seats') or ())} seats, "
+                  f"{len(schedule(old))} fixtures")
+        except (OSError, ValueError, KeyError):
+            print("current pool.json: none or unreadable")
+    else:
+        print(f"wrote {paths.path(paths.POOL, POOL_FILE)}")
     print(summary(pool))
     return 0
