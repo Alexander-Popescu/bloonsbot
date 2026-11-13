@@ -291,12 +291,51 @@ def _ctx(state: Any, me: int, gd: Any, *, cash: float | None, loadout: Sequence[
         sv = {}
     r = int(rnd) if rnd is not None else int(getattr(sd.round, "round", 0) or state.round.current or 0)
     g1, g2 = _gaps()
-    c = _Ctx(state=state, me=me, gd=gd, cash=float(state.players[me].cash if cash is None else cash), rnd=r,
+    selling: frozenset[int] = frozenset()
+    if cash is None:
+        # bugs-core 3: the cash our actions already submitted and not applied leave (``pending_cash``): the forks
+        # apply them first, so a row the full cash pays but that cash does not was refused in its own clone / fork
+        spend, proceeds, selling = pending_cash(state, me, gd, sv)
+        cash = float(state.players[me].cash) - spend + proceeds
+    c = _Ctx(state=state, me=me, gd=gd, cash=float(cash), rnd=r,
              enact=int(enact_ticks), loadout=tuple(str(t) for t in loadout),
              eco=frozenset(t for t in ECO_TOWERS if t in gd.towers), towers=towers, sell_values=sv, sell_order=(),
              env=_spot_env(state, me, gd, loadout, bad_spots), gap_same=g1, gap_change=g2)
     c.sell_order = tuple(int(t) for t in sell_order) if sell_order is not None else tuple(default_sell_order(c))
+    if selling:
+        c.sell_order = tuple(t for t in c.sell_order if t not in selling)  # a pending sale is not sold again
     return c
+
+
+def pending_cash(state: Any, me: int, gd: Any, sell_values: Mapping[int, float] | None = None
+                 ) -> tuple[float, float, frozenset[int]]:
+    """(spend, proceeds, towers sold) of ``me``'s actions stamped on ``state`` and not applied yet
+    (``state.pending_actions``: the harness's reaction delay, and the in-flight defence rows the table player stamps
+    on its fork base): places / upgrades at the engine's price in order (:func:`price_actions`, each on its own when
+    the sequence cannot be priced), sends at their price, sales at their sell value; anything else 0."""
+    me = int(me)
+    pend = [sa.action for sa in sorted(getattr(state, "pending_actions", ()) or (),
+                                       key=lambda sa: (int(sa.tick), int(sa.seq))) if int(sa.player) == me]
+    if not pend:
+        return 0.0, 0.0, frozenset()
+    buys = [a for a in pend if _name(a) in ("PlaceTower", "UpgradeTower")]
+    spend = 0.0
+    if buys:
+        p = price_actions(state, me, gd, buys)
+        if p is None:
+            p = sum(float(price_actions(state, me, gd, (a,)) or 0.0) for a in buys)
+        spend += float(p)
+    pm = float(getattr(gd.rules, "price_modifier", 1.0) or 1.0)
+    for a in pend:
+        if _name(a) == "SendBloons":
+            try:
+                spend += float(gd.send(a.bloonset).cost) * pm
+            except Exception:  # noqa: BLE001 - an unknown set: unpriced
+                pass
+    sold = frozenset(int(a.tower_id) for a in pend if _name(a) == "SellTower")
+    sv = sell_values if sell_values is not None else {}
+    proceeds = sum(float(sv.get(t, 0.0)) for t in sold)
+    return spend, proceeds, sold
 
 
 # ------------------------------------------------------------------------------------------------------------------

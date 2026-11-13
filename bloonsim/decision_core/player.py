@@ -87,6 +87,9 @@ RUN_KEEP_TICKS = 1800
 LAB_BUDGET_S = 1.0
 #: the decision record's top rows per table
 RECORD_TOP_N = 20
+#: harness: an in-flight row due at tick t is stamped on the fork base at t + this (the league harness's reaction
+#: delay, ``league.game.REACTION_DELAY_TICKS``: a row issued at t is applied then)
+INFLIGHT_LAG_TICKS = 9
 
 
 def _is_send(a: Any) -> bool:
@@ -276,6 +279,8 @@ class TablesPlayer(RootPlayer):
             st = clone_state(base)
         except Exception:  # noqa: BLE001 - a stand-in state: forked as is
             st = base
+        if st is not base and self.own_schedule and self._guard_on():
+            self._stamp_inflight(st)  # bugs-core 3: the fork base carries the in-flight rows' purchases
         runner.bad_spots = tuple(sorted(self._bad_spots))
         timings: dict[str, Any] = {}
         lives = int(getattr(obs.me, "lives", st.players[me].lives) or 0)
@@ -673,6 +678,42 @@ class TablesPlayer(RootPlayer):
             return None
         return {"tokens": toks, "spend": round(spend, 2), "proceeds": round(proceeds, 2), "paths": sorted(paths),
                 "selling": sorted(selling)}
+
+    def _stamp_inflight(self, st: Any) -> int:
+        """Harness (bugs-core 3): the queued rows not yet issued of the defence rows in flight (``_inflight_view``'s
+        set: an answer run whose first action went out) stamped on the fork base ``st`` (a clone) at their due tick
+        plus :data:`INFLIGHT_LAG_TICKS` (the rows issued and not applied are on it already). The labs' forks then
+        play the in-flight purchase (a hold read on a base without it read death and the next rows sold again, issue
+        79), and ``lab.answers.pending_cash`` takes its spend from the rows' cash, as the core's ``inflight`` does.
+        Returns the rows stamped."""
+        from bloonsim.match.actions import StampedAction
+        from bloonsim.search.root import token_of
+
+        toks = {tok for tok, run in self._runs.items()
+                if self._tx_kind.get(tok, ("?", "?"))[0] == "answer" and (run["issued"] or run["ran"])}
+        rows = [(int(t), a) for t, a in self._queue if str(token_of(a)) in toks] if toks else []
+        if not rows:
+            return 0
+        try:
+            from bisect import insort
+
+            from bloonsim.search.player import _ID_ROWS
+
+            # a row naming a tower not on the board (the new tower of a placement still in flight) is left out: the
+            # native pool refuses an unknown id, and aborts on one in a tick with a placement (``RootPlayer._due``)
+            have = {int(i) for i in st.sides[int(self.index or 0)].towers}
+            rows = [(t, a) for t, a in rows
+                    if type(a).__name__ not in _ID_ROWS or int(getattr(a, "tower_id", -1)) in have]
+            t0 = int(st.tick)
+            for t, a in rows:
+                sa = StampedAction(tick=max(t0, t + INFLIGHT_LAG_TICKS), player=int(self.index or 0),
+                                   seq=int(st.action_seq), action=replace(a))
+                st.action_seq += 1
+                insort(st.pending_actions, sa, key=lambda x: (x.tick, x.player, x.seq))
+        except Exception as e:  # noqa: BLE001 - a stand-in state: the base without them (noted)
+            self._note(f"tx: in-flight rows not stamped on the fork base: {type(e).__name__}: {e}")
+            return 0
+        return len(rows)
 
     def _queue_behind(self, d: Any, obs: Any, snap: Any, acts: Sequence[tuple[int, Any]], tick: int,
                       prot: set[str]) -> None:
