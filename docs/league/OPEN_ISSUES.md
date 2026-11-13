@@ -85,6 +85,8 @@ and where it is measured).
 
 | 54 | takeover merged to main: 974 positions from 206 records, 0 start mismatches, 563 usable (manual-aim loadouts and positions the pro's own inputs fail are left out), fixed 60 from rounds 1-15; the table core is as good as the pro in 33 of 60 by wealth (6 by the first measure, which did not price income) and died in 5 where the pro lived. Open: never run since the last edit: the stage's run-A-only path, wealth written into new rows, the stage called from the runner, children stopped on SIGTERM; a bank's balance is not in the wealth figure; the fixed set shifts when positions are rebuilt (3 of 60 have no row); the stage costs about 9 minutes a version. All but the bank balance close on the first league run with a challenger. |
 
+| 55 | report sections 3, 4, 7, 8, 9 and the ledger merged (30 live sessions: search 7 wins 14 losses, tables 0-2, six with the core not read; loss labels actuation 11, perception 7, strategy 1). Open: the champion paths of those sections have never run (no champion yet); the scorecard's `first_farm_tick` reads 753 for three different versions (suspect: the bot's tick is not offset as the reference's is), to check on the first new rows; `e10_match10` and `e10_match10b` may be one match counted twice; five session folders have no reading and are not in the ledger; the ledger carries a core, not a league version, so "league better, live worse" cannot be checked until a live block names its version. |
+
 ## Blocking the economy challenger (M3, list A)
 
 | # | issue | found | state |
