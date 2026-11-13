@@ -22,7 +22,7 @@
   {
    "kind": "place",
    "tower": "BananaFarm",
-   "ref": "t0",
+   "ref": "t1",
    "path": 0,
    "position": null,
    "min_round": 1,
@@ -37,7 +37,7 @@
   {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t0",
+   "ref": "t1",
    "path": 0,
    "position": null,
    "min_round": 2,
@@ -61,38 +61,8 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 520.0,
+   "min_cash": 460.0,
    "book_slot": 0
-  },
-  {
-   "kind": "target",
-   "tower": "",
-   "ref": "t2",
-   "path": 0,
-   "position": null,
-   "min_round": 3,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "Strong",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 0.0,
-   "book_slot": null
-  },
-  {
-   "kind": "target",
-   "tower": "",
-   "ref": "t2",
-   "path": 0,
-   "position": null,
-   "min_round": 3,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "Close",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 0.0,
-   "book_slot": null
   },
   {
    "kind": "upgrade",
@@ -106,7 +76,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 653.0,
+   "min_cash": 820.0,
    "book_slot": null
   },
   {
@@ -115,19 +85,19 @@
    "ref": "t2",
    "path": 0,
    "position": null,
-   "min_round": 3,
+   "min_round": 4,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 386.0,
+   "min_cash": 470.0,
    "book_slot": null
   },
   {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t0",
+   "ref": "t1",
    "path": 0,
    "position": null,
    "min_round": 5,
@@ -136,7 +106,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1612.5,
+   "min_cash": 1657.0,
    "book_slot": null
   }
  ],
@@ -152,7 +122,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro__pool_BananaFarm+MonkeyApprentice+MonkeyBuccaneer",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -234,23 +204,23 @@
    "eco": "default",
    "opening": {
     "purchases": 6,
-    "steps": 8,
-    "medoid_steps": 40
+    "steps": 6,
+    "medoid_steps": 48
    },
    "medoid": {
-    "match_id": "DUDOAHR",
-    "slot": 1
+    "match_id": "DUDODGU",
+    "slot": 0
    },
    "members": [
     {
-     "match_id": "DUDOAHR",
-     "slot": 1,
-     "side": "right",
-     "name": "CODE BLOON yt",
+     "match_id": "DUDODGU",
+     "slot": 0,
+     "side": "left",
+     "name": "Apex.",
      "rank": null,
      "weight": 1.0,
      "result": "win",
-     "last_round": 15
+     "last_round": 14
     }
    ],
    "params": {
@@ -267,11 +237,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

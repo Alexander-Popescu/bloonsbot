@@ -25,8 +25,8 @@
    "ref": "t1",
    "path": 0,
    "position": [
-    139.51,
-    23.62
+    140.94,
+    22.02
    ],
    "min_round": 1,
    "by_round": 999,
@@ -39,36 +39,21 @@
    "position_side": "left"
   },
   {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t1",
+   "kind": "place",
+   "tower": "MonkeyApprentice",
+   "ref": "t2",
    "path": 0,
-   "position": null,
+   "position": [
+    113.11,
+    182.5
+   ],
    "min_round": 1,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 600.0,
-   "book_slot": null
-  },
-  {
-   "kind": "place",
-   "tower": "MonkeyApprentice",
-   "ref": "t2",
-   "path": 0,
-   "position": [
-    125.55,
-    176.84
-   ],
-   "min_round": 2,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 520.0,
+   "min_cash": 610.0,
    "book_slot": 0,
    "position_side": "left"
   },
@@ -84,13 +69,118 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 330.0,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Strong",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Close",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Last",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "First",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Strong",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Close",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Last",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
    "book_slot": null
   },
   {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t2",
+   "ref": "t1",
    "path": 0,
    "position": null,
    "min_round": 2,
@@ -99,7 +189,22 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 140.0,
+   "min_cash": 540.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 4,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 300.0,
    "book_slot": null
   },
   {
@@ -130,7 +235,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro_interchange_BananaFarm+Bloonchipper+MonkeyApprentice",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -212,23 +317,23 @@
    "eco": "default",
    "opening": {
     "purchases": 6,
-    "steps": 6,
-    "medoid_steps": 81
+    "steps": 13,
+    "medoid_steps": 31
    },
    "medoid": {
-    "match_id": "DUDOXOS",
+    "match_id": "DUEKFFT",
     "slot": 0
    },
    "members": [
     {
-     "match_id": "DUDOXOS",
+     "match_id": "DUEKFFT",
      "slot": 0,
      "side": "left",
-     "name": "Tatu92",
+     "name": "ImJ3wish",
      "rank": null,
      "weight": 1.0,
      "result": "win",
-     "last_round": 23
+     "last_round": 19
     }
    ],
    "params": {
@@ -245,11 +350,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

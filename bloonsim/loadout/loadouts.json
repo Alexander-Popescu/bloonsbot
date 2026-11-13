@@ -7,14 +7,14 @@
   "groups": [
    "Arena/Default"
   ],
-  "pro_rooms": "boss,zomg,bfb,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament",
+  "pro_rooms": "ZOMG",
   "exclude_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
   "rank_max": null,
-  "matches": 153,
-  "players": 306,
+  "matches": 81,
+  "players": 162,
   "dropped": {
    "boss_room_matches": 0,
-   "short_players": 24
+   "short_players": 16
   }
  },
  "weights": {
@@ -33,25 +33,8 @@
  },
  "maps": {
   "baggage_claim": {
-   "n": 6,
+   "n": 2,
    "any": [
-    {
-     "key": "BananaFarm+BoomerangThrower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "DartlingGun"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/baggage_claim/BananaFarm+BoomerangThrower+DartlingGun"
-    },
     {
      "key": "Bloonchipper+MonkeyVillage+TackTower",
      "towers": [
@@ -70,40 +53,6 @@
      "lines": "pro/baggage_claim/Bloonchipper+MonkeyVillage+TackTower"
     },
     {
-     "key": "BoomerangThrower+CobraMonkey+DartlingGun",
-     "towers": [
-      "BoomerangThrower",
-      "CobraMonkey",
-      "DartlingGun"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/baggage_claim/BoomerangThrower+CobraMonkey+DartlingGun"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyApprentice"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/baggage_claim/BananaFarm+Bloonchipper+MonkeyApprentice"
-    },
-    {
      "key": "BoomerangThrower+CobraMonkey+MonkeyEngineer",
      "towers": [
       "BoomerangThrower",
@@ -119,80 +68,12 @@
      "playable": true,
      "refused": [],
      "lines": "pro/baggage_claim/BoomerangThrower+CobraMonkey+MonkeyEngineer"
-    },
-    {
-     "key": "NinjaMonkey+SniperMonkey+TackTower",
-     "towers": [
-      "NinjaMonkey",
-      "SniperMonkey",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/baggage_claim/NinjaMonkey+SniperMonkey+TackTower"
     }
    ]
   },
   "battle_sands": {
-   "n": 16,
+   "n": 4,
    "any": [
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyApprentice"
-     ],
-     "weight": 3.5,
-     "n": 5,
-     "wins": 3,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/battle_sands/BananaFarm+Bloonchipper+MonkeyApprentice"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
-     ],
-     "weight": 1.5,
-     "n": 3,
-     "wins": 1,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/battle_sands/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/battle_sands/BananaFarm+DartlingGun+GlueGunner"
-    },
     {
      "key": "BananaFarm+DartMonkey+SuperMonkey",
      "towers": [
@@ -228,23 +109,6 @@
      "lines": "pro/battle_sands/BananaFarm+HeliPilot+IceTower"
     },
     {
-     "key": "Bloonchipper+BoomerangThrower+GlueGunner",
-     "towers": [
-      "Bloonchipper",
-      "BoomerangThrower",
-      "GlueGunner"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/battle_sands/Bloonchipper+BoomerangThrower+GlueGunner"
-    },
-    {
      "key": "BananaFarm+CobraMonkey+MonkeyApprentice",
      "towers": [
       "BananaFarm",
@@ -260,23 +124,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/battle_sands/BananaFarm+CobraMonkey+MonkeyApprentice"
-    },
-    {
-     "key": "BananaFarm+MortarTower+TackTower",
-     "towers": [
-      "BananaFarm",
-      "MortarTower",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/battle_sands/BananaFarm+MortarTower+TackTower"
     },
     {
      "key": "BoomerangThrower+CobraMonkey+DartlingGun",
@@ -354,25 +201,8 @@
    ]
   },
   "cards": {
-   "n": 10,
+   "n": 4,
    "any": [
-    {
-     "key": "BananaFarm+MonkeyEngineer+SpikeFactory",
-     "towers": [
-      "BananaFarm",
-      "MonkeyEngineer",
-      "SpikeFactory"
-     ],
-     "weight": 2.0,
-     "n": 2,
-     "wins": 2,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/cards/BananaFarm+MonkeyEngineer+SpikeFactory"
-    },
     {
      "key": "BoomerangThrower+CobraMonkey+DartlingGun",
      "towers": [
@@ -389,23 +219,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/cards/BoomerangThrower+CobraMonkey+DartlingGun"
-    },
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/cards/BananaFarm+DartlingGun+GlueGunner"
     },
     {
      "key": "BananaFarm+Bloonchipper+BoomerangThrower",
@@ -440,176 +253,18 @@
      "playable": true,
      "refused": [],
      "lines": "pro/cards/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyApprentice"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/cards/BananaFarm+Bloonchipper+MonkeyApprentice"
-    },
-    {
-     "key": "BananaFarm+BombTower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BombTower",
-      "DartlingGun"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/cards/BananaFarm+BombTower+DartlingGun"
-    }
-   ]
-  },
-  "circuit_board": {
-   "n": 6,
-   "any": [
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
-     ],
-     "weight": 2.0,
-     "n": 2,
-     "wins": 2,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/circuit_board/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/circuit_board/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
-     "key": "BananaFarm+MonkeyAce+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "MonkeyAce",
-      "MonkeyApprentice"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/circuit_board/BananaFarm+MonkeyAce+MonkeyApprentice"
-    },
-    {
-     "key": "BananaFarm+MonkeyApprentice+SuperMonkey",
-     "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "SuperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/circuit_board/BananaFarm+MonkeyApprentice+SuperMonkey"
     }
    ]
   },
   "farmyard": {
-   "n": 12,
+   "n": 4,
    "any": [
-    {
-     "key": "GlueGunner+NinjaMonkey+SuperMonkey",
-     "towers": [
-      "GlueGunner",
-      "NinjaMonkey",
-      "SuperMonkey"
-     ],
-     "weight": 2.0,
-     "n": 2,
-     "wins": 2,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/farmyard/GlueGunner+NinjaMonkey+SuperMonkey"
-    },
     {
      "key": "BananaFarm+Bloonchipper+MonkeyAce",
      "towers": [
       "BananaFarm",
       "Bloonchipper",
       "MonkeyAce"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/farmyard/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/farmyard/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
-     "key": "BananaFarm+BombTower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BombTower",
-      "DartlingGun"
      ],
      "weight": 1.0,
      "n": 1,
@@ -619,7 +274,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/farmyard/BananaFarm+BombTower+DartlingGun"
+     "lines": "pro/farmyard/BananaFarm+Bloonchipper+MonkeyAce"
     },
     {
      "key": "BananaFarm+MonkeyAce+MonkeyApprentice",
@@ -645,10 +300,10 @@
       "DartMonkey",
       "MonkeyAce"
      ],
-     "weight": 0.5,
-     "n": 2,
+     "weight": 0.25,
+     "n": 1,
      "wins": 0,
-     "losses": 2,
+     "losses": 1,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
@@ -671,28 +326,11 @@
      "playable": true,
      "refused": [],
      "lines": "pro/farmyard/BananaFarm+MonkeyApprentice+SniperMonkey"
-    },
-    {
-     "key": "GlueGunner+MonkeyVillage+NinjaMonkey",
-     "towers": [
-      "GlueGunner",
-      "MonkeyVillage",
-      "NinjaMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/farmyard/GlueGunner+MonkeyVillage+NinjaMonkey"
     }
    ]
   },
   "frozen_river": {
-   "n": 6,
+   "n": 4,
    "any": [
     {
      "key": "BananaFarm+HeliPilot+MonkeyEngineer",
@@ -710,23 +348,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/frozen_river/BananaFarm+HeliPilot+MonkeyEngineer"
-    },
-    {
-     "key": "BananaFarm+MonkeyEngineer+SpikeFactory",
-     "towers": [
-      "BananaFarm",
-      "MonkeyEngineer",
-      "SpikeFactory"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/frozen_river/BananaFarm+MonkeyEngineer+SpikeFactory"
     },
     {
      "key": "BananaFarm+CobraMonkey+MonkeyApprentice",
@@ -761,101 +382,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/frozen_river/BananaFarm+GlueGunner+SpikeFactory"
-    },
-    {
-     "key": "BananaFarm+MonkeyApprentice+SuperMonkey",
-     "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "SuperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/frozen_river/BananaFarm+MonkeyApprentice+SuperMonkey"
-    }
-   ]
-  },
-  "game": {
-   "n": 2,
-   "any": [
-    {
-     "key": "BananaFarm+BombTower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BombTower",
-      "DartlingGun"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/game/BananaFarm+BombTower+DartlingGun"
-    },
-    {
-     "key": "CobraMonkey+MonkeyApprentice+TackTower",
-     "towers": [
-      "CobraMonkey",
-      "MonkeyApprentice",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/game/CobraMonkey+MonkeyApprentice+TackTower"
-    }
-   ]
-  },
-  "glacier": {
-   "n": 4,
-   "any": [
-    {
-     "key": "BananaFarm+BoomerangThrower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "DartlingGun"
-     ],
-     "weight": 2.25,
-     "n": 3,
-     "wins": 2,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/glacier/BananaFarm+BoomerangThrower+DartlingGun"
-    },
-    {
-     "key": "DartlingGun+MonkeyApprentice+TackTower",
-     "towers": [
-      "DartlingGun",
-      "MonkeyApprentice",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/glacier/DartlingGun+MonkeyApprentice+TackTower"
     }
    ]
   },
@@ -898,82 +424,9 @@
     }
    ]
   },
-  "ice_flow": {
-   "n": 2,
-   "any": [
-    {
-     "key": "Bloonchipper+CobraMonkey+MonkeySub",
-     "towers": [
-      "Bloonchipper",
-      "CobraMonkey",
-      "MonkeySub"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/ice_flow/Bloonchipper+CobraMonkey+MonkeySub"
-    },
-    {
-     "key": "Bloonchipper+BoomerangThrower+MonkeySub",
-     "towers": [
-      "Bloonchipper",
-      "BoomerangThrower",
-      "MonkeySub"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/ice_flow/Bloonchipper+BoomerangThrower+MonkeySub"
-    }
-   ]
-  },
   "indoor_pools": {
-   "n": 8,
+   "n": 4,
    "any": [
-    {
-     "key": "BoomerangThrower+CobraMonkey+DartlingGun",
-     "towers": [
-      "BoomerangThrower",
-      "CobraMonkey",
-      "DartlingGun"
-     ],
-     "weight": 2.0,
-     "n": 2,
-     "wins": 2,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/indoor_pools/BoomerangThrower+CobraMonkey+DartlingGun"
-    },
-    {
-     "key": "BananaFarm+BoomerangThrower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "DartlingGun"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/indoor_pools/BananaFarm+BoomerangThrower+DartlingGun"
-    },
     {
      "key": "BananaFarm+Bloonchipper+BoomerangThrower",
      "towers": [
@@ -992,11 +445,28 @@
      "lines": "pro/indoor_pools/BananaFarm+Bloonchipper+BoomerangThrower"
     },
     {
-     "key": "BananaFarm+MonkeyApprentice+MonkeyBuccaneer",
+     "key": "BoomerangThrower+CobraMonkey+DartlingGun",
+     "towers": [
+      "BoomerangThrower",
+      "CobraMonkey",
+      "DartlingGun"
+     ],
+     "weight": 1.0,
+     "n": 1,
+     "wins": 1,
+     "losses": 0,
+     "unknown": 0,
+     "lottery_seen": {},
+     "playable": true,
+     "refused": [],
+     "lines": "pro/indoor_pools/BoomerangThrower+CobraMonkey+DartlingGun"
+    },
+    {
+     "key": "BananaFarm+BoomerangThrower+DartlingGun",
      "towers": [
       "BananaFarm",
-      "MonkeyApprentice",
-      "MonkeyBuccaneer"
+      "BoomerangThrower",
+      "DartlingGun"
      ],
      "weight": 0.25,
      "n": 1,
@@ -1006,7 +476,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/indoor_pools/BananaFarm+MonkeyApprentice+MonkeyBuccaneer"
+     "lines": "pro/indoor_pools/BananaFarm+BoomerangThrower+DartlingGun"
     },
     {
      "key": "Bloonchipper+DartlingGun+MonkeyApprentice",
@@ -1024,28 +494,11 @@
      "playable": true,
      "refused": [],
      "lines": "pro/indoor_pools/Bloonchipper+DartlingGun+MonkeyApprentice"
-    },
-    {
-     "key": "MonkeyBuccaneer+SuperMonkey+TackTower",
-     "towers": [
-      "MonkeyBuccaneer",
-      "SuperMonkey",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/indoor_pools/MonkeyBuccaneer+SuperMonkey+TackTower"
     }
    ]
   },
   "industrial_zone": {
-   "n": 10,
+   "n": 6,
    "any": [
     {
      "key": "BoomerangThrower+CobraMonkey+DartlingGun",
@@ -1054,9 +507,9 @@
       "CobraMonkey",
       "DartlingGun"
      ],
-     "weight": 2.25,
-     "n": 3,
-     "wins": 2,
+     "weight": 1.25,
+     "n": 2,
+     "wins": 1,
      "losses": 1,
      "unknown": 0,
      "lottery_seen": {},
@@ -1082,23 +535,6 @@
      "lines": "pro/industrial_zone/BananaFarm+Bloonchipper+BoomerangThrower"
     },
     {
-     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyApprentice"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/industrial_zone/BananaFarm+Bloonchipper+MonkeyApprentice"
-    },
-    {
      "key": "BananaFarm+HeliPilot+MonkeyVillage",
      "towers": [
       "BananaFarm",
@@ -1114,23 +550,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/industrial_zone/BananaFarm+HeliPilot+MonkeyVillage"
-    },
-    {
-     "key": "BananaFarm+BoomerangThrower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "DartlingGun"
-     ],
-     "weight": 0.5,
-     "n": 2,
-     "wins": 0,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/industrial_zone/BananaFarm+BoomerangThrower+DartlingGun"
     },
     {
      "key": "BananaFarm+MonkeyApprentice+SpikeFactory",
@@ -1168,65 +587,9 @@
     }
    ]
   },
-  "ink_blot": {
-   "n": 2,
-   "any": [
-    {
-     "key": "BananaFarm+BoomerangThrower+MonkeyBuccaneer",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "MonkeyBuccaneer"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/ink_blot/BananaFarm+BoomerangThrower+MonkeyBuccaneer"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/ink_blot/BananaFarm+Bloonchipper+MonkeyAce"
-    }
-   ]
-  },
   "interchange": {
-   "n": 14,
+   "n": 12,
    "any": [
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyApprentice"
-     ],
-     "weight": 3.0,
-     "n": 3,
-     "wins": 3,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/interchange/BananaFarm+Bloonchipper+MonkeyApprentice"
-    },
     {
      "key": "BoomerangThrower+CobraMonkey+DartlingGun",
      "towers": [
@@ -1243,6 +606,23 @@
      "playable": true,
      "refused": [],
      "lines": "pro/interchange/BoomerangThrower+CobraMonkey+DartlingGun"
+    },
+    {
+     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
+     "towers": [
+      "BananaFarm",
+      "Bloonchipper",
+      "MonkeyApprentice"
+     ],
+     "weight": 2.0,
+     "n": 2,
+     "wins": 2,
+     "losses": 0,
+     "unknown": 0,
+     "lottery_seen": {},
+     "playable": true,
+     "refused": [],
+     "lines": "pro/interchange/BananaFarm+Bloonchipper+MonkeyApprentice"
     },
     {
      "key": "BananaFarm+Bloonchipper+MonkeyAce",
@@ -1347,23 +727,6 @@
      "lines": "pro/interchange/GlueGunner+HeliPilot+MonkeyVillage"
     },
     {
-     "key": "GlueGunner+NinjaMonkey+SuperMonkey",
-     "towers": [
-      "GlueGunner",
-      "NinjaMonkey",
-      "SuperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/interchange/GlueGunner+NinjaMonkey+SuperMonkey"
-    },
-    {
      "key": "MonkeyEngineer+MonkeyVillage+SuperMonkey",
      "towers": [
       "MonkeyEngineer",
@@ -1382,150 +745,9 @@
     }
    ]
   },
-  "lily_pads": {
-   "n": 6,
-   "any": [
-    {
-     "key": "BananaFarm+GlueGunner+MonkeyBuccaneer",
-     "towers": [
-      "BananaFarm",
-      "GlueGunner",
-      "MonkeyBuccaneer"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/lily_pads/BananaFarm+GlueGunner+MonkeyBuccaneer"
-    },
-    {
-     "key": "Bloonchipper+GlueGunner+MonkeySub",
-     "towers": [
-      "Bloonchipper",
-      "GlueGunner",
-      "MonkeySub"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/lily_pads/Bloonchipper+GlueGunner+MonkeySub"
-    },
-    {
-     "key": "BoomerangThrower+CobraMonkey+DartlingGun",
-     "towers": [
-      "BoomerangThrower",
-      "CobraMonkey",
-      "DartlingGun"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/lily_pads/BoomerangThrower+CobraMonkey+DartlingGun"
-    },
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/lily_pads/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
-     "key": "BananaFarm+GlueGunner+MonkeySub",
-     "towers": [
-      "BananaFarm",
-      "GlueGunner",
-      "MonkeySub"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/lily_pads/BananaFarm+GlueGunner+MonkeySub"
-    },
-    {
-     "key": "Bloonchipper+MonkeySub+SniperMonkey",
-     "towers": [
-      "Bloonchipper",
-      "MonkeySub",
-      "SniperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/lily_pads/Bloonchipper+MonkeySub+SniperMonkey"
-    }
-   ]
-  },
   "moon_landing": {
-   "n": 6,
+   "n": 2,
    "any": [
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/moon_landing/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
-     "key": "BananaFarm+MonkeyApprentice+SuperMonkey",
-     "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "SuperMonkey"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/moon_landing/BananaFarm+MonkeyApprentice+SuperMonkey"
-    },
     {
      "key": "BoomerangThrower+GlueGunner+SpikeFactory",
      "towers": [
@@ -1559,63 +781,12 @@
      "playable": true,
      "refused": [],
      "lines": "pro/moon_landing/BananaFarm+MonkeyAce+MonkeyApprentice"
-    },
-    {
-     "key": "Bloonchipper+BoomerangThrower+CobraMonkey",
-     "towers": [
-      "Bloonchipper",
-      "BoomerangThrower",
-      "CobraMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/moon_landing/Bloonchipper+BoomerangThrower+CobraMonkey"
-    },
-    {
-     "key": "Bloonchipper+MonkeyAce+SniperMonkey",
-     "towers": [
-      "Bloonchipper",
-      "MonkeyAce",
-      "SniperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/moon_landing/Bloonchipper+MonkeyAce+SniperMonkey"
     }
    ]
   },
   "mountain_pass": {
-   "n": 4,
+   "n": 2,
    "any": [
-    {
-     "key": "BananaFarm+BoomerangThrower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "DartlingGun"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/mountain_pass/BananaFarm+BoomerangThrower+DartlingGun"
-    },
     {
      "key": "BoomerangThrower+CobraMonkey+DartlingGun",
      "towers": [
@@ -1649,50 +820,11 @@
      "playable": true,
      "refused": [],
      "lines": "pro/mountain_pass/BananaFarm+Bloonchipper+BoomerangThrower"
-    },
-    {
-     "key": "BananaFarm+MonkeyEngineer+SpikeFactory",
-     "towers": [
-      "BananaFarm",
-      "MonkeyEngineer",
-      "SpikeFactory"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/mountain_pass/BananaFarm+MonkeyEngineer+SpikeFactory"
-    }
-   ]
-  },
-  "off_piste": {
-   "n": 2,
-   "any": [
-    {
-     "key": "BoomerangThrower+CobraMonkey+DartlingGun",
-     "towers": [
-      "BoomerangThrower",
-      "CobraMonkey",
-      "DartlingGun"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/off_piste/BoomerangThrower+CobraMonkey+DartlingGun"
     }
    ]
   },
   "offside": {
-   "n": 14,
+   "n": 12,
    "any": [
     {
      "key": "BananaFarm+DartlingGun+GlueGunner",
@@ -1701,9 +833,9 @@
       "DartlingGun",
       "GlueGunner"
      ],
-     "weight": 3.25,
-     "n": 4,
-     "wins": 3,
+     "weight": 2.25,
+     "n": 3,
+     "wins": 2,
      "losses": 1,
      "unknown": 0,
      "lottery_seen": {},
@@ -1780,23 +912,6 @@
      "lines": "pro/offside/BananaFarm+Bloonchipper+GlueGunner"
     },
     {
-     "key": "BananaFarm+DartMonkey+SuperMonkey",
-     "towers": [
-      "BananaFarm",
-      "DartMonkey",
-      "SuperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/offside/BananaFarm+DartMonkey+SuperMonkey"
-    },
-    {
      "key": "Bloonchipper+BoomerangThrower+DartlingGun",
      "towers": [
       "Bloonchipper",
@@ -1867,7 +982,7 @@
    ]
   },
   "park": {
-   "n": 8,
+   "n": 4,
    "any": [
     {
      "key": "BananaFarm+DartlingGun+GlueGunner",
@@ -1885,40 +1000,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/park/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/park/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+BombTower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BombTower",
-      "DartlingGun"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/park/BananaFarm+BombTower+DartlingGun"
     },
     {
      "key": "Bloonchipper+BombTower+MortarTower",
@@ -1953,63 +1034,12 @@
      "playable": true,
      "refused": [],
      "lines": "pro/park/BoomerangThrower+CobraMonkey+DartlingGun"
-    },
-    {
-     "key": "GlueGunner+MonkeyVillage+SuperMonkey",
-     "towers": [
-      "GlueGunner",
-      "MonkeyVillage",
-      "SuperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/park/GlueGunner+MonkeyVillage+SuperMonkey"
     }
    ]
   },
   "pinball_wizard": {
-   "n": 8,
+   "n": 4,
    "any": [
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/pinball_wizard/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/pinball_wizard/BananaFarm+Bloonchipper+MonkeyAce"
-    },
     {
      "key": "BananaFarm+BoomerangThrower+DartlingGun",
      "towers": [
@@ -2051,10 +1081,10 @@
       "Bloonchipper",
       "MonkeyApprentice"
      ],
-     "weight": 0.5,
-     "n": 2,
+     "weight": 0.25,
+     "n": 1,
      "wins": 0,
-     "losses": 2,
+     "losses": 1,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
@@ -2062,11 +1092,11 @@
      "lines": "pro/pinball_wizard/BananaFarm+Bloonchipper+MonkeyApprentice"
     },
     {
-     "key": "BananaFarm+BoomerangThrower+SpikeFactory",
+     "key": "BananaFarm+DartlingGun+GlueGunner",
      "towers": [
       "BananaFarm",
-      "BoomerangThrower",
-      "SpikeFactory"
+      "DartlingGun",
+      "GlueGunner"
      ],
      "weight": 0.25,
      "n": 1,
@@ -2076,47 +1106,13 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/pinball_wizard/BananaFarm+BoomerangThrower+SpikeFactory"
+     "lines": "pro/pinball_wizard/BananaFarm+DartlingGun+GlueGunner"
     }
    ]
   },
   "riverside": {
-   "n": 10,
+   "n": 6,
    "any": [
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
-     ],
-     "weight": 1.5,
-     "n": 3,
-     "wins": 1,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/riverside/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyApprentice"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/riverside/BananaFarm+Bloonchipper+MonkeyApprentice"
-    },
     {
      "key": "BananaFarm+DartlingGun+GlueGunner",
      "towers": [
@@ -2169,11 +1165,11 @@
      "lines": "pro/riverside/MonkeyApprentice+MonkeyBuccaneer+TackTower"
     },
     {
-     "key": "BananaFarm+GlueGunner+MonkeyBuccaneer",
+     "key": "BananaFarm+Bloonchipper+MonkeyAce",
      "towers": [
       "BananaFarm",
-      "GlueGunner",
-      "MonkeyBuccaneer"
+      "Bloonchipper",
+      "MonkeyAce"
      ],
      "weight": 0.25,
      "n": 1,
@@ -2183,7 +1179,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/riverside/BananaFarm+GlueGunner+MonkeyBuccaneer"
+     "lines": "pro/riverside/BananaFarm+Bloonchipper+MonkeyAce"
     },
     {
      "key": "GlueGunner+MonkeyEngineer+SuperMonkey",
@@ -2222,7 +1218,7 @@
    ]
   },
   "shallow_river": {
-   "n": 8,
+   "n": 6,
    "any": [
     {
      "key": "BananaFarm+GlueGunner+HeliPilot",
@@ -2276,23 +1272,6 @@
      "lines": "pro/shallow_river/BoomerangThrower+CobraMonkey+MonkeyBuccaneer"
     },
     {
-     "key": "GlueGunner+MonkeyApprentice+SuperMonkey",
-     "towers": [
-      "GlueGunner",
-      "MonkeyApprentice",
-      "SuperMonkey"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/shallow_river/GlueGunner+MonkeyApprentice+SuperMonkey"
-    },
-    {
      "key": "BananaFarm+Bloonchipper+MonkeyAce",
      "towers": [
       "BananaFarm",
@@ -2308,23 +1287,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/shallow_river/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyApprentice"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/shallow_river/BananaFarm+Bloonchipper+MonkeyApprentice"
     },
     {
      "key": "BananaFarm+BombTower+DartlingGun",
@@ -2363,7 +1325,7 @@
    ]
   },
   "shapes": {
-   "n": 10,
+   "n": 6,
    "any": [
     {
      "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
@@ -2372,9 +1334,9 @@
       "Bloonchipper",
       "MonkeyApprentice"
      ],
-     "weight": 3.0,
-     "n": 3,
-     "wins": 3,
+     "weight": 2.0,
+     "n": 2,
+     "wins": 2,
      "losses": 0,
      "unknown": 0,
      "lottery_seen": {},
@@ -2400,23 +1362,6 @@
      "lines": "pro/shapes/BananaFarm+GlueGunner+HeliPilot"
     },
     {
-     "key": "BoomerangThrower+CobraMonkey+HeliPilot",
-     "towers": [
-      "BoomerangThrower",
-      "CobraMonkey",
-      "HeliPilot"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/shapes/BoomerangThrower+CobraMonkey+HeliPilot"
-    },
-    {
      "key": "BananaFarm+Bloonchipper+MonkeyAce",
      "towers": [
       "BananaFarm",
@@ -2434,23 +1379,6 @@
      "lines": "pro/shapes/BananaFarm+Bloonchipper+MonkeyAce"
     },
     {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/shapes/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
      "key": "BananaFarm+MonkeyEngineer+SpikeFactory",
      "towers": [
       "BananaFarm",
@@ -2466,23 +1394,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/shapes/BananaFarm+MonkeyEngineer+SpikeFactory"
-    },
-    {
-     "key": "BananaFarm+NinjaMonkey+SuperMonkey",
-     "towers": [
-      "BananaFarm",
-      "NinjaMonkey",
-      "SuperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/shapes/BananaFarm+NinjaMonkey+SuperMonkey"
     },
     {
      "key": "BoomerangThrower+CobraMonkey+TackTower",
@@ -2504,7 +1415,7 @@
    ]
   },
   "snowfall": {
-   "n": 8,
+   "n": 2,
    "any": [
     {
      "key": "BananaFarm+DartlingGun+GlueGunner",
@@ -2513,83 +1424,15 @@
       "DartlingGun",
       "GlueGunner"
      ],
-     "weight": 1.25,
-     "n": 2,
+     "weight": 1.0,
+     "n": 1,
      "wins": 1,
-     "losses": 1,
+     "losses": 0,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
      "lines": "pro/snowfall/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
-     "key": "BananaFarm+NinjaMonkey+SuperMonkey",
-     "towers": [
-      "BananaFarm",
-      "NinjaMonkey",
-      "SuperMonkey"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/snowfall/BananaFarm+NinjaMonkey+SuperMonkey"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/snowfall/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+BombTower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BombTower",
-      "DartlingGun"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/snowfall/BananaFarm+BombTower+DartlingGun"
-    },
-    {
-     "key": "BananaFarm+MonkeyApprentice+SuperMonkey",
-     "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "SuperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/snowfall/BananaFarm+MonkeyApprentice+SuperMonkey"
     },
     {
      "key": "BombTower+CobraMonkey+MortarTower",
@@ -2611,25 +1454,8 @@
    ]
   },
   "snowy_castle": {
-   "n": 10,
+   "n": 8,
    "any": [
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyBuccaneer",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyBuccaneer"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/snowy_castle/BananaFarm+Bloonchipper+MonkeyBuccaneer"
-    },
     {
      "key": "BoomerangThrower+CobraMonkey+MonkeyBuccaneer",
      "towers": [
@@ -2699,11 +1525,11 @@
      "lines": "pro/snowy_castle/GlueGunner+MonkeySub+SuperMonkey"
     },
     {
-     "key": "BananaFarm+Bloonchipper+MonkeySub",
+     "key": "BananaFarm+Bloonchipper+MonkeyBuccaneer",
      "towers": [
       "BananaFarm",
       "Bloonchipper",
-      "MonkeySub"
+      "MonkeyBuccaneer"
      ],
      "weight": 0.25,
      "n": 1,
@@ -2713,7 +1539,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/snowy_castle/BananaFarm+Bloonchipper+MonkeySub"
+     "lines": "pro/snowy_castle/BananaFarm+Bloonchipper+MonkeyBuccaneer"
     },
     {
      "key": "Bloonchipper+MonkeySub+MonkeyVillage",
@@ -2752,25 +1578,8 @@
    ]
   },
   "sprinkler": {
-   "n": 8,
+   "n": 6,
    "any": [
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/sprinkler/BananaFarm+DartlingGun+GlueGunner"
-    },
     {
      "key": "BananaFarm+GlueGunner+HeliPilot",
      "towers": [
@@ -2823,11 +1632,11 @@
      "lines": "pro/sprinkler/BoomerangThrower+CobraMonkey+DartlingGun"
     },
     {
-     "key": "CobraMonkey+DartlingGun+IceTower",
+     "key": "BananaFarm+DartlingGun+GlueGunner",
      "towers": [
-      "CobraMonkey",
+      "BananaFarm",
       "DartlingGun",
-      "IceTower"
+      "GlueGunner"
      ],
      "weight": 0.25,
      "n": 1,
@@ -2837,7 +1646,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/sprinkler/CobraMonkey+DartlingGun+IceTower"
+     "lines": "pro/sprinkler/BananaFarm+DartlingGun+GlueGunner"
     },
     {
      "key": "HeliPilot+MonkeyEngineer+MonkeyVillage",
@@ -2876,7 +1685,7 @@
    ]
   },
   "supermonkey": {
-   "n": 10,
+   "n": 6,
    "any": [
     {
      "key": "BananaFarm+Bloonchipper+MonkeyAce",
@@ -2894,40 +1703,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/supermonkey/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyApprentice"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/supermonkey/BananaFarm+Bloonchipper+MonkeyApprentice"
-    },
-    {
-     "key": "BananaFarm+BoomerangThrower+SpikeFactory",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "SpikeFactory"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/supermonkey/BananaFarm+BoomerangThrower+SpikeFactory"
     },
     {
      "key": "BananaFarm+DartlingGun+GlueGunner",
@@ -2962,23 +1737,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/supermonkey/BananaFarm+GlueGunner+HeliPilot"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+BoomerangThrower",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "BoomerangThrower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/supermonkey/BananaFarm+Bloonchipper+BoomerangThrower"
     },
     {
      "key": "Bloonchipper+MonkeyVillage+TackTower",
@@ -3017,25 +1775,8 @@
    ]
   },
   "swamp": {
-   "n": 4,
+   "n": 2,
    "any": [
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/swamp/BananaFarm+DartlingGun+GlueGunner"
-    },
     {
      "key": "BananaFarm+GlueGunner+HeliPilot",
      "towers": [
@@ -3054,11 +1795,11 @@
      "lines": "pro/swamp/BananaFarm+GlueGunner+HeliPilot"
     },
     {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
+     "key": "BananaFarm+DartlingGun+GlueGunner",
      "towers": [
       "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
+      "DartlingGun",
+      "GlueGunner"
      ],
      "weight": 0.25,
      "n": 1,
@@ -3068,30 +1809,13 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/swamp/BananaFarm+Bloonchipper+MonkeyAce"
+     "lines": "pro/swamp/BananaFarm+DartlingGun+GlueGunner"
     }
    ]
   },
   "swan_lake": {
-   "n": 8,
+   "n": 4,
    "any": [
-    {
-     "key": "CobraMonkey+MonkeyBuccaneer+MortarTower",
-     "towers": [
-      "CobraMonkey",
-      "MonkeyBuccaneer",
-      "MortarTower"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/swan_lake/CobraMonkey+MonkeyBuccaneer+MortarTower"
-    },
     {
      "key": "BananaFarm+Bloonchipper+MonkeyBuccaneer",
      "towers": [
@@ -3110,26 +1834,9 @@
      "lines": "pro/swan_lake/BananaFarm+Bloonchipper+MonkeyBuccaneer"
     },
     {
-     "key": "BananaFarm+MonkeyApprentice+MonkeyBuccaneer",
+     "key": "CobraMonkey+MonkeyBuccaneer+MortarTower",
      "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "MonkeyBuccaneer"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/swan_lake/BananaFarm+MonkeyApprentice+MonkeyBuccaneer"
-    },
-    {
-     "key": "BananaFarm+MonkeyBuccaneer+MortarTower",
-     "towers": [
-      "BananaFarm",
+      "CobraMonkey",
       "MonkeyBuccaneer",
       "MortarTower"
      ],
@@ -3141,7 +1848,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/swan_lake/BananaFarm+MonkeyBuccaneer+MortarTower"
+     "lines": "pro/swan_lake/CobraMonkey+MonkeyBuccaneer+MortarTower"
     },
     {
      "key": "BananaFarm+BoomerangThrower+MonkeyBuccaneer",
@@ -3176,28 +1883,11 @@
      "playable": true,
      "refused": [],
      "lines": "pro/swan_lake/BoomerangThrower+CobraMonkey+DartlingGun"
-    },
-    {
-     "key": "BoomerangThrower+CobraMonkey+MonkeyBuccaneer",
-     "towers": [
-      "BoomerangThrower",
-      "CobraMonkey",
-      "MonkeyBuccaneer"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/swan_lake/BoomerangThrower+CobraMonkey+MonkeyBuccaneer"
     }
    ]
   },
   "temple": {
-   "n": 12,
+   "n": 8,
    "any": [
     {
      "key": "BananaFarm+DartMonkey+SuperMonkey",
@@ -3268,57 +1958,6 @@
      "lines": "pro/temple/BoomerangThrower+CobraMonkey+DartlingGun"
     },
     {
-     "key": "GlueGunner+HeliPilot+TackTower",
-     "towers": [
-      "GlueGunner",
-      "HeliPilot",
-      "TackTower"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/temple/GlueGunner+HeliPilot+TackTower"
-    },
-    {
-     "key": "MonkeyVillage+NinjaMonkey+TackTower",
-     "towers": [
-      "MonkeyVillage",
-      "NinjaMonkey",
-      "TackTower"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/temple/MonkeyVillage+NinjaMonkey+TackTower"
-    },
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 0.5,
-     "n": 2,
-     "wins": 0,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/temple/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
      "key": "BananaFarm+HeliPilot+MonkeyVillage",
      "towers": [
       "BananaFarm",
@@ -3355,7 +1994,7 @@
    ]
   },
   "the_rift": {
-   "n": 16,
+   "n": 10,
    "any": [
     {
      "key": "BananaFarm+DartlingGun+GlueGunner",
@@ -3364,49 +2003,15 @@
       "DartlingGun",
       "GlueGunner"
      ],
-     "weight": 2.0,
-     "n": 5,
+     "weight": 1.75,
+     "n": 4,
      "wins": 1,
-     "losses": 4,
+     "losses": 3,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
      "lines": "pro/the_rift/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
-     "key": "BananaFarm+MonkeyEngineer+SpikeFactory",
-     "towers": [
-      "BananaFarm",
-      "MonkeyEngineer",
-      "SpikeFactory"
-     ],
-     "weight": 1.5,
-     "n": 3,
-     "wins": 1,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/the_rift/BananaFarm+MonkeyEngineer+SpikeFactory"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/the_rift/BananaFarm+Bloonchipper+MonkeyAce"
     },
     {
      "key": "BananaFarm+Bloonchipper+BoomerangThrower",
@@ -3460,23 +2065,6 @@
      "lines": "pro/the_rift/BananaFarm+GlueGunner+HeliPilot"
     },
     {
-     "key": "BoomerangThrower+CobraMonkey+HeliPilot",
-     "towers": [
-      "BoomerangThrower",
-      "CobraMonkey",
-      "HeliPilot"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/the_rift/BoomerangThrower+CobraMonkey+HeliPilot"
-    },
-    {
      "key": "HeliPilot+MonkeyVillage+TackTower",
      "towers": [
       "HeliPilot",
@@ -3492,6 +2080,23 @@
      "playable": true,
      "refused": [],
      "lines": "pro/the_rift/HeliPilot+MonkeyVillage+TackTower"
+    },
+    {
+     "key": "BananaFarm+Bloonchipper+MonkeyAce",
+     "towers": [
+      "BananaFarm",
+      "Bloonchipper",
+      "MonkeyAce"
+     ],
+     "weight": 0.25,
+     "n": 1,
+     "wins": 0,
+     "losses": 1,
+     "unknown": 0,
+     "lottery_seen": {},
+     "playable": true,
+     "refused": [],
+     "lines": "pro/the_rift/BananaFarm+Bloonchipper+MonkeyAce"
     },
     {
      "key": "BoomerangThrower+CobraMonkey+DartlingGun",
@@ -3513,7 +2118,7 @@
    ]
   },
   "volcano": {
-   "n": 4,
+   "n": 2,
    "any": [
     {
      "key": "BananaFarm+BoomerangThrower+MonkeyBuccaneer",
@@ -3533,33 +2138,16 @@
      "lines": "pro/volcano/BananaFarm+BoomerangThrower+MonkeyBuccaneer"
     },
     {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/volcano/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
      "key": "BananaFarm+BombTower+DartlingGun",
      "towers": [
       "BananaFarm",
       "BombTower",
       "DartlingGun"
      ],
-     "weight": 0.5,
-     "n": 2,
+     "weight": 0.25,
+     "n": 1,
      "wins": 0,
-     "losses": 2,
+     "losses": 1,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
@@ -3693,7 +2281,7 @@
    ]
   },
   "wattle_resorts": {
-   "n": 8,
+   "n": 4,
    "any": [
     {
      "key": "BananaFarm+MonkeyEngineer+SpikeFactory",
@@ -3701,23 +2289,6 @@
       "BananaFarm",
       "MonkeyEngineer",
       "SpikeFactory"
-     ],
-     "weight": 2.0,
-     "n": 2,
-     "wins": 2,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/wattle_resorts/BananaFarm+MonkeyEngineer+SpikeFactory"
-    },
-    {
-     "key": "Bloonchipper+BoomerangThrower+GlueGunner",
-     "towers": [
-      "Bloonchipper",
-      "BoomerangThrower",
-      "GlueGunner"
      ],
      "weight": 1.0,
      "n": 1,
@@ -3727,7 +2298,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/wattle_resorts/Bloonchipper+BoomerangThrower+GlueGunner"
+     "lines": "pro/wattle_resorts/BananaFarm+MonkeyEngineer+SpikeFactory"
     },
     {
      "key": "HeliPilot+MonkeyEngineer+MonkeyVillage",
@@ -3779,45 +2350,11 @@
      "playable": true,
      "refused": [],
      "lines": "pro/wattle_resorts/BananaFarm+GlueGunner+HeliPilot"
-    },
-    {
-     "key": "Bloonchipper+MonkeyAce+SniperMonkey",
-     "towers": [
-      "Bloonchipper",
-      "MonkeyAce",
-      "SniperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/wattle_resorts/Bloonchipper+MonkeyAce+SniperMonkey"
-    },
-    {
-     "key": "GlueGunner+MonkeyVillage+NinjaMonkey",
-     "towers": [
-      "GlueGunner",
-      "MonkeyVillage",
-      "NinjaMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/wattle_resorts/GlueGunner+MonkeyVillage+NinjaMonkey"
     }
    ]
   },
   "yellow_brick": {
-   "n": 16,
+   "n": 6,
    "any": [
     {
      "key": "BananaFarm+DartlingGun+GlueGunner",
@@ -3826,49 +2363,15 @@
       "DartlingGun",
       "GlueGunner"
      ],
-     "weight": 2.5,
-     "n": 4,
-     "wins": 2,
-     "losses": 2,
+     "weight": 1.0,
+     "n": 1,
+     "wins": 1,
+     "losses": 0,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
      "lines": "pro/yellow_brick/BananaFarm+DartlingGun+GlueGunner"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/yellow_brick/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+BoomerangThrower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "DartlingGun"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/yellow_brick/BananaFarm+BoomerangThrower+DartlingGun"
     },
     {
      "key": "BananaFarm+HeliPilot+MonkeyVillage",
@@ -3888,23 +2391,6 @@
      "lines": "pro/yellow_brick/BananaFarm+HeliPilot+MonkeyVillage"
     },
     {
-     "key": "Bloonchipper+BombTower+MonkeyVillage",
-     "towers": [
-      "Bloonchipper",
-      "BombTower",
-      "MonkeyVillage"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/yellow_brick/Bloonchipper+BombTower+MonkeyVillage"
-    },
-    {
      "key": "Bloonchipper+BoomerangThrower+CobraMonkey",
      "towers": [
       "Bloonchipper",
@@ -3922,23 +2408,6 @@
      "lines": "pro/yellow_brick/Bloonchipper+BoomerangThrower+CobraMonkey"
     },
     {
-     "key": "Bloonchipper+MonkeyApprentice+TackTower",
-     "towers": [
-      "Bloonchipper",
-      "MonkeyApprentice",
-      "TackTower"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/yellow_brick/Bloonchipper+MonkeyApprentice+TackTower"
-    },
-    {
      "key": "BananaFarm+BoomerangThrower+HeliPilot",
      "towers": [
       "BananaFarm",
@@ -3954,57 +2423,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/yellow_brick/BananaFarm+BoomerangThrower+HeliPilot"
-    },
-    {
-     "key": "BananaFarm+MonkeyApprentice+SuperMonkey",
-     "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "SuperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/yellow_brick/BananaFarm+MonkeyApprentice+SuperMonkey"
-    },
-    {
-     "key": "BananaFarm+MonkeyApprentice+TackTower",
-     "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/yellow_brick/BananaFarm+MonkeyApprentice+TackTower"
-    },
-    {
-     "key": "Bloonchipper+DartlingGun+GlueGunner",
-     "towers": [
-      "Bloonchipper",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/yellow_brick/Bloonchipper+DartlingGun+GlueGunner"
     },
     {
      "key": "BoomerangThrower+CobraMonkey+DartlingGun",
@@ -4043,42 +2461,8 @@
    ]
   },
   "ying_yang": {
-   "n": 8,
+   "n": 4,
    "any": [
-    {
-     "key": "BananaFarm+BoomerangThrower+NinjaMonkey",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "NinjaMonkey"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/ying_yang/BananaFarm+BoomerangThrower+NinjaMonkey"
-    },
-    {
-     "key": "BananaFarm+MonkeyApprentice+MonkeyBuccaneer",
-     "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "MonkeyBuccaneer"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/ying_yang/BananaFarm+MonkeyApprentice+MonkeyBuccaneer"
-    },
     {
      "key": "BoomerangThrower+CobraMonkey+DartlingGun",
      "towers": [
@@ -4112,40 +2496,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/ying_yang/BoomerangThrower+CobraMonkey+MonkeyBuccaneer"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/ying_yang/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyApprentice"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/ying_yang/BananaFarm+Bloonchipper+MonkeyApprentice"
     },
     {
      "key": "BananaFarm+BoomerangThrower+MonkeyBuccaneer",
@@ -4184,8 +2534,25 @@
    ]
   },
   "zen_garden": {
-   "n": 4,
+   "n": 2,
    "any": [
+    {
+     "key": "BoomerangThrower+CobraMonkey+DartlingGun",
+     "towers": [
+      "BoomerangThrower",
+      "CobraMonkey",
+      "DartlingGun"
+     ],
+     "weight": 1.0,
+     "n": 1,
+     "wins": 1,
+     "losses": 0,
+     "unknown": 0,
+     "lottery_seen": {},
+     "playable": true,
+     "refused": [],
+     "lines": "pro/zen_garden/BoomerangThrower+CobraMonkey+DartlingGun"
+    },
     {
      "key": "BananaFarm+BoomerangThrower+DartlingGun",
      "towers": [
@@ -4193,55 +2560,21 @@
       "BoomerangThrower",
       "DartlingGun"
      ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
+     "weight": 0.25,
+     "n": 1,
+     "wins": 0,
      "losses": 1,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
      "lines": "pro/zen_garden/BananaFarm+BoomerangThrower+DartlingGun"
-    },
-    {
-     "key": "BoomerangThrower+CobraMonkey+DartlingGun",
-     "towers": [
-      "BoomerangThrower",
-      "CobraMonkey",
-      "DartlingGun"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/zen_garden/BoomerangThrower+CobraMonkey+DartlingGun"
     }
    ]
   },
   "*": {
-   "n": 306,
+   "n": 162,
    "any": [
-    {
-     "key": "BananaFarm+DartlingGun+GlueGunner",
-     "towers": [
-      "BananaFarm",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 27.0,
-     "n": 45,
-     "wins": 21,
-     "losses": 24,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+DartlingGun+GlueGunner"
-    },
     {
      "key": "BoomerangThrower+CobraMonkey+DartlingGun",
      "towers": [
@@ -4249,10 +2582,10 @@
       "CobraMonkey",
       "DartlingGun"
      ],
-     "weight": 20.25,
-     "n": 29,
-     "wins": 17,
-     "losses": 11,
+     "weight": 14.75,
+     "n": 22,
+     "wins": 12,
+     "losses": 9,
      "unknown": 1,
      "lottery_seen": {},
      "playable": true,
@@ -4260,55 +2593,21 @@
      "lines": "pro/_pool/BoomerangThrower+CobraMonkey+DartlingGun"
     },
     {
-     "key": "BananaFarm+Bloonchipper+MonkeyAce",
+     "key": "BananaFarm+DartlingGun+GlueGunner",
      "towers": [
       "BananaFarm",
-      "Bloonchipper",
-      "MonkeyAce"
+      "DartlingGun",
+      "GlueGunner"
      ],
-     "weight": 15.75,
-     "n": 27,
-     "wins": 12,
-     "losses": 15,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+Bloonchipper+MonkeyAce"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeyApprentice"
-     ],
-     "weight": 15.25,
+     "weight": 13.0,
      "n": 22,
-     "wins": 13,
-     "losses": 9,
+     "wins": 10,
+     "losses": 12,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/BananaFarm+Bloonchipper+MonkeyApprentice"
-    },
-    {
-     "key": "BananaFarm+BoomerangThrower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "DartlingGun"
-     ],
-     "weight": 13.5,
-     "n": 18,
-     "wins": 12,
-     "losses": 6,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+BoomerangThrower+DartlingGun"
+     "lines": "pro/_pool/BananaFarm+DartlingGun+GlueGunner"
     },
     {
      "key": "BananaFarm+GlueGunner+HeliPilot",
@@ -4328,38 +2627,55 @@
      "lines": "pro/_pool/BananaFarm+GlueGunner+HeliPilot"
     },
     {
-     "key": "BananaFarm+MonkeyEngineer+SpikeFactory",
+     "key": "BananaFarm+BoomerangThrower+DartlingGun",
      "towers": [
       "BananaFarm",
-      "MonkeyEngineer",
-      "SpikeFactory"
-     ],
-     "weight": 8.0,
-     "n": 11,
-     "wins": 7,
-     "losses": 4,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+MonkeyEngineer+SpikeFactory"
-    },
-    {
-     "key": "BananaFarm+BombTower+DartlingGun",
-     "towers": [
-      "BananaFarm",
-      "BombTower",
+      "BoomerangThrower",
       "DartlingGun"
      ],
-     "weight": 5.0,
+     "weight": 5.75,
      "n": 8,
-     "wins": 4,
-     "losses": 4,
+     "wins": 5,
+     "losses": 3,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/BananaFarm+BombTower+DartlingGun"
+     "lines": "pro/_pool/BananaFarm+BoomerangThrower+DartlingGun"
+    },
+    {
+     "key": "BananaFarm+Bloonchipper+MonkeyApprentice",
+     "towers": [
+      "BananaFarm",
+      "Bloonchipper",
+      "MonkeyApprentice"
+     ],
+     "weight": 5.25,
+     "n": 6,
+     "wins": 5,
+     "losses": 1,
+     "unknown": 0,
+     "lottery_seen": {},
+     "playable": true,
+     "refused": [],
+     "lines": "pro/_pool/BananaFarm+Bloonchipper+MonkeyApprentice"
+    },
+    {
+     "key": "BananaFarm+Bloonchipper+MonkeyAce",
+     "towers": [
+      "BananaFarm",
+      "Bloonchipper",
+      "MonkeyAce"
+     ],
+     "weight": 4.75,
+     "n": 10,
+     "wins": 3,
+     "losses": 7,
+     "unknown": 0,
+     "lottery_seen": {},
+     "playable": true,
+     "refused": [],
+     "lines": "pro/_pool/BananaFarm+Bloonchipper+MonkeyAce"
     },
     {
      "key": "BananaFarm+Bloonchipper+BoomerangThrower",
@@ -4368,10 +2684,10 @@
       "Bloonchipper",
       "BoomerangThrower"
      ],
-     "weight": 4.75,
-     "n": 7,
+     "weight": 4.5,
+     "n": 6,
      "wins": 4,
-     "losses": 3,
+     "losses": 2,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
@@ -4385,49 +2701,15 @@
       "CobraMonkey",
       "MonkeyBuccaneer"
      ],
-     "weight": 4.5,
-     "n": 6,
+     "weight": 4.25,
+     "n": 5,
      "wins": 4,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BoomerangThrower+CobraMonkey+MonkeyBuccaneer"
-    },
-    {
-     "key": "BananaFarm+MonkeyApprentice+MonkeyBuccaneer",
-     "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "MonkeyBuccaneer"
-     ],
-     "weight": 3.25,
-     "n": 4,
-     "wins": 3,
      "losses": 1,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/BananaFarm+MonkeyApprentice+MonkeyBuccaneer"
-    },
-    {
-     "key": "BananaFarm+BoomerangThrower+MonkeyBuccaneer",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "MonkeyBuccaneer"
-     ],
-     "weight": 2.75,
-     "n": 5,
-     "wins": 2,
-     "losses": 3,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+BoomerangThrower+MonkeyBuccaneer"
+     "lines": "pro/_pool/BoomerangThrower+CobraMonkey+MonkeyBuccaneer"
     },
     {
      "key": "BananaFarm+DartMonkey+SuperMonkey",
@@ -4436,32 +2718,15 @@
       "DartMonkey",
       "SuperMonkey"
      ],
-     "weight": 2.75,
-     "n": 5,
+     "weight": 2.5,
+     "n": 4,
      "wins": 2,
-     "losses": 3,
+     "losses": 2,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
      "lines": "pro/_pool/BananaFarm+DartMonkey+SuperMonkey"
-    },
-    {
-     "key": "BananaFarm+MonkeyApprentice+SuperMonkey",
-     "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "SuperMonkey"
-     ],
-     "weight": 2.5,
-     "n": 6,
-     "wins": 1,
-     "losses": 4,
-     "unknown": 1,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+MonkeyApprentice+SuperMonkey"
     },
     {
      "key": "BananaFarm+HeliPilot+MonkeyVillage",
@@ -4481,28 +2746,11 @@
      "lines": "pro/_pool/BananaFarm+HeliPilot+MonkeyVillage"
     },
     {
-     "key": "GlueGunner+NinjaMonkey+SuperMonkey",
-     "towers": [
-      "GlueGunner",
-      "NinjaMonkey",
-      "SuperMonkey"
-     ],
-     "weight": 2.5,
-     "n": 4,
-     "wins": 2,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/GlueGunner+NinjaMonkey+SuperMonkey"
-    },
-    {
-     "key": "BananaFarm+Bloonchipper+MonkeyBuccaneer",
+     "key": "BananaFarm+MonkeyEngineer+SpikeFactory",
      "towers": [
       "BananaFarm",
-      "Bloonchipper",
-      "MonkeyBuccaneer"
+      "MonkeyEngineer",
+      "SpikeFactory"
      ],
      "weight": 2.25,
      "n": 3,
@@ -4512,7 +2760,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/BananaFarm+Bloonchipper+MonkeyBuccaneer"
+     "lines": "pro/_pool/BananaFarm+MonkeyEngineer+SpikeFactory"
     },
     {
      "key": "BananaFarm+HeliPilot+MonkeyEngineer",
@@ -4532,55 +2780,38 @@
      "lines": "pro/_pool/BananaFarm+HeliPilot+MonkeyEngineer"
     },
     {
-     "key": "BananaFarm+MonkeyBuccaneer+MortarTower",
+     "key": "BananaFarm+BoomerangThrower+MonkeyBuccaneer",
      "towers": [
       "BananaFarm",
-      "MonkeyBuccaneer",
-      "MortarTower"
+      "BoomerangThrower",
+      "MonkeyBuccaneer"
      ],
-     "weight": 2.0,
-     "n": 2,
-     "wins": 2,
-     "losses": 0,
+     "weight": 1.75,
+     "n": 4,
+     "wins": 1,
+     "losses": 3,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/BananaFarm+MonkeyBuccaneer+MortarTower"
+     "lines": "pro/_pool/BananaFarm+BoomerangThrower+MonkeyBuccaneer"
     },
     {
-     "key": "Bloonchipper+BoomerangThrower+GlueGunner",
+     "key": "BananaFarm+Bloonchipper+MonkeyBuccaneer",
      "towers": [
+      "BananaFarm",
       "Bloonchipper",
-      "BoomerangThrower",
-      "GlueGunner"
+      "MonkeyBuccaneer"
      ],
-     "weight": 2.0,
+     "weight": 1.25,
      "n": 2,
-     "wins": 2,
-     "losses": 0,
+     "wins": 1,
+     "losses": 1,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/Bloonchipper+BoomerangThrower+GlueGunner"
-    },
-    {
-     "key": "BoomerangThrower+CobraMonkey+HeliPilot",
-     "towers": [
-      "BoomerangThrower",
-      "CobraMonkey",
-      "HeliPilot"
-     ],
-     "weight": 2.0,
-     "n": 2,
-     "wins": 2,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BoomerangThrower+CobraMonkey+HeliPilot"
+     "lines": "pro/_pool/BananaFarm+Bloonchipper+MonkeyBuccaneer"
     },
     {
      "key": "BananaFarm+DartMonkey+MonkeyAce",
@@ -4589,10 +2820,10 @@
       "DartMonkey",
       "MonkeyAce"
      ],
-     "weight": 1.5,
-     "n": 3,
+     "weight": 1.25,
+     "n": 2,
      "wins": 1,
-     "losses": 2,
+     "losses": 1,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
@@ -4606,83 +2837,15 @@
       "MonkeyAce",
       "MonkeyApprentice"
      ],
-     "weight": 1.5,
-     "n": 3,
+     "weight": 1.25,
+     "n": 2,
      "wins": 1,
-     "losses": 2,
+     "losses": 1,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
      "lines": "pro/_pool/BananaFarm+MonkeyAce+MonkeyApprentice"
-    },
-    {
-     "key": "BananaFarm+NinjaMonkey+SuperMonkey",
-     "towers": [
-      "BananaFarm",
-      "NinjaMonkey",
-      "SuperMonkey"
-     ],
-     "weight": 1.5,
-     "n": 3,
-     "wins": 1,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+NinjaMonkey+SuperMonkey"
-    },
-    {
-     "key": "CobraMonkey+MonkeyBuccaneer+MortarTower",
-     "towers": [
-      "CobraMonkey",
-      "MonkeyBuccaneer",
-      "MortarTower"
-     ],
-     "weight": 1.5,
-     "n": 3,
-     "wins": 1,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/CobraMonkey+MonkeyBuccaneer+MortarTower"
-    },
-    {
-     "key": "BananaFarm+BoomerangThrower+SpikeFactory",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "SpikeFactory"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+BoomerangThrower+SpikeFactory"
-    },
-    {
-     "key": "BananaFarm+GlueGunner+MonkeyBuccaneer",
-     "towers": [
-      "BananaFarm",
-      "GlueGunner",
-      "MonkeyBuccaneer"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+GlueGunner+MonkeyBuccaneer"
     },
     {
      "key": "BananaFarm+MonkeyAce+MonkeyBuccaneer",
@@ -4700,40 +2863,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/_pool/BananaFarm+MonkeyAce+MonkeyBuccaneer"
-    },
-    {
-     "key": "Bloonchipper+BoomerangThrower+CobraMonkey",
-     "towers": [
-      "Bloonchipper",
-      "BoomerangThrower",
-      "CobraMonkey"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/Bloonchipper+BoomerangThrower+CobraMonkey"
-    },
-    {
-     "key": "Bloonchipper+MonkeyApprentice+TackTower",
-     "towers": [
-      "Bloonchipper",
-      "MonkeyApprentice",
-      "TackTower"
-     ],
-     "weight": 1.25,
-     "n": 2,
-     "wins": 1,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/Bloonchipper+MonkeyApprentice+TackTower"
     },
     {
      "key": "Bloonchipper+MonkeyVillage+TackTower",
@@ -4770,11 +2899,11 @@
      "lines": "pro/_pool/BoomerangThrower+GlueGunner+SpikeFactory"
     },
     {
-     "key": "CobraMonkey+MonkeyApprentice+TackTower",
+     "key": "CobraMonkey+MonkeyBuccaneer+MortarTower",
      "towers": [
       "CobraMonkey",
-      "MonkeyApprentice",
-      "TackTower"
+      "MonkeyBuccaneer",
+      "MortarTower"
      ],
      "weight": 1.25,
      "n": 2,
@@ -4784,7 +2913,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/CobraMonkey+MonkeyApprentice+TackTower"
+     "lines": "pro/_pool/CobraMonkey+MonkeyBuccaneer+MortarTower"
     },
     {
      "key": "HeliPilot+MonkeyEngineer+MonkeyVillage",
@@ -4802,23 +2931,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/_pool/HeliPilot+MonkeyEngineer+MonkeyVillage"
-    },
-    {
-     "key": "BananaFarm+BoomerangThrower+NinjaMonkey",
-     "towers": [
-      "BananaFarm",
-      "BoomerangThrower",
-      "NinjaMonkey"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+BoomerangThrower+NinjaMonkey"
     },
     {
      "key": "BananaFarm+DartlingGun+MonkeyApprentice",
@@ -4855,11 +2967,11 @@
      "lines": "pro/_pool/BananaFarm+HeliPilot+IceTower"
     },
     {
-     "key": "Bloonchipper+BombTower+MonkeyVillage",
+     "key": "BananaFarm+MonkeyApprentice+MonkeyBuccaneer",
      "towers": [
-      "Bloonchipper",
-      "BombTower",
-      "MonkeyVillage"
+      "BananaFarm",
+      "MonkeyApprentice",
+      "MonkeyBuccaneer"
      ],
      "weight": 1.0,
      "n": 1,
@@ -4869,14 +2981,14 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/Bloonchipper+BombTower+MonkeyVillage"
+     "lines": "pro/_pool/BananaFarm+MonkeyApprentice+MonkeyBuccaneer"
     },
     {
-     "key": "Bloonchipper+CobraMonkey+MonkeySub",
+     "key": "BananaFarm+MonkeyBuccaneer+MortarTower",
      "towers": [
-      "Bloonchipper",
-      "CobraMonkey",
-      "MonkeySub"
+      "BananaFarm",
+      "MonkeyBuccaneer",
+      "MortarTower"
      ],
      "weight": 1.0,
      "n": 1,
@@ -4886,14 +2998,14 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/Bloonchipper+CobraMonkey+MonkeySub"
+     "lines": "pro/_pool/BananaFarm+MonkeyBuccaneer+MortarTower"
     },
     {
-     "key": "Bloonchipper+GlueGunner+MonkeySub",
+     "key": "Bloonchipper+BoomerangThrower+CobraMonkey",
      "towers": [
       "Bloonchipper",
-      "GlueGunner",
-      "MonkeySub"
+      "BoomerangThrower",
+      "CobraMonkey"
      ],
      "weight": 1.0,
      "n": 1,
@@ -4903,7 +3015,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/Bloonchipper+GlueGunner+MonkeySub"
+     "lines": "pro/_pool/Bloonchipper+BoomerangThrower+CobraMonkey"
     },
     {
      "key": "Bloonchipper+GlueGunner+NinjaMonkey",
@@ -4940,10 +3052,10 @@
      "lines": "pro/_pool/CobraMonkey+DartlingGun+HeliPilot"
     },
     {
-     "key": "GlueGunner+HeliPilot+TackTower",
+     "key": "CobraMonkey+MonkeyApprentice+TackTower",
      "towers": [
-      "GlueGunner",
-      "HeliPilot",
+      "CobraMonkey",
+      "MonkeyApprentice",
       "TackTower"
      ],
      "weight": 1.0,
@@ -4954,24 +3066,7 @@
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/GlueGunner+HeliPilot+TackTower"
-    },
-    {
-     "key": "GlueGunner+MonkeyApprentice+SuperMonkey",
-     "towers": [
-      "GlueGunner",
-      "MonkeyApprentice",
-      "SuperMonkey"
-     ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/GlueGunner+MonkeyApprentice+SuperMonkey"
+     "lines": "pro/_pool/CobraMonkey+MonkeyApprentice+TackTower"
     },
     {
      "key": "GlueGunner+MonkeySub+NinjaMonkey",
@@ -5042,21 +3137,21 @@
      "lines": "pro/_pool/MonkeyApprentice+MonkeyBuccaneer+TackTower"
     },
     {
-     "key": "MonkeyVillage+NinjaMonkey+TackTower",
+     "key": "BananaFarm+BombTower+DartlingGun",
      "towers": [
-      "MonkeyVillage",
-      "NinjaMonkey",
-      "TackTower"
+      "BananaFarm",
+      "BombTower",
+      "DartlingGun"
      ],
-     "weight": 1.0,
-     "n": 1,
-     "wins": 1,
-     "losses": 0,
+     "weight": 0.5,
+     "n": 2,
+     "wins": 0,
+     "losses": 2,
      "unknown": 0,
      "lottery_seen": {},
      "playable": true,
      "refused": [],
-     "lines": "pro/_pool/MonkeyVillage+NinjaMonkey+TackTower"
+     "lines": "pro/_pool/BananaFarm+BombTower+DartlingGun"
     },
     {
      "key": "BananaFarm+CobraMonkey+MonkeyApprentice",
@@ -5076,57 +3171,6 @@
      "lines": "pro/_pool/BananaFarm+CobraMonkey+MonkeyApprentice"
     },
     {
-     "key": "Bloonchipper+MonkeyAce+SniperMonkey",
-     "towers": [
-      "Bloonchipper",
-      "MonkeyAce",
-      "SniperMonkey"
-     ],
-     "weight": 0.5,
-     "n": 2,
-     "wins": 0,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/Bloonchipper+MonkeyAce+SniperMonkey"
-    },
-    {
-     "key": "GlueGunner+MonkeyVillage+NinjaMonkey",
-     "towers": [
-      "GlueGunner",
-      "MonkeyVillage",
-      "NinjaMonkey"
-     ],
-     "weight": 0.5,
-     "n": 2,
-     "wins": 0,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/GlueGunner+MonkeyVillage+NinjaMonkey"
-    },
-    {
-     "key": "GlueGunner+MonkeyVillage+SuperMonkey",
-     "towers": [
-      "GlueGunner",
-      "MonkeyVillage",
-      "SuperMonkey"
-     ],
-     "weight": 0.5,
-     "n": 2,
-     "wins": 0,
-     "losses": 2,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/GlueGunner+MonkeyVillage+SuperMonkey"
-    },
-    {
      "key": "MonkeyEngineer+MonkeyVillage+SuperMonkey",
      "towers": [
       "MonkeyEngineer",
@@ -5142,6 +3186,23 @@
      "playable": true,
      "refused": [],
      "lines": "pro/_pool/MonkeyEngineer+MonkeyVillage+SuperMonkey"
+    },
+    {
+     "key": "BananaFarm+MonkeyApprentice+SuperMonkey",
+     "towers": [
+      "BananaFarm",
+      "MonkeyApprentice",
+      "SuperMonkey"
+     ],
+     "weight": 0.5,
+     "n": 1,
+     "wins": 0,
+     "losses": 0,
+     "unknown": 1,
+     "lottery_seen": {},
+     "playable": true,
+     "refused": [],
+     "lines": "pro/_pool/BananaFarm+MonkeyApprentice+SuperMonkey"
     },
     {
      "key": "BananaFarm+Bloonchipper+GlueGunner",
@@ -5161,23 +3222,6 @@
      "lines": "pro/_pool/BananaFarm+Bloonchipper+GlueGunner"
     },
     {
-     "key": "BananaFarm+Bloonchipper+MonkeySub",
-     "towers": [
-      "BananaFarm",
-      "Bloonchipper",
-      "MonkeySub"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+Bloonchipper+MonkeySub"
-    },
-    {
      "key": "BananaFarm+BoomerangThrower+HeliPilot",
      "towers": [
       "BananaFarm",
@@ -5193,23 +3237,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/_pool/BananaFarm+BoomerangThrower+HeliPilot"
-    },
-    {
-     "key": "BananaFarm+GlueGunner+MonkeySub",
-     "towers": [
-      "BananaFarm",
-      "GlueGunner",
-      "MonkeySub"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+GlueGunner+MonkeySub"
     },
     {
      "key": "BananaFarm+GlueGunner+SpikeFactory",
@@ -5263,40 +3290,6 @@
      "lines": "pro/_pool/BananaFarm+MonkeyApprentice+SpikeFactory"
     },
     {
-     "key": "BananaFarm+MonkeyApprentice+TackTower",
-     "towers": [
-      "BananaFarm",
-      "MonkeyApprentice",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+MonkeyApprentice+TackTower"
-    },
-    {
-     "key": "BananaFarm+MortarTower+TackTower",
-     "towers": [
-      "BananaFarm",
-      "MortarTower",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/BananaFarm+MortarTower+TackTower"
-    },
-    {
      "key": "Bloonchipper+BombTower+MortarTower",
      "towers": [
       "Bloonchipper",
@@ -5331,23 +3324,6 @@
      "lines": "pro/_pool/Bloonchipper+BoomerangThrower+DartlingGun"
     },
     {
-     "key": "Bloonchipper+BoomerangThrower+MonkeySub",
-     "towers": [
-      "Bloonchipper",
-      "BoomerangThrower",
-      "MonkeySub"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/Bloonchipper+BoomerangThrower+MonkeySub"
-    },
-    {
      "key": "Bloonchipper+CobraMonkey+MonkeyApprentice",
      "towers": [
       "Bloonchipper",
@@ -5365,23 +3341,6 @@
      "lines": "pro/_pool/Bloonchipper+CobraMonkey+MonkeyApprentice"
     },
     {
-     "key": "Bloonchipper+DartlingGun+GlueGunner",
-     "towers": [
-      "Bloonchipper",
-      "DartlingGun",
-      "GlueGunner"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/Bloonchipper+DartlingGun+GlueGunner"
-    },
-    {
      "key": "Bloonchipper+DartlingGun+MonkeyApprentice",
      "towers": [
       "Bloonchipper",
@@ -5397,6 +3356,23 @@
      "playable": true,
      "refused": [],
      "lines": "pro/_pool/Bloonchipper+DartlingGun+MonkeyApprentice"
+    },
+    {
+     "key": "Bloonchipper+MonkeyApprentice+TackTower",
+     "towers": [
+      "Bloonchipper",
+      "MonkeyApprentice",
+      "TackTower"
+     ],
+     "weight": 0.25,
+     "n": 1,
+     "wins": 0,
+     "losses": 1,
+     "unknown": 0,
+     "lottery_seen": {},
+     "playable": true,
+     "refused": [],
+     "lines": "pro/_pool/Bloonchipper+MonkeyApprentice+TackTower"
     },
     {
      "key": "Bloonchipper+MonkeyBuccaneer+SniperMonkey",
@@ -5431,23 +3407,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/_pool/Bloonchipper+MonkeySub+MonkeyVillage"
-    },
-    {
-     "key": "Bloonchipper+MonkeySub+SniperMonkey",
-     "towers": [
-      "Bloonchipper",
-      "MonkeySub",
-      "SniperMonkey"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/Bloonchipper+MonkeySub+SniperMonkey"
     },
     {
      "key": "BombTower+CobraMonkey+MortarTower",
@@ -5501,40 +3460,6 @@
      "lines": "pro/_pool/BoomerangThrower+CobraMonkey+TackTower"
     },
     {
-     "key": "CobraMonkey+DartlingGun+IceTower",
-     "towers": [
-      "CobraMonkey",
-      "DartlingGun",
-      "IceTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/CobraMonkey+DartlingGun+IceTower"
-    },
-    {
-     "key": "DartlingGun+MonkeyApprentice+TackTower",
-     "towers": [
-      "DartlingGun",
-      "MonkeyApprentice",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/DartlingGun+MonkeyApprentice+TackTower"
-    },
-    {
      "key": "GlueGunner+HeliPilot+MonkeyVillage",
      "towers": [
       "GlueGunner",
@@ -5569,6 +3494,23 @@
      "lines": "pro/_pool/GlueGunner+MonkeyEngineer+SuperMonkey"
     },
     {
+     "key": "GlueGunner+MonkeyVillage+SuperMonkey",
+     "towers": [
+      "GlueGunner",
+      "MonkeyVillage",
+      "SuperMonkey"
+     ],
+     "weight": 0.25,
+     "n": 1,
+     "wins": 0,
+     "losses": 1,
+     "unknown": 0,
+     "lottery_seen": {},
+     "playable": true,
+     "refused": [],
+     "lines": "pro/_pool/GlueGunner+MonkeyVillage+SuperMonkey"
+    },
+    {
      "key": "GlueGunner+MonkeyVillage+TackTower",
      "towers": [
       "GlueGunner",
@@ -5584,6 +3526,23 @@
      "playable": true,
      "refused": [],
      "lines": "pro/_pool/GlueGunner+MonkeyVillage+TackTower"
+    },
+    {
+     "key": "GlueGunner+NinjaMonkey+SuperMonkey",
+     "towers": [
+      "GlueGunner",
+      "NinjaMonkey",
+      "SuperMonkey"
+     ],
+     "weight": 0.25,
+     "n": 1,
+     "wins": 0,
+     "losses": 1,
+     "unknown": 0,
+     "lottery_seen": {},
+     "playable": true,
+     "refused": [],
+     "lines": "pro/_pool/GlueGunner+NinjaMonkey+SuperMonkey"
     },
     {
      "key": "MonkeyAce+MonkeyBuccaneer+SniperMonkey",
@@ -5618,40 +3577,6 @@
      "playable": true,
      "refused": [],
      "lines": "pro/_pool/MonkeyBuccaneer+SniperMonkey+TackTower"
-    },
-    {
-     "key": "MonkeyBuccaneer+SuperMonkey+TackTower",
-     "towers": [
-      "MonkeyBuccaneer",
-      "SuperMonkey",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/MonkeyBuccaneer+SuperMonkey+TackTower"
-    },
-    {
-     "key": "NinjaMonkey+SniperMonkey+TackTower",
-     "towers": [
-      "NinjaMonkey",
-      "SniperMonkey",
-      "TackTower"
-     ],
-     "weight": 0.25,
-     "n": 1,
-     "wins": 0,
-     "losses": 1,
-     "unknown": 0,
-     "lottery_seen": {},
-     "playable": true,
-     "refused": [],
-     "lines": "pro/_pool/NinjaMonkey+SniperMonkey+TackTower"
     }
    ]
   }

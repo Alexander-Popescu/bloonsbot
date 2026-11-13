@@ -104,15 +104,25 @@ HUMAN_KINDS = ("battles_tv", "private", "battles_tv_replay")
 #: own rooms named after the arenas, e.g. CardBattle_Ceramic)
 NON_PRO_MODES = ("CardBattle", "Defense")
 REPLAY_KIND = "battles_tv_replay"
-#: [pro-rooms] the arena rooms whose matches enter the pro tables (= ``bloonsim.btv.session.PRO_ROOM_WORDS``, pinned
-#: by a test): a record whose ``room`` name + icon holds one of these words (case-insensitive): the boss arenas,
-#: ZOMG Superdome, BFB Colosseum and tournaments (MOAB Pit and Ceramic Crucible are below pro level, user
-#: 2026-10-29); a record without a room (traces before recorder v8) is left out and counted as "room unknown"
+#: [zomg-only] THE definition of a pro room (owner 2026-11-13: only ZOMG-arena matches are pro reference): a record is
+#: pro when its room NAME (``room.name``, recorder v8 / the replay file's metadata) equals one of these strings
+#: exactly (case and spelling as the data names them: ``"ZOMG"`` is the ZOMG Superdome room; ``"ZOMG_Club"``,
+#: ``"BFB"``, ``"BFB_Club"``, ``"Current_Tournament"``, the boss rooms are not). A record without a room name is
+#: "room unknown" (:func:`room_is_pro` None) and never pro. Same set as ``league.paths.POOL_ROOMS``.
+PRO_ROOMS_EXACT: tuple[str, ...] = ("ZOMG",)
+#: :data:`PRO_ROOMS_EXACT` as a comma list (CLI defaults; the ``pro_rooms`` field the built tables carry)
+PRO_ROOMS = ",".join(PRO_ROOMS_EXACT)
+#: [pro-rooms] LEGACY (the harvester's word rule, ``bloonsim.btv.session.PRO_ROOM_WORDS``, pinned by a test; only the
+#: harvest decides with it which replays to fetch): a record whose ``room`` name + icon holds one of these words
+#: (case-insensitive): the boss arenas, ZOMG Superdome, BFB Colosseum and tournaments (user 2026-10-29). Reachable in
+#: :func:`room_is_pro` only through its explicit ``words=`` argument; no pro table is built with it since
+#: [zomg-only].
 PRO_ROOM_WORDS = "boss,zomg,bfb,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos,tournament"
 #: [pro-openings] the boss arenas among the pro rooms (boss rounds the sim does not model): left out of everything
 #: economic, the pro openings (``loadout.prolines build``) and the loadout table (``loadout.loadouts build``); owner
 #: decision 2026-11-01 (normal rules), the boss exclusion being the coordinator's reading of it, to confirm. Matched
-#: as :data:`PRO_ROOM_WORDS` is (:func:`room_is_pro` with these words)
+#: as words (:func:`room_is_pro` with ``words=`` these); [zomg-only] no boss room is a pro room any more, so the
+#: exclusion drops nothing while :data:`PRO_ROOMS_EXACT` is ``("ZOMG",)``
 BOSS_ROOM_WORDS = "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos"
 #: "pro" = a top-100 leaderboard player at recording time (the auto-recorder's rule)
 PRO_RANK_MAX = 100
@@ -257,13 +267,36 @@ def room_text(rec: dict[str, Any]) -> str:
     return f"{room.get('name') or ''} {room.get('icon') or ''}".strip()
 
 
-def room_is_pro(rec: dict[str, Any], words: str = PRO_ROOM_WORDS) -> bool | None:
-    """[pro-rooms] None when the record has no room (unknown), else whether its room name or icon holds one of the
-    comma-separated ``words`` (case-insensitive; ``bloonsim.btv.session.pro_room``'s rule)."""
-    low = room_text(rec).lower()
-    if not low:
+def room_name(rec: dict[str, Any]) -> str:
+    """The record's room name as the data names it (``room.name``), "" when it has none."""
+    return str((rec.get("room") or {}).get("name") or "").strip()
+
+
+def room_set(rooms: str | Iterable[str] | None) -> tuple[str, ...]:
+    """[zomg-only] Exact room names from a comma list (``"ZOMG"``, ``"ZOMG,BFB"``) or a sequence; None -> ()."""
+    if rooms is None:
+        return ()
+    parts = str(rooms).split(",") if isinstance(rooms, str) else [str(r) for r in rooms]
+    return tuple(dict.fromkeys(p.strip() for p in parts if p.strip()))
+
+
+def room_is_pro(rec: dict[str, Any], rooms: str | Iterable[str] = PRO_ROOMS_EXACT, *,
+                words: str | None = None) -> bool | None:
+    """[zomg-only] None when the record has no room name (unknown), else whether its room name (:func:`room_name`)
+    equals one of ``rooms`` exactly (default :data:`PRO_ROOMS_EXACT`; a comma list or a sequence of names).
+
+    ``words`` (explicit only; the harvest's legacy rule, ``bloonsim.btv.session.pro_room``): instead, None when the
+    record has no room text, else whether its room name or icon holds one of the comma-separated words
+    (case-insensitive); also the boss-room exclusion (:data:`BOSS_ROOM_WORDS`)."""
+    if words is not None:
+        low = room_text(rec).lower()
+        if not low:
+            return None
+        return any(w.strip() and w.strip().lower() in low for w in str(words).split(","))
+    name = room_name(rec)
+    if not name:
         return None
-    return any(w.strip() and w.strip().lower() in low for w in str(words).split(","))
+    return name in room_set(rooms)
 
 
 def known_rooms(recs: Sequence[dict[str, Any]], dups: dict[str, str] | None = None) -> dict[str, Any]:
@@ -278,16 +311,17 @@ def known_rooms(recs: Sequence[dict[str, Any]], dups: dict[str, str] | None = No
     return out
 
 
-def room_counts(recs: Sequence[dict[str, Any]], words: str = PRO_ROOM_WORDS,
+def room_counts(recs: Sequence[dict[str, Any]], pro_rooms: str | Iterable[str] = PRO_ROOMS_EXACT,
                 rooms: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
-    """``{room text or "(room unknown)": {matches, pro (True / False / None), kinds}}`` (``--check``); ``rooms``:
-    :func:`known_rooms` (default: each record's own)."""
+    """``{room text or "(room unknown)": {matches, pro (True / False / None), kinds}}`` (``--check``; ``pro``:
+    :func:`room_is_pro` with the exact names ``pro_rooms``); ``rooms``: :func:`known_rooms` (default: each record's
+    own)."""
     out: dict[str, dict[str, Any]] = {}
     for r in recs:
         if rooms is not None:
             r = {**r, "room": rooms.get(r["match_id"])}
         k = room_text(r) or "(room unknown)"
-        e = out.setdefault(k, {"matches": 0, "pro": room_is_pro(r, words), "kinds": Counter()})
+        e = out.setdefault(k, {"matches": 0, "pro": room_is_pro(r, pro_rooms), "kinds": Counter()})
         e["matches"] += 1
         e["kinds"][r.get("kind")] += 1
     return {k: {**v, "kinds": dict(v["kinds"])} for k, v in sorted(out.items())}
@@ -378,9 +412,10 @@ def kept_slots(rec: dict[str, Any], rank_max: int | None) -> tuple[int, ...]:
 
 
 def pro_slots(rec: dict[str, Any], rank_max: int | None = None,
-              pro_rooms: str | None = PRO_ROOM_WORDS) -> tuple[int, ...]:
+              pro_rooms: str | Iterable[str] | None = PRO_ROOMS_EXACT) -> tuple[int, ...]:
     """[pro-rooms] The slots of ``rec`` that are pro data (user 2026-10-31: pro = a match in a pro arena room, not a
-    leaderboard rank). With ``pro_rooms`` (comma-separated words): both slots when :func:`room_is_pro` is True and
+    leaderboard rank). With ``pro_rooms`` (exact room names, default :data:`PRO_ROOMS_EXACT`, [zomg-only]): both
+    slots when :func:`room_is_pro` is True and
     the mode is not in :data:`NON_PRO_MODES`, none otherwise (a record without a room is not pro, as in the pro
     tables); ``rank_max`` additionally applies :func:`kept_slots`' rank rule. ``pro_rooms=None``: :func:`kept_slots`.
     A caller that judges a roomless trace by its replay twin passes ``{**rec, "room": known_rooms(...)[id]}``."""
@@ -891,15 +926,18 @@ def sequence_summary(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]
 
 # ------------------------------------------------------------------------------------------------------------------
 def build_tables(recs: Sequence[dict[str, Any]], rank_max: int | None = None,
-                 pro_rooms: str | None = None) -> dict[str, Any]:
+                 pro_rooms: str | Iterable[str] | None = None) -> dict[str, Any]:
     """Every table, per ``mode/ruleset`` group, human matches only; with ``rank_max`` only the players ranked at
-    most ``rank_max`` (module docstring, "Player filter"); with ``pro_rooms`` (comma-separated words) only the
+    most ``rank_max`` (module docstring, "Player filter"); with ``pro_rooms`` (exact room names, a comma list or a
+    sequence: [zomg-only] :data:`PRO_ROOMS`) only the
     matches whose room is a known pro room (:func:`room_is_pro`; a trace without a room is judged by its replay
     twin's room, :func:`known_rooms`; unknown rooms are excluded too; the excluded ones are listed under
     ``room_excluded``). Later recordings of one match and replay files of a traced match (:func:`duplicates`) are
     left out and listed under ``duplicates``."""
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     keep: Keep = {}
+    if pro_rooms is not None:
+        pro_rooms = ",".join(room_set(pro_rooms)) or None  # the tables' ``pro_rooms`` field: the comma list
     dups = duplicates(recs)
     rooms = known_rooms(recs, dups)
     excluded: list[str] = []

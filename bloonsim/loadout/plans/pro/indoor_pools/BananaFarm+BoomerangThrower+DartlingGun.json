@@ -22,11 +22,11 @@
   {
    "kind": "place",
    "tower": "DartlingGun",
-   "ref": "t1",
+   "ref": "t0",
    "path": 0,
    "position": [
-    227.33,
-    27.75
+    224.07,
+    300.89
    ],
    "min_round": 1,
    "by_round": 999,
@@ -36,65 +36,65 @@
    "max_attempts": 4,
    "min_cash": 900.0,
    "book_slot": 0,
-   "position_side": "right"
+   "position_side": "left"
   },
   {
    "kind": "upgrade",
    "tower": "",
-   "ref": "t1",
+   "ref": "t0",
    "path": 1,
    "position": null,
-   "min_round": 1,
+   "min_round": 2,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 900.0,
-   "book_slot": null
-  },
-  {
-   "kind": "place",
-   "tower": "DartlingGun",
-   "ref": "t2",
-   "path": 0,
-   "position": [
-    225.64,
-    56.45
-   ],
-   "min_round": 4,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 1125.0,
-   "book_slot": 1,
-   "position_side": "right"
-  },
-  {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t2",
-   "path": 1,
-   "position": null,
-   "min_round": 4,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 862.0,
+   "min_cash": 958.0,
    "book_slot": null
   },
   {
    "kind": "place",
    "tower": "BananaFarm",
+   "ref": "t2",
+   "path": 0,
+   "position": [
+    93.48,
+    24.07
+   ],
+   "min_round": 3,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1169.0,
+   "book_slot": 0,
+   "position_side": "left"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 4,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 600.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BoomerangThrower",
    "ref": "t3",
    "path": 0,
    "position": [
-    95.36,
-    234.78
+    83.19,
+    172.74
    ],
    "min_round": 5,
    "by_round": 999,
@@ -102,9 +102,54 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1312.0,
+   "min_cash": 600.0,
    "book_slot": 0,
-   "position_side": "right"
+   "position_side": "left"
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t3",
+   "path": 0,
+   "position": null,
+   "min_round": 5,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Strong",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t3",
+   "path": 0,
+   "position": null,
+   "min_round": 5,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Close",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "target",
+   "tower": "",
+   "ref": "t3",
+   "path": 0,
+   "position": null,
+   "min_round": 5,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "Last",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
   },
   {
    "kind": "upgrade",
@@ -118,7 +163,7 @@
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 472.0,
+   "min_cash": 262.5,
    "book_slot": null
   }
  ],
@@ -134,7 +179,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro_indoor_pools_BananaFarm+BoomerangThrower+DartlingGun",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -211,28 +256,28 @@
    "map": "indoor_pools",
    "loadout_key": "BananaFarm+BoomerangThrower+DartlingGun",
    "group": "Arena/Default",
-   "weight": 1.0,
+   "weight": 0.25,
    "gates": "arena",
    "eco": "default",
    "opening": {
     "purchases": 6,
-    "steps": 6,
-    "medoid_steps": 23
+    "steps": 9,
+    "medoid_steps": 35
    },
    "medoid": {
-    "match_id": "DUDOVBU",
-    "slot": 1
+    "match_id": "DUEFRCA",
+    "slot": 0
    },
    "members": [
     {
-     "match_id": "DUDOVBU",
-     "slot": 1,
-     "side": "right",
-     "name": "Alfie",
+     "match_id": "DUEFRCA",
+     "slot": 0,
+     "side": "left",
+     "name": "The1AboveAll",
      "rank": null,
-     "weight": 1.0,
-     "result": "win",
-     "last_round": 14
+     "weight": 0.25,
+     "result": "loss",
+     "last_round": 20
     }
    ],
    "params": {
@@ -249,11 +294,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },

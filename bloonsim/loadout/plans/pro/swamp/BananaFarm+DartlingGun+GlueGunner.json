@@ -22,11 +22,11 @@
   {
    "kind": "place",
    "tower": "BananaFarm",
-   "ref": "t0",
+   "ref": "t1",
    "path": 0,
    "position": [
-    25.6,
-    25.2
+    218.21,
+    298.18
    ],
    "min_round": 1,
    "by_round": 999,
@@ -39,46 +39,12 @@
    "position_side": "right"
   },
   {
-   "kind": "place",
-   "tower": "DartlingGun",
-   "ref": "t1",
-   "path": 0,
-   "position": [
-    220.43,
-    233.99
-   ],
-   "min_round": 2,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 980.0,
-   "book_slot": 0,
-   "position_side": "right"
-  },
-  {
    "kind": "upgrade",
    "tower": "",
    "ref": "t1",
-   "path": 1,
-   "position": null,
-   "min_round": 3,
-   "by_round": 999,
-   "spot": "coverage",
-   "mode": "",
-   "timing": "any",
-   "max_attempts": 4,
-   "min_cash": 730.0,
-   "book_slot": null
-  },
-  {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t0",
    "path": 0,
    "position": null,
-   "min_round": 4,
+   "min_round": 1,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
@@ -88,18 +54,52 @@
    "book_slot": null
   },
   {
-   "kind": "upgrade",
-   "tower": "",
-   "ref": "t0",
+   "kind": "place",
+   "tower": "DartlingGun",
+   "ref": "t2",
    "path": 0,
-   "position": null,
-   "min_round": 6,
+   "position": [
+    15.36,
+    235.76
+   ],
+   "min_round": 2,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1640.4,
+   "min_cash": 866.0,
+   "book_slot": 0,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t2",
+   "path": 1,
+   "position": null,
+   "min_round": 3,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 929.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t1",
+   "path": 0,
+   "position": null,
+   "min_round": 4,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1754.0,
    "book_slot": null
   },
   {
@@ -108,16 +108,16 @@
    "ref": "t3",
    "path": 0,
    "position": [
-    68.83,
-    20.19
+    176.27,
+    298.67
    ],
-   "min_round": 7,
+   "min_round": 5,
    "by_round": 999,
    "spot": "coverage",
    "mode": "",
    "timing": "any",
    "max_attempts": 4,
-   "min_cash": 1228.0,
+   "min_cash": 1149.0,
    "book_slot": 1,
    "position_side": "right"
   }
@@ -134,7 +134,7 @@
   "seed": 0,
   "extra": {},
   "name": "pro_swamp_BananaFarm+DartlingGun+GlueGunner",
-  "description": "Chipper-Farm-Wizard: max send eco behind a lean wizard/chipper defence that reacts to leaks; round-13 boosted regrow zebra push, round-18 MOAB.",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
   "eco": {
    "enabled": true,
    "start_round": 2,
@@ -211,28 +211,28 @@
    "map": "swamp",
    "loadout_key": "BananaFarm+DartlingGun+GlueGunner",
    "group": "Arena/Default",
-   "weight": 1.0,
+   "weight": 0.25,
    "gates": "arena",
    "eco": "default",
    "opening": {
     "purchases": 6,
     "steps": 6,
-    "medoid_steps": 93
+    "medoid_steps": 39
    },
    "medoid": {
-    "match_id": "DUEFYOO",
+    "match_id": "DUDOCEM",
     "slot": 1
    },
    "members": [
     {
-     "match_id": "DUEFYOO",
+     "match_id": "DUDOCEM",
      "slot": 1,
      "side": "right",
-     "name": "Player",
+     "name": "R3xxz",
      "rank": null,
-     "weight": 1.0,
-     "result": "win",
-     "last_round": 25
+     "weight": 0.25,
+     "result": "loss",
+     "last_round": 19
     }
    ],
    "params": {
@@ -249,11 +249,11 @@
     "min_rounds": 10,
     "boss_rooms": "boss,bloonarius,dreadbloon,lych,phayze,vortex,blastapopoulos",
     "dropped": {
-     "rows": 330,
+     "rows": 178,
      "other_rules": 0,
      "boss_room": 0,
-     "short": 24,
-     "kept": 306,
+     "short": 16,
+     "kept": 162,
      "room_unknown": 0
     }
    },
