@@ -1,6 +1,11 @@
 # Plan 2026-11-07: prune the repo, then rebuild decision-making on live status tables
 
-Two jobs, in order. Nothing in this file has been executed; it is the plan the owner asked for.
+**Closed 2026-11-12.** Both jobs were executed (log in §3b); after it, the table core became the live default
+(fb2c3f6b), RuleCoreV2 replaced the rule port (c1545251) and the table core lost its two live matches. The current
+plan is `PLAN_2026-11-12_LEAGUE.md`; the analysis is `REPORT_2026-11-12_STATE_AND_BLOCKERS.md`. §3c below is
+superseded.
+
+Two jobs, in order. (Written before execution as the plan the owner asked for.)
 `PLAN.md` stays the statement of goals (P1 / P2 / P3, the owner's doctrine in §2); this file replaces its §3-§5
 architecture and workstreams and its §7 shrink list once the owner approves it.
 

@@ -358,7 +358,11 @@ the owner's go.
 
 ## 5. Workstreams
 
-W0-W10 are built and merged (status in §4). The current work (the prune, then the status-table decision core) is
+**Current plan (2026-11-12): `docs/PLAN_2026-11-12_LEAGUE.md`**, the league: an automated improvement loop that
+replaces §4's proofs and §8's test rules as the way a change is accepted. §3 above describes the search stack and
+is historical; the live default is the table core (`decision_core/`, `lab/`).
+
+W0-W10 are built and merged (status in §4). The prune and the status-table decision core were
 planned and logged in `docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md` (§1 prune waves, §2 Job 2 workstreams, §3b
 progress log); the W0-W14 table and its details are in this file's git history (before 2026-11-07).
 

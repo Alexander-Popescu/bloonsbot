@@ -1,7 +1,7 @@
 # Repository map
 
-`PLAN.md` holds the goals, doctrine (§2) and target architecture; `PLAN_2026-11-07_PRUNE_AND_TABLES.md` is the
-current work plan and its progress log; `/CLAUDE.md` holds the rules of work. Everything else under `docs/` is a fact
+`PLAN.md` holds the goals and doctrine (§2); `PLAN_2026-11-12_LEAGUE.md` is the current work plan
+(`PLAN_2026-11-07_PRUNE_AND_TABLES.md` is the finished one, with its progress log); `/CLAUDE.md` holds the rules of work. Everything else under `docs/` is a fact
 sheet derived from the game binary, the game data or recorded play.
 
 ## `bloonsim/` packages
@@ -66,9 +66,11 @@ sheet derived from the game binary, the game data or recorded play.
 | Path | What it is |
 |---|---|
 | [PLAN.md](PLAN.md) | Goals, research findings, the three properties of "cannot lose", target architecture, proofs, open questions |
-| [PLAN_2026-11-07_PRUNE_AND_TABLES.md](PLAN_2026-11-07_PRUNE_AND_TABLES.md) | The current plan: the prune (waves, gate) and the status-table decision core; progress log §3b |
+| [PLAN_2026-11-12_LEAGUE.md](PLAN_2026-11-12_LEAGUE.md) | **The current plan:** the league (automated improvement loop on one laptop: opponent pool, champion / challengers, tuner, recalibrator, loss report), minimal testing, steps M0-M5 |
+| [PLAN_2026-11-07_PRUNE_AND_TABLES.md](PLAN_2026-11-07_PRUNE_AND_TABLES.md) | Finished plan: the prune (waves, gate) and the status-table decision core; progress log §3b |
 | [SPEC.md](SPEC.md) | APIs and data contracts of the layers, with file / line references |
 | [HISTORY_2026-11-08.md](HISTORY_2026-11-08.md) | What was tried 11-06..11-08 and its effect; the live matches; the prune; process lessons |
+| [REPORT_2026-11-12_STATE_AND_BLOCKERS.md](REPORT_2026-11-12_STATE_AND_BLOCKERS.md) | Analysis at c1545251: the live record, why the safety number is blind, ranked defects of the table core, process pitfalls, proposed rule and doc changes, owner decisions |
 | [BUILD.md](BUILD.md) | C++ build (also in a worktree), exactness / FMA rules, toolchain pin; performance history archived at `archive/docs/simulator/PERFORMANCE.md` |
 | [simulator/engine_semantics.md](simulator/engine_semantics.md) | The engine spec read from the 6.24 binary, with addresses; UNKNOWN list |
 | [simulator/ARCHITECTURE.md](simulator/ARCHITECTURE.md) | `bloonsim` state, tick phases, registries, determinism rules |
