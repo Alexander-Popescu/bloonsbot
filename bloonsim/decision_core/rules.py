@@ -399,6 +399,7 @@ class _V2Memory:
     attack_round: int | None = None                # the round of the last non-kill attack
     rush_until: int | None = None                  # our last rush is sent / on his field until this tick (approx.)
     farm_sale_rush: tuple | None = None            # (round, rushes funded by farm sales chosen in that round)
+    emergency_farm_sale: int | None = None         # the round R2's emergency / lethal last sold a farm or bank
     touched: dict = field(default_factory=dict)    # tower id -> the round it was placed / upgraded
     targeted: dict = field(default_factory=dict)   # tower id -> the round of its last targeting change
     seen: set = field(default_factory=set)         # tower ids seen on our board
@@ -544,6 +545,9 @@ class RuleCoreV2:
     #: sold (F4 of the 2026-11-12 loss reading: the anti-churn guard blocked the only surviving answer); defence
     #: towers stay unsellable. False: the guard applies there too (as before)
     emergency_sells_recent_farms: bool = True
+    #: R4 buys no farm / bank in a round in which R2's emergency or "lethal" sold one for defence (the smoke game
+    #: 2026-11-12: farm sold at t1758 for a Glue Gunner, a new farm bought by R4 at t1800). False: no such wait
+    no_farm_rebuy_after_emergency_sale: bool = True
     #: the match's random draws (the opening spikes' tick and route fraction)
     seed: int = 1
     mem: _V2Memory = field(default_factory=_V2Memory, compare=False, repr=False)
@@ -814,9 +818,10 @@ class RuleCoreV2:
             if farm:
                 row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), _num(r.get("cost")),
                                                repr(r["key"])))
-                return self._answer(row, how="p1", reason=f"{head}; emergency: no cash answer passes, the cheapest "
-                                    f"passing answer funded by farm sells {row['key']} P(death) {pd(row):.3f}",
-                                    **fin)
+                d = self._answer(row, how="p1", reason=f"{head}; emergency: no cash answer passes, the cheapest "
+                                 f"passing answer funded by farm sells {row['key']} P(death) {pd(row):.3f}", **fin)
+                self._remember(d, "emergency_farm_sale", rnd)
+                return d
             # never a row we cannot pay (cash + its own sells' proceeds); the hold is always eligible
             pool = [r for r in defensive if emergency_sells_ok(r) and (answer_category(r) != 3 or power_ok)
                     and affordable(r)] + [hold]
@@ -827,7 +832,10 @@ class RuleCoreV2:
             if row["key"] == "hold":
                 return self._make(kind="hold", how="lethal", key="hold", actions=(), cost=0.0, sells=(), reason=why,
                                   **fin)
-            return self._answer(row, how="lethal", reason=why, **fin)
+            d = self._answer(row, how="lethal", reason=why, **fin)
+            if sell_ids(row):
+                self._remember(d, "emergency_farm_sale", rnd)
+            return d
 
         # ---- R0: the opening ----
         if not mem.opening_done and rnd <= self.opening_rounds + 1:
@@ -837,6 +845,11 @@ class RuleCoreV2:
                 flags.append("r0_opening_done")
             elif nxt == "wait":
                 pass  # only the spikes are left and their tick has not come: the other rules act
+            elif type(nxt[0]).__name__ == "ActivatePower" and mem.power_tick is not None \
+                    and 0 < _power_lock_ticks(ctx.gd) and now - int(mem.power_tick) <= _power_lock_ticks(ctx.gd):
+                # the engine refuses any power for PowerGlobalCooldown after our last one: the other rules act, the
+                # spikes come once the lock is off
+                flags.append("r0_power_global_lock")
             else:
                 act, cost, label, kind = nxt
                 if self._churn(label, now):
@@ -901,8 +914,13 @@ class RuleCoreV2:
             from bloonsim.economy.moves import eco_value
 
             scored = []
+            rebuy_wait = self.no_farm_rebuy_after_emergency_sale and mem.emergency_farm_sale == rnd
             for m in ctx.economy_moves:
                 if m.move not in ("farm.place", "farm.tier", "bank", "bank.chain") or m.sells:
+                    continue
+                if rebuy_wait:
+                    if "r4_farm_sold_this_round" not in flags:
+                        flags.append("r4_farm_sold_this_round")
                     continue
                 if float(m.net_cash) > cash + 1e-6 or self._churn(m.key, now):
                     continue

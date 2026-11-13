@@ -1539,12 +1539,15 @@ def _hand_decision(kind: str, how: str, key: str, acts: tuple, tick: int, token:
                     reason=f"probe {kind} {key}", p1={}, p3={}, table_versions={}, tables_version=0, token=token)
 
 
-def _harness_run(m: Any, p: Any, ticks: int) -> list[tuple[int, str, Any]]:
-    """The harness: act every tick (no decision of the player's own), submit, step; (tick, kind, action) issued."""
+def _harness_run(m: Any, p: Any, ticks: int, *, broke: bool = False) -> list[tuple[int, str, Any]]:
+    """The harness: act every tick (no decision of the player's own), submit, step; (tick, kind, action) issued.
+    ``broke``: our cash set to 0 before every act (every send unaffordable: it stalls)."""
     issued = []
     last = [m.state.tick]
     for _ in range(int(ticks)):
         p._next = 10 ** 9
+        if broke:
+            m.state.players[0].cash = 0.0
         obs = m.observe(0, since_tick=last[0])
         last[0] = m.state.tick
         acts = p.act(obs)
@@ -1695,6 +1698,103 @@ def _fix3_i47(gd: Any) -> bool:
                        f"t{max(sends) if sends else None}); before, it waited until t{t0 + 1350}")
 
 
+def _fix3_stall(gd: Any) -> bool:
+    """A rush send stalled past STALL_TICKS drops the rush's rows only; a decision queued alongside keeps its rows."""
+    from bloonsim.match.actions import SendBloons, SetTargeting
+    from bloonsim.search.player import STALL_TICKS
+
+    say(f"\n== stall: a rush's sends stall past STALL_TICKS ({STALL_TICKS}): the rows of a decision queued "
+        f"alongside stay (harness)")
+    m, p, core, chip = _harness(gd)
+    for _ in range(30):
+        m.step()
+    t0 = int(m.state.tick)
+    rush = _hand_decision("rush", "p3:template", "rush:stall", tuple((i * 100, SendBloons("RedGroup1"))
+                                                                    for i in range(10)), t0, "probe-rush-stall")
+    _enact_harness(p, m, rush)
+    _harness_run(m, p, 20)
+    off = STALL_TICKS + 150
+    tg = _hand_decision("answer", "r3", "tgt:probe", ((off, SetTargeting(int(chip), "Last")),), int(m.state.tick),
+                        "probe-tgt-stall")
+    td = int(m.state.tick)
+    _enact_harness(p, m, tg)
+    say(f"  t{t0} rush of 10 sends every 100 ticks; t{td} {tg.id} queued alongside, its targeting due t{td + off}; "
+        f"our cash held at $0 from now (every send stalls)")
+    _harness_run(m, p, off + 60, broke=True)
+    res = [(r.tick, r.accepted) for r in m.state.action_results if r.player == 0
+           and type(r.action).__name__ == "SetTargeting"]
+    notes = [n for n in p.notes if "dropped" in n or "kept" in n]
+    say(f"  notes {notes[-3:]}; queue now {len(p._queue)} rows; targeting results {res}")
+    ok = bool(res) and res[0][1] and any("kept 1 rows" in n for n in notes) and not p._queue
+    p.close()
+    return verdict(ok, f"stall: the rush's sends were dropped after the stall and the queued targeting landed at "
+                       f"t{res[0][0] if res else None} (due t{td + off})")
+
+
+def _fix3_r0lock() -> bool:
+    """R0's opening spikes wait for the global power lock."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision_core.interface import CoreContext
+    from bloonsim.decision_core.rules import LIVE_CORE
+
+    say("\n== R0 spikes and the global power lock (Arena / Default, synthetic tables, round 1)")
+    gd = load_game_data(None, "Arena", "Default")
+    rows = [_answer("hold", 0.0, kind="hold"), _answer("power:RedHotSpikes", 0.0, kind="power", power=RHS)]
+    out = {}
+    for ago in (12, 300):
+        core = LIVE_CORE()
+        core.mem.power_tick = TICK - ago
+        core.mem.spike_at = TICK - 1
+        core.mem.spike_frac = 0.85
+        d = core.decide(_tables(rows, ours=_ours(cash=100.0, rnd=1, defence=_DEF)), tick=TICK,
+                        ctx=CoreContext(gd=gd, cash=100.0))
+        out[ago] = d
+        say(f"  our last power {ago} ticks ago: t{TICK} {d.id} ({d.how}) flags {list(d.flags)}")
+    ok = out[12].keys.get("answer") != "open:spikes" and "r0_power_global_lock" in out[12].flags \
+        and out[300].keys.get("answer") == "open:spikes"
+    return verdict(ok, f"R0 lock t{TICK}: no opening spikes 12 ticks after a power ({out[12].id}), spikes 300 ticks "
+                       f"after ({out[300].id})")
+
+
+def _fix3_rebuy() -> bool:
+    """After R2's emergency sold a farm, R4 buys no farm in the same round (no_farm_rebuy_after_emergency_sale)."""
+    from bloonsim.decision_core.interface import CoreContext
+    from bloonsim.decision_core.rules import LIVE_CORE
+    from bloonsim.lab.store import TableStore
+
+    say("\n== no farm re-bought in the round R2's emergency sold one (smoke game t1758 sale, t1800 re-buy)")
+    farms = (SimpleNamespace(tower_id=21, sell_value=880.0, is_bank=False),)
+    sale = [_answer("hold", 0.15, kind="hold"),
+            _answer("sell:21|place:GlueGunner", 0.0, cost=445.0, sells=((21, 880.0),), kind="sell_fund",
+                    place="GlueGunner")]
+    farm = _move("farm.tier:9:0", 1779.0, 1100.0, tid=9)
+    out = {}
+    for flag in (True, False):
+        core = LIVE_CORE(no_farm_rebuy_after_emergency_sale=flag)
+        d1 = core.decide(_tables(sale, ours=_ours(cash=225.0, farms=farms, rnd=2)), tick=TICK,
+                         ctx=CoreContext(cash=225.0))
+        t2 = TICK + 200
+        rows = [_answer("hold", 0.0, kind="hold")]
+        for r in rows:
+            r["base_tick"] = t2
+        store = TableStore()
+
+        def mut(dd: Any, rows: list = rows) -> None:
+            dd.eco = (_ours(cash=1355.0, rnd=2, defence=_DEF), None)
+            for r in rows:
+                dd.put("answer", r)
+
+        store.publish(mut, tick=t2)
+        d2 = core.decide(store.latest(), tick=t2, ctx=CoreContext(economy_moves=(farm,), cash=1355.0))
+        out[flag] = (d1, d2)
+        say(f"  no_farm_rebuy_after_emergency_sale={flag}: t{TICK} {d1.id} ({d1.how}); t{t2} {d2.id} ({d2.how}) "
+            f"flags {list(d2.flags)}")
+    ok = out[True][0].keys.get("answer") == "sell:21|place:GlueGunner" and out[True][1].how != "r4" \
+        and "r4_farm_sold_this_round" in out[True][1].flags and out[False][1].how == "r4"
+    return verdict(ok, f"rebuy: after the emergency farm sale the same round's farm purchase waits "
+                       f"({out[True][1].id}); with the switch off R4 buys it ({out[False][1].id})")
+
+
 def cmd_fix3(a: Any) -> int:
     from bloonsim.data.gamedata import load_game_data
 
@@ -1711,6 +1811,12 @@ def cmd_fix3(a: Any) -> int:
         ok &= _fix3_f8(gd)
     if "i47" in items:
         ok &= _fix3_i47(gd)
+    if "stall" in items:
+        ok &= _fix3_stall(gd)
+    if "r0lock" in items:
+        ok &= _fix3_r0lock()
+    if "rebuy" in items:
+        ok &= _fix3_rebuy()
     return 0 if ok else 2
 
 
@@ -1788,7 +1894,7 @@ def main(argv: list[str] | None = None) -> int:
     la = sub.add_parser("livelock-analyse")
     la.add_argument("path")
     fx = sub.add_parser("fix3")
-    fx.add_argument("--items", default="f1,f4,f7,f8,i47")
+    fx.add_argument("--items", default="f1,f4,f7,f8,i47,stall,r0lock,rebuy")
     a = ap.parse_args(argv)
     if a.cmd == "livelock-analyse":
         return livelock_analyse(Path(a.path))
