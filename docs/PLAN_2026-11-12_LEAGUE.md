@@ -272,6 +272,9 @@ verified either way.
 | B8 | What he can send includes his bank and his farm sales; his sending habits are learned during the match. | math + sim | no |
 | B9 | Late game: stall tower, blimp answers, and the long blimp crossing simulated to its end (no silent cut at 4,800 ticks). | sim + winners | unchecked |
 | B10 | Never choose an answer we cannot pay for; an action that did not land is retried or replaced, not remembered as done. | math | no |
+| B11 | A forecast in which we die reads as a death (a dead fork read P(death) 0.152, so an empty board read "holds"); the survive table is refitted on the bot's own league rows. From `docs/league/LOSS_READING_2026-11-12_TABLES_V2.md` (F1). | sim | no |
+| B12 | The emergency may sell a farm it has just placed or tiered when that is the only answer that survives (F4). | sim | no |
+| B13 | No answer the engine refuses is offered (a locked power, F7); a defence answer of any rule goes ahead of a queued eco chain (F8). | math | no |
 
 **C. Attack**
 
