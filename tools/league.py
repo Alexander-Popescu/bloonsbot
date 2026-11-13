@@ -20,7 +20,8 @@ if str(ROOT) not in sys.path:
 
 SUBCOMMANDS = {"run": "runner:main", "submit": "queue:main_submit", "status": "queue:main_status",
                "report": "report:main", "reference": "reference:main", "pool": "pool:main", "game": "game:main",
-               "throughput": "runner:main", "takeover": "takeover:main"}
+               "throughput": "runner:main", "takeover": "takeover:main",
+               "validity": "validity:main"}
 # maintenance and checks: re-pin the champion after a league-code change, a manual crown and a stub validity file
 # (both for checks only, both shown as such), a version's rows with their scores, the verdict on the rows on disk
 SUBCOMMANDS.update({"repin": "queue:main_repin", "crown": "queue:main_crown",
