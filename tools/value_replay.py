@@ -60,7 +60,10 @@ def _detail(r: dict, wait: dict, gd, rnd: int, p) -> str:
         out.append(f"      {s}: dD {ov['D'] - wv['D']:,.0f} (dLiquid {d_liq:,.0f} = dCash {d_cash:,.0f} + ..., dDef "
                    f"{d_def:,.0f}, dIncome/round {d_inc:,.1f}, lives {o['ours'].get('lives')} vs "
                    f"{w['ours'].get('lives')}, dW_him {d_him:,.0f}; end t{o.get('end_tick')} vs t{w.get('end_tick')}, "
-                   f"bought {o.get('bought')} vs {w.get('bought')})")
+                   f"his lives {(o.get('his') or {}).get('lives')} vs {(w.get('his') or {}).get('lives')} dead "
+                   f"{o.get('his_dead')} vs {w.get('his_dead')}, his cash {(o.get('his') or {}).get('cash')} vs "
+                   f"{(w.get('his') or {}).get('cash')}, end round {o.get('end_round')} vs {w.get('end_round')}, "
+                   f"carried {bool(r.get('carried'))}, bought {o.get('bought')} vs {w.get('bought')})")
     return "\n".join(out)
 
 
@@ -73,6 +76,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("logs", nargs="+")
     ap.add_argument("--show", type=int, default=15)
     ap.add_argument("--detail", action="store_true", help="each row above its bound: where its value comes from")
+    ap.add_argument("--saves-some", action="store_true",
+                    help="only an option that adds defence bounded alive where wait dies (RuleCoreV2.bound_saves "
+                         "True); default every option (the core's default)")
     ap.add_argument("--use-worth", type=float, default=None,
                     help="a power use's worth (default: read off the log's power rows, else 0)")
     ap.add_argument("--logged", action="store_true", help="the rows' logged V and UB, not recomputed")
@@ -124,7 +130,12 @@ def main(argv: list[str] | None = None) -> int:
                                         root_lives=int(r.get("lives_root") or wait.get("lives_root") or 150),
                                         dead_extra=dead_extra, his_back=hb,
                                         pay_added=float(r.get("pay_added") or 0.0), base_tick=bt,
-                                        eco_back=a.eco_back)
+                                        eco_back=a.eco_back,
+                                        saves=(not a.saves_some) or bool(r.get("sells"))
+                                        or (not r.get("eco") and r.get("option") != "rush"),
+                                        unlock=bool(r.get("eco"))
+                                        and (r.get("first_action") or {}).get("type") == "PlaceTower",
+                                        funding=str(r.get("funding") or "now"))
                 rv = (V.line_scen_value(r, gd, rnd, p, wait=wait, dfw=dfw, timing=timing, wait_round_ticks=wrt)
                       if scen else V.line_row_value(r, gd, rnd, p, wait_round_ticks=wrt,
                                                     ref_end_tick=wait.get("end_tick")))

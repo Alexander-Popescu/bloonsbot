@@ -193,6 +193,7 @@ def check_lines(recs: dict, rooms: tuple, tol: float, *, stored: bool, route_n: 
     n = covered = typed = errs = 0
     over: list[str] = []
     missing: list[str] = []
+    classes: dict[str, int] = {}
     by_src: dict[str, int] = {}
     unplayable: dict[str, int] = {}
     for mid, rec in sorted(recs.items()):
@@ -229,18 +230,23 @@ def check_lines(recs: dict, rooms: tuple, tol: float, *, stored: bool, route_n: 
                 over.append(f"{mid}/{p} {rec['map']} {typ} ${float(price):,.0f} > limit ${float(limit):,.0f} "
                             f"(cash ${cash:,.0f}, horizon {horizon} ticks)")
             same = [o for o in opts if type(o.first).__name__ == "PlaceTower" and str(o.first.tower) == typ]
-            if not same:
-                continue
-            typed += 1
-            best = min(same, key=lambda o: math.hypot(float(o.first.x) - fx, float(o.first.y) - fy))
-            d = math.hypot(float(best.first.x) - fx, float(best.first.y) - fy)
-            if d <= tol:
+            d = None
+            best = None
+            if same:
+                typed += 1
+                best = min(same, key=lambda o: math.hypot(float(o.first.x) - fx, float(o.first.y) - fy))
+                d = math.hypot(float(best.first.x) - fx, float(best.first.y) - fy)
+            if d is not None and d <= tol:
                 covered += 1
                 src = str(best.source) + ":" + str(best.key).split(":")[-1].rstrip("0123456789")
                 by_src[src] = by_src.get(src, 0) + 1
             else:
-                missing.append(f"{mid}/{p} {rec['map']} {typ} pro ({fx:.0f}, {fy:.0f}) nearest generated "
-                               f"({float(best.first.x):.0f}, {float(best.first.y):.0f}) {d:.0f} px")
+                # round 3 item 6: the class of a missing spot (``_miss_class``)
+                cls, note = _miss_class(st, p, gd, lo, typ, fx, fy)
+                classes[cls] = classes.get(cls, 0) + 1
+                near = ("no placement of the type generated" if best is None else
+                        f"nearest generated ({float(best.first.x):.0f}, {float(best.first.y):.0f}) {d:.0f} px")
+                missing.append(f"{mid}/{p} {rec['map']} {typ} pro ({fx:.0f}, {fy:.0f}) {near}; {cls}: {note}")
     print(f"line generator check (stored {stored}, route spots {route_n}), rooms {list(rooms) or 'all'}: {n} seats "
           f"({errs} not set up)")
     print(f"  pro's first placement type generated: {typed} / {n}; its spot within {tol:g} px: {covered} / {n} "
@@ -249,9 +255,47 @@ def check_lines(recs: dict, rooms: tuple, tol: float, *, stored: bool, route_n: 
           f"plays (manual aim, the lottery slot): {dict(sorted(unplayable.items()))}")
     for s in over:
         print("  over:", s)
-    for s in missing[:12]:
+    print(f"  missing by class: {dict(sorted(classes.items()))}")
+    for s in missing:
         print("  missing:", s)
     return 0
+
+
+def _miss_class(st, p: int, gd, lo: tuple, typ: str, fx: float, fy: float) -> tuple[str, str]:
+    """Round 3 item 6: why the pro's first spot is not among the options: the engine refuses the spot on the seat's
+    board (water / special placement or a blocked spot), the type has no route spot (the route generator's planner
+    has none for it), the spot is beyond the type's reach of the route, or it is in reach but not one of the route
+    spots chosen (with its share of the best coverage)."""
+    import math
+
+    import numpy as np
+
+    from bloonsim.decision_core import options as O
+    from bloonsim.lab.answers import _spot_env
+    from bloonsim.maps_ai.placement import _place_planner, _tower_range, can_place
+
+    env = _spot_env(st, p, gd, lo, ())
+    if not can_place(env, typ, fx, fy):
+        return "spot refused", "can_place refuses the pro's spot on the seat's board"
+    rs = O.route_spots(env, typ, O.ROUTE_SPOTS)
+    try:
+        sp = _place_planner(gd, env.map_name, env.side, tuple(sorted({typ} | set(lo))), 8.0)
+        samples = sp.samples
+        dist = float(np.sqrt(((samples - np.array([fx, fy])) ** 2).sum(axis=1)).min()) if len(samples) else math.inf
+        rng = max(float(_tower_range(gd, typ)), 40.0)
+        cov = sp.coverage(rng)
+        valid = sp.valid(typ)
+        best = float(cov[valid].max()) if valid.any() else 0.0
+        i = int(np.argmin(((sp.cand - np.array([fx, fy])) ** 2).sum(axis=1)))
+        share = float(cov[i]) / best if best > 0 else 0.0
+    except Exception as e:  # noqa: BLE001 - no planner for this map side
+        return "no planner", f"{type(e).__name__}: {e}"
+    if not rs:
+        return "no route spot", f"route_spots gives none for {typ}; route {dist:.0f} px away, reach {rng:.0f}"
+    if dist > rng:
+        return "far from route", f"route {dist:.0f} px away > reach {rng:.0f}"
+    return "in reach, not chosen", (f"route {dist:.0f} px, reach {rng:.0f}, coverage {share:.2f} of the best; "
+                                    f"route spots {[(round(x), round(y)) for x, y in rs]}")
 
 
 def main(argv: list[str] | None = None) -> int:

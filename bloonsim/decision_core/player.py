@@ -285,6 +285,14 @@ class TablesPlayer(RootPlayer):
             dl.line_inherit = bool(getattr(self.core, "line_inherit", True))
             dl.line_stage3_on = bool(getattr(self.core, "line_stage3", True))
             dl.line_rearm = bool(getattr(self.core, "line_rearm", True))
+            # round 3 items 1 and 3: the rows carried across roots, the cash tolerance of their key, the bound alive
+            # only for an option that adds defence where wait dies
+            dl.line_carry_on = bool(getattr(self.core, "line_carry", True))
+            dl.line_carry_cash_tol = float(getattr(self.core, "line_carry_cash_tol", 500.0))
+            dl.line_est_save_share = float(getattr(self.core, "line_est_save_share", 0.5))
+            dl.line_bound_saves = bool(getattr(self.core, "bound_saves", False))
+            # round 3 item 5: the reaction (live pi and the line forks' pi) changes targeting too
+            dl.line_react_target = bool(getattr(self.core, "react_targeting", False))
             dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))
             # M7: the stored sources as options beside the generated ones; spots from the map's route per type
             dl.line_stored = bool(getattr(self.core, "stored_as_options", True))
@@ -359,6 +367,8 @@ class TablesPlayer(RootPlayer):
         pending = self._pending_on() and self.own_schedule
         if st is not base and self.own_schedule and (self._guard_on() or pending):
             self._stamp_inflight(st)  # bugs-core 3: the fork base carries the in-flight rows' purchases
+        if st is not base and not self.own_schedule and self._pending_on():
+            self._stamp_live_pending(st, tick)  # round 3 item 8: live, the loop's rows still due
         runner.bad_spots = tuple(sorted(self._bad_spots))
         # his waves seen on our track (RootPlayer._events: Observation.own_field_sends): the DefenceLab's stream (T2)
         runner.his_sends = tuple(self._his_sends)
@@ -536,7 +546,9 @@ class TablesPlayer(RootPlayer):
                 self._live_acts.pop(next(iter(self._live_acts)))
             live_rush = self._live_rush is not None and int(tick) <= int(self._live_rush[1])
             last = max((int(o) for o, _a in acts), default=0)
-            if d.kind == "answer":
+            if d.kind == "answer" or self._pending_on():
+                # round 3 item 8: with pending_in_root every kind's rows are kept (the live fork base stamps the ones
+                # still due, ``_stamp_live_pending``)
                 plan = self._plan_cash(d, acts)
                 self._live_plan[str(d.token)] = [(int(tick) + int(o), s, p, a)
                                                  for (o, a), (s, p) in zip(acts, plan)]
@@ -809,6 +821,38 @@ class TablesPlayer(RootPlayer):
                 insort(st.pending_actions, sa, key=lambda x: (x.tick, x.player, x.seq))
         except Exception as e:  # noqa: BLE001 - a stand-in state: the base without them (noted)
             self._note(f"tx: in-flight rows not stamped on the fork base: {type(e).__name__}: {e}")
+            return 0
+        return len(rows)
+
+    def _stamp_live_pending(self, st: Any, tick: int) -> int:
+        """Round 3 item 8 (design §5.2, the live loop): the rows of the transactions handed to the loop (not reported
+        unsent or ended, ``_live_txs``) that are still due after ``tick`` (their due tick = the decision tick + the
+        row's offset) stamped on the fork base ``st`` (a clone) at their due tick: the labs fork the root with our
+        pending actions, and their spend leaves the root's cash (``options.cash_after_pending``). A row due at or
+        before ``tick`` is not stamped: the loop may have issued it and the game may show it already (stamping it
+        could apply it twice); the hold-back on rows that predate our action covers those. A row naming a tower not
+        on the board yet is left out. Never run: the live loop needs the game. Returns the rows stamped."""
+        from bisect import insort
+
+        from bloonsim.match.actions import StampedAction
+        from bloonsim.search.player import _ID_ROWS
+
+        live = {x[0] for x in self._live_txs}
+        rows = [(int(due), a) for tok, plan in self._live_plan.items() if tok in live
+                for due, _s, _p, a in plan if int(due) > int(tick)]
+        if not rows:
+            return 0
+        try:
+            me = int(self.index or 0)
+            have = {int(i) for i in st.sides[me].towers}
+            rows = [(t, a) for t, a in rows
+                    if type(a).__name__ not in _ID_ROWS or int(getattr(a, "tower_id", -1)) in have]
+            for t, a in sorted(rows, key=lambda x: x[0]):
+                sa = StampedAction(tick=max(int(st.tick), t), player=me, seq=int(st.action_seq), action=replace(a))
+                st.action_seq += 1
+                insort(st.pending_actions, sa, key=lambda x: (x.tick, x.player, x.seq))
+        except Exception as e:  # noqa: BLE001 - a stand-in state: the base without them (noted)
+            self._note(f"t{tick} tx: live pending rows not stamped on the fork base: {type(e).__name__}: {e}")
             return 0
         return len(rows)
 
