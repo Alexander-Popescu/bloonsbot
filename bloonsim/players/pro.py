@@ -46,10 +46,11 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
 * (f) per-tower order: an ability, a bank withdrawal, a targeting mode beyond First / Last / Close / Strong or a
   flight mode on tower k waits while an earlier upgrade of k is still waiting (or has no result yet): the upgrade
   may grant the ability slot / mode it uses (pro replay fidelity results, doc removed 2026-11-06); it waits
-  under the same cap (``dropped_by["order"]``). A bank withdrawal does not wait behind an upgrade of k that is only
-  waiting for cash ((j): the pro empties the bank and buys its upgrade in one sample; the inferred withdrawal is
-  stamped after the upgrade and pays for it), only behind one submitted with no result yet or held for another
-  reason;
+  under the same cap (``dropped_by["order"]``). A bank withdrawal on a tower that already is a bank (Banana Farm
+  path index 1 tier 3, Monkey Bank, applied) does not wait behind an upgrade of k that is only waiting for cash ((j):
+  the pro empties the bank and buys its upgrade in one sample; the inferred withdrawal is stamped after the upgrade
+  and pays for it), only behind one submitted with no result yet or held for another reason. On a tower not a bank
+  yet it waits as before (a withdrawal there pays 0 and is used up); ``withdrawals_not_bank`` counts those held so;
 * (g) a sale supersedes: when the ``SellTower`` of k is submitted, the earlier inputs on k still waiting (an upgrade
   the pro bought just before selling and the player could not afford here) are dropped (``dropped_by["sold"]``), and
   so is any input on k after the sale was accepted, instead of being refused ``no_such_tower``;
@@ -88,8 +89,8 @@ accepted later), ``dropped`` / ``dropped_by``, ``refused`` / ``refused_by`` (fin
 ``retried`` (queue-full resubmissions), ``skipped`` (recorded banana pulls), ``unplayed`` (inputs not yet due or
 still waiting when the match ended), ``phase_locked`` / ``phase_fallback`` ((i): later re-path bursts fired on their
 plane's phase / at the window end or the recorded tick), ``withdrawals_inferred`` / ``withdrawals_done`` /
-``withdrawals_short`` ((j); only when the slot has inferred withdrawals), ``send_lag`` / ``sends_lagged`` ((k); only
-when ``send_lag`` is on).
+``withdrawals_short`` / ``withdrawals_not_bank`` ((j), (f); only when the slot has inferred withdrawals),
+``send_lag`` / ``sends_lagged`` ((k); only when ``send_lag`` is on).
 """
 
 from __future__ import annotations
@@ -162,6 +163,16 @@ def _after_upgrade(a: Any) -> bool:
     if isinstance(a, A.SetTargeting):
         return str(a.mode) not in _BASE_TARGET_MODES
     return isinstance(a, A.TowerCommand) and a.command == "flight_mode"
+
+
+#: (f) the upgrade that makes a tower a bank: Banana Farm path index 1 ("path 2" in the game files) tier 3, Monkey
+#: Bank (``research/towers/banana_farm.md``: its weapon slot 1 becomes ``MonkeyBank.weapon``)
+_BANK_TOWER, _BANK_PATH, _BANK_TIER = "BananaFarm", 1, 3
+
+
+def _is_bank(tv: Any) -> bool:
+    """(f) an own tower view that holds a bank (its Monkey Bank upgrade applied)."""
+    return tv.type_name == _BANK_TOWER and (tv.p1, tv.p2)[_BANK_PATH] >= _BANK_TIER
 
 
 def _ref_of(a: Any) -> int | None:
@@ -298,6 +309,9 @@ class ProReplayPlayer:
         #: (j) inferred withdrawals among the inputs, accepted, and accepted paying less than inferred (the sim's
         #: bank held less: it withdraws what is there)
         self.n_wd = self.n_wd_done = self.n_wd_short = 0
+        #: (f) withdrawals (input indices) that waited behind a cash-waiting upgrade of their tower because the tower
+        #: was not a bank yet (the old order rule)
+        self._wd_not_bank: set[int] = set()
         #: (k) recorded sends whose tick was shifted by ``send_lag``
         self.n_lagged = 0
         self._wd_amount: dict[int, float] = {}  # input index -> inferred amount
@@ -667,6 +681,7 @@ class ProReplayPlayer:
         # (f) the same without the upgrades only waiting for cash: what a bank withdrawal waits behind (it is the
         # cash the upgrade waits for)
         upg_held = dict(upgrading)
+        banks = {int(tv.id) for tv in obs.my_board.towers or () if _is_bank(tv)}
         for it in self._open:
             a = it.action
             if isinstance(a, A.ActivatePower) and a.power not in self._powers:
@@ -687,7 +702,12 @@ class ProReplayPlayer:
             if (isinstance(a, A.UpgradeTower) and k is not None and why != "cash"
                     and t - it.tick <= self.max_defer_ticks):
                 upg_held[k] = min(upg_held.get(k, _NEVER), it.idx)  # submitted below, or held for another reason
-            before = upg_held if isinstance(a, A.WithdrawBank) else upgrading
+            before = upgrading
+            if isinstance(a, A.WithdrawBank) and k is not None:
+                if self._placed.get(k) in banks:
+                    before = upg_held
+                elif why is None and upgrading.get(k, _NEVER) < it.idx <= upg_held.get(k, _NEVER):
+                    self._wd_not_bank.add(it.idx)  # not a bank yet: the old rule holds it
             if why is None and k is not None and before.get(k, _NEVER) < it.idx and _after_upgrade(a):
                 why = "order"
             if why is not None:
@@ -749,7 +769,8 @@ class ProReplayPlayer:
         for key, n in self.refused_by.items():
             by_reason[key.split(":", 1)[0]] += n
         wd = ({"withdrawals_inferred": self.n_wd, "withdrawals_done": self.n_wd_done,
-               "withdrawals_short": self.n_wd_short} if self.n_wd else {})
+               "withdrawals_short": self.n_wd_short, "withdrawals_not_bank": len(self._wd_not_bank)}
+              if self.n_wd else {})
         if self.send_lag:
             wd = {**wd, "send_lag": self.send_lag, "sends_lagged": self.n_lagged}
         return {"actions": self._n_actions, "submitted": self.n_submitted, "accepted": self.n_accepted,
