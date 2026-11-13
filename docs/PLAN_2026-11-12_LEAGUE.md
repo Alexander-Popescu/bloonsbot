@@ -186,6 +186,34 @@ same scorecard as league games and added to the ledger; its positions are kept f
 
 ## 5. The improvement loop
 
+### 5.0 Scan first, league last (2026-11-13, the owner's instruction: the many-games loop does not scale)
+
+What went wrong with the first loop: a version with known defects was sent through 90+ paired games (hours) to
+learn it was level with the champion, while two readings of single games found about ten defects. Reading by an
+agent does not scale either: it is manual, it sees three rows a decision, and each defect class is found by hand
+again in the next game. The loop is replaced by this one; the league of §3 stays, as the last gate only.
+
+1. **The scanner (`tools/scan.py`).** A program, not an agent, reads a game's decision log and its per-tick rows
+   and reports every decision that breaks a named check, with the lives and cash it cost. Each defect class a
+   reading ever finds becomes a check, so it is found by machine in every later game. First checks, from the
+   readings of 2026-11-13: lives lost while the hold passed; cash idle while the hold fails; eco or farm spend
+   while the hold's expected leak is high; a passing row on the table and not bought (with the refusing rule); a
+   sale whose purchase never landed; the same row chosen twice; a row bought that did not lower the forecast; the
+   forecast first failing less than N ticks before the lives fell (late forecast); an opening step taken while
+   tiers were owed; defence value and farm count against the recorded pro in that seat at the same tick. Output:
+   one table per game and one ranked table over many games (class, games hit, lives lost, example ticks).
+2. **Fix by class, verify in minutes.** The worst class is fixed (Fable brief, Opus build), then checked on (a)
+   the games that showed it, re-scanned: the class's count must fall and no other class rise; (b) the fixed
+   positions (takeover, about 10 minutes). No long run in this step.
+3. **Every death becomes a position.** A game the bot loses adds a start point 1,000 ticks before the first life
+   lost to the position set, so the next version is tried on it in seconds, not in a whole game.
+4. **The league runs only on a clean scan.** A version goes to the paired games when the scanner finds nothing
+   above its noise on the scan set (the three early deaths, the six takeover deaths, then a fixed 16 fixtures).
+   Several such versions are never queued one behind another: the newest replaces the older ones.
+5. **Speed.** One slow game is profiled; what the profile shows (row reuse between decisions with an unchanged
+   board, early end of a settled fork, per-fork Python overhead) is built as engine-neutral changes checked by
+   identical decision records.
+
 ### 5.1 The tuner (no session needed)
 
 - The core's numbers are already fields of one dataclass (`RuleCoreV2`: floor on the chance of dying, kill
