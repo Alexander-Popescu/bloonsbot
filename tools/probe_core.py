@@ -1539,12 +1539,15 @@ def _hand_decision(kind: str, how: str, key: str, acts: tuple, tick: int, token:
                     reason=f"probe {kind} {key}", p1={}, p3={}, table_versions={}, tables_version=0, token=token)
 
 
-def _harness_run(m: Any, p: Any, ticks: int) -> list[tuple[int, str, Any]]:
-    """The harness: act every tick (no decision of the player's own), submit, step; (tick, kind, action) issued."""
+def _harness_run(m: Any, p: Any, ticks: int, *, broke: bool = False) -> list[tuple[int, str, Any]]:
+    """The harness: act every tick (no decision of the player's own), submit, step; (tick, kind, action) issued.
+    ``broke``: our cash set to 0 before every act (every send unaffordable: it stalls)."""
     issued = []
     last = [m.state.tick]
     for _ in range(int(ticks)):
         p._next = 10 ** 9
+        if broke:
+            m.state.players[0].cash = 0.0
         obs = m.observe(0, since_tick=last[0])
         last[0] = m.state.tick
         acts = p.act(obs)
@@ -1743,8 +1746,7 @@ def _leak_synthetic() -> bool:
     for r in rows:
         el = expected_leak(r)
         say(f"  {r['key']:<26} cost ${r['cost']:>6,.0f} P(death) {r['p_death_expected']:.3f} expected leak {el:6.1f} "
-            f"saves {hold_leak - el:6.1f}" + (f" ({(hold_leak - el) * 20.0 / r['cost']:.3f} x $ per $)"
-                                              if r["cost"] > 0 else ""))
+            f"saves {hold_leak - el:6.1f} net ${20.0 * (hold_leak - el) - r['cost']:,.0f} (life $20)")
     ours = _ours(cash=1300.0, rnd=6, defence=(SimpleNamespace(tower_id=56, sell_value=200.0),
                                                SimpleNamespace(tower_id=57, sell_value=200.0)))
     got = {}
@@ -1756,27 +1758,40 @@ def _leak_synthetic() -> bool:
     ok = got[False].keys.get("answer") == "up:56.0->10" and got[True].keys.get("answer") == "place:HeliPilot@120,150" \
         and any(f == "free_row_compounded:tgt:56->Strong" for f in got[True].flags)
     # R3 (the hold passes P1, its expected leak is above 0): the old rule's cheapest passing upgrade, the new one's
-    th3 = {"40xBlueSpaced1|+1": (0.3, "+1")}
-    rows3 = [_leak_row("hold", 0.010, cost=0.0, kind="hold", raw={"40xBlueSpaced1|+1": 60}, nat=5, threats=th3),
-             _leak_row("up:56.0->10", 0.008, cost=120.0, raw={"40xBlueSpaced1|+1": 58}, nat=5, threats=th3),
-             _leak_row("place:HeliPilot@120,150", 0.000, cost=1200.0, kind="place", place="HeliPilot",
-                       raw={"40xBlueSpaced1|+1": 0}, nat=0, threats=th3)]
-    ours3 = _ours(cash=2000.0, rnd=6, defence=(SimpleNamespace(tower_id=56, sell_value=200.0),))
-    for r in rows3:
-        say(f"  R3 rows: {r['key']:<26} cost ${r['cost']:>6,.0f} expected leak {expected_leak(r):5.1f}")
-    got3 = {}
-    for flag in (False, True):
-        d = _d2(LIVE_CORE(leak_priced_defence=flag), _tables(rows3, ours=ours3))
-        got3[flag] = d
-        say(f"  R3 leak_priced_defence={flag}: t{TICK} {d.id} ({d.how}) | {d.reason}")
-    ok3 = got3[False].keys.get("answer") == "up:56.0->10" and got3[True].keys.get("answer") == \
-        "place:HeliPilot@120,150" and got3[True].how == "r3"
+    ok3 = True
+    small = None
+    for tag, hraw, hnat, uraw in (("big leak", 150, 20, 148), ("small leak", 60, 5, 58)):
+        th3 = {"40xBlueSpaced1|+1": (0.5, "+1")}
+        rows3 = [_leak_row("hold", 0.010, cost=0.0, kind="hold", raw={"40xBlueSpaced1|+1": hraw}, nat=hnat,
+                           threats=th3),
+                 _leak_row("up:56.0->10", 0.008, cost=120.0, raw={"40xBlueSpaced1|+1": uraw}, nat=hnat, threats=th3),
+                 _leak_row("place:HeliPilot@120,150", 0.000, cost=1200.0, kind="place", place="HeliPilot",
+                           raw={"40xBlueSpaced1|+1": 0}, nat=0, threats=th3)]
+        ours3 = _ours(cash=2000.0, rnd=6, defence=(SimpleNamespace(tower_id=56, sell_value=200.0),))
+        hl3 = expected_leak(rows3[0])
+        for r in rows3:
+            el = expected_leak(r)
+            say(f"  R3 ({tag}) rows: {r['key']:<26} cost ${r['cost']:>6,.0f} expected leak {el:5.1f} net "
+                f"${20.0 * (hl3 - el) - r['cost']:,.0f}")
+        got3 = {}
+        for flag in (False, True):
+            d = _d2(LIVE_CORE(leak_priced_defence=flag), _tables(rows3, ours=ours3))
+            got3[flag] = d
+            say(f"  R3 ({tag}) leak_priced_defence={flag}: t{TICK} {d.id} ({d.how}) flags {list(d.flags)} | "
+                f"{d.reason}")
+        if tag == "big leak":
+            ok3 &= got3[False].keys.get("answer") == "up:56.0->10" and got3[True].keys.get("answer") == \
+                "place:HeliPilot@120,150" and got3[True].how == "r3"
+            big = got3
+        else:
+            ok3 &= got3[True].how != "r3" and "r3_no_positive_net" in got3[True].flags
+            small = got3
     ok &= verdict(ok, f"F2/F3 t{TICK}: the old rule bought {got[False].id} (${got[False].cost:,.0f}); the new one "
-                      f"{got[True].id} (${got[True].cost:,.0f}) with the most lives saved per dollar and the free "
-                      f"row tgt:56->Strong compounded; tgt:57->Close (saves 0) dropped")
-    ok &= verdict(ok3, f"F6 t{TICK}: hold passes P1 with expected leak {expected_leak(rows3[0]):.1f}: the old R3 "
-                       f"({got3[False].id}, {got3[False].how}, the dollar trigger: defence value below 0.5 x the pros' p50) and the new "
-                       f"R3 buys {got3[True].id}")
+                      f"{got[True].id} (${got[True].cost:,.0f}) with the largest net value, the free row "
+                      f"tgt:56->Strong compounded (flag free_row_not_forked); tgt:57->Close (saves 0) dropped")
+    ok &= verdict(ok3, f"F6 t{TICK}: the hold passes P1; the old R3 buys {big[False].id} on the dollar trigger; the new "
+                       f"R3 buys {big[True].id} (net > 0) and nothing when every net is <= 0 ({small[True].id}, "
+                       f"flag r3_no_positive_net)")
     return ok
 
 
@@ -1827,6 +1842,14 @@ def _leak_real(a: Any) -> bool:
         if r is not None:
             say(f"    {k}: cost ${r['cost']:,.0f} expected leak {expected_leak(r):.1f} (saves {hl - expected_leak(r):.1f})"
                 f" P(death) {r['p_death_expected']:.3f}")
+    keys = [k for k in (got[False].keys.get("answer"), got[True].keys.get("answer")) if k]
+    keys += [r["key"] for r in sorted(ans, key=lambda r: hl - expected_leak(r), reverse=True)[:1] if r["key"] not in keys]
+    for k in keys:
+        r = snap.row("answer", k)
+        s = hl - expected_leak(r)
+        pc = float(r.get("priced_cost") or r["cost"])
+        say(f"    net of {k} (P(death) {r['p_death_expected']:.3f}, saves {s:.1f}, ${pc:,.0f}): at 150 lives "
+            f"${20.0 * s - pc:,.0f}, at 40 lives ${20.0 * 150.0 / 40.0 * s - pc:,.0f}")
     top = sorted(ans, key=lambda r: hl - expected_leak(r), reverse=True)[:6]
     say("  rows saving the most: " + "; ".join(f"{r['key']} ${r['cost']:,.0f} saves {hl - expected_leak(r):.1f}"
                                                for r in top))
@@ -1842,6 +1865,103 @@ def cmd_leak(a: Any) -> int:
     if a.real:
         ok &= _leak_real(a)
     return 0 if ok else 2
+
+
+def _fix3_stall(gd: Any) -> bool:
+    """A rush send stalled past STALL_TICKS drops the rush's rows only; a decision queued alongside keeps its rows."""
+    from bloonsim.match.actions import SendBloons, SetTargeting
+    from bloonsim.search.player import STALL_TICKS
+
+    say(f"\n== stall: a rush's sends stall past STALL_TICKS ({STALL_TICKS}): the rows of a decision queued "
+        f"alongside stay (harness)")
+    m, p, core, chip = _harness(gd)
+    for _ in range(30):
+        m.step()
+    t0 = int(m.state.tick)
+    rush = _hand_decision("rush", "p3:template", "rush:stall", tuple((i * 100, SendBloons("RedGroup1"))
+                                                                    for i in range(10)), t0, "probe-rush-stall")
+    _enact_harness(p, m, rush)
+    _harness_run(m, p, 20)
+    off = STALL_TICKS + 150
+    tg = _hand_decision("answer", "r3", "tgt:probe", ((off, SetTargeting(int(chip), "Last")),), int(m.state.tick),
+                        "probe-tgt-stall")
+    td = int(m.state.tick)
+    _enact_harness(p, m, tg)
+    say(f"  t{t0} rush of 10 sends every 100 ticks; t{td} {tg.id} queued alongside, its targeting due t{td + off}; "
+        f"our cash held at $0 from now (every send stalls)")
+    _harness_run(m, p, off + 60, broke=True)
+    res = [(r.tick, r.accepted) for r in m.state.action_results if r.player == 0
+           and type(r.action).__name__ == "SetTargeting"]
+    notes = [n for n in p.notes if "dropped" in n or "kept" in n]
+    say(f"  notes {notes[-3:]}; queue now {len(p._queue)} rows; targeting results {res}")
+    ok = bool(res) and res[0][1] and any("kept 1 rows" in n for n in notes) and not p._queue
+    p.close()
+    return verdict(ok, f"stall: the rush's sends were dropped after the stall and the queued targeting landed at "
+                       f"t{res[0][0] if res else None} (due t{td + off})")
+
+
+def _fix3_r0lock() -> bool:
+    """R0's opening spikes wait for the global power lock."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision_core.interface import CoreContext
+    from bloonsim.decision_core.rules import LIVE_CORE
+
+    say("\n== R0 spikes and the global power lock (Arena / Default, synthetic tables, round 1)")
+    gd = load_game_data(None, "Arena", "Default")
+    rows = [_answer("hold", 0.0, kind="hold"), _answer("power:RedHotSpikes", 0.0, kind="power", power=RHS)]
+    out = {}
+    for ago in (12, 300):
+        core = LIVE_CORE()
+        core.mem.power_tick = TICK - ago
+        core.mem.spike_at = TICK - 1
+        core.mem.spike_frac = 0.85
+        d = core.decide(_tables(rows, ours=_ours(cash=100.0, rnd=1, defence=_DEF)), tick=TICK,
+                        ctx=CoreContext(gd=gd, cash=100.0))
+        out[ago] = d
+        say(f"  our last power {ago} ticks ago: t{TICK} {d.id} ({d.how}) flags {list(d.flags)}")
+    ok = out[12].keys.get("answer") != "open:spikes" and "r0_power_global_lock" in out[12].flags \
+        and out[300].keys.get("answer") == "open:spikes"
+    return verdict(ok, f"R0 lock t{TICK}: no opening spikes 12 ticks after a power ({out[12].id}), spikes 300 ticks "
+                       f"after ({out[300].id})")
+
+
+def _fix3_rebuy() -> bool:
+    """After R2's emergency sold a farm, R4 buys no farm in the same round (no_farm_rebuy_after_emergency_sale)."""
+    from bloonsim.decision_core.interface import CoreContext
+    from bloonsim.decision_core.rules import LIVE_CORE
+    from bloonsim.lab.store import TableStore
+
+    say("\n== no farm re-bought in the round R2's emergency sold one (smoke game t1758 sale, t1800 re-buy)")
+    farms = (SimpleNamespace(tower_id=21, sell_value=880.0, is_bank=False),)
+    sale = [_answer("hold", 0.15, kind="hold"),
+            _answer("sell:21|place:GlueGunner", 0.0, cost=445.0, sells=((21, 880.0),), kind="sell_fund",
+                    place="GlueGunner")]
+    farm = _move("farm.tier:9:0", 1779.0, 1100.0, tid=9)
+    out = {}
+    for flag in (True, False):
+        core = LIVE_CORE(no_farm_rebuy_after_emergency_sale=flag)
+        d1 = core.decide(_tables(sale, ours=_ours(cash=225.0, farms=farms, rnd=2)), tick=TICK,
+                         ctx=CoreContext(cash=225.0))
+        t2 = TICK + 200
+        rows = [_answer("hold", 0.0, kind="hold")]
+        for r in rows:
+            r["base_tick"] = t2
+        store = TableStore()
+
+        def mut(dd: Any, rows: list = rows) -> None:
+            dd.eco = (_ours(cash=1355.0, rnd=2, defence=_DEF), None)
+            for r in rows:
+                dd.put("answer", r)
+
+        store.publish(mut, tick=t2)
+        d2 = core.decide(store.latest(), tick=t2, ctx=CoreContext(economy_moves=(farm,), cash=1355.0))
+        out[flag] = (d1, d2)
+        say(f"  no_farm_rebuy_after_emergency_sale={flag}: t{TICK} {d1.id} ({d1.how}); t{t2} {d2.id} ({d2.how}) "
+            f"flags {list(d2.flags)}")
+    ok = out[True][0].keys.get("answer") == "sell:21|place:GlueGunner" and out[True][1].how != "r4" \
+        and "r4_farm_sold_this_round" in out[True][1].flags and out[False][1].how == "r4"
+    return verdict(ok, f"rebuy: after the emergency farm sale the same round's farm purchase waits "
+                       f"({out[True][1].id}); with the switch off R4 buys it ({out[False][1].id})")
 
 
 def cmd_fix3(a: Any) -> int:
@@ -1860,6 +1980,12 @@ def cmd_fix3(a: Any) -> int:
         ok &= _fix3_f8(gd)
     if "i47" in items:
         ok &= _fix3_i47(gd)
+    if "stall" in items:
+        ok &= _fix3_stall(gd)
+    if "r0lock" in items:
+        ok &= _fix3_r0lock()
+    if "rebuy" in items:
+        ok &= _fix3_rebuy()
     return 0 if ok else 2
 
 
@@ -1937,7 +2063,7 @@ def main(argv: list[str] | None = None) -> int:
     la = sub.add_parser("livelock-analyse")
     la.add_argument("path")
     fx = sub.add_parser("fix3")
-    fx.add_argument("--items", default="f1,f4,f7,f8,i47")
+    fx.add_argument("--items", default="f1,f4,f7,f8,i47,stall,r0lock,rebuy")
     lk = sub.add_parser("leak")
     lk.add_argument("--real", action="store_true")
     lk.add_argument("--round", type=int, default=6)

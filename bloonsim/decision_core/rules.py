@@ -399,6 +399,7 @@ class _V2Memory:
     attack_round: int | None = None                # the round of the last non-kill attack
     rush_until: int | None = None                  # our last rush is sent / on his field until this tick (approx.)
     farm_sale_rush: tuple | None = None            # (round, rushes funded by farm sales chosen in that round)
+    emergency_farm_sale: int | None = None         # the round R2's emergency / lethal last sold a farm or bank
     touched: dict = field(default_factory=dict)    # tower id -> the round it was placed / upgraded
     targeted: dict = field(default_factory=dict)   # tower id -> the round of its last targeting change
     seen: set = field(default_factory=set)         # tower ids seen on our board
@@ -507,11 +508,13 @@ class RuleCoreV2:
     <= the round) and the cheapest passing cash answer's cost above $0 (powers aside); R2 and the emergency ignore it.
     **Leak-priced defence** (``leak_priced_defence``, on by default; F2 / F3 / F6 of the 2026-11-12 loss reading):
     every defensive row whose :func:`expected_leak` is not ``min_leak_drop`` lives below the hold's is dropped; R2's
-    cash answer, its farm-sale emergency, "lethal" and R3 take, among the rows that pass the floor (lethal: every
-    affordable row) and the cash (plus allowed sells) pays, the largest ``lives saved x life_price x 150 / lives /
-    priced cost`` (a free row only when no paid row is left), with the free row that saves the most compounded into
-    a paid choice; R3 triggers on the hold's expected leak above ``r3_leak_trigger`` (``defence_floor_share`` 0;
-    ``defence_floor_share_v1`` applies with the switch off). Off: the rules above exactly.
+    cash answer, its bank-withdrawal and farm-sale emergencies and R3 take, among the rows that pass the floor and the
+    cash (plus allowed sells) pays, the largest net value ``life_price x 150 / lives x lives saved - priced cost``
+    (R3 only above 0); "lethal" (nothing passes) takes the lowest P(death) among the affordable rows that lower
+    P(death) or the leak, rows within ``lethal_p_band`` tied to the largest net, never the hold while one exists; the
+    free row that saves the most is compounded into a paid choice (flag ``free_row_not_forked``); R3 triggers on the
+    hold's expected leak above ``r3_leak_trigger`` (``defence_floor_share`` 0; ``defence_floor_share_v1`` applies with
+    the switch off). Off: the rules above exactly.
     No row is chosen whose cash cost exceeds our cash plus its own sells' proceeds (plus, in the bank-withdrawal
     branch, the withdrawal); the hold always can be."""
 
@@ -553,14 +556,20 @@ class RuleCoreV2:
     #: sold (F4 of the 2026-11-12 loss reading: the anti-churn guard blocked the only surviving answer); defence
     #: towers stay unsellable. False: the guard applies there too (as before)
     emergency_sells_recent_farms: bool = True
-    #: F2 + F3 + F6 of the 2026-11-12 loss reading (one challenger): R2, its farm-sale emergency, "lethal" and R3
-    #: choose by lives saved per dollar (``(expected_leak(hold) - expected_leak(row)) x life price / priced cost``,
-    #: the death floor the hard filter first), rows that do not lower the expected leak by ``min_leak_drop`` lives are
-    #: dropped, the best free row is compounded into the chosen paid row, and R3 triggers on the hold's expected leak
-    #: above ``r3_leak_trigger``. False: core-fix3's choices exactly
+    #: R4 buys no farm / bank in a round in which R2's emergency or "lethal" sold one for defence (the smoke game
+    #: 2026-11-12: farm sold at t1758 for a Glue Gunner, a new farm bought by R4 at t1800). False: no such wait
+    no_farm_rebuy_after_emergency_sale: bool = True
+    #: F2 + F3 + F6 of the 2026-11-12 loss reading (one challenger): R2, its emergencies (bank withdrawal, farm
+    #: sale) and R3 choose the largest net value (``life price x (expected_leak(hold) - expected_leak(row)) - priced
+    #: cost``) among the rows that pass the death floor (R3: only a net above 0); "lethal" takes the lowest P(death)
+    #: with ``lethal_p_band`` ties to the largest net; rows that do not lower the expected leak by ``min_leak_drop``
+    #: lives are dropped, the best free row is compounded into the chosen paid row, and R3 triggers on the hold's
+    #: expected leak above ``r3_leak_trigger``. False: core-fix3's choices exactly
     leak_priced_defence: bool = True
     #: dollars per life at 150 lives (scaled by 150 / our lives); no trusted price yet: a parameter (tuner $5-100)
     life_price: float = 20.0
+    #: "lethal": rows within this P(death) of the lowest are tied (the tie goes to the largest net value)
+    lethal_p_band: float = 0.02
     #: F3: a row whose expected leak is not at least this many lives below the hold's is no answer
     min_leak_drop: float = 1.0
     #: F6: R3 acts while the hold's expected leak (lives) is above this
@@ -758,7 +767,7 @@ class RuleCoreV2:
 
         defensive = [r for r in answers if r["key"] != "hold" and r.get("answer_kind") != "economy"
                      and not r.get("refused") and not self._churn(r["key"], now) and not self._tgt_blocked(r, rnd)]
-        # ---- F2 / F3: the expected leak (raw fork lives, weighted by his rush masses) and lives saved per dollar ----
+        # ---- F2 / F3: the expected leak (raw fork lives, weighted by his rush masses) and net value ----
         lp = bool(self.leak_priced_defence)
         lives_now = _lives_of(obs, state, me) or 150
         leak_hs = ("now",) if falling else None
@@ -779,19 +788,15 @@ class RuleCoreV2:
         def pcost(r: Mapping[str, Any]) -> float:
             return _num(r.get("priced_cost"), _num(r.get("cost"), 0.0))
 
-        def per_dollar(r: Mapping[str, Any]) -> float:
-            c = pcost(r)
-            return saved(r) * price / c if c > 0.0 else math.inf
+        def net(r: Mapping[str, Any]) -> float:
+            """The lives it saves at the life price, less its priced cost (dollars)."""
+            return price * saved(r) - pcost(r)
 
         def best(rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
-            """The paid row with the largest lives saved per dollar (then more lives saved, cheaper, key); with no
-            paid row, the free row that saves the most."""
-            paid = [r for r in rows if pcost(r) > 0.0]
-            if paid:
-                return min(paid, key=lambda r: (-per_dollar(r), -saved(r), pcost(r), repr(r["key"])))
-            if rows:
-                return min(rows, key=lambda r: (-saved(r), repr(r["key"])))
-            return None
+            """The row with the largest net value (then more lives saved, cheaper, key); None: no row."""
+            if not rows:
+                return None
+            return min(rows, key=lambda r: (-net(r), -saved(r), pcost(r), repr(r["key"])))
 
         if lp:
             # F3: an answer that does not lower the expected leak by min_leak_drop lives is no answer
@@ -815,7 +820,7 @@ class RuleCoreV2:
 
         def leak_note(row: Mapping[str, Any], extra: Mapping[str, Any] | None) -> str:
             s = (f"; expected leak {leak(row):.1f} vs hold {hold_leak:.1f} lives (saves {saved(row):.1f} for "
-                 f"${pcost(row):,.0f}, life ${price:.1f})")
+                 f"${pcost(row):,.0f}, life ${price:.1f}: net ${net(row):,.0f})")
             if extra is not None:
                 s += f" + free {extra['key']} (saves {saved(extra):.1f})"
             return s
@@ -860,7 +865,7 @@ class RuleCoreV2:
                 ex = with_free(row)
                 cat = CATEGORY_NAMES[answer_category(row)]
                 return self._answer(row, how="p1", extra=ex,
-                                    reason=f"{head}: the passing cash answer with the most lives saved per dollar, "
+                                    reason=f"{head}: the passing cash answer with the largest net value, "
                                            f"{cat} {row['key']} P(death) {pd(row):.3f} "
                                            f"${_num(row.get('cost'), 0):,.0f}{leak_note(row, ex)}", **fin)
             if nonpower:
@@ -892,7 +897,8 @@ class RuleCoreV2:
                         and (answer_category(r) != 3 or power_ok)
                         and _num(r.get("cost"), math.inf) <= cash + w_cash + 1e-6]  # its sells are not enacted here
                 if fund:
-                    row = min(fund, key=lambda r: (_num(r.get("cost")), repr(r["key"])))
+                    # leak-priced: the largest net value (item 7); else the cheapest
+                    row = best(fund) if lp else min(fund, key=lambda r: (_num(r.get("cost")), repr(r["key"])))
                     acts, fl = answer_actions(row)
                     keep = [(o, a) for o, a in acts if type(a).__name__ != "SellTower"]
                     w_acts = [(0, a) for m in wds for _o, a in m.actions]
@@ -901,39 +907,51 @@ class RuleCoreV2:
                                       actions=_shift(w_acts + [(o + 1, a) for o, a in keep]),
                                       cost=_num(row.get("cost"), 0.0), sells=(),
                                       reason=f"{head}; emergency: no cash answer passes, the bank withdrawal "
-                                             f"(${w_cash:,.0f}) funds {row['key']} P(death) {pd(row):.3f}", **fin)
+                                             f"(${w_cash:,.0f}) funds {row['key']} P(death) {pd(row):.3f}"
+                                             + (leak_note(row, None) if lp else ""), **fin)
             farm = [r for r in defensive if r.get("sells") and emergency_sells_ok(r) and pd(r) <= floor
                     and (answer_category(r) != 3 or power_ok) and affordable(r)]
             if farm and lp:
-                # farms before banks, then the most lives saved per dollar (priced cost: the sells fund it)
-                row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), -per_dollar(r), -saved(r),
+                # farms before banks, then the largest net value (priced cost: the sells fund it)
+                row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), -net(r), -saved(r),
                                                pcost(r), repr(r["key"])))
                 ex = with_free(row)
-                return self._answer(row, how="p1", extra=ex,
-                                    reason=f"{head}; emergency: no cash answer passes, the passing answer funded by "
-                                           f"farm sells with the most lives saved per dollar {row['key']} P(death) "
-                                           f"{pd(row):.3f}{leak_note(row, ex)}", **fin)
+                d = self._answer(row, how="p1", extra=ex,
+                                 reason=f"{head}; emergency: no cash answer passes, the passing answer funded by "
+                                        f"farm sells with the largest net value {row['key']} P(death) "
+                                        f"{pd(row):.3f}{leak_note(row, ex)}", **fin)
+                self._remember(d, "emergency_farm_sale", rnd)
+                return d
             if farm:
                 row = min(farm, key=lambda r: (any(t in bank_ids for t in sell_ids(r)), _num(r.get("cost")),
                                                repr(r["key"])))
-                return self._answer(row, how="p1", reason=f"{head}; emergency: no cash answer passes, the cheapest "
-                                    f"passing answer funded by farm sells {row['key']} P(death) {pd(row):.3f}",
-                                    **fin)
+                d = self._answer(row, how="p1", reason=f"{head}; emergency: no cash answer passes, the cheapest "
+                                 f"passing answer funded by farm sells {row['key']} P(death) {pd(row):.3f}", **fin)
+                self._remember(d, "emergency_farm_sale", rnd)
+                return d
             # never a row we cannot pay (cash + its own sells' proceeds); the hold is always eligible
             pool = [r for r in defensive if emergency_sells_ok(r) and (answer_category(r) != 3 or power_ok)
                     and affordable(r)] + [hold]
             if lp:
-                # nothing passes the floor: the affordable row with the most lives saved per dollar (every row here
-                # lowers the leak by min_leak_drop lives, F3); none: hold
-                row = best([r for r in pool if r is not hold]) or hold
+                # nothing passes the floor: the lowest P(death) among the affordable rows that lower P(death) or the
+                # expected leak; rows within lethal_p_band of it are tied and the tie goes to the largest net value;
+                # never the hold while such a row exists
+                cand = [r for r in pool if r is not hold and (pd(r) < hold_pd or saved(r) > 0.0)]
+                row = hold
+                if cand:
+                    pmin = min(pd(r) for r in cand)
+                    row = best([r for r in cand if pd(r) <= pmin + float(self.lethal_p_band) + 1e-12])
                 ex = with_free(row) if row is not hold else None
-                why = (f"{head}; emergency: nothing passes, the most lives saved per dollar {row['key']} P(death) "
-                       f"{pd(row):.3f} (no defence sale)" + (leak_note(row, ex) if row is not hold else
-                                                             f"; hold expected leak {hold_leak:.1f}"))
+                why = (f"{head}; emergency: nothing passes, the lowest P(death) (band {self.lethal_p_band:g}) with the "
+                       f"largest net value {row['key']} P(death) {pd(row):.3f} (no defence sale)"
+                       + (leak_note(row, ex) if row is not hold else f"; hold expected leak {hold_leak:.1f}"))
                 if row["key"] == "hold":
                     return self._make(kind="hold", how="lethal", key="hold", actions=(), cost=0.0, sells=(),
                                       reason=why, **fin)
-                return self._answer(row, how="lethal", extra=ex, reason=why, **fin)
+                d = self._answer(row, how="lethal", extra=ex, reason=why, **fin)
+                if sell_ids(row):
+                    self._remember(d, "emergency_farm_sale", rnd)
+                return d
             row = min(pool, key=lambda r: (pd(r), _num(r.get("e_lives_lost")), _num(r.get("priced_cost")),
                                            repr(r["key"])))
             why = (f"{head}; emergency: nothing passes, the lowest P(death) {row['key']} {pd(row):.3f} "
@@ -941,7 +959,10 @@ class RuleCoreV2:
             if row["key"] == "hold":
                 return self._make(kind="hold", how="lethal", key="hold", actions=(), cost=0.0, sells=(), reason=why,
                                   **fin)
-            return self._answer(row, how="lethal", reason=why, **fin)
+            d = self._answer(row, how="lethal", reason=why, **fin)
+            if sell_ids(row):
+                self._remember(d, "emergency_farm_sale", rnd)
+            return d
 
         # ---- R0: the opening ----
         if not mem.opening_done and rnd <= self.opening_rounds + 1:
@@ -951,6 +972,11 @@ class RuleCoreV2:
                 flags.append("r0_opening_done")
             elif nxt == "wait":
                 pass  # only the spikes are left and their tick has not come: the other rules act
+            elif type(nxt[0]).__name__ == "ActivatePower" and mem.power_tick is not None \
+                    and 0 < _power_lock_ticks(ctx.gd) and now - int(mem.power_tick) <= _power_lock_ticks(ctx.gd):
+                # the engine refuses any power for PowerGlobalCooldown after our last one: the other rules act, the
+                # spikes come once the lock is off
+                flags.append("r0_power_global_lock")
             else:
                 act, cost, label, kind = nxt
                 if self._churn(label, now):
@@ -996,14 +1022,17 @@ class RuleCoreV2:
             group = [r for r in nonpower if pcost(r) > 0.0]
             ok = [r for r in group if cash - _num(r.get("cost"), 0.0)
                   >= reserve_of([x for x in nonpower if x is not r]) - 1e-6]
-            if ok:
-                row = best(ok)
+            pos = [r for r in ok if net(r) > 0.0]  # a pre-emptive buy whose lives are worth less than it costs: none
+            if pos:
+                row = best(pos)
                 ex = with_free(row)
                 return self._answer(row, how="r3", extra=ex,
                                     reason=f"R3: {why0}: the passing {CATEGORY_NAMES[answer_category(row)]} with "
-                                           f"the most lives saved per dollar {row['key']} "
+                                           f"the largest net value {row['key']} "
                                            f"${_num(row.get('cost'), 0):,.0f}{leak_note(row, ex)}", **fin)
-            if group:
+            if ok:
+                flags.append("r3_no_positive_net")
+            elif group:
                 flags.append("r3_unaffordable")
         elif ahead or below:
             why0 = ("hold P(death) at +1/+2 above the floor" if ahead else
@@ -1034,8 +1063,13 @@ class RuleCoreV2:
             from bloonsim.economy.moves import eco_value
 
             scored = []
+            rebuy_wait = self.no_farm_rebuy_after_emergency_sale and mem.emergency_farm_sale == rnd
             for m in ctx.economy_moves:
                 if m.move not in ("farm.place", "farm.tier", "bank", "bank.chain") or m.sells:
+                    continue
+                if rebuy_wait:
+                    if "r4_farm_sold_this_round" not in flags:
+                        flags.append("r4_farm_sold_this_round")
                     continue
                 if float(m.net_cash) > cash + 1e-6 or self._churn(m.key, now):
                     continue
@@ -1279,6 +1313,7 @@ class RuleCoreV2:
             acts = tuple(acts) + tuple((off + int(o), a) for o, a in eacts)
             fin["flags"].extend(efl)
             fin["flags"].append(f"free_row_compounded:{extra['key']}")
+            fin["flags"].append("free_row_not_forked")  # the pair was never forked together
         sells = []
         for s in row.get("sells") or ():
             sells.append(int(s[0]) if isinstance(s, (list, tuple)) else int(s))
@@ -1348,16 +1383,18 @@ def _lives_of(obs: Any, state: Any, me: int) -> int | None:
 
 def expected_leak(row: Mapping[str, Any], *, lives: int = 150, horizons: Sequence[str] | None = None) -> float:
     """F2 (loss reading 2026-11-12): an ANSWER row's expected lives lost, raw fork leaks (not calibrated): per
-    horizon ``natural fork leak x p_none + sum over its THREAT readings of p x raw lives lost``, the worst horizon
-    (of ``horizons`` when given and present: "now" while our lives fall, as P1). A failed fork (no reading) counts
-    ``lives``. The masses come from the row (``per_threat[k].p`` / ``.horizon``, ``p_none_by_horizon``; the
-    DefenceLab stamps them); a row without them: every reading at one horizon, ``p_none = 1 - sum p``."""
+    horizon ``natural fork leak x p_none + sum over its THREAT readings of p x raw lives lost + p_drop x the row's
+    largest read leak at that horizon (its readings and the natural fork)``, the worst horizon (of ``horizons`` when
+    given and present: "now" while our lives fall, as P1). A failed fork (no reading) counts ``lives``. The masses
+    come from the row (``per_threat[k].p`` / ``.horizon``, ``p_none_by_horizon``, ``p_drop_by_horizon``; the
+    DefenceLab stamps them); a row without them: every reading at one horizon, ``p_none = 1 - sum p``, no drop."""
     from bloonsim.lab.store import thaw
 
     per = thaw(row.get("per_threat")) or {}
     nat = (thaw(row.get("natural_lives_lost")) or {}).get("fork")
     nat_l = float(lives) if nat is None else float(nat)
     pn = thaw(row.get("p_none_by_horizon")) or {}
+    pdrop = thaw(row.get("p_drop_by_horizon")) or {}
     by_h: dict[str, list[tuple[float, float]]] = {}
     for v in per.values():
         if not isinstance(v, Mapping):
@@ -1377,7 +1414,8 @@ def expected_leak(row: Mapping[str, Any], *, lives: int = 150, horizons: Sequenc
         rows = by_h.get(h, [])
         p_none = _num(pn.get(h), max(0.0, 1.0 - sum(p for p, _l in rows))) if h in pn else \
             max(0.0, 1.0 - sum(p for p, _l in rows))
-        out = max(out, sum(p * lv for p, lv in rows) + p_none * nat_l)
+        worst = max([lv for _p, lv in rows] + [nat_l])
+        out = max(out, sum(p * lv for p, lv in rows) + p_none * nat_l + _num(pdrop.get(h), 0.0) * worst)
     return float(out)
 
 

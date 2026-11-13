@@ -155,6 +155,8 @@ class TablesPlayer(RootPlayer):
         self._live_txs: list[tuple[str, str, str, int]] = []
         #: harness: decision token -> (kind, how) of the enacted decisions (what the queue's rows belong to)
         self._tx_kind: dict[str, tuple[str, str]] = {}
+        #: harness, inside ``_due`` only: rows of other decisions kept when a rush send stalls
+        self._stall_keep: list[Any] | None = None
 
     # ---- lifecycle ----
     def reset(self, info: Any) -> None:
@@ -516,7 +518,18 @@ class TablesPlayer(RootPlayer):
                 if first:
                     self._queue = (first + [rows[i] for i in due if rush_send[i]]
                                    + [r for r in rows if int(r[0]) > tick])
-        out = super()._due(obs)
+        # a rush send stalled past STALL_TICKS drops the rest of the queue (``RootPlayer._due``): only the rush's
+        # rows go; a decision queued alongside keeps its rows (``_dropped`` collects them, re-queued below)
+        ticks = {id(a): int(t) for t, a in self._queue}
+        self._stall_keep = []
+        try:
+            out = super()._due(obs)
+        finally:
+            keep, self._stall_keep = self._stall_keep or [], None
+        if keep:
+            self._queue = sorted(list(self._queue) + [(ticks.get(id(a), int(obs.tick)), a) for a in keep],
+                                 key=lambda x: x[0])
+            self._note(f"t{int(obs.tick)} tx: kept {len(keep)} rows of a decision queued alongside the stalled rush")
         for a in out:
             run = self._run_of(a)
             if run is not None:
@@ -566,7 +579,18 @@ class TablesPlayer(RootPlayer):
             self._settle(tok)
 
     def _dropped(self, actions: Sequence[Any], why: str) -> None:
-        """``RootPlayer._due`` (or a cancel) dropped queued rows of an enacted decision: they never run."""
+        """``RootPlayer._due`` (or a cancel) dropped queued rows of an enacted decision: they never run. A stall of a
+        rush send (the first row dropped is the rush's) keeps the rows of other decisions (``_due`` re-queues them)."""
+        keep = getattr(self, "_stall_keep", None)
+        if keep is not None and str(why).startswith("stalled") and actions:
+            from bloonsim.search.root import token_of
+
+            kind = {id(a): self._tx_kind.get(str(token_of(a)), ("?", "?"))[0] for a in actions}
+            if kind[id(actions[0])] == "rush":
+                mine = [a for a in actions if kind[id(a)] not in ("rush", "?")]
+                keep.extend(mine)
+                gone = {id(a) for a in mine}
+                actions = [a for a in actions if id(a) not in gone]
         touched = set()
         for a in actions:
             got = self._run_of(a)
