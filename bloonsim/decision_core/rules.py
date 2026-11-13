@@ -573,6 +573,15 @@ class RuleCoreV2:
     opening_rounds: int = 2
     #: R10: the DefenceLab forks every THREAT row of an answer when the hold fails P1 (no inherited hold readings)
     inherit_on_fail: bool = False
+    #: T2 (takeover loss reading 2026-11-13): the DefenceLab replays his waves seen on our track in the last this many
+    #: ticks once more in every fork (hold, natural, answers): same sequence and spacing from the root tick, plain
+    #: sends, only bloonsets still unlocked (``lab.defence.his_stream_rows``); 0 = off (the forks as before; the
+    #: default on core-next: the league dropped def-stream at the position stage, run 4, and R2's forks stay the
+    #: champion's until M4; the line forks replay his stream by ``stream_window_ticks``)
+    his_stream_window_ticks: int = 0
+    #: a stream send refused for a full queue is retried this many ticks later, the fork stepping in its normal
+    #: chunks meanwhile (1: the next tick, one-tick steps, as the plan's sends)
+    his_stream_retry_ticks: int = 10
     #: R9: rows that predate our last action hold back at most this many ticks after it (never while lives fall)
     max_holdback_ticks: int = 120
     #: the reserve's floor by round: (round, dollars), the last entry whose round <= the round applies. The numbers

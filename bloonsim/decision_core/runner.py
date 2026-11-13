@@ -138,6 +138,9 @@ class LabRunner:
         #: (type, x, y) placements the game refused this match (the player's ``_bad_spots``): the answers and the
         #: farm spot skip them
         self.bad_spots: tuple = ()
+        #: (first tick, bloonset) of his waves seen on our track (the player's ``_his_sends``): the DefenceLab replays
+        #: the last ``his_stream_window_ticks`` of them in its forks (``DefenceLab.refresh(his_sends=)``)
+        self.his_sends: tuple = ()
         #: incremental mode: per lab (major signature, minor signature, base tick) of its last re-base
         self._bases: dict[str, tuple[Any, Any, int]] = {}
         self._forced: set[str] = set()
@@ -256,7 +259,8 @@ class LabRunner:
                 if why_off:
                     self._pending["offence"] = (why_off, state, me, tick, eco, rnd)
                 if why_def:
-                    self._pending["defence"] = (why_def, state, me, tick, eco, tuple(affordable), self.bad_spots)
+                    self._pending["defence"] = (why_def, state, me, tick, eco, tuple(affordable), self.bad_spots,
+                                                tuple(self.his_sends))
             t_end = time.perf_counter()
             self.timings = dict(self.timings, eco_s=round(t_eco - t0, 4), moves_s=round(t_moves - t_eco, 4),
                                 on_state_s=round(t_end - t0, 4), queued_rebase=[x for x in (
@@ -269,7 +273,8 @@ class LabRunner:
         self.rebases["offence"] += 1
         t_off = time.perf_counter()
         dfn = self.defence.refresh(state, me, tick, eco, loadout=self.loadout,
-                                   extra_answers=[m.as_answer() for m in affordable], bad_spots=self.bad_spots)
+                                   extra_answers=[m.as_answer() for m in affordable], bad_spots=self.bad_spots,
+                                   his_sends=tuple(self.his_sends))
         self.rebases["defence"] += 1
         t_def = time.perf_counter()
         self.timings = {"eco_s": round(t_eco - t0, 4), "moves_s": round(t_moves - t_eco, 4),
@@ -318,14 +323,15 @@ class LabRunner:
             self.last = dict(self.last, offence=off)
         t_off = time.perf_counter()
         if "defence" in todo:
-            why, state, me, tick, eco, affordable, bad = todo["defence"]
+            why, state, me, tick, eco, affordable, bad, his_sends = todo["defence"]
             if self._defence_hold_open()[0]:  # this re-base replaces a generation whose hold row never landed
                 if self.lives_falling:
                     self.abandoned_falling += 1
                 else:
                     self.abandoned += 1
             dfn = self.defence.refresh(state, me, tick, eco, loadout=self.loadout,
-                                       extra_answers=[m.as_answer() for m in affordable], bad_spots=bad)
+                                       extra_answers=[m.as_answer() for m in affordable], bad_spots=bad,
+                                       his_sends=his_sends)
             self.rebases["defence"] += 1
             out["defence"] = {k: v for k, v in dict(dfn, rebased=why).items() if k != "horizons"}
             self.last = dict(self.last, defence=out["defence"])

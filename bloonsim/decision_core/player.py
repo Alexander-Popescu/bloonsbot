@@ -227,6 +227,13 @@ class TablesPlayer(RootPlayer):
             dk = dict(kw.get("defence_kw") or {})
             dk.setdefault("reserve_fn", rf)
             kw["defence_kw"] = dk
+        # T2 (loss reading 2026-11-13): the DefenceLab's forks replay his observed stream (the core's fields)
+        for f in ("his_stream_window_ticks", "his_stream_retry_ticks"):
+            v = getattr(self.core, f, None)
+            if v is not None:
+                dk = dict(kw.get("defence_kw") or {})
+                dk.setdefault(f, v)
+                kw["defence_kw"] = dk
         self.runner = LabRunner(self.gd, **kw)
         if getattr(self.core, "swap_defence_sells", False):
             # B6: the DefenceLab makes the swap rows the core may then take (read by ``DefenceLab.refresh``)
@@ -310,6 +317,8 @@ class TablesPlayer(RootPlayer):
         if st is not base and self.own_schedule and self._guard_on():
             self._stamp_inflight(st)  # bugs-core 3: the fork base carries the in-flight rows' purchases
         runner.bad_spots = tuple(sorted(self._bad_spots))
+        # his waves seen on our track (RootPlayer._events: Observation.own_field_sends): the DefenceLab's stream (T2)
+        runner.his_sends = tuple(self._his_sends)
         timings: dict[str, Any] = {}
         lives = int(getattr(obs.me, "lives", st.players[me].lives) or 0)
         falling = self._lives_falling(tick, lives)

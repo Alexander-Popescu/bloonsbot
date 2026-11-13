@@ -95,8 +95,20 @@ rounds run natively, but his own reactions (his Tower Boost, his purchases) are 
 only, where nothing of ours is sent in a THREAT fork, so the lives we lose do not depend on it; the rows carry the
 belief's top type for the record (``his_type``). ``tests/lab/test_defence.py`` pins this as an xfail.
 
+His stream (T2 of the 2026-11-13 takeover loss reading, ``his_stream_window_ticks``, default 600, 0 = off): the
+waves he sent onto our field in the last ``his_stream_window_ticks`` ticks, as we observed them (``refresh(his_sends=)``:
+(first tick on our track, bloonset), the player's memory of ``Observation.own_field_sends``), are sent once more in
+every fork of the generation (the hold, the natural fork, every answer's forks): the same sequence shifted so its
+first send is bought at the root tick, the same spacing, plain sends (camo / regrow are not observed), only the
+bloonsets his catalogue still unlocks at the root (:func:`his_stream_rows`), sent as his ``SendBloons`` through the
+fork's input path (``VulnForker.set_his_stream``; his cash gets their price; a stream send refused for a full queue
+is retried ``his_stream_retry_ticks`` later, default 10, the fork stepping in its normal chunks meanwhile). No scaling and no guess at his cash: he
+keeps doing for the next window what he did in the last one; nothing seen, nothing added. Every row carries
+``his_stream`` = {window_ticks, seen, sends, cost, illegal, span_ticks}.
+
 Limits: the future horizons keep this round's send model cell and unlocks (no next-round view as
-``evaluate.future_rushes`` takes at a round start); his ongoing eco stream is not replayed; the natural fork runs no
+``evaluate.future_rushes`` takes at a round start); his stream is replayed once (one window), not to the fork's end,
+and a stream send that his catalogue locks during the fork is refused there; the natural fork runs no
 policy (the self policy answers rushes only); a ``place_chain`` row's tiers name the id its placement got on the
 clone, so a self-policy placement landing first in the fork makes those tiers refused there (the row reads weaker);
 the self policy is armed on the root board, so in an answer's fork it may spend the cash the answer already spent
@@ -441,6 +453,36 @@ def threat_candidates(state: Any, me: int, gd: Any, his_row: Any, *, tick: int, 
 
 
 # ------------------------------------------------------------------------------------------------------------------
+# his stream (module docstring "His stream")
+# ------------------------------------------------------------------------------------------------------------------
+
+def his_stream_rows(state: Any, me: int, gd: Any, sends: Iterable[tuple[int, str]], *, tick: int,
+                    window_ticks: int) -> tuple[tuple[tuple[int, str], ...], dict[str, Any]]:
+    """(rows, info): his waves seen on our track (``sends``: (first tick, bloonset); a first tick below 0, unknown,
+    is skipped) with a first tick in ``[tick - window_ticks, tick]``, in tick order, shifted so the first one is
+    bought at ``tick`` (each row ``tick + first tick - the window's first first tick``), kept when his plain send of
+    that bloonset is unlocked now (``analysis.sends.catalogue``). ``info`` = {window_ticks, seen, sends, cost (his
+    plain price of the rows), illegal (seen but locked now), span_ticks}. ``window_ticks`` <= 0: nothing."""
+    W = int(window_ticks)
+    info: dict[str, Any] = {"window_ticks": W, "seen": 0, "sends": 0, "cost": 0.0, "illegal": 0, "span_ticks": 0}
+    if W <= 0:
+        return (), info
+    T = int(tick)
+    seen = sorted({(int(f), str(b)) for f, b in (sends or ()) if int(f) >= 0 and T - W <= int(f) <= T})
+    info["seen"] = len(seen)
+    if not seen:
+        return (), info
+    from bloonsim.analysis.sends import catalogue
+
+    cat = {v.bloonset: v for v in catalogue(state, 1 - int(me), gd, modifiers=((False, False),))}
+    f0 = seen[0][0]
+    rows = tuple((T + f - f0, b) for f, b in seen if b in cat)
+    info.update(sends=len(rows), cost=round(sum(float(cat[b].cost) for _t, b in rows), 2),
+                illegal=len(seen) - len(rows), span_ticks=(rows[-1][0] - rows[0][0]) if rows else 0)
+    return rows, info
+
+
+# ------------------------------------------------------------------------------------------------------------------
 # the lab's per-root context
 # ------------------------------------------------------------------------------------------------------------------
 
@@ -475,6 +517,9 @@ class _Gen:
     notes: list[str]
     t_start: float
     eco_types: frozenset[str] = frozenset()
+    #: his stream replayed in this generation's forks (:func:`his_stream_rows`): rows and info
+    stream: tuple[tuple[int, str], ...] = ()
+    stream_info: dict[str, Any] = field(default_factory=dict)
     hold: dict[str, Any] | None = None
     dying: frozenset[str] = frozenset()
     pending: set[str] = field(default_factory=set)
@@ -561,7 +606,8 @@ class DefenceLab:
                  dead_fork_is_death: bool = True, urgent_order: bool = True,
                  urgent_free_rows: int = URGENT_FREE_ROWS, answer_forks_min: int = ANSWER_FORKS_MIN,
                  answer_cash_trigger: float = ANSWER_CASH_TRIGGER,
-                 reserve_fn: Callable[[int], float] | None = None) -> None:
+                 reserve_fn: Callable[[int], float] | None = None, his_stream_window_ticks: int = 0,
+                 his_stream_retry_ticks: int = 10) -> None:
         if fork_mode not in ("stamp", "applied"):
             raise ValueError(f"fork_mode {fork_mode!r}: 'stamp' or 'applied'")
         if calib_family not in ("evaluate", "send_model"):
@@ -610,6 +656,14 @@ class DefenceLab:
         self._urgent_seen: set[str] = set()
         #: B2: the latest promotion's summary (``stats``)
         self.b2_last: dict[str, Any] = {}
+        #: T2 (loss reading 2026-11-13): his waves on our field in the last this many ticks are sent once more in
+        #: every fork of the root forker (the hold and the answers; module docstring "His stream"); 0 = off (no
+        #: stream, as before; the default: the league dropped def-stream at the position stage, run 4). The line
+        #: forks carry their own stream (``line_stream_window_ticks``, M3), whatever this is
+        self.his_stream_window_ticks = max(0, int(his_stream_window_ticks))
+        #: a stream send refused for a full queue is retried this many ticks later (the fork steps in its normal
+        #: chunks meanwhile; 1: the next tick with one-tick steps, as the plan's sends)
+        self.his_stream_retry_ticks = max(1, int(his_stream_retry_ticks))
         self.validate_answers = bool(validate_answers)
         self.seed = int(seed)
         self._lock = threading.RLock()
@@ -623,14 +677,16 @@ class DefenceLab:
     # ---- refresh ----
     def refresh(self, state: Any, me: int, tick: int, eco_rows: Sequence[Any] | None = None, *,
                 loadout: Sequence[str], his_loadout: Sequence[str] | None = None,
-                extra_answers: Sequence[Any] = (), bad_spots: Sequence[Any] = ()) -> dict[str, Any]:
+                extra_answers: Sequence[Any] = (), bad_spots: Sequence[Any] = (),
+                his_sends: Sequence[tuple[int, str]] = ()) -> dict[str, Any]:
         """A new root: enumerate the THREAT rows (published at once, their fork fields kept from the previous root
         for keys that persist) and the ANSWER specs, build the root forker and our self policy, submit the hold job
         (the answers follow when it lands). ``extra_answers``: further AnswerSpec rows forked like the enumerated
         ones (T7: the economy moves, ``economy.moves.EconomyMove.as_answer``, kind "economy"), appended after them
         (a key already enumerated is skipped; not counted against ``max_answers``); ``bad_spots``: (type, x, y)
-        placements the game refused this match (``enumerate_answers(bad_spots=)``, T9). Returns the refresh
-        summary."""
+        placements the game refused this match (``enumerate_answers(bad_spots=)``, T9); ``his_sends``: (first tick,
+        bloonset) of his waves seen on our track (module docstring "His stream"; empty: no stream). Returns the
+        refresh summary."""
         from bloonsim.economy.eco_table import eco_rows as _eco_rows
         from bloonsim.economy.sells import ECO_TOWERS
         from bloonsim.fork.forker import make_forker, plan_at_offset
@@ -693,6 +749,15 @@ class DefenceLab:
         ex = getattr(self.scheduler, "executor", None)
         forker = make_forker(state, me, gd, sim_s=max(1, nat_end - tick) / 60.0, executor=ex,
                              his_loadout=tuple(his_loadout), me=me)
+        try:
+            stream, sinfo = his_stream_rows(state, me, gd, his_sends, tick=tick,
+                                            window_ticks=self.his_stream_window_ticks)
+        except Exception as e:  # noqa: BLE001 - no stream this root (noted)
+            notes.append(f"his stream: {type(e).__name__}: {e}")
+            stream, sinfo = (), {"window_ticks": self.his_stream_window_ticks, "seen": 0, "sends": 0, "cost": 0.0,
+                                 "illegal": 0, "span_ticks": 0, "error": f"{type(e).__name__}"}
+        if stream:
+            forker.set_his_stream(stream, self.his_stream_retry_ticks)
         policy, pnote = None, "self policy off"
         if self.self_policy:
             policy, pnote = self._our_policy(state, me, tick, rnd, loadout, his_loadout, notes)
@@ -702,7 +767,8 @@ class DefenceLab:
                      threats=threats, hinfo=hinfo, specs={s.key: s for s in specs}, order=[s.key for s in specs],
                      forker=forker, policy=policy, policy_note=pnote, nat_end=int(nat_end), H=H, eco_ours=ours,
                      his_type=his_type, notes=notes, t_start=t0,
-                     eco_types=frozenset(t for t in ECO_TOWERS if t in gd.towers))
+                     eco_types=frozenset(t for t in ECO_TOWERS if t in gd.towers), stream=tuple(stream),
+                     stream_info=dict(sinfo))
             old = self._g
             self._g = g
             keep = set(g.specs)
@@ -736,7 +802,7 @@ class DefenceLab:
             self.scheduler.submit(self._job(g, "hold", PRIO_HOLD))
             self._submit_openings(g, state, me, loadout, bad_spots, rnd)
         out = {"gen": g.gen, "tick": tick, "round": rnd, "threats": len(threats), "answers": len(specs),
-               "H": H, "nat_end": nat_end, "policy": pnote, "notes": list(notes),
+               "H": H, "nat_end": nat_end, "policy": pnote, "his_stream": dict(sinfo), "notes": list(notes),
                "enumerate_s": round(time.perf_counter() - t0, 4), "horizons": hinfo}
         return out
 
@@ -767,7 +833,7 @@ class DefenceLab:
                                 for h, d in g.hinfo.items()},
                 "threats": len(g.threats), "answers": len(g.specs), "policy": g.policy_note,
                 "his_type": g.his_type, "his_policy": HIS_POLICY, "fork_mode": self.fork_mode,
-                "notes": list(g.notes)[:20]}
+                "his_stream": dict(g.stream_info), "notes": list(g.notes)[:20]}
 
     # ---- jobs ----
     def _job(self, g: _Gen, key: str, prio: float) -> LabJob:
@@ -1203,6 +1269,8 @@ class DefenceLab:
 
             fk = make_forker(applied, g.me, self.gd, sim_s=max(1, g.nat_end - int(applied.tick)) / 60.0,
                              executor=getattr(self.scheduler, "executor", None), me=g.me)
+            if g.stream:
+                fk.set_his_stream(g.stream, self.his_stream_retry_ticks)
             ours = ()
         by = {t.key: t for t in g.threats}
         sk = f"def|g{g.gen}|{key}"
@@ -1545,7 +1613,7 @@ class DefenceLab:
             "p_death_expected": pde, "e_lives_lost": float(el_h[hstar]), "passes_p1": bool(pde <= self.p_floor),
             "rank_survive_now": None, "rank_survive_rush": None, "rank_eco": None, "rank": None,
             "boundary": abs(pde - self.p_floor), "refused": bool(bx.refused), "shared_with": bx.shared_with,
-            "monotone": bool(mono),
+            "monotone": bool(mono), "his_stream": dict(g.stream_info),
             "confidence": {"forks": int(forks), "own_forks": int(own), "inherited": int(n_inh),
                            "shared": bx.shared_with is not None, "threats": len(g.threats),
                            "calib_n": int(min(cal_n)) if cal_n else 0},
@@ -1645,7 +1713,8 @@ class DefenceLab:
                 "promoted": len(g.promoted), "b2": dict(self.b2_last),
                 "deep_enumerated": len(deep), "deep_forked": len(read),
                 "deep_forks": sum(int(((self._answers.get(k) or {}).get("confidence") or {}).get("own_forks", 0) or 0)
-                                  for k in read)}
+                                  for k in read),
+                "his_stream": {k: g.stream_info.get(k) for k in ("sends", "cost")}}
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -1690,5 +1759,6 @@ def rows_for_core(store: TableStore, *, min_confidence_forks: int = 1, max_stale
 
 __all__ = ["ANSWER_SCHEMA", "DefenceLab", "HIS_POLICY", "HORIZONS", "INHERIT_EPS", "MAX_ANSWERS", "MAX_THREATS",
            "MEASURED", "PRIO_ANSWER", "PRIO_ANSWER_FIRST", "PRIO_ANSWER_URGENT", "PRIO_HOLD", "P_FLOOR", "THREAT_SCHEMA",
-           "horizon_payouts", "lives_interval", "lives_need", "p_death_of", "partition", "rows_for_core",
+           "his_stream_rows", "horizon_payouts", "lives_interval", "lives_need", "p_death_of", "partition",
+           "rows_for_core",
            "size_cdf", "threat_candidates"]
