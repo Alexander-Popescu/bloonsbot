@@ -295,7 +295,8 @@ def test_liquid_tiers_and_orders(gd, name):
         banks = {b.tower_id for b in row.banks}
         tail = [i for i in row.eco_sell_order if i in banks]
         assert list(row.eco_sell_order[len(row.eco_sell_order) - len(tail):]) == tail  # banks last
-        assert row.sellable_eco == pytest.approx(sum(f.sell_value for f in row.farms))
+        assert row.sellable_eco == pytest.approx(sum(f.sell_value for f in row.farms)
+                                                 + sum(b.withdrawable for b in row.banks))  # a sale pays the balance
         assert 0 <= (row.ticks_to_payout or 0) <= 361
         assert list(row.horizon_ticks) == sorted(row.horizon_ticks)
 
