@@ -183,7 +183,18 @@ class LinePolicy:
         return UpgradeTower(int(have[nth - 1][0]), int(path)), float(price)
 
     def _best_eco(self) -> tuple[str, Any, float, float] | None:
-        """(what, action, price, gain) of the best continuation step, None when none has a gain above 0."""
+        """(what, action, price, gain) of the best continuation step, None when none has a gain above 0. Round 3
+        item 4 (the profile: 1.34 M calls, 5.9 s of a 170 s game, the same answer at every fork decision): kept until
+        the line's board, its next farm spot or its continuation changes (``_board_v``)."""
+        key = (getattr(self, "_board_v", 0), self.spot_i, id(self.cont))
+        memo = getattr(self, "_eco_memo", None)
+        if memo is not None and memo[0] == key:
+            return memo[1]
+        out = self._best_eco_now()
+        self._eco_memo = (key, out)
+        return out
+
+    def _best_eco_now(self) -> tuple[str, Any, float, float] | None:
         from bloonsim.match.actions import PlaceTower, UpgradeTower
 
         c = self.cont
@@ -232,6 +243,7 @@ class LinePolicy:
             self.pending = None
             why = str(getattr(why, "value", why))
             if ok:
+                self._board_v = getattr(self, "_board_v", 0) + 1  # the best eco step is read again (``_best_eco``)
                 if type(act).__name__ == "PlaceTower":
                     self.awaiting = str(act.tower)
                     self.awaiting_step = what == "step"
@@ -264,6 +276,7 @@ class LinePolicy:
             self.known |= set(int(t) for t in tw)
             if new:
                 self.board.setdefault(self.awaiting, []).append([new[0], 0, 0])
+                self._board_v = getattr(self, "_board_v", 0) + 1
                 if getattr(self, "awaiting_step", False):
                     self.new_tid = int(new[0])  # M4: the tower of the line's own placement (NEW_TOWER)
             self.awaiting = None

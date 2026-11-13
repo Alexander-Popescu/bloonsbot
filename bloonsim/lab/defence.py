@@ -1316,6 +1316,8 @@ class DefenceLab:
         own first steps there excepted) and it lost no life up to ``tick``; else why not. A row without the action
         ticks (an older row) does not hold."""
         t0 = int(row.get("read_tick", row.get("base_tick", 0)) or 0)
+        if int(tick) <= t0:
+            return None  # a re-base at the read tick itself: nothing has happened since (the same root's forks again)
         for sub in [row, row.get("stage3")] + list((row.get("scen") or {}).values()):
             if not sub or sub.get("refused"):
                 continue
