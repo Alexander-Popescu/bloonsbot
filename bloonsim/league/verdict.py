@@ -294,14 +294,15 @@ def scorecard_ok(champ_rows: Sequence[Mapping[str, Any]],
     """Stage 4 (design §6): for each line with :data:`SCORE_MIN_GAMES` or more games on both sides, fail when the
     challenger's distance outside the winners' p25-p75 (in band widths, the worse side) exceeds the champion's by
     more than :data:`SCORE_SLACK`. Passes while ``scorecard.py`` is not built. The scorecard module is expected to
-    give ``card(rows, reference)`` as a list of ``{line, n, d}`` (``d``: that distance; None when not computable)."""
+    give ``card(rows, reference)`` as a list of ``{line, n, d, gated}`` (``d``: that distance; None when not
+    computable). Only lines with ``gated`` true (a "high" / "low" better side) count; a line without the key counts."""
     SC = _lazy("scorecard")
     if SC is None or not hasattr(SC, "card"):
         return True, ["scorecard.py not built: the stage passes"]
     ref_mod = _lazy("reference")
     reference = ref_mod.load_reference() if ref_mod is not None else {}
-    ca = {str(e.get("line")): e for e in SC.card(list(champ_rows), reference)}
-    cb = {str(e.get("line")): e for e in SC.card(list(chal_rows), reference)}
+    ca = {str(e.get("line")): e for e in SC.card(list(champ_rows), reference) if e.get("gated", True)}
+    cb = {str(e.get("line")): e for e in SC.card(list(chal_rows), reference) if e.get("gated", True)}
     ok = True
     notes: list[str] = []
     for line in sorted(set(ca) & set(cb)):

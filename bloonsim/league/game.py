@@ -421,7 +421,8 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
                            end_round=out.get("end_round"), end_tick=out.get("end_tick"), lives=out.get("lives"),
                            digest=out.get("digest"), sampler=sampler, actions=actions, counts=counts,
                            fc=sink.fc if sink is not None else [], opp_stats=opp_stats, forks=forks, wall_s=wall,
-                           log=log_str, crash=crash, opp_react=opp_react, **extra)
+                           log=log_str, crash=crash, opp_react=opp_react,
+                           decisions=sink.defence if sink is not None else (), **extra)
     except Exception as e:  # noqa: BLE001 - the row itself failed: a bare crash row
         return R.build_row(version=version, fixture=fixture, tier=tier, game=game, wall_s=wall,
                            crash=(crash + "\n" if crash else "") + _crash_text(e))
