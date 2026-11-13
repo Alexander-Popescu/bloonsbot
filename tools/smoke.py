@@ -4,9 +4,10 @@ runs.
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/smoke.py [--skip-game] [--skip-live]
 
 1. ``import bloonsim``;
-2. one fast-tier league game (``bloonsim.league.game.run_game``) on the first fixture of the schedule with this working
-   tree as the version, its row written to ``game_data/league/smoke/game.jsonl`` (replaced each run; never into
-   ``games/``); it passes when the row has no ``crash``;
+2. one fast-tier league game on the first fixture of the schedule with this working tree as the version, as its own
+   process started as the runner starts games (``tools/league.py game``, ``PYTHONHASHSEED=0``), its row written to
+   ``game_data/league/smoke/game.jsonl`` (replaced each run; never into ``games/``); it passes when the row has no
+   ``crash``;
 3. ``bloonsim.live.loop`` replay mode (``run_trace``, the trace's tick clock, in-process labs) started on the newest
    recorded session under the main checkout's ``game_data/live_sessions/`` and run for :data:`LIVE_TICKS` ticks
    without an exception.
@@ -44,24 +45,30 @@ def step_import() -> tuple[bool, str]:
 
 
 def step_game() -> tuple[bool, str]:
+    """One fast game as its own process, started as the runner starts games (``version.game_cmd`` / ``game_env``:
+    ``PYTHONHASHSEED=0``)."""
+    import subprocess
+
     from bloonsim.league import paths
     from bloonsim.league import pool as P
     from bloonsim.league import row as R
-    from bloonsim.league.game import run_game, worktree_version
+    from bloonsim.league import version as V
 
     pool = P.load_pool()
     fx = P.schedule(pool)
     if not fx:
         return False, "the pool has no fixtures"
-    fixture = dict(P.fixture(pool, fx[0]["fid"]))
-    fixture["dataset"] = (pool.get("dataset") or {}).get("path")
-    version = worktree_version("tables")
     smoke = paths.path("smoke")
     out = smoke / "game.jsonl"
     if out.is_file():
         out.unlink()
-    row = run_game(fixture, version, "fast", smoke / "logs")
-    R.append_row(out, row)
+    cmd = V.game_cmd(ROOT, "tools/league.py", "game", "--fid", str(fx[0]["fid"]), "--version", "worktree", "--tier",
+                     "fast", "--out", str(out), "--log-dir", str(smoke / "logs"))
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=V.game_env(), check=False)
+    rows = R.read_rows(out)
+    if not rows:
+        return False, f"no row (exit {proc.returncode}): {(proc.stdout + proc.stderr)[-400:]}"
+    row = rows[-1]
     lives = row.get("lives") or [None, None]
     msg = (f"{row['fid']} ({row['map']}, {row['ruleset']}): {row['result']} ({row['reason']}) round "
            f"{row['end_round']} lives {lives[0]}-{lives[1]} forks {row['forks']} wall {row['wall_s']} s -> {out}")

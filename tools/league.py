@@ -3,7 +3,8 @@
     python3 -I "<main>/tools/venv_run.py" "<repo>" tools/league.py <subcommand> [args...]
 
 Subcommands: run, submit, status, report, reference, pool, game, throughput, takeover (``docs/league/DESIGN.md``
-§1). A subcommand whose module is not built yet prints "not built yet" and exits 3. Where two subcommands share
+§1); repin, crown, validity-stub, rows, verdict (maintenance and checks). A subcommand whose module is not built yet
+prints "not built yet" and exits 3. Where two subcommands share
 one function (``run``, ``throughput``), that function gets the subcommand's name as its first argument.
 """
 
@@ -20,6 +21,11 @@ if str(ROOT) not in sys.path:
 SUBCOMMANDS = {"run": "runner:main", "submit": "queue:main_submit", "status": "queue:main_status",
                "report": "report:main", "reference": "reference:main", "pool": "pool:main", "game": "game:main",
                "throughput": "runner:main", "takeover": "takeover:main"}
+# maintenance and checks: re-pin the champion after a league-code change, a manual crown and a stub validity file
+# (both for checks only, both shown as such), a version's rows with their scores, the verdict on the rows on disk
+SUBCOMMANDS.update({"repin": "queue:main_repin", "crown": "queue:main_crown",
+                    "validity-stub": "scoring:main_validity_stub", "rows": "report:main_rows",
+                    "verdict": "verdict:main"})
 #: subcommands whose function serves more than one subcommand (``run`` and ``throughput`` -> ``runner:main``): the
 #: function gets the subcommand's name as its first argument
 NAMED = tuple(sorted(c for c, t in SUBCOMMANDS.items() if list(SUBCOMMANDS.values()).count(t) > 1))

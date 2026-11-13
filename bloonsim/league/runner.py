@@ -18,8 +18,15 @@
    on a failure (or the last stage's pass) the queue file is removed;
 4. empty queue: the champion's fast rows are extended along the schedule, 8 fixtures at a time.
 
-Each game is its own process, ``python3 -I <main>/tools/venv_run.py <version worktree> tools/league.py game --fid
-FID --version ID --tier TIER`` (the interpreter running the runner), started in its own process group, ``slots =
+**League code** (``version.py``): before each step the code this runner runs from is hashed; a queued version that
+carries other league code becomes ``stale``; with a champion whose league code differs, the runner says so and waits
+for ``tools/league.py repin --worktree PATH``. ``--max-games N`` bounds a run: it stops once N games have finished,
+stopping the games still in flight (no row: the next run plays them); ``--max-games 0`` shows one step and plays
+nothing. With a manual crown (``tools/league.py crown``) every step says so, and queued baselines wait.
+
+Each game is its own process, ``python3 -P -s <main>/tools/venv_run.py <version worktree> tools/league.py game --fid
+FID --version ID --tier TIER`` with ``PYTHONHASHSEED=0`` (``version.game_cmd`` / ``game_env``; the interpreter
+running the runner), started in its own process group, ``slots =
 cores // TIERS[tier]["workers"]`` at a time; the game appends its own row. A game over its timeout (fast 20 min, full
 60 min) is killed with its group and the runner writes a crash row; a process that exits without a row also gets a
 crash row. A fixture with a row is never replayed, so a restart loses only the games in flight.
@@ -131,14 +138,7 @@ def read_cores(override: int | None = None) -> int:
 
 
 def load_champion() -> dict[str, Any] | None:
-    f = paths.path(paths.CHAMPION)
-    if not f.is_file():
-        return None
-    try:
-        c = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return c if isinstance(c, dict) and c.get("id") else None
+    return V.load_champion()
 
 
 def champion_version(champ: Mapping[str, Any]) -> dict[str, Any]:
@@ -213,13 +213,13 @@ def _start(job: Mapping[str, Any]) -> _Running:
         args += ["--out", str(out)]
     if job.get("opp_kind"):
         args += ["--opp-kind", str(job["opp_kind"])]
-    cmd = V.venv_run_cmd(v["worktree"], *args)
+    cmd = V.game_cmd(v["worktree"], *args)
     extra = f"__{job['opp_kind']}" if job.get("opp_kind") else ""
     log = paths.path(paths.LOGS, "runner", f"{_safe(v['id'])}__{_safe(fid)}__{tier}{extra}.out")
     log.parent.mkdir(parents=True, exist_ok=True)
     fh = open(log, "wb")
     proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            start_new_session=True)
+                            start_new_session=True, env=V.game_env())
     return _Running(job, proc, log, fh, out)
 
 
@@ -289,9 +289,22 @@ def _finish(r: _Running, rc: Any) -> dict[str, Any] | None:
     return row
 
 
+class _Cap:
+    """``run --max-games N``: the games this run may still finish (None: no bound)."""
+
+    left: int | None = None
+    total: int | None = None
+
+    @classmethod
+    def reached(cls) -> bool:
+        return cls.left is not None and cls.left <= 0
+
+
 def play(jobs: Sequence[Mapping[str, Any]], cores: int) -> list[dict[str, Any]]:
     """Run ``jobs`` (``{version, fid, tier, out?}``, all of one tier) as game processes, ``cores //
-    TIERS[tier]["workers"]`` at a time; returns their rows in finishing order."""
+    TIERS[tier]["workers"]`` at a time; returns their rows in finishing order. Under ``--max-games`` (:class:`_Cap`)
+    the batch stops when the bound is reached: games still running are stopped and leave no row (the next run plays
+    them again), games not started are not started."""
     if not jobs:
         return []
     tier = str(jobs[0]["tier"])
@@ -299,6 +312,9 @@ def play(jobs: Sequence[Mapping[str, Any]], cores: int) -> list[dict[str, Any]]:
     todo = list(jobs)
     running: list[_Running] = []
     rows: list[dict[str, Any]] = []
+    if _Cap.reached():
+        _say(f"--max-games {_Cap.total} reached: {len(jobs)} {tier} game(s) not started")
+        return []
     _say(f"batch: {len(jobs)} {tier} game(s), {slots} at a time ({cores} cores)")
     try:
         while todo or running:
@@ -316,6 +332,13 @@ def play(jobs: Sequence[Mapping[str, Any]], cores: int) -> list[dict[str, Any]]:
                 row = _finish(r, rc)
                 if row is not None:
                     rows.append(row)
+                if _Cap.left is not None:
+                    _Cap.left -= 1
+            if _Cap.reached() and (running or todo):
+                _say(f"--max-games {_Cap.total} reached mid-batch: {len(running)} game(s) in flight stopped without "
+                     f"a row ({', '.join(str(r.job['fid']) for r in running) or '-'}), {len(todo)} not started; the "
+                     "next run plays them")
+                break
     finally:
         for r in running:
             _kill(r)
@@ -479,9 +502,39 @@ def baseline_fixtures(sched: Sequence[str]) -> tuple[list[str], list[str], list[
     return [f for f in sched if f in keep], rx, sx
 
 
+def baseline_progress(bases: Sequence[Mapping[str, Any]], sched: Sequence[str], ctx: VD.Context) -> list[str]:
+    """Lines: per baseline its rows on the champion-0 fixtures by kind, the kills waiting for a confirm game, and the
+    provisional scores (``verdict.baseline_choice`` on the rows so far, a missing row scoring 0)."""
+    fx, rx, sx = baseline_fixtures(sched)
+    out = []
+    if not bases:
+        return ["champion 0: no baseline version queued"]
+    done = True
+    for v in bases:
+        h = have(v["id"], "fast")
+        nr, ns = sum(1 for f in rx if f in h), sum(1 for f in sx if f in h)
+        pend = len(_confirm_jobs([v], fx, "fast", ctx))
+        done = done and nr == len(rx) and ns == len(sx) and not pend
+        out.append(f"champion 0: {v['id']} has {nr} of {len(rx)} reacting and {ns} of {len(sx)} survival rows; "
+                   f"{pend} kill(s) wait for a confirm game")
+    order = {q["id"]: i for i, q in enumerate(Q.pending())}
+    win, vd = VD.baseline_choice(bases, {v["id"]: rows_of(v["id"], "fast") for v in bases},
+                                 {v["id"]: confirm_rows_of(v["id"], "fast") for v in bases}, rx, sx, order, ctx)
+    what = "final" if ctx.wins_trusted else "survival"
+    out.append(f"champion 0 {'would be' if done else 'NOT named yet (rows missing); provisional leader'} {win['id']} "
+               f"on {what} scores {vd['scores']} (final {vd['final_scores']}; survival {vd['survival_scores']}): "
+               f"{vd['note']}")
+    return out
+
+
 def _baseline_step(sched: Sequence[str], cores: int, once: bool, ctx: VD.Context) -> str:
-    bases = [v for _q, v in _queued_versions() if v.get("baseline")]
+    qv = _queued_versions()
+    bases = [v for _q, v in qv if v.get("baseline")]
     bases = [v for v in bases if not _stale_or_broken(v)]
+    for _q, v in qv:
+        if not v.get("baseline"):
+            _say(f"{v['id']}: waits: no champion yet, nothing to pair it with (champion 0 is named from the queued "
+                 "baselines first)")
     if not bases:
         _say("no champion and no baseline version queued: nothing to play (tools/league.py submit --baseline)")
         return "idle"
@@ -490,6 +543,11 @@ def _baseline_step(sched: Sequence[str], cores: int, once: bool, ctx: VD.Context
         if v.get("stage") != "baseline":
             v["stage"] = "baseline"
             V.save_version(v)
+    for line in baseline_progress(bases, sched, ctx):
+        _say(line)
+    # kills first: the choice waits for their confirm games
+    if _play_confirms(bases, fx, "fast", cores, once, ctx):
+        return "played"
     jobs = _batch(fx, bases, "fast")
     if jobs:
         if once:
@@ -501,8 +559,6 @@ def _baseline_step(sched: Sequence[str], cores: int, once: bool, ctx: VD.Context
             _play_confirms(bases, fx, "fast", cores, once, ctx)
         for v in bases:
             _stale_or_broken(V.load_version(v["id"]))
-        return "played"
-    if _play_confirms(bases, fx, "fast", cores, once, ctx):
         return "played"
     order = {q["id"]: i for i, q in enumerate(Q.pending())}
     win, verdict = VD.baseline_choice(bases, {v["id"]: rows_of(v["id"], "fast") for v in bases},
@@ -628,12 +684,8 @@ def _challenger_step(champ_v: dict[str, Any], v: dict[str, Any], sched: Sequence
                 if not once:
                     _play_confirms([champ_v, v], fx, stage, cores, once, ctx, champ_id=champ_v["id"])
                 res = _paired_now(champ_v, v, stage, fx, ctx)
-        s = res["sprt"]
-        g = res.get("survival_gate") or {}
-        _say(f"{v['id']} {stage}: {res['pairs']} {res['test_kind']} pairs, W-D-L {res['wdl']['w']}-{res['wdl']['d']}-"
-             f"{res['wdl']['l']}, LLR {s['llr']:+.2f} [{s['lower']:+.2f}, {s['upper']:+.2f}]"
-             + (f"; survival gate {g.get('decision') or 'waits'} ({g.get('n')} fixtures)" if g else "")
-             + f" -> {res['decision'] or 'play on'}")
+        res["champion"] = champ_v["id"]
+        _say(f"{v['id']} {stage} against {champ_v['id']}: {VD.verdict_text(res)}")
         return _record(v, stage, res)
     # scorecard
     champ_rows = rows_of(champ_v["id"], "fast") + rows_of(champ_v["id"], "full")
@@ -641,45 +693,91 @@ def _challenger_step(champ_v: dict[str, Any], v: dict[str, Any], sched: Sequence
     return _record(v, stage, VD.scorecard(champ_rows, chal_rows))
 
 
+def _league_code(champ: Mapping[str, Any] | None) -> str | None:
+    """The league-code check (``version.py`` module docstring): None when play may go on, else ``"blocked"`` (the
+    league code changed and the champion is not re-pinned yet). Queued versions that carry other league code become
+    ``stale``."""
+    ref, note = V.reference_league_code(champ)
+    if note:
+        _say(note)
+    own = V.league_code_hash(V.code_root())
+    if champ is not None and own != ref["sha256"]:
+        cv = champion_version(champ)
+        if V.version_league_hash(cv) == own:
+            V.save_league_code(own, str(cv["worktree"]), "champion")
+            _say(f"the champion's worktree already carries {own[:12]}: league_code.json updated")
+            return None
+        _say(f"the champion {champ['id']} must be re-pinned at a commit that carries the league code this runner runs "
+             f"({own[:12]}): tools/league.py repin --worktree PATH (a clean worktree: the champion's code merged with "
+             "main); the runner waits, and then plays the champion's rows again under its new id as they are needed")
+        return "blocked"
+    for _q, v in _queued_versions():
+        if champ is not None and v["id"] == champ.get("id"):
+            continue
+        sha = V.version_league_hash(v, save=True)
+        if sha is not None and sha != ref["sha256"]:
+            _mark(v, "stale", f"it carries league code {sha[:12]}, the league runs {ref['sha256'][:12]} (merge main "
+                              "into its worktree and submit it again)")
+    return None
+
+
 def step(cores: int, once: bool = False) -> str:
     """One step of the loop: ``played``, ``decided``, ``idle`` or ``blocked``."""
     if _drop_unpinned():
         return "decided"
+    champ = load_champion()
+    if _league_code(champ) == "blocked":
+        return "blocked"
     sched = schedule_fids()
     ctx = VD.Context()
     if not ctx.wins_trusted:
         _say("wins not trusted (no validity.json, or bands 1-5, 6-10, 11-15 not all trusted): the verdict runs on "
              "survival games")
-    champ = load_champion()
     if champ is None:
         return _baseline_step(sched, cores, once, ctx)
+    if champ.get("manual"):
+        _say(f"MANUAL CROWN: the champion {champ['id']} was named by hand ({champ.get('reason')}), not by the "
+             "league's rule")
     champ_v = champion_version(champ)
-    qv = _queued_versions()
+    qv = []
+    for q, v in _queued_versions():
+        if v["id"] == champ_v["id"]:
+            _say(f"{v['id']} is the champion; removed from the queue")
+            Q.dequeue(v["id"])
+        elif v.get("baseline"):
+            _say(f"{v['id']}: a baseline waits (baselines are judged only for champion 0, and the champion was "
+                 + ("named by hand)" if champ.get("manual") else "named)"))
+        else:
+            qv.append((q, v))
     if not qv:
         return _extend_champion(champ_v, sched, cores, once, ctx)
-    v = qv[0][1]
-    if v["id"] == champ_v["id"]:
-        _say(f"{v['id']} is the champion; removed from the queue")
-        Q.dequeue(v["id"])
-        return "decided"
-    return _challenger_step(champ_v, v, sched, cores, once, ctx)
+    return _challenger_step(champ_v, qv[0][1], sched, cores, once, ctx)
 
 
-def run(cores: int | None, once: bool = False) -> None:
-    """The run loop (module docstring); ``once``: one step with its batch cut to one game."""
+def run(cores: int | None, once: bool = False, max_games: int | None = None) -> None:
+    """The run loop (module docstring); ``once``: one step with its batch cut to one game; ``max_games``: stop once
+    that many games have finished (games in flight then are stopped without a row; ``0``: one step that plays
+    nothing, showing what the runner would do)."""
     _nice()
+    _Cap.left = _Cap.total = None if max_games is None else max(0, int(max_games))
     while True:
         c = read_cores(cores)
         if c <= 0:
             _say(f"cores 0: the league is paused ({paths.path(paths.CORES)})")
-            if once:
+            if once or max_games is not None:
                 return
             time.sleep(IDLE_SLEEP_S)
             continue
         st = step(c, once)
         if once:
             return
+        if _Cap.reached():
+            _say(f"--max-games {_Cap.total}: {_Cap.total - int(_Cap.left or 0)} game(s) finished; the run stops")
+            return
         if st in ("idle", "blocked"):
+            if max_games is not None:
+                _say(f"{st}: the bounded run (--max-games {max_games}) stops")
+                return
             time.sleep(IDLE_SLEEP_S)
 
 
@@ -702,15 +800,18 @@ def _mean(xs: Sequence[float]) -> float | None:
     return round(sum(xs) / len(xs), 2) if xs else None
 
 
-def throughput(tier: str, games: int, cores: int, version_id: str | None = None) -> dict:
-    """Play the first ``games`` fixtures and the first once more (module docstring); returns the entry appended to
-    ``throughput.json``."""
+def throughput(tier: str, games: int, cores: int, version_id: str | None = None, kind: str = "all") -> dict:
+    """Play the first ``games`` fixtures (of ``kind``: ``reacting``, ``survival`` or ``all``) and the first once more
+    (module docstring); returns the entry appended to ``throughput.json``."""
     _nice()
     v = _throughput_version(version_id)
     why = _rebuild_pinned(v) or V.worktree_ok(v)
     if why is not None:
         raise SystemExit(f"throughput: {v['id']}: {why}")
-    fids = schedule_fids()[: max(1, int(games))]
+    sched = schedule_fids()
+    if kind != "all":
+        sched = _of_kind(sched, SC.REACTING if kind == "reacting" else SC.RECORDED)
+    fids = sched[: max(1, int(games))]
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     d = paths.path(THROUGHPUT_DIR, f"{stamp}-{_safe(v['id'])}-{tier}")
     out, out_replay = d / "games.jsonl", d / "replay.jsonl"
@@ -733,10 +834,12 @@ def throughput(tier: str, games: int, cores: int, version_id: str | None = None)
     slots = max(1, int(cores) // _workers(tier))
     forks = [float(r["forks"]) for r in got if r.get("forks") is not None]
     walls = [float(r["wall_s"]) for r in got if r.get("wall_s") is not None]
+    mw = _mean(walls)
     entry = {"at": _now(), "version": v["id"], "commit": v.get("commit"), "bot": v.get("bot"), "tier": tier,
-             "games": len(got), "cores": int(cores), "slots": slots, "batch_wall_s": round(wall, 1),
+             "kind": kind, "games": len(got), "cores": int(cores), "slots": slots, "batch_wall_s": round(wall, 1),
              "games_per_hour": round(len(got) / wall * 3600.0, 1) if wall > 0 and got else None,
-             "mean_forks": _mean(forks), "mean_wall_s": _mean(walls),
+             "games_per_hour_slots": round(slots * 3600.0 / mw, 1) if mw else None,
+             "mean_forks": _mean(forks), "mean_wall_s": mw,
              "crashes": sum(1 for r in got if r.get("crash")),
              "results": {k: sum(1 for r in got if r.get("result") == k) for k in ("win", "draw", "loss")},
              "replay": {"fid": fids[0], "digest_a": a, "digest_b": b, "verdict": rv},
@@ -744,9 +847,10 @@ def throughput(tier: str, games: int, cores: int, version_id: str | None = None)
     tp = load_throughput()
     tp.append(entry)
     V.write_json(paths.path(THROUGHPUT_FILE), tp)
-    _say(f"throughput {v['id']} {tier}: {entry['games']} games on {cores} cores ({slots} at a time) in "
-         f"{entry['batch_wall_s']} s: {entry['games_per_hour']} games/h; mean forks {entry['mean_forks']}, mean wall "
-         f"{entry['mean_wall_s']} s per game; {entry['crashes']} crash(es); results {entry['results']}")
+    _say(f"throughput {v['id']} {tier} ({kind} fixtures): {entry['games']} games on {cores} cores ({slots} at a time) "
+         f"in {entry['batch_wall_s']} s: {entry['games_per_hour']} games/h by the batch wall, "
+         f"{entry['games_per_hour_slots']} games/h as slots / mean game wall; mean forks {entry['mean_forks']}, mean "
+         f"wall {entry['mean_wall_s']} s per game; {entry['crashes']} crash(es); results {entry['results']}")
     if rv == "REPLAY MISMATCH":
         _say(f"REPLAY MISMATCH: {fids[0]} digests {a} vs {b}")
     else:
@@ -764,9 +868,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap = argparse.ArgumentParser(prog="tools/league.py run", description="The league's run loop.")
         ap.add_argument("--cores", type=int, default=None, help="cap on the cores (the cores file still applies)")
         ap.add_argument("--once", action="store_true", help="one step, its batch cut to one game")
+        ap.add_argument("--max-games", type=int, default=None,
+                        help="stop once this many games have finished (games in flight are stopped without a row and "
+                             "played by the next run); 0: one step that plays nothing")
         a = ap.parse_args(args)
         try:
-            run(a.cores, a.once)
+            run(a.cores, a.once, a.max_games)
         except KeyboardInterrupt:
             _say("stopped")
         return 0
@@ -777,9 +884,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--games", type=int, default=8)
     ap.add_argument("--cores", type=int, default=None, help="default: the cores file / cpu_count - 4")
     ap.add_argument("--version", default=None, help="a version id (default: the champion)")
+    ap.add_argument("--kind", default="all", choices=("all", "reacting", "survival"),
+                    help="the fixtures: the schedule's first N of this kind")
     a = ap.parse_args(args)
     cores = int(a.cores) if a.cores is not None else read_cores()
-    throughput(a.tier, a.games, max(1, cores), a.version)
+    throughput(a.tier, a.games, max(1, cores), a.version, a.kind)
     return 0
 
 

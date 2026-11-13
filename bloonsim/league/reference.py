@@ -16,10 +16,10 @@ of that round. Event lines and scalars come from the v6 records (``trace.positio
   ``boards.me``), ``banks`` (bank ledgers in ``bank.me``), ``def_value`` (:func:`board_value` of ``boards.me``),
   ``towers``, ``upgrades_per_tower`` (tier sum / towers);
 * events of the round from the record: ``eco_spend`` / ``income_bought`` (``cost`` / ``eco`` of the seat's sends
-  passing ``dataset_tables._is_eco_send``), ``withdrawals`` (``WithdrawBank`` actions), ``farm_sales`` (a
-  ``SellTower`` of a farm), ``farm_rebuys`` (a farm ``PlaceTower`` within :data:`REBUY_PX` px of a farm sold
-  earlier), ``bananas_share`` (the record's ``bananas`` table), ``lives_lost`` (record ``lives`` from the round's
-  start to the next);
+  passing ``dataset_tables._is_eco_send``), ``farm_sales`` (a ``SellTower`` of a farm), ``farm_rebuys`` (a farm
+  ``PlaceTower`` within :data:`REBUY_PX` px of a farm sold earlier; ``better`` "none": a re-buy is neither good nor
+  bad by itself), ``bananas_share`` (the record's ``bananas`` table), ``lives_lost`` (record ``lives`` from the round's
+  start to the next). No ``withdrawals`` line: the dataset records no bank withdrawal;
 * per event, at the event's round: ``payback`` (the price of the farm purchases at one tick / the rise of
   ``farm_rate.me`` from the row at that tick to the seat's next row, both ok), ``rush_spend_before`` /
   ``rush_spend_after`` (the defender's priced placements and upgrades in the :data:`RUSH_BEFORE_TICKS` before a rush's
@@ -70,14 +70,14 @@ RUSH_BEFORE_TICKS = 600
 BETTER = {
     "income": "high", "cash_earned": "high", "cash_unspent": "low", "farms": "none", "farm_tiers": "none",
     "banks": "none", "def_value": "none", "towers": "none", "upgrades_per_tower": "none",
-    "eco_spend": "none", "income_bought": "none", "withdrawals": "none", "farm_sales": "none", "farm_rebuys": "low",
+    "eco_spend": "none", "income_bought": "none", "farm_sales": "none", "farm_rebuys": "none",
     "bananas_share": "high", "lives_lost": "low", "payback": "low", "rush_spend_before": "none",
     "rush_spend_after": "none", "rushes": "none", "rush_size_income": "none",
     "first_farm_tick": "none", "eco_stop_round": "none", "lives_per_dollar": "high", "kill_share": "high",
     "boost_share": "none",
 }
 LINES = ("income", "cash_earned", "cash_unspent", "farms", "farm_tiers", "banks", "def_value", "towers",
-         "upgrades_per_tower", "eco_spend", "income_bought", "withdrawals", "farm_sales", "farm_rebuys",
+         "upgrades_per_tower", "eco_spend", "income_bought", "farm_sales", "farm_rebuys",
          "bananas_share", "lives_lost", "payback", "rush_spend_before", "rush_spend_after", "rushes",
          "rush_size_income")
 SCALARS = ("first_farm_tick", "eco_stop_round", "lives_per_dollar", "kill_share", "boost_share")
@@ -252,15 +252,12 @@ def seat_values(rec: dict[str, Any], slot: int, rows: Sequence[dict[str, Any]], 
     eco = [s for s in rec.get("sends") or [] if int(s["p"]) == slot and DT._is_eco_send(s)]
     sold_at: list[tuple[int, float, float]] = []  # (tick, x, y) of the seat's sold farms
     placed_xy: dict[int, tuple[float, float]] = {}
-    ev: dict[str, Counter] = {k: Counter() for k in ("eco_spend", "income_bought", "withdrawals", "farm_sales",
-                                                     "farm_rebuys")}
+    ev: dict[str, Counter] = {k: Counter() for k in ("eco_spend", "income_bought", "farm_sales", "farm_rebuys")}
     for a in sorted(mine, key=lambda a: int(a["tick"])):
         typ, rnd = a["type"], int(a.get("r") or 0)
         if typ == "PlaceTower" and a.get("tower") is not None and a.get("x") is not None:
             placed_xy[int(a["tower"])] = (float(a["x"]), float(a["y"]))
-        if typ == "WithdrawBank":
-            ev["withdrawals"][rnd] += 1
-        elif typ == "SellTower" and a.get("tower_type") == FARM:
+        if typ == "SellTower" and a.get("tower_type") == FARM:
             ev["farm_sales"][rnd] += 1
             xy = placed_xy.get(int(a["tower"])) if a.get("tower") is not None else None
             if xy is not None:

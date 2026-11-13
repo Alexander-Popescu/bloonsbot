@@ -115,6 +115,9 @@ class Context:
             except (OSError, ValueError):
                 reference = None
         self.validity = validity
+        self.stub = SC.is_stub(validity)
+        if self.stub and read:
+            print(f"{SC.STUB_BANNER}: {SC.validity_text(validity)}", flush=True)
         self.reference = reference
         self.seats: dict[str, Mapping[str, Any]] = {str(s["seat"]): s for s in (pool or {}).get("seats") or []
                                                     if isinstance(s, Mapping) and s.get("seat")}
@@ -183,14 +186,17 @@ def survival_gate(a: Mapping[tuple[str, str], Mapping[str, Any]], b: Mapping[tup
 def paired(champ_rows: Sequence[Mapping[str, Any]], chal_rows: Sequence[Mapping[str, Any]], tier: str,
            order: Sequence[str] | None = None, *, ctx: Context | None = None,
            champ_confirm: Sequence[Mapping[str, Any]] = (), chal_confirm: Sequence[Mapping[str, Any]] = (),
-           survival_left: bool = True) -> dict[str, Any]:
+           survival_left: bool = True, min_pairs: int | None = None) -> dict[str, Any]:
     """The paired verdict of one tier: ``{stage, tier, test_kind, pairs, wdl (stats.rate), elo (stats.elo), sprt,
     survival_gate, decision, note, want, scores}``; ``decision`` is ``"pass"`` (H1 and the survival gate), ``"fail"``
     (H0, ``cap`` pairs without a decision, or the gate) or None (play on; ``want: "pro_recorded"`` when only survival
     fixtures are missing). ``order``: fixture ids in schedule order (default: by fid). ``*_confirm``: the confirm
-    rows of each side; ``survival_left``: more survival fixtures can still be played."""
+    rows of each side; ``survival_left``: more survival fixtures can still be played. ``min_pairs``: a check only
+    (``tools/league.py verdict --min-pairs``), never the runner: test from that many pairs on."""
     ctx = ctx if ctx is not None else Context()
-    cfg = PAIRED[tier]
+    cfg = dict(PAIRED[tier])
+    if min_pairs is not None:
+        cfg["min_pairs"] = int(min_pairs)
     a, b = by_key(champ_rows, tier), by_key(chal_rows, tier)
     ca, cb = by_key(champ_confirm, tier), by_key(chal_confirm, tier)
     common = _order([k for k in a if k in b], order)
@@ -318,8 +324,10 @@ def _now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def promote(v: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
-    """Make ``v`` the champion (module docstring). Returns the champion record."""
+def promote(v: Mapping[str, Any], verdict: Mapping[str, Any], *, manual: bool = False,
+            reason: str | None = None) -> dict[str, Any]:
+    """Make ``v`` the champion (module docstring). Returns the champion record. ``manual``: a crown by hand
+    (``tools/league.py crown``), marked ``"manual": true`` in ``champion.json`` and its ``history.jsonl`` line."""
     cf = paths.path(paths.CHAMPION)
     previous = None
     if cf.is_file():
@@ -329,7 +337,11 @@ def promote(v: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
             previous = None
     champ = {"id": v["id"], "commit": v.get("commit"), "worktree": v.get("worktree"), "bot": v.get("bot"),
              "params": v.get("params") or {}, "params_sha256": v.get("params_sha256"), "promoted_at": _now(),
-             "previous": previous, "verdict": dict(verdict)}
+             "previous": previous, "verdict": dict(verdict), "manual": bool(manual)}
+    if reason is not None:
+        champ["reason"] = str(reason)
+    if v.get("league_sha256"):
+        champ["league_sha256"] = v["league_sha256"]
     V.write_json(cf, champ)
     hf = paths.path(paths.HISTORY)
     hf.parent.mkdir(parents=True, exist_ok=True)
@@ -338,6 +350,10 @@ def promote(v: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
     nv = dict(v)
     nv["status"] = "champion"
     V.save_version(nv)
+    sha = V.version_league_hash(nv)
+    if sha and v.get("worktree"):
+        # league_code.json is the champion's from now on
+        V.save_league_code(sha, str(v["worktree"]), "champion")
     if previous and previous != v["id"] and V.exists(previous):
         pv = V.load_version(previous)
         pv["status"] = "retired"
@@ -345,6 +361,79 @@ def promote(v: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
     return champ
 
 
+def verdict_text(res: Mapping[str, Any]) -> str:
+    """One line of a paired verdict."""
+    s = res.get("sprt") or {}
+    w = res.get("wdl") or {}
+    g = res.get("survival_gate") or {}
+    sc = res.get("scores") or {}
+    return (f"{res.get('pairs')} {res.get('test_kind')} pairs, W-D-L {w.get('w')}-{w.get('d')}-{w.get('l')}, mean score "
+            f"champion {sc.get('champion')} / challenger {sc.get('challenger')}, LLR {float(s.get('llr') or 0):+.2f} "
+            f"[{float(s.get('lower') or 0):+.2f}, {float(s.get('upper') or 0):+.2f}], SPRT {s.get('decision') or '-'}"
+            + (f"; survival gate {g.get('decision') or 'waits'} ({g.get('note')})" if g else "; survival gate not "
+               "reached (it runs after an SPRT pass)")
+            + f" -> {res.get('decision') or 'play on'} ({res.get('note')})")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """``tools/league.py verdict [--version ID] [--tier fast|full] [--min-pairs N]``: the verdict on the rows on disk,
+    printed, never stored, no game played. No champion: the champion-0 progress of every queued baseline (and a
+    provisional choice on the rows so far). Else the paired verdict of ``--version`` (default: the oldest queued
+    challenger) against the champion; ``--min-pairs`` tests from that many pairs on (a check of the later steps,
+    printed as such)."""
+    import argparse
+
+    from bloonsim.league import queue as Q
+    from bloonsim.league import runner as RN
+
+    ap = argparse.ArgumentParser(prog="tools/league.py verdict", description="The verdict on the rows on disk.")
+    ap.add_argument("--version", default=None)
+    ap.add_argument("--tier", default="fast", choices=sorted(PAIRED))
+    ap.add_argument("--min-pairs", type=int, default=None, help="check only: test from this many pairs on")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    ctx = Context()
+    print(f"validity: {SC.validity_text(ctx.validity, read=False)}")
+    sched = RN.schedule_fids()
+    champ = V.load_champion()
+    queued = []
+    for q in Q.pending():
+        try:
+            queued.append(V.load_version(q["id"]))
+        except (OSError, ValueError):
+            continue
+    if champ is None:
+        bases = [v for v in queued if v.get("baseline")]
+        for line in RN.baseline_progress(bases, sched, ctx):
+            print(line)
+        for v in queued:
+            if not v.get("baseline"):
+                print(f"{v['id']}: waits: no champion yet, so there is nothing to pair it with (champion 0 is named "
+                      "from the baselines first)")
+        return 0
+    if champ.get("manual"):
+        print(f"champion {champ['id']}: MANUAL CROWN ({champ.get('reason')})")
+    vid = a.version or next((v["id"] for v in queued if not v.get("baseline") and v["id"] != champ["id"]), None)
+    if vid is None:
+        print(f"champion {champ['id']}; no challenger queued")
+        return 0
+    v = V.load_version(vid)
+    cv = RN.champion_version(champ)
+    fx = RN._stage_fixtures(sched, int(PAIRED[a.tier]["cap"]), ctx.test_kind)
+    has_a, has_b = RN.have(cv["id"], a.tier), RN.have(v["id"], a.tier)
+    left = any(f not in has_a or f not in has_b for f in RN._of_kind(fx, SC.RECORDED))
+    res = paired(RN.rows_of(cv["id"], a.tier), RN.rows_of(v["id"], a.tier), a.tier, order=fx, ctx=ctx,
+                 champ_confirm=RN.confirm_rows_of(cv["id"], a.tier), chal_confirm=RN.confirm_rows_of(v["id"], a.tier),
+                 survival_left=left, min_pairs=a.min_pairs)
+    tag = f" [CHECK ONLY: --min-pairs {a.min_pairs}, the league tests from {PAIRED[a.tier]['min_pairs']}]" \
+        if a.min_pairs is not None else ""
+    print(f"{v['id']} against {cv['id']}, {a.tier} ({'wins trusted' if ctx.wins_trusted else 'wins not trusted'}: "
+          f"{ctx.test_kind} fixtures){tag}: {verdict_text(res)}")
+    stored = (v.get("verdict") or {}).get(a.tier)
+    if stored:
+        print(f"stored in the version file: {verdict_text(stored)}")
+    return 0
+
+
 __all__ = ["BASELINE_REACTING", "BASELINE_SURVIVAL", "BATCH", "Context", "PAIRED", "STAGES", "SURVIVAL_DEATHS",
-           "SURVIVAL_MIN", "SURVIVAL_SLACK", "baseline_choice", "by_key", "paired", "position", "promote", "scorecard",
-           "scorecard_ok", "survival_gate"]
+           "SURVIVAL_MIN", "SURVIVAL_SLACK", "baseline_choice", "by_key", "main", "paired", "position", "promote",
+           "scorecard", "scorecard_ok", "survival_gate", "verdict_text"]

@@ -115,6 +115,20 @@ def main_submit(argv: Sequence[str] | None = None) -> int:
         for ln in ch[:20]:
             print(f"  {ln}")
         return 2
+    champ = V.load_champion()
+    ref, note = V.reference_league_code(champ)
+    if note:
+        print(note)
+    if champ is not None and V.league_code_hash(V.code_root()) != ref["sha256"]:
+        print(f"submit refused: the league code changed since the champion {champ['id']} was pinned; re-pin it first "
+              "(tools/league.py repin --worktree PATH: a clean worktree with the champion's code merged with main)")
+        return 2
+    sub = V.league_code_hash(wt)
+    if sub != ref["sha256"]:
+        print(f"submit refused: {wt} does not contain the league's current code (its league code {sub[:12]}, the "
+              f"league's {ref['sha256'][:12]} of commit {str(ref.get('commit'))[:7]}, {V.LEAGUE_CODE}): merge main "
+              "into it first, commit, and submit again")
+        return 2
     try:
         v = V.make_version(a.name, wt, a.bot, a.params)
     except (ValueError, OSError) as e:
@@ -130,6 +144,14 @@ def main_submit(argv: Sequence[str] | None = None) -> int:
         print(f"submit refused: {msg}")
         return 2
     print(f"  {msg}")
+    pinned_sha = V.league_code_hash(v["worktree"])
+    if pinned_sha != ref["sha256"]:
+        print(f"submit refused: the commit {v['commit'][:7]} does not contain the league's current code (league code "
+              f"{pinned_sha[:12]} at {v['worktree']}, the league's {ref['sha256'][:12]}; an uncommitted league file in "
+              f"{wt}?): merge main first, commit, and submit again")
+        return 2
+    v["league_sha256"] = pinned_sha
+    print(f"  league code {pinned_sha[:12]} = the league's ({V.LEAGUE_CODE}, commit {str(ref.get('commit'))[:7]})")
     f = submit(v, baseline=a.baseline)
     print(f"submitted {v['id']} (bot {v['bot']}, commit {v['commit'][:7]}, params {v['params_sha256'][:8]}"
           f"{', baseline' if a.baseline else ''}, parent {v['parent']})")
@@ -150,9 +172,22 @@ def _rows_count(vid: str) -> dict[str, int]:
     return out
 
 
-def _rows_text(vid: str) -> str:
+def _rows_text(vid: str, status: str | None = None) -> str:
     c = _rows_count(vid)
-    return ", ".join(f"{t} {n}" for t, n in c.items()) if c else "none"
+    s = ", ".join(f"{t} {n}" for t, n in c.items()) if c else "none"
+    if c and status == "stale":
+        s += " (not counted: the version is stale)"
+    return s
+
+
+def _league_text(v: Mapping[str, Any], ref: Mapping[str, Any] | None) -> str:
+    sha = v.get("league_sha256")
+    if not sha:
+        return "league code not recorded"
+    if ref is None:
+        return f"league code {str(sha)[:12]}"
+    return f"league code {str(sha)[:12]}" + ("" if sha == ref.get("sha256") else " DIFFERS from the league's "
+                                                                                 "(run marks it stale)")
 
 
 def _stage_text(v: Mapping[str, Any]) -> str:
@@ -197,17 +232,29 @@ def main_status(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tools/league.py status", description="The league's state.")
     ap.parse_args(list(argv) if argv is not None else None)
     from bloonsim.league import runner as RN
+    from bloonsim.league import scoring as SC
 
     print(f"league: {paths.league_dir()}")
     cf = paths.path(paths.CORES)
     print(f"cores: {RN.read_cores()} ({'file ' + str(cf) if cf.is_file() else 'no cores file: cpu_count - 4'})")
+    ref = V.load_league_code()
+    own = V.league_code_hash(V.code_root())
+    if ref is None:
+        print(f"league code: no {V.LEAGUE_CODE} yet (written by the first submit or run); this checkout's {own[:12]}")
+    else:
+        print(f"league code: {ref['sha256'][:12]} ({V.LEAGUE_CODE}: {ref.get('source')}, commit "
+              f"{str(ref.get('commit'))[:7]}); this checkout ({V.code_root()}) "
+              + ("the same" if own == ref["sha256"] else f"{own[:12]}: DIFFERS (the league code changed)"))
+    print("validity: " + SC.validity_text())
     champ = RN.load_champion()
     if champ is None:
         print("champion: none (champion 0 is chosen from the queued baseline versions)")
     else:
-        print(f"champion: {champ['id']} (bot {champ.get('bot')}, commit {str(champ.get('commit'))[:7]}, promoted "
-              f"{champ.get('promoted_at')}, previous {champ.get('previous')}); rows {_rows_text(champ['id'])}; "
-              f"{_pin_text(RN.champion_version(champ))}")
+        manual = (f" MANUAL CROWN by hand, not by the league's rule ({champ.get('reason')})"
+                  if champ.get("manual") else "")
+        print(f"champion: {champ['id']}{manual} (bot {champ.get('bot')}, commit {str(champ.get('commit'))[:7]}, "
+              f"promoted {champ.get('promoted_at')}, previous {champ.get('previous')}); rows {_rows_text(champ['id'])}"
+              f"; {_pin_text(RN.champion_version(champ))}")
     q = pending()
     print(f"queue: {len(q)}")
     for i, e in enumerate(q, 1):
@@ -217,14 +264,14 @@ def main_status(argv: Sequence[str] | None = None) -> int:
             print(f"  {i}. {e['id']}: version file unreadable ({ex})")
             continue
         print(f"  {i}. {e['id']} queued {e['stamp']} bot {v.get('bot')}{' baseline' if v.get('baseline') else ''}"
-              f" status {v.get('status')} stage {_stage_text(v)}; rows {_rows_text(e['id'])}; "
-              f"{_pin_text(v, queued=v.get('status') == 'queued')}")
+              f" status {v.get('status')} stage {_stage_text(v)}; rows {_rows_text(e['id'], v.get('status'))}; "
+              f"{_pin_text(v, queued=v.get('status') == 'queued')}; {_league_text(v, ref)}")
     vs = V.all_versions()
     print(f"versions: {len(vs)}")
     for v in vs:
         src = f" (source {v['source_worktree']})" if v.get("source_worktree") else ""
         print(f"  {v['id']}: {v.get('status')} stage {_stage_text(v)} bot {v.get('bot')}; {_pin_text(v)}{src}"
-              f"; rows {_rows_text(v['id'])}")
+              f"; rows {_rows_text(v['id'], v.get('status'))}")
     tp = RN.load_throughput()
     if tp:
         t = tp[-1]
@@ -233,13 +280,201 @@ def main_status(argv: Sequence[str] | None = None) -> int:
               f"wall {t.get('mean_wall_s')} s; replay {(t.get('replay') or {}).get('verdict')}")
     else:
         print("throughput: none")
-    hf = paths.path(paths.HISTORY)
-    n = 0
-    if hf.is_file():
-        with open(hf, encoding="utf-8") as fh:
-            n = sum(1 for ln in fh if ln.strip())
-    print(f"promotions: {n}")
+    hist = _history()
+    print(f"promotions: {len(hist)}")
+    for k, h in enumerate(hist):
+        what = "MANUAL CROWN" if h.get("manual") else "re-pin" if h.get("repin") else "promotion"
+        print(f"  {k}. {h.get('id')} {what} at {h.get('promoted_at') or h.get('repinned_at')} (previous "
+              f"{h.get('previous')})")
     return 0
 
 
-__all__ = ["dequeue", "main_status", "main_submit", "pending", "queue_files", "queued_file", "submit"]
+def _history() -> list[dict[str, Any]]:
+    hf = paths.path(paths.HISTORY)
+    out: list[dict[str, Any]] = []
+    if hf.is_file():
+        for ln in hf.read_text(encoding="utf-8").splitlines():
+            try:
+                x = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(x, dict):
+                out.append(x)
+    return out
+
+
+def _write_history(lines: Sequence[Mapping[str, Any]]) -> None:
+    hf = paths.path(paths.HISTORY)
+    tmp = hf.with_name(hf.name + ".tmp")
+    tmp.write_text("".join(json.dumps(dict(h), sort_keys=True, separators=(",", ":")) + "\n" for h in lines),
+                   encoding="utf-8")
+    tmp.replace(hf)
+
+
+def _append_history(line: Mapping[str, Any]) -> None:
+    hf = paths.path(paths.HISTORY)
+    hf.parent.mkdir(parents=True, exist_ok=True)
+    with open(hf, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(dict(line), sort_keys=True, separators=(",", ":")) + "\n")
+
+
+def main_repin(argv: Sequence[str] | None = None) -> int:
+    """``tools/league.py repin --worktree PATH``: the champion again, at the commit of PATH (a clean worktree that
+    carries the champion's decision code and the league's current code): the same name, bot and params, a new commit
+    and so a new version id, pinned at ``wt/v-<new id>``; ``champion.json`` and ``league_code.json`` point at it, a
+    ``history.jsonl`` line marked ``"repin": true`` is added, the old version is ``retired`` and keeps its rows under
+    its own id (the new id has none: the runner plays the champion's rows again as they are needed)."""
+    ap = argparse.ArgumentParser(prog="tools/league.py repin", description="Re-pin the champion at a new commit.")
+    ap.add_argument("--worktree", required=True, help="a clean worktree under wt/ (or the repo root)")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    champ = V.load_champion()
+    if champ is None:
+        print("repin refused: no champion (champion.json)")
+        return 2
+    try:
+        wt = V.check_worktree_place(a.worktree)
+    except ValueError as e:
+        print(f"repin refused: {e}")
+        return 2
+    ch = V.git_changes(wt)
+    if ch is None or ch:
+        print(f"repin refused: {wt} " + ("git status failed" if ch is None else "has uncommitted changes"))
+        return 2
+    own = V.league_code_hash(V.code_root())
+    sub = V.league_code_hash(wt)
+    if sub != own:
+        print(f"repin refused: {wt} carries league code {sub[:12]}, this command runs {own[:12]} "
+              f"({V.code_root()}): the champion must be re-pinned at a commit with the league code the runner runs")
+        return 2
+    try:
+        cv = V.load_version(str(champ["id"]))
+    except (OSError, ValueError):
+        cv = {**dict(champ), "status": "champion", "name": str(champ["id"]).rsplit("-", 2)[0]}
+    commit = V.git_head(wt)
+    if commit is None:
+        print(f"repin refused: {wt}: git rev-parse HEAD failed")
+        return 2
+    if commit == cv.get("commit"):
+        V.save_league_code(sub, str(cv.get("worktree") or wt), "champion")
+        print(f"repin: the champion {cv['id']} is already at {commit[:7]}; league_code.json recorded ({sub[:12]})")
+        return 0
+    name = str(cv.get("name") or str(cv["id"]).rsplit("-", 2)[0])
+    psha = str(cv.get("params_sha256") or V.params_sha256(cv.get("params") or {}))
+    nv = {**{k: x for k, x in cv.items() if k not in ("manual_crown",)},
+          "id": V.version_id(name, commit, psha), "name": name, "commit": commit, "worktree": str(wt),
+          "source_worktree": str(wt), "parent": cv["id"], "repinned_from": cv["id"], "status": "champion",
+          "league_sha256": sub}
+    print(f"repin {cv['id']} -> {nv['id']}: pinning {V.pinned_path(nv['id'])} at {commit[:7]} ...", flush=True)
+    ok, msg = V.pin(nv)
+    if not ok:
+        print(f"repin refused: {msg}")
+        return 2
+    print(f"  {msg}")
+    pinned = V.league_code_hash(nv["worktree"])
+    if pinned != own:
+        print(f"repin refused: the commit {commit[:7]} carries league code {pinned[:12]}, not {own[:12]}")
+        return 2
+    V.save_version(nv)
+    old = dict(cv)
+    old["status"] = "retired"
+    old["verdict"] = {**(old.get("verdict") or {}), "retired": {"note": f"re-pinned as {nv['id']}",
+                                                                "at": champ.get("promoted_at")}}
+    if V.exists(str(old["id"])):
+        V.save_version(old)
+    import datetime
+
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    nc = {**dict(champ), "id": nv["id"], "commit": commit, "worktree": nv["worktree"], "previous": cv["id"],
+          "repinned_from": cv["id"], "repinned_at": now, "league_sha256": pinned}
+    V.write_json(paths.path(paths.CHAMPION), nc)
+    _append_history({**nc, "repin": True})
+    rec = V.save_league_code(pinned, nv["worktree"], "champion")
+    print(f"champion re-pinned: {nv['id']} (from {cv['id']}, whose rows stay under its id); league code "
+          f"{rec['sha256'][:12]} at {commit[:7]}; the runner plays the champion's rows again as they are needed")
+    return 0
+
+
+def main_crown(argv: Sequence[str] | None = None) -> int:
+    """``tools/league.py crown --version ID --reason TEXT`` / ``crown --remove``: name a champion by hand, for a check
+    only (``champion.json`` and a ``history.jsonl`` line marked ``"manual": true``; ``status`` and the report show it as
+    a manual crown), and take it back. ``--remove`` deletes ``champion.json`` (only a manual one), removes the manual
+    lines from ``history.jsonl``, restores the version's status, stage and queue file, and clears the verdicts that
+    queued challengers got against the manual champion (they are judged again against champion 0)."""
+    from bloonsim.league import verdict as VD
+
+    ap = argparse.ArgumentParser(prog="tools/league.py crown", description="Name or remove a manual champion.")
+    ap.add_argument("--version", default=None)
+    ap.add_argument("--reason", default=None)
+    ap.add_argument("--remove", action="store_true")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    champ = V.load_champion()
+    if a.remove:
+        if champ is None:
+            print("crown --remove: no champion.json; nothing to remove")
+            return 0
+        if not champ.get("manual"):
+            print(f"crown --remove refused: the champion {champ['id']} was named by the league, not by hand")
+            return 2
+        cid = str(champ["id"])
+        paths.path(paths.CHAMPION).unlink()
+        hist = _history()
+        keep = [h for h in hist if not h.get("manual")]
+        _write_history(keep)
+        print(f"removed the manual crown of {cid}: champion.json deleted; {len(hist) - len(keep)} manual line(s) "
+              f"removed from history.jsonl ({len(keep)} left)")
+        if V.exists(cid):
+            v = V.load_version(cid)
+            mc = v.pop("manual_crown", None) or {}
+            v["status"] = mc.get("status_before") or "queued"
+            v["stage"] = mc.get("stage_before")
+            V.save_version(v)
+            qf = mc.get("queue_file")
+            if v["status"] == "queued" and queued_file(cid) is None:
+                f = queue_dir() / (qf or f"{_stamp()}-{cid}.json")
+                V.write_json(f, {"id": cid})
+                print(f"  {cid}: status {v['status']}, stage {v['stage']}, queue file {f.name} restored")
+            else:
+                print(f"  {cid}: status {v['status']}, stage {v['stage']}")
+        for e in pending():
+            try:
+                v = V.load_version(e["id"])
+            except (OSError, ValueError):
+                continue
+            vd = v.get("verdict") or {}
+            judged = [s for s, x in vd.items() if isinstance(x, dict) and x.get("champion") == cid]
+            if judged:
+                v["verdict"] = {s: x for s, x in vd.items() if s not in judged}
+                v["stage"] = None
+                V.save_version(v)
+                print(f"  {v['id']}: verdicts against the manual champion cleared ({', '.join(judged)}); stage reset")
+        return 0
+    if not a.version or not a.reason:
+        print("crown: --version ID and --reason TEXT (or --remove)")
+        return 2
+    if champ is not None:
+        print(f"crown refused: a champion exists ({champ['id']}{', manual' if champ.get('manual') else ''}); "
+              "crown --remove first")
+        return 2
+    try:
+        v = V.load_version(a.version)
+    except (OSError, ValueError) as e:
+        print(f"crown refused: {e}")
+        return 2
+    why = V.worktree_ok(v)
+    if why is not None:
+        print(f"crown refused: {v['id']}: {why}")
+        return 2
+    qf = queued_file(v["id"])
+    v["manual_crown"] = {"reason": a.reason, "status_before": v.get("status"), "stage_before": v.get("stage"),
+                         "queue_file": qf.name if qf is not None else None}
+    V.save_version(v)
+    dequeue(v["id"])
+    verdict = {"stage": "manual", "decision": "pass", "manual": True, "note": f"MANUAL CROWN: {a.reason}"}
+    c = VD.promote(V.load_version(v["id"]), verdict, manual=True, reason=a.reason)
+    print(f"MANUAL CROWN: {c['id']} is the champion by hand ({a.reason}); champion.json and history.jsonl marked "
+          "\"manual\": true; undo with tools/league.py crown --remove")
+    return 0
+
+
+__all__ = ["dequeue", "main_crown", "main_repin", "main_status", "main_submit", "pending", "queue_files",
+           "queued_file", "submit"]

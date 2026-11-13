@@ -32,7 +32,9 @@ reacting seat reads the live match through clones only (``bind_match``). ``row["
 characters of the traceback). The full decision log is kept under ``logs/`` for a loss or a crash, removed otherwise.
 
 Determinism: the seed is the fixture's; the table bot's lab budget is a fork count (``bots.step_forks``) and the core
-draws from ``random.Random(seed)``; no wall clock reaches play (``wall_s`` is information only).
+draws from ``random.Random(seed)``; no wall clock reaches play (``wall_s`` is information only); string hashes are
+fixed: ``main`` refuses to play (a crash row) unless ``PYTHONHASHSEED=0`` is set and in effect
+(:func:`hash_seed_problem`; ``--allow-hash-seed`` overrides, for a check by hand only).
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -425,6 +428,20 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
 
 
 # ------------------------------------------------------------------------------------------------------------------
+def hash_seed_problem() -> str | None:
+    """None when string hashes are fixed (``PYTHONHASHSEED=0`` in the environment and in effect), else why not. Under
+    ``python3 -I`` (or ``-E``) the variable is ignored and hashes are random: the runner starts games with
+    ``version.game_cmd`` / ``game_env`` for that reason."""
+    env = os.environ.get("PYTHONHASHSEED")
+    if env != "0":
+        return (f"HashSeedError: PYTHONHASHSEED is {env!r}, not '0': a league game needs fixed string hashes to replay "
+                "(the runner, throughput and smoke start games with it; --allow-hash-seed plays anyway)")
+    if sys.flags.hash_randomization:
+        return ("HashSeedError: PYTHONHASHSEED=0 is set but ignored (python started with -I or -E): string hashes are "
+                "random (start the game as the runner does, or pass --allow-hash-seed)")
+    return None
+
+
 def default_out(version: Mapping[str, Any], tier: str) -> Path:
     return paths.path(paths.GAMES, str(version.get("id")), f"{tier}.jsonl")
 
@@ -450,12 +467,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--opp-kind", default=None, choices=KINDS, help="the opponent kind (overrides the fixture's)")
     ap.add_argument("--react-dry", default=None, choices=("read", "none"),
                     help="check only: the reacting seat reads but never acts (read) / neither reads nor acts (none)")
+    ap.add_argument("--allow-hash-seed", action="store_true",
+                    help="play although the hash seed is not fixed (PYTHONHASHSEED=0 in effect); never for a row "
+                         "that counts")
     a = ap.parse_args(list(argv) if argv is not None else None)
     fixture: dict[str, Any] = {"fid": a.fid, "seat": R.seat_of_fid(a.fid), "seed": None}
     fixture["opp_kind"] = a.opp_kind or R.opp_kind_of_fixture(fixture)
     version: dict[str, Any] = {"id": a.version, "bot": a.bot}
     crash = None
     try:
+        hs = hash_seed_problem()
+        if hs is not None and not a.allow_hash_seed:
+            raise RuntimeError(hs)
         version = resolve_version(a.version, a.bot)
         from bloonsim.league import pool as P
 

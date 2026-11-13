@@ -134,6 +134,71 @@ def load_validity(path: str | Path | None = None) -> dict[str, Any] | None:
     return v if isinstance(v, dict) else None
 
 
+#: printed by every reader of a stub validity file (``validity-stub``)
+STUB_BANNER = "VALIDITY IS A STUB"
+
+
+def is_stub(validity: Mapping[str, Any] | None) -> bool:
+    """A validity file written by ``tools/league.py validity-stub`` (``"stub": true``), not by the validity run."""
+    return bool(validity) and bool(validity.get("stub"))  # type: ignore[union-attr]
+
+
+def validity_text(validity: Mapping[str, Any] | None = None, *, read: bool = True) -> str:
+    """One line on ``validity.json``: none / a stub (:data:`STUB_BANNER`) / the trusted bands."""
+    v = load_validity() if (validity is None and read) else validity
+    if v is None:
+        return f"none (no {validity_path().name}): wins not trusted, the verdict runs on survival games"
+    tb = ", ".join(sorted(trusted_bands(v), key=lambda b: int(b.split("-")[0].rstrip("+") or 0))) or "none"
+    head = f"{STUB_BANNER} ({v.get('note') or 'written by validity-stub'}): " if is_stub(v) else ""
+    return f"{head}{validity_path()}: wins trusted {wins_trusted(v)}; trusted bands {tb}"
+
+
+def main_validity_stub(argv: Sequence[str] | None = None) -> int:
+    """``tools/league.py validity-stub --trust-all`` / ``--remove``: a hand-written ``validity.json`` for a check of the
+    trusted-win path only (every band trusted, every pool seat trusted in every band, ``"stub": true``; every reader
+    prints :data:`STUB_BANNER`), and its removal. Never overwrites or removes a real validity file."""
+    import argparse
+    import datetime
+
+    from bloonsim.trace.dataset_tables import ROUND_BUCKETS, round_bucket
+
+    ap = argparse.ArgumentParser(prog="tools/league.py validity-stub", description="A stub validity.json (check only).")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--trust-all", action="store_true")
+    g.add_argument("--remove", action="store_true")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    p = validity_path()
+    cur = load_validity(p)
+    if p.is_file() and not is_stub(cur):
+        print(f"validity-stub refused: {p} is not a stub (a real validity run, or unreadable); left as it is")
+        return 2
+    if a.remove:
+        if not p.is_file():
+            print(f"validity-stub --remove: no {p}")
+            return 0
+        p.unlink()
+        print(f"removed the stub {p}; validity: {validity_text()}")
+        return 0
+    bands = [round_bucket(int(lo)) for lo, _hi in ROUND_BUCKETS]
+    from bloonsim.league import pool as P
+
+    try:
+        seats = [str(s["seat"]) for s in P.load_pool().get("seats") or []]
+    except (OSError, ValueError):
+        seats = []
+    stub = {"stub": True, "note": "hand-written stub for a check of the trusted-win path: every band and seat trusted; "
+                                  "NOT a validity run",
+            "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "bands": {b: {"trusted": True, "stub": True} for b in bands},
+            "seats": {s: {"win_bands": list(bands)} for s in seats}}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(stub, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(p)
+    print(f"{STUB_BANNER}: wrote {p} (bands {', '.join(bands)}; {len(seats)} seats trusted in every band)")
+    return 0
+
+
 def band_table(validity: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
     """``{band: its row of the §3 table}`` (``bands`` as a dict, or a list of rows with ``band``)."""
     if not validity:
@@ -306,7 +371,8 @@ def mean(xs: Sequence[float]) -> float | None:
     return round(sum(xs) / len(xs), 4) if xs else None
 
 
-__all__ = ["DEFAULT_START_LIVES", "ECON_FROM_ROUND", "REACTING", "RECORDED", "STRONGEST", "SURVIVAL_SUFFIX",
-           "WIN_TRUST_BANDS", "band_of", "band_table", "confirm_won", "final_score", "fixture_kind", "fixture_score",
-           "is_legacy", "load_validity", "mean", "needs_confirm", "raw_score", "row_kind", "seat_of",
-           "seat_win_bands", "survival_score", "trusted_bands", "validity_path", "wins_trusted"]
+__all__ = ["DEFAULT_START_LIVES", "ECON_FROM_ROUND", "REACTING", "RECORDED", "STRONGEST", "STUB_BANNER",
+           "SURVIVAL_SUFFIX", "WIN_TRUST_BANDS", "band_of", "band_table", "confirm_won", "final_score", "fixture_kind",
+           "fixture_score", "is_legacy", "is_stub", "load_validity", "main_validity_stub", "mean", "needs_confirm",
+           "raw_score", "row_kind", "seat_of", "seat_win_bands", "survival_score", "trusted_bands", "validity_path",
+           "validity_text", "wins_trusted"]

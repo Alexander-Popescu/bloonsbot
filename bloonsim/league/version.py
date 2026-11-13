@@ -22,6 +22,19 @@ stage), ``stale`` (not pinned, or its pinned worktree moved or got uncommitted c
 
 Clean means ``git status --porcelain --untracked-files=no`` is empty: untracked files are not counted (the main
 checkout always carries untracked folders such as ``wt/``).
+
+**The league's own code** (:func:`league_code_hash`). A version plays with its own copy of ``bloonsim/league/``, so
+it must carry the league's current code: the sha256 over the sorted files :data:`LEAGUE_CODE_GLOBS` /
+:data:`LEAGUE_CODE_FILES` (``bloonsim/league/*.py``, ``validity.py`` included when it exists,
+``bloonsim/players/pro.py``, ``tools/league.py``). ``league_code.json`` records it: as of the champion's commit, or,
+with no champion, of the checkout the league command runs from (:func:`reference_league_code`). ``submit`` refuses a
+worktree whose hash differs; ``run`` drops a queued version whose hash differs (``stale``) and, when the code it runs
+from differs from the champion's, waits for ``tools/league.py repin --worktree PATH``. A version file stores its hash
+as ``league_sha256``.
+
+**Game processes** (:func:`game_cmd`, :func:`game_env`): ``python3 -P -s <main>/tools/venv_run.py <worktree> ...`` with
+``PYTHONHASHSEED=0`` and no other ``PYTHON*`` variable. Not ``-I``: isolated mode ignores ``PYTHONHASHSEED``, and string
+hashes (set order) would then differ from game to game.
 """
 
 from __future__ import annotations
@@ -101,14 +114,21 @@ def load_params(params_path: str | Path | None) -> dict[str, Any]:
     return p
 
 
-def current_champion_id() -> str | None:
+def load_champion() -> dict[str, Any] | None:
+    """``champion.json`` (None when missing or unreadable)."""
     f = paths.path(paths.CHAMPION)
     if not f.is_file():
         return None
     try:
-        return json.loads(f.read_text(encoding="utf-8")).get("id")
+        c = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return c if isinstance(c, dict) and c.get("id") else None
+
+
+def current_champion_id() -> str | None:
+    c = load_champion()
+    return None if c is None else str(c["id"])
 
 
 def make_version(name: str, worktree: str | Path, bot: str = "tables",
@@ -128,7 +148,8 @@ def make_version(name: str, worktree: str | Path, bot: str = "tables",
     psha = params_sha256(params)
     return {"id": version_id(str(name), commit, psha), "name": str(name), "worktree": str(wt),
             "source_worktree": str(wt), "commit": commit, "bot": bot, "params": params, "params_sha256": psha,
-            "parent": current_champion_id(), "baseline": False, "status": "queued", "stage": None, "verdict": {}}
+            "parent": current_champion_id(), "baseline": False, "status": "queued", "stage": None, "verdict": {},
+            "league_sha256": league_code_hash(wt)}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -257,6 +278,126 @@ def venv_run_cmd(worktree: str | Path, *args: str) -> list[str]:
     return [sys.executable, "-I", str(paths.main_checkout() / "tools" / "venv_run.py"), str(worktree), *args]
 
 
+#: the hash seed every game process runs with
+HASH_SEED = "0"
+
+
+def game_cmd(worktree: str | Path, *args: str) -> list[str]:
+    """``python3 -P -s <main>/tools/venv_run.py <worktree> args...``: a game process (module docstring; run it with
+    :func:`game_env`)."""
+    return [sys.executable, "-P", "-s", str(paths.main_checkout() / "tools" / "venv_run.py"), str(worktree), *args]
+
+
+def game_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment of a game process: ``base`` (default ``os.environ``) without any ``PYTHON*`` variable, plus
+    ``PYTHONHASHSEED=0``."""
+    env = {k: v for k, v in dict(os.environ if base is None else base).items() if not k.startswith("PYTHON")}
+    env["PYTHONHASHSEED"] = HASH_SEED
+    return env
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# the league's own code
+# ------------------------------------------------------------------------------------------------------------------
+LEAGUE_CODE_GLOBS = ("bloonsim/league/*.py",)
+LEAGUE_CODE_FILES = ("bloonsim/players/pro.py", "tools/league.py")
+#: ``game_data/league/league_code.json``
+LEAGUE_CODE = "league_code.json"
+
+
+def code_root() -> Path:
+    """The checkout this code runs from."""
+    return Path(__file__).resolve().parents[2]
+
+
+def league_code_files(root: str | Path) -> list[str]:
+    """The hashed files of ``root``, relative, sorted."""
+    r = Path(root)
+    rels = {str(p.relative_to(r)) for g in LEAGUE_CODE_GLOBS for p in r.glob(g) if p.is_file()}
+    rels |= set(LEAGUE_CODE_FILES)
+    return sorted(rels)
+
+
+def league_code_hash(root: str | Path) -> str:
+    """sha256 over the sorted (path, contents) of :func:`league_code_files` in ``root`` (a missing file hashes as
+    missing)."""
+    r = Path(root)
+    h = hashlib.sha256()
+    for rel in league_code_files(r):
+        f = r / rel
+        h.update(rel.encode("utf-8") + b"\0")
+        h.update(f.read_bytes() if f.is_file() else b"<missing>")
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def load_league_code() -> dict[str, Any] | None:
+    """``league_code.json`` (None when missing or unreadable)."""
+    f = paths.path(LEAGUE_CODE)
+    if not f.is_file():
+        return None
+    try:
+        x = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return x if isinstance(x, dict) and x.get("sha256") else None
+
+
+def save_league_code(sha: str, worktree: str | Path, source: str) -> dict[str, Any]:
+    """Write ``league_code.json``: ``{sha256, commit, worktree, source, files, at}``."""
+    import datetime
+
+    rec = {"sha256": sha, "commit": git_head(worktree), "worktree": str(worktree), "source": source,
+           "files": league_code_files(worktree),
+           "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    write_json(paths.path(LEAGUE_CODE), rec)
+    return rec
+
+
+def version_league_hash(v: dict[str, Any], save: bool = False) -> str | None:
+    """The version's ``league_sha256``; a version file without it: computed in its pinned worktree (stored when
+    ``save``); None when that worktree is missing."""
+    if v.get("league_sha256"):
+        return str(v["league_sha256"])
+    wt = Path(str(v.get("worktree") or ""))
+    if not is_pinned(v) or not wt.is_dir():
+        return None
+    sha = league_code_hash(wt)
+    v["league_sha256"] = sha
+    if save and exists(str(v["id"])):
+        save_version(v)
+    return sha
+
+
+def reference_league_code(champion: Mapping[str, Any] | None) -> tuple[dict[str, Any], str | None]:
+    """(the league code every version must carry, a note when the record changed or disagrees). With a champion: the
+    recorded hash (the champion's commit; written from the champion's worktree when missing). With none: the code this
+    command runs from; the record is rewritten when it differs (the note says so)."""
+    rec = load_league_code()
+    if champion is not None:
+        if rec is None:
+            wt = Path(str(champion.get("worktree") or ""))
+            root = wt if wt.is_dir() else code_root()
+            rec = save_league_code(league_code_hash(root), root, "champion")
+        own = league_code_hash(code_root())
+        note = None
+        if own != rec["sha256"]:
+            note = (f"LEAGUE CODE CHANGED: this checkout ({code_root()}) runs league code {own[:12]}, the champion "
+                    f"{champion.get('id')} carries {rec['sha256'][:12]} (league_code.json, commit "
+                    f"{str(rec.get('commit'))[:7]})")
+        return rec, note
+    own = league_code_hash(code_root())
+    if rec is not None and rec["sha256"] == own:
+        return rec, None
+    old = rec
+    rec = save_league_code(own, code_root(), "main worktree (no champion)")
+    note = None
+    if old is not None:
+        note = (f"LEAGUE CODE CHANGED: league_code.json was {old['sha256'][:12]} (commit {str(old.get('commit'))[:7]}); "
+                f"now {own[:12]}, the code of {code_root()} at {str(rec.get('commit'))[:7]} (no champion)")
+    return rec, note
+
+
 def build_engine(worktree: str | Path, timeout_s: float = 1800.0) -> tuple[bool, str]:
     """``tools/build_core.py`` in ``worktree`` (through ``venv_run.py``): (ok, the output's tail)."""
     try:
@@ -283,7 +424,8 @@ def all_versions() -> list[dict[str, Any]]:
     return out
 
 
-__all__ = ["BOTS", "all_versions", "build_engine", "current_champion_id", "engine_built", "ensure_pinned", "exists",
-           "git_changes", "git_head", "is_pinned", "load_params", "load_version", "make_version", "params_sha256",
-           "pin", "pinned_path", "save_version", "venv_run_cmd", "version_file", "version_id", "worktree_ok",
-           "write_json"]
+__all__ = ["BOTS", "HASH_SEED", "LEAGUE_CODE", "all_versions", "build_engine", "code_root", "current_champion_id",
+           "engine_built", "ensure_pinned", "exists", "game_cmd", "game_env", "git_changes", "git_head", "is_pinned",
+           "league_code_files", "league_code_hash", "load_league_code", "load_params", "load_version", "make_version",
+           "params_sha256", "pin", "pinned_path", "reference_league_code", "save_league_code", "save_version",
+           "venv_run_cmd", "version_file", "version_id", "version_league_hash", "worktree_ok", "write_json"]

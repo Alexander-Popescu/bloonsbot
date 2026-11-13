@@ -146,6 +146,14 @@ class Inputs:
                 v = _json_file(f)
                 if isinstance(v, dict):
                     self.versions[str(v.get("id") or f.stem)] = v
+        #: rows of stale versions (not pinned, moved, or other league code) are not counted anywhere
+        self.not_counted: dict[str, int] = {}
+        for key in list(self.rows):
+            if (self.versions.get(key[0]) or {}).get("status") == "stale":
+                self.not_counted[key[0]] = self.not_counted.get(key[0], 0) + len(self.rows.pop(key))
+        for key in list(self.confirm):
+            if (self.versions.get(key[0]) or {}).get("status") == "stale":
+                self.not_counted[key[0]] = self.not_counted.get(key[0], 0) + len(self.confirm.pop(key))
         self.queue: list[tuple[str, dict[str, Any]]] = []
         qd = self.dir / paths.QUEUE
         if qd.is_dir():
@@ -290,9 +298,16 @@ def _first_by_fid(rows: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, A
 # ------------------------------------------------------------------------------------------------------------------
 def _header(inp: Inputs) -> list[str]:
     out = ["# League report", ""]
+    if SC.is_stub(inp.validity):
+        out += [f"**{SC.STUB_BANNER}**: {inp.validity_file} was written by `tools/league.py validity-stub` for a check "
+                "(every band and seat trusted), not by the validity run; no win in this report is trusted.", ""]
     champs = inp.champions()
     c = inp.champion or (champs[-1] if champs else None)
-    out.append(f"- Champion: `{c['id']}`" if c and c.get("id") else "- Champion: none yet (no champion.json)")
+    if c and c.get("id"):
+        out.append(f"- Champion: `{c['id']}`" + (f" (**MANUAL CROWN**, named by hand: {c.get('reason')})"
+                                                  if c.get("manual") else ""))
+    else:
+        out.append("- Champion: none yet (no champion.json)")
     by_tier: Counter = Counter()
     for (_v, t), rows in inp.rows.items():
         by_tier[t] += len(rows)
@@ -302,6 +317,9 @@ def _header(inp: Inputs) -> list[str]:
         out.append(f"- Games counted: {total} ({parts}) over {len(inp.version_ids())} version(s)")
     else:
         out.append("- Games counted: 0 (no game rows found)")
+    if inp.not_counted:
+        out.append("- Not counted: " + ", ".join(f"{n} row(s) of the stale version `{v}`"
+                                                 for v, n in sorted(inp.not_counted.items())))
     if inp.pool:
         seats = inp.pool.get("seats") or []
         fixtures = inp.pool.get("fixtures")
@@ -329,6 +347,15 @@ def _header(inp: Inputs) -> list[str]:
     return out + [""]
 
 
+def _how_named(c: Mapping[str, Any]) -> str:
+    """`` (MANUAL CROWN)`` / `` (re-pinned from X)`` for a champion named by hand or re-pinned."""
+    if c.get("manual"):
+        return f" (MANUAL CROWN: {c.get('reason') or 'by hand'})"
+    if c.get("repin") or c.get("repinned_from"):
+        return f" (re-pinned from `{c.get('repinned_from')}`)"
+    return ""
+
+
 def _s1_strength(inp: Inputs) -> list[str]:
     out = ["## 1. Strength after each promotion", "",
            "Each champion's win / loss games against the pro seats (reacting seats by their final score, kills "
@@ -349,7 +376,8 @@ def _s1_strength(inp: Inputs) -> list[str]:
             vid = str(c["id"])
             tiers = inp.tiers_of(vid)
             if not tiers:
-                lines.append([k, f"`{vid}`", c.get("promoted_at") or "-", "-", "0", "-", "-", "-", "-"])
+                lines.append([k, f"`{vid}`" + _how_named(c), c.get("promoted_at") or "-", "-", "0", "-", "-", "-",
+                              "-"])
                 continue
             for t in tiers:
                 if k == 0:
@@ -360,7 +388,8 @@ def _s1_strength(inp: Inputs) -> list[str]:
                     x = S.pair_wdl([inp.score(c0, t, a[f]) for f in common],
                                    [inp.score(vid, t, b[f]) for f in common])
                     elo = f"{S.fmt_elo(S.elo(x))} ({x.n})" if x.n else "no common fixtures"
-                lines.append([k, f"`{vid}`", c.get("promoted_at") or "-", t, *_strength_cells(scores(vid, t)), elo])
+                lines.append([k, f"`{vid}`" + _how_named(c), c.get("promoted_at") or "-", t,
+                              *_strength_cells(scores(vid, t)), elo])
         return out + _table(head, lines) + [""]
     vids = inp.version_ids()
     if not vids:
@@ -463,6 +492,9 @@ def _forecast_table(rows: Sequence[Mapping[str, Any]], field: str, seat: int) ->
         lives = r.get("lives") or []
         end = r.get("end_tick")
         dead = len(lives) > seat and lives[seat] is not None and int(lives[seat]) <= 0 and end is not None
+        if seat == 1 and r.get("opp_dead_tick") is not None:
+            # his death tick (a survival game goes on after it: his lives carry an offset)
+            dead, end = True, r.get("opp_dead_tick")
         for fc in r.get("fc") or []:
             try:
                 p = fc[_FC[field]]
@@ -604,7 +636,8 @@ def _s11_queue(inp: Inputs) -> list[str]:
         out.append("No version files (versions/ is missing or empty).")
     out += ["", "Promotions, in order (history.jsonl):", ""]
     if inp.history:
-        lines = [[k, f"`{h.get('id', '?')}`", h.get("promoted_at") or "-", f"`{h['previous']}`" if h.get("previous")
+        lines = [[k, f"`{h.get('id', '?')}`" + _how_named(h), h.get("promoted_at") or "-",
+                  f"`{h['previous']}`" if h.get("previous")
                   else "-", _short(h.get("verdict"))] for k, h in enumerate(inp.history)]
         out += _table(["#", "version", "promoted", "replaced", "verdict"], lines)
     else:
@@ -643,6 +676,9 @@ def _s12_validity(inp: Inputs) -> list[str]:
         return out + [f"Missing: no validity.json ({inp.validity_file}); the validity run has not been made, so no "
                       "band is trusted, wins are not trusted, and the verdict runs on survival games and positions "
                       "only.", ""]
+    if SC.is_stub(v):
+        out += [f"**{SC.STUB_BANNER}**: written by `tools/league.py validity-stub` ({v.get('note')}); the table below "
+                "is not a validity run.", ""]
     at = v.get("at") or v.get("date") or v.get("created") or v.get("written_at")
     if at is None:
         try:
@@ -772,9 +808,88 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--rows", action="append", default=[], metavar="PATH",
                     help="an extra game-row file to read besides games/ (repeatable)")
     a = ap.parse_args(list(argv) if argv is not None else None)
+    if SC.is_stub(SC.load_validity()):
+        print(f"{SC.STUB_BANNER}: {SC.validity_text()}")
     out = write_report(a.rows)
     print(f"wrote {out}")
     return 0
 
 
-__all__ = ["build_report", "main", "write_report"]
+def _first_farm_tick(r: Mapping[str, Any]) -> int | None:
+    ts = [int(a[0]) for a in r.get("actions") or [] if len(a) > 2 and a[1] == "PlaceTower" and a[2] == "BananaFarm"
+          and a[5] is not False]
+    return min(ts) if ts else None
+
+
+def _spikes(r: Mapping[str, Any], before_tick: int) -> str:
+    acts = [a for a in r.get("actions") or [] if len(a) > 2 and a[1] == "ActivatePower"
+            and str(a[2] or "") == "TrackPower_RedHotSpikes"]
+    early = [a for a in acts if int(a[0]) <= before_tick]
+    if not acts:
+        return "no spikes"
+    return (f"spikes at {', '.join(str(a[0]) + ('' if a[5] is not False else ' refused') for a in early)}"
+            if early else f"no opening spikes (first at {acts[0][0]})")
+
+
+def main_rows(argv: Sequence[str] | None = None) -> int:
+    """``tools/league.py rows --version ID [--tier fast] [--confirm] [--facts]``: one line per played row: fixture,
+    opponent kind, result, raw score, final score and its kind (``scoring.py``), the kill block and the survival
+    block. ``--confirm``: the confirm games file. ``--facts``: also round, lives, the first farm tick (when the loadout
+    has a farm), the opening spikes (a Red Hot Spikes use in rounds 1-2, :func:`_opening_end`), the actions refused for
+    cash, the held-back share, and the crash text."""
+    ap = argparse.ArgumentParser(prog="tools/league.py rows", description="A version's rows with their scores.")
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--tier", default="fast")
+    ap.add_argument("--confirm", action="store_true", help="the confirm games file")
+    ap.add_argument("--facts", action="store_true", help="what the bot did, per game")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    from bloonsim.league import verdict as VD
+
+    ctx = VD.Context()
+    f = paths.path(paths.GAMES, a.version, f"{a.tier}{CONFIRM_SUFFIX if a.confirm else '.jsonl'}")
+    rows = read_rows(f)
+    conf = {} if a.confirm else VD.by_key(read_rows(paths.path(paths.GAMES, a.version, f"{a.tier}{CONFIRM_SUFFIX}")),
+                                          a.tier)
+    print(f"{f}: {len(rows)} row(s); validity: {SC.validity_text(ctx.validity, read=False)}")
+    for r in rows:
+        fid = str(r.get("fid"))
+        c = conf.get((fid, str(r.get("tier"))))
+        fs = SC.final_score(r, c, ctx.seat(r))
+        ss = SC.survival_score(r, ctx.reference)
+        score = SC.fixture_score(r, c, ctx.seat(r), ctx.reference)
+        kind = ss["kind"] if SC.fixture_kind(fid) == SC.RECORDED else fs["kind"]
+        line = (f"{fid} [{r.get('opp_kind')}] {r.get('result')} raw {SC.raw_score(r)} final {score} ({kind})"
+                + (f"; kill {json.dumps(fs['kill'], sort_keys=True)}" if fs.get("kill") else "; kill -")
+                + (f"; confirm {c.get('result')} ({c.get('reason')}, round {c.get('end_round')})" if c else "")
+                + f"; survival {json.dumps({k: ss[k] for k in ('alive', 'lives_lost', 'start_lives', 'econ_share', 'econ_rounds', 'score', 'kind')}, sort_keys=True)}")
+        print(line)
+        if a.facts:
+            c_ = r.get("counts") or {}
+            dec, held = int(c_.get("decisions") or 0), int(c_.get("held_back") or 0)
+            cash = sum(int(v) for k, v in (c_.get("refused_by") or {}).items() if "cash" in str(k).lower())
+            farm = ("BananaFarm" in (r.get("bot_towers") or []))
+            fft = _first_farm_tick(r) if farm else None
+            lv = r.get("lives") or [None, None]
+            share = f"{100.0 * held / dec:.1f} %" if dec else "-"
+            print(f"    {r.get('map')} {r.get('bot_towers')} round {r.get('end_round')} tick {r.get('end_tick')} lives "
+                  f"{lv[0]}-{lv[1]} ({r.get('reason')}); "
+                  + (f"first farm tick {fft}; " if farm else "no farm in the loadout; ")
+                  + f"{_spikes(r, _opening_end(r))}; refused for cash {cash} (all refused {c_.get('refused')}: "
+                  f"{c_.get('refused_by')}); held back {held} of {dec} decisions ({share})")
+            if r.get("crash"):
+                print(f"    crash: {str(r['crash'])[:600]}")
+    return 0
+
+
+#: the opening when the row has no per-round rows: this many ticks
+OPENING_TICKS = 1800
+
+
+def _opening_end(r: Mapping[str, Any]) -> int:
+    """The last sampled tick of round 2 (the opening is rounds 1-2), else :data:`OPENING_TICKS`."""
+    ts = [int(x["tick"]) for x in r.get("rounds") or [] if isinstance(x, Mapping) and int(x.get("r") or 0) <= 2
+          and x.get("tick") is not None]
+    return max(ts) if ts else OPENING_TICKS
+
+
+__all__ = ["build_report", "main", "main_rows", "write_report"]
