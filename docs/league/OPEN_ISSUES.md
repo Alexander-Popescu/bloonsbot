@@ -93,6 +93,8 @@ the in-flight step ends), 19 (the reserve floor follows the winners' numbers in 
 |---|---|---|---|
 | 32 | Live: a step that fails verification after it was submitted counts as sent, so the core is not told. 8-11 % of live sends failed verification (`send_queued`) in the three latest sessions, and two failures block that bloon for the round; whether those sends really went out and were paid for was never checked. | report §4 item 12; m0-verify hand-back | fixing: facts from the recorded sessions first (did cash fall and the send appear on his field after a failed verification), then the fix that follows |
 
+| 32a | Facts (9 arena sessions, 858 sends): of 98 failed verifications 27 sends really went out and 71 did not, all 71 clicked into a full send queue (5 of 5); the old check also passed 28 sends that never went out (it let a send claim the next send's wave). Fixed in `live/` (each wave goes to the send whose click started last before the snapshot that shows it; a send with no wave 0.5 s after its click did not go out and is reported not run; a full-queue failure is no strike): offline replay 857 of 858 correct (old 803), none that failed to go out counted as sent. | m0-verify 5bd8fbce | fixing the remainder: never click into a full queue (wait for room); run the new path through the real loop on a recorded session. Not possible before a live match: the gate's true click times in a real client |
+
 ## Known limits carried from the report (worked under plan §5.5, listed so they are not forgotten)
 
 Send verification failing on 8-11 % of live sends (E7, unchecked); the loss-reading tool cannot read table-core
