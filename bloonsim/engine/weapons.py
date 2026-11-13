@@ -356,6 +356,12 @@ def launch_position(gd: "GameData", tower: "TowerState",
     if fx == 0.0 and fy == 0.0:
         return (tower.x, tower.y)
     fx, fy = f32(fx), f32(fy)
+    if tower.flags.get("launch_mirror"):
+        # [hand-launch] after a hand switch the tower holds the mirrored FirePosition (engine.subtowers switch_hand):
+        # trace 20261027_231523_interchange slot 0, Boomerang 1456 after its switch at 16451: launch (-5, -16), a0
+        # 4.4095 (right hand: (5, -16), a0 5.0153); its throws started 10 px from the right hand's point (16464, 16485,
+        # 16506) and match tick for tick with the mirror
+        fx = f32(-fx)
     a0 = f32(math.atan2(float(fy), float(fx)))
     if a0 < 0.0:
         a0 = f32(a0 + f32(2.0 * math.pi))

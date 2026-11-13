@@ -516,6 +516,7 @@ struct TowerSpec {
     // [verify1] the tower sprite's FirePosition (engine.weapons.launch_position) as (a0, r), float32
     bool has_fire_pos = false;
     double fp_a0 = 0.0, fp_r = 0.0;
+    double fp_a0_left = 0.0;  // [hand-launch] a0 of the mirrored FirePosition (-x, y) of a left-handed tower
     double placement_radius = 0.0;  // [status] float(tower_field PlacementRadius or 0.0): Vac pull, GoneTower
     AirSpec air;  // package 6: an aircraft spec's flight fields (fs_aircraft.h)
     std::vector<std::unique_ptr<WeaponSpec>> weapons;  // by slot (nullptr = empty)
@@ -979,6 +980,7 @@ struct Player {
     bool has_cursor = false;  // PlayerState.cursor (SetCursor; fs_aircraft.cpp apply_cursor)
     double cursor_x = 0, cursor_y = 0;
     std::vector<int> loadout_towers;  // [C3] MatchConfig.loadouts[index].towers (PlaceTower's loadout test)
+    std::vector<i64> mirror_lag;      // [send-mirror] PlayerState.mirror_lag (match.sends.mirror_record)
 };
 
 struct RoundTimer {
@@ -1261,6 +1263,9 @@ void handle_round_complete(Ctx& c, const NetMsg& m);
 bool enqueue_sent_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow, i64 sender);
 // match.sends.queued_against ("mirror"); latency < 0: the network latency ([send-split] else the purchase's transit)
 i64 queued_against(const State& s, int sender, double latency = -1.0);
+// [send-mirror] match.sends.mirror_record: a purchase now enters the sender's mirror (Player::mirror_lag); latency < 0:
+// the network latency, else the purchase's transit
+void mirror_record(State& s, int sender, int bloonset, bool camo, bool regrow, double latency);
 
 // match level
 void post(Ctx& c, i64 sender, int kind, Dict payload, double latency = -1.0);  // latency < 0: the network latency

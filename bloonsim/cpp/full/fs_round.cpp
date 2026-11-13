@@ -187,17 +187,17 @@ static i64 arrival_tick(double deliver_at, double now, i64 tick, i64 posted_tick
     return a > posted_tick + 1 ? a : posted_tick + 1;
 }
 
-// match.sends.queued_against ("mirror"): the receiver's queue as it will be when a purchase made now arrives
-i64 queued_against(const State& s, int sender, double latency) {
+// match.sends._receiver_finishes: the last-spawn tick on the receiver of each of the sender's waves it still holds
+static std::vector<i64> receiver_finishes(const State& s, int sender) {
     const Side& side = s.sides[1 - sender];
     double now = s.time();
     i64 t = s.tick;
-    i64 arrive = arrival_tick(now + (latency < 0.0 ? s.network_latency : latency), now, t, t);
-    i64 cursor = t, present = 0;
+    i64 cursor = t;
+    std::vector<i64> out;
     for (auto& w : side.spawner.send_queue) {
         i64 fin = cursor + wave_remaining_ticks(w) - 1;
         cursor = fin + 1;
-        if (fin >= arrive) present++;
+        out.push_back(fin);
     }
     for (auto& m : s.network) {
         if (m.kind != K::sent_wave || m.sender != sender) continue;
@@ -206,9 +206,50 @@ i64 queued_against(const State& s, int sender, double latency) {
         WaveRuntime w = sent_wave_runtime(*s.data, side, bs->s, false, false, sender);
         i64 fin = (a > cursor ? a : cursor) + wave_remaining_ticks(w) - 1;
         cursor = fin + 1;
-        if (fin >= arrive) present++;
+        out.push_back(fin);
     }
+    return out;
+}
+
+// [send-mirror] match.sends._mirror_aligned: each wave the receiver holds finishes on the sender's mirror at its
+// receiver finish minus its lag (Player::mirror_lag, the receiver's newest waves; an older wave keeps lag 0)
+static std::vector<i64> mirror_aligned(const State& s, int sender, const std::vector<i64>& fr, std::vector<i64>* lag_out) {
+    const std::vector<i64>& lag = s.players[(size_t)sender].mirror_lag;
+    size_t k = std::min(lag.size(), fr.size());
+    std::vector<i64> lg(fr.size() - k, 0);
+    for (size_t i = 0; i < k; i++) lg.push_back(lag[lag.size() - k + i]);
+    std::vector<i64> mf(fr.size());
+    for (size_t i = 0; i < fr.size(); i++) mf[i] = fr[i] - lg[i];
+    if (lag_out) lag_out->swap(lg);
+    return mf;
+}
+
+// [send-mirror] match.sends.queued_against ("mirror"): the sender's waves whose last bloon spawns on its mirror of the
+// receiver's field after this tick (each wave entered the mirror at its purchase); latency no longer changes the count
+i64 queued_against(const State& s, int sender, double latency) {
+    (void)latency;
+    i64 t = s.tick, present = 0;
+    for (i64 f : mirror_aligned(s, sender, receiver_finishes(s, sender), nullptr))
+        if (f >= t + 1) present++;
     return present;
+}
+
+// [send-mirror] match.sends.mirror_record: the new wave's receiver finish minus its mirror finish joins the lags
+void mirror_record(State& s, int sender, int bloonset, bool camo, bool regrow, double latency) {
+    std::vector<i64> fr = receiver_finishes(s, sender), lag;
+    std::vector<i64> mf = mirror_aligned(s, sender, fr, &lag);
+    i64 t = s.tick;
+    double now = s.time();
+    i64 arrive = arrival_tick(now + (latency < 0.0 ? s.network_latency : latency), now, t, t);
+    WaveRuntime w = sent_wave_runtime(*s.data, s.sides[1 - sender], bloonset, camo, regrow, sender);
+    i64 d = wave_remaining_ticks(w);
+    i64 m_prev = t - 1, r_prev = arrive - 1;
+    for (i64 f : mf) m_prev = f > m_prev ? f : m_prev;
+    for (i64 f : fr) r_prev = f > r_prev ? f : r_prev;
+    i64 m_fin = (m_prev + 1 > t ? m_prev + 1 : t) + d - 1;
+    i64 r_fin = (r_prev + 1 > arrive ? r_prev + 1 : arrive) + d - 1;
+    lag.push_back(r_fin - m_fin > 0 ? r_fin - m_fin : 0);
+    s.players[(size_t)sender].mirror_lag.swap(lag);
 }
 
 // ------------------------------------------------------------------------------------------------------------

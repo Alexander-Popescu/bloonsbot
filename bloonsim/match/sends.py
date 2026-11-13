@@ -2,7 +2,8 @@
 
 ``CBloonSpawningScreen::SendBloons`` on the sender's client:
 1. Refuse if the target's queue is full. The real client checks its *mirror* of the opponent's queue (CONFIRMED,
-   :func:`queued_against`, ``UnknownsConfig.sender_queue_check`` "mirror"); the receiver never refuses a wave.
+   :func:`queued_against`, ``UnknownsConfig.sender_queue_check`` "mirror"): each wave enters it at its purchase
+   ([send-mirror] ``PlayerState.mirror_lag``); the receiver never refuses a wave.
 2. Require ``cost <= cash``.
 3. ``RemoveMoney(cost)`` and ``UpdateIncome(eco)`` on the sender, immediately.
 4. Post a ``sent_wave`` message (``match.network``). It enters the receiver's authoritative queue one network
@@ -184,52 +185,91 @@ def _arrival_tick(deliver_at: float, now: float, tick: int, posted_tick: int) ->
     return max(tick + max(0, math.ceil((deliver_at - now) / DT - 1e-9)), posted_tick + 1)
 
 
-def queued_against(ms: "MatchState", sender: int, gd: "GameData | None" = None,
-                   latency: float | None = None) -> int:
-    """The sender's *mirror* of the receiver's queue size (``UnknownsConfig.sender_queue_check``, ES §8.1).
-
-    "mirror" (default): ``SendBloons`` @0x1004b4bcc tests ``IsBloonSendQueueFull`` @0x100157302 (``size(rm+0x48) >=
-    CGameRules+0x3a4``) on the target ``CGame`` it is given (``rdx+0xe0 -> +0xf8``, @0x1004b4bf8), the sender's local
-    mirror of the opponent's field, which got every earlier send at its purchase (``SendBloonWave(sendNet=1)``
-    @0x1004b4da2) and runs the same head-only queue. The receiver gets each wave one latency later and never tests
-    the size (``HandleSentBloonWave`` @0x1004dd1b3). In the sim's lockstep the mirror is therefore the receiver's
-    queue as it will be when this purchase arrives: every queued and in-flight wave of this sender whose last spawn
-    comes on or after the arrival tick. With ``network_latency_s`` 0 that is the queue plus the sends in flight,
-    minus the head when its last bloon spawns in this tick. Each wave's ticks follow the exact float32 recurrence
-    (``spawning.wave_remaining_ticks``); an in-flight wave is costed with the receiver's live PlayerSent modifiers
-    (without ``gd`` it is counted as present: with latency 0 it cannot finish before a later arrival).
-    "queue_plus_in_flight": the old approximation (no head subtraction). [send-split] ``latency``: this purchase's own
-    transit (``SendBloons.transit_ticks``; None: ``network_latency_s``)."""
+def _receiver_finishes(ms: "MatchState", sender: int, gd: "GameData | None") -> list[int | None]:
+    """The tick the last bloon of each of ``sender``'s waves the receiver still holds spawns on the receiver's field
+    (queue, then the waves in flight; None: an in-flight wave costed without ``gd``), oldest first."""
     from bloonsim.engine.spawning import sent_wave_runtime, wave_remaining_ticks
     from bloonsim.match import network
 
-    receiver = 1 - sender
-    side = ms.sides[receiver]
-    queue = side.spawner.send_queue
-    flight = network.in_flight(ms, "sent_wave", sender)
-    if ms.config.unknowns.sender_queue_check == "queue_plus_in_flight":
-        return len(queue) + len(flight)
+    side = ms.sides[1 - sender]
     now = ms.time
     t = ms.tick
-    lat = float(ms.config.unknowns.network_latency_s) if latency is None else float(latency)
-    arrive = _arrival_tick(now + lat, now, t, t)
     cursor = t  # first tick the next wave can tick (the head ticks in this tick's ROUND_SPAWNING)
-    present = 0
-    for w in queue:
+    out: list[int | None] = []
+    for w in side.spawner.send_queue:
         finish = cursor + wave_remaining_ticks(w) - 1
         cursor = finish + 1
-        present += finish >= arrive
-    if flight and gd is None:
-        return present + len(flight)
-    if flight:
-        for m in flight:
-            a = _arrival_tick(m.deliver_at, now, t, m.posted_tick)
-            w = sent_wave_runtime(gd, m.payload["bloonset"], camo=False, regrow=False, sender=sender,
-                                  modifiers=side.spawn_modifiers)
-            finish = max(a, cursor) + wave_remaining_ticks(w) - 1  # empty queue on arrival: ticks at once (G4)
-            cursor = finish + 1
-            present += finish >= arrive
-    return present
+        out.append(finish)
+    for m in network.in_flight(ms, "sent_wave", sender):
+        if gd is None:
+            out.append(None)
+            continue
+        a = _arrival_tick(m.deliver_at, now, t, m.posted_tick)
+        w = sent_wave_runtime(gd, m.payload["bloonset"], camo=False, regrow=False, sender=sender,
+                              modifiers=side.spawn_modifiers)
+        finish = max(a, cursor) + wave_remaining_ticks(w) - 1  # empty queue on arrival: ticks at once (G4)
+        cursor = finish + 1
+        out.append(finish)
+    return out
+
+
+def _mirror_aligned(ms: "MatchState", sender: int, gd: "GameData | None") -> tuple[list[int | None], list[int]]:
+    """[send-mirror] (per wave of ``sender`` the receiver still holds, oldest first: its finish on the sender's mirror;
+    the lags used). A wave's mirror finish = its finish on the receiver now - its lag (``PlayerState.mirror_lag``:
+    how much later the receiver runs it, fixed at its purchase), so a spawn modifier that reaches the queued waves
+    later (Jam Packed's IntervalMult on the receiver's queue, DUDOOYY t6526) moves both copies alike. A wave gone from
+    the receiver is gone from the mirror (each wave enters the mirror at its purchase, the receiver at its arrival,
+    both in order: the mirror never runs later), so the lags are the receiver's newest waves'; an older wave with no
+    lag (a state built from a snapshot) keeps its receiver finish."""
+    fr = _receiver_finishes(ms, sender, gd)
+    lag = [int(x) for x in getattr(ms.players[sender], "mirror_lag", None) or ()]
+    k = min(len(lag), len(fr))
+    lag = [0] * (len(fr) - k) + lag[len(lag) - k:]
+    return [None if f is None else f - g for f, g in zip(fr, lag)], lag
+
+
+def queued_against(ms: "MatchState", sender: int, gd: "GameData | None" = None,
+                   latency: float | None = None) -> int:
+    """[send-mirror] The sender's mirror of the receiver's queue size, counted at this tick: the sender's waves whose
+    last bloon spawns on the mirror after this tick. ``SendBloons`` @0x1004b4bcc tests ``IsBloonSendQueueFull``
+    @0x100157302 (``size(rm+0x48) >= CGameRules+0x3a4``) on the sender's local mirror of the opponent's field
+    (@0x1004b4bf8), which got each earlier send at its purchase (``SendBloonWave(sendNet=1)`` @0x1004b4da2) and runs
+    the same head-only queue: each wave finishes there at max(purchase, previous finish + 1) + duration - 1
+    (:func:`_mirror_aligned`); the head whose last bloon spawns this tick is not counted (swamp trace tick 1457, see
+    ``UnknownsConfig.sender_queue_check``). The receiver's own queue never decides: it got each wave one transit later
+    and holds it longer when earlier waves had longer transits. ``latency`` is kept for the callers (it no longer
+    changes the count). "queue_plus_in_flight": the old approximation (no head subtraction)."""
+    if ms.config.unknowns.sender_queue_check == "queue_plus_in_flight":
+        from bloonsim.match import network
+
+        return len(ms.sides[1 - sender].spawner.send_queue) + len(network.in_flight(ms, "sent_wave", sender))
+    t = ms.tick
+    return sum(1 for f in _mirror_aligned(ms, sender, gd)[0] if f is None or f >= t + 1)
+
+
+def mirror_record(ms: "MatchState", gd: "GameData", sender: int, bloonset: str, camo: bool, regrow: bool,
+                  latency: float | None) -> None:
+    """[send-mirror] A purchase now: its wave enters the sender's mirror in this tick (it ticks in this tick's
+    ROUND_SPAWNING) and the receiver's queue at its arrival (``latency``: this purchase's transit, None: the network
+    latency); the difference of the two finishes is appended to ``PlayerState.mirror_lag``, trimmed to the receiver's
+    waves."""
+    from bloonsim.engine.spawning import sent_wave_runtime, wave_remaining_ticks
+
+    p = ms.players[sender]
+    mf, lag = _mirror_aligned(ms, sender, gd)
+    fr = _receiver_finishes(ms, sender, gd)
+    t = ms.tick
+    now = ms.time
+    lat = float(ms.config.unknowns.network_latency_s) if latency is None else float(latency)
+    arrive = _arrival_tick(now + lat, now, t, t)
+    w = sent_wave_runtime(gd, bloonset, camo=camo, regrow=regrow, sender=sender,
+                          modifiers=ms.sides[1 - sender].spawn_modifiers)
+    d = wave_remaining_ticks(w)
+    m_prev = max([f for f in mf if f is not None] or [t - 1])
+    r_prev = max([f for f in fr if f is not None] or [arrive - 1])
+    m_fin = max(t, m_prev + 1) + d - 1
+    r_fin = max(arrive, r_prev + 1) + d - 1
+    p.mirror_lag = lag + [max(0, int(r_fin - m_fin))]
 
 
 def buy_send(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, action: "SendBloons",
@@ -276,6 +316,8 @@ def buy_send(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, 
         return reject(RejectReason.INSUFFICIENT_CASH, cost=q.cost)
     economy.update_income(ms, gd, ctx, player, q.income_change)
     payload = {"bloonset": action.bloonset, "camo": bool(action.camo), "regrow": bool(action.regrow)}
+    if ms.config.unknowns.sender_queue_check == "mirror":
+        mirror_record(ms, gd, player, action.bloonset, bool(action.camo), bool(action.regrow), lat)
     if local:
         # [client] SendBloonWave(sendNet = 1) @0x1004b4da2 on the local mirror of the opponent's field, in the
         # purchase tick, before CRoundManager::Process (session P frame 1551: cash 1150 -> 1125, income 251 and the

@@ -808,11 +808,14 @@ int data_add_spec(Data* D, PyObject* key, PyObject* d) {
     if (!ok) return -1;
     if (PyObject* pr = PyDict_GetItemString(d, "placement_radius"))  // [status] Vac pull / GoneTower snapshot
         if (!as_f64(pr, &ts->placement_radius)) return -1;
-    PyObject* fp = getk(d, "fire_pos");  // None or (a0, r)
+    PyObject* fp = getk(d, "fire_pos");  // None or (a0, r[, a0 of the left hand])
     if (!fp) return -1;
     if (fp != Py_None) {
         Seq s(fp);
-        if (!s.ok() || s.size() != 2 || !as_f64(s[0], &ts->fp_a0) || !as_f64(s[1], &ts->fp_r)) return -1;
+        if (!s.ok() || (s.size() != 2 && s.size() != 3) || !as_f64(s[0], &ts->fp_a0) || !as_f64(s[1], &ts->fp_r))
+            return -1;
+        ts->fp_a0_left = ts->fp_a0;
+        if (s.size() == 3 && !as_f64(s[2], &ts->fp_a0_left)) return -1;
         ts->has_fire_pos = true;
     }
     PyObject* fs_ = getk(d, "firing_sequence");
@@ -1699,8 +1702,17 @@ static PyObject* side_to(const Data& d, const Side& sd) {
 
 static bool player_from(const Data& d, PyObject* o, Player& p) {
     Seq t(o);
-    if (!t.ok() || t.size() != 18) { PyErr_SetString(PyExc_ValueError, "player tuple"); return false; }
+    if (!t.ok() || (t.size() != 18 && t.size() != 19)) { PyErr_SetString(PyExc_ValueError, "player tuple"); return false; }
     if (!as_i64(t[0], &p.index)) return false;
+    if (t.size() == 19) {  // [send-mirror] PlayerState.mirror_lag
+        Seq mf(t[18]);
+        if (!mf.ok()) return false;
+        for (Py_ssize_t i = 0; i < mf.size(); i++) {
+            i64 v;
+            if (!as_i64(mf[i], &v)) return false;
+            p.mirror_lag.push_back(v);
+        }
+    }
     if (t[17] != Py_None) {  // package 6: PlayerState.cursor (x, y)
         Seq cu(t[17]);
         if (!cu.ok() || cu.size() != 2 || !as_f64(cu[0], &p.cursor_x) || !as_f64(cu[1], &p.cursor_y)) return false;
@@ -1738,11 +1750,13 @@ static PyObject* player_to(const Player& p) {
     PyObject* cur;
     if (p.has_cursor) cur = Py_BuildValue("(dd)", p.cursor_x, p.cursor_y);
     else { cur = Py_None; Py_INCREF(cur); }
-    return Py_BuildValue("(LOddLdddNdLONNNdNN)", p.index, p.loadout, p.cash, p.income, p.lives, p.income_timer,
+    PyObject* mf = PyList_New((Py_ssize_t)p.mirror_lag.size());  // [send-mirror]
+    for (size_t i = 0; i < p.mirror_lag.size(); i++) PyList_SET_ITEM(mf, i, PyLong_FromLongLong(p.mirror_lag[i]));
+    return Py_BuildValue("(LOddLdddNdLONNNdNNN)", p.index, p.loadout, p.cash, p.income, p.lives, p.income_timer,
                          p.income_multiplier, p.game_time, pw, p.global_power_lock, p.send_unlock_reducers,
                          p.game_over ? Py_True : Py_False, opt_float_py(p.has_sync_cash, p.synced_cash),
                          opt_float_py(p.has_sync_income, p.synced_income), stats_to(p.stats), p.net_tick_timer,
-                         opt_int_py(p.has_sync_lives, p.synced_lives), cur);
+                         opt_int_py(p.has_sync_lives, p.synced_lives), cur, mf);
 }
 
 static bool pending_from(PyObject* o, PendingAction* a) {

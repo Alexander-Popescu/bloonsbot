@@ -71,7 +71,12 @@ static void launch_position(const TowerSpec& ts, const Tower& t, double wox, dou
     }
     // [RE-AIR] an aircraft's angle is flags["rotation_deg"] (engine.weapons.launch_position)
     double rot = val_num(dget(t.flags, t.kind == K2::k_aircraft ? K2::rotation_deg : K2::rot_game), 0.0);
-    double a = f32(f32(f32(f32(rot) * PI_F) / 180.0) + ts.fp_a0);
+    // [hand-launch] after a hand switch the tower holds the mirrored FirePosition until its next upgrade
+    // (flags["launch_mirror"], engine.weapons.launch_position)
+    static const int k_lm = intern("launch_mirror");
+    const Val* hv = dget(t.flags, k_lm);
+    double a0 = (hv && val_num(hv, 0.0) != 0.0) ? ts.fp_a0_left : ts.fp_a0;
+    double a = f32(f32(f32(f32(rot) * PI_F) / 180.0) + a0);
     *lx = world_add_w(t.x, f32(ts.fp_r * f32(std::cos(a))), wox);
     *ly = world_add_w(t.y, f32(ts.fp_r * f32(std::sin(a))), woy);
 }
