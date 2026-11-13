@@ -205,25 +205,27 @@ Words: **seat** = one recorded pro, the bot's opponent in a fixture. **P** = the
      listed and never baked. The real-time bot is scored: ok / kill missed / failed send. Kills are trusted only in
      the round bands validity trusts.
    Tons of forks per round are intended: offline, per seat.
-7. **(e) What is learned is baked into the decision core.** A round's drills become data for that round
-   (`bloonsim/decision_core/baked/round_<k>.json`): which answers held against which rush class from which kind of
-   board, which sends killed which defence, how much defence a position needed before eco was safe; and the fitted
-   values of the named parameters for that round. Drills train and score the bot and decide when a round is done;
-   the league's verdict games stay pro seats only.
-8. **Baked is never hard-coded** (instruction 3). The bot must produce the best decision in any position, drilled
-   or not, and stay reactive:
-   - the live decision is always made by forking the real position; nothing from a baked file is ever submitted to
-     the game;
-   - a baked entry is a candidate put first in the fork queue; it gets no preference in the choice; the other
-     candidates are still enumerated and a better one wins (`baked_fork_share`, `min_alt_rows`; share 0 = off);
-   - what generalises is baked as prices and parameter values (what a life is worth, how much defence a position
-     needs, when a send kills), which apply to every position;
-   - far from anything drilled, or the live fork contradicts the entry: full search, and the position is recorded
-     to be drilled (`_todrill.jsonl`);
-   - the test of round k is on held-out positions and rushes too: one fifth of the matches (split by match, never
-     by seat) is never baked or fitted from, and the live bot must match the unlimited search there as well. A wide
-     gap between drilled and held-out means the bot has memorised; the fix is in the enumeration order or the
-     prices, not more entries.
+7. **(e) What is learned goes into how the bot decides, not into a table of moves** (the owner, 2026-11-13: "the
+   new method shouldnt be a table ... learn optimal strategies per round but its still reactive, shouldnt just be
+   hardcoded"). There is no file of stored openings, answers, sends or positions that the bot looks moves up in.
+   What a round's search and drills teach is put into the decision code as:
+   - **the evaluation**: how the bot values a position it reaches in a fork (what a life is worth by round, what
+     income and farms are worth forward, how much defence a board needs against what the opponent can afford, when
+     a send kills), fitted so that the live bot's choice agrees with the unlimited search;
+   - **the generation of options**: the live bot lists its options from the real position (every affordable
+     purchase, upgrade, sale, send, power, on the spots that matter); where the unlimited search or a pro found a
+     move the live bot never generated, the generator is fixed so it does;
+   - **the search itself**: where the best move was generated but not reached in the real-time fork budget, the
+     order and depth of the live search are fixed.
+8. **Reactive in every position** (instruction 3). The live decision is always made by forking the real position
+   in front of the bot; the recordings and the drills are used to fit and to check, never as a menu:
+   - a pro's move is never fed to the bot as a candidate; if a pro's move beats the bot's, it shows a hole in the
+     generation, the evaluation or the search, and that is what is fixed;
+   - the test of round k is on positions and rushes the fitting never saw as well: one fifth of the matches (split
+     by match) is held out, and the live bot must match the unlimited search there too. A gap between fitted and
+     held-out positions means something was memorised, and the fix is in the evaluation or the search.
+   Existing stored lists (`decision_core/opening_lines.json`, `spike_points.json`, the stored opening line per map)
+   are removed as sources of moves and kept only as checks that the generator covers what pros played.
 9. **(f) Exit numbers of round k.** All measured at the live fork budget (the full tier) on the ZOMG pool.
 
    | # | criterion | number |
