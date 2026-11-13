@@ -30,6 +30,10 @@ and where it is measured).
 |---|---|---|---|
 | 12 | The winners' economy table was built on the Default ruleset only; the bot's arena ruleset (Boosts Only) was left out. | A-1 hand-back | fixing: A-2 builder, part 1 |
 | 13 | New economy rows flooded the background simulations (extra answers and about 10 probe rollouts per state). | A-1 hand-back | fixing: A-2 builder, part 1 |
+| 12a | Fixed in code (per-ruleset table, at most 6 economy rows to the lab, cached probes) but only seen in a game with no farm in the loadout. | A-2 hand-back | fixing: A-2 builder, farm-loadout runs |
+| 20 | The economy step's farm, tier, bank, withdraw, save, cycle and rebuy paths have never run (the check game's loadout had no Banana Farm; all 52 economy decisions were Red eco chains). | A-2 hand-back | fixing: A-2 builder runs a farm loadout for 16 rounds on two maps and shows each path with its tick and reason |
+| 21 | Cycle and rebuy rows tier the rebuilt farm by a tower id taken from a probe clone; the real id can differ, the tiers are dropped and the farm stays 0-0. | A-2 hand-back | fixing: A-2 builder binds the upgrade to the tower the placement creates |
+| 22 | Outside the league's counted-fork mode, two runs of the same headless game ended identically but ran different numbers of lab forks (39,574 against 40,003): the timed lab budget. | A-2 hand-back | accepted: `python -m bloonsim --p0 tables` is timed by design; league games count forks and replay exactly (shown twice) |
 | 14 | Sell-and-rebuy rests on an engine rule the docs mark as inferred. | economy design §8.2 | open: check one recorded pro sell-and-rebuy cycle in the engine against the record before the economy challenger is judged; before any live block in any case |
 | 15 | A sold tower is removed a tick later, so a same-tick re-placement did not land; the cycle places 2 ticks after the sale. | A-1 hand-back | open: confirm against the same recorded cycle as 14 |
 | 16 | The farm-spot fix has not been seen working (the smoke game's output does not show the spot). | A-3 hand-back | open: read the first farm's spot from a league game row of that branch, on three maps |
@@ -40,7 +44,15 @@ and where it is measured).
 |---|---|---|---|
 | 17 | The six core fixes were shown only by one short game against the script (165 decisions, none held back). None was observed doing its job: acting while lives fall, the reserve, the affordability filter, spikes still placed when round 1 ends early, the live `not_enacted` path. | m0-core hand-back | open: read these from league game rows and decision logs (flags `rows_predate_last_action`, `p1.reserve`, refused-for-cash count 0, the spikes action present in every game); the live path can only be shown on a recorded-session replay or a live match |
 | 18 | Later cancels inside the live transaction runner are not hooked to `not_enacted` (a newer decision exists by then). | m0-core hand-back | accepted for now: live only; listed for the live block (M5) |
-| 19 | The M0 reserve floor ($1,000 from round 7) is above the winners' 75th percentile of cash held; it came from the strategy survey. | A-1 table | fixing: A-2 replaces it with the winners' cash floor; until then main carries the survey numbers |
+| 19 | The M0 reserve floor ($1,000 from round 7) is above the winners' 75th percentile of cash held; it came from the strategy survey. | A-1 table | fixed on main 43800aab (winners' median lowest cash: 150 from round 4, 300 from 10, 500 from 15, 350 from 20); closes when item 17's run shows `p1.reserve_floor` following it |
+
+Working now (2026-11-12, after the owner's second instruction to correct skipped bugs before new work): 17 and 18 in
+`wt/m0-verify` (each fix shown by a probe run and fixed where wrong; `not_enacted` by decision token so later
+cancels are covered: 18 is no longer accepted, it is being fixed); 14 and 15 in `wt/probe-cycle` (recorded pro
+sell-and-rebuy cycles replayed against the recorded cash); 16 in `wt/farm-spot` (the spot shown on four maps, both
+sides, with refusals); 20 and 21 in `wt/eco-a1`; 1 and 2 in `wt/league`. Decision on 10: `farm_rebuys` becomes
+"none" (winners sell and rebuild on purpose) and the withdrawals line leaves the scorecard; applied in the league
+integration task with 3-9. No new feature work starts until these are closed.
 
 ## Known limits carried from the report (worked under plan §5.5, listed so they are not forgotten)
 
