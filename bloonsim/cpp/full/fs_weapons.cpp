@@ -641,6 +641,12 @@ void weapons_on_round_start(Ctx& c, int slot) {
             if (w->bank.has_max_money && t->bank.present) bank_apply_interest(c, side, *t);  // fs_collectables.cpp
             if (w->fires_on_round_end) fire_on_round_start(c, side, *t, ws, *w);
             ws.has_target = false;
+            // [eng-cobra] engine.weapons._round_start_reload (INFERRED, pro records): an AllowFiringOnlyOnRoundStart
+            // weapon with a TotalAmmo (Wired Funds) is refilled at the round-start event only, not the spawn reset
+            if (w->allow_firing_only_on_round_start && w->has_total_ammo) {
+                ws.has_ammo = true;
+                ws.ammo = w->total_ammo;
+            }
             reset_for_round(side, ws, *w);
         }
     }
