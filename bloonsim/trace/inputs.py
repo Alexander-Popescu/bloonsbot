@@ -83,12 +83,27 @@ def ordinal_ref(k: int) -> int:
 
 
 def ref_ordinal(tower_id: int) -> int | None:
-    return -tower_id - 1 if SUBTOWER_REF_BASE < tower_id < 0 else None
+    return -tower_id - 1 if OPP_REF_BASE < tower_id < 0 else None
 
 
 #: [sub-ids] tower refs at or below this are sub-towers named by the recording's own id (``replay.mapping``: an
 #: Engineer sentry's targeting), resolved by the player against its own sub-towers in creation order
 SUBTOWER_REF_BASE = -(1 << 30)
+#: [opp-ref] (replay records v8) a power's ``target_tower_id`` in (SUBTOWER_REF_BASE, OPP_REF_BASE] names the OPPONENT's
+#: k-th placement (``OPP_REF_BASE - k``): a TargetTower power acting on the opponent (Knock Out) picks his tower
+OPP_REF_BASE = -(1 << 29)
+
+
+def opp_ordinal_ref(k: int) -> int:
+    """[opp-ref] Tower reference for the OPPONENT's k-th placement (0-based)."""
+    return OPP_REF_BASE - int(k)
+
+
+def ref_opp_ordinal(tower_id: Any) -> int | None:
+    """[opp-ref] The opponent's placement ordinal of an :func:`opp_ordinal_ref`, else None."""
+    if isinstance(tower_id, int) and not isinstance(tower_id, bool) and SUBTOWER_REF_BASE < tower_id <= OPP_REF_BASE:
+        return OPP_REF_BASE - tower_id
+    return None
 
 
 def subtower_ref(raw_id: int) -> int:

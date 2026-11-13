@@ -182,7 +182,10 @@ def play(mid: str, *, impose: bool = False, sync_cash: tuple[int, ...] = (), pad
     rec, rds = _record(mid)
     off = int(rec.get("tick_offset") or 0)
     gd = V._gd_of(rec)
-    cfg, seats = V.record_match_config(rec, gd)
+    # [retime] the league's switch; off when the record's round starts are imposed (the inputs keep the record's clock)
+    rt = bool(getattr(paths, "PRO_PHASE_RETIME", False)) and not impose
+    cfg, seats = V.record_match_config(rec, gd, retime=rt)
+    death = V.record_death(rec) if rt else None  # [end-at-death] re-timed with the inputs
     if pad is not None:
         import dataclasses
 
@@ -190,10 +193,13 @@ def play(mid: str, *, impose: bool = False, sync_cash: tuple[int, ...] = (), pad
     lag = int(paths.PRO_SEND_LAG_TICKS) if send_lag is None else int(send_lag)
     rtt = G._rtt(paths) if send_rtt == "paths" else send_rtt
     players = [Logged(slot=s, gd=gd, dataset=rds, match_id=mid, side=str(seats[s]["side"]),
-                      withdrawals=bool(paths.PRO_WITHDRAWALS), send_lag=lag, send_rtt=rtt) for s in (0, 1)]
+                      withdrawals=bool(paths.PRO_WITHDRAWALS), send_lag=lag, send_rtt=rtt, retime=rt)
+               for s in (0, 1)]
     slots = [PlayerSlot(p, decision_period_ticks=1, reaction_delay_ticks=0) for p in players]
     r = Rollout(new_state(cfg, gd), gd, copy=False, require_native=False)
     box["r"] = r
+    for i, p in enumerate(players):  # as validity.run_match: the seats share their placements ([opp-ref])
+        p.bind_match(r, i)
     start_players(r, (slots[0], slots[1]))
     rst = {int(x["round"]): int(x["start"][0]) - off for x in rec.get("rounds") or []
            if (x.get("start") or [None])[0] is not None}
@@ -222,7 +228,13 @@ def play(mid: str, *, impose: bool = False, sync_cash: tuple[int, ...] = (), pad
         set_for[nxt] = T
         return True
 
+    lim = None
+    pad_t = G.END_PAD_TICKS if pad is None else int(pad)
     while not r.over and r.tick < cap:
+        if death is not None and lim is None:
+            lim = V.retimed_limit(death, players, pad_t)
+        if lim is not None and r.tick >= lim:
+            break
         edit = False
         if impose:
             edit = impose_now()
@@ -238,7 +250,7 @@ def play(mid: str, *, impose: bool = False, sync_cash: tuple[int, ...] = (), pad
         if edit:
             r.invalidate()
             edits += 1
-        G._drive(r, slots, min(step, cap - r.tick), -1, [])
+        G._drive(r, slots, min(step, cap - r.tick, (lim - int(r.tick)) if lim is not None else step), -1, [])
         ms = r.state
         pops = [dict((getattr(ms.sides[s], "stats", None) or {}).get("pops_by_tower") or {}) for s in (0, 1)]
         samples.append({"t": int(ms.tick), "lives": [int(ms.players[0].lives), int(ms.players[1].lives)],
