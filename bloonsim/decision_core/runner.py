@@ -426,25 +426,13 @@ class LabRunner:
 
     @staticmethod
     def _his_sends(state: Any, me: int) -> tuple[int | None, frozenset]:
-        """His sends against us: (his purchase counter ``players[him].stats["sends"]``, None when the state keeps
-        none; the waves in flight toward our field and in our send queue, as (in flight, id) keys)."""
-        him = 1 - int(me)
-        try:
-            n = (getattr(state.players[him], "stats", None) or {}).get("sends")
-            n = None if n is None else int(n)
-        except Exception:  # noqa: BLE001 - a stand-in state
-            n = None
-        keys: set = set()
-        try:
-            for m in getattr(state, "network", ()) or ():
-                if m.kind == "sent_wave" and int(m.sender) == him:
-                    keys.add((1, int(m.posted_tick), int(m.seq)))
-            for w in state.sides[int(me)].spawner.send_queue:
-                if getattr(w, "sent", False) and getattr(w, "sender", him) == him:
-                    keys.add((0, int(w.queued_tick), str(w.bloonset)))
-        except Exception:  # noqa: BLE001 - a stand-in state
-            pass
-        return n, frozenset(keys)
+        """His sends against us (``decision_core.his_sends.his_sends``, the one reading the core's farm-sale gate
+        uses too): (his purchase counter, None when the state keeps none; the waves in flight toward our field and in
+        our send queue, as (in flight, id) keys)."""
+        from bloonsim.decision_core.his_sends import his_sends
+
+        s = his_sends(state, me)
+        return s.counter, s.keys
 
     def _new_send(self, state: Any, me: int, tick: int) -> bool:
         """A send of his against us is new since the DefenceLab's last base (his purchase counter grew; without one,
