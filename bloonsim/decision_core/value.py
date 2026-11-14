@@ -86,6 +86,29 @@ class ValueParams:
     #: ``death_floor`` stays off). A placeholder: the fit sets it from the parity data (the fork's lives against the
     #: live game's at the horizon). () = off: the hard death of round 8
     lives_sigma_by_round: tuple = ((1, 5.0),)
+    #: round 10 decision C (the income tail): the round the match is expected to end; the tail past a fork runs to it,
+    #: ``tail(r) = max(fw_tail_min_rounds, fw_end_round - r)`` (``tail_rounds``), the ladder judge's end horizon in
+    #: rounds. None = the near horizon ``fw_tail_rounds_by_round`` (before round 10: 5 rounds, an eco send's income
+    #: past round r+5 was worth nothing). A placeholder the tuner sets from the pool's game ends
+    fw_end_round: float | None = None
+    fw_tail_min_rounds: float = 5.0
+
+
+def tail_rounds(rnd: int, p: "ValueParams", *, near: bool = False) -> float:
+    """Round 10 decision C: the rounds of income counted past a fork's end at round ``rnd`` (the root's round):
+    ``max(fw_tail_min_rounds, fw_end_round - rnd)``; the near horizon (``fw_tail_rounds_by_round``) when
+    ``fw_end_round`` is None or ``near`` (the logged D_near column)."""
+    nt = float(by_round(p.fw_tail_rounds_by_round, int(rnd), 0.0) or 0.0)
+    if near or p.fw_end_round is None:
+        return nt
+    return max(float(p.fw_tail_min_rounds), float(p.fw_end_round) - float(rnd))
+
+
+def near_params(p: "ValueParams") -> "ValueParams":
+    """``p`` with the near horizon's tail (the logged D_near column; the ladder judge's near measure)."""
+    from dataclasses import replace
+
+    return p if p.fw_end_round is None else replace(p, fw_end_round=None)
 
 
 def survival(l_min: float, rnd: int, p: "ValueParams") -> float | None:
@@ -167,7 +190,7 @@ def income_per_round(read: Any, gd: Any, round_ticks: float) -> float:
 def forward_wealth(read: Any, gd: Any, round_ticks: float, rnd: int, p: ValueParams = ValueParams()) -> float:
     """``FW`` (module docstring) of one side's end state ``read``; ``round_ticks``: the length of a round on the
     fork's own clock; ``rnd``: the round whose parameters apply."""
-    tail = float(by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+    tail = tail_rounds(rnd, p)
     worth = float(by_round(p.use_worth_by_round, rnd, 0.0) or 0.0)
     return (liquid(read, gd) + income_per_round(read, gd, round_ticks) * tail
             + float(_get(read, "powers_left", 0)) * worth)
@@ -296,7 +319,7 @@ def dfw_max(*, eco: bool, cost: float, rate_added: float, power: bool, rounds_le
         w = float(by_round(p.use_worth_by_round, rnd, 0.0) or 0.0) if use_worth is None else float(use_worth)
         return -w
     if eco:
-        tail = float(by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+        tail = tail_rounds(rnd, p)
         # round 5: a farm's output comes by the round, so a span of ``rounds_left`` rounds can hold
         # floor(rounds_left) + 1 rounds of it (a farm tier at r14, 0.65 rounds before the horizon, banked a whole
         # round's bananas: its row 37 above its bound)
@@ -356,7 +379,7 @@ def eco_unlock(gd: Any, cash: float, rounds_left: float, rnd: int, p: ValueParam
         from bloonsim.economy.sells import ECO_TOWERS
     except Exception:  # noqa: BLE001 - no farm data: no term
         return 0.0
-    k = max(0.0, float(rounds_left)) + float(by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+    k = max(0.0, float(rounds_left)) + tail_rounds(rnd, p)
     loss = 1.0 - sell_modifier(gd)
     best = 0.0
     for farm in ECO_TOWERS:
@@ -402,7 +425,7 @@ def wait_back(wait: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = Value
         return 0.0
     sm = sell_modifier(gd)
     d_def = max(0.0, float(_get(w, "def_value", 0.0)) - float(_get(r0, "def_value", 0.0)))
-    tail = float(by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+    tail = tail_rounds(rnd, p)
     # the defence wait bought, kept as cash (its sell-rule loss back) or put into farms by the continuation (the
     # most farm income a dollar buys over the rounds left and the tail): the larger
     loss = max((1.0 - sm) * d_def, d_def * eco_return(gd) * COLLECT_RATE * (max(0.0, rounds_left) + tail))
@@ -456,7 +479,7 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
         pt = max(1.0, payout_ticks(gd))
         t0 = int(wait.get("base_tick") if base_tick is None else base_tick)
         span = max(0, int(wait.get("end_tick") or t0) - t0)
-        tail = float(by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+        tail = tail_rounds(rnd, p)
         mult = float(_get(wait.get("root_ours") or {}, "income_multiplier", 1.0))
         send_inc = float(pay_added) * mult * (math.floor(span / pt) + 1 + tail * (rt / pt if rt > 0 else 0.0))
         rate_added = 0.0

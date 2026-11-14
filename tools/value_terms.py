@@ -44,7 +44,7 @@ def side_terms(read: dict, gd, rt: float, rnd: int, p) -> dict:
     from bloonsim.decision_core import value as V
 
     g = lambda k, d=0.0: float(read.get(k) if read.get(k) is not None else d)  # noqa: E731
-    tail = float(V.by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+    tail = V.tail_rounds(rnd, p)  # round 10 decision C
     worth = float(V.by_round(p.use_worth_by_round, rnd, 0.0) or 0.0)
     smod = V.sell_modifier(gd)
     inc = V.income_per_round(read, gd, rt)
@@ -68,19 +68,25 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--sigma", default=None, help="round 9 item 2: lives_sigma (a number; 0 = the hard death); "
                                                   "default the core's lives_sigma_by_round")
+    ap.add_argument("--end-round", default=None, help="round 10 decision C: fw_end_round (0 = the near 5-round "
+                                                      "tail); default the core's")
     a = ap.parse_args(argv)
     gd = load_game_data()
     rts, chosen = _roots(Path(a.log))
     uw = next((-float(r["dfw"]) for rt0 in rts.values() for r in rt0["rows"].values()
                if r.get("option") == "power" and r.get("dfw") is not None and not r.get("cost")), 0.0)
     core = RuleCoreV2()
+    fer = getattr(core, "fw_end_round", None) if a.end_round is None else (
+        None if float(a.end_round) <= 0 else float(a.end_round))
     p = V.ValueParams(life_price_by_round=tuple(core.life_price_by_round),
                       fw_tail_rounds_by_round=tuple(core.fw_tail_rounds_by_round),
                       win_scale_by_round=tuple(core.win_scale_by_round),
                       use_worth_by_round=((1, float(uw)),) if uw else (),
                       death_delay_eps=float(core.death_delay_eps), death_floor=core.death_floor,
                       lives_sigma_by_round=(tuple(core.lives_sigma_by_round) if a.sigma is None
-                                            else (((1, float(a.sigma)),) if float(a.sigma) > 0 else ())))
+                                            else (((1, float(a.sigma)),) if float(a.sigma) > 0 else ())),
+                      fw_end_round=None if fer is None else float(fer),
+                      fw_tail_min_rounds=float(getattr(core, "fw_tail_min_rounds", 5.0)))
     out = []
     for t in [int(x) for x in a.ticks.split(",") if x.strip()]:
         rt0 = rts.get(t)

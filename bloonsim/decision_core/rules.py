@@ -654,8 +654,13 @@ class RuleCoreV2:
     #: with ``inflight_guard``: while a defence row is in flight (an action of it still due) and our lives are not
     #: falling, no defence row funded by a sale is chosen: the rows (the hold too) were read on roots without the
     #: in-flight row's remaining actions, so they read a death the in-flight row answers (DUEKEUL/1@9916 t10192: farm
-    #: 25 sold for a new Sub 3 ticks before the in-flight Sub 0-3 landed). False: sale-funded rows stay eligible
+    #: 25 sold for a new Sub 3 ticks before the in-flight Sub 0-3 landed). False: sale-funded rows stay eligible.
+    #: Round 10 decision B: only while the hold's P(death) is at most ``read_hold_pdeath`` (over it, every sale stays
+    #: available: no root without recourse)
     inflight_no_new_sales: bool = True
+    #: round 10 decision B (no root without recourse): every root's line options include every sale of ours not in
+    #: flight and every reaction of the live reaction's catalogue (``options.recourse_options``); False = off
+    line_recourse: bool = True
     #: B3 (round-1 reading 2026-11-13 §7): the spikes' spot and tick come from forks. The DefenceLab makes at most
     #: ``spike_rows_max`` Red Hot Spikes ANSWER rows (``opening.spike_spots``: route fractions of every lane the
     #: current round's natural bloons take, then our sent route's ``RHS_FRACTION`` point; no stored point is read),
@@ -735,6 +740,11 @@ class RuleCoreV2:
     #: off; a weight: a line whose dying rows weigh more is never chosen)
     life_price_by_round: tuple = ((1, 20.0),)
     fw_tail_rounds_by_round: tuple = ((1, 5.0),)
+    #: round 10 decision C (the income tail): the income past a fork runs to the expected end of the match,
+    #: ``tail(r) = max(fw_tail_min_rounds, fw_end_round - r)`` (``value.tail_rounds``; the ladder judge's end horizon);
+    #: ``fw_tail_rounds_by_round`` stays the near horizon (the logged ``V_near``). None = the near horizon (before)
+    fw_end_round: float | None = 20.0
+    fw_tail_min_rounds: float = 5.0
     win_scale_by_round: tuple = ()
     use_worth_by_round: tuple = ()
     death_delay_eps: float = 0.01
@@ -844,6 +854,17 @@ class RuleCoreV2:
     #: horizon), its own cash gate deciding inside the fork, and has the cash-only upgrades when he has no eco to sell;
     #: None: his cash at the root (a broke root had no mirror)
     line_his_mirror_cash_rounds: float | None = 2.0
+    #: round 10 decision A: his typed part in our line forks treats a wave of ours as an eco send when the send
+    #: catalogue gives it eco > 0 (the test our options use; False: the belief's Group-set rule), and fires its burst
+    #: only when the threat on his field reaches this RBE within the reaction window (None: ``pi_react_rbe``; 0: the
+    #: first non-eco wave, before round 10). A 5-pink spaced send of ours made his fork sell 16,800 of farms
+    line_his_typed_eco_catalogue: bool = True
+    line_his_typed_rbe: float | None = None
+    #: round 10 decision A: his mirror (our reaction on his side) reads the same threat waves: our eco sends (the
+    #: catalogue test above) never count toward its RBE gate; a leak they cause still triggers it. False: every wave
+    #: of ours counts (round 7 to 9). r10a snowy t18480: 5 BlueSpaced1 eco sends made his fork sell 6,120 of farms
+    #: and use a power in every row (wait jump 15,007)
+    line_his_mirror_eco_filter: bool = True
     #: the core holds a root's choice until wait's second-type read is in (as it holds for wait's row itself), unless
     #: our position is falling
     typed_mix_wait: bool = True
@@ -936,7 +957,10 @@ class RuleCoreV2:
                            use_worth_by_round=uw,
                            death_delay_eps=float(self.death_delay_eps), death_floor=self.death_floor,
                            round_clock=str(getattr(self, "value_round_clock", "ledger")),
-                           lives_sigma_by_round=tuple(getattr(self, "lives_sigma_by_round", ()) or ()))
+                           lives_sigma_by_round=tuple(getattr(self, "lives_sigma_by_round", ()) or ()),
+                           fw_end_round=None if getattr(self, "fw_end_round", None) is None
+                           else float(self.fw_end_round),
+                           fw_tail_min_rounds=float(getattr(self, "fw_tail_min_rounds", 5.0)))
 
     def _rush_value(self, r: Mapping[str, Any], wait: Mapping[str, Any], wait_v: Mapping[str, Any], gd: Any, rnd: int,
                     vp: Any, ours: Any) -> dict[str, Any] | None:
@@ -958,7 +982,7 @@ class RuleCoreV2:
 
             rt = float(L.round_ticks(gd, max(1, int(rnd))))
         span = max(0, int(wait.get("end_tick") or wait["base_tick"]) - int(wait["base_tick"]))
-        tail = float(VAL.by_round(vp.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+        tail = VAL.tail_rounds(rnd, vp)  # round 10 decision C
         rounds = span / rt + tail
         spec = r.get("spec") or {}
         d_inc = -_num(spec.get("eco_cost"), 0.0)  # the income per payout the sends add (``-plan.eco``)
@@ -1171,12 +1195,35 @@ class RuleCoreV2:
                 scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1,
                                            str(x[2]["key"])))
         vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
+        # round 10 decision C: each row's value on the near horizon's tail too (the ladder judge's near measure; a
+        # logged column, the choice reads V): the top type's read, before the typed mix and stage 3
+        v_near: dict[str, float] = {}
+        if getattr(vp, "fw_end_round", None) is not None:
+            vpn = VAL.near_params(vp)
+            for x in scored:
+                r = x[2]
+                if r.get("rush_row") is not None:
+                    continue
+                try:
+                    if r.get("scen_def") or r.get("send"):
+                        rn = VAL.line_scen_value(r, gd, rnd, vpn, wait=None if r is wait else wait,
+                                                 dfw=float(r.get("dfw") or 0.0), timing=str(self.threat_timing),
+                                                 wait_round_ticks=rt_w)
+                    else:
+                        rn = VAL.line_row_value(r, gd, rnd, vpn, wait_round_ticks=rt_w,
+                                                ref_end_tick=None if r is wait else wait.get("end_tick"))
+                except Exception:  # noqa: BLE001 - a logged column never stops the choice
+                    rn = None
+                if rn is not None:
+                    v_near[str(r["key"])] = float(rn["V"])
         info.update(options=n_opt, unread=unread, wait_value=round(vw[0], 2),
                     values=[{"key": x[2]["key"], "label": x[2].get("label"), "funding": x[2].get("funding"),
                              "cost": x[2].get("cost"), "V": round(x[0], 2), "D": round(x[1], 2),
                              "lives_lost": x[2].get("lives_lost"), "dead": bool(x[3]["dead"]),
                              "end_round": x[2].get("end_round"), "allowed": bool(x[4]),
                              **({"V1": round(float(x[3]["V1"]), 2)} if "V1" in x[3] else {}),
+                             **({"V_near": round(v_near[str(x[2]["key"])], 2)} if str(x[2]["key"]) in v_near
+                                else {}),
                              **({"scen_read": x[3]["read"], "scen_est": x[3]["est"],
                                  "e_lives_lost": round(float(x[3]["e_lives_lost"]), 2),
                                  "dead_w": round(float(x[3]["dead_w"]), 4)} if "per" in x[3] else {})}
@@ -1544,7 +1591,15 @@ class RuleCoreV2:
             if clash:
                 defensive = [r for r in defensive if not inflight_clash(r)]
                 p1["inflight"]["excluded"] = len(clash)
-        if inf and self.inflight_no_new_sales and not falling:
+        # round 10 decision B: no root without recourse: the guard above blocks only a duplicate of what is in flight
+        # (a sale of a tower being sold, any action on that tower, an upgrade of the same (tower, path)); new sales
+        # wait for the in-flight row only while the hold is safe (P(death) <= read_hold_pdeath): when it is not, every
+        # sale stays available
+        rhp = self.read_hold_pdeath
+        hold_unsafe = rhp is not None and hold_pd > float(rhp) + 1e-12
+        if inf and hold_unsafe:
+            p1["inflight"]["sales_open"] = round(hold_pd, 4)
+        if inf and self.inflight_no_new_sales and not falling and not hold_unsafe:
             held_sales = [r["key"] for r in defensive if sell_ids(r)]
             if held_sales:
                 defensive = [r for r in defensive if not sell_ids(r)]

@@ -444,7 +444,7 @@ class OffenceLab:
             mult = float(getattr(state.players[int(me)], "income_multiplier", 1.0) or 1.0)
         except Exception:  # noqa: BLE001 - a stand-in state: no bound order
             return {}
-        tail = float(VAL.by_round(vp.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
+        tail = VAL.tail_rounds(rnd, vp)  # round 10 decision C
         raw = {}
         for s in specs:
             take = VAL.lives_value(his, rnd, vp) - VAL.lives_value(max(0, his - int(s.rbe)), rnd, vp)

@@ -40,6 +40,20 @@ class HisSidePolicy:
         self.log: list[tuple[int, str, int]] = []  # (tick, part, actions issued)
         self.types_info: dict[str, Any] | None = None  # round 7 item 3: the belief's top two types (belief_top_two)
         self.his_buys: tuple[str, ...] = ()  # round 7 item 1: the mirror's new-tower reactions
+        #: round 10 decision A: the typed part sees a wave of ours only when it is not an eco send (the send
+        #: catalogue's eco > 0: ``typed_eco_names``, our bloonsets; None = the belief's own Group-set rule), and its
+        #: burst fires only once the threat on his field reaches ``typed_gate_rbe`` (``line_his_typed_rbe``) within
+        #: ``typed_window_ticks`` (the reaction window); None = the first non-eco wave (before round 10)
+        self.typed_eco_names: frozenset[str] | None = None
+        self.typed_gate_rbe: float | None = None
+        self.typed_window_ticks: int = 480
+        self._tw: list[tuple[int, float, str]] = []
+        self._typed_on = False
+        self.typed_held = 0  # waves of ours the gate kept from the typed part (meta)
+        #: round 10 decision A: the mirror reads the same threat waves (our eco sends left out;
+        #: ``RuleCoreV2.line_his_mirror_eco_filter``); False = every wave of ours (round 7 to 9)
+        self.mirror_eco_filter = False
+        self.eco_waves_dropped = 0
 
     @property
     def idle(self) -> bool:
@@ -56,7 +70,49 @@ class HisSidePolicy:
         out.mirror = None if self.mirror is None else self.mirror.fork_copy()
         out.cont = None if self.cont is None else self.cont.fork_copy()
         out.log = list(self.log)
+        out._tw = list(self._tw)
         return out
+
+    def _threat_waves(self, view: Any) -> list[tuple[float, str]]:
+        """Round 10 decision A: the (RBE, bloonset) of the waves of ``view`` that are a threat on his field: our eco
+        sends (``typed_eco_names``: the send catalogue's eco > 0) left out."""
+        names = list(getattr(view, "names", ()) or ())
+        started = list(getattr(view, "started", ()) or ())
+        eco = self.typed_eco_names or frozenset()
+        out = [(float(r), str(names[i]) if i < len(names) else "") for i, r in enumerate(started)
+               if not (i < len(names) and str(names[i]) in eco)]
+        self.eco_waves_dropped += len(started) - len(out)
+        return out
+
+    def _mirror_view(self, view: Any) -> Any:
+        """Round 10 decision A: ``view`` as the mirror reads it (``mirror_eco_filter``): our eco sends left out (a
+        leak they cause still triggers it: ``on_leak``), the same eco test as the typed part."""
+        if not self.mirror_eco_filter or not self.typed_eco_names:
+            return view
+        from dataclasses import replace
+
+        keep = self._threat_waves(view)
+        return replace(view, started=[int(r) for r, _ in keep], names=[n for _, n in keep])
+
+    def _typed_view(self, view: Any) -> Any:
+        """Round 10 decision A: ``view`` as the typed part reads it: our eco sends left out, and no wave at all until
+        the window's threat RBE reaches the gate (then every wave of the window at once: the trigger)."""
+        if self.typed_eco_names is None and self.typed_gate_rbe is None:
+            return view
+        from dataclasses import replace
+
+        keep = self._threat_waves(view)
+        if self._typed_on or self.typed_gate_rbe is None:
+            return replace(view, started=[r for r, _ in keep], names=[n for _, n in keep])
+        now = int(getattr(view, "tick", 0) or 0)
+        self._tw = [w for w in self._tw if now - w[0] <= int(self.typed_window_ticks)] + [(now, r, n) for r, n in keep]
+        if sum(w[1] for w in self._tw) + 1e-9 >= float(self.typed_gate_rbe):
+            self._typed_on = True
+            out = replace(view, started=[w[1] for w in self._tw], names=[w[2] for w in self._tw])
+            self._tw = []
+            return out
+        self.typed_held += len(keep)
+        return replace(view, started=[], names=[])
 
     def wake(self, now: int, period: int) -> int | None:
         """Round 7 item 6: the next tick a part needs a call of its own (None: only an event wakes it: a wave of
@@ -96,7 +152,7 @@ class HisSidePolicy:
             if p is None:
                 continue
             try:
-                acts = list(p.decide(view) or ())
+                acts = list(p.decide(self._typed_view(view) if name == "typed" else self._mirror_view(view)) or ())
             except Exception:  # noqa: BLE001 - a part that fails leaves the fork (his side plays on without it)
                 setattr(self, name, None)
                 acts = []
@@ -171,6 +227,19 @@ def his_cash_within(state: Any, him: int, gd: Any, rounds: float) -> float:
     return cash + max(0.0, float(rounds)) * max(0.0, per)
 
 
+def eco_send_sets(state: Any, side: int, gd: Any) -> frozenset[str] | None:
+    """Round 10 decision A: the bloonsets of ``side``'s sends whose eco is > 0 in the send catalogue
+    (``analysis.sends.catalogue``, plain sends: the test our eco-send options use), whatever their Group / Spaced
+    set; None when the catalogue cannot be read."""
+    try:
+        from bloonsim.analysis.sends import catalogue
+
+        return frozenset(str(v.bloonset) for v in catalogue(state, int(side), gd, modifiers=((False, False),))
+                         if float(v.eco) > 0.0)
+    except Exception:  # noqa: BLE001 - a stand-in state: the belief's own rule
+        return None
+
+
 def typed_part(state: Any, me: int, gd: Any, belief: Any, name: str, *, his_loadout: Sequence[str], tick: int,
                notes: list[str] | None = None) -> Any:
     """His fitted defender type ``name`` of ``belief`` as a fork policy (latency and spend at their medians); None
@@ -219,7 +288,8 @@ def second_type_policy(base: "HisSidePolicy", state: Any, me: int, gd: Any, beli
 def make_his_policy(state: Any, me: int, gd: Any, *, mode: str, his_loadout: Sequence[str], belief: Any = None,
                     gate_rbe: float | None = None, value_rounds: float, sell_mod: float, tick: int,
                     notes: list[str] | None = None, type_name: str | None = None,
-                    mirror_cash_rounds: float | None = None) -> HisSidePolicy | None:
+                    mirror_cash_rounds: float | None = None, typed_gate_rbe: float | None = None,
+                    typed_eco_catalogue: bool = False, mirror_eco_filter: bool = False) -> HisSidePolicy | None:
     """His side's policy for the line forks of a root (``me`` = our seat; None for "static" or when no part can be
     built). Notes say what was left out."""
     from dataclasses import replace
@@ -278,6 +348,10 @@ def make_his_policy(state: Any, me: int, gd: Any, *, mode: str, his_loadout: Seq
     if typed is None and mirror is None and cont is None:
         return None
     out = HisSidePolicy(typed=typed, mirror=mirror, cont=cont, mode=mode)
+    if typed_eco_catalogue:
+        out.typed_eco_names = eco_send_sets(state, me, gd)  # round 10 decision A: our sends as his field sees them
+    out.mirror_eco_filter = bool(mirror_eco_filter)
+    out.typed_gate_rbe = None if typed_gate_rbe is None else float(typed_gate_rbe)
     out.types_info = types_info
     out.his_buys = tuple(buy_keys)  # round 7 item 1: the new-tower reactions the mirror is armed with
     return out

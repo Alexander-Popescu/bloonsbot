@@ -600,6 +600,8 @@ class _Gen:
     line_v1: dict = field(default_factory=dict)
     t2_how: dict = field(default_factory=dict)
     t2_mix: Any = None
+    #: round 10 decision B: the recourse options (sales, the reaction's answers) this root offers
+    line_recourse: int = 0
 
 
 @dataclass
@@ -1079,10 +1081,10 @@ class DefenceLab:
         n = None if bound else int(getattr(self, "line_rows_max", 16))
         hr = int(getattr(self, "line_horizon_rounds", 2))
         cap = max(1, int(getattr(self, "line_horizon_cap_ticks", 6000)))
-        from bloonsim.decision_core.value import ValueParams, by_round
+        from bloonsim.decision_core.value import ValueParams, tail_rounds
 
         vp = getattr(self, "line_value_params", None) or ValueParams()
-        vr = float(by_round(vp.fw_tail_rounds_by_round, int(rnd), 0.0) or 0.0)  # the same tail as the value
+        vr = tail_rounds(int(rnd), vp)  # the same tail as the value (round 10 decision C: to the match's end)
         stop_round = int(rnd) + hr
         bad = tuple(bad_spots or ())
         gd = self.gd
@@ -1124,6 +1126,14 @@ class DefenceLab:
                 seen.add(sig)
                 uniq.append(o)
             opts = uniq
+            if bool(getattr(self, "line_recourse", True)):
+                # round 10 decision B: no root without recourse: every sale and every reaction of the live reaction's
+                # catalogue are options too (only what is already in flight is left out); baggage_claim r12
+                # t11394-t11580: 7 roots offered wait alone while 2,005-2,361 dollars sat idle and wait died
+                rx = list(getattr(getattr(g, "policy", None), "armed", ()) or ())
+                rec = O.recourse_options(state, me, gd, reactions=rx, have=[o.key for o in opts])
+                opts = list(opts) + rec
+                g.line_recourse = len(rec)
             g.line_root = {"ours": features_at(state, me, gd), "his": features_at(state, 1 - me, gd),
                            "cash": float(cash), "limit": float(limit), "horizon_est": int(horizon),
                            "round_start": self._round_start_tick(state), "stop_round": stop_round,
@@ -1173,13 +1183,21 @@ class DefenceLab:
                 hisp = make_his_policy(state, me, gd, mode=hmode, his_loadout=hlo, belief=bel,
                                        gate_rbe=None if pi is None else float(pi), value_rounds=vr, sell_mod=sm,
                                        tick=int(g.tick), notes=g.notes,
-                                       mirror_cash_rounds=getattr(self, "line_his_mirror_cash_rounds", None))
+                                       mirror_cash_rounds=getattr(self, "line_his_mirror_cash_rounds", None),
+                                       typed_gate_rbe=getattr(self, "line_his_typed_rbe", None),
+                                       typed_eco_catalogue=bool(getattr(self, "line_his_typed_eco_catalogue", False)),
+                                       mirror_eco_filter=bool(getattr(self, "line_his_mirror_eco_filter", False)))
                 if hisp is not None:
                     hisp.quiet_ticks = int(getattr(self, "line_his_quiet_ticks", 0) or 0)  # round 7 item 6
                 g.his_policy_parts = None if hisp is None else {
                     "typed": hisp.typed is not None, "mirror": hisp.mirror is not None, "eco": hisp.cont is not None,
                     "types": getattr(hisp, "types_info", None),
-                    "buys": list(getattr(hisp, "his_buys", ()) or ())}
+                    "buys": list(getattr(hisp, "his_buys", ()) or ()),
+                    # round 10 decision A: the typed part's RBE gate and our eco sends' sets it leaves out
+                    "typed_gate": getattr(hisp, "typed_gate_rbe", None),
+                    "mirror_eco_filter": bool(getattr(hisp, "mirror_eco_filter", False)),
+                    "eco_sets": None if getattr(hisp, "typed_eco_names", None) is None
+                    else len(hisp.typed_eco_names)}
                 # round 9 item 1: the typed mix: the same his side with the belief's second type as its typed part
                 t2min = float(getattr(self, "line_his_type2_min", 2.0))
                 if hisp is not None and bel is not None and t2min <= 1.0:
@@ -1816,7 +1834,8 @@ class DefenceLab:
                "new": sum(1 for k in g.line_v if k not in g.line_stale and k not in g.line_carry_rows),
                "stale_why": dict(g.line_stale_why),
                # M9 / round 7 items 1, 3: his side's policy parts in this root's line forks
-               "his_side": getattr(g, "his_policy_parts", None)}
+               "his_side": getattr(g, "his_policy_parts", None),
+               "recourse": int(getattr(g, "line_recourse", 0))}
         if g.t2_policy is not None:
             # round 9 item 1: the typed mix: the second type, its weight, the reads submitted / back, wait's shift,
             # how each landed row was mixed
