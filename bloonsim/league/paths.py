@@ -75,6 +75,15 @@ ROUND_COMPLETE_TRANSIT_TICKS = 10
 #: unusable (``takeover.unusable_reason``). Their recorded pointer aims replayed open loop pop far less than the real
 #: game. () leaves none out.
 POOL_EXCLUDE_TOWERS: tuple[str, ...] = ("DartlingGun", "MortarTower")
+#: [pool-roles] the pool's two uses of a seat, switched apart (``pool.seat_excluded``; both default to
+#: ``POOL_EXCLUDE_TOWERS``, which keeps today's pool: a record with such a tower in either seat is out). A pool seat is
+#: the bot's chair: the pro who sat in it is P (judged from the record, ``LadderParams.P_SOURCE`` "record") and the
+#: other slot is the opponent (his recorded inputs and sends replayed against the bot). A seat is left out when P's
+#: loadout holds a tower of ``POOL_EXCLUDE_TOWERS_AS_P`` or the opponent's holds one of
+#: ``POOL_EXCLUDE_TOWERS_AS_OPPONENT``. With ``_AS_P`` () a Dartling / Mortar pro enters as P only: his run P (the
+#: reference replay of his own aims, open loop) is untrusted (``ref.untrusted_slots``) and never fills a quantity
+POOL_EXCLUDE_TOWERS_AS_P: tuple[str, ...] = POOL_EXCLUDE_TOWERS
+POOL_EXCLUDE_TOWERS_AS_OPPONENT: tuple[str, ...] = POOL_EXCLUDE_TOWERS
 #: records that used the lobby's random-roll ("lottery") 4th tower slot are left out of the pool for the bot's games
 #: (``pool.build_pool``). False: they are in, the pro seat plays his 4 towers (``pool.record_towers``) under
 #: ``MatchConfig.lottery_tower`` and the bot keeps its 3. Validity's games always play the 4 towers.
@@ -107,7 +116,12 @@ POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: that ended the match; a surrender / disconnect stops there: ``validity.record_end_tick``) and [modified-client]
 #: ``modified_client`` (``dataset_tables.modified_client``: DUEKSOE seat 0, left out of the pool and the probe);
 #: every other field and every inputs file as v11's (310 records); sidecars as v11's.
-PRO_RECORDS_DATASET: str | None = "real_matches_v12"
+#: ``real_matches_v13`` (2026-11-13, ladder-rec): extractor version 13, [ledger] the cash fields from the
+#: record-side cash rules (``replay.ledger``): send ``cost`` with CamoCostMod / RegenCostMod, ``cash_before`` /
+#: ``income_before`` moved by pickups, round-start tower pay, the opponent's cash multipliers, economy powers, the
+#: village aura, bank sales and withdrawals; ``bananas`` values x CollectableIncomeMul. Every inputs file equal to
+#: v12's (310 records); sidecars as v12's.
+PRO_RECORDS_DATASET: str | None = "real_matches_v13"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
 RECORDS_FALLBACK: set[str] = set()
 

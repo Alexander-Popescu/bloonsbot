@@ -138,6 +138,21 @@ def recorded_by_round(rec: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def untrusted_slots(ref: Mapping[str, Any] | None) -> dict[int, str]:
+    """[pool-roles] slot -> why its run P is not to be used for any quantity: the slot's loadout as played (the
+    reference file's ``towers``) holds a tower of ``paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT`` (its recorded aims replayed
+    open loop). {} for no reference."""
+    from bloonsim.league import paths
+
+    bad = set(paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT)
+    out: dict[int, str] = {}
+    for s, towers in ((ref or {}).get("towers") or {}).items():
+        hit = sorted(set(towers or ()) & bad)
+        if hit:
+            out[int(s)] = f"manual-aim tower {', '.join(hit)} replayed open loop"
+    return out
+
+
 def _native_problem(rec: Mapping[str, Any]) -> str | None:
     from bloonsim.fast.bridge import native_tower_types
     from bloonsim.league.pool import record_towers

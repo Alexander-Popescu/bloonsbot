@@ -4,36 +4,36 @@
     tools/ladder.py psource --pool --round K [--seats M/s ...]       # the pool's seats, record against run P only
     tools/ladder.py psource --round K --detail M/s                   # one seat's cash move, window by window
     tools/ladder.py psource --audit --round K [--brief]              # every pool seat-round 1..K: the move's residual
-    tools/ladder.py psource --find bank|ended|modified               # records that exercise a fallback path
+    tools/ladder.py psource --banks --round K                        # inferred withdrawals against the bank rule
+    tools/ladder.py psource --find bank|ended|modified|aimed         # records that exercise a fallback path
 
 Where each quantity comes from (replay records, ``bloonsim.replay.record``; ``T`` = the record's own start of round
 j+1, engine ticks; nothing after ``validity.record_end_tick`` is read; a ``dataset_tables.modified_client`` record is
-never read):
+never read). The cash model is ``bloonsim.replay.ledger.Ledger`` (shared with the extractor's ``cash_before``):
 
 * ``lives``: the event-9 change points (``rec["lives"]``): exact at ``T``.
 * ``cash`` / ``income``: the last GT sample (``rec["series"]``, the sender's own ledger, about every 120 ticks) at or
   before ``T``, moved to ``T`` by
-  - the seat's own recorded decisions in between (``replay.record.cash_model``'s deltas: game prices with the round
-    term and Price Gouge, sells of the priced spend, sends' cost and eco), with the Monkey Village cost aura applied
-    to the placements and upgrades inside a standing village's range (:func:`village_discounts`; the extractor's
-    prices carry no aura);
+  - the seat's own recorded decisions in between (game prices with the round term, Price Gouge and the Monkey
+    Village cost aura; sells of the priced spend; sends' cost with the camo / regrow cost modifiers and Budget
+    Bloons / Camo Regrow Efficiency, and their eco; the economy powers priced from their weapon files: Eco Boost
+    family, Copy Eco, Cash Injection, Eco Amplifier, Salted Wounds; Rubber to Gold leaves its window unpriced);
   - the payouts crossed (the phase fitted on the record's GT intervals, ``fit_payout_shift``), scaled by the
-    opponent's Eco Choke / Eco Nerf while active (``CASH_MULT_POWERS``);
-  - the bananas picked up in between (``rec["collects"]`` x the round's $ per pickup from ``rec["bananas"]``), scaled
-    the same way;
-  - the round-start tower payments crossed (:func:`round_start_pay`: a standing tower tier whose weapon fires only at
-    round start and pays MoneyChange / IncomeChange or an auto-collected Collectable, e.g. the Cobra's Wired Funds
-    70 + round), landing ``ROUND_PAY_LAG`` ticks after the round start.
+    opponent's Eco Choke / Eco Nerf while active (``CASH_MULT_POWERS``) and doubled by Eco Amplifier;
+  - each banana picked up in between at its own value (the decoded id [ordinal, round, index]: the dropping tier's
+    Collectable money for that round x CollectableIncomeMul, x the soil powers' CollectableMoney; a Bloon Trap's
+    catch and a farm upgraded since its drop are pinned by the next sample), scaled by the cash multiplier;
+  - the round-start tower payments crossed (Wired Funds, a bank's income), landing ``ROUND_PAY_LAG`` ticks after the
+    round start; Salted Wounds' leak income; a bank withdrawal inferred from the samples (``Ledger.withdrawals``).
   ``cash_check``: the same move carried to the next sample after ``T`` minus that sample (what the move misses).
-  A span with an unpriced decision (an Economy-category power, a bank withdrawal, the sale of a bank tier, which also
-  pays the balance) leaves cash and income None (taken
-  from the reference run, marked).
+  A span the ledger cannot price leaves cash and income None (taken from the reference run, marked).
 * ``towers``: the seat's recorded PlaceTower / UpgradeTower / SellTower up to ``T`` (placement ordinals);
   ``sell_total`` = ``trunc(f32(spent x SellPriceModifier))`` of each standing tower's priced spend (the engine's
-  ``sell_value``, the village discount in the spend); a bank's balance is not derivable from a record (the deposit
-  count of a partial round is unchecked), so a seat with a bank tier takes ``sell_total`` from the reference run,
-  marked; ``farm_rate`` = ``economy.ledger.farm_rate`` of the eco towers' recorded tiers; ``def_value`` as the
-  reference run.
+  ``sell_value``, the village discount in the spend), plus each bank's balance: the bank rule (deposits over the
+  round's spawn window / MaxShots, interest x InterestMultiplier at each round start, the MaxMoney cap) run over the
+  recorded tiers, round starts and inferred withdrawals, an interval [lo, hi] for the deposit cadence's jitter and a
+  weapon swapped in mid-round (``bank_balance``; the midpoint in ``sell_total``); ``farm_rate`` =
+  ``economy.ledger.farm_rate`` of the eco towers' recorded tiers; ``def_value`` as the reference run.
 * ``collect`` (a reported column, never in W: forward wealth uses ``FARM_COLLECT`` for B and P alike): the seat's
   banana pickup share over the rounds 1 .. j whose eco towers did not change inside the round (``rec["bananas"]``)
   when those are at least ``P_COLLECT_MIN_BANANAS`` bananas, else ``FARM_COLLECT``.
@@ -53,12 +53,8 @@ from typing import Any, Mapping, Sequence
 #: the quantities of a P row that can come from the reference run when the record lacks them
 P_FIELDS = ("lives", "cash", "income", "sell_total", "farm_rate", "T")
 
-#: the opponent's powers that scale the victim's cash sources (``AddCashMult`` tasks, ``powers_sabotage.money_multiplier``):
-#: (multiplier, duration s, blacklisted sources) from ``WeaponDefinitions/SabotagePower/SabotagePower_EcoChoke.weapon``
-#: (0.0 for 5.5 s, not SellTower / Task / Tax / PerPop / PerLeak) and ``..._EcoNerf.weapon`` (0.5 for 12 s, every
-#: source). The record stamps the caster's message; the victim's field applies it on its own clock a few ticks later
-CASH_MULT_POWERS = {"SabotagePower_EcoChoke": (0.0, 5.5, ("SellTower", "Task", "Tax", "PerPop", "PerLeak")),
-                    "SabotagePower_EcoNerf": (0.5, 12.0, ())}
+from bloonsim.replay.ledger import (CASH_MULT_POWERS, Ledger, has_bank, round_start_pay,  # noqa: E402,F401
+                                    round_start_weapons, village_discounts)
 
 _POOL: dict[str, Any] = {}
 
@@ -109,28 +105,25 @@ class RecordP:
         self.cut = last if end is None else min(last, int(end))
         self.acts = list(rec.get("actions") or [])
         self.replay = str(rec.get("extractor") or "") == "replay"
-        series = {str(s): [r for r in ((rec.get("series") or {}).get(str(s)) or []) if int(r[0]) - self.off <= self.cut]
+        cut = self.cut + self.off
+        series = {str(s): [r for r in ((rec.get("series") or {}).get(str(s)) or []) if int(r[0]) <= cut]
                   for s in (0, 1)}
         self.series = series
+        #: the record-side cash rules (``bloonsim.replay.ledger``): nothing after the record's end is read
+        view = {"actions": self.acts, "series": series, "rounds": rec.get("rounds") or [],
+                "collects": {s: [r for r in v if int(r[0]) <= cut] for s, v in (rec.get("collects") or {}).items()},
+                "lives": {s: [r for r in v if int(r[0]) <= cut] for s, v in (rec.get("lives") or {}).items()}}
+        self.cm: dict[str, Any] | None
         try:
-            self.cm: dict[str, Any] | None = RR.cash_model(self.acts, series, gd)
+            self.L: Ledger | None = Ledger(view, gd)
+            fit = self.L.fitted()
+            self.cm = {"payouts": fit["payouts"], "shifts": fit["shifts"], "start": self.L.start,
+                       "bounds": self.L.bounds}
         except Exception as e:  # noqa: BLE001 - no cash model: cash not moved
-            self.cm = None
+            self.L, self.cm = None, None
             self.cm_error = f"{type(e).__name__}: {e}"
-        #: decision index -> (Cost pair, village ordinal) of the aura discount the purchase got (``village_discounts``)
-        self.discounts: dict[int, tuple[tuple[float, float], int]] = {}
-        if self.cm is not None and any(a.get("type") == "PlaceTower" and a.get("tower_type") == "MonkeyVillage"
-                                       for a in self.acts):
-            self.discounts = village_discounts(self.acts, gd)
-            if self.discounts:
-                self.cm["deltas"] = discounted_deltas(self.acts, gd, self.discounts)
-        #: per victim slot: [(start tick, end tick, multiplier, blacklist)] of the opponent's cash-multiplier powers
-        self.cash_mults: dict[int, list[tuple[int, int, float, tuple]]] = {0: [], 1: []}
-        for a in self.acts:
-            spec = CASH_MULT_POWERS.get(str(a.get("power") or "")) if a.get("type") == "ActivatePower" else None
-            if spec is not None and int(a["p"]) in (0, 1):
-                t0 = int(a["tick"])
-                self.cash_mults[1 - int(a["p"])].append((t0, t0 + int(round(spec[1] * 60)), spec[0], spec[2]))
+        self.discounts = self.L.discounts if self.L is not None else {}
+        self.cash_mults = self.L.cash_mults if self.L is not None else {0: [], 1: []}
         from ladder_lib.ref import record_starts
 
         self.starts = {s: record_starts(rec, s) for s in (0, 1)}
@@ -138,150 +131,31 @@ class RecordP:
 
     # -------------------------------------------------------------------------------------------------------------
     def mult_at(self, slot: int, tick: int, source: str) -> float:
-        """The product of the opponent's cash multipliers on ``slot``'s ``source`` ("IncomeTick" payouts,
-        "FarmCollectable" pickups) active at ``tick`` (:data:`CASH_MULT_POWERS`)."""
-        m = 1.0
-        for a, b, mult, black in self.cash_mults.get(int(slot), ()):
-            if a <= int(tick) < b and source not in black:
-                m *= float(mult)
-        return m
-
-    def _per_pickup(self, slot: int, rnd: int) -> float | None:
-        row = ((self.rec.get("bananas") or {}).get(str(slot)) or {}).get(str(int(rnd)))
-        if not row or not row[0]:
-            return None
-        return float(row[3] or 0.0) / float(row[0])
+        return self.L.mult_at(slot, tick, source) if self.L is not None else 1.0
 
     def _own(self, slot: int) -> list[int]:
-        """The slot's decision indices in tick order (cached)."""
-        key = f"_own{int(slot)}"
-        if not hasattr(self, key):
-            setattr(self, key, sorted((i for i, e in enumerate(self.acts) if int(e["p"]) == int(slot)),
-                                      key=lambda i: int(self.acts[i]["tick"])))
-        return getattr(self, key)
-
-    def _ticks(self, slot: int) -> list[int]:
-        """The ticks of :meth:`_own` (cached)."""
-        key = f"_ot{int(slot)}"
-        if not hasattr(self, key):
-            setattr(self, key, [int(self.acts[i]["tick"]) for i in self._own(slot)])
-        return getattr(self, key)
-
-    def _collects(self, slot: int) -> tuple[list[Any], list[int]]:
-        """The slot's pickups (``rec["collects"]`` rows) in tick order and their ticks (cached)."""
-        key = f"_cl{int(slot)}"
-        if not hasattr(self, key):
-            rows = sorted(((self.rec.get("collects") or {}).get(str(slot)) or ()), key=lambda r: int(r[0]))
-            setattr(self, key, (rows, [int(r[0]) for r in rows]))
-        return getattr(self, key)
-
-    #: a round-start payment (:func:`round_start_pay`) lands this many ticks after the record's round start: the
-    #: field's round start follows the host's HostStartingARound message the record stamps (run P's snapshot at its
-    #: own round start does not hold it either: DUEKHHY/1 676 / 676, the record's next sample +73)
-    ROUND_PAY_LAG = 1
-
-    def round_pay(self, slot: int, rnd: int, income: float) -> tuple[float, float]:
-        """(cash, income change) the slot's towers standing at the record's start of round ``rnd`` pay then
-        (:func:`round_start_pay` per tower at its recorded tiers)."""
-        key = (int(slot), int(rnd), round(float(income), 2))
-        cache = self.__dict__.setdefault("_rpay", {})
-        if key in cache:
-            return cache[key]
-        t = self.starts[int(slot)].get(int(rnd))
-        cash = inc = 0.0
-        if t is not None:
-            for b in self.board(slot, int(t)).values():
-                c, i = round_start_pay(self.gd, b[0], int(b[1]), int(b[2]), int(rnd), income)
-                cash += c
-                inc += i
-        cache[key] = (cash, inc)
-        return cash, inc
+        """The slot's decision indices in tick order."""
+        return self.L.own(slot) if self.L is not None else []
 
     def _fitted_pays(self, slot: int) -> list[int]:
-        key = f"_fp{int(slot)}"
-        if not hasattr(self, key):
-            setattr(self, key, sorted(int(q) for q in (((self.cm or {}).get("payouts") or {}).get(int(slot)) or ())))
-        return list(getattr(self, key))
+        return sorted(int(q) for q in (((self.cm or {}).get("payouts") or {}).get(int(slot)) or ()))
 
     def move(self, slot: int, t0: int, cash: float, inc: float, t: int, pays: Sequence[int] | None = None,
-             skip: Sequence[int] = (), extra: Sequence[int] = (), choke: bool = True) -> dict[str, Any]:
-        """Cash and income at the end of trace tick ``t`` from ``(cash, inc)`` at the end of tick ``t0``: own
-        decisions in (t0, t] (less ``skip``, already in the sample at ``t0``; plus ``extra``, stamped after ``t`` but
-        already in the sample at ``t``), payouts in (t0, t] (``pays``, default: the fitted payout ticks), pickups in
-        (t0, t]. ``cash`` None when a decision is unpriced; ``low``: the lowest cash right after a purchase."""
-        cm = self.cm or {}
-        deltas = cm.get("deltas") or []
-        lo, hi = cm.get("bounds") or (0.0, -1.0)
-        ev: list[tuple[int, int, Any]] = []
-        sk = set(skip)
-        own, ot = self._own(slot), self._ticks(slot)
-        for i in own[bisect.bisect_right(ot, int(t0)):bisect.bisect_right(ot, int(t))]:
-            if i not in sk:
-                ev.append((int(self.acts[i]["tick"]), 0, i))
-        for i in extra:
-            ev.append((int(t), 0, i))
-        pays = self._fitted_pays(slot) if pays is None else sorted(int(q) for q in pays)
-        for q in pays[bisect.bisect_right(pays, int(t0)):bisect.bisect_right(pays, int(t))]:
-            ev.append((q, 1, None))
-        cl, ct = self._collects(slot)
-        for row in cl[bisect.bisect_right(ct, int(t0)):bisect.bisect_right(ct, int(t))]:
-            ev.append((int(row[0]), 2, len(row[1] or ())))
-        for r, rs in sorted(self.starts[int(slot)].items()):
-            if int(t0) < int(rs) + self.ROUND_PAY_LAG <= int(t):
-                ev.append((int(rs) + self.ROUND_PAY_LAG, 3, int(r)))
-        ev.sort(key=lambda x: (x[0], x[1]))
-        out: dict[str, Any] = {"decisions": 0, "payouts": 0, "pickups": 0, "bananas_cash": 0.0, "unpriced_pickups": 0,
-                               "unpriced": None, "low": None}
-        for q, kind, x in ev:
-            if kind == 0:
-                dc, di = deltas[x] if x < len(deltas) else (None, 0.0)
-                a = self.acts[x]
-                if a["type"] == "ActivatePower" and str(a.get("category") or "") == "Economy":
-                    dc = None  # an eco power's cash / income (Cash Injection, Eco Boost, ...) is not priced here
-                out["decisions"] += 1
-                if dc is None:
-                    out["unpriced"] = f"{self.acts[x]['type']} at tick {q}"
-                    return {**out, "cash": None, "income": None}
-                cash += float(dc)
-                if float(dc) < 0:  # a purchase or a send: the game never lets cash go below 0
-                    out["low"] = cash if out["low"] is None else min(out["low"], cash)
-                if di:
-                    inc = max(inc + float(di), float(lo))
-                    if float(hi) > 0:
-                        inc = min(inc, float(hi))
-            elif kind == 1:
-                m = self.mult_at(slot, q, "IncomeTick") if choke else 1.0
-                cash += inc * m
-                out["payouts"] += 1
-                if m != 1.0:
-                    out["choked"] = out.get("choked", 0) + 1
-            elif kind == 3:
-                dc, di = self.round_pay(slot, int(x), inc)
-                dc *= self.mult_at(slot, q, "FarmCollectable")
-                cash += dc
-                out["round_pay"] = round(out.get("round_pay", 0.0) + dc, 2)
-                if di:
-                    inc = max(inc + float(di), float(lo))
-                    if float(hi) > 0:
-                        inc = min(inc, float(hi))
-            else:
-                v = self._per_pickup(slot, self._round_of(slot, q))
-                out["pickups"] += int(x)
-                if v is None:
-                    out["unpriced_pickups"] += int(x)
-                else:
-                    v *= self.mult_at(slot, q, "FarmCollectable")
-                    cash += v * int(x)
-                    out["bananas_cash"] += v * int(x)
-        out["bananas_cash"] = round(out["bananas_cash"], 2)
-        return {**out, "cash": round(cash, 2), "income": round(inc, 2)}
+             skip: Sequence[int] = (), extra: Sequence[int] = (), choke: bool = True,
+             pick_skip: Sequence[tuple[int, int]] = (), pick_extra: Sequence[tuple[int, int]] = ()) -> dict[str, Any]:
+        """``ledger.Ledger.move``: cash and income at the end of trace tick ``t`` from ``(cash, inc)`` at ``t0`` (less
+        ``skip`` / ``pick_skip``, already in the sample at ``t0``; plus ``extra`` / ``pick_extra``, stamped after ``t``
+        but already in it)."""
+        assert self.L is not None
+        return self.L.move(slot, t0, cash, inc, t, pays, skip, extra, choke, pick_skip=pick_skip,
+                           pick_extra=pick_extra)
 
     #: a decision stamped at most this many ticks after a GT sample may already be in it (a decision's tick is its
     #: message's arrival time, ``replay.record`` [cash])
     JITTER_TICKS = 10
-    #: residuals (the move against the next sample) within one step of each other rank equal (a banana's estimated
-    #: value is not exact; a payout is about $250, a price at least $25)
-    RESIDUAL_STEP = 25.0
+    #: residuals (the move against the next sample) within one step of each other rank equal (cash is float: a send's
+    #: eco makes cents; every priced term is exact since the ledger values each pickup, so one dollar)
+    RESIDUAL_STEP = 1.0
 
     def resolve(self, slot: int, t0: int, c0: float, i0: float, nx: Sequence[Any] | None,
                 pv: Sequence[Any] | None = None, t: int | None = None) -> tuple[list[int], list[int], dict[str, Any]]:
@@ -296,7 +170,7 @@ class RecordP:
         info: dict[str, Any] = {"fix": None}
         if nx is None or self.cm is None or not (self.cm.get("payouts") or {}):
             return fitted, [], info
-        t1, c1 = int(nx[0]), float(nx[1])
+        t1, c1, i1 = int(nx[0]), float(nx[1]), float(nx[2])
         period = int(round(float(getattr(self.gd.rules, "give_cash_timer", 0.0) or 0.0) * 60))
         if period <= 0 or t1 - int(t0) >= period or (pv is not None and int(t0) - int(pv[0]) >= period):
             info["fix"] = "window not shorter than a payout period: fitted phase"
@@ -320,7 +194,8 @@ class RecordP:
                     if pv is not None and pv[1] is not None and pv[2] is not None:
                         m0 = self.move(slot, int(pv[0]), float(pv[1]), float(pv[2]), int(t0), pays, (), early[:a],
                                        choke=ch)
-                        r0 = abs(float(m0["cash"]) - float(c0)) if m0["cash"] is not None else 0.0
+                        r0 = (abs(float(m0["cash"]) - float(c0)) + abs(float(m0["income"]) - float(i0))
+                              if m0["cash"] is not None else 0.0)
                     for b in range(len(late) + 1):
                         mv = self.move(slot, t0, c0, i0, t1, pays, early[:a], late[:b], choke=ch)
                         if mv["cash"] is None:  # an unpriced decision before the next sample: the earlier window
@@ -332,13 +207,35 @@ class RecordP:
                             info["check_unpriced"] = True
                             r = 0.0
                         else:
-                            r = abs(float(mv["cash"]) - c1)
+                            r = abs(float(mv["cash"]) - c1) + abs(float(mv["income"]) - i1)
                         bad = mv["low"] is not None and float(mv["low"]) < -0.5
                         key = (int((r0 + r) // self.RESIDUAL_STEP), bad, a + b, 0 if ch else 1, abs(s - s_fit))
                         if best is None or key < best[0]:
                             best = (key, pays, early[:a], late[:b], s, round(r, 2), round(r0, 2), ch)
         assert best is not None
         key, pays, skip, extra, s, r, r0, ch = best
+        # second pass at the chosen phase: pickups stamped within JITTER_TICKS after a sample that already holds them
+        # (a multi-id pickup message can lag the GT: DUDOHXT/1 7547, one of its two ids in the sample at 7539)
+        p_early = self.L.pickups_in(slot, int(t0), int(t0) + J) if self.L is not None else []
+        p_late = self.L.pickups_in(slot, t1, t1 + J) if self.L is not None else []
+        pk_skip: list[tuple[int, int]] = []
+        pk_extra: list[tuple[int, int]] = []
+        if (p_early or p_late) and r >= 0.5:
+            pbest = None
+            for a in range(len(p_early) + 1):
+                for b in range(len(p_late) + 1):
+                    if a == 0 and b == 0:
+                        continue
+                    mv = self.move(slot, t0, c0, i0, t1, pays, skip, extra, choke=ch, pick_skip=p_early[:a],
+                                   pick_extra=p_late[:b])
+                    if mv["cash"] is None:
+                        continue
+                    rr = abs(float(mv["cash"]) - c1) + abs(float(mv["income"]) - i1)
+                    if rr + 0.5 < r and (pbest is None or (rr, a + b) < pbest[0]):
+                        pbest = ((rr, a + b), p_early[:a], p_late[:b])
+            if pbest is not None:
+                r = round(pbest[0][0], 2)
+                pk_skip, pk_extra = list(pbest[1]), list(pbest[2])
         info["choke"] = ch
         bits = [] if ch else ["the opponent's Eco Choke / Eco Nerf did not reach these payouts (relay lag)"]
         if s != s_fit:
@@ -347,8 +244,12 @@ class RecordP:
             bits.append(f"{len(skip)} decision(s) already in the sample at {t0}")
         if extra:
             bits.append(f"{len(extra)} decision(s) already in the sample at {t1}")
+        if pk_skip:
+            bits.append(f"{len(pk_skip)} pickup(s) already in the sample at {t0}")
+        if pk_extra:
+            bits.append(f"{len(pk_extra)} pickup(s) already in the sample at {t1}")
         info.update(fix="; ".join(bits) or None, residual=r, residual_before=r0, unaffordable=bool(key[1]),
-                    extra=list(extra), shift=s)
+                    extra=list(extra), shift=s, pick_skip=pk_skip, pick_extra=pk_extra)
         return pays, skip, info
 
     def _sample(self, slot: int, t: int, after: bool = False) -> list[Any] | None:
@@ -369,28 +270,7 @@ class RecordP:
 
     def board(self, slot: int, t: int) -> dict[int, list[Any]]:
         """``{ordinal: [type, p1, p2, x, y, spent | None]}`` standing at the end of trace tick ``t``."""
-        deltas = (self.cm or {}).get("deltas") or []
-        board: dict[int, list[Any]] = {}
-        order = sorted((i for i, e in enumerate(self.acts) if int(e["p"]) == int(slot)),
-                       key=lambda i: int(self.acts[i]["tick"]))
-        for i in order:
-            a = self.acts[i]
-            if int(a["tick"]) > int(t):
-                break
-            k = a.get("tower")
-            if k is None:
-                continue
-            k = int(k)
-            dc = deltas[i][0] if i < len(deltas) else None
-            typ = a.get("type")
-            if typ == "PlaceTower":
-                board[k] = [str(a.get("tower_type")), 0, 0, a.get("x"), a.get("y"), None if dc is None else -float(dc)]
-            elif typ == "UpgradeTower" and k in board and a.get("path") in (0, 1):
-                board[k][1 + int(a["path"])] += 1
-                board[k][5] = None if dc is None or board[k][5] is None else board[k][5] - float(dc)
-            elif typ == "SellTower":
-                board.pop(k, None)
-        return board
+        return self.L.board(slot, t) if self.L is not None else {}
 
     def collect_share(self, slot: int, j: int, default: float, min_bananas: float = 10.0) -> tuple[float, str]:
         """The seat's pickup share over rounds 1 .. j whose eco towers did not change inside the round, when those
@@ -460,7 +340,8 @@ class RecordP:
                 pv = self._sample(slot, t0 - 1) if t0 >= 0 else None
                 pays, skip, fix = self.resolve(slot, t0, float(c0), float(i0), nx, pv, int(t))
                 ch = bool(fix.get("choke", True))
-                mv = self.move(slot, t0, float(c0), float(i0), int(t), pays, skip, choke=ch)
+                psk = fix.get("pick_skip") or ()
+                mv = self.move(slot, t0, float(c0), float(i0), int(t), pays, skip, choke=ch, pick_skip=psk)
                 out.update(cash=mv["cash"], income=mv["income"], sample_tick=t0 - self.off if t0 >= 0 else None,
                            sample_age=int(t) - t0 if t0 >= 0 else None, cash_sample=c0, income_sample=i0,
                            moved={k: mv.get(k) for k in ("decisions", "payouts", "choked", "round_pay", "pickups",
@@ -478,7 +359,7 @@ class RecordP:
                     out["notes"].append(f"{mv['choked']} payout(s) scaled by the opponent's Eco Choke / Eco Nerf")
                 if nx is not None and mv["cash"] is not None:
                     ck = self.move(slot, t0, float(c0), float(i0), int(nx[0]), pays, skip, fix.get("extra") or (),
-                                   choke=ch)
+                                   choke=ch, pick_skip=psk, pick_extra=fix.get("pick_extra") or ())
                     if ck["cash"] is not None:
                         out.update(cash_check=round(float(ck["cash"]) - float(nx[1]), 2),
                                    income_check=round(float(ck["income"]) - float(nx[2]), 2),
@@ -499,10 +380,14 @@ class RecordP:
         if est:
             out["notes"].append(f"{est} tower(s) sold at the tower-list value (unpriced spend)")
         bank = any(has_bank(self.gd, b[0], int(b[1]), int(b[2])) for b in bd.values())
-        if bank:
-            out["notes"].append("a bank stands: its balance is not derivable from the record (the shots of a "
-                                "partial round and of a mid-round upgrade depend on the spread cooldown, not checked "
-                                "on any record): sell_total from run P")
+        if bank and self.L is not None:
+            lo, hi, per = self.L.bank_balance(slot, int(t))
+            sell += 0.5 * (lo + hi)
+            out["bank_balance"] = [round(lo, 2), round(hi, 2)]
+            out["notes"].append(f"bank balance {lo:.0f} .. {hi:.0f} (the deposit cadence's bound; midpoint in "
+                                f"sell_total) from the bank rule over the recorded tiers and round starts, "
+                                f"{len(self.L.withdrawals(slot))} withdrawal(s) inferred")
+            bank = False
         if self.discounts:
             got = sorted({k for i, (_pair, k) in self.discounts.items() if int(self.acts[i]["p"]) == slot
                           and int(self.acts[i]["tick"]) <= int(t)})
@@ -525,191 +410,6 @@ class RecordP:
             out["liquid"] = round(float(out["cash"]) + sell, 2)
         out["missing"] = [f for f in P_FIELDS if out.get(f) is None]
         return out
-
-
-def has_bank(gd: Any, typ: str, p1: int, p2: int) -> bool:
-    """Tower ``[typ, p1, p2]`` holds a bank (a weapon with ``MaxMoney``: the Banana Farm's Monkey Bank tiers,
-    ``collectables._bank_params``)."""
-    try:
-        rt = gd.resolved(typ, (0,) * int(p1) + (1,) * int(p2))
-    except Exception:  # noqa: BLE001
-        return False
-    return any(w is not None and "MaxMoney" in w.params for w in rt.weapons)
-
-
-def _cost_auras(gd: Any, typ: str, p1: int, p2: int) -> list[tuple[tuple[float, float], float]]:
-    """((a, b), range) of every aura task (``TowerModifier`` with a ``Cost`` pair) of tower ``[typ, p1, p2]``."""
-    try:
-        rt = gd.resolved(typ, (0,) * int(p1) + (1,) * int(p2))
-    except Exception:  # noqa: BLE001
-        return []
-    out = []
-    for w in rt.weapons:
-        if w is None:
-            continue
-        for t in w.walk():
-            cost = (t.params.get("Modifier") or {}).get("Cost") if t.type == "TowerModifier" else None
-            if cost is not None:
-                out.append(((float(cost[0]), float(cost[1])), float(t.params.get("Range", 0.0))))
-    return out
-
-
-def village_discounts(acts: Sequence[Mapping[str, Any]], gd: Any) -> dict[int, tuple[tuple[float, float], int]]:
-    """Decision index -> ((a, b), village ordinal) for every PlaceTower / UpgradeTower bought inside a standing aura
-    with a ``Cost`` pair of the buyer's own other towers (the Monkey Village: ``Cost [0.9, 0]``, ``Range`` 120), as
-    ``match.tower_price`` / ``modifiers.combine_auras`` apply it: the first such aura in placement order whose centre
-    lies within ``Range`` of the buying tower's position (``d^2 <= R^2``), never the tower's own. Not modelled: the
-    source's own range modifiers (``Mod.TargetRange``, ``UseRangeModifier``: none in a plain village's stack), the
-    aura's ``TargetingFilter`` (none in the game's village), ``ApplyToUserTower``."""
-    boards: list[dict[int, list[Any]]] = [{}, {}]
-    out: dict[int, tuple[tuple[float, float], int]] = {}
-    order = sorted(range(len(acts)), key=lambda i: int(acts[i]["tick"]))
-    for i in order:
-        e = acts[i]
-        p, typ, k = int(e["p"]), e.get("type"), e.get("tower")
-        if p not in (0, 1) or k is None:
-            continue
-        k = int(k)
-        bd = boards[p]
-        if typ in ("PlaceTower", "UpgradeTower"):
-            pos = (e.get("x"), e.get("y")) if typ == "PlaceTower" else (tuple(bd[k][1:3]) if k in bd else (None, None))
-            if pos[0] is not None:
-                for vk in sorted(bd):
-                    if vk == k:
-                        continue
-                    vt, vx, vy, v1, v2 = bd[vk]
-                    hit = None
-                    for pair, rng in _cost_auras(gd, vt, v1, v2):
-                        if (float(pos[0]) - float(vx)) ** 2 + (float(pos[1]) - float(vy)) ** 2 <= rng * rng:
-                            hit = pair
-                            break
-                    if hit is not None:
-                        out[i] = (hit, vk)
-                        break
-        if typ == "PlaceTower":
-            bd[k] = [str(e.get("tower_type")), e.get("x"), e.get("y"), 0, 0]
-        elif typ == "UpgradeTower" and k in bd and e.get("path") in (0, 1):
-            bd[k][3 + int(e["path"])] += 1
-        elif typ == "SellTower":
-            bd.pop(k, None)
-    return out
-
-
-def discounted_deltas(acts: Sequence[Mapping[str, Any]], gd: Any,
-                      discounts: Mapping[int, tuple[tuple[float, float], int]]) -> list[tuple[float | None, float]]:
-    """``replay.record.cash_deltas`` with the aura discounts: ``replay.record.cash_model``'s price (game prices, the
-    round term, the opponent's Price Gouge x1.5) times the aura's ``a`` (its ``b`` added before the multiple of 5),
-    sells of the discounted spend."""
-    from bloonsim.f32 import f32
-    from bloonsim.replay import record as RR
-
-    rules, towers = gd.rules, gd.towers
-    gname, gmult, gticks = RR.PRICE_GOUGE
-    gouged = {p: sorted(int(e["tick"]) for e in acts if e["type"] == "ActivatePower" and int(e["p"]) == 1 - p
-                        and e.get("power") == gname) for p in (0, 1)}
-    index = {id(e): i for i, e in enumerate(acts)}
-
-    def price(e: Mapping[str, Any]) -> float | None:
-        t, g = int(e["tick"]), gouged[int(e["p"])]
-        j = bisect.bisect_right(g, t) - 1
-        mult = gmult if j >= 0 and t < g[j] + gticks else 1.0
-        d = discounts.get(index[id(e)])
-        if d is not None:
-            mult *= float(d[0][0])
-        if e["type"] == "PlaceTower":
-            return RR.buy_price(rules, towers, "place", e.get("tower_type"), rnd=int(e.get("r") or 0), cost_mult=mult)
-        if e.get("tier") is None:
-            return None
-        return RR.buy_price(rules, towers, "upgrade", e.get("tower_type"), int(e["path"]), int(e["tier"]),
-                            int(e.get("r") or 0), cost_mult=mult)
-
-    def sell(spent: float) -> float | None:
-        if float(getattr(rules, "round_sell_price_modifier", 0.0) or 0.0) != 0.0:
-            return None
-        return float(int(math.trunc(f32(f32(float(spent)) * f32(float(rules.sell_price_modifier))))))
-
-    eco_mul = float(rules.bloon_spawn_income_mul) * float(rules.bonus_income_mul)
-    out = RR.cash_deltas(list(acts), price, sell, eco_mul)
-    # the sale of a bank tier also pays the bank's balance (``match`` sell, CashSource.BANK), which no record holds:
-    # that sale is unpriced (the span's cash from the reference run, marked)
-    tiers: list[dict[int, list[Any]]] = [{}, {}]
-    for i, e in enumerate(acts):
-        p, k = int(e["p"]), e.get("tower")
-        if p not in (0, 1) or k is None:
-            continue
-        k = int(k)
-        if e["type"] == "PlaceTower":
-            tiers[p][k] = [str(e.get("tower_type")), 0, 0]
-        elif e["type"] == "UpgradeTower" and k in tiers[p] and e.get("path") in (0, 1):
-            tiers[p][k][1 + int(e["path"])] += 1
-        elif e["type"] == "SellTower":
-            t = tiers[p].pop(k, None)
-            if t is not None and has_bank(gd, t[0], t[1], t[2]) and i < len(out):
-                out[i] = (None, out[i][1])
-    return out
-
-
-def round_start_weapons(gd: Any, typ: str, p1: int, p2: int) -> list[tuple[Any, Any]]:
-    """(weapon spec, task) of every MoneyChange / IncomeChange task under a weapon of tower ``[typ, p1, p2]`` that
-    fires once per round start: ``AllowFiringOnlyOnRoundStart`` with a ``TotalAmmo`` (refilled at the round-start
-    event only, ``engine.weapons._round_start_reload``: the Cobra's Wired Funds) or ``FiresOnRoundEnd`` (fired at the
-    round start, ``engine.weapons._fire_on_round_start``: a bank's income weapon)."""
-    try:
-        rt = gd.resolved(typ, (0,) * int(p1) + (1,) * int(p2))
-    except Exception:  # noqa: BLE001 - unknown tower / combo: nothing
-        return []
-    out = []
-    for w in rt.weapons:
-        if w is None:
-            continue
-        p = w.params
-        if not ((p.get("AllowFiringOnlyOnRoundStart") and p.get("TotalAmmo") is not None) or p.get("FiresOnRoundEnd")):
-            continue
-        for t in w.walk():
-            if t.type in ("MoneyChange", "IncomeChange") or (t.type == "Collectable" and t.params.get("AutoCollect")
-                                                             and not t.params.get("Bank")):
-                out.append((w, t))
-    return out
-
-
-def round_start_pay(gd: Any, typ: str, p1: int, p2: int, rnd: int, income: float) -> tuple[float, float]:
-    """(cash, income change) tower ``[typ, p1, p2]`` gives its owner at the start of round ``rnd``: each
-    :func:`round_start_weapons` task as ``powers_economy.money_change`` / ``eco_income_change`` compute it, the
-    tower-RNG draw on ``MoneyRange`` taken at its mean (``MoneyRange`` is one value in the game files met so far)."""
-    from bloonsim.f32 import f32
-
-    cash = inc = 0.0
-    rf = f32(float(rnd)) if int(rnd) > 0 else 1.0
-    for _w, t in round_start_weapons(gd, typ, p1, p2):
-        tp = t.params
-        mr = tp.get("MoneyRange") or [0, 0]
-        if t.type == "Collectable":  # collectables._values_at_fire, AutoCollect: paid at once (_collect_amount)
-            lo, hi = f32(float(mr[0])), f32(float(mr[-1]))
-            ip = tp.get("MoneyRangeIncreasePerRound")
-            if ip is not None:
-                lo = f32(f32(f32(float(int(rnd))) * f32(float(ip[0]))) + lo)
-                hi = f32(f32(f32(float(int(rnd))) * f32(float(ip[-1]))) + hi)
-            mul = f32(float(getattr(gd.rules, "collectable_income_mul", 1.0)))
-            val = float(math.trunc(f32(f32(0.5 * (float(lo) + float(hi))) * mul)))
-            cash += float(math.trunc(f32(val * float(tp.get("MoneyMultiplier", 1.0)))))
-            continue
-        v = f32(f32(0.5 * (float(mr[0]) + float(mr[-1]))) * f32(float(tp.get("MoneyMultiplier", 1.0))))
-        mpr = f32(float(tp.get("MoneyPerRound", 0.0)))
-        if t.type == "MoneyChange":
-            if mpr != 0.0:
-                v = f32(v + f32(mpr * rf))
-            eco = f32(float(tp.get("MoneyEcoMult", 0.0)))
-            if eco != 0.0:
-                v = f32(float(income) * float(eco) + float(v))
-            mx = f32(float(tp.get("MaxMoney", -1.0)))
-            if mx > 0.0 and not mx > v:
-                v = mx
-            cash += float(v)
-        else:
-            if mpr > 0.0:
-                v = f32(v + f32(mpr * rf))
-            inc += float(f32(f32(float(gd.rules.bonus_income_mul)) * v))
-    return cash, inc
 
 
 def merge(pr: Mapping[str, Any] | None, ps: Mapping[str, Any] | None, sim_T: Any) -> tuple[dict[str, Any], list[str]]:
@@ -790,12 +490,18 @@ def main_psource(argv: Sequence[str] | None = None) -> int:
                                                          "residuals of the cash move, banks, villages, notes")
     ap.add_argument("--brief", action="store_true", help="--audit: list only rows with a bank, a village or a "
                                                          "missing quantity besides the residuals")
-    ap.add_argument("--find", default=None, choices=("bank", "ended", "modified"),
+    ap.add_argument("--find", default=None, choices=("bank", "ended", "modified", "aimed"),
                     help="list records of the records dataset for a fallback path")
     ap.add_argument("--seats", nargs="*", default=None, help="--pool: these P seats <match>/<P slot> (any record)")
+    ap.add_argument("--banks", action="store_true", help="every pool P seat's banks: the inferred withdrawals "
+                                                         "(jump against the bank rule's balance interval) and the "
+                                                         "unmatched jumps, through round --round")
     a = ap.parse_args(list(argv) if argv is not None else None)
     params = LadderParams()
     k = int(a.k)
+    if a.banks:
+        print("\n".join(bank_lines(k, params)))
+        return 0
     if a.detail:
         print("\n".join(detail_lines(str(a.detail), k, params)))
         return 0
@@ -803,7 +509,7 @@ def main_psource(argv: Sequence[str] | None = None) -> int:
         print("\n".join(audit_lines(k, params, a.brief)))
         return 0
     if a.find:
-        print("\n".join(find_lines(a.find)))
+        print("\n".join(find_lines(a.find, limit=60 if a.find == "aimed" else 12)))
         return 0
     if a.pool:
         rows = pool_rows(k, params, a.seats)
@@ -868,7 +574,7 @@ def detail_lines(seat: str, k: int, params: Any) -> list[str]:
     s0 = rp._sample(q, int(t)) or [int(t) - 1]
     s1 = rp._sample(q, int(t), after=True) or [int(t) + 1]
     lo, hi = int(s0[0]) - 600, int(s1[0]) + 240
-    deltas = (rp.cm or {}).get("deltas") or []
+    deltas = rp.L.deltas if rp.L is not None else []
     ev = [(int(r[0]), f"sample cash {r[1]} income {r[2]} lives {r[3]}") for r in rp.series.get(str(q)) or ()
           if lo <= int(r[0]) <= hi]
     ev += [(int(e["tick"]), f"{e['type']} {e.get('tower_type') or e.get('bloonset') or e.get('power') or ''} "
@@ -880,6 +586,14 @@ def detail_lines(seat: str, k: int, params: Any) -> list[str]:
     ev.append((int(t), "<- T"))
     ev += [(int(a0), f"opponent cash multiplier x{m} until {b0}") for a0, b0, m, _bl in rp.cash_mults.get(q, ())
            if lo <= int(b0) and int(a0) <= hi]
+    if rp.L is not None:
+        ev += [(int(q_), f"leak income +{v}") for q_, v in rp.L.leak_income.get(q, ()) if lo <= int(q_) <= hi]
+        ev += [(int(w["tick"]), f"bank withdrawal {w['jump']} (banks {w['banks']}, model {w['balance_lo']} .. "
+                                f"{w['balance_hi']})") for w in rp.L.withdrawals(q) if lo <= int(w["tick"]) <= hi]
+        for r_ in (rec.get("collects") or {}).get(str(q)) or ():
+            if lo <= int(r_[0]) <= hi:
+                ev.append((int(r_[0]), "  pickup values " + str([rp.L.pickup_value(q, int(r_[0]), k_)
+                                                                  for k_ in r_[2] or ()])))
     lines += [f"{tt}: {txt}" for tt, txt in sorted(ev, key=lambda x: x[0])]
     lines += ["", f"bananas {((rec.get('bananas') or {}).get(str(q)))}", ""]
     for b in row.get("towers") or []:
@@ -934,7 +648,62 @@ def find_lines(what: str, limit: int = 12) -> list[str]:
                            f"{res.get('final_round')}; room {(rec.get('room') or {}).get('name')}")
         elif what == "modified" and DT.modified_client(rec):
             out.append(f"- {mid}: modified client seats {DT.modified_client(rec)}")
+        elif what == "aimed":
+            from bloonsim.league.pool import record_towers
+
+            hit = {s: sorted(set(record_towers(rec, s)) & set(paths.POOL_EXCLUDE_TOWERS)) for s in (0, 1)}
+            if any(hit.values()) and (rec.get("room") or {}).get("name") == "ZOMG":
+                out.append(f"- {mid}: {hit}; room ZOMG")
     return out
+
+
+def bank_lines(k_max: int, params: Any) -> list[str]:
+    """Every pool P seat with a bank (rooms ``params.ROOMS``): each withdrawal the ledger inferred up to the record's
+    start of round k_max + 2 (the jump at the sample against the bank rule's balance interval at the withdrawal: the
+    check of the rule) and each jump of at least ``ledger.WITHDRAW_MIN`` it left unmatched."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.league import pool as PL
+    from bloonsim.replay import ledger as LG
+
+    seats = [s for s in PL.load_pool()["seats"] if params.room_ok(s.get("room"))]
+    lines = [f"## Bank withdrawals, pool P seats (rooms {', '.join(params.ROOMS) or 'all'}), through T({k_max + 2})", "",
+             "| seat | sample | withdrawal tick | banks | jump | rule's balance | inside / off by |", "|---|---|---|---|---|---|---|"]
+    um: list[str] = []
+    n = inside = 0
+    offs: list[float] = []
+    done = set()
+    for s in seats:
+        mid, q = str(s["match_id"]), 1 - int(s["slot"])
+        if (mid, q) in done:
+            continue
+        done.add((mid, q))
+        rec, why = load_record(mid)
+        if rec is None:
+            continue
+        rp = RecordP(rec, load_game_data(None, str(rec.get("mode") or "Arena"), str(rec.get("ruleset") or "Default")))
+        if rp.L is None or not rp.L.banks(q):
+            continue
+        t_end = rp.starts[q].get(int(k_max) + 2)
+        t_end = int(t_end) if t_end is not None else 1 << 40
+        for w in rp.L.withdrawals(q):
+            if int(w["sample"]) > t_end:
+                continue
+            n += 1
+            lo, hi, j = float(w["balance_lo"]), float(w["balance_hi"]), float(w["jump"])
+            off = 0.0 if lo <= j <= hi else (j - hi if j > hi else j - lo)
+            inside += off == 0.0
+            offs.append(off)
+            lines.append(f"| {mid}/{q} | {w['sample']} | {w['tick']} | {w['banks']} | {j:.0f} | {lo:.0f} .. {hi:.0f} | "
+                         f"{'inside' if off == 0.0 else f'{off:+.0f}'} |")
+        for u in (getattr(rp.L, "unmatched", {}) or {}).get(q, ()):
+            if int(u["sample"]) <= t_end:
+                um.append(f"| {mid}/{q} | {u['sample']} | {u['jump']:.0f} | "
+                          + ", ".join(f"{k}: {v[0]:.0f} .. {v[1]:.0f}" for k, v in u["banks"].items()) + " |")
+    lines += ["", f"- withdrawals {n}; jump inside the rule's interval {inside}; outside it (within "
+                  f"WITHDRAW_TOL {LG.WITHDRAW_TOL:g}) {n - inside}", "",
+              "### Jumps of at least WITHDRAW_MIN with a bank standing that no set of banks explains", "",
+              "| seat | sample | jump | standing banks' balances |", "|---|---|---|---|"] + um + [""]
+    return lines
 
 
 def audit_lines(k_max: int, params: Any, brief: bool = False) -> list[str]:
@@ -1032,10 +801,16 @@ def pool_rows(k: int, params: Any, seats_arg: Sequence[str] | None = None) -> li
             x for x in (pr.get("why"), None if ps else (ref.get("sim_reason") or ("no reference file" if not ref
                                                                                   else "no run P snapshot")))
             if x) or None}
+        from ladder_lib.ref import untrusted_slots
+
+        bad = untrusted_slots(ref).get(q)
         if pr.get("excluded"):
             rec, simulated = {}, []
         else:
-            rec, simulated = merge(pr, ps, sim_T)
+            rec, simulated = merge(pr, None if bad else ps, None if bad else sim_T)
+            if bad:
+                row["why"] = "; ".join(x for x in (row.get("why"), f"run P untrusted ({bad}), never fills; missing "
+                                                                  f"{pr.get('missing') or '-'}") if x)
         if rec.get("T") is not None:
             rec.update(p_wealth(rec, int(rec["T"]), float(params.FARM_COLLECT), j, ctx, gd, params))
         sm = None

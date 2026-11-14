@@ -102,7 +102,13 @@ KIND = "battles_tv_replay"
 #: 12 (2026-11-13, sim-audit): [end-tick] ``result.end_tick``, the tick of the message that ended the match
 #: (``parser.MatchMetadata.end_tick``); [modified-client] ``modified_client`` ``{slot: reasons}``
 #: (:func:`modified_client`)
-REPLAY_EXTRACTOR_VERSION = 12
+#: 13 (2026-11-13, ladder-rec): [ledger] the record's cash fields from the record-side cash rules
+#: (``replay.ledger``): a send's ``cost`` with CamoCostMod / RegenCostMod on a non-MOAB send (:func:`send_cost`;
+#: v12 held the definition's cost); ``cash_before`` / ``income_before`` (:func:`fill_cash_ledger`) also moved by
+#: pickups valued per collectable id, round-start tower payments (Wired Funds, a bank's income), the opponent's
+#: Eco Choke / Eco Nerf, economy powers, Salted Wounds' leak income, the Monkey Village aura in prices, bank sales
+#: and withdrawals; ``bananas`` values with ``CollectableIncomeMul``. Inputs files unchanged
+REPLAY_EXTRACTOR_VERSION = 13
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
@@ -407,6 +413,23 @@ def buy_price(rules: Any, towers: Any, kind: str, tower: str | None, path: int =
     return float(int(f32(_roundf(f32(p / f32(5.0))) * f32(5.0))))
 
 
+def send_cost(rgd: "GameData", sd: Any, camo: bool, regrow: bool) -> float:
+    """[ledger] v13: a send's cost as ``match.sends.quote`` computes it without spawn modifiers: ``f32(m x Cost)`` with
+    ``m = CamoCostMod`` (camo) ``x RegenCostMod`` (regrow), float32, on a non-MOAB send only (``CalculateSetCost``;
+    the Default rules: 2.2 / 1.8: DUEKFFT/1 WhiteSpaced1 regrow 90 -> 162). Before v13 the definition's cost."""
+    from bloonsim.f32 import f32
+    from bloonsim.match.sends import is_moab_class
+
+    rules = rgd.rules
+    m = 1.0
+    if not is_moab_class(rgd, sd.bloon):
+        if camo:
+            m = f32(m * f32(rules.camo_cost_mod))
+        if regrow:
+            m = f32(m * f32(rules.regen_cost_mod))
+    return float(f32(m * f32(float(sd.cost))))
+
+
 def cash_deltas(decisions: Sequence[dict[str, Any]], price: Any, sell_value: Any, eco_mul: float = 1.0
                 ) -> list[tuple[float | None, float]]:
     """Per decision (cash change, income change) it causes for its player: PlaceTower / UpgradeTower ``-price(e)``,
@@ -572,36 +595,18 @@ def _ruleset_gd(gd: "GameData", mode: str | None, ruleset: str | None) -> "GameD
 def cash_model(decisions: Sequence[dict[str, Any]], series: dict[str, Sequence[Sequence[Any]]], rgd: "GameData",
                order: dict[str, Any] | None = None) -> dict[str, Any]:
     """[cash] The inputs of :func:`fill_cash` for a record's decisions under the game data ``rgd`` of its ruleset:
-    ``deltas`` (prices from :func:`buy_price`, x1.5 inside the opponent's Price Gouge window; sells at
-    SellPriceModifier of the priced spend; sends' cost and eco x BloonSpawnIncomeMul x BonusIncomeMul), ``payouts``
-    per player (the GiveCashTimer recurrence shifted by :func:`fit_payout_shift`; None without a timer), ``shifts``,
-    ``start`` (initial cash, income) and ``bounds`` (MinGiveCashAmount, MaxGiveCashAmount)."""
-    from bloonsim.f32 import f32
+    ``deltas`` ([ledger] v13: each decision priced by the record-side cash rules, ``replay.ledger.Ledger``: prices
+    from :func:`buy_price` with the opponent's Price Gouge x1.5 and the first Monkey Village aura in range; sells at
+    SellPriceModifier of the priced spend; sends at ``match.sends.quote``'s cost and eco with the sender's spawn
+    modifiers and Monkey Town; economy powers' immediate cash / income; None for a change that is not an addition:
+    Copy Eco's income copy, a bank's sale with its balance, a withdrawal), ``payouts`` per player (the GiveCashTimer
+    recurrence shifted by :func:`fit_payout_shift`; None without a timer), ``shifts``, ``start`` (initial cash,
+    income), ``bounds`` (MinGiveCashAmount, MaxGiveCashAmount) and ``ledger``."""
+    from bloonsim.replay.ledger import Ledger
 
     rules = rgd.rules
-    towers = rgd.towers
-    gouge_name, gouge_mult, gouge_ticks = PRICE_GOUGE
-    gouged = {p: sorted(int(e["tick"]) for e in decisions if e["type"] == "ActivatePower" and int(e["p"]) == 1 - p
-                        and e.get("power") == gouge_name) for p in (0, 1)}
-
-    def price(e: dict[str, Any]) -> float | None:
-        t, g = int(e["tick"]), gouged[int(e["p"])]
-        j = bisect.bisect_right(g, t) - 1
-        mult = gouge_mult if j >= 0 and t < g[j] + gouge_ticks else 1.0
-        if e["type"] == "PlaceTower":
-            return buy_price(rules, towers, "place", e.get("tower_type"), rnd=int(e.get("r") or 0), cost_mult=mult)
-        if e.get("tier") is None:
-            return None
-        return buy_price(rules, towers, "upgrade", e.get("tower_type"), int(e["path"]), int(e["tier"]),
-                         int(e.get("r") or 0), cost_mult=mult)
-
-    def sell(spent: float) -> float | None:  # engine.towers.sell_value: trunc(f32(spent x SellPriceModifier))
-        if float(getattr(rules, "round_sell_price_modifier", 0.0) or 0.0) != 0.0:
-            return None
-        return float(int(math.trunc(f32(f32(float(spent)) * f32(float(rules.sell_price_modifier))))))
-
-    eco_mul = float(rules.bloon_spawn_income_mul) * float(rules.bonus_income_mul)
-    deltas = cash_deltas(decisions, price, sell, eco_mul)
+    led = Ledger({"actions": decisions, "series": series}, rgd)
+    deltas = [(float(d[1]), float(d[2])) if d[0] == "add" else (None, 0.0) for d in led.deltas]
     payouts = None
     shifts: list[int] = []
     period = float(rules.give_cash_timer or 0.0)
@@ -618,24 +623,65 @@ def cash_model(decisions: Sequence[dict[str, Any]], series: dict[str, Sequence[S
             payouts[p] = [q + s for q in base if q + s >= 0]
     return {"deltas": deltas, "payouts": payouts, "shifts": shifts,
             "start": (float(rules.initial_cash), float(rules.initial_income)),
-            "bounds": (float(rules.min_give_cash_amount), float(rules.max_give_cash_amount))}
+            "bounds": (float(rules.min_give_cash_amount), float(rules.max_give_cash_amount)), "ledger": led}
+
+
+def fill_cash_ledger(decisions: Sequence[dict[str, Any]], series: dict[str, Sequence[Sequence[Any]]], led: Any,
+                     cm: dict[str, Any], order: dict[str, Any] | None = None) -> int:
+    """[ledger] v13: :func:`fill_cash` with the whole record-side cash model (``replay.ledger.Ledger.move`` over the
+    record's decisions, payouts, pickups, round-start tower payments, the opponent's cash multipliers, leak income,
+    bank sales and withdrawals): ``cash_before`` / ``income_before`` of each decision = the last GT sample before it
+    (:func:`_timeline`'s order) moved by everything in between, the decision's own tick excluded. A span holding an
+    unpriced change leaves the fields None. Returns how many were set."""
+    n = 0
+    start = cm["start"]
+    for p in (0, 1):
+        pays = sorted(int(x) for x in ((cm.get("payouts") or {}).get(p) or ()))
+        rows, skeys, own, okeys = _timeline(decisions, series, p, order)
+        for k, i in enumerate(own):
+            e = decisions[i]
+            t = int(e["tick"])
+            j = bisect.bisect_left(skeys, okeys[k]) - 1
+            if j >= 0:
+                t0, cash, inc = rows[j]
+                first = bisect.bisect_right(okeys, skeys[j])
+            else:
+                t0, (cash, inc), first = -1, start, 0
+            mv = led.move(p, int(t0), float(cash), float(inc), t, pays, decisions=[own[m] for m in range(first, k)],
+                          inclusive=False)
+            if mv.get("cash") is not None:
+                e["cash_before"], e["income_before"] = _r2(mv["cash"]), _r2(mv["income"])
+                n += 1
+            else:
+                e["cash_before"] = e["income_before"] = None
+    return n
 
 
 def _cash_fields(decisions: list[dict[str, Any]], sends: list[dict[str, Any]], send_of: Sequence[tuple[int, int]],
-                 series: dict[str, list], rgd: "GameData", order: dict[str, Any] | None = None) -> str:
-    """[cash] Fill ``cash_before`` / ``income_before`` of the decisions (:func:`fill_cash` on :func:`cash_model`) and
-    copy each SendBloons decision's values to its send row. Returns the derive note."""
+                 series: dict[str, list], rgd: "GameData", order: dict[str, Any] | None = None,
+                 view: dict[str, Any] | None = None) -> str:
+    """[cash] Fill ``cash_before`` / ``income_before`` of the decisions and copy each SendBloons decision's values to
+    its send row. Returns the derive note. ``view`` ([ledger] v13: the record's ``actions``, ``series``, ``rounds``,
+    ``collects``, ``lives``): :func:`fill_cash_ledger`; without it :func:`fill_cash` (decisions and payouts only)."""
     cm = cash_model(decisions, series, rgd, order)
     payouts, shifts = cm["payouts"], cm["shifts"]
-    filled = fill_cash(decisions, series, cm["deltas"], cm["start"], payouts, cm["bounds"], order)
+    if view is not None:
+        from bloonsim.replay.ledger import Ledger
+
+        filled = fill_cash_ledger(decisions, series, Ledger(view, rgd), cm, order)
+    else:
+        filled = fill_cash(decisions, series, cm["deltas"], cm["start"], payouts, cm["bounds"], order)
     for i, j in send_of:
         sends[j]["cash_before"] = decisions[i].get("cash_before")
         sends[j]["income_before"] = decisions[i].get("income_before")
     ns = sum(1 for s in sends if s.get("cash_before") is not None)
     pay = f"yes (phase shift {shifts[0]} / {shifts[1]} ticks)" if payouts is not None else "no"
-    return (f"[cash] cash_before / income_before from the GT series (<=120 ticks old) corrected by own purchases, "
-            f"sells and sends in between; {ns} of {len(sends)} sends and {filled} of {len(decisions)} actions "
-            f"filled; payout correction {pay}")
+    return (f"[cash] cash_before / income_before from the GT series (<=120 ticks old) corrected by "
+            + ("the record-side cash model ([ledger] v13: own decisions, payouts, pickups, round-start tower pay, "
+               "cash multipliers, leak income, bank sales and withdrawals)" if view is not None else
+               "own purchases, sells and sends")
+            + f" in between; {ns} of {len(sends)} sends and {filled} of {len(decisions)} actions "
+              f"filled; payout correction {pay}")
 
 
 def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" = None
@@ -656,6 +702,7 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
                 "icon": src.get("room_icon") or ""}
     mode, mode_how = mode_of_room(room)
     inf = infer_ruleset(rep, mode, gd)
+    rgd0 = _ruleset_gd(gd, mode, inf["ruleset"])  # [ledger] v13: the send prices of the record's ruleset
     notes = [f"mode: {mode_how}"] + [f"ruleset: {n}" for n in inf["notes"]]
     if getattr(rep, "mapping_counts", None):
         notes.append("mapping [sub-ids]: " + ", ".join(f"{k} {v}" for k, v in sorted(rep.mapping_counts.items())))
@@ -755,15 +802,16 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
             e["bloonset"] = act.bloonset
             e["camo"], e["regen"] = bool(act.camo), bool(act.regrow)
             sd = defs.get(act.bloonset)
+            cost = send_cost(rgd0, sd, bool(act.camo), bool(act.regrow)) if sd is not None else None
             if sd is not None:
                 e["bloon"], e["count"] = sd.bloon, int(sd.quantity)
-                e["cost"], e["eco"] = float(sd.cost), float(sd.income_change)
+                e["cost"], e["eco"] = cost, float(sd.income_change)
             msg = rep.messages[a.message_index] if 0 <= a.message_index < len(rep.messages) else None
             wid = msg.event.fields.get("wave_id") if msg is not None and msg.event is not None else None
             sends.append({"tick": t, "p": p, "r": r, "dt": dt, "bloonset": act.bloonset,
                           "bloon": sd.bloon if sd else None, "count": int(sd.quantity) if sd else None,
                           "interval": None, "camo": bool(act.camo), "regen": bool(act.regrow),
-                          "cost": float(sd.cost) if sd else None, "eco": float(sd.income_change) if sd else None,
+                          "cost": cost, "eco": float(sd.income_change) if sd else None,
                           "arrive": None, "head": None, "end": None, "queue_pos": None, "wave_id": wid})
             send_of.append((len(decisions), len(sends) - 1))
         elif typ == "ActivatePower":
@@ -800,8 +848,12 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
         gt_msg[s] = [int(m.index) for m in nts]
         lt = lives[s]
         series[str(s)] = [[t, _r2(nt.cash), _r2(nt.income), _lives_at(lt, t)] for t, nt in gts[s]]
-    rgd = _ruleset_gd(gd, mode, inf["ruleset"])
-    cash_note = _cash_fields(decisions, sends, send_of, series, rgd, {"decisions": dec_msg, "samples": gt_msg})
+    rgd = rgd0
+    collects = collect_events(rep, ordinal)
+    view = {"actions": decisions, "series": series, "rounds": [{"round": r, "start": [t, t]} for r, t in starts.items()],
+            "collects": collects, "lives": {str(s): lives[s] for s in (0, 1)}}
+    cash_note = _cash_fields(decisions, sends, send_of, series, rgd, {"decisions": dec_msg, "samples": gt_msg},
+                             view=view)
     round_state: dict[str, dict[str, Any]] = {}
     for s in (0, 1):
         ticks = [t for t, _ in gts[s]]
@@ -841,7 +893,7 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
         "attribution": {"status": "no_entry", "source": None, "entry_sha256": None},
         "rounds": [{"round": r, "start": [t, t]} for r, t in starts.items()],
         "host_schedule": _host_schedule(rep),
-        "collects": collect_events(rep, ordinal),
+        "collects": collects,
         "series": series, "round_state": round_state, "lives": {str(s): lives[s] for s in (0, 1)},
         "actions": decisions, "sends": sends, "counts": {str(s): counts[s] for s in (0, 1)},
         "result": {"final_lives": final_lives, "final_round": int(md.rounds_reached or (max(starts) if starts else 0)),
@@ -996,8 +1048,12 @@ def banana_drop(gd: "GameData", typ: str, p1: int, p2: int) -> tuple[float, floa
             if t.type != "Collectable":
                 continue
             mr = t.params.get("MoneyRange") or [0, 0]
-            try:
-                v = 0.5 * (float(mr[0]) + float(mr[-1])) * float(t.params.get("MoneyMultiplier", 1.0) or 1.0)
+            try:  # [ledger] v13: x CollectableIncomeMul, truncated (``collectables._values_at_fire``)
+                from bloonsim.f32 import f32
+
+                mul = f32(float(getattr(gd.rules, "collectable_income_mul", 1.0) or 1.0))
+                v = float(math.trunc(f32(f32(0.5 * (float(mr[0]) + float(mr[-1]))) * mul)))
+                v = float(math.trunc(f32(v * float(t.params.get("MoneyMultiplier", 1.0) or 1.0))))
             except (TypeError, ValueError, IndexError):
                 v = 0.0
             shots += n
