@@ -330,18 +330,47 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
     return StatusTick(speed_factor=factor, stop=stop, extra_immunity=extra, speed_scales=tuple(scales))
 
 
-def regrow_rate(side: "SideState", row: int) -> float:
+_REGEN_BIT = STATUS_FLAGS["Regen"]
+
+
+def regen_high_bits(side: "SideState", row: int) -> int:
+    """[regen-walk] The status bits above Regen (0x400) a bloon carries before its status walk: the walk is the
+    ``std::map`` order, so ``CRegenStatusEffect::Process`` tests its pause / glue masks while every higher status of
+    the tick start is still there (one expiring this tick, a MoveOnCurve at its end, still pauses), and after every
+    lower one (Ice, Glue) has run and, if expired, been erased. Pass the value to :func:`regrow_rate`."""
+    sts = side.bloons.statuses.get(int(side.bloons.id[row]))
+    out = 0
+    if sts:
+        for bit in sts:
+            if bit > _REGEN_BIT:
+                out |= bit
+    return out
+
+
+def regrow_rate(side: "SideState", row: int, high_bits: int | None = None) -> float:
     """Regrow timer rate: 1.0, 0.5 when glued, 0.0 when paused (Ice/Shred/MoveOnCurve/Vac/Misdirection).
-    Wave-1 default 1.0 when the bloon has no statuses."""
+    Wave-1 default 1.0 when the bloon has no statuses. ``high_bits`` (:func:`regen_high_bits`, taken before the walk):
+    the statuses above Regen are read from the tick start, the ones below from now (after the walk).
+
+    [regen-walk] CONFIRMED by trace (e10_match15 battle_sands 155657 field 0, Red 1694: shredded at 11068, MoveOnCurve
+    11069-11116 (remaining 0.0 at 11116, erased in the 11117 walk), regrows at 11171; the pause read after the walk ran
+    the timer in 11117 and regrew it at 11170)."""
     bid = int(side.bloons.id[row])
     if side.bloons.engine_flags and side.bloons.engine_flags.get(bid, 0) & BF_LOCKED:
         return 0.0  # [WS4b] CBloon::Process is skipped entirely while locked (the Regen status does not tick)
     sts = side.bloons.statuses.get(bid)
-    if not sts:
+    bits = 0
+    if sts:
+        for bit in sts:
+            if high_bits is None or bit < _REGEN_BIT:
+                bits |= bit
+    if high_bits is not None:
+        bits |= high_bits
+    if not bits:
         return 1.0
-    if any(bit & _PAUSE_MASK for bit in sts):
+    if bits & _PAUSE_MASK:
         return 0.0
-    if any(bit & _GLUE_MASK for bit in sts):
+    if bits & _GLUE_MASK:
         return REGROW_GLUED_RATE
     return 1.0
 

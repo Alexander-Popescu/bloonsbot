@@ -338,7 +338,8 @@ bool status_filter_ok(const StatusFilter& f, int type_name, u64 bits);
 HitResult apply_damage_f(Ctx& c, Side& side, i64 row, double amount, int dtype, bool can_pop_all, bool has_src,
                          i64 src);
 StatusTick tick_statuses(Ctx& c, Side& side, i64 row);
-float regrow_rate(Side& side, i64 row);
+u64 regen_high_bits(Side& side, i64 row);
+float regrow_rate(Side& side, i64 row, u64 high_bits = 0, bool split = false);
 bool needs_interleave(const Bloons& b);
 void status_on_delete(Ctx& c, Side& side, i64 row);
 void status_on_pop(Ctx& c, Side& side, i64 prow, const std::vector<i64>& child_ids, bool del);

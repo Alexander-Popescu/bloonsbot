@@ -630,13 +630,14 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
                 if (interleave or early) and i > front:
                     move(front, i)
                     front = i
+                hi = status_mod.regen_high_bits(side, i) if b.regrow[i] else 0  # [regen-walk]
                 st = status_mod.tick_statuses(side, gd, ctx, i)
                 factor[i] = st.speed_factor
                 if len(st.speed_scales) > 1:
                     chains[i] = st
                 stop[i] = st.stop
                 if b.regrow[i]:
-                    rate[i] = status_mod.regrow_rate(side, i)
+                    rate[i] = status_mod.regrow_rate(side, i, hi)
                 if i in early and active[i] and b.popped[i]:
                     # [pop-order] this bloon's whole CBloon::Process and PopBloon run now, with every earlier row's
                     # move, regrow timer and leak / pop / regrow (children still appended after the loop)
@@ -750,11 +751,12 @@ def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTab
         stab = speed_table(gd, rnd)
         active = b.alive[:n0] & ~leak
         for i in status_mod.iter_status_ids(b, n0, active):  # [tv2-ice] see process_bloons
+            hi = status_mod.regen_high_bits(side, i) if b.regrow[i] else 0  # [regen-walk]
             st = status_mod.tick_statuses(side, gd, ctx, i)
             ov_rows.append(i)
             ov_factor.append(st.speed_factor)
             ov_stop.append(bool(st.stop))
-            ov_rate.append(status_mod.regrow_rate(side, i) if b.regrow[i] else 1.0)
+            ov_rate.append(status_mod.regrow_rate(side, i, hi) if b.regrow[i] else 1.0)
             # 2+ speed statuses: the float32 chain (StatusTick.scale_speed) replaces base * factor, as above
             chain = len(st.speed_scales) > 1
             ov_has_s.append(chain)

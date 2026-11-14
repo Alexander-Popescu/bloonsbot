@@ -982,6 +982,7 @@ void process_bloons(Ctx& c) {
                 }
                 bool had = b.statuses.st[i] != 0;
                 i64 seen = interleave ? n_keys() : 0;
+                u64 regen_hi = b.regrow[i] ? regen_high_bits(side, i) : 0;  // [regen-walk] before the walk
                 StatusTick st = tick_statuses(c, side, i);
                 if (interleave) {
                     i64 grew = n_keys() - seen + ((had && !b.statuses.st[i]) ? 1 : 0);
@@ -1012,7 +1013,7 @@ void process_bloons(Ctx& c) {
                     q.s_over = F(s);
                 }
                 q.stop = st.stop;
-                q.rate = b.regrow[i] ? regrow_rate(side, i) : 1.0f;
+                q.rate = b.regrow[i] ? regrow_rate(side, i, regen_hi, true) : 1.0f;
                 sv.push_back(q);
                 if (!early.empty() && active[i] && b.popped[i] && std::binary_search(early.begin(), early.end(), i)) {
                     // [pop-order] this row's CBloon::Process and PopBloon run now, after every earlier row's move,
