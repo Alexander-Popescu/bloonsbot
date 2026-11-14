@@ -819,6 +819,13 @@ class RuleCoreV2:
     #: (every period a decision). On by default after its first smoke (round 4)
     follow_line: bool = True
     follow_cash_tol: float = 500.0
+    #: M9 (design §11): his side in our line forks: "static" (his board as it stands, M8), "typed" (his fitted
+    #: defender type where it triggers), "mirror" (our own reaction policy for his seat, his leaks and our waves
+    #: trigger it), "typed+mirror"; his cash between reactions follows the eco continuation our lines use
+    line_his_policy: str = "typed+mirror"
+    #: round 6 item 2: the line forks collect bananas every this many ticks (settled or near expiry), as the live
+    #: player does (``search.player.RootPlayer._bananas``); 0: never (the fork's cash ran below the live game's)
+    line_collect_ticks: int = 60
     follow_tick_tol: int = 120
     #: round 5 item 2: the switch margin while ``act_margin_by_round`` is 0 (the value's units: dollars while
     #: ``win_scale_by_round`` is unset, win probability once it is fitted); a placeholder for the coordinator's value

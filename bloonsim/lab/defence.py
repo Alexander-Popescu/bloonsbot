@@ -1141,6 +1141,32 @@ class DefenceLab:
                                                          label=str(rx.key)))
                 kinds = set(P1_KINDS) | ({"target"} if bool(getattr(self, "line_react_target", False)) else set())
                 rearm = {"me": int(me), "candidates": tuple(cands), "kinds": tuple(sorted(kinds))}
+        # M9 (design §11): his side's policy in every line fork of this root (``line_his_policy``)
+        hisp = None
+        hmode = str(getattr(self, "line_his_policy", "static") or "static")
+        if hmode != "static":
+            try:
+                from bloonsim.decision_core.his_policy import make_his_policy
+
+                try:
+                    hlo = tuple(state.config.loadouts[1 - me].towers)
+                except (AttributeError, IndexError):
+                    hlo = ()
+                bel = None
+                if self.belief_fn is not None:
+                    try:
+                        bel = self.belief_fn()
+                    except Exception:  # noqa: BLE001 - no belief: no typed part
+                        bel = None
+                pi = getattr(self, "pi_react_rbe", None)
+                hisp = make_his_policy(state, me, gd, mode=hmode, his_loadout=hlo, belief=bel,
+                                       gate_rbe=None if pi is None else float(pi), value_rounds=vr, sell_mod=sm,
+                                       tick=int(g.tick), notes=g.notes)
+                g.his_policy_parts = None if hisp is None else {
+                    "typed": hisp.typed is not None, "mirror": hisp.mirror is not None, "eco": hisp.cont is not None}
+            except Exception as e:  # noqa: BLE001 - his board static this root (noted)
+                g.notes.append(f"his policy: {type(e).__name__}: {e}")
+                hisp = None
         wpol = None
         for o in [None] + list(opts):
             k = O.WAIT_KEY if o is None else o.key
@@ -1156,6 +1182,8 @@ class DefenceLab:
                                              farm_spots=spots, stop_round=stop_round)
                 if o is None:
                     wpol = pol
+                pol.his_policy = hisp  # M9: shared; every fork runs its own copy (``LinePolicy.fork_copy``)
+                pol.collect_ticks = int(getattr(self, "line_collect_ticks", 0) or 0)  # round 6 item 2
                 if scen_on:  # M3: the reaction and his stream inside every fork of the line
                     pol.react = react
                     pol.rearm = rearm

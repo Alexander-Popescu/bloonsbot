@@ -653,6 +653,192 @@ def _opening_line_options(state: Any, me: int, gd: Any, loadout: Sequence[str], 
     return out
 
 
+#: round 6 item 4: where the search's lines are read (``docs/league/SEARCH_V2.md`` §16): every
+#: ``game_data/league/ladder/<version>/search_lines.json`` of the main checkout; ``SEARCH_LINES_FILES`` set to paths
+#: reads only those
+SEARCH_LINES_FILES: tuple[str, ...] | None = None
+#: a placement / a tower of a step is the board's when within this many pixels of the step's spot
+SEARCH_LINE_SPOT_PX = 4.0
+#: at most this many steps of a matched line form one option (the rest is the line's continuation)
+SEARCH_LINE_STEPS_MAX = 4
+_SEARCH_LINES_CACHE: dict[str, Any] = {}
+
+
+def _search_lines_docs() -> list[tuple[str, dict]]:
+    """(path, document) of every search_lines file (module constants), cached by modification time."""
+    import json
+    from pathlib import Path
+
+    if SEARCH_LINES_FILES is not None:
+        paths = [Path(p) for p in SEARCH_LINES_FILES]
+    else:
+        try:
+            from bloonsim.league.paths import main_checkout
+
+            paths = sorted((main_checkout() / "game_data" / "league" / "ladder").glob("*/search_lines.json"))
+        except Exception:  # noqa: BLE001 - no ladder folder
+            paths = []
+    out = []
+    for p in paths:
+        try:
+            mt = p.stat().st_mtime
+        except OSError:
+            continue
+        hit = _SEARCH_LINES_CACHE.get(str(p))
+        if hit is None or hit[0] != mt:
+            try:
+                hit = (mt, json.loads(p.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+            _SEARCH_LINES_CACHE[str(p)] = hit
+        out.append((str(p), hit[1]))
+    return out
+
+
+def _search_line_options(state: Any, me: int, gd: Any, loadout: Sequence[str], cash: float, limit: float,
+                         notes: list[str] | None = None) -> list[Option]:
+    """Round 6 item 4: the search's best lines (``search_lines.json``, SEARCH_V2 §16) as options, source
+    ``stored:search_lines``. A line applies on this map, seat side and round, every tower of it in our loadout. Its
+    steps already on our board (a placement of the type at its spot, a tier reached, the targeting set, a sale done)
+    are the done ones: when they are the line's first k steps (its start holds) its next steps are one option (up to
+    :data:`SEARCH_LINE_STEPS_MAX` within the save limit, the first payable or saved for); otherwise each remaining step
+    that is legal now is an option of its own. ``eco`` and ``power`` steps are not offered (noted)."""
+    import math
+
+    from bloonsim.economy.sells import ECO_TOWERS
+    from bloonsim.lab.answers import NEW_TOWER, price_actions
+    from bloonsim.maps_ai.placement import can_place
+    from bloonsim.match.actions import PlaceTower, SellTower, SetTargeting, UpgradeTower
+
+    from bloonsim.decision_core.line_policy import act_step
+    from bloonsim.lab.answers import _spot_env
+
+    notes = notes if notes is not None else []
+    sd = state.sides[int(me)]
+    rnd = int(state.round.current or sd.round.round or 1)
+    own = set(_types(gd, loadout))
+    towers = _towers(state, me)
+    env = _spot_env(state, me, gd, loadout, ())
+
+    def at(typ: str | None, x: Any, y: Any) -> Any:
+        if x is None or y is None:
+            return None
+        best = None
+        for t in towers:
+            if typ is not None and t.type_name != typ:
+                continue
+            d = math.hypot(float(t.x) - float(x), float(t.y) - float(y))
+            if d <= SEARCH_LINE_SPOT_PX and (best is None or d < best[0]):
+                best = (d, t)
+        return None if best is None else best[1]
+
+    def done(s: list) -> bool:
+        kind, typ, _nth, path, tier, x, y = s[0], s[1], s[2], s[3], s[4], s[5], s[6]
+        extra = s[8] if len(s) > 8 else None
+        t = at(typ, x, y)
+        if kind == "place":
+            return t is not None
+        if kind == "upgrade":
+            return t is not None and int(tuple(t.upgrade_seq).count(int(path))) >= int(tier)
+        if kind == "target":
+            return t is not None and t.targeting is not None and str(t.targeting) == str(extra)
+        if kind == "sell":
+            return at(typ, x, y) is None
+        return False
+
+    out: list[Option] = []
+    for path, doc in _search_lines_docs():
+        for key, e in sorted(((doc or {}).get("lines") or {}).items()):
+            if str(e.get("map")) != str(sd.map_name) or str(e.get("side")) != str(sd.map_side) \
+                    or int(e.get("round") or 0) != rnd:
+                continue
+            steps_raw = [list(s) for s in e.get("steps") or ()]
+            if not steps_raw:
+                continue
+            if any(s[1] is not None and str(s[0]) in ("place", "upgrade") and str(s[1]) not in own
+                   for s in steps_raw):
+                notes.append(f"search line {key}: a tower outside our loadout")
+                continue
+            flags = [done(s) for s in steps_raw]
+            k = 0
+            while k < len(flags) and flags[k]:
+                k += 1
+            start_holds = not any(flags[k:])
+            rest = [(i, s) for i, s in enumerate(steps_raw) if not flags[i]]
+            groups = [rest[:SEARCH_LINE_STEPS_MAX]] if start_holds else [[r] for r in rest]
+            for grp in groups:
+                steps, labels, acts, total = [], [], [], 0.0
+                first, first_cost, eco_all, rate = None, 0.0, True, 0.0
+                new_tid: dict[tuple, Any] = {}
+                for i, s in grp:
+                    kind, typ = str(s[0]), (None if s[1] is None else str(s[1]))
+                    x, y = s[5], s[6]
+                    extra = s[8] if len(s) > 8 else None
+                    t = at(typ, x, y)
+                    act = None
+                    if kind == "place":
+                        if typ is None or x is None or not can_place(env, typ, float(x), float(y)):
+                            break
+                        act = PlaceTower(typ, float(x), float(y))
+                        st = _step("place", tower=typ, nth=int(s[2] or 1), xy=(float(x), float(y)))
+                        new_tid[(typ, float(x), float(y))] = act
+                        lab = f"place {typ}@{x:.0f},{y:.0f}"
+                    elif kind == "upgrade":
+                        if t is not None:
+                            act = UpgradeTower(int(t.id), int(s[3]))
+                        elif (typ, float(x), float(y)) in new_tid:
+                            act = UpgradeTower(NEW_TOWER, int(s[3]))
+                        else:
+                            break
+                        lab = f"up {typ}@{x:.0f},{y:.0f}.{s[3]}->{s[4]}"
+                        st = None
+                    elif kind == "target":
+                        if t is None:
+                            break
+                        act = SetTargeting(int(t.id), str(extra))
+                        lab = f"tgt {typ}->{extra}"
+                        st = None
+                    elif kind == "sell":
+                        if t is None:
+                            break
+                        act = SellTower(int(t.id))
+                        lab = f"sell {typ}@{x:.0f},{y:.0f}"
+                        st = None
+                    else:
+                        notes.append(f"search line {key}: step {i} ({kind}) not offered")
+                        break
+                    c = price_actions(state, me, gd, tuple(acts + [act]))
+                    base = price_actions(state, me, gd, tuple(acts)) if acts else 0.0
+                    if c is None or base is None:
+                        break
+                    c = float(c) - float(base)
+                    if total + max(0.0, c) > float(limit) + 1e-6:
+                        break
+                    if st is None or kind == "place":
+                        st = act_step(act, max(0.0, c)) if kind != "place" else _step(
+                            "place", tower=typ, nth=int(s[2] or 1), xy=(float(x), float(y)), price=max(0.0, c))
+                    if first is None:
+                        if getattr(act, "tower_id", None) == NEW_TOWER:
+                            break
+                        first, first_cost = act, max(0.0, c)
+                    acts.append(act)
+                    steps.append(st)
+                    labels.append(lab)
+                    total += max(0.0, c)
+                    eco_all = eco_all and typ in ECO_TOWERS
+                    if kind == "place" and typ in ECO_TOWERS:
+                        rate += _farm_rate(gd, typ, 0, 0)
+                if first is None:
+                    continue
+                tag = f"{grp[0][0]}" + (f"-{grp[-1][0]}" if len(grp) > 1 else "")
+                out.append(Option(key=f"line:stored:search_lines:{key}:{tag}", kind="stored",
+                                  funding="now" if first_cost <= cash + 1e-6 else "save",
+                                  label=f"search line {e.get('loadout')} r{rnd}: " + ", ".join(labels),
+                                  steps=tuple(steps), first=first, cost=float(total), first_cost=first_cost,
+                                  rate_added=rate if eco_all else 0.0, eco=eco_all, source="stored:search_lines"))
+    return out
+
+
 def _spike_point_options(state: Any, me: int, gd: Any) -> list[Option]:
     """M7 (READINESS C4): the pros' Red Hot Spikes points of this map and side (``decision_core/spike_points.json``,
     winners first) as power options while a use is left and the engine takes the power now; source
@@ -815,6 +1001,10 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
     groups["stored"] = _stored_options(state, me, gd, loadout, cash, limit, bad_spots)  # the pro line (M1)
     if stored:
         groups["stored"] += _opening_line_options(state, me, gd, loadout, cash, limit, bad_spots)
+        try:  # round 6 item 4: the search's best lines of this map, side and round
+            groups["stored"] += _search_line_options(state, me, gd, loadout, cash, limit)
+        except Exception:  # noqa: BLE001 - no search line on this state
+            pass
         have = {o.key for o in groups["power"]}
         groups["power"] += [o for o in _spike_point_options(state, me, gd) if o.key not in have]
     for g in groups.values():

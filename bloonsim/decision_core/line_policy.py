@@ -55,6 +55,9 @@ class LinePolicy:
     tower ids; ``cont``: the economy continuation's tables (``options.eco_tables`` and the farm spots), None = none."""
 
     plan_free = True
+    #: round 6 item 2: the fork collects bananas every this many ticks (``VulnForker.run_vuln``), as the live player
+    #: does; 0: never (the lab sets it from ``RuleCoreV2.line_collect_ticks``)
+    collect_ticks = 0
 
     def __init__(self, steps: Sequence[tuple] = (), board: dict | None = None, known: Sequence[int] = (),
                  cont: dict | None = None, stop_round: int | None = None, react: Any = None,
@@ -63,6 +66,9 @@ class LinePolicy:
         #: M3 (design §1.4 item 2): the self policy (``opponent.instant.ReactionPolicy``, a fork copy) answering his
         #: rush / our leaks inside the fork, ahead of the line's own steps; None: no reaction (M1 / M2)
         self.react = react
+        #: M9 (design §11): his side's policy in this line's forks (``decision_core.his_policy.HisSidePolicy``,
+        #: driven by ``VulnForker.run_vuln`` on his field); None: his board is static
+        self.his_policy: Any = None
         #: M3 (design §1.3 item 1): his stream every fork of this line plays (absolute purchase tick, bloonset;
         #: ``lab.defence.his_stream_rows``), read by ``VulnForker.run_vuln`` in place of the forker's own; a full
         #: queue retried ``his_stream_retry`` ticks later; ``his_stream_cash`` (his plain price of it) is added to his
@@ -146,11 +152,14 @@ class LinePolicy:
 
     def fork_copy(self, *_a: Any, **_k: Any) -> "LinePolicy":
         react, self.react = self.react, None
+        hp, self.his_policy = getattr(self, "his_policy", None), None
         try:
             out = copy.deepcopy(self)
         finally:
             self.react = react
+            self.his_policy = hp
         out.react = None if react is None else react.fork_copy()  # its own copy (it holds the game data)
+        out.his_policy = None if hp is None else hp.fork_copy()  # M9: his side's policy, its own copy
         return out
 
     # ---- the steps ----

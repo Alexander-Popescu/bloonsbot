@@ -690,3 +690,64 @@ the mirror plus the cash the mirror made him spend.
 Switch `line_his_policy`: "static" (today), "typed", "mirror", "typed+mirror" (default once it has run).
 The drills and the fit (M6) measure how far the mirror is from the recorded opponents; until then it is a named
 assumption [A-HIS].
+
+## Appendix A. Named parameters added since M1 (round 6)
+
+Every named parameter the migration added (``RuleCoreV2`` fields unless named otherwise), its default, what it does,
+and whether its value is fitted or a placeholder. None is fitted yet (M6 has not run): every number below is a
+starting value; a switch is a behaviour kept on or off by its default.
+
+| Parameter | Default | What it does | Status |
+|---|---|---|---|
+| `lines_decide` | True | L: every root forks a line per generated option and the wait line; the best line decides (M1) | switch |
+| `line_rows_max` | 16 | M1's cap of option rows per root (unused once `lines_bound_order` is on) | placeholder |
+| `line_horizon_rounds` | 2 | a line fork ends at the start of round `rnd + this` | placeholder |
+| `line_horizon_cap_ticks` | 6000 | a line fork's tick cap | placeholder |
+| `life_price_by_round` | ((1, 20.0),) | dollars per life at 150 lives, by round (`value.lives_value`) | placeholder |
+| `fw_tail_rounds_by_round` | ((1, 5.0),) | rounds of income counted past a fork's end | placeholder |
+| `win_scale_by_round` | () | dollars per logit of winning; () = values stay in dollars | placeholder (unset) |
+| `use_worth_by_round` | () | a power use's worth; () = the cheapest non-eco tower's price (`use_worth_cheapest_tower`) | placeholder |
+| `use_worth_cheapest_tower` | True | a power use is worth the cheapest non-eco tower of the loadout while `use_worth_by_round` is unset | switch |
+| `death_delay_eps` | 0.01 | the ordering of dying rows: a later death worth this x the share lived | placeholder |
+| `death_floor` | None | the hard death floor as a switch (None = off) | switch |
+| `rebase_on_send_min_ticks` | 0 | a new send of his re-bases the DefenceLab at most this often | placeholder |
+| `no_pregame_power` | True | no power in round 0 unless wait leaks before our first payout | switch |
+| `lines_bound_order` | True | M2: the root reads by the bound / expected value and prunes by the bound | switch |
+| `act_margin_by_round` | ((1, 0.0),) | the least gain over wait that moves the bot (V units: dollars while the win scale is unset) | placeholder |
+| `lines_scenarios` | True | M3: the line forks play his rushes as scenarios beside the natural rounds | switch |
+| `threat_timing` | "equal" | how a scenario family's mass is split over the horizons (`value.scenario_weights`) | switch |
+| `stream_window_ticks` | 600 | his last sends of this window replayed in the line forks | placeholder |
+| `pi_react_rbe` | 60.0 | the RBE on our field that triggers the reaction in the line forks (and the mirror's on his field, M9) | placeholder |
+| `line_pro_templates` | False | the pros' rush templates as scenarios (C6) | switch |
+| `answers_as_options` | True | M4: the ANSWER enumeration's rows are options | switch |
+| `line_answer_rows_max` | None | a cap on the answer rows per root (None: all) | placeholder |
+| `sends_as_options` / `sends_as_lines` | True / True | M5: eco sends and the offence lab's rushes are options / lines | switch |
+| `rush_in_flight_blocks` | True | no new rush while ours is in flight | switch |
+| `eco_sends_all` | True | every unlocked eco send is an option | switch |
+| `offence_bound_order` | True | the offence lab forks its rushes in the order of their bound | switch |
+| `read_before_act` | True | a root does not act while an unread option's bound is above the best value read | switch |
+| `read_deadline_ticks` | 300 | a leak of wait's within this many ticks is a deadline (act on what is read) | placeholder |
+| `read_hold_roots` | 2 | reading holds in a row before acting (dormant under `follow_line`) | placeholder |
+| `read_hold_pdeath` | 0.05 | the hold row's P(death) above this is a deadline | placeholder |
+| `line_carry` / `line_carry_cash_tol` | True / 500.0 | rows carried to a later root while their inputs hold; our cash within this of its projection | switch / placeholder |
+| `line_est_save_share` | 0.5 | the reading order's estimate lifts a defence option toward its bound by this share of wait's death weight | placeholder |
+| `bound_saves` | False | the bound's "saves" term (not admissible, off) | switch |
+| `bound_eco_back` | True | the bound counts the eco towers' sell-rule loss of wait's line | switch |
+| `react_targeting` | False | the reaction also changes targeting | switch |
+| `line_inherit` | True | a defence-only option inherits wait's row of a scenario where wait loses nothing and buys nothing | switch |
+| `line_rearm` | True | the reaction re-armed on each fork's board when it may fire | switch |
+| `live_react` | True | the live reaction acts on the real position at once | switch |
+| `pending_in_root` | True | our pending actions are part of the root | switch |
+| `stored_as_options` | True | M7: the stored sources (pro line, opening lines, spike points, search lines) are options | switch |
+| `route_spots` | 3 | placement spots from the map's route per type | placeholder |
+| `follow_line` | True | M8: the chosen line is followed; a new decision only on a trigger | switch |
+| `follow_cash_tol` | 500.0 | the cash trigger: live cash off the fork's at the same tick by more than this | placeholder |
+| `follow_tick_tol` | 120 | a step later than this past its tick is late; no cash check this near a step | placeholder |
+| `follow_act_margin` | 250.0 | the switch margin while `act_margin_by_round` is 0 (dollars while the win scale is unset) | placeholder |
+| `line_his_policy` | "typed+mirror" | M9: his side in our line forks: "static", "typed", "mirror", "typed+mirror" | switch |
+| `line_collect_ticks` | 60 | the line forks collect bananas (both sides under M9) every this many ticks, as the live player does; 0 = never | placeholder |
+| `ValueParams.send_his_plan` | 1.0 | the share of his forward wealth an eco send's bound counts as cut by his reaction (1 = admissible) | placeholder |
+| `options.FARM_RANK_N` / `FARM_RANK_SPREAD_PX` / `FARM_RANK_MIN_CLEAR_PX` | 3 / 80 / 24 | farm spots by track clearance, their spread and least clearance | placeholder |
+| `options.FARM_EDGE_N` / `FARM_EDGE_PX` | 3 / 32 | farm spots in the map's border band | placeholder |
+| `options.SEARCH_LINE_SPOT_PX` / `SEARCH_LINE_STEPS_MAX` | 4.0 / 4 | a search line's step matches a tower within this; at most this many steps per option | placeholder |
+| `TablesPlayer.follow_out_max_ticks` | 240 | a followed step's action not yet answered is not re-issued by a decision within this | placeholder |
