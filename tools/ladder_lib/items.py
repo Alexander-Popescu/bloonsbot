@@ -200,9 +200,17 @@ class ItemSource:
         places: list[tuple[str, float, float]] = []
         tids: set[int] = set()
         ecos = 0
+        send_sets: set[str] = set()
         for it in items:
             if it.kind == "eco":
-                ecos += 1
+                if str(it.key).startswith("send:"):
+                    # round 8: discrete sends: one count item per bloonset (several sets may be sent in one step)
+                    bs = str(it.key)[5:].rsplit("x", 1)[0]
+                    if bs in send_sets:
+                        return False
+                    send_sets.add(bs)
+                    continue
+                ecos += 1  # one stream mode change (or eco:off) a set
                 if ecos > 1:
                     return False
                 continue

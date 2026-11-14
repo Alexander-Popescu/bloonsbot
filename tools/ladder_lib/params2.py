@@ -85,6 +85,10 @@ class SearchV2Params:
     ECO_DOMINANCE: bool = False
     ECO_PROTECT: int = 2
     SEND_QUEUE_LIMIT: int = 5
+    #: round 8 (the coordinator's decision): every unlocked send is also a discrete purchase of n copies, n from 1 to
+    #: the queue's free places (``Policy.queue_free``), beside the stream modes. OFF by default at the round-8 stop:
+    #: the queue count still over-offers (277k queue_full refusals on DUAATBU r3, r8eco) and on pro_p r3 the searched
+    #: lines left F (r8pw: only P's own line); on with --set ECO_COUNTS=True
     ECO_COUNTS: bool = False
     # ---- §5 spots (S2) ----
     #: S2's coverage classes (on after brief S2; ``--set SPOTS_V2=False`` for S1's spot lists, v1's)
@@ -180,6 +184,8 @@ class SearchV2Params:
     #: round 7 item 1: the bot's own line translated into items is a seed (with its neighbourhood) and is traced
     #: through the search's enumeration (``res["trace"]``)
     TRACE_BOT: bool = True
+    #: round 8: the trace walk orders a decision's subsets by the bound only up to this many (else unordered rank)
+    TRACE_ORDER_MAX: int = 1500
     #: round 7 items 1-2: with ROUND_CLOCK "record", the bot's rows (chosen on the ladder game's clock) keep their round
     #: and their ticks into it ("round_offset"; the raw rows stay a forced line "bot_raw") or their own ticks ("raw")
     BOT_ROWS_CLOCK: str = "round_offset"

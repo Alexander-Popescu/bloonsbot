@@ -876,6 +876,35 @@ The choice is the coordinator's at the gate.
 - Command conveniences for the run plan: `--fids all` / `map:<name>` (search2, search2-covers), `search2-covers
   --procs`, `drill-defence --fid all|map:<name>|a,b --procs`.
 
+## 19b. Round 8: discrete sends, the bot's line in items, drills from a searched line (code status)
+
+- **Discrete sends** (the coordinator's decision): `ECO_COUNTS` (OFF by default at the round-8 stop: the queue count
+  still over-offers, 277k queue_full refusals on DUAATBU r3; on pro_p r3 the searched lines left F); when on, every unlocked send of the menu is also an item
+  `send:<set>x<n>`, n from 1 to the queue's free places (`Policy.queue_free`: SEND_QUEUE_SIZE less the larger of
+  `queued_against` and the receiver's queue plus our waves in flight) and to the cash; one count item per bloonset in
+  a set (several sets in one step), one stream-mode change a set. The covers translation joins the sends of one set
+  taken at one decision into one count item.
+- **The translation** (covers, "search" mode): a second action on one tower in one step goes to the next step (two
+  upgrades taken at once were both read as the first tier); a later targeting row of a tower supersedes a deferred
+  earlier one (taking the deferred one later reversed the rows' order: DUAATBU r2, 14 lives); a power use maps to the
+  loadout's power item (`ECO_POWER_ITEMS`).
+- **The check** (the rows replayed against the line translated into items, DUAATBU/0 round 3 window): the bot's line
+  r1 [150, 5861.32, 21629.16] = rows, r2 [150, 6877.0, 21825.93] = rows, r3 [150, 8245.82, 24409.5] against the rows'
+  [150, 8120.82, 24284.5] (round 7: 136 / 100 lives). P's line (loadout `pro_p`, ten seats, round 3): equal on
+  DUAATBU/0; lives equal or higher with the items on DUDOFVR/0 (143 / 142), DUAGFDM/0 (150 / 149), DUDOYHG/1,
+  DUDOKRY/0 (122 / 120), DUDOCSF/1, DUEKHAP/0 (150 / 145; 73 TowerCommand rows excluded), DUDOPAW/1; wealth within
+  ~170 FW end except where noted; DUDLYPA/1 (a P-only seat: Dartling dropped) 62 / 93; DUEKHHY/0 timed out at 900 s.
+  The remaining differences are the decision points: a purchase is made at the search's decision at or before it.
+- **The trace walk**: a purchase over a decision's cash waits for the next decision (a payout lands just after it);
+  the bound order of the subsets only up to `TRACE_ORDER_MAX`.
+- **Seeds** (item 2): a seed-0-dominated line is judged over the seeds only when, for every member dominating it, it is
+  not behind on lives and within the measured spread ((S-1)/S of it) on each wealth measure where it is behind.
+- **Drills** (item 3): `drill-defence --from-line best --line-tag <tag>`: the stored result's `best_line` (F and the
+  forced lines, by lives then FW near; its accepted inputs and placement keys) replayed on the search's own root (the
+  record clock, his recorded rows) to T(K+1); the old start (the ladder game's position) stays the default. The
+  drills' forks (`RushTest`, `KillTest`) are new native rollouts of the state: they run on the engine's own clock from
+  T(K+1), not the record's.
+
 ## 20. The run plan for round 1 (round 7 item 9; the coordinator runs from this, nothing here was run)
 
 Every command below is one allowed command (CLAUDE.md), from the main repo, on the worktree that holds the merged
@@ -914,6 +943,29 @@ search, finals); the r3 window from round 1 at cap 900 s takes 662-664 s (1.13 M
    Expected: 87 x ~5-13 min / 6 = ~1.2-3.2 h. Feeds: `<V>/own/r1/search2/<seat>_drill_r2.json` (cheapest defence per
    lives level for the recorded rush; cheapest kill with `exhaustive` / `not_exhaustive`): the drill scores of the
    round (CLAUDE.md: drills train and score the bot; the league gate uses pro seats only).
+
+**The one-night first pass (round 8 item 4; about 7-7.7 h on 6 processes).** No loadout sweep: the bot's own loadout
+and P's towers with P's powers (`pro_p`) on every seat, then the drills from the own loadout's best line:
+
+1. `tools/ladder.py search2-covers --version V --round 1 --fids all --procs 6 --no-moves` (~8 min).
+2. `tools/ladder.py search2 --version V --round 1 --fids all --loadout own --cap-s 720 --procs 6 --tag r1`
+   (87 x ~700 s / 6 = ~2.8 h; a round-1 search keeps 240 s for its finals and searches ~450 s).
+3. `tools/ladder.py search2 --version V --round 1 --fids all --loadout pro_p --cap-s 720 --procs 6 --tag r1`
+   (~2.8 h).
+4. `tools/ladder.py drill-defence --version V --fid all --round 1 --kill --from-line best --line-tag r1 --procs 6
+   --cap-s 240` (the own loadout's stored best line replayed to T(2) on the record clock, the recorded round-2 rush
+   at both timings and the kill test; 87 x ~5-8 min / 6 = ~1.2-1.9 h).
+5. `tools/ladder.py table2 --version V --round 1 --tag r1` (seconds).
+
+**The second pass (the loadout sweep), only on the maps where the own loadout does not beat P** (table2: no seat of
+the map with `beats_record`): per such map
+`tools/ladder.py loadouts2 --version V --round 1 --map <map> --shortlist 3 --keep own --short-cap-s 400 --cap-s 720
+--procs 6 --tag r1lo`. Time per map ~ ceil(seats / 6) x (candidates x ~160 s + 4 x ~700 s) (candidates 9-18 a map:
+3 + tower sets x (1 + power sets); a 7-seat map with 18 candidates ~2.4 h, a 2-seat map with 9 ~1.2 h). The own
+loadout's full-cap search is served from the cache when its parameters and cap are those of the first pass.
+
+**Placeholders.** 23 files `game_data/league/ladder/<V>/loadouts_r1_<map>.md` (every candidate "missing") were written
+by a table-only check in round 7; they are untracked data and are left as they are: the real run overwrites them.
 
 What the outputs feed, by field:
 
