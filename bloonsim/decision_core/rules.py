@@ -840,6 +840,10 @@ class RuleCoreV2:
     #: moves by wait's (w2 x (V2 - V1) of wait). A minimum above 1: off; 0 rows: wait and the sends only
     line_his_types_top_rows: int = 3
     line_his_type2_min: float = 0.25
+    #: round 9 item 3: his mirror's catalogue is built on his cash plus this many rounds of his income (the line's
+    #: horizon), its own cash gate deciding inside the fork, and has the cash-only upgrades when he has no eco to sell;
+    #: None: his cash at the root (a broke root had no mirror)
+    line_his_mirror_cash_rounds: float | None = 2.0
     #: the core holds a root's choice until wait's second-type read is in (as it holds for wait's row itself), unless
     #: our position is falling
     typed_mix_wait: bool = True

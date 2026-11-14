@@ -1172,7 +1172,8 @@ class DefenceLab:
                 pi = getattr(self, "pi_react_rbe", None)
                 hisp = make_his_policy(state, me, gd, mode=hmode, his_loadout=hlo, belief=bel,
                                        gate_rbe=None if pi is None else float(pi), value_rounds=vr, sell_mod=sm,
-                                       tick=int(g.tick), notes=g.notes)
+                                       tick=int(g.tick), notes=g.notes,
+                                       mirror_cash_rounds=getattr(self, "line_his_mirror_cash_rounds", None))
                 if hisp is not None:
                     hisp.quiet_ticks = int(getattr(self, "line_his_quiet_ticks", 0) or 0)  # round 7 item 6
                 g.his_policy_parts = None if hisp is None else {

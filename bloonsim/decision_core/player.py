@@ -313,6 +313,8 @@ class TablesPlayer(RootPlayer):
             dl.line_cont_hold_rush = bool(getattr(self.core, "line_cont_hold_rush", False))
             dl.line_his_types_top_rows = int(getattr(self.core, "line_his_types_top_rows", 0) or 0)  # round 9 item 1
             dl.line_his_type2_min = float(getattr(self.core, "line_his_type2_min", 2.0))
+            mcr = getattr(self.core, "line_his_mirror_cash_rounds", None)  # round 9 item 3
+            dl.line_his_mirror_cash_rounds = None if mcr is None else float(mcr)
             dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))
             # M7: the stored sources as options beside the generated ones; spots from the map's route per type
             dl.line_stored = bool(getattr(self.core, "stored_as_options", True))

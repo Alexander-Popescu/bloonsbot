@@ -154,6 +154,23 @@ def his_new_tower_buys(state: Any, him: int, gd: Any, his_loadout: Sequence[str]
     return out
 
 
+def his_cash_within(state: Any, him: int, gd: Any, rounds: float) -> float:
+    """Round 9 item 3: ``him``'s cash now plus ``rounds`` rounds of his income (income per payout x multiplier x the
+    payouts in a round of the game data's length, ``economy.ledger.round_ticks``)."""
+    from bloonsim.decision_core import value as V
+    from bloonsim.economy import ledger as L
+
+    pl = state.players[int(him)]
+    cash = float(pl.cash)
+    try:
+        rnd = max(1, int(state.round.current or 1))
+        per = float(pl.income) * float(getattr(pl, "income_multiplier", 1.0) or 1.0) \
+            * V.payouts_per_round(gd, float(L.round_ticks(gd, rnd)))
+    except Exception:  # noqa: BLE001 - a stand-in state: his cash now
+        per = 0.0
+    return cash + max(0.0, float(rounds)) * max(0.0, per)
+
+
 def typed_part(state: Any, me: int, gd: Any, belief: Any, name: str, *, his_loadout: Sequence[str], tick: int,
                notes: list[str] | None = None) -> Any:
     """His fitted defender type ``name`` of ``belief`` as a fork policy (latency and spend at their medians); None
@@ -201,7 +218,8 @@ def second_type_policy(base: "HisSidePolicy", state: Any, me: int, gd: Any, beli
 
 def make_his_policy(state: Any, me: int, gd: Any, *, mode: str, his_loadout: Sequence[str], belief: Any = None,
                     gate_rbe: float | None = None, value_rounds: float, sell_mod: float, tick: int,
-                    notes: list[str] | None = None, type_name: str | None = None) -> HisSidePolicy | None:
+                    notes: list[str] | None = None, type_name: str | None = None,
+                    mirror_cash_rounds: float | None = None) -> HisSidePolicy | None:
     """His side's policy for the line forks of a root (``me`` = our seat; None for "static" or when no part can be
     built). Notes say what was left out."""
     from dataclasses import replace
@@ -228,7 +246,12 @@ def make_his_policy(state: Any, me: int, gd: Any, *, mode: str, his_loadout: Seq
             cfg = replace(cfg, on_leak=True, eco_stream_max_rbe=0.0, scan_gated=False)
             base = ReactionPolicy(gd, him, cfg)
             buys = his_new_tower_buys(state, him, gd, tuple(his_loadout), notes)
-            cat = reaction_catalogue(state, gd, him, cfg, candidates=buys)
+            # round 9 item 3: the catalogue on the cash he has within the line (his cash + mirror_cash_rounds of his
+            # income), not his cash at the root: the mirror's own cash gate decides inside the fork (a broke root
+            # had no mirror); None: his cash now (before round 9)
+            mcash = None if mirror_cash_rounds is None else his_cash_within(state, him, gd, float(mirror_cash_rounds))
+            cat = reaction_catalogue(state, gd, him, cfg, candidates=buys, cash=mcash,
+                                     cash_upgrades=mirror_cash_rounds is not None)
             joint = tuple(r for r in cat if r.kind in P1_KINDS)
             buy_keys = [str(r.key) for r in joint if r.kind == "buy"]
             if joint:
