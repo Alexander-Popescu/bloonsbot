@@ -1304,7 +1304,8 @@ class RuleCoreV2:
         if same:
             # the lab's bound is on the stage-1/2 scale (``line_ub``, the unread options have no stage-3 read): wait's
             # stage-1/2 value plus the best advantage read
-            best_read = w12 + max((adv[id(x[2])][0] for x in scored if x[4]), default=0.0)
+            advs = [adv[id(x[2])][0] for x in scored if x[4]]  # id: a dict key, never an order
+            best_read = w12 + max(advs, default=0.0)
         else:
             best_read = max((x[0] for x in scored if x[4]), default=vw[0])
         if self.read_before_act and bu is not None and n_unread > 0 and float(bu) > best_read + 1e-6:
