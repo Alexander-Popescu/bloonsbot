@@ -164,4 +164,30 @@ def ref_dir() -> Path:
     return paths.path("ladder", "_ref")
 
 
-__all__ = ["LadderParams", "ladder_root", "out_dir", "ref_dir"]
+def core_arg(value: str | None) -> tuple[dict[str, Any] | None, str | None]:
+    """The ``--core`` value of ``ladder.py one / run / table / diff``: a path to an existing JSON file holding an
+    object (read), else JSON text of an object. ``(object, value for a child process)``: the child gets the path
+    as given for a file, else the object re-serialised compactly; ``(None, None)`` without ``--core``."""
+    import json
+
+    if value is None:
+        return None, None
+    p = Path(value)
+    try:
+        is_file = p.is_file()
+    except (OSError, ValueError):  # JSON text too long for a file name
+        is_file = False
+    if is_file:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        child = str(value)
+    else:
+        obj = json.loads(value)
+        child = None
+    if not isinstance(obj, dict):
+        raise ValueError(f"--core {value!r}: not a JSON object")
+    if child is None:
+        child = json.dumps(obj, sort_keys=True, separators=(",", ":"))
+    return obj, child
+
+
+__all__ = ["LadderParams", "core_arg", "ladder_root", "out_dir", "ref_dir"]

@@ -896,8 +896,9 @@ def main_table(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--out-version", default=None,
                     help="write TABLE / OPENINGS / verdict / fail files under ladder/<this id>/ instead of --version's "
                          "folder (the stored games are read from --version)")
+    ap.add_argument("--core", default=None, help="with --version worktree: RuleCoreV2 fields (JSON object or file)")
     a = ap.parse_args(list(argv) if argv is not None else None)
-    vid = _vid(a.version)
+    vid = _vid(a.version, a.core)
     import dataclasses
 
     from ladder_lib.params import LadderParams
@@ -923,13 +924,17 @@ def main_table(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _vid(v: str) -> str:
-    """A version id as given ('worktree' resolved to this tree's id)."""
-    if v != "worktree":
+def _vid(v: str, core: str | None = None) -> str:
+    """A version id as given ('worktree' resolved to this tree's id; ``core``: the ``--core`` value,
+    ``params.core_arg``, for the worktree version only)."""
+    from ladder_lib.params import core_arg
+
+    obj, _ = core_arg(core)
+    if v != "worktree" and not obj:
         return str(v)
     from bloonsim.league.game import resolve_version
 
-    return str(resolve_version(v).get("id"))
+    return str(resolve_version(v, None, obj).get("id"))
 
 
 __all__ = ["Context", "judge_fixture", "main_table", "write_table"]

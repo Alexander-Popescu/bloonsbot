@@ -29,6 +29,9 @@ from typing import Any, Mapping, Sequence
 #: the bot's banana clicks are left out of the action lists (as ``league.game.run_game``)
 CLICKS = ("CollectAt", "HoverCollect")
 SCHEMA = "ladder-game/1"
+#: the ``--core`` argument's help (``ladder_lib.params.core_arg``)
+CORE_HELP = ("with --version worktree: RuleCoreV2 fields for the version's params, as a JSON object or a path to a "
+             "JSON file holding one (the version id then carries their hash)")
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -404,7 +407,7 @@ def main_one(argv: Sequence[str] | None = None) -> int:
     from bloonsim.league import game as G
     from bloonsim.league.bots import TIERS
 
-    from ladder_lib.params import out_dir
+    from ladder_lib.params import core_arg, out_dir
 
     ap = argparse.ArgumentParser(prog="tools/ladder.py one", description="Play one round-capped ladder game.")
     ap.add_argument("--fid", required=True, help="a survival fixture id (<match>/<slot>~s)")
@@ -415,12 +418,14 @@ def main_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--hold-rounds", type=int, default=1, choices=(1, 2))
     ap.add_argument("--out-root", default=None, help="the output folder (default ladder/<version>/<loadout>/r<K>)")
     ap.add_argument("--allow-hash-seed", action="store_true", help="play without PYTHONHASHSEED=0 (checks only)")
+    ap.add_argument("--core", default=None, help=CORE_HELP)
     a = ap.parse_args(list(argv) if argv is not None else None)
     hs = G.hash_seed_problem()
     if hs is not None and not a.allow_hash_seed:
         print(f"one {a.fid}: refused: {hs}", file=sys.stderr)
         return 2
-    version = G.resolve_version(a.version)
+    core, _ = core_arg(a.core)
+    version = G.resolve_version(a.version, None, core)
     fx = _fixture(a.fid)
     od = Path(a.out_root) if a.out_root else out_dir(str(version.get("id")), a.loadout, a.k)
     res = run_ladder_game(fx, version, a.tier, a.k, od, a.loadout, a.hold_rounds)
@@ -456,7 +461,7 @@ def main_run(argv: Sequence[str] | None = None) -> int:
     from bloonsim.league.bots import TIERS
     from bloonsim.league.takeover import run_procs
 
-    from ladder_lib.params import out_dir
+    from ladder_lib.params import core_arg, out_dir
 
     ap = argparse.ArgumentParser(prog="tools/ladder.py run", description="Ladder games for every survival fixture.")
     ap.add_argument("--version", required=True)
@@ -472,8 +477,10 @@ def main_run(argv: Sequence[str] | None = None) -> int:
     # round 5 item 5: main's build by default (this checkout's root: its engine AND its bot code; the version id then
     # names the output folder and the version's params); "pinned" = the version's own worktree (its engine and bot)
     ap.add_argument("--engine", default="here", choices=("here", "pinned"))
+    ap.add_argument("--core", default=None, help=CORE_HELP)
     a = ap.parse_args(list(argv) if argv is not None else None)
-    version = G.resolve_version(a.version)
+    core, core_child = core_arg(a.core)
+    version = G.resolve_version(a.version, None, core)
     vid = str(version.get("id"))
     if a.engine == "here":
         root = Path(__file__).resolve().parents[2]
@@ -493,7 +500,8 @@ def main_run(argv: Sequence[str] | None = None) -> int:
             skipped += 1
             continue
         cmd = V.game_cmd(root, str(script_path()), "one", "--fid", fid, "--version", a.version, "--round",
-                         str(a.k), "--tier", a.tier, "--loadout", a.loadout, "--hold-rounds", str(a.hold_rounds))
+                         str(a.k), "--tier", a.tier, "--loadout", a.loadout, "--hold-rounds", str(a.hold_rounds),
+                         *(("--core", core_child) if core_child is not None else ()))
         jobs.append((fid, cmd, od / "_proc" / f"{safe(fid)}.log"))
     print(f"run {vid} r{a.k} {a.loadout} {a.tier}: {len(jobs)} games ({skipped} already on disk), {a.procs} at a "
           f"time, root {root}", flush=True)
