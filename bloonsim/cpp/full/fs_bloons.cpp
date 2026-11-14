@@ -31,6 +31,7 @@ void Bloons::resize(i64 m) {
     underground.resize(m); spawn_round.resize(m); freeplay.resize(m);
     sp_resize(statuses, m); sp_resize(hit_ring, m); sp_resize(moab_ancestors, m); sp_resize(overflow, m);
     sp_resize(last_damage_type, m); sp_resize(engine_flags, m); sp_resize(regrow_history, m);
+    sp_resize(ug_hold, m);  // [ug-hold]
     purged.resize(m, 0);
 }
 
@@ -111,7 +112,7 @@ FS_SPLIT static void compact(Bloons& b) {
             if (!s.st[first + (i64)k]) s.v[first + (i64)k] = T();
     };
     spc(b.statuses); spc(b.hit_ring); spc(b.moab_ancestors); spc_triv(b.overflow); spc_triv(b.last_damage_type);
-    spc_triv(b.engine_flags); spc(b.regrow_history);
+    spc_triv(b.engine_flags); spc(b.regrow_history); spc_triv(b.ug_hold);
     i64 w = first + (i64)m;
     b.resize(w);
     b.n = w;
@@ -178,7 +179,7 @@ FS_SPLIT static void purge_dead(Bloons& b) {
     b.live.resize((size_t)w);
     const bool st_any = b.statuses.any, hr_any = b.hit_ring.any, ma_any = b.moab_ancestors.any;
     const bool ov_any = b.overflow.any, ld_any = b.last_damage_type.any, ef_any = b.engine_flags.any;
-    const bool rh_any = b.regrow_history.any;
+    const bool rh_any = b.regrow_history.any, uh_any = b.ug_hold.any;
     for (i64 i : fresh) {
         pg[i] = 1;
         if (st_any) sp_drop(b.statuses, i);
@@ -188,6 +189,7 @@ FS_SPLIT static void purge_dead(Bloons& b) {
         if (ld_any) sp_drop(b.last_damage_type, i);
         if (ef_any) sp_drop(b.engine_flags, i);
         if (rh_any) sp_drop(b.regrow_history, i);
+        if (uh_any) sp_drop(b.ug_hold, i);
     }
     b.n_purged = np;
 }
@@ -206,12 +208,13 @@ struct NewRow {
     bool sent = false, natural = false, underground = false;
     i64 spawn_round = 0;
     bool freeplay = false;
-    u64 st_statuses = 0, st_ring = 0, st_anc = 0, st_ovf = 0, st_ldt = 0, st_ef = 0, st_hist = 0;
+    u64 st_statuses = 0, st_ring = 0, st_anc = 0, st_ovf = 0, st_ldt = 0, st_ef = 0, st_hist = 0, st_ugh = 0;
     std::vector<StatusInst> statuses;
     std::vector<i64> ring, anc, hist;
     double ovf = 0;
     int ldt = -1;
     i64 ef = 0;
+    UgHold ugh;  // [ug-hold]
 };
 
 // row i = b.n, the columns already at least i + 1 long (append_row / flush resize)
@@ -231,6 +234,7 @@ static void fill_row(Bloons& b, NewRow& r) {
     if (r.st_ldt) { b.last_damage_type.st[i] = r.st_ldt; b.last_damage_type.v[i] = r.ldt; b.last_damage_type.any = true; }
     if (r.st_ef) { b.engine_flags.st[i] = r.st_ef; b.engine_flags.v[i] = r.ef; b.engine_flags.any = true; }
     if (r.st_hist) { b.regrow_history.st[i] = r.st_hist; b.regrow_history.v[i] = std::move(r.hist); b.regrow_history.any = true; }
+    if (r.st_ugh) { b.ug_hold.st[i] = r.st_ugh; b.ug_hold.v[i] = r.ugh; b.ug_hold.any = true; }
 }
 
 static void append_row(Bloons& b, NewRow& r) {
@@ -546,6 +550,34 @@ static void rbe_pool(Ctx& c, Side& side, int dtype, const std::vector<i64>& chil
     }
 }
 
+// [ug-hold] engine.bloons._hold_needed: whether the route mask differs from `flag` somewhere on [cd, hold] (`mask_cd`:
+// the mask at cd)
+static bool ug_hold_needed(const Route& r, double cd, float hold, bool flag, bool mask_cd) {
+    if (cd > (double)hold || r.ug.empty()) return false;
+    if (mask_cd != flag) return true;
+    for (const auto& s : r.ug)
+        if ((cd <= (double)s.first && s.first <= hold) || (cd <= (double)s.second && s.second <= hold)) return true;
+    return false;
+}
+
+// [ug-hold] engine.bloons._apply_ug_hold (end of the BLOONS phase): a held child within its hold keeps the inherited
+// flag (the move wrote the route mask); past it, or dead, the entry is dropped
+static void apply_ug_hold(Ctx& c, Side& side) {
+    Bloons& b = side.bloons;
+    bool left = false;
+    for (i64 i = 0; i < b.n; i++) {
+        if (!b.ug_hold.st[i]) continue;
+        if (!b.alive[i] || b.distance[i] > b.ug_hold.v[i].hold) {
+            b.ug_hold.st[i] = 0;
+            b.ug_hold.v[i] = UgHold();
+            continue;
+        }
+        b.underground[i] = (b.ug_hold.v[i].flag && c.d.bloons[(size_t)b.type_idx[i]].can_ug) ? 1 : 0;
+        left = true;
+    }
+    b.ug_hold.any = left;
+}
+
 // [C4a] the children ids go to `child_ids` (a caller's reused buffer, cleared here); returns whether the children
 // are already in the table. The parent's ring / history are read in place (nothing writes them before the children
 // are built), the children types from the BloonType
@@ -595,6 +627,16 @@ static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, b
     i64 rnd = side.round.round;
     i64 route = b.route[row];
     const Route* r = side.ms->route(route);
+    // [ug-hold] engine.bloons._path_flag: the parent's held flag within its hold, else the route mask at its distance
+    float p_hold = b.distance[row];
+    bool p_flag = false;
+    if (b.ug_hold.st[row] && b.distance[row] <= b.ug_hold.v[row].hold) {
+        p_hold = b.ug_hold.v[row].hold;
+        p_flag = b.ug_hold.v[row].flag != 0;
+    } else if (!r->ug.empty()) {
+        float px, py;
+        route_point(*r, b.distance[row], &px, &py, &p_flag);
+    }
     bool child_fp = b.freeplay[row];  // freeplay_status_inherited
     bool has_ring = b.hit_ring.st[row] && !b.hit_ring.v[row].empty();
     const std::vector<i64>& ring = b.hit_ring.v[row];  // read only when has_ring
@@ -620,7 +662,13 @@ static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, b
         float x, y;
         bool ug_here;
         route_point(*r, F(cd), &x, &y, &ug_here);
+        u64 ugh_st = 0;
+        if (cd <= (double)p_hold) {  // [ug-hold] behind (or at) the parent's cursor: the parent's path flag
+            if (ug_hold_needed(*r, cd, p_hold, p_flag, ug_here)) ugh_st = stamp();
+            ug_here = p_flag;
+        }
         NewRow nr;
+        if (ugh_st) { nr.st_ugh = ugh_st; nr.ugh.hold = p_hold; nr.ugh.flag = p_flag ? 1 : 0; }
         nr.id = cid; nr.popped = hp_now <= 0; nr.type_idx = cti; nr.spawned = rg ? b.spawned_type_idx[row] : cti;
         nr.health = F(hp_now); nr.max_health = F(hp); nr.route = route; nr.distance = F(cd); nr.x = x; nr.y = y;
         nr.camo = camo; nr.regrow = rg; nr.regrow_timer = (rg && i == 0) ? b.regrow_timer[row] : 0.0f;
@@ -743,6 +791,12 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
     if (b.hit_ring.st[row]) { nr.st_ring = stamp(); nr.ring = std::move(b.hit_ring.v[row]); b.hit_ring.st[row] = 0; }
     if (b.moab_ancestors.st[row]) { nr.st_anc = stamp(); nr.anc = std::move(b.moab_ancestors.v[row]); b.moab_ancestors.st[row] = 0; }
     if (b.last_damage_type.st[row]) { nr.st_ldt = stamp(); nr.ldt = b.last_damage_type.v[row]; b.last_damage_type.st[row] = 0; }
+    if (b.ug_hold.st[row]) {  // [ug-hold] the cursor goes along
+        nr.st_ugh = stamp();
+        nr.ugh = b.ug_hold.v[row];
+        b.ug_hold.st[row] = 0;
+        b.ug_hold.v[row] = UgHold();
+    }
     b.regrow_history.st[row] = 0;
     if (has_new_hist) { nr.st_hist = stamp(); nr.hist = std::move(new_hist); }
     // engine.status.on_regrow (the new row must be in the table): ClearStatusEffects(true) on the old bloon, GetCopy
@@ -1061,6 +1115,7 @@ void process_bloons(Ctx& c) {
             flush(b, pending);
         }
     }
+    if (side.bloons.ug_hold.any) apply_ug_hold(c, side);  // [ug-hold]
     grid_hook(c, side);  // RebuildGrid at the end of the phase (only with towers or live tasks)
 }
 

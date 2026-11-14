@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from bloonsim.match.config import MatchConfig
 
 #: ABI of bloonsim/cpp/full this Python code calls; a stale build is ignored
-ABI = 20  # [dec-aim] the hand-aim stand-in in Fire (MatchConfig.hand_aim "auto", flags["hand_aimed"])
+ABI = 21  # [pwf] the spawner's self queue, [ug-hold] the bloons' held path flags (pack layout)
 
 #: why ``lib`` is None ("" when the extension loaded)
 LOAD_ERROR = ""

@@ -1131,6 +1131,11 @@ static u64 side_fingerprint(const State& s, int slot) {
         hf(H, b.health[i]); hf(H, b.max_health[i]); H.u((u64)b.route[i]); hf(H, b.distance[i]);
         hf(H, b.x[i]); hf(H, b.y[i]); H.u(b.camo[i]); H.u(b.regrow[i]); hf(H, b.regrow_timer[i]);
         H.u(b.sent[i]); H.u(b.natural[i]); H.u(b.underground[i]); H.u((u64)b.spawn_round[i]); H.u(b.freeplay[i]);
+        if (b.ug_hold.any && (size_t)i < b.ug_hold.st.size() && b.ug_hold.st[(size_t)i]) {  // [ug-hold] only when held
+            H.tag('U');
+            hf(H, b.ug_hold.v[(size_t)i].hold);
+            H.u(b.ug_hold.v[(size_t)i].flag);
+        }
         if (b.statuses.any && (size_t)i < b.statuses.st.size() && b.statuses.st[(size_t)i])
             for (auto& si : b.statuses.v[(size_t)i]) {
                 H.u(si.bit); hf(H, si.remaining); H.u((u64)si.layers_left); hf(H, si.speed_scale);
@@ -1539,6 +1544,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // flags bloon_adjustment / boost_reducer / bloon_round_reducer and the "player_damage" message run natively;
     // 19: [C8-5] weapon private "disabled_tasks" carried and read (the WeaponSt mirror: a build without it would
     // ignore the runtime set), node code 46 (ChangeSubtaskEnabled) with x3 "to_enable" / "to_disable"
-    PyModule_AddIntConstant(m, "ABI", 20);
+    // 21: [pwf] the spawner pack carries the self queue (4 items); [ug-hold] the bloons pack carries ug_hold (28 items)
+    PyModule_AddIntConstant(m, "ABI", 21);
     return m;
 }

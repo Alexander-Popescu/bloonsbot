@@ -580,6 +580,12 @@ struct Sparse {
     bool has(i64 r) const { return st[r] != 0; }
 };
 
+// [ug-hold] BloonTable.ug_hold: a child keeps its parent's path (underground) flag until its distance passes `hold`
+struct UgHold {
+    float hold = 0.0f;
+    u8 flag = 0;
+};
+
 struct Bloons {
     i64 n = 0;
     std::vector<i64> id;
@@ -601,6 +607,7 @@ struct Bloons {
     Sparse<int> last_damage_type;  // interned damage type name ("" allowed)
     Sparse<i64> engine_flags;
     Sparse<std::vector<i64>> regrow_history;  // tuple
+    Sparse<UgHold> ug_hold;  // [ug-hold] (hold, flag)
     std::vector<GoneTower> gone;  // removed towers still referenced by statuses (StatusInst::gone), fs_status.cpp
     // [C9-1] lazy compaction (fs_bloons.cpp purge_dead): a purged row is a dead row the reference's BloonTable.compact
     // has already dropped; it stays in the columns (alive 0, no sparse entries) until the real compaction runs
