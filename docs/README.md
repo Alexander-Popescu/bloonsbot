@@ -10,6 +10,9 @@ Tests: `tools/smoke.py` (20 s), and when an engine file changed `tests/conforman
 `archive/tests_2026-11-14/`. The decision core is `decision_core/` + `lab/`; it is measured on the round ladder
 (`tools/ladder.py run`, `table`).
 
+Kept as archive, never deleted, moved or pruned (the owner, 2026-11-14): the old worktrees under `wt/`, the old
+branches, and the ladder result folders under `game_data/league/ladder/`.
+
 ## `bloonsim/` packages
 
 | Package | Purpose | Main modules / entry point | Tests |
