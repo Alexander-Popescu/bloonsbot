@@ -895,7 +895,9 @@ class TablesPlayer(RootPlayer):
                         and float(best["V"]) > cur + margin + 1e-9:
                     # round 5 item 2: a switch waits for the reader to finish the root unless a real deadline is on
                     # (a leak of wait's before the read deadline, his rush on our field, our lives falling, the hold
-                    # row's P(death) above read_hold_pdeath)
+                    # row's P(death) above read_hold_pdeath; that last one, like the core's, not before the scenario
+                    # round: off while lines_decide and lines_scenarios are on and the round is below
+                    # lines_scenarios_from_round)
                     n_un = int(meta.get("unread") or 0)
                     dl = None
                     if n_un > 0:
@@ -907,7 +909,10 @@ class TablesPlayer(RootPlayer):
                         hold = snap.row("answer", "hold")
                         hpd = float((hold or {}).get("p_death_expected") or 0.0)
                         thr = getattr(c, "read_hold_pdeath", None)
-                        if dl is None and thr is not None and hpd > float(thr) + 1e-12:
+                        scen_round_off = bool(getattr(c, "lines_decide", False)
+                                              and getattr(c, "lines_scenarios", False)) \
+                            and rnd < int(getattr(c, "lines_scenarios_from_round", 0) or 0)
+                        if dl is None and thr is not None and not scen_round_off and hpd > float(thr) + 1e-12:
                             dl = f"hold_p_death{hpd:.3f}"
                     if n_un == 0 or dl is not None:
                         self.follow_stats.setdefault("better_at", []).append([int(tick), n_un, dl])
