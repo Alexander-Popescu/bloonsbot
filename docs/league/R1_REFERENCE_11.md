@@ -51,7 +51,7 @@ bot's options lack (no generator class): every passing own line is farm, farm 1/
 eco sends, sales. No seat is explained by a "longer play" of P (`longer` None in every summary). The verdict is
 not shown wrong on any seat.
 
-Tool and simulator defects found: the bot's game differs between two runs of one commit; `search2 --loadout
+Tool and simulator defects found: the bot's game differs between two runs of one commit; `search --loadout
 pro_p` hangs before the search on the three Apprentice + Farm + Chipper seats (no output after the fixture line
 in 1,200 s, twice); the continuation of round 3; the summary's best; `--version` by id; the weak search (below).
 
@@ -61,10 +61,10 @@ search's bot game, run 3 at a time or with different settings, are not).
 
 Not done: the defence drills (step 6).
 
-## 2. The search through T(3) (`search2 --round 2`, tags `r1w`), `own` and `pro_p`
+## 2. The search through T(3) (`search --round 2`, tags `r1w`), `own` and `pro_p`
 
 Command (from the main repo, one run at a time, 3 processes):
-`tools/ladder.py search2 --version worktree --round 2 --fids <seats> --loadout own|pro_p --cap-s 720 --procs 3
+`tools/ladder.py search --version worktree --round 2 --fids <seats> --loadout own|pro_p --cap-s 720 --procs 3
 --tag r1w` on the root `wt/ref11`. Results: `game_data/league/ladder/worktree-75d5590-44136fa3/<loadout>/r2/search2/
 <seat>_r2.r1w.json`, logs beside them in `_proc/`.
 
@@ -81,9 +81,9 @@ What the window means (found on the first seat):
 - **Reader defect 1 (search tool):** the summary's "best" is the line with the most lives, then FW near
   (`ladder_summary`, `_best_line`), not the line that is best under the verdict (W = FW + 20 x lives, V1, V2). A
   line that passes the verdict with fewer lives is never reported as best.
-- **Reader defect 2:** `search2-show --version worktree` looks in a folder named `worktree` (issue 142).
+- **Reader defect 2:** `search-show --version worktree` looks in a folder named `worktree` (issue 142).
 - Fix of both in progress: Opus agent, worktree `wt/search-verdict`, branch `search-verdict` (a `--verdict` table
-  in `search2-show`: every scored line against P at Tc, V1, V2, dead in the next round).
+  in `search-show`: every scored line against P at Tc, V1, V2, dead in the next round).
 
 ### DUDOHXT/0, own (first run)
 
@@ -101,9 +101,9 @@ Bot's rows replayed on the record clock: [122, 7066.85, 21780.14] (the ladder ga
 | search (3 lines) | [78-80, 9539-9610, 32883-32948] | about 11150 / 34500 | pass at T(3) | dead in round 3 |
 
 Reader fix done: commit 7a5f3e68, branch `search-verdict`, worktree `wt/search-verdict` (not merged; one file,
-`tools/ladder_lib/search2.py`: `search2-show --verdict [--life-price X]`, `--version worktree` resolved). The
+`tools/ladder_lib/search2.py`: `search-show --verdict [--life-price X]`, `--version worktree` resolved). The
 tables below are printed with it:
-`tools/ladder.py search2-show --version worktree-75d5590-44136fa3 --round 2 --fid <seat> --loadout <l> --tag r1w
+`tools/ladder.py search-show --version worktree-75d5590-44136fa3 --round 2 --fid <seat> --loadout <l> --tag r1w
 --verdict` on the root `wt/search-verdict`.
 
 ### What `dead_next` means (found while reading the tables)

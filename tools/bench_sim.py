@@ -11,7 +11,7 @@ Usage (from the worktree root, through tools/venv_run.py):
   tools/bench_sim.py idle [--map park] [--dense-round 28] [--ticks 1800]   [perf] py vs cpp vs cpp_full / Rollout
   tools/bench_sim.py zoo [--towers A,B,C] [--tiers 2] [--dense-round 28]   [perf] towers on the full-tick engine
 
-Training-shaped suite (tools/bench/, docs/simulator/PERFORMANCE.md section 10):
+Training-shaped suite (tools/bench/, archive/docs/simulator/PERFORMANCE.md section 10):
   tools/bench_sim.py suite [--json out.json] [--md out.md] [--phases] [--maps a,b] [--rounds 5,12,20,30]
         snapshots (cached in scratch/bench_cache/), then one child process per engine group: `py` under
         BLOONSIM_CORE=py (pure reference), `cpp,cpp_full`; merges the rows, checks digests, prints markdown

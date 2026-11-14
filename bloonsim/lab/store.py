@@ -1,4 +1,4 @@
-"""The table store of the labs (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.5): one immutable, schema-versioned
+"""The table store of the labs (``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.5): one immutable, schema-versioned
 snapshot (:class:`TableSet`, schema ``tables/1``) of the four status tables, swapped by reference.
 
 * ECO: one :class:`~bloonsim.economy.eco_table.EcoRow` per side, ``(ours, his)``, either None.

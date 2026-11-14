@@ -141,7 +141,7 @@ class SearchV2Params:
     #: the S5 check: compute the defence frontier (and the greedy seeds) only, write the file, no search
     FRONTIER_ONLY: bool = False
     # ---- 2026-11-13 round: the window, P inside the space, seeds ----
-    #: item 1: translate the recorded lines into items and replay them (``search2-covers``), no search
+    #: item 1: translate the recorded lines into items and replay them (``search-covers``), no search
     COVERS_ONLY: bool = False
     #: item 2: a window of round j > 1 runs rounds 1..j from the round-1 start, stage by stage, each stage's F carried
     #: as the next stage's start states (False: round j alone from the bot's own position at T(j))

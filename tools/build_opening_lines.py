@@ -1,7 +1,7 @@
 """A CHECK only (the owner 2026-11-13: the bot reads no table of stored moves; ``opening_lines.json`` is never read by
 the bot): ``--check`` reports, per seat, whether the bot's line generator holds the pro's first placement. Without
 it: build ``bloonsim/decision_core/opening_lines.json``, the pros' openings per map (B1 of
-``docs/league/ROUND1_READING.md`` §7, the coordinator's decisions of 2026-11-13): every pro seat's first three
+``archive/docs/ROUND1_READING.md`` §7, the coordinator's decisions of 2026-11-13): every pro seat's first three
 purchases of the pre-game and round 1 as an ordered list of steps (no ticks, no spots), deduplicated, the winners'
 lines first, then the most frequent.
 

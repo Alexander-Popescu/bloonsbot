@@ -2,7 +2,7 @@
 the bot): ``--check`` reports whether the bot's generated spike rows come within a tolerance of the pros' spike
 points. Without it: build ``bloonsim/decision_core/spike_points.json``, the pros' recorded Red Hot Spikes points of
 rounds 1-2, per map
-and side (B3 of ``docs/league/ROUND1_READING.md`` §7: the first spike rows the DefenceLab forks).
+and side (B3 of ``archive/docs/ROUND1_READING.md`` §7: the first spike rows the DefenceLab forks).
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/build_spike_points.py [--dataset DIR] [--rounds 2]
         [--rooms ZOMG ...]   (default ZOMG only: the records whose room.name is exactly "ZOMG"; --rooms alone: all)

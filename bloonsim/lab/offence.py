@@ -1,4 +1,4 @@
-"""The OffenceLab: keeps the RUSH table current (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.3, T5).
+"""The OffenceLab: keeps the RUSH table current (``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.3, T5).
 
 **Rows.** :meth:`OffenceLab.refresh` enumerates every rush we could send now (``rush.enumerate.enumerate_rushes``,
 from the complete dump down) with the funding tiers of our ECO row (:func:`funding_from_eco`: L0 cash, L1 + the

@@ -1,4 +1,4 @@
-"""The decision core's interface (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.6): a core reads the status tables
+"""The decision core's interface (``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.6): a core reads the status tables
 (one immutable ``lab.store.TableSet``) and returns a :class:`Decision` (or None: the tables are not ready to decide
 on), a list of table row keys plus the actions they stand for, which ``live.transaction.build`` turns into inputs
 (:meth:`Decision.transaction`).

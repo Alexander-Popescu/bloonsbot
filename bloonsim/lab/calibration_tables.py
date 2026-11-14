@@ -1,4 +1,4 @@
-"""The labs' own calibration tables (T8, ``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.7.2; schema
+"""The labs' own calibration tables (T8, ``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.7.2; schema
 ``lab_calibration/1``, ``bloonsim/lab/calibration_tables.json``), fitted by ``tools/proof.py tables-calibration --fit``
 on the labs' own branch set over recorded rushes, and :class:`LabCalibration`, the adapter the labs read through their
 existing ``calibration=`` parameter. The live search's table (``search/calibration.json``) is not touched: this is a

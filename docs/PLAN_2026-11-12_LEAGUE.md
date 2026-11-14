@@ -80,7 +80,7 @@ earlier versions of the bot, humans met live (kept as positions for reproducing 
 enough for wins: it defends against the human it played, not against us (a ZOMG winner with $511 of defence died in
 round 5 to Blue eco sends the real player would have answered). The reacting seat is itself checked: every recorded
 match is replayed pro against pro with one seat reacting, and bands where it does not end as the real player ended
-are used for survival only. Design: `docs/league/DESIGN_OPPONENT.md`. Trusted bands today: rounds 1-5 only
+are used for survival only. Design: `archive/docs/DESIGN_OPPONENT.md`. Trusted bands today: rounds 1-5 only
 (OPEN_ISSUES 75), measured on the pool before the ZOMG filter.
 
 ### 3.2 Runs, cheapest first
@@ -96,7 +96,7 @@ A version must not lose on positions to reach fast games, and must win on fast g
 ### 3.3 The gate's verdict
 
 1. Every game is paired with a champion game: same map, side, seed, opponent. The verdict is a sequential test on
-   the pairs (`eval/stats.py`: SPRT, Wilson intervals, Elo), stopped as soon as it is settled, with a cap.
+   the pairs (`league/stats.py`: SPRT, Wilson intervals, Elo), stopped as soon as it is settled, with a cap.
 2. Scored: wins against reacting seats in trusted bands (a kill confirmed against the strongest reaction, otherwise
    half); survival games as a gate (survives less, or keeps fewer lives and less income than the champion on the
    same fixtures: dropped); seat takeover (loses ground: dropped before any full game).
@@ -269,17 +269,15 @@ Words: **seat** = one recorded pro, the bot's opponent in a fixture. **P** = the
 3. **Every death becomes a position**: a game the bot loses adds a start point 1,000 ticks before the first life
    lost to the position set.
 4. **The league runs only on a clean scan** (§3).
-5. **Speed**: one slow game is profiled (`tools/profile_game.py`); what the profile shows is built as
+5. **Speed**: one slow game is profiled (`archive/tools_2026-11-14/profile_game.py`); what the profile shows is built as
    engine-neutral changes checked by identical decision records.
 
 ### 5.1 The tools and their state (2026-11-14, at the close of the preparation goal)
 
 | tool | state |
 |---|---|
-| `tools/ladder.py` + `tools/ladder_lib/` | built: `one`, `run`, `ref`, `table`, `diff` (round-capped games, the whole-position verdict, ZOMG filter); `psource` (the pro's side of the verdict from the record, `P_SOURCE` "record"; cash reconciles on 1150 of 1150 seat-rounds through round 14); search v2 (`search2`, `search2-one`, `search2-covers`, `search2-show`, `table2`, `loadouts2`, `frontier-one`: `docs/league/SEARCH_V2.md`, the record's round clock, powers as items, seeds sampled; discrete sends built and off, `ECO_COUNTS`); drills (`drill-defence`, with `--kill`). The round's best lines are written to `search_lines.json`, which the decision core reads as stored options (no baking step: design §10, the chosen line is followed). The run plan for round 1 is SEARCH_V2 §20. Never run: drills from a searched line (`--from-line`). |
+| `tools/ladder.py` + `tools/ladder_lib/` | built: `one`, `run`, `ref`, `table`, `diff` (round-capped games, the whole-position verdict, ZOMG filter); `psource` (the pro's side of the verdict from the record, `P_SOURCE` "record"; cash reconciles on 1150 of 1150 seat-rounds through round 14); search v2 (`search`, `search-one`, `search-covers`, `search-show`, `search-table`, `loadouts`, `frontier-one`: `docs/league/SEARCH_V2.md`, the record's round clock, powers as items, seeds sampled; discrete sends built and off, `ECO_COUNTS`); drills (`drill-defence`, with `--kill`). The round's best lines are written to `search_lines.json`, which the decision core reads as stored options (no baking step: design §10, the chosen line is followed). The run plan for round 1 is SEARCH_V2 §20. Never run: drills from a searched line (`--from-line`). |
 | `tools/scan.py` | built: ladder folders, `--max-round`, the seat comparison with P from the record. |
-| `tools/profile_game.py` | built (profile of one game). |
-| `tools/probe_diverge.py` | built: records against the simulator (`run`, `report`, `--shift`, `classbias`). |
 | `tools/league.py` | built: `run`, `submit`, `status`, `report`, `reference`, `validity`, `pool`, takeover. The league still pins an old engine build; the two ways to re-pin at the gate are in SEARCH_V2 §17. |
 
 Measured [M]: a round-1 ladder game takes about 11 s; a smoke game of the decision core takes about 280 s; the
@@ -289,7 +287,7 @@ about 7-7.7 h on 6 processes. Not measured [E]: later rounds, the loadout sweep 
 ### 5.2 Where round 1 stands (status block, replace when it changes)
 
 **2026-11-14.** Round 1 has not been run on today's code. Every round-1 count made before 2026-11-13 (102 / 109 of
-214 and later) is void: it was measured before the simulator, record and verdict fixes (`docs/league/READINESS.md`,
+214 and later) is void: it was measured before the simulator, record and verdict fixes (`archive/docs/READINESS.md`,
 `docs/league/OPEN_ISSUES.md` items 84-126).
 
 1. Ready: the pool (31 ZOMG records / 62 seats, plus 25 ladder-only seats judged from the record); the verdict
@@ -404,7 +402,7 @@ The owner, 2026-11-13: "randomness and fp errors are fine, but actual gameplay a
      price, effect, round end, income or collection. A (B) departure is a bug, fixed at once (§8 item 5).
 2. **A round block is opened only when no (B) departure remains in it on the ZOMG records.** A percentage of
    agreement is not a pass.
-3. The audit in progress writes `docs/league/SIM_AUDIT_2026-11-13.md`: the first departure per record, its class,
+3. The audit in progress writes `archive/docs/SIM_AUDIT_2026-11-13.md`: the first departure per record, its class,
    and the briefs for the fixes. (Not yet in the repo when this section was written.) §7's "blocks it" column is
    the list known before the audit; the audit replaces it.
 4. Correction of an earlier framing (OPEN_ISSUES 69, 73): the survive / die agreement of the simulator with the
@@ -422,9 +420,7 @@ The owner, 2026-11-13: "randomness and fp errors are fine, but actual gameplay a
    `match/` changed.
 3. The rest of `tests/` is frozen: not extended, not required to pass. A test that blocks an accepted change is
    removed with it.
-4. The identical-decision-records gate (`tools/prune_gate.py`) applies only to a pure file move and to the speed
-   changes of §5.0 item 5.
-5. A crash in a ladder or league game is a bug: fixed at once (§8).
+4. A crash in a ladder or league game is a bug: fixed at once (§8).
 
 ---
 
@@ -432,7 +428,7 @@ The owner, 2026-11-13: "randomness and fp errors are fine, but actual gameplay a
 
 Each ends with the exit numbers of §5.A item 9 read from the table, not with a document. **Entry condition of
 every block (§5.7): no gameplay-affecting (B) departure of the simulator from the ZOMG records remains in the
-block's rounds** (`docs/league/SIM_AUDIT_2026-11-13.md`); an agreement percentage is not a pass. Separately, kills
+block's rounds** (`archive/docs/SIM_AUDIT_2026-11-13.md`); an agreement percentage is not a pass. Separately, kills
 against the reacting seat count only in bands where that seat ends as the real player ended (§3.1).
 
 | step | what | simulator work known to block it (OPEN_ISSUES; superseded by the audit) | done when |
@@ -527,7 +523,7 @@ holds until the owner approves the change.
 6. Gate games are played to the end.
 7. The live block is the owner testing the work; it is not a step of this plan's sequence.
 8. `CLAUDE.md` was updated on the owner's go.
-Also: nothing runs (ladder, search for results, drills, league) until `docs/league/READINESS.md` is closed.
+Also: nothing runs (ladder, search for results, drills, league) until `archive/docs/READINESS.md` is closed.
 
 1. **The 40 excluded ZOMG matches.** Admit those where only the opponent holds a Dartling Gun or Mortar (the bot
    never has to play one; the opponent's replayed aim pops less than the real game, OPEN_ISSUES 59), or harvest more

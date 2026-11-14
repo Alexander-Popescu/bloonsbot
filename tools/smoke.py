@@ -1,4 +1,4 @@
-"""The smoke check (``docs/PLAN_2026-11-12_LEAGUE.md`` §6, ``docs/league/DESIGN.md`` §1): the only check an agent
+"""The smoke check (``docs/PLAN_2026-11-12_LEAGUE.md`` §6, ``archive/docs/DESIGN.md`` §1): the only check an agent
 runs.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/smoke.py [--skip-game] [--skip-live]

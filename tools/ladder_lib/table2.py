@@ -6,7 +6,7 @@ claim, the best line against the record's P (the judge's) and P_sim, the gap, th
 longer play, a bound error, P's towers outside the loadout), and the counts over the seats (by claim, the seats
 whose best line beats P, the checks' violations summed).
 
-    tools/ladder.py table2 --version V --round K [--loadout own pro ...] [--tag T]
+    tools/ladder.py search-table --version V --round K [--loadout own pro ...] [--tag T]
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ def main_table2(argv: Sequence[str] | None = None) -> int:
 
     from ladder_lib.params import ladder_root
 
-    ap = argparse.ArgumentParser(prog="tools/ladder.py table2", description="S7: the search2 table of a round.")
+    ap = argparse.ArgumentParser(prog="tools/ladder.py search-table", description="S7: the search table of a round.")
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="k")
     ap.add_argument("--loadout", nargs="*", default=None)

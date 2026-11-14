@@ -6,5 +6,5 @@
   dense / zoo / idle fields), returned as plain dict rows.
 * :mod:`tools.bench.report`: rows -> markdown tables.
 
-See docs/simulator/PERFORMANCE.md section 10.
+See archive/docs/simulator/PERFORMANCE.md section 10.
 """

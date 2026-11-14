@@ -17,7 +17,7 @@ import dataclasses
 from typing import Any, Mapping
 
 LOADOUTS = ("own", "pro", "pro_p")
-#: S8 (2026-11-13 round 4): any three towers, ``q_<A>+<B>+<C>`` (a loadout candidate of ``loadouts2``)
+#: S8 (2026-11-13 round 4): any three towers, ``q_<A>+<B>+<C>`` (a loadout candidate of ``loadouts``)
 Q_PREFIX = "q_"
 
 

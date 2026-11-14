@@ -4,7 +4,7 @@ The bot may play any loadout; the ladder compares it, whatever it plays, with th
 candidates are (§10.1): the ``N_LOADOUTS`` most used three-tower loadouts of the ZOMG pool's seats on the map
 (winners' seats weight 2, the pool's weights; the record's three, the lottery tower never), the bot's own loadout
 (``own``) and, per seat, the pro's in that seat (``pro``). A candidate holding a manual-aim tower, a tower not in the
-data or not native is dropped and listed. Each candidate is searched per seat with ``search2`` (loadout
+data or not native is dropped and listed. Each candidate is searched per seat with ``search`` (loadout
 ``q_<A>+<B>+<C>``, :mod:`ladder_lib.loadout`); the chain of §10.2 is the window from round 1 (item 2,
 ``WINDOW_FROM_ROUND1``: each stage's F, and its carry band, are the next stage's starts), so no chain state is
 stored apart from the search's own stages.
@@ -14,7 +14,7 @@ judge's, ``summary.best_vs_P_record.dominates``; P_sim where the record is not u
 line's FW near and FW end minus P's, (c) the seats with claim ``proved_exact``. Ranked by (a), then (b) near. Written
 to ``<ladder>/<version>/loadouts_r<k>_<map>.md`` and printed.
 
-    tools/ladder.py loadouts2 --version V --round K --map M [--fids F...] [--n 5] [--cap-s S] [--set ...]
+    tools/ladder.py loadouts --version V --round K --map M [--fids F...] [--n 5] [--cap-s S] [--set ...]
         [--tag lo] [--table-only]
 """
 
@@ -143,7 +143,7 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
     from ladder_lib.params import ladder_root
     from ladder_lib.search2 import main_search2
 
-    ap = argparse.ArgumentParser(prog="tools/ladder.py loadouts2", description="S8: the loadout table of a map.")
+    ap = argparse.ArgumentParser(prog="tools/ladder.py loadouts", description="S8: the loadout table of a map.")
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="k")
     ap.add_argument("--map", required=True, help="a map, or all (every map's searches in one pool)")
@@ -164,7 +164,7 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
     # cap: a cap under about 330 s can lose the result (the child stopped in its finals)
     ap.add_argument("--short-cap-s", type=float, default=400.0, dest="short_cap_s")
     ap.add_argument("--keep", nargs="*", default=["own"], help="candidates always in the shortlist")
-    ap.add_argument("--procs", type=int, default=1, help="seats searched at a time (search2 --procs)")
+    ap.add_argument("--procs", type=int, default=1, help="seats searched at a time (search --procs)")
     a = ap.parse_args(list(argv) if argv is not None else None)
     from ladder_lib.params2 import SearchV2Params
 
@@ -178,7 +178,7 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
 
         maps = sorted({str(s.get("map")) for s in P.ladder_seats(P.load_pool() or {})})
         if a.fids:
-            print("loadouts2 --map all: --fids is ignored (every seat of every map)", flush=True)
+            print("loadouts --map all: --fids is ignored (every seat of every map)", flush=True)
     else:
         maps = [a.map]
     plans: dict[str, dict[str, Any]] = {}
@@ -193,7 +193,7 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
             [q_name(c, pw) for c, _w in cands for pw, _pw in pcands]
         if a.max_candidates is not None:
             names = names[:int(a.max_candidates)]
-        print(f"loadouts2 {m} r{a.k}: seats {fids}; tower sets {[(list(c), w) for c, w in cands]}; dropped "
+        print(f"loadouts {m} r{a.k}: seats {fids}; tower sets {[(list(c), w) for c, w in cands]}; dropped "
               f"{dropped}; power sets {[(list(c), w) for c, w in pcands]}; dropped {pdropped}; candidates {names}",
               flush=True)
         plans[m] = {"cands": cands, "dropped": dropped, "pcands": pcands, "pdropped": pdropped, "fids": fids,
@@ -221,7 +221,7 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
             srows, pl["short_lines"] = table(vid, a.k, pl["fids"], pl["names"], stag)
             best = [r["loadout"] for r in srows if r["seats"] > 0][:int(a.shortlist)]
             pl["names"] = [x for x in pl["names"] if x in best or x in set(a.keep)]
-            print(f"loadouts2 {m} shortlist (cap {a.short_cap_s} s, tag {stag}): {pl['names']}", flush=True)
+            print(f"loadouts {m} shortlist (cap {a.short_cap_s} s, tag {stag}): {pl['names']}", flush=True)
     run(float(a.cap_s), a.tag, "names")
     for m in maps:
         pl = plans[m]
@@ -245,7 +245,7 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
 
 
 def _run_pool(a: Any, vid: str, pairs: Sequence[tuple[str, str]], cap: float, tag: str) -> None:
-    """(loadout, seat) searches as one pool of ``search2-one`` children (as ``search2``'s, engine "here"), ``--procs``
+    """(loadout, seat) searches as one pool of ``search-one`` children (as ``search``'s, engine "here"), ``--procs``
     at a time; each child stops its own search in time, the pool stops a child at the cap."""
     import sys
     import time
@@ -257,20 +257,20 @@ def _run_pool(a: Any, vid: str, pairs: Sequence[tuple[str, str]], cap: float, ta
     from ladder_lib.params import out_dir
 
     if a.engine != "here":
-        print("loadouts2 --map all: the pool runs on this worktree's engine (--engine here)", file=sys.stderr)
+        print("loadouts --map all: the pool runs on this worktree's engine (--engine here)", file=sys.stderr)
     root = Path(__file__).resolve().parents[2]
     eng = f"here:{root.name}"
     jobs = []
     for name, fid in pairs:
-        cmd = V.game_cmd(root, str(script_path()), "search2-one", "--fid", fid, "--version", a.version, "--round",
+        cmd = V.game_cmd(root, str(script_path()), "search-one", "--fid", fid, "--version", a.version, "--round",
                          str(a.k), "--loadout", name, "--cap-s", str(cap), "--engine", eng, "--tag", tag,
                          *(["--set", *a.set] if a.set else []))
         jobs.append((f"{name} {fid}", cmd, out_dir(vid, name, a.k) / "search2" / "_proc" /
                      f"{safe(fid)}_r{a.k}.{tag}.log"))
-    print(f"loadouts2 pool r{a.k} tag {tag}: {len(jobs)} searches, {a.procs} at a time, cap {cap} s", flush=True)
+    print(f"loadouts pool r{a.k} tag {tag}: {len(jobs)} searches, {a.procs} at a time, cap {cap} s", flush=True)
     t0 = time.perf_counter()
     run_procs(jobs, int(a.procs), float(cap), lambda key, rc, log: print(f"{key}: rc {rc} (log {log})", flush=True))
-    print(f"loadouts2 pool tag {tag}: wall {time.perf_counter() - t0:.0f} s", flush=True)
+    print(f"loadouts pool tag {tag}: wall {time.perf_counter() - t0:.0f} s", flush=True)
 
 
 __all__ = ["candidates", "main_loadouts", "power_candidates", "table"]

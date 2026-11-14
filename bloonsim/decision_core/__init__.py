@@ -1,4 +1,4 @@
-"""The decision core over the status tables (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.6, T7; the player, T9).
+"""The decision core over the status tables (``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.6, T7; the player, T9).
 Named ``decision_core`` because ``bloonsim/core.py`` is the engine's core selection (Python / C++), which a
 ``bloonsim/core/`` package would shadow.
 

@@ -61,15 +61,13 @@ branches, and the ladder result folders under `game_data/league/ladder/`.
 
 | What | Command |
 |---|---|
-| Live bot | `run -m bloonsim.live.run practice\|arena\|live` (the table core by default, labs on every core; `--core search` for the search core; every real match needs the owner's go) |
+| Live bot | `run -m bloonsim.live.run practice\|arena\|live` (the table core, labs on every core; every real match needs the owner's go) |
 | Headless match | `run -m bloonsim --map park --p0 scripted --p1 idle --seed 1` (`--p0 tables --workers 4` for the table core) |
 | Replay harvest | `run -m bloonsim.btv harvest` |
 | Build | `run tools/build_core.py` (C++ core), `run tools/trace/build.py` (recorder dylib) |
 | Smoke check | `run tools/smoke.py` |
 | Ladder | `run tools/ladder.py run --version worktree --round 1 --loadout own --procs 3`, then `run tools/ladder.py table ...` |
 | Unused files | `run tools/unused.py` |
-| Behaviour gate (pure file moves) | `run tools/prune_gate.py run --label L`, `run tools/prune_gate.py compare A B` |
-| Re-decide a live session | `run tools/replay_session.py <session dir> <tick> ...` |
 
 ## Docs
 
