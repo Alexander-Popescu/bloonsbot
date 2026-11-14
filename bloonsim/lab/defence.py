@@ -821,11 +821,11 @@ class DefenceLab:
         self.history: list[dict[str, Any]] = []
 
     def line_flags(self, rnd: int) -> dict[str, bool]:
-        """The effective line flags of a root of round ``rnd``: ``scenarios`` (``line_scenarios``), ``answers``
-        (``line_answers``), ``sends`` (``line_sends``), ``rush`` (``line_rush``) as the player set them, all off
-        before ``line_scenarios_from_round`` (the chain hangs on the scenarios: off, the others are off too)."""
-        on = int(rnd) >= int(getattr(self, "line_scenarios_from_round", 0) or 0)
-        return {k: on and bool(getattr(self, f"line_{k}", False)) for k in ("scenarios", "answers", "sends", "rush")}
+        """The effective line flags of a root of round ``rnd``: ``scenarios``, ``answers``, ``sends``, ``rush``, all on
+        with the lines (``lines_on``) from ``line_scenarios_from_round``, all off before it."""
+        on = bool(getattr(self, "lines_on", False)) and int(rnd) >= int(getattr(self, "line_scenarios_from_round", 0)
+                                                                         or 0)
+        return {k: on for k in ("scenarios", "answers", "sends", "rush")}
 
     # ---- refresh ----
     def refresh(self, state: Any, me: int, tick: int, eco_rows: Sequence[Any] | None = None, *,
