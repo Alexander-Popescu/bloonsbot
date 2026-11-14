@@ -33,6 +33,7 @@ SUBCOMMANDS["search2-covers"] = "search2:main_search2_covers"
 SUBCOMMANDS["drill-defence"] = "drill_core:main_drill"
 SUBCOMMANDS["loadouts2"] = "loadouts2:main_loadouts"
 SUBCOMMANDS["table2"] = "table2:main_table2"
+SUBCOMMANDS["same"] = "same:main_same"
 
 
 def usage() -> str:

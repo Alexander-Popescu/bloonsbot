@@ -9,6 +9,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+#: the one budget tier (a key of ``bloonsim.league.bots.TIERS``) of every offline ladder game and of every search's
+#: replay of the bot's game (``ladder.py one / run``, ``search``, ``search-one``, ``search2``, ``search2-one``, the
+#: drills): the search then replays the same bot game the ladder played at the same commit. The live loop does not
+#: read it.
+LADDER_TIER = "full"
+
 
 @dataclass(frozen=True)
 class LadderParams:
@@ -190,4 +196,4 @@ def core_arg(value: str | None) -> tuple[dict[str, Any] | None, str | None]:
     return obj, child
 
 
-__all__ = ["LadderParams", "core_arg", "ladder_root", "out_dir", "ref_dir"]
+__all__ = ["LADDER_TIER", "LadderParams", "core_arg", "ladder_root", "out_dir", "ref_dir"]

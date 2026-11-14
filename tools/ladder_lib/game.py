@@ -1,7 +1,10 @@
 """One ladder game (``ROUND_LADDER.md`` §2.1, brief L1; the hold test of L2 through :mod:`ladder_lib.hold`).
 
-    tools/ladder.py one --fid F --version V --round K [--tier fast] [--loadout own] [--hold-rounds 1]
-    tools/ladder.py run --version V --round K [--procs 4] [--tier fast] [--fids ...] [--rerun] [--cap-s 300]
+    tools/ladder.py one --fid F --version V --round K [--tier full] [--loadout own] [--hold-rounds 1]
+    tools/ladder.py run --version V --round K [--procs 4] [--tier full] [--fids ...] [--rerun] [--cap-s 300]
+        [--out-version NAME]
+
+The tier default is ``ladder_lib.params.LADDER_TIER`` (shared with every search's replay of the bot's game).
 
 A ladder game is the league's survival game (``league.game.run_game``'s construction, its loop constants) driven by
 :class:`Driver`, which stops exactly when a round starts (``StopWhen(round_reached=R)``). ``--round K`` plays rounds
@@ -407,13 +410,13 @@ def main_one(argv: Sequence[str] | None = None) -> int:
     from bloonsim.league import game as G
     from bloonsim.league.bots import TIERS
 
-    from ladder_lib.params import core_arg, out_dir
+    from ladder_lib.params import LADDER_TIER, core_arg, out_dir
 
     ap = argparse.ArgumentParser(prog="tools/ladder.py one", description="Play one round-capped ladder game.")
     ap.add_argument("--fid", required=True, help="a survival fixture id (<match>/<slot>~s)")
     ap.add_argument("--version", required=True, help="a version id, or 'worktree'")
     ap.add_argument("--round", type=int, required=True, dest="k", help="K: rounds 1..K judged, stop at T(K+2)")
-    ap.add_argument("--tier", default="fast", choices=sorted(TIERS))
+    ap.add_argument("--tier", default=LADDER_TIER, choices=sorted(TIERS))
     ap.add_argument("--loadout", default="own", choices=("own", "pro"))
     ap.add_argument("--hold-rounds", type=int, default=1, choices=(1, 2))
     ap.add_argument("--out-root", default=None, help="the output folder (default ladder/<version>/<loadout>/r<K>)")
@@ -461,13 +464,17 @@ def main_run(argv: Sequence[str] | None = None) -> int:
     from bloonsim.league.bots import TIERS
     from bloonsim.league.takeover import run_procs
 
-    from ladder_lib.params import core_arg, out_dir
+    from ladder_lib.params import LADDER_TIER, core_arg, out_dir
 
     ap = argparse.ArgumentParser(prog="tools/ladder.py run", description="Ladder games for every survival fixture.")
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="k")
     ap.add_argument("--procs", type=int, default=4)
-    ap.add_argument("--tier", default="fast", choices=sorted(TIERS))
+    ap.add_argument("--tier", default=LADDER_TIER, choices=sorted(TIERS))
+    ap.add_argument("--out-version", default=None, metavar="NAME",
+                    help="play the same version a second time into another folder: games, logs and states go under "
+                         "ladder/NAME/<loadout>/r<K> instead of the version id's folder (the version's code and "
+                         "params are unchanged)")
     ap.add_argument("--loadout", default="own", choices=("own", "pro"))
     ap.add_argument("--hold-rounds", type=int, default=1, choices=(1, 2))
     ap.add_argument("--fids", nargs="*", default=None)
@@ -492,7 +499,7 @@ def main_run(argv: Sequence[str] | None = None) -> int:
     fids = list(a.fids) if a.fids else survival_fids()
     if a.first is not None:
         fids = fids[: int(a.first)]
-    od = out_dir(vid, a.loadout, a.k)
+    od = out_dir(a.out_version or vid, a.loadout, a.k)
     jobs = []
     skipped = 0
     for fid in fids:
@@ -501,10 +508,10 @@ def main_run(argv: Sequence[str] | None = None) -> int:
             continue
         cmd = V.game_cmd(root, str(script_path()), "one", "--fid", fid, "--version", a.version, "--round",
                          str(a.k), "--tier", a.tier, "--loadout", a.loadout, "--hold-rounds", str(a.hold_rounds),
-                         *(("--core", core_child) if core_child is not None else ()))
+                         "--out-root", str(od), *(("--core", core_child) if core_child is not None else ()))
         jobs.append((fid, cmd, od / "_proc" / f"{safe(fid)}.log"))
     print(f"run {vid} r{a.k} {a.loadout} {a.tier}: {len(jobs)} games ({skipped} already on disk), {a.procs} at a "
-          f"time, root {root}", flush=True)
+          f"time, root {root}" + (f", out {od}" if a.out_version else ""), flush=True)
     t0 = time.perf_counter()
     n = [0]
 
