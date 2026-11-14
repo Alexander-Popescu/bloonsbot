@@ -1060,6 +1060,8 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
                                          steps=tuple(steps), first=acts[0], cost=float(c), first_cost=c0,
                                          rate_added=ra, eco=eco))
     groups["power"] = _spike_options(state, me, gd, spike_jitter_px, seed)
+    have_p = {o.key for o in groups["power"]}
+    groups["power"] += [o for o in _eco_power_options(state, me, gd) if o.key not in have_p]
     groups["stored"] = _stored_options(state, me, gd, loadout, cash, limit, bad_spots)  # the pro line (M1)
     if stored:
         groups["stored"] += _opening_line_options(state, me, gd, loadout, cash, limit, bad_spots)
@@ -1111,6 +1113,29 @@ def _spike_options(state: Any, me: int, gd: Any, jitter_px: float, seed: int) ->
                           label=f"spikes at ({float(x):.0f}, {float(y):.0f}) [{src}]",
                           steps=(_step("power", xy=(float(x), float(y)), power=RED_HOT_SPIKES),), first=act,
                           cost=0.0, first_cost=0.0))
+    return out
+
+
+def _eco_power_options(state: Any, me: int, gd: Any) -> list[Option]:
+    """Each held economy power (``EconomyPower_*``, e.g. Salted Wounds) with a use left that the engine takes now,
+    as a one-step power line with no spot (``line_policy`` issues ``ActivatePower(name)``)."""
+    from bloonsim.lab.answers import power_refused_now
+    from bloonsim.match.actions import ActivatePower
+
+    out: list[Option] = []
+    try:
+        for x in getattr(state.players[int(me)], "powers", ()) or ():
+            name = str(x.power)
+            if not name.startswith("EconomyPower_") or int(x.uses) >= int(x.max_uses):
+                continue
+            if power_refused_now(state, gd, int(me), name) is not None:
+                continue
+            short = name.split("_", 1)[1]
+            out.append(Option(key=f"line:power:{name}", kind="power", funding="now", label=f"power {short}",
+                              steps=(_step("power", power=name),), first=ActivatePower(name), cost=0.0,
+                              first_cost=0.0))
+    except Exception:  # noqa: BLE001 - no economy power on this state
+        return []
     return out
 
 
