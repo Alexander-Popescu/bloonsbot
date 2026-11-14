@@ -962,9 +962,12 @@ def line_table(r: Mapping[str, Any], top: int = 12, full_keys: Sequence[str] = (
     head = (f"{pad}lines: root t{info.get('root')} rows {info.get('rows')} options {info.get('options')} unread "
             f"{info.get('unread')} wait_value {info.get('wait_value')} chosen {chosen} chosen_value "
             f"{info.get('chosen_value')} first_cost {info.get('first_cost')} saving {info.get('saving')}")
-    for k in ("typed_mix", "stage3", "reading", "depth"):
+    for k in ("typed_mix", "stage3", "reading", "depth", "stage3_state", "stage3_reading"):
         if info.get(k) is not None:
             head += f" {k} " + json.dumps(info[k], separators=(",", ":"), sort_keys=True, default=str)
+    sr = info.get("search")
+    if isinstance(sr, Mapping) and sr.get("stage3_n") is not None:
+        head += f" stage3_n {sr.get('stage3_n')}"
     out = [head]
     vals = [v for v in info.get("values") or () if isinstance(v, Mapping)]
     if vals:

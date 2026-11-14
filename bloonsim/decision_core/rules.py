@@ -926,6 +926,10 @@ class RuleCoreV2:
     #: two lines are forked one round further in the base scenario and compared on it (``DefenceLab._line_stage3``)
     line_inherit: bool = True
     line_stage3: bool = True
+    #: the stage-3 reads on demand (``DefenceLab._line_stage3``): the rows other than wait given a stage-3 job per root;
+    #: with ``lines_same_depth`` a row above wait is chosen only on its stage-3 advantage when wait has a stage-3
+    #: read (held while its read is pending, skipped once the budget is spent or a deadline comes)
+    line_stage3_max: int = 6
     #: a row is compared with wait only at the deepest depth both were read to: its advantage adv = V3(row) - V3(wait)
     #: for every row with its own stage-3 read when wait has one, V12(row) - V12(wait) (the stage-1/2 values before
     #: the stage-3 replacement) for every other row; the choice takes the allowed row of the largest adv above the act
@@ -1246,13 +1250,33 @@ class RuleCoreV2:
             return "; ".join(f"{x[2].get('label')} {x[0]:,.0f}" for x in scored[:k])
 
         margin = float(VAL.by_round(self.act_margin_by_round, rnd, 0.0) or 0.0)
+        # the stage-3 rule (``lines_same_depth`` and ``line_stage3``): when wait carries a usable stage-3 read, a row is
+        # chosen over wait only on its advantage measured at stage 3 (the offence lab's rush rows, which cannot have
+        # one, excepted); the lab reads the first candidate on demand (``stage3_state`` of its meta)
+        s3_rule = same and bool(self.line_stage3)
+        w3_ok = tab["w3"] is not None
+        no_s3 = {id(e["row"]) for e in tab["entries"] if not e["can_s3"]}
+        st3 = str(meta.get("stage3_state") or "done") if meta else "done"
+        if meta and meta.get("stage3_state") is not None:
+            info["stage3_state"] = st3
+        w3_pending = (s3_rule and not w3_ok and WAIT_KEY in (meta.get("stage3") or {})
+                      and (meta.get("stage3") or {}).get(WAIT_KEY) is None) if meta else False
+
+        def choosable(x: Any) -> bool:
+            if not x[4] or x[2].get("refused"):
+                return False
+            if s3_rule and w3_ok and x[2] is not wait and id(x[2]) not in no_s3 and not adv[id(x[2])][1]:
+                return False
+            return True
+
         # ``live_react_priced``: this decision's line table, for the live reaction's price (the same V as the choice)
         self.mem.line_table = {
             "root": info["root"], "round": int(rnd), "tick": int(now), "margin": margin,
-            # ``lines_same_depth``: each line's advantage over wait at the depth both were read to (wait: 0)
+            # ``lines_same_depth``: each line's advantage over wait at the depth both were read to (wait: 0); only the
+            # rows the choice may take (the stage-3 rule, the power lock), every other read row barred
             "values": {str(x[2]["key"]): (float(adv[id(x[2])][0]) if same else float(x[0]))
-                       for x in scored if x[4] and not x[2].get("refused")},
-            "barred": {str(x[2]["key"]) for x in scored if not x[4] or x[2].get("refused")}}
+                       for x in scored if choosable(x)},
+            "barred": {str(x[2]["key"]) for x in scored if not choosable(x)}}
         self.mem.saving = None
         # follow-up item 1 (design §3.4): the root does not act while an unread option's bound is above the best value
         # read; a deadline (a leak or his rush on our field before the next root) acts on what is read, counted
@@ -1288,6 +1312,17 @@ class RuleCoreV2:
         else:
             abr = 0
             self.mem.reading_holds = 0
+        dl3: list[str | None] = []
+        n_skip3 = 0
+        skip3_at: int | None = None
+        partial3 = False
+
+        def deadline3() -> str | None:
+            # the unread-options hold's deadline (no hold P(death) part), read once a decision
+            if not dl3:
+                dl3.append(self._read_deadline(wait, state, me, gd, now, falling))
+            return dl3[0]
+
         for v, _dd, r, _rv, ok in order:
             if not ok:
                 continue
@@ -1298,6 +1333,37 @@ class RuleCoreV2:
                 info.update(chosen=WAIT_KEY)
                 flags.append("lines_wait_best")
                 return None
+            if s3_rule and id(r) not in no_s3 and not deep_r:
+                if w3_ok:
+                    # a row above wait read only at stage 1/2 while wait has its stage-3 read: held while its read is
+                    # pending, else skipped (a deadline, the budget spent, or no read coming)
+                    if st3 == "pending":
+                        dl = deadline3()
+                        info["stage3_reading"] = {"row": r["key"], "adv12": round(a_r, 2), "deadline": dl}
+                        if dl is None:
+                            flags.append("lines_reading_stage3")
+                            return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                                              reason=f"L: reading stage 3 of {r.get('label')} (its advantage "
+                                                     f"{a_r:+,.0f} over wait read at stage 1/2 only; top: "
+                                                     f"{top_note()})", **fin)
+                    n_skip3 += 1
+                    if skip3_at is None:
+                        skip3_at = len(flags)
+                        flags.append(f"lines_no_stage3:{n_skip3}")
+                    else:
+                        flags[skip3_at] = f"lines_no_stage3:{n_skip3}"
+                    continue
+                if w3_pending and not partial3:
+                    # wait's own stage-3 read is pending: held the same way; on a deadline compared at stage 1/2
+                    dl = deadline3()
+                    info["stage3_reading"] = {"row": WAIT_KEY, "adv12": round(a_r, 2), "deadline": dl}
+                    if dl is None:
+                        flags.append("lines_reading_stage3")
+                        return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                                          reason=f"L: reading wait's stage 3 before {r.get('label')} (its advantage "
+                                                 f"{a_r:+,.0f} read at stage 1/2; top: {top_note()})", **fin)
+                    partial3 = True
+                    flags.append("lines_stage3_partial")
             # the pair the choice compared: the row's and wait's value at the depth both were read to
             dep = {"adv": round(a_r if same else v - vwr, 2), "s3": bool(deep_r), "wait": round(vwr, 2)}
             if abr:

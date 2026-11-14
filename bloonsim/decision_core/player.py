@@ -313,6 +313,9 @@ class TablesPlayer(RootPlayer):
             dl.line_bound_eco_back = bool(getattr(self.core, "bound_eco_back", True))
             dl.line_inherit = bool(getattr(self.core, "line_inherit", True))
             dl.line_stage3_on = bool(getattr(self.core, "line_stage3", True))
+            # the stage-3 reads on demand: the budget of rows other than wait per root, and the core's table rule
+            dl.line_stage3_max = int(getattr(self.core, "line_stage3_max", 6))
+            dl.line_same_depth = bool(getattr(self.core, "lines_same_depth", True))
             dl.line_rearm = bool(getattr(self.core, "line_rearm", True))
             # round 3 items 1 and 3: the rows carried across roots, the cash tolerance of their key, the bound alive
             # only for an option that adds defence where wait dies
