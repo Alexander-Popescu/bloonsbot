@@ -1261,9 +1261,14 @@ class RuleCoreV2:
             info["stage3_state"] = st3
         w3_pending = (s3_rule and not w3_ok and WAIT_KEY in (meta.get("stage3") or {})
                       and (meta.get("stage3") or {}).get(WAIT_KEY) is None) if meta else False
+        # D: the engine's global power lock since our last power: a row that starts with a power is not chosen
+        plock_n = _power_lock_ticks(gd)
+        plock = self.mem.power_tick is not None and plock_n > 0 and int(now) - int(self.mem.power_tick) <= plock_n
 
         def choosable(x: Any) -> bool:
             if not x[4] or x[2].get("refused"):
+                return False
+            if plock and x[2] is not wait and _line_power(x[2]):
                 return False
             if s3_rule and w3_ok and x[2] is not wait and id(x[2]) not in no_s3 and not adv[id(x[2])][1]:
                 return False
@@ -1333,6 +1338,11 @@ class RuleCoreV2:
                 info.update(chosen=WAIT_KEY)
                 flags.append("lines_wait_best")
                 return None
+            if plock and _line_power(r):
+                # D: inside the engine's global power lock a power is refused: the next row
+                if "lines_power_global_lock" not in flags:
+                    flags.append("lines_power_global_lock")
+                continue
             if s3_rule and id(r) not in no_s3 and not deep_r:
                 if w3_ok:
                     # a row above wait read only at stage 1/2 while wait has its stage-3 read: held while its read is
@@ -2863,6 +2873,18 @@ def _ctx(ctx: Any) -> CoreContext:
     return CoreContext(gd=getattr(ctx, "gd", None), economy_moves=tuple(getattr(ctx, "economy_moves", ()) or ()),
                        cash=getattr(ctx, "cash", None), seq=int(getattr(ctx, "seq", 0) or 0),
                        inflight=getattr(ctx, "inflight", None))
+
+
+def _line_power(r: Mapping[str, Any]) -> bool:
+    """A line row whose actions start with a power (a power option, an answer with a power, a reaction whose first
+    action is ``ActivatePower``, e.g. ``line:react:RedHotSpikes``): the engine's global power lock refuses it."""
+    if r.get("option") == "power" or r.get("power"):
+        return True
+    sp = r.get("spec")
+    if isinstance(sp, Mapping) and sp.get("power"):
+        return True
+    fa = r.get("first_action")
+    return isinstance(fa, Mapping) and str(fa.get("type")) == "ActivatePower"
 
 
 def _worst_threat(threats: Sequence[Any]) -> dict[str, Any] | None:
