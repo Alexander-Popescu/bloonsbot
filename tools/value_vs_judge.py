@@ -96,6 +96,8 @@ def child(a: argparse.Namespace) -> int:
             v = g.line_v.get(k)
             p2 = pol.fork_copy() if hasattr(pol, "fork_copy") else pol
             p2.stop_round = T_end_round
+            if a.collect is not None:  # round 9 item 6: the fork's banana collection cadence (ticks)
+                p2.collect_ticks = int(a.collect)
             cap.update(on=True, ms=None)
             try:
                 rec = g.forker.run_plan((), None, (), int(g.tick) + int(a.cap_ticks), set_key="vj", me=me,
@@ -126,11 +128,13 @@ def child(a: argparse.Namespace) -> int:
                         break
             acted = getattr(rec, "acted", None) or ()
             print(f"     the fork's accepted actions (tick, action, cash): "
-                  f"{[(x[0], repr(x[1])[:70], round(float(x[2] or 0))) for x in list(acted)[:14]]}")
+                  f"{[(x[0], repr(x[1])[:70], round(float(x[2] or 0))) for x in list(acted)[:40]]}")
             print(f"     leaks on our field: first t{getattr(rec, 'leak_tick', None)}, last "
                   f"t{getattr(rec, 'last_leak_tick', None)}")
             tr = [x for x in (getattr(rec, "track", None) or ()) if int(a.track_from) <= int(x[0]) <= int(a.track_to)]
-            print(f"     track (tick, cash, lives, income) t{a.track_from}-t{a.track_to}: {tr[::max(1, len(tr) // 24)]}")
+            # round 9 item 6: every point of a short window (the cash track tick by tick at the fork's sampling)
+            step = 1 if len(tr) <= 80 else max(1, len(tr) // 24)
+            print(f"     track (tick, cash, lives, income) t{a.track_from}-t{a.track_to}: {tr[::step]}")
             if row:
                 rt = float(row.get("round_ticks") or 0.0) or 1.0
                 so, sh = side_terms(row.get("ours") or {}, gd, rt, rnd, vp), side_terms(row.get("his") or {}, gd, rt,
@@ -183,6 +187,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stop", action="store_true", help="stop the game after the comparison")
     ap.add_argument("--track-from", type=int, default=0)
     ap.add_argument("--track-to", type=int, default=0)
+    ap.add_argument("--collect", type=int, default=None,
+                    help="round 9 item 6: the compared forks collect bananas every this many ticks (default: the core's)")
     ap.add_argument("--child", action="store_true")
     a = ap.parse_args(argv)
     if a.child:
@@ -193,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
             "--track-from", str(a.track_from), "--track-to", str(a.track_to)]
     if a.k is not None:
         args += ["--k", str(a.k)]
+    if a.collect is not None:
+        args += ["--collect", str(a.collect)]
     if a.stop:
         args.append("--stop")
     cmd = Vv.game_cmd(ROOT, "tools/value_vs_judge.py", "--child", *args)

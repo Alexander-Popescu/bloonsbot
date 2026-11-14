@@ -1036,6 +1036,12 @@ class RuleCoreV2:
             flags.append("lines_pending")
             return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
                               reason=f"L: waiting for the wait line of this root ({len(rows)} line rows back)", **fin)
+        if wait.get("round") is not None and int(wait["round"]) != int(rnd):
+            # round 9 item 4: a root's rows are valued in the root's round, as the lab valued them (a decision made
+            # after the round turned read the root of the round before at the next round's clock and prices: wait's
+            # value moved 2,035 between two roots 30 ticks apart, baggage_claim t6354 / t6384)
+            flags.append("lines_root_round")
+            rnd = int(wait["round"])
         if (self.typed_mix_wait and float(wait.get("t2_w") or 0.0) > 0.0 and not falling
                 and (wait.get("t2") or {}).get("type") != wait.get("t2_type")):
             # round 9 item 1: the root has a second type: its wait row's read under it is not back yet (24 of 79
