@@ -3,7 +3,7 @@
     tools/ladder.py search2 --version V --round J --fids F [F ...] [--engine pinned|here] [--v1] [--set NAME=V ...]
                             [--tag T] [--cap-s 1200]     (the parent: one child process per fixture, one at a time)
     tools/ladder.py search2-one --fid F --version V --round J [--loadout own|pro] [--cap-s N] [--set NAME=V ...]
-                            [--tag T] [--v1] [--beam N]  (the child; needs PYTHONHASHSEED=0, as search-one)
+                            [--tag T] [--v1] [--beam N]  (the child; needs PYTHONHASHSEED=0)
     tools/ladder.py search2-show --version V --round J --fid F [--tag T] [--v1]
 
 The root, the forced lines, the frozen hold and the measure are v1's (:mod:`ladder_lib.search`, imported). What is
@@ -3768,7 +3768,7 @@ def compare_v1(res2: Mapping[str, Any], res1: Mapping[str, Any]) -> list[str]:
 
 def main_search2_show(argv: Sequence[str] | None = None) -> int:
     """``ladder.py search2-show --version V --round J --fid F [--tag T] [--v1] [--verdict [--life-price X]]``: print
-    a search2 file (``--v1``: the v1 baseline file of ``search2 --v1``, printed by v1's ``search-show`` report;
+    a search2 file (``--v1``: the v1 baseline file of ``search2 --v1``, printed by v1's ``report_lines``;
     ``--verdict``: :func:`verdict_lines`). ``--version worktree`` is resolved to this worktree's version id; any
     other value is the folder id itself."""
     from ladder_lib.game import safe
