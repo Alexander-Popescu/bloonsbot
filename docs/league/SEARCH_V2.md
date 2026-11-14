@@ -750,3 +750,46 @@ S2 and S3 can be built in parallel after S1; S5's `mono.py` can be built in para
 10. **Depth-first with a sleep set in the transposition key** can keep several copies of one position; if
     `merged_canonical` is low and nodes high, the fix is to store the intersection (already specified for D1)
     and re-expand only when the new sleep set is strictly smaller.
+
+---
+
+## 16. The result summary and the `search_lines` source (round 4 item 7)
+
+Every `search2` result file carries `summary` (`search2.ladder_summary`), and its best line is written to
+`game_data/league/ladder/<version>/search_lines.json` (`search2.write_search_line`; one entry per key, a later run of
+the same key replaces it). The decision core does not read this file yet: `stored_as_options`
+(`decision_core/rules.py`) is a switch over the sources `options.generate` knows by file name
+(`opening_lines.json`, `spike_points.json`, the pro plans); a reader of `search_lines.json` is a new source function
+there, not built here (decision_core was not to be edited).
+
+`summary` fields: `seat`, `match`, `map`, `side`, `slot` (the bot's), `round`, `loadout`, `version`, `tag`,
+`window` (from / to round, the start), `claim`, `status`, `gap` (FW near / end of the open bounds over F),
+`P_record` (the judge's P from the record, `precord` via `table.Context.p_record`: `T` the record's T(j+1),
+`vector` = (lives, FW near, FW end) at T as `table.p_wealth` gives them (the judge's), `vector_at_Tc` the record's row
+on the search's own measure (`Search2._fw_vec`: its liquid moved to the common tick Tc by its income payouts, the
+near / end horizons from Tc, `FARM_COLLECT`; the comparisons use this one), `missing` the quantities
+the record lacks, `towers`), `P_sim` (the search's replay of the pro's line, the seed `pro_items`'s covers vector),
+`P_record_minus_P_sim`, `best` (`v`, `seed` when the best is a seed line, `line`, `steps`), `best_vs_P_record` /
+`best_vs_P_sim` (`diff` per component, `dominates`, `equal`, `dominated`), `F_above_P_record` / `F_above_P_sim` (the
+F members above P), `longer` (S6: `longer_play`, `pro_paid_later`, `ahead_now`, `P_repaid`, when `LONGER` ran),
+`pro_lottery_dropped` (P's towers outside the loadout and their placements: for loadout `pro` the lottery tower; never
+in the search's items).
+
+`search_lines.json`: `{"schema": "search_lines/1", "lines": {"<map>/<side>/<seat>/r<round>/<loadout>": entry}}`.
+An entry: `map`, `side`, `seat`, `slot`, `round`, `loadout`, `tag`, `window`, `claim`, `gap`, `v` (the line's vector
+on the search's measure), `seed`, `P_record` (`vector_at_Tc`), `P_sim`, `vs_P_record`, `vs_P_sim`, `longer`,
+`pro_lottery_dropped`, and `steps`: the line's moves in order, each
+`[kind, tower, nth, path, tier, x, y, tick, extra]`:
+
+- `kind`: `place`, `upgrade`, `sell`, `target`, `eco`, `power` (and the item kind for any other key);
+- `tower`, `nth`: the tower type and its placement number of that type on the line (as `opening_lines.json`'s
+  `[kind, tower, nth, path, tier]`, so a reader can bind it to the n-th tower of the type on the board);
+- `path`, `tier`: for an upgrade the path (0 / 1) and the tier reached on it; 0, 0 for a place; null otherwise;
+- `x`, `y`: the spot (the item's spot id, whole pixels); null for eco / power;
+- `tick`: the decision tick of the line (the window's own clock: the round-1 start for a window from round 1);
+- `extra`: the targeting mode (a place with a targeting variant, a `target` change), the eco mode key
+  (`<bloonset>/<protected item or none>`, `off`), the power key; else null.
+
+The stored line is a candidate, never a schedule (CLAUDE.md, the owner 2026-11-13): a reader offers its next step as
+an option where the position still matches (the line's earlier steps done on the board), beside the generated ones,
+valued alike.

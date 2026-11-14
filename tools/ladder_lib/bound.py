@@ -160,7 +160,7 @@ class Bound:
 
     def relax(self, cash: float, income: float, farm_rate: float, sell: float, tick: int, next_pay: int,
               sends: Sequence[tuple], horizon: str, stand: Sequence[Sequence[tuple]] = (),
-              queued: int = 0) -> float:
+              queued: int = 0, log: dict | None = None) -> float:
         """``FW_h`` upper bound (module docstring); ``next_pay`` the tick of the next payout, ``sends`` (cost, income
         change[, ticks a wave spawns for]) of the unlocked eco sends, ``stand`` the standing farms' upgrade options
         (:meth:`standing`), ``queued`` our waves queued against the opponent now.
@@ -192,11 +192,22 @@ class Bound:
         asset = float(sell)
         inc = float(income)
         c = float(cash)
+        if int(s.j) >= int(self.p.SELL_FROM_ROUND):
+            # sells are items: a line can sell its towers and spend the money on eco (run t7c, 2026-11-13 round 4:
+            # Heli placed and sold twice, the refund put into a farm, FW end 252 over the bound that kept the sell
+            # value as a fixed asset). The standing sell value is cash now (a sold tower's value counts 1:1 either way)
+            c += asset
+            asset = 0.0
         # integrality: a chain or an upgrade dearer than all the money the window can bring is never bought. That
         # money is at most M = (cash + income x payouts) / (1 - bananas per dollar of the best-rate chain), with no
         # send unlocked (a send raises the income: no cut then)
         M = float("inf")
-        if not any(x[0] > 0 and x[1] > 0 for x in sends):
+        # round 4 item 4: the cut holds with sends unlocked too when no send pays back inside the window (its income
+        # change times the payouts left <= its price): then a send never raises the money the window can bring.
+        # Without it the relaxation bought 0.8 of a tier-4 farm chain (ratio 0.24 $/round per $) with 2493 $ on
+        # DUAATBU r3 (b4c): the farm term 2938 against the best line's 882
+        payback = any(x[0] > 0 and x[1] > 0 and float(x[1]) * float(len(events) - 1) > float(x[0]) for x in sends)
+        if not payback:
             rmax = max((max(0.0, d) / cc for cc, d in self.chains), default=0.0)
             for g in stand:
                 rmax = max([rmax] + [max(0.0, d) / cc for cc, d in g if cc > 0])
@@ -247,12 +258,51 @@ class Bound:
                 c -= amt
                 if kind == "send":
                     inc += per_d * amt
+                    if log is not None:
+                        log["send_spent"] = log.get("send_spent", 0.0) + amt
+                        log["sends_bought"] = log.get("sends_bought", 0.0) + amt / cost_s
                 else:
                     asset += self.sf * amt
                     dfr = per_d * amt
                     fr += dfr
                     c += dfr * bu * coll
+                    if log is not None:
+                        log["farm_spent"] = log.get("farm_spent", 0.0) + amt
+                        log["bananas_in_window"] = log.get("bananas_in_window", 0.0) + dfr * bu * coll
+        if log is not None:
+            log.update({"events": len(events), "n_left_start": None if not durs else
+                        max(0.0, float(self.queue_size + 1 - int(queued))) + max(0.0, float(Tc - int(tick))) / min(durs),
+                        "sends_unlocked": [list(x) for x in sends], "pay_h": float(pay_h), "rounds_h": float(rounds_h),
+                        "term_cash": c, "term_asset": asset, "term_income": inc * float(pay_h),
+                        "term_farm": fr * float(rounds_h) * coll, "income_end": inc, "farm_rate_end": fr,
+                        "M": None if M == float("inf") else M})
         return c + asset + inc * float(pay_h) + fr * float(rounds_h) * coll
+
+    def explain(self, n: Any, horizon: str = "near") -> dict[str, Any]:
+        """The bound's components at a node (round 4 item 4): the inputs (cash with the window's bananas and the
+        pickups, income, farm rate, sell value, the unlocked sends, the queue) and the relaxation's purchases and
+        terms (:meth:`relax` ``log``)."""
+        s = self.s
+        o = n.obs
+        cash0 = float(o.me.cash or 0.0)
+        inc = float(o.me.income or 0.0)
+        sell = sum(float(t.sell_value or 0.0) for t in _towers(o))
+        fr = s.isrc.src.farm_rate(o)
+        tick = int(n.r.tick)
+        nxt = tick + max(0, int(math.ceil(float(o.next_income_in or 0.0) * 60.0 - 1e-6)))
+        sends, _ = self.send_options(o)
+        try:
+            queued = int(n.r.queued_against(s.me))
+        except Exception:  # noqa: BLE001
+            queued = 0
+        ban = fr * self._bananas(tick) * float(self.lp.FARM_COLLECT)
+        pick = sum(float(c.value) for c in (getattr(o.my_board, "collectables", None) or ()))
+        log: dict[str, Any] = {"tick": tick, "Tc": int(s.Tc), "cash": cash0, "standing_bananas": ban,
+                               "pickups": pick, "income": inc, "farm_rate": fr, "sell": sell, "queued": queued,
+                               "sf": self.sf, "chains_best_ratio": [list(x) for x in sorted(self.chains, key=lambda x: -(float(x[1]) / max(1e-9, float(x[0]))))][:6]}
+        log["value"] = self.relax(cash0 + ban + pick, inc, fr, sell, tick, nxt, sends, horizon, self.standing(o),
+                                  queued, log=log)
+        return log
 
     def node(self, n: Any, defspend: float | None = None) -> list[tuple[int, float, float]]:
         """The bound of a node: a list of (lives, FW near, FW end) triples (one, or one per staircase step)."""

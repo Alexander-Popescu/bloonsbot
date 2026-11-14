@@ -13,6 +13,25 @@ import dataclasses
 from typing import Any, Mapping
 
 LOADOUTS = ("own", "pro")
+#: S8 (2026-11-13 round 4): any three towers, ``q_<A>+<B>+<C>`` (a loadout candidate of ``loadouts2``)
+Q_PREFIX = "q_"
+
+
+def q_name(towers: Any) -> str:
+    return Q_PREFIX + "+".join(str(t) for t in towers)
+
+
+def q_towers(loadout: str, gd: Any) -> tuple[str, ...]:
+    """The towers of a ``q_`` loadout; a manual-aim tower, one not in the data or not native is refused."""
+    from bloonsim.fast.bridge import native_tower_types
+    from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
+
+    towers = tuple(t for t in str(loadout)[len(Q_PREFIX):].split("+") if t)
+    native = native_tower_types()
+    for t in towers:
+        if t in MANUAL_AIM_TOWERS or t not in gd.towers or (native is not None and t not in native):
+            raise ValueError(f"loadout {loadout!r}: tower {t} is manual-aim, unknown or not native")
+    return towers
 
 
 def _record(fixture: Mapping[str, Any]) -> dict[str, Any]:
@@ -52,12 +71,15 @@ def apply_loadout(cfg: Any, game: dict[str, Any], fixture: Mapping[str, Any], gd
     note); ``game["bot_towers"]`` is updated in place. ``"own"``: ``cfg`` unchanged, note None."""
     if loadout == "own":
         return cfg, None
-    if loadout != "pro":
-        raise ValueError(f"loadout {loadout!r}: one of {LOADOUTS}")
+    if loadout != "pro" and not str(loadout).startswith(Q_PREFIX):
+        raise ValueError(f"loadout {loadout!r}: one of {LOADOUTS} or {Q_PREFIX}<A>+<B>+<C>")
     from bloonsim.match.config import Loadout
 
     b = int(game["bot_slot"])
-    towers, note = pro_loadout(fixture, gd)
+    if loadout == "pro":
+        towers, note = pro_loadout(fixture, gd)
+    else:
+        towers, note = q_towers(str(loadout), gd), None
     los = list(cfg.loadouts)
     los[b] = Loadout(tuple(towers), tuple(los[b].powers))
     cfg = dataclasses.replace(cfg, loadouts=(los[0], los[1]))

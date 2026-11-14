@@ -30,6 +30,9 @@ SUBCOMMANDS["spots"] = "spots2:main_spots"
 SUBCOMMANDS["frontier-one"] = "search2:main_frontier_one"
 SUBCOMMANDS["psource"] = "precord:main_psource"
 SUBCOMMANDS["search2-covers"] = "search2:main_search2_covers"
+SUBCOMMANDS["drill-defence"] = "drill_core:main_drill"
+SUBCOMMANDS["loadouts2"] = "loadouts2:main_loadouts"
+SUBCOMMANDS["table2"] = "table2:main_table2"
 
 
 def usage() -> str:

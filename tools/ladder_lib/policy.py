@@ -95,7 +95,8 @@ class Policy:
                     out.append(Item(key, "place", it.cost, it.acts, it.defence, (KIND_ORDER["place"], key), it.spot,
                                     None, False, None, False, m))
         # item 7: targeting changes of standing towers at the field points (a bloon class appeared on our field):
-        # every other mode of TARGET_SET for a tower with a bloon in its range
+        # the other modes of TARGET_SET for a tower with a bloon in its range whose next target differs from the
+        # current mode's (round 4 item 2: a mode that picks the same bloon is no choice now)
         if p.TARGET_CHANGES and getattr(n, "at_field", False):
             from bloonsim.match.actions import SetTargeting
 
@@ -106,13 +107,17 @@ class Policy:
                 if t in self.s.isrc.eco or tv.targeting is None:
                     self._cnt("tgt_skip_eco_or_hidden")
                     continue
-                rng = self._range(t)
-                if not any((b.x - tv.x) ** 2 + (b.y - tv.y) ** 2 <= rng * rng for b in bl):
+                pk = self.picks(tv, bl)
+                if not pk:
                     self._cnt("tgt_skip_out_of_range")
                     continue
+                cur = pk.get(str(tv.targeting))
                 sp = self.s.isrc.spot_of(tv)
                 for m in self._modes(t):
                     if m == str(tv.targeting):
+                        continue
+                    if cur is not None and pk.get(m) == cur:
+                        self._cnt("tgt_skip_same_target")
                         continue
                     key = f"tgt:{t}@{spot_id(sp[1], sp[2])}/{m}"
                     out.append(Item(key, "power", 0.0, (SetTargeting(int(tv.id), m),), True,
@@ -141,6 +146,40 @@ class Policy:
                                             (KIND_ORDER["power"], key), sp, int(tv.id), True))
         _ = PlaceTower
         return out
+
+    def picks(self, tv: Any, bl: Any) -> dict[str, int]:
+        """The bloon each mode of TARGET_SET would shoot next among the bloons in ``tv``'s range (the engine's
+        comparators, ``engine.targeting.find_target``: First = least distance to the end, ties more RBE; Last = the
+        most, ties less RBE; Strong = most RBE, ties least distance to the end; Close = nearest). Empty when no bloon
+        is in range. Camo / lead visibility is not tested (an approximation: a mode may look different on bloons the
+        tower cannot shoot)."""
+        rng = self._range(str(tv.type_name))
+        r2 = rng * rng
+        c = [b for b in bl if (b.x - tv.x) ** 2 + (b.y - tv.y) ** 2 <= r2]
+        if not c:
+            return {}
+        rbe = self._rbe
+
+        def d2e(b: Any) -> float:
+            return float(b.route_length) - float(b.distance)
+
+        out = {"First": min(c, key=lambda b: (d2e(b), -rbe(b))).id,
+               "Last": min(c, key=lambda b: (-d2e(b), rbe(b))).id,
+               "Strong": min(c, key=lambda b: (-rbe(b), d2e(b))).id,
+               "Close": min(c, key=lambda b: (b.x - tv.x) ** 2 + (b.y - tv.y) ** 2).id}
+        return {m: int(v) for m, v in out.items()}
+
+    def _rbe(self, b: Any) -> int:
+        d = self.gd.bloons.get(str(b.type_name)) if hasattr(self.gd.bloons, "get") else None
+        return int(getattr(d, "rbe", 0) or 0)
+
+    def choice_matters(self, tv: Any, bl: Any) -> bool:
+        """Some mode of TARGET_SET picks another bloon than the tower's current mode."""
+        pk = self.picks(tv, bl)
+        if not pk:
+            return False
+        cur = pk.get(str(tv.targeting))
+        return any(pk.get(m) != cur for m in self._modes(str(tv.type_name)) if m != str(tv.targeting))
 
     def _cnt(self, k: str) -> None:
         self.counts[k] = self.counts.get(k, 0) + 1
