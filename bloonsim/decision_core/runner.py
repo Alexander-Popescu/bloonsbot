@@ -175,9 +175,6 @@ class LabRunner:
         self.deferred = 0
         #: :meth:`step`: seconds a step ran past its budget to finish a hold job, taken from the next steps' budget
         self.step_debt_s = 0.0
-        #: B2: a new state (one decision) whose DefenceLab promotion (``DefenceLab.on_decision``) is still to run;
-        #: :meth:`apply_pending` runs it once, after the re-bases, with that state's cash
-        self._decision_cash: float | None = None
 
     def _offence_belief(self, state: Any, me: int, tick: int) -> Any:
         if self._belief is None:
@@ -239,8 +236,6 @@ class LabRunner:
 
         self.store.publish(mut, tick=tick)
         cash = float(state.players[me].cash)
-        with self._pending_lock:
-            self._decision_cash = cash
         affordable = [m for m in moves if m.net_cash <= cash + 1e-6]
         if self.incremental:
             why_off = self._due("offence", *self._offence_sigs(state, me, rnd, eco, belief), tick)
@@ -301,20 +296,11 @@ class LabRunner:
         with self._pending_lock:
             todo, self._pending = self._pending, {}
             self._applying = set(todo)
-            dcash, self._decision_cash = self._decision_cash, None
         try:
             return self._apply(todo)
         finally:
             with self._pending_lock:
                 self._applying = set()
-            if dcash is not None:
-                on_dec = getattr(self.defence, "on_decision", None)
-                if callable(on_dec):
-                    try:
-                        on_dec(dcash)  # B2: this decision's answer rows ahead of the offence lab
-                    except Exception as e:  # noqa: BLE001 - a promotion failure never stops the labs
-                        self.errors += 1
-                        self.last_error = f"defence.on_decision: {type(e).__name__}: {e}"
 
     def _apply(self, todo: Mapping[str, tuple]) -> dict[str, Any]:
         out: dict[str, Any] = {}

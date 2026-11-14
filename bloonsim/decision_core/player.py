@@ -259,13 +259,6 @@ class TablesPlayer(RootPlayer):
         kw.update(self.runner_kw)
         dk = dict(kw.get("defence_kw") or {})
         kw["defence_kw"] = dk
-        rf = getattr(self.core, "_reserve_floor", None)
-        if callable(rf):
-            # B2: the DefenceLab's cash trigger reads the core's reserve (the floor by round; the lab raises it to the
-            # cheapest passing paid answer as the core does)
-            dk = dict(kw.get("defence_kw") or {})
-            dk.setdefault("reserve_fn", rf)
-            kw["defence_kw"] = dk
         # T2 (loss reading 2026-11-13): the DefenceLab's forks replay his observed stream (the core's fields)
         for f in ("his_stream_window_ticks", "his_stream_retry_ticks"):
             v = getattr(self.core, f, None)
