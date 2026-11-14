@@ -817,6 +817,9 @@ class DefenceLab:
         #: ``RuleCoreV2.lines_scenarios_from_round`` (set by the player): a root of an earlier round runs with
         #: ``line_scenarios`` and the flags chained on it off (:meth:`line_flags`); 0 = from the start
         self.line_scenarios_from_round = 0
+        #: ``RuleCoreV2.line_react_before_scen`` (set by the player): the reaction inside every line fork also before
+        #: ``line_scenarios_from_round`` (with ``line_scenarios`` on); False: with the scenarios only
+        self.line_react_before_scen = False
         self._lock = threading.RLock()
         self._gen_n = 0
         self._g: _Gen | None = None
@@ -1174,25 +1177,32 @@ class DefenceLab:
             return
         sm = _sell_mod(gd)
         scen_on = fl["scenarios"]
+        # 2026-11-14 (``line_react_before_scen``): the reaction inside every line fork from round 1, as live
+        # (``RuleCoreV2.live_react_priced``); before, it came with the scenarios only, and rounds 1-2's forks bought
+        # farms and no defence (wait leaked 70+ lives by round 4, rows selling the farm for defence beat it)
+        react_on = scen_on or (bool(getattr(self, "line_react_before_scen", False))
+                               and bool(getattr(self, "line_scenarios", False)))
         react = stream = None
         scash = 0.0
         rearm = None
         if scen_on:
             react, stream, scash = self._line_scenarios(g, state, me)
-            if react is not None and bool(getattr(self, "line_rearm", True)):
-                # item 5: the reaction re-armed on each fork's board when it may fire: the root's new-tower buys
-                from bloonsim.match.actions import PlaceTower
-                from bloonsim.search.evaluate import P1_KINDS
+        elif react_on:
+            react = self._line_reaction(g)
+        if react is not None and bool(getattr(self, "line_rearm", True)):
+            # item 5: the reaction re-armed on each fork's board when it may fire: the root's new-tower buys
+            from bloonsim.match.actions import PlaceTower
+            from bloonsim.search.evaluate import P1_KINDS
 
-                cands = []
-                for rx in getattr(g.policy, "armed", ()) or ():
-                    if rx.kind == "buy":
-                        acts = tuple(a for a in rx.actions if isinstance(a, PlaceTower))
-                        if acts:
-                            cands.append(SimpleNamespace(actions=acts, cost=float(rx.buy_cost or rx.cost),
-                                                         label=str(rx.key)))
-                kinds = set(P1_KINDS) | ({"target"} if bool(getattr(self, "line_react_target", False)) else set())
-                rearm = {"me": int(me), "candidates": tuple(cands), "kinds": tuple(sorted(kinds))}
+            cands = []
+            for rx in getattr(g.policy, "armed", ()) or ():
+                if rx.kind == "buy":
+                    acts = tuple(a for a in rx.actions if isinstance(a, PlaceTower))
+                    if acts:
+                        cands.append(SimpleNamespace(actions=acts, cost=float(rx.buy_cost or rx.cost),
+                                                     label=str(rx.key)))
+            kinds = set(P1_KINDS) | ({"target"} if bool(getattr(self, "line_react_target", False)) else set())
+            rearm = {"me": int(me), "candidates": tuple(cands), "kinds": tuple(sorted(kinds))}
         # M9 (design §11): his side's policy in every line fork of this root (``line_his_policy``)
         hisp = None
         hmode = str(getattr(self, "line_his_policy", "static") or "static")
@@ -1263,9 +1273,10 @@ class DefenceLab:
                 pol.his_policy = hisp  # M9: shared; every fork runs its own copy (``LinePolicy.fork_copy``)
                 pol.collect_ticks = int(getattr(self, "line_collect_ticks", 0) or 0)  # round 6 item 2
                 pol.cont_hold_rush = bool(getattr(self, "line_cont_hold_rush", False))  # round 8 item 1
-                if scen_on:  # M3: the reaction and his stream inside every fork of the line
+                if react_on:  # M3: the reaction inside every fork of the line (from round 1: line_react_before_scen)
                     pol.react = react
                     pol.rearm = rearm
+                if scen_on:  # M3: his stream inside every fork of the line
                     pol.his_stream = stream
                     pol.his_stream_retry = int(self.his_stream_retry_ticks)
                     pol.his_stream_cash = float(scash)
@@ -2058,14 +2069,7 @@ class DefenceLab:
                        "horizons": list(self.horizons), "timing": str(getattr(self, "threat_timing", "equal")),
                        "cost": {k: float(getattr(g.line_threats[k].plan, "cost", 0.0) or 0.0) for k in keys}}
         g.line_scen_all = (NAT,) + tuple(keys)
-        react = None
-        if g.policy is not None:
-            pi = getattr(self, "pi_react_rbe", None)
-            try:
-                react = (g.policy.fork_copy() if pi is None else
-                         g.policy.fork_copy(reactions=tuple(g.policy.armed), from_tick=int(g.tick), gate_rbe=float(pi)))
-            except Exception as e:  # noqa: BLE001 - no reaction in the line forks this root (noted)
-                g.notes.append(f"line reaction: {type(e).__name__}: {e}")
+        react = self._line_reaction(g)
         stream, scash = None, 0.0
         win = int(getattr(self, "line_stream_window_ticks", 0) or 0)
         if win > 0:
@@ -2078,6 +2082,20 @@ class DefenceLab:
                 g.notes.append(f"line stream: {type(e).__name__}: {e}")
                 stream = ()
         return react, stream, scash
+
+    def _line_reaction(self, g: _Gen) -> Any:
+        """The reaction every line fork of this root runs (M3; from round 1 with ``line_react_before_scen``): a fork
+        copy of the lab's self policy armed at the root with the trigger ``pi_react_rbe``; None without a self policy
+        (or when its copy fails, noted)."""
+        if g.policy is None:
+            return None
+        pi = getattr(self, "pi_react_rbe", None)
+        try:
+            return (g.policy.fork_copy() if pi is None else
+                    g.policy.fork_copy(reactions=tuple(g.policy.armed), from_tick=int(g.tick), gate_rbe=float(pi)))
+        except Exception as e:  # noqa: BLE001 - no reaction in the line forks this root (noted)
+            g.notes.append(f"line reaction: {type(e).__name__}: {e}")
+            return None
 
     def _rush_options(self, g: _Gen, state: Any, me: int, cash: float) -> list[Any]:
         """Follow-up items 3-4 ([A-SEP]; ``RuleCoreV2.sends_as_lines``, set on the lab by the player:
@@ -2232,7 +2250,9 @@ class DefenceLab:
                 "follow": _follow_rows(getattr(rec, "acted", ()) or ()),
                 # round 5 items 4-5: our cash / lives / income along the fork, one point per 60 ticks
                 "track": _track_rows(getattr(rec, "track", ()) or ()),
-                "last_leak_tick": getattr(rec, "last_leak_tick", None)}
+                "last_leak_tick": getattr(rec, "last_leak_tick", None),
+                # 2026-11-14: the actions the fork's reaction issued (None: the fork ran no line policy's reaction)
+                "react_acts": getattr(rec, "react_acts", None)}
 
     def _line_row(self, g: _Gen, key: str, end: int, recs: Any,
                   scen: Sequence[str] = ("nat",)) -> dict[str, Any] | None:

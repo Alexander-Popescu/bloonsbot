@@ -301,6 +301,8 @@ class TablesPlayer(RootPlayer):
             dl.line_scenarios = bool(getattr(self.core, "lines_scenarios", False)) and dl.lines_bound_order
             # ... from this round on (``DefenceLab.line_flags``: before it a root runs as with the scenarios off)
             dl.line_scenarios_from_round = int(getattr(self.core, "lines_scenarios_from_round", 0) or 0)
+            # ... but our reaction inside the line forks from round 1 (``RuleCoreV2.line_react_before_scen``)
+            dl.line_react_before_scen = bool(getattr(self.core, "line_react_before_scen", False))
             dl.threat_timing = str(getattr(self.core, "threat_timing", "equal"))
             dl.line_stream_window_ticks = int(getattr(self.core, "stream_window_ticks", 0))
             pi = getattr(self.core, "pi_react_rbe", None)
