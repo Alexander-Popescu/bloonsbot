@@ -48,6 +48,7 @@ class PlanOutcome:
     truncated: bool = False
     rem_rbe: float = 0.0
     last_leak_tick: int | None = None  # the last life lost on OUR field (a forker on our field only)
+    react_acts: int | None = None  # a line fork: the actions its reaction issued (``LinePolicy.react_acts``)
 
 
 def read_side(ms: Any, side: int, gd: Any, *, start: int, death_tick: int | None = None) -> SideRead:

@@ -1368,8 +1368,9 @@ class VulnForker(KillFinder):
             saved_v = (self.base, self.tolerance, self.allowance, self.lethal_check, self.past_break_ticks)
             self.base = _CloneHook(self.base)
             self.tolerance, self.allowance, self.lethal_check, self.past_break_ticks = 10 ** 9, 0, False, 0
+            fpol = policy.fork_copy()
             try:
-                fo = self.run_vuln(his_plan, policy.fork_copy(), set_key=set_key, end_tick=end)
+                fo = self.run_vuln(his_plan, fpol, set_key=set_key, end_tick=end)
             finally:
                 self.base, self.tolerance, self.allowance, self.lethal_check, self.past_break_ticks = saved_v
             if fo.verdict == "error" or not held:
@@ -1399,7 +1400,7 @@ class VulnForker(KillFinder):
                         choices=tuple(x for _, x in fo.reactions),
                         choice_ticks=tuple(int(t) for t, _ in fo.reactions),
                         acted=tuple(getattr(fo, "acted", ()) or ()), track=tuple(getattr(fo, "track", ()) or ()),
-                        leak_tick=fo.leak_tick)
+                        leak_tick=fo.leak_tick, react_acts=getattr(fpol, "react_acts", None))
 
         def drive(st: Any, plan: Any, end_: int) -> None:
             if depth[0]:  # a lookahead sub-fork of the defender model: the kill finder's own loop

@@ -62,6 +62,8 @@ class LinePolicy:
     #: (``RuleCoreV2.line_cont_hold_rush``; ``rush_on`` set by ``run_vuln`` at each decision)
     cont_hold_rush = False
     rush_on = False
+    #: 2026-11-14: the actions the reaction (``react``) issued in this fork (the line row's ``react_acts``)
+    react_acts = 0
 
     def __init__(self, steps: Sequence[tuple] = (), board: dict | None = None, known: Sequence[int] = (),
                  cont: dict | None = None, stop_round: int | None = None, react: Any = None,
@@ -242,6 +244,7 @@ class LinePolicy:
             except Exception:  # noqa: BLE001 - a reaction that fails ends the reaction, not the fork
                 self.react, out = None, []
             if out:
+                self.react_acts = int(getattr(self, "react_acts", 0)) + len(out)  # the row's ``react_acts``
                 self._line_decide(view, issue=False)  # the line's results are still read
                 return out
         return self._line_decide(view)

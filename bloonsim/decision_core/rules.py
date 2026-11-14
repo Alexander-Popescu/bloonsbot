@@ -936,6 +936,10 @@ class RuleCoreV2:
     #: item 5 (design §1.4 item 2): the reaction inside a line fork is re-armed on the fork's board at the tick it may
     #: fire, so it sees the option's new towers (``LinePolicy.see_state``); False: armed on the root's board (M3)
     line_rearm: bool = True
+    #: the reaction inside every line fork (the lab's self policy, trigger ``pi_react_rbe``) from round 1, as live
+    #: (``live_react_priced``): the continuation's defence comes from the fork's own reaction on its own board. False:
+    #: only from ``lines_scenarios_from_round`` (with the scenarios), the behaviour before 2026-11-14
+    line_react_before_scen: bool = True
     #: item 6 (reaction parity): live, the player runs the reaction the line forks assume (the DefenceLab's self
     #: policy, trigger ``pi_react_rbe``) on the real match (``TablesPlayer._live_react``); False: only L reacts
     live_react: bool = True
