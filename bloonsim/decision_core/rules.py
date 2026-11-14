@@ -1259,11 +1259,20 @@ class RuleCoreV2:
         st3 = str(meta.get("stage3_state") or "done") if meta else "done"
         if meta and meta.get("stage3_state") is not None:
             info["stage3_state"] = st3
-        w3_pending = (s3_rule and not w3_ok and WAIT_KEY in (meta.get("stage3") or {})
-                      and (meta.get("stage3") or {}).get(WAIT_KEY) is None) if meta else False
+        # wait has no usable stage-3 read: its job is out, or none yet while the lab is about to submit one (every
+        # option not yet read or pruned): held as for a pending job; a refused read or stage 3 off: stage 1/2
+        s3m = (meta.get("stage3") or {}) if meta else {}
+        w3_pending = bool(meta) and s3_rule and not w3_ok and (
+            (WAIT_KEY in s3m and s3m.get(WAIT_KEY) is None) or (WAIT_KEY not in s3m and st3 == "pending"))
         # D: the engine's global power lock since our last power: a row that starts with a power is not chosen
         plock_n = _power_lock_ticks(gd)
         plock = self.mem.power_tick is not None and plock_n > 0 and int(now) - int(self.mem.power_tick) <= plock_n
+        if not plock and state is not None:
+            # the engine's own lock (a power the live reaction fired is not in ``mem.power_tick``)
+            try:
+                plock = float(getattr(state.players[int(me)], "global_power_lock", 0.0) or 0.0) > 0.0
+            except Exception:  # noqa: BLE001 - a stand-in state: the memory's lock only
+                plock = False
 
         def choosable(x: Any) -> bool:
             if not x[4] or x[2].get("refused"):
@@ -1318,8 +1327,8 @@ class RuleCoreV2:
             abr = 0
             self.mem.reading_holds = 0
         dl3: list[str | None] = []
-        n_skip3 = 0
-        skip3_at: int | None = None
+        skip3: dict[str, int] = {}
+        skip3_at: dict[str, int] = {}
         partial3 = False
 
         def deadline3() -> str | None:
@@ -1347,6 +1356,7 @@ class RuleCoreV2:
                 if w3_ok:
                     # a row above wait read only at stage 1/2 while wait has its stage-3 read: held while its read is
                     # pending, else skipped (a deadline, the budget spent, or no read coming)
+                    cut = False
                     if st3 == "pending":
                         dl = deadline3()
                         info["stage3_reading"] = {"row": r["key"], "adv12": round(a_r, 2), "deadline": dl}
@@ -1356,12 +1366,16 @@ class RuleCoreV2:
                                               reason=f"L: reading stage 3 of {r.get('label')} (its advantage "
                                                      f"{a_r:+,.0f} over wait read at stage 1/2 only; top: "
                                                      f"{top_note()})", **fin)
-                    n_skip3 += 1
-                    if skip3_at is None:
-                        skip3_at = len(flags)
-                        flags.append(f"lines_no_stage3:{n_skip3}")
+                        cut = True
+                    # skipped: a deadline cut its pending read (``lines_no_stage3_deadline``), or no read is coming
+                    # (the budget spent, the lab done: ``lines_no_stage3``)
+                    tag = "lines_no_stage3_deadline" if cut else "lines_no_stage3"
+                    skip3[tag] = skip3.get(tag, 0) + 1
+                    if tag not in skip3_at:
+                        skip3_at[tag] = len(flags)
+                        flags.append(f"{tag}:{skip3[tag]}")
                     else:
-                        flags[skip3_at] = f"lines_no_stage3:{n_skip3}"
+                        flags[skip3_at[tag]] = f"{tag}:{skip3[tag]}"
                     continue
                 if w3_pending and not partial3:
                     # wait's own stage-3 read is pending: held the same way; on a deadline compared at stage 1/2

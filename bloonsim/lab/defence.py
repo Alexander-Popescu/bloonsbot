@@ -1798,10 +1798,24 @@ class DefenceLab:
             self._publish_line_meta(g, meta, (key, row))
             return None  # the row is published with its read above
 
+        def on_error(msg: str) -> None:
+            # the job gave no read (failed or dropped): recorded as a refused read, so the root never waits on it
+            with self._lock:
+                if g is not self._g or key not in g.line_rows or g.line_stage3.get(key, 1.0) is not None:
+                    return
+                row = dict(g.line_rows[key])
+                row["stage3"] = {"refused": True, "error": f"stage3 job: {str(msg)[:160]}"}
+                g.line_rows[key] = row
+                g.line_stage3[key] = 0.0
+                g.notes.append(f"line stage3 {key}: {str(msg)[:80]}")
+                self._line_stage3(g)
+                meta = self._line_meta(g)
+            self._publish_line_meta(g, meta, (key, row))
+
         # keyed apart from the row (``s3|key``): the scheduler replaces a queued job of the same key, and a stage-2 job
         # of the row submitted later must not replace this one (nor this one it)
         return LabJob(table=_TABLE_ANSWER, key=f"s3|{key}", deps_signature=None, priority=float(prio), build=build,
-                      on_result=on_result, base_tick=int(g.tick), kind="line")
+                      on_result=on_result, base_tick=int(g.tick), kind="line", on_error=on_error)
 
     # ---- round 9 item 1: the typed mix ----
     def _t2_job(self, g: _Gen, key: str, end: int, prio: float, scen: Sequence[str] | None = None) -> LabJob:
