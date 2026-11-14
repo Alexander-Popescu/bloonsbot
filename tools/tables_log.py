@@ -83,6 +83,35 @@ def summary(rows):
         js = sorted(j[0] for j in jumps)
         extra["wait_jumps_lt60"] = {"n": len(js), "p50": round(js[len(js) // 2]), "p90": round(js[int(len(js) * 0.9)]),
                                     "max": round(js[-1]), "top": [[round(j), a, b] for j, a, b in jumps[:5]]}
+    # round 9 item 1: the same on the core's own wait value (the last decision read on each root: the typed mix and the
+    # stage-3 read in it; a row is logged once per stage, before its second-type read may have joined it)
+    cv: dict[int, float] = {}
+    mixes = 0
+    for r in rows:
+        li = (((r.get("decision") or {}).get("p1") or {}).get("lines") or {})
+        if li.get("root") is not None and li.get("wait_value") is not None:
+            cv[int(li["root"])] = float(li["wait_value"])
+            mixes += 1 if li.get("typed_mix") else 0
+    ts = sorted(cv)
+    cj = sorted(((abs(cv[b] - cv[a]), a, b) for a, b in zip(ts, ts[1:]) if b - a < 60), reverse=True)
+    if cj:
+        js = sorted(j[0] for j in cj)
+        extra["wait_jumps_core_lt60"] = {"n": len(js), "p50": round(js[len(js) // 2]),
+                                         "p90": round(js[int(len(js) * 0.9)]), "max": round(js[-1]),
+                                         "over_1000": sum(1 for j in js if j > 1000.0),
+                                         "top": [[round(j), a, b] for j, a, b in cj[:8]],
+                                         "decisions_with_typed_mix": mixes}
+    tm = [s.get("typed_mix") for s in se.values() if s.get("typed_mix")]
+    if tm:  # round 9 item 1: the roots read under his second type, the second-type forks, how rows were mixed
+        hw: dict[str, int] = {}
+        for t in tm:
+            for k, v in (t.get("how") or {}).items():
+                hw[k] = hw.get(k, 0) + int(v)
+        sh = sorted(abs(float(t["shift"])) for t in tm if t.get("shift") is not None)
+        extra["typed_mix"] = {"roots": len(tm), "submitted": sum(int(t.get("submitted") or 0) for t in tm),
+                              "back": sum(int(t.get("back") or 0) for t in tm), "how": hw,
+                              "abs_shift_p50": round(sh[len(sh) // 2]) if sh else None,
+                              "abs_shift_max": round(sh[-1]) if sh else None}
     # round 7 item 5: the search's stored lines (``stored:search_lines``): rows read, roots offering one, chosen
     sl_rows = [(int(r.get("tick") or 0), row) for r in rows
                for row in ((((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("rows_full") or ())
@@ -333,6 +362,12 @@ def main(argv=None) -> int:
                           f" lives lost {x.get('lives_lost')} end r{x.get('end_round')}"
                           + (" DEAD" if x.get("dead") else "") + sc)
         if a.wait:
+            # round 9 item 1: the core's wait value and the typed mix on this root (second type, weight, wait's V under
+            # each type, the shift, how the rows were mixed)
+            ln = p1.get("lines") or {}
+            hs = (ln.get("search") or {}).get("his_side") or {}
+            print(f"    wait V (core) {_f(ln.get('wait_value'), 0)} root t{ln.get('root')} typed mix {ln.get('typed_mix')}"
+                  f" types {hs.get('types')} type2 {hs.get('type2')}")
             # round 3 item 5: wait's logged row on this root: the natural row's lives lost, leak tick, purchases
             for x in (((p1.get("lines") or {}).get("rows_full")) or ()):
                 if x.get("key") == "line:wait":

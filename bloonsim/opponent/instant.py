@@ -666,9 +666,13 @@ def power_allowed(cfg: ReactionConfig, power: str, uses_left: int, round_: int, 
 
 
 def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: ReactionConfig, *,
-                       candidates: Sequence[Any] = ()) -> list[Reaction]:
+                       candidates: Sequence[Any] = (), cash: float | None = None,
+                       cash_upgrades: bool = False) -> list[Reaction]:
     """Every reaction ``side`` can execute on ``ms`` (see the module docstring), cheapest first. ``candidates``:
-    emergency purchases (objects with ``actions``, ``cost``, ``label``: ``search.DefenceCandidate``)."""
+    emergency purchases (objects with ``actions``, ``cost``, ``label``: ``search.DefenceCandidate``). ``cash``: the
+    cash the purchases are filtered on in place of ``side``'s cash now (round 9 item 3: his mirror in our line forks
+    is built on the cash he has within the line, its own cash gate deciding inside the fork). ``cash_upgrades``: the
+    cash-only upgrades reaction also for a side with no eco tower to sell (default: only beside the selling one)."""
     from bloonsim.match.actions import ActivatePower, SellTower, SetTargeting, UseAbility
 
     out: list[Reaction] = []
@@ -725,9 +729,9 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
         if acts:
             out.append(Reaction(key="abilities", kind="ability", actions=tuple(acts), price=float(cfg.price_ability)))
     sv = sell_values(ms, gd, side, eco)
-    cash = float(pl.cash)
+    cash = float(pl.cash) if cash is None else float(cash)
     if cfg.sell_buy and sv:
-        sells, ups, prices = sell_buy_actions(ms, gd, side, eco_types=eco, with_cost=True)
+        sells, ups, prices = sell_buy_actions(ms, gd, side, eco_types=eco, cash=cash, with_cost=True)
         if ups:
             out.append(Reaction(key="sell_buy", kind="sell_buy", actions=tuple(sells) + tuple(ups),
                                 price=float(cfg.price_sell_buy) + float(cfg.price_sell_buy_per_sell) * len(sells),
@@ -746,7 +750,7 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
             # [dec-farm] the same upgrades from the cash alone (no sale): the vulnerability finder's joint set takes
             # this one and arms the selling one only when the forks show the cash-only set breaks
             # (``vulnfinder.reaction_sets``)
-            _, ups0, prices0 = sell_buy_actions(ms, gd, side, eco_types=eco, sell=False, with_cost=True)
+            _, ups0, prices0 = sell_buy_actions(ms, gd, side, eco_types=eco, cash=cash, sell=False, with_cost=True)
             if ups0:
                 c0 = float(sum(prices0))
                 out.append(Reaction(key="upgrades", kind="upgrades", actions=tuple(ups0),
@@ -754,6 +758,17 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
                                     note=f"{len(ups0)} upgrades from the cash", cash_need=float(prices0[0]),
                                     prices=tuple(float(p) for p in prices0),
                                     pops=pop_props(ms, gd, side, ups0)))
+    elif cash_upgrades and cfg.sell_rush_only:
+        # round 9 item 3: a side with no eco to sell still has the upgrades its cash buys (his mirror in our line
+        # forks: the farmless eco-send player of baggage_claim had no mirror at all while broke)
+        _, ups0, prices0 = sell_buy_actions(ms, gd, side, eco_types=eco, cash=cash, sell=False, with_cost=True)
+        if ups0:
+            c0 = float(sum(prices0))
+            out.append(Reaction(key="upgrades", kind="upgrades", actions=tuple(ups0),
+                                price=float(cfg.price_buy) + c0 / float(cfg.price_buy_cost_div), cost=c0,
+                                note=f"{len(ups0)} upgrades from the cash", cash_need=float(prices0[0]),
+                                prices=tuple(float(p) for p in prices0),
+                                pops=pop_props(ms, gd, side, ups0)))
     if cfg.buys:
         for c in candidates:
             cost = float(c.cost)

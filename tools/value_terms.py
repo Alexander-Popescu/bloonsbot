@@ -66,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ticks", required=True, help="root ticks, comma-separated")
     ap.add_argument("--keys", default="", help="row keys (default: wait and the root's chosen line)")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--sigma", default=None, help="round 9 item 2: lives_sigma (a number; 0 = the hard death); "
+                                                  "default the core's lives_sigma_by_round")
     a = ap.parse_args(argv)
     gd = load_game_data()
     rts, chosen = _roots(Path(a.log))
@@ -76,7 +78,9 @@ def main(argv: list[str] | None = None) -> int:
                       fw_tail_rounds_by_round=tuple(core.fw_tail_rounds_by_round),
                       win_scale_by_round=tuple(core.win_scale_by_round),
                       use_worth_by_round=((1, float(uw)),) if uw else (),
-                      death_delay_eps=float(core.death_delay_eps), death_floor=core.death_floor)
+                      death_delay_eps=float(core.death_delay_eps), death_floor=core.death_floor,
+                      lives_sigma_by_round=(tuple(core.lives_sigma_by_round) if a.sigma is None
+                                            else (((1, float(a.sigma)),) if float(a.sigma) > 0 else ())))
     out = []
     for t in [int(x) for x in a.ticks.split(",") if x.strip()]:
         rt0 = rts.get(t)
