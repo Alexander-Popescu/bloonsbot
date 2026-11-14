@@ -1566,6 +1566,7 @@ class TablesPlayer(RootPlayer):
                 self._pi_state, self._pi_danger, self._pi_unpriced_since = None, False, None
                 return True
         if state == "priced_out":
+            self._pi_unpriced_since = None  # rows were read: the unpriced episode ends (the next one waits anew)
             self.pi_priced_out += 1
         elif state == "unpriced":
             self.pi_unpriced += 1

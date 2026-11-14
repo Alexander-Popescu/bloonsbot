@@ -944,8 +944,8 @@ class RuleCoreV2:
     #: unconsumed, for the next period; live from round 1 (``lines_scenarios_from_round`` no longer gates it). False:
     #: issued unpriced from ``lines_scenarios_from_round`` on (before 2026-11-14)
     live_react_priced: bool = True
-    #: the live reaction that stayed unpriced for this many ticks (no line table of the round, or no row for its key)
-    #: is issued unpriced (``pi_unpriced_issued``): the recourse when the line reader returns nothing. None: it waits
+    #: the live reaction that stayed unpriced for this many ticks (no line table of the round, or no row for its key;
+    #: a priced-out period in between starts the count again) is issued unpriced (``pi_unpriced_issued``): the recourse when the line reader returns nothing. None: it waits
     #: for a price without limit (the behaviour before 2026-11-14). A priced-out reaction (rows read, not best) waits
     live_react_unpriced_ticks: int | None = 120
     #: item 7 (design §5.2): our pending actions (an answer's rows still due, a rush's sends still to go, queued
