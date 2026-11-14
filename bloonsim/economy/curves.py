@@ -35,7 +35,12 @@ QUANTILES: dict[str, float] = {"p10": 0.10, "p25": 0.25, "p50": 0.50, "p75": 0.7
 #: the quantiles the behaviour key ``eco.target`` may name
 TARGETS: tuple[str, ...] = ("p25", "p50", "p75")
 ROUNDS = 30
-MIN_SLOTS = 200
+#: [zomg-only] B8 (2026-11-13): the curve is built on the ZOMG Arena/Default records only (89 records, 177 slots;
+#: ``prolines income_curve`` defaults); alive slots per round start: 177 at round 1, 162 r10, 100 r15, 62 r20, 52 r22,
+#: 46 r23, 36 r25. 200 (the old all-rooms value, 320 records) is above the ZOMG round-1 count and would flatten the
+#: curve from round 1; 50 keeps rounds 1-22 (a p50 from 52+ slots) and holds round 22's value from round 23 on, about
+#: where the all-rooms curve went flat (round 22).
+MIN_SLOTS = 50
 
 _CACHE: dict[str, dict[str, Any]] = {}
 
