@@ -59,9 +59,10 @@ EXTRA_TICKS = ("round_start", "payout", "rush_first_spawn")  # also a row at eac
 CLASSES = ("economy", "defence", "attack", "eco_send", "none")
 POSITIONS_V6 = "positions_v6"
 #: [base-replay] the current positions folder (``tools/build_positions.py``'s default ``--out``, ``tools/proof.py``'s
-#: default ``--positions``, ``tools/build_defence_curve.py``'s): the base replay of the v17 records (2026-11-13). The
-#: league's own readers (pool screening, reference, takeover) read ``league.paths.POOL_POSITIONS``.
-POSITIONS = "positions_v17_base"
+#: default ``--positions``, ``tools/build_defence_curve.py``'s): the base replay of the records dataset
+#: (``league.paths.PRO_RECORDS_DATASET``, v18 since 2026-11-13; ``positions_v17_base`` holds the v17 build on the core
+#: before ABI 21). The league's own readers (pool screening, reference, takeover) read ``league.paths.POOL_POSITIONS``.
+POSITIONS = "positions_v18_base"
 V6_DATASET = "dataset"
 INDEX = "_index.json"
 CALIB_DIR = "calib"
