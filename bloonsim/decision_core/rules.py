@@ -843,6 +843,10 @@ class RuleCoreV2:
     #: the core holds a root's choice until wait's second-type read is in (as it holds for wait's row itself), unless
     #: our position is falling
     typed_mix_wait: bool = True
+    #: round 9 item 2 (death continuity, ``value.ValueParams.lives_sigma_by_round``): the forecast's lives spread by
+    #: round; a row's value is P_s x V_alive + (1 - P_s) x V_dead with P_s = Phi((L_min - 0.5) / sigma). A placeholder
+    #: for the fit (parity data: fork lives against live lives at the horizon); () = the hard death
+    lives_sigma_by_round: tuple = ((1, 5.0),)
     #: round 8 item 2: the round length a row's income per round is counted on ("ledger": the game data's, one clock
     #: for every row of a root; "fork": the fork's own measured round, before round 8)
     value_round_clock: str = "ledger"
@@ -927,7 +931,8 @@ class RuleCoreV2:
                            win_scale_by_round=tuple(self.win_scale_by_round),
                            use_worth_by_round=uw,
                            death_delay_eps=float(self.death_delay_eps), death_floor=self.death_floor,
-                           round_clock=str(getattr(self, "value_round_clock", "ledger")))
+                           round_clock=str(getattr(self, "value_round_clock", "ledger")),
+                           lives_sigma_by_round=tuple(getattr(self, "lives_sigma_by_round", ()) or ()))
 
     def _rush_value(self, r: Mapping[str, Any], wait: Mapping[str, Any], wait_v: Mapping[str, Any], gd: Any, rnd: int,
                     vp: Any, ours: Any) -> dict[str, Any] | None:

@@ -79,6 +79,21 @@ class ValueParams:
     #: round 8 item 3: a dying row's W_him is his wealth at the root (one figure for every dying row of a root: they are
     #: ordered by the time we live); False = his wealth at our death (a later death read lower)
     dead_his_at_root: bool = True
+    #: round 9 item 2 (death continuity): the spread of the forecast's lives (lives, by round). A row survives with
+    #: ``P_s = Phi((L_min - 0.5) / sigma_r)`` (``L_min``: its lowest forecast lives over the horizon, its end lives
+    #: alive, 0 when it dies in the fork) and is worth ``P_s x V_alive + (1 - P_s) x V_dead`` (``V_alive``: the alive
+    #: formula, a dying row at its death with 0 lives; ``V_dead``: the dead value, ``death_delay_eps`` dormant in it;
+    #: ``death_floor`` stays off). A placeholder: the fit sets it from the parity data (the fork's lives against the
+    #: live game's at the horizon). () = off: the hard death of round 8
+    lives_sigma_by_round: tuple = ((1, 5.0),)
+
+
+def survival(l_min: float, rnd: int, p: "ValueParams") -> float | None:
+    """Round 9 item 2: ``P_s = Phi((L_min - 0.5) / sigma_r)``; None when ``lives_sigma_by_round`` is off."""
+    s = by_round(p.lives_sigma_by_round, rnd)
+    if s is None or float(s) <= 0.0:
+        return None
+    return 0.5 * (1.0 + math.erf((float(l_min) - 0.5) / (float(s) * math.sqrt(2.0))))
 
 
 def by_round(table: Sequence[Sequence[Any]], rnd: int, default: float | None = None) -> float | None:
@@ -203,13 +218,33 @@ def row_value(ours: Any, his: Any, gd: Any, *, round_ticks: float, rnd: int, roo
     if dead:
         dt = _get(ours, "death_tick")
         lived = 0.0 if dt is None else min(1.0, max(0.0, (int(dt) - int(root_tick)) / float(span)))
-    w_me = side_wealth(ours, gd, round_ticks, rnd, p)
+    lives = float(_get(ours, "lives", 0))
+    # round 9 item 2: our side alive by the alive formula (a dying row at its death with 0 lives)
+    w_me = forward_wealth(ours, gd, round_ticks, rnd, p) + lives_value(max(0.0, lives), rnd, p)
     w_him = side_wealth(his, gd, round_ticks, rnd, p)
     gap = 0 if ref_end_tick is None else int(ref_end_tick) - int(end_tick)
     if gap and float(round_ticks) > 0.0:
         w_me += income_per_round(ours, gd, round_ticks) / float(round_ticks) * gap
         if align_his:  # a send's row reads his side off wait's row: already at the reference tick
             w_him += income_per_round(his, gd, round_ticks) / float(round_ticks) * gap
+    # L_min: lives only fall in a fork, so its lowest is its end (0 for a row that dies)
+    ps = survival(0.0 if dead else lives, rnd, p)
+    if ps is not None:
+        # round 9 item 2 (death continuity): P_s x V_alive + (1 - P_s) x V_dead (``lives_sigma_by_round``)
+        w_me_a, w_him_a = w_me, (0.0 if his_dead else w_him)
+        w_root = side_wealth(root_ours, gd, round_ticks, rnd, p) if root_ours is not None else 0.0
+        w_me_d = float(p.death_delay_eps) * lived * w_root
+        w_him_d = side_wealth(root_his, gd, round_ticks, rnd, p) if root_his is not None else w_him
+        d_a, d_d = w_me_a - w_him_a, w_me_d - w_him_d
+        pr_a = 1.0 if his_dead else win_prob(d_a, rnd, p)
+        pr_d = float(p.death_delay_eps) * lived
+        w_me = ps * w_me_a + (1.0 - ps) * w_me_d
+        w_him = ps * w_him_a + (1.0 - ps) * w_him_d
+        d = w_me - w_him
+        pr = None if pr_a is None else ps * float(pr_a) + (1.0 - ps) * pr_d
+        v = d if win_scale(rnd, p) is None else float(pr)
+        return {"W_me": w_me, "W_him": w_him, "D": d, "P": pr, "V": v, "dead": dead, "his_dead": his_dead,
+                "lived": lived, "p_survive": ps}
     if dead:
         w_root = side_wealth(root_ours, gd, round_ticks, rnd, p) if root_ours is not None else 0.0
         w_me = float(p.death_delay_eps) * lived * w_root  # death_as_dollars: all is lost, a later death a little less
