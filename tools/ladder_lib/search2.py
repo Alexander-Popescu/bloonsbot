@@ -314,23 +314,36 @@ class Search2:
             want = due[1] if due else frozenset()
             cash = float(n.obs.me.cash or 0.0)
             subs = self.subsets(n.offer, cash)
-            ordered = self._order(n, subs) if (self.bound is not None and self.p.BOUND and len(subs) > 2) else subs
+            # round 8: the bound order of every subset is costly with discrete sends (15-21k subsets a decision, a
+            # covers run over its cap): ordered only up to TRACE_ORDER_MAX subsets (else the rank is unordered)
+            ordered = self._order(n, subs) if (self.bound is not None and self.p.BOUND and 2 < len(subs)
+                                               <= int(self.p.TRACE_ORDER_MAX)) else subs
             rank = next((k for k, C in enumerate(ordered) if frozenset(i.key for i in C) == want), None)
             ub = self.bound.node(n) if self.bound is not None else None
             pruned = bool(ub and F_vecs and dominated(ub, [list(v) for v in F_vecs]))
             if due is not None or pruned or rank is None:
                 offered = {x.key for x in n.offer}
-                rows.append({"depth": depth, "tick": tick, "step": d if due else None, "want": sorted(want),
+                costs = {i.key: round(float(i.cost), 1) for i in (getattr(self, "_last_items", None) or ())
+                         if i.key in want}
+                rows.append({"cash": round(cash, 1), "want_cost": costs,
+                             "depth": depth, "tick": tick, "step": d if due else None, "want": sorted(want),
                              "not_offered": sorted(k for k in want if k not in offered and k not in n.sleep),
                              "asleep": sorted(k for k in want if k in n.sleep), "rank": rank,
                              "subsets": len(ordered), "bound_dominated": pruned,
                              "ub_near": None if not ub else round(max(float(t[1]) for t in ub), 1)})
+            waited = False
+            if rank is None and due is not None and not any(k in n.sleep for k in want) and \
+                    sum(float(c_) for c_ in costs.values()) > cash + 1e-6:
+                # round 8: the purchase is over this decision's cash (a payout lands just after it, the line bought
+                # at its own poll): the empty set here, the purchase due again at the next decision (a shift)
+                rank = next((k for k, C in enumerate(ordered) if not C), None)
+                waited = rank is not None
             if rank is None:
                 cut = {"why": "the set is not enumerated at this decision (not offered, asleep, over cash, "
                               "incompatible or over MAX_SET)", "step": d, "tick": tick}
                 break
             ch = self._child(n, ordered[rank], reuse=False)
-            if due is not None:
+            if due is not None and not waited:
                 d += 1
             if ch is None:
                 cut = {"why": "refused (a purchase of the set refused by the engine)", "step": d - 1, "tick": tick}
@@ -1274,8 +1287,11 @@ class Search2:
     def spread(self) -> tuple[float, float]:
         """The seed spread of FW near and FW end: the largest measured over this search's seed evaluations, at least
         SEED_SPREAD_NEAR / SEED_SPREAD_END (round 7 item 6)."""
-        return (max(float(self.p.SEED_SPREAD_NEAR), float(self.seed_stats.get("near_spread_max", 0.0) or 0.0)),
-                max(float(self.p.SEED_SPREAD_END), float(self.seed_stats.get("end_spread_max", 0.0) or 0.0)))
+        # round 8 item 2: the measured spread once a seed evaluation has run (the floors only before)
+        if int(self.seed_stats.get("robust_evals", 0) or 0) > 0:
+            return (float(self.seed_stats.get("near_spread_max", 0.0) or 0.0),
+                    float(self.seed_stats.get("end_spread_max", 0.0) or 0.0))
+        return (float(self.p.SEED_SPREAD_NEAR), float(self.p.SEED_SPREAD_END))
 
     def _may_rise(self, v: Sequence[float]) -> bool:
         """False when an F member dominates ``v`` even with its wealth raised by the seed spread: over the seeds the
@@ -1283,8 +1299,19 @@ class Search2:
         sn, se = self.spread()
         # the robust wealth is the mean of SEED_SAMPLES runs, seed 0's among them: at most seed 0's + (S-1)/S x spread
         k = max(0.0, (float(self.p.SEED_SAMPLES) - 1.0) / max(1.0, float(self.p.SEED_SAMPLES)))
-        up = (float(v[0]), float(v[1]) + k * sn, float(v[2]) + k * se)
-        return not any(all(float(a) >= float(b) - 1e-9 for a, b in zip(x["v"], up)) for x in self.F)
+        # round 8 item 2: re-evaluated only when, for every member dominating it, the line is not behind on lives (its
+        # worst lives over the seeds cannot rise) and is within the spread on each wealth measure where it is behind
+        # (r7b: 19,798 re-evaluations, 19.4M replay ticks against 11.3M of search, no line gained F)
+        for x in self.F:
+            xv = x["v"]
+            if not all(float(a) >= float(b) - 1e-9 for a, b in zip(xv, v)):
+                continue
+            if float(xv[0]) > float(v[0]) + 1e-9:
+                return False
+            for i, sp in ((1, sn), (2, se)):
+                if float(xv[i]) - float(v[i]) > k * sp + 1e-9:
+                    return False
+        return True
 
     def add_F(self, n: Node, seed: str | None = None, found_by: str | None = None) -> bool:
         """Insert an end node into F (False: dominated or equalled by a member). Round 6 decision 2: a line that
@@ -1775,6 +1802,7 @@ class Search2:
                 byk = {i.key: i for i in its}
                 done_now = []
                 cash_avail = float(n.obs.me.cash or 0.0)
+                acted: set[int] = set()  # round 8: the towers with an action in this step (one action a tower a set)
                 for row in due:
                     at, rnd, _sl, _q, a = row
                     nm = type(a).__name__
@@ -1783,6 +1811,20 @@ class Search2:
                             placed_at.get(int(a.tower_id), -1) >= tick - int(self.p.LAND_TICKS):
                         carry.append(row)  # the tower placed for it is landing: at the next step
                         continue
+                    if nm in ("UpgradeTower", "SellTower", "SetTargeting") and int(a.tower_id) in acted:
+                        # round 8: a second action on one tower in one step is not a set of the search (one action a
+                        # tower; two tiers at once were both read as the first tier): at the next step (its landing)
+                        carry.append(row)
+                        continue
+                    if nm == "SetTargeting":
+                        # round 8: a later targeting row of the tower supersedes a deferred earlier one (the deferred
+                        # one changed no target while it stood; taking it later reversed the rows' order: DUAATBU r2,
+                        # Strong at 1258 then First at 1407 became First at 620 then Strong at 1772, 14 lives)
+                        sup = [r_ for r_ in carry if type(r_[4]).__name__ == "SetTargeting"
+                               and int(r_[4].tower_id) == int(a.tower_id) and int(r_[0]) <= int(at)]
+                        if sup:
+                            carry[:] = [r_ for r_ in carry if not any(r_ is s_ for s_ in sup)]
+                            self.c["covers_tgt_superseded"] = self.c.get("covers_tgt_superseded", 0) + len(sup)
                     if nm == "SetTargeting" and mode == "search" and self.p.TARGET_CHANGES and \
                             self.policy is not None and int(a.tower_id) in my_of:
                         tv0 = our_tower(int(a.tower_id))
@@ -1894,8 +1936,10 @@ class Search2:
                                 acts = (dataclasses.replace(a, tower_id=int(tv.id)),)
                     elif nm == "SendBloons":
                         st = [i for i in its if i.kind == "eco" and str(i.key).startswith(f"eco:{a.bloonset}/")]
-                        cnt = [i for i in its if i.kind == "eco" and str(i.key).startswith(f"send:{a.bloonset}x")]
+                        cnt = [i for i in its if i.kind == "eco" and str(i.key) == f"send:{a.bloonset}x1"]
                         if cnt:
+                            # round 8: the sends of one set taken at one decision form one count item (the line
+                            # below joins them: send:<set>x<n>)
                             mv["how"], mv["item"] = "count item (ECO_COUNTS)", cnt[0].key
                         elif st:
                             mv["how"], mv["item"] = "stream (eco mode of the set; count not exact)", st[0].key
@@ -1907,10 +1951,14 @@ class Search2:
                                           "send not unlocked in the observation at that poll"
                                           if so is not None and not so.unlocked else
                                           "send set not among the ECO_SETS offered")
+                    elif nm == "ActivatePower" and f"power:{str(a.power).split('_', 1)[-1]}" in byk:
+                        # round 8: the loadout's economy / sabotage powers are items (ECO_POWER_ITEMS)
+                        mv["how"], mv["item"] = "power item (ECO_POWER_ITEMS)", f"power:{str(a.power).split('_', 1)[-1]}"
                     elif nm == "ActivatePower":
                         mv["how" if self.p.POWER_BRANCH else "hole"] = \
                             "power item (POWER_BRANCH, wave ticks only)" if self.p.POWER_BRANCH else \
-                            "power: POWER_BRANCH off"
+                            ("power: not usable at this decision (global lock, his Power Lock, no use left) or not an "
+                             "economy / sabotage power, POWER_BRANCH off")
                     else:
                         mv["hole"] = f"{nm}: no item class"
                     it_ = byk.get(mv["item"]) if mv["item"] else None
@@ -1933,9 +1981,17 @@ class Search2:
                     for act in acts:
                         c.submit(self.me, act, at_tick=tick)
                     moves.append(mv)
+                    if nm in ("UpgradeTower", "SellTower", "SetTargeting") and mv["item"]:
+                        acted.add(int(a.tower_id))
                 if done_now:
-                    line.append([tick, [m["item"] or ("HOLE " + str(m["act"])) for m in moves[-len(done_now):]],
-                                 0.0])
+                    keys_ = [m["item"] or ("HOLE " + str(m["act"])) for m in moves[-len(done_now):]]
+                    sends_: dict[str, int] = {}
+                    for k_ in keys_:
+                        if str(k_).startswith("send:") and str(k_).endswith("x1"):
+                            sends_[k_[:-2]] = sends_.get(k_[:-2], 0) + 1
+                    keys_ = [k_ for k_ in keys_ if not (str(k_).startswith("send:") and str(k_).endswith("x1"))] + \
+                        [f"{b_}x{c_}" for b_, c_ in sends_.items()]
+                    line.append([tick, keys_, 0.0])
                     landing = True
             if dec_off is not None:  # the seen set of this decision (as the search's child would carry it)
                 taken = {m["item"] for m in moves[-len(done_now):]} if due and done_now else set()
@@ -2157,8 +2213,12 @@ def _plan_keys(keys: Sequence[str]) -> list[str]:
 # ------------------------------------------------------------------------------------------------------------------
 def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int, loadout: str, p2: Any,
                   out_dir: Path, tier: str = "fast", cap_s: float | None = None, tag: str = "",
-                  engine: str | None = None) -> dict[str, Any]:
-    """The whole S1 search of one fixture and round (module docstring); the result dict is also written."""
+                  engine: str | None = None, drill_from: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The whole S1 search of one fixture and round (module docstring); the result dict is also written.
+
+    Round 8 item 3: ``drill_from`` (a stored result's ``best_line``: its accepted inputs and placement keys) builds the
+    search's own root (the record clock, his rows), replays the line to T(j+1) and returns the drill's start
+    (``drill_root`` and what the drills need) instead of searching."""
     import dataclasses
 
     from ladder_lib.atoms import AtomSource
@@ -2265,7 +2325,7 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     # parameters; plus the round, the engine and a hash of the search's own sources, so a code change misses)
     ckey = cache_key(root, opp_rows, gs.cfg.loadouts[me].towers, p2, j, engine, cap_s)
     res["cache_key"] = ckey
-    if p2.CACHE and not (p2.COVERS_ONLY or p2.FRONTIER_ONLY):
+    if p2.CACHE and not (p2.COVERS_ONLY or p2.FRONTIER_ONLY) and drill_from is None:
         hit = cache_get(sdir, ckey)
         if hit is not None:
             hit = dict(hit)
@@ -2382,6 +2442,17 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
             s.bound.his_powers = tuple(str(p_) for p_ in effective_powers(gd, gs.cfg.loadouts[opp]))
         except Exception:  # noqa: BLE001
             s.bound.his_powers = None
+    if drill_from is not None:
+        # round 8 item 3: the stored line's inputs replayed on this root (bananas collected at every poll, tower ids
+        # re-mapped by placement) to the start of round j+1: the drill's start on the record clock
+        from bloonsim.lab.answers import action_from_dict
+
+        acts_ = [(int(t_), action_from_dict(d_)) for t_, d_ in drill_from.get("acts") or ()]
+        keys_ = {int(k_): tuple(v_) for k_, v_ in (drill_from.get("keys") or {}).items()}
+        xd = s._replay_seeded(acts_, keys_, 0)
+        return {"drill_root": xd.r, "gd": gd, "me": me, "opp": opp, "gs": gs, "mid": mid, "pro_rows": opp_rows,
+                "tick": int(xd.r.tick), "vector": list(s.vec_of(xd)), "dead": bool(xd.dead),
+                "round_clock": (res.get("round_clock") or {}).get("mode"), "asrc": asrc, "isrc": isrc}
 
     def covers_of(rows: Sequence[tuple]) -> dict[str, Any]:
         """Item 1 at the current stage: the record replay, the translated line (poll and exact ticks)."""
@@ -2477,6 +2548,9 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                     "line": [[int(x[0]), sorted(x[1])] for x in s.trace_steps],
                     "vector": list(s.final_vec(bn_)), "holes": cvb["report"]["search"].get("holes"),
                     "record_vector": cvb["report"].get("record_vector"),
+                    "vector_seed0": list(s.vec_of(bn_)),
+                    "moves": [[m.get("tick"), m.get("at"), m.get("act"), m.get("item"), m.get("how"), m.get("hole")]
+                              for m in (cvb["report"]["search"].get("moves") or [])],
                     "before": s.trace_static([x["v"] for x in s.F if x.get("seed") != "bot_items"])}
             except Exception as e:  # noqa: BLE001
                 import traceback
@@ -2767,6 +2841,7 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                                                         "v_seeds": ln.get("v_seeds"), "found_by": ln.get("found_by"),
                                                         "whole": ln.get("whole"), "beats_P_whole": ln.get("beats_P_whole")}
                                                        for ln in lines],
+                "best_line": _best_line(s),
                 "seed_stats": dict(s.seed_stats),
                 "policy_counts": pol.counts, "power_refused": dict(pol.refused_power),
                 "price_cache": {"hits": isrc.price_hits, "misses": isrc.price_misses},
@@ -2825,6 +2900,28 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
 # ------------------------------------------------------------------------------------------------------------------
 _CACHE_SOURCES = ("search2.py", "bound.py", "policy.py", "items.py", "mono.py", "spots2.py", "params2.py",
                   "atoms.py", "search.py", "longer.py", "loadout.py")
+
+
+def _best_line(s: Any) -> dict[str, Any] | None:
+    """Round 8 item 3: the best line of the result (F and the forced lines, by lives then FW near) as its accepted
+    inputs since the search root (``action_to_dict``) and its placement keys, for a drill from its end state
+    (``drill-defence --from-line best``)."""
+    from bloonsim.lab.answers import action_to_dict
+
+    cands = [(tuple(x["v"]), x["n"], x.get("found_by") or (f"seed:{x['seed']}" if x.get("seed") else "search"))
+             for x in s.F if not getattr(x["n"], "dead", False)]
+    for name, n in s.forced_done.items():
+        if not getattr(n, "dead", False):
+            cands.append((tuple(s.final_vec(n)), n, f"forced:{name}"))
+    if not cands:
+        return None
+    v, n, by = max(cands, key=lambda c: (int(c[0][0]), float(c[0][1])))
+    try:
+        acts, keys, _dep = s._line_acts(n)
+        return {"v": list(v), "by": by, "acts": [[int(t), action_to_dict(a)] for t, a in acts],
+                "keys": {str(k): list(val) for k, val in keys.items()}}
+    except Exception as e:  # noqa: BLE001
+        return {"v": list(v), "by": by, "error": f"{type(e).__name__}: {e}"}
 
 
 def _rows_to_clock(rows: Sequence[tuple], T_from: Mapping, T_to: Mapping) -> list[tuple]:
@@ -3454,7 +3551,8 @@ def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
             for row in (w.get("rows") or [])[:40]:
                 out.append(f"      d{row['depth']} t{row['tick']} step {row['step']} want {row['want']} rank "
                            f"{row['rank']}/{row['subsets']} not offered {row['not_offered']} asleep {row['asleep']} "
-                           f"bound dominated {row['bound_dominated']} ub_near {row['ub_near']}")
+                           f"bound dominated {row['bound_dominated']} ub_near {row['ub_near']} cash {row.get('cash')} "
+                           f"cost {row.get('want_cost')}")
     if res.get("bound_error"):
         out.append(f"BOUND ERROR {json.dumps(res.get('bound_error'))}")
     out.append(f"policy {json.dumps(res.get('policy_counts'))} power refused {res.get('power_refused')} price cache "

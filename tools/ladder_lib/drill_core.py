@@ -114,7 +114,7 @@ def kill_queue_cap(root: Any, me: int) -> int:
         queued = int(root.queued_against(int(me)))
     except Exception:  # noqa: BLE001
         queued = 0
-    return max(0, int(SEND_QUEUE_SIZE) + 1 - queued)
+    return max(0, int(SEND_QUEUE_SIZE) - queued)  # round 8: the "+ 1" (head) over-offered in the search (r8a)
 
 
 class RushTest:
@@ -393,6 +393,7 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
     import argparse
     import dataclasses
     import json
+    import sys
     from pathlib import Path
 
     from bloonsim.league import game as G
@@ -416,6 +417,10 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--kill", action="store_true", help="also L7 (cheapest_kill) from the same root")
     ap.add_argument("--set", nargs="*", default=[])
     ap.add_argument("--procs", type=int, default=1, help="with several seats: drills at a time (child processes)")
+    ap.add_argument("--from-line", default=None, choices=("best",), dest="from_line",
+                    help="round 8: start from the stored search result's best line at T(K+1) on the record clock "
+                         "(default: the bot's ladder-game position on its own clock)")
+    ap.add_argument("--line-tag", default="", dest="line_tag", help="the stored result's tag (<seat>_r<K>.<tag>.json)")
     a = ap.parse_args(argv)
     from ladder_lib.search2 import expand_fids
 
@@ -436,7 +441,9 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
         for fid in fids:
             cmd = V.game_cmd(root_, str(script_path()), "drill-defence", "--version", a.version, "--fid", fid,
                              "--round", str(a.k), "--loadout", a.loadout, "--timing", *a.timing, "--cap-s",
-                             str(a.cap_s), *(["--kill"] if a.kill else []), *(["--set", *a.set] if a.set else []))
+                             str(a.cap_s), *(["--kill"] if a.kill else []),
+                             *(["--from-line", a.from_line, "--line-tag", a.line_tag] if a.from_line else []),
+                             *(["--set", *a.set] if a.set else []))
             jobs.append((fid, cmd, ladder_out(vid_, a.loadout, a.k) / "search2" / "_proc" /
                          f"{safe(fid)}_drill_r{int(a.k) + 1}.log"))
         print(f"drill-defence {vid_} r{a.k}: {len(jobs)} seats, {a.procs} at a time", flush=True)
@@ -452,14 +459,36 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
     fx = fixture_any(a.fid, vid, a.loadout)
     od = ladder_out(vid, a.loadout, a.k)
     k1 = int(a.k) + 1
-    main = replay_main(fx, version, "fast", a.loadout, k1, Path(od) / "search2" / f"{safe(a.fid)}_drill_main.jsonl.gz",
-                       root_round=k1)
-    gs = main["gs"]
-    gd, me, opp = gs.gd, int(gs.b), int(gs.p)
-    root = main["root"]
-    # the rush: the opponent's recorded sends (and powers) of round k+1, from the root on; his other rows (his build
-    # and reaction as recorded) from the root on
-    his = [x for x in main["pro_rows"] if int(x[2]) == opp and int(x[0]) >= int(root.tick)]
+    line_info = None
+    if a.from_line:
+        # round 8 item 3: the start is a searched line's end state on the record clock: the stored result's best line
+        # replayed on the search's own root (record clock, his recorded rows) to T(k+1)
+        from ladder_lib.search2 import search2_round
+
+        rf = Path(od) / "search2" / f"{safe(a.fid)}_r{int(a.k)}{('.' + a.line_tag) if a.line_tag else ''}.json"
+        stored = json.loads(rf.read_text(encoding="utf-8"))
+        bl = stored.get("best_line")
+        if not bl or bl.get("error") or not bl.get("acts"):
+            print(f"drill {a.fid}: {rf} has no best_line with inputs ({(bl or {}).get('error')})", file=sys.stderr)
+            return 2
+        dr = search2_round(fx, version, int(a.k), a.loadout, p2, od, drill_from=bl)
+        gs = dr["gs"]
+        gd, me, opp = gs.gd, int(dr["me"]), int(dr["opp"])
+        root = dr["drill_root"]
+        his = [x for x in dr["pro_rows"] if int(x[0]) >= int(root.tick)]
+        line_info = {"file": str(rf), "best_line_v": bl.get("v"), "by": bl.get("by"), "replayed_v": dr["vector"],
+                     "tick": dr["tick"], "dead": dr["dead"], "round_clock": dr["round_clock"]}
+        print(f"drill {a.fid}: from the best line of {rf.name} ({bl.get('by')}, {bl.get('v')}); replayed to tick "
+              f"{dr['tick']} vector {dr['vector']} clock {dr['round_clock']}", flush=True)
+    else:
+        main = replay_main(fx, version, "fast", a.loadout, k1,
+                           Path(od) / "search2" / f"{safe(a.fid)}_drill_main.jsonl.gz", root_round=k1)
+        gs = main["gs"]
+        gd, me, opp = gs.gd, int(gs.b), int(gs.p)
+        root = main["root"]
+        # the rush: the opponent's recorded sends (and powers) of round k+1, from the root on; his other rows (his
+        # build and reaction as recorded) from the root on
+        his = [x for x in main["pro_rows"] if int(x[2]) == opp and int(x[0]) >= int(root.tick)]
     rush = [x for x in his if int(x[1]) == k1 and type(x[4]).__name__ in ("SendBloons", "ActivatePower")]
     rush_ids = {id(x) for x in rush}
     ctx_rows = [x for x in his if id(x) not in rush_ids]
@@ -482,7 +511,9 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
     isrc = ItemSource(asrc, p2)
     items = defence_items(isrc, root.state, me, gd, p2)
     sells = sell_items(root, me, gd, asrc.eco, lp) if p2.DRILL_SELLS else []
-    out = {"fid": a.fid, "version": a.version, "loadout": a.loadout, "position": f"T({k1}) of the ladder game",
+    out = {"fid": a.fid, "version": a.version, "loadout": a.loadout,
+           "position": (f"T({k1}) of the stored best line on the record clock" if line_info else
+                        f"T({k1}) of the ladder game"), "from_line": line_info,
            "rush": f"the match's recorded round-{k1} sends of the opponent ({len(rush)} rows)",
            "his_other_rows": len(ctx_rows), "items": len(items), "sell_items": [m.key for m in sells], "results": {}}
     for tm in a.timing:
@@ -535,7 +566,7 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
               f"pay_h {r['pay_h']} queue cap {r['queue_cap']} exhaustive {r['exhaustive']} "
               f"{json.dumps(r['not_exhaustive'])} reacting {json.dumps(r.get('reacting'), default=str)}",
               flush=True)
-    p = Path(od) / "search2" / f"{safe(a.fid)}_drill_r{k1}.json"
+    p = Path(od) / "search2" / f"{safe(a.fid)}_drill_r{k1}{'.line_' + (a.line_tag or 'none') if a.from_line else ''}.json"
     write_json(p, out)
     print(f"-> {p}")
     return 0

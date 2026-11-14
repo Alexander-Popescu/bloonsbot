@@ -74,12 +74,22 @@ class Policy:
                     mode = (str(so.bloonset), None if y is None else y.key, 0.0 if y is None else float(y.cost))
                     out.append(Item(key, "eco", float(so.cost), (), False, (KIND_ORDER["eco"], key),
                                     ("", 0.0, 0.0), None, False, mode))
-                if p.ECO_COUNTS:
-                    for k in (1, 2, 4):
-                        key = f"send:{so.bloonset}x{k}"
-                        out.append(Item(key, "eco", float(so.cost) * k, tuple(SendBloons(str(so.bloonset))
-                                                                              for _ in range(k)), False,
-                                        (KIND_ORDER["eco"], key), ("", 0.0, 0.0)))
+        if p.ECO_COUNTS:
+            # round 8 (the coordinator's decision): sends are discrete as well as streams. Every unlocked send of the
+            # menu is a purchase of n copies, n from 1 to the queue's free places (SEND_QUEUE_SIZE waiting + the head
+            # spawning, less our waves queued against him now) and to the cash
+            free = self.queue_free(n)
+            for so in getattr(obs, "send_menu", None) or ():
+                c = float(so.cost or 0.0)
+                if not so.unlocked or c <= 0.0:
+                    continue
+                for k in range(1, free + 1):
+                    if c * k > cash + 1e-6:
+                        break
+                    key = f"send:{so.bloonset}x{k}"
+                    out.append(Item(key, "eco", c * k, tuple(SendBloons(str(so.bloonset)) for _ in range(k)), False,
+                                    (KIND_ORDER["eco"], key), ("", 0.0, 0.0)))
+                    self._cnt("send_count_items")
         if n.eco is not None:
             out.append(Item("eco:off", "eco", 0.0, (), False, (KIND_ORDER["eco"], "eco:off"), ("", 0.0, 0.0), None,
                             True, "off"))
@@ -171,6 +181,25 @@ class Policy:
                                             (KIND_ORDER["power"], key), sp, int(tv.id), True))
         _ = PlaceTower
         return out
+
+    def queue_free(self, n: Any) -> int:
+        """Round 8: the sends the queue accepts now: SEND_QUEUE_SIZE less our waves queued against him
+        (``queued_against``)."""
+        try:
+            from bloonsim.constants import SEND_QUEUE_SIZE
+        except Exception:  # noqa: BLE001
+            SEND_QUEUE_SIZE = 6
+        try:
+            q = int(n.r.queued_against(self.s.me))
+        except Exception:  # noqa: BLE001
+            q = 0
+        try:  # the receiver's own queue and our waves in flight to it (the other form of the engine's test)
+            q2 = int(n.r.queue_len(self.s.opp)) + int(n.r.inflight_sends(self.s.me))
+        except Exception:  # noqa: BLE001
+            q2 = 0
+        # SEND_QUEUE_SIZE less the larger count: the "+ 1" for the spawning head over-offered (r8a: 1.79M
+        # queue_full refusals on DUAATBU r3; r8pw with SEND_QUEUE_SIZE - queued_against: 0.94M)
+        return max(0, int(SEND_QUEUE_SIZE) - max(q, q2))
 
     #: SabotagePower_PowerLock: "Opponent can't use any Battle Powers for 10 seconds" (PowerDefinitions)
     POWER_LOCK_S = 10.0
