@@ -189,12 +189,15 @@ class TablesPlayer(RootPlayer):
         #: ``RuleCoreV2.live_react_priced``: the reaction decisions issued, the periods held back because the line
         #: table did not value the reaction best (``pi_priced_out``) or had no row / no table of the round for it
         #: (``pi_unpriced``); the last state noted ((state, keys); None: nothing pending) and whether this episode's
-        #: unpriced reaction asked for a new decision already
+        #: unpriced reaction asked for a new decision already; ``live_react_unpriced_ticks``: the tick the unpriced
+        #: episode began (None: none open) and the reactions issued unpriced after it (``pi_unpriced_issued``)
         self.pi_issued = 0
         self.pi_priced_out = 0
         self.pi_unpriced = 0
+        self.pi_unpriced_issued = 0
         self._pi_state: tuple[str, tuple[str, ...]] | None = None
         self._pi_danger = False
+        self._pi_unpriced_since: int | None = None
         self.pi_log: list[str] = []  # the state-change notes, for the decision log
         self._pi_log_logged = 0
         #: M8 (design §10, ``RuleCoreV2.follow_line``): the line being followed (``_start_line``), the trigger of the
@@ -1526,7 +1529,7 @@ class TablesPlayer(RootPlayer):
         peek = self._pi.peek_copy()
         pacts = list(peek.live(obs, cash=float(obs.me.cash or 0.0)) or ())
         if not pacts:
-            self._pi_state, self._pi_danger = None, False
+            self._pi_state, self._pi_danger, self._pi_unpriced_since = None, False, None
             return True
         keys = tuple(sorted({str(i.key) for i in peek.waiting[-len(pacts):]}))
         rows = {k: f"line:react:{k}" for k in keys}
@@ -1555,7 +1558,23 @@ class TablesPlayer(RootPlayer):
                 state = "priced_out"
                 what = ((f"{kb} {vals[kb]:,.0f}" if kb is not None else "rows not allowed: " + ",".join(rows.values()))
                         + f" vs best {ob[1]} {ob[0]:,.0f} (root t{tab.get('root')}, margin {margin:,.0f})")
+        if state == "unpriced":
+            # ``live_react_unpriced_ticks``: the recourse when no price comes (no table, no row) for this long
+            if self._pi_unpriced_since is None:
+                self._pi_unpriced_since = tick
+            lim = getattr(self.core, "live_react_unpriced_ticks", None)
+            waited = tick - int(self._pi_unpriced_since)
+            if lim is not None and waited >= int(lim):
+                self.pi_unpriced_issued += 1
+                msg = (f"t{tick} pi unpriced_issued: {','.join(keys)} after {waited} ticks "
+                       f"({len(pacts)} actions: {', '.join(type(a).__name__ for a in pacts)}): {what}")
+                self._note(msg)
+                if len(self.pi_log) < 2000:
+                    self.pi_log.append(msg)
+                self._pi_state, self._pi_danger, self._pi_unpriced_since = None, False, None
+                return True
         if state == "priced_out":
+            self._pi_unpriced_since = None  # rows were read: the unpriced episode ends (the next one waits anew)
             self.pi_priced_out += 1
         elif state == "unpriced":
             self.pi_unpriced += 1
@@ -1573,7 +1592,7 @@ class TablesPlayer(RootPlayer):
                 self._end_line("danger", tick, int(getattr(obs.me, "lives", 0) or 0))
             self._next = min(int(self._next), tick + 1)
         if state == "issued":
-            self._pi_state, self._pi_danger = None, False
+            self._pi_state, self._pi_danger, self._pi_unpriced_since = None, False, None
         return state == "issued"
 
     def _due(self, obs: Any) -> list[Any]:
@@ -1777,6 +1796,7 @@ class TablesPlayer(RootPlayer):
             if bool(getattr(self.core, "live_react_priced", False)):  # the priced reaction's counters so far
                 rec["pi_priced"] = {"issued": int(self.pi_issued), "priced_out": int(self.pi_priced_out),
                                     "unpriced": int(self.pi_unpriced),
+                                    "unpriced_issued": int(self.pi_unpriced_issued),
                                     "notes": list(self.pi_log[self._pi_log_logged:])[:40]}
                 self._pi_log_logged = len(self.pi_log)
         except Exception as e:  # noqa: BLE001 - a record failure never stops the match
@@ -1824,7 +1844,7 @@ class TablesPlayer(RootPlayer):
                 else None, "forks_run": sch.get("forks_run"), "pi_actions": len(self.pi_actions),
                 "pi_refused": len(self.pi_refused), "pi_issued": int(self.pi_issued),
                 "pi_priced_out": int(self.pi_priced_out), "pi_unpriced": int(self.pi_unpriced),
-                "notes": list(self.notes[-20:]),
+                "pi_unpriced_issued": int(self.pi_unpriced_issued), "notes": list(self.notes[-20:]),
                 # M8: the follow counters (the live replay reports them: lines, steps, triggers by kind)
                 "follow": {k: self.follow_stats.get(k) for k in ("lines", "steps", "refused", "follow_ticks",
                                                                  "triggers", "resumed", "better_waits",
