@@ -348,8 +348,8 @@ class BankTrack:
     """One bank tower's balance over the record: deposits on the weapon's spread cadence, interest at each round start,
     MaxMoney cap, withdrawals (set by :meth:`Ledger.withdrawals`), its sale. ``balance(t)`` = (low, high): the
     deposits up to ``t - BANK_JITTER_TICKS`` / up to ``t + BANK_JITTER_TICKS``; a mid-round tier change that swaps the
-    bank weapon in (a farm becoming a bank) is bounded by "no deposit until the next round start" (low) and "a fresh
-    reset at the upgrade" (high)."""
+    bank weapon in (a farm becoming a bank) is bounded by "one deposit on the next tick, then none until the next round
+    start" (low, [bank-swap]) and "a fresh reset at the upgrade" (high)."""
 
     def __init__(self, led: "Ledger", slot: int, ordinal: int) -> None:
         self.led, self.slot, self.ordinal = led, int(slot), int(ordinal)
@@ -467,7 +467,11 @@ class BankTrack:
                     if mode_hi:
                         reset(t)
                     else:
-                        shots, next_shot = max_shots, None
+                        # [bank-swap] the swap fires at once (WINDUP at the upgrade, a deposit on the next tick:
+                        # trace swamp 132955 s1 tower 611, swap 11996, deposit 11997); the low bound holds that one
+                        # deposit and none after it this round
+                        cd_ticks = (float(window) / max(1, max_shots)) * 60.0 if max_shots > 0 else None
+                        shots, next_shot = max(0, max_shots - 1), (float(t + 1) if cd_ticks else None)
                     continue
                 from bloonsim.engine.weapons import rescale_shots
 

@@ -116,7 +116,10 @@ KIND = "battles_tv_replay"
 #: 16 (2026-11-13, ladder-rec round 6): [ledger] the withdrawals behind ``cash_before``: a bank sale's balance off
 #: its interval's midpoint (within the half-width + WITHDRAW_TOL) is no withdrawal; [bank-stamp] a withdrawal with a
 #: decision / pickup stamp beside it (``ledger.WITHDRAW_STAMP_BESIDE``). Inputs files unchanged
-REPLAY_EXTRACTOR_VERSION = 16
+#: 17 (2026-11-13, sim-audit round 10): [bank-swap] the low bound of a bank weapon swapped in mid-round holds the one
+#: deposit on the tick after the swap (WINDUP, then a deposit; trace swamp 132955 s1) and none after it that round.
+#: Inputs files unchanged
+REPLAY_EXTRACTOR_VERSION = 17
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
