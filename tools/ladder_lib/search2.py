@@ -3479,15 +3479,124 @@ def main_search2_covers(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _acts(x: Mapping[str, Any]) -> str:
+    """A scored line's actions on one row: ``tick item[+item] $cost; ...``."""
+    ln = x.get("line") or []
+    out = []
+    for a in ln:
+        what = a[1] if isinstance(a[1], str) else "+".join(a[1])
+        out.append(f"{a[0]} {what}" + (f" ${a[2]:.0f}" if len(a) > 2 and a[2] else ""))
+    return "; ".join(out) or "-"
+
+
+def _line_v(x: Mapping[str, Any]) -> list[float] | None:
+    """A scored line's [lives, fw_near, fw_end]: its ``v``, else built from ``lives`` / ``fw_near`` / ``fw_end``."""
+    v = x.get("v")
+    if v is None:
+        try:
+            v = [x["lives"], x["fw_near"], x["fw_end"]]
+        except KeyError:
+            return None
+    try:
+        return [float(e) for e in list(v)[:3]] if len(v) >= 3 and all(e is not None for e in list(v)[:3]) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def verdict_rows(res: Mapping[str, Any], life_price: float, eps: float = 0.0) -> list[dict[str, Any]]:
+    """Every scored line of a search2 result judged as the ladder judges it against the recorded pro at Tc
+    (``summary.P_record.vector_at_Tc``): W = FW + ``life_price`` x lives; V1 fails when W is behind P's W at both
+    horizons (by more than ``eps``), V2 fails when behind on lives and on FW at both horizons; ``dead_next`` when
+    the line's whole verdict says the bot dies in the round after the window. Order: F, the seed lines not in F,
+    the forced bot line, the forced pro line."""
+    P = ((res.get("summary") or {}).get("P_record") or {}).get("vector_at_Tc")
+    try:
+        pv = [float(e) for e in P[:3]] if P is not None and len(P) >= 3 else None
+    except (TypeError, ValueError):
+        pv = None
+    lp = float(life_price)
+    items: list[tuple[str, Mapping[str, Any]]] = []
+    F = list(res.get("F") or [])
+    f_vs = [_line_v(x) for x in F]
+    for i, x in enumerate(F):
+        items.append((f"F{i}", x))
+    for i, x in enumerate(res.get("F_seeds") or []):
+        v = _line_v(x)
+        if v is not None and v in f_vs:
+            continue
+        items.append((f"F_seed{i}", x))
+    for lab, key in (("forced:bot", "bot"), ("forced:pro", "pro_forced")):
+        if res.get(key):
+            items.append((lab, res[key]))
+    rows = []
+    for fallback, x in items:
+        v = _line_v(x)
+        if v is None:
+            continue
+        label = x.get("found_by") or (f"seed:{x['seed']}" if x.get("seed") is not None else fallback)
+        why = (x.get("whole") or {}).get("why")
+        why = why if isinstance(why, str) else None
+        dead = bool(why and why.startswith("bot dead"))
+        r: dict[str, Any] = {"label": label, "v": v, "W_near": v[1] + lp * v[0], "W_end": v[2] + lp * v[0],
+                             "dead_next": dead, "whole_why": why, "beats_P_whole": x.get("beats_P_whole"),
+                             "line": x.get("line")}
+        if pv is None:
+            r.update({k: None for k in ("P_W_near", "P_W_end", "d_lives", "d_fw_near", "d_fw_end", "d_W_near",
+                                        "d_W_end", "V1", "V2", "passes")})
+        else:
+            pwn, pwe = pv[1] + lp * pv[0], pv[2] + lp * pv[0]
+            v1 = r["W_near"] < pwn - eps and r["W_end"] < pwe - eps
+            v2 = v[0] < pv[0] and v[1] < pv[1] and v[2] < pv[2]
+            r.update({"P_W_near": pwn, "P_W_end": pwe, "d_lives": v[0] - pv[0], "d_fw_near": v[1] - pv[1],
+                      "d_fw_end": v[2] - pv[2], "d_W_near": r["W_near"] - pwn, "d_W_end": r["W_end"] - pwe,
+                      "V1": v1, "V2": v2, "passes": not v1 and not v2 and not dead})
+        rows.append(r)
+    return rows
+
+
+def verdict_lines(res: Mapping[str, Any], life_price: float, eps: float = 0.0,
+                  show_actions: str = "passing") -> list[str]:
+    """:func:`verdict_rows` printed: a header (seat, P at Tc and its W), one line per scored line, the actions of
+    the passing lines (or of the closest one when none passes; ``show_actions="none"``: no actions), and the best
+    line by the verdict (the passing line with the largest W near margin)."""
+    rows = verdict_rows(res, life_price, eps)
+    P = ((res.get("summary") or {}).get("P_record") or {}).get("vector_at_Tc")
+    pw = (rows[0]["P_W_near"], rows[0]["P_W_end"]) if rows else (None, None)
+    r1 = (lambda x: None if x is None else round(float(x), 1))
+    out = [f"verdict {res.get('fid')} r{res.get('round')} {res.get('loadout')} tag {res.get('tag')!r}: life price "
+           f"{life_price} eps {eps} | P at Tc {P} | P W near {r1(pw[0])} end {r1(pw[1])}"]
+    passing = [r for r in rows if r["passes"]]
+    scored = [r for r in rows if r["d_W_near"] is not None]
+    closest = max(scored, key=lambda r: r["d_W_near"]) if scored else None
+    shown = [] if show_actions == "none" else (passing or ([closest] if closest else []))
+    for r in rows:
+        if r["V1"] is None:
+            st = "n/a(no P)"
+        elif r["V1"] or r["V2"]:
+            st = "fail(" + ",".join(n for n in ("V1", "V2") if r[n]) + ")"
+        else:
+            st = "PASS"
+        if r["dead_next"]:
+            st += "+dead_next"
+        out.append(f"{st:<20} {r['label']:<24} v {r['v']} W near {r1(r['W_near'])} end {r1(r['W_end'])} | d lives "
+                   f"{r1(r['d_lives'])} fw_near {r1(r['d_fw_near'])} fw_end {r1(r['d_fw_end'])} W_near "
+                   f"{r1(r['d_W_near'])} W_end {r1(r['d_W_end'])}")
+        if any(r is s for s in shown):
+            out.append(f"    actions: {_acts(r)}")
+    if passing:
+        b = max(passing, key=lambda r: r["d_W_near"])
+        out.append(f"passing {len(passing)} of {len(rows)}; best by verdict: {b['label']} v {b['v']}")
+    elif closest:
+        out.append(f"passing 0 of {len(rows)}; none passes; closest: {closest['label']} v {closest['v']} d_W_near "
+                   f"{r1(closest['d_W_near'])} d_W_end {r1(closest['d_W_end'])}")
+    else:
+        out.append(f"passing 0 of {len(rows)}; none passes; no P vector at Tc to judge against")
+    return out
+
+
 def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
     """A readable report of a search2 file: status, counts, checks (violations first), named lines, frontier."""
-    def acts(x: Mapping[str, Any]) -> str:
-        ln = x.get("line") or []
-        out = []
-        for a in ln:
-            what = a[1] if isinstance(a[1], str) else "+".join(a[1])
-            out.append(f"{a[0]} {what}" + (f" ${a[2]:.0f}" if len(a) > 2 and a[2] else ""))
-        return "; ".join(out) or "-"
+    acts = _acts
 
     def one(label: str, x: Mapping[str, Any] | None) -> list[str]:
         if not x:
@@ -3658,8 +3767,10 @@ def compare_v1(res2: Mapping[str, Any], res1: Mapping[str, Any]) -> list[str]:
 
 
 def main_search2_show(argv: Sequence[str] | None = None) -> int:
-    """``ladder.py search2-show --version V --round J --fid F [--tag T] [--v1]``: print a search2 file (``--v1``:
-    the v1 baseline file of ``search2 --v1``, printed by v1's ``search-show`` report)."""
+    """``ladder.py search2-show --version V --round J --fid F [--tag T] [--v1] [--verdict [--life-price X]]``: print
+    a search2 file (``--v1``: the v1 baseline file of ``search2 --v1``, printed by v1's ``search-show`` report;
+    ``--verdict``: :func:`verdict_lines`). ``--version worktree`` is resolved to this worktree's version id; any
+    other value is the folder id itself."""
     from ladder_lib.game import safe
     from ladder_lib.params import out_dir
 
@@ -3677,8 +3788,16 @@ def main_search2_show(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--covers", action="store_true", help="print the item-1 report of the file")
     ap.add_argument("--tol-lives", type=int, default=0)
     ap.add_argument("--tol-cash", type=float, default=0.0)
+    ap.add_argument("--verdict", action="store_true", help="print every scored line judged against P at Tc (V1, V2, "
+                                                           "dead next round) instead of the report")
+    ap.add_argument("--life-price", type=float, default=20.0, help="W = FW + this x lives (--verdict)")
     a = ap.parse_args(list(argv) if argv is not None else None)
-    od = out_dir(a.version, a.loadout, a.j)
+    vid = a.version
+    if a.version == "worktree":
+        from bloonsim.league import game as G
+
+        vid = str(G.resolve_version(a.version).get("id"))
+    od = out_dir(vid, a.loadout, a.j)
     if a.against is not None:
         fa = od / "search2" / f"{safe(a.fid)}_r{a.j}{('.' + a.tag) if a.tag else ''}.json"
         fb = od / "search2" / f"{safe(a.fid)}_r{a.j}{('.' + a.against) if a.against else ''}.json"
@@ -3697,6 +3816,9 @@ def main_search2_show(argv: Sequence[str] | None = None) -> int:
     if a.covers:
         print("\n".join(covers_lines(res2)))
         return 0
+    if a.verdict:
+        print("\n".join(verdict_lines(res2, a.life_price)))
+        return 0
     print("\n".join(report_lines(res2, frontier=not a.no_frontier)))
     if a.compare_v1:
         for f1 in (od / "v1base" / "search" / f"{safe(a.fid)}_r{a.j}.json", od / "search" / f"{safe(a.fid)}_r{a.j}.json"):
@@ -3708,4 +3830,4 @@ def main_search2_show(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = ["Node", "Search2", "main_search2", "main_search2_one", "main_search2_show", "report_lines",
-           "search2_round"]
+           "search2_round", "verdict_lines", "verdict_rows"]
