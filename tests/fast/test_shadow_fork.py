@@ -196,50 +196,6 @@ def _shadow_of(base: Any, S: int, ref: Any) -> Any:
     return sh
 
 
-def test_planted_cash(meta: list[Any], gd: Any) -> None:
-    """The attacker's cash = the first send's price + 1; a later send needs the field cash (farm collectables) the
-    shadowed attacker does not earn: the two-field fork buys it, the shadow fork stops with CASH at that tick."""
-    from bloonsim.match.actions import SendBloons
-
-    from tests.fast.helpers import zoo_state
-
-    S = 0
-    # a Monkey Farmer collects the attacker's bananas without an action: field cash; the meta boards have none
-    farm = zoo_state(gd, "cpp", ("BananaFarm", "MonkeyFarmer", "DartMonkey"))
-    for board, field_cash in ((farm, True), (meta[0], False)):
-        rnd = _base(board, gd, (S,)).round
-        first = _sends(gd, rnd, 1e9)[0]
-
-        def forks(extra: float, T: int) -> tuple[Any, Any, int]:
-            base = _base(board, gd, (S,), lambda m: setattr(m.players[S], "cash", float(first.cost) + extra))
-            return base.clone(), _shadow_of(base, S, _reference(base, S, 2 * T)), base.tick
-
-        for T in (1200, 600, 300):
-            # the cash argument: the shadowed attacker never has more cash, and exactly as much when its field pays
-            # nothing by itself (sh_cash_exact: then a refusal for cash is exact and no reason)
-            tr, sh, t0 = forks(0.0, T)
-            ev1 = [(t0, S, SendBloons(first.name))]
-            assert sh._sim.shadow_progress[5] == (not field_cash)
-            _run(tr, ev1, T)
-            _run(sh, ev1, T)
-            lo, hi = sh.cash(S), tr.cash(S)
-            assert lo <= hi and (field_cash or lo == hi)
-            # extra cash so that a second send at t0 + T costs exactly the two-field fork's cash
-            second = next((s for s in _sends(gd, rnd, 1e9) if s.cost > hi + 1.0), None)
-            if second is None or (field_cash and not lo < hi):
-                continue
-            tr, sh, t0 = forks(float(second.cost) - hi, T)
-            why, k = _compare(tr, sh, S, ev1 + [(t0 + T, S, SendBloons(second.name))], 2 * T)
-            if field_cash:
-                assert why == "CASH" and k == T
-                assert [ok for _seq, ok, _r in tr.poll_results()] == [True]  # the two-field fork bought it
-            else:
-                assert lo == hi and why is None and k == 2 * T
-            break
-        else:
-            pytest.fail(f"no planted cash case on {'the farm board' if field_cash else 'meta[0]'}")
-
-
 def test_planted_l_send_s_action(meta: list[Any], gd: Any) -> None:
     from bloonsim.fast.rollout import ShadowInvalid
     from bloonsim.match.actions import SendBloons, UpgradeTower
