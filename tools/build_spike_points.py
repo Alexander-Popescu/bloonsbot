@@ -45,8 +45,11 @@ def check(a: Any, rooms: tuple) -> int:
     from bloonsim.match.match import Match
     from bloonsim.players.pro import load_records
 
+    from bloonsim.trace.dataset_tables import modified_client
+
     ds = Path(a.dataset) if a.dataset else paths.records_dir()
-    recs = load_records(str(ds))
+    # [modified-client] a modified client's record is never pro data (dataset_tables.modified_client)
+    recs = {m: r for m, r in load_records(str(ds)).items() if not modified_client(r)}
     gd = load_game_data()
     nrows = int(RuleCoreV2().spike_rows_max)
     cache: dict[tuple, list] = {}
@@ -124,7 +127,10 @@ def main(argv: list[str] | None = None) -> int:
     if ds is None or not (ds / "matches.jsonl").is_file():
         print(f"build_spike_points: no records dataset ({ds})", file=sys.stderr)
         return 2
-    recs = load_records(str(ds))
+    from bloonsim.trace.dataset_tables import modified_client
+
+    # [modified-client] a modified client's record is never pro data (dataset_tables.modified_client)
+    recs = {m: r for m, r in load_records(str(ds)).items() if not modified_client(r)}
     gd = load_game_data()
     geo = GameGeometry(gd)
     raw: dict[str, dict[str, list[dict]]] = {}
