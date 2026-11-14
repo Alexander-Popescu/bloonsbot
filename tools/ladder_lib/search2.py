@@ -1,10 +1,10 @@
 """Search v2, the event-driven core (``docs/league/SEARCH_V2.md`` §3, §4, §6.2 D0 / D1; brief S1).
 
-    tools/ladder.py search2 --version V --round J --fids F [F ...] [--engine pinned|here] [--v1] [--set NAME=V ...]
-                            [--tag T] [--cap-s 1200]     (the parent: one child process per fixture, one at a time)
-    tools/ladder.py search2-one --fid F --version V --round J [--loadout own|pro] [--cap-s N] [--set NAME=V ...]
-                            [--tag T] [--v1] [--beam N]  (the child; needs PYTHONHASHSEED=0)
-    tools/ladder.py search2-show --version V --round J --fid F [--tag T] [--v1]
+    tools/ladder.py search --version V --round J --fids F [F ...] [--engine pinned|here] [--v1] [--set NAME=V ...]
+                           [--tag T] [--cap-s 1200]     (the parent: one child process per fixture, one at a time)
+    tools/ladder.py search-one --fid F --version V --round J [--loadout own|pro] [--cap-s N] [--set NAME=V ...]
+                           [--tag T] [--v1] [--beam N]  (the child; needs PYTHONHASHSEED=0)
+    tools/ladder.py search-show --version V --round J --fid F [--tag T] [--v1]
 
 The root, the forced lines, the frozen hold and the measure are v1's (:mod:`ladder_lib.search`, imported). What is
 new is the search between root and T(j+1):
@@ -3238,13 +3238,13 @@ def _p2_from(sets: Sequence[str]) -> Any:
 
 
 def main_search2_one(argv: Sequence[str] | None = None) -> int:
-    """``ladder.py search2-one``: one S1 search (or, ``--v1``, v1's search written to ``r<j>/v1base/search/``)."""
+    """``ladder.py search-one``: one S1 search (or, ``--v1``, v1's search written to ``r<j>/v1base/search/``)."""
     from bloonsim.league import game as G
     from bloonsim.league.bots import TIERS
 
     from ladder_lib.params import out_dir
 
-    ap = argparse.ArgumentParser(prog="tools/ladder.py search2-one", description="Search v2 (S1), one fixture.")
+    ap = argparse.ArgumentParser(prog="tools/ladder.py search-one", description="Search v2 (S1), one fixture.")
     ap.add_argument("--fid", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
@@ -3260,7 +3260,7 @@ def main_search2_one(argv: Sequence[str] | None = None) -> int:
     a = ap.parse_args(list(argv) if argv is not None else None)
     hs = G.hash_seed_problem()
     if hs is not None and not a.allow_hash_seed:
-        print(f"search2-one {a.fid}: refused: {hs}", file=sys.stderr)
+        print(f"search-one {a.fid}: refused: {hs}", file=sys.stderr)
         return 2
     version = G.resolve_version(a.version)
     fx = fixture_any(a.fid, str(version.get("id")), a.loadout)
@@ -3285,7 +3285,7 @@ def main_search2_one(argv: Sequence[str] | None = None) -> int:
 
 
 def main_search2(argv: Sequence[str] | None = None) -> int:
-    """``ladder.py search2``: :func:`main_search2_one` per fixture in child processes (``version.game_cmd``,
+    """``ladder.py search``: :func:`main_search2_one` per fixture in child processes (``version.game_cmd``,
     PYTHONHASHSEED=0), one at a time by default. ``--engine pinned`` (default): the version's pinned worktree is
     the root (its engine and bot, as v1's ``search``); ``--engine here``: this worktree's root."""
     from bloonsim.league import game as G
@@ -3296,7 +3296,7 @@ def main_search2(argv: Sequence[str] | None = None) -> int:
     from ladder_lib.game import safe, script_path
     from ladder_lib.params import out_dir
 
-    ap = argparse.ArgumentParser(prog="tools/ladder.py search2", description="Search v2 (children).")
+    ap = argparse.ArgumentParser(prog="tools/ladder.py search", description="Search v2 (children).")
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
     ap.add_argument("--fids", nargs="+", required=True)
@@ -3320,7 +3320,7 @@ def main_search2(argv: Sequence[str] | None = None) -> int:
     else:
         root = V.pinned_path(vid)
     if not V.engine_built(root):
-        print(f"search2: {root}: no built engine", file=sys.stderr)
+        print(f"search: {root}: no built engine", file=sys.stderr)
         return 2
     eng = f"{a.engine}:{root.name}"
     tag = a.tag or ("" if a.engine == "pinned" else "engine-here")
@@ -3330,14 +3330,14 @@ def main_search2(argv: Sequence[str] | None = None) -> int:
     # less); the parent stops a child at the cap itself
     child_cap = float(a.cap_s) - (150.0 if a.v1 else 0.0)
     for fid in expand_fids(a.fids):
-        cmd = V.game_cmd(root, str(script_path()), "search2-one", "--fid", fid, "--version", a.version, "--round",
+        cmd = V.game_cmd(root, str(script_path()), "search-one", "--fid", fid, "--version", a.version, "--round",
                          str(a.j), "--loadout", a.loadout, "--tier", a.tier, "--cap-s", str(child_cap),
                          "--engine", eng,
                          *(["--tag", tag] if tag else []), *(["--set", *a.set] if a.set else []),
                          *(["--v1"] if a.v1 else []), *(["--beam", str(a.beam)] if a.beam is not None else []))
         sub = "v1base" if a.v1 else "search2"
         jobs.append((fid, cmd, od / sub / "_proc" / f"{safe(fid)}_r{a.j}{('.' + tag) if tag else ''}.log"))
-    print(f"search2 {vid} r{a.j} {a.loadout} {a.tier}: {len(jobs)} fixtures, {a.procs} at a time, root {root}"
+    print(f"search {vid} r{a.j} {a.loadout} {a.tier}: {len(jobs)} fixtures, {a.procs} at a time, root {root}"
           f"{' (v1 baseline)' if a.v1 else ''}", flush=True)
     t0 = time.perf_counter()
 
@@ -3345,13 +3345,13 @@ def main_search2(argv: Sequence[str] | None = None) -> int:
         print(f"{fid}: rc {rc} (log {log})", flush=True)
 
     run_procs(jobs, a.procs, float(a.cap_s), done)
-    print(f"search2: wall {time.perf_counter() - t0:.0f} s -> {od}")
+    print(f"search: wall {time.perf_counter() - t0:.0f} s -> {od}")
     return 0
 
 
 def main_frontier_one(argv: Sequence[str] | None = None) -> int:
     """``ladder.py frontier-one --fid F --version V --round J [--set ...]``: the defence frontier of one seat alone
-    (S5's check): ``search2`` with ``FRONTIER_ONLY=True`` (tag ``frontier``), then the staircase printed."""
+    (S5's check): ``search`` with ``FRONTIER_ONLY=True`` (tag ``frontier``), then the staircase printed."""
     from ladder_lib.game import safe
     from ladder_lib.params import out_dir
 
@@ -3443,13 +3443,13 @@ def expand_fids(fids: Sequence[str]) -> list[str]:
 
 
 def main_search2_covers(argv: Sequence[str] | None = None) -> int:
-    """``ladder.py search2-covers --version V --round J --fids F... [--loadout own|pro] [--set ...]``: item 1 (is
-    the pro's line inside the search space?): ``search2`` with ``COVERS_ONLY=True`` (tag ``covers``), then each
+    """``ladder.py search-covers --version V --round J --fids F... [--loadout own|pro] [--set ...]``: item 1 (is
+    the pro's line inside the search space?): ``search`` with ``COVERS_ONLY=True`` (tag ``covers``), then each
     seat's report (:func:`covers_lines`)."""
     from ladder_lib.game import safe
     from ladder_lib.params import out_dir
 
-    ap = argparse.ArgumentParser(prog="tools/ladder.py search2-covers", description="P inside the search space?")
+    ap = argparse.ArgumentParser(prog="tools/ladder.py search-covers", description="P inside the search space?")
     ap.add_argument("--fids", nargs="+", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
@@ -3473,7 +3473,7 @@ def main_search2_covers(argv: Sequence[str] | None = None) -> int:
     for fid in fids:
         f = out_dir(vid, a.loadout, a.j) / "search2" / f"{safe(fid)}_r{a.j}.{a.tag}.json"
         if not f.is_file():
-            print(f"search2-covers: no result {f}")
+            print(f"search-covers: no result {f}")
             continue
         print("\n".join(covers_lines(json.loads(f.read_text(encoding="utf-8")), moves=not a.no_moves)))
     return 0
@@ -3767,14 +3767,14 @@ def compare_v1(res2: Mapping[str, Any], res1: Mapping[str, Any]) -> list[str]:
 
 
 def main_search2_show(argv: Sequence[str] | None = None) -> int:
-    """``ladder.py search2-show --version V --round J --fid F [--tag T] [--v1] [--verdict [--life-price X]]``: print
-    a search2 file (``--v1``: the v1 baseline file of ``search2 --v1``, printed by v1's ``report_lines``;
+    """``ladder.py search-show --version V --round J --fid F [--tag T] [--v1] [--verdict [--life-price X]]``: print
+    a search2 file (``--v1``: the v1 baseline file of ``search --v1``, printed by v1's ``report_lines``;
     ``--verdict``: :func:`verdict_lines`). ``--version worktree`` is resolved to this worktree's version id; any
     other value is the folder id itself."""
     from ladder_lib.game import safe
     from ladder_lib.params import out_dir
 
-    ap = argparse.ArgumentParser(prog="tools/ladder.py search2-show", description="Print a search2 result.")
+    ap = argparse.ArgumentParser(prog="tools/ladder.py search-show", description="Print a search2 result.")
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
     ap.add_argument("--fid", required=True)

@@ -1,5 +1,5 @@
 """The v1 per-round search, one fixture and round (``ROUND_LADDER.md`` §2.3, brief L4): no command line of its own;
-``search2 --v1`` runs it (:func:`search_round`) and ``search2-show --v1`` prints it (:func:`report_lines`); search2
+``search --v1`` runs it (:func:`search_round`) and ``search-show --v1`` prints it (:func:`report_lines`); search2
 and the drill import its root, forced lines and measure.
 
 The main run is replayed at ``tier`` (default ``ladder_lib.params.LADDER_TIER``, the ladder games' tier).
@@ -952,7 +952,7 @@ def _brief(x: Mapping[str, Any]) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# reports (``search2 --v1`` / ``search2-show --v1``)
+# reports (``search --v1`` / ``search-show --v1``)
 # ------------------------------------------------------------------------------------------------------------------
 def summary(res: Mapping[str, Any]) -> str:
     def row(x: Mapping[str, Any] | None, label: str) -> str:

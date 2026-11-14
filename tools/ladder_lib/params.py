@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 #: the one budget tier (a key of ``bloonsim.league.bots.TIERS``) of every offline ladder game and of every search's
-#: replay of the bot's game (``ladder.py one / run``, ``search2``, ``search2-one``, the
+#: replay of the bot's game (``ladder.py one / run``, ``search``, ``search-one``, the
 #: drills): the search then replays the same bot game the ladder played at the same commit. The live loop does not
 #: read it.
 LADDER_TIER = "full"
