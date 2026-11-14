@@ -195,6 +195,18 @@ def _has_aura(rt: "ResolvedTower") -> bool:
     return False
 
 
+def _mark_fresh(ctx: Any, ws: WeaponState) -> None:
+    """Note a weapon created this tick on the step context (UnknownsConfig.fresh_round_end_weapon); contexts without
+    the field (stand-ins) are skipped."""
+    try:
+        lst = ctx.fresh_weapons
+    except AttributeError:
+        return
+    if lst is None:
+        ctx.fresh_weapons = lst = []
+    lst.append(ws)
+
+
 def _sync_weapons(ctx: "StepContext", tower: TowerState, old: "ResolvedTower | None", new: "ResolvedTower",
                   swapped: tuple[int, ...]) -> list[int]:
     """Make ``tower.weapons`` match ``new``. Returns the slots that got a new WeaponState."""
@@ -218,6 +230,7 @@ def _sync_weapons(ctx: "StepContext", tower: TowerState, old: "ResolvedTower | N
         if cur is None or old_w is None or (slot in swapped and not keep_all):
             out.append(_new_weapon(slot, w, _slot_active(new, slot)))
             fresh.append(slot)
+            _mark_fresh(ctx, out[-1])
             continue
         if old is not None and _slot_active(old, slot) != _slot_active(new, slot):
             cur.enabled = _slot_active(new, slot)

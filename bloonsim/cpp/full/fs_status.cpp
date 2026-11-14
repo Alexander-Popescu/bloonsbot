@@ -1008,15 +1008,26 @@ StatusTick tick_statuses(Ctx& c, Side& side, i64 row) {
     return out;
 }
 
-float regrow_rate(Side& side, i64 row) {  // status.regrow_rate
+u64 regen_high_bits(Side& side, i64 row) {  // status.regen_high_bits [regen-walk]
+    Bloons& b = side.bloons;
+    if (!st_nonempty(b, row)) return 0;
+    u64 out = 0;
+    for (auto& s : b.statuses.v[row])
+        if ((u64)s.bit > (u64)ST_REGEN) out |= (u64)s.bit;
+    return out;
+}
+
+float regrow_rate(Side& side, i64 row, u64 high_bits, bool split) {  // status.regrow_rate
+    // [regen-walk] split: the statuses above Regen from the tick start (high_bits), the ones below from now
     Bloons& b = side.bloons;
     if (bflags(b, row) & BF_LOCKED) return 0.0f;
-    if (!st_nonempty(b, row)) return 1.0f;
-    auto& sts = b.statuses.v[row];
-    for (auto& s : sts)
-        if (s.bit & ST_PAUSE_MASK) return 0.0f;
-    for (auto& s : sts)
-        if (s.bit & ST_GLUE_MASK) return 0.5f;
+    u64 bits = split ? high_bits : 0;
+    if (st_nonempty(b, row))
+        for (auto& s : b.statuses.v[row])
+            if (!split || (u64)s.bit < (u64)ST_REGEN) bits |= (u64)s.bit;
+    if (!bits) return 1.0f;
+    if (bits & (u64)ST_PAUSE_MASK) return 0.0f;
+    if (bits & (u64)ST_GLUE_MASK) return 0.5f;
     return 1.0f;
 }
 

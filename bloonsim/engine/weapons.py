@@ -962,11 +962,20 @@ def on_round_start(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
 
     assert ctx.slot is not None
     side = ms.sides[ctx.slot]
+    fresh = getattr(ctx, "fresh_weapons", None) or ()
+    knob = ctx.unknowns.fresh_round_end_weapon
     for t, ws, spec in _iter_weapons(side, gd, ctx):
         if "MaxMoney" in spec.params and t.bank is not None:
             apply_bank_interest(side, gd, ctx, t)
         if spec.params.get("FiresOnRoundEnd"):
-            _fire_on_round_start(side, gd, ctx, t, ws, spec)
+            # [sim-audit r9] UnknownsConfig.fresh_round_end_weapon: a weapon swapped in on this tick does not fire
+            fresh_skip = False
+            if any(ws is f for f in fresh):
+                if knob != "skip_creation_tick":
+                    ctx.report_unknown("fresh_round_end_weapon", knob)
+                fresh_skip = knob != "fire"
+            if not fresh_skip:
+                _fire_on_round_start(side, gd, ctx, t, ws, spec)
         ws.target = None
         _round_start_reload(ws, spec)
         reset_for_round(side, ws, spec)

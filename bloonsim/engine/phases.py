@@ -131,6 +131,8 @@ class StepContext:
     tick: int
     dt: float = DT  # float32 1/60
     slot: int | None = None  # slot being processed (None for match-level phases)
+    #: WeaponState objects created this tick (placement / upgrade swap), for UnknownsConfig.fresh_round_end_weapon
+    fresh_weapons: list | None = None
 
     @property
     def now(self) -> float:

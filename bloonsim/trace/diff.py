@@ -363,6 +363,41 @@ class _LateActions:
         check_match_end(ms, gd, ctx)
 
 
+def _resolved_tower_id(rr: _RefResolver, ta: I.TimedAction) -> int:
+    """The sim id of an applied action's tower (an ordinal ref through the resolver's placements)."""
+    tid = int(ta.action.tower_id)
+    k = I.ref_ordinal(tid) if rr.ordinal else None
+    if k is None:
+        return tid
+    lst = rr.placed[ta.player]
+    return lst[k] if k < len(lst) and lst[k] is not None else 0
+
+
+def _minstd_distance(a: int, b: int, limit: int = 64) -> int:
+    """MINSTD steps from state ``a`` to ``b`` (0 when equal or not reached within ``limit``)."""
+    from bloonsim.constants import MINSTD_MODULUS
+    from bloonsim.rng import minstd_next
+
+    s = int(a) % MINSTD_MODULUS or 1
+    b = int(b)
+    for n in range(1, limit + 1):
+        s = minstd_next(s)
+        if s == b:
+            return n
+    return 0
+
+
+def _minstd_back(x: int, n: int) -> int:
+    """The MINSTD state ``n`` steps before ``x`` (multiplier 48271 inverted modulo 2^31 - 1)."""
+    from bloonsim.constants import MINSTD_MODULUS
+
+    inv = pow(48271, -1, MINSTD_MODULUS)
+    s = int(x) % MINSTD_MODULUS or 1
+    for _ in range(int(n)):
+        s = s * inv % MINSTD_MODULUS
+    return s
+
+
 def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str,
                late: Sequence[I.TimedAction] = (),
                rng_after: Sequence[I.TimedAction] = ()) -> tuple["Match", _RefResolver]:
@@ -622,7 +657,8 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
 
     from bloonsim.engine.phases import Phase
 
-    match, rr = _new_match(config, gd, tower_ref, [a for a in actions if a.late], [a for a in actions if a.rng_after])
+    # [mirror-rng] the mirror upgrade RNG is placed by the two-pass step below (step_tick), not reset after the tick
+    match, rr = _new_match(config, gd, tower_ref, [a for a in actions if a.late], [])
     ms = match.state
     if round_seed is not None:
         ms.round.round_seed = int(round_seed)  # [trace-seed] kept by the "constant" round-seed model
@@ -645,6 +681,47 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
                 match.submit(ta.player, [ta.action], at_tick=ms.tick)
             qi += 1
 
+    def step_tick() -> None:
+        """One sim tick. [mirror-rng] A mirror's upgrade sets the tower RNG to the owner's value from the event-17
+        message (SOpponentUpgradedATower) at the start of the tick; the trace records only the frame's RNG, i.e. that
+        value advanced by every draw the tower made later in the same tick (a Bloonchipper release's spit-out: glacier
+        224338 s1 chipper 605 at 5316, 2 draws; a shot: park 170603 18777-19601). The tick runs once with the frame
+        value, counts the tower's draws n after it, and when n > 0 runs again from a copy with the value n MINSTD
+        steps back, so the in-tick draws read the owner's numbers and the frame RNG comes out exact."""
+        nonlocal match, rr, ms, ex, qi
+        idx = [j for j in range(qi, len(queue)) if queue[j].tick <= ms.tick
+               and getattr(queue[j].action, "rng_state", None) is not None]
+        if not idx:
+            submit_due()
+            match.step()
+            return
+        import copy
+
+        saved = copy.deepcopy((match, rr, ex), memo={id(gd): gd})
+        saved_qi = qi
+        submit_due()
+        match.step()
+        fix: dict[int, int] = {}
+        for j in idx:
+            ta = queue[j]
+            tw = ms.sides[ta.player].towers.get(_resolved_tower_id(rr, ta))
+            if tw is None:
+                continue
+            n = _minstd_distance(int(ta.action.rng_state), int(tw.rng_state))
+            if n:
+                fix[j] = n
+        if not fix:
+            return
+        match, rr, ex = saved
+        ms = match.state
+        qi = saved_qi
+        for j, n in fix.items():
+            ta = queue[j]
+            queue[j] = dataclasses.replace(ta, action=dataclasses.replace(
+                ta.action, rng_state=_minstd_back(int(ta.action.rng_state), n)))
+        submit_due()
+        match.step()
+
     for t, by_slot in group_ticks(frames):
         target = t - offset + 1
         if target < 1:
@@ -652,8 +729,7 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
         if max_ticks is not None and target > max_ticks:
             break
         while ms.tick < target and ms.result is None:
-            submit_due()
-            match.step()
+            step_tick()
         if ms.tick != target:
             rep.notes.append(f"sim ended at tick {ms.tick} (result {ms.result}) before trace tick {t}")
             break

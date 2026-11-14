@@ -644,7 +644,12 @@ void weapons_on_round_start(Ctx& c, int slot) {
             const WeaponSpec* w = ts.weapon(ws.slot);
             if (!w) continue;
             if (w->bank.has_max_money && t->bank.present) bank_apply_interest(c, side, *t);  // fs_collectables.cpp
-            if (w->fires_on_round_end) fire_on_round_start(c, side, *t, ws, *w);
+            // [sim-audit r9] UnknownsConfig.fresh_round_end_weapon "skip_creation_tick": a weapon created this tick
+            // (the input ran before this round-start event) does not fire at it
+            if (w->fires_on_round_end &&
+                std::find(c.fresh_weapons.begin(), c.fresh_weapons.end(), std::make_pair(t->id, ws.slot)) ==
+                    c.fresh_weapons.end())
+                fire_on_round_start(c, side, *t, ws, *w);
             ws.has_target = false;
             // [eng-cobra] engine.weapons._round_start_reload (INFERRED, pro records): an AllowFiringOnlyOnRoundStart
             // weapon with a TotalAmmo (Wired Funds) is refilled at the round-start event only, not the spawn reset

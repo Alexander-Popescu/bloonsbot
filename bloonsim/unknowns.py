@@ -172,6 +172,17 @@ class UnknownsConfig:
     #: +0x168 >= NumberOfRoundsBetweenShots +0x164, default 0); the CRoundEndedEvent handler @0x10036cbc8 is empty.
     #: CIncomeChangeTask::FireAt @0x10062e31e -> CGameProfile::UpdateIncome @0x10024edd0 adds (income += delta).
     bank_income_change_cumulative: bool = True
+    #: A ``FiresOnRoundEnd`` weapon created on a round-start tick (the input that swapped it in runs before the
+    #: round-start event): "skip_creation_tick" = it does not fire at that round start (it fires from the next one);
+    #: "fire" = it fires like any IDLE one. The round-start reset (shots, spread cooldown) still applies to every
+    #: weapon created that tick. [sim-audit r9] INFERRED "skip_creation_tick" from the one trace case:
+    #: btdb_20261027_231523_interchange slot 1, farm 676 bought Monkey Bank (1/2 -> 1/3) on the round-15 start tick
+    #: 14931: the bank weapon (slot 1) shows COOLDOWN timer 1/60 shots 0 (the round-start reset ran after the swap:
+    #: a mid-round swap shows WINDUP and deposits the next tick, swamp 132955 farm 611 at 11996), while
+    #: MonkeyBankIncome (slot 2) stays IDLE shots 0 and the tower RNG takes one step only (the upgrade's), not the
+    #: IncomeChange draw. Binary not read; a plausible cause is the fresh CWeapon's slot active byte
+    #: (CTowerFactory::AddWeapon @0x10009fe7c) gating the enabled check of the round-start fire.
+    fresh_round_end_weapon: str = "skip_creation_tick"
     #: Bank round order: "deposit_then_interest" (assumed in banana_farm.md).
     #: [RE-ECO] CONFIRMED "deposit_then_interest": the interest runs at the next ROUND START on the whole balance
     #: (CWeapon::HandleEvent(CRoundStartedEvent) 0x10036c9c6-0x10036ca43), after every deposit of the round

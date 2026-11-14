@@ -738,6 +738,7 @@ static i64 create_tower(Ctx& c, Side& side, int player, const TowerDefA& td, int
         const WeaponSpec* w = ts.weapon((i64)slot);
         if (!w) { t.weapons[slot].present = false; continue; }
         new_weapon(t.weapons[slot], (i64)slot, *w, L);
+        c.fresh_weapons.emplace_back(t.id, (i64)slot);
     }
     dset(t.flags, K2::has_aura, Val::bo(L.has_aura));
     sync_rotates(t, L.rotates);
@@ -845,6 +846,7 @@ static void apply_upgrade(Ctx& c, Side& side, Tower& t, i64 path, double price, 
         if (!has_cur || !ow || contains_l(nw.life.swapped_last, (i64)slot)) {
             new_weapon(out[slot], (i64)slot, *w, nw.life);
             fresh.push_back((i64)slot);
+            c.fresh_weapons.emplace_back(t.id, (i64)slot);
             if (has_cur) replaced.push_back((i64)slot);
             continue;
         }

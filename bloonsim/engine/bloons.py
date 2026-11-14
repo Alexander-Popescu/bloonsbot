@@ -554,7 +554,11 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
     # CBloon::Process = statuses then UpdateMotion, bloon by bloon). Then the status pass and the moves interleave
     # (Python path only).
     interleave = bool(b.statuses) and status_mod.needs_interleave(b)
-    if n0 and _core.use_cpp(ctx) and not interleave:
+    # [pop-order] a bloon marked popped whose MoveOnCurve copies draw its chipper's RNG on the children (Apply on
+    # insertion) pops at its own place in the vector, before the later bloons' statuses tick (a later chipper release
+    # draws the same RNG): glacier 224338 s1 9762, the Yellow 1921's child curve draws before the Green 1924's release
+    early = _early_pop_rows(b, n0) if n0 and b.statuses else ()
+    if n0 and _core.use_cpp(ctx) and not interleave and not early:
         t = tables(gd)
         routes = field_routes(side, gd, ctx)
         leak, due, todo = _move_cpp(side, gd, ctx, t, routes, _route_lut(side, gd, ctx), n0)
@@ -597,28 +601,20 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
                 _update_positions(side, routes, mv_rows, t.can_go_underground)
 
         front = 0
-        if b.statuses or b.engine_flags:
-            # [WS4b] bloons with engine flags (Bloonchipper grab / shred / curve) go through the seam too
-            # [tv2-ice] status_mod.iter_status_ids: a bloon infected earlier in the pass (ViralFrost) is processed too
-            for i in status_mod.iter_status_ids(b, n0, active):
-                if interleave and i > front:
-                    move(front, i)
-                    front = i
-                st = status_mod.tick_statuses(side, gd, ctx, i)
-                factor[i] = st.speed_factor
-                if len(st.speed_scales) > 1:
-                    chains[i] = st
-                stop[i] = st.stop
-                if b.regrow[i]:
-                    rate[i] = status_mod.regrow_rate(side, i)
-        move(front, n0)
-        # regrow timers (the Regen status ticks with the statuses)
         due = np.zeros(n0, dtype=np.bool_)
+        eligible = None
         if b.regrow[:n0].any():
             eligible = active & b.regrow[:n0]
             if not ctx.unknowns.regrow_timer_runs_at_spawned_type:
                 eligible &= b.type_idx[:n0] != b.spawned_type_idx[:n0]
-            er = np.flatnonzero(eligible)
+        done = 0  # [pop-order] rows below this are resolved already (timers, leak / pop / regrow)
+        pending: list[dict[str, Any]] = []
+
+        def timers(lo: int, hi: int) -> None:
+            # regrow timers (the Regen status ticks with the statuses), rows lo..hi-1
+            if eligible is None or hi <= lo:
+                return
+            er = np.flatnonzero(eligible[lo:hi]) + lo
             if er.size:
                 inc = (rate[er] * _F32(ctx.dt)).astype(np.float32)
                 b.regrow_timer[er] = (b.regrow_timer[er] + inc).astype(np.float32)
@@ -626,18 +622,65 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
                 if d_rows.size:
                     b.regrow_timer[d_rows] = (b.regrow_timer[d_rows] - _F32(REGROW_INTERVAL_S)).astype(np.float32)
                     due[d_rows] = True
+
+        if b.statuses or b.engine_flags:
+            # [WS4b] bloons with engine flags (Bloonchipper grab / shred / curve) go through the seam too
+            # [tv2-ice] status_mod.iter_status_ids: a bloon infected earlier in the pass (ViralFrost) is processed too
+            for i in status_mod.iter_status_ids(b, n0, active):
+                if (interleave or early) and i > front:
+                    move(front, i)
+                    front = i
+                hi = status_mod.regen_high_bits(side, i) if b.regrow[i] else 0  # [regen-walk]
+                st = status_mod.tick_statuses(side, gd, ctx, i)
+                factor[i] = st.speed_factor
+                if len(st.speed_scales) > 1:
+                    chains[i] = st
+                stop[i] = st.stop
+                if b.regrow[i]:
+                    rate[i] = status_mod.regrow_rate(side, i, hi)
+                if i in early and active[i] and b.popped[i]:
+                    # [pop-order] this bloon's whole CBloon::Process and PopBloon run now, with every earlier row's
+                    # move, regrow timer and leak / pop / regrow (children still appended after the loop)
+                    move(front, i + 1)
+                    front = i + 1
+                    timers(done, i + 1)
+                    todo_e = np.flatnonzero(leak[done:i + 1] | (active[done:i + 1] & b.popped[done:i + 1])
+                                            | due[done:i + 1]) + done
+                    _resolve(ms, side, gd, ctx, t, routes, todo_e, leak, due, pending=pending, flush=False)
+                    done = i + 1
+        move(front, n0)
+        timers(done, n0)
         # resolution in vector order: leak, else pop, else regrow
-        todo = np.flatnonzero(leak | (active & b.popped[:n0]) | due)
-        if todo.size:
-            _resolve(ms, side, gd, ctx, t, routes, todo, leak, due)
+        todo = np.flatnonzero(leak[done:] | (active[done:] & b.popped[done:n0]) | due[done:]) + done
+        if todo.size or pending:
+            _resolve(ms, side, gd, ctx, t, routes, todo, leak, due, pending=pending, flush=True)
     _grid_hook(ms, side, gd, ctx)
 
 
+def _early_pop_rows(b: "BloonTable", n0: int) -> frozenset[int]:
+    """[pop-order] Rows marked popped (alive) that carry a MoveOnCurve status: their children's curve copies draw the
+    chipper's RNG in PopBloon (Apply on insertion), so the pop must come at the row's place in the vector, before the
+    later rows' statuses tick. Empty in the common case (the phase then keeps its batched resolution)."""
+    from bloonsim.engine.status import _CURVE
+
+    out = []
+    for bid, sts in b.statuses.items():
+        if _CURVE not in sts:
+            continue
+        i = int(np.searchsorted(b.id[:n0], bid))
+        if i < n0 and int(b.id[i]) == bid and b.alive[i] and b.popped[i]:
+            out.append(i)
+    return frozenset(out)
+
+
 def _resolve(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables,
-             routes: dict[int, "RuntimeRoute"], todo: np.ndarray, leak: np.ndarray, due: np.ndarray) -> None:
-    """Resolution in vector order: leak, else pop, else regrow (children/regrows appended after the loop)."""
+             routes: dict[int, "RuntimeRoute"], todo: np.ndarray, leak: np.ndarray, due: np.ndarray, *,
+             pending: list[dict[str, Any]] | None = None, flush: bool = True) -> None:
+    """Resolution in vector order: leak, else pop, else regrow (children/regrows appended after the loop).
+    [pop-order] ``pending`` carries the children of rows resolved earlier in the pass; ``flush=False`` keeps them."""
     b = side.bloons
-    pending: list[dict[str, Any]] = []
+    if pending is None:
+        pending = []
     for i in todo.tolist():
         if leak[i]:
             _leak(ms, side, gd, ctx, t, i)
@@ -647,7 +690,8 @@ def _resolve(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepCont
             _pop_recursive(side, gd, ctx, t, routes, i, pending)  # [RE-BLOONS] breadth-first RecursivePop
         elif due[i]:
             _regrow(side, gd, ctx, t, i, pending)
-    _flush(side, pending)
+    if flush:
+        _flush(side, pending)
 
 
 def _regen_pop_back(b: BloonTable, row: int) -> None:
@@ -707,11 +751,12 @@ def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTab
         stab = speed_table(gd, rnd)
         active = b.alive[:n0] & ~leak
         for i in status_mod.iter_status_ids(b, n0, active):  # [tv2-ice] see process_bloons
+            hi = status_mod.regen_high_bits(side, i) if b.regrow[i] else 0  # [regen-walk]
             st = status_mod.tick_statuses(side, gd, ctx, i)
             ov_rows.append(i)
             ov_factor.append(st.speed_factor)
             ov_stop.append(bool(st.stop))
-            ov_rate.append(status_mod.regrow_rate(side, i) if b.regrow[i] else 1.0)
+            ov_rate.append(status_mod.regrow_rate(side, i, hi) if b.regrow[i] else 1.0)
             # 2+ speed statuses: the float32 chain (StatusTick.scale_speed) replaces base * factor, as above
             chain = len(st.speed_scales) > 1
             ov_has_s.append(chain)
