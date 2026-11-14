@@ -584,14 +584,20 @@ class UnknownsConfig:
     #: Forward-movement cut-off: the sim applies ``CForwardMovement::Process`` @0x1003f4f3e as read (travelled +=
     #: f32 |f32(f32(speed * dir) * dt)| per move on the world grid, ``travelled >= CutOffDistance`` -> OnCutOffEnd +
     #: Terminate; ``engine.projectiles._move_forward`` / ``_cutoff``, ``cpp/full`` likewise): "binary_read" (the only
-    #: value implemented). It is exact for every Forward dart on the traces except three MonkeyEngineerSentry darts,
+    #: value implemented). It is exact for every Forward dart on the traces except four MonkeyEngineerSentry darts,
     #: which the game keeps one move past the sim's cut-off move (the sim kills them a tick early):
-    #: btdb_20261027_231845_supermonkey (dart of tick 2184), btdb_20261104_224338_glacier (tick 4213) and
-    #: btdb_20261106_220220_game (dart real id 1584, slot 0, first divergence tick 4783). Every distance formula tried agrees with the sim on these three
-    #: (tools/_scratch_sentrycut.py, sim-audit r9 / r10: |(s*d)*dt|, |d*(s*dt)|, s*dt, double hypot, double sum,
-    #: n * step, f32 sums of local / world deltas, f32 distance from the launch point, world or local). Not settled:
-    #: the cause may be a Sentry-specific movement field or a shared tick of the sentry's expiry; lldb: break at
-    #: 0x1003f513c for the dart's CForwardMovement and log +travelled / cut-off on the last three moves.
+    #: btdb_20261027_231845_supermonkey (dart of tick 2184), btdb_20261104_224338_glacier (tick 4213),
+    #: btdb_20261106_220220_game (dart real id 1584, slot 0, first divergence tick 4783) and
+    #: btdb_20261103_153445_frozen_river (dart real id 1850, slot 0, tick 6377; found in round 10). In the last two the
+    #: dart's f32 step is 8.385417938 (one ulp above the usual 8.385416984) and twelve steps sum to exactly 100.62503
+    #: against the cut-off 100.625 (the game keeps the dart to move 13); |d*(speed*dt)| or speed*dt would not reach
+    #: the cut-off at move 12 and match the game there, but in the same frozen_river trace three darts with the same
+    #: step and sum (spawned 5618, 5774, 6268) die at move 12 in the game as in the sim (the scan's first difference
+    #: is 6377), so no step formula alone explains both. Formulas tried (tools/_scratch_sentrycut.py, sim-audit r9 /
+    #: r10): |(s*d)*dt|, |d*(s*dt)|, s*dt, double hypot, double sum, n * step, f32 sums of local / world deltas, f32
+    #: distance from the launch point (world or local). Not settled: the cause may be a Sentry-specific movement field
+    #: or the order against the sentry's own expiry; lldb: break at 0x1003f513c for the dart's CForwardMovement and log
+    #: +travelled / cut-off on the last three moves.
     forward_cutoff_rule: str = field(default="binary_read", metadata={"digest": "unless_default"})
     #: ``CTargetMovement`` turn when the wanted heading lies exactly behind the current one: the sim computes diff =
     #: WrapAngle(want - cur) in float32 and clamps it to +-limit (``engine.projectiles`` CTargetMovement::Process
