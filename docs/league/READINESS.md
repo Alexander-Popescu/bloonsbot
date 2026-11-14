@@ -50,7 +50,7 @@ Source: `docs/league/SIM_AUDIT_2026-11-13.md` (89 records, none exact; first dep
 | B10 | `search/candidates.py:234` reads a `"placements"` key the pro tables never had (the tier-path table has always been empty) | done (main, 549db629: 147 cells from 3,201 pro placements) |
 | B5 | Pool rebuilt with the Dartling seats as ladder-only P seats, on `real_matches_v14` | done (main, b7dd0711) |
 | B11 | The pro's side of the verdict from the record: one cash ledger (`bloonsim/replay/ledger.py`) for the ladder and the extractor; send price modifiers, per-id pickups, round-start tower pay, village aura, economy powers, bank balance as an interval; audit through round 14 on all 87 seats: 1150 of 1150 priced windows reconcile (dataset `real_matches_v15`, with the recorded leak reports). Exact: lives, towers, priced spend, farm rate. Fitted per window from the samples on both sides: payout phase, stamp jitter, leak-report jitter. Pinned by the next sample: a Bloon Trap's catch, a pickup from a farm upgraded since its drop. A bank's balance is an interval from the bank rule; the rule and the engine over-fill x/4 banks (24 cases, `psource --banks`). Not to be assumed: P's bank balance exact between withdrawals; the simulator's replay trusted for a P-only seat; a P-only seat being a league seat or having validity bands; zero residual away from round starts; records before extractor 15 carrying leak reports | done (main); small items in OPEN_ISSUES 109 |
-| B6 | Ladder `_ref` runs and stored round tables re-made after A11 (old ones are void) | reference runs re-made once (56, 60 s); to be re-made on the final engine as the first command of round 1 (`ladder.py ref --rerun`); the round tables are made by the round's run |
+| B6 | Ladder `_ref` runs and stored round tables re-made after A11 (old ones are void) | done: reference runs re-made on the final engine (2026-11-14, main after the last merge: 56 runs, 0 non-zero exits, 60 s; smoke passed on the same code); the round tables are made by the round's run |
 
 ## C. The bot's decision code
 
@@ -100,7 +100,8 @@ OPEN_ISSUES 126; none stops a round-1 run, several bear on how good the bot is i
 
 ## Commands when simulations resume (round 1)
 
-1. `tools/ladder.py ref --rerun --procs 3` (reference runs on the final engine, about a minute).
+1. `tools/ladder.py ref --rerun --procs 3` (about a minute) only if an engine file changed since 2026-11-14; the
+   reference runs on today's engine are already made.
 2. The one-night first pass of `docs/league/SEARCH_V2.md` §20 (covers on all seats; search with `own` and with
    `pro_p` at cap 720; drills; `table2`): about 7-7.7 h on 6 processes.
 3. `tools/scan.py --logs <the round-1 ladder folder> --max-round 1`.

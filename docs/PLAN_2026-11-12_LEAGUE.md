@@ -28,7 +28,7 @@ Marks: **[M]** measured, **[E]** estimate, **[TBD]** a number still to be set.
    still remain optimal."
 4. "some lives lost is ok for more farm upgrades, but yeah make sure you beat all pros in the same situation." The
    bot is compared with the pro who sat in the same seat receiving the same sends.
-5. "only use zomg arena from now on." Pool, reference, drills and baked tables use ZOMG-room matches only (§5.3).
+5. "only use zomg arena from now on." Pool, reference, drills and stored tables use ZOMG-room matches only (§5.3).
 6. Minor placement offsets are ignored: no offset handling in search or drills (§5.A item 10).
 7. "any time you hit an issue like this you need to immediately fix it ... always immediately fix issues." A fix is
    started in the same turn a bug is found; nothing is reported as known and open without an owner of the fix.
@@ -198,11 +198,11 @@ Words: **seat** = one recorded pro, the bot's opponent in a fixture. **P** = the
      farm sales at that point can pay for. For each, a search finds the cheapest defence that holds, bought before
      the rush is visible and bought in reaction; none holding is a position defect of part (a). The real-time bot
      plays the same drill and is scored: ok / missed / overpaid / late. A rush he could not pay for is "stress":
-     reported, never a defect, never baked.
+     reported, never a defect, never stored.
    - (c) **Attack drills.** From the same positions, a search over the bot's own sends (boosts and powers, every
      funding tier) finds whether the opponent can be killed and the cheapest send that does it. A send is a kill
      only when he dies under the reacting seat and under its strongest form; dead under his recorded inputs only is
-     listed and never baked. The real-time bot is scored: ok / kill missed / failed send. Kills are trusted only in
+     listed and never stored. The real-time bot is scored: ok / kill missed / failed send. Kills are trusted only in
      the round bands validity trusts.
    Tons of forks per round are intended: offline, per seat.
 7. **(e) What is learned goes into the bot; moves and behaviours may be stored, on two conditions** (the owner,
@@ -249,7 +249,7 @@ Words: **seat** = one recorded pro, the bot's opponent in a fixture. **P** = the
    | X5 | held-out sets: defect rate above the drilled sets' by at most | [TBD]; starting value 5 points (`HOLDOUT_SLACK`), and no held-out "missed" where an affordable defence held |
    | X6 | seats of rounds 1..k-1 whose verdict or measure got worse (`ladder.py diff`) | 0 |
    | X7 | scanner classes above its noise on rounds 1..k | 0 |
-   | X8 | baking on against off: seats worse on the verdict | 0 |
+   | X8 | stored lines (`search_lines.json`) on against off: seats worse on the verdict | 0 |
 
    Then k+1.
 10. **Minor placement offsets are ignored** (instruction 6). Search and drills use the pros' recorded spots and the
@@ -437,7 +437,7 @@ against the reacting seat count only in bands where that seat ends as the real p
 
 | step | what | simulator work known to block it (OPEN_ISSUES; superseded by the audit) | done when |
 |---|---|---|---|
-| R1 | Round 1 perfect: position, search over all seats (L5), drills (L6, L7), bake (L8). | Engine fixes in build (shipyard track mask, out-of-loadout towers); `reference.json` and validity rebuilt ZOMG-only; the reacting seat joined mid-game has never existed (L7, its self-check). | X1-X8 of round 1 |
+| R1 | Round 1 perfect: position, search over all seats (L5), drills (L6, L7), the best lines stored and followed (`search_lines.json`; no baking step). | None open that stops the run (2026-11-14: engine fixes merged, tables rebuilt ZOMG-only; defects found and not fixed are in OPEN_ISSUES 126). First commands: READINESS, "Commands when simulations resume". | X1-X8 of round 1 |
 | R2-5 | Rounds 2, 3, 4, 5, one at a time. The block where the simulator agreed best with the records so far. | Send timing in bot games (61, 69: the bot's own sends are not lagged). | X1-X8 of each round |
 | G5 | League gate on rounds 1-5 (games cut after round 5 or played out, §9.6). | The reacting seat's band 1-5 re-measured on the ZOMG pool. | the block's version beats the champion; scan clean |
 | R6-10, G10 | Rounds 6-10, then the gate. | 75: in 6-10 the reacting seat survives two of ten recorded deaths (trust hangs on one seat); 72 / 73: Knock Out has no effect on a Monkey Ace; early deaths in the band not read. | as above |
