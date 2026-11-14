@@ -297,6 +297,7 @@ class _TowerTrack:
     shots: dict[int, int] = dataclasses.field(default_factory=dict)  # non-manual weapon slot -> shot count
     aim: tuple[float, float] | None = None  # [tv2-mortar] target point the sim holds (game coordinates)
     balance: float | None = None  # [s-bank] the bank weapon's recorded balance in the previous frame (trace v5)
+    hand: int = 0  # [hand-derive] the recorded hand (CBaseTower+0x33e: 0 right, the default; 1 left)
 
 
 def _has_task(tasks: Iterable[Any], name: str) -> bool:
@@ -680,6 +681,13 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     else:
                         add(t, s, A.SetTargeting(tr.ref, mode))
                     tr.target_mode = tw["target_mode"]
+                # [hand-derive] the tower record's hand (+0x33e): a change is the owner's SwitchHand (replay event 65;
+                # a mirror gets it from the owner's message), so it is an input on any field. Trace sprinkler 204846
+                # field 0: Boomerang 605 listed with the left hand, its first throw (1395) from the mirrored point
+                hd = tw.get("hand")
+                if hd is not None and int(hd) != tr.hand:
+                    add(t, s, A.TowerCommand(tr.ref, "switch_hand", (int(hd),)))
+                    tr.hand = int(hd)
                 # [tv2-mortar] aim points of manual-aim towers, from their shots (AIM_DERIVERS)
                 deriver = AIM_DERIVERS.get(MODE_BY_FLAG.get(tw["target_mode"], ""))
                 rec = recorded_aim(tw)  # [recaim] trace v3 records the point itself: exact, every change
