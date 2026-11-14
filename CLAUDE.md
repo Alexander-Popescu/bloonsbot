@@ -5,6 +5,17 @@ round 1 against the ZOMG pro in the same seat, by search and drills; the league 
 of rounds; the work list is its §5.5); goals and doctrine are `docs/PLAN.md` §2. `docs/README.md` is the map of the
 repo. This file is the operating rules; it is short on purpose.
 
+## Guiding principle (the owner, 2026-11-14): fast, simple, one way
+
+- Everything is done as fast as possible. Iteration time comes first: the smallest change, the smallest run that
+  answers the question, then the next one.
+- No redundancy: one way to do one type of thing. Before adding a path, value, table, switch or tool, use or
+  replace the one that exists; two things that answer the same question are a defect, and the fix is to delete one.
+- Simplify. Code is as short as it can be. Do not overengineer: no mechanism, option, stage or fallback that the
+  task in front of you does not need.
+- Test little: the smoke check and the few seats a change is about. No extra verification runs, no proofs.
+- Reports are a few lines: what changed, the numbers, what is open.
+
 ## Commands: the session runs unattended in auto mode
 
 A command outside the shapes below is blocked or, worse, prompts a user who is not there. Use only these.
