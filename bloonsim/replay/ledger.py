@@ -344,6 +344,18 @@ def _sale_explains(mv: Mapping[str, Any], rest: float) -> bool:
     return abs(float(rest)) <= 0.5 * (float(bs[1]) - float(bs[0])) + WITHDRAW_TOL
 
 
+def bank_cycle_ticks(window: float, max_shots: int) -> float | None:
+    """[bank-cycle] Ticks between two deposits of a bank weapon: its spread cooldown ``window / MaxShots`` (s) counted in
+    whole ticks, plus the wind-up tick: ``ceil(cooldown * 60) + 1``. Trace swamp 132955 s1 tower 611 (every deposit
+    of rounds 10-17): cooldown 5.71 / 5.29 / 5.08 ticks -> 7, 8.25 / 8.64 -> 10, 10.02 / 10.51 / 10.88 -> 12, 19.69 ->
+    21 (the engine's weapon gives the same gaps). The old reading ``window / MaxShots`` itself over-filled a bank by up
+    to a third between two withdrawals (tier-4 banks: MaxShots 118). None without a bank weapon."""
+    if max_shots <= 0:
+        return None
+    cd = (float(window) / max(1, int(max_shots))) * 60.0
+    return float(math.ceil(cd - 1e-4) + 1)
+
+
 class BankTrack:
     """One bank tower's balance over the record: deposits on the weapon's spread cadence, interest at each round start,
     MaxMoney cap, withdrawals (set by :meth:`Ledger.withdrawals`), its sale. ``balance(t)`` = (low, high): the
@@ -409,8 +421,9 @@ class BankTrack:
         def reset(t: int) -> None:
             nonlocal shots, cd_ticks, next_shot
             shots = 0
-            cd_ticks = (float(window) / max(1, max_shots)) * 60.0 if max_shots > 0 else None
-            next_shot = (t + cd_ticks) if cd_ticks else None
+            cd_ticks = bank_cycle_ticks(window, max_shots)
+            # [bank-cycle] the first deposit of a round comes one cycle after the reset, less the tick the reset ran in
+            next_shot = (float(t) + cd_ticks - 1.0) if cd_ticks else None
 
         def deposit_until(t: int) -> None:
             nonlocal bal, shots, next_shot, wi
@@ -470,15 +483,18 @@ class BankTrack:
                         # [bank-swap] the swap fires at once (WINDUP at the upgrade, a deposit on the next tick:
                         # trace swamp 132955 s1 tower 611, swap 11996, deposit 11997); the low bound holds that one
                         # deposit and none after it this round
-                        cd_ticks = (float(window) / max(1, max_shots)) * 60.0 if max_shots > 0 else None
+                        cd_ticks = bank_cycle_ticks(window, max_shots)
                         shots, next_shot = max(0, max_shots - 1), (float(t + 1) if cd_ticks else None)
                     continue
                 from bloonsim.engine.weapons import rescale_shots
 
                 shots = rescale_shots(shots, -old_max, max_shots)
                 last = (next_shot - cd_ticks) if (next_shot is not None and cd_ticks) else t
-                cd_ticks = (float(window) / max(1, max_shots)) * 60.0
-                next_shot = max(float(t), last + cd_ticks)
+                cd_ticks = bank_cycle_ticks(window, max_shots)
+                # [bank-cycle] the weapon keeps its timer through the upgrade: the next deposit is one new cycle after
+                # the last one, or on the tick after the upgrade when that is already past (trace swamp 132955 s1
+                # tower 611, 2/3 -> 2/4 at 15066: one gap of 16 between the 21-tick and the 12-tick cycles)
+                next_shot = max(float(t + 1), last + cd_ticks) if cd_ticks else None
                 continue
             if what == "sell":
                 deposit_until(t)
