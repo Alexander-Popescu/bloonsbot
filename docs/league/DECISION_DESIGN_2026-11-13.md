@@ -738,6 +738,7 @@ starting value; a switch is a behaviour kept on or off by its default.
 | `line_inherit` | True | a defence-only option inherits wait's row of a scenario where wait loses nothing and buys nothing | switch |
 | `line_rearm` | True | the reaction re-armed on each fork's board when it may fire | switch |
 | `live_react` | True | the live reaction acts on the real position at once | switch |
+| `live_react_priced` | True | the live reaction is priced: what the policy would issue (decided on a copy) goes out only when the core's latest line table of the round values its row `line:react:<key>` above every other line (wait included) by the act margin; else the policy waits unconsumed for the next period (counters `pi_priced_out`, `pi_unpriced`; an unpriced one asks once for a new decision, trigger `danger`). Live from round 1 (`lines_scenarios_from_round` no longer gates it). False: issued at once from `lines_scenarios_from_round` | switch |
 | `pending_in_root` | True | our pending actions are part of the root | switch |
 | `stored_as_options` | True | M7: the stored sources (pro line, opening lines, spike points, search lines) are options | switch |
 | `route_spots` | 3 | placement spots from the map's route per type | placeholder |
