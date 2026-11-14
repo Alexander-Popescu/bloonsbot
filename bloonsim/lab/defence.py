@@ -779,9 +779,8 @@ class DefenceLab:
 
     def line_flags(self, rnd: int) -> dict[str, bool]:
         """The effective line flags of a root of round ``rnd``: ``scenarios``, ``answers``, ``sends``, ``rush``, all on
-        with the lines (``lines_on``) from ``line_scenarios_from_round``, all off before it."""
-        on = bool(getattr(self, "lines_on", False)) and int(rnd) >= int(getattr(self, "line_scenarios_from_round", 0)
-                                                                         or 0)
+        from ``line_scenarios_from_round``, all off before it."""
+        on = int(rnd) >= int(getattr(self, "line_scenarios_from_round", 0) or 0)
         return {k: on for k in ("scenarios", "answers", "sends", "rush")}
 
     # ---- refresh ----
@@ -963,7 +962,7 @@ class DefenceLab:
     # ---- M1: the line rows (every root, every round) ----
     def _submit_lines(self, g: _Gen, state: Any, me: int, loadout: Sequence[str], bad_spots: Sequence[Any],
                       rnd: int) -> None:
-        """M1 (decision design 2026-11-13 §6; set on the lab by the player: ``lines_on``, ``line_horizon_rounds``,
+        """M1 (decision design 2026-11-13 §6; set on the lab by the player: ``line_horizon_rounds``,
         ``line_horizon_cap_ticks``, ``line_value_params`` (the continuation's income tail:
         ``value.ValueParams.fw_tail_rounds_by_round``), ``spike_jitter_px`` / ``spike_seed``): on every root one row
         per option generated from the root (``decision_core.options.generate`` on the cash after our pending actions,
@@ -972,8 +971,6 @@ class DefenceLab:
         line_horizon_cap_ticks`` at the latest): the option's steps as the cash covers them, then the greedy eco
         continuation. Both sides' end states are kept in the row (``_line_row``). The wait line first, the rest in the
         order of their expected value once wait's row is in."""
-        if not bool(getattr(self, "lines_on", False)):
-            return
         from bloonsim.decision_core import options as O
         from bloonsim.decision_core.rules import _sell_mod
         from bloonsim.search.value import features_at
@@ -992,9 +989,9 @@ class DefenceLab:
             cash = O.cash_after_pending(state, me, gd)
             horizon = self._line_horizon_ticks(state, int(rnd), hr, cap)
             limit = O.save_limit(state, me, gd, cash, horizon, round_ticks=self._line_round_clock(int(rnd)))
-            opts = O.generate(state, me, gd, tuple(loadout), cash=cash, limit=limit, max_rows=None, bad_spots=bad,
+            opts = O.generate(state, me, gd, tuple(loadout), cash=cash, limit=limit, bad_spots=bad,
                               spike_jitter_px=float(getattr(self, "spike_jitter_px", 0.0)),
-                              seed=int(getattr(self, "spike_seed", 1)), stored=True,
+                              seed=int(getattr(self, "spike_seed", 1)),
                               route_n=int(getattr(self, "line_route_spots", 0)))
             spots = O.continuation_farm_spots(state, me, gd, tuple(loadout), bad_spots=bad)
             if fl["answers"]:
@@ -1115,7 +1112,6 @@ class DefenceLab:
                     wpol = pol
                 pol.his_policy = hisp  # M9: shared; every fork runs its own copy (``LinePolicy.fork_copy``)
                 pol.collect_ticks = int(getattr(self, "line_collect_ticks", 0) or 0)  # round 6 item 2
-                pol.cont_hold_rush = True  # round 8 item 1
                 if scen_on:  # M3: the reaction and his stream inside every fork of the line
                     pol.react = react
                     pol.rearm = rearm

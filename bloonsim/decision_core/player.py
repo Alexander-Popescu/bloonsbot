@@ -273,7 +273,6 @@ class TablesPlayer(RootPlayer):
         dl.spike_jitter_px = float(c.spike_jitter_px)
         dl.spike_seed = int(c.seed)
         # M1 (decision design 2026-11-13): the DefenceLab forks the line of every generated option on every root
-        dl.lines_on = True
         dl.line_horizon_rounds = int(c.line_horizon_rounds)
         dl.line_horizon_cap_ticks = int(c.line_horizon_cap_ticks)
         # the value the lab reads (its bound, pruning, the continuation's income tail) is the core's

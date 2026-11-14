@@ -68,9 +68,6 @@ class ValueParams:
     #: his reaction to our bloons (a delayed farm, a forced buy); 1 = admissible (his whole remaining wealth but the
     #: lives the send cannot take), lower = a tighter bound the ladder can tune (not admissible)
     send_his_plan: float = 1.0
-    #: round 8 item 3: a dying row's W_him is his wealth at the root (one figure for every dying row of a root: they are
-    #: ordered by the time we live); False = his wealth at our death (a later death read lower)
-    dead_his_at_root: bool = True
     #: round 9 item 2 (death continuity): the spread of the forecast's lives (lives, by round). A row survives with
     #: ``P_s = Phi((L_min - 0.5) / sigma_r)`` (``L_min``: its lowest forecast lives over the horizon, its end lives
     #: alive, 0 when it dies in the fork) and is worth ``P_s x V_alive + (1 - P_s) x V_dead`` (``V_alive``: the alive
@@ -283,10 +280,10 @@ def row_value(ours: Any, his: Any, gd: Any, *, round_ticks: float, rnd: int, roo
 
 
 def line_row_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = ValueParams(),
-                   wait_round_ticks: float | None = None, ref_end_tick: int | None = None) -> dict[str, Any] | None:
+                   ref_end_tick: int | None = None) -> dict[str, Any] | None:
     """:func:`row_value` of a DefenceLab line row (``lab.defence._line_row``: ``ours`` / ``his`` / ``root_ours``,
     ``base_tick``, ``end_tick``), its round clock the game data's round length (``economy.ledger.round_ticks``; the
-    fork's own ``round_ticks`` and ``wait_round_ticks`` are not read); None for a row without both sides. The one
+    fork's own ``round_ticks`` is not read); None for a row without both sides. The one
     reading of a line row for the lab (its bound and pruning) and the core (the choice)."""
     if row.get("refused") or row.get("ours") is None or row.get("his") is None:
         return None
@@ -296,7 +293,7 @@ def line_row_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = V
     return row_value(row["ours"], row["his"], gd, round_ticks=float(rt), rnd=int(rnd), root_tick=int(row["base_tick"]),
                      end_tick=int(row.get("end_tick") or row["base_tick"]), root_ours=row.get("root_ours"), p=p,
                      ref_end_tick=ref_end_tick, align_his=not (row.get("send") or row.get("his_at_ref")),
-                     root_his=row.get("root_his") if bool(getattr(p, "dead_his_at_root", True)) else None)
+                     root_his=row.get("root_his"))
 
 
 def dfw_max(*, eco: bool, cost: float, rate_added: float, power: bool, rounds_left: float, rnd: int, gd: Any,
@@ -493,7 +490,7 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
             # wait dies here: an option that saves us keeps our end state's wealth too (not only the lives): the
             # bound reads wait's end state alive at the root's lives (an option that adds defence)
             alive = dict(ours, dead=False, lives=int(root_lives))
-            rv = line_row_value(dict(w_row, ours=alive), gd, rnd, p, wait_round_ticks=rt or None)
+            rv = line_row_value(dict(w_row, ours=alive), gd, rnd, p)
             if rv is not None:
                 d, lives = max(float(d), float(rv["D"])), int(root_lives)
         return float(upper_bound(wait_d=d, wait_lives=lives, root_lives=root_lives, adds_defence=adds_defence,
@@ -662,7 +659,7 @@ def scenario_weights(values: Mapping[str, float], scen: Mapping[str, Any] | None
 
 def line_scen_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = ValueParams(), *,
                     wait: Mapping[str, Any] | None = None, dfw: float = 0.0,
-                    wait_round_ticks: float | None = None, align_end: bool = True) -> dict[str, Any] | None:
+                    align_end: bool = True) -> dict[str, Any] | None:
     """M3: ``V(o) = sum_s w_s x V(row of o in scenario s)`` of a line row with scenarios (``row["scen"]``: key -> the
     fork's end state in his rush ``key``; the row's own fields: the natural rounds with his stream; ``row["scen_def"]``:
     :func:`scenario_weights`' ``scen``). A scenario not forked for this option (staging, design §3.3) counts at
@@ -684,12 +681,11 @@ def line_scen_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = 
     def his_l(r: Mapping[str, Any]) -> float:
         return float((r.get("his") or {}).get("lives") or 0.0)
 
-    nat = line_row_value(row, gd, rnd, p, wait_round_ticks=wait_round_ticks, ref_end_tick=ref(wait))
+    nat = line_row_value(row, gd, rnd, p, ref_end_tick=ref(wait))
     if nat is None:
         return None
     if send:
         nat = _with_send(nat, send, his_l(row), rnd, p)
-    rt = row.get("round_ticks") or wait_round_ticks
     per: dict[str, dict[str, Any]] = {NAT: {"V": float(nat["V"]), "D": float(nat["D"]), "est": False,
                                             "lives_lost": int(row.get("lives_lost") or 0), "dead": bool(nat["dead"]),
                                             "W_me": float(nat["W_me"]), "W_him": float(nat["W_him"])}}
@@ -699,8 +695,7 @@ def line_scen_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = 
         sub = subs.get(k)
         rv = None
         if sub is not None:
-            rv = line_row_value(dict(row, **sub), gd, rnd, p, wait_round_ticks=rt or wait_round_ticks,
-                                ref_end_tick=ref(wsubs.get(k)))
+            rv = line_row_value(dict(row, **sub), gd, rnd, p, ref_end_tick=ref(wsubs.get(k)))
             if rv is not None and send:
                 rv = _with_send(rv, send, his_l(dict(row, **sub)), rnd, p)
         if rv is not None:
@@ -709,7 +704,7 @@ def line_scen_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = 
                       "W_me": float(rv["W_me"]), "W_him": float(rv["W_him"])}
             continue
         ws = wsubs.get(k)
-        wv = None if ws is None else line_row_value(dict(wait, **ws), gd, rnd, p, wait_round_ticks=rt)
+        wv = None if ws is None else line_row_value(dict(wait, **ws), gd, rnd, p)
         if wv is not None:
             d = float(wv["D"]) + float(dfw)
             if send and not wv["dead"]:
@@ -734,7 +729,7 @@ def line_scen_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = 
 
 
 def stage3_value(row: Mapping[str, Any], wait: Mapping[str, Any], rv: Mapping[str, Any], gd: Any, rnd: int,
-                 p: ValueParams = ValueParams(), wait_round_ticks: float | None = None) -> float | None:
+                 p: ValueParams = ValueParams()) -> float | None:
     """Item 11 (design §3.3 item 4): the line's value with its base scenario read at the start of round
     ``stop_round + 1`` (the row's ``stage3`` fork, wait's at the same reference tick) in place of the base row:
     ``V + w_nat x (V_3 - V_nat)``; None without a stage-3 read. ``rv``: the row's :func:`line_scen_value`."""
@@ -743,7 +738,7 @@ def stage3_value(row: Mapping[str, Any], wait: Mapping[str, Any], rv: Mapping[st
         return None
     w3 = wait.get("stage3") or {}
     ref = None if row is wait or not w3 or w3.get("refused") else w3.get("end_tick")
-    r3 = line_row_value(dict(row, **s3), gd, rnd, p, wait_round_ticks=wait_round_ticks, ref_end_tick=ref)
+    r3 = line_row_value(dict(row, **s3), gd, rnd, p, ref_end_tick=ref)
     if r3 is None:
         return None
     if row.get("send"):
@@ -889,13 +884,10 @@ def line_table(rows: Sequence[Mapping[str, Any]], wait: Mapping[str, Any], gd: A
     (wait's stage-3 value or None), "s3_applied", "v3" (key -> stage-3 value of the rows compared there), "flags",
     "value_of"}``; each entry ``{"row", "key", "rv", "V", "D", "V12", "V3", "adv", "s3", "wait_v", "allowed",
     "is_wait", "t2_how"}``. None when wait's row is not readable."""
-    rt_w = wait.get("round_ticks")
-
     def value_of(r: Mapping[str, Any], w: Mapping[str, Any] | None) -> Any:
         if r.get("scen_def") or r.get("send"):
-            return line_scen_value(r, gd, rnd, p, wait=w, dfw=float(r.get("dfw") or 0.0), wait_round_ticks=rt_w)
-        return line_row_value(r, gd, rnd, p, wait_round_ticks=rt_w,
-                              ref_end_tick=None if w is None else w.get("end_tick"))
+            return line_scen_value(r, gd, rnd, p, wait=w, dfw=float(r.get("dfw") or 0.0))
+        return line_row_value(r, gd, rnd, p, ref_end_tick=None if w is None else w.get("end_tick"))
 
     entries: list[dict[str, Any]] = []
     for r in rows:
@@ -929,11 +921,11 @@ def line_table(rows: Sequence[Mapping[str, Any]], wait: Mapping[str, Any], gd: A
     v3: dict[str, float] = {}
     s3_applied = False
     # every row carrying its own stage-3 read is compared with wait at stage 3 whenever wait has one
-    w3 = stage3_value(wait, wait, wait_e["rv"], gd, rnd, p, rt_w) if wait.get("stage3") else None
+    w3 = stage3_value(wait, wait, wait_e["rv"], gd, rnd, p) if wait.get("stage3") else None
     if w3 is not None:
         for e in entries:
             if not e["is_wait"] and e["row"].get("stage3"):
-                val = stage3_value(e["row"], wait, e["rv"], gd, rnd, p, rt_w)
+                val = stage3_value(e["row"], wait, e["rv"], gd, rnd, p)
                 if val is not None:
                     e["V3"] = float(val)
         if any(e["V3"] is not None for e in entries):

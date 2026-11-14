@@ -320,7 +320,6 @@ class RuleCoreV2:
             flags.append("lines_pending")
             return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
                               reason=f"L: the wait line of root t{info['root']} is not readable", **fin)
-        rt_w = wait.get("round_ticks")
         mix = tab["mix"]
         if mix is not None:
             info["typed_mix"] = {"type": mix["type"], "w2": round(float(mix["w2"]), 4),
@@ -371,9 +370,9 @@ class RuleCoreV2:
                 try:
                     if r.get("scen_def") or r.get("send"):
                         rn = VAL.line_scen_value(r, gd, rnd, vpn, wait=None if r is wait else wait,
-                                                 dfw=float(r.get("dfw") or 0.0), wait_round_ticks=rt_w)
+                                                 dfw=float(r.get("dfw") or 0.0))
                     else:
-                        rn = VAL.line_row_value(r, gd, rnd, vpn, wait_round_ticks=rt_w,
+                        rn = VAL.line_row_value(r, gd, rnd, vpn,
                                                 ref_end_tick=None if r is wait else wait.get("end_tick"))
                 except Exception:  # noqa: BLE001 - a logged column never stops the choice
                     rn = None
