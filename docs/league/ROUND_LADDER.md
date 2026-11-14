@@ -21,16 +21,22 @@
 >    - Cash and income at T(j+1): the last sample moved by every priced effect in between. These are own decisions,
 >      sends with the camo / regrow cost mods, payouts and the opponent's Eco Choke / Nerf, each pickup at its own
 >      value, round-start pay, economy powers, and bank withdrawals. Salted Wounds' leak income is credited at the
->      victim's recorded leak reports (event 63, `leak_reports`, extractor 15), with the reported RBE.
+>      victim's recorded leak reports (event 63, `leak_reports`, extractor 15): u0c is the leak count and u10 the
+>      lives lost (the RBE), 62 of 64 reports in five records equal to the victim's lives steps and lives lost in
+>      the second before the report (the two others a boundary step).
 >    - The move's per-window choices (payout phase, a decision or pickup stamped after a sample that holds it, a
 >      leak report's stamp jitter, a round's pay in a sample on the round-start tick) are settled by the samples on
->      both sides. `psource --audit --round 14` (dataset v15, 87 seats): 1150 priced rows, all 1150 with no
+>      both sides. `psource --audit --round 14` (dataset v16, 87 seats): 1150 priced rows, all 1150 with no
 >      residual at the next sample.
+>    - A bank sale adds the bank's balance interval's midpoint; a jump within the interval's half-width (+ 20) is
+>      the balance, not a withdrawal. A withdrawal can have a decision / pickup stamp beside it (DUAATBU/0 42744:
+>      bank 8 at its 20000 cap plus a 900 pickup; DUEKHAP/1 13633: bank 9's 1675 plus the Razor Rotors stamped a
+>      tick after the sample, so the Heli prices are the game's). No refused purchase is known in the records.
 >    - Fitted to the next sample, not derived: a Bloon Trap's catch (the record has no RBE), and a pickup from a
 >      farm upgraded since its drop.
 >    - Bounded: a bank's balance, an interval [lo, hi] from the bank rule over the recorded tiers, round starts
 >      and inferred withdrawals (the midpoint in `sell_total`). A withdrawal pins it, since it empties the bank.
->      The rule, like the engine's bank, over-fills some banks, almost all at tier x/4 (24 withdrawals through
+>      The rule, like the engine's bank, over-fills some banks, almost all at tier x/4 (23 league withdrawals through
 >      T(32) fall 1-50 % below the rule; `psource --banks` lists them as their own class). That is open with the
 >      simulator agent.
 >    - Rows a record ended before: missing, the reason named.

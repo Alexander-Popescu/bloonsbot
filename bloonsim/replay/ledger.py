@@ -74,6 +74,11 @@ WITHDRAW_MAX_BANKS = 4
 #: a decision / pickup stamped at most this many ticks after a sample may already be in it (the message lags the GT;
 #: ``tools/ladder_lib/precord.RecordP.JITTER_TICKS``): a jump such a stamp explains is not a withdrawal
 STAMP_JITTER_TICKS = 10
+#: [bank-stamp] a jump no set of banks explains is matched once more with each stamp-jitter prefix's rest
+#: (:meth:`Ledger._jitter_explains`): inside one bank's interval exactly, or a set's no wider than 2 x WITHDRAW_TOL
+#: (banks at their cap). False switches it off. (DUEKHAP/1 13634's Razor Rotors, at a model cash of 192 without it,
+#: is paid by bank 9's 1675 at 13514: no refused purchase is known in the records)
+WITHDRAW_STAMP_BESIDE = True
 #: [bank-low] a jump no set of banks explains is still one standing bank's withdrawal when it lies between this share
 #: of the bank's rule balance and that balance (the rule over-fills some banks: OPEN_ISSUES, the deposit cadence);
 #: 0 switches it off. A named parameter: the cash is the jump either way, only the balance after it changes
@@ -329,6 +334,15 @@ def power_effects(gd: Any, name: str) -> dict[str, Any]:
 # ------------------------------------------------------------------------------------------------------------------
 # the bank
 # ------------------------------------------------------------------------------------------------------------------
+
+def _sale_explains(mv: Mapping[str, Any], rest: float) -> bool:
+    """[bank-sale] The move sold a bank (``bank_sale`` [lo, hi]: its balance interval, the midpoint priced) and
+    ``rest`` (the sample less the move) lies within the interval's half-width plus :data:`WITHDRAW_TOL`."""
+    bs = mv.get("bank_sale")
+    if not bs:
+        return False
+    return abs(float(rest)) <= 0.5 * (float(bs[1]) - float(bs[0])) + WITHDRAW_TOL
+
 
 class BankTrack:
     """One bank tower's balance over the record: deposits on the weapon's spread cadence, interest at each round start,
@@ -945,10 +959,11 @@ class Ledger:
         return sum(v[0] for v in per.values()), sum(v[1] for v in per.values()), per
 
     def _jitter_explains(self, slot: int, t0: int, c0: float, i0: float, t1: int, c1: float,
-                         pays: Sequence[int] | None) -> bool:
+                         pays: Sequence[int] | None, rests: list[float] | None = None) -> bool:
         """The move from the sample at ``t0`` to the one at ``t1`` leaves less than :data:`WITHDRAW_MIN` once the
         own decisions / pickups stamped within :data:`STAMP_JITTER_TICKS` after ``t0`` are taken as already in that
-        sample, or those after ``t1`` as already in it (each prefix tried)."""
+        sample, or those after ``t1`` as already in it (each prefix tried). ``rests``: filled with each tried
+        prefix's rest (sample - move), for a withdrawal with a stamp beside it (:meth:`withdrawals`)."""
         J = int(STAMP_JITTER_TICKS)
         own = [i for i in self._own[int(slot)]]
         early = [i for i in own if int(t0) < int(self.acts[i]["tick"]) <= int(t0) + J]
@@ -969,10 +984,12 @@ class Ledger:
                         if mv.get("cash") is None:
                             continue
                         rest = c1 - float(mv["cash"])
+                        if rests is not None:
+                            rests.append(rest)
                         # a stamp, alone or with a payout on the other side of the sample (DUDOVLS/1 11519: a
-                        # payout less a pickup stamped after the sample)
+                        # payout less a pickup stamped after the sample), or a bank sale's balance inside its interval
                         if abs(rest) < WITHDRAW_MIN or any(abs(rest - k * float(mv["income"])) <= WITHDRAW_TOL
-                                                           for k in (1, 2)):
+                                                           for k in (1, 2)) or _sale_explains(mv, rest):
                             return True
         return False
 
@@ -999,11 +1016,12 @@ class Ledger:
             if mv.get("cash") is None:
                 continue
             jump = float(b[1]) - float(mv["cash"])
-            if jump < WITHDRAW_MIN:
-                continue
+            if jump < WITHDRAW_MIN or _sale_explains(mv, jump):
+                continue  # [bank-sale] a bank sold in the span: the jump is its balance off the interval's midpoint
             if any(abs(jump - k * float(mv["income"])) <= WITHDRAW_TOL for k in (1, 2)):
                 continue  # a payout on the other side of the sample (the fitted phase), not a withdrawal
-            if self._jitter_explains(slot, t0, float(a[1]), float(a[2]), t1, float(b[1]), pays):
+            rests: list[float] = []
+            if self._jitter_explains(slot, t0, float(a[1]), float(a[2]), t1, float(b[1]), pays, rests):
                 # a decision or pickup stamped within STAMP_JITTER_TICKS of a sample that already holds it (the
                 # message lags the GT: ``precord.RecordP.resolve``), not a withdrawal
                 self.__dict__.setdefault("jitter", {}).setdefault(slot, []).append({"sample": t1,
@@ -1023,6 +1041,28 @@ class Ledger:
                 if best is not None:
                     break
             how = "rule"
+            raw = jump
+            if best is None and WITHDRAW_STAMP_BESIDE:
+                # [bank-stamp] a withdrawal with a decision / pickup stamp beside it (DUAATBU/0 42744: bank 8 at its
+                # 20000 cap and one 900 pickup stamped 10 ticks after the sample already in it; DUEKHAP/1 13633: bank
+                # 9's 1675 with the Razor Rotors stamped a tick after the sample): a stamp prefix's rest inside one
+                # bank's interval exactly (no WITHDRAW_TOL), or a set's interval no wider than 2 x WITHDRAW_TOL (banks
+                # at their cap: DUDOKRY/1 47593, four at 20000; a set's wide interval took DUDOHXT/1 24766 as banks
+                # 7 + 12 and broke its later sales), the fewest banks, the smallest stamp correction first
+                for r in sorted({round(x, 2) for x in rests if x >= WITHDRAW_MIN}, key=lambda x: abs(x - jump)):
+                    for n in range(1, min(WITHDRAW_MAX_BANKS, len(cands)) + 1):
+                        for combo in itertools.combinations(cands, n):
+                            lo = sum(banks[k].balance(t0 + 1)[0] for k in combo)
+                            hi = sum(banks[k].balance(t1)[1] for k in combo)
+                            if not lo <= r <= hi or (n > 1 and hi - lo > 2 * WITHDRAW_TOL):
+                                continue
+                            if best is None or hi - lo < best[3] - best[2]:
+                                best = ((n, 0.0), combo, lo, hi)
+                        if best is not None:
+                            break
+                    if best is not None:
+                        jump, how = float(r), "rule, a stamp beside it"
+                        break
             if best is None and WITHDRAW_LOW_SHARE > 0:
                 # [bank-low] one standing bank whose rule balance is above the jump but within WITHDRAW_LOW_SHARE of
                 # it: a withdrawal (it empties the bank: the balance after it is exact) of a bank the rule over-fills
@@ -1050,7 +1090,7 @@ class Ledger:
                 banks[k]._cache.clear()
             found.append({"tick": int(tau), "sample": t1, "banks": list(combo), "jump": round(jump, 2),
                           "balance_lo": round(sum(x[0] for x in at), 2), "balance_hi": round(sum(x[1] for x in at), 2),
-                          "how": how})
+                          "how": how, **({"raw_jump": round(raw, 2)} if raw != jump else {})})
         self._withdrawals[slot] = found
         return found
 

@@ -876,7 +876,9 @@ def bank_lines(k_max: int, params: Any, which: str = "all") -> list[str]:
             inside += off == 0.0
             offs.append(off)
             lines.append(f"| {mid}/{q} | {w['sample']} | {w['tick']} | {w['banks']} | {j:.0f} | {lo:.0f} .. {hi:.0f} | "
-                         f"{'inside' if off == 0.0 else f'{off:+.0f}'} |")
+                         f"{'inside' if off == 0.0 else f'{off:+.0f}'}"
+                         + (f" (a stamp beside it: raw jump {float(w['raw_jump']):.0f})"
+                            if w.get("raw_jump") is not None else "") + " |")
         for u in (getattr(rp.L, "unmatched", {}) or {}).get(q, ()):
             if int(u["sample"]) <= t_end:
                 um.append(f"| {mid}/{q} | {u['sample']} | {u['jump']:.0f} | "

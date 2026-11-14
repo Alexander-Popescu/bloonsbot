@@ -113,7 +113,10 @@ KIND = "battles_tv_replay"
 #: below its rule balance (down to ``ledger.WITHDRAW_LOW_SHARE``) is one, the bank emptied. Inputs files unchanged
 #: 15 (2026-11-13, ladder-rec round 5): [leak-reports] ``leak_reports`` (event 63, :func:`leak_reports`): the
 #: Salted Wounds victim's batched leak reports; ``cash_before`` credits the caster's leak income at them
-REPLAY_EXTRACTOR_VERSION = 15
+#: 16 (2026-11-13, ladder-rec round 6): [ledger] the withdrawals behind ``cash_before``: a bank sale's balance off
+#: its interval's midpoint (within the half-width + WITHDRAW_TOL) is no withdrawal; [bank-stamp] a withdrawal with a
+#: decision / pickup stamp beside it (``ledger.WITHDRAW_STAMP_BESIDE``). Inputs files unchanged
+REPLAY_EXTRACTOR_VERSION = 16
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
