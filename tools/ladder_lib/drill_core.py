@@ -70,24 +70,51 @@ def sell_items(root: Any, me: int, gd: Any, eco: Any, lp: Any) -> list[MItem]:
     return out
 
 
-def kill_items(root: Any, me: int, p2: Any, budget: float, pay_h: float = 0.0) -> list[MItem]:
+def kill_items(root: Any, me: int, p2: Any, budget: float, pay_h: float = 0.0,
+               notes: dict | None = None) -> list[MItem]:
     """L7's items: each unlocked send of the root's menu, copies ``send:<set>#i`` (i requires i - 1) up to
     ``KILL_MAX_COPIES`` and the budget. Round 6 item 6: a send's cost is its price less the income it adds over the
-    FW-near payouts ``pay_h`` (the measure's own term), at least 0; ``cash`` stays its price (the budget)."""
+    FW-near payouts ``pay_h`` (the measure's own term), at least 0; ``cash`` stays its price (the budget).
+
+    Round 7 item 7: the copies of one send are capped by the queue rule too (:func:`kill_queue_cap`: the sends of a
+    set are submitted at the root tick, so at most the queue's free places are accepted); ``notes`` (a dict) gets the
+    cap and the sends whose copies ``KILL_MAX_COPIES`` cut below the budget's and the queue's limit (then the space is
+    not exhaustive)."""
     o = root.observe(int(me), since_tick=int(root.tick))
+    qcap = kill_queue_cap(root, me)
     out = []
+    cut: list[str] = []
     for so in getattr(o, "send_menu", None) or ():
         c = float(so.cost or 0.0)
         if not so.unlocked or c <= 0.0:
             continue
         gain = max(0.0, float(getattr(so, "income_change", 0.0) or 0.0)) * float(pay_h)
-        n = min(int(p2.KILL_MAX_COPIES), int(float(budget) // c))
+        lim = min(int(float(budget) // c), qcap)
+        n = min(int(p2.KILL_MAX_COPIES), lim)
+        if n < lim:
+            cut.append(f"{so.bloonset}: {n} of {lim}")
         prev = None
         for i in range(1, n + 1):
             k = f"send:{so.bloonset}#{i}"
             out.append(MItem(k, max(0.0, c - gain), prev, ("send", str(so.bloonset), i), cash=c))
             prev = k
+    if notes is not None:
+        notes.update({"queue_cap": qcap, "copies_cut_by_KILL_MAX_COPIES": cut})
     return out
+
+
+def kill_queue_cap(root: Any, me: int) -> int:
+    """The sends a set submitted at once can have accepted: the queue's places (SEND_QUEUE_SIZE waiting plus the head
+    spawning) less our waves queued against him now."""
+    try:
+        from bloonsim.constants import SEND_QUEUE_SIZE
+    except Exception:  # noqa: BLE001
+        SEND_QUEUE_SIZE = 6
+    try:
+        queued = int(root.queued_against(int(me)))
+    except Exception:  # noqa: BLE001
+        queued = 0
+    return max(0, int(SEND_QUEUE_SIZE) + 1 - queued)
 
 
 class RushTest:
@@ -320,11 +347,19 @@ class KillTest:
 
 def cheapest_kill(root: Any, gd: Any, me: int, opp: int, his_rows: Sequence[tuple], items: Sequence[MItem],
                   end_round: int, params: Any, cap_s: float = 300.0,
-                  react: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """L7 (module docstring)."""
+                  react: Mapping[str, Any] | None = None, item_notes: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """L7 (module docstring). Round 7 item 7: ``exhaustive`` says whether every set of the space (sends submitted at
+    the root tick, within the budget and the queue's free places) was tested, and ``not_exhaustive`` why not."""
     test = KillTest(root, gd, me, opp, his_rows, end_round, react)
     budget = test.cash0
-    sc = min_cost(items, test, budget, params, cap_s=cap_s, max_sets=int(getattr(params, "FRONTIER_MAX_SETS", 5000)))
+    qcap = kill_queue_cap(root, me)
+    sc = min_cost(items, test, budget, params, cap_s=cap_s, max_sets=int(getattr(params, "FRONTIER_MAX_SETS", 5000)),
+                  max_pos=qcap)
+    not_exh = []
+    if sc.counts.get("capped"):
+        not_exh.append(f"min_cost capped (time or FRONTIER_MAX_SETS) at cost {sc.counts.get('capped_at')}")
+    for x in (item_notes or {}).get("copies_cut_by_KILL_MAX_COPIES") or ():
+        not_exh.append(f"copies cut by KILL_MAX_COPIES: {x}")
     zero = sorted((c, s) for c, t, s in sc.tested if t <= 1e-9)
     cheapest = zero[0][0] if zero else None
     kills = [{"cost": round(c, 1), "set": list(s)} for c, s in zero if cheapest is not None and c <= cheapest + 1e-6]
@@ -332,6 +367,7 @@ def cheapest_kill(root: Any, gd: Any, me: int, opp: int, his_rows: Sequence[tupl
     return {"root_tick": int(root.tick), "end_round": int(end_round), "his_rows": len(test.rows),
             "his_lives_at_root": int(root.lives(opp)) - test.off, "lives_offset": test.off,
             "his_lives_no_sends": test.baseline, "budget": round(budget, 1), "items": len(items),
+            "queue_cap": qcap, "exhaustive": not not_exh, "not_exhaustive": not_exh,
             "kills": kills, "verdict": "kills" if kills else
             ("no kill within the budget" if not sc.counts.get("capped") else "capped before a kill"),
             "least_lives_left": None if least is None else
@@ -379,7 +415,37 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--cap-s", type=float, default=240.0)
     ap.add_argument("--kill", action="store_true", help="also L7 (cheapest_kill) from the same root")
     ap.add_argument("--set", nargs="*", default=[])
+    ap.add_argument("--procs", type=int, default=1, help="with several seats: drills at a time (child processes)")
     a = ap.parse_args(argv)
+    from ladder_lib.search2 import expand_fids
+
+    fids = expand_fids(str(a.fid).split(","))
+    if len(fids) > 1:
+        # round 7 item 9: several seats (--fid all, map:<name> or a comma list): one child process per seat
+        import sys
+        import time
+
+        from bloonsim.league import version as V
+        from bloonsim.league.takeover import run_procs
+
+        from ladder_lib.game import script_path
+
+        root_ = Path(__file__).resolve().parents[2]
+        vid_ = str(G.resolve_version(a.version).get("id"))
+        jobs = []
+        for fid in fids:
+            cmd = V.game_cmd(root_, str(script_path()), "drill-defence", "--version", a.version, "--fid", fid,
+                             "--round", str(a.k), "--loadout", a.loadout, "--timing", *a.timing, "--cap-s",
+                             str(a.cap_s), *(["--kill"] if a.kill else []), *(["--set", *a.set] if a.set else []))
+            jobs.append((fid, cmd, ladder_out(vid_, a.loadout, a.k) / "search2" / "_proc" /
+                         f"{safe(fid)}_drill_r{int(a.k) + 1}.log"))
+        print(f"drill-defence {vid_} r{a.k}: {len(jobs)} seats, {a.procs} at a time", flush=True)
+        t0 = time.perf_counter()
+        # a child's own cap: the defence timings and the kill each get cap_s, plus the main replay
+        run_procs(jobs, int(a.procs), float(a.cap_s) * (len(a.timing) + (1 if a.kill else 0)) + 600.0,
+                  lambda fid, rc, log: print(f"{fid}: rc {rc} (log {log})", flush=True))
+        print(f"drill-defence: wall {time.perf_counter() - t0:.0f} s", file=sys.stdout)
+        return 0
     p2 = _p2_from(a.set)
     version = G.resolve_version(a.version)
     vid = str(version.get("id"))
@@ -442,8 +508,9 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
             except (OSError, ValueError):
                 continue
         pay_h, _rounds_h = Context(refs).near(k1, lp.NEAR_ROUNDS, gd)
+        knotes: dict[str, Any] = {}
         kitems = kill_items(root, me, p2, float(root.observe(me, since_tick=int(root.tick)).me.cash or 0.0),
-                            float(pay_h))
+                            float(pay_h), notes=knotes)
         react = None
         if p2.KILL_REACTING:  # round 6 item 5: his seat type from his record, the policy made mid-match
             from bloonsim.league import paths as LP
@@ -455,7 +522,8 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
             dtype, ev = seat_type(rec_, opp, gd=gd)
             react = {"dtype": dtype, "evidence": ev, "loadout": tuple(record_towers(rec_, opp)),
                      "u_latency": 0.5, "u_spend": 0.5, "period": 30}
-        r = cheapest_kill(root, gd, me, opp, his, kitems, end_round, p2, cap_s=float(a.cap_s), react=react)
+        r = cheapest_kill(root, gd, me, opp, his, kitems, end_round, p2, cap_s=float(a.cap_s), react=react,
+                          item_notes=knotes)
         r["pay_h"] = round(float(pay_h), 2)
         out["kill"] = r
         if r.get("reacting"):
@@ -464,7 +532,8 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
               f"items {r['items']} his lives with no sends {r['his_lives_no_sends']} -> {r['verdict']} "
               f"{json.dumps(r['kills'][:3])} least left {json.dumps(r['least_lives_left'])} forks {r['forks']} "
               f"staircase {json.dumps(r['staircase']['staircase'][:6])} mono {json.dumps(r['staircase']['mono_check'])} "
-              f"pay_h {r['pay_h']} reacting {json.dumps(r.get('reacting'), default=str)}",
+              f"pay_h {r['pay_h']} queue cap {r['queue_cap']} exhaustive {r['exhaustive']} "
+              f"{json.dumps(r['not_exhaustive'])} reacting {json.dumps(r.get('reacting'), default=str)}",
               flush=True)
     p = Path(od) / "search2" / f"{safe(a.fid)}_drill_r{k1}.json"
     write_json(p, out)

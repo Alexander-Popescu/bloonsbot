@@ -100,10 +100,13 @@ def _sample(share: float, *parts: Any) -> bool:
 
 
 def min_cost(items: Sequence[MItem], test: Callable[[tuple[MItem, ...]], float], budget: float, params: Any,
-             cap_s: float = 600.0, max_sets: int = 20000, max_neg: int | None = None) -> Staircase:
+             cap_s: float = 600.0, max_sets: int = 20000, max_neg: int | None = None,
+             max_pos: int | None = None) -> Staircase:
     """(module docstring). Round 5 item 8: the budget bounds a set's net cash (``MItem.net_cash``: a sale's is
     negative); a set of sales only is not tested (it buys nothing: its test is its parent's) and at most ``max_neg``
-    sales are in a set (None: no limit)."""
+    sales are in a set (None: no limit). Round 7 item 7: sets of equal cost are expanded in order of their net cash
+    (an eco send's cost can be 0: its price breaks the tie), and at most ``max_pos`` non-sale items are in a set (the
+    kill drill's queue rule; None: no limit)."""
     t0 = time.perf_counter()
     its = list(items)
     keys = {it.key: i for i, it in enumerate(its)}
@@ -116,21 +119,22 @@ def min_cost(items: Sequence[MItem], test: Callable[[tuple[MItem, ...]], float],
     res.budget = float(budget)
     mc ={"tried": 0, "violated": 0, "violations": [], "superset_pruning": True}
     res.mono_check = mc
-    cnt = {"tests": 0, "zero_sets": 0, "pruned_supersets": 0, "no_effect": 0, "over_budget": 0, "capped": False}
+    cnt = {"tests": 0, "zero_sets": 0, "pruned_supersets": 0, "no_effect": 0, "over_budget": 0, "over_queue": 0,
+           "capped": False}
     res.counts = cnt
     prune = True
-    heap: list[tuple[float, tuple[int, ...], float]] = []
+    heap: list[tuple[float, float, tuple[int, ...], float]] = []
     v0 = float(test(()))
     cnt["tests"] += 1
     res.tested.append((0.0, v0, ()))
-    heap.append((0.0, (), v0))
+    heap.append((0.0, 0.0, (), v0))
     while heap:
         if time.perf_counter() - t0 > cap_s or cnt["tests"] >= max_sets:
             cnt["capped"] = True
             res.capped_at = float(heap[0][0])
             cnt["capped_at"] = round(res.capped_at, 1)
             break
-        cost, S, v = heapq.heappop(heap)
+        cost, _cash, S, v = heapq.heappop(heap)
         have = {its[i].key for i in S}
         start = (max(S) + 1) if S else 0
         for i in range(start, len(its)):
@@ -139,13 +143,18 @@ def min_cost(items: Sequence[MItem], test: Callable[[tuple[MItem, ...]], float],
                 continue
             c2 = cost + float(it.cost)
             S2 = S + (i,)
-            if sum(its[k].net_cash for k in S2) > budget + 1e-6:
+            cash2 = sum(its[k].net_cash for k in S2)
+            if cash2 > budget + 1e-6:
                 cnt["over_budget"] += 1
+                continue
+            if max_pos is not None and it.net_cash >= 0 and \
+                    sum(1 for k in S2 if its[k].net_cash >= 0) > int(max_pos):
+                cnt["over_queue"] += 1
                 continue
             if it.net_cash < 0:  # a sale: no test of a set of sales only; at most max_neg of them
                 if v <= 1e-9 or max_neg is not None and sum(1 for k in S2 if its[k].net_cash < 0) > int(max_neg):
                     continue
-                heapq.heappush(heap, (c2, S2, v))
+                heapq.heappush(heap, (c2, cash2, S2, v))
                 continue
             if v <= 1e-9 and prune:
                 cnt["pruned_supersets"] += 1
@@ -166,7 +175,7 @@ def min_cost(items: Sequence[MItem], test: Callable[[tuple[MItem, ...]], float],
             res.tested.append((c2, v2, tuple(its[k].key for k in S2)))
             if v2 <= 1e-9:
                 cnt["zero_sets"] += 1
-            heapq.heappush(heap, (c2, S2, v2))
+            heapq.heappush(heap, (c2, cash2, S2, v2))
     # the staircase: not dominated on (cost, test)
     tested = sorted(res.tested, key=lambda x: (x[0], x[1]))
     best = float("inf")

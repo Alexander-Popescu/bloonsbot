@@ -146,7 +146,7 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tools/ladder.py loadouts2", description="S8: the loadout table of a map.")
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="k")
-    ap.add_argument("--map", required=True)
+    ap.add_argument("--map", required=True, help="a map, or all (every map's searches in one pool)")
     ap.add_argument("--fids", nargs="*", default=None, help="default: every pool seat of the map")
     ap.add_argument("--n", type=int, default=None, help="default SearchV2Params.N_LOADOUTS")
     ap.add_argument("--cap-s", type=float, default=300.0)
@@ -157,42 +157,120 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--n-powers", type=int, default=None, dest="n_powers", help="default N_POWER_SETS")
     ap.add_argument("--max-candidates", type=int, default=None, dest="max_candidates",
                     help="only the first N candidate names (a check run)")
+    ap.add_argument("--shortlist", type=int, default=None,
+                    help="round 7 item 8: every candidate at --short-cap-s first (tag <tag>_short), then only the best "
+                         "N of that table (and --keep) at --cap-s")
+    # a search keeps 240 s of its cap for its finals and searches at least 60 s, and the parent stops a child at the
+    # cap: a cap under about 330 s can lose the result (the child stopped in its finals)
+    ap.add_argument("--short-cap-s", type=float, default=400.0, dest="short_cap_s")
+    ap.add_argument("--keep", nargs="*", default=["own"], help="candidates always in the shortlist")
+    ap.add_argument("--procs", type=int, default=1, help="seats searched at a time (search2 --procs)")
     a = ap.parse_args(list(argv) if argv is not None else None)
     from ladder_lib.params2 import SearchV2Params
 
     p2d = SearchV2Params()
     n = int(a.n if a.n is not None else p2d.N_LOADOUTS)
     vid = str(G.resolve_version(a.version).get("id"))
-    gd = _gd_of_map(a.map)
-    cands, dropped = candidates(a.map, gd, n)
-    pcands, pdropped = power_candidates(a.map, int(a.n_powers if a.n_powers is not None else p2d.N_POWER_SETS), p2d)
-    fids = list(a.fids) if a.fids else _seats_of_map(a.map)
-    # round 6 decision 1: the tower sets with the bot's own powers and with each of the map's most used power sets;
-    # per seat P's towers with the bot's powers (pro) and with P's own powers (pro_p, always a candidate)
-    names = ["own", "pro", "pro_p"] + [q_name(c) for c, _w in cands] + \
-        [q_name(c, pw) for c, _w in cands for pw, _pw in pcands]
-    if a.max_candidates is not None:
-        names = names[:int(a.max_candidates)]
-    print(f"loadouts2 {a.map} r{a.k}: seats {fids}; tower sets {[(list(c), w) for c, w in cands]}; dropped "
-          f"{dropped}; power sets {[(list(c), w) for c, w in pcands]}; dropped {pdropped}; candidates {names}",
-          flush=True)
-    if not a.table_only:
-        for name in names:
-            main_search2(["--version", a.version, "--round", str(a.k), "--fids", *fids, "--loadout", name, "--cap-s",
-                          str(a.cap_s), "--tag", a.tag, "--engine", a.engine, "--set", *a.set])
-    rows, lines = table(vid, a.k, fids, names, a.tag)
-    out = Path(ladder_root()) / vid / f"loadouts_r{int(a.k)}_{a.map}.md"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    head = [f"# Loadouts, round {a.k}, map {a.map} (version {vid}, tag {a.tag})", "",
-            f"Tower sets: {[(list(c), w) for c, w in cands]}; dropped {dropped}; power sets "
-            f"{[(list(c), w) for c, w in pcands]}; dropped {pdropped}; candidates {names}; seats {fids}.", "",
-            "beats P: the best line dominates the record's P at the search's common tick (P_sim where the record is "
-            "not usable); medians of the best line's FW minus P's. A-L1: an early-round lead says nothing about later "
-            "rounds; the choice for play is a challenger the league judges.", ""]
-    out.write_text("\n".join(head + lines) + "\n", encoding="utf-8")
-    print("\n".join(lines))
-    print(f"-> {out}")
+    # round 7 item 9: --map all runs every map's (seat, candidate) searches as one pool of jobs, --procs at a time
+    # (per map, a map with fewer seats than --procs would leave processes idle); the tables are per map as before
+    if a.map == "all":
+        from bloonsim.league import pool as P
+
+        maps = sorted({str(s.get("map")) for s in P.ladder_seats(P.load_pool() or {})})
+        if a.fids:
+            print("loadouts2 --map all: --fids is ignored (every seat of every map)", flush=True)
+    else:
+        maps = [a.map]
+    plans: dict[str, dict[str, Any]] = {}
+    for m in maps:
+        gd = _gd_of_map(m)
+        cands, dropped = candidates(m, gd, n)
+        pcands, pdropped = power_candidates(m, int(a.n_powers if a.n_powers is not None else p2d.N_POWER_SETS), p2d)
+        fids = list(a.fids) if (a.fids and a.map != "all") else _seats_of_map(m)
+        # round 6 decision 1: the tower sets with the bot's own powers and with each of the map's most used power
+        # sets; per seat P's towers with the bot's powers (pro) and with P's own powers (pro_p, always a candidate)
+        names = ["own", "pro", "pro_p"] + [q_name(c) for c, _w in cands] + \
+            [q_name(c, pw) for c, _w in cands for pw, _pw in pcands]
+        if a.max_candidates is not None:
+            names = names[:int(a.max_candidates)]
+        print(f"loadouts2 {m} r{a.k}: seats {fids}; tower sets {[(list(c), w) for c, w in cands]}; dropped "
+              f"{dropped}; power sets {[(list(c), w) for c, w in pcands]}; dropped {pdropped}; candidates {names}",
+              flush=True)
+        plans[m] = {"cands": cands, "dropped": dropped, "pcands": pcands, "pdropped": pdropped, "fids": fids,
+                    "names": names, "all_names": list(names), "short_lines": []}
+
+    def run(cap: float, tag: str, which: str) -> None:
+        if a.table_only:
+            return
+        if len(maps) == 1:
+            pl = plans[maps[0]]
+            for name in pl[which]:
+                main_search2(["--version", a.version, "--round", str(a.k), "--fids", *pl["fids"], "--loadout", name,
+                              "--cap-s", str(cap), "--tag", tag, "--engine", a.engine, "--procs", str(a.procs),
+                              "--set", *a.set])
+            return
+        _run_pool(a, vid, [(name, fid) for m in maps for name in plans[m][which] for fid in plans[m]["fids"]],
+                  cap, tag)
+
+    if a.shortlist is not None:
+        # round 7 item 8: a short cap for every candidate, the full cap for the best few by the same table ranking
+        stag = f"{a.tag}_short"
+        run(float(a.short_cap_s), stag, "names")
+        for m in maps:
+            pl = plans[m]
+            srows, pl["short_lines"] = table(vid, a.k, pl["fids"], pl["names"], stag)
+            best = [r["loadout"] for r in srows if r["seats"] > 0][:int(a.shortlist)]
+            pl["names"] = [x for x in pl["names"] if x in best or x in set(a.keep)]
+            print(f"loadouts2 {m} shortlist (cap {a.short_cap_s} s, tag {stag}): {pl['names']}", flush=True)
+    run(float(a.cap_s), a.tag, "names")
+    for m in maps:
+        pl = plans[m]
+        rows, lines = table(vid, a.k, pl["fids"], pl["names"], a.tag)
+        out = Path(ladder_root()) / vid / f"loadouts_r{int(a.k)}_{m}.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if pl["short_lines"]:
+            lines = lines + ["", f"Short pass (every candidate {pl['all_names']} at {a.short_cap_s} s, tag "
+                                 f"{a.tag}_short; shortlist {pl['names']}):", ""] + pl["short_lines"]
+        head = [f"# Loadouts, round {a.k}, map {m} (version {vid}, tag {a.tag})", "",
+                f"Tower sets: {[(list(c), w) for c, w in pl['cands']]}; dropped {pl['dropped']}; power sets "
+                f"{[(list(c), w) for c, w in pl['pcands']]}; dropped {pl['pdropped']}; candidates {pl['names']}; "
+                f"seats {pl['fids']}.", "",
+                "beats P: the best line dominates the record's P at the search's common tick (P_sim where the record "
+                "is not usable); medians of the best line's FW minus P's. A-L1: an early-round lead says nothing about "
+                "later rounds; the choice for play is a challenger the league judges.", ""]
+        out.write_text("\n".join(head + lines) + "\n", encoding="utf-8")
+        print("\n".join(lines))
+        print(f"-> {out}")
     return 0
+
+
+def _run_pool(a: Any, vid: str, pairs: Sequence[tuple[str, str]], cap: float, tag: str) -> None:
+    """(loadout, seat) searches as one pool of ``search2-one`` children (as ``search2``'s, engine "here"), ``--procs``
+    at a time; each child stops its own search in time, the pool stops a child at the cap."""
+    import sys
+    import time
+
+    from bloonsim.league import version as V
+    from bloonsim.league.takeover import run_procs
+
+    from ladder_lib.game import safe, script_path
+    from ladder_lib.params import out_dir
+
+    if a.engine != "here":
+        print("loadouts2 --map all: the pool runs on this worktree's engine (--engine here)", file=sys.stderr)
+    root = Path(__file__).resolve().parents[2]
+    eng = f"here:{root.name}"
+    jobs = []
+    for name, fid in pairs:
+        cmd = V.game_cmd(root, str(script_path()), "search2-one", "--fid", fid, "--version", a.version, "--round",
+                         str(a.k), "--loadout", name, "--cap-s", str(cap), "--engine", eng, "--tag", tag,
+                         *(["--set", *a.set] if a.set else []))
+        jobs.append((f"{name} {fid}", cmd, out_dir(vid, name, a.k) / "search2" / "_proc" /
+                     f"{safe(fid)}_r{a.k}.{tag}.log"))
+    print(f"loadouts2 pool r{a.k} tag {tag}: {len(jobs)} searches, {a.procs} at a time, cap {cap} s", flush=True)
+    t0 = time.perf_counter()
+    run_procs(jobs, int(a.procs), float(cap), lambda key, rc, log: print(f"{key}: rc {rc} (log {log})", flush=True))
+    print(f"loadouts2 pool tag {tag}: wall {time.perf_counter() - t0:.0f} s", flush=True)
 
 
 __all__ = ["candidates", "main_loadouts", "power_candidates", "table"]

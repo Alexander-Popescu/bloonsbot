@@ -833,3 +833,100 @@ The choice is the coordinator's at the gate.
   (lost in the stage 0, 1-5, 6-20, more) and expands from each in turn; before it, each seed plan of the stage is
   replayed with one step moved (`SEED_NBR_SHIFT`) or one item replaced by another of its kind (`SEED_NBR_SUBS`),
   each a finished line with `found_by` `nbr:<seed>:<variant>`.
+
+## 19. Round 7: the bot's line in the search, one clock, exact passes (code status)
+
+- **The bot's line** (`TRACE_BOT`): at each stage the bot's rows as items (`bot_items`, the covers' search-mode
+  translation) are a seed with its neighbourhood, and are traced: `res["trace"][round]` holds the line, its holes, the
+  rows' own replay vector, the first node per purchase the DFS made along it (`hits`, `deepest`) and a static walk
+  (`trace_static`) through the search's own decisions (offer, sleep, subsets, order, bound vs F) before and after the
+  stage, with the first cut. A purchase whose tick is not a decision point is matched at the first decision at or after
+  it (`shifts`); two purchases between two decision points cut the walk.
+- **One clock** (items 1-2): with the record clock the bot's rows keep their round and their ticks into it
+  (`BOT_ROWS_CLOCK` "round_offset", `_rows_to_clock`); the rows at their own (ladder game) ticks stay a forced line
+  `bot_raw`. Every scored line (searched, seed, forced bot, forced pro) is continued through round j+1 by the greedy
+  continuation on the clocked root: the bot's own main run's T(j+1) snapshot (the ladder game's clock) is no longer used.
+- **Powers** (item 3): an economy / sabotage power item is offered only when the engine would accept it
+  (`Policy.power_usable`: not within `power_global_cooldown` of the line's last power use, not inside his recorded
+  Power Lock windows); a power counts as refused only on an engine power refusal (not a co-item's).
+- **Exact passes** (item 4): farm items (eco place / up) do not sleep in the exact pass (`SLEEP_ECO_EXACT` False); nor
+  do eco send modes (`SLEEP_SENDS_EXACT` False: the bot's own eco set was asleep at its purchase in the trace walk,
+  DUAATBU r2 tick 1440). The trace walk follows the exact pass's sleep rules, and an eco mode key equal to the mode
+  already set on the traced line is not a purchase (the search does not offer the standing mode again).
+- **Bound** (item 5): every economy power has a data maximum (`bound.ECO_POWER_MAX`): farm multipliers (Fertile Soil,
+  Better Soil, Dual Eco Boost) raise the window's banana rounds by +m on at most (R+1) x uses rounds; Genetically
+  Enhanced Crops adds 2 rounds per use; Budget Bloons adds the saving on the eco sends the queue accepts in 15 s; Rubber
+  to Gold min(50000, 3 x a pop bound) per use (the pop bound: every bloon on the field, queued against us, in his
+  recorded sends from 30 s back to Tc and in the natural rounds to j+1, each with all its children; a regrowing one x
+  (1 + its tree x the window / the regrow interval); none when his loadout has a bloon power that adds or ranks up
+  bloons). `inc_round` / `cash_round` use round j+1 (the window ends in it).
+- **Seeds** (item 6): a seed-0-dominated line is judged over the seeds when, its FW near / end raised by (S-1)/S of the
+  seed spread (the robust wealth is a mean of S runs, seed 0's among them; the spread is the largest measured, at least
+  `SEED_SPREAD_NEAR` / `SEED_SPREAD_END` = 274), no F member dominates it; a
+  carry-band line is judged over the seeds before it is carried and dropped when its seed-judged vector leaves the band.
+  The carried state is still the seed-0 run's (one state per start; the judgment is over the seeds).
+- **Kill drill** (item 7): `min_cost` expands equal-cost sets by net cash (an eco send at cost 0 is ordered by its
+  price); a set has at most the queue's free places of sends (`kill_queue_cap`: SEND_QUEUE_SIZE + 1 less our waves
+  queued against him: the sends are submitted at the root tick); `exhaustive` / `not_exhaustive` in the result (min_cost
+  capped, or a send's copies cut by `KILL_MAX_COPIES` below the budget's and the queue's limit).
+- **Loadouts** (item 8): `loadouts2 --shortlist N` (every candidate at `--short-cap-s`, tag `<tag>_short`, then the
+  best N by the same table ranking plus `--keep` at `--cap-s`); `--map all` runs every map's (candidate, seat) searches
+  as one pool, `--procs` at a time. The search cache key holds the cap (a short-cap result is never served for a
+  full-cap run).
+- Command conveniences for the run plan: `--fids all` / `map:<name>` (search2, search2-covers), `search2-covers
+  --procs`, `drill-defence --fid all|map:<name>|a,b --procs`.
+
+## 20. The run plan for round 1 (round 7 item 9; the coordinator runs from this, nothing here was run)
+
+Every command below is one allowed command (CLAUDE.md), from the main repo, on the worktree that holds the merged
+search; `V` is the version whose ladder games the round reads (today `enact-fix-f76536a-44136fa3`). Prefix of every
+line: `python3 -I "/Users/alex/Documents/Programming Projects/bloonsBot/tools/venv_run.py" "<worktree>"`. One run at a
+time, 6 processes. The 87 seats are `pool.ladder_seats` (league and P-only), 25 maps.
+
+Measured rates (this worktree, round 6-7 runs): a round-1 search at cap 400 s takes about 160 s wall (setup ~20 s,
+search, finals); the r3 window from round 1 at cap 900 s takes 662-664 s (1.13 M nodes, ~1,840 nodes/s in rounds 2-3,
+~300 nodes/s in round 1, whose steps are longer); covers ~20-40 s per seat; a drill 2-8 min per seat. A search keeps
+240 s of its cap for its finals and searches at least 60 s, and the parent stops a child at its cap: no cap below about
+330 s.
+
+1. **The engine** (only if `engine/`, `cpp/` or `fast/` changed since the last build): `tools/build_core.py`.
+2. **Covers, every seat** (is the pro's line in the simulator and in the search space; P_sim):
+   `tools/ladder.py search2-covers --version V --round 1 --fids all --procs 6 --no-moves`
+   Expected: 87 x ~30 s / 6 = ~8 min. Feeds: the block's opening condition (CLAUDE.md: the simulator replays the
+   records with no gameplay-affecting difference): per seat `record_vector` (P_sim) against the record's P
+   (`P_record_minus_P_sim`) and the holes; any lives difference is a simulator bug fixed before the round's verdict.
+3. **The loadout search, every seat and map in one pool** (it holds `own`, `pro`, `pro_p` and the map's tower sets
+   with and without the map's power sets: 9 to 18 candidates a map, ~1,236 (candidate, seat) searches):
+   `tools/ladder.py loadouts2 --version V --round 1 --map all --shortlist 3 --keep own --short-cap-s 400 --cap-s 900
+   --procs 6 --tag r1`
+   Expected: short pass ~1,236 x ~160 s / 6 = ~9.2 h (worst, every search at its cap: ~23 h); full pass at most 4
+   loadouts a seat (the best 3 and own): ~348 x ~800 s / 6 = ~12.9 h. Total ~22 h (one command; it can be split by
+   map with `--map <name>` and `--table-only` re-reads the files). Feeds: per map `loadouts_r1_<map>.md` (the loadout
+   choice: a challenger for the league, A-L1), per (seat, loadout) `<V>/<loadout>/r1/search2/<seat>_r1.r1.json`.
+4. **The search table**: `tools/ladder.py table2 --version V --round 1 --tag r1`
+   Expected: seconds. Feeds: the round's verdict (`<V>/search2_r1.md`): per seat and loadout the claim, the best line
+   against the record's P (`best_vs_P_record.dominates`, the whole verdict `beats_P_whole`), the gap, the flags
+   (forced_beats_F, check violations, bound errors, P's towers outside the loadout).
+5. **Drills at the bot's position after the round** (the bot's ladder game at T(2): `replay_main` at round 2, the
+   recorded rush of round 2 moved onto it, both timings, and the kill test against his defence, his seat's
+   OpponentPolicy reacting):
+   `tools/ladder.py drill-defence --version V --fid all --round 1 --kill --procs 6 --cap-s 240`
+   Expected: 87 x ~5-13 min / 6 = ~1.2-3.2 h. Feeds: `<V>/own/r1/search2/<seat>_drill_r2.json` (cheapest defence per
+   lives level for the recorded rush; cheapest kill with `exhaustive` / `not_exhaustive`): the drill scores of the
+   round (CLAUDE.md: drills train and score the bot; the league gate uses pro seats only).
+
+What the outputs feed, by field:
+
+- **The round's verdict** (plan §5.A): `summary.best_vs_P_record` (dominates, diff per component), `summary.best.
+  beats_P_whole` and `whole` (the whole verdict through round j+1, one clock), `claim`, `gap`, `forced_beats_F`, the
+  checks (`checks.*.violated`), `bound_error`; P-only seats: `P_record` only.
+- **`search_lines.json`** (the decision core's stored options, §16; its reader is not built): one entry per
+  `map/side/seat/r1/loadout` with `steps` `[kind, tower, nth, path, tier, x, y, tick, extra]`, `v`, `seed`, `claim`,
+  `gap`, `vs_P_record`, `whole`. A stored line is used only where it is still the search's best for that position
+  (CLAUDE.md, the owner 2026-11-13) and is held out of its own tests.
+- **The fit's inputs** (the evaluation and option generation the round's work fits): per result file `F` (each line's
+  `v` = (lives, FW near, FW end) on the record clock, `v_seeds`, `line` as items with ticks, `whole`, `found_by`,
+  `towers`, `powers_used`), `stages[*]` (per stage F vectors, `F_found_by`, passes and nodes, `trace`), `root_bound`
+  and `bound root` (the relaxation's terms), `summary.P_record` (`vector_at_Tc`, `towers`) and `P_sim`, `covers`
+  (P's line as items, its holes), `seed_stats` (seed spreads), `defence_frontier` (needed defence per lives level), the
+  drills' staircases.

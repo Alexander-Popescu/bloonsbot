@@ -167,11 +167,29 @@ class SearchV2Params:
     ECO_POWER_ITEMS: bool = True
     SEED_ROBUST: bool = True
     SEED_SAMPLES: int = 3
+    #: round 7 item 6: a line dominated on seed 0 is judged over the seeds when, with its FW near / FW end raised by
+    #: the seed spread (the largest measured in the search, at least these), no F member dominates it (274: the
+    #: FW near spread seen in round 6)
+    SEED_SPREAD_NEAR: float = 274.0
+    SEED_SPREAD_END: float = 274.0
     #: round 6 item 2: the incumbent pass takes its open frames from per-lives buckets in rotation (a line that keeps
     #: its lives gets depth beside one that sells its defence); the stage first runs the seeds' neighbourhoods (each
     #: seed line with one step's timing moved by +-SEED_NBR_SHIFT ticks, or one step's item replaced by another
     #: offered item of its kind, at most SEED_NBR_SUBS per step), each a finished line of the search
     INCUMBENT_ROTATE: bool = True
+    #: round 7 item 1: the bot's own line translated into items is a seed (with its neighbourhood) and is traced
+    #: through the search's enumeration (``res["trace"]``)
+    TRACE_BOT: bool = True
+    #: round 7 items 1-2: with ROUND_CLOCK "record", the bot's rows (chosen on the ladder game's clock) keep their round
+    #: and their ticks into it ("round_offset"; the raw rows stay a forced line "bot_raw") or their own ticks ("raw")
+    BOT_ROWS_CLOCK: str = "round_offset"
+    #: round 7 item 4: farm (eco place / up) items sleep in the exact pass too (off: the exact pass's claim then holds
+    #: without A-M1 for farms, which failed on two BananaFarm placements in round 6)
+    SLEEP_ECO_EXACT: bool = False
+    #: round 7 item 1: eco send modes (kind "eco") sleep in the exact pass too (off: A-M1 is untested for them; the
+    #: bot's own eco set was asleep at its purchase on DUAATBU r2, the trace walk's cut). Cost measured (r7c vs r7b,
+    #: DUAATBU r3 cap 900): nodes 970,544 vs 800,772 in the same wall, the r2 exact pass 135,028 vs 49,323
+    SLEEP_SENDS_EXACT: bool = False
     SEED_NBR: bool = True
     SEED_NBR_SHIFT: tuple = (-360, -120, 120, 360)
     SEED_NBR_SUBS: int = 4
