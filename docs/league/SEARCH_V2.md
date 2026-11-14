@@ -878,7 +878,8 @@ The choice is the coordinator's at the gate.
 
 ## 19b. Round 8: discrete sends, the bot's line in items, drills from a searched line (code status)
 
-- **Discrete sends** (the coordinator's decision): `ECO_COUNTS` on; every unlocked send of the menu is also an item
+- **Discrete sends** (the coordinator's decision): `ECO_COUNTS` (OFF by default at the round-8 stop: the queue count
+  still over-offers, 277k queue_full refusals on DUAATBU r3; on pro_p r3 the searched lines left F); when on, every unlocked send of the menu is also an item
   `send:<set>x<n>`, n from 1 to the queue's free places (`Policy.queue_free`: SEND_QUEUE_SIZE less the larger of
   `queued_against` and the receiver's queue plus our waves in flight) and to the cash; one count item per bloonset in
   a set (several sets in one step), one stream-mode change a set. The covers translation joins the sends of one set
