@@ -1279,7 +1279,8 @@ class RuleCoreV2:
                 return False
             if plock and x[2] is not wait and _line_power(x[2]):
                 return False
-            if s3_rule and w3_ok and x[2] is not wait and id(x[2]) not in no_s3 and not adv[id(x[2])][1]:
+            if (s3_rule and w3_ok and st3 != "budget" and x[2] is not wait and id(x[2]) not in no_s3
+                    and not adv[id(x[2])][1]):
                 return False
             return True
 
@@ -1337,13 +1338,27 @@ class RuleCoreV2:
                 dl3.append(self._read_deadline(wait, state, me, gd, now, falling))
             return dl3[0]
 
-        for v, _dd, r, _rv, ok in order:
+        # the stage-3 budget spent: a row with no stage-3 read is compared with wait at stage 1/2 on both sides, after
+        # every row with a stage-3 advantage (a second pass over those rows, ``lines_stage12_on_budget``)
+        on_budget: list[Any] = []
+        seq, i, second = list(order), 0, False
+        while True:
+            if i >= len(seq):
+                if second or not on_budget:
+                    break
+                seq, i, second = on_budget, 0, True
+                flags.append(f"lines_stage12_on_budget:{len(on_budget)}")
+            v, _dd, r, _rv, ok = seq[i]
+            i += 1
             if not ok:
                 continue
             a_r, deep_r, vwr = adv[id(r)]
             if not same:
                 vwr = vw[0]
             if r["key"] == WAIT_KEY or (a_r <= max(1e-9, margin) if same else v <= vw[0] + max(1e-9, margin)):
+                if on_budget and not second:
+                    i = len(seq)
+                    continue
                 info.update(chosen=WAIT_KEY)
                 flags.append("lines_wait_best")
                 return None
@@ -1352,10 +1367,13 @@ class RuleCoreV2:
                 if "lines_power_global_lock" not in flags:
                     flags.append("lines_power_global_lock")
                 continue
-            if s3_rule and id(r) not in no_s3 and not deep_r:
+            if s3_rule and id(r) not in no_s3 and not deep_r and not second:
+                if w3_ok and st3 == "budget":
+                    on_budget.append(seq[i - 1])
+                    continue
                 if w3_ok:
                     # a row above wait read only at stage 1/2 while wait has its stage-3 read: held while its read is
-                    # pending, else skipped (a deadline, the budget spent, or no read coming)
+                    # pending, else skipped (a deadline, or no read coming)
                     cut = False
                     if st3 == "pending":
                         dl = deadline3()
@@ -1368,7 +1386,7 @@ class RuleCoreV2:
                                                      f"{top_note()})", **fin)
                         cut = True
                     # skipped: a deadline cut its pending read (``lines_no_stage3_deadline``), or no read is coming
-                    # (the budget spent, the lab done: ``lines_no_stage3``)
+                    # (the lab done: ``lines_no_stage3``)
                     tag = "lines_no_stage3_deadline" if cut else "lines_no_stage3"
                     skip3[tag] = skip3.get(tag, 0) + 1
                     if tag not in skip3_at:
