@@ -313,6 +313,13 @@ class TablesPlayer(RootPlayer):
             dl.line_cont_hold_rush = bool(getattr(self.core, "line_cont_hold_rush", False))
             dl.line_his_types_top_rows = int(getattr(self.core, "line_his_types_top_rows", 0) or 0)  # round 9 item 1
             dl.line_his_type2_min = float(getattr(self.core, "line_his_type2_min", 2.0))
+            # round 10 decision A: his typed part's eco test and RBE gate
+            dl.line_his_typed_eco_catalogue = bool(getattr(self.core, "line_his_typed_eco_catalogue", False))
+            tr = getattr(self.core, "line_his_typed_rbe", None)
+            if tr is None:
+                tr = getattr(self.core, "pi_react_rbe", None)
+            dl.line_his_typed_rbe = None if tr is None or float(tr) <= 0.0 else float(tr)
+            dl.line_his_mirror_eco_filter = bool(getattr(self.core, "line_his_mirror_eco_filter", False))
             mcr = getattr(self.core, "line_his_mirror_cash_rounds", None)  # round 9 item 3
             dl.line_his_mirror_cash_rounds = None if mcr is None else float(mcr)
             dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))

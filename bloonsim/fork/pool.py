@@ -783,6 +783,32 @@ def _worker_main(conn: Any, fingerprint: str | None) -> None:
             conn.send(("batch", seq, results))
 
 
+def _save_crash(pool: Any, s: Any, job: Any, why: str) -> Any:
+    """Round 10: the base (``forker_spec``, the whole forker) and the job (or batch) a worker died running, pickled
+    under ``game_data/fork_crashes/`` (``tools/fork_crash.py`` runs it again in one process); the path, or None when
+    the forker cannot be written."""
+    from pathlib import Path
+
+    d = Path(__file__).resolve().parents[2] / "game_data" / "fork_crashes"
+    d.mkdir(parents=True, exist_ok=True)
+    f = s.forker
+    base = forker_spec(f)
+    jobs = tuple(job.jobs) if isinstance(job, ForkBatch) else (job,)
+    blob = {"why": str(why), "time": time.time(), "lane": str(s.lane), "tick0": getattr(f, "tick0", None),
+            "base": base, "jobs": dumps(jobs, pool.gd), "forker_type": type(f).__name__,
+            "mode": getattr(pool.gd.rules, "mode", None), "ruleset": getattr(pool.gd.rules, "ruleset", None)}
+    try:  # the recipe the worker built the base from (a base built this way can differ from the full base)
+        r = s.recipe()
+        if r is not None:
+            ent, rblob = r
+            blob.update(recipe=rblob, belief_key=int(ent.key), belief=pool._belief_blob(ent))
+    except Exception as e:  # noqa: BLE001 - the full base is still written
+        blob["recipe_error"] = f"{type(e).__name__}: {e}"
+    p = d / f"crash_{int(time.time())}_{os.getpid()}_{len(pool.lost)}.pkl"
+    p.write_bytes(pickle.dumps(blob, pickle.HIGHEST_PROTOCOL))
+    return p
+
+
 def _base_of(bases: "OrderedDict[int, Any]", key: int) -> Any:
     f = bases.get(key)
     if f is None:
@@ -1006,10 +1032,15 @@ class ForkPool:
         self._lab_queue: deque[tuple[_PoolSession, Any, bool, float]] = deque()
         self._sessions: dict[int, _PoolSession] = {}
         self._w: list[_Worker] = []
+        #: round 10: workers lost while running a fork (each replaced; the fork fails with kind "crash", its base and
+        #: job kept on disk for the reproduction: :meth:`_lose_worker`)
+        self.lost: list[dict[str, Any]] = []
+        self.max_replacements = 8
         t0 = time.perf_counter()
         ctx = mp.get_context("spawn")
         gd_blob = pickle.dumps(gd, pickle.HIGHEST_PROTOCOL)
         fp = getattr(gd, "fingerprint", None)
+        self._spawn_args = (ctx, gd_blob, fp)
         try:
             for _ in range(self.workers):
                 parent, child = ctx.Pipe(duplex=True)
@@ -1055,6 +1086,65 @@ class ForkPool:
         self.broken = why
         self._terminate()
         raise ForkPoolError("crash", why)
+
+    def _lose_worker(self, w: _Worker, why: str) -> None:
+        """Round 10 (no root without recourse): worker ``w`` died while running a fork (a native crash in the
+        engine). Before, the pool was then unusable for the rest of the game (snowy r10a2 t14400: every lab job
+        failed, the bot played 2,400 ticks on a stale hold row with $9,111 idle and died). Now: the fork's job (or
+        batch) fails with kind ``crash`` (its record says why), its base and job are written under
+        ``game_data/fork_crashes/`` for the reproduction (``tools/fork_crash.py``), the worker is replaced and the
+        pool goes on. More than ``max_replacements`` losses, or a replacement that fails to start: the pool is
+        broken as before."""
+        busy = w.busy
+        w.busy = None
+        info: dict[str, Any] = {"why": why, "pid": int(w.pid or 0), "t": time.time()}
+        if busy is not None:
+            seq, s, job, spec = busy
+            if spec:
+                s.spec_open -= 1
+            info.update(seq=int(seq), lane=str(s.lane), batch=isinstance(job, ForkBatch))
+            try:
+                path = _save_crash(self, s, job, why)
+                info["file"] = None if path is None else str(path)
+            except Exception as e:  # noqa: BLE001 - the record of the crash never stops the pool
+                info["file_error"] = f"{type(e).__name__}: {e}"
+            fail = ("fail", "crash", f"worker died running this fork: {why}", str(info.get("file") or ""))
+            if not s.closed:
+                for j in (job.jobs if isinstance(job, ForkBatch) else (job,)):
+                    s.done[j.key] = fail
+        self.lost.append(info)
+        try:
+            w.conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if w.proc.is_alive():
+                w.proc.kill()
+            w.proc.join(timeout=2.0)
+        except Exception:  # noqa: BLE001
+            pass
+        if len(self.lost) > int(self.max_replacements):
+            self._crash(f"{len(self.lost)} workers lost (last: {why})")
+        try:
+            nw = self._spawn_worker()
+        except BaseException as e:  # noqa: BLE001
+            self._crash(f"replacement worker failed to start after {why}: {type(e).__name__}: {e}")
+        self._w[self._w.index(w)] = nw
+
+    def _spawn_worker(self) -> _Worker:
+        """One worker started and ready (its handshake done): a replacement (:meth:`_lose_worker`)."""
+        ctx, gd_blob, fp = self._spawn_args
+        parent, child = ctx.Pipe(duplex=True)
+        p = ctx.Process(target=_worker_main, args=(child, fp), daemon=True, name="forkpool")
+        p.start()
+        child.close()
+        nw = _Worker(proc=p, conn=parent)
+        nw.conn.send_bytes(gd_blob)
+        msg = self._recv(nw, startup=True)
+        if msg[0] != "ready":
+            raise ForkPoolError("init", f"worker failed to start: {msg[2]}", msg[3])
+        nw.pid = int(msg[1])
+        return nw
 
     @property
     def lab_capacity(self) -> int:
@@ -1239,7 +1329,9 @@ class ForkPool:
         w = next((x for x in idle if s.key in x.bases), idle[0])
         idle.remove(w)
         if not w.proc.is_alive():
-            self._crash(f"worker {w.pid} died (exit code {w.proc.exitcode})")
+            i = self._w.index(w)
+            self._lose_worker(w, f"worker {w.pid} died idle (exit code {w.proc.exitcode})")
+            w = self._w[i]
         try:
             if s.key not in w.bases:
                 self._ship(s, w)
@@ -1276,12 +1368,20 @@ class ForkPool:
             raise ForkPoolError("timeout", f"no fork finished within {self.timeout} s")
         for w in busy:
             if w.conn in ready or (w.proc.sentinel in ready):
-                if not w.conn.poll() and w.proc.sentinel in ready:
-                    self._crash(f"worker {w.pid} died (exit code {w.proc.exitcode}) while running a fork")
+                try:
+                    dead = not w.conn.poll() and w.proc.sentinel in ready
+                except (EOFError, OSError):
+                    dead = True
+                if dead:
+                    w.proc.join(timeout=1.0)
+                    self._lose_worker(w, f"worker {w.pid} died (exit code {w.proc.exitcode}) while running a fork")
+                    continue
                 try:
                     msg = w.conn.recv()
                 except (EOFError, OSError) as e:
-                    self._crash(f"worker {w.pid} pipe closed ({e})")
+                    w.proc.join(timeout=1.0)
+                    self._lose_worker(w, f"worker {w.pid} pipe closed ({e}; exit code {w.proc.exitcode})")
+                    continue
                 seq, s, job, spec = w.busy  # type: ignore[misc]
                 w.busy = None
                 ld = self.stats.lane_done

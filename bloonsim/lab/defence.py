@@ -1173,13 +1173,21 @@ class DefenceLab:
                 hisp = make_his_policy(state, me, gd, mode=hmode, his_loadout=hlo, belief=bel,
                                        gate_rbe=None if pi is None else float(pi), value_rounds=vr, sell_mod=sm,
                                        tick=int(g.tick), notes=g.notes,
-                                       mirror_cash_rounds=getattr(self, "line_his_mirror_cash_rounds", None))
+                                       mirror_cash_rounds=getattr(self, "line_his_mirror_cash_rounds", None),
+                                       typed_gate_rbe=getattr(self, "line_his_typed_rbe", None),
+                                       typed_eco_catalogue=bool(getattr(self, "line_his_typed_eco_catalogue", False)),
+                                       mirror_eco_filter=bool(getattr(self, "line_his_mirror_eco_filter", False)))
                 if hisp is not None:
                     hisp.quiet_ticks = int(getattr(self, "line_his_quiet_ticks", 0) or 0)  # round 7 item 6
                 g.his_policy_parts = None if hisp is None else {
                     "typed": hisp.typed is not None, "mirror": hisp.mirror is not None, "eco": hisp.cont is not None,
                     "types": getattr(hisp, "types_info", None),
-                    "buys": list(getattr(hisp, "his_buys", ()) or ())}
+                    "buys": list(getattr(hisp, "his_buys", ()) or ()),
+                    # round 10 decision A: the typed part's RBE gate and our eco sends' sets it leaves out
+                    "typed_gate": getattr(hisp, "typed_gate_rbe", None),
+                    "mirror_eco_filter": bool(getattr(hisp, "mirror_eco_filter", False)),
+                    "eco_sets": None if getattr(hisp, "typed_eco_names", None) is None
+                    else len(hisp.typed_eco_names)}
                 # round 9 item 1: the typed mix: the same his side with the belief's second type as its typed part
                 t2min = float(getattr(self, "line_his_type2_min", 2.0))
                 if hisp is not None and bel is not None and t2min <= 1.0:

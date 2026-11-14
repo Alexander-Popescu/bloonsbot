@@ -590,6 +590,9 @@ class LabRunner:
                 "economy_moves": len(self.economy_moves), "timings": dict(self.timings),
                 **({"rebases": dict(self.rebases), "states": int(self.states), "pending": list(self.pending()),
                     "thread_errors": int(self.errors), "thread_last_error": self.last_error,
+                    # round 10: fork workers lost to a crash (each replaced; the fork's base and job on disk)
+                    "workers_lost": [{k: v for k, v in x.items() if k in ("why", "file", "lane")}
+                                     for x in list(getattr(self.executor, "lost", ()) or ())[-4:]],
                     "abandoned_generations": int(self.abandoned), "abandoned_falling": int(self.abandoned_falling),
                     "defence_rebase_deferred": int(self.deferred), "step_debt_s": round(self.step_debt_s, 4)}
                    if self.incremental else {}),

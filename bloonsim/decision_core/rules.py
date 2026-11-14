@@ -844,6 +844,17 @@ class RuleCoreV2:
     #: horizon), its own cash gate deciding inside the fork, and has the cash-only upgrades when he has no eco to sell;
     #: None: his cash at the root (a broke root had no mirror)
     line_his_mirror_cash_rounds: float | None = 2.0
+    #: round 10 decision A: his typed part in our line forks treats a wave of ours as an eco send when the send
+    #: catalogue gives it eco > 0 (the test our options use; False: the belief's Group-set rule), and fires its burst
+    #: only when the threat on his field reaches this RBE within the reaction window (None: ``pi_react_rbe``; 0: the
+    #: first non-eco wave, before round 10). A 5-pink spaced send of ours made his fork sell 16,800 of farms
+    line_his_typed_eco_catalogue: bool = True
+    line_his_typed_rbe: float | None = None
+    #: round 10 decision A: his mirror (our reaction on his side) reads the same threat waves: our eco sends (the
+    #: catalogue test above) never count toward its RBE gate; a leak they cause still triggers it. False: every wave
+    #: of ours counts (round 7 to 9). r10a snowy t18480: 5 BlueSpaced1 eco sends made his fork sell 6,120 of farms
+    #: and use a power in every row (wait jump 15,007)
+    line_his_mirror_eco_filter: bool = True
     #: the core holds a root's choice until wait's second-type read is in (as it holds for wait's row itself), unless
     #: our position is falling
     typed_mix_wait: bool = True
