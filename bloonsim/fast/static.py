@@ -314,6 +314,11 @@ NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"ability_target"}
 #: [sim-cobra] the Cobra's flags (fs_tasks.cpp BloonAdjustment / BoostReducer): bloon_adjustment (int), boost_reducer
 #: ({"Tower" | "Bloon": float}), bloon_round_reducer (bool); bridge._tower_reason checks their types
 NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"bloon_adjustment", "boost_reducer", "bloon_round_reducer"}
+#: [hand] [hand-launch] the hand (CBaseTower+0x33e, 0 right / 1 left) and the mirrored FirePosition a hand switch sets
+#: until the next upgrade (engine.subtowers.tower_command switch_hand, engine.towers.apply_upgrade): carried in the
+#: flags dict and read natively by fs_projectiles.cpp tower_left_hand, fs_weapons.cpp launch_position and
+#: fs_actions.cpp do_command / apply_upgrade; bridge._tower_reason checks their types (int or bool)
+NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"hand", "launch_mirror"}
 #: [package 7] TowerState.flags keys of a CreateTower sub-tower (pending until its first TOWERS loop ends)
 NATIVE_SUBTOWER_FLAGS: frozenset[str] = NATIVE_TOWER_FLAGS | {"pending_add"}
 #: ProjectileState.private keys of a native projectile (spawn_projectile's keys, then payload / hit id / the world

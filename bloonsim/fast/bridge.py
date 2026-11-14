@@ -205,6 +205,9 @@ def _tower_reason(gd: "GameData", side: Any, t: Any) -> FallbackReason | None:
     at = t.flags.get("ability_target")  # [package 7] an Overclock target waiting for the Fire
     if "ability_target" in t.flags and type(at) is not int:
         return FallbackReason("tower_state", "ability_target type", tid)
+    for k in ("hand", "launch_mirror"):  # [hand] fs_projectiles.cpp tower_left_hand reads an int or a bool
+        if k in t.flags and type(t.flags[k]) not in (int, bool):
+            return FallbackReason("tower_state", f"{k} type", tid)
     why = _cobra_flags_reason(t.flags)  # [sim-cobra] fs_tasks.cpp / fs_round.cpp / fs_match.cpp read them typed
     if why:
         return FallbackReason("tower_state", why, tid)
