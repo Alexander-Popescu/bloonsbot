@@ -1181,6 +1181,9 @@ struct Ctx {
     u64 task_epoch = 0;
     bool scan_memo_on = false;
     ScanMemo memo;
+    // [sim-audit r9] (tower id, slot) of the weapons created this tick (placement / upgrade swap):
+    // UnknownsConfig.fresh_round_end_weapon "skip_creation_tick" (weapons_on_round_start)
+    std::vector<std::pair<i64, i64>> fresh_weapons;
 };
 
 // keys used in payloads / stats / events (interned at module init)
