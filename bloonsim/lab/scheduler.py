@@ -128,6 +128,9 @@ class LabJob:
     forker: Any = None  # the base the built jobs run on (when ``build`` returns jobs only)
     base_tick: int | None = None  # default: the row's, else the forker's ``tick0``
     kind: str | None = None  # default: the row's, else the table
+    #: called with the reason when the job gives no result: its build or its forks / ``on_result`` failed, or its
+    #: queued job was dropped (``forget``); None: nothing called
+    on_error: Callable[[str], None] | None = None
 
 
 @dataclass
@@ -319,6 +322,18 @@ class LabScheduler:
                 e.dead = True
             self._last.pop(k, None)
             self._dirty.pop(k, None)
+        if e is not None:
+            self._job_error(e.job, "dropped")
+
+    @staticmethod
+    def _job_error(job: LabJob, msg: str) -> None:
+        """The job's ``on_error`` hook (a failing hook never stops the labs)."""
+        if job.on_error is None:
+            return
+        try:
+            job.on_error(msg)
+        except Exception:  # noqa: BLE001 - best effort
+            pass
 
     def has_job(self, table: str, key: Any) -> bool:
         """A job for (``table``, ``key``) is queued or running."""
@@ -381,6 +396,7 @@ class LabScheduler:
                 self._fail(f"build {e.job.table}:{e.job.key!r}: {type(ex).__name__}: {ex}")
                 with self._lock:
                     self._unrun(k)
+                self._job_error(e.job, f"build: {type(ex).__name__}: {ex}")
                 continue
             with self._lock:
                 self._running.append(fl)
@@ -474,6 +490,7 @@ class LabScheduler:
             except Exception as ex:  # noqa: BLE001 - a failed fork / reader marks this row, not the labs
                 done.append((fl, None))
                 self._fail(f"{fl.entry.job.table}:{fl.entry.job.key!r}: {type(ex).__name__}: {ex}")
+                self._job_error(fl.entry.job, f"{type(ex).__name__}: {ex}")
                 continue
             done.append((fl, row))
         if not done:

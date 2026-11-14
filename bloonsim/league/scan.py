@@ -908,10 +908,12 @@ def around(g: Game, tick: int, window: int, *, lines: bool = False, top: int = 1
             continue
         d = dec(r)
         lk = hold_leak(r)[0]
+        fl = [str(f) for f in d.get("flags") or () if str(f).startswith(("lines_", "acted_before"))]
         ev.append((t, 0, f"t{t} r{r.get('round')} ${_f(r.get('cash'), 0):,.0f} lives {(r.get('lives') or [None])[0]} "
                          f"| {d.get('id', 'HELD: ' + str(r.get('held_back')))} ({d.get('how')}) | hold P(death) "
                          f"{hold_pd(r)} passes {hold_passes(r)} leak {lk} | cost {d.get('cost')} sells "
-                         f"{d.get('sells')}", line_table(r, top, full_keys) if lines else []))
+                         f"{d.get('sells')}" + (f" | flags {' '.join(fl)}" if fl else ""),
+                   line_table(r, top, full_keys) if lines else []))
     for a in g.actions or []:
         if lo <= int(a[0]) <= hi:
             ev.append((int(a[0]), 1, f"    action t{a[0]} {a[1]} {a[2]} {a[3]} {a[4]} ok={a[5] if len(a) > 5 else '?'}",
@@ -962,9 +964,12 @@ def line_table(r: Mapping[str, Any], top: int = 12, full_keys: Sequence[str] = (
     head = (f"{pad}lines: root t{info.get('root')} rows {info.get('rows')} options {info.get('options')} unread "
             f"{info.get('unread')} wait_value {info.get('wait_value')} chosen {chosen} chosen_value "
             f"{info.get('chosen_value')} first_cost {info.get('first_cost')} saving {info.get('saving')}")
-    for k in ("typed_mix", "stage3", "reading"):
+    for k in ("typed_mix", "stage3", "reading", "depth", "stage3_state", "stage3_reading"):
         if info.get(k) is not None:
             head += f" {k} " + json.dumps(info[k], separators=(",", ":"), sort_keys=True, default=str)
+    sr = info.get("search")
+    if isinstance(sr, Mapping) and sr.get("stage3_n") is not None:
+        head += f" stage3_n {sr.get('stage3_n')}"
     out = [head]
     vals = [v for v in info.get("values") or () if isinstance(v, Mapping)]
     if vals:
@@ -972,15 +977,16 @@ def line_table(r: Mapping[str, Any], top: int = 12, full_keys: Sequence[str] = (
         if wv is None:
             wv = _f(info.get("wait_value"))
         keep = [i for i, v in enumerate(vals) if i < int(top) or v.get("key") in (LINE_WAIT_KEY, chosen)]
-        cols = ["key", "cost", "V", "V-wait", "V_near", "lives_lost", "e_lives_lost", "dead", "dead_w", "allowed",
-                "end_round", "funding"]
+        cols = ["key", "cost", "V", "V-wait", "adv", "s3", "t2_how", "V_near", "lives_lost", "e_lives_lost", "dead", "dead_w",
+                "allowed", "end_round", "funding"]
         rows = []
         for i in keep:
             v = vals[i]
             vv = _f(v.get("V"))
             mark = "*" if v.get("key") == chosen else ("=" if v.get("key") == LINE_WAIT_KEY else " ")
             rows.append([mark + str(v.get("key")), _cell(v.get("cost")), _cell(vv),
-                         _cell(None if vv is None or wv is None else round(vv - wv, 2)), _cell(v.get("V_near")),
+                         _cell(None if vv is None or wv is None else round(vv - wv, 2)), _cell(v.get("adv")),
+                         _cell(v.get("s3")), _cell(v.get("t2_how")), _cell(v.get("V_near")),
                          _cell(v.get("lives_lost")), _cell(v.get("e_lives_lost")), _cell(v.get("dead")),
                          _cell(v.get("dead_w")), _cell(v.get("allowed")), _cell(v.get("end_round")),
                          _cell(v.get("funding"))])

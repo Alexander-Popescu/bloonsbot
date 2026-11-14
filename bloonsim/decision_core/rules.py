@@ -926,6 +926,16 @@ class RuleCoreV2:
     #: two lines are forked one round further in the base scenario and compared on it (``DefenceLab._line_stage3``)
     line_inherit: bool = True
     line_stage3: bool = True
+    #: the stage-3 reads on demand (``DefenceLab._line_stage3``): the rows other than wait given a stage-3 job per root;
+    #: with ``lines_same_depth`` a row above wait is chosen only on its stage-3 advantage when wait has a stage-3
+    #: read (held while its read is pending, skipped once the budget is spent or a deadline comes)
+    line_stage3_max: int = 6
+    #: a row is compared with wait only at the deepest depth both were read to: its advantage adv = V3(row) - V3(wait)
+    #: for every row with its own stage-3 read when wait has one, V12(row) - V12(wait) (the stage-1/2 values before
+    #: the stage-3 replacement) for every other row; the choice takes the allowed row of the largest adv above the act
+    #: margin (logged per row: ``adv``, ``s3``; the chosen pair: ``depth``). False: the stage-3 values of the three
+    #: are mixed with the stage-1/2 values of the rest (the choice before 2026-11-14)
+    lines_same_depth: bool = True
     #: item 5 (design §1.4 item 2): the reaction inside a line fork is re-armed on the fork's board at the tick it may
     #: fire, so it sees the option's new towers (``LinePolicy.see_state``); False: armed on the root's board (M3)
     line_rearm: bool = True
@@ -1117,73 +1127,53 @@ class RuleCoreV2:
         pregame_block = (bool(self.no_pregame_power) and int(rnd) == 0
                          and not (lt is not None and fp is not None and int(lt) <= int(fp)))
 
-        scored = []
-        for r in rows:
-            if r.get("scen_def") or r.get("send"):
-                # M3: the weighted mean over the scenarios; one not forked for this option at wait's row plus the
-                # option's closed-form dFW (staging, design §3.3)
-                rv = VAL.line_scen_value(r, gd, rnd, vp, wait=None if r is wait else wait,
-                                         dfw=float(r.get("dfw") or 0.0), timing=str(self.threat_timing),
-                                         wait_round_ticks=wait.get("round_ticks"))
-                ws = [] if rv is None else [(float(v["w"]), v) for v in rv["per"].values()]
-            else:
-                rv = VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks"),
-                                        ref_end_tick=None if r is wait else wait.get("end_tick"))
-                ws = [(1.0, rv)]
-            if rv is None:
-                continue
-            ok = VAL.line_allowed(ws, vp)
-            if pregame_block and r.get("option") == "power":
-                ok = False
-            scored.append((float(rv["V"]), float(rv["D"]), r, rv, ok))
         if pregame_block:
             flags.append("lines_no_pregame_power")
-        if rush_rows:
+        rush_n: list[int] = []
+
+        def rush_extra(wsc: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], Mapping[str, Any], bool]]:
             # M5: the sends of the offence lab's RUSH rows, valued by the same V against wait's row of this root
-            wsc = next((x for x in scored if x[2]["key"] == WAIT_KEY), None)
             busy = (self.rush_in_flight_blocks and not self.pending_in_root and self.mem.rush_until is not None
                     and int(now) < int(self.mem.rush_until))
             if busy:
                 flags.append("rush_in_flight")
-            elif wsc is not None:
-                wn = VAL.line_row_value(wait, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks")) or {}
-                wv = {"D": float(wsc[1]), "W_me": float(wn.get("W_me", 0.0))}
-                n_r = 0
-                for rr in rush_rows:
-                    if any(int(t) not in (eco_ids or set()) for t in rr.get("sells") or ()):
-                        continue  # the offence lab funds a rush by eco sales only; a defence sale is not a send
-                    rv = self._rush_value(rr, wait, wv, gd, rnd, vp, ours)
-                    if rv is None:
-                        continue
-                    n_r += 1
-                    pr = {"key": "rush:" + str(rr["key"]), "label": f"send {rr['key']}", "option": "rush",
-                          "funding": str(rr.get("funding_tier") or ""), "cost": _num(rr.get("cost"), 0.0),
-                          "lives_lost": None, "end_round": None, "base_tick": int(rr["base_tick"]), "rush_row": rr}
-                    scored.append((float(rv["V"]), float(rv["D"]), pr, rv, True))
-                info["rush_rows"] = n_r
-        # round 9 item 1 (the typed mix): where the root's wait row carries a read under the belief's second type,
-        # every row's V = w1 x V(top type) + w2 x V(second type) (``value.typed_mix_row``)
+                return []
+            wn = VAL.line_row_value(wait, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks")) or {}
+            wv = {"D": float(wsc["D"]), "W_me": float(wn.get("W_me", 0.0))}
+            out = []
+            for rr in rush_rows:
+                if any(int(t) not in (eco_ids or set()) for t in rr.get("sells") or ()):
+                    continue  # the offence lab funds a rush by eco sales only; a defence sale is not a send
+                rv = self._rush_value(rr, wait, wv, gd, rnd, vp, ours)
+                if rv is None:
+                    continue
+                pr = {"key": "rush:" + str(rr["key"]), "label": f"send {rr['key']}", "option": "rush",
+                      "funding": str(rr.get("funding_tier") or ""), "cost": _num(rr.get("cost"), 0.0),
+                      "lives_lost": None, "end_round": None, "base_tick": int(rr["base_tick"]), "rush_row": rr}
+                out.append((pr, rv, True))
+            rush_n.append(len(out))
+            return out
+
+        # the line table (``value.line_table``, the one definition the lab's stage-3 choice reads too): each row's
+        # value against wait, allowed, the typed mix over his top two types (round 9 item 1), the stage-3 values and
+        # each row's advantage over wait; the pre-game power block and the offence lab's rush rows are the core's
+        same = bool(self.lines_same_depth)
+        tab = VAL.line_table(rows, wait, gd, rnd, vp, timing=str(self.threat_timing), same_depth=same,
+                             barred=(lambda r: r.get("option") == "power") if pregame_block else None,
+                             extra=rush_extra if rush_rows else None)
+        if tab is None:
+            flags.append("lines_pending")
+            return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                              reason=f"L: the wait line of root t{info['root']} is not readable", **fin)
+        if rush_n:
+            info["rush_rows"] = rush_n[0]
         rt_w = wait.get("round_ticks")
-
-        def value_of(r: Mapping[str, Any], w: Mapping[str, Any] | None) -> Any:
-            if r.get("scen_def") or r.get("send"):
-                return VAL.line_scen_value(r, gd, rnd, vp, wait=w, dfw=float(r.get("dfw") or 0.0),
-                                           timing=str(self.threat_timing), wait_round_ticks=rt_w)
-            return VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=rt_w,
-                                      ref_end_tick=None if w is None else w.get("end_tick"))
-
-        mix = VAL.typed_mix_root(wait, value_of)
+        mix = tab["mix"]
         if mix is not None:
-            hw: dict[str, int] = {}
-            mixed = []
-            for v, d, r, rv, ok in scored:
-                v2, d2, how = VAL.typed_mix_row(r, rv, mix, value_of, is_wait=r is wait)
-                hw[str(how)] = hw.get(str(how), 0) + 1
-                mixed.append((float(v2), float(d2), r, dict(rv, V=float(v2), D=float(d2), V1=float(v)), ok))
-            scored = mixed
             info["typed_mix"] = {"type": mix["type"], "w2": round(float(mix["w2"]), 4),
                                  "wait_v1": round(float(mix["v1"]), 2), "wait_v2": round(float(mix["v2"]), 2),
-                                 "shift": round(float(mix["shift"]), 2), "how": hw}
+                                 "wait_v2_ref": round(float(mix["v2_ref"]), 2),
+                                 "shift": round(float(mix["shift"]), 2), "how": dict(tab["how"])}
         meta = dict((getattr(snap, "meta", None) or {}).get("lines") or {})
         if meta and int(meta.get("base_tick", -1)) != int(info["root"]):
             meta = {}
@@ -1205,21 +1195,17 @@ class RuleCoreV2:
             info["rows_full"] = [dict(r) for r in new]
             lg[1].update((r["key"], int(r.get("stage") or 1), bool(r.get("t2"))) for r in new)
         self.mem.lines_logged_root = lg
-        scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1, str(x[2]["key"])))
-        # item 11 (design §3.3 item 4): when wait and the best two lines carry their stage-3 read (the base scenario
-        # one round further), those three are compared on it
-        top2 = [x for x in scored if x[2]["key"] != WAIT_KEY][:2]
-        s3 = [x for x in scored if x[2]["key"] == WAIT_KEY] + top2
-        if top2 and all(x[2].get("stage3") for x in s3):
-            v3 = {x[2]["key"]: VAL.stage3_value(x[2], wait, x[3], gd, rnd, vp, wait.get("round_ticks")) for x in s3}
-            if all(v is not None for v in v3.values()):
-                info["stage3"] = {k: round(float(v), 2) for k, v in v3.items()}
-                flags.append("lines_stage3")
-                scored = [(float(v3[x[2]["key"]]), x[1], x[2], x[3], x[4]) if x[2]["key"] in v3 else x
-                          for x in scored]
-                scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1,
-                                           str(x[2]["key"])))
-        vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
+        # item 11 (design §3.3 item 4) and ``lines_same_depth``: the table's stage-3 values and each row's advantage
+        # over wait at the deepest depth both were read to, (adv, at stage 3, wait's value there)
+        flags.extend(tab["flags"])
+        if tab["s3_applied"]:
+            info["stage3"] = {k: round(float(v), 2) for k, v in tab["v3"].items()}
+        scored = [(float(e["V"]), float(e["D"]), e["row"], e["rv"], bool(e["allowed"])) for e in tab["scored"]]
+        order = [(float(e["V"]), float(e["D"]), e["row"], e["rv"], bool(e["allowed"])) for e in tab["entries"]]
+        adv: dict[int, tuple[float, bool, float]] = {id(e["row"]): (float(e["adv"]), bool(e["s3"]), float(e["wait_v"]))
+                                                     for e in tab["entries"]}
+        w12 = float(tab["w12"])
+        vw = next(x for x in scored if x[2] is wait)
         # round 10 decision C: each row's value on the near horizon's tail too (the ladder judge's near measure; a
         # logged column, the choice reads V): the top type's read, before the typed mix and stage 3
         v_near: dict[str, float] = {}
@@ -1246,31 +1232,77 @@ class RuleCoreV2:
                              "cost": x[2].get("cost"), "V": round(x[0], 2), "D": round(x[1], 2),
                              "lives_lost": x[2].get("lives_lost"), "dead": bool(x[3]["dead"]),
                              "end_round": x[2].get("end_round"), "allowed": bool(x[4]),
+                             "s3": bool(adv[id(x[2])][1]), "adv": round(adv[id(x[2])][0], 2),
                              **({"V1": round(float(x[3]["V1"]), 2)} if "V1" in x[3] else {}),
+                             **({"t2_how": x[3]["t2_how"]} if x[3].get("t2_how") else {}),
                              **({"V_near": round(v_near[str(x[2]["key"])], 2)} if str(x[2]["key"]) in v_near
                                 else {}),
                              **({"scen_read": x[3]["read"], "scen_est": x[3]["est"],
                                  "e_lives_lost": round(float(x[3]["e_lives_lost"]), 2),
                                  "dead_w": round(float(x[3]["dead_w"]), 4)} if "per" in x[3] else {})}
-                            for x in scored])
+                            for x in order])
         if unread:
             flags.append(f"lines_unread:{unread}")
 
         def top_note(k: int = 5) -> str:
+            if same:
+                return "; ".join(f"{x[2].get('label')} {adv[id(x[2])][0]:+,.0f}" for x in order[:k])
             return "; ".join(f"{x[2].get('label')} {x[0]:,.0f}" for x in scored[:k])
 
         margin = float(VAL.by_round(self.act_margin_by_round, rnd, 0.0) or 0.0)
+        # the stage-3 rule (``lines_same_depth`` and ``line_stage3``): when wait carries a usable stage-3 read, a row is
+        # chosen over wait only on its advantage measured at stage 3 (the offence lab's rush rows, which cannot have
+        # one, excepted); the lab reads the first candidate on demand (``stage3_state`` of its meta)
+        s3_rule = same and bool(self.line_stage3)
+        w3_ok = tab["w3"] is not None
+        no_s3 = {id(e["row"]) for e in tab["entries"] if not e["can_s3"]}
+        st3 = str(meta.get("stage3_state") or "done") if meta else "done"
+        if meta and meta.get("stage3_state") is not None:
+            info["stage3_state"] = st3
+        # wait has no usable stage-3 read: its job is out, or none yet while the lab is about to submit one (every
+        # option not yet read or pruned): held as for a pending job; a refused read or stage 3 off: stage 1/2
+        s3m = (meta.get("stage3") or {}) if meta else {}
+        w3_pending = bool(meta) and s3_rule and not w3_ok and (
+            (WAIT_KEY in s3m and s3m.get(WAIT_KEY) is None) or (WAIT_KEY not in s3m and st3 == "pending"))
+        # D: the engine's global power lock since our last power: a row that starts with a power is not chosen
+        plock_n = _power_lock_ticks(gd)
+        plock = self.mem.power_tick is not None and plock_n > 0 and int(now) - int(self.mem.power_tick) <= plock_n
+        if not plock and state is not None:
+            # the engine's own lock (a power the live reaction fired is not in ``mem.power_tick``)
+            try:
+                plock = float(getattr(state.players[int(me)], "global_power_lock", 0.0) or 0.0) > 0.0
+            except Exception:  # noqa: BLE001 - a stand-in state: the memory's lock only
+                plock = False
+
+        def choosable(x: Any) -> bool:
+            if not x[4] or x[2].get("refused"):
+                return False
+            if plock and x[2] is not wait and _line_power(x[2]):
+                return False
+            if (s3_rule and w3_ok and st3 != "budget" and x[2] is not wait and id(x[2]) not in no_s3
+                    and not adv[id(x[2])][1]):
+                return False
+            return True
+
         # ``live_react_priced``: this decision's line table, for the live reaction's price (the same V as the choice)
         self.mem.line_table = {
             "root": info["root"], "round": int(rnd), "tick": int(now), "margin": margin,
-            "values": {str(x[2]["key"]): float(x[0]) for x in scored if x[4] and not x[2].get("refused")},
-            "barred": {str(x[2]["key"]) for x in scored if not x[4] or x[2].get("refused")}}
+            # ``lines_same_depth``: each line's advantage over wait at the depth both were read to (wait: 0); only the
+            # rows the choice may take (the stage-3 rule, the power lock), every other read row barred
+            "values": {str(x[2]["key"]): (float(adv[id(x[2])][0]) if same else float(x[0]))
+                       for x in scored if choosable(x)},
+            "barred": {str(x[2]["key"]) for x in scored if not choosable(x)}}
         self.mem.saving = None
         # follow-up item 1 (design §3.4): the root does not act while an unread option's bound is above the best value
         # read; a deadline (a leak or his rush on our field before the next root) acts on what is read, counted
         bu = meta.get("best_unread_ub") if meta else None
         n_unread = int(meta.get("unread") or 0) if meta else 0
-        best_read = max((x[0] for x in scored if x[4]), default=vw[0])
+        if same:
+            # the lab's bound is on the stage-1/2 scale (``line_ub``, the unread options have no stage-3 read): wait's
+            # stage-1/2 value plus the best advantage read
+            best_read = w12 + max((adv[id(x[2])][0] for x in scored if x[4]), default=0.0)
+        else:
+            best_read = max((x[0] for x in scored if x[4]), default=vw[0])
         if self.read_before_act and bu is not None and n_unread > 0 and float(bu) > best_read + 1e-6:
             dl = self._read_deadline(wait, state, me, gd, now, falling)
             hpd = _num(p1.get("hold_p_death"), 0.0) if isinstance(p1, Mapping) else 0.0
@@ -1295,13 +1327,87 @@ class RuleCoreV2:
         else:
             abr = 0
             self.mem.reading_holds = 0
-        for v, _dd, r, _rv, ok in scored:
+        dl3: list[str | None] = []
+        skip3: dict[str, int] = {}
+        skip3_at: dict[str, int] = {}
+        partial3 = False
+
+        def deadline3() -> str | None:
+            # the unread-options hold's deadline (no hold P(death) part), read once a decision
+            if not dl3:
+                dl3.append(self._read_deadline(wait, state, me, gd, now, falling))
+            return dl3[0]
+
+        # the stage-3 budget spent: a row with no stage-3 read is compared with wait at stage 1/2 on both sides, after
+        # every row with a stage-3 advantage (a second pass over those rows, ``lines_stage12_on_budget``)
+        on_budget: list[Any] = []
+        seq, i, second = list(order), 0, False
+        while True:
+            if i >= len(seq):
+                if second or not on_budget:
+                    break
+                seq, i, second = on_budget, 0, True
+                flags.append(f"lines_stage12_on_budget:{len(on_budget)}")
+            v, _dd, r, _rv, ok = seq[i]
+            i += 1
             if not ok:
                 continue
-            if r["key"] == WAIT_KEY or v <= vw[0] + max(1e-9, margin):
+            a_r, deep_r, vwr = adv[id(r)]
+            if not same:
+                vwr = vw[0]
+            if r["key"] == WAIT_KEY or (a_r <= max(1e-9, margin) if same else v <= vw[0] + max(1e-9, margin)):
+                if on_budget and not second:
+                    i = len(seq)
+                    continue
                 info.update(chosen=WAIT_KEY)
                 flags.append("lines_wait_best")
                 return None
+            if plock and _line_power(r):
+                # D: inside the engine's global power lock a power is refused: the next row
+                if "lines_power_global_lock" not in flags:
+                    flags.append("lines_power_global_lock")
+                continue
+            if s3_rule and id(r) not in no_s3 and not deep_r and not second:
+                if w3_ok and st3 == "budget":
+                    on_budget.append(seq[i - 1])
+                    continue
+                if w3_ok:
+                    # a row above wait read only at stage 1/2 while wait has its stage-3 read: held while its read is
+                    # pending, else skipped (a deadline, or no read coming)
+                    cut = False
+                    if st3 == "pending":
+                        dl = deadline3()
+                        info["stage3_reading"] = {"row": r["key"], "adv12": round(a_r, 2), "deadline": dl}
+                        if dl is None:
+                            flags.append("lines_reading_stage3")
+                            return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                                              reason=f"L: reading stage 3 of {r.get('label')} (its advantage "
+                                                     f"{a_r:+,.0f} over wait read at stage 1/2 only; top: "
+                                                     f"{top_note()})", **fin)
+                        cut = True
+                    # skipped: a deadline cut its pending read (``lines_no_stage3_deadline``), or no read is coming
+                    # (the lab done: ``lines_no_stage3``)
+                    tag = "lines_no_stage3_deadline" if cut else "lines_no_stage3"
+                    skip3[tag] = skip3.get(tag, 0) + 1
+                    if tag not in skip3_at:
+                        skip3_at[tag] = len(flags)
+                        flags.append(f"{tag}:{skip3[tag]}")
+                    else:
+                        flags[skip3_at[tag]] = f"{tag}:{skip3[tag]}"
+                    continue
+                if w3_pending and not partial3:
+                    # wait's own stage-3 read is pending: held the same way; on a deadline compared at stage 1/2
+                    dl = deadline3()
+                    info["stage3_reading"] = {"row": WAIT_KEY, "adv12": round(a_r, 2), "deadline": dl}
+                    if dl is None:
+                        flags.append("lines_reading_stage3")
+                        return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                                          reason=f"L: reading wait's stage 3 before {r.get('label')} (its advantage "
+                                                 f"{a_r:+,.0f} read at stage 1/2; top: {top_note()})", **fin)
+                    partial3 = True
+                    flags.append("lines_stage3_partial")
+            # the pair the choice compared: the row's and wait's value at the depth both were read to
+            dep = {"adv": round(a_r if same else v - vwr, 2), "s3": bool(deep_r), "wait": round(vwr, 2)}
             if abr:
                 flags.append(f"acted_before_read:{abr}")  # the deadline case only, with the count unread
                 abr = 0
@@ -1320,10 +1426,10 @@ class RuleCoreV2:
                     flags.append(f"lines_rush_unaffordable:{rr['key']}")
                     continue  # a send is not saved for (its timing is the root's): the next best
                 acts = rush_actions(rr, state, int(me), gd, ours)
-                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
+                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2), depth=dep)
                 d = self._make(kind="rush", how="line", key=str(rr["key"]), actions=acts, cost=cost,
                                sells=tuple(sells),
-                               reason=(f"L: send {rr['key']} value {v:,.0f} vs wait {vw[0]:,.0f} (his death in "
+                               reason=(f"L: send {rr['key']} value {v:,.0f} vs wait {vwr:,.0f} (his death in "
                                        f"{_num(_rv.get('his_dead_w'), 0.0):.0%} of the branches, our change "
                                        f"${_num(_rv.get('d_me'), 0.0):,.0f}; top: {top_note()})"), **fin)
                 last = max((int(o) for o, _a in acts), default=0)
@@ -1332,11 +1438,11 @@ class RuleCoreV2:
             if r.get("spec"):
                 # M4: an answer of the enumeration, enacted whole (its sales, then its purchases: a transaction);
                 # payable when the cash and its own sales cover it, else saved for
-                head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vw[0]:,.0f} (best of {len(scored)} lines "
+                head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vwr:,.0f} (best of {len(scored)} lines "
                         f"read" + (f", {unread} unread" if unread else "") + f"; top: {top_note()})")
                 cost = float(r.get("cost") or 0.0)
                 got = sum(float(s[1]) for s in r.get("sells") or () if isinstance(s, (list, tuple)) and len(s) > 1)
-                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
+                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2), depth=dep)
                 if cost > cash + got + 1e-6:
                     info["saving"] = True
                     flags.append("lines_saving")
@@ -1371,8 +1477,8 @@ class RuleCoreV2:
                 cost = float(c)
             else:
                 cost = 0.0
-            info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
-            head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vw[0]:,.0f} (best of {len(scored)} lines read"
+            info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2), depth=dep)
+            head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vwr:,.0f} (best of {len(scored)} lines read"
                     + (f", {unread} unread" if unread else "") + f"; top: {top_note()})")
             if cost > cash + 1e-6:
                 info["saving"] = True
@@ -2799,6 +2905,18 @@ def _ctx(ctx: Any) -> CoreContext:
     return CoreContext(gd=getattr(ctx, "gd", None), economy_moves=tuple(getattr(ctx, "economy_moves", ()) or ()),
                        cash=getattr(ctx, "cash", None), seq=int(getattr(ctx, "seq", 0) or 0),
                        inflight=getattr(ctx, "inflight", None))
+
+
+def _line_power(r: Mapping[str, Any]) -> bool:
+    """A line row whose actions start with a power (a power option, an answer with a power, a reaction whose first
+    action is ``ActivatePower``, e.g. ``line:react:RedHotSpikes``): the engine's global power lock refuses it."""
+    if r.get("option") == "power" or r.get("power"):
+        return True
+    sp = r.get("spec")
+    if isinstance(sp, Mapping) and sp.get("power"):
+        return True
+    fa = r.get("first_action")
+    return isinstance(fa, Mapping) and str(fa.get("type")) == "ActivatePower"
 
 
 def _worst_threat(threats: Sequence[Any]) -> dict[str, Any] | None:

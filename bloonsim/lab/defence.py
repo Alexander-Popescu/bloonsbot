@@ -580,6 +580,17 @@ class _Gen:
     line_dups: int = 0
     line_inherited: int = 0
     line_stage3: dict = field(default_factory=dict)
+    #: the stage-3 choice by the shared line table (``value.line_table``): jobs submitted on this root (wait included),
+    #: those for rows other than wait (the budget ``line_stage3_max`` counts these), whether the first submission
+    #: (wait and the first two candidates) went out, the precondition (every option read or pruned) at the last call,
+    #: and the first candidate there (an allowed row above wait, None: none)
+    line_stage3_n: int = 0
+    line_stage3_rows_n: int = 0
+    line_stage3_started: bool = False
+    line_stage3_ready: bool = False
+    line_stage3_first: str | None = None
+    #: the options whose line fork was refused (read, with no value: the stage-3 precondition counts them as read)
+    line_refused: set = field(default_factory=set)
     #: round 3 item 1: what this root's rows depend on (``DefenceLab._carry_ctx``); the options whose row of an earlier
     #: root still holds (key -> the cache entry), landed without a fork once wait's row is in; the options whose
     #: earlier row no longer holds (re-read); the read root of each landed row's dependencies
@@ -1651,27 +1662,106 @@ class DefenceLab:
                                      * (wn - float((wper.get(s) or {}).get("V", wn))), s))
             self.scheduler.submit(self._line_job(g, k, int(g.line_end), PRIO_OPENING - 0.0035 - 0.00001 * j, rest))
 
-    def _line_stage3(self, g: _Gen) -> None:
-        """Item 11 (design §3.3 item 4): once every option of the root is read or pruned and its stage-2 forks are
-        back, the best two options and wait are forked once more in the base scenario to the start of round
-        ``stop_round + 1`` (``line_stage3``: once a root); the row carries it as ``stage3`` and the core compares those
-        three on it (``value.stage3_value``)."""
+    def _stage3_candidates(self, g: _Gen) -> list[str] | None:
+        """The rows the core may choose over wait, in the core's order: the allowed rows other than wait with an
+        advantage over wait above 0 in the shared line table (``value.line_table``, read with the core's value
+        parameters, ``line_value_params``, ``threat_timing``, ``line_same_depth``), keys of this root's options. None
+        when the table cannot be read (wait's row not readable, an error: noted)."""
+        from bloonsim.decision_core import value as VAL
         from bloonsim.decision_core.options import WAIT_KEY
 
+        wait = g.line_rows.get(WAIT_KEY)
+        if not wait or wait.get("refused"):
+            return None
+        rows = [r if r.get("key") == k else dict(r, key=k) for k, r in g.line_rows.items() if r is not wait]
+        wait_r = wait if wait.get("key") == WAIT_KEY else dict(wait, key=WAIT_KEY)
+        rows.append(wait_r)
+        vp = getattr(self, "line_value_params", None) or VAL.ValueParams()
+        try:
+            tab = VAL.line_table(rows, wait_r, self.gd, int(g.rnd), vp,
+                                 timing=str(getattr(self, "threat_timing", "equal")),
+                                 same_depth=bool(getattr(self, "line_same_depth", True)))
+        except Exception as e:  # noqa: BLE001 - no stage-3 choice on this call (noted)
+            g.notes.append(f"line stage3 table: {type(e).__name__}: {e}")
+            return None
+        if tab is None:
+            return None
+        return [str(e["key"]) for e in tab["entries"]
+                if not e["is_wait"] and e["allowed"] and float(e["adv"]) > 0.0 and str(e["key"]) in g.openings]
+
+    def _line_stage3(self, g: _Gen) -> None:
+        """Item 11 (design §3.3 item 4): once every option of the root is read or pruned, wait and the rows the core
+        may choose over it are forked once more in the base scenario to the start of round ``stop_round + 1``; the
+        row carries it as ``stage3`` and the core compares it with wait there (``value.stage3_value``). The rows are
+        picked by the shared line table (:meth:`_stage3_candidates`, the core's order): the first call of a root
+        submits wait and the first two candidates; every later call (a row landing, a stage-3 read landing) submits
+        the first candidate when it has no stage-3 read or job, until ``line_stage3_max`` rows other than wait were
+        given one on this root. A carried row's stage-3 read holds with it (round 3 item 1)."""
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        g.line_stage3_ready = False
         if not bool(getattr(self, "line_stage3_on", True)) or WAIT_KEY not in g.line_v:
             return
-        if any(k not in g.line_v and k not in g.line_pruned for k in g.openings):
+        if any(k not in g.line_v and k not in g.line_pruned and k not in g.line_refused for k in g.openings):
             return
-        top =[k for k in sorted((k for k in g.line_v if k != WAIT_KEY), key=lambda k: (-g.line_v[k], k))[:2]]
-        if not top:
+        g.line_stage3_ready = True
+        if g.line_stage3.get(WAIT_KEY, 1.0) == 0.0:
+            g.line_stage3_first = None
+            return  # wait's stage-3 read was refused: the core compares at stage 1/2, nothing more to read
+        cands = self._stage3_candidates(g)
+        g.line_stage3_first = cands[0] if cands else None
+        if not cands:
             return
+        budget = int(getattr(self, "line_stage3_max", 6))
+        if not g.line_stage3_started:
+            g.line_stage3_started = True
+            need = [k for k in [WAIT_KEY] + cands[:2] if k not in g.line_stage3]
+        else:
+            need = [k for k in cands[:1] if k not in g.line_stage3]
         cap = int(getattr(self, "line_horizon_cap_ticks", 6000))
         end3 = int(g.tick) + int(cap * 1.5)
-        # round 3 item 1: a carried row's stage-3 read holds with it; only the three without one are forked
-        need = [k for k in [WAIT_KEY] + top if k not in g.line_stage3]
-        for j, k in enumerate(need):
+        for k in need:
+            if k != WAIT_KEY:
+                if g.line_stage3_rows_n >= budget:
+                    continue
+                g.line_stage3_rows_n += 1
             g.line_stage3[k] = None
-            self.scheduler.submit(self._stage3_job(g, k, end3, PRIO_OPENING - 0.004 - 0.00001 * j))
+            self.scheduler.submit(self._stage3_job(g, k, end3, PRIO_OPENING - 0.004 - 0.00001 * g.line_stage3_n))
+            g.line_stage3_n += 1
+
+    def _publish_line_meta(self, g: _Gen, meta: Mapping[str, Any],
+                           row: tuple[str, Mapping[str, Any]] | None = None) -> None:
+        """The root's ``lines`` meta (and a row of it, ``(key, row)``) published in one store write."""
+
+        def mut(d: Any) -> None:
+            if row is not None:
+                d.put(_TABLE_ANSWER, dict(row[1], key=row[0], deps_signature=None))
+            d.meta["lines"] = meta
+
+        try:
+            self.store.publish(mut, tick=int(g.tick))
+        except Exception as e:  # noqa: BLE001 - the row stays without its read in the table (noted)
+            g.notes.append(f"line meta publish: {type(e).__name__}: {e}")
+
+    def _stage3_state(self, g: _Gen) -> str:
+        """For the core (``lines`` meta ``stage3_state``): "pending" while a stage-3 job of this root is out, or before
+        every option is read or pruned (the lab submits then), or while the first candidate is about to get one;
+        "budget" when the first candidate has no stage-3 read and the budget is spent; "done" otherwise (stage 3 off,
+        wait's read refused, no candidate, the first candidate read)."""
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        if not bool(getattr(self, "line_stage3_on", True)):
+            return "done"
+        if any(v is None for v in g.line_stage3.values()):
+            return "pending"
+        if WAIT_KEY not in g.line_v or not g.line_stage3_ready:
+            return "pending"
+        if g.line_stage3.get(WAIT_KEY, 1.0) == 0.0:
+            return "done"
+        k = g.line_stage3_first
+        if k is None or k in g.line_stage3:
+            return "done"
+        return "budget" if g.line_stage3_rows_n >= int(getattr(self, "line_stage3_max", 6)) else "pending"
 
     def _stage3_job(self, g: _Gen, key: str, end: int, prio: float) -> LabJob:
         from bloonsim.decision_core.options import WAIT_KEY
@@ -1701,10 +1791,31 @@ class DefenceLab:
                 g.line_rows[key] = row
                 g.line_stage3[key] = 0.0 if fx.get("refused") else 1.0
                 self._line_cache_put(g, key, row)  # round 3 item 1: the stage-3 read is carried with the row
-                return row
+                # the next stage-3 read on demand (the first candidate of the table with this read in it)
+                self._line_stage3(g)
+                meta = self._line_meta(g)
+            # the row and the root's meta in one publish: the core never sees the meta's state without the read
+            self._publish_line_meta(g, meta, (key, row))
+            return None  # the row is published with its read above
 
-        return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio), build=build,
-                      on_result=on_result, base_tick=int(g.tick), kind="line")
+        def on_error(msg: str) -> None:
+            # the job gave no read (failed or dropped): recorded as a refused read, so the root never waits on it
+            with self._lock:
+                if g is not self._g or key not in g.line_rows or g.line_stage3.get(key, 1.0) is not None:
+                    return
+                row = dict(g.line_rows[key])
+                row["stage3"] = {"refused": True, "error": f"stage3 job: {str(msg)[:160]}"}
+                g.line_rows[key] = row
+                g.line_stage3[key] = 0.0
+                g.notes.append(f"line stage3 {key}: {str(msg)[:80]}")
+                self._line_stage3(g)
+                meta = self._line_meta(g)
+            self._publish_line_meta(g, meta, (key, row))
+
+        # keyed apart from the row (``s3|key``): the scheduler replaces a queued job of the same key, and a stage-2 job
+        # of the row submitted later must not replace this one (nor this one it)
+        return LabJob(table=_TABLE_ANSWER, key=f"s3|{key}", deps_signature=None, priority=float(prio), build=build,
+                      on_result=on_result, base_tick=int(g.tick), kind="line", on_error=on_error)
 
     # ---- round 9 item 1: the typed mix ----
     def _t2_job(self, g: _Gen, key: str, end: int, prio: float, scen: Sequence[str] | None = None) -> LabJob:
@@ -1872,6 +1983,9 @@ class DefenceLab:
                                 "wait_v2": None if g.t2_mix is None else round(float(g.t2_mix["v2"]), 2)}
         if g.line_stage3:
             out["stage3"] = {k: (None if v is None else round(float(v), 2)) for k, v in g.line_stage3.items()}
+        # the stage-3 reads on demand (``_line_stage3``): the state the core reads, the jobs submitted on this root
+        out["stage3_state"] = self._stage3_state(g)
+        out["stage3_n"] = int(g.line_stage3_n)
         if g.line_scen.get("keys"):
             out.update(scenarios=len(g.line_scen["keys"]), stage1=g.line_sstar, stage2=sorted(g.line_stage2),
                        timing=g.line_scen.get("timing"))
@@ -2198,6 +2312,16 @@ class DefenceLab:
                             if todo:
                                 self._land_carried(g, todo)
                 g.notes.append(f"line wait refused: {str(fx.get('error'))[:80]}")
+            elif o is not None:
+                # an option whose fork was refused is read (it never gets a value): the stage-3 precondition counts it
+                meta = None
+                with self._lock:
+                    if g is self._g:
+                        g.line_refused.add(key)
+                        self._line_stage3(g)
+                        meta = self._line_meta(g)
+                if meta is not None:
+                    self._publish_line_meta(g, meta)
             return row
         if fx["round_ticks"] is not None and fx["reached"]:
             self._line_round_ticks = float(fx["round_ticks"])  # the next roots' save limit reads the measured clock
