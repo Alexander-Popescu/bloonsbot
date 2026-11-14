@@ -715,6 +715,7 @@ starting value; a switch is a behaviour kept on or off by its default.
 | `lines_bound_order` | True | M2: the root reads by the bound / expected value and prunes by the bound | switch |
 | `act_margin_by_round` | ((1, 0.0),) | the least gain over wait that moves the bot (V units: dollars while the win scale is unset) | placeholder |
 | `lines_scenarios` | True | M3: the line forks play his rushes as scenarios beside the natural rounds | switch |
+| `lines_scenarios_from_round` | 3 | the line scenarios (M3), the answers as options (M4) and the live reaction apply from this round on; before it the core behaves as with `lines_scenarios` False (0 or 1: from the start) | fitted on round 1 (ladder), placeholder for later rounds |
 | `threat_timing` | "equal" | how a scenario family's mass is split over the horizons (`value.scenario_weights`) | switch |
 | `stream_window_ticks` | 600 | his last sends of this window replayed in the line forks | placeholder |
 | `pi_react_rbe` | 60.0 | the RBE on our field that triggers the reaction in the line forks (and the mirror's on his field, M9) | placeholder |

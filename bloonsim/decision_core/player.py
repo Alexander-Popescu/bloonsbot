@@ -285,6 +285,8 @@ class TablesPlayer(RootPlayer):
             dl.lines_bound_order = bool(getattr(self.core, "lines_bound_order", False))
             # M3: scenarios in the line forks (his rushes by the send model, his stream, our reaction inside)
             dl.line_scenarios = bool(getattr(self.core, "lines_scenarios", False)) and dl.lines_bound_order
+            # ... from this round on (``DefenceLab.line_flags``: before it a root runs as with the scenarios off)
+            dl.line_scenarios_from_round = int(getattr(self.core, "lines_scenarios_from_round", 0) or 0)
             dl.threat_timing = str(getattr(self.core, "threat_timing", "equal"))
             dl.line_stream_window_ticks = int(getattr(self.core, "stream_window_ticks", 0))
             pi = getattr(self.core, "pi_react_rbe", None)
@@ -1439,6 +1441,8 @@ class TablesPlayer(RootPlayer):
         c = self.core
         if not (getattr(c, "live_react", False) and getattr(c, "lines_scenarios", False)) or self.runner is None:
             return []
+        if int(getattr(obs, "round", 0) or 0) < int(getattr(c, "lines_scenarios_from_round", 0) or 0):
+            return []  # the scenarios (and with them the live reaction) apply from this round on
         if bool(getattr(obs, "match_over", False)):
             return []
         tick = int(obs.tick)

@@ -803,6 +803,9 @@ class DefenceLab:
         self.his_stream_retry_ticks = max(1, int(his_stream_retry_ticks))
         self.validate_answers = bool(validate_answers)
         self.seed = int(seed)
+        #: ``RuleCoreV2.lines_scenarios_from_round`` (set by the player): a root of an earlier round runs with
+        #: ``line_scenarios`` and the flags chained on it off (:meth:`line_flags`); 0 = from the start
+        self.line_scenarios_from_round = 0
         self._lock = threading.RLock()
         self._gen_n = 0
         self._g: _Gen | None = None
@@ -813,6 +816,13 @@ class DefenceLab:
         self._answers: dict[str, dict[str, Any]] = {}
         self._answer_gen: dict[str, int] = {}
         self.history: list[dict[str, Any]] = []
+
+    def line_flags(self, rnd: int) -> dict[str, bool]:
+        """The effective line flags of a root of round ``rnd``: ``scenarios`` (``line_scenarios``), ``answers``
+        (``line_answers``), ``sends`` (``line_sends``), ``rush`` (``line_rush``) as the player set them, all off
+        before ``line_scenarios_from_round`` (the chain hangs on the scenarios: off, the others are off too)."""
+        on = int(rnd) >= int(getattr(self, "line_scenarios_from_round", 0) or 0)
+        return {k: on and bool(getattr(self, f"line_{k}", False)) for k in ("scenarios", "answers", "sends", "rush")}
 
     # ---- refresh ----
     def refresh(self, state: Any, me: int, tick: int, eco_rows: Sequence[Any] | None = None, *,
@@ -1087,6 +1097,7 @@ class DefenceLab:
         from bloonsim.search.value import features_at
 
         bound = bool(getattr(self, "lines_bound_order", False))
+        fl = self.line_flags(int(rnd))
         n = None if bound else int(getattr(self, "line_rows_max", 16))
         hr = int(getattr(self, "line_horizon_rounds", 2))
         cap = max(1, int(getattr(self, "line_horizon_cap_ticks", 6000)))
@@ -1107,20 +1118,20 @@ class DefenceLab:
                               stored=bool(getattr(self, "line_stored", True)),
                               route_n=int(getattr(self, "line_route_spots", 0)))
             spots = O.continuation_farm_spots(state, me, gd, tuple(loadout), bad_spots=bad)
-            if bool(getattr(self, "line_answers", False)):
+            if fl["answers"]:
                 # M4: the ANSWER enumeration's rows are options too (sale-funded and defence-sale rows included)
                 have = {o.key for o in opts}
                 mx = getattr(self, "line_answer_rows_max", None)
                 opts = list(opts) + [o for o in O.answer_options(
                     [g.specs[k] for k in g.order if k in g.specs], state, me, gd, cash=cash,
                     max_rows=None if mx is None else int(mx),
-                    include_economy=bool(getattr(self, "line_sends", False))) if o.key not in have]
-            if bool(getattr(self, "line_sends", False)) and bool(getattr(self, "line_eco_sends", True)):
+                    include_economy=fl["sends"]) if o.key not in have]
+            if fl["sends"] and bool(getattr(self, "line_eco_sends", True)):
                 # item 8: every unlocked eco send (the modal chain among them), dominated ones left out
                 es = O.eco_send_options(state, me, gd, cash=cash)
                 if es:
                     opts = [o for o in opts if str(getattr(getattr(o, "spec", None), "base", "")) != "eco.chain"] + es
-            if bool(getattr(self, "line_rush", False)):
+            if fl["rush"]:
                 opts = list(opts) + self._rush_options(g, state, me, cash)
             # item 11: one line per action: a one-step option the generator and the enumeration both made (the same
             # first action at the same price) is forked once (the first made is kept)
@@ -1151,7 +1162,7 @@ class DefenceLab:
             g.notes.append(f"line options: {type(e).__name__}: {e}")
             return
         sm = _sell_mod(gd)
-        scen_on = bool(getattr(self, "line_scenarios", False))
+        scen_on = fl["scenarios"]
         react = stream = None
         scash = 0.0
         rearm = None
@@ -1319,7 +1330,7 @@ class DefenceLab:
         rounds_left = span / rt if rt else 0.0
         root_lives = int(g.lives0)
         wl = int(wait.get("lives") or root_lives)
-        scen = g.line_scen if bool(getattr(self, "line_scenarios", False)) else {}
+        scen = g.line_scen if self.line_flags(int(g.rnd))["scenarios"] else {}
         per = wait_v.get("per") or {}
         timing = str(getattr(self, "threat_timing", "equal"))
         # M3: where wait dies in a scenario the bound is the natural one plus his price of the rush (his cash gone
@@ -2486,7 +2497,7 @@ class DefenceLab:
             return row
 
     def _submit_answers(self, g: _Gen, hold: Mapping[str, Any]) -> None:
-        if bool(getattr(self, "line_answers", False)):
+        if self.line_flags(int(g.rnd))["answers"]:
             return  # M4: the answers are options of the line forks (``_submit_lines``); no ANSWER row of their own
         urgent = not bool(hold.get("passes_p1"))
         keys = [k for k in g.order if k != "hold"]
