@@ -49,6 +49,8 @@ class Policy:
         #: power -> the ActivatePower a logged line of this seat used (the bot's, else the pro's): its spot was
         #: accepted by the engine, so the branch uses it before atoms' track point (refused on the pinned engine)
         self.known_power: dict[str, Any] = {}
+        #: round 7 item 3: [(from tick, to tick)] of his Power Lock on us (set by search2_round from his rows)
+        self.power_lock_windows: list[tuple[int, int]] = []
 
     # ---- items (the branches) ----
     def items(self, n: Any, obs: Any) -> list[Item]:
@@ -126,7 +128,7 @@ class Policy:
         # round 6 decision 1: the economy and sabotage powers of the loadout are items at every decision point (cost
         # 0, never asleep: when to use one is the choice); the spot of a logged use of this seat (the bot's, else the
         # pro's) when the power needs one, else an instant use
-        if getattr(p, "ECO_POWER_ITEMS", False):
+        if getattr(p, "ECO_POWER_ITEMS", False) and self.power_usable(n):
             from bloonsim.match.actions import ActivatePower
 
             for pw in getattr(obs.me, "powers", None) or ():
@@ -148,7 +150,7 @@ class Policy:
                 self._cnt("eco_power_items")
         # wave-tick items
         if getattr(n, "at_wave", False):
-            if p.POWER_BRANCH:
+            if p.POWER_BRANCH and self.power_usable(n):
                 for pw in getattr(obs.me, "powers", None) or ():
                     a = (self.known_power.get(str(pw.power)) if p.POWER_KNOWN_SPOT else None) or \
                         self.s.isrc.src._power_action(str(pw.power))
@@ -169,6 +171,30 @@ class Policy:
                                             (KIND_ORDER["power"], key), sp, int(tv.id), True))
         _ = PlaceTower
         return out
+
+    #: SabotagePower_PowerLock: "Opponent can't use any Battle Powers for 10 seconds" (PowerDefinitions)
+    POWER_LOCK_S = 10.0
+
+    def power_usable(self, n: Any) -> bool:
+        """Round 7 item 3: a power is accepted by the engine (``match.powers``) only outside the global power lock
+        (``rules.power_global_cooldown`` seconds after any power of ours: ``power_locked``) and outside his Power Lock
+        (his logged ``SabotagePower_PowerLock`` uses, ``POWER_LOCK_S`` each); the per-power cooldown and uses are read
+        from the observation by the caller."""
+        tick = int(n.r.tick)
+        gcd = int(math.ceil(float(getattr(getattr(self.gd, "rules", None), "power_global_cooldown", 0.0) or 0.0)
+                            * 60.0))
+        last = None
+        for st in getattr(n, "line", None) or ():
+            if any(str(k).startswith(("power:", "HOLE power")) for k in st[1]):
+                last = int(st[0])
+        if last is not None and tick < last + gcd:
+            self._cnt("power_skip_global_lock")
+            return False
+        for a, b in self.power_lock_windows:
+            if a <= tick < b:
+                self._cnt("power_skip_his_power_lock")
+                return False
+        return True
 
     def picks(self, tv: Any, bl: Any) -> dict[str, int]:
         """The bloon each mode of TARGET_SET would shoot next among the bloons in ``tv``'s range (the engine's

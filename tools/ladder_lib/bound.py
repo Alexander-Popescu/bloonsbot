@@ -65,6 +65,14 @@ class Bound:
             self.queue_size = int(SEND_QUEUE_SIZE)
         except Exception:  # noqa: BLE001
             self.queue_size = 6
+        #: round 7 item 5: the farm powers' banana terms of the node being bounded ((extra rounds, [(boost, rounds)])),
+        #: set by power_terms; his recorded sends (tick, bloonset, regrow) and his powers, set by search2_round, for
+        #: Rubber to Gold's pop bound
+        self._farm_pw: tuple[float, list[tuple[float, float]]] | None = None
+        self.his_sends: list[tuple[int, str, bool]] = []
+        self.his_powers: tuple[str, ...] | None = None
+        self._nodes_of: dict[str, int] = {}
+        self._pop_cache: dict[tuple, float] = {}
         self.on_stage()
 
     def on_stage(self) -> None:
@@ -156,7 +164,15 @@ class Bound:
 
     def _bananas(self, u: int) -> float:
         left = max(0.0, float(self.s.Tc) - float(u)) / self.round_len
-        return float(self.p.BANANA_ROUNDS) * min(1.0, left + 0.25)
+        b = float(self.p.BANANA_ROUNDS) * min(1.0, left + 0.25)
+        fp = self._farm_pw
+        if fp is not None:
+            # round 7 item 5: Genetically Enhanced Crops (g extra rounds of every farm's bananas) and the farm
+            # multipliers (Fertile / Better Soil, Dual Eco Boost: +m on at most `rounds` rounds of bananas each, the
+            # extra rounds included; summed, so overlapping effects are over-counted: admissible)
+            b2 = b + float(fp[0])
+            b = b2 + sum(float(m) * min(float(r), b2) for m, r in fp[1])
+        return b
 
     def relax(self, cash: float, income: float, farm_rate: float, sell: float, tick: int, next_pay: int,
               sends: Sequence[tuple], horizon: str, stand: Sequence[Sequence[tuple]] = (),
@@ -211,7 +227,7 @@ class Bound:
             rmax = max((max(0.0, d) / cc for cc, d in self.chains), default=0.0)
             for g in stand:
                 rmax = max([rmax] + [max(0.0, d) / cc for cc, d in g if cc > 0])
-            rb = rmax * float(self.p.BANANA_ROUNDS) * coll
+            rb = rmax * max(float(self.p.BANANA_ROUNDS), self._bananas(int(tick))) * coll  # farm powers included
             if rb < 1.0:
                 sold = asset if int(s.j) >= int(self.p.SELL_FROM_ROUND) else 0.0  # sells fund purchases then
                 M = (c + sold + inc * (len(events) - 1)) / (1.0 - rb)
@@ -295,56 +311,151 @@ class Bound:
             queued = int(n.r.queued_against(s.me))
         except Exception:  # noqa: BLE001
             queued = 0
+        dc, di = self.power_terms(o, inc)  # first: it sets the farm powers' banana terms
         ban = fr * self._bananas(tick) * float(self.lp.FARM_COLLECT)
         pick = sum(float(c.value) for c in (getattr(o.my_board, "collectables", None) or ()))
         log: dict[str, Any] = {"tick": tick, "Tc": int(s.Tc), "cash": cash0, "standing_bananas": ban,
                                "pickups": pick, "income": inc, "farm_rate": fr, "sell": sell, "queued": queued,
                                "sf": self.sf, "chains_best_ratio": [list(x) for x in sorted(self.chains, key=lambda x: -(float(x[1]) / max(1e-9, float(x[0]))))][:6]}
-        dc, di = self.power_terms(o, inc)
         log["powers_cash"], log["powers_income"] = dc, di
+        log["farm_powers"] = self._farm_pw
         log["value"] = self.relax(cash0 + ban + pick + dc, inc + di, fr, sell, tick, nxt, sends, horizon,
                                   self.standing(o), queued, log=log)
         return log
 
     #: round 6: the most one use of an economy power adds (the power descriptions, game_data PowerDefinitions):
     #: ("inc", k): income + k; ("inc_round", k): income + k x round; ("cash_round", k): cash + k x round; ("amp",):
-    #: cash + the income (the next payout doubled); ("copy", cap): income up to cap. A power not listed (farm
-    #: multipliers, per-pop cash, cheaper sends) makes the bound unbounded (UNBOUNDED_CASH): admissible, no pruning
+    #: cash + the income (the next payout doubled); ("copy", cap): income up to cap.
+    #: Round 7 item 5, the rest of the economy powers (WeaponDefinitions/EconomyPower/*.weapon):
+    #: ("farm", m, R): every farm's bananas x (1 + m) for R rounds (TowerModifier CollectableMoney, RoundDuration R;
+    #: counted as R + 1 rounds: the use's own round may be partly covered); ("farm_rounds", g): every farm fires g
+    #: rounds of bananas at once (WeaponBurstFire MaxShotsMult g); ("budget", f, s): sends cost x f for s seconds
+    #: (ApplyBloonSpawnModifier BloonCostMultiplier); ("per_pop", k, s, cap): k $ per pop on our field for s seconds,
+    #: at most cap per use (GrantCashPerPop; cap = the task's 50000 constant). A rule may be a tuple of rules.
+    #: A power still not listed makes the bound unbounded (UNBOUNDED_CASH): admissible, no pruning.
     ECO_POWER_MAX = {"EconomyPower_SaltedWounds": ("inc", 100.0), "EconomyPower_EcoBoost": ("inc_round", 4.0),
                      "EconomyPower_ImprovedEcoBoost": ("inc_round", 5.0),
                      "EconomyPower_SuperEcoBoost": ("inc_round", 6.0),
                      "EconomyPower_CashInjection": ("cash_round", 50.0), "EconomyPower_EcoAmplifier": ("amp",),
-                     "EconomyPower_CopyEco": ("copy", 550.0)}
+                     "EconomyPower_CopyEco": ("copy", 550.0),
+                     "EconomyPower_FertileSoil": ("farm", 0.40, 2.0),
+                     "EconomyPower_BetterSoil": ("farm", 0.30, 3.0),
+                     "EconomyPower_DualEcoBoost": (("farm", 0.25, 3.0), ("inc_round", 3.0)),
+                     "EconomyPower_GeneticallyEnhancedCrops": ("farm_rounds", 2.0),
+                     "EconomyPower_BudgetBloons": ("budget", 0.5, 15.0),
+                     "EconomyPower_RubberToGold": ("per_pop", 3.0, 15.0, 50000.0)}
     UNBOUNDED_CASH = 1.0e7
+    #: his bloon powers that change neither the number nor the kind of the bloons on our field (speed, health only);
+    #: with any other one (Crowded Bloons, Jam Packed, Upgrade Bloons, ...) Rubber to Gold falls back to its cap
+    POP_NEUTRAL_BLOON_POWERS = ("Boost", "TurboMoabs", "BeefyMoabs")
+
+    def _tree_nodes(self, name: str) -> int:
+        """Pop events one bloon of type ``name`` can give: itself and every child bloon below it (one
+        CBloonPoppedEvent per bloon popped, children included)."""
+        v = self._nodes_of.get(name)
+        if v is None:
+            d = self.gd.bloons.get(name)
+            v = 1 + sum(self._tree_nodes(str(c)) for c in (getattr(d, "children", ()) or ())) if d is not None else 1
+            self._nodes_of[name] = v
+        return v
+
+    def pops_bound(self, o: Any) -> float | None:
+        """At most how many bloons can pop on our field from ``o`` to the window's end: the bloons on the field, the
+        waves queued against us, his recorded sends from 30 s back to Tc, and the natural rounds from the current one
+        to the window's last, each counted with every child; a regrowing bloon x (1 + its tree x the window / the
+        regrow interval). None when his bloon powers can add or rank up bloons (no data bound then)."""
+        hp = self.his_powers
+        if hp is None:
+            hp = tuple(str(p.power) for p in (getattr(o.opponent, "powers", None) or ()))
+        for p in hp:
+            if str(p).startswith("BloonPower_") and not any(k in str(p) for k in self.POP_NEUTRAL_BLOON_POWERS):
+                return None
+        try:
+            from bloonsim.constants import REGROW_INTERVAL_S
+        except Exception:  # noqa: BLE001
+            REGROW_INTERVAL_S = 1.0
+        tick, Tc, j = int(o.tick), int(self.s.Tc), int(self.s.j)
+        win_s = max(0.0, float(Tc - tick)) / 60.0 + 15.0
+        regrow_k = win_s / max(1e-3, float(REGROW_INTERVAL_S))
+
+        def cnt(name: str, regrow: bool) -> float:
+            n = float(self._tree_nodes(name))
+            return n * (1.0 + n * regrow_k) if regrow else n
+
+        total = 0.0
+        for b in (getattr(o.my_board, "bloons", None) or ()):
+            total += cnt(str(b.type_name), bool(b.regrow))
+        for w in (getattr(o.my_board, "incoming_sends", None) or ()):
+            d = self.sets.get(str(w.bloonset))
+            if d is not None:
+                total += float(d.quantity) * cnt(str(d.bloon), bool(w.regrow))
+        key = (int(o.round), j, Tc, tick // 600)
+        nat = self._pop_cache.get(key)
+        if nat is None:
+            nat = 0.0
+            for rd in getattr(self.gd, "rounds", ()) or ():
+                if int(o.round) <= int(rd.index) <= j + 1:
+                    for w in rd.waves:
+                        nat += float(w.count) * cnt(str(w.bloon), bool(w.is_regen))
+            for at, bs, rg in self.his_sends:
+                if (tick // 600) * 600 - 1800 <= int(at) <= Tc:
+                    d = self.sets.get(str(bs))
+                    if d is not None:
+                        nat += float(d.quantity) * cnt(str(d.bloon), bool(rg))
+            self._pop_cache[key] = nat
+        return total + nat
 
     def power_terms(self, o: Any, inc: float) -> tuple[float, float]:
         """(cash, income) the node's economy powers with uses left can add at most in the window (round 6, with
-        ``ECO_POWER_ITEMS``: the search uses them); sabotage powers add nothing to our measure."""
+        ``ECO_POWER_ITEMS``: the search uses them); sabotage powers add nothing to our measure. Sets the farm powers'
+        banana terms (:meth:`_bananas`) for the node."""
+        self._farm_pw = None
         if not getattr(self.p, "ECO_POWER_ITEMS", False):
             return 0.0, 0.0
-        rnd = float(max(1, int(self.s.j)))
+        # the window ends in round j + 1 (Tc = its start + two payouts): a use there gets that round's number
+        rnd = float(max(1, int(self.s.j) + 1))
         dc = di = 0.0
         amp = 0
+        g = 0.0
+        boosts: list[tuple[float, float]] = []
         for pw in getattr(o.me, "powers", None) or ():
             name = str(pw.power)
             u = int(getattr(pw, "uses_left", 0) or 0)
             if u <= 0 or not name.startswith("EconomyPower_"):
                 continue
-            rule = self.ECO_POWER_MAX.get(name)
-            if rule is None:
+            rule0 = self.ECO_POWER_MAX.get(name)
+            if rule0 is None:
                 return self.UNBOUNDED_CASH, 0.0
-            if rule[0] == "inc":
-                di += float(rule[1]) * u
-            elif rule[0] == "inc_round":
-                di += float(rule[1]) * rnd * u
-            elif rule[0] == "cash_round":
-                dc += float(rule[1]) * rnd * u
-            elif rule[0] == "copy":
-                di += max(0.0, float(rule[1]) - float(inc))
-            elif rule[0] == "amp":
-                amp += u
+            for rule in (rule0 if isinstance(rule0[0], tuple) else (rule0,)):
+                if rule[0] == "inc":
+                    di += float(rule[1]) * u
+                elif rule[0] == "inc_round":
+                    di += float(rule[1]) * rnd * u
+                elif rule[0] == "cash_round":
+                    dc += float(rule[1]) * rnd * u
+                elif rule[0] == "copy":
+                    di += max(0.0, float(rule[1]) - float(inc))
+                elif rule[0] == "amp":
+                    amp += u
+                elif rule[0] == "farm":
+                    boosts.append((float(rule[1]), (float(rule[2]) + 1.0) * u))
+                elif rule[0] == "farm_rounds":
+                    g += float(rule[1]) * u
+                elif rule[0] == "budget":
+                    # the saving: (1 - f) of the price of every eco send the queue accepts in s seconds, per use
+                    sends, _ = self.send_options(o)
+                    eco = [x for x in sends if x[0] > 0 and x[1] > 0]
+                    if eco:
+                        n_s = float(self.queue_size + 1) + float(rule[2]) * 60.0 / max(1.0, min(x[2] for x in eco))
+                        dc += (1.0 - float(rule[1])) * max(x[0] for x in eco) * n_s * u
+                elif rule[0] == "per_pop":
+                    pops = self.pops_bound(o)
+                    per_use = float(rule[3]) if pops is None else min(float(rule[3]), float(rule[1]) * pops)
+                    dc += per_use * u
         if amp:
             dc += float(inc + di) * amp
+        if g > 0 or boosts:
+            self._farm_pw = (g, boosts)
         return dc, di
 
     def node(self, n: Any, defspend: float | None = None) -> list[tuple[int, float, float]]:
@@ -363,10 +474,10 @@ class Bound:
         except Exception:  # noqa: BLE001
             queued = 0
         lives = 0 if n.dead else max(0, int(n.r.lives(s.me)))
+        dc, di = self.power_terms(o, inc)  # first: it sets the farm powers' banana terms (_bananas)
         # the bananas the standing farms still drop in the window and the pickups on the field come as cash now
         cash += fr * self._bananas(tick) * float(self.lp.FARM_COLLECT) + \
             sum(float(c.value) for c in (getattr(o.my_board, "collectables", None) or ()))
-        dc, di = self.power_terms(o, inc)
         cash, inc = cash + dc, inc + di
         return self.triples(lives, cash, inc, fr, sell, tick, nxt, sends,
                             float(n.defspend if defspend is None else defspend), self.standing(o), queued)
