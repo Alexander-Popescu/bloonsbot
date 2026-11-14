@@ -284,7 +284,7 @@ def wd_scan(ds: str, window: int) -> None:
     from bloonsim.players.pro import load_records
 
     recs = load_records(ds)
-    ex = tuple(getattr(paths, "POOL_EXCLUDE_TOWERS", ()) or ())
+    ex = tuple(getattr(paths, "POOL_EXCLUDE_TOWERS_AS_OPPONENT", ()) or ())  # [pool-roles] a simulated use
     n_rec = n_wd = n_hit = 0
     seats: list[tuple[int, str]] = []
     for mid in sorted(recs):

@@ -580,7 +580,8 @@ def unusable_reason(x: Mapping[str, Any]) -> str | None:
     open loop pop far less than the real game); the self check crashed or failed (the seat's own recorded inputs do
     not reach his record at ``E`` on the run's loop, :func:`compare_pro` computed here from the stored summaries: the
     simulator does not reproduce that window, so the position measures nothing about the bot)."""
-    manual = [t for t in loadout_of(x) if t in paths.POOL_EXCLUDE_TOWERS]
+    # [pool-roles] a position replays the seat's own recorded play: the simulated uses' switch
+    manual = [t for t in loadout_of(x) if t in paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT]
     if manual:
         return f"manual-aim tower in the loadout ({', '.join(manual)})"
     s = x.get("self") or {}

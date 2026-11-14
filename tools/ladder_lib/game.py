@@ -435,11 +435,12 @@ def main_one(argv: Sequence[str] | None = None) -> int:
 
 
 def survival_fids() -> list[str]:
-    """Every ``pool.schedule`` fixture of kind ``pro_recorded``, in schedule order."""
+    """Every ``pool.schedule`` fixture of kind ``pro_recorded``, in schedule order, the P seats only included
+    ([pool-roles] ``schedule(ladder=True)``)."""
     from bloonsim.league import pool as P
     from bloonsim.league.scoring import RECORDED
 
-    return [str(f["fid"]) for f in P.schedule(P.load_pool()) if f["opp_kind"] == RECORDED]
+    return [str(f["fid"]) for f in P.schedule(P.load_pool(), ladder=True) if f["opp_kind"] == RECORDED]
 
 
 def script_path() -> Path:

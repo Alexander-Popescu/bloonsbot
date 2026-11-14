@@ -65,6 +65,13 @@ WITHDRAW_MIN = 100.0
 WITHDRAW_TOL = 20.0
 #: at most this many banks are combined to explain one jump
 WITHDRAW_MAX_BANKS = 4
+#: a decision / pickup stamped at most this many ticks after a sample may already be in it (the message lags the GT;
+#: ``tools/ladder_lib/precord.RecordP.JITTER_TICKS``): a jump such a stamp explains is not a withdrawal
+STAMP_JITTER_TICKS = 10
+#: [bank-low] a jump no set of banks explains is still one standing bank's withdrawal when it lies between this share
+#: of the bank's rule balance and that balance (the rule over-fills some banks: OPEN_ISSUES, the deposit cadence);
+#: 0 switches it off. A named parameter: the cash is the jump either way, only the balance after it changes
+WITHDRAW_LOW_SHARE = 0.5
 _TRAP = "bloon trap"
 
 
@@ -913,6 +920,32 @@ class Ledger:
         per = {k: b.balance(int(t)) for k, b in self.banks(slot).items() if b.standing(int(t))}
         return sum(v[0] for v in per.values()), sum(v[1] for v in per.values()), per
 
+    def _jitter_explains(self, slot: int, t0: int, c0: float, i0: float, t1: int, c1: float,
+                         pays: Sequence[int] | None) -> bool:
+        """The move from the sample at ``t0`` to the one at ``t1`` leaves less than :data:`WITHDRAW_MIN` once the
+        own decisions / pickups stamped within :data:`STAMP_JITTER_TICKS` after ``t0`` are taken as already in that
+        sample, or those after ``t1`` as already in it (each prefix tried)."""
+        J = int(STAMP_JITTER_TICKS)
+        own = [i for i in self._own[int(slot)]]
+        early = [i for i in own if int(t0) < int(self.acts[i]["tick"]) <= int(t0) + J]
+        late = [i for i in own if int(t1) < int(self.acts[i]["tick"]) <= int(t1) + J]
+        early, late = early[:4], late[:4]
+        p_early = self.pickups_in(slot, int(t0), int(t0) + J)[:4]
+        p_late = self.pickups_in(slot, int(t1), int(t1) + J)[:4]
+        if not (early or late or p_early or p_late):
+            return False
+        for a in range(len(early) + 1):
+            for b in range(len(late) + 1):
+                for pa in range(len(p_early) + 1):
+                    for pb in range(len(p_late) + 1):
+                        if a == b == pa == pb == 0:
+                            continue
+                        mv = self.move(slot, t0, c0, i0, t1, pays, early[:a], late[:b], with_banks=False,
+                                       pick_skip=p_early[:pa], pick_extra=p_late[:pb])
+                        if mv.get("cash") is not None and abs(c1 - float(mv["cash"])) < WITHDRAW_MIN:
+                            return True
+        return False
+
     def withdrawals(self, slot: int, pays: Sequence[int] | None = None) -> list[dict[str, Any]]:
         """The slot's bank withdrawals inferred from its samples (cached): sample by sample the move from one sample
         to the next (fitted payouts) leaves a jump; a jump of at least :data:`WITHDRAW_MIN` that the balance interval
@@ -940,6 +973,12 @@ class Ledger:
                 continue
             if any(abs(jump - k * float(mv["income"])) <= WITHDRAW_TOL for k in (1, 2)):
                 continue  # a payout on the other side of the sample (the fitted phase), not a withdrawal
+            if self._jitter_explains(slot, t0, float(a[1]), float(a[2]), t1, float(b[1]), pays):
+                # a decision or pickup stamped within STAMP_JITTER_TICKS of a sample that already holds it (the
+                # message lags the GT: ``precord.RecordP.resolve``), not a withdrawal
+                self.__dict__.setdefault("jitter", {}).setdefault(slot, []).append({"sample": t1,
+                                                                                   "jump": round(jump, 2)})
+                continue
             cands = [k for k, bk in banks.items() if bk.standing(t1)]
             best = None
             for n in range(1, min(WITHDRAW_MAX_BANKS, len(cands)) + 1):
@@ -953,6 +992,18 @@ class Ledger:
                             best = (key, combo, lo, hi)
                 if best is not None:
                     break
+            how = "rule"
+            if best is None and WITHDRAW_LOW_SHARE > 0:
+                # [bank-low] one standing bank whose rule balance is above the jump but within WITHDRAW_LOW_SHARE of
+                # it: a withdrawal (it empties the bank: the balance after it is exact) of a bank the rule over-fills
+                # (the deposit cadence the simulator lacks too: DUDOKRY/0 16754, OPEN_ISSUES)
+                for k in cands:
+                    lo, hi = banks[k].balance(t0 + 1)[0], banks[k].balance(t1)[1]
+                    if hi > 0 and WITHDRAW_LOW_SHARE * lo <= jump < lo - WITHDRAW_TOL:
+                        if best is None or abs(jump - lo) < abs(jump - best[2]):
+                            best = ((1, abs(jump - lo)), (k,), lo, hi)
+                if best is not None:
+                    how = "below the rule"
             if best is None:
                 self.__dict__.setdefault("unmatched", {}).setdefault(slot, []).append(
                     {"sample": t1, "jump": round(jump, 2), "banks": {k: banks[k].balance(t1) for k in cands}})
@@ -968,7 +1019,8 @@ class Ledger:
                 banks[k].withdrawn.append(int(tau))
                 banks[k]._cache.clear()
             found.append({"tick": int(tau), "sample": t1, "banks": list(combo), "jump": round(jump, 2),
-                          "balance_lo": round(sum(x[0] for x in at), 2), "balance_hi": round(sum(x[1] for x in at), 2)})
+                          "balance_lo": round(sum(x[0] for x in at), 2), "balance_hi": round(sum(x[1] for x in at), 2),
+                          "how": how})
         self._withdrawals[slot] = found
         return found
 
@@ -1020,7 +1072,8 @@ class Ledger:
     def move(self, slot: int, t0: int, cash: float, inc: float, t: int, pays: Sequence[int] | None = None,
              skip: Sequence[int] = (), extra: Sequence[int] = (), choke: bool = True, *,
              decisions: Sequence[int] | None = None, inclusive: bool = True, with_banks: bool = True,
-             pick_skip: Sequence[tuple[int, int]] = (), pick_extra: Sequence[tuple[int, int]] = ()) -> dict[str, Any]:
+             pick_skip: Sequence[tuple[int, int]] = (), pick_extra: Sequence[tuple[int, int]] = (),
+             leak_shift: int = 0, round_in_sample: bool = False) -> dict[str, Any]:
         """Cash and income at the end of trace tick ``t`` from ``(cash, inc)`` at the end of tick ``t0``: own decisions
         in (t0, t] (``decisions`` given: exactly those; less ``skip``, plus ``extra`` at ``t``), payouts in (t0, t]
         (``pays``; default the fitted grid), pickups (less ``pick_skip``, plus ``pick_extra`` at ``t``: (row tick,
@@ -1061,11 +1114,14 @@ class Ledger:
                     ev.append((rt if inside else int(t), 2, ("pick", (rt, key))))
         for r, rs in self.starts[slot].items():
             q = int(rs) + int(ROUND_PAY_LAG)
-            if int(t0) < q <= hi_t:
+            if int(t0) < q <= hi_t and not (round_in_sample and int(rs) <= int(t0)):
+                # ``round_in_sample``: a sample stamped on the round-start tick that already holds the round's pay
+                # (DUEFPWG/1 14776: the Cobras' Wired Funds in it), chosen by ``precord.RecordP.resolve``
                 ev.append((q, 3, ("round", int(r))))
-        for q, v in self.leak_income[slot]:
-            if int(t0) < int(q) <= hi_t:
-                ev.append((int(q), 4, ("leak", v)))
+        for q, v in self.leak_income[slot]:  # ``leak_shift``: the window's own report lag ([leak-lag], precord)
+            q = int(q) + int(leak_shift)
+            if int(t0) < q <= hi_t:
+                ev.append((q, 4, ("leak", v)))
         if with_banks and self.banks(slot):
             for w in self.withdrawals(slot):
                 if int(t0) < int(w["tick"]) <= hi_t:
