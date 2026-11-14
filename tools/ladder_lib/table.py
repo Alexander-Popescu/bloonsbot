@@ -778,7 +778,7 @@ def whole_lines(vs: Sequence[Mapping[str, Any]], k: int, params: Any) -> list[st
              f"({(100.0 * (len(counted) - len(fails)) / len(counted)) if counted else 0:.1f} %); failed V1 "
              f"{sum(1 for _v, w in fails if 'V1' in w['failed'])}, V2 {sum(1 for _v, w in fails if 'V2' in w['failed'])}",
              f"- pro used a power the bot cannot have by T({k + 2}): {len(pw)} seats; without them: counted "
-             f"{len(counted) - len(pw)}; passed {len(counted) - len(pw) - sum(1 for _v, w in fails if w.get('p_powers'))}"
+             f"{len(counted) - len(pw)}; passed {len(counted) - len(pw) - sum(1 for _v, w in fails if not w.get('p_powers'))}"
              f" (flagged * below)",
              f"- left out: sim_off {sum(1 for _v, w in ws if w.get('sim_off'))}, no P or no T({k + 2}) snapshot "
              f"{sum(1 for _v, w in ws if not w.get('counted') and not w.get('sim_off'))}",
