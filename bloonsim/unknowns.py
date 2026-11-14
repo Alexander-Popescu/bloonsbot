@@ -580,6 +580,28 @@ class UnknownsConfig:
     #: ``tests/trace_real/test_training_park_economy.py``). Digested only when changed.
     round_timer_list: str = field(default="game", metadata={"digest": "unless_default"})
 
+    # ---- [sim-audit r10] named open exceptions (the traces show them; the binary rule has not explained them) ----
+    #: Forward-movement cut-off: the sim applies ``CForwardMovement::Process`` @0x1003f4f3e as read (travelled +=
+    #: f32 |f32(f32(speed * dir) * dt)| per move on the world grid, ``travelled >= CutOffDistance`` -> OnCutOffEnd +
+    #: Terminate; ``engine.projectiles._move_forward`` / ``_cutoff``, ``cpp/full`` likewise): "binary_read" (the only
+    #: value implemented). It is exact for every Forward dart on the traces except three MonkeyEngineerSentry darts,
+    #: which the game keeps one move past the sim's cut-off move (the sim kills them a tick early):
+    #: btdb_20261027_231845_supermonkey (dart of tick 2184), btdb_20261104_224338_glacier (tick 4213) and
+    #: btdb_20261106_220220_game (dart real id 1584, slot 0, first divergence tick 4783). Every distance formula tried agrees with the sim on these three
+    #: (tools/_scratch_sentrycut.py, sim-audit r9 / r10: |(s*d)*dt|, |d*(s*dt)|, s*dt, double hypot, double sum,
+    #: n * step, f32 sums of local / world deltas, f32 distance from the launch point, world or local). Not settled:
+    #: the cause may be a Sentry-specific movement field or a shared tick of the sentry's expiry; lldb: break at
+    #: 0x1003f513c for the dart's CForwardMovement and log +travelled / cut-off on the last three moves.
+    forward_cutoff_rule: str = field(default="binary_read", metadata={"digest": "unless_default"})
+    #: ``CTargetMovement`` turn when the wanted heading lies exactly behind the current one: the sim computes diff =
+    #: WrapAngle(want - cur) in float32 and clamps it to +-limit (``engine.projectiles`` CTargetMovement::Process
+    #: @0x10041195c, ``WrapAngle`` @0x100412320): "binary_read" (the only value implemented). One known exception:
+    #: btdb_20261105_155657_battle_sands tick 19256 (homing dart; first divergence 19257): diff evaluates to
+    #: -3.1415944 by every float32 / float64 / operand-order variant tried (tools/_scratch_homing.py,
+    #: tools/_scratch_turncalc.py), which the sim wraps so the dart turns +; the game turned -. Not settled; lldb:
+    #: break in CTargetMovement::Process after WrapAngle on that dart and read xmm0.
+    target_turn_at_behind: str = field(default="binary_read", metadata={"digest": "unless_default"})
+
 
 def require(cfg: UnknownsConfig, name: str, value: Any) -> Any:
     """Return ``value``. If it is ``None``: raise in strict mode, return None in lenient mode.
