@@ -186,6 +186,18 @@ def judge_fixture(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: C
     P_sim = (((sim or {}).get("snaps") or {}).get(str(k)) or {}).get(str(q)) if sim else None
     P_rec = ((((ref or {}).get("record") or {}).get(str(q))) or {}).get(str(k))
     out["P_sim"], out["P_record"] = P_sim, P_rec
+    from ladder_lib.ref import untrusted_slots
+
+    bad = untrusted_slots(ref).get(q)
+    if bad:
+        # [pool-roles] a P-only seat (the pro played a manual-aim tower): run P replays his aims open loop, so the
+        # split tests (run P's lives, hold and FW) are not judged; the whole verdict takes P from the record
+        why = f"n/a: run P untrusted ({bad})"
+        out.update(counted=False, no_p=why, P_sim=None)
+        out["tests"] = {t: {"pass": None, "why": why} for t in ("H1", "H2", "H3")}
+        B0 = (snaps.get(str(k)) or {}).get("bot")
+        out["B"] = dict(B0) if B0 is not None else None
+        return out
     if P_sim is not None:
         off = _sim_off(P_sim, P_rec, params)
         if off:
@@ -733,7 +745,9 @@ def summary_lines(vs: Sequence[Mapping[str, Any]], k: int) -> list[str]:
              f"- failing among all: H1 {by_all['H1']}, H2 {by_all['H2']}, H3 {by_all['H3']}; H2 not judged "
              f"(no P hold or no bot hold): {h2_na}",
              f"- left out: sim_off {sum(1 for v in vs if v['sim_off'])}, no P "
-             f"{sum(1 for v in vs if v['no_p'])}, crash {sum(1 for v in vs if 'crash' in v['failed'])}",
+             f"{sum(1 for v in vs if v['no_p'])} (of them n/a, run P untrusted: "
+             f"{sum(1 for v in vs if str(v['no_p'] or '').startswith('n/a: run P untrusted'))}), crash "
+             f"{sum(1 for v in vs if 'crash' in v['failed'])}",
              f"- with a reported gap: {sum(1 for v in vs if v['gaps'])}"]
     walls = [float(v["wall_s"]) for v in vs if v.get("wall_s") is not None]
     cash0 = sorted({float(v["start_cash"]) for v in vs if v.get("start_cash") is not None})
@@ -811,10 +825,14 @@ def write_table(vid: str, loadout: str, k: int, params: Any = None,
     ctx = Context(refs)
     keep = [params.room_ok(room_of_game(g)) for g in games_all]
     games = [g for g, ok in zip(games_all, keep) if ok]
+    src = str(getattr(params, "P_SOURCE", "record"))
+    p_text = ("the whole verdict's P from the record (each quantity the record lacks from run P, marked; never from "
+              "an untrusted run P)" if src == "record" else "the whole verdict's P from run P, else the record")
     lines = [f"# Ladder round {k}: {vid} ({loadout} loadout)", "",
              f"Rooms: {', '.join(params.ROOMS) or 'all'}: {len(games)} of {len(games_all)} seats "
              f"({len({str(g.get('seat')).split('/')[0] for g in games})} matches); {len(refs)} reference files. P = the "
-             f"pro in the seat (run P, else the record). Verdict: {params.VERDICT} (the round-{k} boundary lines below "
+             f"pro in the seat: {p_text}; the split tests and the round lines below: run P, else the record (n/a "
+             f"where run P is untrusted). Verdict: {params.VERDICT} (the round-{k} boundary lines below "
              f"are at T({int(k) + 1})). The winners' p25 / p50 / p75 come from `reference.json`, built over all rooms. "
              "Search column empty (L5 not built).", ""]
     verdicts: dict[int, list[dict[str, Any]]] = {}

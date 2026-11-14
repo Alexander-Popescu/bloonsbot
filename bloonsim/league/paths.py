@@ -129,7 +129,10 @@ POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: behind ``cash_before``: stamp jitter, a bank emptied below its rule balance). Inputs and sidecars as v13's.
 #: ``real_matches_v15`` (2026-11-13, ladder-rec round 5): extractor version 15 ([leak-reports] the Salted Wounds
 #: victim's leak reports, event 63). Inputs and sidecars as v14's.
-PRO_RECORDS_DATASET: str | None = "real_matches_v15"
+#: ``real_matches_v16`` (2026-11-13, ladder-rec round 6): extractor version 16 ([ledger] behind ``cash_before``: a
+#: bank sale's balance off its interval's midpoint is no withdrawal; [bank-stamp] a withdrawal with a stamp beside
+#: it). Inputs and sidecars as v15's.
+PRO_RECORDS_DATASET: str | None = "real_matches_v16"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
 RECORDS_FALLBACK: set[str] = set()
 
