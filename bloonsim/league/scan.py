@@ -896,11 +896,12 @@ def write_out(out: Path, version: str, games: Sequence[Game], hits: Sequence[Map
     return tot
 
 
-def around(g: Game, tick: int, window: int) -> list[str]:
+def around(g: Game, tick: int, window: int, *, lines: bool = False, top: int = 12,
+           full_keys: Sequence[str] = ()) -> list[str]:
     """The decisions and the game row's submitted actions of ``g`` within ``window`` ticks of ``tick`` (for reading
-    a hit by hand)."""
+    a hit by hand). ``lines``: after each decision, the line table it was made on (``line_table``)."""
     lo, hi = int(tick) - int(window), int(tick) + int(window)
-    ev: list[tuple[int, int, str]] = []
+    ev: list[tuple[int, int, str, list[str]]] = []
     for r in g.recs:
         t = int(r.get("tick") or 0)
         if not lo <= t <= hi:
@@ -910,11 +911,103 @@ def around(g: Game, tick: int, window: int) -> list[str]:
         ev.append((t, 0, f"t{t} r{r.get('round')} ${_f(r.get('cash'), 0):,.0f} lives {(r.get('lives') or [None])[0]} "
                          f"| {d.get('id', 'HELD: ' + str(r.get('held_back')))} ({d.get('how')}) | hold P(death) "
                          f"{hold_pd(r)} passes {hold_passes(r)} leak {lk} | cost {d.get('cost')} sells "
-                         f"{d.get('sells')}"))
+                         f"{d.get('sells')}", line_table(r, top, full_keys) if lines else []))
     for a in g.actions or []:
         if lo <= int(a[0]) <= hi:
-            ev.append((int(a[0]), 1, f"    action t{a[0]} {a[1]} {a[2]} {a[3]} {a[4]} ok={a[5] if len(a) > 5 else '?'}"))
-    return [s for _t, _k, s in sorted(ev)]
+            ev.append((int(a[0]), 1, f"    action t{a[0]} {a[1]} {a[2]} {a[3]} {a[4]} ok={a[5] if len(a) > 5 else '?'}",
+                       []))
+    out: list[str] = []
+    for _t, _k, s, extra in sorted(ev, key=lambda e: (e[0], e[1], e[2])):
+        out.append(s)
+        out += extra
+    return out
+
+
+LINE_WAIT_KEY = "line:wait"  # = bloonsim.decision_core.options.WAIT_KEY (not imported: the scan reads logs only)
+
+
+def _short(x: Any, n_list: int = 12, n_str: int = 300) -> Any:
+    """``x`` with every list longer than ``n_list`` cut to its first ``n_list`` items plus a count, every string
+    longer than ``n_str`` cut to ``n_str`` characters."""
+    if isinstance(x, Mapping):
+        return {str(k): _short(v, n_list, n_str) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        if len(x) > n_list:
+            return [_short(v, n_list, n_str) for v in x[:n_list]] + [f"... {len(x) - n_list} more ({len(x)} items)"]
+        return [_short(v, n_list, n_str) for v in x]
+    if isinstance(x, str) and len(x) > n_str:
+        return x[:n_str] + f"... ({len(x)} chars)"
+    return x
+
+
+def _cell(x: Any) -> str:
+    if x is None:
+        return "-"
+    if isinstance(x, bool):
+        return "T" if x else "F"
+    if isinstance(x, float):
+        return f"{x:,.2f}" if abs(x) < 1e6 else f"{x:,.0f}"
+    return str(x)
+
+
+def line_table(r: Mapping[str, Any], top: int = 12, full_keys: Sequence[str] = ()) -> list[str]:
+    """The line table a decision record was made on (``p1["lines"]``, ``rules.py`` ``_lines``): a header, the
+    ``values`` rows (at most ``top`` in stored order, always with the wait row and the chosen row) and, when the
+    record carries ``rows_full``, the full rows of wait, the chosen line and ``full_keys``."""
+    info = p1(r).get("lines")
+    pad = "    "
+    if not isinstance(info, Mapping):
+        return [pad + "no line table"]
+    chosen = info.get("chosen")
+    head = (f"{pad}lines: root t{info.get('root')} rows {info.get('rows')} options {info.get('options')} unread "
+            f"{info.get('unread')} wait_value {info.get('wait_value')} chosen {chosen} chosen_value "
+            f"{info.get('chosen_value')} first_cost {info.get('first_cost')} saving {info.get('saving')}")
+    for k in ("typed_mix", "stage3", "reading"):
+        if info.get(k) is not None:
+            head += f" {k} " + json.dumps(info[k], separators=(",", ":"), sort_keys=True, default=str)
+    out = [head]
+    vals = [v for v in info.get("values") or () if isinstance(v, Mapping)]
+    if vals:
+        wv = next((_f(v.get("V")) for v in vals if v.get("key") == LINE_WAIT_KEY), None)
+        if wv is None:
+            wv = _f(info.get("wait_value"))
+        keep = [i for i, v in enumerate(vals) if i < int(top) or v.get("key") in (LINE_WAIT_KEY, chosen)]
+        cols = ["key", "cost", "V", "V-wait", "V_near", "lives_lost", "e_lives_lost", "dead", "dead_w", "allowed",
+                "end_round", "funding"]
+        rows = []
+        for i in keep:
+            v = vals[i]
+            vv = _f(v.get("V"))
+            mark = "*" if v.get("key") == chosen else ("=" if v.get("key") == LINE_WAIT_KEY else " ")
+            rows.append([mark + str(v.get("key")), _cell(v.get("cost")), _cell(vv),
+                         _cell(None if vv is None or wv is None else round(vv - wv, 2)), _cell(v.get("V_near")),
+                         _cell(v.get("lives_lost")), _cell(v.get("e_lives_lost")), _cell(v.get("dead")),
+                         _cell(v.get("dead_w")), _cell(v.get("allowed")), _cell(v.get("end_round")),
+                         _cell(v.get("funding"))])
+        w = [max(len(c), *(len(row[j]) for row in rows)) for j, c in enumerate(cols)]
+        out.append(pad + "  ".join((" " + c).ljust(w[0]) if j == 0 else c.rjust(w[j]) for j, c in enumerate(cols)))
+        for row in rows:
+            out.append(pad + "  ".join(c.ljust(w[0]) if j == 0 else c.rjust(w[j]) for j, c in enumerate(row)))
+        if len(keep) < len(vals):
+            out.append(f"{pad}({len(vals) - len(keep)} more rows; * chosen, = wait)")
+        else:
+            out.append(f"{pad}(* chosen, = wait)")
+    else:
+        out.append(pad + "no values")
+    full = info.get("rows_full")
+    if full:
+        want = [LINE_WAIT_KEY] + ([chosen] if chosen and chosen != LINE_WAIT_KEY else [])
+        want += [k for k in full_keys if k not in want]
+        for k in want:
+            got = [x for x in full if isinstance(x, Mapping) and x.get("key") == k]
+            if not got:
+                out.append(f"{pad}full row {k}: not in this record's rows_full ({len(full)} rows)")
+                continue
+            for x in got:
+                out.append(f"{pad}full row {k} (stage {x.get('stage')}):")
+                txt = json.dumps(_short(x), indent=2, sort_keys=True, default=str)
+                out += [pad + "  " + s for s in txt.splitlines()]
+    return out
 
 
 def compare(league: Path, v1: str, v2: str) -> tuple[list[str], set[str]]:

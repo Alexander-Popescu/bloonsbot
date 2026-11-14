@@ -3,6 +3,7 @@ that breaks a named check (``bloonsim/league/scan.py``), with the lives it cost.
 
     python tools/scan.py --version <id> [--fixture <match>/<slot>] [--out DIR] [--league DIR] [--compare <id2>]
     python tools/scan.py --version <id> --fixture <match>/<slot> --around TICK [--window N]
+                         [--lines [--top N] [--full-keys K ...]]
     python tools/scan.py --logs <ladder>/<version>/<loadout>/r<K> [--max-round K] [--version <id>]
 
 Reads ``<league>/logs/<version>/`` (the decision logs the league keeps) and ``<league>/games/<version>/<tier>.jsonl``;
@@ -40,6 +41,11 @@ def main(argv=None) -> int:
     ap.add_argument("--around", type=int, default=None, help="with --fixture: print the decisions and the game row's "
                                                                   "actions near this tick, write nothing")
     ap.add_argument("--window", type=int, default=150, help="--around: ticks either side (default 150)")
+    ap.add_argument("--lines", action="store_true", help="--around: after each decision, the line table it was made "
+                                                         "on (header, values, full rows of wait and the chosen line)")
+    ap.add_argument("--top", type=int, default=12, help="--lines: at most N value rows (wait and chosen always shown; "
+                                                        "default 12)")
+    ap.add_argument("--full-keys", nargs="+", default=(), help="--lines: also print these line keys' full rows")
     a = ap.parse_args(argv)
     league = Path(a.league) if a.league else paths.league_dir()
     logs = Path(a.logs) if a.logs else None
@@ -57,7 +63,7 @@ def main(argv=None) -> int:
             return 1
         g = scan.load_game(ps[0], a.version, {}, league, a.max_round)
         print(f"{g.label}: {g.outcome}")
-        print("\n".join(scan.around(g, a.around, a.window)))
+        print("\n".join(scan.around(g, a.around, a.window, lines=a.lines, top=a.top, full_keys=a.full_keys)))
         return 0
     out = Path(a.out) if a.out else (league / "scan" / a.version if logs is None else logs / "scan")
     if a.compare:
