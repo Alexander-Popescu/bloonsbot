@@ -148,6 +148,12 @@ def summary(rows):
         extra["pi_actions"] = {"n": len(pi), **dict(sorted(kinds.items())),
                                "ticks": [[int(t), str(a).split("(", 1)[0]] for t, a in pi][:20],
                                "ability_ticks": [int(t) for t, a in pi if str(a).startswith("UseAbility")]}
+    pr = [x for r in rows for x in (r.get("pi_refused") or ())]
+    if pr:  # round 11 fix: the live reaction's refusals, by action type and reason
+        by: dict[str, int] = {}
+        for _t, k, why in pr:
+            by[f"{k}:{why}"] = by.get(f"{k}:{why}", 0) + 1
+        extra["pi_refused"] = {"n": len(pr), **dict(sorted(by.items())), "first": [list(x) for x in pr[:10]]}
     if se:
         # item 9: why a root's forks replayed no stream of his: none known yet, none in the window (the ticks since
         # his newest send), sends in it locked for him now

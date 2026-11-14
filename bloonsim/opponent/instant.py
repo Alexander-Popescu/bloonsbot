@@ -32,7 +32,7 @@ Two parts:
   - *delay*: it acts ``delay_ticks`` after the trigger (the bot sees the rush, then reacts), at its decision
     cadence; the armed set is active only from ``armed_from`` (the tick the think's result applies);
   - *actions*: every armed reaction's actions, in order (sells before purchases), once; an action refused because
-    it was not possible yet (power cooling down, cash, ability not ready) is re-issued at the next decision, at most
+    it was not possible yet (power cooling down, cash) is re-issued at the next decision, at most
     ``retries`` times; [dec-react-cash, 2026-10-31] with our cash in the view (``ReactionView.cash``: the live player
     and the forks) a ``buy`` / ``sell_buy`` whose ``cash_need`` the cash does not cover waits whole (sells included)
     until it does, an action refused ``insufficient_cash`` is re-issued only once the cash covers its price, both at
@@ -67,9 +67,10 @@ RED_HOT_SPIKES = "TrackPower_RedHotSpikes"
 RHS_FRACTION = 0.85
 #: power categories whose powers help the defender's own field
 DEFENSIVE_CATEGORIES: tuple[str, ...] = ("Tower", "Track")
-#: reject reasons worth a retry at the next decision (the action may become possible)
-RETRY_REASONS: frozenset[str] = frozenset({"power_not_ready", "power_locked", "insufficient_cash",
-                                           "ability_not_ready"})
+#: reject reasons worth a retry at the next decision (the action may become possible). Not ``ability_not_ready``
+#: (round 11 fix): the catalogue offers only abilities ready now, and a refused one is not re-issued (snowy_castle
+#: r11a2: a cooling ability re-issued every decision, 31 times per arming)
+RETRY_REASONS: frozenset[str] = frozenset({"power_not_ready", "power_locked", "insufficient_cash"})
 #: how long the live policy remembers the opponent waves seen on our track (``ReactionPolicy.recent_classes``)
 ECO_MEMORY_TICKS = 300 * 60
 
@@ -719,13 +720,16 @@ def reaction_catalogue(ms: "MatchState", gd: "GameData", side: int, cfg: Reactio
             if acts:
                 out.append(Reaction(key=f"target:{mode}", kind="target", actions=acts, price=float(cfg.price_target)))
     if cfg.abilities and attack:
-        from bloonsim.engine.abilities import usable_ability_slots
+        from bloonsim.engine.abilities import ability_status, usable_ability_slots
 
         acts = []
         for t in attack:
+            # round 11 fix: only an ability ready now (none cooling down: it would be refused ability_not_ready)
+            left = dict(ability_status(ms, gd, t))
             # [sim-chinook-ability] own abilities, else the aircraft's (Heli x/4 Vital Supplies slot 8, Ace Ground Zero)
             for slot in usable_ability_slots(sd, gd, t):
-                acts.append(UseAbility(t.id, slot))
+                if float(left.get(slot, 0.0)) <= 0.0:
+                    acts.append(UseAbility(t.id, slot))
         if acts:
             out.append(Reaction(key="abilities", kind="ability", actions=tuple(acts), price=float(cfg.price_ability)))
     sv = sell_values(ms, gd, side, eco)
