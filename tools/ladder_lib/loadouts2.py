@@ -51,6 +51,32 @@ def candidates(map_name: str, gd: Any, n: int) -> tuple[list[tuple[tuple[str, ..
     return keep[:int(n)], dropped
 
 
+def power_candidates(map_name: str, n: int, p2: Any = None) -> tuple[list[tuple[tuple[str, ...], float]],
+                                                                       list[dict[str, Any]]]:
+    """Round 6 decision 1: the ``n`` most used power sets of the map's seats (sorted triples, the pool's weights),
+    only sets whose powers are all in ``POWERS_AVAILABLE`` (``loadout.powers_available``); the dropped with why."""
+    from bloonsim.league import pool as P
+
+    from ladder_lib.loadout import powers_available
+
+    avail = set(powers_available(p2))
+    w: dict[tuple[str, ...], float] = {}
+    for s in P.ladder_seats(P.load_pool() or {}):
+        if str(s.get("map")) != str(map_name):
+            continue
+        key = tuple(sorted(str(x) for x in (s.get("powers") or ())))
+        if key:
+            w[key] = w.get(key, 0.0) + float(s.get("weight") or (2 if s.get("won") else 1))
+    keep, dropped = [], []
+    for key, wt in sorted(w.items(), key=lambda kv: (-kv[1], kv[0])):
+        bad = [x for x in key if avail and x not in avail]
+        if bad:
+            dropped.append({"powers": list(key), "weight": wt, "why": f"not in POWERS_AVAILABLE: {bad}"})
+            continue
+        keep.append((key, wt))
+    return keep[:int(n)], dropped
+
+
 def _seats_of_map(map_name: str) -> list[str]:
     from bloonsim.league import pool as P
 
@@ -128,17 +154,28 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--tag", default="lo")
     ap.add_argument("--engine", default="here", choices=("pinned", "here"))
     ap.add_argument("--table-only", action="store_true")
+    ap.add_argument("--n-powers", type=int, default=None, dest="n_powers", help="default N_POWER_SETS")
+    ap.add_argument("--max-candidates", type=int, default=None, dest="max_candidates",
+                    help="only the first N candidate names (a check run)")
     a = ap.parse_args(list(argv) if argv is not None else None)
     from ladder_lib.params2 import SearchV2Params
 
-    n = int(a.n if a.n is not None else SearchV2Params().N_LOADOUTS)
+    p2d = SearchV2Params()
+    n = int(a.n if a.n is not None else p2d.N_LOADOUTS)
     vid = str(G.resolve_version(a.version).get("id"))
     gd = _gd_of_map(a.map)
     cands, dropped = candidates(a.map, gd, n)
+    pcands, pdropped = power_candidates(a.map, int(a.n_powers if a.n_powers is not None else p2d.N_POWER_SETS), p2d)
     fids = list(a.fids) if a.fids else _seats_of_map(a.map)
-    names = ["own", "pro"] + [q_name(c) for c, _w in cands]
-    print(f"loadouts2 {a.map} r{a.k}: seats {fids}; candidates {[(list(c), w) for c, w in cands]}; dropped "
-          f"{dropped}", flush=True)
+    # round 6 decision 1: the tower sets with the bot's own powers and with each of the map's most used power sets;
+    # per seat P's towers with the bot's powers (pro) and with P's own powers (pro_p, always a candidate)
+    names = ["own", "pro", "pro_p"] + [q_name(c) for c, _w in cands] + \
+        [q_name(c, pw) for c, _w in cands for pw, _pw in pcands]
+    if a.max_candidates is not None:
+        names = names[:int(a.max_candidates)]
+    print(f"loadouts2 {a.map} r{a.k}: seats {fids}; tower sets {[(list(c), w) for c, w in cands]}; dropped "
+          f"{dropped}; power sets {[(list(c), w) for c, w in pcands]}; dropped {pdropped}; candidates {names}",
+          flush=True)
     if not a.table_only:
         for name in names:
             main_search2(["--version", a.version, "--round", str(a.k), "--fids", *fids, "--loadout", name, "--cap-s",
@@ -147,7 +184,8 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
     out = Path(ladder_root()) / vid / f"loadouts_r{int(a.k)}_{a.map}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     head = [f"# Loadouts, round {a.k}, map {a.map} (version {vid}, tag {a.tag})", "",
-            f"Candidates: {[(list(c), w) for c, w in cands]}; dropped {dropped}; seats {fids}.", "",
+            f"Tower sets: {[(list(c), w) for c, w in cands]}; dropped {dropped}; power sets "
+            f"{[(list(c), w) for c, w in pcands]}; dropped {pdropped}; candidates {names}; seats {fids}.", "",
             "beats P: the best line dominates the record's P at the search's common tick (P_sim where the record is "
             "not usable); medians of the best line's FW minus P's. A-L1: an early-round lead says nothing about later "
             "rounds; the choice for play is a challenger the league judges.", ""]
@@ -157,4 +195,4 @@ def main_loadouts(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["candidates", "main_loadouts", "table"]
+__all__ = ["candidates", "main_loadouts", "power_candidates", "table"]

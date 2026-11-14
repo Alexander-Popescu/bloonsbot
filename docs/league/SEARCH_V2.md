@@ -793,3 +793,43 @@ on the search's measure), `seed`, `P_record` (`vector_at_Tc`), `P_sim`, `vs_P_re
 The stored line is a candidate, never a schedule (CLAUDE.md, the owner 2026-11-13): a reader offers its next step as
 an option where the position still matches (the line's earlier steps done on the board), beside the generated ones,
 valued alike.
+
+## 17. Status: the engine pin and the record's P (round 6 item 8, for the coordinator's gate)
+
+The ladder's own paths (`ladder.py run`, `one`, the v1 search, search2, covers, drills) run on the checkout they are
+started from by default (`--engine here`; `--engine pinned` keeps a version's pinned worktree). `P_record` (the
+record's P, `ladder_lib.precord`) needs main's code (the `modified_client` reading of the current datasets); a pinned
+old worktree lacks it.
+
+The league is not changed. Every league game runs inside the version's pinned worktree (`runner.py`:
+`V.game_cmd(v["worktree"], ...)`), engine, bot and judging code together, and `queue.py` refuses a pin whose league
+code hash (`league_code_hash`) differs from the runner's. Two ways to give the league's verdicts the record's P:
+
+1. **Re-pin the champion at a commit merged with main** (`tools/league.py repin --worktree <clean worktree with the
+   champion's code merged with main>`): the pin then carries precord and the dataset code; nothing in the runner
+   changes. Cost: one re-pin per champion, and every challenger must be submitted from a commit that has main's
+   judging code (its league code hash must equal the runner's anyway).
+2. **The runner judges from main's code**: the game process in the pin plays and writes its rows (positions,
+   snapshots, round ticks); the verdict (`scoring`, the judge with `P_SOURCE` "record") is computed by the runner
+   from main's checkout. Cost: splitting `scoring` out of the game process (`league/game.py` → runner), and a
+   version's verdict then depends on main's judging code at the time it is read (re-judging old rows is possible).
+
+The choice is the coordinator's at the gate.
+
+## 18. Round 6: powers in the loadout, tower seeds, the incumbent's rotation (code status)
+
+- **Powers** (decision 1): `pro_p` = P's towers and P's powers; `q_<A>+<B>+<C>@<P1>+<P2>+<P3>` any three towers with
+  powers from `POWERS_AVAILABLE` (`params2`; empty = every power in the pool's ladder seats); `loadouts2` adds the
+  `N_POWER_SETS` most used power sets of the map to each tower set, and `pro_p` per seat.
+- **Seeds** (decision 2): `ladder_lib/seeds.py`. Seed-dependent types (`tools/probe_seed_towers.py`, read from the
+  data: aircraft, the Engineer's sentry and its RandomFire weapons, RandomFire / SpreadAngle / RandomDelay /
+  HasRandomOrientation weapons): BananaFarm (banana drops), DartlingGun, HeliPilot, MonkeyAce, MonkeyApprentice
+  (Dragonbreath), MonkeyBuccaneer (Aircraft Carrier), MonkeyEngineer, MortarTower, NinjaMonkey (Shadow Double),
+  SpikeFactory, and the powers' spikes / bundles. A searched placement of such a type takes `SEED_LIST[0]`; a line
+  entering F is replayed with `SEED_LIST[1..SEED_SAMPLES-1]` (its own inputs at their ticks, bananas collected at
+  every poll, tower ids re-mapped by placement) and judged on the worst lives and the mean FW; seed lines too (a
+  recorded seed replaced). Approximation: a line whose seed-0 vector is already dominated is not re-evaluated.
+- **Incumbent rotation and seed neighbourhoods** (item 2): the incumbent pass keeps one DFS stack per lives band
+  (lost in the stage 0, 1-5, 6-20, more) and expands from each in turn; before it, each seed plan of the stage is
+  replayed with one step moved (`SEED_NBR_SHIFT`) or one item replaced by another of its kind (`SEED_NBR_SUBS`),
+  each a finished line with `found_by` `nbr:<seed>:<variant>`.
