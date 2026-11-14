@@ -61,7 +61,7 @@ class Node:
     __slots__ = ("r", "obs", "line", "seen", "sleep", "spend", "defspend", "done", "dead", "T", "forced", "name",
                  "offer", "n_dp", "pending", "liquid", "farm_rate", "fw", "hist", "eco", "merged_leaf",
                  "powers_used", "liquid_c", "tgt", "tgt_done", "at_wave", "waves", "busy", "path_ub", "eco_seen",
-                 "fsig", "at_field", "life_drops")
+                 "fsig", "at_field", "life_drops", "rv")
 
     def __init__(self, r: Any, line: list, seen: frozenset = frozenset(), sleep: dict | None = None,
                  spend: float = 0.0, defspend: float = 0.0, n_dp: int = 0, hist: dict | None = None,
@@ -89,6 +89,8 @@ class Node:
         self.fsig: frozenset = frozenset()
         self.at_field = False
         self.life_drops: list = []
+        #: round 6: the vector over the seeds (None: not evaluated)
+        self.rv: Any = None
         self.spend, self.defspend, self.n_dp = spend, defspend, n_dp
         self.obs: Any = None
         self.done = self.dead = False
@@ -225,6 +227,115 @@ class Search2:
         self.root_ub = None
         #: item 6: whether defence items sleep in the current pass (the incumbent pass may let them)
         self.sleep_defence = bool(p2.SLEEP_DEFENCE)
+        #: round 6 decision 2: the seed-dependent tower types of the loadout (set by search2_round; empty: off)
+        self.seed_types: set[str] = set()
+        self.seed_stats: dict[str, Any] = {"robust_evals": 0, "replays": 0, "replay_ticks": 0, "lives_spread_max": 0,
+                                           "near_spread_max": 0.0, "lost_F": 0, "unmapped_ids": 0}
+
+    # ---- round 6 decision 2: tower seeds ----
+    def _seed_act(self, act: Any, k: int = 0) -> Any:
+        """A placement of a seed-dependent type with the fixed seed ``SEED_LIST[k]`` (any recorded seed replaced)."""
+        if self.seed_types and type(act).__name__ == "PlaceTower" and str(act.tower) in self.seed_types:
+            import dataclasses as _dc
+
+            from ladder_lib.seeds import SEED_LIST
+
+            return _dc.replace(act, rng_state=int(SEED_LIST[int(k) % len(SEED_LIST)]))
+        return act
+
+    def _line_acts(self, n: Node) -> tuple[list[tuple[int, Any]], dict[int, tuple], bool]:
+        """(the line's own accepted inputs since the search root, collects left out; original tower id ->
+        (type, x, y) of its placement; whether a seed-dependent type was placed)."""
+        t_root = int(self.root.tick)
+        acts, keys, dep = [], {}, False
+        for r_ in n.r.state.action_results:
+            if int(r_.player) != self.me or not r_.accepted or int(r_.tick) < t_root:
+                continue
+            a = r_.action
+            nm = type(a).__name__
+            if nm in ("CollectAt", "CollectIds", "HoverCollect"):
+                continue
+            if nm == "PlaceTower":
+                tid = (r_.info or {}).get("tower_id")
+                if tid is not None:
+                    keys[int(tid)] = (str(a.tower), round(float(a.x)), round(float(a.y)))
+                if str(a.tower) in self.seed_types:
+                    from ladder_lib.seeds import SEED_LIST
+
+                    dep = True
+                    if getattr(a, "rng_state", None) != int(SEED_LIST[0]):
+                        self._unseeded = True
+            acts.append((int(r_.tick), a))
+        acts.sort(key=lambda x: x[0])
+        return acts, keys, dep
+
+    def _replay_seeded(self, acts: Sequence[tuple[int, Any]], keys: Mapping[int, tuple], k: int) -> Node:
+        """The line's inputs replayed on a clone of the search root with seed ``k`` for its seed-dependent
+        placements, bananas collected at every poll as in the search, tower ids re-mapped by placement."""
+        import dataclasses as _dc
+
+        s0 = self.c["step_ticks"]
+        x = Node(self.root.clone(), [])
+        self._observe(x)
+        i = 0
+        while True:
+            while i < len(acts) and acts[i][0] <= int(x.r.tick):
+                _t, a = acts[i]
+                i += 1
+                a2 = self._seed_act(a, k)
+                tid = getattr(a2, "tower_id", None)
+                if tid is not None and int(tid) in keys:
+                    ty, rx, ry = keys[int(tid)]
+                    cur = next((int(tv.id) for tv in _towers(x.obs) if str(tv.type_name) == ty and
+                                round(float(tv.x)) == rx and round(float(tv.y)) == ry), None)
+                    if cur is None:
+                        self.seed_stats["unmapped_ids"] += 1
+                        continue
+                    a2 = _dc.replace(a2, tower_id=cur)
+                x.r.submit(self.me, a2, at_tick=int(x.r.tick))
+            ch = self._chunk(x)
+            if i < len(acts):
+                ch = min(ch, max(1, acts[i][0] - int(x.r.tick)))
+            ran = self._step(x, ch)
+            ended = self._ended(x)
+            self._observe(x)
+            if ended or ran <= 0:
+                if not x.done:
+                    x.done, x.T = True, int(x.r.tick)
+                break
+            self._collect(x)
+        self.seed_stats["replays"] += 1
+        self.seed_stats["replay_ticks"] += self.c["step_ticks"] - s0
+        self._move_ticks(s0, "seed_ticks")
+        return x
+
+    def robust_vec(self, n: Node, v0: tuple) -> tuple[tuple, list | None]:
+        """(the line's vector over SEED_SAMPLES seeds (worst lives, mean wealth), the per-seed vectors) when it
+        placed a seed-dependent type; else (``v0``, None)."""
+        if not self.seed_types or int(self.p.SEED_SAMPLES) <= 1:
+            return v0, None
+        self._unseeded = False
+        try:
+            acts, keys, dep = self._line_acts(n)
+        except Exception:  # noqa: BLE001
+            return v0, None
+        if not dep:
+            return v0, None
+        from ladder_lib.seeds import robust
+
+        # the line's own run counts as seed 0 when its placements carried SEED_LIST[0]; else (a covers' item line,
+        # a recorded seed) every sample is replayed
+        vs = [] if self._unseeded else [tuple(v0)]
+        for k in range(0 if self._unseeded else 1, int(self.p.SEED_SAMPLES)):
+            x = self._replay_seeded(acts, keys, k)
+            x.powers_used = n.powers_used
+            vs.append(tuple(self.vec_of(x)))
+        self.seed_stats["robust_evals"] += 1
+        ls = [int(v[0]) for v in vs]
+        ns = [float(v[1]) for v in vs]
+        self.seed_stats["lives_spread_max"] = max(self.seed_stats["lives_spread_max"], max(ls) - min(ls))
+        self.seed_stats["near_spread_max"] = round(max(self.seed_stats["near_spread_max"], max(ns) - min(ns)), 2)
+        return tuple(robust(vs)), [list(v) for v in vs]
 
     def set_stage(self, j: int) -> None:
         """Make round ``j`` the window's current stage: stop at its end, the common tick and the horizons of the
@@ -722,12 +833,12 @@ class Search2:
             ra = n.r.clone()
             for it in submit_order(list(C) + [x]):
                 for act in it.actions():
-                    ra.submit(self.me, act, at_tick=tick)
+                    ra.submit(self.me, self._seed_act(act), at_tick=tick)
             a = self._run_out(ra)
             rb = n.r.clone()
             for it in submit_order(list(C)):
                 for act in it.actions():
-                    rb.submit(self.me, act, at_tick=tick)
+                    rb.submit(self.me, self._seed_act(act), at_tick=tick)
             b = Node(rb, [])
             b.obs = n.obs
             late = max(1, int(math.ceil(float(n.obs.next_income_in or 0.0) * 60.0 - 1e-6))) + 1
@@ -748,7 +859,7 @@ class Search2:
                 return
             late_tick = int(b.r.tick)
             for act in x.actions():
-                b.r.submit(self.me, act, at_tick=late_tick)
+                b.r.submit(self.me, self._seed_act(act), at_tick=late_tick)
             b = self._run_out(b.r)
             ck["tried"] += 1
             va, vb = self._fw_vec(a), self._fw_vec(b)
@@ -786,7 +897,7 @@ class Search2:
         seqs: set[int] = set()
         for it in submit_order(C):
             for act in it.actions():
-                seqs.add(int(r.submit(self.me, act, at_tick=tick).seq))
+                seqs.add(int(r.submit(self.me, self._seed_act(act), at_tick=tick).seq))
         # sleep (§3.3)
         if C:
             if any(i.kind == "sell" for i in C):
@@ -1017,18 +1128,39 @@ class Search2:
         v = self._fw_vec(n)
         return tuple(v) + ((-int(n.powers_used),) if self.p.POWER_BRANCH else ())
 
-    def add_F(self, n: Node, seed: str | None = None) -> bool:
-        """Insert an end node into F (False: dominated or equalled by a member)."""
+    def final_vec(self, n: Node) -> tuple:
+        """The vector a line is judged on: over the seeds (decision 2) when it placed a seed-dependent type."""
+        if n.rv is None:
+            v, vs = self.robust_vec(n, self.vec_of(n))
+            n.rv = (tuple(v), vs)
+        return tuple(n.rv[0])
+
+    def add_F(self, n: Node, seed: str | None = None, found_by: str | None = None) -> bool:
+        """Insert an end node into F (False: dominated or equalled by a member). Round 6 decision 2: a line that
+        placed a seed-dependent type and whose seed-0 vector is not dominated is judged over the seeds
+        (:meth:`robust_vec`); the approximation: a line whose seed-0 vector is dominated is not re-evaluated."""
         v = self.vec_of(n)
+        vs = None
+        if n.rv is not None:
+            v, vs = tuple(n.rv[0]), n.rv[1]
+        elif self.seed_types:
+            if not any(all(a >= b - 1e-9 for a, b in zip(x["v"], v)) for x in self.F):
+                v0 = v
+                v, vs = self.robust_vec(n, v0)
+                n.rv = (tuple(v), vs)
+                if vs is not None and any(all(a >= b - 1e-9 for a, b in zip(x["v"], v)) for x in self.F):
+                    self.seed_stats["lost_F"] += 1  # it entered on seed 0 and not over the seeds
         keep = []
         for x in self.F:
             xv = x["v"]
             if all(a >= b - 1e-9 for a, b in zip(xv, v)):
                 if all(abs(a - b) <= 1e-9 for a, b in zip(xv, v)):
                     self.c["final_merged"] += 1
-                    if seed is None and x.get("seed") is not None:  # the search found the seed's end: kept as found
+                    if seed is None and x.get("seed") is not None and not str(found_by or "").startswith("nbr:"):
+                        # the search found the seed's end: kept as found (a neighbourhood replay equal to its seed
+                        # is the seed, not a find)
                         x["found_seed"] = x["seed"]
-                        x["n"], x["seed"] = n, None
+                        x["n"], x["seed"], x["found_by"] = n, None, found_by
                         return True
                 else:
                     self.c["final_dominated"] += 1
@@ -1039,7 +1171,7 @@ class Search2:
             else:
                 self.c["final_dominated"] += 1
                 self._pool(x["n"], x["v"])
-        keep.append({"n": n, "v": v, "seed": seed, "lives": v[0]})
+        keep.append({"n": n, "v": v, "seed": seed, "lives": v[0], "v_seeds": vs, "found_by": found_by})
         self.F = keep
         return True
 
@@ -1154,6 +1286,8 @@ class Search2:
         ``proved_sleep`` (ended uncapped with defence sleep on) or ``bound_gap``."""
         t0 = time.perf_counter()
         info: dict[str, Any] = {"round": self.j, "starts": len(srcs or ()) or 1, "passes": []}
+        if self.p.SEED_NBR and getattr(self, "seed_plans", None):  # round 6 item 2: the seeds' neighbourhoods first
+            info["seed_nbr"] = self.seed_neighbourhood(float(cap_s) * 0.2)
         passes = []
         if not self.p.SLEEP_DEFENCE and self.p.INCUMBENT_PASS:
             passes.append(("incumbent", True, float(cap_s) * float(self.p.INCUMBENT_SHARE)))
@@ -1161,6 +1295,7 @@ class Search2:
         claim = "bound_gap"
         for name, sleep_def, share in passes:
             self.sleep_defence = sleep_def
+            self.rotate = bool(self.p.INCUMBENT_ROTATE) and name == "incumbent"
             self.d2, self.tt_exact, self.tt_group, self.leaf_seen = {}, {}, {}, {}
             self.capped = False
             n0, cut0 = self.c["nodes"], self.c["set_cut"]
@@ -1178,7 +1313,9 @@ class Search2:
             claim = "proved_with_eco_sleep_violation"
         info["claim"] = claim
         info["F"] = [list(x["v"]) for x in self.F]
+        info["F_found_by"] = [x.get("found_by") or (f"seed:{x['seed']}" if x.get("seed") else "search") for x in self.F]
         self.sleep_defence = bool(self.p.SLEEP_DEFENCE)
+        self.rotate = False
         return info
 
     def _is_defence_key(self, key: str) -> bool:
@@ -1211,9 +1348,30 @@ class Search2:
                 root.waves.pop(0)
                 root.at_wave = True
         root.offer = self._offer(root)
+        # round 6 item 2: the incumbent pass keeps one DFS stack per lives band (lives lost in the stage: 0, 1-5,
+        # 6-20, more) and takes one child from each non-empty band in turn, so a line that keeps its lives gets
+        # depth beside one that sells its defence; the other passes: one stack (plain DFS)
+        rot = bool(getattr(self, "rotate", False))
+        L0 = max(0, int(root.r.lives(self.me)))
+        buckets: dict[int, list[_Frame]] = {}
+
+        def band_of(nd: Node) -> list[_Frame]:
+            lost = L0 - max(0, int(nd.r.lives(self.me)))
+            b = 0 if lost <= 0 else 1 if lost <= 5 else 2 if lost <= 20 else 3
+            return buckets.setdefault(b, [])
+
         stack: list[_Frame] = []
-        self._enter(root, stack)
-        while stack:
+        self._enter(root, band_of(root) if rot else stack)
+        turn = 0
+        while True:
+            if rot:
+                live = sorted(k for k, v in buckets.items() if v)
+                if not live:
+                    break
+                stack = buckets[live[turn % len(live)]]
+                turn += 1
+            elif not stack:
+                break
             if time.perf_counter() > deadline:
                 self.capped = True
                 break
@@ -1239,13 +1397,17 @@ class Search2:
             if ch.done:
                 self._finish(ch)
                 continue
-            self._enter(ch, stack)
+            self._enter(ch, band_of(ch) if rot else stack)
             if self.c["nodes"] % 2000 == 0:
                 print(f"nodes {self.c['nodes']} stack {len(stack)} finished {self.c['finished']} frontier "
                       f"{len(self.F)} ticks {self.c['step_ticks']} tt {len(self.tt_exact)} "
                       f"wall {time.perf_counter() - self.t0:.0f} s", flush=True)
-        self.open_nodes += sum(len(f.subsets) - f.i for f in stack)
-        self.open_ubs += [f.node.path_ub[-1] for f in stack if f.i < len(f.subsets) and f.node.path_ub]
+        left_frames = [f for b in buckets.values() for f in b] if rot else stack
+        if rot:
+            self.c["rotate_turns"] = self.c.get("rotate_turns", 0) + turn
+            self.c["rotate_bands_open"] = {str(k): len(v) for k, v in buckets.items()}
+        self.open_nodes += sum(len(f.subsets) - f.i for f in left_frames)
+        self.open_ubs += [f.node.path_ub[-1] for f in left_frames if f.i < len(f.subsets) and f.node.path_ub]
         if root.path_ub:
             ub = root.path_ub[0]
             self.root_ub = ub if self.root_ub is None else list(self.root_ub) + list(ub)
@@ -1255,7 +1417,7 @@ class Search2:
         c = self.root.clone()
         for at, rnd, _s, _q, a in rows:
             if int(rnd) <= self.j:
-                c.submit(self.me, a, at_tick=max(int(at), int(c.tick)))
+                c.submit(self.me, self._seed_act(a), at_tick=max(int(at), int(c.tick)))
         n = Node(c, [])
         n.forced, n.name = list(rows), name
         s0 = self.c["step_ticks"]
@@ -1632,7 +1794,61 @@ class Search2:
                 "lives": max(0, int(n.r.lives(self.me)))}
 
     # ---- the greedy seed lines (§6.4) ----
-    def greedy(self, plan: Sequence[str]) -> Node:
+    def seed_neighbourhood(self, cap_s: float) -> dict[str, Any]:
+        """Round 6 item 2: before the open list, each seed plan of the stage (``self.seed_plans``: the greedy
+        lines' plans, the item lines of P and the other recordings) is replayed with one step moved (not before its
+        bought tick + ``SEED_NBR_SHIFT``; a poll seed's steps keep their own ticks, shifted both ways) or one step
+        replaced by another item of its kind offered when it was bought (same tower type first, at most
+        ``SEED_NBR_SUBS``); each a finished line of the search (``found_by`` ``nbr:<seed>``)."""
+        t0 = time.perf_counter()
+        out: dict[str, Any] = {"plans": {}, "lines": 0, "kept": 0, "capped": False}
+        done = 0
+        for name, (plan, tm0) in list(getattr(self, "seed_plans", {}).items()):
+            if not plan:
+                continue
+            alts: dict[int, list[str]] = {}
+            bought: dict[int, int] = {}
+            self.greedy(plan, tm0, alts, bought)  # the seed again, with its alternatives and bought ticks
+            variants: list[tuple[str, list, list]] = []
+            for i in range(len(plan)):
+                base_t = (tm0[i] if tm0 is not None else None)
+                for sh in tuple(self.p.SEED_NBR_SHIFT):
+                    ref = base_t if base_t is not None else bought.get(i)
+                    if ref is None or (base_t is None and int(sh) <= 0):
+                        continue
+                    tm = list(tm0) if tm0 is not None else [None] * len(plan)
+                    tm[i] = max(0, int(ref) + int(sh))
+                    variants.append((f"t{i}{int(sh):+d}", list(plan), tm))
+                a_ = list(alts.get(i, []))
+                ty = None
+                if not isinstance(plan[i], str):
+                    ty = str(plan[i][1].tower)
+                elif str(plan[i]).startswith("place:"):
+                    ty = str(plan[i]).split(":", 1)[1].split("@", 1)[0]
+                a_.sort(key=lambda k: 0 if ty and str(k).startswith(f"place:{ty}@") else 1)
+                for alt in a_[:int(self.p.SEED_NBR_SUBS)]:
+                    pl2 = list(plan)
+                    pl2[i] = alt
+                    variants.append((f"s{i}:{alt}", pl2, list(tm0) if tm0 is not None else None))
+            kept = 0
+            for vname, pl2, tm in variants:
+                if done >= int(self.p.SEED_NBR_MAX) or time.perf_counter() - t0 > float(cap_s):
+                    out["capped"] = True
+                    break
+                gn = self.greedy(pl2, tm)
+                done += 1
+                if self.add_F(gn, seed=None, found_by=f"nbr:{name}:{vname}"):
+                    kept += 1
+            out["plans"][name] = {"steps": len(plan), "variants": len(variants), "kept": kept}
+            out["kept"] += kept
+            if out["capped"]:
+                break
+        out["lines"] = done
+        out["wall_s"] = round(time.perf_counter() - t0, 1)
+        return out
+
+    def greedy(self, plan: Sequence[Any], t_min: Sequence[int | None] | None = None,
+               alts: dict[int, list[str]] | None = None, bought: dict[int, int] | None = None) -> Node:
         """The plan's items (item keys, in order) each bought as soon as it is offered and affordable, then the eco
         stream on (the best offered eco set, no protected item) for the rest of the window; bananas collected and
         the policies applied at every poll. An item of the plan never offered (its spot taken) is dropped and
@@ -1643,16 +1859,27 @@ class Search2:
         n = Node(self.root.clone(), [])
         self._observe(n)
         todo = list(plan)
+        idx = list(range(len(todo)))  # round 6 item 2: each todo entry's index in the plan
+        tmin = list(t_min) if t_min is not None else [None] * len(todo)
         bought_last = False
         drop = getattr(self, "greedy_dropped", None)
         if drop is None:
             drop = self.greedy_dropped = []
+
+        def _kind(k: Any) -> str:
+            return "place" if not isinstance(k, str) else str(k).split(":", 1)[0]
+
         while True:
             its = self.isrc.items_for(n.obs, n.r, int(n.r.round))
             byk = {i.key: i for i in its}
             cash = float(n.obs.me.cash or 0.0)
             C: list[Any] = []
             while todo:
+                if tmin[idx[0]] is not None and int(n.r.tick) < int(tmin[idx[0]]):
+                    break  # a timing variant: not before its tick
+                if alts is not None:  # the offered items of the step's kind when it is bought (substitutions)
+                    alts.setdefault(idx[0], [i.key for i in its if i.key.split(":", 1)[0] == _kind(todo[0])
+                                             and i.key != todo[0] and not i.key.startswith("act:")])
                 if not isinstance(todo[0], str):  # ("act", action, price): the pro's placement (no frontier)
                     _k, act, price = todo[0]
                     if price > cash - sum(c.cost for c in C) + 1e-6:
@@ -1661,18 +1888,25 @@ class Search2:
 
                     C.append(Item(f"act:{act}", "place", float(price), (act,), True, (0, f"act:{act}"),
                                   (str(act.tower), float(act.x), float(act.y))))
+                    if bought is not None:
+                        bought[idx[0]] = int(n.r.tick)
                     todo.pop(0)
+                    idx.pop(0)
                     continue
                 it = byk.get(todo[0])
                 if it is None:
                     if bought_last:
                         break  # an up of a tower that is landing: offered at the next poll
                     drop.append(todo.pop(0))
+                    idx.pop(0)
                     continue
                 if it.cost > cash - sum(c.cost for c in C) + 1e-6 or not self.isrc.compatible(C + [it]):
                     break
                 C.append(it)
+                if bought is not None:
+                    bought[idx[0]] = int(n.r.tick)
                 todo.pop(0)
+                idx.pop(0)
             if not todo and n.eco is None and self.policy is not None:
                 offered = self.policy._eco_sets(n.obs)
                 if offered:
@@ -1681,7 +1915,7 @@ class Search2:
             if C:
                 for it in submit_order(C):
                     for act in it.actions():
-                        n.r.submit(self.me, act, at_tick=tick)
+                        n.r.submit(self.me, self._seed_act(act), at_tick=tick)
                 n.line = n.line + [[tick, sorted(i.key for i in C), round(sum(i.cost for i in C), 1)]]
                 n.spend += sum(i.cost for i in C)
                 n.defspend += sum(i.cost for i in C if i.defence)
@@ -1698,6 +1932,18 @@ class Search2:
         n.name = "greedy"
         self._move_ticks(s0, "seed_ticks")
         return n
+
+
+def _line_plan(line: Sequence[Any]) -> tuple[list[str], list[int | None]]:
+    """A line's steps as a greedy plan (round 6 item 2): its item keys in order, each not before its own tick."""
+    plan: list[str] = []
+    tm: list[int | None] = []
+    for st_ in line or ():
+        t_, keys = int(st_[0]), st_[1]
+        for k in keys:
+            plan.append(str(k))
+            tm.append(t_)
+    return plan, tm
 
 
 def _plan_keys(keys: Sequence[str]) -> list[str]:
@@ -1820,6 +2066,13 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                                              "bring the next round or its payouts earlier) nor after it (a slower clear "
                                              "does not hold the next round back)"}
             res["main"]["round_ticks_record"] = T_main
+    if p2.SEED_ROBUST and not bool(getattr(root.config, "recorded_seeds", False)):
+        # round 6 decision 2: the search gives its placements fixed seeds (honoured with MatchConfig.recorded_seeds)
+        import dataclasses as _dc
+
+        ms_ = root.state
+        ms_.config = _dc.replace(ms_.config, recorded_seeds=True)
+        root.invalidate()
     # S7: the cache (ROUND_LADDER §2.3's key: the root's state hash, the opponent's rows, the loadout, the
     # parameters; plus the round, the engine and a hash of the search's own sources, so a code change misses)
     ckey = cache_key(root, opp_rows, gs.cfg.loadouts[me].towers, p2, j, engine)
@@ -1896,6 +2149,12 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     cap = float(p2.SEARCH_CAP_S if cap_s is None else cap_s) - (time.perf_counter() - t0) - 240.0
     s = Search2(root, gd, me, opp, j, isrc, p2, lp, near, ctx, T_main, max(60.0, cap))
     loadout_towers = tuple(gs.cfg.loadouts[me].towers)
+    if p2.SEED_ROBUST:  # round 6 decision 2
+        from ladder_lib.seeds import SEED_LIST, seed_dependent_types
+
+        sdt = seed_dependent_types(gd, loadout_towers)
+        s.seed_types = set(sdt)
+        res["seed_dependent"] = {"types": sdt, "samples": [int(x) for x in SEED_LIST[:int(p2.SEED_SAMPLES)]]}
     # S3: the policies (always on: the defaults are the policies of §7; the switches make them branches)
     from ladder_lib.policy import Policy
 
@@ -1935,6 +2194,7 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     prev_F: list[dict[str, Any]] | None = None
     for r_ in range(rr, j + 1):
         s.set_stage(r_)
+        s.seed_plans = {}  # round 6 item 2: the seed plans whose neighbourhoods run first
         ts = time.perf_counter()
         srcs = [x["n"] for x in prev_F if not x["n"].dead] if prev_F else None
         # the defence frontier: at a stage with one start (the tightening is a fact of that start's state)
@@ -1991,16 +2251,19 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
             seeds_info[f"r{r_}:pro_items"] = {"skipped": "P-only seat: P_sim untrusted, not seeded"}
         if p2.SEEDS and not p_only:
             cv["poll"].name = "pro_items"
-            seeds_info[f"r{r_}:pro_items"] = {"vector": list(s.vec_of(cv["poll"])),
-                                              "kept": s.add_F(cv["poll"], seed="pro_items")}
+            k_ = s.add_F(cv["poll"], seed="pro_items")
+            s.seed_plans["pro_items"] = _line_plan(cv["poll"].line)
+            seeds_info[f"r{r_}:pro_items"] = {"vector": list(s.final_vec(cv["poll"])), "kept": k_,
+                                              "vector_seed0": list(s.vec_of(cv["poll"]))}
             for seat, rows in other_rows.items():
                 cx = covers_of(rows)
                 res["seed_records"].setdefault(seat, {})[f"covers_r{r_}"] = {
                     "record_vector": cx["report"]["record_vector"], "holes": cx["report"]["search"]["holes"],
                     "search_vector": cx["report"]["search"]["vector"]}
                 cx["poll"].name = f"rec:{seat}"
-                seeds_info[f"r{r_}:rec:{seat}"] = {"vector": list(s.vec_of(cx["poll"])),
-                                                   "kept": s.add_F(cx["poll"], seed=f"rec:{seat}")}
+                k_ = s.add_F(cx["poll"], seed=f"rec:{seat}")
+                s.seed_plans[f"rec:{seat}"] = _line_plan(cx["poll"].line)
+                seeds_info[f"r{r_}:rec:{seat}"] = {"vector": list(s.final_vec(cx["poll"])), "kept": k_}
             gplan: list[Any] = list(plan) if not srcs else []
             if not gplan:  # §14 S4: no frontier: the forced pro line's placements, each as soon as affordable
                 from bloonsim.lab.answers import price_actions
@@ -2015,9 +2278,13 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                 if name == "greedy_defence" and not pl_:
                     continue
                 gn = s.greedy(pl_)
+                k_ = s.add_F(gn, seed=name)
+                if pl_:
+                    s.seed_plans[name] = (list(pl_), None)
                 seeds_info[f"r{r_}:{name}"] = {
                     "plan": [p_ if isinstance(p_, str) else f"pro {p_[1]} ${p_[2]:.0f}" for p_ in pl_],
-                    "line": gn.line, "vector": list(s.vec_of(gn)), "kept": s.add_F(gn, seed=name)}
+                    "line": gn.line, "vector": list(s.final_vec(gn)), "vector_seed0": list(s.vec_of(gn)),
+                    "kept": k_}
         if p2.FRONTIER_ONLY or p2.COVERS_ONLY:
             continue
         left = stage_cap_total - (time.perf_counter() - s.t0)
@@ -2056,7 +2323,8 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     res["frontier_plan"] = plan
     res["stages"] = s.stages
     if p2.FRONTIER_ONLY or p2.COVERS_ONLY:  # the S5 / item-1 checks: the frontier, the seeds, covers; no search
-        res["forced_vectors"] = {k: list(s.vec_of(v)) for k, v in s.forced_done.items()}
+        res["forced_vectors"] = {k: list(s.final_vec(v)) for k, v in s.forced_done.items()}
+        res["seed_stats"] = dict(s.seed_stats)
         res["counts"] = dict(s.c)
         res["wall_s"] = round(time.perf_counter() - t0, 1)
         res["status"] = "frontier_only" if p2.FRONTIER_ONLY else "covers_only"
@@ -2094,6 +2362,8 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
         ln = score_line(x["n"], name="search2", **kw)
         ln["v"] = list(x["v"])
         ln["powers_used"] = int(x["n"].powers_used)
+        ln["v_seeds"] = x.get("v_seeds")
+        ln["found_by"] = x.get("found_by") or "search"
         lines.append(ln)
     # the seeds kept in F (greedy lines, P's items, other recordings; the forced lines are scored below): their
     # whole verdict too, so the summary's best line has one when it is a seed
@@ -2113,7 +2383,14 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     for name, n in s.forced_done.items():
         forced_scored[name] = score_line(n, name=f"forced:{name}", **kw,
                                          main_next=main_next if name == "bot" else None)
-        forced_scored[name]["v"] = list(s.vec_of(n))
+        forced_scored[name]["v"] = list(s.final_vec(n))
+        if (res.get("round_clock") or {}).get("mode") == "record":  # round 6 item 4
+            forced_scored[name]["clock"] = {
+                "line": "its rows replayed at their ticks on the record clock (the window's vector is on the record "
+                        "clock; the rows were chosen by the ladder game on its own clock)",
+                "whole_continuation": ("cross-clock: main_next is the ladder game's own T(j+1) snapshot and T(j+2)"
+                                       if name == "bot" else "the greedy continuation on the record clock")}
+        forced_scored[name]["v_seeds"] = None if n.rv is None else n.rv[1]
         forced_scored[name]["line"] = [[int(r_[0]), _act_str(r_[4])] for r_ in (bot_rows if name == "bot" else pro_rows)
                                        if type(r_[4]).__name__ not in ("CollectAt", "HoverCollect")]
     res["finals_wall_s"] = round(time.perf_counter() - tf, 2)
@@ -2225,8 +2502,10 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                 "forced_beats_F": forced_beats, "F": [{"v": ln["v"], "line": ln["line"], "lives": ln["lives"],
                                                         "fw_near": ln["fw_near"], "fw_end": ln["fw_end"],
                                                         "towers": ln["towers"], "powers_used": ln["powers_used"],
+                                                        "v_seeds": ln.get("v_seeds"), "found_by": ln.get("found_by"),
                                                         "whole": ln.get("whole"), "beats_P_whole": ln.get("beats_P_whole")}
                                                        for ln in lines],
+                "seed_stats": dict(s.seed_stats),
                 "policy_counts": pol.counts, "power_refused": dict(pol.refused_power),
                 "price_cache": {"hits": isrc.price_hits, "misses": isrc.price_misses},
                 "bound_calls": s.bound.calls if s.bound is not None else 0})
@@ -2834,6 +3113,15 @@ def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
                    f"{sm.get('P_record_minus_P_sim')} | vs record {(sm.get('best_vs_P_record') or {}).get('diff')} "
                    f"| vs sim {(sm.get('best_vs_P_sim') or {}).get('diff')} | lottery {sm.get('pro_lottery_dropped')}"
                    f" | longer {sm.get('longer')} | {sm.get('search_lines_file') or sm.get('error')}")
+        bw = (sm.get("best") or {}).get("whole") or {}
+        if bw:  # round 6: the best line's whole verdict, short
+            out.append(f"  best whole: p_source {bw.get('p_source')} cls {bw.get('cls')} lives {bw.get('lives')} "
+                       f"W near {bw.get('W_near')} end {bw.get('W_end')} T {bw.get('T')} | P lives {bw.get('P_lives')} "
+                       f"W near {bw.get('P_W_near')} end {bw.get('P_W_end')} | beats P whole "
+                       f"{(sm.get('best') or {}).get('beats_P_whole')}")
+        ff = [(x.get("v"), x.get("found_by")) for x in (res.get("F") or [])]
+        if ff:
+            out.append(f"  F found_by: {ff}")
     bx = res.get("bound_explain")
     if bx:
         for k_ in ("root", "root_end", "best"):

@@ -16,7 +16,8 @@ BUILT_S1 = ("POLL_TICKS", "LAND_TICKS", "MAX_SET", "SLEEP", "SLEEP_EXEMPT_KINDS"
             "TT_CHECK",
             "M1_CHECK", "SELLS", "SELL_FROM_ROUND", "FINALS", "MAX_NODES", "SEARCH_CAP_S", "CHECK_TOL_CASH",
             "INCOME_POLL_CAP", "TT_HISTORY", "LEAF_MERGE", "LEAF_PAD_TICKS", "LEAF_FARM_ROUNDS", "SELL_TO_FUND",
-            "CARRY_BAND", "CARRY_BAND_MAX", "CARRY_BAND_LIVES", "CARRY_POOL", "CACHE")
+            "CARRY_BAND", "CARRY_BAND_MAX", "CARRY_BAND_LIVES", "CARRY_POOL", "CACHE", "ROUND_CLOCK",
+            "RECORDED_TOWER_SEEDS", "SEED_ROBUST", "SEED_SAMPLES", "INCUMBENT_ROTATE", "SEED_NBR")
 BUILT_S3 = ("TARGET_DEFAULT", "TARGET_BRANCH", "TARGET_SET", "ABILITY_RULE", "ABILITY_BRANCH", "POWER_BRANCH",
             "SELLS", "WAVE_POINTS", "LEAK_LEAD", "ECO_SETS", "ECO_PROTECT", "SEND_QUEUE_LIMIT", "ECO_COUNTS")
 BUILT_S4 = ("BOUND", "BANANA_ROUNDS", "SEEDS", "DOM_SUPERSET", "DOM_CHECK", "BOUND_CHECK", "MAX_NODES")
@@ -155,6 +156,26 @@ class SearchV2Params:
     ROUND_CLOCK: str = "record"
     #: with ROUND_CLOCK "record": recorded placements take their recorded tower seeds (MatchConfig.recorded_seeds)
     RECORDED_TOWER_SEEDS: bool = True
+    #: round 6 decision 2: a placement of a seed-dependent tower type (``ladder_lib.seeds``) takes the fixed seed
+    #: SEED_LIST[0] in the search; a line entering F is replayed with SEED_LIST[1..SEED_SAMPLES-1] and judged on the
+    #: worst lives and the mean wealth (seed lines too; the pro's recorded seed only in the covers' record replay)
+    #: round 6 decision 1: the powers the bot may take (the owner's account decides; empty: every power seen in the
+    #: ZOMG records) and the power sets per map the loadout search adds to each tower set (the most used)
+    POWERS_AVAILABLE: tuple = ()
+    N_POWER_SETS: int = 2
+    #: the loadout's economy and sabotage powers are search items at every decision point (policy.Policy.items)
+    ECO_POWER_ITEMS: bool = True
+    SEED_ROBUST: bool = True
+    SEED_SAMPLES: int = 3
+    #: round 6 item 2: the incumbent pass takes its open frames from per-lives buckets in rotation (a line that keeps
+    #: its lives gets depth beside one that sells its defence); the stage first runs the seeds' neighbourhoods (each
+    #: seed line with one step's timing moved by +-SEED_NBR_SHIFT ticks, or one step's item replaced by another
+    #: offered item of its kind, at most SEED_NBR_SUBS per step), each a finished line of the search
+    INCUMBENT_ROTATE: bool = True
+    SEED_NBR: bool = True
+    SEED_NBR_SHIFT: tuple = (-360, -120, 120, 360)
+    SEED_NBR_SUBS: int = 4
+    SEED_NBR_MAX: int = 400
     # ---- round 5 item 8: the drills (drill_core) ----
     #: defence sets may be funded by selling the bot's towers (a sale's cost: the farm output it gives up over
     #: LadderParams.NEAR_ROUNDS at FARM_COLLECT; a non-farm tower's sale costs 0 on the FW measure, its sell value
@@ -164,6 +185,10 @@ class SearchV2Params:
     #: cheapest_kill (L7): the rounds of the kill window from the drill's round, and the copies of one send per set
     KILL_ROUNDS: int = 1
     KILL_MAX_COPIES: int = 12
+    #: round 6 item 5: his field in the kill test also played by OpponentPolicy (his seat type) from our rush on
+    KILL_REACTING: bool = True
+    #: round 6 item 6: the defence test's horizon runs this many rounds past the rush's (a sale's lost defence)
+    DRILL_EXTRA_ROUNDS: int = 1
     #: item 3: the other recordings' lines on the map and seat side seed F (at most this many)
     SEED_RECORDS: bool = True
     SEED_RECORDS_MAX: int = 8

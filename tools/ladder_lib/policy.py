@@ -123,6 +123,29 @@ class Policy:
                     out.append(Item(key, "power", 0.0, (SetTargeting(int(tv.id), m),), True,
                                     (KIND_ORDER["power"], key), sp, int(tv.id), True))
                     self.counts["targeting_items"] = self.counts.get("targeting_items", 0) + 1
+        # round 6 decision 1: the economy and sabotage powers of the loadout are items at every decision point (cost
+        # 0, never asleep: when to use one is the choice); the spot of a logged use of this seat (the bot's, else the
+        # pro's) when the power needs one, else an instant use
+        if getattr(p, "ECO_POWER_ITEMS", False):
+            from bloonsim.match.actions import ActivatePower
+
+            for pw in getattr(obs.me, "powers", None) or ():
+                name = str(pw.power)
+                if not name.startswith(("EconomyPower_", "SabotagePower_")):
+                    continue
+                if int(pw.uses_left) <= 0 or float(pw.ready_in) > 0.0:
+                    continue
+                a = self.known_power.get(name)
+                if a is None:
+                    pd = (getattr(self.gd, "powers", {}) or {}).get(name)
+                    if pd is None or getattr(pd, "placement_mode", "") not in ("InstantUse", ""):
+                        self._cnt("eco_power_no_spot")
+                        continue
+                    a = ActivatePower(name)
+                key = f"power:{name.split('_', 1)[-1]}"
+                out.append(Item(key, "power", 0.0, (a,), False, (KIND_ORDER["power"], key), ("", 0.0, 0.0),
+                                None, True, None, True))
+                self._cnt("eco_power_items")
         # wave-tick items
         if getattr(n, "at_wave", False):
             if p.POWER_BRANCH:

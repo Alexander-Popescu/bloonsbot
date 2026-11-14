@@ -300,9 +300,52 @@ class Bound:
         log: dict[str, Any] = {"tick": tick, "Tc": int(s.Tc), "cash": cash0, "standing_bananas": ban,
                                "pickups": pick, "income": inc, "farm_rate": fr, "sell": sell, "queued": queued,
                                "sf": self.sf, "chains_best_ratio": [list(x) for x in sorted(self.chains, key=lambda x: -(float(x[1]) / max(1e-9, float(x[0]))))][:6]}
-        log["value"] = self.relax(cash0 + ban + pick, inc, fr, sell, tick, nxt, sends, horizon, self.standing(o),
-                                  queued, log=log)
+        dc, di = self.power_terms(o, inc)
+        log["powers_cash"], log["powers_income"] = dc, di
+        log["value"] = self.relax(cash0 + ban + pick + dc, inc + di, fr, sell, tick, nxt, sends, horizon,
+                                  self.standing(o), queued, log=log)
         return log
+
+    #: round 6: the most one use of an economy power adds (the power descriptions, game_data PowerDefinitions):
+    #: ("inc", k): income + k; ("inc_round", k): income + k x round; ("cash_round", k): cash + k x round; ("amp",):
+    #: cash + the income (the next payout doubled); ("copy", cap): income up to cap. A power not listed (farm
+    #: multipliers, per-pop cash, cheaper sends) makes the bound unbounded (UNBOUNDED_CASH): admissible, no pruning
+    ECO_POWER_MAX = {"EconomyPower_SaltedWounds": ("inc", 100.0), "EconomyPower_EcoBoost": ("inc_round", 4.0),
+                     "EconomyPower_ImprovedEcoBoost": ("inc_round", 5.0),
+                     "EconomyPower_SuperEcoBoost": ("inc_round", 6.0),
+                     "EconomyPower_CashInjection": ("cash_round", 50.0), "EconomyPower_EcoAmplifier": ("amp",),
+                     "EconomyPower_CopyEco": ("copy", 550.0)}
+    UNBOUNDED_CASH = 1.0e7
+
+    def power_terms(self, o: Any, inc: float) -> tuple[float, float]:
+        """(cash, income) the node's economy powers with uses left can add at most in the window (round 6, with
+        ``ECO_POWER_ITEMS``: the search uses them); sabotage powers add nothing to our measure."""
+        if not getattr(self.p, "ECO_POWER_ITEMS", False):
+            return 0.0, 0.0
+        rnd = float(max(1, int(self.s.j)))
+        dc = di = 0.0
+        amp = 0
+        for pw in getattr(o.me, "powers", None) or ():
+            name = str(pw.power)
+            u = int(getattr(pw, "uses_left", 0) or 0)
+            if u <= 0 or not name.startswith("EconomyPower_"):
+                continue
+            rule = self.ECO_POWER_MAX.get(name)
+            if rule is None:
+                return self.UNBOUNDED_CASH, 0.0
+            if rule[0] == "inc":
+                di += float(rule[1]) * u
+            elif rule[0] == "inc_round":
+                di += float(rule[1]) * rnd * u
+            elif rule[0] == "cash_round":
+                dc += float(rule[1]) * rnd * u
+            elif rule[0] == "copy":
+                di += max(0.0, float(rule[1]) - float(inc))
+            elif rule[0] == "amp":
+                amp += u
+        if amp:
+            dc += float(inc + di) * amp
+        return dc, di
 
     def node(self, n: Any, defspend: float | None = None) -> list[tuple[int, float, float]]:
         """The bound of a node: a list of (lives, FW near, FW end) triples (one, or one per staircase step)."""
@@ -323,6 +366,8 @@ class Bound:
         # the bananas the standing farms still drop in the window and the pickups on the field come as cash now
         cash += fr * self._bananas(tick) * float(self.lp.FARM_COLLECT) + \
             sum(float(c.value) for c in (getattr(o.my_board, "collectables", None) or ()))
+        dc, di = self.power_terms(o, inc)
+        cash, inc = cash + dc, inc + di
         return self.triples(lives, cash, inc, fr, sell, tick, nxt, sends,
                             float(n.defspend if defspend is None else defspend), self.standing(o), queued)
 
