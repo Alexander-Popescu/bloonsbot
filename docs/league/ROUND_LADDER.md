@@ -11,7 +11,7 @@
 >    and the search order (`docs/league/DECISION_DESIGN_2026-11-13.md`, in writing).
 > 5. The pool is ZOMG only (31 records, 62 seats; plan §5.3), not the 232 seats this document counts. The ladder
 >    also plays 25 P seats only (`pool.json` `p_seats`, below): 56 records, 87 seats, 87 survival fixtures in all.
-> 6. Every number and estimate below predates the simulator audit (`docs/league/SIM_AUDIT_2026-11-13.md`) and is
+> 6. Every number and estimate below predates the simulator audit (`archive/docs/SIM_AUDIT_2026-11-13.md`) and is
 >    not a result.
 > 7. **P comes from the record** (`LadderParams.P_SOURCE = "record"`, `tools/ladder_lib/precord.py`; the cash rules
 >    in `bloonsim/replay/ledger.py`, shared with the extractor's `cash_before`, dataset `real_matches_v13`), not
@@ -688,7 +688,7 @@ new `fail.py`, `diff.py`.
 4. `table.py`: add H2 and the `hold2` gap; the ranking of §2.7 item 2.
 5. `fail.py`: `main_fail` (called by `table`): for each failing fixture write `fail/<fid>_r<K>.md` (§2.7): the
    bot's decisions of round K read from the decision log with `bloonsim.live.declog.iter_log` (fields as
-   `tools/tables_log.py` prints them), the pro in the seat's recorded actions of round K from the ref file, an
+   `archive/tools_2026-11-14/tables_log.py` prints them), the pro in the seat's recorded actions of round K from the ref file, an
    empty search column, the snapshots and holds.
 6. `diff.py`: `main_diff` (§2.7).
 

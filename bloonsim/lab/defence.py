@@ -1,4 +1,4 @@
-"""The DefenceLab (T6, ``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.4, owner answers Q5 / Q6): keeps the THREAT
+"""The DefenceLab (T6, ``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.4, owner answers Q5 / Q6): keeps the THREAT
 table (his rushes at us) and the ANSWER table (our priced defensive moves) of the :class:`~.store.TableStore` current,
 forking every (answer, threat) pair on OUR field through the :class:`~.scheduler.LabScheduler`.
 

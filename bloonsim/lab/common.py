@@ -1,4 +1,4 @@
-"""Small helpers both labs share (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.3 / §2.4): the calibrated kill
+"""Small helpers both labs share (``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.3 / §2.4): the calibrated kill
 probability of a fork's excess with the bin count behind it, branch-weight normalisation over the branches that
 returned, and his strongest defence tower's type (the calibration's defender-family key)."""
 

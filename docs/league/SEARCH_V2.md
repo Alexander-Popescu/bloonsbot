@@ -495,7 +495,7 @@ Never-run paths at the time of writing: all of it. Nothing here has been run.
 - `forced_beats_F`: names of forced lines not dominated-or-equalled by F (must be empty; non-empty = a move
   outside the model matters: the seat is re-run with the matching switch).
 
-`ladder.py search2-show` prints it: the status line, the named lines with their actions, F, the frontier of §8,
+`ladder.py search-show` prints it: the status line, the named lines with their actions, F, the frontier of §8,
 the checks with violations first.
 
 ---
@@ -554,7 +554,7 @@ result, the check's numbers, every doubt and never-run path. If a brief needs a 
 ### S1. Event-driven core: decision points, canonical sets, sleep, transposition, D1
 
 **Files**: `tools/ladder_lib/search2.py` (new), `tools/ladder_lib/items.py` (new), `tools/ladder_lib/params2.py`
-(new), `tools/ladder.py` (+ `search2-one`, `search2-show`).
+(new), `tools/ladder.py` (+ `search-one`, `search-show`).
 
 **Build**:
 1. `items.ItemSource`: wraps `atoms.AtomSource` (spots and prices as v1: unchanged in S1). `items_for(obs,
@@ -581,11 +581,11 @@ result, the check's numbers, every doubt and never-run path. If a brief needs a 
    `checks`, `approximations`, v1's named lines (`best_at_start_lives`, `best_economy`, `frontier`), and
    `exhaustive` = no `set_cut`, no wall cap.
 
-**Command**: `tools/ladder.py search2-one --fid F --version V --round J [--loadout own|pro] [--cap-s N]`.
+**Command**: `tools/ladder.py search-one --fid F --version V --round J [--loadout own|pro] [--cap-s N]`.
 
 **Check** (read and report the numbers): on `DUAATBU/0~s` and `DUDOLCK/0~s`, round 1, version
 `enact-fix-f76536a-44136fa3`, own loadout. First re-run v1 on DUAATBU at the default beam
-(`ladder.py search-one --fid DUAATBU/0~s ...`; the stored file is a beam-30 run). Then `search2-one` on both.
+(the stored file is a beam-30 run). Then `search-one` on both.
 Pass when, for each seat: (a) `exhaustive: true`; (b) `best_at_start_lives.fw_near` and `best_economy.fw_near`
 are at least v1's, and v2's frontier is not dominated anywhere by a v1 frontier line that uses no targeting
 flip (a v1 line that wins only by targeting flips is listed, not a failure: A-F1); (c) nodes at most one tenth
@@ -605,7 +605,7 @@ replacement of a blocked representative by the next free member. `ladder.py spot
 classes per type of a loadout.
 
 **Check**: `ladder.py spots` for the map of DUDOLCK and of DUAATBU: the classes are printed and read (each kept
-spot with its cover length; no two kept spots of one type above the Jaccard threshold). Then `search2-one` on
+spot with its cover length; no two kept spots of one type above the Jaccard threshold). Then `search-one` on
 both seats: `exhaustive: true`, nodes reported (expected under 10,000), and the A-SP test of §11: a second run
 with `SPOT_EXTRA = v1` (v1's spot list added as extra items) must not improve F beyond `SPOT_TOL`; report both
 F's.
@@ -653,7 +653,7 @@ child order; `defence_frontier` and `needed_defence` in the result. `ladder.py f
 --round` prints the staircase alone.
 
 **Check**: `frontier-one` on the two seats, round 1: the staircase printed and read (the cheapest zero-leak set
-and its cost; `MONO_CHECK` violations). `search2-one` with the tightened bound: F identical to S4's, nodes
+and its cost; `MONO_CHECK` violations). `search-one` with the tightened bound: F identical to S4's, nodes
 reported.
 
 ### S6. The two-round window and the longer play
@@ -819,9 +819,9 @@ The choice is the coordinator's at the gate.
 ## 18. Round 6: powers in the loadout, tower seeds, the incumbent's rotation (code status)
 
 - **Powers** (decision 1): `pro_p` = P's towers and P's powers; `q_<A>+<B>+<C>@<P1>+<P2>+<P3>` any three towers with
-  powers from `POWERS_AVAILABLE` (`params2`; empty = every power in the pool's ladder seats); `loadouts2` adds the
+  powers from `POWERS_AVAILABLE` (`params2`; empty = every power in the pool's ladder seats); `loadouts` adds the
   `N_POWER_SETS` most used power sets of the map to each tower set, and `pro_p` per seat.
-- **Seeds** (decision 2): `ladder_lib/seeds.py`. Seed-dependent types (`tools/probe_seed_towers.py`, read from the
+- **Seeds** (decision 2): `ladder_lib/seeds.py`. Seed-dependent types (`archive/tools_2026-11-14/probe_seed_towers.py`, read from the
   data: aircraft, the Engineer's sentry and its RandomFire weapons, RandomFire / SpreadAngle / RandomDelay /
   HasRandomOrientation weapons): BananaFarm (banana drops), DartlingGun, HeliPilot, MonkeyAce, MonkeyApprentice
   (Dragonbreath), MonkeyBuccaneer (Aircraft Carrier), MonkeyEngineer, MortarTower, NinjaMonkey (Shadow Double),
@@ -869,11 +869,11 @@ The choice is the coordinator's at the gate.
   price); a set has at most the queue's free places of sends (`kill_queue_cap`: SEND_QUEUE_SIZE + 1 less our waves
   queued against him: the sends are submitted at the root tick); `exhaustive` / `not_exhaustive` in the result (min_cost
   capped, or a send's copies cut by `KILL_MAX_COPIES` below the budget's and the queue's limit).
-- **Loadouts** (item 8): `loadouts2 --shortlist N` (every candidate at `--short-cap-s`, tag `<tag>_short`, then the
+- **Loadouts** (item 8): `loadouts --shortlist N` (every candidate at `--short-cap-s`, tag `<tag>_short`, then the
   best N by the same table ranking plus `--keep` at `--cap-s`); `--map all` runs every map's (candidate, seat) searches
   as one pool, `--procs` at a time. The search cache key holds the cap (a short-cap result is never served for a
   full-cap run).
-- Command conveniences for the run plan: `--fids all` / `map:<name>` (search2, search2-covers), `search2-covers
+- Command conveniences for the run plan: `--fids all` / `map:<name>` (search, search-covers), `search-covers
   --procs`, `drill-defence --fid all|map:<name>|a,b --procs`.
 
 ## 19b. Round 8: discrete sends, the bot's line in items, drills from a searched line (code status)
@@ -920,19 +920,19 @@ search, finals); the r3 window from round 1 at cap 900 s takes 662-664 s (1.13 M
 
 1. **The engine** (only if `engine/`, `cpp/` or `fast/` changed since the last build): `tools/build_core.py`.
 2. **Covers, every seat** (is the pro's line in the simulator and in the search space; P_sim):
-   `tools/ladder.py search2-covers --version V --round 1 --fids all --procs 6 --no-moves`
+   `tools/ladder.py search-covers --version V --round 1 --fids all --procs 6 --no-moves`
    Expected: 87 x ~30 s / 6 = ~8 min. Feeds: the block's opening condition (CLAUDE.md: the simulator replays the
    records with no gameplay-affecting difference): per seat `record_vector` (P_sim) against the record's P
    (`P_record_minus_P_sim`) and the holes; any lives difference is a simulator bug fixed before the round's verdict.
 3. **The loadout search, every seat and map in one pool** (it holds `own`, `pro`, `pro_p` and the map's tower sets
    with and without the map's power sets: 9 to 18 candidates a map, ~1,236 (candidate, seat) searches):
-   `tools/ladder.py loadouts2 --version V --round 1 --map all --shortlist 3 --keep own --short-cap-s 400 --cap-s 900
+   `tools/ladder.py loadouts --version V --round 1 --map all --shortlist 3 --keep own --short-cap-s 400 --cap-s 900
    --procs 6 --tag r1`
    Expected: short pass ~1,236 x ~160 s / 6 = ~9.2 h (worst, every search at its cap: ~23 h); full pass at most 4
    loadouts a seat (the best 3 and own): ~348 x ~800 s / 6 = ~12.9 h. Total ~22 h (one command; it can be split by
    map with `--map <name>` and `--table-only` re-reads the files). Feeds: per map `loadouts_r1_<map>.md` (the loadout
    choice: a challenger for the league, A-L1), per (seat, loadout) `<V>/<loadout>/r1/search2/<seat>_r1.r1.json`.
-4. **The search table**: `tools/ladder.py table2 --version V --round 1 --tag r1`
+4. **The search table**: `tools/ladder.py search-table --version V --round 1 --tag r1`
    Expected: seconds. Feeds: the round's verdict (`<V>/search2_r1.md`): per seat and loadout the claim, the best line
    against the record's P (`best_vs_P_record.dominates`, the whole verdict `beats_P_whole`), the gap, the flags
    (forced_beats_F, check violations, bound errors, P's towers outside the loadout).
@@ -947,19 +947,19 @@ search, finals); the r3 window from round 1 at cap 900 s takes 662-664 s (1.13 M
 **The one-night first pass (round 8 item 4; about 7-7.7 h on 6 processes).** No loadout sweep: the bot's own loadout
 and P's towers with P's powers (`pro_p`) on every seat, then the drills from the own loadout's best line:
 
-1. `tools/ladder.py search2-covers --version V --round 1 --fids all --procs 6 --no-moves` (~8 min).
-2. `tools/ladder.py search2 --version V --round 1 --fids all --loadout own --cap-s 720 --procs 6 --tag r1`
+1. `tools/ladder.py search-covers --version V --round 1 --fids all --procs 6 --no-moves` (~8 min).
+2. `tools/ladder.py search --version V --round 1 --fids all --loadout own --cap-s 720 --procs 6 --tag r1`
    (87 x ~700 s / 6 = ~2.8 h; a round-1 search keeps 240 s for its finals and searches ~450 s).
-3. `tools/ladder.py search2 --version V --round 1 --fids all --loadout pro_p --cap-s 720 --procs 6 --tag r1`
+3. `tools/ladder.py search --version V --round 1 --fids all --loadout pro_p --cap-s 720 --procs 6 --tag r1`
    (~2.8 h).
 4. `tools/ladder.py drill-defence --version V --fid all --round 1 --kill --from-line best --line-tag r1 --procs 6
    --cap-s 240` (the own loadout's stored best line replayed to T(2) on the record clock, the recorded round-2 rush
    at both timings and the kill test; 87 x ~5-8 min / 6 = ~1.2-1.9 h).
-5. `tools/ladder.py table2 --version V --round 1 --tag r1` (seconds).
+5. `tools/ladder.py search-table --version V --round 1 --tag r1` (seconds).
 
-**The second pass (the loadout sweep), only on the maps where the own loadout does not beat P** (table2: no seat of
+**The second pass (the loadout sweep), only on the maps where the own loadout does not beat P** (search-table: no seat of
 the map with `beats_record`): per such map
-`tools/ladder.py loadouts2 --version V --round 1 --map <map> --shortlist 3 --keep own --short-cap-s 400 --cap-s 720
+`tools/ladder.py loadouts --version V --round 1 --map <map> --shortlist 3 --keep own --short-cap-s 400 --cap-s 720
 --procs 6 --tag r1lo`. Time per map ~ ceil(seats / 6) x (candidates x ~160 s + 4 x ~700 s) (candidates 9-18 a map:
 3 + tower sets x (1 + power sets); a 7-seat map with 18 candidates ~2.4 h, a 2-seat map with 9 ~1.2 h). The own
 loadout's full-cap search is served from the cache when its parameters and cap are those of the first pass.

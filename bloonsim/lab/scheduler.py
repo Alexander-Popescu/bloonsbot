@@ -1,4 +1,4 @@
-"""The lab scheduler (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.3-§2.5): a priority queue of table rows to
+"""The lab scheduler (``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.3-§2.5): a priority queue of table rows to
 (re)compute, run as forks on the lab lane of the fork pool, written into the :class:`~.store.TableStore`.
 
 A :class:`LabJob` is one row: its table and key, the signature of the inputs it depends on (``deps_signature``), a

@@ -1,4 +1,4 @@
-"""The decision record of the table core (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.5): schema ``tables/1``,
+"""The decision record of the table core (``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.5): schema ``tables/1``,
 one JSON row per decision, written through the decision log's sinks (``live.declog``: ``JsonlWriter`` / ``MemorySink``,
 gzip when the path ends in ``.gz``, read back with ``iter_log``) beside the ``search/1`` rows of ``search.record``
 (that schema unchanged; its rounding helper reused).

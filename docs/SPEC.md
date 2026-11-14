@@ -90,8 +90,8 @@ NET_SYNCED (2 s cadence), everything else exact. The live state object is `live.
   `econ_job(buys, end_tick, set_key)` :772 / `run_econ(...) -> EconOutcome(cash, income, uncollected, expired,
   bank, sell, lives_lost, dead, payouts, cash_at_payouts, round_starts, ...)` :780; `set_eco_stream(rows)` :482.
   `PlanOutcome(ours: SideRead|None, his: SideRead|None, end_tick, ticks, error, verdict, round, subforks,
-  sub_ticks, set_key, note, choices, leak_tick)` (now `search/forker.py:23`); `read_side(ms, side, gd, *, start,
-  death_tick)` (now `search/forker.py:50`) -> `SideRead(lives, cash, income, uncollected, expired, bank, sell, farm_rate, def_steps,
+  sub_ticks, set_key, note, choices, leak_tick)` (now `fork/forker.py:23`); `read_side(ms, side, gd, *, start,
+  death_tick)` (now `fork/forker.py:53`) -> `SideRead(lives, cash, income, uncollected, expired, bank, sell, farm_rate, def_steps,
   powers_left, farms, farm_tiers, dead, death_tick)` (now `search/value.py:58`). `fork_all(ctx, cands, branches_of, H, *,
   info=None)` (`plan/forks.py`, deleted 2026-11-06; its successor is `search/evaluate.fork_batch` :767) is the batch pattern to copy (one `VulnForker` per side, `prefetch_batches`,
   then `fork(job)` per pair).
@@ -184,7 +184,7 @@ NET_SYNCED (2 s cadence), everything else exact. The live state object is `live.
   LIVES_TOL_REL=0.05, CASH_TOL_ABS=150, CASH_TOL_REL=0.10, CLOCK_TICKS=15, LEAK_WINDOW_S=30` :107-130;
   `fork_base(ms)` :435 (participant config, auto-collect off); `summary(ms, slot)` :447; `find_positions(rec,
   per_match)` :501; `build_record(rec, actions, *, per_match, replay, resync)` :586; `write_positions` /
-  `read_positions` :657/:668; `tools/pro_positions.py build` :76. Rush rows: `dataset_tables.rush_events(rec)`
+  `read_positions` :657/:668; `archive/tools_2026-11-14/pro_positions.py build` :76. Rush rows: `dataset_tables.rush_events(rec)`
   :447 -> `[{match_id, map, sender, defender, round, dt, tick, span, sends, cost, eco, family, top_bloon,
   camo_frac, regen_frac, composition, boosted, income_before, cash_before, payouts_since_eco_send, bank_rate,
   first_spawn, spawn_end, window_end, lives_before, lives_after, lives_lost, held, died, reaction_delay,
@@ -213,7 +213,7 @@ NET_SYNCED (2 s cadence), everything else exact. The live state object is `live.
 | `opponent/human_responses.json` | `humanreact.load_responses()`, `response_sets(table, cash, loadout)` | per class the recorded response sequences `[dt, op, tower_type, path, power]` |
 | `rush/rush_burst.json` | `burst.gaps_for`, `boost_lead`, `exit_boost_tick` | `gaps.{same, change}.grid`, `boost.lead.{grid, p50=68}`, `order.moab_first_share` |
 | `search/plan_timing.json` (`plan_timing/1`) | `search.horizon.load_timing()` `:32` | `horizon_ticks 593, payout_ticks 360, horizon_max_ticks 4800, decision_period_ticks 60, churn_ticks 600` |
-| `economy/tower_count_curve.json` | `plan.invariants.pro_tower_count(r)` (deleted 2026-11-06; now read in `search/candidates.py:164`) | `p75_by_round` |
+| `archive/tower_count_curve/tower_count_curve.json` | `plan.invariants.pro_tower_count(r)` (deleted 2026-11-06; now read in `search/candidates.py:164`) | `p75_by_round` |
 | `archive/dead_tables/bloonsim/decision/value_fit.json` (`value_fit/1`; archived) | `plan.value.load_fit()` (deleted 2026-11-06) | `beta_L, beta_E, beta_P, beta_D` (kept for reference only) |
 
 Economy generators to reuse (`economy/ledger.py`): `candidates(farms: [(id, type, p1, p2)], *, cost_of, place,
@@ -277,7 +277,7 @@ PlaceTower (new field `PlaceTower.rng_state: int | None = None`, `metadata={"dig
 (2^31-1), 0 -> 1` on a mirror field only) and event 13 `seed` on `HostRoundScheduled(round, threshold, seed: int |
 None = None)` (the spectator start applies `RoundState.round_seed = seed`; `actions.py:148-150` says the spectator
 path skips the round seed today: this is the engine change W1 owns, pinned by one synthetic test on
-`tests/replay/`); (b) `counts[slot][round]["CollectAt"]` already holds event-31 collect counts (`record.py:715`):
+`archive/tests_2026-11-14/replay/`); (b) `counts[slot][round]["CollectAt"]` already holds event-31 collect counts (`record.py:715`):
 `banana_value` = `econ.farm_rate` x min(1, collects / expected shots). Deviation: no test today proves the game's
 per-tower seed is `tower+0x330` as applied by the sim's RNG consumer order; W1 reports the first-divergence tick
 with and without the seeds (`_index.json.first_divergence_tick`, `seeds: "on"|"off"`), 285-match table in
@@ -393,7 +393,7 @@ belief cash upper bound (§2.5 fix 3) plus the payouts within `horizon_s`.
 Acceptance (PLAN §3B): on the 20 % held-out rushes, replaying each recorded rush with the real defender replaced by
 the type sampler (3 latency draws x support types), the sampled leak distribution covers the real leak within one
 life bucket (`(0, 1-5, 6-20, 21-50, 51-150)`) for >= 80 % of rushes; the top-posterior type after the first observable
-act matches the hand label on >= 70 % of 100 held-out rushes. Tests `tests/opponent/`: `test_types_roundtrip`,
+act matches the hand label on >= 70 % of 100 held-out rushes. Tests `archive/tests_2026-11-14/opponent/`: `test_types_roundtrip`,
 `test_belief_update_never_collapses` (one event leaves every type >= PRIOR_MIX x prior), `test_policy_is_plain_data`
 (pickles without a MatchState), `test_policy_equals_no_reaction_fork`, `test_affordable_rushes_pinned` (m19:t8704
 his $900: an all-in appears; m6:t18537 his $1,975: the r18 MOAB appears).
@@ -519,7 +519,7 @@ class Calibration:
 `calibration.json`: `{"schema": "calibration/1", "manifest_sha", "positions_version": 6, "n_rushes",
 "cells": {"<side>|<band lo>-<band hi>|<family>": {"n", "bins": [lower edges], "p_ge": {"<L>": [per bin]}, "q10":
 [per bin], "q90": [per bin], "bias", "mae", "cover80"}}, "pooled": {...}}`; a cell with n < 20 reads the pooled row
-of its side. Built by W4 (`tools/proof.py calibration --fit`): for every positions_v6 rush row, fork the state at
+of its side. Built by W4 (`archive/tools_2026-11-14/proof.py calibration --fit`): for every positions_v6 rush row, fork the state at
 `first_spawn - 1` with the recorded plan (`humanpos.recorded_plan`) under (a) the frozen defender (`KillFinder.run
 (plan, ())`), (b) the type sampler (3 draws) and record fork leak vs real `lives_lost`; the natural-round baseline
 (`family "natural"`: no sends in flight, `KillFinder.run(None)` to the next round start) likewise.
@@ -534,7 +534,7 @@ def win_curve(lead: float, round: int) -> float       # bloonsim/search/win_curv
 def value(ours: SideRead, his: SideRead, round_h: int, gd) -> tuple[float, VComponents]   # V = win_curve(econ_ours - econ_his) + LIFE_VALUE x (ours.lives - his.lives) / 150
 def expected(outcomes: list[Outcome], round_h, gd) -> tuple[float, float, VComponents]   # (E_belief[V], V_worst, components of the EV)
 ```
-`win_curve.json` is fitted by `tools/proof.py win_curve --fit` from positions_v6 round-start rows (economy lead vs
+`win_curve.json` is fitted by `archive/tools_2026-11-14/proof.py win_curve --fit` from positions_v6 round-start rows (economy lead vs
 `result.winner`), per round band; `n < 100` falls back to the pooled band. Acceptance: V differs between the best
 and the median candidate by > 0.02 on >= 90 % of the 50-row fixture (the v2 flat-V failure, PLAN §0 cause 1);
 `tests/search/test_calibration_lookup.py` (monotone in L and in fork leak), `test_value_components_logged`.
@@ -586,7 +586,7 @@ Row: `{"type": "search", "schema", "tick", "round", "seq", "cash", "free", "inco
 "wall_s", "token", "transaction": tx id}`. Written through the player's log sink (`declog.LogSink.write(dict)`,
 the `{"type": "line"}` precedent `live/loop.py:538`) into `dec.jsonl.gz`; the `lines` go to the loop's `echo`.
 
-Tests `tests/search/`: `test_root_p1_filter`, `test_root_lethal_regeneration_sells`, `test_root_p3_sends_now`,
+Tests `archive/tests_2026-11-14/search/`: `test_root_p1_filter`, `test_root_lethal_regeneration_sells`, `test_root_p3_sends_now`,
 `test_root_regret_mix_deterministic` (seeded), `test_invariants_logged`, and the pinned regressions (§2.8).
 
 ### 2.6 W8: `bloonsim/live/transaction.py`
@@ -633,12 +633,12 @@ report per session `{steps, dropped (reason startswith "dropped:"), superseded, 
 submit_to_effect_ms p50/p95, bursts: [(n_sends, first t_submit -> last t_verified s)]}`; `--replay` drives the
 `Runner` with a `FakeEnactor(input_s=0.05, work_s=0.1)` over the session's `dec.jsonl.gz` decisions and reports
 the same. Targets (PLAN §3F): submit-to-input p95 < 1 s, 0 steps dropped by supersede, a 10-send burst within 2.5 s.
-Tests `tests/live/test_transaction.py`: no re-issue after a failed verify, cancel leaves the in-flight step,
+Tests `archive/tests_2026-11-14/live/test_transaction.py`: no re-issue after a failed verify, cancel leaves the in-flight step,
 predicates on synthetic Observations, `gap_s` passed on every submit.
 
 ### 2.7 W2: belief fixes (PLAN §3A), each with its pinned test
 
-| # | Fix | File / function | Pinned test (`tests/live/`) |
+| # | Fix | File / function | Pinned test (`archive/tests_2026-11-14/live/`) |
 |---|---|---|---|
 | 1 | his board whole | `live/importer.py` `Importer.update` tower import for the mirror slot (sold towers dropped only on `removed`); `live/declog._board` reads `opponent_board.towers` | `test_belief_board_all_sessions.py`: for every session of §1.6 and every round start, `positions_at(trace, ticks)[t].obs().opponent_board.towers` type counts == the trace frame's live slot-1 towers (the `test_opp_board_m15.py:30-49` pattern), diff rows = 0 |
 | 2 | AcePlane never a tower | every count of `opponent_board.towers` without `kind == "tower"`: `speculate.board_hash`, `declog._board`, `economy/opponent_ledger.OpponentModel.towers`, `opponent/interval_belief.py` `_Tower` build; keep `reactions._towers` :104 as the rule | `test_belief_no_aircraft_rows.py` on m5-m9: no `AcePlane` row in `record["state"]["them"]["board"]` at any tick |
@@ -651,9 +651,9 @@ predicates on synthetic Observations, `gap_s` passed on every submit.
 Acceptance (PLAN §3A): belief-vs-trace diff on tower rows = 0 over all 20 recorded matches; his cash within $100
 at 95 % of ticks. Each test skips when the session is absent (`tests/conftest.py:game_data_path` :40).
 
-### 2.8 W9: `tools/proof.py` and the pinned regressions
+### 2.8 W9: `archive/tools_2026-11-14/proof.py` and the pinned regressions
 
-`python3 -I tools/venv_run.py . tools/proof.py <report> [--positions DIR] [--out DIR] [--workers 8] [--limit N]`,
+`python3 -I tools/venv_run.py . archive/tools_2026-11-14/proof.py <report> [--positions DIR] [--out DIR] [--workers 8] [--limit N]`,
 reports under `game_data/datasets/real_matches/reports/<report>.{md,json}` (git-ignored), each with the numbers,
 Wilson 95 % intervals and the pass verdict:
 
@@ -751,11 +751,11 @@ evaluator forks with; W10 moved them to `bloonsim/search/forker.py`, the 2026-11
   defender_types.json`, `send_model.json`, `bloonsim/search/calibration.json`, `win_curve.json`; every file carries
   `schema`, `manifest_sha` (the dataset manifest `sha256`, `value_fit.json:3` precedent, now `archive/dead_tables/bloonsim/decision/value_fit.json`) and the build command.
   Git-ignored derived data: `game_data/datasets/real_matches/positions_v6/`, `.../reports/`.
-* **Tests.** `tests/opponent/`, `tests/search/`, `tests/live/` (plus `tests/replay/` for the extractor); run with
-  `python3 -I tools/venv_run.py . -m pytest tests/search -q`; a test that needs a git-ignored session or trace skips
+* **Tests.** `opponent/`, `search/`, `live/` (plus `replay/` for the extractor), now under
+  `archive/tests_2026-11-14/`; a test that needs a git-ignored session or trace skips
   through `tests.conftest.game_data_path` / `needs_trace`; fixtures of positions are 50-row JSONL files under
   `tests/search/fixtures/` written by `tools/build_positions.py --fixture`. No test runs longer than 5 minutes.
-* **No evaluation runs by fix agents** (PLAN §8): unit tests and the `tools/proof.py` reports only; the one
+* **No evaluation runs by fix agents** (PLAN §8): unit tests and the `archive/tools_2026-11-14/proof.py` reports only; the one
   8-worker headless run per wave is the coordinator's; nothing else runs matches beside it; never open the game.
 * **Workstream ownership of shared files.** W1 owns `replay/`, `trace/positions.py`, `match/actions.py` (the two
   seed fields); W3 owns `opponent/` and the one guard in `vulnfinder.py:961`; W5-W7 own `search/` (`search/boardops.py` was

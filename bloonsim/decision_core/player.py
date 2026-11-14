@@ -1,4 +1,4 @@
-"""The table core as a player (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.8 T9): :class:`TablesPlayer`, the
+"""The table core as a player (``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.8 T9): :class:`TablesPlayer`, the
 ``RootPlayer`` protocol (``reset`` / ``act(obs, urgent=)`` / ``bind_match`` / ``warm_up`` / ``log`` / ``transaction``
 / ``tx_cancel`` / ``rush_events`` / ``report``) deciding with :class:`~.rules.RuleCoreV2` over the status tables a
 :class:`~.runner.LabRunner` keeps current, instead of ``search.root.decide``.

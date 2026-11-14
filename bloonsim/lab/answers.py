@@ -1,4 +1,4 @@
-"""The ANSWER table's rows (T3, docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md §2.4, owner answers Q5 / Q6): every priced
+"""The ANSWER table's rows (T3, archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md §2.4, owner answers Q5 / Q6): every priced
 defensive move we could make now, as plain data the DefenceLab (T6) forks against his plausible rushes.
 
 :func:`enumerate_answers` returns :class:`AnswerSpec` rows (schema :data:`SCHEMA`):

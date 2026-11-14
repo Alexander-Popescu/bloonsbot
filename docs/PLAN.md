@@ -363,7 +363,7 @@ replaces §4's proofs and §8's test rules as the way a change is accepted. §3 
 is historical; the live default is the table core (`decision_core/`, `lab/`).
 
 W0-W10 are built and merged (status in §4). The prune and the status-table decision core were
-planned and logged in `docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md` (§1 prune waves, §2 Job 2 workstreams, §3b
+planned and logged in `archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md` (§1 prune waves, §2 Job 2 workstreams, §3b
 progress log); the W0-W14 table and its details are in this file's git history (before 2026-11-07).
 
 ---
@@ -392,7 +392,7 @@ Only after W9's proofs pass and the bot has a winning live record at Yellow Stad
 
 Done: the 2026-11-06 purge (commit 1a51f68) and the 2026-11-07 prune (Waves A-C: `bloonsim/decision/` dissolved
 into `fork/`, `economy/`, `rush/`, `opponent/`, `loadout/`, `behaviour/`, `maps_ai/placement`, `live/declog`;
-unused features under `archive/`). Plan, gate and per-wave log: `docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md` §1, §3b.
+unused features under `archive/`). Plan, gate and per-wave log: `archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md` §1, §3b.
 
 ---
 

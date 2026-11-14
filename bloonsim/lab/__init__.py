@@ -1,5 +1,5 @@
 """The labs: background forks that keep the status tables of the decision core current
-(``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.1-§2.5). The labs never wait for a decision and the core never
+(``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.1-§2.5). The labs never wait for a decision and the core never
 waits for a fork: the core reads whatever rows are current, each row carrying the tick of the state it was computed
 from (``base_tick``) and a confidence.
 

@@ -1,4 +1,4 @@
-"""The lab runner (``docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.1 / §2.5, T7): one object that owns the table
+"""The lab runner (``archive/docs/PLAN_2026-11-07_PRUNE_AND_TABLES.md`` §2.1 / §2.5, T7): one object that owns the table
 store, the lab scheduler, both labs and the economy enumeration, so a caller (the replay tool; the table player,
 ``decision_core.player``, T9) hands it each state and reads the tables back.
 
