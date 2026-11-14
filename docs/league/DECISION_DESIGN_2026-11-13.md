@@ -746,6 +746,9 @@ starting value; a switch is a behaviour kept on or off by its default.
 | `follow_act_margin` | 250.0 | the switch margin while `act_margin_by_round` is 0 (dollars while the win scale is unset) | placeholder |
 | `line_his_policy` | "typed+mirror" | M9: his side in our line forks: "static", "typed", "mirror", "typed+mirror" | switch |
 | `line_his_quiet_ticks` | 60 | M9 round 7: his side in a line fork decides on an event (a wave of ours arriving on his field after its transit, a leak there, a result of his actions) or when a part asks (typed burst / reburst, mirror responding), else every this many ticks; 0 = every decision period | placeholder |
+| `line_cont_hold_rush` | True | round 8: a line fork's continuation buys no eco while a send of his is queued / in flight toward us or alive on our field (its reaction then sold the farms back at the sell rule's loss: a 7,400 swing between roots 18 ticks apart) | switch |
+| `value_round_clock` (`ValueParams.round_clock`) | "ledger" | round 8: the round length a row's income per round is counted on: the game data's (one clock for every row of a root) or the fork's own measured round ("fork", before) | switch |
+| `ValueParams.dead_his_at_root` | True | round 8: a dying row's W_him is his wealth at the root (dying rows ordered by the time we live), not at our death (a later death read lower) | switch |
 | `line_collect_ticks` | 60 | the line forks collect bananas (both sides under M9) every this many ticks, as the live player does; 0 = never | placeholder |
 | `ValueParams.send_his_plan` | 1.0 | the share of his forward wealth an eco send's bound counts as cut by his reaction (1 = admissible) | placeholder |
 | `options.FARM_RANK_N` / `FARM_RANK_SPREAD_PX` / `FARM_RANK_MIN_CLEAR_PX` | 3 / 80 / 24 | farm spots by track clearance, their spread and least clearance | placeholder |

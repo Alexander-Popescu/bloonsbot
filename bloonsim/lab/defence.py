@@ -1188,6 +1188,7 @@ class DefenceLab:
                     wpol = pol
                 pol.his_policy = hisp  # M9: shared; every fork runs its own copy (``LinePolicy.fork_copy``)
                 pol.collect_ticks = int(getattr(self, "line_collect_ticks", 0) or 0)  # round 6 item 2
+                pol.cont_hold_rush = bool(getattr(self, "line_cont_hold_rush", False))  # round 8 item 1
                 if scen_on:  # M3: the reaction and his stream inside every fork of the line
                     pol.react = react
                     pol.rearm = rearm

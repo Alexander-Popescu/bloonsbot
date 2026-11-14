@@ -310,6 +310,7 @@ class TablesPlayer(RootPlayer):
             dl.line_his_policy = str(getattr(self.core, "line_his_policy", "static") or "static")
             dl.line_collect_ticks = int(getattr(self.core, "line_collect_ticks", 0) or 0)
             dl.line_his_quiet_ticks = int(getattr(self.core, "line_his_quiet_ticks", 0) or 0)
+            dl.line_cont_hold_rush = bool(getattr(self.core, "line_cont_hold_rush", False))
             dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))
             # M7: the stored sources as options beside the generated ones; spots from the map's route per type
             dl.line_stored = bool(getattr(self.core, "stored_as_options", True))

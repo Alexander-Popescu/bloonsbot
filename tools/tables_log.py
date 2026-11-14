@@ -70,6 +70,19 @@ def summary(rows):
             ok[str(row.get("option"))] = ok.get(str(row.get("option")), 0) + 1
     if ok:
         extra["rows_by_option"] = dict(sorted(ok.items()))
+    # round 8 item 1: wait's value from one root to the next when they are under 60 ticks apart (a quiet board moves
+    # it little): the median and largest jumps, and the five largest with their ticks
+    wv: dict[int, float] = {}
+    for r in rows:
+        for row in ((((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("rows_full") or ()):
+            if row.get("key") == "line:wait" and row.get("V") is not None:
+                wv[int(row["base_tick"])] = float(row["V"])
+    ts = sorted(wv)
+    jumps = sorted(((abs(wv[b] - wv[a]), a, b) for a, b in zip(ts, ts[1:]) if b - a < 60), reverse=True)
+    if jumps:
+        js = sorted(j[0] for j in jumps)
+        extra["wait_jumps_lt60"] = {"n": len(js), "p50": round(js[len(js) // 2]), "p90": round(js[int(len(js) * 0.9)]),
+                                    "max": round(js[-1]), "top": [[round(j), a, b] for j, a, b in jumps[:5]]}
     # round 7 item 5: the search's stored lines (``stored:search_lines``): rows read, roots offering one, chosen
     sl_rows = [(int(r.get("tick") or 0), row) for r in rows
                for row in ((((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("rows_full") or ())
