@@ -371,7 +371,9 @@ def validate_book(gd: "GameData", book: Mapping[str, Any]) -> list[str]:
                 if not chk.ok:
                     problems.append(f"{m}/{side}: {t}#{i} at ({x}, {y}) illegal ({chk.reason})")
                 tid = len(fake.towers) + 1
-                fake.towers[tid] = SimpleNamespace(id=tid, kind="tower", owner=0, type_name=t, x=float(x), y=float(y))
+                # flags: engine.placement.overlap_check reads ``t.flags`` ([sold-overlap], c07301ed)
+                fake.towers[tid] = SimpleNamespace(id=tid, kind="tower", owner=0, type_name=t, x=float(x), y=float(y),
+                                                   flags={})
     return problems
 
 
