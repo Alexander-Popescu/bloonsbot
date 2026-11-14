@@ -902,7 +902,8 @@ def _same(a: Any, b: Any, tol: float) -> bool:
 
 def fork_equal(row: Mapping[str, Any], wait: Mapping[str, Any], tol: float = 1e-6) -> bool:
     """The row's top-type fork ends where wait's does: the same end tick, lives, lives lost, deaths and both sides'
-    end states (every field of ``ours`` / ``his``), within ``tol``."""
+    end states (every field of ``ours`` / ``his``; cash and uncollected bananas as one quantity, the value counts
+    both), within ``tol``."""
     for k in ("end_tick", "lives", "lives_lost", "dead", "his_dead"):
         if not _same(row.get(k), wait.get(k), tol):
             return False
@@ -910,7 +911,11 @@ def fork_equal(row: Mapping[str, Any], wait: Mapping[str, Any], tol: float = 1e-
         a, b = row.get(side), wait.get(side)
         if not isinstance(a, Mapping) or not isinstance(b, Mapping) or set(a) != set(b):
             return False
-        if not all(_same(a[k], b[k], tol) for k in a):
+        if not all(_same(a[k], b[k], tol) for k in a if k not in ("cash", "uncollected")):
+            return False
+        ca = float(a.get("cash") or 0.0) + float(a.get("uncollected") or 0.0)
+        cb = float(b.get("cash") or 0.0) + float(b.get("uncollected") or 0.0)
+        if abs(ca - cb) > tol:
             return False
     return True
 

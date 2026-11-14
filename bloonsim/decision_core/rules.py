@@ -922,8 +922,8 @@ class RuleCoreV2:
     line_inherit: bool = True
     line_stage3: bool = True
     #: a row is compared with wait only at the deepest depth both were read to: its advantage adv = V3(row) - V3(wait)
-    #: for wait's top two when their stage-3 read is applied, V12(row) - V12(wait) (the stage-1/2 values before the
-    #: stage-3 replacement) for every other row; the choice takes the allowed row of the largest adv above the act
+    #: for every row with its own stage-3 read when wait has one, V12(row) - V12(wait) (the stage-1/2 values before
+    #: the stage-3 replacement) for every other row; the choice takes the allowed row of the largest adv above the act
     #: margin (logged per row: ``adv``, ``s3``; the chosen pair: ``depth``); in the typed mix a row whose top-type
     #: fork equals wait's takes wait's second-type shift (``t2_how`` "wait_equal", ``value.fork_equal``). False: the
     #: stage-3 values of the three are mixed with the stage-1/2 values of the rest (the choice before 2026-11-14)
@@ -1213,25 +1213,44 @@ class RuleCoreV2:
         # compared with wait on these
         v12 = {id(x[2]): float(x[0]) for x in scored}
         w12 = next(float(x[0]) for x in scored if x[2]["key"] == WAIT_KEY)
+        same = bool(self.lines_same_depth)
         s3_applied = False
         v3: dict[str, Any] = {}
-        if top2 and all(x[2].get("stage3") for x in s3):
-            v3 = {x[2]["key"]: VAL.stage3_value(x[2], wait, x[3], gd, rnd, vp, wait.get("round_ticks")) for x in s3}
-            if all(v is not None for v in v3.values()):
+        if same:
+            # ``lines_same_depth``: every row carrying its own stage-3 read is compared with wait at stage 3 whenever
+            # wait has one (no top-two condition); a row without one is compared at stage 1/2
+            xw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
+            w3v = (VAL.stage3_value(wait, wait, xw[3], gd, rnd, vp, wait.get("round_ticks"))
+                   if wait.get("stage3") else None)
+            if w3v is not None:
+                v3 = {WAIT_KEY: w3v}
+                for x in scored:
+                    if x[2]["key"] != WAIT_KEY and x[2].get("stage3"):
+                        val = VAL.stage3_value(x[2], wait, x[3], gd, rnd, vp, wait.get("round_ticks"))
+                        if val is not None:
+                            v3[x[2]["key"]] = val
+            elif any(x[2].get("stage3") for x in scored if x[2]["key"] != WAIT_KEY):
+                # some row has its stage-3 read while wait has none: every row compared at stage 1/2
+                flags.append("lines_stage3_partial")
+            if len(v3) > 1:
                 s3_applied = True
-                info["stage3"] = {k: round(float(v), 2) for k, v in v3.items()}
-                flags.append("lines_stage3")
-                scored = [(float(v3[x[2]["key"]]), x[1], x[2], x[3], x[4]) if x[2]["key"] in v3 else x
-                          for x in scored]
-                scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1,
-                                           str(x[2]["key"])))
-        if not s3_applied and wait.get("stage3"):
+        elif top2 and all(x[2].get("stage3") for x in s3):
+            v3 = {x[2]["key"]: VAL.stage3_value(x[2], wait, x[3], gd, rnd, vp, wait.get("round_ticks")) for x in s3}
+            s3_applied = all(v is not None for v in v3.values())
+        if s3_applied:
+            info["stage3"] = {k: round(float(v), 2) for k, v in v3.items()}
+            flags.append("lines_stage3")
+            scored = [(float(v3[x[2]["key"]]), x[1], x[2], x[3], x[4]) if x[2]["key"] in v3 else x
+                      for x in scored]
+            scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1,
+                                       str(x[2]["key"])))
+        if not same and not s3_applied and wait.get("stage3"):
             # wait carries its stage-3 read but a top-two row does not (or a value is missing): all compared at 1/2
             flags.append("lines_stage3_partial")
         vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
         # ``lines_same_depth``: each row's advantage over wait at the deepest depth both were read to (stage 3 for
-        # wait's top two when it is applied, stage 1/2 for every other row); (adv, at stage 3, wait's value there)
-        same = bool(self.lines_same_depth)
+        # every row with its own stage-3 read when wait has one, stage 1/2 for every other row); (adv, at stage 3,
+        # wait's value there)
         w3 = float(v3[WAIT_KEY]) if s3_applied else None
         adv: dict[int, tuple[float, bool, float]] = {}
         for x in scored:
