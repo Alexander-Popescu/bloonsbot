@@ -1123,75 +1123,53 @@ class RuleCoreV2:
         pregame_block = (bool(self.no_pregame_power) and int(rnd) == 0
                          and not (lt is not None and fp is not None and int(lt) <= int(fp)))
 
-        scored = []
-        for r in rows:
-            if r.get("scen_def") or r.get("send"):
-                # M3: the weighted mean over the scenarios; one not forked for this option at wait's row plus the
-                # option's closed-form dFW (staging, design §3.3)
-                rv = VAL.line_scen_value(r, gd, rnd, vp, wait=None if r is wait else wait,
-                                         dfw=float(r.get("dfw") or 0.0), timing=str(self.threat_timing),
-                                         wait_round_ticks=wait.get("round_ticks"))
-                ws = [] if rv is None else [(float(v["w"]), v) for v in rv["per"].values()]
-            else:
-                rv = VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks"),
-                                        ref_end_tick=None if r is wait else wait.get("end_tick"))
-                ws = [(1.0, rv)]
-            if rv is None:
-                continue
-            ok = VAL.line_allowed(ws, vp)
-            if pregame_block and r.get("option") == "power":
-                ok = False
-            scored.append((float(rv["V"]), float(rv["D"]), r, rv, ok))
         if pregame_block:
             flags.append("lines_no_pregame_power")
-        if rush_rows:
+        rush_n: list[int] = []
+
+        def rush_extra(wsc: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], Mapping[str, Any], bool]]:
             # M5: the sends of the offence lab's RUSH rows, valued by the same V against wait's row of this root
-            wsc = next((x for x in scored if x[2]["key"] == WAIT_KEY), None)
             busy = (self.rush_in_flight_blocks and not self.pending_in_root and self.mem.rush_until is not None
                     and int(now) < int(self.mem.rush_until))
             if busy:
                 flags.append("rush_in_flight")
-            elif wsc is not None:
-                wn = VAL.line_row_value(wait, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks")) or {}
-                wv = {"D": float(wsc[1]), "W_me": float(wn.get("W_me", 0.0))}
-                n_r = 0
-                for rr in rush_rows:
-                    if any(int(t) not in (eco_ids or set()) for t in rr.get("sells") or ()):
-                        continue  # the offence lab funds a rush by eco sales only; a defence sale is not a send
-                    rv = self._rush_value(rr, wait, wv, gd, rnd, vp, ours)
-                    if rv is None:
-                        continue
-                    n_r += 1
-                    pr = {"key": "rush:" + str(rr["key"]), "label": f"send {rr['key']}", "option": "rush",
-                          "funding": str(rr.get("funding_tier") or ""), "cost": _num(rr.get("cost"), 0.0),
-                          "lives_lost": None, "end_round": None, "base_tick": int(rr["base_tick"]), "rush_row": rr}
-                    scored.append((float(rv["V"]), float(rv["D"]), pr, rv, True))
-                info["rush_rows"] = n_r
-        # round 9 item 1 (the typed mix): where the root's wait row carries a read under the belief's second type,
-        # every row's V = w1 x V(top type) + w2 x V(second type) (``value.typed_mix_row``)
+                return []
+            wn = VAL.line_row_value(wait, gd, rnd, vp, wait_round_ticks=wait.get("round_ticks")) or {}
+            wv = {"D": float(wsc["D"]), "W_me": float(wn.get("W_me", 0.0))}
+            out = []
+            for rr in rush_rows:
+                if any(int(t) not in (eco_ids or set()) for t in rr.get("sells") or ()):
+                    continue  # the offence lab funds a rush by eco sales only; a defence sale is not a send
+                rv = self._rush_value(rr, wait, wv, gd, rnd, vp, ours)
+                if rv is None:
+                    continue
+                pr = {"key": "rush:" + str(rr["key"]), "label": f"send {rr['key']}", "option": "rush",
+                      "funding": str(rr.get("funding_tier") or ""), "cost": _num(rr.get("cost"), 0.0),
+                      "lives_lost": None, "end_round": None, "base_tick": int(rr["base_tick"]), "rush_row": rr}
+                out.append((pr, rv, True))
+            rush_n.append(len(out))
+            return out
+
+        # the line table (``value.line_table``, the one definition the lab's stage-3 choice reads too): each row's
+        # value against wait, allowed, the typed mix over his top two types (round 9 item 1), the stage-3 values and
+        # each row's advantage over wait; the pre-game power block and the offence lab's rush rows are the core's
+        same = bool(self.lines_same_depth)
+        tab = VAL.line_table(rows, wait, gd, rnd, vp, timing=str(self.threat_timing), same_depth=same,
+                             barred=(lambda r: r.get("option") == "power") if pregame_block else None,
+                             extra=rush_extra if rush_rows else None)
+        if tab is None:
+            flags.append("lines_pending")
+            return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                              reason=f"L: the wait line of root t{info['root']} is not readable", **fin)
+        if rush_n:
+            info["rush_rows"] = rush_n[0]
         rt_w = wait.get("round_ticks")
-
-        def value_of(r: Mapping[str, Any], w: Mapping[str, Any] | None) -> Any:
-            if r.get("scen_def") or r.get("send"):
-                return VAL.line_scen_value(r, gd, rnd, vp, wait=w, dfw=float(r.get("dfw") or 0.0),
-                                           timing=str(self.threat_timing), wait_round_ticks=rt_w)
-            return VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=rt_w,
-                                      ref_end_tick=None if w is None else w.get("end_tick"))
-
-        mix = VAL.typed_mix_root(wait, value_of)
+        mix = tab["mix"]
         if mix is not None:
-            hw: dict[str, int] = {}
-            mixed = []
-            for v, d, r, rv, ok in scored:
-                v2, d2, how = VAL.typed_mix_row(r, rv, mix, value_of, is_wait=r is wait)
-                hw[str(how)] = hw.get(str(how), 0) + 1
-                mixed.append((float(v2), float(d2), r, dict(rv, V=float(v2), D=float(d2), V1=float(v), t2_how=how),
-                              ok))
-            scored = mixed
             info["typed_mix"] = {"type": mix["type"], "w2": round(float(mix["w2"]), 4),
                                  "wait_v1": round(float(mix["v1"]), 2), "wait_v2": round(float(mix["v2"]), 2),
                                  "wait_v2_ref": round(float(mix["v2_ref"]), 2),
-                                 "shift": round(float(mix["shift"]), 2), "how": hw}
+                                 "shift": round(float(mix["shift"]), 2), "how": dict(tab["how"])}
         meta = dict((getattr(snap, "meta", None) or {}).get("lines") or {})
         if meta and int(meta.get("base_tick", -1)) != int(info["root"]):
             meta = {}
@@ -1213,63 +1191,17 @@ class RuleCoreV2:
             info["rows_full"] = [dict(r) for r in new]
             lg[1].update((r["key"], int(r.get("stage") or 1), bool(r.get("t2"))) for r in new)
         self.mem.lines_logged_root = lg
-        scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1, str(x[2]["key"])))
-        # item 11 (design §3.3 item 4): when wait and the best two lines carry their stage-3 read (the base scenario
-        # one round further), those three are compared on it
-        top2 = [x for x in scored if x[2]["key"] != WAIT_KEY][:2]
-        s3 = [x for x in scored if x[2]["key"] == WAIT_KEY] + top2
-        # every row's stage-1/2 value (and wait's), before the stage-3 replacement: a row without a stage-3 read is
-        # compared with wait on these
-        v12 = {id(x[2]): float(x[0]) for x in scored}
-        w12 = next(float(x[0]) for x in scored if x[2]["key"] == WAIT_KEY)
-        same = bool(self.lines_same_depth)
-        s3_applied = False
-        v3: dict[str, Any] = {}
-        if same:
-            # ``lines_same_depth``: every row carrying its own stage-3 read is compared with wait at stage 3 whenever
-            # wait has one (no top-two condition); a row without one is compared at stage 1/2
-            xw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
-            w3v = (VAL.stage3_value(wait, wait, xw[3], gd, rnd, vp, wait.get("round_ticks"))
-                   if wait.get("stage3") else None)
-            if w3v is not None:
-                v3 = {WAIT_KEY: w3v}
-                for x in scored:
-                    if x[2]["key"] != WAIT_KEY and x[2].get("stage3"):
-                        val = VAL.stage3_value(x[2], wait, x[3], gd, rnd, vp, wait.get("round_ticks"))
-                        if val is not None:
-                            v3[x[2]["key"]] = val
-            elif any(x[2].get("stage3") for x in scored if x[2]["key"] != WAIT_KEY):
-                # some row has its stage-3 read while wait has none: every row compared at stage 1/2
-                flags.append("lines_stage3_partial")
-            if len(v3) > 1:
-                s3_applied = True
-        elif top2 and all(x[2].get("stage3") for x in s3):
-            v3 = {x[2]["key"]: VAL.stage3_value(x[2], wait, x[3], gd, rnd, vp, wait.get("round_ticks")) for x in s3}
-            s3_applied = all(v is not None for v in v3.values())
-        if s3_applied:
-            info["stage3"] = {k: round(float(v), 2) for k, v in v3.items()}
-            flags.append("lines_stage3")
-            scored = [(float(v3[x[2]["key"]]), x[1], x[2], x[3], x[4]) if x[2]["key"] in v3 else x
-                      for x in scored]
-            scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1,
-                                       str(x[2]["key"])))
-        if not same and not s3_applied and wait.get("stage3"):
-            # wait carries its stage-3 read but a top-two row does not (or a value is missing): all compared at 1/2
-            flags.append("lines_stage3_partial")
-        vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
-        # ``lines_same_depth``: each row's advantage over wait at the deepest depth both were read to (stage 3 for
-        # every row with its own stage-3 read when wait has one, stage 1/2 for every other row); (adv, at stage 3,
-        # wait's value there)
-        w3 = float(v3[WAIT_KEY]) if s3_applied else None
-        adv: dict[int, tuple[float, bool, float]] = {}
-        for x in scored:
-            if s3_applied and x[2]["key"] in v3:
-                adv[id(x[2])] = (float(x[0]) - float(w3), True, float(w3))
-            else:
-                adv[id(x[2])] = (float(v12[id(x[2])]) - w12, False, w12)
-        order = (sorted(scored, key=lambda x: (-round(adv[id(x[2])][0], 4), -x[1],
-                                               0 if x[2]["key"] == WAIT_KEY else 1, str(x[2]["key"])))
-                 if same else scored)
+        # item 11 (design §3.3 item 4) and ``lines_same_depth``: the table's stage-3 values and each row's advantage
+        # over wait at the deepest depth both were read to, (adv, at stage 3, wait's value there)
+        flags.extend(tab["flags"])
+        if tab["s3_applied"]:
+            info["stage3"] = {k: round(float(v), 2) for k, v in tab["v3"].items()}
+        scored = [(float(e["V"]), float(e["D"]), e["row"], e["rv"], bool(e["allowed"])) for e in tab["scored"]]
+        order = [(float(e["V"]), float(e["D"]), e["row"], e["rv"], bool(e["allowed"])) for e in tab["entries"]]
+        adv: dict[int, tuple[float, bool, float]] = {id(e["row"]): (float(e["adv"]), bool(e["s3"]), float(e["wait_v"]))
+                                                     for e in tab["entries"]}
+        w12 = float(tab["w12"])
+        vw = next(x for x in scored if x[2] is wait)
         # round 10 decision C: each row's value on the near horizon's tail too (the ladder judge's near measure; a
         # logged column, the choice reads V): the top type's read, before the typed mix and stage 3
         v_near: dict[str, float] = {}

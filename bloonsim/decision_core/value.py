@@ -951,6 +951,114 @@ def typed_mix_row(row: Mapping[str, Any], rv: Mapping[str, Any], mix: Mapping[st
     return v1 + float(mix["shift"]), d1 + float(mix["shift_d"]), "shift"
 
 
+def line_table(rows: Sequence[Mapping[str, Any]], wait: Mapping[str, Any], gd: Any, rnd: int,
+               p: ValueParams = ValueParams(), *, timing: str = "equal", same_depth: bool = True,
+               barred: Any = None, extra: Any = None) -> dict[str, Any] | None:
+    """The line table of one root, one definition for the core's choice (``RuleCoreV2._lines``) and the lab's
+    stage-3 choice (``DefenceLab._line_stage3``). ``rows``: the root's line rows (``wait`` among them, the same
+    object); each row valued by :func:`line_scen_value` / :func:`line_row_value` against wait (wait's round clock),
+    allowed by :func:`line_allowed` (and not ``barred(row)``), mixed over his top two types (:func:`typed_mix_root`,
+    :func:`typed_mix_row`), read at stage 3 (:func:`stage3_value`), and its advantage over wait measured:
+    ``same_depth`` (the core's ``lines_same_depth``): ``adv = V3(row) - V3(wait)`` for a row with its own stage-3 read
+    when wait has one, else ``V12(row) - V12(wait)``, the entries ordered by adv; off: the stage-3 values of wait and
+    the best two rows replace their values when all three have one, the entries ordered by value (the choice before
+    2026-11-14). ``extra(wait_entry)``: further pre-valued rows ``(row, rv, allowed)`` (the offence lab's rush rows)
+    that are mixed and ordered with the rest but cannot have a stage-3 read (``can_s3`` False). Returns ``{"entries"
+    (in the choice's order), "scored" (by value), "wait" (wait's entry), "mix", "how", "w12", "w3" (wait's stage-3
+    value or None), "s3_applied", "v3" (key -> stage-3 value of the rows compared there), "flags", "value_of"}``;
+    each entry ``{"row", "key", "rv", "V", "D", "V12", "V3", "adv", "s3", "wait_v", "allowed", "is_wait", "can_s3",
+    "t2_how"}``. None when wait's row is not readable."""
+    rt_w = wait.get("round_ticks")
+
+    def value_of(r: Mapping[str, Any], w: Mapping[str, Any] | None) -> Any:
+        if r.get("scen_def") or r.get("send"):
+            return line_scen_value(r, gd, rnd, p, wait=w, dfw=float(r.get("dfw") or 0.0), timing=str(timing),
+                                   wait_round_ticks=rt_w)
+        return line_row_value(r, gd, rnd, p, wait_round_ticks=rt_w,
+                              ref_end_tick=None if w is None else w.get("end_tick"))
+
+    entries: list[dict[str, Any]] = []
+    for r in rows:
+        rv = value_of(r, None if r is wait else wait)
+        if rv is None:
+            continue
+        ws = [(float(v["w"]), v) for v in rv["per"].values()] if "per" in rv else [(1.0, rv)]
+        ok = line_allowed(ws, p) and not (barred is not None and barred(r))
+        entries.append({"row": r, "key": r.get("key"), "rv": rv, "V": float(rv["V"]), "D": float(rv["D"]),
+                        "allowed": bool(ok), "is_wait": r is wait, "can_s3": True, "t2_how": None})
+    wait_e = next((e for e in entries if e["is_wait"]), None)
+    if wait_e is None:
+        return None
+    if extra is not None:
+        for r, rv, ok in extra(wait_e) or ():
+            entries.append({"row": r, "key": r.get("key"), "rv": rv, "V": float(rv["V"]), "D": float(rv["D"]),
+                            "allowed": bool(ok), "is_wait": False, "can_s3": False, "t2_how": None})
+    mix = typed_mix_root(wait, value_of)
+    hw: dict[str, int] = {}
+    if mix is not None:
+        for e in entries:
+            v2, d2, how = typed_mix_row(e["row"], e["rv"], mix, value_of, is_wait=e["is_wait"])
+            hw[str(how)] = hw.get(str(how), 0) + 1
+            e["rv"] = dict(e["rv"], V=float(v2), D=float(d2), V1=float(e["V"]), t2_how=how)
+            e.update(V=float(v2), D=float(d2), t2_how=how)
+
+    def by_v(e: Mapping[str, Any]) -> tuple:
+        return (-round(float(e["V"]), 4), -float(e["D"]), 0 if e["is_wait"] else 1, str(e["key"]))
+
+    entries.sort(key=by_v)
+    for e in entries:
+        e["V12"], e["V3"] = float(e["V"]), None
+    w12 = float(wait_e["V12"])
+    flags: list[str] = []
+    w3: float | None = None
+    v3: dict[str, float] = {}
+    s3_applied = False
+    if same_depth:
+        # every row carrying its own stage-3 read is compared with wait at stage 3 whenever wait has one
+        w3 = stage3_value(wait, wait, wait_e["rv"], gd, rnd, p, rt_w) if wait.get("stage3") else None
+        if w3 is not None:
+            for e in entries:
+                if not e["is_wait"] and e["can_s3"] and e["row"].get("stage3"):
+                    val = stage3_value(e["row"], wait, e["rv"], gd, rnd, p, rt_w)
+                    if val is not None:
+                        e["V3"] = float(val)
+            if any(e["V3"] is not None for e in entries):
+                s3_applied = True
+                wait_e["V3"] = float(w3)
+    else:
+        top2 = [e for e in entries if not e["is_wait"]][:2]
+        s3 = [wait_e] + top2
+        if top2 and all(e["row"].get("stage3") for e in s3):
+            vals = [stage3_value(e["row"], wait, e["rv"], gd, rnd, p, rt_w) for e in s3]
+            if all(v is not None for v in vals):
+                s3_applied = True
+                for e, v in zip(s3, vals):
+                    e["V3"] = float(v)
+                w3 = float(wait_e["V3"])
+        if not s3_applied and wait.get("stage3"):
+            # wait carries its stage-3 read but a top-two row does not (or a value is missing): all compared at 1/2
+            flags.append("lines_stage3_partial")
+    if s3_applied:
+        v3 = {str(e["key"]): float(e["V3"]) for e in entries if e["V3"] is not None}
+        flags.append("lines_stage3")
+        for e in entries:
+            if e["V3"] is not None:
+                e["V"] = float(e["V3"])
+        entries.sort(key=by_v)
+    for e in entries:
+        if s3_applied and e["V3"] is not None:
+            e.update(adv=float(e["V3"]) - float(wait_e["V3"]), s3=True, wait_v=float(wait_e["V3"]))
+        else:
+            e.update(adv=float(e["V12"]) - w12, s3=False, wait_v=w12)
+    scored = list(entries)
+    order = (sorted(entries, key=lambda e: (-round(float(e["adv"]), 4), -float(e["D"]), 0 if e["is_wait"] else 1,
+                                            str(e["key"])))
+             if same_depth else scored)
+    return {"entries": order, "scored": scored, "wait": wait_e, "mix": mix, "how": hw, "w12": w12,
+            "w3": None if w3 is None else float(w3), "s3_applied": s3_applied, "v3": v3, "flags": flags,
+            "value_of": value_of}
+
+
 def line_value(rows: Sequence[tuple[float, Mapping[str, Any]]]) -> float:
     """``V(o) = sum_s w_s x V(row s)`` over ``(weight, row_value)`` pairs (M1: one row, the natural rounds)."""
     tot = sum(float(w) for w, _r in rows)
@@ -969,7 +1077,7 @@ def line_allowed(rows: Sequence[tuple[float, Mapping[str, Any]]], p: ValueParams
 
 
 __all__ = ["COLLECT_RATE", "ECO_POWER_INCOME_MAX", "LIFE_PRICE_LIVES", "NAT", "ValueParams", "by_round", "dfw_max", "forward_wealth",
-           "income_per_round", "life_price", "line_allowed", "line_row_value", "line_scen_value", "line_value",
+           "income_per_round", "life_price", "line_allowed", "line_row_value", "line_scen_value", "line_table", "line_value",
            "option_bound", "send_bound", "send_branches", "send_effect", "wait_back",
            "liquid", "lives_value", "margin", "payout_ticks", "payouts_per_round", "row_value", "scenario_weights",
            "sell_modifier", "side_wealth", "his_off_wait", "his_ref", "t2_view", "typed_mix_root", "typed_mix_row", "upper_bound", "win_prob",
