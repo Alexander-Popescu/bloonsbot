@@ -971,6 +971,15 @@ class DefenceLab:
                 if tg:
                     pol.arm(tuple(pol.armed) + tg, from_tick=int(tick))
                     how = f"{how} + targeting ({len(tg)})"
+            dz = getattr(self, "react_danger", None)
+            if pol is not None and dz:
+                # round 11: the one danger trigger (``opponent.danger``): every fork's copy and the live reaction
+                # (``TablesPlayer._live_react`` copies this policy) fire on danger on our field, not on his waves
+                pol.danger_mode = True
+                pol.danger_rbe = float(dz.get("rbe", 60.0))
+                pol.danger_progress = float(dz.get("progress", 0.6))
+                pol.danger_check_ticks = int(dz.get("check_ticks", 30))
+                how = f"{how} + danger trigger"
             return pol, how
         except Exception as e:  # noqa: BLE001 - no policy: a pure hold (noted)
             notes.append(f"self policy: {type(e).__name__}: {e}")
@@ -1186,7 +1195,8 @@ class DefenceLab:
                                        mirror_cash_rounds=getattr(self, "line_his_mirror_cash_rounds", None),
                                        typed_gate_rbe=getattr(self, "line_his_typed_rbe", None),
                                        typed_eco_catalogue=bool(getattr(self, "line_his_typed_eco_catalogue", False)),
-                                       mirror_eco_filter=bool(getattr(self, "line_his_mirror_eco_filter", False)))
+                                       mirror_eco_filter=bool(getattr(self, "line_his_mirror_eco_filter", False)),
+                                       danger=getattr(self, "react_danger", None))
                 if hisp is not None:
                     hisp.quiet_ticks = int(getattr(self, "line_his_quiet_ticks", 0) or 0)  # round 7 item 6
                 g.his_policy_parts = None if hisp is None else {
@@ -1196,6 +1206,7 @@ class DefenceLab:
                     # round 10 decision A: the typed part's RBE gate and our eco sends' sets it leaves out
                     "typed_gate": getattr(hisp, "typed_gate_rbe", None),
                     "mirror_eco_filter": bool(getattr(hisp, "mirror_eco_filter", False)),
+                    "danger": bool(getattr(hisp, "danger_mode", False)),
                     "eco_sets": None if getattr(hisp, "typed_eco_names", None) is None
                     else len(hisp.typed_eco_names)}
                 # round 9 item 1: the typed mix: the same his side with the belief's second type as its typed part

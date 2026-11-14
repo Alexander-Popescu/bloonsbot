@@ -19,7 +19,7 @@ the line policy's ``his_policy``), with his real cash, loadout and board:
 from __future__ import annotations
 
 import copy
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 MODES = ("static", "typed", "mirror", "typed+mirror")
 
@@ -54,6 +54,15 @@ class HisSidePolicy:
         #: ``RuleCoreV2.line_his_mirror_eco_filter``); False = every wave of ours (round 7 to 9)
         self.mirror_eco_filter = False
         self.eco_waves_dropped = 0
+        #: round 11 (``opponent.danger``): his typed burst and his mirror fire on danger on his field (a leak there,
+        #: or our bloons past ``danger_progress`` of the route with ``danger_rbe`` RBE), never on a wave's class; the
+        #: eco filters above are dormant. False: the round-10 triggers
+        self.danger_mode = False
+        self.danger_rbe = 60.0
+        self.danger_progress = 0.6
+        self.danger_check_ticks = 30
+        self._last_lives: int | None = None
+        self.danger_fired: int | None = None  # the tick his typed burst was triggered by danger (meta)
 
     @property
     def idle(self) -> bool:
@@ -145,6 +154,35 @@ class HisSidePolicy:
                 out.append(int(now) + int(period))
         return max(int(now) + 1, min(out)) if out else None
 
+    def _danger_typed_view(self, view: Any) -> Any:
+        """Round 11: ``view`` as the typed part reads it in danger mode: no wave of ours triggers it by itself; at the
+        first danger on his field (``opponent.danger.in_danger``: a leak, or the deep RBE at ``danger_rbe``) its
+        trigger is set and the RBE of our waves of the reaction window counts as the rush it answers; after that it
+        reads every wave."""
+        from dataclasses import replace
+
+        from bloonsim.opponent.danger import in_danger
+
+        now = int(getattr(view, "tick", 0) or 0)
+        lives = int(getattr(view, "lives", 0) or 0)
+        leak = self._last_lives is not None and lives < self._last_lives
+        self._last_lives = lives
+        names = list(getattr(view, "names", ()) or ())
+        started = list(getattr(view, "started", ()) or ())
+        self._tw = [w for w in self._tw if now - w[0] <= int(self.typed_window_ticks)] + [
+            (now, float(r), str(names[i]) if i < len(names) else "") for i, r in enumerate(started)]
+        p = self.typed
+        if p is None or getattr(p, "trigger", None) is not None:
+            return view
+        if in_danger(getattr(view, "deep_rbe", None), leak, float(self.danger_rbe)):
+            p.trigger = now
+            p.rush_rbe = float(getattr(p, "rush_rbe", 0.0) or 0.0) + sum(w[1] for w in self._tw)
+            log = getattr(p, "log", None)
+            if isinstance(log, list):
+                log.append((now, "trigger danger"))
+            self.danger_fired = now
+        return replace(view, started=[], names=[])
+
     def decide(self, view: Any) -> list[Any]:
         now = int(getattr(view, "tick", 0) or 0)
         for name in ("typed", "mirror"):
@@ -152,7 +190,11 @@ class HisSidePolicy:
             if p is None:
                 continue
             try:
-                acts = list(p.decide(self._typed_view(view) if name == "typed" else self._mirror_view(view)) or ())
+                if self.danger_mode:  # round 11: the danger trigger (the mirror reads ``deep_rbe`` itself)
+                    v = self._danger_typed_view(view) if name == "typed" else view
+                else:
+                    v = self._typed_view(view) if name == "typed" else self._mirror_view(view)
+                acts = list(p.decide(v) or ())
             except Exception:  # noqa: BLE001 - a part that fails leaves the fork (his side plays on without it)
                 setattr(self, name, None)
                 acts = []
@@ -289,7 +331,8 @@ def make_his_policy(state: Any, me: int, gd: Any, *, mode: str, his_loadout: Seq
                     gate_rbe: float | None = None, value_rounds: float, sell_mod: float, tick: int,
                     notes: list[str] | None = None, type_name: str | None = None,
                     mirror_cash_rounds: float | None = None, typed_gate_rbe: float | None = None,
-                    typed_eco_catalogue: bool = False, mirror_eco_filter: bool = False) -> HisSidePolicy | None:
+                    typed_eco_catalogue: bool = False, mirror_eco_filter: bool = False,
+                    danger: Mapping[str, Any] | None = None) -> HisSidePolicy | None:
     """His side's policy for the line forks of a root (``me`` = our seat; None for "static" or when no part can be
     built). Notes say what was left out."""
     from dataclasses import replace
@@ -352,6 +395,15 @@ def make_his_policy(state: Any, me: int, gd: Any, *, mode: str, his_loadout: Seq
         out.typed_eco_names = eco_send_sets(state, me, gd)  # round 10 decision A: our sends as his field sees them
     out.mirror_eco_filter = bool(mirror_eco_filter)
     out.typed_gate_rbe = None if typed_gate_rbe is None else float(typed_gate_rbe)
+    if danger:  # round 11: the one danger trigger for his typed burst and his mirror (``opponent.danger``)
+        out.danger_mode = True
+        out.danger_rbe = float(danger.get("rbe", 60.0))
+        out.danger_progress = float(danger.get("progress", 0.6))
+        out.danger_check_ticks = int(danger.get("check_ticks", 30))
+        if out.mirror is not None:
+            out.mirror.danger_mode = True
+            out.mirror.danger_rbe = out.danger_rbe
+            out.mirror.danger_progress = out.danger_progress
     out.types_info = types_info
     out.his_buys = tuple(buy_keys)  # round 7 item 1: the new-tower reactions the mirror is armed with
     return out

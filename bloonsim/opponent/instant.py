@@ -1092,6 +1092,9 @@ class ReactionView:
     #: [react-sell-fund] the ids of our towers on the board now (``my_board.towers``; None: not known, no filter):
     #: a SellTower of a tower no longer there is not issued (e10_match18 t17194 SellTower(518) no_such_tower)
     towers: frozenset[int] | None = None
+    #: round 11: the RBE of the live bloons on our field past ``react_progress`` of their route
+    #: (``opponent.danger.deep_rbe``; None: not read): the danger trigger's input (``ReactionPolicy.danger_mode``)
+    deep_rbe: float | None = None
 
 
 def field_props(obs: "Observation") -> tuple[bool, bool] | None:
@@ -1216,6 +1219,15 @@ class ReactionPolicy:
         self.round: int | None = None
         self.power_buy_tick = -1
         self._power_note: dict[str, str] = {}
+        #: round 11 (``opponent.danger``): the trigger is danger on our field, never a wave's class: a leak, or the
+        #: view's ``deep_rbe`` (live bloons past ``react_progress`` of the route) at least ``danger_rbe``; the sell
+        #: gate opens on the same danger. False: the RBE window of started waves (before round 11)
+        self.danger_mode = False
+        self.danger_rbe = 60.0
+        self.danger_progress = 0.6
+        self.danger_check_ticks = 30
+        self._deep: float | None = None
+        self._leak_now = False
 
     # ---- trigger helpers ----
     def bloon_of(self, bloonset: str) -> str:
@@ -1398,7 +1410,11 @@ class ReactionPolicy:
 
     def _fires(self) -> tuple[bool, str]:
         """Whether the window holds the arming's trigger (the RBE gate, or the class / price condition, or the
-        power gate's condition)."""
+        power gate's condition). Round 11 ``danger_mode``: the deep RBE on our field at least ``danger_rbe``."""
+        if getattr(self, "danger_mode", False):
+            d = getattr(self, "_deep", None)
+            ok = d is not None and float(d) + 1e-9 >= float(self.danger_rbe)
+            return ok, f"danger deep_rbe={0.0 if d is None else float(d):.0f}"
         trig = self.trigger
         rbe = sum(w[1] for w in self.window)
         if rbe >= trig.rbe:
@@ -1442,7 +1458,10 @@ class ReactionPolicy:
         """[dec-farm] A rush is on our field now: the window (the opponent's waves whose first bloon appeared on our
         track within ``window_s``) holds the arming's trigger (:meth:`_fires`: its RBE gate, class or price
         condition). A leak alone (the natural round's bloons) is not one; neither is a rush the opponent *could*
-        send (a threat think's possible plan: its waves are on the field only inside its forks)."""
+        send (a threat think's possible plan: its waves are on the field only inside its forks). Round 11
+        ``danger_mode``: danger on our field now (a leak at this decision, or the deep RBE at the gate)."""
+        if getattr(self, "danger_mode", False):
+            return bool(getattr(self, "_leak_now", False)) or self._fires()[0]
         return bool(self.window) and self._fires()[0]
 
     def gated(self, r: Reaction, avail: float | None) -> tuple[tuple[Any, ...], float, str]:
@@ -1693,6 +1712,10 @@ class ReactionPolicy:
         p.scan_tick, p.scan_max_loss, p.scan_stale_ticks = None, self.scan_max_loss, self.scan_stale_ticks
         p.armed_lives, p.income = self.armed_lives, self.income
         p.round, p.power_buy_tick, p._power_note = self.round, self.power_buy_tick, {}
+        p.danger_mode, p.danger_rbe = getattr(self, "danger_mode", False), getattr(self, "danger_rbe", 60.0)
+        p.danger_progress = getattr(self, "danger_progress", 0.6)
+        p.danger_check_ticks = getattr(self, "danger_check_ticks", 30)
+        p._deep, p._leak_now = None, False
         if reactions is not None:
             p._next_arm = (tuple(reactions), int(self.armed_from if from_tick is None else from_tick),
                            gate_rbe)
@@ -1738,6 +1761,10 @@ class ReactionPolicy:
         leak = self.last_lives is not None and view.lives < self.last_lives
         lost = int(self.last_lives) - int(view.lives) if leak and self.last_lives is not None else 0
         self.last_lives = int(view.lives)
+        danger = bool(getattr(self, "danger_mode", False))
+        if danger:  # round 11: the danger trigger's inputs at this decision
+            self._deep = getattr(view, "deep_rbe", None)
+            self._leak_now = bool(leak)
         self.issued_keys = ()
         self.issued_fix = ()
         fld = getattr(view, "field", None)
@@ -1774,7 +1801,7 @@ class ReactionPolicy:
             self.scan_request = (t, lost)
         if self.triggered_at is None:
             fires, why = self._fires()
-            if fires or (cfg.on_leak and leak):
+            if fires or ((cfg.on_leak or danger) and leak):
                 self.triggered_at = t
                 # [react-eco] his eco stream (no leak): targeting only, no purchases
                 self.eco_only = bool(fires and why.startswith("eco_stream") and not (cfg.on_leak and leak))
@@ -2127,10 +2154,15 @@ class ReactionPolicy:
         results, self._results = self._results, []
         b = getattr(obs, "my_board", None)
         tw = getattr(b, "towers", None) if b is not None else None
+        deep = None
+        if getattr(self, "danger_mode", False):  # round 11: the one danger trigger (``opponent.danger``)
+            from bloonsim.opponent.danger import obs_deep_rbe
+
+            deep = obs_deep_rbe(obs, float(getattr(self, "danger_progress", 0.6)))
         return ReactionView(tick=int(obs.tick), lives=int(obs.me.lives or 0), started=[r for r, _ in pend],
                             results=results, names=[n for _, n in pend],
                             cash=None if cash is None else float(cash), field=field_props(obs),
-                            towers=frozenset(int(x.id) for x in tw) if tw else None)
+                            towers=frozenset(int(x.id) for x in tw) if tw else None, deep_rbe=deep)
 
     def live(self, obs: "Observation", cash: float | None = None) -> list[Any]:
         """One live decision: the actions to submit now (``cash``: :meth:`live_view`)."""

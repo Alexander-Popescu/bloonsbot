@@ -321,6 +321,14 @@ class TablesPlayer(RootPlayer):
             dl.line_his_typed_rbe = None if tr is None or float(tr) <= 0.0 else float(tr)
             dl.line_his_mirror_eco_filter = bool(getattr(self.core, "line_his_mirror_eco_filter", False))
             dl.line_recourse = bool(getattr(self.core, "line_recourse", False))  # round 10 decision B
+            # round 11: the one danger trigger (``opponent.danger``) for every reaction
+            drbe = getattr(self.core, "react_progress_rbe", None)
+            if drbe is None:
+                drbe = getattr(self.core, "pi_react_rbe", None)
+            dl.react_danger = ({"rbe": 60.0 if drbe is None else float(drbe),
+                                "progress": float(getattr(self.core, "react_progress", 0.6)),
+                                "check_ticks": int(getattr(self.core, "react_check_ticks", 30))}
+                               if bool(getattr(self.core, "react_danger", False)) else None)
             mcr = getattr(self.core, "line_his_mirror_cash_rounds", None)  # round 9 item 3
             dl.line_his_mirror_cash_rounds = None if mcr is None else float(mcr)
             dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))
@@ -1440,8 +1448,13 @@ class TablesPlayer(RootPlayer):
                 if pol is None:
                     return []
                 self._pi = pol.fork_copy()
+            ta = getattr(self._pi, "triggered_at", None)
+            span = int(round(float(getattr(getattr(self._pi, "cfg", None), "window_s", 8.0)) * 60.0))
+            # round 11: a response is over once its trigger is older than the reaction window; before, the live
+            # reaction was armed only while never triggered, so after its first response (baggage_claim t1254) it
+            # never fired again (r11a_bag r8-r10: 69 lives lost, no live reaction)
             if g is not None and pol is not None and getattr(g, "gen", None) != self._pi_gen \
-                    and getattr(self._pi, "triggered_at", None) is None:
+                    and (ta is None or tick - int(ta) > span):
                 self._pi.arm(tuple(getattr(pol, "armed", ()) or ()), from_tick=tick,
                              gate_rbe=None if gate is None else float(gate))
                 self._pi_gen = getattr(g, "gen", None)

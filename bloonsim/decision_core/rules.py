@@ -858,13 +858,23 @@ class RuleCoreV2:
     #: catalogue gives it eco > 0 (the test our options use; False: the belief's Group-set rule), and fires its burst
     #: only when the threat on his field reaches this RBE within the reaction window (None: ``pi_react_rbe``; 0: the
     #: first non-eco wave, before round 10). A 5-pink spaced send of ours made his fork sell 16,800 of farms
-    line_his_typed_eco_catalogue: bool = True
+    #: round 11: dormant (the danger trigger, ``react_danger``, replaces the eco test in every trigger)
+    line_his_typed_eco_catalogue: bool = False
     line_his_typed_rbe: float | None = None
     #: round 10 decision A: his mirror (our reaction on his side) reads the same threat waves: our eco sends (the
     #: catalogue test above) never count toward its RBE gate; a leak they cause still triggers it. False: every wave
     #: of ours counts (round 7 to 9). r10a snowy t18480: 5 BlueSpaced1 eco sends made his fork sell 6,120 of farms
-    #: and use a power in every row (wait jump 15,007)
-    line_his_mirror_eco_filter: bool = True
+    #: and use a power in every row (wait jump 15,007). Round 11: dormant (``react_danger``)
+    line_his_mirror_eco_filter: bool = False
+    #: round 11 (coordinator: one trigger for every reaction): our reaction live and in the forks, his typed burst and
+    #: his mirror in the forks fire on danger seen on the field (``opponent.danger``): a leak there, or live bloons
+    #: past ``react_progress`` of their route whose RBE adds up to ``react_progress_rbe`` (None: ``pi_react_rbe``),
+    #: read in the forks at most every ``react_check_ticks``. No wave is classed eco or rush. False: the triggers
+    #: before (the RBE window of started waves, the round-10 eco filters behind their switches)
+    react_danger: bool = True
+    react_progress: float = 0.6
+    react_progress_rbe: float | None = None
+    react_check_ticks: int = 30
     #: the core holds a root's choice until wait's second-type read is in (as it holds for wait's row itself), unless
     #: our position is falling
     typed_mix_wait: bool = True
