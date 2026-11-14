@@ -15,7 +15,8 @@ from typing import Any
 BUILT_S1 = ("POLL_TICKS", "LAND_TICKS", "MAX_SET", "SLEEP", "SLEEP_EXEMPT_KINDS", "SLEEP_DEFENCE", "TT_CANONICAL",
             "TT_CHECK",
             "M1_CHECK", "SELLS", "SELL_FROM_ROUND", "FINALS", "MAX_NODES", "SEARCH_CAP_S", "CHECK_TOL_CASH",
-            "INCOME_POLL_CAP", "TT_HISTORY", "LEAF_MERGE", "LEAF_PAD_TICKS", "LEAF_FARM_ROUNDS")
+            "INCOME_POLL_CAP", "TT_HISTORY", "LEAF_MERGE", "LEAF_PAD_TICKS", "LEAF_FARM_ROUNDS", "SELL_TO_FUND",
+            "CARRY_BAND", "CARRY_BAND_MAX", "CARRY_BAND_LIVES", "CARRY_POOL", "CACHE")
 BUILT_S3 = ("TARGET_DEFAULT", "TARGET_BRANCH", "TARGET_SET", "ABILITY_RULE", "ABILITY_BRANCH", "POWER_BRANCH",
             "SELLS", "WAVE_POINTS", "LEAK_LEAD", "ECO_SETS", "ECO_PROTECT", "SEND_QUEUE_LIMIT", "ECO_COUNTS")
 BUILT_S4 = ("BOUND", "BANANA_ROUNDS", "SEEDS", "DOM_SUPERSET", "DOM_CHECK", "BOUND_CHECK", "MAX_NODES")
@@ -35,9 +36,14 @@ class SearchV2Params:
     INCOME_POLL_CAP: int = 360
     #: ticks after a submit at which the purchase has landed (rule (c) is tested then)
     LAND_TICKS: int = 2
-    #: rule (s): sells at decision points and at field-clear (S3); towers are sold only from this round on
+    #: rule (s): sells at decision points and at field-clear (S3); towers are sold only from this round on (1 =
+    #: from round 1, the default from 2026-11-13 round 4: a pro sold before round 4 on DUEKHAP; kept as a parameter)
     SELLS: bool = False
-    SELL_FROM_ROUND: int = 4
+    SELL_FROM_ROUND: int = 1
+    #: a set holds sells only when each is needed to pay for the set's purchases (``Search2._sells_fund``, A-S1);
+    #: b4b (sells from round 1, unrestricted) found no line above the seeds in 650k nodes where b4c (sells from
+    #: round 4) found 8855
+    SELL_TO_FUND: bool = True
     #: rule (w): wave ticks are decision points and sleep is off (the A-M1 full test; S3)
     WAVE_POINTS: bool = False
     #: ticks before the first leak of a node's wait line that count as a wave tick (S3)
@@ -111,6 +117,12 @@ class SearchV2Params:
     BANANA_ROUNDS: float = 1.0
     #: S5: the defence frontier is computed and tightens the bound (and orders the children, seeds F)
     FRONTIER: bool = True
+    #: the tightening subtracts (1 - sell fraction) x (the frontier's cheapest set for a leak level - the line's
+    #: defence spend). It is admissible only when that cheapest set is a lower bound over every targeting the line
+    #: can play: the frontier tests the engine's default targeting at ideal timing, so with TARGET_BRANCH (a mode at
+    #: placement) it would need the minimum over the static modes of each placed tower, and with TARGET_CHANGES (modes
+    #: switched over time) no static test is a lower bound. So the tightening stays off with either (round 4 item 4b);
+    #: switching it on there is the assumption A-T1 (static default targeting is as good as any targeting for a set)
     BOUND_TIGHT: bool = True
     FRONTIER_SLACK: float = 1.25
     FRONTIER_K2: int = 5
@@ -126,11 +138,22 @@ class SearchV2Params:
     #: item 2: a window of round j > 1 runs rounds 1..j from the round-1 start, stage by stage, each stage's F carried
     #: as the next stage's start states (False: round j alone from the bot's own position at T(j))
     WINDOW_FROM_ROUND1: bool = True
+    #: round 4 item 3 (A-W1): the next stage starts from F and from the finished lines within a band of F: a line
+    #: dominated at T(r+1) whose shortfall to some F member is at most the stage's root bound gap on FW near and FW
+    #: end and at most CARRY_BAND_LIVES lives; at most CARRY_BAND_MAX of them (least shortfall first) from a pool of
+    #: the CARRY_POOL best dominated lines (lives, then FW near + FW end)
+    CARRY_BAND: bool = True
+    CARRY_BAND_MAX: int = 8
+    CARRY_BAND_LIVES: int = 0
+    CARRY_POOL: int = 64
     #: item 3: the other recordings' lines on the map and seat side seed F (at most this many)
     SEED_RECORDS: bool = True
     SEED_RECORDS_MAX: int = 8
     #: S6 (§9.3): the longer-play test of the pro in the seat against F's best line, two rounds past the window
     LONGER: bool = False
+    #: S7: a search whose cache key (root state hash, opponent rows, loadout, these parameters, round, engine, the
+    #: search's sources) has a stored result is not run again (``<r>/search2/_cache.json``)
+    CACHE: bool = True
     #: S4: F is seeded with the forced lines and the greedy lines (§6.4)
     SEEDS: bool = True
     # ---- §7 free-move policies (S3) ----

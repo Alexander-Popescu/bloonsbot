@@ -61,7 +61,7 @@ class Node:
     __slots__ = ("r", "obs", "line", "seen", "sleep", "spend", "defspend", "done", "dead", "T", "forced", "name",
                  "offer", "n_dp", "pending", "liquid", "farm_rate", "fw", "hist", "eco", "merged_leaf",
                  "powers_used", "liquid_c", "tgt", "tgt_done", "at_wave", "waves", "busy", "path_ub", "eco_seen",
-                 "fsig", "at_field")
+                 "fsig", "at_field", "life_drops")
 
     def __init__(self, r: Any, line: list, seen: frozenset = frozenset(), sleep: dict | None = None,
                  spend: float = 0.0, defspend: float = 0.0, n_dp: int = 0, hist: dict | None = None,
@@ -88,6 +88,7 @@ class Node:
         #: the field points: the bloon classes on our field at the last poll, whether this poll is one
         self.fsig: frozenset = frozenset()
         self.at_field = False
+        self.life_drops: list = []
         self.spend, self.defspend, self.n_dp = spend, defspend, n_dp
         self.obs: Any = None
         self.done = self.dead = False
@@ -122,6 +123,11 @@ def _powers_left(obs: Any) -> tuple:
 
 def _towers(obs: Any) -> list[Any]:
     return [t for t in (getattr(obs.my_board, "towers", None) or ()) if str(getattr(t, "kind", "tower")) == "tower"]
+
+
+#: covers: moves with no item class by decision (the coordinator, 2026-11-13 round 4), listed as exclusions, not holes:
+#: Heli manual control (the bot uses no manual aim); the lottery tower is dropped with the loadout (``pro_line``)
+KNOWN_EXCLUSIONS = ("TowerCommand:",)
 
 
 def _field_sig(obs: Any) -> frozenset:
@@ -232,6 +238,7 @@ class Search2:
         self.stop = StopWhen(lives_below=(lb[0], lb[1]), round_reached=self.j + 1)
         self.near = self.ctx.near(self.j, self.lp.NEAR_ROUNDS, self.gd)
         self.F = []
+        self.band_pool = []
         self.d2 = {}
         self.tt_exact = {}
         self.tt_group = {}
@@ -338,6 +345,10 @@ class Search2:
         for tv in (getattr(obs.my_board, "towers", None) or ()):
             t = str(tv.type_name)
             if str(getattr(tv, "kind", "tower")) != "tower" or t in self.isrc.eco or tv.targeting is None:
+                continue
+            # round 4 item 2: a (tower, class) pair counts only at a poll where the choice of mode changes which
+            # bloon the tower shoots next
+            if not self.policy.choice_matters(tv, bl):
                 continue
             rng = self.policy._range(t)
             r2 = rng * rng
@@ -500,6 +511,19 @@ class Search2:
         if pol is not None:
             pol.on_poll(self, n)
 
+    def _sells_fund(self, cand: Sequence[Any], cash: float) -> bool:
+        """SELL_TO_FUND (round 4): a set with sells only when each of its sells is needed to pay for its purchases
+        (dropping the smallest refund leaves them unaffordable). A sale that funds nothing now can be made at the
+        later decision that spends it: the tower defends meanwhile and its sell value does not grow by selling
+        early (the assumption, A-S1; the switch turns it off)."""
+        if not self.p.SELL_TO_FUND:
+            return True
+        refunds = [-float(i.cost) for i in cand if i.kind == "sell"]
+        if not refunds:
+            return True
+        buy = sum(float(i.cost) for i in cand if i.kind != "sell")
+        return buy > float(cash) + sum(refunds) - min(refunds) + 1e-6
+
     # ---- subsets (§4.2) ----
     def subsets(self, offer: Sequence[Any], cash: float) -> list[tuple]:
         """Every canonical subset of ``offer`` within ``cash``, compatible, at most ``MAX_SET``; descending cost,
@@ -524,7 +548,7 @@ class Search2:
                     if nc <= cash + 1e-6:
                         cut[0] = True
                     continue
-                if nc <= cash + 1e-6:
+                if nc <= cash + 1e-6 and self._sells_fund(cand, cash):
                     out.append(tuple(cand))
                 rec(idx + 1, cand, nc)
 
@@ -988,14 +1012,72 @@ class Search2:
                         return True
                 else:
                     self.c["final_dominated"] += 1
+                    self._pool(n, v)
                 return False
             if not all(b >= a - 1e-9 for a, b in zip(xv, v)):
                 keep.append(x)
             else:
                 self.c["final_dominated"] += 1
+                self._pool(x["n"], x["v"])
         keep.append({"n": n, "v": v, "seed": seed, "lives": v[0]})
         self.F = keep
         return True
+
+    def _pool(self, n: Node, v: Sequence[float]) -> None:
+        """A dominated end line kept for the carry band (round 4 item 3): the CARRY_POOL best by (lives, FW near +
+        FW end), distinct vectors."""
+        if not self.p.CARRY_BAND or getattr(n, "dead", False):
+            return
+        pool = getattr(self, "band_pool", None)
+        if pool is None:
+            pool = self.band_pool = []
+        vv = tuple(round(float(x), 6) for x in v)
+        if any(tuple(round(float(x), 6) for x in p_["v"]) == vv for p_ in pool):
+            return
+        pool.append({"n": n, "v": list(v)})
+        if len(pool) > int(self.p.CARRY_POOL) * 2:
+            pool.sort(key=lambda p_: (-float(p_["v"][0]), -(float(p_["v"][1]) + float(p_["v"][2]))))
+            del pool[int(self.p.CARRY_POOL):]
+
+    def band(self) -> dict[str, Any]:
+        """The carry band of the stage (round 4 item 3): the pool's lines within the stage's root bound gap of some
+        F member (FW near and FW end; lives within CARRY_BAND_LIVES), least normalised shortfall first, at most
+        CARRY_BAND_MAX. Returns the gap, the lines (F-like dicts) and their vectors."""
+        out: dict[str, Any] = {"gap": None, "lines": [], "vectors": [], "pool": len(getattr(self, "band_pool", []))}
+        if not self.p.CARRY_BAND or not self.F or not self.root_ub:
+            return out
+        ub_n = max(float(t[1]) for t in self.root_ub)
+        ub_e = max(float(t[2]) for t in self.root_ub)
+        gn = max(0.0, ub_n - max(float(x["v"][1]) for x in self.F))
+        ge = max(0.0, ub_e - max(float(x["v"][2]) for x in self.F))
+        out["gap"] = {"near": round(gn, 1), "end": round(ge, 1)}
+        cand = []
+        for p_ in self.band_pool:
+            v = p_["v"]
+            best = None
+            for f in self.F:
+                fv = f["v"]
+                if float(fv[0]) - float(v[0]) > int(self.p.CARRY_BAND_LIVES):
+                    continue
+                dn, de = float(fv[1]) - float(v[1]), float(fv[2]) - float(v[2])
+                if dn > gn + 1e-9 or de > ge + 1e-9:
+                    continue
+                sc = max(dn / gn if gn > 0 else (0.0 if dn <= 0 else 1e9), de / ge if ge > 0 else (0.0 if de <= 0 else 1e9))
+                best = sc if best is None else min(best, sc)
+            if best is not None:
+                cand.append((best, p_))
+        # the band among itself: a line another band line dominates is not carried (w3b stage r1 carried 137..141
+        # lives at one FW)
+        def _dom(a: Sequence[float], b: Sequence[float]) -> bool:
+            return all(float(x) >= float(y) - 1e-9 for x, y in zip(a[:3], b[:3])) and \
+                any(float(x) > float(y) + 1e-9 for x, y in zip(a[:3], b[:3]))
+
+        cand = [t for t in cand if not any(_dom(u[1]["v"], t[1]["v"]) for u in cand if u is not t)]
+        cand.sort(key=lambda t: t[0])
+        for _sc, p_ in cand[:int(self.p.CARRY_BAND_MAX)]:
+            out["lines"].append({"n": p_["n"], "v": p_["v"], "seed": None, "lives": p_["v"][0], "band": True})
+            out["vectors"].append(list(p_["v"]))
+        return out
 
     # ---- finished lines ----
     def _finish(self, n: Node) -> None:
@@ -1177,6 +1259,8 @@ class Search2:
         s0 = self.c["step_ticks"]
         todo = sorted((x for x in rows if int(x[1]) <= self.j), key=lambda x: (int(x[0]), int(x[3])))
         k = 0
+        drops: list[list[int]] = []  # round 4 item 5: (tick, lives) at each poll where our lives fell
+        lv = max(0, int(c.lives(self.me)))
         while True:
             tick = int(c.tick)
             while k < len(todo) and int(todo[k][0]) <= tick:
@@ -1188,6 +1272,10 @@ class Search2:
             nxt = int(todo[k][0]) if k < len(todo) else tick + 40000
             ran = self._step(n, max(1, min(nxt - tick, 60)))
             self._observe(n)
+            lv2 = max(0, int(c.lives(self.me)))
+            if lv2 < lv:
+                drops.append([int(c.tick), lv2, int(c.round)])
+            lv = lv2
             for tv in _towers(n.obs):
                 if int(tv.id) not in ids:
                     best = min(pend, key=lambda p: (p[0] != str(tv.type_name),
@@ -1202,6 +1290,7 @@ class Search2:
                 break
         self._observe(n)
         self._move_ticks(s0, "forced_ticks")
+        n.life_drops = drops
         return n, ids
 
     def _next_decision(self, n: Node, off: Sequence[Any]) -> int:
@@ -1255,6 +1344,7 @@ class Search2:
         placed_at: dict[int, int] = {}  # the pro's tower id -> the tick we placed it
         moves: list[dict[str, Any]] = []
         holes: dict[str, int] = {}
+        excluded: dict[str, int] = {}
         line: list = []
         s0 = self.c["step_ticks"]
         k = 0
@@ -1323,6 +1413,19 @@ class Search2:
                             placed_at.get(int(a.tower_id), -1) >= tick - int(self.p.LAND_TICKS):
                         carry.append(row)  # the tower placed for it is landing: at the next step
                         continue
+                    if nm == "SetTargeting" and mode == "search" and self.p.TARGET_CHANGES and \
+                            self.policy is not None and int(a.tower_id) in my_of:
+                        tv0 = our_tower(int(a.tower_id))
+                        pt0 = placed_at.get(int(a.tower_id), -10 ** 9)
+                        late = tick - pt0 > int(self.p.POLL_TICKS) + int(self.p.LAND_TICKS)
+                        if tv0 is not None and late and str(tv0.targeting) != str(a.mode):
+                            pk = self.policy.picks(tv0, getattr(n.obs.my_board, "bloons", None) or ())
+                            if not pk or pk.get(str(a.mode)) == pk.get(str(tv0.targeting)):
+                                # the change shoots the same bloon now (or none is in range): equal to making it at
+                                # the first point the choice matters, where the search offers it (round 4 item 2)
+                                carry.append(row)
+                                self.c["covers_tgt_deferred"] = self.c.get("covers_tgt_deferred", 0) + 1
+                                continue
                     done_now.append(row)
                     mv: dict[str, Any] = {"tick": int(at), "at": tick, "round": int(rnd), "act": _act_s(a),
                                           "how": None, "item": None, "hole": None}
@@ -1451,6 +1554,10 @@ class Search2:
                     if map_ptid is not None:  # the pro's id of this tower: the one we place now for it
                         my_of[map_ptid[0]] = map_ptid[1]
                         placed_at[map_ptid[0]] = tick
+                    if mv["hole"] and str(mv["hole"]).startswith(KNOWN_EXCLUSIONS):
+                        # round 4: a known exclusion (Heli manual control: the bot uses no manual aim), not a hole
+                        mv["excluded"], mv["hole"] = mv["hole"], None
+                        excluded[mv["excluded"]] = excluded.get(mv["excluded"], 0) + 1
                     if mv["hole"]:
                         holes[mv["hole"]] = holes.get(mv["hole"], 0) + 1
                     for act in acts:
@@ -1485,13 +1592,21 @@ class Search2:
         self._move_ticks(s0, "forced_ticks")
         left_rows = list(carry) + list(todo[k:])
         if left_rows:
-            hk = "no decision point of the search at or after the move before the window end"
-            holes[hk] = holes.get(hk, 0) + len(left_rows)
             for at, rnd, _sl, _q, a in left_rows:
+                if type(a).__name__ == "TowerCommand":  # a known exclusion wherever it falls
+                    ek = "TowerCommand: no item class"
+                    excluded[ek] = excluded.get(ek, 0) + 1
+                    moves.append({"tick": int(at), "at": None, "round": int(rnd), "act": _act_s(a), "how": None,
+                                  "item": None, "hole": None, "excluded": ek})
+                    continue
+                hk = ("targeting change carried to the window end: no decision point where it changes the tower's "
+                      "next target" if type(a).__name__ == "SetTargeting" else
+                      "no decision point of the search at or after the move before the window end")
+                holes[hk] = holes.get(hk, 0) + 1
                 moves.append({"tick": int(at), "at": None, "round": int(rnd), "act": _act_s(a), "how": None,
                               "item": None, "hole": hk})
         delays = [int(m["at"]) - int(m["tick"]) for m in moves if m["at"] is not None]
-        return {"mode": mode, "moves": moves, "holes": holes, "n_moves": len(moves),
+        return {"mode": mode, "moves": moves, "holes": holes, "excluded": excluded, "n_moves": len(moves),
                 "delay_max": max(delays, default=0), "delay_mean": round(sum(delays) / max(1, len(delays)), 1),
                 "n_holes": sum(holes.values()), "node": n, "vector": list(self.vec_of(n)),
                 "lives": max(0, int(n.r.lives(self.me)))}
@@ -1643,6 +1758,18 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
             pass
     root = main["root"]
     opp_rows = [x for x in main["pro_rows"] if int(x[2]) == opp]
+    # S7: the cache (ROUND_LADDER §2.3's key: the root's state hash, the opponent's rows, the loadout, the
+    # parameters; plus the round, the engine and a hash of the search's own sources, so a code change misses)
+    ckey = cache_key(root, opp_rows, gs.cfg.loadouts[me].towers, p2, j, engine)
+    res["cache_key"] = ckey
+    if p2.CACHE and not (p2.COVERS_ONLY or p2.FRONTIER_ONLY):
+        hit = cache_get(sdir, ckey)
+        if hit is not None:
+            hit = dict(hit)
+            hit.update({"cache_hit": hit.get("tag"), "tag": tag})
+            write_json(sdir / f"{sf}_r{j}{suffix}.json", hit)
+            print(f"cache hit: {ckey} (tag {hit['cache_hit']})", flush=True)
+            return hit
     for at, rnd, _s, _q, a in opp_rows:
         if int(rnd) <= j and int(at) >= int(root.tick):
             root.submit(opp, a, at_tick=int(at))
@@ -1731,6 +1858,7 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
         cp = s.covers(rows, ids, "poll")
         ce = s.covers(rows, ids, "exact")
         out = {"record_vector": list(s.vec_of(rec)), "record_lives": max(0, int(rec.r.lives(me))),
+               "record_life_drops": list(getattr(rec, "life_drops", []) or []), "record_end_tick": int(rec.r.tick),
                "search": {k: v for k, v in cs.items() if k != "node"},
                "poll": {k: v for k, v in cp.items() if k not in ("node", "moves")},
                "exact": {k: v for k, v in ce.items() if k not in ("node", "moves")}}
@@ -1782,12 +1910,11 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
             if p2.SEEDS:
                 s.add_F(fn, seed=name)
         cv = covers_of(pro_rows)
-        if pl["dropped"]:  # the pro's placements of towers outside this loadout never reach the rows: holes too
+        if pl["dropped"]:  # the pro's lottery tower (not available to the bot, round 4): a known exclusion
             for md in ("search", "poll"):
-                dh = cv["report"][md]["holes"]
+                dx = cv["report"][md].setdefault("excluded", {})
                 for t_, n_ in pl["dropped"].items():
-                    dh[f"tower type not in the loadout ({t_}, dropped with its upgrades)"] = int(n_)
-                cv["report"][md]["n_holes"] = sum(dh.values())
+                    dx[f"lottery tower, not available to the bot ({t_}, dropped with its upgrades)"] = int(n_)
         res["covers"][str(r_)] = cv["report"]
         if p2.SEEDS:
             cv["poll"].name = "pro_items"
@@ -1824,10 +1951,33 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
         later = sum(range(r_, j + 1))
         info = s.run_stage(srcs, max(10.0, left * r_ / max(1, later)))
         info["seeds"] = sorted({str(x.get("seed")) for x in s.F if x.get("seed") is not None})
+        bd = s.band()
+        info["band"] = {"gap": bd["gap"], "pool": bd["pool"], "carried": bd["vectors"]}
         info["wall_s"] = round(time.perf_counter() - ts, 1)
         s.stages.append(info)
         print(f"stage r{r_}: {json.dumps({k: v for k, v in info.items() if k != 'F'})}", flush=True)
-        prev_F = list(s.F)
+        prev_F = list(s.F) + list(bd["lines"])
+    if s.bound is not None and s.F and not (p2.FRONTIER_ONLY or p2.COVERS_ONLY):
+        # round 4 item 4: the bound's components at the last stage's (first) start beside the best line's
+        try:
+            st0 = s.start_node(srcs[0]) if srcs else s.start_node()
+            s._observe(st0)
+            ex = {"root": s.bound.explain(st0, "near"), "root_end": s.bound.explain(st0, "end")}
+            lmax = max(int(x["v"][0]) for x in s.F)
+            bx = max((x for x in s.F if int(x["v"][0]) == lmax), key=lambda x: float(x["v"][1]))
+            bn, bo = bx["n"], bx["n"].obs
+            pay, rounds = s.near
+            coll = float(s.lp.FARM_COLLECT)
+            fr_b = s.isrc.src.farm_rate(bo)
+            inc_b = float(bo.me.income or 0.0)
+            liq_b = s.liquid_at(bn, int(s.Tc))
+            ex["best"] = {"v": list(bx["v"]), "tick": int(bn.r.tick), "cash": float(bo.me.cash or 0.0),
+                          "sell": sum(float(t.sell_value or 0.0) for t in _towers(bo)), "liquid_at_Tc": liq_b,
+                          "income": inc_b, "farm_rate": fr_b, "term_income": inc_b * float(pay),
+                          "term_farm": fr_b * float(rounds) * coll, "line": bn.line}
+            res["bound_explain"] = ex
+        except Exception as e:  # noqa: BLE001
+            res["bound_explain"] = {"error": f"{type(e).__name__}: {e}"}
     res["seeds"] = seeds_info
     res["greedy_dropped"] = list(getattr(s, "greedy_dropped", []) or [])
     res["frontier_plan"] = plan
@@ -2010,8 +2160,222 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
         "exhaustive": status == "proved",
         "time": {**{k: round(v, 1) for k, v in s.t.items()}, "search_s": round(time.perf_counter() - s.t0, 1)},
         "wall_s": round(time.perf_counter() - t0, 1)})
+    try:
+        res["summary"] = ladder_summary(s, res, ctx, lp, gd, mid, me, j, loadout, pl.get("dropped") or {})
+        if res["summary"].get("best") is not None:
+            # out_dir = <ladder>/<version>/<loadout>/r<j>
+            res["summary"]["search_lines_file"] = str(write_search_line(Path(out_dir).parent.parent.parent,
+                                                                        res["summary"]))
+    except Exception as e:  # noqa: BLE001
+        res["summary"] = {"error": f"{type(e).__name__}: {e}"}
     write_json(sdir / f"{sf}_r{j}{suffix}.json", res)
+    if p2.CACHE and res.get("status") not in (None, "bound_error"):
+        cache_put(sdir, ckey, sdir / f"{sf}_r{j}{suffix}.json")
     return res
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# S7: the cache
+# ------------------------------------------------------------------------------------------------------------------
+_CACHE_SOURCES = ("search2.py", "bound.py", "policy.py", "items.py", "mono.py", "spots2.py", "params2.py",
+                  "atoms.py", "search.py", "longer.py", "loadout.py")
+
+
+def cache_key(root: Any, opp_rows: Sequence[tuple], towers: Sequence[str], p2: Any, j: int, engine: Any) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    try:
+        h.update(str(int(root.state_hash())).encode())
+    except Exception:  # noqa: BLE001
+        h.update(b"no-hash")
+    h.update(repr([(int(x[0]), int(x[1]), repr(x[4])) for x in opp_rows]).encode())
+    h.update(repr(tuple(str(t) for t in towers)).encode())
+    h.update(json.dumps({k: v for k, v in p2.to_dict().items() if k != "CACHE"}, sort_keys=True, default=str).encode())
+    h.update(f"{int(j)}|{engine}".encode())
+    here = Path(__file__).resolve().parent
+    for name in _CACHE_SOURCES:
+        try:
+            h.update((here / name).read_bytes())
+        except OSError:
+            h.update(name.encode())
+    return h.hexdigest()[:24]
+
+
+def cache_get(sdir: Path, key: str) -> dict[str, Any] | None:
+    try:
+        idx = json.loads((Path(sdir) / "_cache.json").read_text(encoding="utf-8"))
+        f = Path(idx[key])
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def cache_put(sdir: Path, key: str, f: Path) -> None:
+    p = Path(sdir) / "_cache.json"
+    try:
+        idx = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        idx = {}
+    idx[key] = str(f)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(idx, indent=0, sort_keys=True), encoding="utf-8")
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# round 4 item 7: the summary for the ladder and the search_lines source
+# ------------------------------------------------------------------------------------------------------------------
+SEARCH_LINES_SCHEMA = "search_lines/1"
+
+
+def _cmp(v: Sequence[float] | None, p: Sequence[float] | None) -> dict[str, Any] | None:
+    if v is None or p is None:
+        return None
+    d = [round(float(a) - float(b), 2) for a, b in zip(v[:3], p[:3])]
+    return {"diff": {"lives": d[0], "fw_near": d[1], "fw_end": d[2]},
+            "dominates": all(x >= -1e-6 for x in d) and any(x > 1e-6 for x in d),
+            "equal": all(abs(x) <= 1e-6 for x in d), "dominated": all(x <= 1e-6 for x in d) and any(x < -1e-6 for x in d)}
+
+
+def line_steps(line: Sequence[Any]) -> list[list[Any]]:
+    """A search line (``[[tick, [item keys], cost], ...]``) as stored steps ``[kind, tower, nth, path, tier, x, y,
+    tick, extra]`` (kinds place / upgrade / sell / target / eco / power; ``nth`` the type's placement number on the
+    line, as ``decision_core/opening_lines.json``; ``extra`` the targeting mode, the eco set, the power)."""
+    out: list[list[Any]] = []
+    spots: dict[tuple[str, str], tuple[int, list[int]]] = {}  # (type, spot) -> (nth, tiers)
+    count: dict[str, int] = {}
+    for tick, keys, _cost in line:
+        for key in keys:
+            kind, _, rest = str(key).partition(":")
+            if kind == "place":
+                body, _, mode = rest.partition("/")
+                t, _, sid = body.partition("@")
+                x, _, y = sid.partition(",")
+                count[t] = count.get(t, 0) + 1
+                spots[(t, sid)] = (count[t], [0, 0])
+                out.append(["place", t, count[t], 0, 0, float(x), float(y), int(tick), mode or None])
+            elif kind == "up":
+                body, _, to = rest.partition("->")
+                t, _, sid = body.partition("@")
+                nth, tiers = spots.get((t, sid), (None, [0, 0]))
+                try:
+                    na, nb = int(to[0]), int(to[1])
+                except (ValueError, IndexError):
+                    continue
+                path = 0 if na > tiers[0] else 1
+                tier = na if path == 0 else nb
+                spots[(t, sid)] = (nth, [na, nb])
+                x, _, y = sid.partition(",")
+                out.append(["upgrade", t, nth, path, tier, float(x), float(y), int(tick), None])
+            elif kind in ("sell", "tgt"):
+                body, _, mode = rest.partition("/")
+                t, _, sid = body.partition("@")
+                nth = spots.get((t, sid), (None, None))[0]
+                x, _, y = sid.partition(",")
+                out.append(["sell" if kind == "sell" else "target", t, nth, None, None, float(x or 0), float(y or 0),
+                            int(tick), mode or None])
+            elif kind in ("eco", "send"):
+                out.append(["eco", None, None, None, None, None, None, int(tick), rest])
+            elif kind == "power":
+                out.append(["power", None, None, None, None, None, None, int(tick), rest])
+            else:
+                out.append([kind, None, None, None, None, None, None, int(tick), rest])
+    return out
+
+
+def ladder_summary(s: Search2, res: Mapping[str, Any], ctx: Any, lp: Any, gd: Any, mid: str, me: int, j: int,
+                   loadout: str, dropped: Mapping[str, int]) -> dict[str, Any]:
+    """Round 4 item 7: for a seat and round, the best line found (the most lives, then FW near; the seeds count,
+    marked), its vector against the record's P (``precord``, the judge's: its own T(j+1), and moved to the search's
+    common tick Tc by its own income payouts) and against P_sim (the search's replay of the pro's line), the gap,
+    the claim, the longer-play verdict, and the line's moves as stored steps (:func:`line_steps`)."""
+    from ladder_lib.table import p_wealth
+
+    out: dict[str, Any] = {"schema": SEARCH_LINES_SCHEMA, "seat": res.get("fid"), "match": mid, "map": res.get("map"),
+                           "slot": int(me), "round": int(j), "loadout": loadout, "version": res.get("version"),
+                           "tag": res.get("tag"), "window": res.get("window"), "claim": res.get("claim"),
+                           "status": res.get("status"), "gap": res.get("gap"), "best": None}
+    try:
+        side = str(s.root.state.sides[int(me)].map_side)
+    except Exception:  # noqa: BLE001
+        side = None
+    out["side"] = side
+    lg = res.get("longer") or {}
+    out["longer"] = None if not lg or lg.get("error") else {
+        "longer_play": lg.get("longer_play"), "pro_paid_later": lg.get("pro_paid_later"),
+        "ahead_now": lg.get("ahead_now"), "P_repaid": lg.get("P_repaid")}
+    out["pro_lottery_dropped"] = dict(dropped)  # P had these (lottery) towers; never in the search's items
+    # the record's P (the judge's) at its own T(j+1)
+    prec = None
+    try:
+        pr = ctx.p_record(mid, int(me), int(j), gd, lp)
+        if pr and not pr.get("excluded") and pr.get("T") is not None:
+            w = p_wealth(pr, int(pr["T"]), float(pr.get("collect") or lp.FARM_COLLECT), int(j), ctx, gd, lp)
+            if w:
+                # the search's own measure (Search2._fw_vec) on the record's row: its liquid moved to Tc by its
+                # income payouts, then the near / end horizons from Tc, the search's FARM_COLLECT
+                npay = max(0, int((int(s.Tc) - int(pr["T"])) // max(1, int(round(s.payout)))))
+                inc = float(pr.get("income") or 0.0)
+                fr = float(pr.get("farm_rate") or 0.0)
+                liq = float(pr["liquid"]) + npay * inc
+                pay, rounds = s.near
+                pe, re_ = s.ctx.end(s.j, int(s.Tc), s.gd)
+                coll = float(s.lp.FARM_COLLECT)
+                prec = {"T": int(pr["T"]), "lives": int(pr["lives"]), "fw_near": w["fw_near"], "fw_end": w["fw_end"],
+                        "vector": [int(pr["lives"]), w["fw_near"], w["fw_end"]],
+                        "vector_at_Tc": [int(pr["lives"]), round(liq + inc * pay + fr * rounds * coll, 2),
+                                         round(liq + inc * pe + fr * re_ * coll, 2)],
+                        "payouts_to_Tc": npay, "missing": pr.get("missing"), "towers": pr.get("towers"),
+                        "collect_record": pr.get("collect")}
+        else:
+            prec = {"excluded": (pr or {}).get("excluded")}
+    except Exception as e:  # noqa: BLE001
+        prec = {"error": f"{type(e).__name__}: {e}"}
+    out["P_record"] = prec
+    ps = res.get("P_sim_vector")
+    out["P_sim"] = ps
+    pv = (prec or {}).get("vector_at_Tc")
+    out["P_record_minus_P_sim"] = None if (pv is None or ps is None) else \
+        [round(float(a) - float(b), 2) for a, b in zip(pv, ps)]
+    if s.F:
+        lmax = max(int(x["v"][0]) for x in s.F)
+        bx = max((x for x in s.F if int(x["v"][0]) == lmax), key=lambda x: float(x["v"][1]))
+        out["best"] = {"v": list(bx["v"]), "seed": bx.get("seed"), "line": bx["n"].line,
+                       "steps": line_steps(bx["n"].line)}
+        out["best_vs_P_record"] = _cmp(bx["v"], pv)
+        out["best_vs_P_sim"] = _cmp(bx["v"], ps)
+        out["F_above_P_sim"] = [list(x["v"]) for x in s.F if ps is not None and _cmp(x["v"], ps)["dominates"]]
+        out["F_above_P_record"] = [list(x["v"]) for x in s.F if pv is not None and _cmp(x["v"], pv)["dominates"]]
+    return out
+
+
+def write_search_line(ladder_dir: Path, summary: Mapping[str, Any]) -> Path:
+    """Round 4 item 7: the summary's best line into ``<ladder>/<version>/search_lines.json`` (format in
+    ``docs/league/SEARCH_V2.md`` §16): ``{"schema", "lines": {"<map>/<side>/<seat>/r<round>/<loadout>": entry}}``,
+    one entry per key, replaced by a later run of the same key."""
+    from ladder_lib.game import write_json
+
+    path = Path(ladder_dir) / str(summary.get("version")) / "search_lines.json"
+    doc: dict[str, Any] = {"schema": SEARCH_LINES_SCHEMA, "lines": {}}
+    if path.is_file():
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    key = f"{summary.get('map')}/{summary.get('side')}/{summary.get('seat')}/r{summary.get('round')}/" \
+          f"{summary.get('loadout')}"
+    b = summary.get("best") or {}
+    doc.setdefault("lines", {})[key] = {
+        "map": summary.get("map"), "side": summary.get("side"), "seat": summary.get("seat"),
+        "slot": summary.get("slot"), "round": summary.get("round"), "loadout": summary.get("loadout"),
+        "tag": summary.get("tag"), "window": summary.get("window"), "claim": summary.get("claim"),
+        "gap": summary.get("gap"), "v": b.get("v"), "seed": b.get("seed"), "steps": b.get("steps"),
+        "P_record": (summary.get("P_record") or {}).get("vector_at_Tc"), "P_sim": summary.get("P_sim"),
+        "vs_P_record": summary.get("best_vs_P_record"), "vs_P_sim": summary.get("best_vs_P_sim"),
+        "longer": summary.get("longer"), "pro_lottery_dropped": summary.get("pro_lottery_dropped")}
+    doc["schema"] = SEARCH_LINES_SCHEMA
+    write_json(path, doc)
+    return path
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -2082,7 +2446,7 @@ def main_search2_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--fid", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
-    ap.add_argument("--loadout", default="own", choices=("own", "pro"))
+    ap.add_argument("--loadout", default="own", help="own, pro or q_<A>+<B>+<C> (S8)")
     ap.add_argument("--tier", default="fast")
     ap.add_argument("--cap-s", type=float, default=None)
     ap.add_argument("--set", nargs="*", default=[], help="NAME=value overrides of SearchV2Params")
@@ -2133,7 +2497,7 @@ def main_search2(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
     ap.add_argument("--fids", nargs="+", required=True)
-    ap.add_argument("--loadout", default="own", choices=("own", "pro"))
+    ap.add_argument("--loadout", default="own", help="own, pro or q_<A>+<B>+<C> (S8)")
     ap.add_argument("--procs", type=int, default=1)
     ap.add_argument("--cap-s", type=float, default=1200.0, help="wall cap per search (the child stops itself)")
     # item 10 (2026-11-13): main's current build by default (this worktree's root: the simulator fixes, track
@@ -2189,7 +2553,7 @@ def main_frontier_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--fid", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
-    ap.add_argument("--loadout", default="own", choices=("own", "pro"))
+    ap.add_argument("--loadout", default="own", help="own, pro or q_<A>+<B>+<C> (S8)")
     ap.add_argument("--cap-s", type=float, default=1200.0)
     ap.add_argument("--set", nargs="*", default=[])
     ap.add_argument("--tag", default="frontier")
@@ -2231,15 +2595,19 @@ def covers_lines(res: Mapping[str, Any], moves: bool = True) -> list[str]:
            f"engine {res.get('engine')}"]
     for r_, cv in sorted((res.get("covers") or {}).items(), key=lambda kv: int(kv[0])):
         p, e, q = cv.get("search") or {}, cv.get("exact") or {}, cv.get("poll") or {}
+        out.append(f"  stage r{r_}: record replay lives lost at {cv.get('record_life_drops')} end tick "
+                   f"{cv.get('record_end_tick')}")
         out.append(f"  stage r{r_}: record {cv.get('record_vector')} | items at the search's decision points "
                    f"{p.get('vector')} | at every poll {q.get('vector')} | at the pro's ticks {e.get('vector')} | "
                    f"moves {p.get('n_moves')} (delay to the decision point mean {p.get('delay_mean')} max "
-                   f"{p.get('delay_max')} ticks) holes {p.get('n_holes')} {json.dumps(p.get('holes'))}")
+                   f"{p.get('delay_max')} ticks) holes {p.get('n_holes')} {json.dumps(p.get('holes'))} excluded "
+                   f"{json.dumps(p.get('excluded') or {})}")
     last = (res.get("covers") or {}).get(str(res.get("round"))) or {}
     if moves:
         for m in (last.get("search") or {}).get("moves") or []:
             out.append(f"    {m['tick']:>6} (at {str(m['at']):>6}) r{m['round']} {m['act']:<36} -> "
                        f"{m['item'] or '-'} {m['how'] or ''}{('HOLE: ' + m['hole']) if m['hole'] else ''}"
+                       f"{('EXCLUDED: ' + m['excluded']) if m.get('excluded') else ''}"
                        f"{(' ' + json.dumps(m['why'])) if m.get('why') else ''}")
     for seat, x in (res.get("seed_records") or {}).items():
         out.append(f"  record {seat}: " + json.dumps({k: v for k, v in x.items()} if isinstance(x, dict) else x))
@@ -2257,7 +2625,7 @@ def main_search2_covers(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--fids", nargs="+", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
-    ap.add_argument("--loadout", default="own", choices=("own", "pro"))
+    ap.add_argument("--loadout", default="own", help="own, pro or q_<A>+<B>+<C> (S8)")
     ap.add_argument("--cap-s", type=float, default=1200.0)
     ap.add_argument("--set", nargs="*", default=[])
     ap.add_argument("--tag", default="covers")
@@ -2318,6 +2686,22 @@ def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
     out.append(f"claim {res.get('claim')} ({res.get('claim_note')}); window {res.get('window')}; P_sim "
                f"{res.get('P_sim_vector')} in F {res.get('P_sim_in_F')} proved unbeatable "
                f"{res.get('P_sim_proved_unbeatable')}")
+    sm = res.get("summary") or {}
+    if sm:
+        out.append(f"summary: best {(sm.get('best') or {}).get('v')} (seed {(sm.get('best') or {}).get('seed')}) | "
+                   f"P_record {(sm.get('P_record') or {}).get('vector')} at Tc "
+                   f"{(sm.get('P_record') or {}).get('vector_at_Tc')} | P_sim {sm.get('P_sim')} | record - sim "
+                   f"{sm.get('P_record_minus_P_sim')} | vs record {(sm.get('best_vs_P_record') or {}).get('diff')} "
+                   f"| vs sim {(sm.get('best_vs_P_sim') or {}).get('diff')} | lottery {sm.get('pro_lottery_dropped')}"
+                   f" | longer {sm.get('longer')} | {sm.get('search_lines_file') or sm.get('error')}")
+    bx = res.get("bound_explain")
+    if bx:
+        for k_ in ("root", "root_end", "best"):
+            if isinstance(bx.get(k_), dict):
+                out.append(f"  bound {k_}: " + json.dumps({a: (round(b, 2) if isinstance(b, float) else b)
+                                                           for a, b in bx[k_].items() if a not in ("chains", "line")}))
+        if bx.get("error"):
+            out.append(f"  bound explain error {bx['error']}")
     for st_ in res.get("stages") or []:
         out.append(f"  stage r{st_.get('round')}: starts {st_.get('starts')} claim {st_.get('claim')} passes "
                    f"{json.dumps(st_.get('passes'))} seeds {st_.get('seeds')} wall {st_.get('wall_s')}")
@@ -2426,7 +2810,7 @@ def main_search2_show(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
     ap.add_argument("--fid", required=True)
-    ap.add_argument("--loadout", default="own", choices=("own", "pro"))
+    ap.add_argument("--loadout", default="own", help="own, pro or q_<A>+<B>+<C> (S8)")
     ap.add_argument("--tag", default="")
     ap.add_argument("--v1", action="store_true")
     ap.add_argument("--no-frontier", action="store_true")
