@@ -962,7 +962,7 @@ def line_table(r: Mapping[str, Any], top: int = 12, full_keys: Sequence[str] = (
     head = (f"{pad}lines: root t{info.get('root')} rows {info.get('rows')} options {info.get('options')} unread "
             f"{info.get('unread')} wait_value {info.get('wait_value')} chosen {chosen} chosen_value "
             f"{info.get('chosen_value')} first_cost {info.get('first_cost')} saving {info.get('saving')}")
-    for k in ("typed_mix", "stage3", "reading"):
+    for k in ("typed_mix", "stage3", "reading", "depth"):
         if info.get(k) is not None:
             head += f" {k} " + json.dumps(info[k], separators=(",", ":"), sort_keys=True, default=str)
     out = [head]
@@ -972,15 +972,16 @@ def line_table(r: Mapping[str, Any], top: int = 12, full_keys: Sequence[str] = (
         if wv is None:
             wv = _f(info.get("wait_value"))
         keep = [i for i, v in enumerate(vals) if i < int(top) or v.get("key") in (LINE_WAIT_KEY, chosen)]
-        cols = ["key", "cost", "V", "V-wait", "V_near", "lives_lost", "e_lives_lost", "dead", "dead_w", "allowed",
-                "end_round", "funding"]
+        cols = ["key", "cost", "V", "V-wait", "adv", "s3", "V_near", "lives_lost", "e_lives_lost", "dead", "dead_w",
+                "allowed", "end_round", "funding"]
         rows = []
         for i in keep:
             v = vals[i]
             vv = _f(v.get("V"))
             mark = "*" if v.get("key") == chosen else ("=" if v.get("key") == LINE_WAIT_KEY else " ")
             rows.append([mark + str(v.get("key")), _cell(v.get("cost")), _cell(vv),
-                         _cell(None if vv is None or wv is None else round(vv - wv, 2)), _cell(v.get("V_near")),
+                         _cell(None if vv is None or wv is None else round(vv - wv, 2)), _cell(v.get("adv")),
+                         _cell(v.get("s3")), _cell(v.get("V_near")),
                          _cell(v.get("lives_lost")), _cell(v.get("e_lives_lost")), _cell(v.get("dead")),
                          _cell(v.get("dead_w")), _cell(v.get("allowed")), _cell(v.get("end_round")),
                          _cell(v.get("funding"))])

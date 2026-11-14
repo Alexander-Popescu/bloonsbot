@@ -921,10 +921,11 @@ class RuleCoreV2:
     #: two lines are forked one round further in the base scenario and compared on it (``DefenceLab._line_stage3``)
     line_inherit: bool = True
     line_stage3: bool = True
-    #: a row is compared with wait only at a depth both were read to: when wait and the best two lines are revalued
-    #: on their stage-3 read, the choice of the root is made among those three only (every other row ranked below
-    #: the top two at the depth all rows share; it stays in the logged table, ``s3`` False). False: the stage-3
-    #: values of the three are mixed with the stage-1/2 values of the rest (the choice before 2026-11-14)
+    #: a row is compared with wait only at the deepest depth both were read to: its advantage adv = V3(row) - V3(wait)
+    #: for wait's top two when their stage-3 read is applied, V12(row) - V12(wait) (the stage-1/2 values before the
+    #: stage-3 replacement) for every other row; the choice takes the allowed row of the largest adv above the act
+    #: margin (logged per row: ``adv``, ``s3``; the chosen pair: ``depth``). False: the stage-3 values of the three
+    #: are mixed with the stage-1/2 values of the rest (the choice before 2026-11-14)
     lines_same_depth: bool = True
     #: item 5 (design §1.4 item 2): the reaction inside a line fork is re-armed on the fork's board at the tick it may
     #: fire, so it sees the option's new towers (``LinePolicy.see_state``); False: armed on the root's board (M3)
@@ -1204,10 +1205,12 @@ class RuleCoreV2:
         # one round further), those three are compared on it
         top2 = [x for x in scored if x[2]["key"] != WAIT_KEY][:2]
         s3 = [x for x in scored if x[2]["key"] == WAIT_KEY] + top2
-        # the rows the choice of this root may take (None: every row); with ``lines_same_depth`` and the stage-3
-        # values applied, only wait and its top two (the rows read to that depth)
-        elig: set[str] | None = None
+        # every row's stage-1/2 value (and wait's), before the stage-3 replacement: a row without a stage-3 read is
+        # compared with wait on these
+        v12 = {id(x[2]): float(x[0]) for x in scored}
+        w12 = next(float(x[0]) for x in scored if x[2]["key"] == WAIT_KEY)
         s3_applied = False
+        v3: dict[str, Any] = {}
         if top2 and all(x[2].get("stage3") for x in s3):
             v3 = {x[2]["key"]: VAL.stage3_value(x[2], wait, x[3], gd, rnd, vp, wait.get("round_ticks")) for x in s3}
             if all(v is not None for v in v3.values()):
@@ -1218,12 +1221,23 @@ class RuleCoreV2:
                           for x in scored]
                 scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1,
                                            str(x[2]["key"])))
-                if self.lines_same_depth:
-                    elig = set(v3)
         if not s3_applied and wait.get("stage3"):
             # wait carries its stage-3 read but a top-two row does not (or a value is missing): all compared at 1/2
             flags.append("lines_stage3_partial")
         vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
+        # ``lines_same_depth``: each row's advantage over wait at the deepest depth both were read to (stage 3 for
+        # wait's top two when it is applied, stage 1/2 for every other row); (adv, at stage 3, wait's value there)
+        same = bool(self.lines_same_depth)
+        w3 = float(v3[WAIT_KEY]) if s3_applied else None
+        adv: dict[int, tuple[float, bool, float]] = {}
+        for x in scored:
+            if s3_applied and x[2]["key"] in v3:
+                adv[id(x[2])] = (float(x[0]) - float(w3), True, float(w3))
+            else:
+                adv[id(x[2])] = (float(v12[id(x[2])]) - w12, False, w12)
+        order = (sorted(scored, key=lambda x: (-round(adv[id(x[2])][0], 4), -x[1],
+                                               0 if x[2]["key"] == WAIT_KEY else 1, str(x[2]["key"])))
+                 if same else scored)
         # round 10 decision C: each row's value on the near horizon's tail too (the ladder judge's near measure; a
         # logged column, the choice reads V): the top type's read, before the typed mix and stage 3
         v_near: dict[str, float] = {}
@@ -1250,18 +1264,20 @@ class RuleCoreV2:
                              "cost": x[2].get("cost"), "V": round(x[0], 2), "D": round(x[1], 2),
                              "lives_lost": x[2].get("lives_lost"), "dead": bool(x[3]["dead"]),
                              "end_round": x[2].get("end_round"), "allowed": bool(x[4]),
-                             "s3": bool(s3_applied and str(x[2]["key"]) in info["stage3"]),
+                             "s3": bool(adv[id(x[2])][1]), "adv": round(adv[id(x[2])][0], 2),
                              **({"V1": round(float(x[3]["V1"]), 2)} if "V1" in x[3] else {}),
                              **({"V_near": round(v_near[str(x[2]["key"])], 2)} if str(x[2]["key"]) in v_near
                                 else {}),
                              **({"scen_read": x[3]["read"], "scen_est": x[3]["est"],
                                  "e_lives_lost": round(float(x[3]["e_lives_lost"]), 2),
                                  "dead_w": round(float(x[3]["dead_w"]), 4)} if "per" in x[3] else {})}
-                            for x in scored])
+                            for x in order])
         if unread:
             flags.append(f"lines_unread:{unread}")
 
         def top_note(k: int = 5) -> str:
+            if same:
+                return "; ".join(f"{x[2].get('label')} {adv[id(x[2])][0]:+,.0f}" for x in order[:k])
             return "; ".join(f"{x[2].get('label')} {x[0]:,.0f}" for x in scored[:k])
 
         margin = float(VAL.by_round(self.act_margin_by_round, rnd, 0.0) or 0.0)
@@ -1270,7 +1286,12 @@ class RuleCoreV2:
         # read; a deadline (a leak or his rush on our field before the next root) acts on what is read, counted
         bu = meta.get("best_unread_ub") if meta else None
         n_unread = int(meta.get("unread") or 0) if meta else 0
-        best_read = max((x[0] for x in scored if x[4] and (elig is None or x[2]["key"] in elig)), default=vw[0])
+        if same:
+            # the lab's bound is on the stage-1/2 scale (``line_ub``, the unread options have no stage-3 read): wait's
+            # stage-1/2 value plus the best advantage read
+            best_read = w12 + max((adv[id(x[2])][0] for x in scored if x[4]), default=0.0)
+        else:
+            best_read = max((x[0] for x in scored if x[4]), default=vw[0])
         if self.read_before_act and bu is not None and n_unread > 0 and float(bu) > best_read + 1e-6:
             dl = self._read_deadline(wait, state, me, gd, now, falling)
             hpd = _num(p1.get("hold_p_death"), 0.0) if isinstance(p1, Mapping) else 0.0
@@ -1293,13 +1314,18 @@ class RuleCoreV2:
         else:
             abr = 0
             self.mem.reading_holds = 0
-        for v, _dd, r, _rv, ok in scored:
-            if not ok or (elig is not None and r["key"] not in elig):
+        for v, _dd, r, _rv, ok in order:
+            if not ok:
                 continue
-            if r["key"] == WAIT_KEY or v <= vw[0] + max(1e-9, margin):
+            a_r, deep_r, vwr = adv[id(r)]
+            if not same:
+                vwr = vw[0]
+            if r["key"] == WAIT_KEY or (a_r <= max(1e-9, margin) if same else v <= vw[0] + max(1e-9, margin)):
                 info.update(chosen=WAIT_KEY)
                 flags.append("lines_wait_best")
                 return None
+            # the pair the choice compared: the row's and wait's value at the depth both were read to
+            dep = {"adv": round(a_r if same else v - vwr, 2), "s3": bool(deep_r), "wait": round(vwr, 2)}
             if abr:
                 flags.append(f"acted_before_read:{abr}")  # the deadline case only, with the count unread
                 abr = 0
@@ -1318,10 +1344,10 @@ class RuleCoreV2:
                     flags.append(f"lines_rush_unaffordable:{rr['key']}")
                     continue  # a send is not saved for (its timing is the root's): the next best
                 acts = rush_actions(rr, state, int(me), gd, ours)
-                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
+                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2), depth=dep)
                 d = self._make(kind="rush", how="line", key=str(rr["key"]), actions=acts, cost=cost,
                                sells=tuple(sells),
-                               reason=(f"L: send {rr['key']} value {v:,.0f} vs wait {vw[0]:,.0f} (his death in "
+                               reason=(f"L: send {rr['key']} value {v:,.0f} vs wait {vwr:,.0f} (his death in "
                                        f"{_num(_rv.get('his_dead_w'), 0.0):.0%} of the branches, our change "
                                        f"${_num(_rv.get('d_me'), 0.0):,.0f}; top: {top_note()})"), **fin)
                 last = max((int(o) for o, _a in acts), default=0)
@@ -1330,11 +1356,11 @@ class RuleCoreV2:
             if r.get("spec"):
                 # M4: an answer of the enumeration, enacted whole (its sales, then its purchases: a transaction);
                 # payable when the cash and its own sales cover it, else saved for
-                head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vw[0]:,.0f} (best of {len(scored)} lines "
+                head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vwr:,.0f} (best of {len(scored)} lines "
                         f"read" + (f", {unread} unread" if unread else "") + f"; top: {top_note()})")
                 cost = float(r.get("cost") or 0.0)
                 got = sum(float(s[1]) for s in r.get("sells") or () if isinstance(s, (list, tuple)) and len(s) > 1)
-                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
+                info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2), depth=dep)
                 if cost > cash + got + 1e-6:
                     info["saving"] = True
                     flags.append("lines_saving")
@@ -1369,8 +1395,8 @@ class RuleCoreV2:
                 cost = float(c)
             else:
                 cost = 0.0
-            info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2))
-            head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vw[0]:,.0f} (best of {len(scored)} lines read"
+            info.update(chosen=r["key"], chosen_value=round(v, 2), first_cost=round(cost, 2), depth=dep)
+            head = (f"L: line {r.get('label')} value {v:,.0f} vs wait {vwr:,.0f} (best of {len(scored)} lines read"
                     + (f", {unread} unread" if unread else "") + f"; top: {top_note()})")
             if cost > cash + 1e-6:
                 info["saving"] = True
