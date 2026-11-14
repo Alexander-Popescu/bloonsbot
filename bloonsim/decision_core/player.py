@@ -1775,7 +1775,7 @@ def make_tables_player(gd: Any, index: int, info: Any, *, workers: int | str = "
                        match_id: str | None = None, seed: int | None = None,
                        echo: Callable[[str], None] | None = print, background: bool = True,
                        runner_kw: Mapping[str, Any] | None = None, executor: Any = None) -> Any:
-    """The live loop's table player (``live.loop.make_search_player(core="tables")``): a :class:`TablesPlayer` on a
+    """The live loop's table player (``live.loop.make_search_player``): a :class:`TablesPlayer` on a
     lab pool of ``workers`` (default ``"all"``: ``os.cpu_count()``, owner answer Q4) with the scheduler's background
     thread, its transaction handed to the loop's Runner (``own_schedule`` off), wrapped in a ``live.loop.LivePlayer``
     bound to the loop's match view and reset with ``info``. The pool is opened by the reset (the match start)."""

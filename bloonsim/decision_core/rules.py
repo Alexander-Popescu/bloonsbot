@@ -837,7 +837,7 @@ class RuleCoreV2:
         return d
 
 
-#: the live bot's core (the table player's default; ``tools/replay_session.py --core tables`` studies it)
+#: the live bot's core (the table player's default)
 LIVE_CORE = RuleCoreV2
 
 

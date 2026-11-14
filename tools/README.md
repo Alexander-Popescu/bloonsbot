@@ -41,5 +41,4 @@ owner's go every time. One-off probes, checks, audits, proofs and log printers a
 | `enact_bench.py` **[game]**, `transaction_bench.py` | the enactor on the real client; offline benches over recorded sessions |
 | `record_frames.py` **[game]** | records the game window |
 | `live_session_report.py`, `match_reading.py` | timing report of live sessions; one real match read and classified |
-| `replay_session.py`, `prune_gate.py` | re-decides a recorded session; the identical-decisions gate for a pure file move |
 | `trace/` | the recorder dylib injected into the game: `build.py`, `gen_layout.py`, `launch_traced.py` **[game]**, `lldb_checks.py` **[game]**, `scan_strong_ties.py`, `recorder.cpp` |

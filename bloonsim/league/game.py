@@ -17,7 +17,7 @@ submissions). The match ends by lives, or at ``max_ticks`` (the seat's last inpu
 (``stats.bot_score``; equal lives draw).
 
 **Versions.** Until ``version.py`` exists (M0-C), ``--version worktree`` is the only version: this working tree, bot
-``tables`` (``--bot search``: the search core), params ``{}``; :func:`worktree_version` builds it in the shape of
+``tables``, params ``{}``; :func:`worktree_version` builds it in the shape of
 design §5. With ``version.py`` built, any other id is read with ``version.load_version``.
 
 **Opponent kinds** (``docs/league/DESIGN_OPPONENT.md`` §2, :func:`make_opponent` by ``fixture["opp_kind"]``, default
@@ -480,7 +480,7 @@ def default_out(version: Mapping[str, Any], tier: str) -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """``tools/league.py game --fid FID --version ID --tier TIER [--out FILE] [--bot search] [--log-dir DIR]
+    """``tools/league.py game --fid FID --version ID --tier TIER [--out FILE] [--log-dir DIR]
     [--opp-kind KIND] [--react-dry read|none]``: play one game and append its row. Exit 0 when the row was written (a
     crash row too), 1 when it could not be. ``--opp-kind`` overrides the fixture's; ``--react-dry`` is the
     open-point check of ``DESIGN_OPPONENT.md`` §7.2 (the reacting seat reads but never acts / neither reads nor acts:
@@ -494,7 +494,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--version", required=True, help="a version id, or 'worktree' (this working tree)")
     ap.add_argument("--tier", required=True, choices=sorted(TIERS))
     ap.add_argument("--out", default=None, help="the games file (default games/<version id>/<tier>.jsonl)")
-    ap.add_argument("--bot", default=None, choices=("tables", "search"), help="with --version worktree: the core")
+    ap.add_argument("--bot", default=None, choices=("tables",), help="with --version worktree: the core")
     ap.add_argument("--log-dir", default=None, help="the decision log of a loss / crash (default: logs/<version>, "
                                                     "or <out dir>/logs with --out)")
     ap.add_argument("--opp-kind", default=None, choices=KINDS, help="the opponent kind (overrides the fixture's)")

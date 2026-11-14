@@ -1,7 +1,7 @@
 """The league's bots and their budget tiers (``docs/league/DESIGN.md`` §4).
 
-**Tiers** (:data:`TIERS`): per tier the table player's forks per decision (``forks``), its lab pool (``workers``) and
-the search player's forks per decision (``search_forks``). The numbers are estimates until the throughput run.
+**Tiers** (:data:`TIERS`): per tier the table player's forks per decision (``forks``) and its lab pool
+(``workers``). The numbers are estimates until the throughput run.
 
 **Counted forks** (:func:`step_forks`). The headless table player steps its labs for ``lab_budget_s`` seconds
 (``LabRunner.step``), so a game does not replay. :class:`LeagueTablesPlayer` replaces the runner's ``step`` with
@@ -11,11 +11,7 @@ computed from ticks and a fork's record is a pure function of base and job (``fo
 each decision depend only on the count: the game replays exactly from its seed. Nothing under ``decision_core/`` or
 ``lab/`` is changed.
 
-**Search player** (:class:`LeagueRootPlayer`): ``search.player.RootPlayer`` with ``Budget(forks=search_forks,
-wall_s=1e9)`` (the wall deadline should never bind, design §4 item 3, unverified), counting the forks of its
-decisions (``Decision.forks``) for the game row.
-
-:func:`make_bot` builds either from a version's ``bot`` / ``params`` (``params["core"]``: ``RuleCoreV2`` fields over
+:func:`make_bot` builds it from a version's ``bot`` / ``params`` (``params["core"]``: ``RuleCoreV2`` fields over
 ``rules.LIVE_CORE``'s; ``params["runner_kw"]``: ``LabRunner`` arguments; an unknown field raises).
 """
 
@@ -25,15 +21,14 @@ import time
 from typing import Any, Mapping, Sequence
 
 from bloonsim.decision_core.player import MAX_HOLDBACK_TICKS, MAX_STALENESS_TICKS, TablesPlayer
-from bloonsim.search.player import RootPlayer
 
-#: per tier: table player forks per decision, lab pool workers, search player forks per decision ([estimate], §4)
+#: per tier: table player forks per decision, lab pool workers ([estimate], §4)
 TIERS: dict[str, dict[str, int]] = {
-    "fast": {"forks": 40, "workers": 2, "search_forks": 24},
-    "full": {"forks": 180, "workers": 4, "search_forks": 150},
+    "fast": {"forks": 40, "workers": 2},
+    "full": {"forks": 180, "workers": 4},
 }
 #: the bot kinds a version may name
-KINDS = ("tables", "search")
+KINDS = ("tables",)
 #: the table player's nominal lab budget (its ``step`` is replaced by the fork count; the value only has to be > 0
 #: so the player steps its labs)
 LAB_BUDGET_S = 1.0
@@ -98,23 +93,6 @@ class LeagueTablesPlayer(TablesPlayer):
             runner.step = lambda budget_s=0.0, *_a, _r=runner, **_k: step_forks(_r, self.fork_budget)
 
 
-class LeagueRootPlayer(RootPlayer):
-    """``RootPlayer`` that counts the forks of its decisions (``Decision.forks``) as ``report()["forks_run"]``."""
-
-    name = "search"
-
-    def reset(self, info: Any) -> None:
-        super().reset(info)
-        self.forks_run = 0
-
-    def _log(self, d: Any) -> None:
-        self.forks_run = int(getattr(self, "forks_run", 0)) + int(getattr(d, "forks", 0) or 0)
-        super()._log(d)
-
-    def report(self) -> dict[str, Any]:
-        return {**super().report(), "forks_run": int(getattr(self, "forks_run", 0)), "held_back": 0}
-
-
 def _tuples(v: Any) -> Any:
     """JSON lists back to tuples (``RuleCoreV2`` fields such as ``reserve_by_round`` are tuples of tuples)."""
     if isinstance(v, list):
@@ -136,8 +114,7 @@ def make_core(seed: int, core_params: Mapping[str, Any] | None = None) -> Any:
 def make_bot(kind: str, gd: Any, towers: Sequence[str], tier: str, seed: int, params: Mapping[str, Any] | None,
              sink: Any) -> Any:
     """The league bot: ``kind`` ``"tables"`` (:class:`LeagueTablesPlayer`, ``TIERS[tier]["forks"]`` per decision on
-    a pool of ``TIERS[tier]["workers"]``) or ``"search"`` (:class:`LeagueRootPlayer`, ``Budget(forks=search_forks,
-    wall_s=1e9)``). ``params``: the version's (``core``, ``runner_kw``; the search bot reads neither); ``sink``: the
+    a pool of ``TIERS[tier]["workers"]``). ``params``: the version's (``core``, ``runner_kw``); ``sink``: the
     decision log sink (``row.ForecastSink``)."""
     if tier not in TIERS:
         raise ValueError(f"unknown tier {tier!r} (one of {sorted(TIERS)})")
@@ -151,16 +128,11 @@ def make_bot(kind: str, gd: Any, towers: Sequence[str], tier: str, seed: int, pa
         runner_kw = {str(k): v for k, v in dict(p.get("runner_kw") or {}).items()}
         return LeagueTablesPlayer(gd, fork_budget=int(t["forks"]), workers=int(t["workers"]), log_sink=sink,
                                   seed=int(seed), towers=tuple(towers), core=core, runner_kw=runner_kw)
-    if kind == "search":
-        from bloonsim.search.evaluate import Budget
-
-        return LeagueRootPlayer(gd, workers=int(t["workers"]), log_sink=sink, seed=int(seed), towers=tuple(towers),
-                                budget=Budget(forks=int(t["search_forks"]), wall_s=1e9))
     raise ValueError(f"unknown bot kind {kind!r} (one of {KINDS})")
 
 
 def close_bot(player: Any) -> None:
-    """Stop a bot's labs / close its log (best effort; the shared fork pool of the search bot stays for the process)."""
+    """Stop a bot's labs / close its log (best effort)."""
     close = getattr(player, "close", None)
     if callable(close):
         try:
@@ -176,5 +148,5 @@ def close_bot(player: Any) -> None:
             pass
 
 
-__all__ = ["KINDS", "LeagueRootPlayer", "LeagueTablesPlayer", "TIERS", "close_bot", "make_bot", "make_core",
+__all__ = ["KINDS", "LeagueTablesPlayer", "TIERS", "close_bot", "make_bot", "make_core",
            "step_forks"]

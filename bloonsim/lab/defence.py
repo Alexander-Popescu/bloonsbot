@@ -2443,8 +2443,6 @@ class DefenceLab:
 
             if others or threat_rows:
                 self.store.publish(mut, tick=int(g.tick))
-            if g is self._g and key == "hold":
-                self._submit_answers(g, row)
             if g is self._g and not g.pending and g.t_done is None:
                 g.t_done = time.perf_counter()
                 self.history.append(self._summary(g))

@@ -1400,7 +1400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap = argparse.ArgumentParser(prog=f"tools/league.py takeover {cmd}")
         ap.add_argument("--pid", action="append", default=None)
         ap.add_argument("--version", default="worktree")
-        ap.add_argument("--bot", default=None, choices=("tables", "search"))
+        ap.add_argument("--bot", default=None, choices=("tables",))
         ap.add_argument("--tier", default=STAGE_TIER, choices=sorted(TIERS))
         ap.add_argument("--out", default=None)
         if cmd == "run":

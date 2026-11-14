@@ -14,12 +14,9 @@ import argparse
 import sys
 
 DEFAULT_TOWERS = "DartMonkey,TackTower,BombTower"
-PLAYER_KINDS = ("idle", "scripted", "search", "tables")
+PLAYER_KINDS = ("idle", "scripted", "tables")
 #: sim convention: one hour of game time, so a match that cannot end (e.g. missing phases) still terminates
 SAFETY_MAX_TICKS = 60 * 60 * 60
-#: the ``search`` player's decision budget here (in-process forks: a headless smoke run, not an evaluation)
-SEARCH_FORKS = 24
-SEARCH_WALL_S = 0.5
 
 
 def _make_player(kind: str, gd=None, towers: str = DEFAULT_TOWERS, *, workers: int = 0,  # noqa: ANN001, ANN202
@@ -42,12 +39,6 @@ def _make_player(kind: str, gd=None, towers: str = DEFAULT_TOWERS, *, workers: i
         from bloonsim.players.scripted import ScriptedPlayer
 
         return ScriptedPlayer()
-    if kind == "search":  # [W10] the root player (search.root.decide every decision period and on every event)
-        from bloonsim.search.evaluate import Budget
-        from bloonsim.search.player import RootPlayer
-
-        return RootPlayer(gd, towers=tuple(t for t in towers.split(",") if t),
-                          budget=Budget(forks=SEARCH_FORKS, wall_s=SEARCH_WALL_S))
     raise SystemExit(f"unknown player kind {kind!r} (choose from {', '.join(PLAYER_KINDS)})")
 
 
