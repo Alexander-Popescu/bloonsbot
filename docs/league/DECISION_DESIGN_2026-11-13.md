@@ -671,3 +671,22 @@ Consequences: parity holds by construction on quiet boards (the live bot plays t
 stored lines from the search and the drills are followed the same way, as lines, beside the generated ones.
 Switch: `follow_line` (default on once it has run; off = M7 behaviour). Named parameters: the cash tolerance, the
 act margin of item 5, the tick tolerance of a step.
+
+## 11. M9: his side acts in our line forks (coordinator's decision, 2026-11-13)
+
+Found (OPEN_ISSUES 110): in a line fork his board is static: he buys nothing and reacts to nothing while his
+income piles up, so our sends kill him in the forecast (dead at t11635 with $5,300 unspent) where the live
+opponent spent the money and held 142 lives. Every send's value and every kill read from such a fork is wrong.
+
+Rule. In every line fork his field is played by a policy, with his real cash, loadout and board:
+1. his fitted defender type (`OpponentPolicy`, the pro-fitted types) where it triggers;
+2. otherwise the **mirror**: the same reaction policy the bot uses for itself, triggered by leaks on his field
+   (eco waves included) at the same threshold, buying from his loadout with his cash;
+3. between reactions his cash follows his recorded-type economy line (farms / eco as his type does), so he does
+   not sit on unspent income.
+The mirror is the conservative reading: an opponent who defends as well as we would. A kill is credited only
+when it survives the mirror (the owner's doctrine: guaranteed kills only); a send's take is what gets through
+the mirror plus the cash the mirror made him spend.
+Switch `line_his_policy`: "static" (today), "typed", "mirror", "typed+mirror" (default once it has run).
+The drills and the fit (M6) measure how far the mirror is from the recorded opponents; until then it is a named
+assumption [A-HIS].
