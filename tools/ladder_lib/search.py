@@ -638,7 +638,11 @@ def score_line(n: Node, *, name: str, me: int, opp: int, j: int, gd: Any, hold_r
                               "W_end": WB.get("W_end"), "fw_near": WB.get("fw_near"), "fw_end": WB.get("fw_end"),
                               "liquid": WB.get("liquid"), "T": WB.get("T"), "towers": WB.get("towers"),
                               "P_lives": WP.get("lives"), "P_W_near": WP.get("W_near"), "P_W_end": WP.get("W_end"),
-                              "P_fw_near": WP.get("fw_near"), "gap": w.get("gap")},
+                              "P_fw_near": WP.get("fw_near"), "gap": w.get("gap"),
+                              # [P_SOURCE] where P came from and both sources' P (record / run P)
+                              "p_source": w.get("p_source"), "p_mode": w.get("p_mode"),
+                              "p_simulated": w.get("p_simulated"), "P_record": w.get("P_record"),
+                              "P_sim": w.get("P_sim"), "P_diff": w.get("P_diff")},
                     "continuation": {k: v for k, v in (cont or {}).items() if k != "snap"}})
         out["W_near"], out["W_end"] = WB.get("W_near"), WB.get("W_end")
         out["whole_lives"] = WB.get("lives")

@@ -222,6 +222,16 @@ def excluded_towers(rec: dict[str, Any]) -> list[str]:
     return sorted({t for s in (0, 1) for t in record_towers(rec, s) if t in ban})
 
 
+def seat_excluded(rec: dict[str, Any], slot: int) -> list[str]:
+    """[pool-roles] Why the pool seat ``slot`` of ``rec`` (the bot's chair) is left out: the towers of P's loadout (the
+    pro in the seat) in ``paths.POOL_EXCLUDE_TOWERS_AS_P`` and of the opponent's (the other slot) in
+    ``paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT`` (:func:`record_towers`); [] = kept."""
+    as_p, as_opp = set(paths.POOL_EXCLUDE_TOWERS_AS_P), set(paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT)
+    out = [f"P {t}" for t in record_towers(rec, int(slot)) if t in as_p]
+    out += [f"opponent {t}" for t in record_towers(rec, 1 - int(slot)) if t in as_opp]
+    return out
+
+
 #: towers whose play depends on recorded flight / pointer inputs too; counted by ``tools/league.py pool``, not excluded
 REPORTED_TOWERS = ("HeliPilot", "MonkeyAce")
 
@@ -293,13 +303,20 @@ def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FI
     for e in entries:
         ss, dropped = seats_of(e, native)
         aimed = excluded_towers(e["rec"])
+        ss_all = ss
+        if aimed:  # [pool-roles] per seat: P's towers against _AS_P, the opponent's against _AS_OPPONENT
+            ss = [s for s in ss if not seat_excluded(e["rec"], int(s["slot"]))]
+            for s in ss:
+                s["aimed"] = sorted(set(record_towers(e["rec"], int(s["slot"]))) & set(paths.POOL_EXCLUDE_TOWERS))
+            if ss:
+                aimed = []
         lot = lottery_of(e["rec"])
         if not e["below"]:
-            nfx = sum(s["weight"] for s in ss) + len(ss)
+            nfx = sum(s["weight"] for s in ss_all) + len(ss_all)
             for k, hit in (("towers", bool(aimed)), ("lottery", lot)):
                 if hit:
                     excluded[k]["records"] += 1
-                    excluded[k]["seats"] += len(ss)
+                    excluded[k]["seats"] += len(ss_all)
                     excluded[k]["fixtures"] += nfx
             if aimed and lot:
                 excluded["both"]["records"] += 1

@@ -454,11 +454,18 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
         from ladder_lib.precord import merge
 
         out["sim_vs_record"] = _sim_off(P_sim, P_rec, params) if P_sim is not None else None
+        from ladder_lib.ref import untrusted_slots
+
+        bad = untrusted_slots(ref).get(q)
+        if bad:  # [pool-roles] run P replays this pro's own aims open loop: it never fills a quantity
+            out["run_p_untrusted"] = bad
         if pr.get("excluded"):
             P, src, simulated = None, None, []
             out.update(counted=False, why=f"record not used: {pr['excluded']}")
         else:
-            P, simulated = merge(pr, P_sim, sim_T)
+            P, simulated = merge(pr, None if bad else P_sim, None if bad else sim_T)
+            if bad and pr.get("missing"):
+                out["why"] = (f"run P untrusted ({bad}): the record lacks {', '.join(pr['missing'])}")
             src = "record" if not simulated else ("sim" if set(simulated) >= {"lives", "cash", "T"} else
                                                     "record+sim")
         out["p_simulated"] = simulated
