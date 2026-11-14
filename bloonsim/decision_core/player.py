@@ -104,7 +104,7 @@ class TablesPlayer(RootPlayer):
     """The table-core player (module docstring). ``workers``: the lab pool (0 = in process, N, or ``"all"``);
     ``background``: the scheduler's thread (live) instead of a stepped budget (headless); ``lab_budget_s``: that
     budget; ``max_holdback_ticks``: how long rows older than our last action hold back (not while lives fall);
-    ``core``: the decision core (default ``rules.LIVE_CORE(max_staleness_ticks=, max_holdback_ticks=, seed=)``, the
+    ``core``: the decision core (default ``rules.LIVE_CORE(max_staleness_ticks=, seed=)``, the
     player's own seed, reset with the match);
     ``runner_kw``: extra ``LabRunner`` arguments (``offence_kw``, ``defence_kw``, ``rebase_ticks``, ...);
     ``executor``: a fork executor the runner uses instead of its own pool (not closed by :meth:`close`)."""
@@ -129,8 +129,7 @@ class TablesPlayer(RootPlayer):
         if core is None:
             from bloonsim.decision_core.rules import LIVE_CORE
 
-            core = LIVE_CORE(max_staleness_ticks=self.max_staleness_ticks, max_holdback_ticks=self.max_holdback_ticks,
-                             seed=1 if seed is None else int(seed))
+            core = LIVE_CORE(max_staleness_ticks=self.max_staleness_ticks, seed=1 if seed is None else int(seed))
         self.core = core
         self.runner_kw = dict(runner_kw or {})
         self.executor = executor
