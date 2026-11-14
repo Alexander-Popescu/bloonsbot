@@ -58,6 +58,7 @@ unjudged.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
@@ -664,7 +665,9 @@ class VulnForker(KillFinder):
         # M9 (design §11): his side's policy in a line fork (the line policy's ``his_policy``, a fork copy): his field
         # sees our waves (the ones toward him at the fork point, then each send of ours accepted) and his leaks
         hp = getattr(policy, "his_policy", None) if policy is not None else None
-        his_waves: list[tuple[float, str]] = []
+        # round 7 item 2: (arrival tick on his field, RBE, bloonset): a wave counts as started on his field when it
+        # arrives there (the send's transit, as the engine delivers it), not when we buy it
+        his_waves: list[tuple[int, float, str]] = []
         his_results: list[tuple[Any, bool, Any]] = []
         his_seq: set[int] = set()
         dec_h = None
@@ -672,12 +675,25 @@ class VulnForker(KillFinder):
         collect_every = int(getattr(policy, "collect_ticks", 0) or 0) if policy is not None else 0
         coll_next = 0
         coll_prev: dict[int, dict[int, tuple[float, float]]] = {}
+        net_lat_ticks = 1
+        his_lives_last: int | None = None
+        # round 7 item 6: his side's quiet cadence (no event, no part asking); 0 = every period (round 6)
+        his_quiet = int(getattr(hp, "quiet_ticks", 0) or 0) if hp is not None else 0
         if hp is not None:
+            from bloonsim.constants import DT as _DT
+
             hq = self._ms.sides[a].spawner.send_queue
-            his_waves = [(send_rbe(self.gd, w.bloonset), str(w.bloonset)) for w in hq]
-            his_waves += [(send_rbe(self.gd, m.payload["bloonset"]), str(m.payload["bloonset"]))
+            t0 = int(self._ms.tick)
+            his_waves = [(t0, send_rbe(self.gd, w.bloonset), str(w.bloonset)) for w in hq]  # on his field already
+            his_waves += [(t0 + max(1, int(math.ceil((float(m.deliver_at) - float(self._ms.time)) / float(_DT)))),
+                           send_rbe(self.gd, m.payload["bloonset"]), str(m.payload["bloonset"]))
                           for m in self._ms.network if m.kind == "sent_wave" and m.sender == d]
+            try:
+                net_lat_ticks = max(1, int(math.ceil(float(self._ms.config.unknowns.network_latency_s) / float(_DT))))
+            except (AttributeError, TypeError, ValueError):
+                net_lat_ticks = 1
             self.his_acts = 0
+            self.his_decides = 0
         pol_results: list[tuple[Any, bool, str | None]] = []
         leak = death = None
         leaks: list[tuple[int, int]] = []  # baseline only: (ticks after the fork point, lives lost so far)
@@ -812,21 +828,36 @@ class VulnForker(KillFinder):
                         coll_prev[side_c] = seen
                         for x, y in clicks:
                             r.submit(side_c, CollectAt(x, y))
-                if hp is not None and dec_h is not None and now >= dec_h:
+                # round 7 item 6: his side decides on an event (a wave of ours arrived on his field, a leak there, a
+                # result of his actions), when a part asks (``HisSidePolicy.wake``), else every ``his_quiet`` ticks
+                # (his economy and cash-held purchases): not every period
+                ev_h = hp is not None and dec_h is not None and (
+                    bool(his_results) or any(int(w[0]) <= now for w in his_waves)
+                    or (his_lives_last is not None and r.lives(a) < his_lives_last))
+                if hp is not None and dec_h is not None and (now >= dec_h or ev_h):
                     # M9: his side decides on his own field (his lives, his cash, our waves since the last decision)
                     tw_h = (frozenset(int(i) for i in r.state.sides[a].towers)
                             if getattr(hp, "wants_towers", False) else None)
-                    view_h = ReactionView(tick=now, lives=r.lives(a), started=[w[0] for w in his_waves],
-                                          results=his_results, names=[w[1] for w in his_waves], cash=r.cash(a),
+                    due_h = [w for w in his_waves if int(w[0]) <= now]  # round 7 item 2: arrived on his field
+                    his_waves = [w for w in his_waves if int(w[0]) > now]
+                    view_h = ReactionView(tick=now, lives=r.lives(a), started=[w[1] for w in due_h],
+                                          results=his_results, names=[w[2] for w in due_h], cash=r.cash(a),
                                           towers=tw_h)
-                    his_waves, his_results = [], []
+                    his_results = []
+                    self.his_decides = int(getattr(self, "his_decides", 0)) + 1
                     for act in hp.decide(view_h):
                         sa = r.submit(a, act, at_tick=now + self.stamp_delay)
                         out_seq[sa.seq] = (-1, act, ("his_pol", 0))
                         his_seq.add(int(sa.seq))
                         self.his_acts = int(getattr(self, "his_acts", 0)) + 1
-                    while dec_h <= now:
-                        dec_h += self.period
+                    his_lives_last = r.lives(a)
+                    wk = hp.wake(now, int(self.period)) if his_quiet > 0 else now + int(self.period)
+                    cand_h = [now + his_quiet if his_quiet > 0 else now + int(self.period)]
+                    if wk is not None:
+                        cand_h.append(int(wk))
+                    if his_waves:
+                        cand_h.append(min(int(w[0]) for w in his_waves))
+                    dec_h = max(now + 1, min(cand_h))
                     if hp.idle:
                         dec_h = None
                 nxt = ev[ei][0] if ei < len(ev) else end
@@ -884,7 +915,15 @@ class VulnForker(KillFinder):
                             if ix is not None:
                                 acted[ix][3] = bool(ok)
                             if ok and hp is not None and isinstance(act, SendBloons):
-                                his_waves.append((send_rbe(self.gd, act.bloonset), str(act.bloonset)))  # M9
+                                # M9 / round 7 item 2: it reaches his field one transit later (the recorded
+                                # transit of the send, else the network latency, as match.sends.buy_send posts it)
+                                tt = getattr(act, "transit_ticks", None)
+                                arr = int(r.tick) + (max(1, int(tt)) if tt is not None else net_lat_ticks)
+                                his_waves.append((arr, send_rbe(self.gd, act.bloonset), str(act.bloonset)))
+                                if dec_h is not None:
+                                    dec_h = min(dec_h, arr)
+                                elif not hp.idle:
+                                    dec_h = arr
                         elif kind[0] == "his_pol":
                             his_results.append((act, bool(ok), why))
                         elif not ok and kind[0] == "boost":
@@ -1105,10 +1144,14 @@ class VulnForker(KillFinder):
         lives_real = getattr(self, "plan_lives", None)
         if lives_real is None and not offset:
             return
-        ms = r.state
-        want = [int(ms.players[p].lives) for p in (0, 1)] if lives_real is None else [int(x) for x in lives_real]
+        # round 7 item 6: the lives read natively first (no state export unless they must change)
+        have = [int(r.lives(p)) for p in (0, 1)]
+        want = list(have) if lives_real is None else [int(x) for x in lives_real]
         if offset:
             want[int(self.side)] += int(offset)
+        if have == want:
+            return
+        ms = r.state
         if any(int(ms.players[p].lives) != want[p] for p in (0, 1)):
             for p in (0, 1):
                 ms.players[p].lives = want[p]

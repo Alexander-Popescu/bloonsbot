@@ -191,6 +191,7 @@ class TablesPlayer(RootPlayer):
         #: round 6 item 3: the followed line's issued actions whose result has not come back (id -> (tick, action
         #: dict)); a decision does not issue them again; forgotten after ``follow_out_max_ticks``
         self._line_out: dict[int, tuple[int, Any]] = {}
+        self._line_refused: list[Any] = []  # round 7: refusals of the followed line's actions, read every call
         self.follow_out_max_ticks = 240
         self._trigger: str | None = None
         self.follow_stats: dict[str, Any] = {"lines": 0, "steps": 0, "refused": 0, "follow_ticks": 0,
@@ -308,6 +309,7 @@ class TablesPlayer(RootPlayer):
             # M9 (design §11): his side's policy in our line forks
             dl.line_his_policy = str(getattr(self.core, "line_his_policy", "static") or "static")
             dl.line_collect_ticks = int(getattr(self.core, "line_collect_ticks", 0) or 0)
+            dl.line_his_quiet_ticks = int(getattr(self.core, "line_his_quiet_ticks", 0) or 0)
             dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))
             # M7: the stored sources as options beside the generated ones; spots from the map's route per type
             dl.line_stored = bool(getattr(self.core, "stored_as_options", True))
@@ -364,13 +366,7 @@ class TablesPlayer(RootPlayer):
         t0 = time.perf_counter()
         tick = int(obs.tick)
         if self._line_out:
-            for res in getattr(obs, "action_results", None) or ():
-                got = self._line_out.pop(id(getattr(res, "action", None)), None)
-                if got is not None and bool(getattr(res, "accepted", False)):
-                    # round 6 item 3: a landed line step is our last action: rows that predate it are not decided
-                    # on (the hold-back below), so a stale root never re-issues what the line already did
-                    self._acted_tick = int(tick)
-                    self._acted[f"line@{int(got[0])}"] = int(tick)
+            # the results themselves are read at every call (``_line_results``, round 7)
             for k in [k for k, v in self._line_out.items() if tick - int(v[0]) > self.follow_out_max_ticks]:
                 self._line_out.pop(k, None)
         if self._follow_on() and self._line is not None:
@@ -734,17 +730,26 @@ class TablesPlayer(RootPlayer):
         L["last_tick"] = tick
         c = self.core
         tol_t = int(getattr(c, "follow_tick_tol", 120))
-        # our step refused (results of the line's own actions)
-        for res in getattr(obs, "action_results", None) or ():
+        # our step refused (results of the line's own actions, gathered at every call by ``_line_results``)
+        refused, self._line_refused = list(self._line_refused), []
+        for res in refused:
             a = getattr(res, "action", None)
             if a is None or token_of(a) != L["token"] or bool(getattr(res, "accepted", True)):
                 continue
             why = str(getattr(getattr(res, "reason", None), "value", getattr(res, "reason", "")))
             self.follow_stats["refused"] += 1
-            if why in ("insufficient_cash", "power_not_ready", "ability_not_ready") and L.get("last_step"):
-                s = L["last_step"]
+            # round 7 item 4: the step this action came from (not the last one issued: several go out on one call),
+            # and whether this was its first issue (counted by reason)
+            s = (L.get("issued") or {}).pop(id(a), None) or L.get("last_step")
+            first = s is not None and not s.get("retry")
+            fk = "refused_first" if first else "refused_retry"
+            self.follow_stats.setdefault(fk, {})[why] = int(self.follow_stats.get(fk, {}).get(why, 0)) + 1
+            rl = self.follow_stats.setdefault("refused_log", [])
+            if len(rl) < 60:
+                rl.append([int(tick), type(a).__name__, why, bool(first)])
+            if why in ("insufficient_cash", "power_not_ready", "power_locked", "ability_not_ready") and s is not None:
                 if tick <= int(s["tick"]) + tol_t:
-                    L["steps"].insert(L["i"], s)  # the same step again at the next call
+                    L["steps"].insert(L["i"], dict(s, retry=True))  # the same step again at the next call
                     continue
                 self._end_line("late", tick, lives)
                 return None
@@ -879,6 +884,19 @@ class TablesPlayer(RootPlayer):
         out: list[Any] = []
         cash = float(getattr(obs.me, "cash", 0.0) or 0.0)
         tol_c = float(getattr(c, "follow_cash_tol", 500.0))
+        # round 7 item 4: a purchase goes out only when the cash covers it (less the line's purchases in flight and
+        # the ones this call issues before it): the fork paid each at its own tick, the live cash may sit below the
+        # fork's (within the tolerance); an unaffordable step waits (no first issue refused for cash) and is late
+        # past ``follow_tick_tol``. A sale in this call frees cash only when it lands: the steps after it go out
+        # (the engine applies them in order on the same tick)
+        avail = cash
+        for v in list(self._line_out.values()):
+            if len(v) > 2 and tick - int(v[0]) <= self.follow_out_max_ticks:
+                try:
+                    avail -= float(self._step_cost(v[2]))
+                except Exception:  # noqa: BLE001 - not priced: not counted
+                    pass
+        sold_here = False
         while L["i"] < len(L["steps"]) and int(L["steps"][L["i"]]["tick"]) <= tick:
             s = L["steps"][L["i"]]
             if abs(cash - float(s["cash"])) > tol_c and not out:
@@ -890,6 +908,29 @@ class TablesPlayer(RootPlayer):
                     self._end_line("late", tick, lives)
                     return None
                 break
+            nm = type(a).__name__
+            if nm == "ActivatePower" and self._power_waits(st, me, a):
+                # round 7 item 4: a power under the global power lock (another power just used: our live reaction's)
+                # or its cooldown waits (no first issue refused "power_locked" / "power_not_ready")
+                self.follow_stats["power_waits"] = int(self.follow_stats.get("power_waits", 0)) + 1
+                if tick > int(s["tick"]) + tol_t:
+                    self._end_line("late", tick, lives)
+                    return None
+                break
+            if nm == "SellTower":
+                sold_here = True
+            elif not sold_here:
+                try:
+                    cost = float(self._step_cost(a, tuple(out)))
+                except Exception:  # noqa: BLE001 - not priced: issued as before
+                    cost = 0.0
+                if cost > avail + 1e-6:
+                    self.follow_stats["cash_waits"] = int(self.follow_stats.get("cash_waits", 0)) + 1
+                    if tick > int(s["tick"]) + tol_t:
+                        self._end_line("late", tick, lives)
+                        return None
+                    break  # waits for the cash (the next call tries again)
+                avail -= cost
             a = replace(a)  # a fresh object per issue (the token is by identity)
             stamp([a], L["token"])
             out.append(a)
@@ -899,6 +940,7 @@ class TablesPlayer(RootPlayer):
                 self._line_out[id(a)] = (int(tick), action_to_dict(a), a)  # round 6 item 3: until its result
             except Exception:  # noqa: BLE001 - not plain data: not tracked
                 pass
+            L.setdefault("issued", {})[id(a)] = s  # round 7 item 4: a refusal finds its own step
             L["last_step"] = s
             L["i"] += 1
             self.follow_stats["steps"] += 1
@@ -1318,11 +1360,50 @@ class TablesPlayer(RootPlayer):
     def act(self, obs: Any, urgent: bool = False) -> Any:
         if self.own_schedule and self._runs:
             self._results_seen(obs)
+        self._line_results(obs)
         out = super().act(obs, urgent=urgent)
         pi = self._live_react(obs)
         if pi:
             out = list(out) + pi
         return out
+
+    def _power_waits(self, st: Any, me: int, a: Any) -> bool:
+        """Round 7 item 4: whether the power ``a`` would be refused now for the global power lock or its cooldown
+        (``match.powers``' checks on the followed position; unknown: False)."""
+        try:
+            from bloonsim.match.powers import cooldown_of, tracker
+
+            pl = st.players[int(me)]
+            if float(getattr(pl, "global_power_lock", 0.0) or 0.0) > 0.0:
+                return True
+            t = tracker(st, int(me), a.power)
+            return t is not None and float(t.elapsed) < float(cooldown_of(st, self.gd, int(me), a.power))
+        except Exception:  # noqa: BLE001 - not known on this position: issued as before
+            return False
+
+    def _line_results(self, obs: Any) -> None:
+        """Round 7: the results of the followed line's actions, read at every call (an observation carries the
+        results since the previous call only; read at the decision calls alone, a result landing between them was
+        lost: its action stayed "outstanding" and the double-issue guard dropped a later decision's same action for
+        ``follow_out_max_ticks``). A landed one is our last action; a refused one of the followed line's waits for
+        :meth:`_follow` (``_line_refused``)."""
+        res_all = getattr(obs, "action_results", None) or ()
+        if not res_all or not (self._line_out or self._line is not None):
+            return
+        from bloonsim.search.root import token_of
+
+        tick = int(obs.tick)
+        tok = None if self._line is None else self._line.get("token")
+        for res in res_all:
+            a = getattr(res, "action", None)
+            got = self._line_out.pop(id(a), None)
+            ok = bool(getattr(res, "accepted", False))
+            if got is not None and ok:
+                # round 6 item 3: a landed line step is our last action: rows that predate it are not decided on
+                self._acted_tick = int(tick)
+                self._acted[f"line@{int(got[0])}"] = int(tick)
+            if not ok and a is not None and tok is not None and token_of(a) == tok:
+                self._line_refused.append(res)
 
     def _live_react(self, obs: Any) -> list[Any]:
         """Item 6 (reaction parity, design §1.4 item 2): live, the reaction every line fork runs answers the match as
@@ -1547,7 +1628,13 @@ class TablesPlayer(RootPlayer):
                                  "better_at": (fs.get("better_at") or [None])[-1] if self._trigger == "better"
                                  else None,
                                  "resumed": fs.get("resumed", 0), "better_waits": fs.get("better_waits", 0),
-                                 "cash_checks": fs.get("cash_checks", 0)}
+                                 "cash_checks": fs.get("cash_checks", 0),
+                                 # round 7 item 4: line actions refused on their first issue / on a retry, by reason
+                                 "refused_first": dict(fs.get("refused_first") or {}),
+                                 "refused_retry": dict(fs.get("refused_retry") or {}),
+                                 "refused_log": list(fs.get("refused_log") or [])[-10:],
+                                 "not_twice": fs.get("not_twice", 0), "cash_waits": fs.get("cash_waits", 0),
+                                 "power_waits": fs.get("power_waits", 0)}
                 self._trigger = None
             # item 6: the live reaction's actions since the previous record
             n0 = int(getattr(self, "_pi_logged", 0))
@@ -1600,7 +1687,8 @@ class TablesPlayer(RootPlayer):
                 "notes": list(self.notes[-20:]),
                 # M8: the follow counters (the live replay reports them: lines, steps, triggers by kind)
                 "follow": {k: self.follow_stats.get(k) for k in ("lines", "steps", "refused", "follow_ticks",
-                                                                 "triggers", "resumed", "better_waits")}
+                                                                 "triggers", "resumed", "better_waits",
+                                                                 "refused_first", "refused_retry", "refused_log")}
                 if self._follow_on() else None}
 
     def eval_report(self) -> dict[str, Any]:

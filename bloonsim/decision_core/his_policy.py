@@ -28,6 +28,9 @@ class HisSidePolicy:
     """His side's policy in a line fork (module docstring)."""
 
     plan_free = True
+    #: round 7 item 6: the fork wakes his side every this many ticks when no event and no part asks
+    #: (``RuleCoreV2.line_his_quiet_ticks``); 0 = every decision period (round 6)
+    quiet_ticks = 0
 
     def __init__(self, *, typed: Any = None, mirror: Any = None, cont: Any = None, mode: str = "typed+mirror") -> None:
         self.typed = typed
@@ -35,6 +38,8 @@ class HisSidePolicy:
         self.cont = cont
         self.mode = str(mode)
         self.log: list[tuple[int, str, int]] = []  # (tick, part, actions issued)
+        self.types_info: dict[str, Any] | None = None  # round 7 item 3: the belief's top two types (belief_top_two)
+        self.his_buys: tuple[str, ...] = ()  # round 7 item 1: the mirror's new-tower reactions
 
     @property
     def idle(self) -> bool:
@@ -52,6 +57,37 @@ class HisSidePolicy:
         out.cont = None if self.cont is None else self.cont.fork_copy()
         out.log = list(self.log)
         return out
+
+    def wake(self, now: int, period: int) -> int | None:
+        """Round 7 item 6: the next tick a part needs a call of its own (None: only an event wakes it: a wave of
+        ours arriving on his field, a leak there, a result of his actions; the economy part runs on the fork's quiet
+        cadence). typed: its burst at trigger + latency, a reburst, the tiers of a new tower or a retry (every
+        period); mirror: every period while it responds (``ReactionPolicy.responding_at``: actions queued, held for
+        cash or waiting, or the response delay running)."""
+        out: list[int] = []
+        p = self.typed
+        if p is not None and not bool(getattr(p, "idle", True)):
+            trig = getattr(p, "trigger", None)
+            if trig is not None:
+                if not bool(getattr(p, "fired", False)):
+                    out.append(int(trig) + int(getattr(p, "latency_ticks", 0) or 0))
+                elif getattr(p, "pending_new", None) or not bool(getattr(p, "retried", True)):
+                    out.append(int(now) + int(period))
+                else:
+                    nb = getattr(p, "next_burst", None)
+                    if nb is not None:
+                        out.append(int(nb))
+        m = self.mirror
+        if m is not None and getattr(m, "triggered_at", None) is not None:
+            try:
+                d0 = int(m.triggered_at) + int(getattr(m.cfg, "delay_ticks", 0) or 0)
+                if int(now) < d0:
+                    out.append(d0)
+                elif m.responding_at(int(now)):
+                    out.append(int(now) + int(period))
+            except Exception:  # noqa: BLE001 - unknown state: every period
+                out.append(int(now) + int(period))
+        return max(int(now) + 1, min(out)) if out else None
 
     def decide(self, view: Any) -> list[Any]:
         now = int(getattr(view, "tick", 0) or 0)
@@ -80,6 +116,44 @@ class HisSidePolicy:
         return acts
 
 
+class _Buy:
+    """A new-tower purchase his mirror may make (``reaction_catalogue(candidates=...)``: ``actions``, ``cost``,
+    ``label``, as ``search.evaluate._Buy``). Plain data: pickled to the fork workers."""
+
+    __slots__ = ("actions", "cost", "label")
+
+    def __init__(self, actions: tuple, cost: float, label: str) -> None:
+        self.actions, self.cost, self.label = actions, float(cost), str(label)
+
+
+def his_new_tower_buys(state: Any, him: int, gd: Any, his_loadout: Sequence[str],
+                       notes: list[str] | None = None) -> list[_Buy]:
+    """Round 7 item 1: one PlaceTower per placeable non-eco type of his loadout (no manual-aim tower) at his pro spot
+    on his own field (the pro line's recorded steps, then the pro book: ``maps_ai.placement.pro_spot`` on his map
+    side), else the coverage spot (``best_spot``): the same spot generator our options use
+    (``options.place_spot``), read on his side; priced at the list price."""
+    from bloonsim.decision_core import options as O
+    from bloonsim.economy.sells import ECO_TOWERS
+    from bloonsim.match.actions import PlaceTower
+
+    out: list[_Buy] = []
+    for typ in O._types(gd, his_loadout):
+        if typ in ECO_TOWERS:
+            continue
+        try:
+            spot = O.place_spot(state, him, gd, his_loadout, typ, "pro") \
+                or O.place_spot(state, him, gd, his_loadout, typ, "coverage")
+            if spot is None:
+                continue
+            cost = O._price(gd, float(gd.towers[typ].base_cost))
+        except Exception as e:  # noqa: BLE001 - no spot / price for this type: left out (noted)
+            if notes is not None:
+                notes.append(f"his buys {typ}: {type(e).__name__}: {e}")
+            continue
+        out.append(_Buy((PlaceTower(typ, float(spot[0]), float(spot[1])),), cost, f"new:{typ}"))
+    return out
+
+
 def make_his_policy(state: Any, me: int, gd: Any, *, mode: str, his_loadout: Sequence[str], belief: Any = None,
                     gate_rbe: float | None = None, value_rounds: float, sell_mod: float, tick: int,
                     notes: list[str] | None = None) -> HisSidePolicy | None:
@@ -93,12 +167,15 @@ def make_his_policy(state: Any, me: int, gd: Any, *, mode: str, his_loadout: Seq
     him = 1 - int(me)
     notes = notes if notes is not None else []
     typed = mirror = cont = None
+    types_info = None
+    buy_keys: list[str] = []
     if "typed" in mode and belief is not None:
         try:
             from bloonsim.opponent.policy import make_policy
             from bloonsim.opponent.types import band_of
 
             name = str(belief.top())
+            types_info = belief_top_two(belief)
             dt = dict(getattr(belief, "types", {}) or {}).get(name)
             if dt is not None:
                 band = band_of(int(state.round.current or state.sides[him].round.round or 1))
@@ -117,8 +194,10 @@ def make_his_policy(state: Any, me: int, gd: Any, *, mode: str, his_loadout: Seq
             # his field: a leak or our waves (eco ones included) trigger it; no scan gate (the scan is ours)
             cfg = replace(cfg, on_leak=True, eco_stream_max_rbe=0.0, scan_gated=False)
             base = ReactionPolicy(gd, him, cfg)
-            cat = reaction_catalogue(state, gd, him, cfg)
+            buys = his_new_tower_buys(state, him, gd, tuple(his_loadout), notes)
+            cat = reaction_catalogue(state, gd, him, cfg, candidates=buys)
             joint = tuple(r for r in cat if r.kind in P1_KINDS)
+            buy_keys = [str(r.key) for r in joint if r.kind == "buy"]
             if joint:
                 mirror = base.fork_copy()
                 if gate_rbe is None:
@@ -142,7 +221,39 @@ def make_his_policy(state: Any, me: int, gd: Any, *, mode: str, his_loadout: Seq
         cont = None
     if typed is None and mirror is None and cont is None:
         return None
-    return HisSidePolicy(typed=typed, mirror=mirror, cont=cont, mode=mode)
+    out = HisSidePolicy(typed=typed, mirror=mirror, cont=cont, mode=mode)
+    out.types_info = types_info
+    out.his_buys = tuple(buy_keys)  # round 7 item 1: the new-tower reactions the mirror is armed with
+    return out
 
 
-__all__ = ["HisSidePolicy", "MODES", "make_his_policy"]
+#: the fields of a fitted defender type that decide what it does (not when or how much): two types with the same
+#: values act alike in a fork (round 7 item 3)
+ACTION_FIELDS = ("family", "sells", "boosts", "abilities", "spikes", "powers", "new_tiers", "rebursts")
+
+
+def belief_top_two(belief: Any) -> dict[str, Any] | None:
+    """Round 7 item 3: the belief's top two types (``Belief.support``: weight at least ``SUPPORT_MIN``), their weights,
+    and whether they differ in action (:data:`ACTION_FIELDS`; the first family preference counts for ``family``);
+    None when the belief has one type in support."""
+    try:
+        sup = list(belief.support(2))
+    except Exception:  # noqa: BLE001 - no support: nothing to compare
+        return None
+    if len(sup) < 2:
+        return {"top": str(sup[0][0]) if sup else None, "w_top": 1.0, "second": None, "w_second": 0.0,
+                "differ": False, "fields": []}
+    (n1, w1), (n2, w2) = sup[0], sup[1]
+    t1, t2 = belief.types.get(n1), belief.types.get(n2)
+    diff: list[str] = []
+    for f in ACTION_FIELDS:
+        v1, v2 = getattr(t1, f, None), getattr(t2, f, None)
+        if f == "family":
+            v1, v2 = (tuple(v1 or ())[:1], tuple(v2 or ())[:1])
+        if v1 != v2:
+            diff.append(f)
+    return {"top": str(n1), "w_top": round(float(w1), 3), "second": str(n2), "w_second": round(float(w2), 3),
+            "differ": bool(diff), "fields": diff}
+
+
+__all__ = ["HisSidePolicy", "MODES", "his_new_tower_buys", "make_his_policy"]

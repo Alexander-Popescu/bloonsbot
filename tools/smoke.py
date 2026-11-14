@@ -45,10 +45,11 @@ def step_import() -> tuple[bool, str]:
     return True, f"bloonsim from {Path(bloonsim.__file__).parent}"
 
 
-def step_game(core: str | None = None, tag: str | None = None) -> tuple[bool, str]:
+def step_game(core: str | None = None, tag: str | None = None, fixture: str | None = None) -> tuple[bool, str]:
     """One fast game as its own process, started as the runner starts games (``version.game_cmd`` / ``game_env``:
     ``PYTHONHASHSEED=0``); ``core``: a JSON object of ``RuleCoreV2`` fields over the defaults (a switch's check);
-    ``tag``: the decision log goes to ``logs/<tag>/`` (its name carries the commit hash: no run overwrites another's)."""
+    ``tag``: the decision log goes to ``logs/<tag>/`` (its name carries the commit hash: no run overwrites another's);
+    ``fixture``: this pool fixture id instead of the schedule's first (round 7 item 5)."""
     import subprocess
 
     from bloonsim.league import pool as P
@@ -66,7 +67,8 @@ def step_game(core: str | None = None, tag: str | None = None) -> tuple[bool, st
     if out.is_file():
         out.unlink()
     logs = smoke / "logs" / tag if tag else smoke / "logs"
-    cmd = V.game_cmd(ROOT, "tools/league.py", "game", "--fid", str(fx[0]["fid"]), "--version", "worktree", "--tier",
+    fid = str(fixture) if fixture else str(fx[0]["fid"])
+    cmd = V.game_cmd(ROOT, "tools/league.py", "game", "--fid", fid, "--version", "worktree", "--tier",
                      "fast", "--out", str(out), "--log-dir", str(logs), "--keep-log",
                      *(("--core", core) if core else ()))
     proc = subprocess.run(cmd, capture_output=True, text=True, env=V.game_env(), check=False)
@@ -130,12 +132,13 @@ def main(argv: list[str] | None = None) -> int:
                                                  "file holding one) over the defaults: a switch's never-run path")
     ap.add_argument("--live-ticks", type=int, default=LIVE_TICKS, help="the live replay's engine ticks")
     ap.add_argument("--tag", default=None, help="the game's decision log under logs/<tag>/ (one name per run)")
+    ap.add_argument("--fixture", default=None, help="a pool fixture id for the game (default: the schedule's first)")
     a = ap.parse_args(argv)
     if a.core and Path(a.core).is_file():  # a JSON file of the fields (no quoting on the command line)
         a.core = Path(a.core).read_text(encoding="utf-8").strip()
     steps = [("import", step_import)]
     if not a.skip_game:
-        steps.append(("game", lambda: step_game(a.core, a.tag)))
+        steps.append(("game", lambda: step_game(a.core, a.tag, a.fixture)))
     if not a.skip_live:
         steps.append(("live replay", lambda: step_live(int(a.live_ticks))))
     ok_all = True

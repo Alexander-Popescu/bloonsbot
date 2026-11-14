@@ -1162,8 +1162,12 @@ class DefenceLab:
                 hisp = make_his_policy(state, me, gd, mode=hmode, his_loadout=hlo, belief=bel,
                                        gate_rbe=None if pi is None else float(pi), value_rounds=vr, sell_mod=sm,
                                        tick=int(g.tick), notes=g.notes)
+                if hisp is not None:
+                    hisp.quiet_ticks = int(getattr(self, "line_his_quiet_ticks", 0) or 0)  # round 7 item 6
                 g.his_policy_parts = None if hisp is None else {
-                    "typed": hisp.typed is not None, "mirror": hisp.mirror is not None, "eco": hisp.cont is not None}
+                    "typed": hisp.typed is not None, "mirror": hisp.mirror is not None, "eco": hisp.cont is not None,
+                    "types": getattr(hisp, "types_info", None),
+                    "buys": list(getattr(hisp, "his_buys", ()) or ())}
             except Exception as e:  # noqa: BLE001 - his board static this root (noted)
                 g.notes.append(f"his policy: {type(e).__name__}: {e}")
                 hisp = None
@@ -1644,7 +1648,9 @@ class DefenceLab:
                # for the first time (no earlier row)
                "reread": sum(1 for k in g.line_v if k in g.line_stale),
                "new": sum(1 for k in g.line_v if k not in g.line_stale and k not in g.line_carry_rows),
-               "stale_why": dict(g.line_stale_why)}
+               "stale_why": dict(g.line_stale_why),
+               # M9 / round 7 items 1, 3: his side's policy parts in this root's line forks
+               "his_side": getattr(g, "his_policy_parts", None)}
         if g.line_stage3:
             out["stage3"] = {k: (None if v is None else round(float(v), 2)) for k, v in g.line_stage3.items()}
         if g.line_scen.get("keys"):

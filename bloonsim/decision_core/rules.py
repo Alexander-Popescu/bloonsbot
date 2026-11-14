@@ -826,6 +826,9 @@ class RuleCoreV2:
     #: round 6 item 2: the line forks collect bananas every this many ticks (settled or near expiry), as the live
     #: player does (``search.player.RootPlayer._bananas``); 0: never (the fork's cash ran below the live game's)
     line_collect_ticks: int = 60
+    #: round 7 item 6: his side in a line fork decides on an event (a wave of ours arriving on his field, a leak
+    #: there, a result of his actions) or when a part asks, else every this many ticks; 0: every decision period
+    line_his_quiet_ticks: int = 60
     follow_tick_tol: int = 120
     #: round 5 item 2: the switch margin while ``act_margin_by_round`` is 0 (the value's units: dollars while
     #: ``win_scale_by_round`` is unset, win probability once it is fitted); a placeholder for the coordinator's value
