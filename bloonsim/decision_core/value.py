@@ -740,6 +740,101 @@ def stage3_value(row: Mapping[str, Any], wait: Mapping[str, Any], rv: Mapping[st
     return float(rv["V"]) + float(nat.get("w", 1.0)) * (float(r3["V"]) - float(nat["V"]))
 
 
+def t2_view(row: Mapping[str, Any], wait_view: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """Round 9 item 1 (the typed mix): ``row`` as its second-type read saw it (``row["t2"]``: the fork fields of the
+    natural rounds and of the scenarios it forked, his typed part played by the belief's second type): those fields in
+    place of the row's own, its scenarios only the ones that read forked (the others count at ``wait_view``'s, as the
+    staging does), no stage-3 read. A row that reads his side off wait's (a send, ``his_at_ref``) reads it off
+    ``wait_view`` (wait's second-type view). None without a readable second-type read."""
+    t2 = row.get("t2")
+    if not t2 or t2.get("refused") or t2.get("ours") is None or t2.get("his") is None:
+        return None
+    v = dict(row)
+    for k, x in t2.items():
+        if k != "type":
+            v[k] = x
+    v["scen"] = {s: dict(sub) for s, sub in (t2.get("scen") or {}).items()}
+    v.pop("stage3", None)
+    v.pop("t2", None)
+    return his_off_wait(v, wait_view)
+
+
+def his_ref(row: Mapping[str, Any]) -> bool:
+    """A row that reads his side off wait's row (a send: the offence branches price his reaction; an option that sends
+    nothing: ``his_at_ref``), not off its own fork."""
+    return bool(row.get("send") or row.get("his_at_ref"))
+
+
+def his_off_wait(v: dict[str, Any], wait_view: Mapping[str, Any] | None) -> dict[str, Any]:
+    """``v`` (a row view, changed in place) with his side read off ``wait_view`` of each scenario as the lab does
+    (``DefenceLab._rush_his``) when the row reads his side off wait's (:func:`his_ref`)."""
+    if wait_view is None or not his_ref(v):
+        return v
+    v["his"], v["his_dead"] = wait_view.get("his"), wait_view.get("his_dead")
+    wsc = wait_view.get("scen") or {}
+    subs = {}
+    for s, sub in (v.get("scen") or {}).items():
+        sub = dict(sub)
+        if not sub.get("refused"):
+            ws = wsc.get(s)
+            if ws and not ws.get("refused"):
+                sub["his"], sub["his_dead"] = ws.get("his"), ws.get("his_dead")
+            else:
+                sub["his"], sub["his_dead"], sub["his_ref"] = wait_view.get("his"), wait_view.get("his_dead"), "nat"
+        subs[s] = sub
+    v["scen"] = subs
+    return v
+
+
+def typed_mix_root(wait: Mapping[str, Any], value_of: Any) -> dict[str, Any] | None:
+    """Round 9 item 1: the typed mix of a root from its wait row: ``wait["t2_type"]`` (the belief's second type at the
+    root), ``wait["t2_w"]`` (its weight, normalised over the top two) and wait's second-type read; ``value_of(row,
+    wait_or_None)`` values a row as the caller does. Returns ``{"type", "w2", "wait_view", "v1", "v2", "d1", "d2",
+    "shift", "shift_d"}`` (``shift`` = w2 x (V2 - V1) of wait: what a row with no second read of its own moves by),
+    None when the root has no mix."""
+    w2 = float(wait.get("t2_w") or 0.0)
+    typ = wait.get("t2_type")
+    t2 = wait.get("t2") or {}
+    if w2 <= 0.0 or not typ or t2.get("type") != typ:
+        return None
+    wv = t2_view(wait)
+    if wv is None:
+        return None
+    r1, r2 = value_of(wait, None), value_of(wv, None)
+    if r1 is None or r2 is None:
+        return None
+    return {"type": str(typ), "w2": w2, "wait_view": wv, "v1": float(r1["V"]), "v2": float(r2["V"]),
+            "d1": float(r1["D"]), "d2": float(r2["D"]), "shift": w2 * (float(r2["V"]) - float(r1["V"])),
+            "shift_d": w2 * (float(r2["D"]) - float(r1["D"]))}
+
+
+def typed_mix_row(row: Mapping[str, Any], rv: Mapping[str, Any], mix: Mapping[str, Any] | None,
+                  value_of: Any, is_wait: bool = False) -> tuple[float, float, str | None]:
+    """Round 9 item 1: a row's mixed ``(V, D, how)``: ``w1 x V1 + w2 x V2``, V2 from its own second-type read of the
+    root's second type (``how`` "own"), or, for a row that reads his side off wait's (:func:`his_ref`: his type plays
+    only his field, so our side of its fork is the type's either way), its own read with his side off wait's
+    second-type view ("his_ref"); else ``V1`` + wait's shift ("shift"). ``rv``: its value under the top type;
+    ``(V1, D1, None)`` when the root has no mix."""
+    v1, d1 = float(rv["V"]), float(rv["D"])
+    if mix is None:
+        return v1, d1, None
+    w2 = float(mix["w2"])
+    if is_wait:
+        return (1.0 - w2) * float(mix["v1"]) + w2 * float(mix["v2"]), \
+            (1.0 - w2) * float(mix["d1"]) + w2 * float(mix["d2"]), "own"
+    t2 = row.get("t2") or {}
+    how, v = None, None
+    if t2.get("type") == mix["type"]:
+        how, v = "own", t2_view(row, mix["wait_view"])
+    elif his_ref(row):
+        how, v = "his_ref", his_off_wait(dict(row), mix["wait_view"])
+        v.pop("stage3", None)
+    r2 = None if v is None else value_of(v, mix["wait_view"])
+    if r2 is not None:
+        return (1.0 - w2) * v1 + w2 * float(r2["V"]), (1.0 - w2) * d1 + w2 * float(r2["D"]), how
+    return v1 + float(mix["shift"]), d1 + float(mix["shift_d"]), "shift"
+
+
 def line_value(rows: Sequence[tuple[float, Mapping[str, Any]]]) -> float:
     """``V(o) = sum_s w_s x V(row s)`` over ``(weight, row_value)`` pairs (M1: one row, the natural rounds)."""
     tot = sum(float(w) for w, _r in rows)
@@ -761,4 +856,5 @@ __all__ = ["COLLECT_RATE", "LIFE_PRICE_LIVES", "NAT", "ValueParams", "by_round",
            "income_per_round", "life_price", "line_allowed", "line_row_value", "line_scen_value", "line_value",
            "option_bound", "send_bound", "send_branches", "send_effect", "wait_back",
            "liquid", "lives_value", "margin", "payout_ticks", "payouts_per_round", "row_value", "scenario_weights",
-           "sell_modifier", "side_wealth", "upper_bound", "win_prob", "win_scale"]
+           "sell_modifier", "side_wealth", "his_off_wait", "his_ref", "t2_view", "typed_mix_root", "typed_mix_row", "upper_bound", "win_prob",
+           "win_scale"]

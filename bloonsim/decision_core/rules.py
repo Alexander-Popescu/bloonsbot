@@ -832,6 +832,17 @@ class RuleCoreV2:
     #: round 8 item 1: a line fork's continuation buys no eco while a send of his is queued / in flight toward us or
     #: alive on our field (the reaction then sold the farms back at a loss: a 7,400 swing between roots 18 ticks apart)
     line_cont_hold_rush: bool = True
+    #: round 9 item 1 (the typed mix): when the belief's second type weighs at least ``line_his_type2_min``, wait's
+    #: row, every send row and the best ``line_his_types_top_rows`` rows of a root are forked again with his typed
+    #: part played by that type; a row's V = w1 x V(top type) + w2 x V(second type) (the pair's weights normalised);
+    #: a row that reads his side off wait's (a send, an option that sends nothing) is not forked again: its second
+    #: view is its own read with his side off wait's second read (his type plays only his field); a row with neither
+    #: moves by wait's (w2 x (V2 - V1) of wait). A minimum above 1: off; 0 rows: wait and the sends only
+    line_his_types_top_rows: int = 3
+    line_his_type2_min: float = 0.25
+    #: the core holds a root's choice until wait's second-type read is in (as it holds for wait's row itself), unless
+    #: our position is falling
+    typed_mix_wait: bool = True
     #: round 8 item 2: the round length a row's income per round is counted on ("ledger": the game data's, one clock
     #: for every row of a root; "fork": the fork's own measured round, before round 8)
     value_round_clock: str = "ledger"
@@ -1016,6 +1027,14 @@ class RuleCoreV2:
             flags.append("lines_pending")
             return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
                               reason=f"L: waiting for the wait line of this root ({len(rows)} line rows back)", **fin)
+        if (self.typed_mix_wait and float(wait.get("t2_w") or 0.0) > 0.0 and not falling
+                and (wait.get("t2") or {}).get("type") != wait.get("t2_type")):
+            # round 9 item 1: the root has a second type: its wait row's read under it is not back yet (24 of 79
+            # decisions of the first smoke chose on the top type alone, the root's wait value then moved by w2 x 4,700)
+            flags.append("lines_pending_t2")
+            return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
+                              reason=f"L: waiting for the wait line's read under his second type "
+                                     f"{wait.get('t2_type')} (w {float(wait.get('t2_w') or 0.0):.2f})", **fin)
         la = self.mem.last_action_tick
         if self.pending_in_root and la is not None and int(info["root"]) <= int(la) and not falling:
             # item 7 (design §5.2): our pending actions are part of a root made after them (the player stamps them on
@@ -1078,6 +1097,29 @@ class RuleCoreV2:
                           "lives_lost": None, "end_round": None, "base_tick": int(rr["base_tick"]), "rush_row": rr}
                     scored.append((float(rv["V"]), float(rv["D"]), pr, rv, True))
                 info["rush_rows"] = n_r
+        # round 9 item 1 (the typed mix): where the root's wait row carries a read under the belief's second type,
+        # every row's V = w1 x V(top type) + w2 x V(second type) (``value.typed_mix_row``)
+        rt_w = wait.get("round_ticks")
+
+        def value_of(r: Mapping[str, Any], w: Mapping[str, Any] | None) -> Any:
+            if r.get("scen_def") or r.get("send"):
+                return VAL.line_scen_value(r, gd, rnd, vp, wait=w, dfw=float(r.get("dfw") or 0.0),
+                                           timing=str(self.threat_timing), wait_round_ticks=rt_w)
+            return VAL.line_row_value(r, gd, rnd, vp, wait_round_ticks=rt_w,
+                                      ref_end_tick=None if w is None else w.get("end_tick"))
+
+        mix = VAL.typed_mix_root(wait, value_of)
+        if mix is not None:
+            hw: dict[str, int] = {}
+            mixed = []
+            for v, d, r, rv, ok in scored:
+                v2, d2, how = VAL.typed_mix_row(r, rv, mix, value_of, is_wait=r is wait)
+                hw[str(how)] = hw.get(str(how), 0) + 1
+                mixed.append((float(v2), float(d2), r, dict(rv, V=float(v2), D=float(d2), V1=float(v)), ok))
+            scored = mixed
+            info["typed_mix"] = {"type": mix["type"], "w2": round(float(mix["w2"]), 4),
+                                 "wait_v1": round(float(mix["v1"]), 2), "wait_v2": round(float(mix["v2"]), 2),
+                                 "shift": round(float(mix["shift"]), 2), "how": hw}
         meta = dict((getattr(snap, "meta", None) or {}).get("lines") or {})
         if meta and int(meta.get("base_tick", -1)) != int(info["root"]):
             meta = {}
@@ -1093,10 +1135,11 @@ class RuleCoreV2:
         if not lg or lg[0] != info["root"]:
             lg = (info["root"], set())
         # M3: a row merged with its stage-2 scenarios is logged again
-        new = [r for r in rows if (r["key"], int(r.get("stage") or 1)) not in lg[1]]
+        # round 9 item 1: and once more when its second-type read joins it
+        new = [r for r in rows if (r["key"], int(r.get("stage") or 1), bool(r.get("t2"))) not in lg[1]]
         if new:
             info["rows_full"] = [dict(r) for r in new]
-            lg[1].update((r["key"], int(r.get("stage") or 1)) for r in new)
+            lg[1].update((r["key"], int(r.get("stage") or 1), bool(r.get("t2"))) for r in new)
         self.mem.lines_logged_root = lg
         scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1, str(x[2]["key"])))
         # item 11 (design §3.3 item 4): when wait and the best two lines carry their stage-3 read (the base scenario
@@ -1118,6 +1161,7 @@ class RuleCoreV2:
                              "cost": x[2].get("cost"), "V": round(x[0], 2), "D": round(x[1], 2),
                              "lives_lost": x[2].get("lives_lost"), "dead": bool(x[3]["dead"]),
                              "end_round": x[2].get("end_round"), "allowed": bool(x[4]),
+                             **({"V1": round(float(x[3]["V1"]), 2)} if "V1" in x[3] else {}),
                              **({"scen_read": x[3]["read"], "scen_est": x[3]["est"],
                                  "e_lives_lost": round(float(x[3]["e_lives_lost"]), 2),
                                  "dead_w": round(float(x[3]["dead_w"]), 4)} if "per" in x[3] else {})}
