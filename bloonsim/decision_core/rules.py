@@ -654,8 +654,13 @@ class RuleCoreV2:
     #: with ``inflight_guard``: while a defence row is in flight (an action of it still due) and our lives are not
     #: falling, no defence row funded by a sale is chosen: the rows (the hold too) were read on roots without the
     #: in-flight row's remaining actions, so they read a death the in-flight row answers (DUEKEUL/1@9916 t10192: farm
-    #: 25 sold for a new Sub 3 ticks before the in-flight Sub 0-3 landed). False: sale-funded rows stay eligible
+    #: 25 sold for a new Sub 3 ticks before the in-flight Sub 0-3 landed). False: sale-funded rows stay eligible.
+    #: Round 10 decision B: only while the hold's P(death) is at most ``read_hold_pdeath`` (over it, every sale stays
+    #: available: no root without recourse)
     inflight_no_new_sales: bool = True
+    #: round 10 decision B (no root without recourse): every root's line options include every sale of ours not in
+    #: flight and every reaction of the live reaction's catalogue (``options.recourse_options``); False = off
+    line_recourse: bool = True
     #: B3 (round-1 reading 2026-11-13 §7): the spikes' spot and tick come from forks. The DefenceLab makes at most
     #: ``spike_rows_max`` Red Hot Spikes ANSWER rows (``opening.spike_spots``: route fractions of every lane the
     #: current round's natural bloons take, then our sent route's ``RHS_FRACTION`` point; no stored point is read),
@@ -1555,7 +1560,15 @@ class RuleCoreV2:
             if clash:
                 defensive = [r for r in defensive if not inflight_clash(r)]
                 p1["inflight"]["excluded"] = len(clash)
-        if inf and self.inflight_no_new_sales and not falling:
+        # round 10 decision B: no root without recourse: the guard above blocks only a duplicate of what is in flight
+        # (a sale of a tower being sold, any action on that tower, an upgrade of the same (tower, path)); new sales
+        # wait for the in-flight row only while the hold is safe (P(death) <= read_hold_pdeath): when it is not, every
+        # sale stays available
+        rhp = self.read_hold_pdeath
+        hold_unsafe = rhp is not None and hold_pd > float(rhp) + 1e-12
+        if inf and hold_unsafe:
+            p1["inflight"]["sales_open"] = round(hold_pd, 4)
+        if inf and self.inflight_no_new_sales and not falling and not hold_unsafe:
             held_sales = [r["key"] for r in defensive if sell_ids(r)]
             if held_sales:
                 defensive = [r for r in defensive if not sell_ids(r)]

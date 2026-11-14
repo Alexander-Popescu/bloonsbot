@@ -256,6 +256,68 @@ def _farm_rate(gd: Any, typ: str, p1: int, p2: int) -> float:
         return 0.0
 
 
+def recourse_options(state: Any, me: int, gd: Any, *, reactions: Sequence[Any] = (),
+                     have: Sequence[str] = ()) -> list[Option]:
+    """Round 10 decision B (no root without recourse): every sale of a tower of ours not already being sold (key
+    ``line:sell:<type>#<k>``, the k-th of its type by id) and every reaction of the live reaction's catalogue
+    (``reactions``: ``opponent.instant.Reaction``, key ``line:react:<key>``; its actions as the line's steps, funded by
+    its own sales when it has some), as options; none whose key is in ``have``. Only an action already in flight is
+    left out (its sale, or the same tier of the same tower: in every fork already)."""
+    from bloonsim.decision_core.line_policy import act_step
+    from bloonsim.economy.sells import ECO_TOWERS
+    from bloonsim.match.actions import SellTower
+
+    p_ups, _p_places, p_sells = _pending(state, me)
+    seen = set(have)
+    out: list[Option] = []
+    per: dict[str, int] = {}
+    for t in _towers(state, int(me)):
+        typ = str(t.type_name)
+        per[typ] = per.get(typ, 0) + 1
+        if int(t.id) in p_sells or typ not in gd.towers:
+            continue
+        key = f"line:sell:{typ}#{per[typ]}"
+        if key in seen:
+            continue
+        seen.add(key)
+        act = SellTower(int(t.id))
+        out.append(Option(key=key, kind="answer", funding="now", label=f"sell {typ}#{per[typ]}",
+                          steps=(act_step(act, 0.0),), first=act, cost=0.0, first_cost=0.0,
+                          eco=False, source="recourse"))
+    for rx in reactions or ():
+        acts = tuple(getattr(rx, "actions", ()) or ())
+        if not acts:
+            continue
+        dup = False
+        for a in acts:
+            n = type(a).__name__
+            if (n == "SellTower" and int(a.tower_id) in p_sells) or (
+                    n == "UpgradeTower" and (int(a.tower_id), int(a.path)) in p_ups):
+                dup = True
+        key = f"line:react:{getattr(rx, 'key', '')}"
+        if dup or key in seen:
+            continue
+        seen.add(key)
+        from bloonsim.lab.answers import price_actions
+
+        steps, buys, prev = [], [], 0.0
+        for a in acts:  # each purchase priced on its own (the incremental price), as answer_options does
+            price = 0.0
+            if type(a).__name__ in ("PlaceTower", "UpgradeTower"):
+                buys.append(a)
+                try:
+                    tot = float(price_actions(state, me, gd, tuple(buys)) or 0.0)
+                except Exception:  # noqa: BLE001 - an unpriceable prefix: no price on this step
+                    tot = prev
+                price, prev = max(0.0, tot - prev), max(prev, tot)
+            steps.append(act_step(a, price))
+        sells = tuple(getattr(rx, "sell_values", ()) or ())
+        out.append(Option(key=key, kind="answer", funding="sell" if sells else "now",
+                          label=f"react {getattr(rx, 'key', '')}", steps=tuple(steps),
+                          first=acts[0], cost=float(prev), first_cost=float(prev), eco=False, source="recourse"))
+    return out
+
+
 def _pending(state: Any, me: int) -> tuple[set, set, set]:
     """(the (tower id, path) pairs our pending actions upgrade, the (type, x, y) they place, the ids they sell): the
     purchases in flight are already in every fork of the root (M2: the root is the state plus the pending actions),

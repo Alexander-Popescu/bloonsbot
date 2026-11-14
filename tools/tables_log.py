@@ -101,6 +101,13 @@ def summary(rows):
                                          "over_1000": sum(1 for j in js if j > 1000.0),
                                          "top": [[round(j), a, b] for j, a, b in cj[:8]],
                                          "decisions_with_typed_mix": mixes}
+    # round 10 decision B: line roots whose generator gave no option at all (wait alone): must be 0
+    if se:
+        no_opt = sorted(int(t) for t, s in se.items() if s.get("options") is not None and int(s["options"]) <= 0)
+        extra["roots_without_options"] = {"n": len(no_opt), "ticks": no_opt[:12]}
+        rc = [int(s.get("recourse") or 0) for s in se.values() if s.get("recourse") is not None]
+        if rc:
+            extra["recourse_options"] = {"roots": len(rc), "p50": sorted(rc)[len(rc) // 2], "max": max(rc)}
     tm = [s.get("typed_mix") for s in se.values() if s.get("typed_mix")]
     if tm:  # round 9 item 1: the roots read under his second type, the second-type forks, how rows were mixed
         hw: dict[str, int] = {}

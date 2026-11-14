@@ -320,6 +320,7 @@ class TablesPlayer(RootPlayer):
                 tr = getattr(self.core, "pi_react_rbe", None)
             dl.line_his_typed_rbe = None if tr is None or float(tr) <= 0.0 else float(tr)
             dl.line_his_mirror_eco_filter = bool(getattr(self.core, "line_his_mirror_eco_filter", False))
+            dl.line_recourse = bool(getattr(self.core, "line_recourse", False))  # round 10 decision B
             mcr = getattr(self.core, "line_his_mirror_cash_rounds", None)  # round 9 item 3
             dl.line_his_mirror_cash_rounds = None if mcr is None else float(mcr)
             dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))

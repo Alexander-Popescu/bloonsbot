@@ -600,6 +600,8 @@ class _Gen:
     line_v1: dict = field(default_factory=dict)
     t2_how: dict = field(default_factory=dict)
     t2_mix: Any = None
+    #: round 10 decision B: the recourse options (sales, the reaction's answers) this root offers
+    line_recourse: int = 0
 
 
 @dataclass
@@ -1124,6 +1126,14 @@ class DefenceLab:
                 seen.add(sig)
                 uniq.append(o)
             opts = uniq
+            if bool(getattr(self, "line_recourse", True)):
+                # round 10 decision B: no root without recourse: every sale and every reaction of the live reaction's
+                # catalogue are options too (only what is already in flight is left out); baggage_claim r12
+                # t11394-t11580: 7 roots offered wait alone while 2,005-2,361 dollars sat idle and wait died
+                rx = list(getattr(getattr(g, "policy", None), "armed", ()) or ())
+                rec = O.recourse_options(state, me, gd, reactions=rx, have=[o.key for o in opts])
+                opts = list(opts) + rec
+                g.line_recourse = len(rec)
             g.line_root = {"ours": features_at(state, me, gd), "his": features_at(state, 1 - me, gd),
                            "cash": float(cash), "limit": float(limit), "horizon_est": int(horizon),
                            "round_start": self._round_start_tick(state), "stop_round": stop_round,
@@ -1824,7 +1834,8 @@ class DefenceLab:
                "new": sum(1 for k in g.line_v if k not in g.line_stale and k not in g.line_carry_rows),
                "stale_why": dict(g.line_stale_why),
                # M9 / round 7 items 1, 3: his side's policy parts in this root's line forks
-               "his_side": getattr(g, "his_policy_parts", None)}
+               "his_side": getattr(g, "his_policy_parts", None),
+               "recourse": int(getattr(g, "line_recourse", 0))}
         if g.t2_policy is not None:
             # round 9 item 1: the typed mix: the second type, its weight, the reads submitted / back, wait's shift,
             # how each landed row was mixed
