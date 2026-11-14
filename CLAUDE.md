@@ -64,7 +64,6 @@ For every agent:
   closes only when the fix has run and its output was read, and no step is called done or built on while an issue
   blocking it is open.
 - Report in the final message: files changed, the smoke check's result, anything skipped and why.
-- The identical-decision-records gate (`tools/prune_gate.py`) applies only to a pure file move.
 
 ## Project rules
 
