@@ -820,7 +820,9 @@ class RuleCoreV2:
     follow_line: bool = True
     follow_cash_tol: float = 500.0
     follow_tick_tol: int = 120
-    follow_act_margin: float = 0.0
+    #: round 5 item 2: the switch margin while ``act_margin_by_round`` is 0 (the value's units: dollars while
+    #: ``win_scale_by_round`` is unset, win probability once it is fitted); a placeholder for the coordinator's value
+    follow_act_margin: float = 250.0
     #: round 3 item 1: the line rows of earlier roots whose dependencies hold are carried to the new root (no fork;
     #: ``DefenceLab._carry_holds``: the round, both boards, lives, income, powers, pending actions, no new send either
     #: way, our cash within ``line_carry_cash_tol`` of its projection); False: every root is read from nothing
@@ -1124,11 +1126,6 @@ class RuleCoreV2:
             if dl is None and self.read_hold_roots is not None and not self.follow_line \
                     and self.mem.reading_holds >= int(self.read_hold_roots):
                 dl = f"read_holds:{self.mem.reading_holds}"
-            if dl is None and self.follow_line and self.mem.follow_trigger == "better":
-                # M8 (design §10 item 3): the background reader found a line better than the followed one by the act
-                # margin: the reaction acts at once on what is read (else the reading hold follows wait again and the
-                # same trigger fires every period)
-                dl = "follow_better"
             if dl is None:
                 self.mem.reading_holds += 1
             info["reading"] = {"unread": n_unread, "best_unread_ub": round(float(bu), 2),

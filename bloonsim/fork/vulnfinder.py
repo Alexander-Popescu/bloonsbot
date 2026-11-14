@@ -151,6 +151,8 @@ class ForkOutcome:
     reactions: tuple[tuple[int, str], ...] = ()
     #: M8 (design §10): the policy's accepted actions as (tick submitted for, action, the side's cash at the decision)
     acted: tuple = ()
+    #: M8 round 5: (tick, cash, lives, income per payout) of the defender at the policy's decision ticks
+    track: tuple = ()
     note: str = ""
     #: the fork was unresolved and re-run with a longer horizon ("" = not escalated; ``KillFinder.fork``)
     escalated: str = ""
@@ -658,6 +660,7 @@ class VulnForker(KillFinder):
         reacted: list[tuple[int, str]] = []
         acted: list[list] = []  # M8: [tick, action, cash, accepted] per policy action (accepted set by its result)
         acted_ix: dict[int, int] = {}
+        track: list[tuple] = []  # M8 round 5: (tick, cash, lives, income) at the policy's decision ticks
         pol_results: list[tuple[Any, bool, str | None]] = []
         leak = death = None
         leaks: list[tuple[int, int]] = []  # baseline only: (ticks after the fork point, lives lost so far)
@@ -747,6 +750,11 @@ class VulnForker(KillFinder):
                                         results=pol_results, names=[w[1] for w in new_waves], cash=r.cash(d),
                                         towers=tw)
                     pol_results = []
+                    if len(track) < 600:
+                        # M8 round 5 items 4-5: the line's own trajectory at its decision ticks (our cash, lives,
+                        # income per payout): the live position is compared with it at the same tick while followed
+                        track.append((int(now), round(float(view.cash or 0.0), 1), int(view.lives),
+                                      round(float(r.income(d)), 2)))
                     if getattr(policy, "wants_state", False):
                         # follow-up item 5: the line's reaction re-armed on the fork's own board (a thunk: the
                         # state is exported only when it re-arms)
@@ -868,7 +876,7 @@ class VulnForker(KillFinder):
         out = ForkOutcome(verdict=verdict, set_key=set_key, lives_before=lives0,
                           lives_lost=max(0, lives0 - lives_end), leak_tick=leak, death_tick=death, end_tick=r.tick,
                           ticks=r.tick - start, bought=bought, rejected=tuple(rejected), reactions=tuple(reacted),
-                          acted=tuple((int(t), a, float(c)) for t, a, c, ok in acted if ok),
+                          acted=tuple((int(t), a, float(c)) for t, a, c, ok in acted if ok), track=tuple(track),
                           note=note, leaks=tuple(leaks), eco=eco_n, horizon_cut=bool(cut))
         if sh:
             out.shadow = sh
@@ -1086,6 +1094,7 @@ class VulnForker(KillFinder):
         depth = [0]
         start_box = [0]
         lives_box = [0]  # unbounded: his real lives at the fork start
+        his_box = [0, None]  # round 5: a line fork's attacker (his real lives at the start, his slot) kept alive
 
         def clear(r: Any) -> bool:
             return all(r.queue_len(s) == 0 and r.inflight_sends(1 - s) == 0 and not r.sent_alive(s) for s in (0, 1))
@@ -1099,6 +1108,30 @@ class VulnForker(KillFinder):
             o = read_side(ms, me, self.gd, start=start, death_tick=dt.get(me))
             h = read_side(ms, 1 - me, self.gd, start=start, death_tick=dt.get(1 - me))
             extra: dict[str, Any] = {}
+            if his_box[1] is not None:
+                # round 5 item 1: a line fork keeps his engine lives raised (his death on a static board does not
+                # end our side's fork); his real lives are read from his events, floored at 0
+                from bloonsim.match.events import EventKind
+
+                hp = int(his_box[1])
+                real, dtk = int(his_box[0]), None
+                for e in ms.events.events:
+                    if e.player != hp or e.tick < start:
+                        continue
+                    amt = int(e.data.get("amount", 0) or 0)
+                    if e.kind is EventKind.LIVES_LOST:
+                        real -= amt
+                    elif e.kind is EventKind.LIVES_GAINED and amt > 0:
+                        real += amt
+                    else:
+                        continue
+                    if dtk is None and real <= 0:
+                        dtk = int(e.tick)
+                fix = dict(lives=max(0, real), dead=dtk is not None, death_tick=dtk)
+                if hp == me:
+                    o = replace(o, **fix)
+                else:
+                    h = replace(h, **fix)
             if OFF:
                 # his real lives from the fork's events (a limited life gain clamps the raised lives to the health
                 # limit, ``economy.give_lives``: the engine's total is not his): lives at the start + the gains - the
@@ -1154,6 +1187,15 @@ class VulnForker(KillFinder):
                 start_box[0] = int(r.tick)
                 self._restore_lives(r, OFF)
                 lives_box[0] = int(r.lives(d)) - OFF
+                if getattr(policy, "stop_round", None) is not None and bool(getattr(self, "line_his_alive", True)):
+                    # round 5 item 1: a line fork (``stop_round``): his engine lives raised by UNBOUNDED_LIVES, his
+                    # real lives read from his events (``read``)
+                    att = int(self.attacker)
+                    his_box[0], his_box[1] = int(r.lives(att)), att
+                    pl = r.state.players[att]
+                    pl.lives = int(pl.lives) + int(UNBOUNDED_LIVES)
+                    pl.game_over = False
+                    r.invalidate()
                 bonus = float(getattr(policy, "his_stream_cash", 0.0) or 0.0)
                 if bonus > 0.0:  # M3: a line policy's stream of his is paid as set_his_stream pays it (his plain price)
                     pl = r.state.players[int(self.attacker)]
@@ -1207,7 +1249,7 @@ class VulnForker(KillFinder):
             return read(r, start_box[0], int(r.tick) - start_box[0], fo.death_tick, note=fo.note,
                         choices=tuple(x for _, x in fo.reactions),
                         choice_ticks=tuple(int(t) for t, _ in fo.reactions),
-                        acted=tuple(getattr(fo, "acted", ()) or ()),
+                        acted=tuple(getattr(fo, "acted", ()) or ()), track=tuple(getattr(fo, "track", ()) or ()),
                         leak_tick=fo.leak_tick)
 
         def drive(st: Any, plan: Any, end_: int) -> None:

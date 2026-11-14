@@ -45,9 +45,10 @@ def step_import() -> tuple[bool, str]:
     return True, f"bloonsim from {Path(bloonsim.__file__).parent}"
 
 
-def step_game(core: str | None = None) -> tuple[bool, str]:
+def step_game(core: str | None = None, tag: str | None = None) -> tuple[bool, str]:
     """One fast game as its own process, started as the runner starts games (``version.game_cmd`` / ``game_env``:
-    ``PYTHONHASHSEED=0``); ``core``: a JSON object of ``RuleCoreV2`` fields over the defaults (a switch's check)."""
+    ``PYTHONHASHSEED=0``); ``core``: a JSON object of ``RuleCoreV2`` fields over the defaults (a switch's check);
+    ``tag``: the decision log goes to ``logs/<tag>/`` (its name carries the commit hash: no run overwrites another's)."""
     import subprocess
 
     from bloonsim.league import pool as P
@@ -64,8 +65,9 @@ def step_game(core: str | None = None) -> tuple[bool, str]:
     out = smoke / "game.jsonl"
     if out.is_file():
         out.unlink()
+    logs = smoke / "logs" / tag if tag else smoke / "logs"
     cmd = V.game_cmd(ROOT, "tools/league.py", "game", "--fid", str(fx[0]["fid"]), "--version", "worktree", "--tier",
-                     "fast", "--out", str(out), "--log-dir", str(smoke / "logs"), "--keep-log",
+                     "fast", "--out", str(out), "--log-dir", str(logs), "--keep-log",
                      *(("--core", core) if core else ()))
     proc = subprocess.run(cmd, capture_output=True, text=True, env=V.game_env(), check=False)
     rows = R.read_rows(out)
@@ -108,16 +110,16 @@ def _newest_session_trace() -> tuple[Path, Path]:
     raise FileNotFoundError(f"{root}: no session with a trace")
 
 
-def step_live() -> tuple[bool, str]:
+def step_live(ticks: int = LIVE_TICKS) -> tuple[bool, str]:
     from bloonsim.live.loop import run_trace
 
     session, trace = _newest_session_trace()
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        out = run_trace(str(trace), workers=0, fast=True, max_ticks=LIVE_TICKS, core="tables")
+        out = run_trace(str(trace), workers=0, fast=True, max_ticks=int(ticks), core="tables")
     rep = out.get("player_report") or {}
-    return True, (f"{session.name}: replay of {trace.name} ran {LIVE_TICKS} ticks "
-                  f"({rep.get('decisions')} decisions, {rep.get('held_back')} held back)")
+    return True, (f"{session.name}: replay of {trace.name} ran {int(ticks)} ticks "
+                  f"({rep.get('decisions')} decisions, {rep.get('held_back')} held back; follow {rep.get('follow')})")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -126,14 +128,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-live", action="store_true")
     ap.add_argument("--core", default=None, help="the game with these RuleCoreV2 fields (a JSON object, or a JSON "
                                                  "file holding one) over the defaults: a switch's never-run path")
+    ap.add_argument("--live-ticks", type=int, default=LIVE_TICKS, help="the live replay's engine ticks")
+    ap.add_argument("--tag", default=None, help="the game's decision log under logs/<tag>/ (one name per run)")
     a = ap.parse_args(argv)
     if a.core and Path(a.core).is_file():  # a JSON file of the fields (no quoting on the command line)
         a.core = Path(a.core).read_text(encoding="utf-8").strip()
     steps = [("import", step_import)]
     if not a.skip_game:
-        steps.append(("game", lambda: step_game(a.core)))
+        steps.append(("game", lambda: step_game(a.core, a.tag)))
     if not a.skip_live:
-        steps.append(("live replay", step_live))
+        steps.append(("live replay", lambda: step_live(int(a.live_ticks))))
     ok_all = True
     for name, fn in steps:
         t0 = time.perf_counter()

@@ -145,6 +145,32 @@ def summary(rows):
         for r in rows:
             if r.get("trigger"):
                 extra["triggers_logged"][r["trigger"]] = extra["triggers_logged"].get(r["trigger"], 0) + 1
+        # round 5 items 2-5: the parity points (fork vs live at the trigger), the unread count at each trigger, the
+        # switches waiting for the reader, the lines resumed, the cash checks along the lines
+        pts = [f["parity_pt"] for f in fol if f.get("parity_pt")]
+
+        def dist(xs: list) -> dict:
+            xs = sorted(xs)
+            if not xs:
+                return {}
+            return {"n": len(xs), "min": xs[0], "p50": xs[len(xs) // 2], "p90": xs[int(len(xs) * 0.9)],
+                    "max": xs[-1], "zero": sum(1 for x in xs if abs(x) < 1e-9)}
+
+        if pts:
+            extra["follow"]["parity_points"] = {
+                "gap_ticks": dist([int(p[1]) for p in pts]),
+                "cash_live_minus_fork": dist([round(float(p[3]) - float(p[2])) for p in pts]),
+                "lives_live_minus_fork": dist([int(p[5]) - int(p[4]) for p in pts]),
+                "income_live_minus_fork": dist([round(float(p[7]) - float(p[6]), 2) for p in pts])}
+        bat = [f["better_at"] for f in fol if f.get("better_at")]
+        extra["follow"].update(resumed=last.get("resumed"), better_waits=last.get("better_waits"),
+                               cash_checks=last.get("cash_checks"),
+                               better_with_unread=sum(1 for b in bat if int(b[1]) > 0),
+                               better_deadlines=sorted({str(b[2]) for b in bat if b[2]}))
+        ut = [(r.get("trigger"), ((r.get("follow") or {}).get("unread") or {})) for r in rows if r.get("trigger")]
+        if ut:
+            vals = [list(u.values())[-1][-1] for _t, u in ut if u and list(u.values())[-1]]
+            extra["follow"]["unread_at_trigger"] = dist([int(v) for v in vals])
     # round 3 item 7: what keeps an option from inheriting wait's row of a scenario (``DefenceLab._line_inherit``):
     # over wait's logged rows (natural + each scenario), the rows where wait lost lives, bought, was refused, or none
     why = {"rows": 0, "lost": 0, "bought": 0, "lost_and_bought": 0, "refused": 0, "eligible": 0}
