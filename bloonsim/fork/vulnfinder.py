@@ -790,6 +790,9 @@ class VulnForker(KillFinder):
                         # income per payout): the live position is compared with it at the same tick while followed
                         track.append((int(now), round(float(view.cash or 0.0), 1), int(view.lives),
                                       round(float(r.income(d)), 2)))
+                    if getattr(policy, "cont_hold_rush", False):
+                        # round 8 item 1: a send of his queued / in flight toward us or alive on our field
+                        policy.rush_on = bool(r.queue_len(d) > 0 or r.inflight_sends(a) > 0 or r.sent_alive(d))
                     if getattr(policy, "wants_state", False):
                         # follow-up item 5: the line's reaction re-armed on the fork's own board (a thunk: the
                         # state is exported only when it re-arms)

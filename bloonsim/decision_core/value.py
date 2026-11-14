@@ -71,6 +71,14 @@ class ValueParams:
     #: his reaction to our bloons (a delayed farm, a forced buy); 1 = admissible (his whole remaining wealth but the
     #: lives the send cannot take), lower = a tighter bound the ladder can tune (not admissible)
     send_his_plan: float = 1.0
+    #: round 8 item 2: the round length a row's income per round is counted on: "ledger" = the game data's length of
+    #: the root's round (``economy.ledger.round_ticks``: one clock for every row of a root, as the ladder judge's
+    #: fixed round lengths), "fork" = the fork's own measured round (before round 8: a line that pops faster ends its
+    #: round sooner and its income tail, and his, counted fewer payouts)
+    round_clock: str = "ledger"
+    #: round 8 item 3: a dying row's W_him is his wealth at the root (one figure for every dying row of a root: they are
+    #: ordered by the time we live); False = his wealth at our death (a later death read lower)
+    dead_his_at_root: bool = True
 
 
 def by_round(table: Sequence[Sequence[Any]], rnd: int, default: float | None = None) -> float | None:
@@ -183,7 +191,7 @@ def _dead(read: Any) -> bool:
 
 def row_value(ours: Any, his: Any, gd: Any, *, round_ticks: float, rnd: int, root_tick: int, end_tick: int,
               root_ours: Any = None, p: ValueParams = ValueParams(), ref_end_tick: int | None = None,
-              align_his: bool = True) -> dict[str, Any]:
+              align_his: bool = True, root_his: Any = None) -> dict[str, Any]:
     """The value of one fork row: ``{"W_me", "W_him", "D", "P", "V", "dead", "his_dead", "lived"}`` (module
     docstring). ``root_ours``: our side at the root (the dollar form of a death); ``lived``: the share of the horizon
     we lived (1 alive). ``ref_end_tick`` (follow-up item 2): the rows of one root are read at one tick, the wait
@@ -205,6 +213,11 @@ def row_value(ours: Any, his: Any, gd: Any, *, round_ticks: float, rnd: int, roo
     if dead:
         w_root = side_wealth(root_ours, gd, round_ticks, rnd, p) if root_ours is not None else 0.0
         w_me = float(p.death_delay_eps) * lived * w_root  # death_as_dollars: all is lost, a later death a little less
+        if root_his is not None:
+            # round 8 item 3: his wealth at the root, one figure for every dying row of the root: the fork stops at our
+            # death, so his wealth at its end grew with the time we lived and a later death read lower than an
+            # earlier one (baggage_claim t11574-t11826: every row died; farm lines ranked over defence by his noise)
+            w_him = side_wealth(root_his, gd, round_ticks, rnd, p)
     elif his_dead:
         w_him = 0.0
     d = w_me - w_him
@@ -227,14 +240,15 @@ def line_row_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = V
     a line row for the lab (its bound and pruning) and the core (the choice)."""
     if row.get("refused") or row.get("ours") is None or row.get("his") is None:
         return None
-    rt = row.get("round_ticks") or wait_round_ticks
+    rt = None if str(getattr(p, "round_clock", "fork")) == "ledger" else (row.get("round_ticks") or wait_round_ticks)
     if not rt:
         from bloonsim.economy import ledger as L
 
         rt = float(L.round_ticks(gd, max(1, int(rnd))))
     return row_value(row["ours"], row["his"], gd, round_ticks=float(rt), rnd=int(rnd), root_tick=int(row["base_tick"]),
                      end_tick=int(row.get("end_tick") or row["base_tick"]), root_ours=row.get("root_ours"), p=p,
-                     ref_end_tick=ref_end_tick, align_his=not (row.get("send") or row.get("his_at_ref")))
+                     ref_end_tick=ref_end_tick, align_his=not (row.get("send") or row.get("his_at_ref")),
+                     root_his=row.get("root_his") if bool(getattr(p, "dead_his_at_root", True)) else None)
 
 
 def dfw_max(*, eco: bool, cost: float, rate_added: float, power: bool, rounds_left: float, rnd: int, gd: Any,
@@ -398,6 +412,10 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
     natural row (``take_bound``) undercounted it where a scenario's ``W_him`` is larger (2 rows above their bound in
     the round-4 smoke)."""
     rt = float(wait.get("round_ticks") or 0.0)
+    if str(getattr(p, "round_clock", "fork")) == "ledger":  # round 8 item 2: the value's own clock
+        from bloonsim.economy import ledger as L
+
+        rt = float(L.round_ticks(gd, max(1, int(rnd))))
     send_inc = 0.0
     if pay_added > 0.0:
         pt = max(1.0, payout_ticks(gd))

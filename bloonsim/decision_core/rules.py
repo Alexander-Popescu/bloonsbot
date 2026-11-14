@@ -829,6 +829,12 @@ class RuleCoreV2:
     #: round 7 item 6: his side in a line fork decides on an event (a wave of ours arriving on his field, a leak
     #: there, a result of his actions) or when a part asks, else every this many ticks; 0: every decision period
     line_his_quiet_ticks: int = 60
+    #: round 8 item 1: a line fork's continuation buys no eco while a send of his is queued / in flight toward us or
+    #: alive on our field (the reaction then sold the farms back at a loss: a 7,400 swing between roots 18 ticks apart)
+    line_cont_hold_rush: bool = True
+    #: round 8 item 2: the round length a row's income per round is counted on ("ledger": the game data's, one clock
+    #: for every row of a root; "fork": the fork's own measured round, before round 8)
+    value_round_clock: str = "ledger"
     follow_tick_tol: int = 120
     #: round 5 item 2: the switch margin while ``act_margin_by_round`` is 0 (the value's units: dollars while
     #: ``win_scale_by_round`` is unset, win probability once it is fitted); a placeholder for the coordinator's value
@@ -909,7 +915,8 @@ class RuleCoreV2:
                            fw_tail_rounds_by_round=tuple(self.fw_tail_rounds_by_round),
                            win_scale_by_round=tuple(self.win_scale_by_round),
                            use_worth_by_round=uw,
-                           death_delay_eps=float(self.death_delay_eps), death_floor=self.death_floor)
+                           death_delay_eps=float(self.death_delay_eps), death_floor=self.death_floor,
+                           round_clock=str(getattr(self, "value_round_clock", "ledger")))
 
     def _rush_value(self, r: Mapping[str, Any], wait: Mapping[str, Any], wait_v: Mapping[str, Any], gd: Any, rnd: int,
                     vp: Any, ours: Any) -> dict[str, Any] | None:

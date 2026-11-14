@@ -58,6 +58,10 @@ class LinePolicy:
     #: round 6 item 2: the fork collects bananas every this many ticks (``VulnForker.run_vuln``), as the live player
     #: does; 0: never (the lab sets it from ``RuleCoreV2.line_collect_ticks``)
     collect_ticks = 0
+    #: round 8 item 1: the continuation buys no eco while a send of his is on its way or on our field
+    #: (``RuleCoreV2.line_cont_hold_rush``; ``rush_on`` set by ``run_vuln`` at each decision)
+    cont_hold_rush = False
+    rush_on = False
 
     def __init__(self, steps: Sequence[tuple] = (), board: dict | None = None, known: Sequence[int] = (),
                  cont: dict | None = None, stop_round: int | None = None, react: Any = None,
@@ -303,6 +307,13 @@ class LinePolicy:
                 self.pending, self.pending_at = ("step", act), now
                 self.issued.append((now, f"step{self.step_i}"))
                 return [act]
+        if self.cont_hold_rush and self.rush_on:
+            # round 8 item 1: no eco purchase while a send of his is queued / in flight toward us or alive on our
+            # field (``run_vuln`` sets ``rush_on``): the live bot sees it coming and would not buy a farm its reaction
+            # then sells back at the sell rule's loss (t16602: the fork bought two farms and three tiers, then its
+            # reaction sold them for defence: wait read 7,400 below the root 18 ticks earlier)
+            self.cont_held = int(getattr(self, "cont_held", 0)) + 1
+            return []
         b = self._best_eco()
         if b is None:
             return []
