@@ -1319,7 +1319,9 @@ class RuleCoreV2:
         # ``live_react_priced``: this decision's line table, for the live reaction's price (the same V as the choice)
         self.mem.line_table = {
             "root": info["root"], "round": int(rnd), "tick": int(now), "margin": margin,
-            "values": {str(x[2]["key"]): float(x[0]) for x in scored if x[4] and not x[2].get("refused")},
+            # ``lines_same_depth``: each line's advantage over wait at the depth both were read to (wait: 0)
+            "values": {str(x[2]["key"]): (float(adv[id(x[2])][0]) if same else float(x[0]))
+                       for x in scored if x[4] and not x[2].get("refused")},
             "barred": {str(x[2]["key"]) for x in scored if not x[4] or x[2].get("refused")}}
         self.mem.saving = None
         # follow-up item 1 (design §3.4): the root does not act while an unread option's bound is above the best value
