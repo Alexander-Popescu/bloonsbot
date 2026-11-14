@@ -102,6 +102,20 @@ c8a3ba24 against main: DUDOVLS/0, DUEKHUC/0, DUEKCRA/1 now pass; DUEKDTO/0 (rive
 (lives 140 against P 130, FW near 6415 against 7491): to be read after line-deep. Still failing: DUDLYPA/1, DUAATBU/1,
 DUEKUHP/0, DUDOBHC/1 (economy); DUDOHXT/0, DUEKWLF/1, DUDOPGU/1, DUEKFRG/1 (both).
 
+## State at the hand-back (the harness asked for the report while two agents were still running)
+
+- Nothing is merged to main. Main's code is still 75d5590 (76 seats).
+- `line-depth` c8a3ba24: 78 seats, smoke passed at 79227f8b (not re-run after the merge of main and the one-line
+  reaction-price edit). Ready to merge by the count; not merged because line-deep was to replace it.
+- `line-deep` (`wt/line-deep`): changes A-D committed (3c7b04cc, 5c731ad2, 195c7c2f, bc5e18dc), then a correction
+  round (global power lock from the engine state, failed stage-3 job = refused, hold while wait's stage 3 is not
+  read, `lines_no_stage3_deadline`). Its agent was still running build, smoke and the three seats: UNVERIFIED.
+- `follow-dl` 13853eba: done, smoke passed, digest-identical on two seats, not merged.
+- `fork-react` ab475a83: 71 seats, not merged; needs E1 and the over-defence reading before a verdict.
+- `react-recourse` (`wt/react-recourse`): agent still running its checks: UNVERIFIED.
+- Not started: the danger trigger of the priced reaction (DUEKFRG/1); the per-seat reading of DUDOHXT/0, DUEKWLF/1,
+  DUDOPGU/1, DUEKCRA/1, DUEKFRG/1 after the depth fix; the final smoke and 87-seat count on main.
+
 ## Open items (mine; not in OPEN_ISSUES)
 
 - N1: the source of a second-view difference between wait and a row that differs only in bananas collected.
