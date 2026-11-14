@@ -38,10 +38,8 @@ with no step sent (cancelled, failed before submit) is forgotten by its token (:
 called by the loop): that decision's memory only. A chosen row's actions are stamped with the decision's
 token (``search.root.stamp``: the live enactor guard) and become ``Decision.transaction`` (live: :attr:`transaction`,
 the loop's Runner; a P1 answer sets ``tx_cancel`` ``p1_flip``, a kill ``p3_flip`` unless our last rush is still being
-sent, an R3 answer ``eco_preempt`` while the newest transaction handed to the loop is an eco-send chain in its sending
-window) or, in the harness, the queue ``_due`` issues. A running queue is pre-empted by a P1 answer (``how`` ``p1`` /
-``lethal``) or a kill (``p3``) — a kill never pre-empts a running rush (it is not enacted and forgotten); a queue of
-eco sends only (R5) is also pre-empted by an R3 answer (F8, loss reading 2026-11-12). Harness only (issue 47): an
+sent) or, in the harness, the queue ``_due`` issues. A running queue is pre-empted by a P1 answer (``how`` ``p1`` /
+``lethal``) or a kill (``p3``) — a kill never pre-empts a running rush (it is not enacted and forgotten). Harness only (issue 47): an
 economy or defence decision taken while the running queue holds only a rush's sends is queued alongside them (by
 tick; its due rows are issued before the rush's due sends); any other choice waits behind the running queue.
 **In-flight defence rows** (enact-fix): a defence row (kind ``answer``) whose first
@@ -963,10 +961,7 @@ class TablesPlayer(RootPlayer):
         stamp([a for _o, a in acts], d.token)
         urgent = d.how in ("p1", "lethal")
         kill = str(d.how).startswith("p3") and d.kind == "rush" and bool((d.p3 or {}).get("kills"))
-        # F8: a defence answer of any rule (R2 / its emergency: p1 / lethal; R3: r3) pre-empts a running queue of eco
-        # sends (an R3 row chosen 4 times over 72 ticks landed 110 ticks late behind an eco chain, loss reading
-        # 2026-11-12); it never pre-empts a running rush or defence transaction (p1 / lethal keep their own flip)
-        # coordinator 2026-11-13 (11): a line's defence step (L, how "line") pre-empts a running eco queue as p1 does
+        # a defence answer (p1 / lethal / r3, a line's defence step): queued behind an in-flight defence transaction
         defence = d.kind == "answer" and d.how in ("p1", "lethal", "r3", "line")
         if not self.own_schedule:  # live: the loop's Runner holds it behind a running one, or cancels on a flip
             from bloonsim.lab.answers import ENACT_TICKS
@@ -993,8 +988,6 @@ class TablesPlayer(RootPlayer):
                 self.tx_cancel = "p1_flip"
             elif kill and not live_rush:
                 self.tx_cancel = "p3_flip"
-            elif defence and self._live_eco_running(int(tick)):
-                self.tx_cancel = "eco_preempt"  # the Runner cancels the eco sends; this answer runs next
             # a kill while our rush is being sent is not a flip: the Runner holds it behind the rush and reports it
             # not enacted (the core forgets it)
             if d.kind == "rush" and (self.tx_cancel or not live_rush):
@@ -1009,7 +1002,6 @@ class TablesPlayer(RootPlayer):
                 rush_running = any(k == "rush" for k, _h, _a in parts)
             else:  # rows of no known decision: the running one's kind
                 rush_running = getattr(self._running, "kind", None) == "rush"
-            eco_only = bool(parts) and all(k == "economy" and h == "r5" for k, h, _a in parts)
             sends_only_rush = bool(parts) and all(k == "rush" and _is_send(a) for k, _h, a in parts)
             if kill and not urgent and rush_running:
                 # a kill never cancels a running rush (each kill cancelled the last and sold farms again, park
@@ -1031,24 +1023,20 @@ class TablesPlayer(RootPlayer):
                 self._queue = [(t, a) for t, a in self._queue if str(token_of(a)) in prot]
                 self._queue_behind(d, obs, snap, acts, tick, prot)
                 return []
-            if urgent or kill or (defence and eco_only):
-                self.tx_cancel = "p1_flip" if urgent else ("p3_flip" if kill else "eco_preempt")
+            if urgent or kill:
+                self.tx_cancel = "p1_flip" if urgent else "p3_flip"
                 self._note(f"t{tick} tx: cancel {prev} {self.tx_cancel} for {d.id}")
                 # the cancelled decision's rows not issued never run: the core is told (all of it, or the part)
                 self._dropped([a for _t, a in self._queue], f"cancelled ({self.tx_cancel}) for {d.id}")
                 self._queue = []
-            elif d.kind in ("economy", "answer") and (sends_only_rush or (
-                    eco_only and not (d.kind == "economy" and d.how == "r5"))):
+            elif d.kind in ("economy", "answer") and sends_only_rush:
                 # issue 47: a rush whose remaining rows are only its spaced sends does not hold an economy or defence
                 # decision: its rows are queued alongside (the queue is ordered by tick; ``_due`` issues a due row
-                # of another decision before a due rush send). Nor does a running eco-send chain (R5) hold another
-                # economy row (a farm tier, R4): held and dropped, it was chosen again each decision and never
-                # submitted while the chains ran (DUEKGRF/0 t4362, t4416); a new eco chain still waits behind it
+                # of another decision before a due rush send)
                 self.transaction = d.transaction(obs)
                 self._queue = sorted(list(self._queue) + [(tick + int(o), a) for o, a in acts], key=lambda x: x[0])
                 self._register_run(d, acts, tick)
-                self._note(f"t{tick} tx: {d.id} queued alongside running {'rush' if sends_only_rush else 'eco chain'} "
-                           f"{prev} (only its sends left)")
+                self._note(f"t{tick} tx: {d.id} queued alongside running rush {prev} (only its sends left)")
                 return []
             else:
                 self._note(f"t{tick} tx: held {d.id} behind running {prev}")
@@ -1084,14 +1072,6 @@ class TablesPlayer(RootPlayer):
             k, h = self._tx_kind.get(str(token_of(a)), ("?", "?"))
             out.append((k, h, a))
         return out
-
-    def _live_eco_running(self, tick: int) -> bool:
-        """Live: the newest transaction handed to the loop (not reported unsent) is an eco-send chain (R5) still in
-        its sending window: the Runner is taken to be running it."""
-        if not self._live_txs:
-            return False
-        _tok, kind, how, end = self._live_txs[-1]
-        return kind == "economy" and how == "r5" and int(tick) <= int(end)
 
     # ---- enact-fix: the in-flight defence row ----
     def _live_answer_running(self, tick: int) -> bool:
@@ -1477,11 +1457,11 @@ class TablesPlayer(RootPlayer):
 
     def _due(self, obs: Any) -> list[Any]:
         if self._queue and self._tx_kind:
-            # a decision queued alongside a running rush (issue 47) or eco chain: its due rows go before the rush's /
-            # chain's due sends, so a send waiting for room in his queue (or for cash) does not hold them
+            # a decision queued alongside a running rush (issue 47): its due rows go before the rush's due sends, so a
+            # send waiting for room in his queue (or for cash) does not hold them
             tick = int(obs.tick)
             parts = self._queue_parts()
-            rush_send = [(k == "rush" or (k == "economy" and h == "r5")) and _is_send(a) for k, h, a in parts]
+            rush_send = [k == "rush" and _is_send(a) for k, _h, a in parts]
             if any(rush_send) and not all(rush_send):
                 rows = list(self._queue)
                 due = [i for i, r in enumerate(rows) if int(r[0]) <= tick]
@@ -1560,12 +1540,8 @@ class TablesPlayer(RootPlayer):
             from bloonsim.search.root import token_of
 
             kind = {id(a): self._tx_kind.get(str(token_of(a)), ("?", "?"))[0] for a in actions}
-            how0 = self._tx_kind.get(str(token_of(actions[0])), ("?", "?"))[1]
             if kind[id(actions[0])] == "rush":
                 mine = [a for a in actions if kind[id(a)] not in ("rush", "?")]
-            elif kind[id(actions[0])] == "economy" and how0 == "r5":  # a stalled eco chain: the rows queued alongside
-                tok0 = str(token_of(actions[0]))
-                mine = [a for a in actions if kind[id(a)] != "?" and str(token_of(a)) != tok0]
             else:
                 mine = []
             if mine:
