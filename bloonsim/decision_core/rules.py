@@ -774,6 +774,10 @@ class RuleCoreV2:
     #: fork; staged (wait on every scenario; an option on the natural rounds and wait's worst scenario, the best three
     #: on the rest; an unread scenario at wait's row plus the option's dFW). Needs ``lines_bound_order``. False: M2
     lines_scenarios: bool = True
+    #: the line scenarios (M3), the answers as options (M4) and the live reaction apply from this round on; before it
+    #: the core behaves as with ``lines_scenarios`` False. Fitted on the round-1 ladder 2026-11-14 (64 -> 70 of 87
+    #: seats with the scenarios off in rounds 1-2); 0 or 1 = from the start (before)
+    lines_scenarios_from_round: int = 3
     #: M3: a rush family's mass over the horizons now / +1 / +2 payouts of his: "equal" (thirds, the design's start)
     #: or "worst" (today's P1 reading: the worst horizon takes it all)
     threat_timing: str = "equal"
@@ -1718,7 +1722,8 @@ class RuleCoreV2:
             paid = [c for c in (_num(r.get("cost"), 0.0) for r in rows) if c > 0.0]
             return max(reserve_floor, min(paid, default=0.0))
 
-        m4 = bool(self.lines_decide and self.lines_scenarios and self.answers_as_options)
+        scen_on = bool(self.lines_scenarios) and int(rnd) >= int(self.lines_scenarios_from_round)
+        m4 = bool(self.lines_decide and scen_on and self.answers_as_options)
         # M4: no P(death) reading sets the reserve (the schedule alone, for R5 / R6 / R7 until M5)
         reserve = reserve_floor if m4 else reserve_of(nonpower)
         p1.update(reserve=round(reserve, 2), reserve_floor=round(reserve_floor, 2), passing_cash=len(passing_cash))
