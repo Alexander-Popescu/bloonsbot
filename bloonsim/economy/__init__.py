@@ -9,7 +9,8 @@ Modules:
   ``moab_class``), the pro farm curve (``load_farm_curve``, ``farm_curve.json``) and the economy planner ``plan``
   (forks through ``VulnForker.run_econ``);
 * :mod:`~bloonsim.economy.curves` (was ``decision/income_curve.py``): the pro income curve (``income_curve.json``:
-  ``load_income_curve``, ``target_income``, ``eco_send``) and, beside it, ``tower_count_curve.json``;
+  ``load_income_curve``, ``target_income``, ``eco_send``; ``tower_count_curve.json`` archived 2026-11-13 under
+  ``archive/tower_count_curve/``);
 * :mod:`~bloonsim.economy.sells` (out of ``decision/reactions.py``): ``ECO_TOWERS``,
   ``ECO_GROUP_SETS``, ``sell_values``;
 * :mod:`~bloonsim.economy.opponent_ledger` (was ``decision/opponent.py``): the farm value per round

@@ -137,13 +137,11 @@ class Priors:
     eco_bursts: dict
     farm_curve: dict
     income_curve: dict
-    tower_count: dict
     book: dict
     lines: dict
 
     @classmethod
     def load(cls, *, dataset: Path | None = None) -> "Priors":
-        from bloonsim.economy import curves
         from bloonsim.economy import ledger as econ
 
         def safe(fn: Callable[[], Any]) -> dict:
@@ -162,10 +160,6 @@ class Priors:
 
             return load_income_curve()
 
-        def towers() -> dict:
-            p = Path(curves.__file__).with_name("tower_count_curve.json")
-            return json.loads(p.read_text(encoding="utf-8"))
-
         def book() -> dict:
             from bloonsim.maps_ai.book import BOOK_PRO_PATH, load_book
 
@@ -178,11 +172,11 @@ class Priors:
 
         return cls(tier_paths=safe(lambda: tier_path_table(dataset)), farm_spots={},
                    rush_templates=safe(templates), eco_bursts=safe(bursts), farm_curve=safe(econ.load_farm_curve),
-                   income_curve=safe(income), tower_count=safe(towers), book=safe(book), lines={})
+                   income_curve=safe(income), book=safe(book), lines={})
 
     @classmethod
     def empty(cls) -> "Priors":
-        return cls({}, {}, {}, {}, {}, {}, {}, {}, {})
+        return cls({}, {}, {}, {}, {}, {}, {}, {})
 
     def tier_share(self, tower: str, rnd: int, path: int) -> float:
         """The pros' share of tiers on ``path`` of ``tower`` in ``rnd``'s band (0.5 without data)."""
