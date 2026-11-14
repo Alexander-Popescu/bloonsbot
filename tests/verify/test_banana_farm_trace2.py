@@ -162,13 +162,14 @@ def _hover_actions(lo, hi):  # noqa: ANN001, ANN202
     return {t: [a for t2, a in _CACHE["h"] if t2 == t] for t, _ in _CACHE["h"] if lo <= t <= hi}
 
 
-def _replay(gd, tid, S, E, seq, hover=None):  # noqa: ANN001, ANN202
+def _replay(gd, tid, S, E, seq, hover=None, withdraw=()):  # noqa: ANN001, ANN202
     """Replay farm ``tid`` from frame S: upgrades/sell as actions; collections as the derived ``HoverCollect``
-    actions (``hover``: tick -> actions) or, without them, as direct collects of the matching pickup."""
+    actions (``hover``: tick -> actions) or, without them, as direct collects of the matching pickup; the player's
+    bank clicks at the ticks ``withdraw`` (this trace is older than v5: it carries no bank balance to derive them)."""
     from bloonsim.engine import collectables as col
     from bloonsim.engine.phases import StepContext
     from bloonsim.engine.towers import WeaponPhase
-    from bloonsim.match.actions import SellTower, UpgradeTower
+    from bloonsim.match.actions import SellTower, UpgradeTower, WithdrawBank
 
     F = _frames()
     tw0 = F[S]["towers"][tid]
@@ -188,6 +189,8 @@ def _replay(gd, tid, S, E, seq, hover=None):  # noqa: ANN001, ANN202
                 acts += [UpgradeTower(st.id, path)] * (c[key] - a[key])
         if a is not None and c is None:
             acts.append(SellTower(st.id))
+        if t in withdraw:
+            acts.append(WithdrawBank(st.id))
         cash0 = m.state.players[1].cash
         texts = any(k["cls"] == "CTextEffectTask" and k["ptr"] not in {x["ptr"] for x in F[t - 1]["tasks"]}
                     for k in F[t]["tasks"])
@@ -304,8 +307,10 @@ def test_hover_collect_claims_one_pickup_within_20_and_pulls_it_at_600(gd):
 @pytest.mark.slow
 @needs_trace(TRACE)
 def test_farm_635_bank_path_matches_the_trace(gd):
-    r = _replay(gd, 635, 21341, 21615, (1, 1, 1, 1, 0, 0))
+    # four deposits of 15 (21394, 21456, 21518, 21580: Collectable tasks born dead); the player clicks the bank at
+    # 21583 (cash +60 = the whole balance, no pickup, no text effect), so the sale at 21608 pays the sell value alone
+    r = _replay(gd, 635, 21341, 21615, (1, 1, 1, 1, 0, 0), withdraw=(21583,))
     assert r["weapon_mismatch"] == []  # incl. the bank slots from 0/3 (MaxShots 45/100/104/118)
     # the 0/0 bunch outlives the 0/3 upgrade (the trace shows it with owner 0: its weapon was deleted)
     assert [t for t, _ in r["sim_c"]] == [21388] and r["ydiff"] == []
-    assert r["cash"][-1] == (21608, 12200.0, 12200.0)  # the bank balance is not paid out on sale
+    assert r["cash"][-2:] == [(21583, 60.0, 60.0), (21608, 12200.0, 12200.0)]
