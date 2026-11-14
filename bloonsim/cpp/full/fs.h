@@ -353,6 +353,7 @@ struct Rules {
     std::vector<int> bloons_forced_camo;
     bool disable_regen_bloons = false;
     bool can_send_bloons = true;
+    bool bloon_spawn_send_to_self = false;  // [pwf] Modes/PlayWithFire.mode
     i64 bloon_unlock_round_offset = 2;
     double bloon_unlock_round_multiplier = 1;
     i64 camo_unlock_round = 12, regen_unlock_round = 8;
@@ -579,6 +580,12 @@ struct Sparse {
     bool has(i64 r) const { return st[r] != 0; }
 };
 
+// [ug-hold] BloonTable.ug_hold: a child keeps its parent's path (underground) flag until its distance passes `hold`
+struct UgHold {
+    float hold = 0.0f;
+    u8 flag = 0;
+};
+
 struct Bloons {
     i64 n = 0;
     std::vector<i64> id;
@@ -600,6 +607,7 @@ struct Bloons {
     Sparse<int> last_damage_type;  // interned damage type name ("" allowed)
     Sparse<i64> engine_flags;
     Sparse<std::vector<i64>> regrow_history;  // tuple
+    Sparse<UgHold> ug_hold;  // [ug-hold] (hold, flag)
     std::vector<GoneTower> gone;  // removed towers still referenced by statuses (StatusInst::gone), fs_status.cpp
     // [C9-1] lazy compaction (fs_bloons.cpp purge_dead): a purged row is a dead row the reference's BloonTable.compact
     // has already dropped; it stays in the columns (alive 0, no sparse entries) until the real compaction runs
@@ -656,6 +664,7 @@ struct WaveRuntime {
 struct Spawner {
     std::vector<WaveRuntime> natural_waves;
     std::vector<WaveRuntime> send_queue;
+    std::vector<WaveRuntime> self_queue;  // [pwf] the owner's own sends under BloonSpawnSendToSelf (queue 1)
     i64 spawn_counter = 0;
 };
 
@@ -1264,6 +1273,7 @@ void process_round_start_timers(Ctx& c);
 void process_round_end_check(Ctx& c);
 void handle_round_complete(Ctx& c, const NetMsg& m);
 bool enqueue_sent_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow, i64 sender);
+void enqueue_self_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow, i64 sender);  // [pwf]
 // match.sends.queued_against ("mirror"); latency < 0: the network latency ([send-split] else the purchase's transit)
 i64 queued_against(const State& s, int sender, double latency = -1.0);
 // [send-mirror] match.sends.mirror_record: a purchase now enters the sender's mirror (Player::mirror_lag); latency < 0:

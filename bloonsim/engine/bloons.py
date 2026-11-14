@@ -70,7 +70,7 @@ WS2 implementation notes:
 from __future__ import annotations
 
 import weakref
-from dataclasses import dataclass, field, fields
+from dataclasses import MISSING, dataclass, field, fields
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -154,6 +154,29 @@ class BloonTable:
     #: [RE-BLOONS] id -> CRegenStatusEffect type history (type_idx, oldest first); the back is the current type.
     #: Absent for bloons that never had Regen (or were built without one: the graph fallback is used).
     regrow_history: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    #: [ug-hold] id -> (hold distance, path flag): a child keeps the path (underground) flag of its parent until its
+    #: distance passes the parent's (the parent's move cursor), then the route mask again (:func:`_apply_ug_hold`).
+    #: Interchange 230913 s0 6939-6940: a Black popped at 111.0 (past the underpass (95.8, 108.2]) puts its first
+    #: Pink at 102.6, inside it; the game's Ninja shuriken hits that Pink at 103.95 (the sim had it underground).
+    #: Sparse: only children whose route mask differs from the inherited flag somewhere on [own distance, hold].
+    ug_hold: dict[int, tuple[float, bool]] = field(default_factory=dict, metadata={"digest": "unless_default"})
+
+    def __setstate__(self, state: Any) -> None:
+        """Unpickle / copy (a slotted object's state is ``(None, {slot: value})``); a table pickled before a field
+        was added (e.g. [ug-hold] ``ug_hold``) gets that field's default."""
+        if isinstance(state, tuple) and len(state) == 2:
+            vals = dict(state[0] or {})
+            vals.update(state[1] or {})
+        else:
+            vals = dict(state)
+        for f in fields(self):
+            if f.name in vals:
+                v = vals[f.name]
+            elif f.default_factory is not MISSING:  # type: ignore[misc]
+                v = f.default_factory()  # type: ignore[misc]
+            else:
+                v = f.default
+            object.__setattr__(self, f.name, v)
 
     def append(self, **cols: object) -> int:
         """Append one bloon (all columns), return its row index."""
@@ -186,7 +209,7 @@ class BloonTable:
             setattr(self, name, getattr(self, name)[: self.n][keep])
         self.n = int(keep.sum())
         for d in (self.statuses, self.hit_ring, self.moab_ancestors, self.overflow, self.last_damage_type,
-                  self.engine_flags, self.regrow_history):
+                  self.engine_flags, self.regrow_history, self.ug_hold):
             if d:
                 for bid in dead_ids.tolist():
                     d.pop(bid, None)
@@ -654,6 +677,8 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         todo = np.flatnonzero(leak[done:] | (active[done:] & b.popped[done:n0]) | due[done:]) + done
         if todo.size or pending:
             _resolve(ms, side, gd, ctx, t, routes, todo, leak, due, pending=pending, flush=True)
+    if b.ug_hold:
+        _apply_ug_hold(side, gd)
     _grid_hook(ms, side, gd, ctx)
 
 
@@ -920,6 +945,41 @@ def _ring(values: list[int], cap: int) -> list[int]:
     return values[-cap:] if len(values) > cap else values
 
 
+def _path_flag(b: BloonTable, r: "RuntimeRoute", row: int) -> tuple[float, bool]:
+    """[ug-hold] (hold, path flag) a bloon hands to its children: its own held flag while it is still within its hold,
+    else the route's underground mask at its distance (the type does not enter: a MOAB's path flag is handed down);
+    the hold is the furthest of its own hold and its distance."""
+    d = float(b.distance[row])
+    h = b.ug_hold.get(int(b.id[row])) if b.ug_hold else None
+    if h is not None and d <= h[0]:
+        return float(h[0]), bool(h[1])
+    return d, bool(r.underground and r.point_at(d)[2])
+
+
+def _hold_needed(r: "RuntimeRoute", cd: float, hold: float, flag: bool) -> bool:
+    """[ug-hold] Whether the route mask differs from ``flag`` somewhere on [cd, hold] (a child at ``cd``)."""
+    if cd > hold or not r.underground:
+        return False
+    if bool(r.point_at(cd)[2]) != flag:
+        return True
+    return any(cd <= lo <= hold or cd <= hi <= hold for lo, hi in r.underground)
+
+
+def _apply_ug_hold(side: "SideState", gd: "GameData") -> None:
+    """[ug-hold] End of the BLOONS phase: a held child within its hold keeps the inherited flag (the move wrote the
+    route mask), past it the entry is dropped (the mask stands)."""
+    b = side.bloons
+    can = tables(gd).can_go_underground
+    n = b.n
+    for bid in list(b.ug_hold):
+        hold, flag = b.ug_hold[bid]
+        r = int(np.searchsorted(b.id[:n], bid))
+        if r >= n or int(b.id[r]) != bid or not bool(b.alive[r]) or float(b.distance[r]) > hold:
+            del b.ug_hold[bid]
+            continue
+        b.underground[r] = flag and bool(can[int(b.type_idx[r])])
+
+
 def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, routes: dict[int, "RuntimeRoute"],
          row: int, pending: list[dict[str, Any]], top: bool = False) -> tuple[list[int], bool]:
     """``PopBloon``: remove the parent, create its children (appended). Returns (child ids, whether the children are
@@ -997,6 +1057,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
     rnd = side.round.round
     route = int(b.route[row])
     r = routes[route]
+    p_hold, p_flag = _path_flag(b, r, row)  # [ug-hold]
     child_fp = bool(b.freeplay[row]) and ctx.unknowns.freeplay_status_inherited
     ring = b.hit_ring.get(pid)
     anc = list(b.moab_ancestors.get(pid, ()))
@@ -1017,6 +1078,10 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         camo = bool(b.camo[row]) and not bool(t.camo_immune[c])
         rg = bool(b.regrow[row]) and not bool(t.regen_immune[c])
         x, y, ug_here = r.point_at(cd)  # position_at + underground_mask at cd
+        if float(cd) <= p_hold:  # [ug-hold] behind (or at) the parent's cursor: the parent's path flag
+            ug_here = p_flag
+            if _hold_needed(r, float(cd), p_hold, p_flag):
+                b.ug_hold[cid] = (p_hold, p_flag)
         ug = bool(t.can_go_underground[c]) and ug_here
         rows_out.append(dict(
             id=cid, alive=True, popped=hp_now <= 0, type_idx=c,
@@ -1214,7 +1279,7 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
         regrow_timer=0.0, sent=bool(b.sent[row]), natural=False,
         underground=bool(b.underground[row]) and bool(t.can_go_underground[nxt]),
         spawn_round=int(b.spawn_round[row]), freeplay=fp))
-    for d in (b.hit_ring, b.moab_ancestors, b.last_damage_type):
+    for d in (b.hit_ring, b.moab_ancestors, b.last_damage_type, b.ug_hold):  # [ug-hold] the cursor goes along
         if old in d:
             d[new] = d.pop(old)
     b.regrow_history.pop(old, None)

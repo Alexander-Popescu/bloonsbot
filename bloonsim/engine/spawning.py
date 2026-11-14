@@ -89,6 +89,10 @@ class SideSpawnerState:
     natural_waves: list[WaveRuntime] = field(default_factory=list)  # current round
     #: Sent queue (``rm+0x48``). Index 0 is the head: it is spawning, or starts ticking next tick if just promoted.
     send_queue: list[WaveRuntime] = field(default_factory=list)
+    #: [pwf] the field owner's own sends under ``BloonSpawnSendToSelf`` (Play With Fire): the game's second sent queue
+    #: (trace wave records ``queue`` 1; Battles TV interchange 230913 field 0 from tick 1701: player 0's BlueSpaced1
+    #: sends, five at once, the head spawning on its own timer beside queue 0). Index 0 is the head, as ``send_queue``.
+    self_queue: list[WaveRuntime] = field(default_factory=list, metadata={"digest": "unless_default"})
     #: [WS9] CBloonManager+0x3148: natural spawns so far (match-cumulative; IncreaseSpawnCounter @0x10010d488)
     spawn_counter: int = 0
 
@@ -186,6 +190,19 @@ def enqueue_sent_wave(side: "SideState", gd: "GameData", ctx: "StepContext", blo
         # G4: head at once, ticked by this tick's ROUND_SPAWNING (NETWORK runs before it)
         _emit_started(side, ctx, w, starts_tick=ctx.tick)
     return True
+
+
+def enqueue_self_wave(side: "SideState", gd: "GameData", ctx: "StepContext", bloonset: str, *, camo: bool,
+                      regrow: bool, sender: int) -> None:
+    """[pwf] ``BloonSpawnSendToSelf`` (``Modes/PlayWithFire.mode``): the send also enters its sender's own field, in
+    the second sent queue, in the same tick as the receiver's copy (Battles TV interchange 230913: wave id 123 first
+    listed in frame 1701 on both fields, timer -Interval + dt on each). Same wave info and modifiers as a received
+    send."""
+    w = sent_wave_runtime(gd, bloonset, camo=camo, regrow=regrow, sender=sender, modifiers=side.spawn_modifiers)
+    w.queued_tick = ctx.tick
+    if getattr(side.spawner, "self_queue", None) is None:
+        side.spawner.self_queue = []
+    side.spawner.self_queue.append(w)
 
 
 def apply_modifier_to_waves(side: "SideState", mod: "SpawnModifierInstance") -> None:
@@ -367,3 +384,10 @@ def process_spawning(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> No
             sp.send_queue.pop(0)
             if sp.send_queue:
                 _emit_started(side, ctx, sp.send_queue[0], starts_tick=ctx.tick + 1)
+    if getattr(sp, "self_queue", None):  # (a state pickled before [pwf] has no self_queue)
+        # [pwf] the second queue runs beside the first, head only, in the same way
+        head = sp.self_queue[0]
+        if not head.finished:
+            tick_wave(side, gd, ctx, head)
+        if head.finished:
+            sp.self_queue.pop(0)

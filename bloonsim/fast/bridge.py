@@ -883,7 +883,8 @@ def _bloons_pack(b: Any) -> tuple:
     return (n, *arrs,
             [(bid, [_status_pack(st) for st in sts.values()]) for bid, sts in b.statuses.items()],
             list(b.hit_ring.items()), list(b.moab_ancestors.items()), list(b.overflow.items()),
-            list(b.last_damage_type.items()), list(b.engine_flags.items()), list(b.regrow_history.items()))
+            list(b.last_damage_type.items()), list(b.engine_flags.items()), list(b.regrow_history.items()),
+            [(bid, (float(h), bool(f))) for bid, (h, f) in (getattr(b, "ug_hold", None) or {}).items()])  # [ug-hold]
 
 
 def _tower_pack(gd: "GameData", t: Any) -> tuple:
@@ -1109,7 +1110,9 @@ def _side_pack(side: Any, gd: "GameData") -> tuple:
     r = side.round
     return (side.index, side.map_name, side.map_side, _bloons_pack(side.bloons),
             ([_wave_pack(w) for w in sp.natural_waves], [_wave_pack(w) for w in sp.send_queue],
-             int(sp.spawn_counter)),
+             int(sp.spawn_counter),
+             # [pwf] self_queue (a state pickled before it has none)
+             [_wave_pack(w) for w in (getattr(sp, "self_queue", None) or ())]),
             [(m.id, m.source, m.owner_player, m.remaining, m.affects, m.speed_multiplier, m.interval_multiplier,
               m.health_multiplier, bool(m.affects_children), m.persists, m.params) for m in side.spawn_modifiers],
             (r.round, bool(r.active), r.natural_alive, r.completed_at, r.spawn_window, r.pattern_round, r.pattern_pos),
@@ -1348,16 +1351,18 @@ def _bloons_unpack(b: Any, t: tuple) -> None:
     b.last_damage_type = dict(t[24])
     b.engine_flags = dict(t[25])
     b.regrow_history = dict(t[26])
+    b.ug_hold = {bid: (h, f) for bid, (h, f) in t[27]}  # [ug-hold]
 
 
 def _side_unpack(side: Any, t: tuple) -> None:
     from bloonsim.engine.state import SpawnModifierInstance
 
     _bloons_unpack(side.bloons, t[3])
-    nw, sq, counter = t[4]
+    nw, sq, counter, selfq = t[4]
     sp = side.spawner
     sp.natural_waves = [_wave_unpack(w) for w in nw]
     sp.send_queue = [_wave_unpack(w) for w in sq]
+    sp.self_queue = [_wave_unpack(w) for w in selfq]  # [pwf]
     sp.spawn_counter = counter
     side.spawn_modifiers = [SpawnModifierInstance(id=m[0], source=m[1], owner_player=m[2], remaining=m[3], affects=m[4],
                                                   speed_multiplier=m[5], interval_multiplier=m[6],

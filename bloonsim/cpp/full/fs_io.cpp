@@ -370,6 +370,7 @@ bool data_from_pack(PyObject* pack, Data* D) {
         RF(bloon_unlock_round_multiplier); RI(camo_unlock_round); RI(regen_unlock_round); RF(camo_cost_mod);
         RF(regen_cost_mod); RF(power_energy_cost); RF(power_global_cooldown);
         RI(health_limit); RB(use_single_life);  // [sim-lives-native]
+        RB(bloon_spawn_send_to_self);  // [pwf]
         PyObject* fc = getk(rules, "bloons_forced_camo");
         if (!fc) return false;
         Seq s(fc);
@@ -1064,7 +1065,7 @@ static PyObject* gone_to_py(const Bloons& b, int idx, std::vector<PyObject*>& ca
 
 static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*, int>>& gone_memo) {
     Seq t(o);
-    if (!t.ok() || t.size() != 27) { PyErr_SetString(PyExc_ValueError, "bloons tuple"); return false; }
+    if (!t.ok() || t.size() != 28) { PyErr_SetString(PyExc_ValueError, "bloons tuple"); return false; }
     i64 n;
     if (!as_i64(t[0], &n)) return false;
     b.n = n;
@@ -1102,7 +1103,16 @@ static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*,
                      "last_damage_type") &&
          sparse_from(t[25], b, b.engine_flags, [](PyObject* v, i64* out) { return as_i64(v, out); }, "engine_flags") &&
          sparse_from(t[26], b, b.regrow_history, [](PyObject* v, std::vector<i64>* out) { return ints_from(v, out); },
-                     "regrow_history");
+                     "regrow_history") &&
+         sparse_from(t[27], b, b.ug_hold, [](PyObject* v, UgHold* out) {  // [ug-hold] (hold, flag)
+             Seq p(v);
+             double h;
+             bool f;
+             if (!p.ok() || p.size() != 2 || !as_f64(p[0], &h) || !as_bool(p[1], &f)) return false;
+             out->hold = (float)h;
+             out->flag = f ? 1 : 0;
+             return true;
+         }, "ug_hold");
     return ok;
 }
 
@@ -1121,6 +1131,9 @@ static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) 
     PyObject* ldt = sparse_to(b, b.last_damage_type, [](int v) { PyObject* o = pystr(v); Py_INCREF(o); return o; });
     PyObject* ef = sparse_to(b, b.engine_flags, [](i64 v) { return PyLong_FromLongLong(v); });
     PyObject* hist = sparse_to(b, b.regrow_history, [](const std::vector<i64>& v) { return ints_to_tuple(v); });
+    PyObject* ugh = sparse_to(b, b.ug_hold, [](const UgHold& v) {  // [ug-hold]
+        return Py_BuildValue("(dO)", (double)v.hold, v.flag ? Py_True : Py_False);
+    });
     if (b.n_purged > 0) {  // [C9-1] the kept rows in row order (export only); [C10-2] the live-row list
         const std::vector<i64>& keep = b.live;
         const i64 m = (i64)keep.size();
@@ -1130,18 +1143,18 @@ static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) 
             for (i64 k = 0; k < m; k++) out[(size_t)k] = v[(size_t)keep[(size_t)k]];
             return to_bytes(out, m);
         };
-        return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNN)", m, g(b.id), g(b.alive), g(b.popped), g(b.type_idx),
+        return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNNN)", m, g(b.id), g(b.alive), g(b.popped), g(b.type_idx),
                              g(b.spawned_type_idx), g(b.health), g(b.max_health), g(b.route), g(b.distance), g(b.x),
                              g(b.y), g(b.camo), g(b.regrow), g(b.regrow_timer), g(b.sent), g(b.natural),
-                             g(b.underground), g(b.spawn_round), g(b.freeplay), sts, ring, anc, ovf, ldt, ef, hist);
+                             g(b.underground), g(b.spawn_round), g(b.freeplay), sts, ring, anc, ovf, ldt, ef, hist, ugh);
     }
     i64 n = b.n;
-    return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNN)", n, to_bytes(b.id, n), to_bytes(b.alive, n), to_bytes(b.popped, n),
+    return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNNN)", n, to_bytes(b.id, n), to_bytes(b.alive, n), to_bytes(b.popped, n),
                          to_bytes(b.type_idx, n), to_bytes(b.spawned_type_idx, n), to_bytes(b.health, n),
                          to_bytes(b.max_health, n), to_bytes(b.route, n), to_bytes(b.distance, n), to_bytes(b.x, n),
                          to_bytes(b.y, n), to_bytes(b.camo, n), to_bytes(b.regrow, n), to_bytes(b.regrow_timer, n),
                          to_bytes(b.sent, n), to_bytes(b.natural, n), to_bytes(b.underground, n),
-                         to_bytes(b.spawn_round, n), to_bytes(b.freeplay, n), sts, ring, anc, ovf, ldt, ef, hist);
+                         to_bytes(b.spawn_round, n), to_bytes(b.freeplay, n), sts, ring, anc, ovf, ldt, ef, hist, ugh);
 }
 
 static bool int_list_types(const Data& d, PyObject* tup, std::vector<int>* out) {
@@ -1575,9 +1588,14 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
     if (!bloons_from(t[3], sd.bloons, gone_memo)) return false;
     {
         Seq sp(t[4]);
-        if (!sp.ok() || sp.size() != 3) return false;
-        Seq nw(sp[0]), sq(sp[1]);
-        if (!nw.ok() || !sq.ok()) return false;
+        if (!sp.ok() || sp.size() != 4) return false;
+        Seq nw(sp[0]), sq(sp[1]), selfq(sp[3]);  // [pwf] sp[3] = the self queue
+        if (!nw.ok() || !sq.ok() || !selfq.ok()) return false;
+        for (Py_ssize_t i = 0; i < selfq.size(); i++) {
+            WaveRuntime w;
+            if (!wave_from(selfq[i], &w)) return false;
+            sd.spawner.self_queue.push_back(std::move(w));
+        }
         for (Py_ssize_t i = 0; i < nw.size(); i++) {
             WaveRuntime w;
             if (!wave_from(nw[i], &w)) return false;
@@ -1672,7 +1690,9 @@ static PyObject* side_to(const Data& d, const Side& sd) {
     for (size_t i = 0; i < sd.spawner.natural_waves.size(); i++) PyList_SET_ITEM(nw, i, wave_to(sd.spawner.natural_waves[i]));
     PyObject* sq = PyList_New((Py_ssize_t)sd.spawner.send_queue.size());
     for (size_t i = 0; i < sd.spawner.send_queue.size(); i++) PyList_SET_ITEM(sq, i, wave_to(sd.spawner.send_queue[i]));
-    PyObject* sp = Py_BuildValue("(NNL)", nw, sq, sd.spawner.spawn_counter);
+    PyObject* selfq = PyList_New((Py_ssize_t)sd.spawner.self_queue.size());  // [pwf]
+    for (size_t i = 0; i < sd.spawner.self_queue.size(); i++) PyList_SET_ITEM(selfq, i, wave_to(sd.spawner.self_queue[i]));
+    PyObject* sp = Py_BuildValue("(NNLN)", nw, sq, sd.spawner.spawn_counter, selfq);
     PyObject* mods = PyList_New((Py_ssize_t)sd.spawn_modifiers.size());
     for (size_t i = 0; i < sd.spawn_modifiers.size(); i++) {
         const SpawnModifier& m = sd.spawn_modifiers[i];

@@ -135,6 +135,10 @@ def deliver_sent_wave(ms: "MatchState", gd: "GameData", ctx: "StepContext", send
     p = payload
     ok = spawning.enqueue_sent_wave(ms.sides[receiver], gd, ctx, p["bloonset"], camo=bool(p["camo"]),
                                     regrow=bool(p["regrow"]), sender=sender)
+    if bool(getattr(gd.rules, "bloon_spawn_send_to_self", False)):
+        # [pwf] Play With Fire: the same wave also enters the sender's own field (its second queue), same tick
+        spawning.enqueue_self_wave(ms.sides[sender], gd, ctx, p["bloonset"], camo=bool(p["camo"]),
+                                   regrow=bool(p["regrow"]), sender=sender)
     ctx.emit(Event(kind=EventKind.SEND_QUEUED, tick=ctx.tick, player=sender, side=receiver,
                    data={"bloonset": p["bloonset"], "camo": bool(p["camo"]), "regrow": bool(p["regrow"]),
                          "accepted": bool(ok), "posted_tick": posted_tick}))

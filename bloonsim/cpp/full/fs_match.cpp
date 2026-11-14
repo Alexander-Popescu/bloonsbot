@@ -317,6 +317,8 @@ static void deliver_messages(Ctx& c) {
             const Val* bs = dget(m.payload, K::bloonset);
             bool camo = payload_bool(m.payload, K::camo), regrow = payload_bool(m.payload, K::regrow);
             bool ok = enqueue_sent_wave(c, s.sides[receiver], bs->s, camo, regrow, m.sender);
+            if (c.d.rules.bloon_spawn_send_to_self)  // [pwf] network.deliver_sent_wave: the sender's own field too
+                enqueue_self_wave(c, s.sides[(size_t)m.sender], bs->s, camo, regrow, m.sender);
             Dict data;
             data.push_back(KV{K::bloonset, Val::st(bs->s)});
             data.push_back(KV{K::camo, Val::bo(camo)});
