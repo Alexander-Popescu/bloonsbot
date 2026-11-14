@@ -370,6 +370,7 @@ bool data_from_pack(PyObject* pack, Data* D) {
         RF(bloon_unlock_round_multiplier); RI(camo_unlock_round); RI(regen_unlock_round); RF(camo_cost_mod);
         RF(regen_cost_mod); RF(power_energy_cost); RF(power_global_cooldown);
         RI(health_limit); RB(use_single_life);  // [sim-lives-native]
+        RB(bloon_spawn_send_to_self);  // [pwf]
         PyObject* fc = getk(rules, "bloons_forced_camo");
         if (!fc) return false;
         Seq s(fc);
@@ -1575,9 +1576,14 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
     if (!bloons_from(t[3], sd.bloons, gone_memo)) return false;
     {
         Seq sp(t[4]);
-        if (!sp.ok() || sp.size() != 3) return false;
-        Seq nw(sp[0]), sq(sp[1]);
-        if (!nw.ok() || !sq.ok()) return false;
+        if (!sp.ok() || sp.size() != 4) return false;
+        Seq nw(sp[0]), sq(sp[1]), selfq(sp[3]);  // [pwf] sp[3] = the self queue
+        if (!nw.ok() || !sq.ok() || !selfq.ok()) return false;
+        for (Py_ssize_t i = 0; i < selfq.size(); i++) {
+            WaveRuntime w;
+            if (!wave_from(selfq[i], &w)) return false;
+            sd.spawner.self_queue.push_back(std::move(w));
+        }
         for (Py_ssize_t i = 0; i < nw.size(); i++) {
             WaveRuntime w;
             if (!wave_from(nw[i], &w)) return false;
@@ -1672,7 +1678,9 @@ static PyObject* side_to(const Data& d, const Side& sd) {
     for (size_t i = 0; i < sd.spawner.natural_waves.size(); i++) PyList_SET_ITEM(nw, i, wave_to(sd.spawner.natural_waves[i]));
     PyObject* sq = PyList_New((Py_ssize_t)sd.spawner.send_queue.size());
     for (size_t i = 0; i < sd.spawner.send_queue.size(); i++) PyList_SET_ITEM(sq, i, wave_to(sd.spawner.send_queue[i]));
-    PyObject* sp = Py_BuildValue("(NNL)", nw, sq, sd.spawner.spawn_counter);
+    PyObject* selfq = PyList_New((Py_ssize_t)sd.spawner.self_queue.size());  // [pwf]
+    for (size_t i = 0; i < sd.spawner.self_queue.size(); i++) PyList_SET_ITEM(selfq, i, wave_to(sd.spawner.self_queue[i]));
+    PyObject* sp = Py_BuildValue("(NNLN)", nw, sq, sd.spawner.spawn_counter, selfq);
     PyObject* mods = PyList_New((Py_ssize_t)sd.spawn_modifiers.size());
     for (size_t i = 0; i < sd.spawn_modifiers.size(); i++) {
         const SpawnModifier& m = sd.spawn_modifiers[i];

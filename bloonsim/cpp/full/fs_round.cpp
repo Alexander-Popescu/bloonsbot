@@ -106,6 +106,11 @@ void process_spawning(Ctx& c) {
             if (!sp.send_queue.empty()) emit_started(c, side, sp.send_queue[0], c.tick + 1);
         }
     }
+    if (!sp.self_queue.empty()) {  // [pwf] engine.spawning.process_spawning: the second queue beside the first
+        WaveRuntime& head = sp.self_queue[0];
+        if (head.remaining_count > 0) tick_wave(c, side, head);
+        if (sp.self_queue[0].remaining_count <= 0) sp.self_queue.erase(sp.self_queue.begin());
+    }
 }
 
 // engine.spawning.sent_wave_runtime
@@ -141,6 +146,13 @@ bool enqueue_sent_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow,
     sp.send_queue.push_back(std::move(w));
     if (was_empty) emit_started(c, side, sp.send_queue.back(), c.tick);  // G4: ticks in its arrival tick
     return true;
+}
+
+// engine.spawning.enqueue_self_wave ([pwf] BloonSpawnSendToSelf: the send also enters its sender's own field)
+void enqueue_self_wave(Ctx& c, Side& side, int bloonset, bool camo, bool regrow, i64 sender) {
+    WaveRuntime w = sent_wave_runtime(c.d, side, bloonset, camo, regrow, sender);
+    w.queued_tick = c.tick;
+    side.spawner.self_queue.push_back(std::move(w));
 }
 
 // engine.spawning.wave_remaining_ticks (the exact float32 recurrence of tick_wave, modifiers included)

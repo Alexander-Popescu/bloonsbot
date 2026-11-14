@@ -1180,6 +1180,14 @@ static u64 side_fingerprint(const State& s, int slot) {
         }
     }
     H.u((u64)sd.spawner.spawn_counter);
+    if (!sd.spawner.self_queue.empty()) {  // [pwf] hashed only when used (digests without it unchanged)
+        H.tag('Q');
+        H.u((u64)sd.spawner.self_queue.size());
+        for (auto& w : sd.spawner.self_queue) {
+            H.u((u64)w.bloon); H.u((u64)w.remaining_count); hf(H, w.interval); hf(H, w.timer); H.u(w.camo);
+            H.u(w.regrow); H.u((u64)w.bloonset); H.u((u64)w.sender); H.u((u64)w.queued_tick);
+        }
+    }
     for (auto& m : sd.spawn_modifiers) {
         H.u((u64)m.source); H.u((u64)m.owner_player); hf(H, m.remaining); H.u((u64)m.affects);
         hf(H, m.speed_multiplier); hf(H, m.interval_multiplier); hf(H, m.health_multiplier); H.u((u64)m.persists);
