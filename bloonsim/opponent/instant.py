@@ -1725,6 +1725,21 @@ class ReactionPolicy:
                            gate_rbe)
         return p
 
+    def peek_copy(self) -> "ReactionPolicy":
+        """A copy that decides exactly as this policy would at its next decision and leaves this one untouched (the
+        live player's priced reaction: what the policy would issue, before the line table prices it): every field
+        the same, the containers a decision changes copied (unlike :meth:`fork_copy`, nothing is reset)."""
+        import copy as _copy
+
+        p = _copy.copy(self)
+        p.window, p.seen, p.stream = list(self.window), list(self.seen), list(self.stream)
+        p.queue, p.waiting = list(self.queue), list(self.waiting)
+        p.cash_wait = [[r, n] for r, n in self.cash_wait]
+        p._results, p._pending, p.log = list(self._results), list(self._pending), list(self.log)
+        p._power_note, p.collected = dict(self._power_note), dict(self.collected)
+        p.heads = self.heads.copy()
+        return p
+
     @property
     def idle(self) -> bool:
         """Nothing left to do until re-armed (fired and every action answered, or nothing armed) and no arming

@@ -186,6 +186,15 @@ class TablesPlayer(RootPlayer):
         #: round 11 fix: the live reaction's refused actions (tick, action type, reject reason), for the log
         self.pi_refused: list[tuple[int, str, str]] = []
         self._pi_refused_logged = 0
+        #: ``RuleCoreV2.live_react_priced``: the reaction decisions issued, the periods held back because the line
+        #: table did not value the reaction best (``pi_priced_out``) or had no row / no table of the round for it
+        #: (``pi_unpriced``); the last state noted ((state, keys); None: nothing pending) and whether this episode's
+        #: unpriced reaction asked for a new decision already
+        self.pi_issued = 0
+        self.pi_priced_out = 0
+        self.pi_unpriced = 0
+        self._pi_state: tuple[str, tuple[str, ...]] | None = None
+        self._pi_danger = False
         #: M8 (design §10, ``RuleCoreV2.follow_line``): the line being followed (``_start_line``), the trigger of the
         #: last decision, and the counters the log carries (``follow`` in each record)
         self._line: dict[str, Any] | None = None
@@ -1441,8 +1450,9 @@ class TablesPlayer(RootPlayer):
         c = self.core
         if not (getattr(c, "live_react", False) and getattr(c, "lines_scenarios", False)) or self.runner is None:
             return []
-        if int(getattr(obs, "round", 0) or 0) < int(getattr(c, "lines_scenarios_from_round", 0) or 0):
-            return []  # the scenarios (and with them the live reaction) apply from this round on
+        priced = bool(getattr(c, "live_react_priced", False))
+        if not priced and int(getattr(obs, "round", 0) or 0) < int(getattr(c, "lines_scenarios_from_round", 0) or 0):
+            return []  # unpriced, the scenarios (and with them the live reaction) apply from this round on
         if bool(getattr(obs, "match_over", False)):
             return []
         tick = int(obs.tick)
@@ -1479,6 +1489,9 @@ class TablesPlayer(RootPlayer):
             if tick < self._pi_next:
                 return []
             self._pi_next = tick + PI_PERIOD_TICKS
+            # ``live_react_priced``: what the policy would issue, on a copy; issued only when the line table prices it
+            if priced and not self._pi_priced(obs, tick):
+                return []
             # the cash on hand, as the fork's reaction reads it (``VulnForker.run_vuln``: ``r.cash``)
             acts = list(self._pi.live(obs, cash=float(obs.me.cash or 0.0)) or ())
         except Exception as e:  # noqa: BLE001 - the reaction never stops the player (noted)
@@ -1487,8 +1500,68 @@ class TablesPlayer(RootPlayer):
         for a in acts:
             self.pi_actions.append((tick, repr(a)))
         if acts:
+            self.pi_issued += 1
             self._note(f"t{tick} pi: {len(acts)} reaction actions ({', '.join(type(a).__name__ for a in acts)})")
         return acts
+
+    def _pi_priced(self, obs: Any, tick: int) -> bool:
+        """``RuleCoreV2.live_react_priced``: whether the live reaction's decision of this period goes out. The policy
+        decides on a copy (``ReactionPolicy.peek_copy``): nothing to issue, the real one decides too (the same empty
+        answer; its state moves on as before). Else the reaction keys of the actions (``line:react:<key>`` rows) are
+        priced on the core's latest line table of this round (``_V2Memory.line_table``, the V the choice used): they
+        go out only when the best of their rows beats every other line of the table (wait included) by the act margin.
+        Otherwise the real policy is left unconsumed (the test is made again next period): ``pi_priced_out`` (the rows
+        read, not best) or ``pi_unpriced`` (no table of this round, or a key without a row: the first one of an
+        episode asks for a new decision, trigger ``danger``)."""
+        peek = self._pi.peek_copy()
+        pacts = list(peek.live(obs, cash=float(obs.me.cash or 0.0)) or ())
+        if not pacts:
+            self._pi_state, self._pi_danger = None, False
+            return True
+        keys = tuple(sorted({str(i.key) for i in peek.waiting[-len(pacts):]}))
+        rows = {k: f"line:react:{k}" for k in keys}
+        rnd = int(getattr(obs, "round", 0) or 0)
+        tab = getattr(getattr(self.core, "mem", None), "line_table", None)
+        if tab is not None and int(tab.get("round", -1)) != rnd:
+            tab = None
+        vals = dict((tab or {}).get("values") or {})
+        barred = set((tab or {}).get("barred") or ())
+        what = ""
+        if tab is None or any(r not in vals and r not in barred for r in rows.values()):
+            state = "unpriced"
+            what = ("no line table of round %d" % rnd if tab is None else
+                    "no row for " + ",".join(r for r in rows.values() if r not in vals and r not in barred)
+                    + f" in root t{tab.get('root')}")
+        else:
+            got = [r for r in rows.values() if r in vals]
+            kb = max(got, key=lambda r: vals[r]) if got else None
+            other = [(v, k) for k, v in vals.items() if k != kb]
+            ob = max(other, default=(float("-inf"), "-"))
+            margin = float(tab.get("margin") or 0.0)
+            if kb is not None and vals[kb] > ob[0] + max(1e-9, margin):
+                state = "issued"
+                what = f"{kb} {vals[kb]:,.0f} > {ob[1]} {ob[0]:,.0f} (root t{tab.get('root')})"
+            else:
+                state = "priced_out"
+                what = ((f"{kb} {vals[kb]:,.0f}" if kb is not None else "rows not allowed: " + ",".join(rows.values()))
+                        + f" vs best {ob[1]} {ob[0]:,.0f} (root t{tab.get('root')}, margin {margin:,.0f})")
+        if state == "priced_out":
+            self.pi_priced_out += 1
+        elif state == "unpriced":
+            self.pi_unpriced += 1
+        if (state, keys) != self._pi_state:
+            self._pi_state = (state, keys)
+            self._note(f"t{tick} pi {state}: {','.join(keys)} ({len(pacts)} actions: "
+                       f"{', '.join(type(a).__name__ for a in pacts)}): {what}")
+        if state == "unpriced" and not self._pi_danger:
+            # item (e): the root that prices the reaction is read: a new decision now (the followed line ends)
+            self._pi_danger = True
+            if self._follow_on() and self._line is not None:
+                self._end_line("danger", tick, int(getattr(obs.me, "lives", 0) or 0))
+            self._next = min(int(self._next), tick + 1)
+        if state == "issued":
+            self._pi_state, self._pi_danger = None, False
+        return state == "issued"
 
     def _due(self, obs: Any) -> list[Any]:
         if self._queue and self._tx_kind:
@@ -1688,6 +1761,9 @@ class TablesPlayer(RootPlayer):
             if len(self.pi_refused) > m0:  # round 11 fix: the live reaction's refusals since the previous record
                 rec["pi_refused"] = [list(x) for x in self.pi_refused[m0:][:40]]
             self._pi_refused_logged = len(self.pi_refused)
+            if bool(getattr(self.core, "live_react_priced", False)):  # the priced reaction's counters so far
+                rec["pi_priced"] = {"issued": int(self.pi_issued), "priced_out": int(self.pi_priced_out),
+                                    "unpriced": int(self.pi_unpriced)}
         except Exception as e:  # noqa: BLE001 - a record failure never stops the match
             self._note(f"t{tick} tables record: {type(e).__name__}: {e}")
             return
@@ -1731,6 +1807,8 @@ class TablesPlayer(RootPlayer):
                                   "p95": None if p95 is None else round(p95, 4)},
                 "hold_age_ticks_mean": round(sum(self.hold_ages) / len(self.hold_ages), 1) if self.hold_ages
                 else None, "forks_run": sch.get("forks_run"), "pi_actions": len(self.pi_actions),
+                "pi_refused": len(self.pi_refused), "pi_issued": int(self.pi_issued),
+                "pi_priced_out": int(self.pi_priced_out), "pi_unpriced": int(self.pi_unpriced),
                 "notes": list(self.notes[-20:]),
                 # M8: the follow counters (the live replay reports them: lines, steps, triggers by kind)
                 "follow": {k: self.follow_stats.get(k) for k in ("lines", "steps", "refused", "follow_ticks",

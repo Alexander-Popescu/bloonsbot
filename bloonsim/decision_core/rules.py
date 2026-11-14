@@ -408,6 +408,10 @@ class _V2Memory:
     saving: tuple | None = None                    # L: (line key, first step's cost, root tick) of the save chosen
     lines_logged_root: int | None = None           # M2: the line root whose rows the log carries already
     reading_holds: int = 0                         # item 1: L's reading holds in a row (0 once a root is read)
+    #: the line table of L's latest decision that read one (``live_react_priced``): {"root", "round", "tick",
+    #: "margin", "values": key -> V of every read, allowed, not refused line (wait included; the V the choice uses),
+    #: "barred": the keys read but not allowed or refused}
+    line_table: dict | None = None
     follow_trigger: str | None = None              # M8: the trigger that ended the followed line (this decision)
     spike_at: int | None = None                    # the opening spikes wait for this tick (random in round 1)
     spike_frac: float | None = None                # the opening spikes' route fraction (random near the exit)
@@ -774,7 +778,8 @@ class RuleCoreV2:
     #: fork; staged (wait on every scenario; an option on the natural rounds and wait's worst scenario, the best three
     #: on the rest; an unread scenario at wait's row plus the option's dFW). Needs ``lines_bound_order``. False: M2
     lines_scenarios: bool = True
-    #: the line scenarios (M3), the answers as options (M4) and the live reaction apply from this round on; before it
+    #: the line scenarios (M3), the answers as options (M4) and (``live_react_priced`` False) the live reaction apply
+    #: from this round on; before it
     #: the core behaves as with ``lines_scenarios`` False. Fitted on the round-1 ladder 2026-11-14 (64 -> 70 of 87
     #: seats with the scenarios off in rounds 1-2); 0 or 1 = from the start (before)
     lines_scenarios_from_round: int = 3
@@ -927,6 +932,11 @@ class RuleCoreV2:
     #: item 6 (reaction parity): live, the player runs the reaction the line forks assume (the DefenceLab's self
     #: policy, trigger ``pi_react_rbe``) on the real match (``TablesPlayer._live_react``); False: only L reacts
     live_react: bool = True
+    #: the live reaction is priced: its actions go out only when the core's latest line table of the round values the
+    #: reaction's row ``line:react:<key>`` above every other line (wait included) by the act margin; else it waits,
+    #: unconsumed, for the next period; live from round 1 (``lines_scenarios_from_round`` no longer gates it). False:
+    #: issued unpriced from ``lines_scenarios_from_round`` on (before 2026-11-14)
+    live_react_priced: bool = True
     #: item 7 (design §5.2): our pending actions (an answer's rows still due, a rush's sends still to go, queued
     #: economy moves; issued or not) are stamped on the labs' fork base (both labs: his-side forks carry our rush in
     #: flight) and their spend leaves the core's cash; L chooses only on a root made after our last action. R9, the
@@ -1249,6 +1259,11 @@ class RuleCoreV2:
             return "; ".join(f"{x[2].get('label')} {x[0]:,.0f}" for x in scored[:k])
 
         margin = float(VAL.by_round(self.act_margin_by_round, rnd, 0.0) or 0.0)
+        # ``live_react_priced``: this decision's line table, for the live reaction's price (the same V as the choice)
+        self.mem.line_table = {
+            "root": info["root"], "round": int(rnd), "tick": int(now), "margin": margin,
+            "values": {str(x[2]["key"]): float(x[0]) for x in scored if x[4] and not x[2].get("refused")},
+            "barred": {str(x[2]["key"]) for x in scored if not x[4] or x[2].get("refused")}}
         self.mem.saving = None
         # follow-up item 1 (design §3.4): the root does not act while an unread option's bound is above the best value
         # read; a deadline (a leak or his rush on our field before the next root) acts on what is read, counted
