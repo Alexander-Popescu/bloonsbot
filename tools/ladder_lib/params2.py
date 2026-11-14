@@ -165,7 +165,8 @@ class SearchV2Params:
     #: worst lives and the mean wealth (seed lines too; the pro's recorded seed only in the covers' record replay)
     #: round 6 decision 1: the powers the bot may take (the owner's account decides; empty: every power seen in the
     #: ZOMG records) and the power sets per map the loadout search adds to each tower set (the most used)
-    POWERS_AVAILABLE: tuple = ()
+    #: the owner, 2026-11-14: the bot's arena has exactly these three
+    POWERS_AVAILABLE: tuple = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")
     N_POWER_SETS: int = 2
     #: the loadout's economy and sabotage powers are search items at every decision point (policy.Policy.items)
     ECO_POWER_ITEMS: bool = True

@@ -1,6 +1,6 @@
 """A CHECK only (the owner 2026-11-13: the bot reads no table of stored moves; ``opening_lines.json`` is never read by
-the bot): ``--check`` reports, per seat, whether the bot's generated opening candidates hold the pro's first
-purchase. Without it: build ``bloonsim/decision_core/opening_lines.json``, the pros' openings per map (B1 of
+the bot): ``--check`` reports, per seat, whether the bot's line generator holds the pro's first placement. Without
+it: build ``bloonsim/decision_core/opening_lines.json``, the pros' openings per map (B1 of
 ``docs/league/ROUND1_READING.md`` §7, the coordinator's decisions of 2026-11-13): every pro seat's first three
 purchases of the pre-game and round 1 as an ordered list of steps (no ticks, no spots), deduplicated, the winners'
 lines first, then the most frequent.
@@ -88,87 +88,6 @@ def first_purchase(rec: dict, p: int) -> dict | None:
         if a.get("type") in ("PlaceTower", "UpgradeTower") and str(a.get("tower_type") or "") in own:
             return a
     return None
-
-
-def check(recs: dict, rooms: tuple, tol: float) -> int:
-    """CHECK of the bot's opening generator (``decision_core.options.opening_candidates``) against the pros: per seat of
-    the rooms, the generator's candidates on the seat's pre-game position (cash limit and row cap of the default
-    RuleCoreV2) and whether they hold the pro's actual first purchase: its type (capped rows / any row), its spot
-    within ``tol`` px of a generated row of that type. A miss is a generator defect."""
-    import math
-
-    from bloonsim.data.gamedata import load_game_data
-    from bloonsim.decision_core.options import opening_candidates as generate
-    from bloonsim.decision_core.rules import RuleCoreV2
-
-    gd = load_game_data()
-    core = RuleCoreV2()
-    n = hit_t = hit_t_any = hit_s = 0
-    miss: dict[str, dict[str, int]] = {}
-    errs = 0
-    examples: list[str] = []
-    whys: dict[str, int] = {}
-    for mid, rec in sorted(recs.items()):
-        if rooms and room_name(rec) not in rooms:
-            continue
-        if not rec.get("map") or len(rec.get("players") or []) < 2:
-            continue
-        for p in (0, 1):
-            fp = first_purchase(rec, p)
-            if fp is None:
-                continue
-            try:
-                st = seat_state(rec, p, gd)
-                pl = st.players[p]
-                lim = core.opening_limit(float(pl.cash), float(pl.income), gd,
-                                         float(getattr(pl, "income_multiplier", 1.0)))
-                lo = tuple(str(t) for t in rec["players"][p].get("towers") or ())
-                every = generate(st, p, gd, lo, lim, max_rows=10 ** 6)
-            except Exception as e:  # noqa: BLE001 - this seat cannot be set up (counted)
-                errs += 1
-                if len(examples) < 8:
-                    examples.append(f"{mid}/{p}: {type(e).__name__}: {e}")
-                continue
-            capped = every[:int(core.opening_candidates_max)]
-            n += 1
-            typ = str(fp.get("tower_type"))
-            mm = miss.setdefault(str(rec["map"]), {"seats": 0, "type": 0, "type_capped": 0, "spot": 0})
-            mm["seats"] += 1
-            same = [c for c in capped if c.step.tower == typ and c.step.kind == "place"]
-            if any(c.step.tower == typ for c in every):
-                hit_t_any += 1
-            if not same:
-                gen = any(c.step.tower == typ for c in every)
-                mm["type" if not gen else "type_capped"] += 1
-                if not gen:
-                    from bloonsim.decision_core.opening import _main_loadout
-                    from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
-
-                    td = gd.towers.get(typ)
-                    why = ("manual-aim" if typ in MANUAL_AIM_TOWERS else "lottery slot" if typ not in
-                           _main_loadout(lo) else "unknown type" if td is None else
-                           f"over the cash limit {lim:.0f}" if float(td.base_cost) > lim else "no spot")
-                    whys[why] = whys.get(why, 0) + 1
-                continue
-            hit_t += 1
-            if fp.get("x") is None:
-                continue
-            d = min(math.hypot(float(c.step.x) - float(fp["x"]), float(c.step.y) - float(fp["y"])) for c in same)
-            if d <= tol:
-                hit_s += 1
-            else:
-                mm["spot"] += 1
-    print(f"opening generator check, rooms {list(rooms) or 'all'}: {n} seats ({errs} not set up)")
-    print(f"  pro's first purchase type among the capped rows: {hit_t} / {n}; among all generated rows: "
-          f"{hit_t_any} / {n}; spot within {tol:g} px (type hit): {hit_s} / {hit_t}")
-    print(f"  why a type was not generated: {whys}")
-    for m, d in sorted(miss.items()):
-        if d["type"] or d["type_capped"] or d["spot"]:
-            print(f"  miss {m}: seats {d['seats']}, type not generated {d['type']}, type cut by the cap "
-                  f"{d['type_capped']}, spot off {d['spot']}")
-    for e in examples:
-        print("  not set up:", e)
-    return 0
 
 
 def check_lines(recs: dict, rooms: tuple, tol: float, *, stored: bool, route_n: int) -> int:
@@ -306,13 +225,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rooms", nargs="*", default=list(ROOMS),
                     help="only records whose room.name is exactly one of these (default: ZOMG; none given: every room)")
     ap.add_argument("--check", action="store_true",
-                    help="no build: per seat, whether the bot's generated opening candidates hold the pro's first "
-                         "purchase (type; spot within --tol px)")
+                    help="no build: per seat, whether the line generator (options.generate) holds the pro's first "
+                         "placement (type; spot within --tol px)")
     ap.add_argument("--tol", type=float, default=20.0)
-    ap.add_argument("--lines", action="store_true",
-                    help="with --check: the line generator (options.generate, M1-M7) instead of the pre-M1 opening one")
-    ap.add_argument("--no-stored", action="store_true", help="with --lines: without the stored sources")
-    ap.add_argument("--route", type=int, default=None, help="with --lines: route spots per type (default the core's)")
+    ap.add_argument("--no-stored", action="store_true", help="with --check: without the stored sources")
+    ap.add_argument("--route", type=int, default=None, help="with --check: route spots per type (default the core's)")
     a = ap.parse_args(argv)
     rooms = tuple(str(r) for r in a.rooms or ())
 
@@ -327,13 +244,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # [modified-client] a modified client's record is never pro data (dataset_tables.modified_client)
     recs = {m: r for m, r in load_records(str(ds)).items() if not modified_client(r)}
-    if a.check and a.lines:
+    if a.check:
         from bloonsim.decision_core.rules import RuleCoreV2
 
         rn = int(RuleCoreV2().route_spots if a.route is None else a.route)
         return check_lines(recs, rooms, float(a.tol), stored=not a.no_stored, route_n=rn)
-    if a.check:
-        return check(recs, rooms, float(a.tol))
     by_map: dict[str, dict[tuple, dict]] = {}
     seats = 0
     used = 0

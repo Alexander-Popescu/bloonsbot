@@ -218,6 +218,9 @@ and where it is measured).
 | 154 | `--version worktree` names the version by main's head commit, so any commit on main (a docs commit included) orphans the ladder games for the search tools; a version id given by name is refused (no version file). Wave 3 ran from `wt/ref11` (detached at 75d5590, engine built). | wave 3 | open, no owner yet |
 | 155 | `scan --around --lines` prints the full rows of wait and the chosen line (about 700 lines a decision); `--top` does not shorten them. | wave 3 | open, no owner yet |
 | 156 | Not done in wave 3: the defence drills on the 11 seats and the check of the bot's round-2 board against the cheapest holding defence. | wave 3 | open, no owner yet |
+| 157 | Carried from the round-1 core notes (archived, `archive/docs/ROUND1_CORE_NOTES.md`): N2 the stage-3 difference is weighted w_nat, not w1 x w_nat, in a typed mix; N3 `player._follow` compares stage-1/2 values, never the core's advantage; N4 the offence lab's rush rows have no stage-3 read. | wave 3 | open: the refactor (`docs/REFACTOR_2026-11-14.md` step 5) |
+| 158 | Carried: with the reaction inside a line fork (branch `fork-react`) N5 the reaction re-issues refused actions (DUEFLUO/1 t1884: 38 actions), N6 wait's fork may sell the farm, N8 the frozen hold's P(death) reads 1.0 where the line forks survive. | wave 3 | open: the refactor step 6 |
+| 159 | Carried: E2 sporadic `NativeRequired ... UpgradeTower of an unknown tower id in a tick with a placement on that field` on `sell\|place_chain` rows (DUDOFVR/0 t1830, DUEKHAP/1 t2094). | wave 3 | open, no owner yet (engine) |
 
 ## Blocking the economy challenger (M3, list A)
 

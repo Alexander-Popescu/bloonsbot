@@ -4,7 +4,8 @@ runs.
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/smoke.py [--skip-game] [--skip-live]
 
 1. ``import bloonsim``;
-2. one fast-tier league game on the first fixture of the schedule with this working tree as the version, as its own
+2. one round-1 ladder game on the first ladder seat (``ladder.py one``, about 20 s, under
+   ``game_data/league/smoke/ladder``); with ``--full`` instead one fast-tier league game (5 minutes) on the first fixture of the schedule with this working tree as the version, as its own
    process started as the runner starts games (``tools/league.py game``, ``PYTHONHASHSEED=0``), its row written to
    ``<this worktree>/game_data/league/smoke/game.jsonl`` and its decision log under ``.../smoke/logs`` (replaced each
    run; inside the worktree that ran it, never shared; never into ``games/``); it passes when the row has no
@@ -45,7 +46,8 @@ def step_import() -> tuple[bool, str]:
     return True, f"bloonsim from {Path(bloonsim.__file__).parent}"
 
 
-def step_game(core: str | None = None, tag: str | None = None, fixture: str | None = None) -> tuple[bool, str]:
+def step_game(core: str | None = None, tag: str | None = None, fixture: str | None = None,
+              full: bool = False) -> tuple[bool, str]:
     """One fast game as its own process, started as the runner starts games (``version.game_cmd`` / ``game_env``:
     ``PYTHONHASHSEED=0``); ``core``: a JSON object of ``RuleCoreV2`` fields over the defaults (a switch's check);
     ``tag``: the decision log goes to ``logs/<tag>/`` (its name carries the commit hash: no run overwrites another's);
@@ -56,6 +58,17 @@ def step_game(core: str | None = None, tag: str | None = None, fixture: str | No
     from bloonsim.league import row as R
     from bloonsim.league import version as V
 
+    if not full:  # the short game: one round-1 ladder seat (about half a minute), as ``ladder.py run`` starts it
+        sys.path.append(str(ROOT / "tools"))
+        from ladder_lib.game import survival_fids
+
+        fid = str(fixture) if fixture else survival_fids()[0]
+        od = ROOT / "game_data" / "league" / "smoke" / "ladder"
+        cmd = V.game_cmd(ROOT, "tools/ladder.py", "one", "--fid", fid, "--version", "worktree", "--round", "1",
+                         "--out-root", str(od), *(("--core", core) if core else ()))
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=V.game_env(), check=False)
+        out = (proc.stdout + proc.stderr).strip()
+        return proc.returncode == 0 and "crash" not in out and "forks None" not in out, out[-400:]
     pool = P.load_pool()
     fx = P.schedule(pool)
     if not fx:
@@ -128,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="the smoke check: import, one fast league game, the live replay starts")
     ap.add_argument("--skip-game", action="store_true")
     ap.add_argument("--skip-live", action="store_true")
+    ap.add_argument("--full", action="store_true", help="a whole fast-tier league game (minutes) instead of one "
+                                                        "round-1 ladder seat")
     ap.add_argument("--core", default=None, help="the game with these RuleCoreV2 fields (a JSON object, or a JSON "
                                                  "file holding one) over the defaults: a switch's never-run path")
     ap.add_argument("--live-ticks", type=int, default=LIVE_TICKS, help="the live replay's engine ticks")
@@ -138,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
         a.core = Path(a.core).read_text(encoding="utf-8").strip()
     steps = [("import", step_import)]
     if not a.skip_game:
-        steps.append(("game", lambda: step_game(a.core, a.tag, a.fixture)))
+        steps.append(("game", lambda: step_game(a.core, a.tag, a.fixture, a.full)))
     if not a.skip_live:
         steps.append(("live replay", lambda: step_live(int(a.live_ticks))))
     ok_all = True

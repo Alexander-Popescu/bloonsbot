@@ -57,9 +57,8 @@ from bloonsim.league.row import DEFAULT_OPP_KIND as _ROW_DEFAULT_OPP_KIND
 
 #: the bot's loadout when the map has no best loadout (design §2)
 DEFAULT_TOWERS = ("DartMonkey", "TackTower", "BombTower")
-#: the bot's powers unless the rules force a set (design §2, §11.2); Salted Wounds for Bloon Boost: round-1 ladder
-#: 2026-11-14, the pros' +100 income; a named choice the ladder can change
-BOT_POWERS = ("TowerPower_Boost", "EconomyPower_SaltedWounds", "TrackPower_RedHotSpikes")
+#: the bot's powers: the only three of the normal-rule top arena (the owner, 2026-11-14)
+BOT_POWERS = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")
 #: the bot's actions apply this many ticks after its observation (the live 0.15 s)
 REACTION_DELAY_TICKS = 9
 #: the bot is observed every this many ticks (its own decision period is 60; this is how often it may issue the due

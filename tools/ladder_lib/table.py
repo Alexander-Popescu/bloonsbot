@@ -461,6 +461,14 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     gd = ctx.gd(*(_rules_of(game)))
     mid = str(game.get("seat") or game.get("fid") or "").split("/")[0]
     pr = ctx.p_record(mid, q, j, gd, params) if q in (0, 1) else {"excluded": "no bot slot", "missing": []}
+    # the flag (the owner, 2026-11-14): the powers P used by this verdict's tick that the bot cannot have
+    from bloonsim.league.game import BOT_POWERS
+
+    t_p = pr.get("T")
+    out["p_powers"] = sorted({str(a.get("power")) for a in getattr(ctx._recp.get((mid, id(gd))), "acts", ())
+                              if a.get("type") == "ActivatePower" and int(a.get("p", -1)) == q
+                              and str(a.get("power")) not in BOT_POWERS
+                              and (t_p is None or int(a.get("tick") or 0) <= int(t_p))})
     collect_P = float(params.FARM_COLLECT)
     if mode == "record":
         from ladder_lib.precord import merge
@@ -763,11 +771,15 @@ def whole_lines(vs: Sequence[Mapping[str, Any]], k: int, params: Any) -> list[st
     ws = [(v, v.get("whole") or {}) for v in vs]
     counted = [(v, w) for v, w in ws if w.get("counted")]
     fails = [(v, w) for v, w in counted if w.get("fail")]
+    pw = [w for _v, w in counted if w.get("p_powers")]
     lines = [f"## Whole verdict of round {k} at T({k + 2}) (the bot played round {k + 1}; life price "
              f"${params.life_price(k):.0f}, unfitted)", "",
              f"- fixtures: {len(vs)}; counted: {len(counted)}; passed: {len(counted) - len(fails)} "
              f"({(100.0 * (len(counted) - len(fails)) / len(counted)) if counted else 0:.1f} %); failed V1 "
              f"{sum(1 for _v, w in fails if 'V1' in w['failed'])}, V2 {sum(1 for _v, w in fails if 'V2' in w['failed'])}",
+             f"- pro used a power the bot cannot have by T({k + 2}): {len(pw)} seats; without them: counted "
+             f"{len(counted) - len(pw)}; passed {len(counted) - len(pw) - sum(1 for _v, w in fails if w.get('p_powers'))}"
+             f" (flagged * below)",
              f"- left out: sim_off {sum(1 for _v, w in ws if w.get('sim_off'))}, no P or no T({k + 2}) snapshot "
              f"{sum(1 for _v, w in ws if not w.get('counted') and not w.get('sim_off'))}",
              f"- P source {getattr(params, 'P_SOURCE', 'record')}: from the record "
@@ -799,7 +811,8 @@ def whole_lines(vs: Sequence[Mapping[str, Any]], k: int, params: Any) -> list[st
         B, P, g = w.get("B") or {}, w.get("P") or {}, w.get("gap") or {}
         hb = (w.get("frozen_hold") or {}).get("B") or {}
         hp = (w.get("frozen_hold") or {}).get("P") or {}
-        lines.append(f"| {i} | {v['fid']} | {v.get('map')} | {','.join(w['failed'])} | {w.get('cls')} | "
+        star = " * " + "+".join(x.split("_", 1)[-1] for x in w["p_powers"]) if w.get("p_powers") else ""
+        lines.append(f"| {i} | {v['fid']}{star} | {v.get('map')} | {','.join(w['failed'])} | {w.get('cls')} | "
                      f"{B.get('lives')} / {P.get('lives')} | {B.get('fw_near')} / {P.get('fw_near')} | "
                      f"{B.get('W_near')} / {P.get('W_near')} | {B.get('W_end')} / {P.get('W_end')} | "
                      f"{g.get('breakeven_price') if g.get('breakeven_price') is not None else '-'} | "
@@ -890,6 +903,7 @@ def main_table(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--round", type=int, required=True, dest="k")
     ap.add_argument("--loadout", default="own", choices=("own", "pro"))
     ap.add_argument("--no-fail-files", action="store_true", help="skip fail/<fid>_r<K>.md")
+    ap.add_argument("--brief", action="store_true", help="print only the count lines and the failing seats")
     ap.add_argument("--rooms", default=None, help="room words, comma separated ('all' = every room; default ROOMS)")
     ap.add_argument("--p-source", default=None, choices=("record", "sim"),
                     help="P of the whole verdict (default LadderParams.P_SOURCE)")
@@ -920,6 +934,11 @@ def main_table(argv: Sequence[str] | None = None) -> int:
         from ladder_lib.params import out_dir
 
         text += f"\nwritten to {out_dir(out_vid, a.loadout, a.k)}\n"
+    if a.brief:  # the count lines and the failing seats of the whole verdict
+        import re
+
+        text = "\n".join(ln for ln in text.splitlines() if ln.startswith(("- fixtures:", "- pro used"))
+                         or re.match(r"\| \d+ \| \S+~s[^|]*\| \S+ \| V", ln))
     print(text)
     return 0
 

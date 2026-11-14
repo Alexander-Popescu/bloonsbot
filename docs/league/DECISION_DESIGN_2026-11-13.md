@@ -699,69 +699,38 @@ starting value; a switch is a behaviour kept on or off by its default.
 
 | Parameter | Default | What it does | Status |
 |---|---|---|---|
-| `lines_decide` | True | L: every root forks a line per generated option and the wait line; the best line decides (M1) | switch |
-| `line_rows_max` | 16 | M1's cap of option rows per root (unused once `lines_bound_order` is on) | placeholder |
 | `line_horizon_rounds` | 2 | a line fork ends at the start of round `rnd + this` | placeholder |
 | `line_horizon_cap_ticks` | 6000 | a line fork's tick cap | placeholder |
 | `life_price_by_round` | ((1, 20.0),) | dollars per life at 150 lives, by round (`value.lives_value`) | placeholder |
 | `fw_tail_rounds_by_round` | ((1, 5.0),) | rounds of income counted past a fork's end | placeholder |
 | `win_scale_by_round` | () | dollars per logit of winning; () = values stay in dollars | placeholder (unset) |
-| `use_worth_by_round` | () | a power use's worth; () = the cheapest non-eco tower's price (`use_worth_cheapest_tower`) | placeholder |
-| `use_worth_cheapest_tower` | True | a power use is worth the cheapest non-eco tower of the loadout while `use_worth_by_round` is unset | switch |
+| `use_worth_by_round` | () | a power use's worth; () = the cheapest non-eco tower's price | placeholder |
 | `death_delay_eps` | 0.01 | the ordering of dying rows: a later death worth this x the share lived | placeholder |
-| `death_floor` | None | the hard death floor as a switch (None = off) | switch |
 | `rebase_on_send_min_ticks` | 0 | a new send of his re-bases the DefenceLab at most this often | placeholder |
-| `no_pregame_power` | True | no power in round 0 unless wait leaks before our first payout | switch |
-| `lines_bound_order` | True | M2: the root reads by the bound / expected value and prunes by the bound | switch |
 | `act_margin_by_round` | ((1, 0.0),) | the least gain over wait that moves the bot (V units: dollars while the win scale is unset) | placeholder |
-| `lines_scenarios` | True | M3: the line forks play his rushes as scenarios beside the natural rounds | switch |
-| `lines_scenarios_from_round` | 3 | the line scenarios (M3), the answers as options (M4) and the live reaction apply from this round on; before it the core behaves as with `lines_scenarios` False, and (with `lines_decide` and `lines_scenarios` on) the hold forecast's P(death), the same scenario reading, is off as well: R2 does not act (flag `r2_off_before_scen_round`), the reserve is the schedule alone (`reserve_by_round`) and the hold's P(death) is no reading deadline in L (`read_hold_pdeath`); L decides (0 or 1: from the start) | fitted on round 1 (ladder), placeholder for later rounds |
-| `threat_timing` | "equal" | how a scenario family's mass is split over the horizons (`value.scenario_weights`) | switch |
+| `lines_scenarios_from_round` | 3 | the line scenarios (M3), the answers, sends and rushes as options (M4, M5) apply from this round on; before it the hold forecast's P(death) is off as well: the reserve is the schedule alone (`reserve_by_round`), the hold's P(death) is no reading deadline in L (`read_hold_pdeath`), and when wait is the best line the eco send rule may act (from this round on the core holds); L decides (0 or 1: from the start) | fitted on round 1 (ladder), placeholder for later rounds |
 | `stream_window_ticks` | 600 | his last sends of this window replayed in the line forks | placeholder |
 | `pi_react_rbe` | 60.0 | the RBE on our field that triggers the reaction in the line forks (and the mirror's on his field, M9) | placeholder |
-| `line_pro_templates` | False | the pros' rush templates as scenarios (C6) | switch |
-| `answers_as_options` | True | M4: the ANSWER enumeration's rows are options | switch |
-| `line_answer_rows_max` | None | a cap on the answer rows per root (None: all) | placeholder |
-| `sends_as_options` / `sends_as_lines` | True / True | M5: eco sends and the offence lab's rushes are options / lines | switch |
-| `rush_in_flight_blocks` | True | no new rush while ours is in flight | switch |
-| `eco_sends_all` | True | every unlocked eco send is an option | switch |
-| `offence_bound_order` | True | the offence lab forks its rushes in the order of their bound | switch |
-| `read_before_act` | True | a root does not act while an unread option's bound is above the best value read | switch |
 | `read_deadline_ticks` | 300 | a leak of wait's within this many ticks is a deadline (act on what is read) | placeholder |
-| `read_hold_roots` | 2 | reading holds in a row before acting (dormant under `follow_line`) | placeholder |
 | `read_hold_pdeath` | 0.05 | the hold row's P(death) above this is a deadline | placeholder |
-| `line_carry` / `line_carry_cash_tol` | True / 500.0 | rows carried to a later root while their inputs hold; our cash within this of its projection | switch / placeholder |
+| `line_carry_cash_tol` | 500.0 | rows are carried to a later root while their inputs hold; our cash within this of its projection | placeholder |
 | `line_est_save_share` | 0.5 | the reading order's estimate lifts a defence option toward its bound by this share of wait's death weight | placeholder |
-| `bound_saves` | False | the bound's "saves" term (not admissible, off) | switch |
-| `bound_eco_back` | True | the bound counts the eco towers' sell-rule loss of wait's line | switch |
-| `react_targeting` | False | the reaction also changes targeting | switch |
-| `line_inherit` | True | a defence-only option inherits wait's row of a scenario where wait loses nothing and buys nothing | switch |
-| `line_rearm` | True | the reaction re-armed on each fork's board when it may fire | switch |
-| `live_react` | True | the live reaction acts on the real position at once | switch |
-| `live_react_priced` | True | the live reaction is priced: what the policy would issue (decided on a copy) goes out only when the core's latest line table of the round values its row `line:react:<key>` above every other line (wait included) by the act margin; else the policy waits unconsumed for the next period (counters `pi_priced_out`, `pi_unpriced`; an unpriced one asks once for a new decision, trigger `danger`). Live from round 1 (`lines_scenarios_from_round` no longer gates it). False: issued at once from `lines_scenarios_from_round` | switch |
-| `pending_in_root` | True | our pending actions are part of the root | switch |
-| `stored_as_options` | True | M7: the stored sources (pro line, opening lines, spike points, search lines) are options | switch |
+| (no switch: always) | | a row is compared with wait only at the deepest depth both were read to: adv = V3(row) - V3(wait) for every row with its own stage-3 read when wait has one (no top-two condition), V12(row) - V12(wait) (stage-1/2 values) for every other row; the root takes the allowed row of the largest adv above the act margin; the read-before-act test compares the unread bound (stage-1/2 scale) with V12(wait) + the largest adv; logged per row `adv`, `s3`, the chosen pair `depth`; in the typed mix a row whose top-type fork equals wait's (end tick, lives, both sides' end states, cash and uncollected bananas as one quantity) takes wait's second-type shift (`t2_how` "wait_equal"); flag `lines_stage3_partial` when wait has no stage-3 read while some row has one (before 2026-11-14: a row without a stage-3 read beat wait's lower stage-3 value by 900 to 22,000) | always |
+| (no switch: always) | | the live reaction acts on the real position, priced: what the policy would issue (decided on a copy) goes out only when the core's latest line table of the round values its row `line:react:<key>` above every other line (wait included) by the act margin; else the policy waits unconsumed for the next period (counters `pi_priced_out`, `pi_unpriced`; an unpriced one asks once for a new decision, trigger `danger`). Live from round 1 | always |
 | `route_spots` | 3 | placement spots from the map's route per type | placeholder |
-| `follow_line` | True | M8: the chosen line is followed; a new decision only on a trigger | switch |
 | `follow_cash_tol` | 500.0 | the cash trigger: live cash off the fork's at the same tick by more than this | placeholder |
 | `follow_tick_tol` | 120 | a step later than this past its tick is late; no cash check this near a step | placeholder |
 | `follow_act_margin` | 250.0 | the switch margin while `act_margin_by_round` is 0 (dollars while the win scale is unset) | placeholder |
-| `line_his_policy` | "typed+mirror" | M9: his side in our line forks: "static", "typed", "mirror", "typed+mirror" | switch |
 | `line_his_quiet_ticks` | 60 | M9 round 7: his side in a line fork decides on an event (a wave of ours arriving on his field after its transit, a leak there, a result of his actions) or when a part asks (typed burst / reburst, mirror responding), else every this many ticks; 0 = every decision period | placeholder |
-| `line_cont_hold_rush` | True | round 8: a line fork's continuation buys no eco while a send of his is queued / in flight toward us or alive on our field (its reaction then sold the farms back at the sell rule's loss: a 7,400 swing between roots 18 ticks apart) | switch |
-| `value_round_clock` (`ValueParams.round_clock`) | "ledger" | round 8: the round length a row's income per round is counted on: the game data's (one clock for every row of a root) or the fork's own measured round ("fork", before) | switch |
 | `ValueParams.dead_his_at_root` | True | round 8: a dying row's W_him is his wealth at the root (dying rows ordered by the time we live), not at our death (a later death read lower) | switch |
 | `line_his_type2_min` | 0.25 | round 9 (typed mix): the belief's second type's weight from which a root's rows are read under it too; V = w1 V(top) + w2 V(second), the pair's weights normalised; above 1 = off | placeholder |
 | `line_his_types_top_rows` | 3 | round 9: besides wait and every send, the best this many rows of a root get their own second-type fork; a row that reads his side off wait's (a send, an option that sends nothing) is not forked again: its second view is its own read with his side off wait's second read (his type plays only his field); a row with neither moves by wait's w2 (V2 - V1) | placeholder |
 | `line_his_mirror_cash_rounds` | 2.0 | round 9: his mirror's catalogue is built on his cash plus this many rounds of his income (the mirror's own cash gate decides inside the fork), with the cash-only upgrades also when he has no eco to sell; None = his cash at the root (a broke root had no mirror) | placeholder |
-| `line_his_typed_eco_catalogue` | True | round 10 (A): in our line forks a wave of ours is an eco send for his side when the send catalogue gives it eco > 0 (the test our eco-send options use), whatever its Group / Spaced set; False = the belief's Group-set rule | switch |
 | `line_his_typed_rbe` | None (= `pi_react_rbe`, 60) | round 10 (A): his typed part's burst (cash and farm sales) fires only once the non-eco waves of ours on his field reach this RBE within the reaction window (480 ticks); 0 = the first non-eco wave | placeholder |
-| `line_his_mirror_eco_filter` | True | round 10 (A): his mirror reads the same threat waves (our eco sends never count toward its RBE gate; a leak they cause still triggers it); False = every wave of ours (rounds 7 to 9) | switch |
-| `line_recourse` | True | round 10 (B, no root without recourse): every root's options include every sale of ours not in flight (`line:sell:<type>#<k>`) and every reaction of the live reaction's catalogue (`line:react:<key>`), outside the save limit; only an action already in flight is left out. `inflight_no_new_sales` now holds new sales only while the hold's P(death) <= `read_hold_pdeath`. Counter `roots_without_options` (tables_log) must be 0 | switch |
+| (no switch: always) | | round 10 (B, no root without recourse): every root's options include every sale of ours not in flight (`line:sell:<type>#<k>`) and every reaction of the live reaction's catalogue (`line:react:<key>`), outside the save limit; only an action already in flight is left out. Counter `roots_without_options` (tables_log) must be 0 | always |
 | `fw_end_round` / `fw_tail_min_rounds` (`ValueParams`, `RuleCoreV2`) | 20 / 5 | round 10 (C): the income tail past a fork runs to the expected end of the match, tail(r) = max(`fw_tail_min_rounds`, `fw_end_round` - r) (`value.tail_rounds`), r the root's round; used by the value, the bounds, the rush value, the offence lab's bound order and the continuation's farm test (`value_rounds`). `fw_tail_rounds_by_round` stays the near horizon: each row's `V_near` is logged beside V. None = the near tail (before). Placeholder: the tuner sets it from the pool's game ends | placeholder |
-| `react_danger` / `react_progress` / `react_progress_rbe` / `react_check_ticks` | True / 0.6 / None (= `pi_react_rbe`) / 30 | round 11: one trigger for every reaction (ours live and in the forks, his typed burst and his mirror in the forks; `opponent.danger`): a leak on that field, or live sent bloons past `react_progress` of their route with at least `react_progress_rbe` RBE (the type's RBE); no wave is classed eco or rush. The forks read the depth every `react_check_ticks` while sends are alive on the field; live, every observation. `line_his_typed_eco_catalogue` / `line_his_mirror_eco_filter` are dormant (False). Placeholders: the drills fit the two numbers | placeholder |
-| `typed_mix_wait` | True | round 9: the core holds a root's choice until wait's second-type read is in (unless falling) | switch |
-| `lives_sigma_by_round` (`ValueParams`) | ((1, 5.0),) | round 9 (death continuity): P_s = Phi((L_min - 0.5) / sigma), V = P_s V_alive + (1 - P_s) V_dead (V_alive: a dying row at its death with 0 lives; V_dead: the dead value, `death_delay_eps` inside it, `death_floor` off); () = the hard death. The fit sets it from the parity data (fork lives against live lives at the horizon) | placeholder |
+| `react_progress` / `react_progress_rbe` / `react_check_ticks` | 0.6 / None (= `pi_react_rbe`) / 30 | round 11: one trigger for every reaction (ours live and in the forks, his typed burst and his mirror in the forks; `opponent.danger`): a leak on that field, or live sent bloons past `react_progress` of their route with at least `react_progress_rbe` RBE (the type's RBE); no wave is classed eco or rush. The forks read the depth every `react_check_ticks` while sends are alive on the field; live, every observation. Placeholders: the drills fit the two numbers | placeholder |
+| `lives_sigma_by_round` (`ValueParams`) | ((1, 5.0),) | round 9 (death continuity): P_s = Phi((L_min - 0.5) / sigma), V = P_s V_alive + (1 - P_s) V_dead (V_alive: a dying row at its death with 0 lives; V_dead: the dead value, `death_delay_eps` inside it); () = the hard death. The fit sets it from the parity data (fork lives against live lives at the horizon) | placeholder |
 | `line_collect_ticks` | 60 | the line forks collect bananas (both sides under M9) every this many ticks, as the live player does; 0 = never | placeholder |
 | `ValueParams.send_his_plan` | 1.0 | the share of his forward wealth an eco send's bound counts as cut by his reaction (1 = admissible) | placeholder |
 | `options.FARM_RANK_N` / `FARM_RANK_SPREAD_PX` / `FARM_RANK_MIN_CLEAR_PX` | 3 / 80 / 24 | farm spots by track clearance, their spread and least clearance | placeholder |

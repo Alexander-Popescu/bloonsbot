@@ -1,11 +1,8 @@
-"""The per-round search, one fixture and round (``ROUND_LADDER.md`` §2.3, brief L4).
+"""The v1 per-round search, one fixture and round (``ROUND_LADDER.md`` §2.3, brief L4): no command line of its own;
+``search2 --v1`` runs it (:func:`search_round`) and ``search2-show --v1`` prints it (:func:`report_lines`); search2
+and the drill import its root, forced lines and measure.
 
-    tools/ladder.py search --version V --round J --fids F [F ...] [--loadout own|pro] [--procs 1] [--cap-s 1500]
-        [--tier full]
-    tools/ladder.py search-one --fid F --version V --round J [--loadout own|pro] [--tier full]   (the child;
-        PYTHONHASHSEED=0)
-
-The main run is replayed at ``--tier`` (default ``ladder_lib.params.LADDER_TIER``, the ladder games' tier).
+The main run is replayed at ``tier`` (default ``ladder_lib.params.LADDER_TIER``, the ladder games' tier).
 
 From the bot's own state at T(j) (round 1: tick 0), every line reachable on the ``SLICE_TICKS`` grid by the atoms of
 :mod:`ladder_lib.atoms`, with the opponent doing exactly what he did in the bot's main run (his logged submissions
@@ -43,10 +40,8 @@ best when set. Output: ``<ladder>/<version>/<loadout>/r<j>/search/<fid>_r<j>.jso
 
 from __future__ import annotations
 
-import argparse
 import itertools
 import json
-import sys
 import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -957,44 +952,8 @@ def _brief(x: Mapping[str, Any]) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# command lines
+# reports (``search2 --v1`` / ``search2-show --v1``)
 # ------------------------------------------------------------------------------------------------------------------
-def main_search_one(argv: Sequence[str] | None = None) -> int:
-    """``ladder.py search-one``: one search, written to ``search/<fid>_r<j>.json``."""
-    from bloonsim.league import game as G
-
-    from bloonsim.league.bots import TIERS
-
-    from ladder_lib.game import _fixture
-    from ladder_lib.params import LadderParams, out_dir
-
-    ap = argparse.ArgumentParser(prog="tools/ladder.py search-one", description="The per-round search, one fixture.")
-    ap.add_argument("--fid", required=True)
-    ap.add_argument("--version", required=True)
-    ap.add_argument("--round", type=int, required=True, dest="j")
-    ap.add_argument("--loadout", default="own", choices=("own", "pro"))
-    ap.add_argument("--tier", default=LADDER_TIER, choices=sorted(TIERS))
-    ap.add_argument("--cap-s", type=float, default=None, help="wall cap of the search (default SEARCH_CAP_S)")
-    ap.add_argument("--beam", type=int, default=None, help="override BEAM for this round")
-    ap.add_argument("--allow-hash-seed", action="store_true")
-    a = ap.parse_args(list(argv) if argv is not None else None)
-    hs = G.hash_seed_problem()
-    if hs is not None and not a.allow_hash_seed:
-        print(f"search-one {a.fid}: refused: {hs}", file=sys.stderr)
-        return 2
-    import dataclasses
-
-    params = LadderParams()
-    if a.beam is not None:
-        params = dataclasses.replace(params, BEAM_EARLY=int(a.beam), BEAM_LATE=int(a.beam))
-    version = G.resolve_version(a.version)
-    fx = _fixture(a.fid)
-    od = out_dir(str(version.get("id")), a.loadout, a.j)
-    res = search_round(fx, version, a.j, a.loadout, params, od, a.tier, a.cap_s)
-    print(summary(res))
-    return 0
-
-
 def summary(res: Mapping[str, Any]) -> str:
     def row(x: Mapping[str, Any] | None, label: str) -> str:
         if not x:
@@ -1060,73 +1019,5 @@ def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
     return out
 
 
-def main_search_show(argv: Sequence[str] | None = None) -> int:
-    """``ladder.py search-show --version V --round J --fid F [--loadout own]``: print a search file."""
-    from ladder_lib.game import safe
-    from ladder_lib.params import out_dir
-
-    ap = argparse.ArgumentParser(prog="tools/ladder.py search-show", description="Print a search result.")
-    ap.add_argument("--version", required=True)
-    ap.add_argument("--round", type=int, required=True, dest="j")
-    ap.add_argument("--fid", required=True)
-    ap.add_argument("--loadout", default="own", choices=("own", "pro"))
-    a = ap.parse_args(list(argv) if argv is not None else None)
-    f = out_dir(a.version, a.loadout, a.j) / "search" / f"{safe(a.fid)}_r{a.j}.json"
-    print("\n".join(report_lines(json.loads(f.read_text(encoding="utf-8")))))
-    return 0
-
-
-def main_search(argv: Sequence[str] | None = None) -> int:
-    """``ladder.py search``: :func:`main_search_one` for the given fixtures in child processes
-    (``version.game_cmd`` with the version's pinned worktree as the root and this ``tools/ladder.py``)."""
-    from bloonsim.league import game as G
-    from bloonsim.league import version as V
-    from bloonsim.league.bots import TIERS
-    from bloonsim.league.takeover import run_procs
-
-    from ladder_lib.game import safe, script_path
-    from ladder_lib.params import out_dir
-
-    ap = argparse.ArgumentParser(prog="tools/ladder.py search", description="The per-round search (children).")
-    ap.add_argument("--version", required=True)
-    ap.add_argument("--round", type=int, required=True, dest="j")
-    ap.add_argument("--fids", nargs="+", required=True)
-    ap.add_argument("--loadout", default="own", choices=("own", "pro"))
-    ap.add_argument("--tier", default=LADDER_TIER, choices=sorted(TIERS),
-                    help="the budget tier of the replayed bot game (default the ladder's, params.LADDER_TIER)")
-    ap.add_argument("--procs", type=int, default=1)
-    ap.add_argument("--cap-s", type=float, default=1200.0, help="wall cap per search (the child stops itself)")
-    ap.add_argument("--beam", type=int, default=None)
-    # round 5 item 5: main's build by default (this checkout's root); "pinned" = the version's own worktree
-    ap.add_argument("--engine", default="here", choices=("here", "pinned"))
-    a = ap.parse_args(list(argv) if argv is not None else None)
-    version = G.resolve_version(a.version)
-    vid = str(version.get("id"))
-    if a.engine == "here":
-        root = Path(__file__).resolve().parents[2]
-    else:
-        root = Path(str(version.get("worktree"))) if a.version == "worktree" else V.pinned_path(vid)
-    od = out_dir(vid, a.loadout, a.j)
-    jobs = []
-    for fid in a.fids:
-        cmd = V.game_cmd(root, str(script_path()), "search-one", "--fid", fid, "--version", a.version, "--round",
-                         str(a.j), "--loadout", a.loadout, "--tier", a.tier, "--cap-s", str(a.cap_s),
-                         *(["--beam", str(a.beam)] if a.beam is not None else []))
-        jobs.append((fid, cmd, od / "search" / "_proc" / f"{safe(fid)}_r{a.j}.log"))
-    print(f"search {vid} r{a.j} {a.loadout} {a.tier}: {len(jobs)} fixtures, {a.procs} at a time, root {root}", flush=True)
-    t0 = time.perf_counter()
-
-    def done(fid: str, rc: Any, log: Path) -> None:
-        f = od / "search" / f"{safe(fid)}_r{a.j}.json"
-        try:
-            print(f"{fid}: rc {rc}\n" + summary(json.loads(f.read_text(encoding="utf-8"))), flush=True)
-        except (OSError, ValueError):
-            print(f"{fid}: rc {rc} (no search file; log {log})", flush=True)
-
-    run_procs(jobs, a.procs, a.cap_s + 300.0, done)
-    print(f"search: wall {time.perf_counter() - t0:.0f} s -> {od / 'search'}")
-    return 0
-
-
-__all__ = ["Node", "Search", "main_search", "main_search_one", "pareto", "pro_line", "replay_main", "search_round",
-           "signature"]
+__all__ = ["Node", "Search", "pareto", "pro_line", "replay_main", "report_lines", "search_round", "signature",
+           "summary"]

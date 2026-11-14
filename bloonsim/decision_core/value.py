@@ -20,13 +20,13 @@ is that same fraction of our ``W`` at the root (``death_as_dollars``), so a dead
 which he dies and we do not: ``P = 1``; in the dollar form his ``W`` is 0.
 
 M3: a line's value over its scenarios (:func:`line_scen_value`): ``V(o) = sum_s w_s x V(row s)``, the weights from the
-send model's masses per horizon (:func:`scenario_weights`, ``threat_timing``), a scenario not forked for the option
-at wait's row of it plus the option's closed-form ``dFW`` (design §3.3 [A-STAGE]).
+send model's masses per horizon in equal parts (:func:`scenario_weights`), a scenario not forked for the option at
+wait's row of it plus the option's closed-form ``dFW`` (design §3.3 [A-STAGE]).
 
 Parameters (:class:`ValueParams`, each a ``RuleCoreV2`` field so the version's params file reaches it): the life price,
 the income tail, the win scale, a power use's worth, by round (``(round, value)`` pairs, the last entry whose round <=
-the round applies); ``death_delay_eps``; ``death_floor`` (the hard floor kept as a named switch: None = off; a number
-= a line whose rows die with weight above it is never chosen, ``line_allowed``).
+the round applies); ``death_delay_eps``. A row's income per round is counted on the game data's round length
+(``economy.ledger.round_ticks``: one clock for every row of a root).
 
 Units: ticks are engine ticks; the payout period is the game data's ``give_cash_timer`` x the tick rate
 (:func:`payout_ticks`, the one definition; ``league.takeover.payout_ticks`` reads it); payouts per round come from the
@@ -64,26 +64,18 @@ class ValueParams:
     use_worth_by_round: tuple = ()
     #: the ordering of rows that all die: a later death is worth this x the share of the horizon lived
     death_delay_eps: float = 0.01
-    #: the hard death floor as a named switch: None = off (design note (c)); a weight = a line whose rows die with
-    #: more weight than this is never chosen
-    death_floor: float | None = None
     #: round 4 item 8: the share of his forward wealth (``W_him - LV(his lives)``) an eco send's bound counts as cut by
     #: his reaction to our bloons (a delayed farm, a forced buy); 1 = admissible (his whole remaining wealth but the
     #: lives the send cannot take), lower = a tighter bound the ladder can tune (not admissible)
     send_his_plan: float = 1.0
-    #: round 8 item 2: the round length a row's income per round is counted on: "ledger" = the game data's length of
-    #: the root's round (``economy.ledger.round_ticks``: one clock for every row of a root, as the ladder judge's
-    #: fixed round lengths), "fork" = the fork's own measured round (before round 8: a line that pops faster ends its
-    #: round sooner and its income tail, and his, counted fewer payouts)
-    round_clock: str = "ledger"
     #: round 8 item 3: a dying row's W_him is his wealth at the root (one figure for every dying row of a root: they are
     #: ordered by the time we live); False = his wealth at our death (a later death read lower)
     dead_his_at_root: bool = True
     #: round 9 item 2 (death continuity): the spread of the forecast's lives (lives, by round). A row survives with
     #: ``P_s = Phi((L_min - 0.5) / sigma_r)`` (``L_min``: its lowest forecast lives over the horizon, its end lives
     #: alive, 0 when it dies in the fork) and is worth ``P_s x V_alive + (1 - P_s) x V_dead`` (``V_alive``: the alive
-    #: formula, a dying row at its death with 0 lives; ``V_dead``: the dead value, ``death_delay_eps`` dormant in it;
-    #: ``death_floor`` stays off). A placeholder: the fit sets it from the parity data (the fork's lives against the
+    #: formula, a dying row at its death with 0 lives; ``V_dead``: the dead value, ``death_delay_eps`` dormant in it).
+    #: A placeholder: the fit sets it from the parity data (the fork's lives against the
     #: live game's at the horizon). () = off: the hard death of round 8
     lives_sigma_by_round: tuple = ((1, 5.0),)
     #: round 10 decision C (the income tail): the round the match is expected to end; the tail past a fork runs to it,
@@ -293,52 +285,29 @@ def row_value(ours: Any, his: Any, gd: Any, *, round_ticks: float, rnd: int, roo
 def line_row_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = ValueParams(),
                    wait_round_ticks: float | None = None, ref_end_tick: int | None = None) -> dict[str, Any] | None:
     """:func:`row_value` of a DefenceLab line row (``lab.defence._line_row``: ``ours`` / ``his`` / ``root_ours``,
-    ``base_tick``, ``end_tick``, ``round_ticks``), its round clock the row's own, else ``wait_round_ticks``, else the
-    game data's round length (``economy.ledger.round_ticks``); None for a row without both sides. The one reading of
-    a line row for the lab (its bound and pruning) and the core (the choice)."""
+    ``base_tick``, ``end_tick``), its round clock the game data's round length (``economy.ledger.round_ticks``; the
+    fork's own ``round_ticks`` and ``wait_round_ticks`` are not read); None for a row without both sides. The one
+    reading of a line row for the lab (its bound and pruning) and the core (the choice)."""
     if row.get("refused") or row.get("ours") is None or row.get("his") is None:
         return None
-    rt = None if str(getattr(p, "round_clock", "fork")) == "ledger" else (row.get("round_ticks") or wait_round_ticks)
-    if not rt:
-        from bloonsim.economy import ledger as L
+    from bloonsim.economy import ledger as L
 
-        rt = float(L.round_ticks(gd, max(1, int(rnd))))
+    rt = float(L.round_ticks(gd, max(1, int(rnd))))
     return row_value(row["ours"], row["his"], gd, round_ticks=float(rt), rnd=int(rnd), root_tick=int(row["base_tick"]),
                      end_tick=int(row.get("end_tick") or row["base_tick"]), root_ours=row.get("root_ours"), p=p,
                      ref_end_tick=ref_end_tick, align_his=not (row.get("send") or row.get("his_at_ref")),
                      root_his=row.get("root_his") if bool(getattr(p, "dead_his_at_root", True)) else None)
 
 
-#: the most income one use adds (the power's data: income per life he leaks for 25 s, capped); the same number as
-#: tools/ladder_lib/bound.py ECO_POWER_MAX; a power not listed has no finite bound
-ECO_POWER_INCOME_MAX: dict[str, float] = {"EconomyPower_SaltedWounds": 100.0}
-
-
 def dfw_max(*, eco: bool, cost: float, rate_added: float, power: bool, rounds_left: float, rnd: int, gd: Any,
-            p: ValueParams = ValueParams(), use_worth: float | None = None, eco_power: str | None = None,
-            round_ticks: float | None = None, income_mult: float = 1.0) -> float:
+            p: ValueParams = ValueParams(), use_worth: float | None = None) -> float:
     """Design §3.2's closed form: the most forward wealth an option can add by the horizon with no leak. An eco
     line: the farm income it adds x (the rounds left to the horizon + the tail) x :data:`COLLECT_RATE`, less what its
-    price loses to the sell rule; a defence line: minus that loss; a power use: minus a use's worth. An economy power
-    (``eco_power``, its full name): minus a use's worth plus the most income it adds
-    (:data:`ECO_POWER_INCOME_MAX`) x ``income_mult`` over the payouts of the rounds left and the tail
-    (:func:`payouts_per_round` on ``round_ticks``, else the ledger's round; one more payout for the payout clock's
-    phase, as an eco send's bound); ``inf`` for a power not in the table (never pruned)."""
+    price loses to the sell rule; a defence line: minus that loss; a power use: minus a use's worth."""
     loss = (1.0 - sell_modifier(gd)) * float(cost)
-    if power or eco_power:
+    if power:
         w = float(by_round(p.use_worth_by_round, rnd, 0.0) or 0.0) if use_worth is None else float(use_worth)
-        if not eco_power:
-            return -w
-        inc_max = ECO_POWER_INCOME_MAX.get(str(eco_power))
-        if inc_max is None:
-            return float("inf")
-        rt = float(round_ticks or 0.0)
-        if rt <= 0.0:
-            from bloonsim.economy import ledger as L
-
-            rt = float(L.round_ticks(gd, max(1, int(rnd))))
-        pays = payouts_per_round(gd, rt) * (max(0.0, float(rounds_left)) + tail_rounds(rnd, p)) + 1.0
-        return -w + float(inc_max) * float(income_mult) * pays
+        return -w
     if eco:
         tail = tail_rounds(rnd, p)
         # round 5: a farm's output comes by the round, so a span of ``rounds_left`` rounds can hold
@@ -433,14 +402,14 @@ def eco_unlock(gd: Any, cash: float, rounds_left: float, rnd: int, p: ValueParam
 
 
 def wait_back(wait: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = ValueParams(), *, rounds_left: float,
-              round_ticks: float, use_worth: float | None = None, eco_back: bool = False) -> float:
+              round_ticks: float, use_worth: float | None = None) -> float:
     """Follow-up item 2: the most an option can win back of what wait's own line gave up after the root (its
     continuation and its reaction act in the fork too): the sell-rule loss on the defence towers it bought (the growth
     of their invested dollars), the worth of the power uses it spent, and the income per round its sales gave up over
     the rounds left and the tail. A farm the continuation buys is not counted: it buys one only when the farm's
     income to the tail pays its sell-rule loss (``LinePolicy._best_eco``), so an option that keeps the continuation
-    from it does not gain. 0 without both reads. ``eco_back``: count the eco towers' sell-rule loss too (the
-    continuation's choices differ between forks: an upper end for that)."""
+    from it does not gain. 0 without both reads. The eco towers' sell-rule loss is counted too (the continuation's
+    choices differ between forks: an upper end for that)."""
     w, r0 = wait.get("ours"), wait.get("root_ours")
     if w is None or r0 is None:
         return 0.0
@@ -450,7 +419,7 @@ def wait_back(wait: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = Value
     # the defence wait bought, kept as cash (its sell-rule loss back) or put into farms by the continuation (the
     # most farm income a dollar buys over the rounds left and the tail): the larger
     loss = max((1.0 - sm) * d_def, d_def * eco_return(gd) * COLLECT_RATE * (max(0.0, rounds_left) + tail))
-    if eco_back and sm > 0.0:
+    if sm > 0.0:
         loss += (1.0 - sm) * max(0.0, float(_get(w, "sell", 0.0)) - float(_get(r0, "sell", 0.0))) / sm
     worth = float(by_round(p.use_worth_by_round, rnd, 0.0) or 0.0) if use_worth is None else float(use_worth)
     used = max(0, int(_get(r0, "powers_left", 0)) - int(_get(w, "powers_left", 0))) * worth
@@ -463,11 +432,10 @@ def wait_back(wait: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = Value
 
 def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds_defence: bool,
                  wait: Mapping[str, Any], wait_v: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = ValueParams(),
-                 scen: Mapping[str, Any] | None = None, timing: str = "equal", rounds_left: float,
+                 scen: Mapping[str, Any] | None = None, rounds_left: float,
                  root_lives: int, dead_extra: Mapping[str, float] | None = None, his_back: float = 0.0,
                  use_worth: float | None = None, pay_added: float = 0.0, base_tick: int | None = None,
-                 eco_back: bool = False, saves: bool = True, unlock: bool = False,
-                 funding: str = "now", take: int = 0, eco_power: str | None = None) -> tuple[float, float]:
+                 unlock: bool = False, funding: str = "now", take: int = 0) -> tuple[float, float]:
     """The bound of one option on one root (design §3.2, M3 per scenario; the lab's pruning and reading order, the
     core's hold, ``tools/value_replay.py``): ``(UB, dFW)``. Per scenario ``s`` of wait's row (natural first)::
 
@@ -478,23 +446,17 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
     dies: the natural bound plus ``dead_extra[s]`` (his price of the rush). Mixed by the scenario weights of the
     bounds (:func:`scenario_weights`). The dollar form while ``s_r`` is unset. ``pay_added`` (an eco send's income
     per payout, item 2): its income is counted over every payout from the root to wait's end (one more for the
-    payout clock's phase) and the tail's payouts, at our income multiplier, in place of ``rate_added``.
-
-    ``saves`` (round 3 item 3): the option adds defence at all (a tower, tier, targeting or power, or a sale that
-    frees cash for the reaction). Only such an option is bounded alive where wait dies; one that does not (an eco
-    tower, an eco send, a rush) takes wait's death row there, at its latest death (``death_tick`` at the row's end)
-    plus ``his_back``.
+    payout clock's phase) and the tail's payouts, at our income multiplier, in place of ``rate_added``. Every option
+    is bounded alive where wait dies (an admissible bound); ``wait_back`` counts the eco towers' sell-rule loss too.
 
     ``take`` (round 4 item 8): his lives the option's own bloons can take (an eco send's). Its cut of his side is read
     per scenario, at that scenario's end state of wait's row (:func:`take_at`: all of the scenario's ``W_him`` when
     ``take`` reaches his lives there, else ``LV(L_s) - LV(L_s - take)``) and added to ``his_back``. One read at the
     natural row (``take_bound``) undercounted it where a scenario's ``W_him`` is larger (2 rows above their bound in
     the round-4 smoke)."""
-    rt = float(wait.get("round_ticks") or 0.0)
-    if str(getattr(p, "round_clock", "fork")) == "ledger":  # round 8 item 2: the value's own clock
-        from bloonsim.economy import ledger as L
+    from bloonsim.economy import ledger as L
 
-        rt = float(L.round_ticks(gd, max(1, int(rnd))))
+    rt = float(L.round_ticks(gd, max(1, int(rnd))))  # round 8 item 2: the value's own clock
     send_inc = 0.0
     if pay_added > 0.0:
         pt = max(1.0, payout_ticks(gd))
@@ -505,14 +467,7 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
         send_inc = float(pay_added) * mult * (math.floor(span / pt) + 1 + tail * (rt / pt if rt > 0 else 0.0))
         rate_added = 0.0
     dfw = dfw_max(eco=eco, cost=cost, rate_added=rate_added, power=power, rounds_left=rounds_left, rnd=rnd, gd=gd,
-                  p=p, use_worth=use_worth, eco_power=eco_power, round_ticks=rt or None,
-                  income_mult=float(_get(wait.get("root_ours") or {}, "income_multiplier", 1.0))) + send_inc
-    if math.isinf(dfw):
-        # an economy power with no finite bound (not in ``ECO_POWER_INCOME_MAX``): never pruned (no scenario mix,
-        # whose zero weights would turn inf into nan); its dFW (the unread scenarios' estimate, the reading order) a
-        # power use's (minus a use's worth), not inf
-        return float("inf"), dfw_max(eco=eco, cost=cost, rate_added=0.0, power=True, rounds_left=rounds_left, rnd=rnd,
-                                     gd=gd, p=p, use_worth=use_worth)
+                  p=p, use_worth=use_worth) + send_inc
     if unlock:
         # round 3: a new eco tower opens its own tiers to the continuation (wait's had no such tower to tier): the
         # most those tiers add from wait's end cash (``eco_unlock``)
@@ -530,26 +485,10 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
             return float(his_back)
         return float(his_back) + take_at(int(take), w_row, v_row, rnd, p)
 
-    def death_row(w_row: Mapping[str, Any], hb: float) -> float | None:
-        # round 3 item 3: an option with no new defence dies where wait dies: wait's death row at the latest death
-        ours = w_row.get("ours")
-        end = w_row.get("end_tick")
-        if ours is None or end is None:
-            return None
-        rv = line_row_value(dict(w_row, ours=dict(ours, death_tick=int(end))), gd, rnd, p, wait_round_ticks=rt or None)
-        # + the option's positive dFW: an unread scenario is estimated at wait's row plus it (``line_scen_value``)
-        return None if rv is None else float(rv["D"]) + float(hb) + max(0.0, float(dfw))
-
     def one(d: float, lives: int, w_row: Mapping[str, Any], v_row: Mapping[str, Any]) -> float:
-        extra = wait_back(w_row, gd, rnd, p, rounds_left=rounds_left, round_ticks=rt, use_worth=use_worth,
-                          eco_back=eco_back)
+        extra = wait_back(w_row, gd, rnd, p, rounds_left=rounds_left, round_ticks=rt, use_worth=use_worth)
         hb = hb_at(w_row, v_row)
         ours = w_row.get("ours")
-        if ours is not None and _dead(ours) and not saves:
-            dr = death_row(w_row, hb)
-            if dr is not None:
-                pr = win_prob(dr, rnd, p)
-                return dr if pr is None else pr
         if ours is not None and _dead(ours):
             # wait dies here: an option that saves us keeps our end state's wealth too (not only the lives): the
             # bound reads wait's end state alive at the root's lives (an option that adds defence)
@@ -569,18 +508,11 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
     for s in scen["keys"]:
         ws = (wait.get("scen") or {}).get(s) or {}
         ps = per.get(s) or {}
-        if ps.get("dead") and ws and not ws.get("refused") and not saves:
-            w_s = dict(wait, **ws)
-            dr = death_row(w_s, hb_at(w_s, ps))
-            if dr is not None:
-                pr = win_prob(dr, rnd, p)
-                ubs[s] = dr if pr is None else pr
-                continue
         if ps.get("dead") or not ws or ws.get("refused"):
             ubs[s] = ub_nat + float((dead_extra or {}).get(s, 0.0))
             continue
         ubs[s] = one(float(ps.get("D", wait_v["D"])), int(ws.get("lives") or root_lives), dict(wait, **ws), ps)
-    w = scenario_weights(ubs, scen, timing)
+    w = scenario_weights(ubs, scen)
     return float(sum(float(w.get(s, 0.0)) * v for s, v in ubs.items())), dfw
 
 
@@ -687,15 +619,12 @@ def send_bound(send: Mapping[str, Any] | None, wait: Mapping[str, Any], wait_v: 
 NAT = "nat"
 
 
-def scenario_weights(values: Mapping[str, float], scen: Mapping[str, Any] | None,
-                     timing: str = "equal") -> dict[str, float]:
+def scenario_weights(values: Mapping[str, float], scen: Mapping[str, Any] | None) -> dict[str, float]:
     """M3 (design §1.3): the weight of each scenario of a line given its values (``values``: name -> V, ``"nat"`` and
     every key of ``scen["keys"]``). ``scen``: the root's scenarios, ``{"keys": [...], "p": {key: send-model mass},
-    "h": {key: horizon}, "p_drop": {horizon: mass of the rows left out}, "horizons": [...]}``. ``timing`` (the
-    design's ``threat_timing``): ``"equal"`` = a family's mass split over the horizons in equal parts (``w_s =
-    p_s / len(horizons)``); the mass left out at a horizon goes to the worst-valued scenario of that horizon (none
-    there: the worst of all); ``w_nat = 1 - the rest``. ``"worst"`` = today's reading: the horizon whose mixture is
-    lowest takes all the weight (``p_none_h`` to nat, ``p_s`` to its rows, its drop to its worst row). The weights sum
+    "h": {key: horizon}, "p_drop": {horizon: mass of the rows left out}, "horizons": [...]}``. A family's mass is split
+    over the horizons in equal parts (``w_s = p_s / len(horizons)``); the mass left out at a horizon goes to the
+    worst-valued scenario of that horizon (none there: the worst of all); ``w_nat = 1 - the rest``. The weights sum
     to 1."""
     w: dict[str, float] = {NAT: 1.0}
     if not scen or not scen.get("keys"):
@@ -724,9 +653,6 @@ def scenario_weights(values: Mapping[str, float], scen: Mapping[str, Any] | None
         tot = sum(out.values())
         return {k: v / tot for k, v in out.items()} if tot > 0 else {NAT: 1.0}
 
-    if timing == "worst":
-        mixes = [mixture(h) for h in hz]
-        return min(mixes, key=lambda m: sum(v * float(values[k]) for k, v in m.items()))
     w = {}
     for h in hz:
         for k, v in mixture(h).items():
@@ -735,7 +661,7 @@ def scenario_weights(values: Mapping[str, float], scen: Mapping[str, Any] | None
 
 
 def line_scen_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = ValueParams(), *,
-                    wait: Mapping[str, Any] | None = None, dfw: float = 0.0, timing: str = "equal",
+                    wait: Mapping[str, Any] | None = None, dfw: float = 0.0,
                     wait_round_ticks: float | None = None, align_end: bool = True) -> dict[str, Any] | None:
     """M3: ``V(o) = sum_s w_s x V(row of o in scenario s)`` of a line row with scenarios (``row["scen"]``: key -> the
     fork's end state in his rush ``key``; the row's own fields: the natural rounds with his stream; ``row["scen_def"]``:
@@ -796,7 +722,7 @@ def line_scen_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = 
                       "dead": bool(wv["dead"]), "W_me": float(wv["W_me"]), "W_him": float(wv["W_him"])}
         else:
             per[k] = dict(per[NAT], est=True)
-    w = scenario_weights({k: v["V"] for k, v in per.items()}, scen, timing)
+    w = scenario_weights({k: v["V"] for k, v in per.items()}, scen)
     for k, v in per.items():
         v["w"] = float(w.get(k, 0.0))
     V = sum(v["w"] * v["V"] for v in per.values())
@@ -856,6 +782,12 @@ def his_off_wait(v: dict[str, Any], wait_view: Mapping[str, Any] | None) -> dict
     (``DefenceLab._rush_his``) when the row reads his side off wait's (:func:`his_ref`)."""
     if wait_view is None or not his_ref(v):
         return v
+    return _his_from(v, wait_view)
+
+
+def _his_from(v: dict[str, Any], wait_view: Mapping[str, Any]) -> dict[str, Any]:
+    """:func:`his_off_wait`'s replacement, whatever the row: ``v``'s his side (natural and each scenario) read off
+    ``wait_view``'s."""
     v["his"], v["his_dead"] = wait_view.get("his"), wait_view.get("his_dead")
     wsc = wait_view.get("scen") or {}
     subs = {}
@@ -876,8 +808,10 @@ def typed_mix_root(wait: Mapping[str, Any], value_of: Any) -> dict[str, Any] | N
     """Round 9 item 1: the typed mix of a root from its wait row: ``wait["t2_type"]`` (the belief's second type at the
     root), ``wait["t2_w"]`` (its weight, normalised over the top two) and wait's second-type read; ``value_of(row,
     wait_or_None)`` values a row as the caller does. Returns ``{"type", "w2", "wait_view", "v1", "v2", "d1", "d2",
-    "shift", "shift_d"}`` (``shift`` = w2 x (V2 - V1) of wait: what a row with no second read of its own moves by),
-    None when the root has no mix."""
+    "v2_ref", "d2_ref", "shift", "shift_d"}`` (``shift`` = w2 x (V2 - V1) of wait: what a row with no second read of
+    its own moves by; ``v2_ref`` / ``d2_ref``: wait's top-type row with his side read off ``wait_view`` and valued
+    against it, exactly as a "his_ref" row's second view is (:func:`typed_mix_row`), the view a "his_ref" row is
+    measured against), None when the root has no mix (or no ``v2_ref``)."""
     w2 = float(wait.get("t2_w") or 0.0)
     typ = wait.get("t2_type")
     t2 = wait.get("t2") or {}
@@ -889,9 +823,25 @@ def typed_mix_root(wait: Mapping[str, Any], value_of: Any) -> dict[str, Any] | N
     r1, r2 = value_of(wait, None), value_of(wv, None)
     if r1 is None or r2 is None:
         return None
+    vr = _his_ref_view(wait, wv, force=True)
+    rr = value_of(vr, wv)
+    if rr is None:
+        return None
     return {"type": str(typ), "w2": w2, "wait_view": wv, "v1": float(r1["V"]), "v2": float(r2["V"]),
-            "d1": float(r1["D"]), "d2": float(r2["D"]), "shift": w2 * (float(r2["V"]) - float(r1["V"])),
-            "shift_d": w2 * (float(r2["D"]) - float(r1["D"]))}
+            "d1": float(r1["D"]), "d2": float(r2["D"]), "v2_ref": float(rr["V"]), "d2_ref": float(rr["D"]),
+            "shift": w2 * (float(r2["V"]) - float(r1["V"])), "shift_d": w2 * (float(r2["D"]) - float(r1["D"]))}
+
+
+def _his_ref_view(row: Mapping[str, Any], wait_view: Mapping[str, Any], force: bool = False) -> dict[str, Any]:
+    """The second view of a row that reads his side off wait's (:func:`his_ref`): the row's own top-type fork for our
+    side, his side off ``wait_view`` (:func:`his_off_wait`), no stage-3 read. ``force``: for wait's own row (not a
+    "his_ref" row itself), read and valued as one (``his_at_ref``)."""
+    v = dict(row)
+    if force:
+        v["his_at_ref"] = True
+    v = his_off_wait(v, wait_view)
+    v.pop("stage3", None)
+    return v
 
 
 def typed_mix_row(row: Mapping[str, Any], rv: Mapping[str, Any], mix: Mapping[str, Any] | None,
@@ -900,7 +850,10 @@ def typed_mix_row(row: Mapping[str, Any], rv: Mapping[str, Any], mix: Mapping[st
     root's second type (``how`` "own"), or, for a row that reads his side off wait's (:func:`his_ref`: his type plays
     only his field, so our side of its fork is the type's either way), its own read with his side off wait's
     second-type view ("his_ref"); else ``V1`` + wait's shift ("shift"). ``rv``: its value under the top type;
-    ``(V1, D1, None)`` when the root has no mix."""
+    ``(V1, D1, None)`` when the root has no mix. A "his_ref" row is measured against wait on the same view: its
+    second-view value minus wait's (``mix["v2_ref"]``: wait's top-type fork with his side off the same view), plus
+    wait's own second-type value, so ``V(row) - V(wait) = w1 x (V1 row - V1 wait) + w2 x (V2_ref row - V2_ref wait)``
+    and a row whose fork equals wait's reads 0."""
     v1, d1 = float(rv["V"]), float(rv["D"])
     if mix is None:
         return v1, d1, None
@@ -913,12 +866,97 @@ def typed_mix_row(row: Mapping[str, Any], rv: Mapping[str, Any], mix: Mapping[st
     if t2.get("type") == mix["type"]:
         how, v = "own", t2_view(row, mix["wait_view"])
     elif his_ref(row):
-        how, v = "his_ref", his_off_wait(dict(row), mix["wait_view"])
-        v.pop("stage3", None)
+        how, v = "his_ref", _his_ref_view(row, mix["wait_view"])
     r2 = None if v is None else value_of(v, mix["wait_view"])
     if r2 is not None:
+        if how == "his_ref":
+            v2 = float(r2["V"]) + float(mix["v2"]) - float(mix["v2_ref"])
+            d2 = float(r2["D"]) + float(mix["d2"]) - float(mix["d2_ref"])
+            return (1.0 - w2) * v1 + w2 * v2, (1.0 - w2) * d1 + w2 * d2, how
         return (1.0 - w2) * v1 + w2 * float(r2["V"]), (1.0 - w2) * d1 + w2 * float(r2["D"]), how
     return v1 + float(mix["shift"]), d1 + float(mix["shift_d"]), "shift"
+
+
+def line_table(rows: Sequence[Mapping[str, Any]], wait: Mapping[str, Any], gd: Any, rnd: int,
+               p: ValueParams = ValueParams(), *, barred: Any = None) -> dict[str, Any] | None:
+    """The line table of one root, one definition for the core's choice (``RuleCoreV2._lines``) and the lab's
+    stage-3 choice (``DefenceLab._line_stage3``). ``rows``: the root's line rows (``wait`` among them, the same
+    object); each row valued by :func:`line_scen_value` / :func:`line_row_value` against wait (wait's round clock),
+    allowed unless ``barred(row)``, mixed over his top two types (:func:`typed_mix_root`, :func:`typed_mix_row`), read
+    at stage 3 (:func:`stage3_value`), and its advantage over wait measured: ``adv = V3(row) - V3(wait)`` for a row
+    with its own stage-3 read when wait has one, else ``V12(row) - V12(wait)``, the entries ordered by adv. Returns
+    ``{"entries" (in the choice's order), "scored" (by value), "wait" (wait's entry), "mix", "how", "w12", "w3"
+    (wait's stage-3 value or None), "s3_applied", "v3" (key -> stage-3 value of the rows compared there), "flags",
+    "value_of"}``; each entry ``{"row", "key", "rv", "V", "D", "V12", "V3", "adv", "s3", "wait_v", "allowed",
+    "is_wait", "t2_how"}``. None when wait's row is not readable."""
+    rt_w = wait.get("round_ticks")
+
+    def value_of(r: Mapping[str, Any], w: Mapping[str, Any] | None) -> Any:
+        if r.get("scen_def") or r.get("send"):
+            return line_scen_value(r, gd, rnd, p, wait=w, dfw=float(r.get("dfw") or 0.0), wait_round_ticks=rt_w)
+        return line_row_value(r, gd, rnd, p, wait_round_ticks=rt_w,
+                              ref_end_tick=None if w is None else w.get("end_tick"))
+
+    entries: list[dict[str, Any]] = []
+    for r in rows:
+        rv = value_of(r, None if r is wait else wait)
+        if rv is None:
+            continue
+        ok = not (barred is not None and barred(r))
+        entries.append({"row": r, "key": r.get("key"), "rv": rv, "V": float(rv["V"]), "D": float(rv["D"]),
+                        "allowed": bool(ok), "is_wait": r is wait, "t2_how": None})
+    wait_e = next((e for e in entries if e["is_wait"]), None)
+    if wait_e is None:
+        return None
+    mix = typed_mix_root(wait, value_of)
+    hw: dict[str, int] = {}
+    if mix is not None:
+        for e in entries:
+            v2, d2, how = typed_mix_row(e["row"], e["rv"], mix, value_of, is_wait=e["is_wait"])
+            hw[str(how)] = hw.get(str(how), 0) + 1
+            e["rv"] = dict(e["rv"], V=float(v2), D=float(d2), V1=float(e["V"]), t2_how=how)
+            e.update(V=float(v2), D=float(d2), t2_how=how)
+
+    def by_v(e: Mapping[str, Any]) -> tuple:
+        return (-round(float(e["V"]), 4), -float(e["D"]), 0 if e["is_wait"] else 1, str(e["key"]))
+
+    entries.sort(key=by_v)
+    for e in entries:
+        e["V12"], e["V3"] = float(e["V"]), None
+    w12 = float(wait_e["V12"])
+    flags: list[str] = []
+    w3: float | None = None
+    v3: dict[str, float] = {}
+    s3_applied = False
+    # every row carrying its own stage-3 read is compared with wait at stage 3 whenever wait has one
+    w3 = stage3_value(wait, wait, wait_e["rv"], gd, rnd, p, rt_w) if wait.get("stage3") else None
+    if w3 is not None:
+        for e in entries:
+            if not e["is_wait"] and e["row"].get("stage3"):
+                val = stage3_value(e["row"], wait, e["rv"], gd, rnd, p, rt_w)
+                if val is not None:
+                    e["V3"] = float(val)
+        if any(e["V3"] is not None for e in entries):
+            s3_applied = True
+            wait_e["V3"] = float(w3)
+    if s3_applied:
+        v3 = {str(e["key"]): float(e["V3"]) for e in entries if e["V3"] is not None}
+        flags.append("lines_stage3")
+        for e in entries:
+            if e["V3"] is not None:
+                e["V"] = float(e["V3"])
+        entries.sort(key=by_v)
+    for e in entries:
+        if s3_applied and e["V3"] is not None:
+            e.update(adv=float(e["V3"]) - float(wait_e["V3"]), s3=True, wait_v=float(wait_e["V3"]))
+        else:
+            e.update(adv=float(e["V12"]) - w12, s3=False, wait_v=w12)
+    scored = list(entries)
+    order = sorted(entries, key=lambda e: (-round(float(e["adv"]), 4), -float(e["D"]), 0 if e["is_wait"] else 1,
+                                           str(e["key"])))
+    return {"entries": order, "scored": scored, "wait": wait_e, "mix": mix, "how": hw, "w12": w12,
+            "w3": None if w3 is None else float(w3), "s3_applied": s3_applied, "v3": v3, "flags": flags,
+            "value_of": value_of}
 
 
 def line_value(rows: Sequence[tuple[float, Mapping[str, Any]]]) -> float:
@@ -929,17 +967,8 @@ def line_value(rows: Sequence[tuple[float, Mapping[str, Any]]]) -> float:
     return sum(float(w) * float(r["V"]) for w, r in rows) / tot
 
 
-def line_allowed(rows: Sequence[tuple[float, Mapping[str, Any]]], p: ValueParams = ValueParams()) -> bool:
-    """The hard floor switch (``death_floor``): with it off every line is allowed; on, a line whose dying rows weigh
-    more than the floor is not."""
-    if p.death_floor is None:
-        return True
-    tot = sum(float(w) for w, _r in rows) or 1.0
-    return sum(float(w) for w, r in rows if r.get("dead")) / tot <= float(p.death_floor) + 1e-12
-
-
-__all__ = ["COLLECT_RATE", "ECO_POWER_INCOME_MAX", "LIFE_PRICE_LIVES", "NAT", "ValueParams", "by_round", "dfw_max", "forward_wealth",
-           "income_per_round", "life_price", "line_allowed", "line_row_value", "line_scen_value", "line_value",
+__all__ = ["COLLECT_RATE", "LIFE_PRICE_LIVES", "NAT", "ValueParams", "by_round", "dfw_max", "forward_wealth",
+           "income_per_round", "life_price", "line_row_value", "line_scen_value", "line_table", "line_value",
            "option_bound", "send_bound", "send_branches", "send_effect", "wait_back",
            "liquid", "lives_value", "margin", "payout_ticks", "payouts_per_round", "row_value", "scenario_weights",
            "sell_modifier", "side_wealth", "his_off_wait", "his_ref", "t2_view", "typed_mix_root", "typed_mix_row", "upper_bound", "win_prob",

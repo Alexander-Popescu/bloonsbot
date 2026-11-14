@@ -156,7 +156,7 @@ def summary(rows):
         extra["pi_refused"] = {"n": len(pr), **dict(sorted(by.items())), "first": [list(x) for x in pr[:10]]}
     pp = [r["pi_priced"] for r in rows if r.get("pi_priced")]
     if pp:  # ``live_react_priced``: the last record's counters and every state-change note
-        extra["pi_priced"] = {k: pp[-1].get(k) for k in ("issued", "priced_out", "unpriced")}
+        extra["pi_priced"] = {k: pp[-1].get(k) for k in ("issued", "priced_out", "unpriced", "unpriced_issued")}
         extra["pi_priced"]["notes"] = [n for p in pp for n in (p.get("notes") or ())]
     if se:
         # item 9: why a root's forks replayed no stream of his: none known yet, none in the window (the ticks since
