@@ -146,7 +146,8 @@ def summary(rows):
             n = str(a).split("(", 1)[0]
             kinds[n] = kinds.get(n, 0) + 1
         extra["pi_actions"] = {"n": len(pi), **dict(sorted(kinds.items())),
-                               "ticks": [[int(t), str(a).split("(", 1)[0]] for t, a in pi][:20]}
+                               "ticks": [[int(t), str(a).split("(", 1)[0]] for t, a in pi][:20],
+                               "ability_ticks": [int(t) for t, a in pi if str(a).startswith("UseAbility")]}
     if se:
         # item 9: why a root's forks replayed no stream of his: none known yet, none in the window (the ticks since
         # his newest send), sends in it locked for him now
