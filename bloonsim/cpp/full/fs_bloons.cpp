@@ -995,9 +995,12 @@ void process_bloons(Ctx& c) {
         };
         // the regrow timers and the leak / pop / regrow of the live rows below `hi` not yet resolved, in vector order
         auto resolve_upto = [&](i64 hi) {
-            const i64* lvp = b.live.data();
+            // [live-realloc] b.live is read afresh for every row: resolve_row can append rows (a pop with statuses, a
+            // multi-layer / RBE pop or a regrow with statuses flushes its children into the table, and fill_row
+            // pushes each new row onto b.live), which may move the list; a pointer taken before the loop then reads
+            // freed memory (fork-pool segfault in process_bloons, 2026-11-13: Bloonchipper MoveOnCurve early pops)
             for (; rt < nl0; rt++) {
-                const i64 i = lvp[rt];
+                const i64 i = b.live[(size_t)rt];
                 if (i >= hi) break;
                 float rate_i = 1.0f;
                 if (rp_r < sv.size() && sv[rp_r].row == i) rate_i = sv[rp_r++].rate;
