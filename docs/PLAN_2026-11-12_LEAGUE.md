@@ -272,32 +272,36 @@ Words: **seat** = one recorded pro, the bot's opponent in a fixture. **P** = the
 5. **Speed**: one slow game is profiled (`tools/profile_game.py`); what the profile shows is built as
    engine-neutral changes checked by identical decision records.
 
-### 5.1 The tools and their state (2026-11-13)
+### 5.1 The tools and their state (2026-11-14, at the close of the preparation goal)
 
 | tool | state |
 |---|---|
-| `tools/ladder.py` + `tools/ladder_lib/` | commands `one`, `run`, `ref`, `table`, `diff`, `search`. Briefs L1 (round-capped games, table), L2 (hold test, verdict, fail files, diff), L3 (pro-loadout mode), L4 (search of one seat and round) are built. Not built: L5 (search over all seats, cache, table column), L6 (defence drills), L7 (attack drills, the reacting seat joined mid-game), L8 (baking and the lookup in the core). In build: the whole-position verdict of §5.A item 2 and the ZOMG filter. |
-| `tools/scan.py` | built and merged; no `--max-round` and no folder input yet (it reads only the league's log folder), both needed by the ladder; the comparison with P is to come from the ladder's reference run. |
+| `tools/ladder.py` + `tools/ladder_lib/` | built: `one`, `run`, `ref`, `table`, `diff` (round-capped games, the whole-position verdict, ZOMG filter); `psource` (the pro's side of the verdict from the record, `P_SOURCE` "record"; cash reconciles on 1150 of 1150 seat-rounds through round 14); search v2 (`search2`, `search2-one`, `search2-covers`, `search2-show`, `table2`, `loadouts2`, `frontier-one`: `docs/league/SEARCH_V2.md`, the record's round clock, powers as items, seeds sampled; discrete sends built and off, `ECO_COUNTS`); drills (`drill-defence`, with `--kill`). The round's best lines are written to `search_lines.json`, which the decision core reads as stored options (no baking step: design §10, the chosen line is followed). The run plan for round 1 is SEARCH_V2 §20. Never run: drills from a searched line (`--from-line`). |
+| `tools/scan.py` | built: ladder folders, `--max-round`, the seat comparison with P from the record. |
 | `tools/profile_game.py` | built (profile of one game). |
-| `tools/league.py` | built: `run`, `submit`, `status`, `report`, `reference`, `validity`, `pool`, takeover. Champion `search-a6eecfb`. League code hash changes when league files change: re-pin before the next submit. |
+| `tools/probe_diverge.py` | built: records against the simulator (`run`, `report`, `--shift`, `classbias`). |
+| `tools/league.py` | built: `run`, `submit`, `status`, `report`, `reference`, `validity`, `pool`, takeover. The league still pins an old engine build; the two ways to re-pin at the gate are in SEARCH_V2 §17. |
 
-Measured [M]: a round-1 ladder game takes about 11 s; 232 seats of round 1 run in about 8 minutes on 6 processes;
-the search does about 1.6 million lines in 9-10 minutes per seat-round and is **not exhaustive** at that size.
-Not measured [E]: drills, later rounds, the full tier.
+Measured [M]: a round-1 ladder game takes about 11 s; a smoke game of the decision core takes about 280 s; the
+one-night first pass of round 1 (covers, search with the bot's loadout and the pro's at cap 720, drills, table) is
+about 7-7.7 h on 6 processes. Not measured [E]: later rounds, the loadout sweep (about 22 h for round 1).
 
 ### 5.2 Where round 1 stands (status block, replace when it changes)
 
-**2026-11-13.** Version on the ladder: the `enact-fix` line (table stack). Reading: `docs/league/ROUND1_READING.md`.
+**2026-11-14.** Round 1 has not been run on today's code. Every round-1 count made before 2026-11-13 (102 / 109 of
+214 and later) is void: it was measured before the simulator, record and verdict fixes (`docs/league/READINESS.md`,
+`docs/league/OPEN_ISSUES.md` items 84-126).
 
-1. Counted seats passing round 1: **102 of 214** before fixes; **109** after four fixes: the spike lane, the
-   opening wait, the farm valuation, no sale on a hypothetical rush. These counts are on the 232-seat pool with the
-   old three-test verdict; not yet re-counted on the 62 ZOMG seats or under §5.A item 2.
-2. In build: the opening chosen by fork (pros' openings as first candidates); engine fixes for the shipyard track
-   mask and for out-of-loadout towers; bot-core bug fixes; the new verdict and the ZOMG filter in the ladder tool.
-3. Known from the reading: the opening was a stored script (against instruction 3); 177 of 232 seats ended round 1
-   with no defence tower; the round-1 farm was sold at the start of round 2 in 8 of 8 games read; lives were lost
-   to the spikes' spot, not traded for anything; the median winner does not farm first in round 1.
-4. Not started for round 1: the search over all seats (L5), drills (L6, L7), baking (L8).
+1. Ready: the pool (31 ZOMG records / 62 seats, plus 25 ladder-only seats judged from the record); the verdict
+   with the pro's side from the record; the decision core on main (design M1-M5, M7-M9: lines with one value in
+   every round, the chosen line followed, his side played in forks, recourse options at every root); search v2 and
+   the drills; the run plan (SEARCH_V2 §20).
+2. First step when simulations resume: the ladder's reference runs re-made on the final engine, then the one-night
+   first pass of SEARCH_V2 §20.
+3. Known and open going in (not blocking the run, listed in OPEN_ISSUES 126): the decision core's placeholders
+   wait for the fit (design Appendix A; M6 needs the search's and drills' output); its reaction fires 0.1-2.3 s
+   before a leak (the drills set its thresholds); a smoke game on baggage_claim is a loss in round 13; discrete
+   sends are off in the search; the simulator's named exceptions (READINESS A11).
 
 ### 5.3 Data: ZOMG arena only
 
