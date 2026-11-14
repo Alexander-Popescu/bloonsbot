@@ -408,6 +408,7 @@ class _V2Memory:
     saving: tuple | None = None                    # L: (line key, first step's cost, root tick) of the save chosen
     lines_logged_root: int | None = None           # M2: the line root whose rows the log carries already
     reading_holds: int = 0                         # item 1: L's reading holds in a row (0 once a root is read)
+    follow_trigger: str | None = None              # M8: the trigger that ended the followed line (this decision)
     spike_at: int | None = None                    # the opening spikes wait for this tick (random in round 1)
     spike_frac: float | None = None                # the opening spikes' route fraction (random near the exit)
     rng: Any = None                                # the match's spike draws (spike_draws(seed)), made on first use
@@ -811,6 +812,15 @@ class RuleCoreV2:
     #: round 3 item 4: a deadline too: hold's P(death) (the hold row's) above this; a reading hold never keeps cash
     #: unspent while the hold may die. None: off
     read_hold_pdeath: float | None = 0.05
+    #: M8 (design §10): the chosen line is followed (``TablesPlayer._follow``): its fork's actions enacted at their
+    #: ticks, a new decision only on a trigger (his unforeseen send, a life the fork did not lose, cash off by more
+    #: than ``follow_cash_tol``, a step refused or later than ``follow_tick_tol``, the line's end, a round start, a
+    #: line read better by the act margin, at least ``follow_act_margin``); ``read_hold_roots`` is dormant. False: M7
+    #: (every period a decision). On by default after its first smoke (round 4)
+    follow_line: bool = True
+    follow_cash_tol: float = 500.0
+    follow_tick_tol: int = 120
+    follow_act_margin: float = 0.0
     #: round 3 item 1: the line rows of earlier roots whose dependencies hold are carried to the new root (no fork;
     #: ``DefenceLab._carry_holds``: the round, both boards, lives, income, powers, pending actions, no new send either
     #: way, our cash within ``line_carry_cash_tol`` of its projection); False: every root is read from nothing
@@ -1111,8 +1121,14 @@ class RuleCoreV2:
             hpd = _num(p1.get("hold_p_death"), 0.0) if isinstance(p1, Mapping) else 0.0
             if dl is None and self.read_hold_pdeath is not None and hpd > float(self.read_hold_pdeath) + 1e-12:
                 dl = f"hold_p_death{hpd:.3f}"
-            if dl is None and self.read_hold_roots is not None and self.mem.reading_holds >= int(self.read_hold_roots):
+            if dl is None and self.read_hold_roots is not None and not self.follow_line \
+                    and self.mem.reading_holds >= int(self.read_hold_roots):
                 dl = f"read_holds:{self.mem.reading_holds}"
+            if dl is None and self.follow_line and self.mem.follow_trigger == "better":
+                # M8 (design §10 item 3): the background reader found a line better than the followed one by the act
+                # margin: the reaction acts at once on what is read (else the reading hold follows wait again and the
+                # same trigger fires every period)
+                dl = "follow_better"
             if dl is None:
                 self.mem.reading_holds += 1
             info["reading"] = {"unread": n_unread, "best_unread_ub": round(float(bu), 2),

@@ -118,6 +118,33 @@ def summary(rows):
             dls[n] = dls.get(n, 0) + 1
     if dls:
         extra["deadlines"] = dict(sorted(dls.items(), key=lambda kv: -kv[1]))
+    # M8: the follow counters (the last record's), the followed stretches' parity (fork's lives lost by the trigger
+    # against the live loss, per stretch), the unread count per root as the background reader saw it
+    fol = [r["follow"] for r in rows if r.get("follow")]
+    if fol:
+        last = fol[-1]
+        par: dict[int, list] = {}
+        un: dict[str, list] = {}
+        for f in fol:
+            for p in f.get("parity") or ():
+                par[int(p[0])] = p
+            for k, v in (f.get("unread") or {}).items():
+                un[k] = v
+        ps = list(par.values())
+        quiet = [p for p in ps if p[2] in ("end", "round", "better")]
+        ends = [v[-1] for v in un.values() if v]
+        extra["follow"] = {"lines": last.get("lines"), "steps": last.get("steps"), "refused": last.get("refused"),
+                           "follow_ticks": last.get("follow_ticks"), "triggers": last.get("triggers"),
+                           "stretches": len(ps), "pred_lost": sum(int(p[3]) for p in ps),
+                           "live_lost": sum(int(p[4]) for p in ps),
+                           "quiet_stretches": len(quiet), "quiet_pred_lost": sum(int(p[3]) for p in quiet),
+                           "quiet_live_lost": sum(int(p[4]) for p in quiet),
+                           "roots_read_by_reader": len(un), "reader_roots_unread_0": sum(1 for e in ends if e == 0),
+                           "reader_unread_end_mean": round(sum(ends) / len(ends), 1) if ends else None}
+        extra["triggers_logged"] = {}
+        for r in rows:
+            if r.get("trigger"):
+                extra["triggers_logged"][r["trigger"]] = extra["triggers_logged"].get(r["trigger"], 0) + 1
     # round 3 item 7: what keeps an option from inheriting wait's row of a scenario (``DefenceLab._line_inherit``):
     # over wait's logged rows (natural + each scenario), the rows where wait lost lives, bought, was refused, or none
     why = {"rows": 0, "lost": 0, "bought": 0, "lost_and_bought": 0, "refused": 0, "eligible": 0}
@@ -222,7 +249,8 @@ def main(argv=None) -> int:
             for x in (((p1.get("lines") or {}).get("rows_full")) or ()):
                 if x.get("key") == "line:wait":
                     print(f"    wait nat: lost {x.get('lives_lost')} leak t{x.get('leak_tick')} end t{x.get('end_tick')}"
-                          f" r{x.get('end_round')} bought {x.get('bought')}")
+                          f" r{x.get('end_round')} bought {x.get('bought')} follow {len(x.get('follow') or [])}: "
+                          f"{[(f[0], (f[1] or {}).get('type')) for f in (x.get('follow') or [])[:6]]}")
         if a.rows:
             for x in ((r.get("tables") or {}).get("answer") or [])[:3]:
                 print(f"    answer {x.get('key')} pd {_f(x.get('p_death_expected'))} cost {_f(x.get('cost'), 0)} "
