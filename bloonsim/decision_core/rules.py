@@ -924,8 +924,9 @@ class RuleCoreV2:
     #: a row is compared with wait only at the deepest depth both were read to: its advantage adv = V3(row) - V3(wait)
     #: for wait's top two when their stage-3 read is applied, V12(row) - V12(wait) (the stage-1/2 values before the
     #: stage-3 replacement) for every other row; the choice takes the allowed row of the largest adv above the act
-    #: margin (logged per row: ``adv``, ``s3``; the chosen pair: ``depth``). False: the stage-3 values of the three
-    #: are mixed with the stage-1/2 values of the rest (the choice before 2026-11-14)
+    #: margin (logged per row: ``adv``, ``s3``; the chosen pair: ``depth``); in the typed mix a row whose top-type
+    #: fork equals wait's takes wait's second-type shift (``t2_how`` "wait_equal", ``value.fork_equal``). False: the
+    #: stage-3 values of the three are mixed with the stage-1/2 values of the rest (the choice before 2026-11-14)
     lines_same_depth: bool = True
     #: item 5 (design §1.4 item 2): the reaction inside a line fork is re-armed on the fork's board at the tick it may
     #: fire, so it sees the option's new towers (``LinePolicy.see_state``); False: armed on the root's board (M3)
@@ -1172,9 +1173,12 @@ class RuleCoreV2:
             hw: dict[str, int] = {}
             mixed = []
             for v, d, r, rv, ok in scored:
-                v2, d2, how = VAL.typed_mix_row(r, rv, mix, value_of, is_wait=r is wait)
+                # ``lines_same_depth``: a row whose top-type fork equals wait's takes wait's shift ("wait_equal")
+                v2, d2, how = VAL.typed_mix_row(r, rv, mix, value_of, is_wait=r is wait,
+                                                wait_row=wait if self.lines_same_depth else None)
                 hw[str(how)] = hw.get(str(how), 0) + 1
-                mixed.append((float(v2), float(d2), r, dict(rv, V=float(v2), D=float(d2), V1=float(v)), ok))
+                mixed.append((float(v2), float(d2), r, dict(rv, V=float(v2), D=float(d2), V1=float(v), t2_how=how),
+                              ok))
             scored = mixed
             info["typed_mix"] = {"type": mix["type"], "w2": round(float(mix["w2"]), 4),
                                  "wait_v1": round(float(mix["v1"]), 2), "wait_v2": round(float(mix["v2"]), 2),
@@ -1266,6 +1270,7 @@ class RuleCoreV2:
                              "end_round": x[2].get("end_round"), "allowed": bool(x[4]),
                              "s3": bool(adv[id(x[2])][1]), "adv": round(adv[id(x[2])][0], 2),
                              **({"V1": round(float(x[3]["V1"]), 2)} if "V1" in x[3] else {}),
+                             **({"t2_how": x[3]["t2_how"]} if x[3].get("t2_how") else {}),
                              **({"V_near": round(v_near[str(x[2]["key"])], 2)} if str(x[2]["key"]) in v_near
                                 else {}),
                              **({"scen_read": x[3]["read"], "scen_est": x[3]["est"],

@@ -894,13 +894,37 @@ def typed_mix_root(wait: Mapping[str, Any], value_of: Any) -> dict[str, Any] | N
             "shift_d": w2 * (float(r2["D"]) - float(r1["D"]))}
 
 
+def _same(a: Any, b: Any, tol: float) -> bool:
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(float(a) - float(b)) <= tol
+    return a == b
+
+
+def fork_equal(row: Mapping[str, Any], wait: Mapping[str, Any], tol: float = 1e-6) -> bool:
+    """The row's top-type fork ends where wait's does: the same end tick, lives, lives lost, deaths and both sides'
+    end states (every field of ``ours`` / ``his``), within ``tol``."""
+    for k in ("end_tick", "lives", "lives_lost", "dead", "his_dead"):
+        if not _same(row.get(k), wait.get(k), tol):
+            return False
+    for side in ("ours", "his"):
+        a, b = row.get(side), wait.get(side)
+        if not isinstance(a, Mapping) or not isinstance(b, Mapping) or set(a) != set(b):
+            return False
+        if not all(_same(a[k], b[k], tol) for k in a):
+            return False
+    return True
+
+
 def typed_mix_row(row: Mapping[str, Any], rv: Mapping[str, Any], mix: Mapping[str, Any] | None,
-                  value_of: Any, is_wait: bool = False) -> tuple[float, float, str | None]:
+                  value_of: Any, is_wait: bool = False,
+                  wait_row: Mapping[str, Any] | None = None) -> tuple[float, float, str | None]:
     """Round 9 item 1: a row's mixed ``(V, D, how)``: ``w1 x V1 + w2 x V2``, V2 from its own second-type read of the
     root's second type (``how`` "own"), or, for a row that reads his side off wait's (:func:`his_ref`: his type plays
     only his field, so our side of its fork is the type's either way), its own read with his side off wait's
     second-type view ("his_ref"); else ``V1`` + wait's shift ("shift"). ``rv``: its value under the top type;
-    ``(V1, D1, None)`` when the root has no mix."""
+    ``(V1, D1, None)`` when the root has no mix. ``wait_row`` (the core's ``lines_same_depth``): a row whose top-type
+    fork equals wait's (:func:`fork_equal`) takes wait's shift exactly ("wait_equal"): a second view read on its own
+    and one estimated off wait's are not read to the same depth."""
     v1, d1 = float(rv["V"]), float(rv["D"])
     if mix is None:
         return v1, d1, None
@@ -908,6 +932,8 @@ def typed_mix_row(row: Mapping[str, Any], rv: Mapping[str, Any], mix: Mapping[st
     if is_wait:
         return (1.0 - w2) * float(mix["v1"]) + w2 * float(mix["v2"]), \
             (1.0 - w2) * float(mix["d1"]) + w2 * float(mix["d2"]), "own"
+    if wait_row is not None and fork_equal(row, wait_row):
+        return v1 + float(mix["shift"]), d1 + float(mix["shift_d"]), "wait_equal"
     t2 = row.get("t2") or {}
     how, v = None, None
     if t2.get("type") == mix["type"]:
@@ -942,5 +968,5 @@ __all__ = ["COLLECT_RATE", "ECO_POWER_INCOME_MAX", "LIFE_PRICE_LIVES", "NAT", "V
            "income_per_round", "life_price", "line_allowed", "line_row_value", "line_scen_value", "line_value",
            "option_bound", "send_bound", "send_branches", "send_effect", "wait_back",
            "liquid", "lives_value", "margin", "payout_ticks", "payouts_per_round", "row_value", "scenario_weights",
-           "sell_modifier", "side_wealth", "his_off_wait", "his_ref", "t2_view", "typed_mix_root", "typed_mix_row", "upper_bound", "win_prob",
+           "sell_modifier", "side_wealth", "fork_equal", "his_off_wait", "his_ref", "t2_view", "typed_mix_root", "typed_mix_row", "upper_bound", "win_prob",
            "win_scale"]

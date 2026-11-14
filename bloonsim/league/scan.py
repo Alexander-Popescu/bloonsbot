@@ -972,7 +972,7 @@ def line_table(r: Mapping[str, Any], top: int = 12, full_keys: Sequence[str] = (
         if wv is None:
             wv = _f(info.get("wait_value"))
         keep = [i for i, v in enumerate(vals) if i < int(top) or v.get("key") in (LINE_WAIT_KEY, chosen)]
-        cols = ["key", "cost", "V", "V-wait", "adv", "s3", "V_near", "lives_lost", "e_lives_lost", "dead", "dead_w",
+        cols = ["key", "cost", "V", "V-wait", "adv", "s3", "t2_how", "V_near", "lives_lost", "e_lives_lost", "dead", "dead_w",
                 "allowed", "end_round", "funding"]
         rows = []
         for i in keep:
@@ -981,7 +981,7 @@ def line_table(r: Mapping[str, Any], top: int = 12, full_keys: Sequence[str] = (
             mark = "*" if v.get("key") == chosen else ("=" if v.get("key") == LINE_WAIT_KEY else " ")
             rows.append([mark + str(v.get("key")), _cell(v.get("cost")), _cell(vv),
                          _cell(None if vv is None or wv is None else round(vv - wv, 2)), _cell(v.get("adv")),
-                         _cell(v.get("s3")), _cell(v.get("V_near")),
+                         _cell(v.get("s3")), _cell(v.get("t2_how")), _cell(v.get("V_near")),
                          _cell(v.get("lives_lost")), _cell(v.get("e_lives_lost")), _cell(v.get("dead")),
                          _cell(v.get("dead_w")), _cell(v.get("allowed")), _cell(v.get("end_round")),
                          _cell(v.get("funding"))])
