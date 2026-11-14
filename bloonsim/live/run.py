@@ -23,9 +23,8 @@ reaches the game.
 map and our map side (a practice match's map is the lobby's choice: riverside, jungle, ink_blot, mondrian on
 2026-11-02).
 
-``--core`` (``live`` / ``practice`` / ``arena`` / ``replay``): ``tables`` by default (the table core,
-``decision_core.player.TablesPlayer``, its labs in the background on every core; ``replay`` on ``--workers``), or
-``search`` (the search root on ``--workers``).
+The player (``live`` / ``practice`` / ``arena`` / ``replay``) is the table core,
+``decision_core.player.TablesPlayer``, its labs in the background on every core (``replay``: on ``--workers``).
 
 * ``live``: :func:`feed.open_live` (ring or file) -> the importer -> ``loop.make_search_player`` (deferred thinks)
   -> ``LiveLoop(feed, player, enact.MemoryEnactor(ScreenActuator(...)))`` (the loop sees only the ``Enactor``
@@ -1056,19 +1055,6 @@ def _write_json(path: str | None, obj: Any) -> None:
         Path(path).write_text(json.dumps(obj, indent=1, default=str) + "\n", encoding="utf-8")
 
 
-#: the decision cores ``--core`` picks (``loop.make_search_player(core=)``): the table core (T9, the default) or the
-#: search root (``--core search``)
-CORES = ("search", "tables")
-#: the live bot's decision core when ``--core`` is not given
-DEFAULT_CORE = "tables"
-
-
-def core_workers(core: str, workers: Any) -> Any:
-    """The fork workers of a live session's player: the table core's lab pool takes every core (``"all"``, owner
-    answer Q4); the search core keeps ``--workers``."""
-    return "all" if core == "tables" else workers
-
-
 def _close_player(lp: Any) -> None:
     forks = getattr(lp, "forks", None)
     if forks is not None:
@@ -1285,11 +1271,11 @@ def _play(a: Any, reader: Any, imp: Any, slot: int, feed: Any, act: Any, enactor
 
             sink = SessionSink(FileSink(a.decision_log), a.session)
         ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
-        core = getattr(a, "core", DEFAULT_CORE) or DEFAULT_CORE
+        # the table core's lab pool takes every core ("all", owner answer Q4)
         lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset,
-                                workers=core_workers(core, a.workers), clock=feed.clock, overrides=ov, log_sink=sink,
+                                workers="all", clock=feed.clock, overrides=ov, log_sink=sink,
                                 match_id=Path(str(getattr(reader, "path", "live"))).name, think_mode=a.think_mode,
-                                spot_margin=SPOT_MARGIN_PX, core=core)
+                                spot_margin=SPOT_MARGIN_PX)
     until = (lambda: lp.finished and act.idle()) if probe else None
     rfeed = RunFeed(feed, stop_file=stop_file, idle_s=a.idle_s, actuator=act, until=until)
     loop = LiveLoop(rfeed, lp, enactor, feed.clock, realtime=True, log_path=a.latency_log, warm_up=not probe,
@@ -1870,10 +1856,9 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
 
         sink = SessionSink(FileSink(a.decision_log), a.session)
     ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
-    core = getattr(a, "core", DEFAULT_CORE) or DEFAULT_CORE
     lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
                             clock=clock, overrides=ov, log_sink=sink, match_id=Path(a.trace).name,
-                            think_mode=a.think_mode, spot_margin=SPOT_MARGIN_PX, core=core)
+                            think_mode=a.think_mode, spot_margin=SPOT_MARGIN_PX)
     # the fork bases are plain matches (spectator / sandbox / local_slot cleared: state.fork_base). The replay keeps
     # the live enactor (MemoryEnactor over the dry-run ScreenActuator): its purpose is to plan every click of the
     # decided actions on the layout (plan errors = exit 4), which a FakeEnactor would not do
@@ -1959,11 +1944,8 @@ def _session_args(p: Any, *, probe: bool) -> None:
                                                                       "place -> target -> sell)")
         p.add_argument("--interval-s", type=float, default=2.0)
         p.set_defaults(workers=0, preset="default", think_mode=None, decision_log=None, allow_private=False,
-                       online=False, core="search")
+                       online=False)
     else:
-        p.add_argument("--core", choices=CORES, default=DEFAULT_CORE,
-                       help="the decision core: 'tables' (the default, T9: the table core, its labs on every core in "
-                            "the background) or 'search' (the search root; --workers is the search core's)")
         p.add_argument("--workers", type=int, default=8)
         p.add_argument("--preset", default="default")
         p.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred")
@@ -2079,8 +2061,6 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     r.add_argument("--fast", action="store_true", help="the trace's tick clock, lockstep")
     r.add_argument("--speed", type=float, default=1.0)
     r.add_argument("--workers", type=int, default=0)
-    r.add_argument("--core", choices=CORES, default=DEFAULT_CORE,
-                   help="the decision core: 'tables' (the default; its labs on --workers, background) or 'search'")
     r.add_argument("--preset", default="default")
     r.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred")
     r.add_argument("--decision-log", default=None)

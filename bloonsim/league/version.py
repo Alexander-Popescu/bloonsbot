@@ -11,7 +11,7 @@ worktree never makes a version stale. :func:`ensure_pinned` rebuilds a pinned wo
 engine) the same way. A version file whose ``worktree`` is not its pinned path predates pinning: :func:`worktree_ok`
 names it, and the runner marks a queued one ``stale`` and drops it.
 
-``bot`` is ``"tables"`` or ``"search"``; ``params`` is
+``bot`` is ``"tables"``; ``params`` is
 ``{"core": {RuleCoreV2 field: value}, "runner_kw": {...}}`` (``{}`` = the code's defaults; the game builds the core
 from it and an unknown field raises there, which is a crash row). ``parent`` is the champion at submit time.
 
@@ -52,7 +52,7 @@ from typing import Any, Mapping
 from bloonsim.league import paths
 
 #: the bot kinds (``bots.KINDS``; repeated so this module imports without the engine)
-BOTS = ("tables", "search")
+BOTS = ("tables",)
 #: a version name: used in file names
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.]*(?:-[A-Za-z0-9_.]+)*")
 STATUSES = ("queued", "champion", "retired", "dropped", "stale", "broken", "not_chosen")

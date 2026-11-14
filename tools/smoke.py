@@ -131,7 +131,7 @@ def step_live(ticks: int = LIVE_TICKS) -> tuple[bool, str]:
     session, trace = _newest_session_trace()
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        out = run_trace(str(trace), workers=0, fast=True, max_ticks=int(ticks), core="tables")
+        out = run_trace(str(trace), workers=0, fast=True, max_ticks=int(ticks))
     rep = out.get("player_report") or {}
     return True, (f"{session.name}: replay of {trace.name} ran {int(ticks)} ticks "
                   f"({rep.get('decisions')} decisions, {rep.get('held_back')} held back; follow {rep.get('follow')})")

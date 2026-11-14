@@ -37,7 +37,6 @@ the pool (``session.ready`` polls) and keep at most ``max_inflight`` forks queue
 the pool's FIFO, decide what runs next. Lanes change when a fork runs, never its record nor what the core consumes:
 core results and budgets are identical with labs on or off.
 
-``decision_core.runner.LabRunner`` (T7) drives them offline (``tools/replay_session.py --core tables``) and, in its
-incremental mode, behind the table player (T9: ``python -m bloonsim --p0 tables``, and ``live.run``, whose default
-core it is; the search core is ``live.run --core search``).
+``decision_core.runner.LabRunner`` (T7) drives them, in its incremental mode, behind the table player (T9:
+``python -m bloonsim --p0 tables``, and ``live.run``).
 """

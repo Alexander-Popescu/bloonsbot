@@ -48,10 +48,8 @@ which frame a decision sees and where a deadline cuts a think depend on wall tim
 send-to-action times. Each row's ``decision_id`` is the ``DecisionRecord`` id of that act in the player's decision log
 (``live/declog.py``; ``run_trace(decision_log=)``).
 
-**The root decides** (W10, docs/SPEC.md §2.9): :func:`make_search_player` builds ``search.player.RootPlayer`` (the
-harness's ``search`` player too, ``eval.players``) behind :class:`DeadlineForks` and the :class:`LivePlayer` hooks;
-it calls ``search.root.decide`` every ``period_ticks`` (60: 1 s) and on any event, forking on the decider thread (the
-pool's waits release the GIL); the chosen candidate's ``live.transaction.Transaction`` goes to the loop's
+**The table core decides**: :func:`make_search_player` builds ``decision_core.player.TablesPlayer`` behind the
+:class:`LivePlayer` hooks; the chosen candidate's ``live.transaction.Transaction`` goes to the loop's
 ``transaction.Runner`` (``LiveLoop._act``). :meth:`LiveLoop.run` calls the player's ``warm_up`` (its tables) before
 the clock starts.
 
@@ -614,32 +612,18 @@ def _spot_margin(lp: Any) -> float:
 
 def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "default", workers: int = 2,
                        clock: Callable[[], float] = time.monotonic, overrides: dict[str, Any] | None = None,
-                       pool: Any = None, decider: Any = None, log_sink: Any = None, match_id: str | None = None,
+                       decider: Any = None, log_sink: Any = None, match_id: str | None = None,
                        seed: int | None = None, think_mode: str | None = None,
-                       echo: Callable[[str], None] | None = print, spot_margin: float = 0.0,
-                       core: str = "search") -> LivePlayer:
-    """[W10] The loop's player: ``search.player.make_root_player`` (the root decides every decision period and on
-    every event; forks on ``pool``, else ``workers`` spawn workers, 0 = in-process, behind :class:`DeadlineForks` on
-    ``clock``; ``log_sink`` gets one ``search/1`` row per decision, ``echo`` its ``search:`` lines), reset with
-    ``info`` (``match.match.match_info`` of the importer's state). ``preset_name`` / ``overrides`` / ``decider`` /
-    ``think_mode`` / ``spot_margin`` are the deleted decision player's and are ignored (kept so ``live.run`` and the
-    trace replays call it unchanged).
+                       echo: Callable[[str], None] | None = print, spot_margin: float = 0.0) -> LivePlayer:
+    """The loop's player: ``decision_core.player.make_tables_player``, the table core over a lab pool of ``workers``
+    (``"all"`` = ``os.cpu_count()``; the caller passes it) with the scheduler's background thread, ``log_sink``
+    getting one ``tables/1`` row per decision, reset with ``info`` (``match.match.match_info`` of the importer's
+    state). ``preset_name`` / ``clock`` / ``overrides`` / ``decider`` / ``think_mode`` / ``spot_margin`` are ignored
+    (kept so ``live.run`` and the trace replays call it unchanged)."""
+    from bloonsim.decision_core.player import make_tables_player
 
-    ``core="tables"`` (T9): ``decision_core.player.make_tables_player`` instead: the table core over a lab pool of
-    ``workers`` (``"all"`` = ``os.cpu_count()``; the caller passes it) with the scheduler's background thread,
-    ``log_sink`` getting one ``tables/1`` row per decision; ``pool`` / ``clock`` unused (it forks nothing on the
-    decider thread)."""
-    if core == "tables":
-        from bloonsim.decision_core.player import make_tables_player
-
-        return make_tables_player(gd, index, info, workers=workers, log_sink=log_sink, match_id=match_id, seed=seed,
-                                  echo=echo)
-    if core != "search":
-        raise ValueError(f"core must be 'search' or 'tables', got {core!r}")
-    from bloonsim.search.player import make_root_player
-
-    return make_root_player(gd, index, info, workers=workers, clock=clock, pool=pool, log_sink=log_sink,
-                            match_id=match_id, seed=seed, echo=echo)
+    return make_tables_player(gd, index, info, workers=workers, log_sink=log_sink, match_id=match_id, seed=seed,
+                              echo=echo)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -1632,12 +1616,11 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
               skip_ticks: int = 0, period_ticks: int = 60, event_deadline_s: float = 0.4,
               decision_log: str | None = None, decider: Any = None,
               think_mode: str | None = "deferred", spot_margin: float | None = None,
-              from_log: str | None = None, core: str = "tables") -> dict[str, Any]:
+              from_log: str | None = None) -> dict[str, Any]:
     """One pass of the loop over a recorded trace with a dry-run actuator: the summary (latencies, counts) plus the
-    trace's identity and the machine's load. ``core``: :func:`make_search_player`'s (the table core by default, its
-    labs on ``workers``; ``"search"`` the root). ``decision_log``: the player's ``tables/1`` (or the root's
-    ``search/1``) rows (``declog.FileSink``, ``.jsonl`` or ``.jsonl.gz``). ``preset_name`` / ``overrides`` / ``decider`` / ``think_mode`` / ``spot_margin`` /
-    ``from_log`` are the deleted decision player's (accepted, ignored by the root)."""
+    trace's identity and the machine's load; the table core's labs on ``workers``. ``decision_log``: the player's
+    ``tables/1`` rows (``declog.FileSink``, ``.jsonl`` or ``.jsonl.gz``). ``preset_name`` / ``overrides`` /
+    ``decider`` / ``think_mode`` / ``spot_margin`` / ``from_log`` are accepted and ignored."""
     import os
 
     from bloonsim.match.match import match_info
@@ -1654,8 +1637,7 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
         sink = FileSink(decision_log)
     lp = make_search_player(gd, slot, match_info(feed.importer.ms, gd, slot), preset_name=preset_name,
                             workers=workers, clock=clock, overrides=ov, decider=decider, log_sink=sink,
-                            match_id=os.path.basename(str(path)), think_mode=think_mode, spot_margin=margin,
-                            core=core)
+                            match_id=os.path.basename(str(path)), think_mode=think_mode, spot_margin=margin)
     load0 = os.getloadavg()
     # the fork base of a Battles TV (both fields mirrors), Sandbox or guest (local_slot) trace runs as a plain match
     # (LiveLoop does it: fork_base); reported
@@ -1685,8 +1667,6 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("replay")
     r.add_argument("trace")
     r.add_argument("--workers", type=int, default=2)
-    r.add_argument("--core", choices=("search", "tables"), default="tables",
-                   help="the decision core: 'tables' (the default; its labs on --workers) or 'search' (the root)")
     r.add_argument("--speed", type=float, default=1.0)
     r.add_argument("--fast", action="store_true", help="the trace's tick clock, lockstep, no deadline")
     r.add_argument("--preset", default="default")
@@ -1709,7 +1689,7 @@ def main(argv: list[str] | None = None) -> int:
     out = run_trace(a.trace, workers=a.workers, speed=a.speed, fast=a.fast, preset_name=a.preset, log_path=a.log,
                     max_ticks=a.max_ticks, skip_ticks=a.skip_ticks, period_ticks=a.period,
                     event_deadline_s=a.event_deadline, decision_log=a.decision_log, think_mode=a.think_mode,
-                    spot_margin=a.spot_margin, from_log=a.from_log, core=a.core)
+                    spot_margin=a.spot_margin, from_log=a.from_log)
     txt = json.dumps(out, indent=1, default=str)
     if a.summary:
         with open(a.summary, "w", encoding="utf-8") as fh:
