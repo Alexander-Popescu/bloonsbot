@@ -1,7 +1,11 @@
 """The per-round search, one fixture and round (``ROUND_LADDER.md`` §2.3, brief L4).
 
     tools/ladder.py search --version V --round J --fids F [F ...] [--loadout own|pro] [--procs 1] [--cap-s 1500]
-    tools/ladder.py search-one --fid F --version V --round J [--loadout own|pro]   (the child; PYTHONHASHSEED=0)
+        [--tier full]
+    tools/ladder.py search-one --fid F --version V --round J [--loadout own|pro] [--tier full]   (the child;
+        PYTHONHASHSEED=0)
+
+The main run is replayed at ``--tier`` (default ``ladder_lib.params.LADDER_TIER``, the ladder games' tier).
 
 From the bot's own state at T(j) (round 1: tick 0), every line reachable on the ``SLICE_TICKS`` grid by the atoms of
 :mod:`ladder_lib.atoms`, with the opponent doing exactly what he did in the bot's main run (his logged submissions
@@ -46,6 +50,8 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+from ladder_lib.params import LADDER_TIER
 
 SCHEMA = "ladder-search/1"
 #: the pre-hold frontier of the finished nodes (more is better on each; ``powers`` = uses left)
@@ -760,7 +766,7 @@ def dominates(a: Mapping[str, Any], P: Mapping[str, Any], keys: Sequence[str]) -
 # one search
 # ------------------------------------------------------------------------------------------------------------------
 def search_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int, loadout: str, params: Any,
-                 out_dir: Path, tier: str = "fast", cap_s: float | None = None) -> dict[str, Any]:
+                 out_dir: Path, tier: str = LADDER_TIER, cap_s: float | None = None) -> dict[str, Any]:
     """The whole search of one fixture and round (module docstring); the result dict is also written."""
     from ladder_lib.atoms import AtomSource
     from ladder_lib.game import safe
@@ -773,7 +779,7 @@ def search_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int,
     sf = safe(fid)
     sdir = Path(out_dir) / "search"
     res: dict[str, Any] = {"schema": SCHEMA, "fid": fid, "version": version.get("id"), "round": j,
-                           "loadout": loadout, "params": params.to_dict()}
+                           "loadout": loadout, "tier": tier, "params": params.to_dict()}
     main = replay_main(fixture, version, tier, loadout, j, sdir / f"{sf}_r{j}_main.jsonl.gz")
     gs = main["gs"]
     gd, me, opp = gs.gd, int(gs.b), int(gs.p)
@@ -782,7 +788,7 @@ def search_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int,
     res.update({"map": gs.game["map"], "bot_slot": me, "bot_towers": gs.game["bot_towers"],
                 "opp_towers": gs.game["opp_towers"], "loadout_note": gs.loadout_note,
                 "main": {"round_ticks": T_main, "digest": main["digest"], "wall_s": main["wall_s"],
-                         "forks": main["forks"], "snaps": main["snaps"]}})
+                         "forks": main["forks"], "snaps": main["snaps"], "tier": tier}})
     lg = Path(out_dir) / f"{sf}.ladder.json"
     if lg.is_file():
         try:
@@ -790,6 +796,10 @@ def search_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int,
             res["main"]["ladder_json_digest_equal"] = (g0.get("digest") == main["digest"]) if \
                 int(g0.get("k") or 0) == j and int(g0.get("hold_rounds") or 1) == 1 else None
             res["main"]["ladder_json_bot_snap"] = ((g0.get("snaps") or {}).get(str(j)) or {}).get("bot")
+            res["main"]["ladder_json_tier"] = g0.get("tier")
+            if g0.get("tier") != tier:
+                print(f"search {fid} r{j}: the stored ladder game was played at tier {g0.get('tier')}, this search "
+                      f"replays at tier {tier}", flush=True)
         except (OSError, ValueError):
             pass
     root = main["root"]
@@ -953,6 +963,8 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     """``ladder.py search-one``: one search, written to ``search/<fid>_r<j>.json``."""
     from bloonsim.league import game as G
 
+    from bloonsim.league.bots import TIERS
+
     from ladder_lib.game import _fixture
     from ladder_lib.params import LadderParams, out_dir
 
@@ -961,7 +973,7 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
     ap.add_argument("--loadout", default="own", choices=("own", "pro"))
-    ap.add_argument("--tier", default="fast")
+    ap.add_argument("--tier", default=LADDER_TIER, choices=sorted(TIERS))
     ap.add_argument("--cap-s", type=float, default=None, help="wall cap of the search (default SEARCH_CAP_S)")
     ap.add_argument("--beam", type=int, default=None, help="override BEAM for this round")
     ap.add_argument("--allow-hash-seed", action="store_true")
@@ -1069,6 +1081,7 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     (``version.game_cmd`` with the version's pinned worktree as the root and this ``tools/ladder.py``)."""
     from bloonsim.league import game as G
     from bloonsim.league import version as V
+    from bloonsim.league.bots import TIERS
     from bloonsim.league.takeover import run_procs
 
     from ladder_lib.game import safe, script_path
@@ -1079,6 +1092,8 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--round", type=int, required=True, dest="j")
     ap.add_argument("--fids", nargs="+", required=True)
     ap.add_argument("--loadout", default="own", choices=("own", "pro"))
+    ap.add_argument("--tier", default=LADDER_TIER, choices=sorted(TIERS),
+                    help="the budget tier of the replayed bot game (default the ladder's, params.LADDER_TIER)")
     ap.add_argument("--procs", type=int, default=1)
     ap.add_argument("--cap-s", type=float, default=1200.0, help="wall cap per search (the child stops itself)")
     ap.add_argument("--beam", type=int, default=None)
@@ -1095,10 +1110,10 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     jobs = []
     for fid in a.fids:
         cmd = V.game_cmd(root, str(script_path()), "search-one", "--fid", fid, "--version", a.version, "--round",
-                         str(a.j), "--loadout", a.loadout, "--cap-s", str(a.cap_s),
+                         str(a.j), "--loadout", a.loadout, "--tier", a.tier, "--cap-s", str(a.cap_s),
                          *(["--beam", str(a.beam)] if a.beam is not None else []))
         jobs.append((fid, cmd, od / "search" / "_proc" / f"{safe(fid)}_r{a.j}.log"))
-    print(f"search {vid} r{a.j} {a.loadout}: {len(jobs)} fixtures, {a.procs} at a time, root {root}", flush=True)
+    print(f"search {vid} r{a.j} {a.loadout} {a.tier}: {len(jobs)} fixtures, {a.procs} at a time, root {root}", flush=True)
     t0 = time.perf_counter()
 
     def done(fid: str, rc: Any, log: Path) -> None:

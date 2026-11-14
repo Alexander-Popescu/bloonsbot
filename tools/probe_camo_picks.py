@@ -23,7 +23,7 @@ def main(argv: list[str]) -> int:
     from bloonsim.league import game as G
 
     from ladder_lib.game import safe
-    from ladder_lib.params import out_dir
+    from ladder_lib.params import LADDER_TIER, out_dir
     from ladder_lib.params2 import SearchV2Params
     from ladder_lib.policy import Policy
     from ladder_lib.search import replay_main
@@ -40,7 +40,7 @@ def main(argv: list[str]) -> int:
     vid = str(version.get("id"))
     fx = fixture_any(a.fid, vid, a.loadout)
     sink = Path(out_dir(vid, a.loadout, a.k)) / "search2" / f"{safe(a.fid)}_camo_main.jsonl.gz"
-    main_ = replay_main(fx, version, "fast", a.loadout, a.k, sink, root_round=a.k)
+    main_ = replay_main(fx, version, LADDER_TIER, a.loadout, a.k, sink, root_round=a.k)
     gs = main_["gs"]
     me = int(gs.b)
     root = main_["root"]

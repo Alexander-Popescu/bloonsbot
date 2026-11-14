@@ -47,6 +47,8 @@ import zlib
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from ladder_lib.params import LADDER_TIER
+
 SCHEMA = "ladder-search/2-s1"
 PREHOLD_DIMS = (("lives", 1), ("income", 1), ("farm_rate", 1), ("liquid", 1), ("defspend", 1), ("powers", 1))
 
@@ -2212,7 +2214,7 @@ def _plan_keys(keys: Sequence[str]) -> list[str]:
 # one search
 # ------------------------------------------------------------------------------------------------------------------
 def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int, loadout: str, p2: Any,
-                  out_dir: Path, tier: str = "fast", cap_s: float | None = None, tag: str = "",
+                  out_dir: Path, tier: str = LADDER_TIER, cap_s: float | None = None, tag: str = "",
                   engine: str | None = None, drill_from: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The whole S1 search of one fixture and round (module docstring); the result dict is also written.
 
@@ -2240,7 +2242,7 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     sdir = Path(out_dir) / "search2"
     suffix = f".{tag}" if tag else ""
     res: dict[str, Any] = {"schema": SCHEMA, "fid": fid, "version": version.get("id"), "round": j,
-                           "loadout": loadout, "tag": tag, "engine": engine, "params": p2.to_dict(),
+                           "loadout": loadout, "tier": tier, "tag": tag, "engine": engine, "params": p2.to_dict(),
                            "ladder_params": lp.to_dict()}
     # item 2 (2026-11-13): the window is rounds rr..j; rr = 1 (WINDOW_FROM_ROUND1, the ladder's question: the best
     # line from the start of round 1 through round j with the same sends received), else rr = j (the bot's own
@@ -2263,7 +2265,7 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     res.update({"map": gs.game["map"], "bot_slot": me, "bot_towers": gs.game["bot_towers"],
                 "opp_towers": gs.game["opp_towers"], "loadout_note": gs.loadout_note,
                 "main": {"round_ticks": T_main, "digest": main["digest"], "wall_s": main["wall_s"],
-                         "forks": main["forks"], "snaps": main["snaps"]}})
+                         "forks": main["forks"], "snaps": main["snaps"], "tier": tier}})
     res["fixture_source"] = fixture.get("fixture_source")
     lg = Path(out_dir) / f"{sf}.ladder.json"
     if lg.is_file():  # v1's check: the in-process main run is the stored ladder game
@@ -2272,6 +2274,10 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
             res["main"]["ladder_json_digest_equal"] = (g0.get("digest") == main["digest"]) if \
                 int(g0.get("k") or 0) == j and int(g0.get("hold_rounds") or 1) == 1 else None
             res["main"]["ladder_json_bot_snap"] = ((g0.get("snaps") or {}).get(str(j)) or {}).get("bot")
+            res["main"]["ladder_json_tier"] = g0.get("tier")
+            if g0.get("tier") != tier:
+                print(f"search2 {fid} r{j}: the stored ladder game was played at tier {g0.get('tier')}, this search "
+                      f"replays at tier {tier}", flush=True)
         except (OSError, ValueError):
             pass
     root = main["root"]
@@ -3234,6 +3240,7 @@ def _p2_from(sets: Sequence[str]) -> Any:
 def main_search2_one(argv: Sequence[str] | None = None) -> int:
     """``ladder.py search2-one``: one S1 search (or, ``--v1``, v1's search written to ``r<j>/v1base/search/``)."""
     from bloonsim.league import game as G
+    from bloonsim.league.bots import TIERS
 
     from ladder_lib.params import out_dir
 
@@ -3242,7 +3249,7 @@ def main_search2_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--version", required=True)
     ap.add_argument("--round", type=int, required=True, dest="j")
     ap.add_argument("--loadout", default="own", help="own, pro or q_<A>+<B>+<C> (S8)")
-    ap.add_argument("--tier", default="fast")
+    ap.add_argument("--tier", default=LADDER_TIER, choices=sorted(TIERS))
     ap.add_argument("--cap-s", type=float, default=None)
     ap.add_argument("--set", nargs="*", default=[], help="NAME=value overrides of SearchV2Params")
     ap.add_argument("--tag", default="", help="a suffix of the result file (variants of one seat)")
@@ -3283,6 +3290,7 @@ def main_search2(argv: Sequence[str] | None = None) -> int:
     the root (its engine and bot, as v1's ``search``); ``--engine here``: this worktree's root."""
     from bloonsim.league import game as G
     from bloonsim.league import version as V
+    from bloonsim.league.bots import TIERS
     from bloonsim.league.takeover import run_procs
 
     from ladder_lib.game import safe, script_path
@@ -3293,6 +3301,8 @@ def main_search2(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--round", type=int, required=True, dest="j")
     ap.add_argument("--fids", nargs="+", required=True)
     ap.add_argument("--loadout", default="own", help="own, pro or q_<A>+<B>+<C> (S8)")
+    ap.add_argument("--tier", default=LADDER_TIER, choices=sorted(TIERS),
+                    help="the budget tier of the replayed bot game (default the ladder's, params.LADDER_TIER)")
     ap.add_argument("--procs", type=int, default=1)
     ap.add_argument("--cap-s", type=float, default=1200.0, help="wall cap per search (the child stops itself)")
     # item 10 (2026-11-13): main's current build by default (this worktree's root: the simulator fixes, track
@@ -3321,12 +3331,13 @@ def main_search2(argv: Sequence[str] | None = None) -> int:
     child_cap = float(a.cap_s) - (150.0 if a.v1 else 0.0)
     for fid in expand_fids(a.fids):
         cmd = V.game_cmd(root, str(script_path()), "search2-one", "--fid", fid, "--version", a.version, "--round",
-                         str(a.j), "--loadout", a.loadout, "--cap-s", str(child_cap), "--engine", eng,
+                         str(a.j), "--loadout", a.loadout, "--tier", a.tier, "--cap-s", str(child_cap),
+                         "--engine", eng,
                          *(["--tag", tag] if tag else []), *(["--set", *a.set] if a.set else []),
                          *(["--v1"] if a.v1 else []), *(["--beam", str(a.beam)] if a.beam is not None else []))
         sub = "v1base" if a.v1 else "search2"
         jobs.append((fid, cmd, od / sub / "_proc" / f"{safe(fid)}_r{a.j}{('.' + tag) if tag else ''}.log"))
-    print(f"search2 {vid} r{a.j} {a.loadout}: {len(jobs)} fixtures, {a.procs} at a time, root {root}"
+    print(f"search2 {vid} r{a.j} {a.loadout} {a.tier}: {len(jobs)} fixtures, {a.procs} at a time, root {root}"
           f"{' (v1 baseline)' if a.v1 else ''}", flush=True)
     t0 = time.perf_counter()
 
@@ -3487,7 +3498,8 @@ def report_lines(res: Mapping[str, Any], frontier: bool = True) -> list[str]:
                 f"{x.get('fw_end')} | T {x.get('T')} | towers {x.get('towers')}", f"    actions: {acts(x)}"]
 
     c = res.get("counts") or {}
-    out = [f"search2 {res.get('fid')} r{res.get('round')} {res.get('loadout')} tag {res.get('tag')!r} engine "
+    out = [f"search2 {res.get('fid')} r{res.get('round')} {res.get('loadout')} tier {res.get('tier')} tag "
+           f"{res.get('tag')!r} engine "
            f"{res.get('engine')}: exhaustive {res.get('exhaustive')} nodes {c.get('nodes')} ticks "
            f"{c.get('step_ticks')} finished {c.get('finished')} prehold frontier {res.get('prehold_frontier')} "
            f"frontier {res.get('frontier_size')} wall {res.get('wall_s')} s",

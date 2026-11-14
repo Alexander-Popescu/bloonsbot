@@ -402,7 +402,7 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
     from ladder_lib.game import safe, write_json
     from ladder_lib.items import ItemSource
     from ladder_lib.mono import defence_items
-    from ladder_lib.params import LadderParams
+    from ladder_lib.params import LADDER_TIER, LadderParams
     from ladder_lib.params import out_dir as ladder_out
     from ladder_lib.search import pro_line, replay_main
     from ladder_lib.search2 import _p2_from, fixture_any
@@ -481,7 +481,7 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
         print(f"drill {a.fid}: from the best line of {rf.name} ({bl.get('by')}, {bl.get('v')}); replayed to tick "
               f"{dr['tick']} vector {dr['vector']} clock {dr['round_clock']}", flush=True)
     else:
-        main = replay_main(fx, version, "fast", a.loadout, k1,
+        main = replay_main(fx, version, LADDER_TIER, a.loadout, k1,
                            Path(od) / "search2" / f"{safe(a.fid)}_drill_main.jsonl.gz", root_round=k1)
         gs = main["gs"]
         gd, me, opp = gs.gd, int(gs.b), int(gs.p)
