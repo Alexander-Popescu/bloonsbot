@@ -757,6 +757,32 @@ class VulnForker(KillFinder):
             started_seen = st
             return new
 
+        # round 11 (``opponent.danger``): the deep RBE of a field (bloons past ``react_progress`` of the route), read
+        # while sends are alive on it, at most every ``danger_check_ticks`` (the last reading carried between reads; 0
+        # once no send is alive there), for a policy in danger mode on that field
+        deep_memo: dict[int, list] = {}
+
+        def deep_of(side_x: int, now: int, progress: float) -> float:
+            m = deep_memo.setdefault(int(side_x), [-10 ** 9, 0.0])
+            if not r.sent_alive(int(side_x)):
+                m[1] = 0.0
+                return 0.0
+            if now - int(m[0]) >= int(danger_check):
+                m[0] = int(now)
+                try:
+                    from bloonsim.opponent.danger import obs_deep_rbe
+
+                    ob = r.observe(int(side_x), since_tick=now)
+                    m[1] = float(obs_deep_rbe(ob, float(progress)) or 0.0)
+                except Exception:  # noqa: BLE001 - no observation: the last reading
+                    pass
+            return float(m[1])
+
+        rx_d = getattr(policy, "react", policy) if policy is not None else None
+        danger_d = bool(getattr(rx_d, "danger_mode", False))
+        danger_h = bool(getattr(hp, "danger_mode", False)) if hp is not None else False
+        danger_check = int(getattr(rx_d, "danger_check_ticks", 0) or getattr(hp, "danger_check_ticks", 0) or 30)
+
         try:
             while True:
                 if r.over:
@@ -783,7 +809,9 @@ class VulnForker(KillFinder):
                           if getattr(policy, "wants_towers", False) else None)
                     view = ReactionView(tick=now, lives=r.lives(d), started=[w[0] for w in new_waves],
                                         results=pol_results, names=[w[1] for w in new_waves], cash=r.cash(d),
-                                        towers=tw)
+                                        towers=tw,
+                                        deep_rbe=(deep_of(d, now, float(getattr(rx_d, "danger_progress", 0.6)))
+                                                  if danger_d else None))
                     pol_results = []
                     if len(track) < 600:
                         # M8 round 5 items 4-5: the line's own trajectory at its decision ticks (our cash, lives,
@@ -834,9 +862,13 @@ class VulnForker(KillFinder):
                 # round 7 item 6: his side decides on an event (a wave of ours arrived on his field, a leak there, a
                 # result of his actions), when a part asks (``HisSidePolicy.wake``), else every ``his_quiet`` ticks
                 # (his economy and cash-held purchases): not every period
+                # round 11: in danger mode the depth of our bloons on his field is an event too (``opponent.danger``)
+                deep_h = (deep_of(a, now, float(getattr(hp, "danger_progress", 0.6)))
+                          if hp is not None and danger_h else None)
                 ev_h = hp is not None and dec_h is not None and (
                     bool(his_results) or any(int(w[0]) <= now for w in his_waves)
-                    or (his_lives_last is not None and r.lives(a) < his_lives_last))
+                    or (his_lives_last is not None and r.lives(a) < his_lives_last)
+                    or (deep_h is not None and deep_h + 1e-9 >= float(getattr(hp, "danger_rbe", 60.0))))
                 if hp is not None and dec_h is not None and (now >= dec_h or ev_h):
                     # M9: his side decides on his own field (his lives, his cash, our waves since the last decision)
                     tw_h = (frozenset(int(i) for i in r.state.sides[a].towers)
@@ -845,7 +877,7 @@ class VulnForker(KillFinder):
                     his_waves = [w for w in his_waves if int(w[0]) > now]
                     view_h = ReactionView(tick=now, lives=r.lives(a), started=[w[1] for w in due_h],
                                           results=his_results, names=[w[2] for w in due_h], cash=r.cash(a),
-                                          towers=tw_h)
+                                          towers=tw_h, deep_rbe=deep_h)
                     his_results = []
                     self.his_decides = int(getattr(self, "his_decides", 0)) + 1
                     for act in hp.decide(view_h):
@@ -868,6 +900,8 @@ class VulnForker(KillFinder):
                     nxt = min(nxt, dec)
                 if dec_h is not None:
                     nxt = min(nxt, dec_h)
+                    if danger_h and r.sent_alive(a):  # round 11: his side reads the depth of our bloons
+                        nxt = min(nxt, now + int(danger_check))
                 if collect_every:
                     nxt = min(nxt, coll_next)
                 if sends_in():
