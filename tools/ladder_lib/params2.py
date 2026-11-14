@@ -20,7 +20,7 @@ BUILT_S1 = ("POLL_TICKS", "LAND_TICKS", "MAX_SET", "SLEEP", "SLEEP_EXEMPT_KINDS"
 BUILT_S3 = ("TARGET_DEFAULT", "TARGET_BRANCH", "TARGET_SET", "ABILITY_RULE", "ABILITY_BRANCH", "POWER_BRANCH",
             "SELLS", "WAVE_POINTS", "LEAK_LEAD", "ECO_SETS", "ECO_PROTECT", "SEND_QUEUE_LIMIT", "ECO_COUNTS")
 BUILT_S4 = ("BOUND", "BANANA_ROUNDS", "SEEDS", "DOM_SUPERSET", "DOM_CHECK", "BOUND_CHECK", "MAX_NODES")
-BUILT_S5 = ("FRONTIER", "BOUND_TIGHT", "FRONTIER_SLACK", "FRONTIER_MAX_TIER", "FRONTIER_MAX_SETS", "MONO_CHECK",
+BUILT_S5 = ("FRONTIER", "BOUND_TIGHT", "TIGHT_ASSUME_T1", "FRONTIER_SLACK", "FRONTIER_MAX_TIER", "FRONTIER_MAX_SETS", "MONO_CHECK",
             "FRONTIER_ONLY")
 BUILT_S2 = ("SPOTS_V2", "SPOT_MAX", "SPOT_STRETCH", "SPOT_JACCARD", "SPOT_MIN_COVER", "SPOT_SINGLE_TYPES",
             "SPOT_EXTRA", "SPOT_USE_PX", "SPOT_MEMBERS")
@@ -124,6 +124,9 @@ class SearchV2Params:
     #: switched over time) no static test is a lower bound. So the tightening stays off with either (round 4 item 4b);
     #: switching it on there is the assumption A-T1 (static default targeting is as good as any targeting for a set)
     BOUND_TIGHT: bool = True
+    #: round 5 item 10: the A-T1 check's switch: the tightening applies with TARGET_BRANCH / TARGET_CHANGES on too (the
+    #: assumption A-T1 taken); off by default
+    TIGHT_ASSUME_T1: bool = False
     FRONTIER_SLACK: float = 1.25
     FRONTIER_K2: int = 5
     #: the frontier's tiers per path and its cap on tested sets
@@ -142,10 +145,25 @@ class SearchV2Params:
     #: dominated at T(r+1) whose shortfall to some F member is at most the stage's root bound gap on FW near and FW
     #: end and at most CARRY_BAND_LIVES lives; at most CARRY_BAND_MAX of them (least shortfall first) from a pool of
     #: the CARRY_POOL best dominated lines (lives, then FW near + FW end)
-    CARRY_BAND: bool = True
+    CARRY_BAND: bool = False  # off (the coordinator, round 5: w3b / w3c, the band changed nothing at the cap)
     CARRY_BAND_MAX: int = 8
     CARRY_BAND_LIVES: int = 0
     CARRY_POOL: int = 64
+    #: round 5 item 1: the round clock of the search's rollouts: "record" (the record's round starts and round seeds
+    #: imposed, the recorded opponent's inputs at their recorded ticks: the pro in the same seat receiving the same
+    #: sends; ``ladder_lib.clock``), "own" (the ladder game's clock, the bot's own rounds)
+    ROUND_CLOCK: str = "record"
+    #: with ROUND_CLOCK "record": recorded placements take their recorded tower seeds (MatchConfig.recorded_seeds)
+    RECORDED_TOWER_SEEDS: bool = True
+    # ---- round 5 item 8: the drills (drill_core) ----
+    #: defence sets may be funded by selling the bot's towers (a sale's cost: the farm output it gives up over
+    #: LadderParams.NEAR_ROUNDS at FARM_COLLECT; a non-farm tower's sale costs 0 on the FW measure, its sell value
+    #: being liquid already; its lost defence is in the test); at most DRILL_MAX_SELLS sales in a set
+    DRILL_SELLS: bool = True
+    DRILL_MAX_SELLS: int = 2
+    #: cheapest_kill (L7): the rounds of the kill window from the drill's round, and the copies of one send per set
+    KILL_ROUNDS: int = 1
+    KILL_MAX_COPIES: int = 12
     #: item 3: the other recordings' lines on the map and seat side seed F (at most this many)
     SEED_RECORDS: bool = True
     SEED_RECORDS_MAX: int = 8

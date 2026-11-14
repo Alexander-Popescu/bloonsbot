@@ -35,7 +35,7 @@ def candidates(map_name: str, gd: Any, n: int) -> tuple[list[tuple[tuple[str, ..
 
     native = native_tower_types()
     w: dict[tuple[str, ...], float] = {}
-    for s in P.load_pool().get("seats") or []:
+    for s in P.ladder_seats(P.load_pool() or {}):  # round 5 item 4: the ladder's seats (league + P-only)
         if str(s.get("map")) != str(map_name):
             continue
         key = tuple(sorted(str(t) for t in (s.get("towers") or ())))
@@ -54,14 +54,14 @@ def candidates(map_name: str, gd: Any, n: int) -> tuple[list[tuple[tuple[str, ..
 def _seats_of_map(map_name: str) -> list[str]:
     from bloonsim.league import pool as P
 
-    return [f"{s['seat']}~s" for s in P.load_pool().get("seats") or [] if str(s.get("map")) == str(map_name)]
+    return [f"{s['seat']}~s" for s in P.ladder_seats(P.load_pool() or {}) if str(s.get("map")) == str(map_name)]
 
 
 def _gd_of_map(map_name: str) -> Any:
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.league import pool as P
 
-    for s in P.load_pool().get("seats") or []:
+    for s in P.ladder_seats(P.load_pool() or {}):
         if str(s.get("map")) == str(map_name):
             return load_game_data(None, str(s["mode"]), str(s["ruleset"]))
     raise KeyError(f"no pool seat on map {map_name!r}")

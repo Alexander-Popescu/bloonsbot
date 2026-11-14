@@ -1,24 +1,36 @@
 """S9: drills on the monotone core (``docs/league/SEARCH_V2.md`` §8.4, brief S9): the two solvers L6 / L7 use.
 
-``cheapest_defence(search, root, rush_rows, items, timing, params)``: every cheapest set of defence items that holds
-a rush. ``root`` is a position (a native Rollout, e.g. a ladder game's T(k+1)); ``rush_rows`` the opponent's rows
-``(tick, round, slot, seq, action)`` of the rush (submitted at their ticks on every test); ``items`` the defence items
-(``mono.defence_items`` on the root: places at the search's kept spots and their tiers). ``test(S)`` = the lives lost
-with the rush and S bought, beyond the no-rush baseline (the lives lost with no rush and nothing bought), over the
-rounds the rush is sent in (to the start of the round after its last row); target 0. Timings:
+``cheapest_defence(root, gd, me, opp, rush_rows, items, timing, params, ctx_rows=...)``: every cheapest set of defence
+items that holds a rush. ``root`` is a position (a native Rollout, e.g. a ladder game's T(k+1)); ``rush_rows`` the
+opponent's rows ``(tick, round, slot, seq, action)`` of the rush (submitted at their ticks on every test);
+``ctx_rows`` (round 5 item 8) his other recorded rows from the root on (his build, his reaction as recorded),
+submitted at their ticks on every run, the baseline included; ``items`` the defence items (``mono.defence_items`` on
+the root: places at the search's kept spots and their tiers), and (round 5 item 8, ``DRILL_SELLS``) the sales of the
+bot's towers (:func:`sell_items`: a set may be funded by a sale; the budget bounds the set's net cash). ``test(S)`` =
+the lives lost with the rush and S bought, beyond the no-rush baseline (the lives lost with no rush and nothing
+bought, his other rows on), over the rounds the rush is sent in (to the start of the round after its last row);
+target 0. Timings:
 
-* ``pre``: S submitted at the root tick, bought from the position's real cash: the budget is the root's cash (a set
-  dearer is infeasible; sell-funded sets are not generated: no sell item, listed as an approximation);
+* ``pre``: S submitted at the root tick (sales first, the places one tick later), bought from the position's real
+  cash plus the sales' sell value;
 * ``react``: S submitted ``answers.ENACT_TICKS`` after the rush's first row, actions a human gap apart
-  (``answers._gaps``: the same-tower gap for tiers of one tower, the change gap otherwise), tiers in tier order; the
-  budget is the cash at that tick with nothing bought (the root stepped to it with the rush on).
+  (``answers._gaps``: the same-tower gap for tiers of one tower, the change gap otherwise), sales first, tiers in tier
+  order; the budget is the cash at that tick with nothing bought (the root stepped to it with the rush and his rows
+  on) plus the sales' sell value.
 
 Both tests run on a clone of the root whose cash is raised by ``mono.GRANT_CASH`` (prices are bounded by the
 budget, so the grant only removes refusals for cash the set is entitled to). Result: ``mono.Staircase`` (every set
 tested, the staircase, the sets within ``FRONTIER_SLACK`` per level, ``MONO_CHECK`` counts) with the forks run, the
 baseline, the budget, and ``holds`` (the cheapest zero sets) or "cannot be defended" within the budget.
 
-``cheapest_kill`` (L7) needs the mid-game reacting seat; it is not built (listed as never run).
+``cheapest_kill(root, gd, me, opp, his_rows, items, end_round, params)`` (L7, round 5 item 8): every cheapest set of
+the bot's sends (:func:`kill_items`: each unlocked send of the root's menu, copies chained) that kills the opponent
+by the end of ``end_round``, against his defence as recorded (``his_rows``: all his recorded rows from the root on,
+his own sends to the bot included, at their ticks). ``test(S)`` = his lives left when the window ends (0: dead; the
+bot dying first ends the run with his lives as they are); target 0. S is submitted at the root tick, one send a tick.
+Limits: his defence does not react (the reacting seat ``league.reacting.ReactingProPlayer`` plays whole matches from
+the start; it cannot be started at a mid-match root and cloned per test); the window is covered by the ladder game's
+rows to T(k+3) (``KILL_ROUNDS`` <= 2); the cost is the sends' cash (their income gain to the bot is not priced).
 """
 
 from __future__ import annotations
@@ -28,11 +40,56 @@ from typing import Any, Sequence
 from ladder_lib.mono import GRANT_CASH, MItem, min_cost
 
 
+def sell_items(root: Any, me: int, gd: Any, eco: Any, lp: Any) -> list[MItem]:
+    """Round 5 item 8: one sale item per tower of the bot on the root: ``cash`` = -its sell value, ``cost`` = the farm
+    output it gives up (``farm_rate`` of the tower x ``lp.NEAR_ROUNDS`` x ``lp.FARM_COLLECT``; a non-farm tower: 0, its
+    sell value being liquid on the FW measure already and its lost defence in the test)."""
+    from bloonsim.economy.ledger import farm_rate
+
+    o = root.observe(int(me), since_tick=int(root.tick))
+    out = []
+    for tv in o.my_board.towers or ():
+        if str(getattr(tv, "kind", "tower")) != "tower":
+            continue
+        v = float(tv.sell_value or 0.0)
+        if v <= 0.0:
+            continue
+        typ = str(tv.type_name)
+        fr = 0.0
+        if typ in set(eco or ()):
+            try:
+                fr = float(farm_rate(gd, [(typ, int(tv.p1), int(tv.p2))]))
+            except Exception:  # noqa: BLE001
+                fr = 0.0
+        cost = fr * float(lp.NEAR_ROUNDS) * float(lp.FARM_COLLECT)
+        out.append(MItem(f"sell:{typ}#{int(tv.id)}", float(cost), None,
+                         ("sell", int(tv.id), typ, float(tv.x), float(tv.y)), cash=-v))
+    return out
+
+
+def kill_items(root: Any, me: int, p2: Any, budget: float) -> list[MItem]:
+    """L7's items: each unlocked send of the root's menu, copies ``send:<set>#i`` (i requires i - 1) up to
+    ``KILL_MAX_COPIES`` and the budget."""
+    o = root.observe(int(me), since_tick=int(root.tick))
+    out = []
+    for so in getattr(o, "send_menu", None) or ():
+        c = float(so.cost or 0.0)
+        if not so.unlocked or c <= 0.0:
+            continue
+        n = min(int(p2.KILL_MAX_COPIES), int(float(budget) // c))
+        prev = None
+        for i in range(1, n + 1):
+            k = f"send:{so.bloonset}#{i}"
+            out.append(MItem(k, c, prev, ("send", str(so.bloonset), i)))
+            prev = k
+    return out
+
+
 class RushTest:
     """``test(S)`` of :func:`cheapest_defence` (module docstring)."""
 
     def __init__(self, root: Any, gd: Any, me: int, opp: int, rush_rows: Sequence[tuple], timing: str,
-                 land: int) -> None:
+                 land: int, ctx_rows: Sequence[tuple] = ()) -> None:
         from bloonsim.fast import Rollout
         from bloonsim.fast.rollout import StopWhen
         from bloonsim.lab.answers import ENACT_TICKS, _gaps
@@ -40,10 +97,17 @@ class RushTest:
 
         self.me, self.opp, self.timing, self.land = int(me), int(opp), str(timing), int(land)
         self.rows = sorted(rush_rows, key=lambda x: (int(x[0]), int(x[3])))
+        self.ctx = sorted(ctx_rows, key=lambda x: (int(x[0]), int(x[3])))
         st = clone_state(root.state, drop_events=True)
         self.cash0 = float(st.players[self.me].cash)
         st.players[self.me].cash = float(st.players[self.me].cash) + GRANT_CASH
         self.rich = Rollout(st, gd, require_native=False)
+        try:  # the root's round clock (ladder_lib.clock) carried to the granted clone
+            from ladder_lib.clock import clock_like
+
+            self.rich = clock_like(root, self.rich)
+        except Exception:  # noqa: BLE001
+            pass
         self.plain = root.clone()
         self.t0 = int(root.tick)
         last_round = max((int(x[1]) for x in self.rows), default=int(getattr(root, "round", 1) or 1))
@@ -57,33 +121,39 @@ class RushTest:
         self.ticks = 0
         self.baseline = self._lost(self.rich.clone(), (), rush=False)
 
+    def _his(self, c: Any, rush: bool) -> None:
+        for at, _rnd, _sl, _q, a in (list(self.ctx) + (list(self.rows) if rush else [])):
+            if int(at) >= int(c.tick):
+                c.submit(self.opp, a, at_tick=int(at))
+
     def budget(self) -> float:
-        """The cash the set is bought from: the root's (pre); at the buy tick with the rush on, nothing bought
-        (react)."""
+        """The cash the set is bought from (the sales' sell value is added by the set's net cash): the root's (pre);
+        at the buy tick with the rush and his rows on, nothing bought (react)."""
         if self.timing == "pre":
             return self.cash0
         c = self.plain.clone()
-        for at, _rnd, _sl, _q, a in self.rows:
-            if int(at) >= int(c.tick):
-                c.submit(self.opp, a, at_tick=int(at))
+        self._his(c, True)
         if self.t_buy > int(c.tick):
             c.step(self.t_buy - int(c.tick), stop=self.stop)
         return float(c.observe(self.me, since_tick=int(c.tick)).me.cash or 0.0)
 
     def _lost(self, c: Any, S: Sequence[MItem], rush: bool = True) -> float:
-        from bloonsim.match.actions import PlaceTower, UpgradeTower
+        from bloonsim.match.actions import PlaceTower, SellTower, UpgradeTower
 
         self.runs += 1
         lives0 = int(c.lives(self.me))
-        if rush:
-            for at, _rnd, _sl, _q, a in self.rows:
-                if int(at) >= int(c.tick):
-                    c.submit(self.opp, a, at_tick=int(at))
+        self._his(c, rush)
         if S:
             if self.t_buy > int(c.tick):
                 self.ticks += int(c.step(self.t_buy - int(c.tick), stop=self.stop))
             t = int(c.tick)
             off = 0
+            sells = [m for m in S if m.data[0] == "sell"]
+            for m in sells:
+                c.submit(self.me, SellTower(int(m.data[1])), at_tick=t + off)
+                off += 0 if self.timing == "pre" else int(self.g_change)
+            if sells and self.timing == "pre":
+                off = 1  # the places a tick after the sales (a sold tower's spot is free)
             for m in S:
                 if m.data[0] == "place":
                     _k, ty, x, y = m.data
@@ -119,31 +189,117 @@ class RushTest:
 
 
 def cheapest_defence(root: Any, gd: Any, me: int, opp: int, rush_rows: Sequence[tuple], items: Sequence[MItem],
-                     timing: str, params: Any, cap_s: float = 300.0, land: int = 2) -> dict[str, Any]:
+                     timing: str, params: Any, cap_s: float = 300.0, land: int = 2,
+                     ctx_rows: Sequence[tuple] = ()) -> dict[str, Any]:
     """S9's defence drill (module docstring)."""
     if timing not in ("pre", "react"):
         raise ValueError(f"timing {timing!r}: pre or react")
-    test = RushTest(root, gd, me, opp, rush_rows, timing, land)
+    test = RushTest(root, gd, me, opp, rush_rows, timing, land, ctx_rows)
     budget = test.budget()
-    sc = min_cost(items, test, budget, params, cap_s=cap_s, max_sets=int(getattr(params, "FRONTIER_MAX_SETS", 5000)))
+    its = sorted(items, key=lambda m: 0 if m.net_cash < 0 else 1)  # the sales first (mono.MItem.cash)
+    sc = min_cost(its, test, budget, params, cap_s=cap_s, max_sets=int(getattr(params, "FRONTIER_MAX_SETS", 5000)),
+                  max_neg=int(getattr(params, "DRILL_MAX_SELLS", 2)))
     zero = sorted((c, s) for c, t, s in sc.tested if t <= 1e-9)
     cheapest = zero[0][0] if zero else None
     holds = [{"cost": round(c, 1), "set": list(s)} for c, s in zero if cheapest is not None and c <= cheapest + 1e-6]
+    n_sell = sum(1 for m in its if m.net_cash < 0)
     return {"timing": timing, "root_tick": int(root.tick), "buy_tick": test.t_buy, "first_rush_tick": test.t_first,
-            "rush_rows": len(test.rows), "baseline_lost": test.baseline, "budget": round(budget, 1),
+            "rush_rows": len(test.rows), "his_other_rows": len(test.ctx), "baseline_lost": test.baseline,
+            "budget": round(budget, 1), "sell_items": n_sell,
+            "sold_in_holds": sorted({k for h in holds for k in h["set"] if str(k).startswith("sell:")}),
             "lost_without_defence": next((t for c, t, s in sc.tested if not s), None),
             "holds": holds, "verdict": "holds" if holds else
             ("cannot be defended within the budget" if not sc.counts.get("capped") else "capped before a holding set"),
             "staircase": sc.to_dict(), "forks": test.runs, "ticks": test.ticks,
-            "approximations": ["no sell items (a sell-funded set is not generated)",
-                               "the rush rows are the opponent's recorded rows at their ticks (no reaction)",
-                               "defence items: places at the search's kept spots and their tiers (mono.defence_items)"]}
+            "approximations": [
+                "sales: at most DRILL_MAX_SELLS per set; a sale's cost is the farm output it gives up (FW near)"
+                if n_sell else "no sell items (DRILL_SELLS off or nothing to sell)",
+                "his rows (rush and the rest) are his recorded rows at their ticks: his reaction as recorded, no model",
+                "defence items: places at the search's kept spots and their tiers (mono.defence_items)"]}
+
+
+class KillTest:
+    """``test(S)`` of :func:`cheapest_kill` (module docstring)."""
+
+    def __init__(self, root: Any, gd: Any, me: int, opp: int, his_rows: Sequence[tuple], end_round: int) -> None:
+        from bloonsim.fast import Rollout
+        from bloonsim.fast.rollout import StopWhen
+        from bloonsim.match.snapshot import clone_state
+
+        self.me, self.opp = int(me), int(opp)
+        self.rows = sorted(his_rows, key=lambda x: (int(x[0]), int(x[3])))
+        st = clone_state(root.state, drop_events=True)
+        self.cash0 = float(st.players[self.me].cash)
+        st.players[self.me].cash = float(st.players[self.me].cash) + GRANT_CASH
+        self.rich = Rollout(st, gd, require_native=False)
+        try:
+            from ladder_lib.clock import clock_like
+
+            self.rich = clock_like(root, self.rich)
+        except Exception:  # noqa: BLE001
+            pass
+        # the recorded opponent's engine lives are raised by league.game.LIVES_OFFSET (he never dies in the ladder
+        # game): his real lives are the engine's minus the offset
+        from bloonsim.league.game import LIVES_OFFSET
+
+        self.off = int(LIVES_OFFSET) if int(root.lives(self.opp)) > int(LIVES_OFFSET) else 0
+        lb: list[int | None] = [None, None]
+        lb[self.me] = 1
+        lb[self.opp] = 1 + self.off
+        self.stop = StopWhen(lives_below=(lb[0], lb[1]), round_reached=int(end_round) + 1)
+        self.end_round = int(end_round)
+        self.runs = 0
+        self.ticks = 0
+        self.last: dict[str, Any] = {}
+        self.baseline = self._left(self.rich.clone(), ())
+
+    def _left(self, c: Any, S: Sequence[MItem]) -> float:
+        from bloonsim.match.actions import SendBloons
+
+        self.runs += 1
+        for at, _rnd, _sl, _q, a in self.rows:
+            if int(at) >= int(c.tick):
+                c.submit(self.opp, a, at_tick=int(at))
+        t = int(c.tick)
+        for k, m in enumerate(S):
+            c.submit(self.me, SendBloons(str(m.data[1])), at_tick=t + k)
+        self.ticks += int(c.step(60000, stop=self.stop))
+        his, mine = int(c.lives(self.opp)) - self.off, int(c.lives(self.me))
+        self.last = {"his_lives": his, "my_lives": mine, "tick": int(c.tick)}
+        return float(max(0, his))
+
+    def __call__(self, S: Sequence[MItem]) -> float:
+        return self._left(self.rich.clone(), S)
+
+
+def cheapest_kill(root: Any, gd: Any, me: int, opp: int, his_rows: Sequence[tuple], items: Sequence[MItem],
+                  end_round: int, params: Any, cap_s: float = 300.0) -> dict[str, Any]:
+    """L7 (module docstring)."""
+    test = KillTest(root, gd, me, opp, his_rows, end_round)
+    budget = test.cash0
+    sc = min_cost(items, test, budget, params, cap_s=cap_s, max_sets=int(getattr(params, "FRONTIER_MAX_SETS", 5000)))
+    zero = sorted((c, s) for c, t, s in sc.tested if t <= 1e-9)
+    cheapest = zero[0][0] if zero else None
+    kills = [{"cost": round(c, 1), "set": list(s)} for c, s in zero if cheapest is not None and c <= cheapest + 1e-6]
+    least = min(((t, c, s) for c, t, s in sc.tested), default=None)
+    return {"root_tick": int(root.tick), "end_round": int(end_round), "his_rows": len(test.rows),
+            "his_lives_at_root": int(root.lives(opp)) - test.off, "lives_offset": test.off,
+            "his_lives_no_sends": test.baseline, "budget": round(budget, 1), "items": len(items),
+            "kills": kills, "verdict": "kills" if kills else
+            ("no kill within the budget" if not sc.counts.get("capped") else "capped before a kill"),
+            "least_lives_left": None if least is None else
+            {"lives": least[0], "cost": round(least[1], 1), "set": list(least[2])},
+            "staircase": sc.to_dict(), "forks": test.runs, "ticks": test.ticks,
+            "approximations": ["his defence as recorded (no reaction model: league.reacting cannot start mid-match)",
+                               "the sends submitted at the root tick, one a tick; cost = their cash (income gain "
+                               "not priced)", "cash only (no sales fund a kill)"]}
 
 
 def main_drill(argv: Sequence[str] | None = None) -> int:
     """``ladder.py drill-defence --version V --fid F --round K [--loadout own|pro] [--timing pre react] [--cap-s S]
-    [--engine here|pinned]``: the S9 check: the bot's position at T(K+1) of its ladder game (``replay_main`` root at
-    round K+1) against the match's recorded sends of round K+1 (the opponent's rows of that round), both timings."""
+    [--kill] [--set ...]``: the S9 check: the bot's position at T(K+1) of its ladder game (``replay_main`` root at
+    round K+1) against the match's recorded sends of round K+1 (the opponent's rows of that round), his other rows
+    on as recorded, both timings; ``--kill``: L7 from the same root against his defence as recorded."""
     import argparse
     import dataclasses
     import json
@@ -165,8 +321,9 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--fid", required=True)
     ap.add_argument("--round", type=int, required=True, dest="k")
     ap.add_argument("--loadout", default="own", choices=("own", "pro"))
-    ap.add_argument("--timing", nargs="+", default=["pre", "react"])
+    ap.add_argument("--timing", nargs="*", default=["pre", "react"])
     ap.add_argument("--cap-s", type=float, default=240.0)
+    ap.add_argument("--kill", action="store_true", help="also L7 (cheapest_kill) from the same root")
     ap.add_argument("--set", nargs="*", default=[])
     a = ap.parse_args(argv)
     p2 = _p2_from(a.set)
@@ -180,14 +337,17 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
     gs = main["gs"]
     gd, me, opp = gs.gd, int(gs.b), int(gs.p)
     root = main["root"]
-    # the rush: the opponent's recorded sends (and powers) of round k+1, from the root on
-    rush = [x for x in main["pro_rows"] if int(x[2]) == opp and int(x[1]) == k1 and int(x[0]) >= int(root.tick)
-            and type(x[4]).__name__ in ("SendBloons", "ActivatePower")]
+    # the rush: the opponent's recorded sends (and powers) of round k+1, from the root on; his other rows (his build
+    # and reaction as recorded) from the root on
+    his = [x for x in main["pro_rows"] if int(x[2]) == opp and int(x[0]) >= int(root.tick)]
+    rush = [x for x in his if int(x[1]) == k1 and type(x[4]).__name__ in ("SendBloons", "ActivatePower")]
+    rush_ids = {id(x) for x in rush}
+    ctx_rows = [x for x in his if id(x) not in rush_ids]
     kinds: dict[str, int] = {}
-    for x in main["pro_rows"]:
-        if int(x[2]) == opp and int(x[1]) == k1:
-            kinds[type(x[4]).__name__] = kinds.get(type(x[4]).__name__, 0) + 1
-    print(f"drill {a.fid}: root tick {int(root.tick)}; the opponent's rows of round {k1} by kind {kinds}", flush=True)
+    for x in his:
+        kinds[f"r{int(x[1])}:{type(x[4]).__name__}"] = kinds.get(f"r{int(x[1])}:{type(x[4]).__name__}", 0) + 1
+    print(f"drill {a.fid}: root tick {int(root.tick)}; the opponent's rows from the root by round and kind {kinds}",
+          flush=True)
     # the search's own item source: the kept spots (S2 classes) of the bot's loadout, the pro's spots added
     lp = dataclasses.replace(LadderParams(), TARGETING_ATOMS=False, ABILITY_ATOMS=False, POWER_ATOMS=False,
                              SELL_FROM_ROUND=int(p2.SELL_FROM_ROUND))
@@ -201,15 +361,28 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
         apply_spots(asrc, root.state, me, gd, p2, places)
     isrc = ItemSource(asrc, p2)
     items = defence_items(isrc, root.state, me, gd, p2)
+    sells = sell_items(root, me, gd, asrc.eco, lp) if p2.DRILL_SELLS else []
     out = {"fid": a.fid, "version": a.version, "loadout": a.loadout, "position": f"T({k1}) of the ladder game",
-           "rush": f"the match's recorded round-{k1} sends of the opponent ({len(rush)} rows)", "items": len(items),
-           "results": {}}
+           "rush": f"the match's recorded round-{k1} sends of the opponent ({len(rush)} rows)",
+           "his_other_rows": len(ctx_rows), "items": len(items), "sell_items": [m.key for m in sells], "results": {}}
     for tm in a.timing:
-        r = cheapest_defence(root, gd, me, opp, rush, items, tm, p2, cap_s=float(a.cap_s), land=int(p2.LAND_TICKS))
+        r = cheapest_defence(root, gd, me, opp, rush, sells + items, tm, p2, cap_s=float(a.cap_s),
+                             land=int(p2.LAND_TICKS), ctx_rows=ctx_rows)
         out["results"][tm] = r
-        print(f"drill {a.fid} T({k1}) timing {tm}: rush rows {r['rush_rows']} first {r['first_rush_tick']} buy at "
-              f"{r['buy_tick']} budget {r['budget']} baseline lost {r['baseline_lost']} lost without defence "
-              f"{r['lost_without_defence']} -> {r['verdict']} {json.dumps(r['holds'][:3])} forks {r['forks']} "
+        print(f"drill {a.fid} T({k1}) timing {tm}: rush rows {r['rush_rows']} his other rows {r['his_other_rows']} "
+              f"first {r['first_rush_tick']} buy at {r['buy_tick']} budget {r['budget']} sell items "
+              f"{r['sell_items']} baseline lost {r['baseline_lost']} lost without defence {r['lost_without_defence']} "
+              f"-> {r['verdict']} {json.dumps(r['holds'][:3])} sold in holds {r['sold_in_holds']} forks {r['forks']} "
+              f"staircase {json.dumps(r['staircase']['staircase'][:6])} mono {json.dumps(r['staircase']['mono_check'])}",
+              flush=True)
+    if a.kill:
+        end_round = k1 + int(p2.KILL_ROUNDS) - 1
+        kitems = kill_items(root, me, p2, float(root.observe(me, since_tick=int(root.tick)).me.cash or 0.0))
+        r = cheapest_kill(root, gd, me, opp, his, kitems, end_round, p2, cap_s=float(a.cap_s))
+        out["kill"] = r
+        print(f"kill {a.fid} T({k1}) to the end of round {end_round}: his rows {r['his_rows']} budget {r['budget']} "
+              f"items {r['items']} his lives with no sends {r['his_lives_no_sends']} -> {r['verdict']} "
+              f"{json.dumps(r['kills'][:3])} least left {json.dumps(r['least_lives_left'])} forks {r['forks']} "
               f"staircase {json.dumps(r['staircase']['staircase'][:6])} mono {json.dumps(r['staircase']['mono_check'])}",
               flush=True)
     p = Path(od) / "search2" / f"{safe(a.fid)}_drill_r{k1}.json"
@@ -218,4 +391,4 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["RushTest", "cheapest_defence", "main_drill"]
+__all__ = ["KillTest", "RushTest", "cheapest_defence", "cheapest_kill", "kill_items", "main_drill", "sell_items"]

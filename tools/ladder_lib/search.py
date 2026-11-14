@@ -1087,10 +1087,15 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--procs", type=int, default=1)
     ap.add_argument("--cap-s", type=float, default=1200.0, help="wall cap per search (the child stops itself)")
     ap.add_argument("--beam", type=int, default=None)
+    # round 5 item 5: main's build by default (this checkout's root); "pinned" = the version's own worktree
+    ap.add_argument("--engine", default="here", choices=("here", "pinned"))
     a = ap.parse_args(list(argv) if argv is not None else None)
     version = G.resolve_version(a.version)
     vid = str(version.get("id"))
-    root = Path(str(version.get("worktree"))) if a.version == "worktree" else V.pinned_path(vid)
+    if a.engine == "here":
+        root = Path(__file__).resolve().parents[2]
+    else:
+        root = Path(str(version.get("worktree"))) if a.version == "worktree" else V.pinned_path(vid)
     od = out_dir(vid, a.loadout, a.j)
     jobs = []
     for fid in a.fids:

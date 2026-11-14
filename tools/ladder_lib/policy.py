@@ -155,7 +155,11 @@ class Policy:
         tower cannot shoot)."""
         rng = self._range(str(tv.type_name))
         r2 = rng * rng
-        c = [b for b in bl if (b.x - tv.x) ** 2 + (b.y - tv.y) ** 2 <= r2]
+        camo = self._sees_camo(tv)
+        # round 5 item 7: a camo bloon is no candidate of a tower without camo detection (engine.weapons.weapon_camo,
+        # at its tiers; a village's or an ability's grant is not read). Lead is no filter: the engine's targeting
+        # takes a lead bloon as any (engine.targeting: is_lead is used by the damage only)
+        c = [b for b in bl if (b.x - tv.x) ** 2 + (b.y - tv.y) ** 2 <= r2 and (camo or not bool(b.camo))]
         if not c:
             return {}
         rbe = self._rbe
@@ -168,6 +172,27 @@ class Policy:
                "Strong": min(c, key=lambda b: (-rbe(b), d2e(b))).id,
                "Close": min(c, key=lambda b: (b.x - tv.x) ** 2 + (b.y - tv.y) ** 2).id}
         return {m: int(v) for m, v in out.items()}
+
+    def _sees_camo(self, tv: Any) -> bool:
+        key = (str(tv.type_name), int(tv.p1), int(tv.p2))
+        cache = self.__dict__.setdefault("_camo_cache", {})
+        if key in cache:
+            return cache[key]
+        ok = False
+        try:
+            t = key[0]
+            seq = tuple([0] * key[1] + [1] * key[2])
+            rt = self.gd.resolved(t, seq)
+            ok = bool((getattr(rt, "tower_fields", {}) or {}).get("CanTargetCamo",
+                                                                   (self.gd.towers[t].raw or {}).get("CanTargetCamo",
+                                                                                                     False)))
+            for w in getattr(rt, "weapons", ()) or ():
+                if w is not None and bool((getattr(w, "params", {}) or {}).get("CanSelfTargetCamo", False)):
+                    ok = True
+        except Exception:  # noqa: BLE001 - unknown: counted as seeing (the old behaviour)
+            ok = True
+        cache[key] = ok
+        return ok
 
     def _rbe(self, b: Any) -> int:
         d = self.gd.bloons.get(str(b.type_name)) if hasattr(self.gd.bloons, "get") else None

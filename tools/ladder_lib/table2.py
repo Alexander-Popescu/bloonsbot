@@ -54,8 +54,10 @@ def rows_of(vid: str, k: int, loadouts: Sequence[str] | None, tag: str | None) -
                         "gap": res.get("gap"), "forced_beats_F": res.get("forced_beats_F"),
                         "longer": (sm.get("longer") or {}).get("longer_play") if sm.get("longer") else None,
                         "bound_error": bool(res.get("bound_error")), "violations": viol,
-                        "pro_not_in_loadout": sm.get("pro_lottery_dropped"), "cache_hit": res.get("cache_hit"),
-                        "wall_s": res.get("wall_s")})
+                        "pro_not_in_loadout": sm.get("pro_towers_outside_loadout"),
+                        "lottery": sm.get("pro_lottery_dropped"), "cache_hit": res.get("cache_hit"),
+                        "whole_beats": (sm.get("best") or {}).get("beats_P_whole"),
+                        "p_only": bool(res.get("p_only")), "wall_s": res.get("wall_s")})
     return out
 
 
@@ -76,7 +78,8 @@ def main_table2(argv: Sequence[str] | None = None) -> int:
              "| seat | loadout | claim | best | P record (at Tc) | best - P record | P_sim | best - P_sim | gap | flags |",
              "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        flags = [x for x, on in (("forced_beats_F", bool(r["forced_beats_F"])), ("longer_play", bool(r["longer"])),
+        flags = [x for x, on in (("P-only seat (P_sim untrusted)", r["p_only"]),
+                                 ("forced_beats_F", bool(r["forced_beats_F"])), ("longer_play", bool(r["longer"])),
                                  ("BOUND_ERROR", r["bound_error"]), (f"violations {r['violations']}", r["violations"] > 0),
                                  (f"P towers out {r['pro_not_in_loadout']}", bool(r["pro_not_in_loadout"])),
                                  ("cache", bool(r["cache_hit"])), (f"best is seed {r['best_seed']}", bool(r["best_seed"])))

@@ -41,6 +41,14 @@ class MItem:
     cost: float
     requires: str | None = None
     data: Any = None
+    #: round 5 item 8: the item's net cash against the budget when it differs from ``cost`` (a sale: negative, its
+    #: sell value; its ``cost`` is what the sale gives up). Items with a negative cash must come before every other
+    #: item (index order), so a set over the budget is never brought back under it by a later item
+    cash: float | None = None
+
+    @property
+    def net_cash(self) -> float:
+        return float(self.cost if self.cash is None else self.cash)
 
 
 @dataclass
@@ -92,10 +100,18 @@ def _sample(share: float, *parts: Any) -> bool:
 
 
 def min_cost(items: Sequence[MItem], test: Callable[[tuple[MItem, ...]], float], budget: float, params: Any,
-             cap_s: float = 600.0, max_sets: int = 20000) -> Staircase:
+             cap_s: float = 600.0, max_sets: int = 20000, max_neg: int | None = None) -> Staircase:
+    """(module docstring). Round 5 item 8: the budget bounds a set's net cash (``MItem.net_cash``: a sale's is
+    negative); a set of sales only is not tested (it buys nothing: its test is its parent's) and at most ``max_neg``
+    sales are in a set (None: no limit)."""
     t0 = time.perf_counter()
     its = list(items)
     keys = {it.key: i for i, it in enumerate(its)}
+    seen_pos = False
+    for it in its:  # the order the over-budget cut needs (MItem.cash)
+        if it.net_cash < 0 and seen_pos:
+            raise ValueError(f"min_cost: item {it.key} has a negative cash after an item that has not")
+        seen_pos = seen_pos or it.net_cash >= 0
     res = Staircase()
     res.budget = float(budget)
     mc ={"tried": 0, "violated": 0, "violations": [], "superset_pruning": True}
@@ -122,10 +138,15 @@ def min_cost(items: Sequence[MItem], test: Callable[[tuple[MItem, ...]], float],
             if it.requires is not None and it.requires not in have:
                 continue
             c2 = cost + float(it.cost)
-            if c2 > budget + 1e-6:
+            S2 = S + (i,)
+            if sum(its[k].net_cash for k in S2) > budget + 1e-6:
                 cnt["over_budget"] += 1
                 continue
-            S2 = S + (i,)
+            if it.net_cash < 0:  # a sale: no test of a set of sales only; at most max_neg of them
+                if v <= 1e-9 or max_neg is not None and sum(1 for k in S2 if its[k].net_cash < 0) > int(max_neg):
+                    continue
+                heapq.heappush(heap, (c2, S2, v))
+                continue
             if v <= 1e-9 and prune:
                 cnt["pruned_supersets"] += 1
                 if _sample(float(params.MONO_CHECK), "mono", S2):
@@ -213,7 +234,9 @@ class LeakTest:
 
         st = clone_state(root.state, drop_events=True)
         st.players[int(me)].cash = float(st.players[int(me)].cash) + GRANT_CASH
-        self.rich = Rollout(st, gd, require_native=False)
+        from ladder_lib.clock import clock_like
+
+        self.rich = clock_like(root, Rollout(st, gd, require_native=False))  # round 5: the root's round clock
         self.s, self.me, self.j, self.land = search, int(me), int(j), int(land)
         lb: list[int | None] = [None, None]
         lb[self.me] = 1

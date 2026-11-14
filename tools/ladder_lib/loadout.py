@@ -71,18 +71,27 @@ def apply_loadout(cfg: Any, game: dict[str, Any], fixture: Mapping[str, Any], gd
     note); ``game["bot_towers"]`` is updated in place. ``"own"``: ``cfg`` unchanged, note None."""
     if loadout == "own":
         return cfg, None
-    if loadout != "pro" and not str(loadout).startswith(Q_PREFIX):
-        raise ValueError(f"loadout {loadout!r}: one of {LOADOUTS} or {Q_PREFIX}<A>+<B>+<C>")
+    if loadout not in ("pro", "pro_p") and not str(loadout).startswith(Q_PREFIX):
+        raise ValueError(f"loadout {loadout!r}: one of {LOADOUTS}, pro_p or {Q_PREFIX}<A>+<B>+<C>")
     from bloonsim.match.config import Loadout
 
     b = int(game["bot_slot"])
-    if loadout == "pro":
+    if loadout in ("pro", "pro_p"):
         towers, note = pro_loadout(fixture, gd)
     else:
         towers, note = q_towers(str(loadout), gd), None
     los = list(cfg.loadouts)
-    los[b] = Loadout(tuple(towers), tuple(los[b].powers))
+    powers = tuple(los[b].powers)
+    if loadout == "pro_p":  # round 5 (diagnostic): the pro's own powers too (the bot keeps its own in "pro")
+        from bloonsim.players.pro import record_slot
+
+        powers = tuple(str(x) for x in record_slot(_record(fixture), 1 - int(fixture["seat_row"]["slot"]))["powers"])
+        note = (note + "; " if note else "") + "the pro's powers (diagnostic)"
+    los[b] = Loadout(tuple(towers), powers)
     cfg = dataclasses.replace(cfg, loadouts=(los[0], los[1]))
+    if len(towers) > 3:  # a diagnostic q_ loadout with the pro's lottery tower (never the bot's live loadout)
+        cfg = dataclasses.replace(cfg, lottery_tower=True)
+        note = "lottery tower in the loadout (diagnostic)"
     game["bot_towers"] = list(towers)
     return cfg, note
 

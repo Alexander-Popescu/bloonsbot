@@ -352,8 +352,9 @@ class Search2:
                 continue
             rng = self.policy._range(t)
             r2 = rng * rng
+            camo = self.policy._sees_camo(tv)
             for b in bl:
-                if (b.x - tv.x) ** 2 + (b.y - tv.y) ** 2 <= r2:
+                if (b.x - tv.x) ** 2 + (b.y - tv.y) ** 2 <= r2 and (camo or not bool(b.camo)):
                     extra.add(("rng", int(tv.id), str(b.type_name), bool(b.camo), bool(b.regrow)))
         return fs | frozenset(extra) if extra else fs
 
@@ -992,6 +993,25 @@ class Search2:
                 ck["fallback"] = f"DOM_SUPERSET off from node {self.c['nodes']}"
         finally:
             self._move_ticks(s0, "check_ticks")
+
+    def terms_of(self, x: Node) -> dict[str, Any]:
+        """Round 5 item 2: the terms of an end node's vector (``_fw_vec``): lives, cash, sell value, liquid at Tc,
+        income and its near / end terms, farm rate and its terms, the pickups on the field."""
+        o = x.obs
+        inc = float(o.me.income or 0.0)
+        fr = self.isrc.src.farm_rate(o)
+        pay, rounds = self.near
+        pe, re_ = self.ctx.end(self.j, int(self.Tc), self.gd)
+        coll = float(self.lp.FARM_COLLECT)
+        return {"lives": 0 if x.dead else max(0, int(x.r.lives(self.me))), "tick": int(x.r.tick),
+                "cash": round(float(o.me.cash or 0.0), 2),
+                "sell": round(sum(float(t.sell_value or 0.0) for t in _towers(o)), 2),
+                "liquid_at_Tc": round(float(self.liquid_at(x, int(self.Tc))), 2), "income": round(inc, 2),
+                "income_near": round(inc * pay, 2), "income_end": round(inc * pe, 2), "farm_rate": round(fr, 2),
+                "farm_near": round(fr * rounds * coll, 2), "farm_end": round(fr * re_ * coll, 2),
+                "pickups_on_field": round(sum(float(c.value) for c in (getattr(o.my_board, "collectables", None)
+                                                                         or ())), 2),
+                "towers": [[str(t.type_name), int(t.p1), int(t.p2)] for t in _towers(o)]}
 
     def vec_of(self, n: Node) -> tuple:
         v = self._fw_vec(n)
@@ -1741,6 +1761,10 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     gs = main["gs"]
     gd, me, opp = gs.gd, int(gs.b), int(gs.p)
     mid = str(fixture["seat_row"]["match_id"])
+    # round 5 item 4: a P-only seat (P plays a manual-aim tower): his simulated line is untrusted, never seeded as a
+    # line nor compared; only the record's P judges
+    p_only = bool((fixture.get("seat_row") or {}).get("p_only"))
+    res["p_only"] = p_only
     T_main = main["round_ticks"]
     res.update({"map": gs.game["map"], "bot_slot": me, "bot_towers": gs.game["bot_towers"],
                 "opp_towers": gs.game["opp_towers"], "loadout_note": gs.loadout_note,
@@ -1758,6 +1782,44 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
             pass
     root = main["root"]
     opp_rows = [x for x in main["pro_rows"] if int(x[2]) == opp]
+    # round 5 item 1: the record's round clock (ladder_lib.clock): the root on the record's round starts and round
+    # seeds, the recorded opponent played on it (his inputs at the ticks they reached the pro); only from the round-1
+    # start (a later own position is on the ladder game's clock already)
+    res["round_clock"] = {"mode": "own", "why": None}
+    if str(p2.ROUND_CLOCK) == "record":
+        if rr != 1:
+            res["round_clock"]["why"] = "record clock needs the window from round 1; the bot's own position is on the " \
+                                        "ladder game's clock"
+        else:
+            from bloonsim.league import paths as LP
+            from bloonsim.league.pool import record_towers
+            from bloonsim.players.pro import load_records
+
+            from ladder_lib.clock import clocked, record_clock
+
+            rec_ = load_records(str(LP.records_dataset(gs.dataset, mid)))[mid]
+            starts, seeds = record_clock(rec_)
+            root = clocked(root, starts, seeds)
+            if p2.RECORDED_TOWER_SEEDS:
+                # a recorded placement takes its recorded RNG seed (MatchConfig.recorded_seeds, as a base game): the
+                # pro's and the opponent's rows replay their towers' randomness; a searched placement has none (its
+                # own seed, as the bot's)
+                import dataclasses as _dc
+
+                ms_ = root.state
+                ms_.config = _dc.replace(ms_.config, recorded_seeds=True)
+                root.invalidate()
+            plo = pro_line(root, gd, opp, me, j + (3 if p2.LONGER else 1), [], gs.dataset, mid,
+                           tuple(record_towers(rec_, opp)))
+            opp_rows = [x for x in plo["rows"]]
+            T_main = {int(r_): int(t_) for r_, t_ in sorted(starts.items())}
+            res["round_clock"] = {"mode": "record", "starts": {str(k): v for k, v in T_main.items()},
+                                  "seeds": {str(k): v for k, v in seeds.items()}, "opp_rows": len(opp_rows),
+                                  "opp_dropped": plo.get("dropped"), "ladder_round_ticks": main["round_ticks"],
+                                  "forbids": "a round never starts before the record's tick (clearing faster does not "
+                                             "bring the next round or its payouts earlier) nor after it (a slower clear "
+                                             "does not hold the next round back)"}
+            res["main"]["round_ticks_record"] = T_main
     # S7: the cache (ROUND_LADDER §2.3's key: the root's state hash, the opponent's rows, the loadout, the
     # parameters; plus the round, the engine and a hash of the search's own sources, so a code change misses)
     ckey = cache_key(root, opp_rows, gs.cfg.loadouts[me].towers, p2, j, engine)
@@ -1787,7 +1849,7 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
         try:
             from bloonsim.league import pool as PO
 
-            seats = (PO.load_pool() or {}).get("seats") or []
+            seats = PO.ladder_seats(PO.load_pool() or {})  # round 5 item 4: the league and the P-only seats
             mine = next((x for x in seats if str(x.get("match_id")) == mid and int(x.get("slot", -1)) == me), None)
             for x in seats:
                 if mine is None or len(other_rows) >= int(p2.SEED_RECORDS_MAX):
@@ -1859,6 +1921,7 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
         ce = s.covers(rows, ids, "exact")
         out = {"record_vector": list(s.vec_of(rec)), "record_lives": max(0, int(rec.r.lives(me))),
                "record_life_drops": list(getattr(rec, "life_drops", []) or []), "record_end_tick": int(rec.r.tick),
+               "record_terms": s.terms_of(rec),
                "search": {k: v for k, v in cs.items() if k != "node"},
                "poll": {k: v for k, v in cp.items() if k not in ("node", "moves")},
                "exact": {k: v for k, v in ce.items() if k not in ("node", "moves")}}
@@ -1894,7 +1957,8 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
             res["needed_defence"] = res["defence_frontier"]["needed_defence"]
             # the tightening holds only when the frontier's moves hold the search's defence moves: no powers, no
             # targeting branches (the frontier's towers keep the default targeting)
-            tight_ok = p2.BOUND_TIGHT and not p2.POWER_BRANCH and not p2.TARGET_BRANCH and not p2.TARGET_CHANGES \
+            tight_ok = p2.BOUND_TIGHT and not p2.POWER_BRANCH and \
+                (bool(p2.TIGHT_ASSUME_T1) or (not p2.TARGET_BRANCH and not p2.TARGET_CHANGES)) \
                 and not sc.mono_check.get("violated")
             res["defence_frontier"]["tightens_bound"] = bool(tight_ok)
             if tight_ok:
@@ -1905,18 +1969,27 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                 s.frontier_first = set(plan)
             s.c["frontier_ticks"] = ltest.ticks
         # seeds of F (§6.4, item 3): the forced lines, P translated into items, the other recordings, greedy lines
-        for name, rows in (("bot", bot_rows), ("pro", pro_rows)):
+        for name, rows in (("bot", bot_rows),) + ((("pro", pro_rows),) if not p_only else ()):
             fn = s.forced(name, rows)
             if p2.SEEDS:
                 s.add_F(fn, seed=name)
         cv = covers_of(pro_rows)
-        if pl["dropped"]:  # the pro's lottery tower (not available to the bot, round 4): a known exclusion
+        if pl["dropped"]:  # the pro's lottery tower (not available to the bot, round 4): a known exclusion; his other
+            # towers outside the bot's loadout (round 5 item 6): holes of this loadout
+            lot_ = lottery_towers(mid, me)
             for md in ("search", "poll"):
                 dx = cv["report"][md].setdefault("excluded", {})
+                dh = cv["report"][md]["holes"]
                 for t_, n_ in pl["dropped"].items():
-                    dx[f"lottery tower, not available to the bot ({t_}, dropped with its upgrades)"] = int(n_)
+                    if t_ in lot_:
+                        dx[f"lottery tower, not available to the bot ({t_}, dropped with its upgrades)"] = int(n_)
+                    else:
+                        dh[f"tower type not in the loadout ({t_}, dropped with its upgrades)"] = int(n_)
+                cv["report"][md]["n_holes"] = sum(dh.values())
         res["covers"][str(r_)] = cv["report"]
-        if p2.SEEDS:
+        if p2.SEEDS and p_only:
+            seeds_info[f"r{r_}:pro_items"] = {"skipped": "P-only seat: P_sim untrusted, not seeded"}
+        if p2.SEEDS and not p_only:
             cv["poll"].name = "pro_items"
             seeds_info[f"r{r_}:pro_items"] = {"vector": list(s.vec_of(cv["poll"])),
                                               "kept": s.add_F(cv["poll"], seed="pro_items")}
@@ -1987,6 +2060,12 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
         res["counts"] = dict(s.c)
         res["wall_s"] = round(time.perf_counter() - t0, 1)
         res["status"] = "frontier_only" if p2.FRONTIER_ONLY else "covers_only"
+        try:  # round 5 item 2: the record's P beside the covers (on the search's measure)
+            res["P_sim_vector"] = None if p_only else \
+                (res.get("covers", {}).get(str(j)) or {}).get("search", {}).get("vector")
+            res["summary"] = ladder_summary(s, res, ctx, lp, gd, mid, me, j, loadout, pl.get("dropped") or {})
+        except Exception as e:  # noqa: BLE001
+            res["summary"] = {"error": f"{type(e).__name__}: {e}"}
         write_json(sdir / f"{sf}_r{j}{suffix}.json", res)
         return res
     # finals (v1's columns)
@@ -2000,17 +2079,40 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     if len(front) > int(p2.FINALS):
         front = _round_robin(front, int(p2.FINALS))
     tf = time.perf_counter()
+    # round 5 item 3: the whole verdict (judge_whole, P from the record) on every scored line: a searched line is
+    # continued through round j+1 by the greedy continuation (src), the forced bot line by its own main run (as v1,
+    # search.py main_next; the snapshot and its tick are the ladder game's)
     kw = dict(me=me, opp=opp, j=j, gd=gd, hold_rows=hold_rows, T_main=T_main, params=lp, ref=ref, ctx=ctx,
-              game_base=game_base, powers0=powers0)
+              game_base=game_base, powers0=powers0, src=asrc)
+    _sn = main.get("snaps") or {}
+    nxt_snap = ((_sn.get(str(j + 1)) or _sn.get(j + 1)) or {}).get("bot")
+    _rt = main.get("round_ticks") or {}
+    main_next = None if nxt_snap is None else {
+        "snap": nxt_snap, "T": _rt.get(j + 2, _rt.get(str(j + 2))), "choice": "the bot's own round", "dead": False}
     lines = []
     for x in front:
         ln = score_line(x["n"], name="search2", **kw)
         ln["v"] = list(x["v"])
         ln["powers_used"] = int(x["n"].powers_used)
         lines.append(ln)
+    # the seeds kept in F (greedy lines, P's items, other recordings; the forced lines are scored below): their
+    # whole verdict too, so the summary's best line has one when it is a seed
+    seeds_scored = []
+    for x in s.F:
+        if x.get("seed") is None or x["seed"] in s.forced_done:
+            continue
+        try:
+            ln = score_line(x["n"], name=f"seed:{x['seed']}", **kw)
+            seeds_scored.append({"seed": x["seed"], "v": list(x["v"]), "whole": ln.get("whole"),
+                                 "beats_P_whole": ln.get("beats_P_whole"), "lives": ln.get("lives"),
+                                 "fw_near": ln.get("fw_near"), "fw_end": ln.get("fw_end")})
+        except Exception as e:  # noqa: BLE001
+            seeds_scored.append({"seed": x["seed"], "v": list(x["v"]), "error": f"{type(e).__name__}: {e}"})
+    res["F_seeds"] = seeds_scored
     forced_scored = {}
     for name, n in s.forced_done.items():
-        forced_scored[name] = score_line(n, name=f"forced:{name}", **kw)
+        forced_scored[name] = score_line(n, name=f"forced:{name}", **kw,
+                                         main_next=main_next if name == "bot" else None)
         forced_scored[name]["v"] = list(s.vec_of(n))
         forced_scored[name]["line"] = [[int(r_[0]), _act_str(r_[4])] for r_ in (bot_rows if name == "bot" else pro_rows)
                                        if type(r_[4]).__name__ not in ("CollectAt", "HoverCollect")]
@@ -2092,8 +2194,10 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
     res["claim_note"] = ("per stage; the stages are chained by F (A-W1: an end state dominated on (lives, FW near, "
                          "FW end) at a stage's end is not continued)") if len(s.stages) > 1 else "one stage"
     cvj = (res.get("covers") or {}).get(str(j)) or {}
-    Ps = cvj.get("record_vector")
+    Ps = None if p_only else cvj.get("record_vector")
     res["P_sim_vector"] = Ps
+    if p_only:
+        res["P_sim_note"] = "P-only seat: P_sim untrusted (P plays a manual-aim tower); only P_record judges"
     res["P_sim_in_F"] = None if Ps is None else any(all(float(f["v"][i]) >= float(Ps[i]) - 1e-6 for i in range(3))
                                                     for f in s.F)
     res["P_sim_proved_unbeatable"] = None if (Ps is None or not s.root_ub) else \
@@ -2120,7 +2224,8 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                 "P_vector": Pv, "root_bound": s.root_ub, "bound_error": s.bound_error,
                 "forced_beats_F": forced_beats, "F": [{"v": ln["v"], "line": ln["line"], "lives": ln["lives"],
                                                         "fw_near": ln["fw_near"], "fw_end": ln["fw_end"],
-                                                        "towers": ln["towers"], "powers_used": ln["powers_used"]}
+                                                        "towers": ln["towers"], "powers_used": ln["powers_used"],
+                                                        "whole": ln.get("whole"), "beats_P_whole": ln.get("beats_P_whole")}
                                                        for ln in lines],
                 "policy_counts": pol.counts, "power_refused": dict(pol.refused_power),
                 "price_cache": {"hits": isrc.price_hits, "misses": isrc.price_misses},
@@ -2283,6 +2388,23 @@ def line_steps(line: Sequence[Any]) -> list[list[Any]]:
     return out
 
 
+def lottery_towers(mid: str, slot: int) -> list[str]:
+    """The towers the record's seat played from the lobby's lottery slot (``pool.record_towers`` beyond
+    ``record_slot``'s three); [] without a lottery."""
+    try:
+        from bloonsim.league import paths as LP
+        from bloonsim.league.pool import record_towers
+        from bloonsim.players.pro import load_records, record_slot
+
+        rec_ = load_records(str(LP.records_dataset(None, mid)))[mid]
+        if not rec_.get("lottery_tower"):
+            return []
+        three = set(str(t) for t in record_slot(rec_, int(slot))["towers"])
+        return [t for t in record_towers(rec_, int(slot)) if t not in three]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def ladder_summary(s: Search2, res: Mapping[str, Any], ctx: Any, lp: Any, gd: Any, mid: str, me: int, j: int,
                    loadout: str, dropped: Mapping[str, int]) -> dict[str, Any]:
     """Round 4 item 7: for a seat and round, the best line found (the most lives, then FW near; the seeds count,
@@ -2304,7 +2426,12 @@ def ladder_summary(s: Search2, res: Mapping[str, Any], ctx: Any, lp: Any, gd: An
     out["longer"] = None if not lg or lg.get("error") else {
         "longer_play": lg.get("longer_play"), "pro_paid_later": lg.get("pro_paid_later"),
         "ahead_now": lg.get("ahead_now"), "P_repaid": lg.get("P_repaid")}
-    out["pro_lottery_dropped"] = dict(dropped)  # P had these (lottery) towers; never in the search's items
+    # round 5 item 6: the lottery towers P had (the record's lobby lottery slot: his towers as played beyond the
+    # record's three) apart from P's towers outside the bot's loadout (dropped from his line here)
+    lot = lottery_towers(mid, me)
+    out["pro_lottery_dropped"] = {t: int(n_) for t, n_ in dropped.items() if t in lot}
+    out["pro_lottery_towers"] = lot
+    out["pro_towers_outside_loadout"] = {t: int(n_) for t, n_ in dropped.items() if t not in lot}
     # the record's P (the judge's) at its own T(j+1)
     prec = None
     try:
@@ -2342,6 +2469,13 @@ def ladder_summary(s: Search2, res: Mapping[str, Any], ctx: Any, lp: Any, gd: An
         bx = max((x for x in s.F if int(x["v"][0]) == lmax), key=lambda x: float(x["v"][1]))
         out["best"] = {"v": list(bx["v"]), "seed": bx.get("seed"), "line": bx["n"].line,
                        "steps": line_steps(bx["n"].line)}
+        # round 5 item 3: the whole verdict of the best line (the scored F member or forced line of its vector)
+        cands = list(res.get("F") or []) + list(res.get("F_seeds") or []) + \
+            [x for x in (res.get("bot"), res.get("pro_forced")) if x]
+        wb = next((c_ for c_ in cands if c_.get("v") is not None and
+                   all(abs(float(a) - float(b)) <= 1e-6 for a, b in zip(c_["v"], bx["v"]))), None)
+        out["best"]["whole"] = None if wb is None else wb.get("whole")
+        out["best"]["beats_P_whole"] = None if wb is None else wb.get("beats_P_whole")
         out["best_vs_P_record"] = _cmp(bx["v"], pv)
         out["best_vs_P_sim"] = _cmp(bx["v"], ps)
         out["F_above_P_sim"] = [list(x["v"]) for x in s.F if ps is not None and _cmp(x["v"], ps)["dominates"]]
@@ -2372,7 +2506,9 @@ def write_search_line(ladder_dir: Path, summary: Mapping[str, Any]) -> Path:
         "gap": summary.get("gap"), "v": b.get("v"), "seed": b.get("seed"), "steps": b.get("steps"),
         "P_record": (summary.get("P_record") or {}).get("vector_at_Tc"), "P_sim": summary.get("P_sim"),
         "vs_P_record": summary.get("best_vs_P_record"), "vs_P_sim": summary.get("best_vs_P_sim"),
-        "longer": summary.get("longer"), "pro_lottery_dropped": summary.get("pro_lottery_dropped")}
+        "longer": summary.get("longer"), "pro_lottery_dropped": summary.get("pro_lottery_dropped"),
+        "pro_towers_outside_loadout": summary.get("pro_towers_outside_loadout"),
+        "whole": b.get("whole"), "beats_P_whole": b.get("beats_P_whole")}
     doc["schema"] = SEARCH_LINES_SCHEMA
     write_json(path, doc)
     return path
@@ -2596,12 +2732,16 @@ def covers_lines(res: Mapping[str, Any], moves: bool = True) -> list[str]:
     for r_, cv in sorted((res.get("covers") or {}).items(), key=lambda kv: int(kv[0])):
         p, e, q = cv.get("search") or {}, cv.get("exact") or {}, cv.get("poll") or {}
         out.append(f"  stage r{r_}: record replay lives lost at {cv.get('record_life_drops')} end tick "
-                   f"{cv.get('record_end_tick')}")
+                   f"{cv.get('record_end_tick')} terms {json.dumps(cv.get('record_terms'))}")
         out.append(f"  stage r{r_}: record {cv.get('record_vector')} | items at the search's decision points "
                    f"{p.get('vector')} | at every poll {q.get('vector')} | at the pro's ticks {e.get('vector')} | "
                    f"moves {p.get('n_moves')} (delay to the decision point mean {p.get('delay_mean')} max "
                    f"{p.get('delay_max')} ticks) holes {p.get('n_holes')} {json.dumps(p.get('holes'))} excluded "
                    f"{json.dumps(p.get('excluded') or {})}")
+    sm = res.get("summary") or {}
+    if sm:
+        out.append(f"  P_record {json.dumps(sm.get('P_record'))} | P_sim {sm.get('P_sim')} | record - sim "
+                   f"{sm.get('P_record_minus_P_sim')} | round clock {(res.get('round_clock') or {}).get('mode')}")
     last = (res.get("covers") or {}).get(str(res.get("round"))) or {}
     if moves:
         for m in (last.get("search") or {}).get("moves") or []:
