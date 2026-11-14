@@ -415,6 +415,83 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
     return out
 
 
+#: [base-replay] the imposed round start is checked every this many ticks (``validity.IMPOSE_EVERY_TICKS`` or less)
+BASE_IMPOSE_EVERY = 15
+
+
+def replay_base(rec: dict[str, Any], gd: "GameData", want: Iterable[int], *, dataset: Any = None,
+                until: int | None = None, on_state: Any = None, slots_tick: Any = None) -> Recon:
+    """[base-replay] The record replayed as the league's base game (``league.validity.RecordGame`` in mode "base":
+    the C++ core, both seats ``ProReplayPlayer`` with the split sends at ``tick_recv`` + ``PRO_SEND_RTT_TICKS``, the
+    recorded pickups, the inferred withdrawals and the power-stamp retry, the record's tower and round seeds and its
+    round starts imposed, the configuration ending at the record's end), driven one tick at a time. The same
+    :class:`Recon` as :func:`replay_record` with ``resync`` False: ``on_state(tick, ms)`` at every wanted tick with the
+    LIVE state before that tick's inputs (``states[tick]`` None), ``samples`` the simulator's own (cash, income, lives)
+    at the ticks within :data:`CLOCK_TICKS` of every record sample (no SetCash / SetLives: a participant game),
+    ``leaked`` per tick each field's lives lost so far, ``rejected`` the recorded place / upgrade / sell inputs never
+    played (the seats' ``core_misses``: refused, or dropped after waiting). Stops after ``until`` (default the last
+    wanted tick) or at the game's end. ``dataset``: the pool's dataset (the record is read from
+    ``paths.records_dataset``). ``slots_tick(tick, game)``: called after every tick (tools)."""
+    from bloonsim.league import validity as V
+
+    t0 = time.perf_counter()
+    if dataset is None:
+        from bloonsim.trace.dataset import default_dataset_dir
+
+        dataset = default_dataset_dir()
+    game = V.RecordGame(rec, "base", dataset, gd)
+    r = game.r
+    off = int(rec.get("tick_offset") or 0)
+    wanted = sorted({int(t) for t in want})
+    stop = int(until) if until is not None else max(wanted + [0])
+    sample_at: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    for s in (0, 1):
+        for row in (rec.get("series") or {}).get(str(s), []):
+            for t in range(int(row[0]) - off - CLOCK_TICKS, int(row[0]) - off + CLOCK_TICKS + 1):
+                if 0 <= t <= stop:
+                    sample_at[t].append((s, int(row[0])))
+    out = Recon(offset=off, resync=False)
+    wset = set(wanted)
+    lost = [0, 0]
+    prev = [int(r.lives(0)), int(r.lives(1))]
+    while True:
+        t = int(r.tick)
+        for s in (0, 1):
+            lv = int(r.lives(s))
+            if lv < prev[s]:
+                lost[s] += prev[s] - lv
+            prev[s] = lv
+        while len(out.leaked) < t:  # ticks the loop did not visit (none: one tick per pass)
+            out.leaked.append(out.leaked[-1] if out.leaked else (0, 0))
+        out.leaked.append((lost[0], lost[1]))
+        if t in wset:
+            if on_state is not None:
+                on_state(t, r.state)
+                out.states[t] = None  # type: ignore[assignment]
+            else:
+                from bloonsim.match.snapshot import clone_state
+
+                out.states[t] = clone_state(r.state, drop_events=True)
+        for s, rt in sample_at.get(t, ()):
+            out.samples[s].setdefault(rt, []).append((float(r.cash(s)), float(r.income(s)), int(r.lives(s))))
+        if t >= stop:
+            break
+        if not game.advance(1, edits=(t % BASE_IMPOSE_EVERY == 0)):
+            break
+        if slots_tick is not None:
+            slots_tick(int(r.tick), game)
+    out.end_tick = int(r.tick)
+    res = r.result
+    if res is not None:
+        out.result = {"winner": res.winner, "reason": str(res.reason), "tick": int(res.tick)}
+    for p in game.players:
+        for tick, name, why in getattr(p, "core_misses", ()) or ():
+            out.rejected.append({"tick": int(tick), "player": int(p.slot), "type": name, "reason": why})
+    out.rejected.sort(key=lambda x: (x["tick"], x["player"]))
+    out.wall_s = time.perf_counter() - t0
+    return out
+
+
 def fidelity(rec: dict[str, Any], recon: Recon, tick: int) -> dict[str, Any]:
     """The fidelity of the state at engine tick ``tick`` (module docstring): ``ok``, the reasons, the deviations of
     the last samples (sim - record) per player."""

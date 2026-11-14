@@ -454,6 +454,10 @@ class ProReplayPlayer:
         self._shifts: list[int] = []
         self.n_retimed = 0
         self.dropped_by: Counter[str] = Counter()
+        #: [base-replay] (tick, input type, why) of every recorded place / upgrade / sell never played (:meth:`_miss`)
+        self.core_misses: list[tuple[int, str, str]] = []
+        #: the tick of the current ``act`` call (the observation's)
+        self._tnow = 0
         #: final engine refusals keyed ``<reason>:<input kind>`` (:func:`input_kind`); ``stats`` sums them per reason
         self.refused_by: Counter[str] = Counter()
 
@@ -778,8 +782,16 @@ class ProReplayPlayer:
 
     def _drop(self, it: _Item, why: str) -> None:
         self.dropped_by[why] += 1
+        self._miss(it, f"dropped:{why}")
         if it.ordinal is not None:
             self._placed[it.ordinal] = None
+
+    def _miss(self, it: _Item, why: str) -> None:
+        """[base-replay] A recorded tower input (place / upgrade / sell) that will never be played: (tick, input type,
+        why) in :attr:`core_misses` (``trace.propos.replay_base``'s ``rejected``: the boards differ from then on)."""
+        name = type(it.action).__name__
+        if name in ("PlaceTower", "UpgradeTower", "SellTower"):
+            self.core_misses.append((int(self._tnow), name, str(why)))
 
     def _ingest(self, obs: "Observation") -> None:
         for r in obs.action_results:
@@ -829,6 +841,7 @@ class ProReplayPlayer:
                     self._drop(it, "cash" if reason == "insufficient_cash" else "locked")
                 continue
             self.refused_by[f"{reason}:{input_kind(s.action)}"] += 1
+            self._miss(it, reason)
             if it.ordinal is not None:
                 self._placed[it.ordinal] = None
 
@@ -955,6 +968,7 @@ class ProReplayPlayer:
     def act(self, obs: "Observation") -> Sequence[Any]:
         if obs.match_over:
             return ()
+        self._tnow = int(obs.tick)
         self._observe_round(obs)
         self._ingest(obs)
         t = int(obs.tick)

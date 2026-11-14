@@ -253,17 +253,21 @@ def actual_candidate(tas: Sequence[Any], row_tick: int, ords: Ordinals, ms: Any,
 
 
 def replay(rec: dict[str, Any], where: str, ticks: Iterable[int], on_state: Callable[[int, Any], None],
-           gd: Any = None) -> Any:
-    """One resync replay of ``rec`` to its last wanted tick with ``on_state`` at each (the live state)."""
+           gd: Any = None, *, pos: Any = None) -> Any:
+    """The positions' replay of ``rec`` (``trace.positions.replay``) to its last wanted tick with ``on_state`` at each
+    (the live state): the replay the positions folder ``pos`` was built with ([base-replay] its index entry's
+    ``replay``; no ``pos``: ``trace.positions.BASE_REPLAY``), so the forks start from the states its rows describe."""
     from bloonsim.trace import dataset as DS
+    from bloonsim.trace import positions as POS
     from bloonsim.trace import propos as PP
 
-    actions, _ref = DS.load_inputs(Path(where), rec["match_id"])
     gd = gd or PP.game_data(rec)
     want = sorted({int(t) for t in ticks})
     if not want:
         return None
-    return PP.replay_record(rec, actions, gd, want, resync=True, on_state=on_state, until=max(want))
+    base = POS.replay_of(POS.load_index(Path(pos)).get(rec["match_id"])) if pos is not None else POS.BASE_REPLAY
+    actions = None if base else DS.load_inputs(Path(where), rec["match_id"])[0]
+    return POS.replay(rec, actions, gd, want, on_state=on_state, until=max(want), base=base)
 
 
 def calib_rows(pos: Path, mid: str) -> list[dict[str, Any]]:
@@ -432,7 +436,7 @@ def job_calibration(args: tuple) -> dict[str, Any]:
                 row["wall_s"] = round(time.perf_counter() - w0, 2)
                 out["rows"].append(row)
 
-        replay(rec, where, set(by) | mb.ticks(), on_state, gd)
+        replay(rec, where, set(by) | mb.ticks(), on_state, gd, pos=pos)
     except Exception as e:  # noqa: BLE001
         import traceback
 
@@ -507,7 +511,7 @@ def job_kill(args: tuple) -> dict[str, Any]:
                     row["error"] = f"{type(e).__name__}: {e}"[:200]
                 out["rows"].append(row)
 
-        replay(rec, where, set(by) | mb.ticks(), on_state, gd)
+        replay(rec, where, set(by) | mb.ticks(), on_state, gd, pos=pos)
     except Exception as e:  # noqa: BLE001
         import traceback
 
@@ -700,7 +704,7 @@ def job_overkill(args: tuple) -> dict[str, Any]:
                 row["wall_s"] = round(time.perf_counter() - w0, 2)
 
         ticks = set(by) | set(ends) | mb.ticks()
-        replay(rec, where, ticks, on_state, gd)
+        replay(rec, where, ticks, on_state, gd, pos=pos)
         for row in out["rows"]:
             row.pop("c_leaked0", None)
     except Exception as e:  # noqa: BLE001
@@ -898,7 +902,7 @@ def job_safety(args: tuple) -> dict[str, Any]:
                     row["error"] = f"{type(e).__name__}: {e}"[:200]
                 out["rows"].append(row)
 
-        replay(rec, where, by, on_state, gd)
+        replay(rec, where, by, on_state, gd, pos=pos)
     except Exception as e:  # noqa: BLE001
         import traceback
 
@@ -1298,7 +1302,7 @@ def run_decisions(sel: list[dict[str, Any]], where: dict[str, Path], pos: Path, 
                           f"trunc {row.get('n_trunc')} {row.get('flags')} "
                           f"{row.get('error', '')[:120]}")
 
-            replay(rec, str(where[mid]), set(by) | mb.ticks(), on_state, gd)
+            replay(rec, str(where[mid]), set(by) | mb.ticks(), on_state, gd, pos=pos)
         except Exception as e:  # noqa: BLE001
             import traceback
 
@@ -2155,7 +2159,7 @@ def job_tables(args: tuple) -> dict[str, Any]:
                 done.add(p["id"])
 
         if by:
-            replay(rec, where, ticks, on_state, gd)
+            replay(rec, where, ticks, on_state, gd, pos=pos)
     except _Deadline:
         out["error"] = "deadline"
     except Exception as e:  # noqa: BLE001
@@ -2230,7 +2234,9 @@ def _select(ds: Path, pos: Path, a: Any, prefer: Callable[[dict[str, Any]], Any]
 
     # --v6-dataset: the record overlay the positions were built from (build_positions.py --v6-dataset); the default
     # (None) is <dataset>/positions_v6/dataset. The forks must replay the same records the positions' rows came from.
-    recs, where = POS.load_records(ds, getattr(a, "v6_dataset", None))
+    from bloonsim.league import paths
+
+    recs, where = POS.load_records(ds, getattr(a, "v6_dataset", None) or paths.records_dir())
     sel, _skipped = PP.select_records(recs, rooms="pro")
     built = set(POS.load_index(pos))
     sel = [r for r in sel if r["match_id"] in built]
@@ -2286,7 +2292,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--positions", type=Path, default=None)
     ap.add_argument("--v6-dataset", type=Path, default=None,
                     help="the record overlay the --positions were built from (build_positions.py --v6-dataset; "
-                         "default <dataset>/positions_v6/dataset)")
+                         "default league.paths.records_dir(), the v17 records)")
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--matches", nargs="+", default=None)
     ap.add_argument("--workers", type=int, default=8)
@@ -2312,7 +2318,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="tables-*: a reading paragraph put into the report's Results section")
     a = ap.parse_args(argv)
     ds = (a.dataset or Path(DS.default_dataset_dir())).resolve()
-    pos = (a.positions or ds / POS.POSITIONS_V6).resolve()
+    pos = (a.positions or ds / POS.POSITIONS).resolve()
     out = (a.out or ds / "reports").resolve()
     out.mkdir(parents=True, exist_ok=True)
     started = time.strftime("%Y-%m-%dT%H:%M:%S")

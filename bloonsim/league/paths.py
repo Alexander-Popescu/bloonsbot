@@ -136,6 +136,13 @@ POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: the low bound of a bank weapon swapped in mid-round holds the deposit on the tick after the swap). Inputs and
 #: sidecars as v16's.
 PRO_RECORDS_DATASET: str | None = "real_matches_v17"
+#: [base-replay] the positions folder (under the pool's dataset) the pool screening (``pool.screen_records``: the seat
+#: fidelity), ``reference.json`` (the winner rows) and the takeover positions (``takeover``: the rows at S and E)
+#: read. ``"positions_v6"``: the resync replay of 2026-11-06 (SetCash / SetLives mirror). ``"positions_v17_base"``
+#: (``tools/build_positions.py`` with ``trace.positions.BASE_REPLAY``, 2026-11-13): the league's base game of the
+#: v17 records; with it the pool's fidelity >= 0.4 holds 13 records (2026-11-13), so the switch waits for the
+#: coordinator.
+POOL_POSITIONS: str = "positions_v6"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
 RECORDS_FALLBACK: set[str] = set()
 

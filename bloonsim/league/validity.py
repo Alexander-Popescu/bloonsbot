@@ -459,6 +459,77 @@ def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = N
     return cfg, seats
 
 
+class RecordGame:
+    """One validity game of a record, built and driven (``run_match``'s game; also the replay of the positions
+    dataset, ``trace.propos.replay_base``, which drives the "base" mode one tick at a time): the configuration of
+    :func:`record_match_config`, both seats from ``game.make_opponent`` (``pro_recorded``: ``ProReplayPlayer`` with
+    the split sends at ``tick_recv`` + ``paths.PRO_SEND_RTT_TICKS``, the recorded pickups, the inferred withdrawals,
+    the power-stamp retry; ``pro_reacting`` for the reacting slot of A / B) on a ``fast.Rollout`` (the C++ core). In
+    the base mode (both seats replayed) also [seeds] the record's tower and round seeds (:func:`apply_round_seed`),
+    [impose] its round starts (:func:`impose_round_start`) and the inputs on their recorded ticks; the configuration
+    ends at the record's end ([end-tick] :func:`record_end_tick`, [end-at-death] :func:`record_death`) plus
+    ``game.END_PAD_TICKS``."""
+
+    def __init__(self, rec: Mapping[str, Any], mode: str, dataset: str | Path, gd: Any = None) -> None:
+        from bloonsim.fast import Rollout
+        from bloonsim.league import game as G
+        from bloonsim.match.match import new_state
+        from bloonsim.match.runner import PlayerSlot, start_players
+        from bloonsim.players.pro import record_round_starts
+
+        if mode not in MODES:
+            raise ValueError(f"mode {mode!r} is not one of {MODES}")
+        self.rec, self.mode = rec, mode
+        mid = str(rec["match_id"])
+        self.react_slot = rs = REACT_SLOT[mode]
+        self.gd = gd = gd if gd is not None else _gd_of(rec)
+        # [seeds] both seats replayed: the record's tower and round seeds; [impose] and the record's round starts, the
+        # inputs on their recorded ticks (PRO_PHASE_RETIME off for this mode only)
+        base = rs is None
+        self.retime = retime = False if base else bool(getattr(paths, "PRO_PHASE_RETIME", False))
+        self.cfg, self.seats = record_match_config(rec, gd, seeds=base, retime=retime)
+        self.rseeds = record_round_seeds(rec) if base else {}
+        self.rdone: set[int] = set()
+        self.rstarts = record_round_starts(dict(rec)) if base else {}
+        self.idone: dict[int, int] = {}
+        self.players: list[Any] = []
+        for s in (0, 1):
+            kind = "pro_reacting" if s == rs else "pro_recorded"
+            fx = {"fid": f"{mid}/{s}#0", "seat": f"{mid}/{s}", "seed": seat_seed(mid, s), "opp_kind": kind,
+                  "withhold": True, "seat_row": {**self.seats[s], "match_id": mid}, "retime": retime}
+            self.players.append(G.make_opponent(fx, gd, s, str(dataset)))
+        self.slots = [PlayerSlot(p, decision_period_ticks=1, reaction_delay_ticks=0) for p in self.players]
+        self.r = r = Rollout(new_state(self.cfg, gd), gd, copy=False, require_native=False)
+        for i, sl in enumerate(self.slots):
+            bind = getattr(sl.player, "bind_match", None)
+            if bind is not None:
+                bind(r, i)
+        start_players(r, (self.slots[0], self.slots[1]))
+        self.cap = int(self.cfg.max_ticks) + G.CHUNK_TICKS
+        # [end-at-death] with [retime]: the game ends the pad after the recorded death, re-timed like the inputs
+        self.death = record_death(rec) if retime else None
+        self.lim: int | None = None
+
+    def advance(self, n: int, *, edits: bool = True) -> bool:
+        """Play up to ``n`` ticks; False (nothing played) once the game is over, at its cap or at the [end-at-death]
+        limit. The round seed is applied first (base mode); ``edits``: also the imposed round start (the base mode; a
+        caller stepping one tick at a time passes it at least every :data:`IMPOSE_EVERY_TICKS` ticks)."""
+        from bloonsim.league import game as G
+
+        r = self.r
+        if r.over or r.tick >= self.cap:
+            return False
+        if self.death is not None and self.lim is None:
+            self.lim = retimed_limit(self.death, self.players, G.END_PAD_TICKS)
+        if self.lim is not None and r.tick >= self.lim:
+            return False
+        apply_round_seed(r, self.rseeds, self.rdone)
+        if edits and self.rstarts:
+            impose_round_start(r, self.rstarts, self.idone)
+        G._drive(r, self.slots, int(n) if self.lim is None else min(int(n), self.lim - int(r.tick)), -1, [])
+        return True
+
+
 def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[str, Any]:
     """Play one validity game of ``rec`` (``mode`` in :data:`MODES`) and return ``{match_id, mode, react_slot, seed,
     end: {reason, winner, round, tick}, lives, rounds: [per slot [[r, lives, lost, def_value, cash, income, tick], ...]],
@@ -476,54 +547,21 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
                            "digest": None, "native": None, "wall_s": None, "crash": None}
     players: list[Any] = []
     try:
-        from bloonsim.fast import Rollout
         from bloonsim.league.row import Sampler
-        from bloonsim.match.match import new_state
-        from bloonsim.match.runner import PlayerSlot, start_players
 
         gd = _gd_of(rec)
         for s in (0, 1):
             rr = recorded_rounds(rec, s, gd)
             out["record"][str(s)] = {"rounds": rr, **record_outcome(rec, s, rr)}
-        # [seeds] both seats replayed: the record's tower and round seeds; [impose] and the record's round starts, the
-        # inputs on their recorded ticks (PRO_PHASE_RETIME off for this mode only)
-        base = rs is None
-        retime = False if base else bool(getattr(paths, "PRO_PHASE_RETIME", False))
-        cfg, seats = record_match_config(rec, gd, seeds=base, retime=retime)
-        rseeds = record_round_seeds(rec) if base else {}
-        rdone: set[int] = set()
-        from bloonsim.players.pro import record_round_starts
-
-        rstarts = record_round_starts(rec) if base else {}
-        idone: dict[int, int] = {}
-        for s in (0, 1):
-            kind = "pro_reacting" if s == rs else "pro_recorded"
-            fx = {"fid": f"{mid}/{s}#0", "seat": f"{mid}/{s}", "seed": seat_seed(mid, s), "opp_kind": kind,
-                  "withhold": True, "seat_row": {**seats[s], "match_id": mid}, "retime": retime}
-            players.append(G.make_opponent(fx, gd, s, str(dataset)))
-        slots = [PlayerSlot(p, decision_period_ticks=1, reaction_delay_ticks=0) for p in players]
-        r = Rollout(new_state(cfg, gd), gd, copy=False, require_native=False)
+        game = RecordGame(rec, mode, dataset, gd)
+        players = game.players
+        r = game.r
         out["native"] = bool(r.is_native)
-        for i, s in enumerate(slots):
-            bind = getattr(s.player, "bind_match", None)
-            if bind is not None:
-                bind(r, i)
-        start_players(r, (slots[0], slots[1]))
         sampler = Sampler(gd, 0)
-        cap = int(cfg.max_ticks) + G.CHUNK_TICKS
-        # [end-at-death] with [retime]: the game ends the pad after the recorded death, re-timed like the inputs
-        death = record_death(rec) if retime else None
-        lim: int | None = None
-        while not r.over and r.tick < cap:
-            if death is not None and lim is None:
-                lim = retimed_limit(death, players, G.END_PAD_TICKS)
-            if lim is not None and r.tick >= lim:
-                break
-            apply_round_seed(r, rseeds, rdone)
-            if rstarts:
-                impose_round_start(r, rstarts, idone)  # every chunk (G.CHUNK_TICKS <= IMPOSE_EVERY_TICKS)
-            G._drive(r, slots, G.CHUNK_TICKS if lim is None else min(G.CHUNK_TICKS, lim - int(r.tick)), -1, [])
+        # the seed and the imposed round start every chunk (G.CHUNK_TICKS <= IMPOSE_EVERY_TICKS)
+        while game.advance(G.CHUNK_TICKS):
             sampler.sample(r.state)
+        lim = game.lim
         ms = r.state
         res = ms.result
         lives = [int(ms.players[0].lives), int(ms.players[1].lives)]

@@ -3,7 +3,8 @@ overall vision game plan for defence, which it should have").
 
     python3 -I tools/venv_run.py . tools/build_defence_curve.py [--positions DIR] [--out PATH]
 
-From the positions dataset v6 (``<dataset>/positions_v6/<match_id>.jsonl``): for every match winner and round, the
+From the positions dataset (``<dataset>/<trace.positions.POSITIONS>/<match_id>.jsonl``): for every match winner (an
+aimed-tower winner left out) and round, the
 board at that player's last position row of the round; per round the p50 non-farm board value (base cost + the
 bought tiers, game-data prices without the ruleset modifier), and per tower type, over the rounds where it was the
 winner's main tower (the most invested non-eco tower), the most common (path 0, path 1) tiers.
@@ -44,14 +45,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--group", default="Arena/Default",
                     help="ruleset groups (dataset_tables.group_of), comma list; '' = every group")
     a = ap.parse_args(argv)
-    root = Path(a.positions) if a.positions else dataset_dir(None) / "positions_v6"
     from bloonsim.trace import dataset as DS
     from bloonsim.trace import dataset_tables as DT
+    from bloonsim.trace import positions as POS
     from bloonsim.trace import propos as PP
 
+    root = Path(a.positions) if a.positions else dataset_dir(None) / POS.POSITIONS
     sel, _ = PP.select_records(DS.load_matches(dataset_dir(None)), rooms="pro")
     groups = {g.strip() for g in str(a.group or "").split(",") if g.strip()}
     keep = {str(r["match_id"]) for r in sel if not groups or DT.group_of(r) in groups}
+    # [pool-roles] 2026-11-13: a winner whose loadout holds an aimed tower (paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT) is
+    # left out: the simulator's replay of his own play is not trusted (trace.positions.aimed_slots)
+    aimed = {str(r["match_id"]): POS.aimed_slots(r) for r in sel}
+    n_aimed = 0
     gd = load_game_data()
     values: dict[int, list[float]] = defaultdict(list)
     mains: dict[str, dict[int, Counter]] = defaultdict(lambda: defaultdict(Counter))
@@ -72,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
                 last[int(r.get("round") or 0)] = r
         if not last:
             continue
+        if winner is not None and int(winner) in aimed.get(f.stem, ()):
+            n_aimed += 1
+            continue
         n_matches += 1
         for rnd, r in last.items():
             towers = [t for t in (r.get("boards") or {}).get("me") or [] if str(t[0]) not in ECO_TOWERS]
@@ -86,7 +95,8 @@ def main(argv: list[str] | None = None) -> int:
         return float(s[len(s) // 2]) if s else 0.0
 
     out = {"schema": "defence_curve/1", "matches": n_matches,
-           "note": f"pro winners ({root.name}; ZOMG room, groups {sorted(groups) or 'all'}): p50 non-farm board value "
+           "note": f"pro winners ({root.name}; ZOMG room, groups {sorted(groups) or 'all'}; {n_aimed} aimed-tower "
+                   "winners left out): p50 non-farm board value "
                    "per round; per main tower type, the most common (path0, path1) tiers per round "
                    "(tools/build_defence_curve.py)",
            "value_p50_by_round": {str(r): round(p50(v), 1) for r, v in sorted(values.items())},

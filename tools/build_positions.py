@@ -3,10 +3,11 @@
     python3 -I tools/venv_run.py . tools/build_positions.py [--dataset DIR] [--out DIR] [--matches ID ...]
         [--workers 8] [--limit N] [--report] [--no-calib] [--fit-calibration] [--fixture PATH]
 
-* Records: the pro selection (``propos.select_records(rooms="pro")``, 285 matches) of the main dataset with the v6
-  re-extraction (``--v6-dataset``, default ``<dataset>/positions_v6/dataset``: ``tools/build_dataset.py --v6``) in
-  place of each v5 replay record.
-* Output (``--out``, default ``<dataset>/positions_v6``, git-ignored): ``<match_id>.jsonl`` (header + one row per
+* Records: the pro selection (``propos.select_records(rooms="pro")``: the ZOMG room) of the main dataset with the
+  records dataset (``--v6-dataset``, default ``league.paths.records_dir()``, ``real_matches_v17``) in place of each
+  record it holds; a modified client's record is left out. Each is replayed as the league's base game
+  (``trace.positions.replay``, [base-replay]).
+* Output (``--out``, default ``<dataset>/<trace.positions.POSITIONS>``, git-ignored): ``<match_id>.jsonl`` (header + one row per
   (player, decision tick)), ``calib/<match_id>.jsonl`` (the calibration forks), ``_index.json`` (one entry per match,
   merged across runs), ``fidelity.md`` (the first-divergence report; ``--report`` adds the seeds-off replay).
 * ``--fit-calibration``: fit ``bloonsim/search/calibration.json`` (``--calibration-out``) and
@@ -85,13 +86,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fixture", type=Path, default=None)
     a = ap.parse_args(argv)
     ds = (a.dataset or Path(DS.default_dataset_dir())).resolve()
-    out = (a.out or ds / POS.POSITIONS_V6).resolve()
+    out = (a.out or ds / POS.POSITIONS).resolve()
     if not a.no_build:
-        recs, where = POS.load_records(ds, a.v6_dataset)
+        from bloonsim.league import paths
+
+        recs, where = POS.load_records(ds, a.v6_dataset or paths.records_dir())
         sel, _skipped = PP.select_records(recs, rooms="pro")
         if a.matches:
             want = set(a.matches)
             sel = [r for r in recs if r["match_id"] in want]
+        from bloonsim.trace import dataset_tables as DT
+
+        mod = sorted(r["match_id"] for r in sel if DT.modified_client(r))
+        if mod:  # a modified client's record does not replay (dataset_tables.modified_client)
+            print(f"skipped (modified client): {' '.join(mod)}")
+            sel = [r for r in sel if r["match_id"] not in set(mod)]
         if a.limit:
             sel = sel[: a.limit]
         print(f"positions v6: {len(sel)} matches -> {out} ({a.workers} workers, report {a.report}, "

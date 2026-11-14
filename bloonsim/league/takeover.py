@@ -14,13 +14,13 @@ A takeover result is a filter (verdict stage 1, :func:`position_stage`) and a re
 loss counted anywhere else.
 
 **Positions** (:func:`build_positions`; files under ``positions/`` of the league dir). For every pool seat, the
-``positions_v6`` rows of that seat at round starts (the row at the round's start tick + 1, ``trace.positions``) with
-``fidelity.ok``, round :data:`MIN_ROUND` or later, whose window end ``E`` (the row at the start of round + 2) exists,
-is ``fidelity.ok`` and lies before the record's last tick. Up to :data:`PER_WINNER` per winner seat and
-:data:`PER_LOSER` per other seat, spread with ``propos._spread``. Per record one ``propos.replay_record(rec, actions,
-gd, want=[S...], resync=True)`` (the v6 records and inputs, ``trace.positions.load_records``' overlay: the replay the
-v6 rows were read from). Before a state is kept it is checked against the v6 row at ``S`` for both players (cash,
-lives, income, towers with tiers): a difference drops the position (``start_mismatch``, printed). Each state is
+``paths.POOL_POSITIONS`` rows of that seat at round starts (the row at the round's start tick + 1,
+``trace.positions``) with ``fidelity.ok``, round :data:`MIN_ROUND` or later, whose window end ``E`` (the row at the
+start of round + 2) exists, is ``fidelity.ok`` and lies before the record's last tick. Up to :data:`PER_WINNER` per
+winner seat and :data:`PER_LOSER` per other seat, spread with ``propos._spread``. Per record one
+``trace.positions.replay(rec, ..., want=[S...])`` (the replay the rows were read from: [base-replay] the base game when
+the folder's index entry says ``replay: base``, else the resync replay of the v6 records and inputs). Before a state
+is kept it is checked against the row at ``S`` for both players (cash, lives, income, towers with tiers): a difference drops the position (``start_mismatch``, printed). Each state is
 stored with ``fork.pool.dumps`` as ``positions/states/<match>_<S>.bin`` (shared by both seats); the record's lines are
 ``positions/parts/<match>.jsonl`` (one ``record`` line, then one ``position`` line per position): ``{pid, match_id,
 slot, won, S, E, round, band, map, ..., start: the seat at S, pro: {lives, income, cash, def_value, value, alive} at
@@ -263,7 +263,7 @@ def v6_rows(ds: Path, mid: str) -> dict[tuple[int, int], dict[str, Any]]:
     """(engine tick, player) -> the ``positions_v6`` row."""
     from bloonsim.trace import positions as PS
 
-    f = Path(ds) / PS.POSITIONS_V6 / f"{mid}.jsonl"
+    f = Path(ds) / paths.POOL_POSITIONS / f"{mid}.jsonl"
     if not f.is_file():
         return {}
     return {(int(r["tick"]), int(r["player"])): r for r in PS.iter_rows(f)}
@@ -335,7 +335,7 @@ def game_ends() -> list[tuple[int, int]]:
         from bloonsim.league import pool as P
         from bloonsim.trace import positions as PS
 
-        index = PS.load_index(dataset_dir() / PS.POSITIONS_V6)
+        index = PS.load_index(dataset_dir() / paths.POOL_POSITIONS)
         for s in P.load_pool()["seats"]:
             e = (index.get(str(s["match_id"])) or {}).get("last_tick")
             if e is not None:
@@ -487,9 +487,13 @@ def build_record(mid: str, seats: Sequence[Mapping[str, Any]], ds: Path) -> dict
                             "inputs_dir": str(where)}
     lines: list[dict[str, Any]] = []
     if picks:
-        actions, _ref = DS.load_inputs(where, mid)
+        from bloonsim.trace import positions as PS
+
+        # [base-replay] the replay the rows were read from (the positions folder's index entry), so the states match
+        base = PS.replay_of(PS.load_index(Path(ds) / paths.POOL_POSITIONS).get(mid))
+        actions = None if base else DS.load_inputs(where, mid)[0]
         want = sorted({p["S"] for p in picks})
-        recon = PP.replay_record(rec, actions, gd, want, resync=True)
+        recon = PS.replay(rec, actions, gd, want, base=base)
         head["replay_s"] = round(recon.wall_s, 2)
         for p in picks:
             S, E, slot = p["S"], p["E"], p["slot"]

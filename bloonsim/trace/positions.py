@@ -58,6 +58,10 @@ DECISION_TICK_TYPES = ("PlaceTower", "UpgradeTower", "SellTower", "SendBloons", 
 EXTRA_TICKS = ("round_start", "payout", "rush_first_spawn")  # also a row at each of these per player
 CLASSES = ("economy", "defence", "attack", "eco_send", "none")
 POSITIONS_V6 = "positions_v6"
+#: [base-replay] the current positions folder (``tools/build_positions.py``'s default ``--out``, ``tools/proof.py``'s
+#: default ``--positions``, ``tools/build_defence_curve.py``'s): the base replay of the v17 records (2026-11-13). The
+#: league's own readers (pool screening, reference, takeover) read ``league.paths.POOL_POSITIONS``.
+POSITIONS = "positions_v17_base"
 V6_DATASET = "dataset"
 INDEX = "_index.json"
 CALIB_DIR = "calib"
@@ -414,15 +418,16 @@ def _frozen_fork(ms: "MatchState", gd: "GameData", defender: int, plan: Any, end
 class _Calib:
     """The calibration fork points of one match (module docstring) and their rows."""
 
-    def __init__(self, rec: dict[str, Any], gd: "GameData") -> None:
+    def __init__(self, rec: dict[str, Any], gd: "GameData", *, skip_defenders: Iterable[int] = ()) -> None:
         from bloonsim.trace import dataset_tables as DT
         from bloonsim.trace import humanpos as H
 
         self.rec, self.gd = rec, gd
+        skip = {int(s) for s in skip_defenders}
         off = _off(rec)
         self.points: dict[int, list[dict[str, Any]]] = {}
         for e in H.find_events(rec):
-            if e["event"] != "rush" or not e.get("sends") or e.get("d5") is None:
+            if e["event"] != "rush" or not e.get("sends") or e.get("d5") is None or int(e["defender"]) in skip:
                 continue
             d5 = e["d5"]
             pt = {"kind": "rush", "id": e["id"], "tick": int(e["tick"]), "end": int(d5["window_end"]),
@@ -435,6 +440,8 @@ class _Calib:
         sends = {p: sorted(int(s["tick"]) - off for s in rec.get("sends") or [] if int(s["p"]) == p) for p in (0, 1)}
         for (r, s0), (_r1, s1) in zip(starts, starts[1:]):
             for d in (0, 1):
+                if d in skip:
+                    continue
                 a = 1 - d
                 lo = bisect.bisect_left(sends[a], s0 - NATURAL_QUIET_TICKS)
                 if lo < len(sends[a]) and sends[a][lo] <= s1:
@@ -527,11 +534,50 @@ def _fidelities(rec: dict[str, Any], recon: "propos.Recon", ticks: Iterable[int]
     return {t: PP.fidelity(rec, recon, t) for t in sorted(set(ticks))}
 
 
+#: [base-replay] the positions are read from the league's base game of the record (``propos.replay_base``: the replay
+#: the validity base games and ``tools/probe_diverge.py`` use); False: the resync spectator replay of 2026-11-06
+#: (``propos.replay_record(resync=True)``: mirror SetCash / SetLives, auto-collect, the Python engine)
+BASE_REPLAY = True
+
+
+def replay(rec: dict[str, Any], actions: Sequence["TimedAction"] | None, gd: "GameData", want: Iterable[int], *,
+           on_state: Any = None, until: int | None = None, dataset: Any = None,
+           base: bool | None = None) -> "propos.Recon":
+    """[base-replay] The one replay of a record the positions, the calibration forks (``tools/proof.py``) and the
+    takeover positions read their states from: ``propos.replay_base`` (``base``, default :data:`BASE_REPLAY`;
+    ``actions`` unused) or the resync replay of ``actions`` (the replay a positions folder was built with is its index
+    entries' ``replay``: :func:`replay_of`)."""
+    from bloonsim.trace import propos as PP
+
+    if BASE_REPLAY if base is None else base:
+        return PP.replay_base(rec, gd, want, dataset=dataset, on_state=on_state, until=until)
+    if actions is None:
+        raise ValueError("the resync replay needs the record's inputs")
+    return PP.replay_record(rec, actions, gd, want, resync=True, on_state=on_state, until=until)
+
+
+def replay_of(entry: dict[str, Any] | None) -> bool:
+    """[base-replay] Whether a positions index entry was built on the base replay (an entry without ``replay``: the
+    resync replay, every folder built before 2026-11-13)."""
+    return (entry or {}).get("replay") == "base"
+
+
+def aimed_slots(rec: dict[str, Any]) -> list[int]:
+    """[pool-roles] The slots whose loadout holds a tower of ``paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT`` (the simulator's
+    replay of that seat's own play is not trusted: its rows are marked ``aimed``, no calibration point defends it)."""
+    from bloonsim.league import paths
+    from bloonsim.league.pool import record_towers
+
+    ban = set(paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT)
+    return [s for s in (0, 1) if any(t in ban for t in record_towers(rec, s))]
+
+
 def build_match(rec: dict[str, Any], actions: list["TimedAction"], gd: "GameData", *, out: Path,
-                every_payout: bool = True, report: bool = False, calib: bool = True) -> dict[str, Any]:
+                every_payout: bool = True, report: bool = False, calib: bool = True,
+                dataset: Any = None) -> dict[str, Any]:
     """Replay one record, write ``out/<match_id>.jsonl`` (header + rows, sorted keys: a rebuild is byte-identical)
     and ``out/calib/<match_id>.jsonl``; returns its ``_index.json`` entry. ``report``: also the seeds-off replay's
-    first divergence."""
+    first divergence (the resync replay). ``dataset``: the records' dataset ([base-replay])."""
     from bloonsim.trace import propos as PP
 
     t_wall = time.perf_counter()
@@ -541,7 +587,8 @@ def build_match(rec: dict[str, Any], actions: list["TimedAction"], gd: "GameData
     for t, p in keys:
         by_tick.setdefault(t, []).append(p)
     ctx = _Ctx(rec, gd)
-    cal = _Calib(rec, gd) if calib else None
+    aimed = aimed_slots(rec)
+    cal = _Calib(rec, gd, skip_defenders=aimed) if calib else None
     cal_ticks = set(cal.ticks()) if cal is not None else set()
     rows: list[dict[str, Any]] = []
 
@@ -555,11 +602,13 @@ def build_match(rec: dict[str, Any], actions: list["TimedAction"], gd: "GameData
     # the replay runs on to the last calibration window's end (the survive side reads its leaks there)
     ends = [int(p["end"]) for ps in cal.points.values() for p in ps] if cal is not None else []
     until = min(max(want + ends + [0]), max(want + [_last_tick(rec)]))
-    recon = PP.replay_record(rec, actions, gd, want, resync=True, on_state=on_state, until=until)
+    recon = replay(rec, actions, gd, want, on_state=on_state, until=until, dataset=dataset)
     fid = _fidelities(rec, recon, want)
     for row in rows:
         f = fid[row["tick"]]
         row["fidelity"] = {"ok": bool(f["ok"]), "reasons": list(f["reasons"])}
+        if int(row["player"]) in aimed:
+            row["aimed"] = True
     if cal is not None:
         cal.finish(rec, recon, fid)
     seeds = "on" if any(getattr(a.action, "rng_state", None) is not None for a in actions) else "off"
@@ -587,10 +636,14 @@ def build_match(rec: dict[str, Any], actions: list["TimedAction"], gd: "GameData
         b[1] += 1
     entry = {"match_id": rec["match_id"], "map": rec.get("map"), "room": (rec.get("room") or {}).get("name"),
              "rows": len(rows), "fidelity_ok_rows": sum(1 for r in rows if r["fidelity"]["ok"]),
+             # [base-replay] the decision rows of the record (a participant replay that ends before the record does
+             # not reach the later ones: ``rows`` < ``rows_wanted``)
+             "rows_wanted": len(keys),
              "first_divergence_tick": first_divergence(by_tick, fid), "seeds": seeds,
              "extractor_version": rec.get("extractor_version"),
              "ok_by_band": ok_by_band, "sim_end": int(recon.end_tick), "last_tick": _last_tick(rec),
-             "calib_rows": len(cal.rows) if cal is not None else 0, "replay_s": round(recon.wall_s, 2)}
+             "calib_rows": len(cal.rows) if cal is not None else 0, "replay_s": round(recon.wall_s, 2),
+             "replay": "base" if BASE_REPLAY else "resync", "aimed_slots": aimed}
     if report:
         r_off, a_off = seedless(rec, actions)
         rc_off = PP.replay_record(r_off, a_off, gd, sorted(by_tick), resync=True, on_state=lambda t, ms: None)

@@ -12,7 +12,8 @@
    ruleset is ``Default`` or ``FreePowerups_BoostsOnly``;
 3. ``inputs/<id>.json`` loads with placement-ordinal tower refs (``dataset.load_inputs``);
 4. it ended by lives, or reached round :data:`MIN_FINAL_ROUND` (an early surrender is not a strong seat);
-5. its ``positions_v6/_index.json`` entry has ``fidelity_ok_rows / rows >= MIN_SEAT_FIDELITY``;
+5. its ``<paths.POOL_POSITIONS>/_index.json`` entry has ``fidelity_ok_rows / max(rows, rows_wanted) >=
+   MIN_SEAT_FIDELITY`` (``rows_wanted``: [base-replay] the rows a base replay that ended early did not reach);
 6. neither seat's loadout as played (:func:`record_towers`, the lottery tower included) holds a tower of
    ``paths.POOL_EXCLUDE_TOWERS``, and, with ``paths.POOL_EXCLUDE_LOTTERY``, it did not use the lottery slot.
 
@@ -111,7 +112,9 @@ def _fidelity_of(index: dict[str, dict], mid: str) -> float | None:
     e = index.get(mid)
     if not e or not int(e.get("rows") or 0):
         return None
-    return round(int(e.get("fidelity_ok_rows") or 0) / int(e["rows"]), 4)
+    # [base-replay] the rows a base replay did not reach (it ended before the record) count as not faithful
+    n = max(int(e["rows"]), int(e.get("rows_wanted") or 0))
+    return round(int(e.get("fidelity_ok_rows") or 0) / n, 4)
 
 
 def _last_input_ticks(actions: Sequence[Any]) -> dict[int, int]:
@@ -141,7 +144,7 @@ def screen_records(ds: Path, min_fidelity: float = MIN_SEAT_FIDELITY) -> tuple[l
     allrecs = DS.load_matches(ds)
     pro, _ = PP.select_records(allrecs, "pro")
     dups = DT.duplicates(allrecs)
-    index = PS.load_index(ds / PS.POSITIONS_V6)
+    index = PS.load_index(ds / paths.POOL_POSITIONS)
     # [modified-client] the records dataset's flag (extractor v12) counts too: the pool's own dataset may be older
     rd = paths.records_dir()
     flagged: set[str] = set()
@@ -185,7 +188,7 @@ def screen_records(ds: Path, min_fidelity: float = MIN_SEAT_FIDELITY) -> tuple[l
             continue
         fid = _fidelity_of(index, mid)
         if fid is None:
-            skipped["no positions_v6 index entry"] += 1
+            skipped[f"no {paths.POOL_POSITIONS} index entry"] += 1
             continue
         out.append({"rec": rec, "fidelity": fid, "last_ticks": _last_input_ticks(acts),
                     "below": fid < min_fidelity})
