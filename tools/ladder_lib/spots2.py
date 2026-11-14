@@ -77,7 +77,7 @@ def winner_placements(gd: Any, map_name: str, side: str, tower: str) -> list[tup
     env = _env(gd, map_name, side, ())
     out: list[tuple[float, float]] = []
     done: set[str] = set()
-    for s in pool.get("seats") or ():
+    for s in P.ladder_seats(pool or {}):  # round 5 item 4: the ladder's seats (league + P-only)
         if str(s.get("map")) != str(map_name) or not s.get("won"):
             continue
         if s["seat"] in done:
