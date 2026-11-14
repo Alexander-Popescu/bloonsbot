@@ -921,6 +921,11 @@ class RuleCoreV2:
     #: two lines are forked one round further in the base scenario and compared on it (``DefenceLab._line_stage3``)
     line_inherit: bool = True
     line_stage3: bool = True
+    #: a row is compared with wait only at a depth both were read to: when wait and the best two lines are revalued
+    #: on their stage-3 read, the choice of the root is made among those three only (every other row ranked below
+    #: the top two at the depth all rows share; it stays in the logged table, ``s3`` False). False: the stage-3
+    #: values of the three are mixed with the stage-1/2 values of the rest (the choice before 2026-11-14)
+    lines_same_depth: bool = True
     #: item 5 (design §1.4 item 2): the reaction inside a line fork is re-armed on the fork's board at the tick it may
     #: fire, so it sees the option's new towers (``LinePolicy.see_state``); False: armed on the root's board (M3)
     line_rearm: bool = True
@@ -1199,15 +1204,25 @@ class RuleCoreV2:
         # one round further), those three are compared on it
         top2 = [x for x in scored if x[2]["key"] != WAIT_KEY][:2]
         s3 = [x for x in scored if x[2]["key"] == WAIT_KEY] + top2
+        # the rows the choice of this root may take (None: every row); with ``lines_same_depth`` and the stage-3
+        # values applied, only wait and its top two (the rows read to that depth)
+        elig: set[str] | None = None
+        s3_applied = False
         if top2 and all(x[2].get("stage3") for x in s3):
             v3 = {x[2]["key"]: VAL.stage3_value(x[2], wait, x[3], gd, rnd, vp, wait.get("round_ticks")) for x in s3}
             if all(v is not None for v in v3.values()):
+                s3_applied = True
                 info["stage3"] = {k: round(float(v), 2) for k, v in v3.items()}
                 flags.append("lines_stage3")
                 scored = [(float(v3[x[2]["key"]]), x[1], x[2], x[3], x[4]) if x[2]["key"] in v3 else x
                           for x in scored]
                 scored.sort(key=lambda x: (-round(x[0], 4), -x[1], 0 if x[2]["key"] == WAIT_KEY else 1,
                                            str(x[2]["key"])))
+                if self.lines_same_depth:
+                    elig = set(v3)
+        if not s3_applied and wait.get("stage3"):
+            # wait carries its stage-3 read but a top-two row does not (or a value is missing): all compared at 1/2
+            flags.append("lines_stage3_partial")
         vw = next(x for x in scored if x[2]["key"] == WAIT_KEY)
         # round 10 decision C: each row's value on the near horizon's tail too (the ladder judge's near measure; a
         # logged column, the choice reads V): the top type's read, before the typed mix and stage 3
@@ -1235,6 +1250,7 @@ class RuleCoreV2:
                              "cost": x[2].get("cost"), "V": round(x[0], 2), "D": round(x[1], 2),
                              "lives_lost": x[2].get("lives_lost"), "dead": bool(x[3]["dead"]),
                              "end_round": x[2].get("end_round"), "allowed": bool(x[4]),
+                             "s3": bool(s3_applied and str(x[2]["key"]) in info["stage3"]),
                              **({"V1": round(float(x[3]["V1"]), 2)} if "V1" in x[3] else {}),
                              **({"V_near": round(v_near[str(x[2]["key"])], 2)} if str(x[2]["key"]) in v_near
                                 else {}),
@@ -1254,7 +1270,7 @@ class RuleCoreV2:
         # read; a deadline (a leak or his rush on our field before the next root) acts on what is read, counted
         bu = meta.get("best_unread_ub") if meta else None
         n_unread = int(meta.get("unread") or 0) if meta else 0
-        best_read = max((x[0] for x in scored if x[4]), default=vw[0])
+        best_read = max((x[0] for x in scored if x[4] and (elig is None or x[2]["key"] in elig)), default=vw[0])
         if self.read_before_act and bu is not None and n_unread > 0 and float(bu) > best_read + 1e-6:
             dl = self._read_deadline(wait, state, me, gd, now, falling)
             hpd = _num(p1.get("hold_p_death"), 0.0) if isinstance(p1, Mapping) else 0.0
@@ -1278,7 +1294,7 @@ class RuleCoreV2:
             abr = 0
             self.mem.reading_holds = 0
         for v, _dd, r, _rv, ok in scored:
-            if not ok:
+            if not ok or (elig is not None and r["key"] not in elig):
                 continue
             if r["key"] == WAIT_KEY or v <= vw[0] + max(1e-9, margin):
                 info.update(chosen=WAIT_KEY)

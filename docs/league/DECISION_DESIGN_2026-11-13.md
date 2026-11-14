@@ -736,6 +736,7 @@ starting value; a switch is a behaviour kept on or off by its default.
 | `bound_eco_back` | True | the bound counts the eco towers' sell-rule loss of wait's line | switch |
 | `react_targeting` | False | the reaction also changes targeting | switch |
 | `line_inherit` | True | a defence-only option inherits wait's row of a scenario where wait loses nothing and buys nothing | switch |
+| `lines_same_depth` | True | a row is compared with wait only at a depth both were read to: when wait and the top two lines are revalued on their stage-3 read, the root chooses among those three only (the other rows stay in the logged table, `s3` False); flag `lines_stage3_partial` when wait has its stage-3 read but a top-two row does not. False = stage-3 values of the three mixed with the stage-1/2 values of the rest (before 2026-11-14: a row without a stage-3 read beat wait's lower stage-3 value by 900 to 22,000) | switch |
 | `line_rearm` | True | the reaction re-armed on each fork's board when it may fire | switch |
 | `live_react` | True | the live reaction acts on the real position at once | switch |
 | `pending_in_root` | True | our pending actions are part of the root | switch |
