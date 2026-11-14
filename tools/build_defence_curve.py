@@ -38,13 +38,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--positions", default=None)
     ap.add_argument("--out", default=str(Path(__file__).resolve().parents[1] / "bloonsim" / "search"
                                          / "defence_curve.json"))
+    # [zomg-only] 2026-11-13: only the pro selection (propos.select_records 'pro': the ZOMG room exactly) of the
+    # ruleset groups --group enters; before, every positions file in the folder did (285 matches of every pro-word
+    # room and ruleset, Play With Fire's cash-rich boards included)
+    ap.add_argument("--group", default="Arena/Default",
+                    help="ruleset groups (dataset_tables.group_of), comma list; '' = every group")
     a = ap.parse_args(argv)
     root = Path(a.positions) if a.positions else dataset_dir(None) / "positions_v6"
+    from bloonsim.trace import dataset as DS
+    from bloonsim.trace import dataset_tables as DT
+    from bloonsim.trace import propos as PP
+
+    sel, _ = PP.select_records(DS.load_matches(dataset_dir(None)), rooms="pro")
+    groups = {g.strip() for g in str(a.group or "").split(",") if g.strip()}
+    keep = {str(r["match_id"]) for r in sel if not groups or DT.group_of(r) in groups}
     gd = load_game_data()
     values: dict[int, list[float]] = defaultdict(list)
     mains: dict[str, dict[int, Counter]] = defaultdict(lambda: defaultdict(Counter))
     n_matches = 0
     for f in sorted(root.glob("*.jsonl")):
+        if f.stem not in keep:
+            continue
         last: dict[int, dict] = {}
         winner = None
         with f.open(encoding="utf-8") as fh:
@@ -72,8 +86,9 @@ def main(argv: list[str] | None = None) -> int:
         return float(s[len(s) // 2]) if s else 0.0
 
     out = {"schema": "defence_curve/1", "matches": n_matches,
-           "note": "pro winners (positions_v6): p50 non-farm board value per round; per main tower type, the most "
-                   "common (path0, path1) tiers per round (tools/build_defence_curve.py)",
+           "note": f"pro winners ({root.name}; ZOMG room, groups {sorted(groups) or 'all'}): p50 non-farm board value "
+                   "per round; per main tower type, the most common (path0, path1) tiers per round "
+                   "(tools/build_defence_curve.py)",
            "value_p50_by_round": {str(r): round(p50(v), 1) for r, v in sorted(values.items())},
            "main_tiers": {typ: {str(r): list(c.most_common(1)[0][0]) for r, c in sorted(by.items())
                                 if sum(c.values()) >= 3}
