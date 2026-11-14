@@ -111,7 +111,9 @@ KIND = "battles_tv_replay"
 #: 14 (2026-11-13, ladder-rec round 4): [ledger] the withdrawals behind ``cash_before``: a jump a decision / pickup
 #: stamped after the sample that holds it explains is no withdrawal (``ledger.STAMP_JITTER_TICKS``); one bank's jump
 #: below its rule balance (down to ``ledger.WITHDRAW_LOW_SHARE``) is one, the bank emptied. Inputs files unchanged
-REPLAY_EXTRACTOR_VERSION = 14
+#: 15 (2026-11-13, ladder-rec round 5): [leak-reports] ``leak_reports`` (event 63, :func:`leak_reports`): the
+#: Salted Wounds victim's batched leak reports; ``cash_before`` credits the caster's leak income at them
+REPLAY_EXTRACTOR_VERSION = 15
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",
@@ -312,6 +314,25 @@ def collect_events(rep: ParsedReplay, ordinal: Sequence[dict[int, int]] | None =
         om = ordinal[m.client] if ordinal is not None else {}
         keys = [[om.get(i >> 32), (i >> 16) & 0xFFFF, i & 0xFFFF] for i in ids]
         out[str(m.client)].append([int(m.tick), ids, keys])
+    for v in out.values():
+        v.sort(key=lambda e: e[0])
+    return out
+
+
+def leak_reports(rep: ParsedReplay) -> dict[str, list[list[int]]]:
+    """[leak-reports] v15: per sending client ``"0"`` / ``"1"`` (the victim of a Salted Wounds, whose game's reporter
+    copy of ``CGiveCashForLeaksTask`` batches its leaks and sends them once a second,
+    ``engine.tasks.powers_economy.live_cash_for_leaks``) every non-empty ``OpponentBloonLeaks`` (event 63):
+    ``[tick, leaks, rbe]`` (fields u0c, u10; the caster is paid ``IncomePerRBE x rbe`` on its arrival). The tick is
+    the message's stamp."""
+    out: dict[str, list[list[int]]] = {"0": [], "1": []}
+    for m in rep.events(F.EventType.OpponentBloonLeaks):
+        if m.client not in (0, 1) or m.event is None or not m.event.ok:
+            continue
+        leaks = int(m.event.fields.get("u0c") or 0)
+        rbe = int(m.event.fields.get("u10") or 0)
+        if leaks or rbe:
+            out[str(m.client)].append([int(m.tick), leaks, rbe])
     for v in out.values():
         v.sort(key=lambda e: e[0])
     return out
@@ -853,8 +874,9 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
         series[str(s)] = [[t, _r2(nt.cash), _r2(nt.income), _lives_at(lt, t)] for t, nt in gts[s]]
     rgd = rgd0
     collects = collect_events(rep, ordinal)
+    leaks = leak_reports(rep)
     view = {"actions": decisions, "series": series, "rounds": [{"round": r, "start": [t, t]} for r, t in starts.items()],
-            "collects": collects, "lives": {str(s): lives[s] for s in (0, 1)}}
+            "collects": collects, "lives": {str(s): lives[s] for s in (0, 1)}, "leak_reports": leaks}
     cash_note = _cash_fields(decisions, sends, send_of, series, rgd, {"decisions": dec_msg, "samples": gt_msg},
                              view=view)
     round_state: dict[str, dict[str, Any]] = {}
@@ -896,7 +918,7 @@ def extract(rep: ParsedReplay, path: Path | None = None, gd: "GameData | None" =
         "attribution": {"status": "no_entry", "source": None, "entry_sha256": None},
         "rounds": [{"round": r, "start": [t, t]} for r, t in starts.items()],
         "host_schedule": _host_schedule(rep),
-        "collects": collects,
+        "collects": collects, "leak_reports": leaks,
         "series": series, "round_state": round_state, "lives": {str(s): lives[s] for s in (0, 1)},
         "actions": decisions, "sends": sends, "counts": {str(s): counts[s] for s in (0, 1)},
         "result": {"final_lives": final_lives, "final_round": int(md.rounds_reached or (max(starts) if starts else 0)),
