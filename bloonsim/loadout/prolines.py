@@ -1170,9 +1170,21 @@ def _main_income_curve(a: argparse.Namespace) -> int:
     (``economy.curves.build_income_curve``), written to ``--out`` (default the checked-in file)."""
     from bloonsim.economy import curves as IC
     from bloonsim.trace import dataset as DS
+    from bloonsim.trace import dataset_tables as DT
+    from bloonsim.trace import propos as PP
 
     ds = _dataset_dir(a.dataset)
-    curve = IC.build_income_curve(DS.load_matches(ds), dataset=_dataset_prov(ds),
+    recs = DS.load_matches(ds)
+    # [zomg-only] B8 (2026-11-13): the pro selection (``propos.select_records`` "pro": the ZOMG room exactly) of the
+    # ruleset group ``--group``; before, every record of the dataset entered (320, every room and kind)
+    sel, _skipped = PP.select_records(recs, rooms=a.rooms)
+    groups = {g.strip() for g in str(a.group or "").split(",") if g.strip()}
+    if groups:
+        sel = [r for r in sel if DT.group_of(r) in groups]
+    print(f"income curve: {len(sel)} of {len(recs)} records (rooms {a.rooms!r}, groups {sorted(groups) or 'all'})",
+          flush=True)
+    prov = {**_dataset_prov(ds), "rooms": a.rooms, "groups": sorted(groups)}
+    curve = IC.build_income_curve(sel, dataset=prov,
                                   min_slots=a.min_slots if a.min_slots is not None else IC.MIN_SLOTS)
     m = curve["meta"]
     print(f"{m['matches']} matches, {m['slots']} slots, flat from round {m['flat_from_round']} "
@@ -1229,7 +1241,11 @@ def _main(argv: Sequence[str] | None = None) -> int:
                                                     "dataset)")
     ic.add_argument("--out", default=None, help="output path (default bloonsim/economy/income_curve.json)")
     ic.add_argument("--min-slots", type=int, default=None, help="the curve is flat from the first round with fewer "
-                                                                "alive slots (default 200)")
+                                                                "alive slots (default economy.curves.MIN_SLOTS, 50)")
+    ic.add_argument("--rooms", default="pro", help="propos.select_records rooms: 'pro' (the ZOMG room, default), "
+                                                   "'all', or a room word")
+    ic.add_argument("--group", default="Arena/Default", help="ruleset groups (dataset_tables.group_of), comma list; "
+                                                             "'' = every group (default %(default)s)")
     a = ap.parse_args(argv)
     if a.cmd == "full":
         return _main_full(a)

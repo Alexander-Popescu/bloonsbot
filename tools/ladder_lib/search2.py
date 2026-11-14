@@ -2317,12 +2317,9 @@ def search2_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int
                     res["seed_records"][str(x["seat"])] = {"error": f"{type(e).__name__}: {e}"}
         except Exception as e:  # noqa: BLE001
             res["seed_records"]["_error"] = f"{type(e).__name__}: {e}"
-    refs = {}
-    for f in sorted(ref_dir().glob("*.json")):
-        try:
-            refs[f.stem] = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+    from ladder_lib.ref import pool_refs
+
+    refs = pool_refs()  # the pool's records only (B6: not every file in ladder/_ref)
     ref = refs.get(mid) or load_ref(mid)
     ctx = Context(refs)
     near = ctx.near(j, lp.NEAR_ROUNDS, gd)

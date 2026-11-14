@@ -807,14 +807,9 @@ def search_round(fixture: Mapping[str, Any], version: Mapping[str, Any], j: int,
     res["pro_line_dropped"] = pl["dropped"]
     res["pro_line_T"] = pl["T"]
     # context for the measure
-    from ladder_lib.params import ref_dir
+    from ladder_lib.ref import pool_refs
 
-    refs = {}
-    for f in sorted(ref_dir().glob("*.json")):
-        try:
-            refs[f.stem] = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+    refs = pool_refs()  # the pool's records only (B6: not every file in ladder/_ref)
     ref = refs.get(mid) or load_ref(mid)
     ctx = Context(refs)
     near = ctx.near(j, params.NEAR_ROUNDS, gd)

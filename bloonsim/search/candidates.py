@@ -219,7 +219,14 @@ _TIER_PATHS: dict[str, dict] = {}
 
 def tier_path_table(dataset: Path | None = None) -> dict:
     """``{"<tower>|<band>": [tiers on path 0, tiers on path 1]}`` summed over the pro placements' end-of-round tiers
-    (``pro_tables.json placements[].stage_tiers_by_round``); {} without the table."""
+    (``pro_tables.json`` ``groups[<g>]["placements"][].stage_tiers_by_round`` for the groups of
+    ``maps_ai.probook.GROUP``, the pro book's: ``Arena/Default`` with ``Arena/FreePowerups_BoostsOnly`` pooled;
+    ``Arena/PlayWithFire`` and the other rulesets are left out); {} without the table.
+
+    B10 (2026-11-13): the table was read from a top-level ``placements`` key that ``tools/build_dataset.py`` never
+    wrote (its placements live per group), so it was always empty and every tier prior was 0.5. A top-level
+    ``placements`` list (or ``{"rows": [...]}``) is still read when the file has no ``groups``."""
+    from bloonsim.maps_ai.probook import GROUP, split_groups
     from bloonsim.search.opponent_api import band_of
 
     if dataset is None:
@@ -234,9 +241,13 @@ def tier_path_table(dataset: Path | None = None) -> dict:
         d = json.loads((Path(dataset) / "pro_tables.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         d = {}
-    rows = d.get("placements") or []
-    if isinstance(rows, dict):
-        rows = rows.get("rows") or []
+    if isinstance(d.get("groups"), dict):
+        tg = d["groups"]
+        rows = [r for g in split_groups(GROUP) for r in ((tg.get(g) or {}).get("placements") or [])]
+    else:
+        rows = d.get("placements") or []
+        if isinstance(rows, dict):
+            rows = rows.get("rows") or []
     for row in rows:
         if not isinstance(row, dict):
             continue

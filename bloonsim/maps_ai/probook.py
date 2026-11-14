@@ -241,8 +241,10 @@ class GameGeometry:
             return False
         fake = SimpleNamespace(map_side=side, index=0, towers={})
         for i, (t, (sx, sy)) in enumerate(standing):
+            # flags: engine.placement.overlap_check reads ``t.flags`` ([sold-overlap]); without it this crashed
+            # (AttributeError) whenever a standing tower was offered (tools/pro_holdout.py, B8 2026-11-13)
             fake.towers[i + 1] = SimpleNamespace(id=i + 1, kind="tower", owner=0, type_name=t, x=float(sx),
-                                                 y=float(sy))
+                                                 y=float(sy), flags={})
         return bool(can_place(fake, self.gd, map_name, tower, float(x), float(y)).ok)  # type: ignore[arg-type]
 
 
