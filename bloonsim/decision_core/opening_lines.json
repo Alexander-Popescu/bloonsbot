@@ -2435,36 +2435,6 @@
    {
     "n": 1,
     "src": [
-     "DUEKSOE/0"
-    ],
-    "steps": [
-     [
-      "place",
-      "MonkeyApprentice",
-      1,
-      0,
-      0
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      1
-     ],
-     [
-      "upgrade",
-      "MonkeyApprentice",
-      1,
-      0,
-      2
-     ]
-    ],
-    "won": 1
-   },
-   {
-    "n": 1,
-    "src": [
      "DUDEDAG/1"
     ],
     "steps": [
@@ -3022,11 +2992,11 @@
    }
   ]
  },
- "records": 98,
+ "records": 97,
  "rooms": [
   "ZOMG"
  ],
  "schema": "opening_lines/1",
- "seats": 187,
+ "seats": 186,
  "steps": 3
 }

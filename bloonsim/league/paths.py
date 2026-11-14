@@ -140,9 +140,10 @@ POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 PRO_RECORDS_DATASET: str | None = "real_matches_v18"
 #: [base-replay] the positions folder (under the pool's dataset) the pool screening (``pool.screen_records``: the seat
 #: fidelity), ``reference.json`` (the winner rows) and the takeover positions (``takeover``: the rows at S and E)
-#: read. ``"positions_v6"``: the resync replay of 2026-11-06 (SetCash / SetLives mirror). ``"positions_v17_base"``
-#: (``tools/build_positions.py`` with ``trace.positions.BASE_REPLAY``, 2026-11-13): the league's base game of the
-#: v17 records; with it the pool's fidelity >= 0.4 holds 13 records (2026-11-13), so the switch waits for the
+#: read. ``"positions_v6"``: the resync replay of 2026-11-06 (SetCash / SetLives mirror). ``"positions_v18_base"``
+#: (``tools/build_positions.py`` with ``trace.positions.BASE_REPLAY``, 2026-11-13, core ABI 21): the league's base
+#: game of the v18 records; with it the pool's fidelity >= 0.4 holds 18 records (the [local-lives] check; 17 of the
+#: current 31: a seat that dies early in the base game fails its unreached rows), so the switch waits for the
 #: coordinator.
 POOL_POSITIONS: str = "positions_v6"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)

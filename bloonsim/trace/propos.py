@@ -224,6 +224,11 @@ class Recon:
     #: [withdrawals] the inferred bank withdrawals played (``trace.withdrawals`` sidecar): {tick, slot, tower,
     #: inferred, paid, accepted}; ``paid`` < ``inferred``: the sim's bank held less (it withdraws what is there)
     withdrawals: list[dict[str, Any]] = field(default_factory=list)
+    #: [local-lives] (``replay_base``, coordinator 2026-11-13) the lives check of :func:`fidelity` is local: the lives
+    #: each field lost over the LEAK_WINDOW_S seconds before the tick against the record's (``leaked``), not the
+    #: cumulative total, whose difference is reported as ``lives_drift`` (a participant game keeps every earlier leak
+    #: difference, and a 2-tick input shift moves a record's lives as much: OPEN_ISSUES 94)
+    local_lives: bool = False
 
 
 def _leaked(ms: "MatchState") -> tuple[int, int]:
@@ -450,7 +455,7 @@ def replay_base(rec: dict[str, Any], gd: "GameData", want: Iterable[int], *, dat
             for t in range(int(row[0]) - off - CLOCK_TICKS, int(row[0]) - off + CLOCK_TICKS + 1):
                 if 0 <= t <= stop:
                     sample_at[t].append((s, int(row[0])))
-    out = Recon(offset=off, resync=False)
+    out = Recon(offset=off, resync=False, local_lives=True)
     wset = set(wanted)
     lost = [0, 0]
     prev = [int(r.lives(0)), int(r.lives(1))]
@@ -494,7 +499,9 @@ def replay_base(rec: dict[str, Any], gd: "GameData", want: Iterable[int], *, dat
 
 def fidelity(rec: dict[str, Any], recon: Recon, tick: int) -> dict[str, Any]:
     """The fidelity of the state at engine tick ``tick`` (module docstring): ``ok``, the reasons, the deviations of
-    the last samples (sim - record) per player."""
+    the last samples (sim - record) per player (``lives_drift``: the last sample's cumulative lives difference).
+    [local-lives] (``Recon.local_lives``, the base replay) the lives are checked over the leak window only, as the
+    resync check does; the cumulative difference is reported, never a reason."""
     off = int(recon.offset)
     reasons: list[str] = []
     if tick not in recon.states:
@@ -512,24 +519,26 @@ def fidelity(rec: dict[str, Any], recon: Recon, tick: int) -> dict[str, Any]:
         rows = rows[-FID_SAMPLES:]
         worst_l = worst_c = 0.0
         n = 0
+        drift = None
         for row in rows:
             d = sample_dev(recon, s, row)
             if d is None:
                 continue
             n += 1
             dl, dc = d
+            drift = int(dl)
             if abs(dl) > abs(worst_l):
                 worst_l = dl
             if abs(dc) > abs(worst_c):
                 worst_c = dc
-            if abs(dl) > lives_tol(row[3]):
+            if not recon.local_lives and abs(dl) > lives_tol(row[3]):
                 reasons.append(f"player {s} lives {int(row[3]) + dl} vs recorded {int(row[3])} at record tick "
                                f"{int(row[0])}")
             if abs(dc) > max(CASH_TOL_ABS, CASH_TOL_REL * abs(float(row[1]))):
                 reasons.append(f"player {s} cash {float(row[1]) + dc:.0f} vs recorded {float(row[1]):.0f} at record "
                                f"tick {int(row[0])}")
-        dev[str(s)] = {"samples": n, "lives": int(worst_l), "cash": round(worst_c, 1)}
-    if recon.resync and recon.leaked:
+        dev[str(s)] = {"samples": n, "lives": int(worst_l), "cash": round(worst_c, 1), "lives_drift": drift}
+    if (recon.resync or recon.local_lives) and recon.leaked:
         # [resync] a mirror's lives are the record's (SetLives): the check is the field's own leaks instead, the
         # lives the sim's field leaked over the last LEAK_WINDOW_S seconds vs the lives the record lost there
         from bloonsim.replay.record import _lives_at
