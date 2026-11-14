@@ -43,6 +43,30 @@ def _detail(r: dict, wait: dict, gd, rnd: int, p) -> str:
     rt = float(wait.get("round_ticks") or 0.0) or 1.0
     out = [f"\n      dfw {r.get('dfw')} cost {r.get('cost')} rate_added {r.get('rate_added')} eco {r.get('eco')} "
            f"read {r.get('scen_read')} est {r.get('scen_est')} V {r.get('V')} D {r.get('D')} wait V {wait.get('V')}"]
+    scen = wait.get("scen_def") or None
+    if scen:
+        timing = str(scen.get("timing") or "equal")
+        wrt = wait.get("round_ticks")
+        ov = V.line_scen_value(r, gd, rnd, p, wait=wait, dfw=float(r.get("dfw") or 0.0), timing=timing,
+                               wait_round_ticks=wrt)
+        wv = V.line_scen_value(wait, gd, rnd, p, timing=timing, wait_round_ticks=wrt)
+        for nm, x in (("option", ov), ("wait", wv)):
+            if x is None:
+                continue
+            out.append(f"      {nm} per scenario: " + ", ".join(
+                f"{k} V {v['V']:,.0f} w {v.get('w', 0):.3f}{' est' if v.get('est') else ''}"
+                f"{' dead' if v.get('dead') else ''}" for k, v in (x.get("per") or {}).items()))
+        out.append(f"      wait subs {sorted((wait.get('scen') or {}).keys())}, option subs "
+                   f"{sorted((r.get('scen') or {}).keys())}, cost {scen.get('cost')}")
+        for s, x in sorted((r.get("scen") or {}).items())[:3]:
+            h, o = x.get("his") or {}, x.get("ours") or {}
+            out.append(f"      option sub {s}: his lives {h.get('lives')} dead {x.get('his_dead')} cash {h.get('cash')}"
+                       f" sell {h.get('sell')}; ours lives {o.get('lives')} dead {o.get('dead')}; end t{x.get('end_tick')}"
+                       f" round {x.get('end_round')} refused {x.get('refused')} inherited {x.get('inherited')}"
+                       f" bought {x.get('bought')} follow {x.get('follow')}")
+        h = wait.get("his") or {}
+        out.append(f"      wait nat his: lives {h.get('lives')} cash {h.get('cash')} sell {h.get('sell')}; follow "
+                   f"{wait.get('follow')}")
     subs = [("nat", r, wait)] + [(s, dict(r, **x), dict(wait, **(wait.get("scen") or {}).get(s, {})))
                                  for s, x in (r.get("scen") or {}).items() if (wait.get("scen") or {}).get(s)]
     for s, o, w in subs:
@@ -64,6 +88,10 @@ def _detail(r: dict, wait: dict, gd, rnd: int, p) -> str:
                    f"{o.get('his_dead')} vs {w.get('his_dead')}, his cash {(o.get('his') or {}).get('cash')} vs "
                    f"{(w.get('his') or {}).get('cash')}, end round {o.get('end_round')} vs {w.get('end_round')}, "
                    f"carried {bool(r.get('carried'))}, bought {o.get('bought')} vs {w.get('bought')})")
+        oh, wh = o.get("his") or {}, w.get("his") or {}
+        diff = {k: (oh.get(k), wh.get(k)) for k in sorted(set(oh) | set(wh))
+                if not isinstance(oh.get(k), (list, dict)) and oh.get(k) != wh.get(k)}
+        out.append(f"        his side (option vs wait), fields that differ: {diff}")
     return "\n".join(out)
 
 
@@ -88,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     gd = load_game_data()
     n_roots = within = earlier = later = must = n_opts = 0
+    his_dead: dict = {}
     bad: list[str] = []
     sales: list[str] = []
     lines: list[str] = []
@@ -119,9 +148,9 @@ def main(argv: list[str] | None = None) -> int:
             for k, r in rows.items():
                 if k == WAIT_KEY or r.get("refused"):
                     continue
-                hb = V.take_bound(int(r.get("his_lives_max") or 0), wait, wv, rnd, p)
+                hb, take = 0.0, int(r.get("his_lives_max") or 0)
                 if r.get("send"):
-                    hb = V.send_bound(r["send"], wait, wv, rnd, p)
+                    hb, take = V.send_bound(r["send"], wait, wv, rnd, p), 0
                 u, dfw = V.option_bound(eco=bool(r.get("eco")), cost=float(r.get("cost") or 0.0),
                                         rate_added=float(r.get("rate_added") or 0.0),
                                         power=r.get("option") == "power", adds_defence=not r.get("eco"), wait=wait,
@@ -135,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
                                         or (not r.get("eco") and r.get("option") != "rush"),
                                         unlock=bool(r.get("eco"))
                                         and (r.get("first_action") or {}).get("type") == "PlaceTower",
-                                        funding=str(r.get("funding") or "now"))
+                                        funding=str(r.get("funding") or "now"), take=take)
                 rv = (V.line_scen_value(r, gd, rnd, p, wait=wait, dfw=dfw, timing=timing, wait_round_ticks=wrt)
                       if scen else V.line_row_value(r, gd, rnd, p, wait_round_ticks=wrt,
                                                     ref_end_tick=wait.get("end_tick")))
@@ -151,6 +180,15 @@ def main(argv: list[str] | None = None) -> int:
                     bad.append(f"  t{bt} r{rnd} {k} ({r.get('option')}): V {vals[k]['V']:,.0f} > UB {ub[k]:,.0f}"
                                + (_detail(r, wait, gd, rnd, p) if a.detail else ""))
             vals[WAIT_KEY] = wv
+            for k, r in rows.items():
+                for s, x in (r.get("scen") or {}).items():
+                    if not x or x.get("refused"):
+                        continue
+                    hd = bool(x.get("his_dead")) or int((x.get("his") or {}).get("lives", 1) or 0) <= 0
+                    nd = bool(r.get("his_dead"))
+                    key = (rnd, k == WAIT_KEY)
+                    tot, dd, nn = his_dead.get(key, (0, 0, 0))
+                    his_dead[key] = (tot + 1, dd + int(hd), nn + int(hd and not nd))
             n_roots += 1
             best = max(vals, key=lambda k: vals[k]["V"])
             # the forks a root needs before it may act (item 1): the options whose bound is above the best value
@@ -174,6 +212,13 @@ def main(argv: list[str] | None = None) -> int:
           f"never pruned: design §3.2): {len(sales)}")
     for ln in bad[:a.show]:
         print(ln)
+    if his_dead:
+        # round 4: his death in a rush scenario's read (his rush on our field) while the row's natural read keeps him
+        print("scenario reads with his side dead (round, wait row): reads, his dead, his dead where nat keeps him")
+        for (rnd, w), (tot, dd, nn) in sorted(his_dead.items()):
+            if dd:
+                print(f"  r{rnd} {'wait' if w else 'option'}: {tot}, {dd}, {nn}")
+        print(f"  all: {sum(v[0] for v in his_dead.values())} reads, {sum(v[1] for v in his_dead.values())} his dead")
     return 0
 
 

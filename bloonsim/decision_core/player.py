@@ -183,6 +183,12 @@ class TablesPlayer(RootPlayer):
         self._pi_next = 0
         self.pi_actions: list[tuple[int, str]] = []
         self._pi_logged = 0
+        #: M8 (design §10, ``RuleCoreV2.follow_line``): the line being followed (``_start_line``), the trigger of the
+        #: last decision, and the counters the log carries (``follow`` in each record)
+        self._line: dict[str, Any] | None = None
+        self._trigger: str | None = None
+        self.follow_stats: dict[str, Any] = {"lines": 0, "steps": 0, "refused": 0, "follow_ticks": 0,
+                                             "triggers": {}, "parity": [], "unread": {}}
 
     # ---- lifecycle ----
     def reset(self, info: Any) -> None:
@@ -348,6 +354,10 @@ class TablesPlayer(RootPlayer):
 
         t0 = time.perf_counter()
         tick = int(obs.tick)
+        if self._follow_on() and self._line is not None:
+            fo = self._follow(obs)  # M8: following the chosen line; None = a trigger: decide now
+            if fo is not None:
+                return fo
         late = int(getattr(obs, "round", 0) or 0) >= LATE_ROUND
         self._next = tick + (max(self.period_ticks, LATE_PERIOD_TICKS) if late else self.period_ticks)
         base = self._fork_state()
@@ -421,6 +431,9 @@ class TablesPlayer(RootPlayer):
                 core = self.core
                 if age is not None and age > self.max_staleness_ticks:
                     core = replace(core, max_staleness_ticks=10 ** 9)
+                mem = getattr(core, "mem", None)
+                if mem is not None and hasattr(mem, "follow_trigger"):
+                    mem.follow_trigger = self._trigger if self._follow_on() else None  # M8: "better" acts at once
                 d = core.decide(snap, eco=snap.eco, belief=self.belief, obs=obs, state=st, me=me, tick=tick, ctx=ctx)
                 if d is not None and core is not self.core:
                     d = replace(d, flags=tuple(d.flags) + ("stale_rows_lives_falling",))
@@ -462,6 +475,12 @@ class TablesPlayer(RootPlayer):
                     self._running = None
                 self._note(f"t{tick} tx: the hold passes: in-flight {sorted(prot)} cancelled ({len(gone)} rows)")
                 self._dropped(gone, "the hold passes: in-flight row cancelled")
+        if self._follow_on() and d is not None:
+            try:
+                self._start_line(d, snap, tick, st, me, int(getattr(obs, "round", 0) or 0))  # M8: followed from here
+            except Exception as e:  # noqa: BLE001 - no line: the next decision comes at the period (noted)
+                self._line = None
+                self._note(f"t{tick} follow start: {type(e).__name__}: {e}")
         if d is None or d.kind == "hold" or not d.actions:
             return []
         out = self._enact(d, obs, snap, tick, busy=busy)
@@ -469,6 +488,223 @@ class TablesPlayer(RootPlayer):
             self._acted[str(d.token)] = tick
             self._acted_tick = tick
             runner.invalidate(acted=tick)
+        return out
+
+    # ---- M8 (design §10): the chosen line is followed ----
+    def _follow_on(self) -> bool:
+        """``RuleCoreV2.follow_line`` with the line block on (``lines_decide``)."""
+        return bool(getattr(self.core, "follow_line", False)) and bool(getattr(self.core, "lines_decide", False))
+
+    def _start_line(self, d: Any, snap: Any, tick: int, st: Any, me: int, rnd: int = 0) -> None:
+        """M8: the line the decision ``d`` chose (``p1.lines.chosen``: an option, wait, a send, a saved-for line) is
+        followed from here: the fork row's accepted policy actions (``row["follow"]``, tick order) less the ones the
+        decision enacts now, with the fork's lives (first leak, lives lost), its end tick, his sends known at the
+        start, the round, our towers (a fork-placed tower's id is bound to the live one in placement order). No line
+        when the decision chose none (a reading hold, a rule's decision)."""
+        from bloonsim.decision_core.his_sends import his_sends
+        from bloonsim.lab.answers import action_from_dict, action_to_dict
+
+        self._line = None
+        ln = (getattr(d, "p1", None) or {}).get("lines") or {}
+        key, root = ln.get("chosen"), ln.get("root")
+        rd = ln.get("reading") or {}
+        if key is None and rd and rd.get("deadline") is None:
+            # a reading hold (the root not read, no deadline) follows wait's line while the background reader reads
+            # the rest (design §10 item 4); the reader's "better" is the trigger that acts on it
+            from bloonsim.decision_core.options import WAIT_KEY
+
+            key = WAIT_KEY
+        if key is None or root is None:
+            return
+        row = next((r for r in getattr(snap, "answer", ()) or () if r.get("kind") == "line" and r.get("key") == key
+                    and int(r.get("base_tick", -1)) == int(root)), None)
+        if row is None or row.get("refused"):
+            return
+        steps = []
+        fol = row.get("follow")
+        if fol is None and row.get("first_action") is not None:
+            fol = [[int(root), row["first_action"], float(row.get("cash_root") or 0.0)]]  # an inherited row
+        done = [action_to_dict(a) for _o, a in (getattr(d, "actions", ()) or ())]
+        for t, ad, cash in fol or ():
+            if ad in done:
+                done.remove(ad)  # the decision enacts it now
+                continue
+            try:
+                steps.append({"tick": int(t), "action": action_from_dict(ad), "cash": float(cash), "tries": 0})
+            except Exception:  # noqa: BLE001 - an action the core cannot rebuild: the line ends before it
+                break
+        try:
+            hs = his_sends(st, me, self.gd)
+        except Exception:  # noqa: BLE001 - a stand-in state
+            hs = None
+        lives0 = int(st.players[me].lives)
+        self._line = {"key": str(key), "root": int(root), "start": int(tick), "last_tick": int(tick), "steps": steps,
+                      "i": 0, "lives0": lives0, "lives_root": int(row.get("lives_root") or lives0),
+                      "leak_tick": row.get("leak_tick"), "fork_lost": int(row.get("lives_lost") or 0),
+                      "end_tick": int(row.get("end_tick") or tick), "round": int(rnd),
+                      "his_sends": hs, "root_tids": {int(i) for i in st.sides[me].towers},
+                      "fork_new": [], "V": row.get("V"), "token": f"line:{key}@{int(tick)}", "next_read": int(tick)}
+        self.follow_stats["lines"] += 1
+
+    def _end_line(self, why: str, tick: int, lives: int) -> None:
+        """M8: the followed line stops on a trigger: its kind counted, and the stretch's parity (the lives the fork
+        lost by the trigger against the lives lost live) kept for the log."""
+        L = self._line
+        self._line = None
+        self._trigger = why
+        tr = self.follow_stats["triggers"]
+        tr[why] = tr.get(why, 0) + 1
+        if L is None:
+            return
+        lt = L.get("leak_tick")
+        pred = 0 if lt is None or int(tick) < int(lt) else int(L["fork_lost"])
+        par = self.follow_stats["parity"]
+        par.append([int(L["start"]), int(tick), why, pred, max(0, int(L["lives0"]) - int(lives))])
+        del par[:-300]
+
+    def _map_ids(self, a: Any, st: Any, me: int) -> Any:
+        """M8: a fork action naming a tower the fork placed (an id not on our board when the line started) names the
+        live tower of the same placement order instead; None while that tower is not on the live board yet."""
+        tid = getattr(a, "tower_id", None)
+        L = self._line
+        if tid is None or L is None or int(tid) in L["root_tids"]:
+            return a
+        fn = L["fork_new"]
+        if int(tid) not in fn:
+            fn.append(int(tid))
+            fn.sort()
+        live_new = sorted(int(i) for i in st.sides[me].towers if int(i) not in L["root_tids"])
+        k = fn.index(int(tid))
+        if k >= len(live_new):
+            return None
+        return replace(a, tower_id=int(live_new[k]))
+
+    def _follow(self, obs: Any) -> list[Any] | None:
+        """M8: one call while a line is followed: the triggers (design §10 items 1-5; None = a trigger fired, logged
+        by kind: decide now), else the line's due steps (no decision, no forks for them) and, every period, the
+        background reader (a counted lab step on the same root, the unread count kept per root; a line read better
+        than the followed one by the act margin is a trigger)."""
+        from bloonsim.decision_core import value as VAL
+        from bloonsim.decision_core.his_sends import his_sends
+        from bloonsim.lab.defence import _sends_hold
+        from bloonsim.search.root import stamp, token_of
+
+        L = self._line
+        tick = int(obs.tick)
+        me = int(getattr(obs, "player", self.index or 0))
+        st = self._fork_state()
+        lives = int(getattr(obs.me, "lives", 0) or 0)
+        self.follow_stats["follow_ticks"] += max(0, tick - int(L["last_tick"]))
+        L["last_tick"] = tick
+        c = self.core
+        tol_t = int(getattr(c, "follow_tick_tol", 120))
+        # our step refused (results of the line's own actions)
+        for res in getattr(obs, "action_results", None) or ():
+            a = getattr(res, "action", None)
+            if a is None or token_of(a) != L["token"] or bool(getattr(res, "accepted", True)):
+                continue
+            why = str(getattr(getattr(res, "reason", None), "value", getattr(res, "reason", "")))
+            self.follow_stats["refused"] += 1
+            if why in ("insufficient_cash", "power_not_ready", "ability_not_ready") and L.get("last_step"):
+                s = L["last_step"]
+                if tick <= int(s["tick"]) + tol_t:
+                    L["steps"].insert(L["i"], s)  # the same step again at the next call
+                    continue
+                self._end_line("late", tick, lives)
+                return None
+            self._end_line("refused", tick, lives)
+            return None
+        lt = L.get("leak_tick")
+        allowed = 0 if lt is None or tick < int(lt) else int(L["fork_lost"])
+        if int(L["lives0"]) - lives > allowed:
+            self._end_line("life", tick, lives)
+            return None
+        try:
+            hs = his_sends(st, me, self.gd)
+            if L["his_sends"] is not None and hs is not None and not _sends_hold(L["his_sends"], hs):
+                self._end_line("his_send", tick, lives)
+                return None
+        except Exception:  # noqa: BLE001 - a stand-in state: no send check
+            pass
+        if int(getattr(obs, "round", 0) or 0) != int(L["round"]):
+            self._end_line("round", tick, lives)
+            return None
+        if tick >= int(L["end_tick"]):
+            self._end_line("end", tick, lives)
+            return None
+        # the background reader: the lab keeps reading the same root (no re-base) every period
+        if tick >= int(L["next_read"]) and self.runner is not None:
+            L["next_read"] = tick + int(self.period_ticks)
+            try:
+                # the followed position: the labs see the state as the line moves it (incremental: a re-base only
+                # when its inputs changed, the rows that still hold carried), so the root a trigger decides on is
+                # read already (without it the hold row aged past max_staleness while following: 24 decisions held
+                # back for a stale hold row in the first follow-wait smoke)
+                from bloonsim.match.snapshot import clone_state
+
+                try:
+                    st2 = clone_state(st)
+                except Exception:  # noqa: BLE001 - a stand-in state: as is
+                    st2 = st
+                if st2 is not st and self.own_schedule and (self._guard_on() or self._pending_on()):
+                    self._stamp_inflight(st2)
+                self.runner.on_state(st2, me, tick, self.belief, lives_falling=self._lives_falling(tick, lives))
+                if not self.background:  # live: the labs' own thread reads (``LabRunner.start``)
+                    self.runner.step(max(0.0, float(self.lab_budget_s)))
+                snap = self.runner.latest()
+                meta = dict((getattr(snap, "meta", None) or {}).get("lines") or {})
+                root = int(meta.get("base_tick", L["root"]))
+                un = self.follow_stats["unread"]
+                un.setdefault(str(root), []).append(int(meta.get("unread") or 0))
+                if len(un) > 400:
+                    un.pop(next(iter(un)))
+                rows = [r for r in getattr(snap, "answer", ()) or () if r.get("kind") == "line"
+                        and int(r.get("base_tick", -1)) == root and r.get("V") is not None
+                        and not r.get("refused")]
+                if root == int(L["root"]):
+                    cur = next((float(r["V"]) for r in rows if r.get("key") == L["key"]), None)
+                    if cur is None and L.get("V") is not None:
+                        cur = float(L["V"])  # the followed row's value when chosen (a row since dropped)
+                else:
+                    # a later root on the followed position: going on with the line is that root's wait (the
+                    # continuation from here, as the line's fork played it)
+                    from bloonsim.decision_core.options import WAIT_KEY
+
+                    cur = next((float(r["V"]) for r in rows if r.get("key") == WAIT_KEY), None)
+                    L["key_now"] = WAIT_KEY
+                best = max(rows, key=lambda r: float(r["V"]), default=None)
+                rnd = int(getattr(obs, "round", 0) or 1)
+                margin = float(VAL.by_round(getattr(c, "act_margin_by_round", ((1, 0.0),)), rnd, 0.0) or 0.0)
+                margin = max(margin, float(getattr(c, "follow_act_margin", 0.0)))
+                if cur is not None and best is not None and best.get("key") != L.get("key_now", L["key"]) \
+                        and float(best["V"]) > cur + margin + 1e-9:
+                    self._end_line("better", tick, lives)
+                    return None
+            except Exception as e:  # noqa: BLE001 - a failed read never stops following (noted)
+                self._note(f"t{tick} follow read: {type(e).__name__}: {e}")
+        # the due steps
+        out: list[Any] = []
+        cash = float(getattr(obs.me, "cash", 0.0) or 0.0)
+        tol_c = float(getattr(c, "follow_cash_tol", 500.0))
+        while L["i"] < len(L["steps"]) and int(L["steps"][L["i"]]["tick"]) <= tick:
+            s = L["steps"][L["i"]]
+            if abs(cash - float(s["cash"])) > tol_c and not out:
+                self._end_line("cash", tick, lives)
+                return None
+            a = self._map_ids(s["action"], st, me)
+            if a is None:  # its tower (placed by this line) is not on the board yet
+                if tick > int(s["tick"]) + tol_t:
+                    self._end_line("late", tick, lives)
+                    return None
+                break
+            a = replace(a)  # a fresh object per issue (the token is by identity)
+            stamp([a], L["token"])
+            out.append(a)
+            L["last_step"] = s
+            L["i"] += 1
+            self.follow_stats["steps"] += 1
+        nxt = [int(L["steps"][L["i"]]["tick"])] if L["i"] < len(L["steps"]) else []
+        self._next = min([int(tick) + int(self.period_ticks), int(L["end_tick"])] + nxt)
         return out
 
     def _fresh_after(self) -> int | None:
@@ -1099,6 +1335,15 @@ class TablesPlayer(RootPlayer):
                             top_n=self.record_top_n)
             rec.update(player=self.name, held_back=held, hold_age_ticks=age, lives_falling=bool(falling),
                        notes=list(ctx.notes)[:20])
+            if self._follow_on():
+                # M8: the trigger of this decision and the follow counters so far
+                fs = self.follow_stats
+                rec["trigger"] = self._trigger
+                rec["follow"] = {"lines": fs["lines"], "steps": fs["steps"], "refused": fs["refused"],
+                                 "follow_ticks": fs["follow_ticks"], "triggers": dict(fs["triggers"]),
+                                 "parity": fs["parity"][-1:] if fs["parity"] else [],
+                                 "unread": dict(list(fs["unread"].items())[-1:])}
+                self._trigger = None
             # item 6: the live reaction's actions since the previous record
             n0 = int(getattr(self, "_pi_logged", 0))
             if len(self.pi_actions) > n0:

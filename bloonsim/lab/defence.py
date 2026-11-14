@@ -654,6 +654,24 @@ def option_family(o: Any, state: Any, me: int) -> tuple:
             getattr(a, "path", None))
 
 
+#: M8: the most actions of a line row kept for following (the rest of the line is read again at its end trigger)
+FOLLOW_MAX = 48
+
+
+def _follow_rows(acted: Sequence[Any]) -> list[list]:
+    """M8: a fork's accepted policy actions as plain rows ``[tick, action dict, cash]`` (``lab.answers``
+    ``action_to_dict``; the core rebuilds them with ``action_from_dict``), in tick order, at most :data:`FOLLOW_MAX`."""
+    from bloonsim.lab.answers import action_to_dict
+
+    out = []
+    for t, a, c in sorted(acted, key=lambda x: int(x[0]))[:FOLLOW_MAX]:
+        try:
+            out.append([int(t), action_to_dict(a), round(float(c), 2)])
+        except Exception:  # noqa: BLE001 - an action that is not plain data: the line stops there
+            break
+    return out
+
+
 def _sends_hold(then: Any, now: Any) -> bool:
     """Round 3 item 1: no new send since ``then`` (``decision_core.his_sends.HisSends`` of one side): the purchase
     counter is the same; without one, no wave in flight that was not there, and no more new queued waves than flights
@@ -1208,10 +1226,11 @@ class DefenceLab:
         for k, (o, _pol) in g.openings.items():
             if o is None:
                 continue
-            # an eco send's bloons on his field: his lives they can take (all of his wealth when they can kill him)
-            hb = VAL.take_bound(int(getattr(o, "his_lives_max", 0) or 0), wait, wait_v, int(g.rnd), vp)
+            # an eco send's bloons on his field: his lives they can take (all of his wealth when they can kill him),
+            # read per scenario at wait's end state of it (round 4 item 8: ``take``)
+            hb, take = 0.0, int(getattr(o, "his_lives_max", 0) or 0)
             if o.kind == "rush":  # item 4: the most the send's branches take from his side
-                hb = VAL.send_bound(o.send, wait, wait_v, int(g.rnd), vp)
+                hb, take = VAL.send_bound(o.send, wait, wait_v, int(g.rnd), vp), 0
             ub, dfw = VAL.option_bound(eco=bool(o.eco), cost=float(o.cost), rate_added=float(o.rate_added),
                                        power=o.kind == "power", adds_defence=not o.eco and o.kind != "rush",
                                        wait=wait, wait_v=wait_v,
@@ -1222,7 +1241,7 @@ class DefenceLab:
                                        eco_back=bool(getattr(self, "line_bound_eco_back", True)),
                                        saves=(not bool(getattr(self, "line_bound_saves", False))) or option_saves(o),
                                        unlock=bool(o.eco and type(o.first).__name__ == "PlaceTower"),
-                                       funding=str(o.funding))
+                                       funding=str(o.funding), take=take)
             g.line_dfw[k] = float(dfw)
             g.line_ub[k] = float(ub)
         # round 3 item 2: the reading order is the expected value (``_line_estimates``: the option's last read value
@@ -1820,7 +1839,11 @@ class DefenceLab:
                 "bought": [str(x) for x in list(getattr(rec, "choices", ()) or ())[:8]],
                 # round 3 item 1: the ticks the fork's policy acted (its steps, continuation, reaction): a row is
                 # carried to a later root only while none of them (after the option's own first steps) came before it
-                "act_ticks": sorted(int(t) for t in (getattr(rec, "choice_ticks", ()) or ()))[:32]}
+                "act_ticks": sorted(int(t) for t in (getattr(rec, "choice_ticks", ()) or ()))[:32],
+                # M8 (design §10): the line as the fork played it: its policy's accepted actions (tick, action, our
+                # cash at the decision); the core follows them when it chooses this line (``follow_line``)
+                "follow": _follow_rows(getattr(rec, "acted", ()) or ()),
+                "last_leak_tick": getattr(rec, "last_leak_tick", None)}
 
     def _line_row(self, g: _Gen, key: str, end: int, recs: Any,
                   scen: Sequence[str] = ("nat",)) -> dict[str, Any] | None:
@@ -1945,6 +1968,12 @@ class DefenceLab:
             ws = wsc.get(s)
             if sub and not sub.get("refused") and ws and not ws.get("refused"):
                 sub["his"], sub["his_dead"] = ws.get("his"), ws.get("his_dead")
+            elif sub and not sub.get("refused"):
+                # round 4 item 8: wait has no read of this scenario (its value there is its natural row's, an
+                # estimate): his side is wait's natural one, as that estimate reads him. The fork's own his side
+                # read him dead at t20163 in all 9 rush scenarios of a farm tier at r18 while wait's natural row
+                # kept him at 150 lives (2 rows 20,000 above their bound)
+                sub["his"], sub["his_dead"], sub["his_ref"] = wait.get("his"), wait.get("his_dead"), "nat"
 
     def _line_landed(self, g: _Gen, key: str, row: dict[str, Any]) -> None:
         """M2: a line row of ``g`` landed: its value (``value.line_row_value``, the core's reading), the bound of the

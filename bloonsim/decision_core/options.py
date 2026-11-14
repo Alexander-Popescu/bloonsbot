@@ -370,6 +370,70 @@ def extra_spots(state: Any, me: int, gd: Any, loadout: Sequence[str], typ: str, 
             out.append((f"stored{i}", (float(p[0]), float(p[1])), src))
     for i, p in enumerate(route_spots(env, typ, route_n)):
         out.append((f"route{i}", p, "generated"))
+    from bloonsim.economy.sells import ECO_TOWERS
+
+    if typ in ECO_TOWERS:
+        for i, p in enumerate(farm_rank_spots(env, typ, FARM_RANK_N)):
+            out.append((f"farmrank{i}", p, "generated"))
+        for i, p in enumerate(farm_rank_spots(env, typ, FARM_EDGE_N, edge_px=FARM_EDGE_PX)):
+            out.append((f"farmedge{i}", p, "generated"))
+    return out
+
+
+#: round 4 item 9: farm spots by clearance rank (route-independent): this many per eco type, each the free cell of
+#: the most track clearance at least ``FARM_RANK_SPREAD_PX`` from the others (the "farm" class's ties go to grid order)
+FARM_RANK_N = 3
+FARM_RANK_SPREAD_PX = 80.0
+FARM_RANK_MIN_CLEAR_PX = 24.0
+#: and this many in the band ``FARM_EDGE_PX`` wide along the map's border, by the same rank (the pros' farms on the
+#: C5 seats the clearance rank misses sit at the border, 29-52 px from the track: temple, bottomless_pit, the_rift,
+#: ink_blot)
+FARM_EDGE_N = 3
+FARM_EDGE_PX = 32.0
+
+
+def farm_rank_spots(env: Any, typ: str, n: int = FARM_RANK_N, edge_px: float | None = None
+                    ) -> list[tuple[float, float]]:
+    """Round 4 item 9: ``n`` spots of an eco tower ranked by their clearance from the track (the planner's distance to
+    the route samples, uncapped), the free and legal ones at least :data:`FARM_RANK_MIN_CLEAR_PX` from it, each next
+    one at least :data:`FARM_RANK_SPREAD_PX` from the earlier ones. ``edge_px``: only the cells within it of the
+    candidate grid's outer border."""
+    import math
+
+    import numpy as np
+
+    from bloonsim.maps_ai.placement import _occupied, _place_planner, can_place, footprint_for
+
+    if n <= 0:
+        return []
+    try:
+        types = tuple(sorted({typ} | {str(t.type_name) for t in env.towers.values()}))
+        sp = _place_planner(env.gd, env.map_name, env.side, types, 8.0)
+        occ = list(_occupied(env, sp))
+        fp = sp.geom.footprints.get(typ) or footprint_for(env.gd, typ)
+        md = sp.min_dist()
+        valid = sp.valid(typ)
+    except Exception:  # noqa: BLE001 - no planner for this map side
+        return []
+    out: list[tuple[float, float]] = []
+    edge = None
+    if edge_px is not None:
+        lo, hi = sp.cand.min(axis=0), sp.cand.max(axis=0)
+        e = float(edge_px)
+        edge = ((sp.cand[:, 0] <= lo[0] + e) | (sp.cand[:, 0] >= hi[0] - e)
+                | (sp.cand[:, 1] <= lo[1] + e) | (sp.cand[:, 1] >= hi[1] - e))
+    for i in np.argsort(-md, kind="stable"):
+        if len(out) >= int(n):
+            break
+        if not valid[i] or float(md[i]) < FARM_RANK_MIN_CLEAR_PX or (edge is not None and not edge[i]):
+            continue
+        p = (float(sp.cand[i, 0]), float(sp.cand[i, 1]))
+        if any(math.hypot(p[0] - q[0], p[1] - q[1]) < FARM_RANK_SPREAD_PX for q in out):
+            continue
+        if not sp.is_free(typ, p, occ) or not can_place(env, typ, p[0], p[1]):
+            continue
+        out.append(p)
+        occ.append((fp, p))
     return out
 
 

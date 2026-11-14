@@ -67,6 +67,10 @@ class ValueParams:
     #: the hard death floor as a named switch: None = off (design note (c)); a weight = a line whose rows die with
     #: more weight than this is never chosen
     death_floor: float | None = None
+    #: round 4 item 8: the share of his forward wealth (``W_him - LV(his lives)``) an eco send's bound counts as cut by
+    #: his reaction to our bloons (a delayed farm, a forced buy); 1 = admissible (his whole remaining wealth but the
+    #: lives the send cannot take), lower = a tighter bound the ladder can tune (not admissible)
+    send_his_plan: float = 1.0
 
 
 def by_round(table: Sequence[Sequence[Any]], rnd: int, default: float | None = None) -> float | None:
@@ -366,7 +370,7 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
                  root_lives: int, dead_extra: Mapping[str, float] | None = None, his_back: float = 0.0,
                  use_worth: float | None = None, pay_added: float = 0.0, base_tick: int | None = None,
                  eco_back: bool = False, saves: bool = True, unlock: bool = False,
-                 funding: str = "now") -> tuple[float, float]:
+                 funding: str = "now", take: int = 0) -> tuple[float, float]:
     """The bound of one option on one root (design §3.2, M3 per scenario; the lab's pruning and reading order, the
     core's hold, ``tools/value_replay.py``): ``(UB, dFW)``. Per scenario ``s`` of wait's row (natural first)::
 
@@ -382,7 +386,13 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
     ``saves`` (round 3 item 3): the option adds defence at all (a tower, tier, targeting or power, or a sale that
     frees cash for the reaction). Only such an option is bounded alive where wait dies; one that does not (an eco
     tower, an eco send, a rush) takes wait's death row there, at its latest death (``death_tick`` at the row's end)
-    plus ``his_back``."""
+    plus ``his_back``.
+
+    ``take`` (round 4 item 8): his lives the option's own bloons can take (an eco send's). Its cut of his side is read
+    per scenario, at that scenario's end state of wait's row (:func:`take_at`: all of the scenario's ``W_him`` when
+    ``take`` reaches his lives there, else ``LV(L_s) - LV(L_s - take)``) and added to ``his_back``. One read at the
+    natural row (``take_bound``) undercounted it where a scenario's ``W_him`` is larger (2 rows above their bound in
+    the round-4 smoke)."""
     rt = float(wait.get("round_ticks") or 0.0)
     send_inc = 0.0
     if pay_added > 0.0:
@@ -406,7 +416,13 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
     per = wait_v.get("per") or {}
     wl = int(wait.get("lives") or root_lives)
 
-    def death_row(w_row: Mapping[str, Any]) -> float | None:
+    def hb_at(w_row: Mapping[str, Any], v_row: Mapping[str, Any]) -> float:
+        # his_back plus the option's take of his lives at this scenario's end state (item 8)
+        if take <= 0:
+            return float(his_back)
+        return float(his_back) + take_at(int(take), w_row, v_row, rnd, p)
+
+    def death_row(w_row: Mapping[str, Any], hb: float) -> float | None:
         # round 3 item 3: an option with no new defence dies where wait dies: wait's death row at the latest death
         ours = w_row.get("ours")
         end = w_row.get("end_tick")
@@ -414,14 +430,15 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
             return None
         rv = line_row_value(dict(w_row, ours=dict(ours, death_tick=int(end))), gd, rnd, p, wait_round_ticks=rt or None)
         # + the option's positive dFW: an unread scenario is estimated at wait's row plus it (``line_scen_value``)
-        return None if rv is None else float(rv["D"]) + float(his_back) + max(0.0, float(dfw))
+        return None if rv is None else float(rv["D"]) + float(hb) + max(0.0, float(dfw))
 
-    def one(d: float, lives: int, w_row: Mapping[str, Any]) -> float:
+    def one(d: float, lives: int, w_row: Mapping[str, Any], v_row: Mapping[str, Any]) -> float:
         extra = wait_back(w_row, gd, rnd, p, rounds_left=rounds_left, round_ticks=rt, use_worth=use_worth,
                           eco_back=eco_back)
+        hb = hb_at(w_row, v_row)
         ours = w_row.get("ours")
         if ours is not None and _dead(ours) and not saves:
-            dr = death_row(w_row)
+            dr = death_row(w_row, hb)
             if dr is not None:
                 pr = win_prob(dr, rnd, p)
                 return dr if pr is None else pr
@@ -433,10 +450,11 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
             if rv is not None:
                 d, lives = max(float(d), float(rv["D"])), int(root_lives)
         return float(upper_bound(wait_d=d, wait_lives=lives, root_lives=root_lives, adds_defence=adds_defence,
-                                 dfw=dfw + extra + float(his_back), rnd=rnd, p=p))
+                                 dfw=dfw + extra + float(hb), rnd=rnd, p=p))
 
-    d_nat = float((per.get(NAT) or {}).get("D", wait_v["D"]))
-    ub_nat = one(d_nat, wl, wait)
+    v_nat = per.get(NAT) or wait_v
+    d_nat = float(v_nat.get("D", wait_v["D"]))
+    ub_nat = one(d_nat, wl, wait, v_nat)
     if not scen or not scen.get("keys"):
         return ub_nat, dfw
     ubs = {NAT: ub_nat}
@@ -444,7 +462,8 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
         ws = (wait.get("scen") or {}).get(s) or {}
         ps = per.get(s) or {}
         if ps.get("dead") and ws and not ws.get("refused") and not saves:
-            dr = death_row(dict(wait, **ws))
+            w_s = dict(wait, **ws)
+            dr = death_row(w_s, hb_at(w_s, ps))
             if dr is not None:
                 pr = win_prob(dr, rnd, p)
                 ubs[s] = dr if pr is None else pr
@@ -452,7 +471,7 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
         if ps.get("dead") or not ws or ws.get("refused"):
             ubs[s] = ub_nat + float((dead_extra or {}).get(s, 0.0))
             continue
-        ubs[s] = one(float(ps.get("D", wait_v["D"])), int(ws.get("lives") or root_lives), dict(wait, **ws))
+        ubs[s] = one(float(ps.get("D", wait_v["D"])), int(ws.get("lives") or root_lives), dict(wait, **ws), ps)
     w = scenario_weights(ubs, scen, timing)
     return float(sum(float(w.get(s, 0.0)) * v for s, v in ubs.items())), dfw
 
@@ -521,6 +540,25 @@ def take_bound(take: int, wait: Mapping[str, Any], wait_v: Mapping[str, Any], rn
     if take >= his:
         return float((((wait_v.get("per") or {}).get(NAT)) or wait_v).get("W_him", 0.0) or 0.0)
     return lives_value(his, rnd, p) - lives_value(max(0.0, his - float(take)), rnd, p)
+
+
+def take_at(take: int, w_row: Mapping[str, Any], v_row: Mapping[str, Any], rnd: int,
+            p: ValueParams = ValueParams()) -> float:
+    """Round 4 item 8: :func:`take_bound` at one scenario's end state: ``w_row`` wait's row of the scenario (its
+    ``his``), ``v_row`` its value (its ``W_him``). A take that reaches his lives there is all of that ``W_him``. Else the
+    lives it can take, ``LV(L) - LV(L - take)``, plus ``p.send_his_plan`` x his forward wealth ``W_him - LV(L)``: his
+    side of a send's row is the fork's own (his reaction to our bloons: in the round-4 smoke a 5-blue send kept a farm
+    and its tiers off his board, 2,478 off his wealth with no life taken); at most all of ``W_him``."""
+    his = float((w_row.get("his") or {}).get("lives") or 0.0)
+    w_him = max(0.0, float(v_row.get("W_him", 0.0) or 0.0))
+    if take <= 0 or his <= 0.0:
+        return 0.0
+    if take >= his:
+        return w_him
+    lv = lives_value(his, rnd, p)
+    cut = lv - lives_value(max(0.0, his - float(take)), rnd, p)
+    plan = max(0.0, float(p.send_his_plan)) * max(0.0, w_him - lv)
+    return min(w_him, cut + plan)
 
 
 def send_bound(send: Mapping[str, Any] | None, wait: Mapping[str, Any], wait_v: Mapping[str, Any], rnd: int,

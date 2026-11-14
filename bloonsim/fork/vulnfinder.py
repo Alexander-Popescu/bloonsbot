@@ -149,6 +149,8 @@ class ForkOutcome:
     bought: int = 0
     rejected: tuple[str, ...] = ()
     reactions: tuple[tuple[int, str], ...] = ()
+    #: M8 (design §10): the policy's accepted actions as (tick submitted for, action, the side's cash at the decision)
+    acted: tuple = ()
     note: str = ""
     #: the fork was unresolved and re-run with a longer horizon ("" = not escalated; ``KillFinder.fork``)
     escalated: str = ""
@@ -654,6 +656,8 @@ class VulnForker(KillFinder):
         eco_n = 0
         rejected: list[str] = []
         reacted: list[tuple[int, str]] = []
+        acted: list[list] = []  # M8: [tick, action, cash, accepted] per policy action (accepted set by its result)
+        acted_ix: dict[int, int] = {}
         pol_results: list[tuple[Any, bool, str | None]] = []
         leak = death = None
         leaks: list[tuple[int, int]] = []  # baseline only: (ticks after the fork point, lives lost so far)
@@ -751,6 +755,8 @@ class VulnForker(KillFinder):
                         sa = r.submit(d, act, at_tick=now + self.stamp_delay)
                         out_seq[sa.seq] = (-1, act, ("react", 0))
                         reacted.append((now + self.stamp_delay, repr(act)))
+                        acted_ix[int(sa.seq)] = len(acted)
+                        acted.append([now + self.stamp_delay, act, float(view.cash or 0.0), None])
                     while dec <= now:
                         dec += self.period
                     active = not policy.idle
@@ -801,6 +807,9 @@ class VulnForker(KillFinder):
                                 _insert_event(ev, ei, (int(r.tick) + his_retry, o, act, kind))
                         elif kind[0] == "react":
                             pol_results.append((act, bool(ok), why))
+                            ix = acted_ix.pop(int(seq), None)
+                            if ix is not None:
+                                acted[ix][3] = bool(ok)
                         elif not ok and kind[0] == "boost":
                             note = f"boost refused: {why}"
                 if r.stopped is not None and r.stopped.startswith("lives"):
@@ -859,6 +868,7 @@ class VulnForker(KillFinder):
         out = ForkOutcome(verdict=verdict, set_key=set_key, lives_before=lives0,
                           lives_lost=max(0, lives0 - lives_end), leak_tick=leak, death_tick=death, end_tick=r.tick,
                           ticks=r.tick - start, bought=bought, rejected=tuple(rejected), reactions=tuple(reacted),
+                          acted=tuple((int(t), a, float(c)) for t, a, c, ok in acted if ok),
                           note=note, leaks=tuple(leaks), eco=eco_n, horizon_cut=bool(cut))
         if sh:
             out.shadow = sh
@@ -1197,6 +1207,7 @@ class VulnForker(KillFinder):
             return read(r, start_box[0], int(r.tick) - start_box[0], fo.death_tick, note=fo.note,
                         choices=tuple(x for _, x in fo.reactions),
                         choice_ticks=tuple(int(t) for t, _ in fo.reactions),
+                        acted=tuple(getattr(fo, "acted", ()) or ()),
                         leak_tick=fo.leak_tick)
 
         def drive(st: Any, plan: Any, end_: int) -> None:
