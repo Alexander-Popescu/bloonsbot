@@ -929,9 +929,8 @@ class RuleCoreV2:
     #: a row is compared with wait only at the deepest depth both were read to: its advantage adv = V3(row) - V3(wait)
     #: for every row with its own stage-3 read when wait has one, V12(row) - V12(wait) (the stage-1/2 values before
     #: the stage-3 replacement) for every other row; the choice takes the allowed row of the largest adv above the act
-    #: margin (logged per row: ``adv``, ``s3``; the chosen pair: ``depth``); in the typed mix a row whose top-type
-    #: fork equals wait's takes wait's second-type shift (``t2_how`` "wait_equal", ``value.fork_equal``). False: the
-    #: stage-3 values of the three are mixed with the stage-1/2 values of the rest (the choice before 2026-11-14)
+    #: margin (logged per row: ``adv``, ``s3``; the chosen pair: ``depth``). False: the stage-3 values of the three
+    #: are mixed with the stage-1/2 values of the rest (the choice before 2026-11-14)
     lines_same_depth: bool = True
     #: item 5 (design §1.4 item 2): the reaction inside a line fork is re-armed on the fork's board at the tick it may
     #: fire, so it sees the option's new towers (``LinePolicy.see_state``); False: armed on the root's board (M3)
@@ -1184,15 +1183,14 @@ class RuleCoreV2:
             hw: dict[str, int] = {}
             mixed = []
             for v, d, r, rv, ok in scored:
-                # ``lines_same_depth``: a row whose top-type fork equals wait's takes wait's shift ("wait_equal")
-                v2, d2, how = VAL.typed_mix_row(r, rv, mix, value_of, is_wait=r is wait,
-                                                wait_row=wait if self.lines_same_depth else None)
+                v2, d2, how = VAL.typed_mix_row(r, rv, mix, value_of, is_wait=r is wait)
                 hw[str(how)] = hw.get(str(how), 0) + 1
                 mixed.append((float(v2), float(d2), r, dict(rv, V=float(v2), D=float(d2), V1=float(v), t2_how=how),
                               ok))
             scored = mixed
             info["typed_mix"] = {"type": mix["type"], "w2": round(float(mix["w2"]), 4),
                                  "wait_v1": round(float(mix["v1"]), 2), "wait_v2": round(float(mix["v2"]), 2),
+                                 "wait_v2_ref": round(float(mix["v2_ref"]), 2),
                                  "shift": round(float(mix["shift"]), 2), "how": hw}
         meta = dict((getattr(snap, "meta", None) or {}).get("lines") or {})
         if meta and int(meta.get("base_tick", -1)) != int(info["root"]):

@@ -856,6 +856,12 @@ def his_off_wait(v: dict[str, Any], wait_view: Mapping[str, Any] | None) -> dict
     (``DefenceLab._rush_his``) when the row reads his side off wait's (:func:`his_ref`)."""
     if wait_view is None or not his_ref(v):
         return v
+    return _his_from(v, wait_view)
+
+
+def _his_from(v: dict[str, Any], wait_view: Mapping[str, Any]) -> dict[str, Any]:
+    """:func:`his_off_wait`'s replacement, whatever the row: ``v``'s his side (natural and each scenario) read off
+    ``wait_view``'s."""
     v["his"], v["his_dead"] = wait_view.get("his"), wait_view.get("his_dead")
     wsc = wait_view.get("scen") or {}
     subs = {}
@@ -876,8 +882,10 @@ def typed_mix_root(wait: Mapping[str, Any], value_of: Any) -> dict[str, Any] | N
     """Round 9 item 1: the typed mix of a root from its wait row: ``wait["t2_type"]`` (the belief's second type at the
     root), ``wait["t2_w"]`` (its weight, normalised over the top two) and wait's second-type read; ``value_of(row,
     wait_or_None)`` values a row as the caller does. Returns ``{"type", "w2", "wait_view", "v1", "v2", "d1", "d2",
-    "shift", "shift_d"}`` (``shift`` = w2 x (V2 - V1) of wait: what a row with no second read of its own moves by),
-    None when the root has no mix."""
+    "v2_ref", "d2_ref", "shift", "shift_d"}`` (``shift`` = w2 x (V2 - V1) of wait: what a row with no second read of
+    its own moves by; ``v2_ref`` / ``d2_ref``: wait's top-type row with his side read off ``wait_view`` and valued
+    against it, exactly as a "his_ref" row's second view is (:func:`typed_mix_row`), the view a "his_ref" row is
+    measured against), None when the root has no mix (or no ``v2_ref``)."""
     w2 = float(wait.get("t2_w") or 0.0)
     typ = wait.get("t2_type")
     t2 = wait.get("t2") or {}
@@ -889,47 +897,37 @@ def typed_mix_root(wait: Mapping[str, Any], value_of: Any) -> dict[str, Any] | N
     r1, r2 = value_of(wait, None), value_of(wv, None)
     if r1 is None or r2 is None:
         return None
+    vr = _his_ref_view(wait, wv, force=True)
+    rr = value_of(vr, wv)
+    if rr is None:
+        return None
     return {"type": str(typ), "w2": w2, "wait_view": wv, "v1": float(r1["V"]), "v2": float(r2["V"]),
-            "d1": float(r1["D"]), "d2": float(r2["D"]), "shift": w2 * (float(r2["V"]) - float(r1["V"])),
-            "shift_d": w2 * (float(r2["D"]) - float(r1["D"]))}
+            "d1": float(r1["D"]), "d2": float(r2["D"]), "v2_ref": float(rr["V"]), "d2_ref": float(rr["D"]),
+            "shift": w2 * (float(r2["V"]) - float(r1["V"])), "shift_d": w2 * (float(r2["D"]) - float(r1["D"]))}
 
 
-def _same(a: Any, b: Any, tol: float) -> bool:
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return abs(float(a) - float(b)) <= tol
-    return a == b
-
-
-def fork_equal(row: Mapping[str, Any], wait: Mapping[str, Any], tol: float = 1e-6) -> bool:
-    """The row's top-type fork ends where wait's does: the same end tick, lives, lives lost, deaths and both sides'
-    end states (every field of ``ours`` / ``his``; cash and uncollected bananas as one quantity, the value counts
-    both), within ``tol``."""
-    for k in ("end_tick", "lives", "lives_lost", "dead", "his_dead"):
-        if not _same(row.get(k), wait.get(k), tol):
-            return False
-    for side in ("ours", "his"):
-        a, b = row.get(side), wait.get(side)
-        if not isinstance(a, Mapping) or not isinstance(b, Mapping) or set(a) != set(b):
-            return False
-        if not all(_same(a[k], b[k], tol) for k in a if k not in ("cash", "uncollected")):
-            return False
-        ca = float(a.get("cash") or 0.0) + float(a.get("uncollected") or 0.0)
-        cb = float(b.get("cash") or 0.0) + float(b.get("uncollected") or 0.0)
-        if abs(ca - cb) > tol:
-            return False
-    return True
+def _his_ref_view(row: Mapping[str, Any], wait_view: Mapping[str, Any], force: bool = False) -> dict[str, Any]:
+    """The second view of a row that reads his side off wait's (:func:`his_ref`): the row's own top-type fork for our
+    side, his side off ``wait_view`` (:func:`his_off_wait`), no stage-3 read. ``force``: for wait's own row (not a
+    "his_ref" row itself), read and valued as one (``his_at_ref``)."""
+    v = dict(row)
+    if force:
+        v["his_at_ref"] = True
+    v = his_off_wait(v, wait_view)
+    v.pop("stage3", None)
+    return v
 
 
 def typed_mix_row(row: Mapping[str, Any], rv: Mapping[str, Any], mix: Mapping[str, Any] | None,
-                  value_of: Any, is_wait: bool = False,
-                  wait_row: Mapping[str, Any] | None = None) -> tuple[float, float, str | None]:
+                  value_of: Any, is_wait: bool = False) -> tuple[float, float, str | None]:
     """Round 9 item 1: a row's mixed ``(V, D, how)``: ``w1 x V1 + w2 x V2``, V2 from its own second-type read of the
     root's second type (``how`` "own"), or, for a row that reads his side off wait's (:func:`his_ref`: his type plays
     only his field, so our side of its fork is the type's either way), its own read with his side off wait's
     second-type view ("his_ref"); else ``V1`` + wait's shift ("shift"). ``rv``: its value under the top type;
-    ``(V1, D1, None)`` when the root has no mix. ``wait_row`` (the core's ``lines_same_depth``): a row whose top-type
-    fork equals wait's (:func:`fork_equal`) takes wait's shift exactly ("wait_equal"): a second view read on its own
-    and one estimated off wait's are not read to the same depth."""
+    ``(V1, D1, None)`` when the root has no mix. A "his_ref" row is measured against wait on the same view: its
+    second-view value minus wait's (``mix["v2_ref"]``: wait's top-type fork with his side off the same view), plus
+    wait's own second-type value, so ``V(row) - V(wait) = w1 x (V1 row - V1 wait) + w2 x (V2_ref row - V2_ref wait)``
+    and a row whose fork equals wait's reads 0."""
     v1, d1 = float(rv["V"]), float(rv["D"])
     if mix is None:
         return v1, d1, None
@@ -937,17 +935,18 @@ def typed_mix_row(row: Mapping[str, Any], rv: Mapping[str, Any], mix: Mapping[st
     if is_wait:
         return (1.0 - w2) * float(mix["v1"]) + w2 * float(mix["v2"]), \
             (1.0 - w2) * float(mix["d1"]) + w2 * float(mix["d2"]), "own"
-    if wait_row is not None and fork_equal(row, wait_row):
-        return v1 + float(mix["shift"]), d1 + float(mix["shift_d"]), "wait_equal"
     t2 = row.get("t2") or {}
     how, v = None, None
     if t2.get("type") == mix["type"]:
         how, v = "own", t2_view(row, mix["wait_view"])
     elif his_ref(row):
-        how, v = "his_ref", his_off_wait(dict(row), mix["wait_view"])
-        v.pop("stage3", None)
+        how, v = "his_ref", _his_ref_view(row, mix["wait_view"])
     r2 = None if v is None else value_of(v, mix["wait_view"])
     if r2 is not None:
+        if how == "his_ref":
+            v2 = float(r2["V"]) + float(mix["v2"]) - float(mix["v2_ref"])
+            d2 = float(r2["D"]) + float(mix["d2"]) - float(mix["d2_ref"])
+            return (1.0 - w2) * v1 + w2 * v2, (1.0 - w2) * d1 + w2 * d2, how
         return (1.0 - w2) * v1 + w2 * float(r2["V"]), (1.0 - w2) * d1 + w2 * float(r2["D"]), how
     return v1 + float(mix["shift"]), d1 + float(mix["shift_d"]), "shift"
 
@@ -973,5 +972,5 @@ __all__ = ["COLLECT_RATE", "ECO_POWER_INCOME_MAX", "LIFE_PRICE_LIVES", "NAT", "V
            "income_per_round", "life_price", "line_allowed", "line_row_value", "line_scen_value", "line_value",
            "option_bound", "send_bound", "send_branches", "send_effect", "wait_back",
            "liquid", "lives_value", "margin", "payout_ticks", "payouts_per_round", "row_value", "scenario_weights",
-           "sell_modifier", "side_wealth", "fork_equal", "his_off_wait", "his_ref", "t2_view", "typed_mix_root", "typed_mix_row", "upper_bound", "win_prob",
+           "sell_modifier", "side_wealth", "his_off_wait", "his_ref", "t2_view", "typed_mix_root", "typed_mix_row", "upper_bound", "win_prob",
            "win_scale"]
