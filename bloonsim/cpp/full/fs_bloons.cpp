@@ -915,9 +915,53 @@ void process_bloons(Ctx& c) {
             }
         };
         i64 front = 0;
+        // [pop-order] engine.bloons._early_pop_rows: rows marked popped (alive, not leaking) with a MoveOnCurve status
+        // pop at their place in the vector (their children's curve copies draw the chipper RNG before a later release)
+        Scratch<i64> early_s;
+        std::vector<i64>& early = *early_s;
+        if (stat_pass)
+            for (i64 i : rows)
+                if (b.alive[i] && b.popped[i] && st_find(b, i, ST_CURVE)) early.push_back(i);
+        // the regrow / resolution pass cursor over the live rows and the status list (shared by the early pops and the
+        // pass after the move), and the children appended at the end of the phase
+        i64 rt = 0;
+        size_t rp_r = 0;
+        Scratch<NewRow> pending_s;  // [C4a] reused buffer
+        std::vector<NewRow>& pending = *pending_s;
+        auto resolve_row = [&](i64 i, u8 due_i) {
+            if (leak[i]) do_leak(c, side, i);
+            else if (b.popped[i]) {
+                // [fix-regen] engine.bloons._regen_pop_back: CRegenStatusEffect::UpgradeBloon @0x1001eac20 pops
+                // the history back in CBloon::Process; PopBloon then copies the shortened history to the children
+                if (due_i && b.regrow_history.st[i] && b.regrow_history.v[i].size() >= 2)
+                    b.regrow_history.v[i].pop_back();
+                pop_recursive(c, side, i, pending);
+            }
+            else if (due_i) do_regrow(c, side, i, pending);
+        };
+        // the regrow timers and the leak / pop / regrow of the live rows below `hi` not yet resolved, in vector order
+        auto resolve_upto = [&](i64 hi) {
+            const i64* lvp = b.live.data();
+            for (; rt < nl0; rt++) {
+                const i64 i = lvp[rt];
+                if (i >= hi) break;
+                float rate_i = 1.0f;
+                if (rp_r < sv.size() && sv[rp_r].row == i) rate_i = sv[rp_r++].rate;
+                u8 due_i = 0;
+                if (any_regrow && active[i] && b.regrow[i]) {
+                    float inc = rate_i * DT_F;
+                    b.regrow_timer[i] = b.regrow_timer[i] + inc;
+                    if (b.regrow_timer[i] >= REGROW_INTERVAL) {
+                        b.regrow_timer[i] = b.regrow_timer[i] - REGROW_INTERVAL;
+                        due_i = 1;
+                    }
+                }
+                if (leak[i] || (active[i] && b.popped[i]) || due_i) resolve_row(i, due_i);
+            }
+        };
         if (stat_pass) {
             // [tv2-ice] a ViralFrost anywhere: moves and status ticks alternate by vector position (status.needs_interleave)
-            bool interleave = needs_interleave(b);
+            bool interleave = needs_interleave(b) || !early.empty();
             // status.iter_status_ids (`rows`, built in the pre-move pass above); [pkg1+] a ViralFrost
             // spread gives a later row its first status in this pass, which is then processed too (only a ViralFrost
             // fire adds statuses to another bloon during the pass, so the key count runs with `interleave` only)
@@ -970,6 +1014,13 @@ void process_bloons(Ctx& c) {
                 q.stop = st.stop;
                 q.rate = b.regrow[i] ? regrow_rate(side, i) : 1.0f;
                 sv.push_back(q);
+                if (!early.empty() && active[i] && b.popped[i] && std::binary_search(early.begin(), early.end(), i)) {
+                    // [pop-order] this row's CBloon::Process and PopBloon run now, after every earlier row's move,
+                    // regrow timer and leak / pop / regrow (children still appended at the end of the phase)
+                    move(i + 1);
+                    front = i + 1;
+                    resolve_upto(i + 1);
+                }
             }
         }
         move(n0);
@@ -983,8 +1034,8 @@ void process_bloons(Ctx& c) {
             const i64* lvp = b.live.data();
             const SRow* svp = sv.data();
             const size_t ns = sv.size();
-            size_t rp = 0;
-            for (i64 t = 0; t < nl0; t++) {
+            size_t rp = rp_r;  // [pop-order] past the rows the early pops resolved
+            for (i64 t = rt; t < nl0; t++) {
                 const i64 i = lvp[t];
                 float rate_i = 1.0f;
                 if (rp < ns && svp[rp].row == i) rate_i = svp[rp++].rate;
@@ -1003,23 +1054,9 @@ void process_bloons(Ctx& c) {
                 }
             }
         }
-        if (!todo.empty()) {
+        if (!todo.empty() || !pending.empty()) {
             FS_PROF(PR_POP);
-            Scratch<NewRow> pending_s;  // [C4a] reused buffer
-            std::vector<NewRow>& pending = *pending_s;
-            for (size_t k = 0; k < todo.size(); k++) {
-                const i64 i = todo[k];
-                const bool due_i = tdue[k] != 0;
-                if (leak[i]) do_leak(c, side, i);
-                else if (b.popped[i]) {
-                    // [fix-regen] engine.bloons._regen_pop_back: CRegenStatusEffect::UpgradeBloon @0x1001eac20 pops
-                    // the history back in CBloon::Process; PopBloon then copies the shortened history to the children
-                    if (due_i && b.regrow_history.st[i] && b.regrow_history.v[i].size() >= 2)
-                        b.regrow_history.v[i].pop_back();
-                    pop_recursive(c, side, i, pending);
-                }
-                else if (due_i) do_regrow(c, side, i, pending);
-            }
+            for (size_t k = 0; k < todo.size(); k++) resolve_row(todo[k], tdue[k]);
             flush(b, pending);
         }
     }
