@@ -79,6 +79,21 @@ class ValueParams:
     #: round 8 item 3: a dying row's W_him is his wealth at the root (one figure for every dying row of a root: they are
     #: ordered by the time we live); False = his wealth at our death (a later death read lower)
     dead_his_at_root: bool = True
+    #: round 9 item 2 (death continuity): the spread of the forecast's lives (lives, by round). A row survives with
+    #: ``P_s = Phi((L_min - 0.5) / sigma_r)`` (``L_min``: its lowest forecast lives over the horizon, its end lives
+    #: alive, 0 when it dies in the fork) and is worth ``P_s x V_alive + (1 - P_s) x V_dead`` (``V_alive``: the alive
+    #: formula, a dying row at its death with 0 lives; ``V_dead``: the dead value, ``death_delay_eps`` dormant in it;
+    #: ``death_floor`` stays off). A placeholder: the fit sets it from the parity data (the fork's lives against the
+    #: live game's at the horizon). () = off: the hard death of round 8
+    lives_sigma_by_round: tuple = ((1, 5.0),)
+
+
+def survival(l_min: float, rnd: int, p: "ValueParams") -> float | None:
+    """Round 9 item 2: ``P_s = Phi((L_min - 0.5) / sigma_r)``; None when ``lives_sigma_by_round`` is off."""
+    s = by_round(p.lives_sigma_by_round, rnd)
+    if s is None or float(s) <= 0.0:
+        return None
+    return 0.5 * (1.0 + math.erf((float(l_min) - 0.5) / (float(s) * math.sqrt(2.0))))
 
 
 def by_round(table: Sequence[Sequence[Any]], rnd: int, default: float | None = None) -> float | None:
@@ -203,13 +218,33 @@ def row_value(ours: Any, his: Any, gd: Any, *, round_ticks: float, rnd: int, roo
     if dead:
         dt = _get(ours, "death_tick")
         lived = 0.0 if dt is None else min(1.0, max(0.0, (int(dt) - int(root_tick)) / float(span)))
-    w_me = side_wealth(ours, gd, round_ticks, rnd, p)
+    lives = float(_get(ours, "lives", 0))
+    # round 9 item 2: our side alive by the alive formula (a dying row at its death with 0 lives)
+    w_me = forward_wealth(ours, gd, round_ticks, rnd, p) + lives_value(max(0.0, lives), rnd, p)
     w_him = side_wealth(his, gd, round_ticks, rnd, p)
     gap = 0 if ref_end_tick is None else int(ref_end_tick) - int(end_tick)
     if gap and float(round_ticks) > 0.0:
         w_me += income_per_round(ours, gd, round_ticks) / float(round_ticks) * gap
         if align_his:  # a send's row reads his side off wait's row: already at the reference tick
             w_him += income_per_round(his, gd, round_ticks) / float(round_ticks) * gap
+    # L_min: lives only fall in a fork, so its lowest is its end (0 for a row that dies)
+    ps = survival(0.0 if dead else lives, rnd, p)
+    if ps is not None:
+        # round 9 item 2 (death continuity): P_s x V_alive + (1 - P_s) x V_dead (``lives_sigma_by_round``)
+        w_me_a, w_him_a = w_me, (0.0 if his_dead else w_him)
+        w_root = side_wealth(root_ours, gd, round_ticks, rnd, p) if root_ours is not None else 0.0
+        w_me_d = float(p.death_delay_eps) * lived * w_root
+        w_him_d = side_wealth(root_his, gd, round_ticks, rnd, p) if root_his is not None else w_him
+        d_a, d_d = w_me_a - w_him_a, w_me_d - w_him_d
+        pr_a = 1.0 if his_dead else win_prob(d_a, rnd, p)
+        pr_d = float(p.death_delay_eps) * lived
+        w_me = ps * w_me_a + (1.0 - ps) * w_me_d
+        w_him = ps * w_him_a + (1.0 - ps) * w_him_d
+        d = w_me - w_him
+        pr = None if pr_a is None else ps * float(pr_a) + (1.0 - ps) * pr_d
+        v = d if win_scale(rnd, p) is None else float(pr)
+        return {"W_me": w_me, "W_him": w_him, "D": d, "P": pr, "V": v, "dead": dead, "his_dead": his_dead,
+                "lived": lived, "p_survive": ps}
     if dead:
         w_root = side_wealth(root_ours, gd, round_ticks, rnd, p) if root_ours is not None else 0.0
         w_me = float(p.death_delay_eps) * lived * w_root  # death_as_dollars: all is lost, a later death a little less
@@ -740,6 +775,101 @@ def stage3_value(row: Mapping[str, Any], wait: Mapping[str, Any], rv: Mapping[st
     return float(rv["V"]) + float(nat.get("w", 1.0)) * (float(r3["V"]) - float(nat["V"]))
 
 
+def t2_view(row: Mapping[str, Any], wait_view: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """Round 9 item 1 (the typed mix): ``row`` as its second-type read saw it (``row["t2"]``: the fork fields of the
+    natural rounds and of the scenarios it forked, his typed part played by the belief's second type): those fields in
+    place of the row's own, its scenarios only the ones that read forked (the others count at ``wait_view``'s, as the
+    staging does), no stage-3 read. A row that reads his side off wait's (a send, ``his_at_ref``) reads it off
+    ``wait_view`` (wait's second-type view). None without a readable second-type read."""
+    t2 = row.get("t2")
+    if not t2 or t2.get("refused") or t2.get("ours") is None or t2.get("his") is None:
+        return None
+    v = dict(row)
+    for k, x in t2.items():
+        if k != "type":
+            v[k] = x
+    v["scen"] = {s: dict(sub) for s, sub in (t2.get("scen") or {}).items()}
+    v.pop("stage3", None)
+    v.pop("t2", None)
+    return his_off_wait(v, wait_view)
+
+
+def his_ref(row: Mapping[str, Any]) -> bool:
+    """A row that reads his side off wait's row (a send: the offence branches price his reaction; an option that sends
+    nothing: ``his_at_ref``), not off its own fork."""
+    return bool(row.get("send") or row.get("his_at_ref"))
+
+
+def his_off_wait(v: dict[str, Any], wait_view: Mapping[str, Any] | None) -> dict[str, Any]:
+    """``v`` (a row view, changed in place) with his side read off ``wait_view`` of each scenario as the lab does
+    (``DefenceLab._rush_his``) when the row reads his side off wait's (:func:`his_ref`)."""
+    if wait_view is None or not his_ref(v):
+        return v
+    v["his"], v["his_dead"] = wait_view.get("his"), wait_view.get("his_dead")
+    wsc = wait_view.get("scen") or {}
+    subs = {}
+    for s, sub in (v.get("scen") or {}).items():
+        sub = dict(sub)
+        if not sub.get("refused"):
+            ws = wsc.get(s)
+            if ws and not ws.get("refused"):
+                sub["his"], sub["his_dead"] = ws.get("his"), ws.get("his_dead")
+            else:
+                sub["his"], sub["his_dead"], sub["his_ref"] = wait_view.get("his"), wait_view.get("his_dead"), "nat"
+        subs[s] = sub
+    v["scen"] = subs
+    return v
+
+
+def typed_mix_root(wait: Mapping[str, Any], value_of: Any) -> dict[str, Any] | None:
+    """Round 9 item 1: the typed mix of a root from its wait row: ``wait["t2_type"]`` (the belief's second type at the
+    root), ``wait["t2_w"]`` (its weight, normalised over the top two) and wait's second-type read; ``value_of(row,
+    wait_or_None)`` values a row as the caller does. Returns ``{"type", "w2", "wait_view", "v1", "v2", "d1", "d2",
+    "shift", "shift_d"}`` (``shift`` = w2 x (V2 - V1) of wait: what a row with no second read of its own moves by),
+    None when the root has no mix."""
+    w2 = float(wait.get("t2_w") or 0.0)
+    typ = wait.get("t2_type")
+    t2 = wait.get("t2") or {}
+    if w2 <= 0.0 or not typ or t2.get("type") != typ:
+        return None
+    wv = t2_view(wait)
+    if wv is None:
+        return None
+    r1, r2 = value_of(wait, None), value_of(wv, None)
+    if r1 is None or r2 is None:
+        return None
+    return {"type": str(typ), "w2": w2, "wait_view": wv, "v1": float(r1["V"]), "v2": float(r2["V"]),
+            "d1": float(r1["D"]), "d2": float(r2["D"]), "shift": w2 * (float(r2["V"]) - float(r1["V"])),
+            "shift_d": w2 * (float(r2["D"]) - float(r1["D"]))}
+
+
+def typed_mix_row(row: Mapping[str, Any], rv: Mapping[str, Any], mix: Mapping[str, Any] | None,
+                  value_of: Any, is_wait: bool = False) -> tuple[float, float, str | None]:
+    """Round 9 item 1: a row's mixed ``(V, D, how)``: ``w1 x V1 + w2 x V2``, V2 from its own second-type read of the
+    root's second type (``how`` "own"), or, for a row that reads his side off wait's (:func:`his_ref`: his type plays
+    only his field, so our side of its fork is the type's either way), its own read with his side off wait's
+    second-type view ("his_ref"); else ``V1`` + wait's shift ("shift"). ``rv``: its value under the top type;
+    ``(V1, D1, None)`` when the root has no mix."""
+    v1, d1 = float(rv["V"]), float(rv["D"])
+    if mix is None:
+        return v1, d1, None
+    w2 = float(mix["w2"])
+    if is_wait:
+        return (1.0 - w2) * float(mix["v1"]) + w2 * float(mix["v2"]), \
+            (1.0 - w2) * float(mix["d1"]) + w2 * float(mix["d2"]), "own"
+    t2 = row.get("t2") or {}
+    how, v = None, None
+    if t2.get("type") == mix["type"]:
+        how, v = "own", t2_view(row, mix["wait_view"])
+    elif his_ref(row):
+        how, v = "his_ref", his_off_wait(dict(row), mix["wait_view"])
+        v.pop("stage3", None)
+    r2 = None if v is None else value_of(v, mix["wait_view"])
+    if r2 is not None:
+        return (1.0 - w2) * v1 + w2 * float(r2["V"]), (1.0 - w2) * d1 + w2 * float(r2["D"]), how
+    return v1 + float(mix["shift"]), d1 + float(mix["shift_d"]), "shift"
+
+
 def line_value(rows: Sequence[tuple[float, Mapping[str, Any]]]) -> float:
     """``V(o) = sum_s w_s x V(row s)`` over ``(weight, row_value)`` pairs (M1: one row, the natural rounds)."""
     tot = sum(float(w) for w, _r in rows)
@@ -761,4 +891,5 @@ __all__ = ["COLLECT_RATE", "LIFE_PRICE_LIVES", "NAT", "ValueParams", "by_round",
            "income_per_round", "life_price", "line_allowed", "line_row_value", "line_scen_value", "line_value",
            "option_bound", "send_bound", "send_branches", "send_effect", "wait_back",
            "liquid", "lives_value", "margin", "payout_ticks", "payouts_per_round", "row_value", "scenario_weights",
-           "sell_modifier", "side_wealth", "upper_bound", "win_prob", "win_scale"]
+           "sell_modifier", "side_wealth", "his_off_wait", "his_ref", "t2_view", "typed_mix_root", "typed_mix_row", "upper_bound", "win_prob",
+           "win_scale"]

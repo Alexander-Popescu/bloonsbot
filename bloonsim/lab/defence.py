@@ -589,6 +589,17 @@ class _Gen:
     line_row_ctx: dict = field(default_factory=dict)
     line_carry_landed: bool = False
     line_stale_why: dict = field(default_factory=dict)
+    #: round 9 item 1 (the typed mix): his side's policy with the belief's second type as its typed part, that type
+    #: and its weight (normalised over the top two; None / 0: no mix on this root); the second-type reads back (key
+    #: -> fork fields), the keys submitted for one, each landed row's value under the top type and how it was mixed
+    t2_policy: Any = None
+    t2_type: str | None = None
+    t2_w: float = 0.0
+    t2_reads: dict = field(default_factory=dict)
+    t2_sub: set = field(default_factory=set)
+    line_v1: dict = field(default_factory=dict)
+    t2_how: dict = field(default_factory=dict)
+    t2_mix: Any = None
 
 
 @dataclass
@@ -1161,13 +1172,25 @@ class DefenceLab:
                 pi = getattr(self, "pi_react_rbe", None)
                 hisp = make_his_policy(state, me, gd, mode=hmode, his_loadout=hlo, belief=bel,
                                        gate_rbe=None if pi is None else float(pi), value_rounds=vr, sell_mod=sm,
-                                       tick=int(g.tick), notes=g.notes)
+                                       tick=int(g.tick), notes=g.notes,
+                                       mirror_cash_rounds=getattr(self, "line_his_mirror_cash_rounds", None))
                 if hisp is not None:
                     hisp.quiet_ticks = int(getattr(self, "line_his_quiet_ticks", 0) or 0)  # round 7 item 6
                 g.his_policy_parts = None if hisp is None else {
                     "typed": hisp.typed is not None, "mirror": hisp.mirror is not None, "eco": hisp.cont is not None,
                     "types": getattr(hisp, "types_info", None),
                     "buys": list(getattr(hisp, "his_buys", ()) or ())}
+                # round 9 item 1: the typed mix: the same his side with the belief's second type as its typed part
+                t2min = float(getattr(self, "line_his_type2_min", 2.0))
+                if hisp is not None and bel is not None and t2min <= 1.0:
+                    from bloonsim.decision_core.his_policy import second_type_policy
+
+                    sec = second_type_policy(hisp, state, me, gd, bel, his_loadout=hlo, tick=int(g.tick),
+                                             w_min=t2min, notes=g.notes)
+                    if sec is not None:
+                        g.t2_policy, _w1, g.t2_w = sec[0], float(sec[1]), float(sec[2])
+                        g.t2_type = str((hisp.types_info or {}).get("second"))
+                        g.his_policy_parts["type2"] = {"type": g.t2_type, "w": round(g.t2_w, 4)}
             except Exception as e:  # noqa: BLE001 - his board static this root (noted)
                 g.notes.append(f"his policy: {type(e).__name__}: {e}")
                 hisp = None
@@ -1237,6 +1260,7 @@ class DefenceLab:
         g.line_submitted.add(O.WAIT_KEY)
         sc = g.line_scen_all if scen_on else None
         self.scheduler.submit(self._line_job(g, O.WAIT_KEY, end, PRIO_OPENING, sc))
+        self._t2_submit(g, O.WAIT_KEY, PRIO_OPENING - 0.00005)  # round 9 item 1: wait's second-type read beside it
 
     def _line_round_clock(self, rnd: int) -> float | None:
         """The round length the line forks measured last (ticks), None before any did."""
@@ -1388,7 +1412,9 @@ class DefenceLab:
         t0 = int(row.get("read_tick", row.get("base_tick", 0)) or 0)
         if int(tick) <= t0:
             return None  # a re-base at the read tick itself: nothing has happened since (the same root's forks again)
-        for sub in [row, row.get("stage3")] + list((row.get("scen") or {}).values()):
+        t2 = row.get("t2") or {}  # round 9 item 1: its second-type read holds on the same terms
+        for sub in ([row, row.get("stage3"), t2 or None] + list((row.get("scen") or {}).values())
+                    + list((t2.get("scen") or {}).values())):
             if not sub or sub.get("refused"):
                 continue
             if sub.get("inherited"):
@@ -1421,8 +1447,13 @@ class DefenceLab:
         from dataclasses import asdict
 
         r = dict(row)
-        for f in ("V", "D", "UB", "dfw", "scen_read", "scen_est", "e_lives_lost", "dead_w"):
+        for f in ("V", "D", "UB", "dfw", "scen_read", "scen_est", "e_lives_lost", "dead_w", "V1", "t2_how"):
             r.pop(f, None)
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        if key == WAIT_KEY:  # round 9 item 1: this root's second type and its weight (``_line_landed``)
+            r.update(t2_type=g.t2_type if g.t2_policy is not None else None,
+                     t2_w=round(float(g.t2_w), 6) if g.t2_policy is not None else 0.0)
         s3 = r.get("stage3")
         if s3 is not None:
             g.line_stage3[key] = 0.0 if s3.get("refused") else 1.0  # its stage-3 read holds too
@@ -1634,6 +1665,140 @@ class DefenceLab:
         return LabJob(table=_TABLE_ANSWER, key=key, deps_signature=None, priority=float(prio), build=build,
                       on_result=on_result, base_tick=int(g.tick), kind="line")
 
+    # ---- round 9 item 1: the typed mix ----
+    def _t2_job(self, g: _Gen, key: str, end: int, prio: float, scen: Sequence[str] | None = None) -> LabJob:
+        """The second-type read of line ``key``: its forks (``scen``, default the natural rounds) with his side's typed
+        part played by the belief's second type (``g.t2_policy``); the fork fields go to ``row["t2"]`` (``_t2_land``).
+        Keyed apart from the row (``t2|key``): the scheduler replaces a queued job of the same key."""
+        from bloonsim.decision_core.value import NAT
+
+        _o, pol = g.openings[key]
+        sc = tuple(scen) if scen else (NAT,)
+        ours = tuple((int(g.tick) + int(off), a) for off, a in (getattr(_o, "rush_acts", ()) or ()))
+        p2 = pol.fork_copy()
+        p2.his_policy = g.t2_policy  # every fork runs its own copy (``LinePolicy.fork_copy``)
+
+        def build() -> Any:
+            fk = g.forker
+            jobs = []
+            for s in sc:
+                plan = None if s == NAT else g.line_threats[s].plan
+                lab = f"line2|g{g.gen}|{key}" if s == NAT else f"line2|g{g.gen}|{key}|{s}"
+                jobs.append(fk.plan_job(ours, plan, (), int(end), lab, 0, me=g.me, policy=p2))
+            return (fk, jobs)
+
+        def on_result(recs: Any) -> Any:
+            got = list(recs) if isinstance(recs, (list, tuple)) else [recs]
+            got += [None] * (len(sc) - len(got))
+            fx = self._line_read(g, p2, got[sc.index(NAT)] if NAT in sc else got[0], end)
+            if not fx.get("refused"):
+                fx["scen"] = {s: self._line_read(g, p2, r, end) for s, r in zip(sc, got) if s != NAT}
+            fx["type"] = g.t2_type
+            self._t2_land(g, key, fx)
+            return None  # the row itself is published again with its read (``_t2_land``)
+
+        return LabJob(table=_TABLE_ANSWER, key=f"t2|{key}", deps_signature=None, priority=float(prio), build=build,
+                      on_result=on_result, base_tick=int(g.tick), kind="line")
+
+    def _t2_submit(self, g: _Gen, key: str, prio: float) -> None:
+        from bloonsim.decision_core.options import WAIT_KEY
+        from bloonsim.decision_core.value import NAT
+
+        if g.t2_policy is None or key in g.t2_sub or key not in g.openings:
+            return
+        g.t2_sub.add(key)
+        if key == WAIT_KEY:
+            sc = g.line_scen_all if g.line_scen.get("keys") else None
+        else:
+            sc = ((NAT,) if g.line_sstar is None else (NAT, g.line_sstar)) if g.line_scen.get("keys") else None
+        self.scheduler.submit(self._t2_job(g, key, int(g.line_end), prio, sc))
+
+    def _t2_valid(self, g: _Gen, row: Mapping[str, Any] | None) -> bool:
+        t2 = (row or {}).get("t2") or {}
+        return bool(t2) and t2.get("type") == g.t2_type
+
+    def _t2_land(self, g: _Gen, key: str, fx: dict[str, Any]) -> None:
+        """A second-type read is back: kept on the root; when the row is in, it joins the row (published again) and
+        the row is valued again (``_line_landed``: wait's mixes every landed row)."""
+        with self._lock:
+            if g is not self._g:
+                return
+            g.t2_reads[key] = fx
+            row = g.line_rows.get(key)
+            if row is None or row.get("refused"):
+                return  # it joins the row when the row lands (``_line_row``)
+            row = dict(row, t2=fx)
+            g.line_rows[key] = row
+
+        def mut(d: Any) -> None:
+            d.put(_TABLE_ANSWER, dict(row, key=key, deps_signature=None))
+
+        try:
+            self.store.publish(mut, tick=int(g.tick))
+        except Exception as e:  # noqa: BLE001 - the row stays unmixed in the table (noted)
+            g.notes.append(f"t2 publish {key}: {type(e).__name__}: {e}")
+        if bool(getattr(self, "lines_bound_order", False)):
+            self._line_landed(g, key, row)
+
+    def _t2_value_of(self, g: _Gen, key: str, scen: bool) -> Any:
+        """The value of a view of row ``key`` against a wait view, as ``_line_landed`` reads the row."""
+        from bloonsim.decision_core import value as VAL
+
+        vp = getattr(self, "line_value_params", None) or VAL.ValueParams()
+        timing = str(getattr(self, "threat_timing", "equal"))
+
+        def value_of(r: Mapping[str, Any], w: Mapping[str, Any] | None) -> Any:
+            if scen or r.get("send"):
+                return VAL.line_scen_value(r, self.gd, int(g.rnd), vp, wait=w, dfw=g.line_dfw.get(key, 0.0),
+                                           timing=timing)
+            return VAL.line_row_value(r, self.gd, int(g.rnd), vp,
+                                      ref_end_tick=None if not w or w.get("refused") else w.get("end_tick"))
+
+        return value_of
+
+    def _t2_remix(self, g: _Gen, scen: bool) -> None:
+        """Wait's mix changed (its second read landed): every other landed row valued again under it (from its value
+        under the top type, kept in ``line_v1``)."""
+        from bloonsim.decision_core import value as VAL
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        for k in list(g.line_v):
+            if k == WAIT_KEY or k not in g.line_v1:
+                continue
+            row = g.line_rows.get(k)
+            if not row:
+                continue
+            v1, d1 = g.line_v1[k]
+            V, D, how = VAL.typed_mix_row(row, {"V": v1, "D": d1}, g.t2_mix, self._t2_value_of(g, k, scen))
+            g.line_v[k] = float(V)
+            g.t2_how[k] = how
+            row.update(V=round(float(V), 4), D=round(float(D), 4), V1=round(float(v1), 4), t2_how=how)
+
+    def _t2_wanted(self, g: _Gen) -> None:
+        """The rows that get a second-type read on this root: wait's, every send's (``line_sends``' eco sends that take
+        his lives: their his side is their own fork's) and the best ``line_his_types_top_rows`` by value; a row that
+        reads his side off wait's (``value.his_ref``) is not forked again (its view is wait's, ``typed_mix_row``)."""
+        from bloonsim.decision_core import value as VAL
+        from bloonsim.decision_core.options import WAIT_KEY
+
+        if g.t2_policy is None:
+            return
+        wrow = g.line_rows.get(WAIT_KEY)
+        if wrow and not wrow.get("refused") and not self._t2_valid(g, wrow):
+            self._t2_submit(g, WAIT_KEY, PRIO_OPENING - 0.00005)
+        n = int(getattr(self, "line_his_types_top_rows", 0) or 0)
+        top = set(sorted((k for k in g.line_v if k != WAIT_KEY), key=lambda k: (-g.line_v[k], k))[:max(0, n)])
+        j = 0
+        for k in list(g.line_v):
+            if k == WAIT_KEY or k in g.t2_sub:
+                continue
+            row = g.line_rows.get(k) or {}
+            o = g.openings.get(k, (None, None))[0]
+            send = o is not None and (o.kind == "rush" or int(getattr(o, "his_lives_max", 0) or 0) > 0)
+            if (k in top or send) and not VAL.his_ref(row) and not self._t2_valid(g, row):
+                self._t2_submit(g, k, PRIO_OPENING - 0.003 - 0.00001 * j)
+                j += 1
+
     def _line_meta(self, g: _Gen) -> dict[str, Any]:
         """The root's search control for the log and the core: options, submitted, read, pruned, carried, the best
         value read and the best bound unread (pruned options are not unread); M3: the scenarios, the stage-1 rush
@@ -1652,6 +1817,17 @@ class DefenceLab:
                "stale_why": dict(g.line_stale_why),
                # M9 / round 7 items 1, 3: his side's policy parts in this root's line forks
                "his_side": getattr(g, "his_policy_parts", None)}
+        if g.t2_policy is not None:
+            # round 9 item 1: the typed mix: the second type, its weight, the reads submitted / back, wait's shift,
+            # how each landed row was mixed
+            hw: dict[str, int] = {}
+            for h in g.t2_how.values():
+                hw[str(h)] = hw.get(str(h), 0) + 1
+            out["typed_mix"] = {"type": g.t2_type, "w2": round(float(g.t2_w), 4), "submitted": len(g.t2_sub),
+                                "back": len(g.t2_reads), "how": hw,
+                                "shift": None if g.t2_mix is None else round(float(g.t2_mix["shift"]), 2),
+                                "wait_v1": None if g.t2_mix is None else round(float(g.t2_mix["v1"]), 2),
+                                "wait_v2": None if g.t2_mix is None else round(float(g.t2_mix["v2"]), 2)}
         if g.line_stage3:
             out["stage3"] = {k: (None if v is None else round(float(v), 2)) for k, v in g.line_stage3.items()}
         if g.line_scen.get("keys"):
@@ -2002,6 +2178,8 @@ class DefenceLab:
             if w0 and not w0.get("refused"):
                 self._rush_his(g, row)
                 row["his_at_ref"] = True
+        if key in g.t2_reads:  # round 9 item 1: its second-type read came back first
+            row["t2"] = g.t2_reads[key]
         g.line_rows[key] = row
         if bool(getattr(self, "lines_bound_order", False)):
             self._line_landed(g, key, row)
@@ -2048,19 +2226,32 @@ class DefenceLab:
                                     ref_end_tick=None if not w0 or w0.get("refused") else w0.get("end_tick"))
         if rv is None:
             return
-        row.update(V=round(float(rv["V"]), 4), D=round(float(rv["D"]), 4))
+        # round 9 item 1: the typed mix (``value.typed_mix_row``; wait's row carries the root's second type and weight)
+        if key == WAIT_KEY:
+            row.update(t2_type=g.t2_type if g.t2_policy is not None else None,
+                       t2_w=round(float(g.t2_w), 6) if g.t2_policy is not None else 0.0)
+            g.t2_mix = VAL.typed_mix_root(row, self._t2_value_of(g, key, scen))
+        V, D, how = VAL.typed_mix_row(row, rv, g.t2_mix, self._t2_value_of(g, key, scen), is_wait=key == WAIT_KEY)
+        row.update(V=round(float(V), 4), D=round(float(D), 4))
+        if how is not None:
+            row.update(V1=round(float(rv["V"]), 4), t2_how=how)
         if scen:
             row.update(dfw=round(float(g.line_dfw.get(key, 0.0)), 4), scen_read=int(rv["read"]), scen_est=int(rv["est"]),
                        e_lives_lost=round(float(rv["e_lives_lost"]), 3), dead_w=round(float(rv["dead_w"]), 6))
         with self._lock:
             if g is not self._g:
                 return
-            g.line_v[key] = float(rv["V"])
+            g.line_v[key] = float(V)
+            g.line_v1[key] = (float(rv["V"]), float(rv["D"]))
+            g.t2_how[key] = how
+            if key == WAIT_KEY:
+                self._t2_remix(g, scen)
             self._line_cache_put(g, key, row)
             if key == WAIT_KEY:
-                self._line_bound(g, row, rv)
+                self._line_bound(g, row, dict(rv, V=float(V), D=float(D)))
             elif scen:
                 self._line_stage2(g)
+            self._t2_wanted(g)
             if key in g.line_ub:
                 row["UB"] = round(g.line_ub[key], 4)
             self._line_prune(g)
