@@ -948,9 +948,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         sandbox_powers.finish()
     if every > 1:
         notes.append(f"trace recorded every {every} ticks: action stamps are accurate to {every} ticks only")
-    notes.append("not derived: click collection on an authoritative field (hover pulls are HoverCollect, a mirror "
-                 "field's collections CollectAt), bank withdrawal before trace v5 (v5: WithdrawBank from the recorded "
-                 "balance), tower commands other than the aircraft flight state of v4 aircraft records (none before "
+    notes.append("not derived: a click collection on an authoritative field outside a client trace (hover pulls are "
+                 "HoverCollect; a mirror's collections and a client's own taps CollectAt), bank withdrawal before trace "
+                 "v5 (v5: WithdrawBank from the recorded balance), tower commands other than the aircraft flight state of v4 aircraft records (none before "
                  "v4; a tower's later aircraft and the Chinook redeploy never), targets of powers that place no power "
                  "tower (positions only from a listed power tower, a Track power's spike pile or a Sandbox "
                  "PlacementMode Tower power's first task)")
@@ -1242,7 +1242,12 @@ class _MirrorDeriver:
     def feed(self, fr: Frame, nm: Any, cmap: dict[int, str], towers: dict[int, _TowerTrack]) -> None:
         s, t = fr.slot, fr.tick
         if self.local_slot is not None and s == self.local_slot:
-            return  # [client] the local field is authoritative: no mirror inputs (a spectator's local_slot is -1)
+            # [client] the local field is authoritative: no mirror inputs (a spectator's local_slot is -1), but
+            # [click-collect] the local player's tap on a pickup leaves the same picture as a mirror's collection (the
+            # pickup turns into a text effect with no hover pull): glacier 224338 field 0 frame 1799, +60 with no
+            # input derived before
+            self._collect(fr, s, t, cmap)
+            return
         self._collect(fr, s, t, cmap)
         self._empty(fr, s, t, cmap)
         # v1-v3 frames only: the fire-sample solver ([spec-heli], follow_player_cursor) plus heli_gap_plan for long

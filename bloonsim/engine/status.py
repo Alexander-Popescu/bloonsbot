@@ -235,6 +235,13 @@ def _process_one(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         if st.dot_timer >= thr:  # at most one tick of damage per frame; the remainder carries over
             st.dot_timer = f32(st.dot_timer - st.damage_rate)
             _dot_damage(side, gd, ctx, row, st)
+    if st.bit == _SPEED_BOOST and not st.permanent and not st.remaining > 0.0:
+        # [boost-stale] a BloonSpeedBoost made from a spawn modifier in its last upkeep tick (the modifier's remaining
+        # already < 0, removed at its next upkeep) carries that remaining and is never stepped nor expired: battle_sands
+        # trace 131921 field 0, Black 1697 spawned in frame 7379 with BloonSpeedBoost -0.01666 (its
+        # BloonSpeedBoostEffect expires at once), still listed with -0.01666 and moving boosted 1.665 px a tick after
+        # 7386. CModifySpeedStatusEffect::Process steps and expires only a positive remaining (INFERRED from the trace)
+        return False
     if not st.permanent:
         st.remaining = f32(st.remaining - dt)
         if st.bit == _SPEED_FX:
