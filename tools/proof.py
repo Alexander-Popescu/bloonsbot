@@ -2228,7 +2228,9 @@ def _select(ds: Path, pos: Path, a: Any, prefer: Callable[[dict[str, Any]], Any]
     from bloonsim.trace import positions as POS
     from bloonsim.trace import propos as PP
 
-    recs, where = POS.load_records(ds)
+    # --v6-dataset: the record overlay the positions were built from (build_positions.py --v6-dataset); the default
+    # (None) is <dataset>/positions_v6/dataset. The forks must replay the same records the positions' rows came from.
+    recs, where = POS.load_records(ds, getattr(a, "v6_dataset", None))
     sel, _skipped = PP.select_records(recs, rooms="pro")
     built = set(POS.load_index(pos))
     sel = [r for r in sel if r["match_id"] in built]
@@ -2282,6 +2284,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("report", choices=REPORTS)
     ap.add_argument("--dataset", type=Path, default=None)
     ap.add_argument("--positions", type=Path, default=None)
+    ap.add_argument("--v6-dataset", type=Path, default=None,
+                    help="the record overlay the --positions were built from (build_positions.py --v6-dataset; "
+                         "default <dataset>/positions_v6/dataset)")
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--matches", nargs="+", default=None)
     ap.add_argument("--workers", type=int, default=8)
