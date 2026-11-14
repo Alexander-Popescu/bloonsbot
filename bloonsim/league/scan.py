@@ -908,10 +908,12 @@ def around(g: Game, tick: int, window: int, *, lines: bool = False, top: int = 1
             continue
         d = dec(r)
         lk = hold_leak(r)[0]
+        fl = [str(f) for f in d.get("flags") or () if str(f).startswith(("lines_", "acted_before"))]
         ev.append((t, 0, f"t{t} r{r.get('round')} ${_f(r.get('cash'), 0):,.0f} lives {(r.get('lives') or [None])[0]} "
                          f"| {d.get('id', 'HELD: ' + str(r.get('held_back')))} ({d.get('how')}) | hold P(death) "
                          f"{hold_pd(r)} passes {hold_passes(r)} leak {lk} | cost {d.get('cost')} sells "
-                         f"{d.get('sells')}", line_table(r, top, full_keys) if lines else []))
+                         f"{d.get('sells')}" + (f" | flags {' '.join(fl)}" if fl else ""),
+                   line_table(r, top, full_keys) if lines else []))
     for a in g.actions or []:
         if lo <= int(a[0]) <= hi:
             ev.append((int(a[0]), 1, f"    action t{a[0]} {a[1]} {a[2]} {a[3]} {a[4]} ok={a[5] if len(a) > 5 else '?'}",
