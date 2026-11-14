@@ -283,6 +283,25 @@ def load_ref(match_id: str) -> dict[str, Any] | None:
     return json.loads(f.read_text(encoding="utf-8"))
 
 
+def pool_refs() -> dict[str, dict[str, Any]]:
+    """``{match_id: ref}`` of the pool's records (league ``records`` and the P-only ``p_records``) that have a reference
+    file. B6 (2026-11-13): the searches and the kill drill read every ``*.json`` of ``ladder/_ref``, which still held
+    85 files of records out of the ZOMG pool (the 116-record pool of every pro room, built on an older engine); the
+    measure's context (``table.Context``) now reads the pool's records only, as ``ref`` builds them."""
+    from bloonsim.league import pool as P
+
+    pool = P.load_pool()
+    out: dict[str, dict[str, Any]] = {}
+    for mid in sorted({str(m) for m in list(pool["records"]) + list(pool.get("p_records") or ())}):
+        try:
+            g = load_ref(mid)
+        except (OSError, ValueError):
+            g = None
+        if g:
+            out[mid] = g
+    return out
+
+
 def main_ref_one(argv: Sequence[str] | None = None) -> int:
     """``ladder.py ref-one --match M --k-max K``: one reference run, written to ``ladder/_ref/<M>.json``."""
     from bloonsim.league import game as G
@@ -364,4 +383,4 @@ def main_ref(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["load_ref", "main_ref", "main_ref_one", "record_part", "run_ref", "run_sim"]
+__all__ = ["load_ref", "main_ref", "main_ref_one", "pool_refs", "record_part", "run_ref", "run_sim"]

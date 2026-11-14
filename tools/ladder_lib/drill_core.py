@@ -432,15 +432,10 @@ def main_drill(argv: Sequence[str] | None = None) -> int:
     if a.kill:
         end_round = k1 + int(p2.KILL_ROUNDS) - 1
         # the FW-near payouts (the measure's term) price a send's income gain (round 6 item 6)
-        from ladder_lib.params import ref_dir
+        from ladder_lib.ref import pool_refs
         from ladder_lib.table import Context
 
-        refs = {}
-        for f in sorted(ref_dir().glob("*.json")):
-            try:
-                refs[f.stem] = json.loads(f.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
+        refs = pool_refs()  # the pool's records only (B6: not every file in ladder/_ref)
         pay_h, _rounds_h = Context(refs).near(k1, lp.NEAR_ROUNDS, gd)
         kitems = kill_items(root, me, p2, float(root.observe(me, since_tick=int(root.tick)).me.cash or 0.0),
                             float(pay_h))
