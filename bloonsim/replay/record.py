@@ -119,7 +119,10 @@ KIND = "battles_tv_replay"
 #: 17 (2026-11-13, sim-audit round 10): [bank-swap] the low bound of a bank weapon swapped in mid-round holds the one
 #: deposit on the tick after the swap (WINDUP, then a deposit; trace swamp 132955 s1) and none after it that round.
 #: Inputs files unchanged
-REPLAY_EXTRACTOR_VERSION = 17
+#: 18 (2026-11-13, sim-audit round 12): [bank-cycle] behind ``cash_before``: a bank's deposits one cycle of
+#: ``ceil(window / MaxShots * 60) + 1`` ticks apart (``ledger.bank_cycle_ticks``, the engine's and the trace's cadence).
+#: Inputs files unchanged
+REPLAY_EXTRACTOR_VERSION = 18
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",

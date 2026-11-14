@@ -135,7 +135,9 @@ POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: ``real_matches_v17`` (2026-11-13, sim-audit round 10): extractor version 17 ([bank-swap] behind ``cash_before``:
 #: the low bound of a bank weapon swapped in mid-round holds the deposit on the tick after the swap). Inputs and
 #: sidecars as v16's.
-PRO_RECORDS_DATASET: str | None = "real_matches_v17"
+#: ``real_matches_v18`` (2026-11-13, sim-audit round 12): extractor version 18 ([bank-cycle] behind ``cash_before``: a
+#: bank's deposits one ``ceil(window / MaxShots * 60) + 1``-tick cycle apart). Inputs and sidecars as v17's.
+PRO_RECORDS_DATASET: str | None = "real_matches_v18"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
 RECORDS_FALLBACK: set[str] = set()
 
