@@ -1,8 +1,14 @@
 # Repository map
 
-`PLAN.md` holds the goals and doctrine (§2); `PLAN_2026-11-12_LEAGUE.md` is the current work plan
-(`PLAN_2026-11-07_PRUNE_AND_TABLES.md` is the finished one, with its progress log); `/CLAUDE.md` holds the rules of work. Everything else under `docs/` is a fact
-sheet derived from the game binary, the game data or recorded play.
+`PLAN.md` holds the goals and doctrine (§2); `PLAN_2026-11-12_LEAGUE.md` is the one work plan; `/CLAUDE.md` holds
+the rules of work; `league/OPEN_ISSUES.md` is the one issues list; `REFACTOR_2026-11-14.md` is the refactor to "one
+way for each thing" and its state. Everything else under `docs/` is a fact sheet derived from the game binary, the
+game data or recorded play. Finished plans, reports and notes are under `archive/docs/`.
+
+Tests: `tools/smoke.py` (20 s), and when an engine file changed `tests/conformance` and `tests/fast` (`tests/verify`,
+`tests/helpers`, `tests/fixtures` serve them). Every other suite named in the table below is under
+`archive/tests_2026-11-14/`. The decision core is `decision_core/` + `lab/`; it is measured on the round ladder
+(`tools/ladder.py run`, `table`).
 
 ## `bloonsim/` packages
 
@@ -56,10 +62,11 @@ sheet derived from the game binary, the game data or recorded play.
 | Headless match | `run -m bloonsim --map park --p0 scripted --p1 idle --seed 1` (`--p0 tables --workers 4` for the table core) |
 | Replay harvest | `run -m bloonsim.btv harvest` |
 | Build | `run tools/build_core.py` (C++ core), `run tools/trace/build.py` (recorder dylib) |
-| CI | `run tools/ci_local.py` |
-| Behaviour gate | `run tools/prune_gate.py run --label L`, `run tools/prune_gate.py compare A B` |
+| Smoke check | `run tools/smoke.py` |
+| Ladder | `run tools/ladder.py run --version worktree --round 1 --loadout own --procs 3`, then `run tools/ladder.py table ...` |
+| Unused files | `run tools/unused.py` |
+| Behaviour gate (pure file moves) | `run tools/prune_gate.py run --label L`, `run tools/prune_gate.py compare A B` |
 | Re-decide a live session | `run tools/replay_session.py <session dir> <tick> ...` |
-| Proof reports | `run tools/proof.py <report>` |
 
 ## Docs
 
@@ -67,10 +74,13 @@ sheet derived from the game binary, the game data or recorded play.
 |---|---|
 | [PLAN.md](PLAN.md) | Goals, research findings, the three properties of "cannot lose", target architecture, proofs, open questions |
 | [PLAN_2026-11-12_LEAGUE.md](PLAN_2026-11-12_LEAGUE.md) | **The current plan:** the round ladder (the bot made perfect one round at a time against the ZOMG pro in the same seat: position, search, defence and attack drills, baking; the league as the last gate of each block of rounds), minimal testing, steps R1, R2-5, gates after 5 / 10 / 15 / 20, live block |
-| [PLAN_2026-11-07_PRUNE_AND_TABLES.md](PLAN_2026-11-07_PRUNE_AND_TABLES.md) | Finished plan: the prune (waves, gate) and the status-table decision core; progress log §3b |
+| [REFACTOR_2026-11-14.md](REFACTOR_2026-11-14.md) | The refactor to one way for each thing: steps, done / next, seat counts, leftovers |
+| [league/OPEN_ISSUES.md](league/OPEN_ISSUES.md) | The one issues list |
+| [league/DECISION_DESIGN_2026-11-13.md](league/DECISION_DESIGN_2026-11-13.md) | Design of the decision core (the line table); Appendix A: its parameters |
+| [league/ROUND_LADDER.md](league/ROUND_LADDER.md), [league/SEARCH_V2.md](league/SEARCH_V2.md) | Design of the ladder (games, verdict, table) and of its search |
+| [league/R1_REFERENCE_11.md](league/R1_REFERENCE_11.md) | Round 1: the failing seats classified |
+| [RESULTS.md](RESULTS.md) | Every live match |
 | [SPEC.md](SPEC.md) | APIs and data contracts of the layers, with file / line references |
-| [HISTORY_2026-11-08.md](HISTORY_2026-11-08.md) | What was tried 11-06..11-08 and its effect; the live matches; the prune; process lessons |
-| [REPORT_2026-11-12_STATE_AND_BLOCKERS.md](REPORT_2026-11-12_STATE_AND_BLOCKERS.md) | Analysis at c1545251: the live record, why the safety number is blind, ranked defects of the table core, process pitfalls, proposed rule and doc changes, owner decisions |
 | [BUILD.md](BUILD.md) | C++ build (also in a worktree), exactness / FMA rules, toolchain pin; performance history archived at `archive/docs/simulator/PERFORMANCE.md` |
 | [simulator/engine_semantics.md](simulator/engine_semantics.md) | The engine spec read from the 6.24 binary, with addresses; UNKNOWN list |
 | [simulator/ARCHITECTURE.md](simulator/ARCHITECTURE.md) | `bloonsim` state, tick phases, registries, determinism rules |
