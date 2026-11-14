@@ -603,7 +603,7 @@ class VulnForker(KillFinder):
         ``policy`` taken before the attempt (the caller's ``policy`` object then holds the discarded run's state)."""
         from bloonsim.fast import NativeRequired
         from bloonsim.fast.rollout import StopWhen
-        from bloonsim.match.actions import ActivatePower, SendBloons
+        from bloonsim.match.actions import ActivatePower, CollectAt, SendBloons
         from bloonsim.analysis._core import BLOON_BOOST
         from bloonsim.fork.killfinder import (_ShadowStop, check_shadow, shadow_learned, shadow_note,
                                                   shadow_rollout)
@@ -661,6 +661,23 @@ class VulnForker(KillFinder):
         acted: list[list] = []  # M8: [tick, action, cash, accepted] per policy action (accepted set by its result)
         acted_ix: dict[int, int] = {}
         track: list[tuple] = []  # M8 round 5: (tick, cash, lives, income) at the policy's decision ticks
+        # M9 (design §11): his side's policy in a line fork (the line policy's ``his_policy``, a fork copy): his field
+        # sees our waves (the ones toward him at the fork point, then each send of ours accepted) and his leaks
+        hp = getattr(policy, "his_policy", None) if policy is not None else None
+        his_waves: list[tuple[float, str]] = []
+        his_results: list[tuple[Any, bool, Any]] = []
+        his_seq: set[int] = set()
+        dec_h = None
+        # round 6 item 2: a line fork (a policy that ``collects``) collects bananas every this many ticks
+        collect_every = int(getattr(policy, "collect_ticks", 0) or 0) if policy is not None else 0
+        coll_next = 0
+        coll_prev: dict[int, dict[int, tuple[float, float]]] = {}
+        if hp is not None:
+            hq = self._ms.sides[a].spawner.send_queue
+            his_waves = [(send_rbe(self.gd, w.bloonset), str(w.bloonset)) for w in hq]
+            his_waves += [(send_rbe(self.gd, m.payload["bloonset"]), str(m.payload["bloonset"]))
+                          for m in self._ms.network if m.kind == "sent_wave" and m.sender == d]
+            self.his_acts = 0
         pol_results: list[tuple[Any, bool, str | None]] = []
         leak = death = None
         leaks: list[tuple[int, int]] = []  # baseline only: (ticks after the fork point, lives lost so far)
@@ -682,6 +699,8 @@ class VulnForker(KillFinder):
         dec = self.next_decision
         while dec < start:
             dec += self.period
+        if hp is not None:
+            dec_h = dec
 
         def sends_in() -> bool:
             return bought + len(rejected) >= sent_total and not any(k[0] == "send" for _, _, k in out_seq.values())
@@ -768,9 +787,55 @@ class VulnForker(KillFinder):
                     while dec <= now:
                         dec += self.period
                     active = not policy.idle
+                if collect_every and now >= coll_next:
+                    # round 6 item 2: the fork collects bananas as the live player does (search.player.RootPlayer
+                    # ._bananas: settled or near expiry), both sides when his side plays (M9)
+                    coll_next = now + collect_every
+                    for side_c in ((d, a) if hp is not None else (d,)):
+                        try:
+                            ob = r.observe(side_c, since_tick=now)  # the board only: no event history re-read
+                            cols = getattr(getattr(ob, "my_board", None), "collectables", None) or ()
+                        except Exception:  # noqa: BLE001 - no observation: no collection this tick
+                            cols = ()
+                        prev = coll_prev.get(side_c, {})
+                        seen: dict[int, tuple[float, float]] = {}
+                        clicks: list[tuple[float, float]] = []
+                        for c in cols:
+                            seen[int(c.id)] = (float(c.x), float(c.y))
+                            p = prev.get(int(c.id))
+                            settled = p is not None and abs(float(c.x) - p[0]) + abs(float(c.y) - p[1]) <= 1.5
+                            if not (settled or float(c.expires_in) <= 2.0):
+                                continue
+                            if any(abs(float(c.x) - x) + abs(float(c.y) - y) <= 12.0 for x, y in clicks):
+                                continue
+                            clicks.append((float(c.x), float(c.y)))
+                        coll_prev[side_c] = seen
+                        for x, y in clicks:
+                            r.submit(side_c, CollectAt(x, y))
+                if hp is not None and dec_h is not None and now >= dec_h:
+                    # M9: his side decides on his own field (his lives, his cash, our waves since the last decision)
+                    tw_h = (frozenset(int(i) for i in r.state.sides[a].towers)
+                            if getattr(hp, "wants_towers", False) else None)
+                    view_h = ReactionView(tick=now, lives=r.lives(a), started=[w[0] for w in his_waves],
+                                          results=his_results, names=[w[1] for w in his_waves], cash=r.cash(a),
+                                          towers=tw_h)
+                    his_waves, his_results = [], []
+                    for act in hp.decide(view_h):
+                        sa = r.submit(a, act, at_tick=now + self.stamp_delay)
+                        out_seq[sa.seq] = (-1, act, ("his_pol", 0))
+                        his_seq.add(int(sa.seq))
+                        self.his_acts = int(getattr(self, "his_acts", 0)) + 1
+                    while dec_h <= now:
+                        dec_h += self.period
+                    if hp.idle:
+                        dec_h = None
                 nxt = ev[ei][0] if ei < len(ev) else end
                 if active:
                     nxt = min(nxt, dec)
+                if dec_h is not None:
+                    nxt = min(nxt, dec_h)
+                if collect_every:
+                    nxt = min(nxt, coll_next)
                 if sends_in():
                     nxt = min(nxt, now + CHECK_TICKS)
                 if sent_now:
@@ -818,6 +883,10 @@ class VulnForker(KillFinder):
                             ix = acted_ix.pop(int(seq), None)
                             if ix is not None:
                                 acted[ix][3] = bool(ok)
+                            if ok and hp is not None and isinstance(act, SendBloons):
+                                his_waves.append((send_rbe(self.gd, act.bloonset), str(act.bloonset)))  # M9
+                        elif kind[0] == "his_pol":
+                            his_results.append((act, bool(ok), why))
                         elif not ok and kind[0] == "boost":
                             note = f"boost refused: {why}"
                 if r.stopped is not None and r.stopped.startswith("lives"):

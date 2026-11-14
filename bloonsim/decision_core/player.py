@@ -187,6 +187,11 @@ class TablesPlayer(RootPlayer):
         #: last decision, and the counters the log carries (``follow`` in each record)
         self._line: dict[str, Any] | None = None
         self._last_line: dict[str, Any] | None = None
+        self._better_cand: tuple[str, float] | None = None  # (root|key, V) of the last "better" trigger
+        #: round 6 item 3: the followed line's issued actions whose result has not come back (id -> (tick, action
+        #: dict)); a decision does not issue them again; forgotten after ``follow_out_max_ticks``
+        self._line_out: dict[int, tuple[int, Any]] = {}
+        self.follow_out_max_ticks = 240
         self._trigger: str | None = None
         self.follow_stats: dict[str, Any] = {"lines": 0, "steps": 0, "refused": 0, "follow_ticks": 0,
                                              "triggers": {}, "parity": [], "unread": {}}
@@ -300,6 +305,9 @@ class TablesPlayer(RootPlayer):
             dl.line_bound_saves = bool(getattr(self.core, "bound_saves", False))
             # round 3 item 5: the reaction (live pi and the line forks' pi) changes targeting too
             dl.line_react_target = bool(getattr(self.core, "react_targeting", False))
+            # M9 (design §11): his side's policy in our line forks
+            dl.line_his_policy = str(getattr(self.core, "line_his_policy", "static") or "static")
+            dl.line_collect_ticks = int(getattr(self.core, "line_collect_ticks", 0) or 0)
             dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))
             # M7: the stored sources as options beside the generated ones; spots from the map's route per type
             dl.line_stored = bool(getattr(self.core, "stored_as_options", True))
@@ -355,6 +363,16 @@ class TablesPlayer(RootPlayer):
 
         t0 = time.perf_counter()
         tick = int(obs.tick)
+        if self._line_out:
+            for res in getattr(obs, "action_results", None) or ():
+                got = self._line_out.pop(id(getattr(res, "action", None)), None)
+                if got is not None and bool(getattr(res, "accepted", False)):
+                    # round 6 item 3: a landed line step is our last action: rows that predate it are not decided
+                    # on (the hold-back below), so a stale root never re-issues what the line already did
+                    self._acted_tick = int(tick)
+                    self._acted[f"line@{int(got[0])}"] = int(tick)
+            for k in [k for k, v in self._line_out.items() if tick - int(v[0]) > self.follow_out_max_ticks]:
+                self._line_out.pop(k, None)
         if self._follow_on() and self._line is not None:
             fo = self._follow(obs)  # M8: following the chosen line; None = a trigger: decide now
             if fo is not None:
@@ -486,10 +504,35 @@ class TablesPlayer(RootPlayer):
             except Exception as e:  # noqa: BLE001 - no line: the next decision comes at the period (noted)
                 self._line = None
                 self._note(f"t{tick} follow start: {type(e).__name__}: {e}")
+            self._better_cand = None
             if self.runner is not None:
                 self.runner.follow_quiet = self._line is not None  # round 5 item 3: no re-base while it matches
         if d is None or d.kind == "hold" or not d.actions:
             return []
+        if self._follow_on() and self._line_out:
+            # round 6 item 3: an action the followed line issued whose result has not come back is not issued again
+            # by the decision a trigger made (a resumed line keeps its step index; this is the decision's side)
+            from bloonsim.lab.answers import action_to_dict
+
+            out_d = [x[1] for x in self._line_out.values() if tick - int(x[0]) <= self.follow_out_max_ticks]
+            keep, drop = [], []
+            for oa in d.actions:
+                try:
+                    ad = action_to_dict(oa[1])
+                except Exception:  # noqa: BLE001 - not plain data: kept
+                    ad = None
+                if ad is not None and ad in out_d:
+                    out_d.remove(ad)
+                    drop.append(oa[1])
+                else:
+                    keep.append(oa)
+            if drop:
+                self.follow_stats["not_twice"] = int(self.follow_stats.get("not_twice", 0)) + len(drop)
+                self._note(f"t{tick} follow: {len(drop)} action(s) of the decision already issued by the line, "
+                           f"not issued again")
+                if not keep:
+                    return []
+                d = replace(d, actions=tuple(keep))
         out = self._enact(d, obs, snap, tick, busy=busy)
         if self.transaction is not None:  # enacted (queued or handed to the loop): the next rows must know it
             self._acted[str(d.token)] = tick
@@ -532,6 +575,10 @@ class TablesPlayer(RootPlayer):
             # round 5 item 3: the same line of the same root chosen again (a round start or a candidate below the
             # margin): it goes on from where it was, its steps not issued twice
             last.update(last_tick=int(tick), round=int(rnd), next_read=int(tick))
+            if self._better_cand is not None:
+                # round 6: the core did not take the reader's candidate: it is not a trigger again on this root
+                # unless its value moves by the margin (else a "better" every period on a stale root, r6a r11)
+                last.setdefault("declined", {})[self._better_cand[0]] = float(self._better_cand[1])
             self._line = last
             self.follow_stats["resumed"] = int(self.follow_stats.get("resumed", 0)) + 1
             return
@@ -624,8 +671,15 @@ class TablesPlayer(RootPlayer):
         p = pts[-1]
         pl = st.players[me]
         pp = self.follow_stats.setdefault("parity_pts", [])
+        # round 6 item 2: the last field counts our line's purchases in flight at the point (issued, not landed) or
+        # due (a remaining step at or before this tick): the fork paid them at their tick, the live game not yet
+        inflight = sum(1 for v in self._line_out.values() if int(tick) - int(v[0]) <= self.follow_out_max_ticks) \
+            + sum(1 for s in L.get("steps") or () if int(s.get("tick", tick + 1)) <= int(tick))
+        inf = self._inflight_view(int(tick))  # a decision's defence rows in flight: their net pending spend
+        net = float(inf["spend"]) - float(inf["proceeds"]) if inf else 0.0
+        inflight += len(inf["tokens"]) if inf else 0
         pp.append([why, int(tick) - int(p[0]), round(float(p[1]), 1), round(float(pl.cash), 1), int(p[2]),
-                   int(pl.lives), round(float(p[3]), 2), round(float(pl.income), 2)])
+                   int(pl.lives), round(float(p[3]), 2), round(float(pl.income), 2), int(inflight), round(net, 1)])
         del pp[:-400]
 
     def _his_sig(self, st: Any, me: int) -> dict[str, Any] | None:
@@ -708,6 +762,12 @@ class TablesPlayer(RootPlayer):
         # (not within follow_tick_tol of a step's tick: the fork pays at its tick, the live game when it applies)
         near_step = tick < int(L["start"]) + tol_t or any(int(s["tick"]) - 6 <= tick < int(s["tick"]) + tol_t
                                                           for s in L["steps"])
+        # round 6 item 2: nor while a step the line issued has not landed (the fork paid at its tick, the live game
+        # pays when the action applies: the gap is our own purchase in flight, not a forecast error)
+        near_step = near_step or any(tick - int(v[0]) <= tol_t for v in self._line_out.values())
+        # round 6 item 2: nor while a decision's defence rows are in flight (the fork base stamps them at their due
+        # tick, the live game pays when each lands; subtracting their pending spend over-corrects before the due tick)
+        near_step = near_step or self._inflight_view(tick) is not None
         if tp is not None and not near_step:
             self.follow_stats["cash_checks"] = int(self.follow_stats.get("cash_checks", 0)) + 1
             if abs(float(getattr(obs.me, "cash", 0.0) or 0.0) - float(tp[1])) > float(
@@ -785,6 +845,10 @@ class TablesPlayer(RootPlayer):
                 margin = float(VAL.by_round(getattr(c, "act_margin_by_round", ((1, 0.0),)), rnd, 0.0) or 0.0)
                 if margin <= 0.0:
                     margin = float(getattr(c, "follow_act_margin", 0.0))
+                cand = None if best is None else f"{root}|{best.get('key')}"
+                dec_v = (L.get("declined") or {}).get(cand)
+                if dec_v is not None and best is not None and float(best["V"]) <= float(dec_v) + margin:
+                    best = None  # declined by the core on this root, its value not moved by the margin since
                 if cur is not None and best is not None and best.get("key") != key_now \
                         and float(best["V"]) > cur + margin + 1e-9:
                     # round 5 item 2: a switch waits for the reader to finish the root unless a real deadline is on
@@ -805,6 +869,7 @@ class TablesPlayer(RootPlayer):
                             dl = f"hold_p_death{hpd:.3f}"
                     if n_un == 0 or dl is not None:
                         self.follow_stats.setdefault("better_at", []).append([int(tick), n_un, dl])
+                        self._better_cand = (str(cand), float(best["V"]))
                         self._end_line("better", tick, lives)
                         return None
                     self.follow_stats["better_waits"] = int(self.follow_stats.get("better_waits", 0)) + 1
@@ -828,6 +893,12 @@ class TablesPlayer(RootPlayer):
             a = replace(a)  # a fresh object per issue (the token is by identity)
             stamp([a], L["token"])
             out.append(a)
+            try:
+                from bloonsim.lab.answers import action_to_dict
+
+                self._line_out[id(a)] = (int(tick), action_to_dict(a), a)  # round 6 item 3: until its result
+            except Exception:  # noqa: BLE001 - not plain data: not tracked
+                pass
             L["last_step"] = s
             L["i"] += 1
             self.follow_stats["steps"] += 1

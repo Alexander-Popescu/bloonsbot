@@ -161,7 +161,15 @@ def summary(rows):
                 "gap_ticks": dist([int(p[1]) for p in pts]),
                 "cash_live_minus_fork": dist([round(float(p[3]) - float(p[2])) for p in pts]),
                 "lives_live_minus_fork": dist([int(p[5]) - int(p[4]) for p in pts]),
-                "income_live_minus_fork": dist([round(float(p[7]) - float(p[6]), 2) for p in pts])}
+                "income_live_minus_fork": dist([round(float(p[7]) - float(p[6]), 2) for p in pts]),
+                # round 6: the points with none of our line's purchases in flight or due (the fork's forecast alone)
+                "cash_live_minus_fork_settled": dist([round(float(p[3]) - float(p[2])) for p in pts
+                                                      if len(p) < 9 or not int(p[8])]),
+                # the points off by more than the cash trigger's tolerance (trigger, gap, fork cash, live cash,
+                # our purchases in flight or due)
+                "cash_off_500": [[p[0], int(p[1]), round(float(p[2])), round(float(p[3])),
+                                  int(p[8]) if len(p) > 8 else None, p[9] if len(p) > 9 else None] for p in pts
+                                 if abs(float(p[3]) - float(p[2])) > 500.0]}
         bat = [f["better_at"] for f in fol if f.get("better_at")]
         extra["follow"].update(resumed=last.get("resumed"), better_waits=last.get("better_waits"),
                                cash_checks=last.get("cash_checks"),
