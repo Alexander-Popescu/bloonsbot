@@ -59,7 +59,7 @@ class LinePolicy:
     #: does; 0: never (the lab sets it from ``RuleCoreV2.line_collect_ticks``)
     collect_ticks = 0
     #: round 8 item 1: the continuation buys no eco while a send of his is on its way or on our field
-    #: (``RuleCoreV2.line_cont_hold_rush``; ``rush_on`` set by ``run_vuln`` at each decision)
+    #: (the DefenceLab sets it on our line policies; ``rush_on`` set by ``run_vuln`` at each decision)
     cont_hold_rush = False
     rush_on = False
 
@@ -333,7 +333,4 @@ class LinePolicy:
         return ""
 
 
-#: B1's name (the pre-M1 opening rows, ``lines_decide`` False): a line of one step
-OpeningLinePolicy = LinePolicy
-
-__all__ = ["LinePolicy", "OpeningLinePolicy", "PENDING_MAX_TICKS", "RETRY", "act_step", "step_tuple"]
+__all__ = ["LinePolicy", "PENDING_MAX_TICKS", "RETRY", "act_step", "step_tuple"]

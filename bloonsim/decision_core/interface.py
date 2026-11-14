@@ -80,7 +80,7 @@ class CoreContext:
     state, :class:`~bloonsim.decision_core.runner.LabRunner` enumerates them); ``cash`` (default the ECO row's);
     ``seq`` (the decision counter, for the token); ``notes`` (appended to); ``inflight`` (enact-fix: the player's
     in-flight defence rows, ``{"tokens", "spend", "proceeds", "paths": [(tower, path)], "selling": [tower]}``, read
-    by ``RuleCoreV2`` when its ``inflight_guard`` is on; None: nothing in flight)."""
+    by ``RuleCoreV2``; None: nothing in flight)."""
 
     gd: Any = None
     economy_moves: Sequence[Any] = ()

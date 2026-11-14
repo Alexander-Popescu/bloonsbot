@@ -26,9 +26,6 @@ on the fork base, the harness's reaction delay), the cash every fork starts from
 Order and cap (M1's interim order; M2 orders by the evaluation's bound): round robin over the groups power, place now,
 up now, place / up saved for, target, each by price descending (then key); at most ``max_rows``. "wait" (no purchase:
 the continuation alone) is the lab's extra row.
-
-The pre-M1 opening generator (B1, ``RuleCoreV2.lines_decide`` False) is :func:`opening_candidates` /
-:func:`make_opening_policy`.
 """
 
 from __future__ import annotations
@@ -36,32 +33,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-from bloonsim.decision_core.opening import OpeningStep, _farm_type, _main_loadout
+from bloonsim.decision_core.opening import _farm_type, _main_loadout
 
 #: farm spots bound on the root for the continuation's new farms
 CONT_FARM_SPOTS = 3
 #: the wait line's key
 WAIT_KEY = "line:wait"
-
-
-@dataclass(frozen=True)
-class Candidate:
-    """One pre-M1 opening candidate (B1): ``key`` (its row key), ``cls`` (``place:<type>`` / ``up:<type>``), ``spot``
-    (the spot class of a placement, else ""), the step, its action and cash cost on the state it was generated on."""
-
-    key: str
-    cls: str
-    spot: str
-    step: OpeningStep
-    action: Any
-    cost: float
-
-    @property
-    def label(self) -> str:
-        s = self.step
-        if s.kind == "place":
-            return f"place {s.tower}#{s.nth}@{self.spot}"
-        return f"up {s.tower}#{s.nth}.{s.path}->{s.tier}"
 
 
 @dataclass(frozen=True)
@@ -940,7 +917,7 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
              seed: int = 1, stored: bool = True, route_n: int = 0) -> list[Option]:
     """The options of ``state`` (module docstring) with ``cash`` (after pending actions) and the save ``limit``;
     ``max_rows`` None (M2): every option (the lab orders them by ``value.upper_bound``), else M1's round robin cap.
-    M7: ``stored`` (``RuleCoreV2.stored_as_options``): every stored source as options beside the generated ones,
+    M7: ``stored`` (the lab passes True): every stored source as options beside the generated ones,
     valued alike, the source in ``Option.source`` (``stored:plans/pro`` the pro line and its spots,
     ``stored:book_pro`` the pro spot book, ``stored:opening_lines`` the pros' openings of the map,
     ``stored:spike_points`` the pros' spike points); ``route_n``: placements at that many spots from the map's
@@ -1125,13 +1102,12 @@ def root_board(state: Any, me: int) -> tuple[dict, list[int]]:
 
 
 def _cont(state: Any, me: int, gd: Any, loadout: Sequence[str], value_rounds: float, sell_mod: float,
-          farm_spots: Sequence[tuple[float, float]], skip_types: Sequence[str] = ()) -> dict | None:
+          farm_spots: Sequence[tuple[float, float]]) -> dict | None:
     farm = _farm_type(_main_loadout(loadout))
     if farm is None or farm not in gd.towers:
         return None
     rate, nxt, place = eco_tables(gd, farm)
-    spots = [p for p in farm_spots if farm not in {str(t) for t in skip_types}]
-    return {"farm": farm, "rate": rate, "next": nxt, "place": place, "spots": [list(p) for p in spots],
+    return {"farm": farm, "rate": rate, "next": nxt, "place": place, "spots": [list(p) for p in farm_spots],
             "rounds": float(value_rounds), "sell_mod": float(sell_mod)}
 
 
@@ -1146,59 +1122,6 @@ def make_line_policy(o: Option | None, state: Any, me: int, gd: Any, loadout: Se
     cont = _cont(state, me, gd, loadout, value_rounds, sell_mod, farm_spots)
     return LinePolicy(steps=() if o is None else tuple(o.steps), board=board, known=known, cont=cont,
                       stop_round=stop_round)
-
-
-# ------------------------------------------------------------------------------------------------------------------
-# the pre-M1 opening (B1; ``RuleCoreV2.lines_decide`` False)
-# ------------------------------------------------------------------------------------------------------------------
-
-def opening_candidates(state: Any, me: int, gd: Any, loadout: Sequence[str], limit: float, *, max_rows: int = 6,
-                       bad_spots: Sequence[Any] = (), skip_types: Sequence[str] = ()) -> list[Candidate]:
-    """B1's candidates of ``state`` whose cash cost is at most ``limit`` (each placement of a loadout type at each
-    spot class, each next tier of a standing tower; cost descending, at most ``max_rows``); ``skip_types``: no new
-    tower of these types (B4 (b): R2 sold one this match)."""
-    from bloonsim.economy.sells import ECO_TOWERS
-    from bloonsim.lab.answers import price_actions
-    from bloonsim.match.actions import PlaceTower, UpgradeTower
-
-    me = int(me)
-    skip = {str(t) for t in skip_types}
-    towers = _towers(state, me)
-    out: list[Candidate] = []
-    for typ in _types(gd, loadout):
-        if typ in skip:
-            continue
-        nth = sum(1 for t in towers if t.type_name == typ) + 1
-        seen: list[tuple[float, float]] = []
-        for cls in (("farm",) if typ in ECO_TOWERS else ("pro", "coverage")):
-            p = place_spot(state, me, gd, loadout, typ, cls, bad_spots)
-            if p is None or any(abs(p[0] - a) < 0.5 and abs(p[1] - b) < 0.5 for a, b in seen):
-                continue
-            seen.append(p)
-            act = PlaceTower(typ, p[0], p[1])
-            c = price_actions(state, me, gd, (act,))
-            if c is None or float(c) > float(limit) + 1e-6:
-                continue
-            out.append(Candidate(key=f"open:place:{typ}:{cls}", cls=f"place:{typ}", spot=cls,
-                                 step=OpeningStep(kind="place", tower=typ, nth=nth, x=p[0], y=p[1]),
-                                 action=act, cost=float(c)))
-    per: dict[str, int] = {}
-    for t in towers:
-        typ = str(t.type_name)
-        per[typ] = per.get(typ, 0) + 1
-        if typ not in gd.towers:
-            continue
-        for path in (0, 1):
-            act = UpgradeTower(int(t.id), path)
-            c = price_actions(state, me, gd, (act,))
-            if c is None or float(c) > float(limit) + 1e-6:
-                continue
-            tier = int(t.upgrade_seq.count(path)) + 1
-            out.append(Candidate(key=f"open:up:{typ}#{per[typ]}.{path}", cls=f"up:{typ}", spot="",
-                                 step=OpeningStep(kind="upgrade", tower=typ, nth=per[typ], path=path, tier=tier),
-                                 action=act, cost=float(c)))
-    out.sort(key=lambda c: (-c.cost, c.key))
-    return out[:max(0, int(max_rows))]
 
 
 def _with_placed(state: Any, me: int, gd: Any, act: Any) -> Any | None:
@@ -1247,23 +1170,6 @@ def eco_tables(gd: Any, farm: str) -> tuple[dict, dict, float]:
             _price(gd, float(td.base_cost)))
 
 
-def make_opening_policy(c: Candidate | None, state: Any, me: int, gd: Any, loadout: Sequence[str], *,
-                        value_rounds: float, sell_mod: float, farm_spots: Sequence[tuple[float, float]] = (),
-                        skip_types: Sequence[str] = ()) -> Any:
-    """B1's fork policy of candidate ``c`` (None: "open:stop", no purchase at all): its one purchase, then the greedy
-    eco continuation (a ``LinePolicy`` of one step, the tick horizon)."""
-    from bloonsim.decision_core.line_policy import LinePolicy
-
-    board, known = root_board(state, me)
-    if c is None:
-        return LinePolicy(steps=(), board=board, known=known)
-    s = c.step
-    first = _step("place" if s.kind == "place" else "upgrade", tower=s.tower, nth=int(s.nth), path=int(s.path),
-                  tier=int(s.tier), xy=None if s.kind != "place" else (float(s.x), float(s.y)), price=float(c.cost))
-    cont = _cont(state, me, gd, loadout, value_rounds, sell_mod, farm_spots, skip_types)
-    return LinePolicy(steps=(first,), board=board, known=known, cont=cont)
-
-
 def continuation_farm_spots(state: Any, me: int, gd: Any, loadout: Sequence[str], n: int = CONT_FARM_SPOTS,
                             bad_spots: Sequence[Any] = ()) -> list[tuple[float, float]]:
     """``n`` farm spots bound one after another on the root (each around the previous ones, on a clone), for the
@@ -1286,6 +1192,5 @@ def continuation_farm_spots(state: Any, me: int, gd: Any, loadout: Sequence[str]
     return out
 
 
-__all__ = ["CONT_FARM_SPOTS", "Candidate", "Option", "WAIT_KEY", "cash_after_pending", "continuation_farm_spots",
-           "eco_tables", "generate", "make_line_policy", "make_opening_policy", "opening_candidates", "place_spot",
-           "root_board", "save_limit"]
+__all__ = ["CONT_FARM_SPOTS", "Option", "WAIT_KEY", "cash_after_pending", "continuation_farm_spots",
+           "eco_tables", "generate", "make_line_policy", "place_spot", "root_board", "save_limit"]

@@ -29,8 +29,7 @@ defensive move we could make now, as plain data the DefenceLab (T6) forks agains
   place plus an upgrade on another tower, two upgrades), capped so the table stays within ``max_specs``.
 * deep rows (B3 of the 2026-11-13 loss reading, :func:`_deep_drafts`, :data:`DEEP_DRAFTS`): kind ``chain`` with 3-4
   tiers on one path of a standing tower, kind ``place_chain`` with a new tower plus 3-4 tiers on one path (the other
-  path up to 2 first); ``AnswerSpec.deep`` set, keys ``deep:`` / ``deep_place:``; with the swap (B6) also rows
-  funded by selling our other defence towers (``AnswerSpec.defence_sells``).
+  path up to 2 first); ``AnswerSpec.deep`` set, keys ``deep:`` / ``deep_place:``.
 
 B4 (:data:`FIRE_NEW_ABILITY`): any row whose tiers give a tower a new activated ability fires it one gap after the
 row's last action (:func:`_new_abilities`; the Tack Shooter, Bloonchipper and every loadout x/4 ability but the
@@ -96,9 +95,6 @@ DEEP_MAX_ROWS = 8
 #: a deep place row's tiers on the other path (0 to this many, bought before the main path) where the game's legal
 #: combos and the funds allow
 DEEP_SECOND_PATH = 2
-#: B6: with the lab's ``swap_defence_sells`` on, deep rows funded by selling our other defence towers only (no farm
-#: sale; the lowest sell value first) at most this many per root, besides :data:`DEEP_MAX_ROWS`
-DEEP_MAX_SWAP_ROWS = 4
 #: B4: a row whose tiers give a tower an activated ability it did not have fires it (``UseAbility``) one human gap
 #: after the row's last action; an ability that starts on cooldown (``StartsOnCooldown``) at the tick its cooldown
 #: ends when that is inside the fork (``horizon_ticks``), else left out (note ``ability_not_ready``). False: no
@@ -246,8 +242,7 @@ class _Ctx:
     gap_same: int
     gap_change: int
     notes: list[str] = field(default_factory=list)
-    #: B6: deep rows may sell our other defence towers (``swap_min_x``: the row's cost >= this x their sell value)
-    swap: bool = False
+    #: a deep row funded by a defence sale costs at least this x their sell value (:func:`_funding`)
     swap_min_x: float = 2.0
     #: B4: the fork's length in ticks from the state's tick (None: unknown; an ability on cooldown is left out)
     horizon: int | None = None
@@ -603,9 +598,8 @@ def _tier_allowed(c: _Ctx, path: int, tier: int) -> bool:
     return cap < 0 or int(tier) <= cap
 
 
-def _deep_drafts(c: _Ctx, places: Sequence[_Draft]) -> tuple[list[tuple[_Draft, tuple[tuple[int, float], ...]]],
-                                                               list[tuple[_Draft, tuple[tuple[int, float], ...]]]]:
-    """B3 (loss reading 2026-11-13 §7.5): (the deep rows, the swap rows), each a (draft, its sells) pair.
+def _deep_drafts(c: _Ctx, places: Sequence[_Draft]) -> list[tuple[_Draft, tuple[tuple[int, float], ...]]]:
+    """B3 (loss reading 2026-11-13 §7.5): the deep rows, each a (draft, its sells) pair.
 
     Per standing non-eco tower and path the chain of 3 and 4 (to :data:`DEEP_MAX_TIERS`) tiers from its current tier
     (kind ``chain``); per loadout type of ``places`` (the placement drafts, at their spots) and main path the new
@@ -613,16 +607,12 @@ def _deep_drafts(c: _Ctx, places: Sequence[_Draft]) -> tuple[list[tuple[_Draft, 
     ``place_chain``, the main path last so the tier that gives an ability is the row's last). Tier by tier priced
     (:func:`price_actions`: legal combos, the C++ engine's refusals) and the mode's upgrade gates
     (:func:`_tier_allowed`). Of each (tower or type, main path) the dearest variant that cash + the allowed sales pay
-    (:func:`_funding`: farms and banks; our defence towers too only with ``c.swap`` and only for a standing tower's
-    row, then the row's cost at least ``c.swap_min_x`` x their sell value) is kept; the :data:`DEEP_MAX_ROWS` dearest
-    of those, dearest first. With ``c.swap``, the swap rows: per standing tower and path the dearest variant cash +
-    the sale of our other defence towers alone pays (``c.swap_min_x`` as above), at most :data:`DEEP_MAX_SWAP_ROWS`,
-    dearest first. A place row never sells a defence tower: the core enacts its placement only and leaves its new
+    (:func:`_funding`: farms and banks) is kept; the :data:`DEEP_MAX_ROWS` dearest of those, dearest first. A place row never sells a defence tower: the core enacts its placement only and leaves its new
     tower's tiers to the next decision (``rules.answer_actions``, flag ``new_tower_tiers_deferred``)."""
     from bloonsim.match.actions import UpgradeTower
 
     if not DEEP_DRAFTS:
-        return [], []
+        return []
     groups: list[tuple[str, list[_Draft]]] = []  # (group, its variants)
     for tid, t in sorted(c.towers.items()):
         if t.type_name in c.eco:
@@ -670,37 +660,18 @@ def _deep_drafts(c: _Ctx, places: Sequence[_Draft]) -> tuple[list[tuple[_Draft, 
             if vs:
                 groups.append((f"{typ}.{main}", vs))
     deep: list[tuple[float, str, _Draft, tuple[tuple[int, float], ...]]] = []
-    swap: list[tuple[float, str, _Draft, tuple[tuple[int, float], ...]]] = []
     for g, vs in groups:
-        best = None
-        best_swap = None
-        # the core enacts a place row's placement only (its new tower's tiers wait for the next decision:
-        # ``rules.answer_actions``), so only a standing tower's deep row may sell our defence towers
-        may_sell = bool(c.swap) and vs[0].kind == "chain"
         for d in sorted(vs, key=lambda d: (-float(d.cost), d.key)):
-            if best is None:
-                s = _funding(c, d, defence=may_sell)
-                if s is not None:
-                    best = (-float(d.cost), d.key, d, s)
-            if best_swap is None and may_sell:
-                s = _funding(c, d, defence=True, only_defence=True)
-                if s:
-                    best_swap = (-float(d.cost), d.key, d, s)
-            if best is not None and (best_swap is not None or not may_sell):
+            s = _funding(c, d, defence=False)
+            if s is not None:
+                deep.append((-float(d.cost), d.key, d, s))
                 break
-        if best is not None:
-            deep.append(best)
-        if best_swap is not None and (best is None or best_swap[3] != best[3]):
-            swap.append(best_swap)
     deep.sort(key=lambda r: r[:2])
-    swap.sort(key=lambda r: r[:2])
     out = [(d, s) for _c, _k, d, s in deep[:max(0, int(DEEP_MAX_ROWS))]]
-    out_swap = [(d, s) for _c, _k, d, s in swap[:max(0, int(DEEP_MAX_SWAP_ROWS))]]
-    c.notes.append(f"deep: {len(groups)} groups, {len(deep)} affordable, {len(out)} rows"
-                   + (f", {len(out_swap)} swap rows" if c.swap else "") + ": "
+    c.notes.append(f"deep: {len(groups)} groups, {len(deep)} affordable, {len(out)} rows: "
                    + ", ".join(f"{d.key}${d.cost:,.0f}" + (f" sells {'+'.join(str(t) for t, _v in s)}" if s else "")
-                               for d, s in out + out_swap))
-    return out, out_swap
+                               for d, s in out))
+    return out
 
 
 def _targeting_drafts(c: _Ctx) -> list[_Draft]:
@@ -883,24 +854,22 @@ def _touched(acts: Iterable[Any]) -> set[int]:
     return {int(a.tower_id) for a in acts if getattr(a, "tower_id", None) is not None and int(a.tower_id) >= 0}
 
 
-def _funding(c: _Ctx, d: _Draft, *, defence: bool = True,
-             only_defence: bool = False) -> tuple[tuple[int, float], ...] | None:
+def _funding(c: _Ctx, d: _Draft, *, defence: bool = True) -> tuple[tuple[int, float], ...] | None:
     """The sells that fund ``d``: () when the cash pays it, the shortest prefix of the sell order (towers the row acts
     on left out) whose values cover the shortfall, None when nothing covers it. ``defence`` False: our defence towers
-    (non-eco) are not sold (B3's deep rows without the swap); ``only_defence``: only they are (B6's swap rows). When a
-    defence tower is sold and ``defence`` / ``only_defence`` was asked for (the deep rows), the row's cost must be at
-    least ``c.swap_min_x`` x the defence towers' sell value (B6), else None. The defaults: today's funding."""
+    (non-eco) are not sold (the deep rows). A deep row funded by a defence sale must cost at least ``c.swap_min_x`` x
+    the defence towers' sell value, else None."""
     need = float(d.cost) - float(c.cash)
     if need <= 1e-9:
         return ()
     touched = _touched(d.acts)
     got, out = 0.0, []
-    ratio = only_defence or (defence and d.deep)
+    ratio = defence and d.deep
     for tid in c.sell_order:
         if tid in touched or tid not in c.towers:
             continue
         is_def = c.towers[tid].type_name not in c.eco
-        if (is_def and not defence) or (only_defence and not is_def):
+        if is_def and not defence:
             continue
         v = float(c.sell_values.get(tid, 0.0))
         if v <= 0.0:
@@ -1184,7 +1153,7 @@ def _order(s: AnswerSpec) -> tuple:
 def enumerate_answers(state: Any, me: int, gd: Any, *, cash: float | None = None, loadout: Sequence[str],
                       round: int | None = None, enact_ticks: int = ENACT_TICKS, max_specs: int = MAX_SPECS,
                       sell_order: Sequence[int] | None = None, bad_spots: Iterable[Any] = (),
-                      notes: list[str] | None = None, swap_defence_sells: bool = False, swap_min_x: float = 2.0,
+                      notes: list[str] | None = None, swap_min_x: float = 2.0,
                       horizon_ticks: int | None = None, spike_rows: int = 0, spike_jitter_px: float = 0.0,
                       spike_seed: int = 1) -> list[AnswerSpec]:
     """Every priced defensive move of ``me`` on ``state`` (module docstring), at most ``max_specs`` rows: ``hold``
@@ -1192,19 +1161,16 @@ def enumerate_answers(state: Any, me: int, gd: Any, *, cash: float | None = None
     ``round``: the round the powers are priced at (default our field's); ``sell_order``: the tower ids in the order
     they fund a row (default :func:`default_sell_order`; a tower not listed is never sold); ``bad_spots``: (type, x,
     y) placements the game refused this match; ``notes``: receives one line per family that could not be read.
-    ``swap_defence_sells`` / ``swap_min_x`` (B6, the core's fields of the same names): deep rows may sell our other
-    defence towers when the row costs at least ``swap_min_x`` x their sell value (and the swap rows are made);
-    ``horizon_ticks``: the fork's length from the state's tick (B4: when an ability that starts on cooldown is
-    ready inside it). ``spike_rows`` > 0 (B3, the core's ``spike_rows_max`` with ``spikes_by_fork``): Red Hot Spikes
-    rows at that many spots (``decision_core.opening.spike_spots``, moved by ``spike_jitter_px`` from
+    ``swap_min_x``: the core's field of that name (:func:`_funding`); ``horizon_ticks``: the fork's length from the
+    state's tick (B4: when an ability that starts on cooldown is ready inside it). ``spike_rows`` > 0 (B3, the core's
+    ``spike_rows_max``): Red Hot Spikes rows at that many spots (``decision_core.opening.spike_spots``, moved by ``spike_jitter_px`` from
     ``spike_seed``) in place of the one row at ``RHS_FRACTION`` of the sent route.
 
-    Generation order (the truncation and dedupe priority): hold, upgrades, chains, the deep rows (B3) and the swap
-    rows (B6), powers, abilities, places, place chains, targeting, then the compounds (upgrade + targeting on the same
+    Generation order (the truncation and dedupe priority): hold, upgrades, chains, the deep rows (B3), powers, abilities, places, place chains, targeting, then the compounds (upgrade + targeting on the same
     tower, power + upgrade, place + upgrade on a standing tower, two upgrades) while room is left."""
     c = _ctx(state, me, gd, cash=cash, loadout=loadout, rnd=round, enact_ticks=enact_ticks, sell_order=sell_order,
              bad_spots=bad_spots)
-    c.swap, c.swap_min_x = bool(swap_defence_sells), float(swap_min_x)
+    c.swap_min_x = float(swap_min_x)
     c.horizon = None if horizon_ticks is None else int(horizon_ticks)
     c.spike_rows, c.spike_jitter_px, c.spike_seed = int(spike_rows), float(spike_jitter_px), int(spike_seed)
     cap = max(1, int(max_specs))
@@ -1214,13 +1180,13 @@ def enumerate_answers(state: Any, me: int, gd: Any, *, cash: float | None = None
             return fn()
         except Exception as e:  # noqa: BLE001 - one family failing keeps the others (noted)
             c.notes.append(f"{name}: {type(e).__name__}: {e}")
-            return [] if name not in ("upgrades", "places", "deep") else ([], [])
+            return [] if name not in ("upgrades", "places") else ([], [])
 
     ups, chains = part("upgrades", lambda: _upgrade_drafts(c))
     pows = part("powers", lambda: _power_drafts(c))
     abil = part("abilities", lambda: _ability_drafts(c))
     places, pchains = part("places", lambda: _place_drafts(c))
-    deep, swaps = part("deep", lambda: _deep_drafts(c, places))
+    deep = part("deep", lambda: _deep_drafts(c, places))
     tgts = part("targeting", lambda: _targeting_drafts(c))
     rows: list[AnswerSpec] = [HOLD]
     keys: set[tuple] = {dedupe_key(state, c.me, gd, HOLD)}
@@ -1242,7 +1208,7 @@ def enumerate_answers(state: Any, me: int, gd: Any, *, cash: float | None = None
     for d in list(ups) + list(chains):
         if not add(d):
             break
-    for d, s in list(deep) + list(swaps):
+    for d, s in deep:
         if not add(d, s):
             break
     for d in list(pows) + list(abil) + list(places) + list(pchains) + list(tgts):

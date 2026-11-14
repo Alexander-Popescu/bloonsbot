@@ -94,8 +94,7 @@ def tables_at(trace: Path, tick: int, *, workers: int | None = None, offence_kw:
               defence_kw: dict | None = None, timeout_s: float = 900.0) -> tuple[Any, Any, dict[str, Any]]:
     """``--core tables``: the position the live loop held at ``tick`` through ``decision_core.runner.LabRunner``
     (``on_state`` + ``run_until_idle``, in process or on ``workers`` pool workers) and decided by
-    ``decision_core.rules.LIVE_CORE`` (a fresh one: no match memory; its ``inherit_on_fail`` False reaches the
-    DefenceLab as in the player). Returns (the runner, the Decision or None, the ``tables/1`` record)."""
+    ``decision_core.rules.LIVE_CORE`` (a fresh one: no match memory). Returns (the runner, the Decision or None, the ``tables/1`` record)."""
     from bloonsim.decision_core.record import record as tables_record
     from bloonsim.decision_core.rules import LIVE_CORE
     from bloonsim.decision_core.runner import LabRunner
@@ -112,9 +111,6 @@ def tables_at(trace: Path, tick: int, *, workers: int | None = None, offence_kw:
             loadout = ()
     belief = Belief(tuple(load_types()))
     core = LIVE_CORE()
-    if getattr(core, "inherit_on_fail", True) is False:
-        defence_kw = dict(defence_kw or {})
-        defence_kw.setdefault("inherit_on_fail", False)
     runner = LabRunner(gd, workers=workers, loadout=loadout, offence_kw=offence_kw, defence_kw=defence_kw)
     t0 = time.perf_counter()
     runner.on_state(st, me, int(st.tick), belief)

@@ -44,13 +44,13 @@ window) or, in the harness, the queue ``_due`` issues. A running queue is pre-em
 eco sends only (R5) is also pre-empted by an R3 answer (F8, loss reading 2026-11-12). Harness only (issue 47): an
 economy or defence decision taken while the running queue holds only a rush's sends is queued alongside them (by
 tick; its due rows are issued before the rush's due sends); any other choice waits behind the running queue.
-**In-flight defence rows** (enact-fix, the core's ``inflight_guard``): a defence row (kind ``answer``) whose first
+**In-flight defence rows** (enact-fix): a defence row (kind ``answer``) whose first
 action went out is a transaction: a later p1 / lethal / r3 / kill choice cancels only the other decisions' rows and is
 queued behind it (``_queue_behind``: its first cash row one human gap after the in-flight row's last remaining cash
-row); with the core's ``inflight_hold_cancels`` (off by default) a passing hold (``how`` ``hold``, rows that know
-our last action) cancels its remaining rows; a row whose tower is gone is dropped by ``_due`` as before. Each
-decision's ``CoreContext.inflight`` carries the in-flight rows' pending spend / proceeds (``_plan_cash`` at enact,
-less what ran) and the (tower, path) pairs and sales they still make (``_inflight_view``). When such a row's last
+row); a row whose tower is gone is dropped by ``_due`` as before. Every queued row of ours is a pending action of the
+root (item 7: stamped on the fork base). Each
+decision's ``CoreContext.inflight`` carries the rows' pending spend / proceeds (``_plan_cash`` at enact,
+less what ran) and the (tower, path) pairs and sales they still make (``_inflight_view``). When a defence row's last
 action lands (``_settle``, harness) its landing tick becomes our last action: the hold-back waits for rows newer than
 it. Live: the Runner's defence transaction is not flipped (the new one waits behind it).
 
@@ -107,7 +107,7 @@ class TablesPlayer(RootPlayer):
     ``background``: the scheduler's thread (live) instead of a stepped budget (headless); ``lab_budget_s``: that
     budget; ``max_holdback_ticks``: how long rows older than our last action hold back (not while lives fall);
     ``core``: the decision core (default ``rules.LIVE_CORE(max_staleness_ticks=, max_holdback_ticks=, seed=)``, the
-    player's own seed, reset with the match; its ``inherit_on_fail`` False reaches the DefenceLab, rule R10);
+    player's own seed, reset with the match);
     ``runner_kw``: extra ``LabRunner`` arguments (``offence_kw``, ``defence_kw``, ``rebase_ticks``, ...);
     ``executor``: a fork executor the runner uses instead of its own pool (not closed by :meth:`close`)."""
 
@@ -186,7 +186,7 @@ class TablesPlayer(RootPlayer):
         #: round 11 fix: the live reaction's refused actions (tick, action type, reject reason), for the log
         self.pi_refused: list[tuple[int, str, str]] = []
         self._pi_refused_logged = 0
-        #: ``RuleCoreV2.live_react_priced``: the reaction decisions issued, the periods held back because the line
+        #: the priced live reaction: the reaction decisions issued, the periods held back because the line
         #: table did not value the reaction best (``pi_priced_out``) or had no row / no table of the round for it
         #: (``pi_unpriced``); the last state noted ((state, keys); None: nothing pending) and whether this episode's
         #: unpriced reaction asked for a new decision already; ``live_react_unpriced_ticks``: the tick the unpriced
@@ -200,7 +200,7 @@ class TablesPlayer(RootPlayer):
         self._pi_unpriced_since: int | None = None
         self.pi_log: list[str] = []  # the state-change notes, for the decision log
         self._pi_log_logged = 0
-        #: M8 (design §10, ``RuleCoreV2.follow_line``): the line being followed (``_start_line``), the trigger of the
+        #: M8 (design §10): the line being followed (``_start_line``), the trigger of the
         #: last decision, and the counters the log carries (``follow`` in each record)
         self._line: dict[str, Any] | None = None
         self._last_line: dict[str, Any] | None = None
@@ -257,11 +257,8 @@ class TablesPlayer(RootPlayer):
             # review item 6: a core parameter like the others (the version's params["core"]); runner_kw overrides it
             kw["rebase_on_send_min_ticks"] = int(self.core.rebase_on_send_min_ticks)
         kw.update(self.runner_kw)
-        if getattr(self.core, "inherit_on_fail", True) is False:
-            # R10: a failing hold's readings are not inherited by the answers (the lethal picks read their own forks)
-            dk = dict(kw.get("defence_kw") or {})
-            dk.setdefault("inherit_on_fail", False)
-            kw["defence_kw"] = dk
+        dk = dict(kw.get("defence_kw") or {})
+        kw["defence_kw"] = dk
         rf = getattr(self.core, "_reserve_floor", None)
         if callable(rf):
             # B2: the DefenceLab's cash trigger reads the core's reserve (the floor by round; the lab raises it to the
@@ -277,101 +274,47 @@ class TablesPlayer(RootPlayer):
                 dk.setdefault(f, v)
                 kw["defence_kw"] = dk
         self.runner = LabRunner(self.gd, **kw)
-        if getattr(self.core, "swap_defence_sells", False):
-            # B6: the DefenceLab makes the swap rows the core may then take (read by ``DefenceLab.refresh``)
-            self.runner.defence.swap_defence_sells = True
-            self.runner.defence.swap_min_x = float(getattr(self.core, "swap_min_x", 2.0))
         dl = self.runner.defence
-        if getattr(self.core, "spikes_by_fork", False) and int(getattr(self.core, "spike_rows_max", 0)) > 0:
-            # B3: the DefenceLab makes one Red Hot Spikes row per candidate spot (read by ``DefenceLab.refresh``)
-            dl.spike_rows_max = int(self.core.spike_rows_max)
+        c = self.core
+        # B3: the DefenceLab makes one Red Hot Spikes row per candidate spot (read by ``DefenceLab.refresh``)
+        if int(c.spike_rows_max) > 0:
+            dl.spike_rows_max = int(c.spike_rows_max)
         # the spike spots' seeded jitter (B3's ANSWER rows and M1's power options)
-        dl.spike_jitter_px = float(getattr(self.core, "spike_jitter_px", 0.0))
-        dl.spike_seed = int(getattr(self.core, "seed", 1))
-        if getattr(self.core, "lines_decide", False):
-            # M1 (decision design 2026-11-13): the DefenceLab forks the line of every generated option on every root
-            dl.lines_on = True
-            dl.line_rows_max = int(self.core.line_rows_max)
-            dl.line_horizon_rounds = int(self.core.line_horizon_rounds)
-            dl.line_horizon_cap_ticks = int(self.core.line_horizon_cap_ticks)
-            # the value the lab reads (its bound, pruning, the continuation's income tail) is the core's
-            dl.line_value_params = self.core.value_params(self.gd, tuple(self.cfg.towers))
-            dl.lines_bound_order = bool(getattr(self.core, "lines_bound_order", False))
-            # M3: scenarios in the line forks (his rushes by the send model, his stream, our reaction inside)
-            dl.line_scenarios = bool(getattr(self.core, "lines_scenarios", False)) and dl.lines_bound_order
-            # ... from this round on (``DefenceLab.line_flags``: before it a root runs as with the scenarios off)
-            dl.line_scenarios_from_round = int(getattr(self.core, "lines_scenarios_from_round", 0) or 0)
-            dl.threat_timing = str(getattr(self.core, "threat_timing", "equal"))
-            dl.line_stream_window_ticks = int(getattr(self.core, "stream_window_ticks", 0))
-            pi = getattr(self.core, "pi_react_rbe", None)
-            dl.pi_react_rbe = None if pi is None else float(pi)
-            dl.line_pro_templates = bool(getattr(self.core, "line_pro_templates", False))
-            # M4: the ANSWER enumeration's rows are line options (no ANSWER forks of their own; R2 is off)
-            dl.line_answers = bool(getattr(self.core, "answers_as_options", False)) and dl.line_scenarios
-            # M5: the economy moves (eco sends, farm moves, withdrawals) are line options too
-            dl.line_sends = bool(getattr(self.core, "sends_as_options", False)) and dl.line_answers
-            # follow-up item 4: the offence lab's RUSH rows are line options of the root ([A-SEP])
-            dl.line_rush = bool(getattr(self.core, "sends_as_lines", False)) and dl.line_sends
-            dl.line_rush_staleness_ticks = int(getattr(self.core, "max_staleness_ticks", 600))
-            dl.line_bound_eco_back = bool(getattr(self.core, "bound_eco_back", True))
-            dl.line_inherit = bool(getattr(self.core, "line_inherit", True))
-            dl.line_stage3_on = bool(getattr(self.core, "line_stage3", True))
-            # the stage-3 reads on demand: the budget of rows other than wait per root, and the core's table rule
-            dl.line_stage3_max = int(getattr(self.core, "line_stage3_max", 6))
-            dl.line_same_depth = bool(getattr(self.core, "lines_same_depth", True))
-            dl.line_rearm = bool(getattr(self.core, "line_rearm", True))
-            # round 3 items 1 and 3: the rows carried across roots, the cash tolerance of their key, the bound alive
-            # only for an option that adds defence where wait dies
-            dl.line_carry_on = bool(getattr(self.core, "line_carry", True))
-            dl.line_carry_cash_tol = float(getattr(self.core, "line_carry_cash_tol", 500.0))
-            dl.line_est_save_share = float(getattr(self.core, "line_est_save_share", 0.5))
-            dl.line_bound_saves = bool(getattr(self.core, "bound_saves", False))
-            # round 3 item 5: the reaction (live pi and the line forks' pi) changes targeting too
-            dl.line_react_target = bool(getattr(self.core, "react_targeting", False))
-            # M9 (design §11): his side's policy in our line forks
-            dl.line_his_policy = str(getattr(self.core, "line_his_policy", "static") or "static")
-            dl.line_collect_ticks = int(getattr(self.core, "line_collect_ticks", 0) or 0)
-            dl.line_his_quiet_ticks = int(getattr(self.core, "line_his_quiet_ticks", 0) or 0)
-            dl.line_cont_hold_rush = bool(getattr(self.core, "line_cont_hold_rush", False))
-            dl.line_his_types_top_rows = int(getattr(self.core, "line_his_types_top_rows", 0) or 0)  # round 9 item 1
-            dl.line_his_type2_min = float(getattr(self.core, "line_his_type2_min", 2.0))
-            # round 10 decision A: his typed part's eco test and RBE gate
-            dl.line_his_typed_eco_catalogue = bool(getattr(self.core, "line_his_typed_eco_catalogue", False))
-            tr = getattr(self.core, "line_his_typed_rbe", None)
-            if tr is None:
-                tr = getattr(self.core, "pi_react_rbe", None)
-            dl.line_his_typed_rbe = None if tr is None or float(tr) <= 0.0 else float(tr)
-            dl.line_his_mirror_eco_filter = bool(getattr(self.core, "line_his_mirror_eco_filter", False))
-            dl.line_recourse = bool(getattr(self.core, "line_recourse", False))  # round 10 decision B
-            # round 11: the one danger trigger (``opponent.danger``) for every reaction
-            drbe = getattr(self.core, "react_progress_rbe", None)
-            if drbe is None:
-                drbe = getattr(self.core, "pi_react_rbe", None)
-            dl.react_danger = ({"rbe": 60.0 if drbe is None else float(drbe),
-                                "progress": float(getattr(self.core, "react_progress", 0.6)),
-                                "check_ticks": int(getattr(self.core, "react_check_ticks", 30))}
-                               if bool(getattr(self.core, "react_danger", False)) else None)
-            mcr = getattr(self.core, "line_his_mirror_cash_rounds", None)  # round 9 item 3
-            dl.line_his_mirror_cash_rounds = None if mcr is None else float(mcr)
-            dl.line_eco_sends = bool(getattr(self.core, "eco_sends_all", True))
-            # M7: the stored sources as options beside the generated ones; spots from the map's route per type
-            dl.line_stored = bool(getattr(self.core, "stored_as_options", True))
-            dl.line_route_spots = int(getattr(self.core, "route_spots", 0))
-            # item 10: the offence lab forks its rush specs in the order of their bound (inside a priority tier)
-            ol = self.runner.offence
-            ol.bound_order = bool(getattr(self.core, "offence_bound_order", True))
-            ol.value_params = dl.line_value_params
-            mx = getattr(self.core, "line_answer_rows_max", None)
-            dl.line_answer_rows_max = None if mx is None else int(mx)
-        elif getattr(self.core, "opening_by_fork", False) and int(getattr(self.core, "opening_candidates_max", 0)) > 0:
-            # B1 (pre-M1): the DefenceLab forks the opening's candidate lines on every root while R0's opening is on
-            dl.opening_rows_max = int(self.core.opening_candidates_max)
-            dl.opening_fork_ticks = int(getattr(self.core, "opening_fork_ticks", 2400))
-            dl.opening_rounds = int(getattr(self.core, "opening_rounds", 2))
-            dl.opening_open_fn = getattr(self.core, "opening_open", None)
-            dl.opening_skip_fn = getattr(self.core, "_opening_skip_types", None)
-            dl.opening_limit_fn = getattr(self.core, "opening_limit", None)
-            dl.opening_value_rounds = float(getattr(self.core, "opening_value_rounds", 5))
+        dl.spike_jitter_px = float(c.spike_jitter_px)
+        dl.spike_seed = int(c.seed)
+        # M1 (decision design 2026-11-13): the DefenceLab forks the line of every generated option on every root
+        dl.lines_on = True
+        dl.line_horizon_rounds = int(c.line_horizon_rounds)
+        dl.line_horizon_cap_ticks = int(c.line_horizon_cap_ticks)
+        # the value the lab reads (its bound, pruning, the continuation's income tail) is the core's
+        dl.line_value_params = c.value_params(self.gd, tuple(self.cfg.towers))
+        # M3-M5: scenarios, answers, economy moves and the offence lab's RUSH rows as line options from this round on
+        # (``DefenceLab.line_flags``: before it a root runs the natural rounds only)
+        dl.line_scenarios_from_round = int(c.lines_scenarios_from_round or 0)
+        dl.line_stream_window_ticks = int(c.stream_window_ticks)
+        dl.pi_react_rbe = None if c.pi_react_rbe is None else float(c.pi_react_rbe)
+        dl.line_rush_staleness_ticks = int(c.max_staleness_ticks)
+        # the stage-3 reads on demand: the budget of rows other than wait per root
+        dl.line_stage3_max = int(c.line_stage3_max)
+        # round 3 item 1: the rows carried across roots, the cash tolerance of their key
+        dl.line_carry_cash_tol = float(c.line_carry_cash_tol)
+        dl.line_est_save_share = float(c.line_est_save_share)
+        dl.line_collect_ticks = int(c.line_collect_ticks or 0)
+        dl.line_his_quiet_ticks = int(c.line_his_quiet_ticks or 0)
+        dl.line_his_types_top_rows = int(c.line_his_types_top_rows or 0)  # round 9 item 1
+        dl.line_his_type2_min = float(c.line_his_type2_min)
+        # round 10 decision A: his typed part's RBE gate
+        tr = c.line_his_typed_rbe if c.line_his_typed_rbe is not None else c.pi_react_rbe
+        dl.line_his_typed_rbe = None if tr is None or float(tr) <= 0.0 else float(tr)
+        # round 11: the one danger trigger (``opponent.danger``) for every reaction
+        drbe = c.react_progress_rbe if c.react_progress_rbe is not None else c.pi_react_rbe
+        dl.react_danger = {"rbe": 60.0 if drbe is None else float(drbe), "progress": float(c.react_progress),
+                           "check_ticks": int(c.react_check_ticks)}
+        mcr = c.line_his_mirror_cash_rounds  # round 9 item 3
+        dl.line_his_mirror_cash_rounds = None if mcr is None else float(mcr)
+        # M7: placements at spots from the map's route per type
+        dl.line_route_spots = int(c.route_spots)
+        self.runner.offence.value_params = dl.line_value_params
 
     def _close_runner(self) -> None:
         r, self.runner = self.runner, None
@@ -412,7 +355,7 @@ class TablesPlayer(RootPlayer):
             # the results themselves are read at every call (``_line_results``, round 7)
             for k in [k for k, v in self._line_out.items() if tick - int(v[0]) > self.follow_out_max_ticks]:
                 self._line_out.pop(k, None)
-        if self._follow_on() and self._line is not None:
+        if self._line is not None:
             fo = self._follow(obs)  # M8: following the chosen line; None = a trigger: decide now
             if fo is not None:
                 return fo
@@ -432,10 +375,10 @@ class TablesPlayer(RootPlayer):
             st = base
         # item 7: the harness's queued rows are pending actions of the root (live, the loop's are not stamped: the
         # hold-back on rows that predate our action stays)
-        pending = self._pending_on() and self.own_schedule
-        if st is not base and self.own_schedule and (self._guard_on() or pending):
+        pending = self.own_schedule
+        if st is not base and self.own_schedule:
             self._stamp_inflight(st)  # bugs-core 3: the fork base carries the in-flight rows' purchases
-        if st is not base and not self.own_schedule and self._pending_on():
+        if st is not base and not self.own_schedule:
             self._stamp_live_pending(st, tick)  # round 3 item 8: live, the loop's rows still due
         runner.bad_spots = tuple(sorted(self._bad_spots))
         # his waves seen on our track (RootPlayer._events: Observation.own_field_sends): the DefenceLab's stream (T2)
@@ -470,10 +413,9 @@ class TablesPlayer(RootPlayer):
         d = None
         ctx = runner.context(seq=self.decisions + 1)
         ctx.bad_spots = tuple(runner.bad_spots)  # the opening's spots skip the placements the game refused
-        if self._guard_on():
-            ctx.inflight = self._inflight_view(tick)  # enact-fix: the in-flight defence rows' pending cash
+        ctx.inflight = self._inflight_view(tick)  # enact-fix: the in-flight defence rows' pending cash
         predate = hold is not None and after is not None and int(hold["base_tick"]) <= after
-        quiet = bool(getattr(runner, "follow_quiet", False)) and self._follow_on()
+        quiet = bool(getattr(runner, "follow_quiet", False))
         try:
             if hold is None:
                 held = "no hold row"
@@ -492,9 +434,6 @@ class TablesPlayer(RootPlayer):
                     # round 5 item 3: a quiet trigger (a round start, a better candidate) decides on the root the
                     # followed line still matches: its age is not staleness
                     core = replace(core, max_staleness_ticks=10 ** 9)
-                mem = getattr(core, "mem", None)
-                if mem is not None and hasattr(mem, "follow_trigger"):
-                    mem.follow_trigger = self._trigger if self._follow_on() else None  # M8: "better" acts at once
                 d = core.decide(snap, eco=snap.eco, belief=self.belief, obs=obs, state=st, me=me, tick=tick, ctx=ctx)
                 if d is not None and core is not self.core:
                     d = replace(d, flags=tuple(d.flags) + ("stale_rows_lives_falling" if falling
@@ -523,21 +462,7 @@ class TablesPlayer(RootPlayer):
         if hold is not None and after is not None and int(hold["base_tick"]) > after:
             self._acted.clear()  # the tables know the last action (and every earlier one) now
             self._acted_tick = None
-        if d is not None and d.kind == "hold" and d.how == "hold" and self.own_schedule and self._guard_on() \
-                and bool(getattr(self.core, "inflight_hold_cancels", False)) \
-                and bool((d.p1 or {}).get("hold_passes")) and PREDATE_FLAG not in tuple(d.flags or ()):
-            # enact-fix: a passing hold is the one later choice that cancels an in-flight defence row's remaining rows
-            prot = self._protected_tokens()
-            if prot:
-                from bloonsim.search.root import token_of
-
-                gone = [a for _t, a in self._queue if str(token_of(a)) in prot]
-                self._queue = [(t, a) for t, a in self._queue if str(token_of(a)) not in prot]
-                if not self._queue:
-                    self._running = None
-                self._note(f"t{tick} tx: the hold passes: in-flight {sorted(prot)} cancelled ({len(gone)} rows)")
-                self._dropped(gone, "the hold passes: in-flight row cancelled")
-        if self._follow_on() and d is not None:
+        if d is not None:
             try:
                 self._start_line(d, snap, tick, st, me, int(getattr(obs, "round", 0) or 0))  # M8: followed from here
             except Exception as e:  # noqa: BLE001 - no line: the next decision comes at the period (noted)
@@ -548,7 +473,7 @@ class TablesPlayer(RootPlayer):
                 self.runner.follow_quiet = self._line is not None  # round 5 item 3: no re-base while it matches
         if d is None or d.kind == "hold" or not d.actions:
             return []
-        if self._follow_on() and self._line_out:
+        if self._line_out:
             # round 6 item 3: an action the followed line issued whose result has not come back is not issued again
             # by the decision a trigger made (a resumed line keeps its step index; this is the decision's side)
             from bloonsim.lab.answers import action_to_dict
@@ -580,10 +505,6 @@ class TablesPlayer(RootPlayer):
         return out
 
     # ---- M8 (design §10): the chosen line is followed ----
-    def _follow_on(self) -> bool:
-        """``RuleCoreV2.follow_line`` with the line block on (``lines_decide``)."""
-        return bool(getattr(self.core, "follow_line", False)) and bool(getattr(self.core, "lines_decide", False))
-
     def _start_line(self, d: Any, snap: Any, tick: int, st: Any, me: int, rnd: int = 0) -> None:
         """M8: the line the decision ``d`` chose (``p1.lines.chosen``: an option, wait, a send, a saved-for line) is
         followed from here: the fork row's accepted policy actions (``row["follow"]``, tick order) less the ones the
@@ -858,7 +779,7 @@ class TablesPlayer(RootPlayer):
                     st2 = clone_state(st)
                 except Exception:  # noqa: BLE001 - a stand-in state: as is
                     st2 = st
-                if st2 is not st and self.own_schedule and (self._guard_on() or self._pending_on()):
+                if st2 is not st and self.own_schedule:
                     self._stamp_inflight(st2)
                 self.runner.on_state(st2, me, tick, self.belief, lives_falling=self._lives_falling(tick, lives))
                 if not self.background:  # live: the labs' own thread reads (``LabRunner.start``)
@@ -901,8 +822,7 @@ class TablesPlayer(RootPlayer):
                         and float(best["V"]) > cur + margin + 1e-9:
                     # round 5 item 2: a switch waits for the reader to finish the root unless a real deadline is on
                     # (a leak of wait's before the read deadline, his rush on our field, our lives falling, the hold
-                    # row's P(death) above read_hold_pdeath; that last one, like the core's, not before the scenario
-                    # round: off while lines_decide and lines_scenarios are on and the round is below
+                    # row's P(death) above read_hold_pdeath; that last one, like the core's, not before
                     # lines_scenarios_from_round)
                     n_un = int(meta.get("unread") or 0)
                     dl = None
@@ -915,9 +835,7 @@ class TablesPlayer(RootPlayer):
                         hold = snap.row("answer", "hold")
                         hpd = float((hold or {}).get("p_death_expected") or 0.0)
                         thr = getattr(c, "read_hold_pdeath", None)
-                        scen_round_off = bool(getattr(c, "lines_decide", False)
-                                              and getattr(c, "lines_scenarios", False)) \
-                            and rnd < int(getattr(c, "lines_scenarios_from_round", 0) or 0)
+                        scen_round_off = rnd < int(c.lines_scenarios_from_round or 0)
                         if dl is None and thr is not None and not scen_round_off and hpd > float(thr) + 1e-12:
                             dl = f"hold_p_death{hpd:.3f}"
                     if n_un == 0 or dl is not None:
@@ -1071,15 +989,13 @@ class TablesPlayer(RootPlayer):
                 self._live_acts.pop(next(iter(self._live_acts)))
             live_rush = self._live_rush is not None and int(tick) <= int(self._live_rush[1])
             last = max((int(o) for o, _a in acts), default=0)
-            if d.kind == "answer" or self._pending_on():
-                # round 3 item 8: with pending_in_root every kind's rows are kept (the live fork base stamps the ones
-                # still due, ``_stamp_live_pending``)
-                plan = self._plan_cash(d, acts)
-                self._live_plan[str(d.token)] = [(int(tick) + int(o), s, p, a)
-                                                 for (o, a), (s, p) in zip(acts, plan)]
-                while len(self._live_plan) > 64:
-                    self._live_plan.pop(next(iter(self._live_plan)))
-            if self._guard_on() and self._live_answer_running(int(tick)) and (urgent or kill or defence):
+            # round 3 item 8: every kind's rows are kept (the live fork base stamps the ones still due,
+            # ``_stamp_live_pending``)
+            plan = self._plan_cash(d, acts)
+            self._live_plan[str(d.token)] = [(int(tick) + int(o), s, p, a) for (o, a), (s, p) in zip(acts, plan)]
+            while len(self._live_plan) > 64:
+                self._live_plan.pop(next(iter(self._live_plan)))
+            if self._live_answer_running(int(tick)) and (urgent or kill or defence):
                 # enact-fix: the defence transaction the Runner runs is not flipped: this one waits behind it (the
                 # Runner holds it and reports it not enacted when it never runs)
                 self._note(f"t{tick} tx: {d.id} behind the in-flight defence transaction (no flip)")
@@ -1113,7 +1029,7 @@ class TablesPlayer(RootPlayer):
                 if callable(drop):
                     drop(d.token)
                 return []
-            prot = self._protected_tokens() if self._guard_on() else set()
+            prot = self._protected_tokens()
             if prot and (urgent or kill or defence):
                 # enact-fix: an in-flight defence row (its first action went out) is not cancelled or replaced: the
                 # other decisions' queued rows are cancelled as before, this decision's rows are queued behind it
@@ -1162,9 +1078,7 @@ class TablesPlayer(RootPlayer):
         """Harness: an enacted decision's actions tracked (``_runs``) and its kind noted (``_tx_kind``)."""
         self._runs[str(d.token)] = {"actions": [a for _o, a in acts], "issued": set(), "ran": set(), "notrun": [],
                                     "tick": int(tick), "why": [],
-                                    "plan": self._plan_cash(d, acts) if (
-                                        str(d.kind) == "answer" or self._pending_on())
-                                    else []}
+                                    "plan": self._plan_cash(d, acts)}
         self._tx_kind[str(d.token)] = (str(d.kind), str(d.how))
         while len(self._tx_kind) > 512:
             self._tx_kind.pop(next(iter(self._tx_kind)))
@@ -1190,14 +1104,6 @@ class TablesPlayer(RootPlayer):
         return kind == "economy" and how == "r5" and int(tick) <= int(end)
 
     # ---- enact-fix: the in-flight defence row ----
-    def _guard_on(self) -> bool:
-        """The core's ``inflight_guard`` (``RuleCoreV2``; a core without the field: off)."""
-        return bool(getattr(self.core, "inflight_guard", False))
-
-    def _pending_on(self) -> bool:
-        """Item 7: the core's ``pending_in_root`` with its line block on (``lines_decide``)."""
-        return bool(getattr(self.core, "pending_in_root", False)) and bool(getattr(self.core, "lines_decide", False))
-
     def _live_answer_running(self, tick: int) -> bool:
         """Live: the newest transaction handed to the loop (not reported unsent) is a defence row still in its
         window: the Runner is taken to be running it."""
@@ -1208,7 +1114,7 @@ class TablesPlayer(RootPlayer):
 
     def _protected_tokens(self) -> set[str]:
         """Harness: the defence rows (kind ``answer``) with rows still queued whose first action went out (issued
-        or ran): transactions no later choice cancels or replaces (a passing hold aside)."""
+        or ran): transactions no later choice cancels or replaces."""
         from bloonsim.search.root import token_of
 
         queued = {str(token_of(a)) for _t, a in self._queue}
@@ -1256,10 +1162,10 @@ class TablesPlayer(RootPlayer):
         return out
 
     def _inflight_view(self, tick: int) -> dict[str, Any] | None:
-        """The defence rows in flight (first action out, an action still due): their pending spend and proceeds,
-        the (tower, path) pairs they still upgrade and the towers they still sell (``CoreContext.inflight``); None:
-        nothing in flight. Harness: by the actions' results (``_runs``); live: an action is taken as landed once its
-        due tick plus the enact latency has passed."""
+        """Our decisions' rows in flight (any kind, issued or not, an action still due): their pending spend and
+        proceeds, the (tower, path) pairs they still upgrade and the towers they still sell (``CoreContext.inflight``);
+        None: nothing in flight. Harness: by the actions' results (``_runs``); live: an action is taken as landed
+        once its due tick plus the enact latency has passed."""
         spend = proceeds = 0.0
         paths: set[tuple[int, int]] = set()
         selling: set[int] = set()
@@ -1275,13 +1181,9 @@ class TablesPlayer(RootPlayer):
             elif n == "SellTower":
                 selling.add(int(a.tower_id))
 
-        pending = self._pending_on()
         if self.own_schedule:
+            # item 7: every queued decision's rows still to run are pending, issued or not, any kind
             for tok, run in self._runs.items():
-                if pending:
-                    pass  # item 7: every queued decision's rows still to run are pending, issued or not, any kind
-                elif self._tx_kind.get(tok, ("?", "?"))[0] != "answer" or not (run["issued"] or run["ran"]):
-                    continue
                 gone = {id(x) for x in run["notrun"]}
                 plan = run.get("plan") or []
                 pend = [(i, x) for i, x in enumerate(run["actions"]) if id(x) not in run["ran"] and id(x) not in gone]
@@ -1308,24 +1210,15 @@ class TablesPlayer(RootPlayer):
                 "selling": sorted(selling)}
 
     def _stamp_inflight(self, st: Any) -> int:
-        """Harness (bugs-core 3): the queued rows not yet issued of the defence rows in flight (``_inflight_view``'s
-        set: an answer run whose first action went out) stamped on the fork base ``st`` (a clone) at their due tick
-        plus :data:`INFLIGHT_LAG_TICKS` (the rows issued and not applied are on it already). The labs' forks then
-        play the in-flight purchase (a hold read on a base without it read death and the next rows sold again, issue
-        79), and ``lab.answers.pending_cash`` takes its spend from the rows' cash, as the core's ``inflight`` does.
-        Returns the rows stamped."""
+        """Harness (bugs-core 3, follow-up item 7, design §5.2): every queued row of ours (an answer, a rush's sends
+        still to go, an economy move; its first row out or not) is a pending action of the root: stamped on the fork
+        base ``st`` (a clone) at its due tick plus :data:`INFLIGHT_LAG_TICKS` (the rows issued and not applied are on
+        it already). Both labs' forks then play it (his-side forks carry our rush in flight too), and
+        ``lab.answers.pending_cash`` takes its spend from the rows' cash, as the core's ``inflight`` does. Returns the
+        rows stamped."""
         from bloonsim.match.actions import StampedAction
-        from bloonsim.search.root import token_of
 
-        if self._pending_on():
-            # follow-up item 7 (design §5.2): every queued row of ours is a pending action of the root, whatever its
-            # kind (an answer, a rush's sends still to go, an economy move) and whether or not its first row went out;
-            # both labs fork this base, so his-side forks carry our rush in flight too
-            toks = {str(token_of(a)) for _t, a in self._queue}
-        else:
-            toks = {tok for tok, run in self._runs.items()
-                    if self._tx_kind.get(tok, ("?", "?"))[0] == "answer" and (run["issued"] or run["ran"])}
-        rows = [(int(t), a) for t, a in self._queue if str(token_of(a)) in toks] if toks else []
+        rows = [(int(t), a) for t, a in self._queue]
         if not rows:
             return 0
         try:
@@ -1458,14 +1351,11 @@ class TablesPlayer(RootPlayer):
         it answers in the forks: the DefenceLab's self policy (the monotone catalogue, powers, abilities, eco sales
         while his rush is on our field) armed on each new root's board with the trigger ``pi_react_rbe`` (not while it
         is answering), fed every observation (``ReactionPolicy.observe``), deciding every
-        :data:`PI_PERIOD_TICKS` ticks on our cash. ``RuleCoreV2.live_react`` False, no
-        line scenarios, or no root yet: nothing."""
+        :data:`PI_PERIOD_TICKS` ticks on our cash, issued when the line table prices it (:meth:`_pi_priced`). No
+        root yet: nothing."""
         c = self.core
-        if not (getattr(c, "live_react", False) and getattr(c, "lines_scenarios", False)) or self.runner is None:
+        if self.runner is None:
             return []
-        priced = bool(getattr(c, "live_react_priced", False))
-        if not priced and int(getattr(obs, "round", 0) or 0) < int(getattr(c, "lines_scenarios_from_round", 0) or 0):
-            return []  # unpriced, the scenarios (and with them the live reaction) apply from this round on
         if bool(getattr(obs, "match_over", False)):
             return []
         tick = int(obs.tick)
@@ -1502,8 +1392,8 @@ class TablesPlayer(RootPlayer):
             if tick < self._pi_next:
                 return []
             self._pi_next = tick + PI_PERIOD_TICKS
-            # ``live_react_priced``: what the policy would issue, on a copy; issued only when the line table prices it
-            if priced and not self._pi_priced(obs, tick):
+            # what the policy would issue, on a copy; issued only when the line table prices it
+            if not self._pi_priced(obs, tick):
                 return []
             # the cash on hand, as the fork's reaction reads it (``VulnForker.run_vuln``: ``r.cash``)
             acts = list(self._pi.live(obs, cash=float(obs.me.cash or 0.0)) or ())
@@ -1518,7 +1408,7 @@ class TablesPlayer(RootPlayer):
         return acts
 
     def _pi_priced(self, obs: Any, tick: int) -> bool:
-        """``RuleCoreV2.live_react_priced``: whether the live reaction's decision of this period goes out. The policy
+        """Whether the live reaction's decision of this period goes out. The policy
         decides on a copy (``ReactionPolicy.peek_copy``): nothing to issue, the real one decides too (the same empty
         answer; its state moves on as before). Else the reaction keys of the actions (``line:react:<key>`` rows) are
         priced on the core's latest line table of this round (``_V2Memory.line_table``, the V the choice used): they
@@ -1588,7 +1478,7 @@ class TablesPlayer(RootPlayer):
         if state == "unpriced" and not self._pi_danger:
             # item (e): the root that prices the reaction is read: a new decision now (the followed line ends)
             self._pi_danger = True
-            if self._follow_on() and self._line is not None:
+            if self._line is not None:
                 self._end_line("danger", tick, int(getattr(obs.me, "lives", 0) or 0))
             self._next = min(int(self._next), tick + 1)
         if state == "issued":
@@ -1707,8 +1597,8 @@ class TablesPlayer(RootPlayer):
 
     def _settle(self, tok: str) -> None:
         """Once every action of decision ``tok`` ran or did not: none ran -> :meth:`not_enacted` (the core forgets
-        the whole decision); some did not -> ``core.not_run`` (only the memory those steps carried: the label ban,
-        the touched / targeted marks of towers no step that ran touched, the power tick); all ran -> nothing."""
+        the whole decision); some did not -> ``core.not_run`` (only the memory those steps carried: the power tick);
+        all ran -> nothing."""
         run = self._runs.get(tok)
         if run is None:
             return
@@ -1716,8 +1606,7 @@ class TablesPlayer(RootPlayer):
         if any(id(x) not in run["ran"] and id(x) not in gone for x in run["actions"]):
             return  # a step still in flight or queued
         del self._runs[tok]
-        if run["ran"] and run.get("landed") is not None and self._guard_on() \
-                and self._tx_kind.get(tok, ("?", "?"))[0] == "answer":
+        if run["ran"] and run.get("landed") is not None and self._tx_kind.get(tok, ("?", "?"))[0] == "answer":
             # enact-fix: a defence row's transaction ends when its last action lands: the next decision reads rows
             # that know it (the hold-back keys on that landing tick, not the decision tick; DUDOLCK/0@12374 t13610
             # sold a farm on a hold row from t13556 that predated the ability fired at t13601)
@@ -1763,27 +1652,25 @@ class TablesPlayer(RootPlayer):
                             top_n=self.record_top_n)
             rec.update(player=self.name, held_back=held, hold_age_ticks=age, lives_falling=bool(falling),
                        notes=list(ctx.notes)[:20])
-            if self._follow_on():
-                # M8: the trigger of this decision and the follow counters so far
-                fs = self.follow_stats
-                rec["trigger"] = self._trigger
-                rec["follow"] = {"lines": fs["lines"], "steps": fs["steps"], "refused": fs["refused"],
-                                 "follow_ticks": fs["follow_ticks"], "triggers": dict(fs["triggers"]),
-                                 "parity": fs["parity"][-1:] if fs["parity"] else [],
-                                 "unread": dict(list(fs["unread"].items())[-1:]),
-                                 # round 5: the parity point and the switch of this trigger, the counters
-                                 "parity_pt": (fs.get("parity_pts") or [None])[-1] if self._trigger else None,
-                                 "better_at": (fs.get("better_at") or [None])[-1] if self._trigger == "better"
-                                 else None,
-                                 "resumed": fs.get("resumed", 0), "better_waits": fs.get("better_waits", 0),
-                                 "cash_checks": fs.get("cash_checks", 0),
-                                 # round 7 item 4: line actions refused on their first issue / on a retry, by reason
-                                 "refused_first": dict(fs.get("refused_first") or {}),
-                                 "refused_retry": dict(fs.get("refused_retry") or {}),
-                                 "refused_log": list(fs.get("refused_log") or [])[-10:],
-                                 "not_twice": fs.get("not_twice", 0), "cash_waits": fs.get("cash_waits", 0),
-                                 "power_waits": fs.get("power_waits", 0)}
-                self._trigger = None
+            # M8: the trigger of this decision and the follow counters so far
+            fs = self.follow_stats
+            rec["trigger"] = self._trigger
+            rec["follow"] = {"lines": fs["lines"], "steps": fs["steps"], "refused": fs["refused"],
+                             "follow_ticks": fs["follow_ticks"], "triggers": dict(fs["triggers"]),
+                             "parity": fs["parity"][-1:] if fs["parity"] else [],
+                             "unread": dict(list(fs["unread"].items())[-1:]),
+                             # round 5: the parity point and the switch of this trigger, the counters
+                             "parity_pt": (fs.get("parity_pts") or [None])[-1] if self._trigger else None,
+                             "better_at": (fs.get("better_at") or [None])[-1] if self._trigger == "better" else None,
+                             "resumed": fs.get("resumed", 0), "better_waits": fs.get("better_waits", 0),
+                             "cash_checks": fs.get("cash_checks", 0),
+                             # round 7 item 4: line actions refused on their first issue / on a retry, by reason
+                             "refused_first": dict(fs.get("refused_first") or {}),
+                             "refused_retry": dict(fs.get("refused_retry") or {}),
+                             "refused_log": list(fs.get("refused_log") or [])[-10:],
+                             "not_twice": fs.get("not_twice", 0), "cash_waits": fs.get("cash_waits", 0),
+                             "power_waits": fs.get("power_waits", 0)}
+            self._trigger = None
             # item 6: the live reaction's actions since the previous record
             n0 = int(getattr(self, "_pi_logged", 0))
             if len(self.pi_actions) > n0:
@@ -1793,12 +1680,11 @@ class TablesPlayer(RootPlayer):
             if len(self.pi_refused) > m0:  # round 11 fix: the live reaction's refusals since the previous record
                 rec["pi_refused"] = [list(x) for x in self.pi_refused[m0:][:40]]
             self._pi_refused_logged = len(self.pi_refused)
-            if bool(getattr(self.core, "live_react_priced", False)):  # the priced reaction's counters so far
-                rec["pi_priced"] = {"issued": int(self.pi_issued), "priced_out": int(self.pi_priced_out),
-                                    "unpriced": int(self.pi_unpriced),
-                                    "unpriced_issued": int(self.pi_unpriced_issued),
-                                    "notes": list(self.pi_log[self._pi_log_logged:])[:40]}
-                self._pi_log_logged = len(self.pi_log)
+            # the priced reaction's counters so far
+            rec["pi_priced"] = {"issued": int(self.pi_issued), "priced_out": int(self.pi_priced_out),
+                                "unpriced": int(self.pi_unpriced), "unpriced_issued": int(self.pi_unpriced_issued),
+                                "notes": list(self.pi_log[self._pi_log_logged:])[:40]}
+            self._pi_log_logged = len(self.pi_log)
         except Exception as e:  # noqa: BLE001 - a record failure never stops the match
             self._note(f"t{tick} tables record: {type(e).__name__}: {e}")
             return
@@ -1848,8 +1734,7 @@ class TablesPlayer(RootPlayer):
                 # M8: the follow counters (the live replay reports them: lines, steps, triggers by kind)
                 "follow": {k: self.follow_stats.get(k) for k in ("lines", "steps", "refused", "follow_ticks",
                                                                  "triggers", "resumed", "better_waits",
-                                                                 "refused_first", "refused_retry", "refused_log")}
-                if self._follow_on() else None}
+                                                                 "refused_first", "refused_retry", "refused_log")}}
 
     def eval_report(self) -> dict[str, Any]:
         return {"tables": self.report()}

@@ -410,14 +410,13 @@ class OffenceLab:
         snap = self.store.latest()
         now = self.scheduler.now_tick() if hasattr(self.scheduler, "now_tick") else tick
         n_dirty = 0
-        ub = self._send_bounds(state, me, specs) if bool(getattr(self, "bound_order", False)) else None
+        ub = self._send_bounds(state, me, specs)
         for s in specs:
             deps = self.deps_signature(base, s)
             row = snap.row("rush", s.key)
             dirty = row is not None and row.get("deps_signature") != freeze(deps)
             n_dirty += int(dirty)
-            self.scheduler.submit(self._job(base, s, deps, self._priority(row, now, dirty, s,
-                                                                          None if ub is None else ub.get(s.key))))
+            self.scheduler.submit(self._job(base, s, deps, self._priority(row, now, dirty, s, ub.get(s.key))))
         t_end = time.perf_counter()
         return {"specs": len(specs), "dirty": n_dirty, "dropped": len(gone), "base_tick": tick,
                 "base_s": float(f"{t_base - t0:.4f}"), "enumerate_s": float(f"{t_enum - t_base:.4f}"),
