@@ -1,7 +1,7 @@
 """One ladder game (``ROUND_LADDER.md`` §2.1, brief L1; the hold test of L2 through :mod:`ladder_lib.hold`).
 
     tools/ladder.py one --fid F --version V --round K [--tier full] [--loadout own] [--hold-rounds 1]
-    tools/ladder.py run --version V --round K [--procs 4] [--tier full] [--fids ...] [--rerun] [--cap-s 300]
+    tools/ladder.py run --version V --round K [--procs 4] [--tier full] [--fids ...] [--rerun] [--cap-s 900]
         [--out-version NAME]
 
 The tier default is ``ladder_lib.params.LADDER_TIER`` (shared with every search's replay of the bot's game).
@@ -480,7 +480,8 @@ def main_run(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--fids", nargs="*", default=None)
     ap.add_argument("--first", type=int, default=None, help="only the first N fixtures of the schedule")
     ap.add_argument("--rerun", action="store_true")
-    ap.add_argument("--cap-s", type=float, default=300.0)
+    ap.add_argument("--cap-s", type=float, default=900.0, help="wall seconds a game may take (a round-6 game "
+                                                              "takes up to 432 s: DUDOHXT/0)")
     # round 5 item 5: main's build by default (this checkout's root: its engine AND its bot code; the version id then
     # names the output folder and the version's params); "pinned" = the version's own worktree (its engine and bot)
     ap.add_argument("--engine", default="here", choices=("here", "pinned"))
