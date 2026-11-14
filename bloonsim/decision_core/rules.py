@@ -1051,7 +1051,8 @@ class RuleCoreV2:
     def _lines(self, snap: Any, hold: Mapping[str, Any], state: Any, me: int, ctx: CoreContext, rnd: int, now: int,
                cash: float, p1: dict[str, Any], flags: list[str], fin: dict[str, Any], *,
                rush_rows: Sequence[Mapping[str, Any]] = (), ours: Any = None, eco_ids: set[int] | None = None,
-               recent: set[int] | None = None, falling: bool = False) -> Decision | None:
+               recent: set[int] | None = None, falling: bool = False, scen_round_off: bool = False
+               ) -> Decision | None:
         """L (M1): the line rows of the hold's root valued by ``value.row_value``; the decision of the best line's
         first step, a hold while saving for it or while this root's wait line is not back; None when the wait line
         is the best (the rules below act). ``cash``: after the in-flight rows' pending cash."""
@@ -1258,7 +1259,9 @@ class RuleCoreV2:
         if self.read_before_act and bu is not None and n_unread > 0 and float(bu) > best_read + 1e-6:
             dl = self._read_deadline(wait, state, me, gd, now, falling)
             hpd = _num(p1.get("hold_p_death"), 0.0) if isinstance(p1, Mapping) else 0.0
-            if dl is None and self.read_hold_pdeath is not None and hpd > float(self.read_hold_pdeath) + 1e-12:
+            # before lines_scenarios_from_round the hold's P(death) (the scenario reading) is no deadline
+            if dl is None and self.read_hold_pdeath is not None and not scen_round_off \
+                    and hpd > float(self.read_hold_pdeath) + 1e-12:
                 dl = f"hold_p_death{hpd:.3f}"
             if dl is None and self.read_hold_roots is not None and not self.follow_line \
                     and self.mem.reading_holds >= int(self.read_hold_roots):
@@ -1724,8 +1727,13 @@ class RuleCoreV2:
 
         scen_on = bool(self.lines_scenarios) and int(rnd) >= int(self.lines_scenarios_from_round)
         m4 = bool(self.lines_decide and scen_on and self.answers_as_options)
+        # before lines_scenarios_from_round the scenario reading is off in all its forms: the hold's P(death) (his
+        # hypothetical rushes, the natural fork with our board frozen past the round) is no actor (R2), no reserve and
+        # no reading deadline; L decides on the line table (the recourse options included)
+        scen_round_off = bool(self.lines_decide and self.lines_scenarios) \
+            and int(rnd) < int(self.lines_scenarios_from_round)
         # M4: no P(death) reading sets the reserve (the schedule alone, for R5 / R6 / R7 until M5)
-        reserve = reserve_floor if m4 else reserve_of(nonpower)
+        reserve = reserve_floor if (m4 or scen_round_off) else reserve_of(nonpower)
         p1.update(reserve=round(reserve, 2), reserve_floor=round(reserve_floor, 2), passing_cash=len(passing_cash))
         fin = dict(ctx=ctx, rnd=rnd, now=now, p1=p1, flags=flags, base=base, state=state)
         proceeds = _proceeds(ours)
@@ -1750,8 +1758,10 @@ class RuleCoreV2:
             flags.append("rows_predate_last_action")  # lives fall, or the hold-back ran out: the rows we have
 
         # ---- R2: the hold dies -> the cheapest passing answer (cash first, sells only in the emergency) ----
-        # M4: R2 is off; the answers are line options (L below)
-        if hold_pd > floor and not m4:
+        # M4: R2 is off; the answers are line options (L below). Before lines_scenarios_from_round as well
+        if hold_pd > floor and not m4 and scen_round_off:
+            flags.append("r2_off_before_scen_round")
+        if hold_pd > floor and not m4 and not scen_round_off:
             head = f"R2: hold P(death) {hold_pd:.3f} > {floor} ({p1['horizon']})"
             if nonpower and lp:
                 row = best(nonpower)
@@ -1887,7 +1897,7 @@ class RuleCoreV2:
                                                     max_staleness_ticks=self.max_staleness_ticks, now_tick=now)
                                        if m5 and not self.sends_as_lines else ()), ours=ours, eco_ids=eco_ids,
                             recent=recent,
-                            falling=bool(falling))
+                            falling=bool(falling), scen_round_off=scen_round_off)
             if d is not None:
                 return d  # the line's first step, or a hold while saving for it / waiting for the wait line
         if m5:
