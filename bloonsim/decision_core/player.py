@@ -183,6 +183,9 @@ class TablesPlayer(RootPlayer):
         self._pi_next = 0
         self.pi_actions: list[tuple[int, str]] = []
         self._pi_logged = 0
+        #: round 11 fix: the live reaction's refused actions (tick, action type, reject reason), for the log
+        self.pi_refused: list[tuple[int, str, str]] = []
+        self._pi_refused_logged = 0
         #: M8 (design §10, ``RuleCoreV2.follow_line``): the line being followed (``_start_line``), the trigger of the
         #: last decision, and the counters the log carries (``follow`` in each record)
         self._line: dict[str, Any] | None = None
@@ -1439,6 +1442,16 @@ class TablesPlayer(RootPlayer):
         if bool(getattr(obs, "match_over", False)):
             return []
         tick = int(obs.tick)
+        if self.pi_actions:  # round 11 fix: the refusals of the live reaction's own actions, by reason (the log)
+            me = int(getattr(obs, "player", self.index or 0))
+            mine = {s for _, s in self.pi_actions[-40:]}
+            for r in getattr(obs, "action_results", None) or ():
+                if int(getattr(r, "player", me)) != me or bool(getattr(r, "accepted", True)):
+                    continue
+                a = getattr(r, "action", None)
+                if repr(a) in mine:
+                    why = getattr(getattr(r, "reason", None), "value", None)
+                    self.pi_refused.append((tick, type(a).__name__, str(why)))
         dl = getattr(self.runner, "defence", None)
         g = getattr(dl, "_g", None)
         pol = getattr(g, "policy", None) if g is not None else None
@@ -1667,6 +1680,10 @@ class TablesPlayer(RootPlayer):
             if len(self.pi_actions) > n0:
                 rec["pi"] = [[int(t), str(a)[:120]] for t, a in self.pi_actions[n0:][:20]]
             self._pi_logged = len(self.pi_actions)
+            m0 = int(getattr(self, "_pi_refused_logged", 0))
+            if len(self.pi_refused) > m0:  # round 11 fix: the live reaction's refusals since the previous record
+                rec["pi_refused"] = [list(x) for x in self.pi_refused[m0:][:40]]
+            self._pi_refused_logged = len(self.pi_refused)
         except Exception as e:  # noqa: BLE001 - a record failure never stops the match
             self._note(f"t{tick} tables record: {type(e).__name__}: {e}")
             return
