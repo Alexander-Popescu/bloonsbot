@@ -585,9 +585,9 @@ class UnknownsConfig:
     #: f32 |f32(f32(speed * dir) * dt)| per move on the world grid, ``travelled >= CutOffDistance`` -> OnCutOffEnd +
     #: Terminate; ``engine.projectiles._move_forward`` / ``_cutoff``, ``cpp/full`` likewise): "binary_read" (the only
     #: value implemented). It is exact for every Forward dart on the traces except four MonkeyEngineerSentry darts,
-    #: which the game keeps one move past the sim's cut-off move (the sim kills them a tick early):
-    #: btdb_20261027_231845_supermonkey (dart of tick 2184), btdb_20261104_224338_glacier (tick 4213),
-    #: btdb_20261106_220220_game (dart real id 1584, slot 0, first divergence tick 4783) and
+    #: two of which the game ends one move before the sim: btdb_20261027_231845_supermonkey (dart real id 2184, slot
+    #: 0, tick 5476) and btdb_20261104_224338_glacier (dart real id 4213, slot 1, tick 13262); and two it keeps one
+    #: move past the sim's cut-off move: btdb_20261106_220220_game (dart real id 1584, slot 0, tick 4783) and
     #: btdb_20261103_153445_frozen_river (dart real id 1850, slot 0, tick 6377; found in round 10). In the last two the
     #: dart's f32 step is 8.385417938 (one ulp above the usual 8.385416984) and twelve steps sum to exactly 100.62503
     #: against the cut-off 100.625 (the game keeps the dart to move 13); |d*(speed*dt)| or speed*dt would not reach
