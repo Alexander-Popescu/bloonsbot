@@ -98,6 +98,9 @@ class Option:
     rush: Any = None
     rush_acts: tuple = ()
     send: Any = None
+    #: an economy power's use (``_eco_power_options``): the power's full name (``EconomyPower_*``), its bound read from
+    #: ``value.ECO_POWER_INCOME_MAX`` and its row always forked; None for every other option (a defence power too)
+    eco_power: str | None = None
 
 
 def answer_options(specs: Sequence[Any], state: Any, me: int, gd: Any, *, cash: float,
@@ -1133,7 +1136,7 @@ def _eco_power_options(state: Any, me: int, gd: Any) -> list[Option]:
             short = name.split("_", 1)[1]
             out.append(Option(key=f"line:power:{name}", kind="power", funding="now", label=f"power {short}",
                               steps=(_step("power", power=name),), first=ActivatePower(name), cost=0.0,
-                              first_cost=0.0))
+                              first_cost=0.0, eco_power=name))
     except Exception:  # noqa: BLE001 - no economy power on this state
         return []
     return out

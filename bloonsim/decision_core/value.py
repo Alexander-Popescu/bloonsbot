@@ -309,15 +309,36 @@ def line_row_value(row: Mapping[str, Any], gd: Any, rnd: int, p: ValueParams = V
                      root_his=row.get("root_his") if bool(getattr(p, "dead_his_at_root", True)) else None)
 
 
+#: the most income one use adds (the power's data: income per life he leaks for 25 s, capped); the same number as
+#: tools/ladder_lib/bound.py ECO_POWER_MAX; a power not listed has no finite bound
+ECO_POWER_INCOME_MAX: dict[str, float] = {"EconomyPower_SaltedWounds": 100.0}
+
+
 def dfw_max(*, eco: bool, cost: float, rate_added: float, power: bool, rounds_left: float, rnd: int, gd: Any,
-            p: ValueParams = ValueParams(), use_worth: float | None = None) -> float:
+            p: ValueParams = ValueParams(), use_worth: float | None = None, eco_power: str | None = None,
+            round_ticks: float | None = None, income_mult: float = 1.0) -> float:
     """Design §3.2's closed form: the most forward wealth an option can add by the horizon with no leak. An eco
     line: the farm income it adds x (the rounds left to the horizon + the tail) x :data:`COLLECT_RATE`, less what its
-    price loses to the sell rule; a defence line: minus that loss; a power use: minus a use's worth."""
+    price loses to the sell rule; a defence line: minus that loss; a power use: minus a use's worth. An economy power
+    (``eco_power``, its full name): minus a use's worth plus the most income it adds
+    (:data:`ECO_POWER_INCOME_MAX`) x ``income_mult`` over the payouts of the rounds left and the tail
+    (:func:`payouts_per_round` on ``round_ticks``, else the ledger's round; one more payout for the payout clock's
+    phase, as an eco send's bound); ``inf`` for a power not in the table (never pruned)."""
     loss = (1.0 - sell_modifier(gd)) * float(cost)
-    if power:
+    if power or eco_power:
         w = float(by_round(p.use_worth_by_round, rnd, 0.0) or 0.0) if use_worth is None else float(use_worth)
-        return -w
+        if not eco_power:
+            return -w
+        inc_max = ECO_POWER_INCOME_MAX.get(str(eco_power))
+        if inc_max is None:
+            return float("inf")
+        rt = float(round_ticks or 0.0)
+        if rt <= 0.0:
+            from bloonsim.economy import ledger as L
+
+            rt = float(L.round_ticks(gd, max(1, int(rnd))))
+        pays = payouts_per_round(gd, rt) * (max(0.0, float(rounds_left)) + tail_rounds(rnd, p)) + 1.0
+        return -w + float(inc_max) * float(income_mult) * pays
     if eco:
         tail = tail_rounds(rnd, p)
         # round 5: a farm's output comes by the round, so a span of ``rounds_left`` rounds can hold
@@ -446,7 +467,7 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
                  root_lives: int, dead_extra: Mapping[str, float] | None = None, his_back: float = 0.0,
                  use_worth: float | None = None, pay_added: float = 0.0, base_tick: int | None = None,
                  eco_back: bool = False, saves: bool = True, unlock: bool = False,
-                 funding: str = "now", take: int = 0) -> tuple[float, float]:
+                 funding: str = "now", take: int = 0, eco_power: str | None = None) -> tuple[float, float]:
     """The bound of one option on one root (design §3.2, M3 per scenario; the lab's pruning and reading order, the
     core's hold, ``tools/value_replay.py``): ``(UB, dFW)``. Per scenario ``s`` of wait's row (natural first)::
 
@@ -484,7 +505,14 @@ def option_bound(*, eco: bool, cost: float, rate_added: float, power: bool, adds
         send_inc = float(pay_added) * mult * (math.floor(span / pt) + 1 + tail * (rt / pt if rt > 0 else 0.0))
         rate_added = 0.0
     dfw = dfw_max(eco=eco, cost=cost, rate_added=rate_added, power=power, rounds_left=rounds_left, rnd=rnd, gd=gd,
-                  p=p, use_worth=use_worth) + send_inc
+                  p=p, use_worth=use_worth, eco_power=eco_power, round_ticks=rt or None,
+                  income_mult=float(_get(wait.get("root_ours") or {}, "income_multiplier", 1.0))) + send_inc
+    if math.isinf(dfw):
+        # an economy power with no finite bound (not in ``ECO_POWER_INCOME_MAX``): never pruned (no scenario mix,
+        # whose zero weights would turn inf into nan); its dFW (the unread scenarios' estimate, the reading order) a
+        # power use's (minus a use's worth), not inf
+        return float("inf"), dfw_max(eco=eco, cost=cost, rate_added=0.0, power=True, rounds_left=rounds_left, rnd=rnd,
+                                     gd=gd, p=p, use_worth=use_worth)
     if unlock:
         # round 3: a new eco tower opens its own tiers to the continuation (wait's had no such tower to tier): the
         # most those tiers add from wait's end cash (``eco_unlock``)
@@ -910,7 +938,7 @@ def line_allowed(rows: Sequence[tuple[float, Mapping[str, Any]]], p: ValueParams
     return sum(float(w) for w, r in rows if r.get("dead")) / tot <= float(p.death_floor) + 1e-12
 
 
-__all__ = ["COLLECT_RATE", "LIFE_PRICE_LIVES", "NAT", "ValueParams", "by_round", "dfw_max", "forward_wealth",
+__all__ = ["COLLECT_RATE", "ECO_POWER_INCOME_MAX", "LIFE_PRICE_LIVES", "NAT", "ValueParams", "by_round", "dfw_max", "forward_wealth",
            "income_per_round", "life_price", "line_allowed", "line_row_value", "line_scen_value", "line_value",
            "option_bound", "send_bound", "send_branches", "send_effect", "wait_back",
            "liquid", "lives_value", "margin", "payout_ticks", "payouts_per_round", "row_value", "scenario_weights",

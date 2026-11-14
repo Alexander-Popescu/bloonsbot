@@ -1345,7 +1345,8 @@ class DefenceLab:
                                        eco_back=bool(getattr(self, "line_bound_eco_back", True)),
                                        saves=(not bool(getattr(self, "line_bound_saves", False))) or option_saves(o),
                                        unlock=bool(o.eco and type(o.first).__name__ == "PlaceTower"),
-                                       funding=str(o.funding), take=take)
+                                       funding=str(o.funding), take=take,
+                                       eco_power=getattr(o, "eco_power", None))
             g.line_dfw[k] = float(dfw)
             g.line_ub[k] = float(ub)
         # round 3 item 2: the reading order is the expected value (``_line_estimates``: the option's last read value
@@ -2047,6 +2048,8 @@ class DefenceLab:
 
         wait = g.line_rows.get(WAIT_KEY)
         if o is None or not wait or wait.get("refused") or o.eco or o.kind == "rush" or o.funding != "now":
+            return {}
+        if getattr(o, "eco_power", None):  # an economy power earns income wait's row does not hold: always forked
             return {}
         sp = getattr(o, "spec", None)
         if sp is not None and (getattr(sp, "sells", ()) or str(getattr(sp, "kind", "")) == "economy"):
