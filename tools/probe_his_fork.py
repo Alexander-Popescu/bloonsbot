@@ -100,9 +100,12 @@ def child(a: argparse.Namespace) -> int:
             hlo = ()
         bel = lab.belief_fn() if lab.belief_fn is not None else None
         pi = getattr(lab, "pi_react_rbe", None)
-        return make_his_policy(g.state, g.me, lab.gd, mode=mode, his_loadout=hlo, belief=bel,
-                               gate_rbe=None if pi is None else float(pi), value_rounds=5.0, sell_mod=0.8,
-                               tick=int(g.tick), notes=[])
+        hp = make_his_policy(g.state, g.me, lab.gd, mode=mode, his_loadout=hlo, belief=bel,
+                             gate_rbe=None if pi is None else float(pi), value_rounds=5.0, sell_mod=0.8,
+                             tick=int(g.tick), notes=[])
+        if hp is not None:
+            hp.quiet_ticks = int(getattr(lab, "line_his_quiet_ticks", 0) or 0)  # as the lab sets it (round 7)
+        return hp
 
     def fork(lab, g, key, end, s, mode):
         o, pol = g.openings[key]
@@ -110,7 +113,8 @@ def child(a: argparse.Namespace) -> int:
         plan = None if s == NAT else g.line_threats[s].plan
         keep = getattr(pol, "his_policy", None)
         pol.his_policy = his_pol(lab, g, mode)
-        cap.update(on=True, ms=None)
+        cap.update(on=True, ms=None, buys=tuple(getattr(pol.his_policy, "his_buys", ()) or ()),
+                   types=getattr(pol.his_policy, "types_info", None))
         try:
             rec = g.forker.run_plan(ours, plan, (), int(end), set_key="probe", me=g.me, policy=pol)
         finally:
@@ -129,9 +133,14 @@ def child(a: argparse.Namespace) -> int:
                       f"{round(float(getattr(h, 'cash', 0) or 0))} sell {getattr(h, 'sell', None)} def "
                       f"{getattr(h, 'def_value', None)}; ours lives {getattr(o, 'lives', None)} cash "
                       f"{round(float(getattr(o, 'cash', 0) or 0))}")
+                if mode != "static":
+                    print(f"     his mirror's new-tower buys {cap.get('buys')}; his top two types {cap.get('types')};"
+                          f" his acts {getattr(g.forker, 'his_acts', None)} in {getattr(g.forker, 'his_decides', None)}"
+                          f" decisions")
                 if ms is not None:
                     him = 1 - int(g.me)
-                    print(f"     his board at the end: {len(ms.sides[him].towers)} towers")
+                    print(f"     his board at the end: {len(ms.sides[him].towers)} towers "
+                          f"{sorted(str(t.type_name) for t in ms.sides[him].towers.values() if getattr(t, 'kind', 'tower') == 'tower')}")
                     # round 6 item 2: our cash by source in the fork (start = the root state) against the live game
                     # over the same ticks (the live sample nearest each end)
                     s0, s1 = _src(g.state.players[int(g.me)]), _src(ms.players[int(g.me)])

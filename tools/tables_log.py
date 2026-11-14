@@ -70,6 +70,26 @@ def summary(rows):
             ok[str(row.get("option"))] = ok.get(str(row.get("option")), 0) + 1
     if ok:
         extra["rows_by_option"] = dict(sorted(ok.items()))
+    # round 7 item 5: the search's stored lines (``stored:search_lines``): rows read, roots offering one, chosen
+    sl_rows = [(int(r.get("tick") or 0), row) for r in rows
+               for row in ((((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("rows_full") or ())
+               if ":search_lines:" in str(row.get("key"))]
+    sl_chosen = [(int(r.get("tick") or 0), str((r.get("decision") or {}).get("id"))) for r in rows
+                 if ":search_lines:" in str((r.get("decision") or {}).get("id"))]
+    if sl_rows or sl_chosen:
+        ranks = []  # per decision: the stored line's rank among its root's rows by V (1 = best), its V, wait's V
+        for r in rows:
+            rf = ((((r.get("decision") or {}).get("p1") or {}).get("lines") or {}).get("rows_full") or ())
+            vs = sorted((float(x["V"]) for x in rf if x.get("V") is not None), reverse=True)
+            for x in rf:
+                if ":search_lines:" in str(x.get("key")) and x.get("V") is not None:
+                    w = next((float(y["V"]) for y in rf if y.get("key") == "line:wait" and y.get("V") is not None),
+                             None)
+                    ranks.append([int(r.get("tick") or 0), vs.index(float(x["V"])) + 1, len(vs),
+                                  round(float(x["V"])), None if w is None else round(w)])
+        extra["search_lines"] = {"rows": len(sl_rows), "roots": len({t for t, _ in sl_rows}),
+                                 "keys": sorted({str(row.get("key")) for _, row in sl_rows})[:8],
+                                 "rank_of_n_v_wait": ranks[:10], "chosen": sl_chosen[:8]}
     pi = [a for r in rows for a in (r.get("pi") or ())]
     if pi:  # item 6: the live reaction's actions
         kinds: dict[str, int] = {}
@@ -89,6 +109,24 @@ def summary(rows):
             "in_window_all_locked": sum(1 for h in hs if int(h.get("seen") or 0) and not int(h.get("sends") or 0)),
             "unknown_first_tick": sum(int(h.get("unknown_tick") or 0) for h in hs),
             "last_age_median": lag[len(lag) // 2] if lag else None}
+        # round 7 items 1, 3: his side in the line forks per root: the mirror's new-tower buys, the belief's top two
+        # types and whether they differ in action
+        hsd = [s.get("his_side") for s in se.values() if s.get("his_side")]
+        if hsd:
+            tps = [h.get("types") for h in hsd if h.get("types")]
+            fdiff: dict[str, int] = {}
+            for t in tps:
+                for f in t.get("fields") or ():
+                    fdiff[f] = fdiff.get(f, 0) + 1
+            extra["his_side"] = {
+                "roots": len(hsd), "typed": sum(1 for h in hsd if h.get("typed")),
+                "mirror": sum(1 for h in hsd if h.get("mirror")), "eco": sum(1 for h in hsd if h.get("eco")),
+                "roots_with_buys": sum(1 for h in hsd if h.get("buys")),
+                "buys": sorted({b for h in hsd for b in (h.get("buys") or ())}),
+                "types_roots": len(tps), "two_types": sum(1 for t in tps if t.get("second")),
+                "two_differ": sum(1 for t in tps if t.get("differ")), "differ_fields": fdiff,
+                "pairs": sorted({f"{t.get('top')}>{t.get('second')}" for t in tps if t.get("second")}),
+                "w_second_max": max([float(t.get("w_second") or 0.0) for t in tps] or [0.0])}
         extra["inherited"] = sum(int(s.get("inherited") or 0) for s in se.values())
         extra["dups"] = sum(int(s.get("dups") or 0) for s in se.values())
         # round 3 item 1: rows carried / read again / read new / pruned per root (summed), and the roots where the
@@ -173,6 +211,9 @@ def summary(rows):
         bat = [f["better_at"] for f in fol if f.get("better_at")]
         extra["follow"].update(resumed=last.get("resumed"), better_waits=last.get("better_waits"),
                                cash_checks=last.get("cash_checks"),
+                               refused_first=last.get("refused_first"), refused_retry=last.get("refused_retry"),
+                               refused_log=last.get("refused_log"), not_twice=last.get("not_twice"),
+                               cash_waits=last.get("cash_waits"), power_waits=last.get("power_waits"),
                                better_with_unread=sum(1 for b in bat if int(b[1]) > 0),
                                better_deadlines=sorted({str(b[2]) for b in bat if b[2]}))
         ut = [(r.get("trigger"), ((r.get("follow") or {}).get("unread") or {})) for r in rows if r.get("trigger")]
