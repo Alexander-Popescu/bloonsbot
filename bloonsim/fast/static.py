@@ -30,7 +30,8 @@ RULE_INTS = ("target_round", "difficulty_bloon_speed_round", "difficulty_moab_he
              "difficulty_moab_full_strength_round", "bloon_unlock_round_offset", "camo_unlock_round",
              "regen_unlock_round", "health_limit")  # [sim-lives-native] health_limit: economy.give_lives
 #: [sim-lives-native] use_single_life: collectables.collected_lives (health gain 0)
-RULE_BOOLS = ("pause_between_rounds", "disable_regen_bloons", "can_send_bloons", "use_single_life")
+RULE_BOOLS = ("pause_between_rounds", "disable_regen_bloons", "can_send_bloons", "use_single_life",
+              "bloon_spawn_send_to_self")  # [pwf] Play With Fire: a send also enters the sender's own field
 
 
 def _scene(gd: "GameData", name: str, scene: str | None) -> tuple[str, Any]:
