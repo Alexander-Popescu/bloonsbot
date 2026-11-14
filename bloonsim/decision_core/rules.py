@@ -84,27 +84,9 @@ class RuleCoreV2:
     A decision that never ran is undone by :meth:`drop` with its token, that decision's writes only."""
 
     p_floor: float = P_FLOOR
-    min_rush_forks: int = 3
     min_answer_forks: int = 1
     max_staleness_ticks: int = 600
-    churn_ticks: int = 600
-    power_gap_ticks: int = 600
     falling_window_ticks: int = 300
-    prefer_window: float = 0.2
-    kill_frac: float = 0.9
-    template_frac: float = 0.5
-    template_forced_x: float = 2.0
-    boost_forced_x: float = 3.0
-    boost_forced_min: float = 3000.0
-    min_attack_round: int = 6
-    #: R3's dollar trigger "defence value below this x the pros' p50" (R3 removed; kept as a parameter)
-    defence_floor_share: float = 0.0
-    eco_horizon: int | str = "end"
-    rush_field_ticks: int = 600
-    #: R6: rushes funded by farm sales chosen per round at most (each sells farms; a kill that did not land is not
-    #: paid for again with more farms in the same round)
-    farm_sale_rush_per_round: int = 1
-    opening_rounds: int = 2
     #: T2 (takeover loss reading 2026-11-13): the DefenceLab replays his waves seen on our track in the last this many
     #: ticks once more in every fork (hold, natural, answers): same sequence and spacing from the root tick, plain
     #: sends, only bloonsets still unlocked (``lab.defence.his_stream_rows``); 0 = off (the forks as before; the
@@ -114,40 +96,16 @@ class RuleCoreV2:
     #: a stream send refused for a full queue is retried this many ticks later, the fork stepping in its normal
     #: chunks meanwhile (1: the next tick, one-tick steps, as the plan's sends)
     his_stream_retry_ticks: int = 10
-    #: R9: rows that predate our last action hold back at most this many ticks after it (never while lives fall)
-    max_holdback_ticks: int = 120
     #: the reserve's floor by round: (round, dollars), the last entry whose round <= the round applies. The numbers
     #: are the pro winners' median lowest cash inside a round (Boosts Only: $156 at round 5, $296 at 10, $578 at 15,
     #: $309 at 20; Default within $170 of those), rounded; the first values (1,000 from round 7) came from a strategy
     #: survey and sat above the winners' 75th percentile
     reserve_by_round: tuple[tuple[int, float], ...] = ((1, 0.0), (4, 150.0), (10, 300.0), (15, 500.0), (20, 350.0))
-    #: dollars per life at 150 lives (scaled by 150 / our lives); no trusted price yet: a parameter (tuner $5-100)
-    life_price: float = 20.0
-    #: "lethal": rows within this P(death) of the lowest are tied (the tie goes to the largest net value)
-    lethal_p_band: float = 0.02
-    #: F3: a row whose expected leak is not at least this many lives below the hold's is no answer
-    min_leak_drop: float = 1.0
-    #: F6: R3 acts while the hold's expected leak (lives) is above this
-    r3_leak_trigger: float = 0.0
-    #: core-fix3's ``defence_floor_share`` (R3's dollar trigger; R3 removed)
-    defence_floor_share_v1: float = 0.5
-    #: B5: in "lethal" a row that lowers neither P(death) nor the capped leak (it only delays the death) is a candidate
-    #: only when its net value (life price x uncapped lives saved - priced cost) is at least this many dollars; the
-    #: replay DUDOLCK/0@12374 spent $1,900 / $1,250 / $1,400 / $2,000 on rows saving 1-5 uncapped lives without it.
-    #: ``-inf``: any such row (B5 as first built)
-    delay_net_min: float = 0.0
-    swap_min_x: float = 2.0
     #: the DefenceLab's Red Hot Spikes spots (``opening.spike_spots``) moved by a seeded jitter of this many pixels
     spike_rows_max: int = 6
     spike_jitter_px: float = 6.0
-    opening_delay_max_ticks: int = 360
     #: the RBE of his sends on our field that is a deadline of L's reading (when ``pi_react_rbe`` is None)
     emergency_sale_rush_rbe: float = 60.0
-    opening_candidates_max: int = 6
-    opening_wait_ticks: int = 720
-    opening_value_rounds: int = 5
-    opening_fork_ticks: int = 2400
-    opening_round_ticks: float = 1269.0
     #: L (design §6): on every root the DefenceLab forks the line of every option generated from the position and
     #: the wait line, to the start of round ``rnd + line_horizon_rounds`` (``line_horizon_cap_ticks`` at most)
     line_horizon_rounds: int = 2
@@ -216,8 +174,6 @@ class RuleCoreV2:
     #: horizon), its own cash gate deciding inside the fork, and has the cash-only upgrades when he has no eco to sell;
     #: None: his cash at the root (a broke root had no mirror)
     line_his_mirror_cash_rounds: float | None = 2.0
-    #: round 10 decision A: his typed part's burst RBE in our line forks (unread since round 11's danger trigger)
-    line_his_typed_rbe: float | None = None
     #: round 11 (coordinator: one trigger for every reaction): our reaction live and in the forks, his typed burst and
     #: his mirror in the forks fire on danger seen on the field (``opponent.danger``): a leak there, or live bloons
     #: past ``react_progress`` of their route whose RBE adds up to ``react_progress_rbe`` (None: ``pi_react_rbe``),
@@ -364,7 +320,6 @@ class RuleCoreV2:
             flags.append("lines_pending")
             return self._make(kind="hold", how="line", key="hold", actions=(), cost=0.0, sells=(),
                               reason=f"L: the wait line of root t{info['root']} is not readable", **fin)
-        rt_w = wait.get("round_ticks")
         mix = tab["mix"]
         if mix is not None:
             info["typed_mix"] = {"type": mix["type"], "w2": round(float(mix["w2"]), 4),
@@ -415,9 +370,9 @@ class RuleCoreV2:
                 try:
                     if r.get("scen_def") or r.get("send"):
                         rn = VAL.line_scen_value(r, gd, rnd, vpn, wait=None if r is wait else wait,
-                                                 dfw=float(r.get("dfw") or 0.0), wait_round_ticks=rt_w)
+                                                 dfw=float(r.get("dfw") or 0.0))
                     else:
-                        rn = VAL.line_row_value(r, gd, rnd, vpn, wait_round_ticks=rt_w,
+                        rn = VAL.line_row_value(r, gd, rnd, vpn,
                                                 ref_end_tick=None if r is wait else wait.get("end_tick"))
                 except Exception:  # noqa: BLE001 - a logged column never stops the choice
                     rn = None

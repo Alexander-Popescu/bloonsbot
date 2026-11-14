@@ -913,11 +913,12 @@ def _spike_point_options(state: Any, me: int, gd: Any) -> list[Option]:
 
 
 def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: float, limit: float,
-             max_rows: int | None = None, bad_spots: Sequence[Any] = (), spike_jitter_px: float = 0.0,
-             seed: int = 1, stored: bool = True, route_n: int = 0) -> list[Option]:
-    """The options of ``state`` (module docstring) with ``cash`` (after pending actions) and the save ``limit``;
-    ``max_rows`` None (M2): every option (the lab orders them by ``value.upper_bound``), else M1's round robin cap.
-    M7: ``stored`` (the lab passes True): every stored source as options beside the generated ones,
+             bad_spots: Sequence[Any] = (), spike_jitter_px: float = 0.0, seed: int = 1, stored: bool = True,
+             route_n: int = 0) -> list[Option]:
+    """The options of ``state`` (module docstring) with ``cash`` (after pending actions) and the save ``limit``:
+    every option (M2: the lab orders them by ``value.upper_bound``).
+    M7: ``stored`` (the lab's default; ``tools/build_opening_lines.py --no-stored`` checks without): every stored
+    source as options beside the generated ones,
     valued alike, the source in ``Option.source`` (``stored:plans/pro`` the pro line and its spots,
     ``stored:book_pro`` the pro spot book, ``stored:opening_lines`` the pros' openings of the map,
     ``stored:spike_points`` the pros' spike points); ``route_n``: placements at that many spots from the map's
@@ -1048,20 +1049,8 @@ def generate(state: Any, me: int, gd: Any, loadout: Sequence[str], *, cash: floa
         groups["power"] += [o for o in _spike_point_options(state, me, gd) if o.key not in have]
     for g in groups.values():
         g.sort(key=lambda o: (-o.cost, o.key))
-    if max_rows is None:  # M2: every option; the lab orders them by the evaluation's bound
-        return [o for g in ("power", "place_now", "up_now", "save", "target", "stored") for o in groups[g]]
-    out: list[Option] = []
-    order = ("power", "place_now", "up_now", "save", "target", "stored")
-    idx = {g: 0 for g in order}
-    cap = max(0, int(max_rows))
-    while len(out) < cap and any(idx[g] < len(groups[g]) for g in order):
-        for g in order:
-            if len(out) >= cap:
-                break
-            if idx[g] < len(groups[g]):
-                out.append(groups[g][idx[g]])
-                idx[g] += 1
-    return out
+    # M2: every option; the lab orders them by the evaluation's bound
+    return [o for g in ("power", "place_now", "up_now", "save", "target", "stored") for o in groups[g]]
 
 
 def _spike_options(state: Any, me: int, gd: Any, jitter_px: float, seed: int) -> list[Option]:

@@ -20,7 +20,7 @@ from __future__ import annotations
 import time
 from typing import Any, Mapping, Sequence
 
-from bloonsim.decision_core.player import MAX_HOLDBACK_TICKS, MAX_STALENESS_TICKS, TablesPlayer
+from bloonsim.decision_core.player import MAX_STALENESS_TICKS, TablesPlayer
 
 #: per tier: table player forks per decision, lab pool workers ([estimate], §4)
 TIERS: dict[str, dict[str, int]] = {
@@ -105,8 +105,7 @@ def make_core(seed: int, core_params: Mapping[str, Any] | None = None) -> Any:
     unknown field raises ``TypeError``)."""
     from bloonsim.decision_core.rules import LIVE_CORE
 
-    kw: dict[str, Any] = {"max_staleness_ticks": MAX_STALENESS_TICKS, "max_holdback_ticks": MAX_HOLDBACK_TICKS,
-                          "seed": int(seed)}
+    kw: dict[str, Any] = {"max_staleness_ticks": MAX_STALENESS_TICKS, "seed": int(seed)}
     kw.update({str(k): _tuples(v) for k, v in dict(core_params or {}).items()})
     return LIVE_CORE(**kw)
 
