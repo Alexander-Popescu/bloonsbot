@@ -78,9 +78,8 @@ class RuleCoreV2:
     from the position, the answers, economy moves and sends as options, and the wait line, each forked to the start
     of round ``rnd + line_horizon_rounds`` under the scenarios): its first step (an answer or economy move whole)
     when the cash pays it, a hold while it saves for it, while the wait line or a stage-3 read is pending, or while an
-    unread option's bound is above the best value read (until a deadline). The wait line best: from round
-    ``lines_scenarios_from_round`` on, hold; before it **R5**: the round's eco chain when it keeps the reserve
-    (``reserve_by_round``) and, before round ``early_eco_round``, ``early_eco_keep`` of the cash; else hold.
+    unread option's bound is above the best value read (until a deadline). The wait line best: hold (sends are line
+    options from round ``lines_scenarios_from_round``; before it nothing is sent).
     The cash is our cash after the in-flight defence row's pending spend and proceeds (``CoreContext.inflight``).
     A decision that never ran is undone by :meth:`drop` with its token, that decision's writes only."""
 
@@ -101,8 +100,6 @@ class RuleCoreV2:
     #: R3's dollar trigger "defence value below this x the pros' p50" (R3 removed; kept as a parameter)
     defence_floor_share: float = 0.0
     eco_horizon: int | str = "end"
-    early_eco_round: int = 8
-    early_eco_keep: float = 0.25
     rush_field_ticks: int = 600
     #: R6: rushes funded by farm sales chosen per round at most (each sells farms; a kill that did not land is not
     #: paid for again with more farms in the same round)
@@ -178,7 +175,7 @@ class RuleCoreV2:
     act_margin_by_round: tuple = ((1, 0.0),)
     #: M3 (design §1.3, §1.4, §3.3): the line forks play scenarios (the natural rounds with his stream going on, his
     #: rushes of the THREAT rows weighted by the send model, our reaction inside every fork) and the answers are line
-    #: options (M4) from this round on; before it the forks play the natural rounds only, R5 acts when wait is best
+    #: options (M4) from this round on; before it the forks play the natural rounds only, nothing is sent
     #: and the hold's P(death) is no reading deadline. Fitted on the round-1 ladder 2026-11-14 (64 -> 70 of 87 seats
     #: with the scenarios off in rounds 1-2); 0 or 1 = from the start
     lines_scenarios_from_round: int = 3
@@ -811,30 +808,9 @@ class RuleCoreV2:
                         scen_round_off=scen_round_off)
         if d is not None:
             return d  # the line's first step, or a hold while saving for it / waiting for the wait line
-        if not scen_round_off:
-            # M5: the wait line is best over every line, answer, economy move and send: hold
-            return self._make(kind="hold", how="hold", key="hold", actions=(), cost=0.0, sells=(),
-                              reason="hold: the wait line is the best of the lines, answers, economy moves and sends "
-                                     "(L)", **fin)
-
-        # ---- R5: the eco send (before lines_scenarios_from_round) ----
-        p2: dict[str, Any] = {"moves": len(ctx.economy_moves)}
-        fin["p2"] = p2
-        for m in ctx.economy_moves:
-            if m.move != "eco.chain":
-                continue
-            after = cash - float(m.cost)
-            ok = after >= -1e-6 and after >= reserve - 1e-6 and (
-                rnd >= self.early_eco_round or after >= self.early_eco_keep * cash - 1e-6)
-            if not ok:
-                flags.append(f"r5_keeps_too_little:{m.key}")
-                continue
-            p2.update(eco=m.key)
-            return self._make(kind="economy", how="r5", key=m.key, actions=_shift(m.actions), cost=float(m.cost),
-                              sells=(), reason=f"R5: eco send {m.key} (${float(m.cost):,.0f}, cash left "
-                                               f"${after:,.0f} >= reserve ${reserve:,.0f})", **fin)
+        # the wait line is best over every line (answers, economy moves and sends are lines): hold
         return self._make(kind="hold", how="hold", key="hold", actions=(), cost=0.0, sells=(),
-                          reason="hold: the wait line is the best line (L), no eco send", **fin)
+                          reason="hold: the wait line is the best line (L)", **fin)
 
     def _make(self, *, kind: str, how: str, key: str, actions: Sequence[tuple[int, Any]], cost: float,
               sells: Sequence[int], reason: str, ctx: CoreContext, rnd: int, now: int, p1: Mapping[str, Any],
