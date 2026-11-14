@@ -607,6 +607,12 @@ def build_match(rec: dict[str, Any], actions: list["TimedAction"], gd: "GameData
     for row in rows:
         f = fid[row["tick"]]
         row["fidelity"] = {"ok": bool(f["ok"]), "reasons": list(f["reasons"])}
+        if recon.local_lives:
+            # [local-lives] the cumulative lives difference (sim - record) at the last sample, the row's player and
+            # the other: a field, not a failure
+            dv = f.get("deviation") or {}
+            row["lives_drift"] = (dv.get(str(row["player"])) or {}).get("lives_drift")
+            row["lives_drift_them"] = (dv.get(str(1 - int(row["player"]))) or {}).get("lives_drift")
         if int(row["player"]) in aimed:
             row["aimed"] = True
     if cal is not None:
@@ -643,7 +649,7 @@ def build_match(rec: dict[str, Any], actions: list["TimedAction"], gd: "GameData
              "extractor_version": rec.get("extractor_version"),
              "ok_by_band": ok_by_band, "sim_end": int(recon.end_tick), "last_tick": _last_tick(rec),
              "calib_rows": len(cal.rows) if cal is not None else 0, "replay_s": round(recon.wall_s, 2),
-             "replay": "base" if BASE_REPLAY else "resync", "aimed_slots": aimed}
+             "replay": "base" if BASE_REPLAY else "resync", "aimed_slots": aimed, "sim_result": recon.result}
     if report:
         r_off, a_off = seedless(rec, actions)
         rc_off = PP.replay_record(r_off, a_off, gd, sorted(by_tick), resync=True, on_state=lambda t, ms: None)
