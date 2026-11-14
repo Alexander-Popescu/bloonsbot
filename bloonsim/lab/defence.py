@@ -672,6 +672,24 @@ def _follow_rows(acted: Sequence[Any]) -> list[list]:
     return out
 
 
+#: round 5: the most change points of a fork's track a row keeps
+TRACK_MAX = 240
+
+
+def _track_rows(track: Sequence[Any]) -> list[list]:
+    """Round 5 items 4-5: a fork's ``(tick, cash, lives, income)`` track as its change points (the first point, then
+    each point where one of them changed), plain rows: the fork's own step function of cash, lives and income at the
+    policy's decision ticks, at most :data:`TRACK_MAX` points."""
+    out: list[list] = []
+    for t, c, lv, inc in sorted(track, key=lambda x: int(x[0])):
+        p = [int(t), round(float(c), 1), int(lv), round(float(inc), 2)]
+        if not out or out[-1][1:] != p[1:]:
+            out.append(p)
+            if len(out) >= TRACK_MAX:
+                break
+    return out
+
+
 def _sends_hold(then: Any, now: Any) -> bool:
     """Round 3 item 1: no new send since ``then`` (``decision_core.his_sends.HisSends`` of one side): the purchase
     counter is the same; without one, no wave in flight that was not there, and no more new queued waves than flights
@@ -1843,6 +1861,8 @@ class DefenceLab:
                 # M8 (design §10): the line as the fork played it: its policy's accepted actions (tick, action, our
                 # cash at the decision); the core follows them when it chooses this line (``follow_line``)
                 "follow": _follow_rows(getattr(rec, "acted", ()) or ()),
+                # round 5 items 4-5: our cash / lives / income along the fork, one point per 60 ticks
+                "track": _track_rows(getattr(rec, "track", ()) or ()),
                 "last_leak_tick": getattr(rec, "last_leak_tick", None)}
 
     def _line_row(self, g: _Gen, key: str, end: int, recs: Any,

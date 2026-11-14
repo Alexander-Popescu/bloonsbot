@@ -248,7 +248,11 @@ def dfw_max(*, eco: bool, cost: float, rate_added: float, power: bool, rounds_le
         return -w
     if eco:
         tail = float(by_round(p.fw_tail_rounds_by_round, rnd, 0.0) or 0.0)
-        return float(rate_added) * (max(0.0, float(rounds_left)) + tail) * COLLECT_RATE - loss
+        # round 5: a farm's output comes by the round, so a span of ``rounds_left`` rounds can hold
+        # floor(rounds_left) + 1 rounds of it (a farm tier at r14, 0.65 rounds before the horizon, banked a whole
+        # round's bananas: its row 37 above its bound)
+        rl = math.floor(max(0.0, float(rounds_left))) + 1.0 if float(rate_added) > 0.0 else max(0.0, float(rounds_left))
+        return float(rate_added) * (rl + tail) * COLLECT_RATE - loss
     return -loss
 
 

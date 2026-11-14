@@ -144,6 +144,10 @@ class LabRunner:
         #: incremental mode: per lab (major signature, minor signature, base tick) of its last re-base
         self._bases: dict[str, tuple[Any, Any, int]] = {}
         self._forced: set[str] = set()
+        #: M8 round 5 item 3: the player follows a line that still matches the live position (no trigger): the
+        #: DefenceLab is re-based only when forced or when a board or our lives step changes, never for the round
+        #: alone, its age or a minor input (his cash, the affordable moves), so the reader reads the root to its end
+        self.follow_quiet = False
         self.rebases = {"offence": 0, "defence": 0}
         self.states = 0
         #: incremental mode: lab -> the re-base ``on_state`` queued (applied by the lab thread / :meth:`step`)
@@ -356,6 +360,14 @@ class LabRunner:
             why = "forced"
         elif prev is None:
             why = "first"
+        elif lab == "defence" and self.follow_quiet:
+            # M8 round 5 item 3: following quietly: the boards and our lives step (the major signature less the
+            # round) re-base; the round alone, the age and the minor inputs do not
+            if tuple(major)[1:] != tuple(prev[0])[1:]:
+                why = "major"
+            if why and not peek:
+                self._bases[lab] = (major, minor, int(tick))
+            return why
         elif major != prev[0]:
             why = "major"
         elif int(tick) - int(prev[2]) >= self.rebase_ticks:

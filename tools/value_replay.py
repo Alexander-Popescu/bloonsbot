@@ -117,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     gd = load_game_data()
     n_roots = within = earlier = later = must = n_opts = 0
     his_dead: dict = {}
+    eco_reads = [0, 0, 0]  # eco-send rows, their forks, the ones whose bound is below wait's value
     bad: list[str] = []
     sales: list[str] = []
     lines: list[str] = []
@@ -181,6 +182,18 @@ def main(argv: list[str] | None = None) -> int:
                                + (_detail(r, wait, gd, rnd, p) if a.detail else ""))
             vals[WAIT_KEY] = wv
             for k, r in rows.items():
+                if int(r.get("his_lives_max") or 0) > 0 and not r.get("refused"):
+                    # round 5 item 7: an eco send's reads (natural + scenarios read; carried rows are no fork)
+                    n_sub = sum(1 for x in (r.get("scen") or {}).values() if x and not x.get("refused")
+                                and not x.get("inherited"))
+                    eco_reads[0] += 1
+                    eco_reads[1] += 0 if r.get("carried") else 1 + n_sub
+                    eco_reads[2] += int(ub.get(k, -1e18) < float(wv["V"]))  # prunable against wait at least
+                if not r.get("refused") and r.get("his") is not None and not r.get("his_at_ref"):
+                    # round 5: the natural fork's own his side (a row whose his side is not wait's)
+                    hd = bool(r.get("his_dead")) or int((r.get("his") or {}).get("lives", 1) or 0) <= 0
+                    tot, dd, nn = his_dead.get((rnd, "nat"), (0, 0, 0))
+                    his_dead[(rnd, "nat")] = (tot + 1, dd + int(hd), nn)
                 for s, x in (r.get("scen") or {}).items():
                     if not x or x.get("refused"):
                         continue
@@ -212,12 +225,14 @@ def main(argv: list[str] | None = None) -> int:
           f"never pruned: design §3.2): {len(sales)}")
     for ln in bad[:a.show]:
         print(ln)
+    print(f"eco-send rows read: {eco_reads[0]} ({eco_reads[1]} forks, carried rows none); with a bound below wait's "
+          f"value (prunable): {eco_reads[2]}")
     if his_dead:
         # round 4: his death in a rush scenario's read (his rush on our field) while the row's natural read keeps him
         print("scenario reads with his side dead (round, wait row): reads, his dead, his dead where nat keeps him")
-        for (rnd, w), (tot, dd, nn) in sorted(his_dead.items()):
+        for (rnd, w), (tot, dd, nn) in sorted(his_dead.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
             if dd:
-                print(f"  r{rnd} {'wait' if w else 'option'}: {tot}, {dd}, {nn}")
+                print(f"  r{rnd} {w if isinstance(w, str) else ('wait' if w else 'option')}: {tot}, {dd}, {nn}")
         print(f"  all: {sum(v[0] for v in his_dead.values())} reads, {sum(v[1] for v in his_dead.values())} his dead")
     return 0
 
