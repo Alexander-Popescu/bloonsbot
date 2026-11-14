@@ -20,15 +20,19 @@
 >      (Price Gouge, the village aura); farm rate.
 >    - Cash and income at T(j+1): the last sample moved by every priced effect in between. These are own decisions,
 >      sends with the camo / regrow cost mods, payouts and the opponent's Eco Choke / Nerf, each pickup at its own
->      value, round-start pay, economy powers, Salted Wounds' leak income and bank withdrawals.
->    - The move's per-window choices (payout phase, a decision or pickup stamped after a sample that holds it,
->      Salted Wounds' leak lag, a round's pay in a sample on the round-start tick) are settled by the samples on
->      both sides. `psource --audit --round 14`: 1150 priced rows, 1149 with no residual at the next sample.
+>      value, round-start pay, economy powers, and bank withdrawals. Salted Wounds' leak income is credited at the
+>      victim's recorded leak reports (event 63, `leak_reports`, extractor 15), with the reported RBE.
+>    - The move's per-window choices (payout phase, a decision or pickup stamped after a sample that holds it, a
+>      leak report's stamp jitter, a round's pay in a sample on the round-start tick) are settled by the samples on
+>      both sides. `psource --audit --round 14` (dataset v15, 87 seats): 1150 priced rows, all 1150 with no
+>      residual at the next sample.
 >    - Fitted to the next sample, not derived: a Bloon Trap's catch (the record has no RBE), and a pickup from a
 >      farm upgraded since its drop.
 >    - Bounded: a bank's balance, an interval [lo, hi] from the bank rule over the recorded tiers, round starts
 >      and inferred withdrawals (the midpoint in `sell_total`). A withdrawal pins it, since it empties the bank.
->      The rule over-fills some banks, for example the 2/4 at DUDOKRY/0; that is open with the simulator agent.
+>      The rule, like the engine's bank, over-fills some banks, almost all at tier x/4 (24 withdrawals through
+>      T(32) fall 1-50 % below the rule; `psource --banks` lists them as their own class). That is open with the
+>      simulator agent.
 >    - Rows a record ended before: missing, the reason named.
 > 8. **Pool switches** (`bloonsim/league/paths.py`). `POOL_EXCLUDE_TOWERS_AS_OPPONENT` (Dartling, Mortar) is
 >    every use that simulates a seat's own recorded play: the opponent, the league's seats, validity, base games,

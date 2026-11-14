@@ -54,8 +54,14 @@ ROUND_PAY_LAG = 1
 #: Salted Wounds: a life the victim's record loses reaches the caster's income this many ticks later (the victim's
 #: field reports its leaks every 1.0 s, ``powers_economy.LEAK_REPORT_PERIOD``, then network event 63). DUAATBU/1
 #: (the one use in the ZOMG pool, 10 leaks): the caster's samples bound it to 43 .. 55; the report timer's phase is
-#: not in the record
+#: not in the record. Used only for a record without ``leak_reports`` (extractor < 15, traces)
 LEAK_REPORT_LAG_TICKS = 50
+#: [leak-reports] a record with the victim's leak reports (event 63): the caster's income is credited this many ticks
+#: after a report's stamp (0: at it; ``psource --leaks`` measures it)
+LEAK_MSG_LAG_TICKS = 0
+#: a use's reports are those stamped within its DurationTime plus this (the reporter's copy starts when the power
+#: reaches the victim, and reports once a second until DurationTime is over)
+LEAK_REPORT_SLACK_TICKS = 180
 #: a bank deposit's tick is known to within this many ticks (the record's round-start and placement stamps): the
 #: balance is carried as [deposits up to t - J, deposits up to t + J]
 BANK_JITTER_TICKS = 6
@@ -593,6 +599,24 @@ class Ledger:
         per = float(lk.get("IncomePerRBE", 0.0))
         cap = float(lk.get("IncomeCap", 0.0))
         dur = int(round(float(lk.get("DurationTime", 1.0)) * 60))
+        reps = self.rec.get("leak_reports")
+        if reps is not None:
+            # [leak-reports] the victim's batched reports (event 63, extractor v15): the caster is paid at each
+            # report, IncomePerRBE x its RBE (+ IncomePerLeak x leaks), capped (``powers_economy._on_leak_message``)
+            per_leak = float(lk.get("IncomePerLeak", 0.0))
+            self.__dict__["leak_lag"] = int(LEAK_MSG_LAG_TICKS)
+            out, given = [], 0.0
+            for t1, n_leaks, rbe in reps.get(str(v)) or ():
+                if not (int(t) < int(t1) <= int(t) + dur + int(LEAK_REPORT_SLACK_TICKS)):
+                    continue
+                inc = float(f32(per * f32(float(rbe)))) + float(f32(per_leak * f32(float(n_leaks))))
+                if cap > 0 and given + inc > cap:
+                    inc = float(f32(cap - given))
+                if inc <= 0:
+                    break
+                given += inc
+                out.append((int(t1) + int(LEAK_MSG_LAG_TICKS), float(inc)))
+            return out
         rows = list(((self.rec.get("lives") or {}).get(str(v))) or [])
         out, given = [], 0.0
         for (t0, l0), (t1, l1) in zip(rows, rows[1:]):
@@ -942,7 +966,13 @@ class Ledger:
                             continue
                         mv = self.move(slot, t0, c0, i0, t1, pays, early[:a], late[:b], with_banks=False,
                                        pick_skip=p_early[:pa], pick_extra=p_late[:pb])
-                        if mv.get("cash") is not None and abs(c1 - float(mv["cash"])) < WITHDRAW_MIN:
+                        if mv.get("cash") is None:
+                            continue
+                        rest = c1 - float(mv["cash"])
+                        # a stamp, alone or with a payout on the other side of the sample (DUDOVLS/1 11519: a
+                        # payout less a pickup stamped after the sample)
+                        if abs(rest) < WITHDRAW_MIN or any(abs(rest - k * float(mv["income"])) <= WITHDRAW_TOL
+                                                           for k in (1, 2)):
                             return True
         return False
 

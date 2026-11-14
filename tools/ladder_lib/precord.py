@@ -116,6 +116,9 @@ class RecordP:
         view = {"actions": self.acts, "series": series, "rounds": rec.get("rounds") or [],
                 "collects": {s: [r for r in v if int(r[0]) <= cut] for s, v in (rec.get("collects") or {}).items()},
                 "lives": {s: [r for r in v if int(r[0]) <= cut] for s, v in (rec.get("lives") or {}).items()}}
+        if rec.get("leak_reports") is not None:  # [leak-reports] extractor v15
+            view["leak_reports"] = {s: [r for r in v if int(r[0]) <= cut]
+                                    for s, v in (rec.get("leak_reports") or {}).items()}
         self.cm: dict[str, Any] | None
         try:
             self.L: Ledger | None = Ledger(view, gd)
@@ -159,6 +162,9 @@ class RecordP:
     #: fits the dataset's Salted Wounds uses (``psource --leaks``: fitting lags 0 .. 200, per use), so the window's
     #: samples choose, like the payout phase
     LEAK_LAGS = tuple(range(0, 201, 5))
+    #: [leak-reports] a record with the victim's leak reports (event 63, extractor v15): the credit lands at the
+    #: report's stamp, give or take this (``psource --leaks`` on v15: fitting lags -30 .. +34 ticks around it)
+    LEAK_REPORT_JITTER = tuple(range(-30, 36, 5))
 
     #: a decision stamped at most this many ticks after a GT sample may already be in it (a decision's tick is its
     #: message's arrival time, ``replay.record`` [cash])
@@ -200,7 +206,10 @@ class RecordP:
         if self.L is not None and any(start - 250 <= int(q) <= t1 + 250
                                       for q, _v in self.L.leak_income.get(int(slot), ())):
             from bloonsim.replay.ledger import LEAK_REPORT_LAG_TICKS
-            leak_ds = sorted({int(L) - int(LEAK_REPORT_LAG_TICKS) for L in self.LEAK_LAGS} | {0})
+            if self.L.__dict__.get("leak_lag") is not None:  # [leak-reports] a report's stamp jitter only
+                leak_ds = sorted(set(self.LEAK_REPORT_JITTER) | {0})
+            else:
+                leak_ds = sorted({int(L) - int(LEAK_REPORT_LAG_TICKS) for L in self.LEAK_LAGS} | {0})
         best: tuple | None = None
         for ch in chokes:
             for s in range(s_fit - half, s_fit - half + period):
@@ -278,7 +287,10 @@ class RecordP:
             bits.append(f"{len(pk_extra)} pickup(s) already in the sample at {t1}")
         if lsh:
             from bloonsim.replay.ledger import LEAK_REPORT_LAG_TICKS
-            bits.append(f"Salted Wounds leak credits at lag {int(LEAK_REPORT_LAG_TICKS) + lsh} ticks")
+            if self.L is not None and self.L.__dict__.get("leak_lag") is not None:
+                bits.append(f"Salted Wounds leak credits {lsh:+d} ticks off the reports' stamps")
+            else:
+                bits.append(f"Salted Wounds leak credits at lag {int(LEAK_REPORT_LAG_TICKS) + lsh} ticks")
         if ris:
             bits.append(f"the round's pay already in the sample at {t0} (on the round-start tick)")
         info.update(fix="; ".join(bits) or None, residual=r, residual_before=r0, unaffordable=bool(key[1]),
@@ -703,9 +715,10 @@ def find_lines(what: str, limit: int = 12) -> list[str]:
     return out
 
 
-def leak_lines(lags: Sequence[int] = tuple(range(0, 201))) -> list[str]:
+def leak_lines(lags: Sequence[int] = tuple(range(-30, 201))) -> list[str]:
     """Every Salted Wounds use in ``PRO_RECORDS_DATASET`` (any room): the leak report lags ``L`` (the user's income
-    credited ``L`` ticks after the victim's recorded life change, ``ledger.LEAK_REPORT_LAG_TICKS``) under which the
+    credited ``L`` ticks after the victim's leak report, event 63, ``ledger.LEAK_MSG_LAG_TICKS``; a record without
+    reports: after the victim's recorded life change, ``ledger.LEAK_REPORT_LAG_TICKS``) under which the
     ledger's move between each pair of the user's samples in the power's window (its DurationTime + 300 ticks) leaves
     no cash / income residual, as intervals, and the lag with the smallest total residual."""
     from bloonsim.data.gamedata import load_game_data
@@ -716,8 +729,9 @@ def leak_lines(lags: Sequence[int] = tuple(range(0, 201))) -> list[str]:
     d = paths.records_dir()
     if d is None:
         return ["no records dataset"]
-    lines = [f"## Salted Wounds uses in {d.name}: the leak report lag (LEAK_REPORT_LAG_TICKS "
-             f"{LG.LEAK_REPORT_LAG_TICKS}) the samples allow", "",
+    lines = [f"## Salted Wounds uses in {d.name}: the leak credit lag (LEAK_MSG_LAG_TICKS {LG.LEAK_MSG_LAG_TICKS} "
+             f"after a report; without reports LEAK_REPORT_LAG_TICKS {LG.LEAK_REPORT_LAG_TICKS} after a life) the "
+             f"samples allow", "",
              "| record / user slot | use tick | leaks (income) | sample spans | lags with no residual | best lag "
              "(residual) | residual at the current lag |", "|---|---|---|---|---|---|---|"]
     allowed_all: set[int] | None = None
@@ -735,7 +749,8 @@ def leak_lines(lags: Sequence[int] = tuple(range(0, 201))) -> list[str]:
         except Exception as e:  # noqa: BLE001 - a record the ledger cannot read: listed
             lines.append(f"| {mid} | - | - | - | ledger: {type(e).__name__}: {e} | - | - |")
             continue
-        base = {p: [(int(t) - int(LG.LEAK_REPORT_LAG_TICKS), v) for t, v in led.leak_income[p]] for p in (0, 1)}
+        lag0 = int(led.__dict__.get("leak_lag", LG.LEAK_REPORT_LAG_TICKS))  # [leak-reports] the message lag
+        base = {p: [(int(t) - lag0, v) for t, v in led.leak_income[p]] for p in (0, 1)}
         for u in uses:
             p, t_u = int(u["p"]), int(u["tick"])
             fx = LG.power_effects(gd, "EconomyPower_SaltedWounds").get("leaks") or [{}]
@@ -754,7 +769,7 @@ def leak_lines(lags: Sequence[int] = tuple(range(0, 201))) -> list[str]:
                         break
                     err += abs(float(b[1]) - float(mv["cash"])) + abs(float(b[2]) - float(mv["income"]))
                 err_at[int(L)] = round(err, 2)
-            led.leak_income[p] = [(t + int(LG.LEAK_REPORT_LAG_TICKS), v) for t, v in base[p]]
+            led.leak_income[p] = [(t + lag0, v) for t, v in base[p]]
             ok = sorted(L for L, e in err_at.items() if e < 0.5)
             iv, start, prev = [], None, None
             for L in ok:
@@ -767,10 +782,10 @@ def leak_lines(lags: Sequence[int] = tuple(range(0, 201))) -> list[str]:
                     start = prev = L
             if start is not None:
                 iv.append((start, prev))
-            best = min(err_at, key=lambda L: (err_at[L], abs(L - int(LG.LEAK_REPORT_LAG_TICKS))))
+            best = min(err_at, key=lambda L: (err_at[L], abs(L - lag0)))
             if mine:
                 allowed_all = set(ok) if allowed_all is None else (allowed_all & set(ok))
-                cls = ("fits the current lag" if int(LG.LEAK_REPORT_LAG_TICKS) in ok else
+                cls = ("fits the current lag" if lag0 in ok else
                        "fits another lag only" if ok else
                        "no lag fits, the lag moves the residual" if len(set(err_at.values())) > 1 else
                        "no lag fits, the residual does not depend on the lag")
@@ -780,7 +795,7 @@ def leak_lines(lags: Sequence[int] = tuple(range(0, 201))) -> list[str]:
                     fit_hi.append(max(ok))
             lines.append(f"| {mid}/{p} | {t_u} | {len(mine)} ({sum(v for _t, v in mine):g}) | {len(spans)} | "
                          + (", ".join(f"{a}..{b}" for a, b in iv) or "none") + f" | {best} ({err_at[best]:g}) | "
-                         f"{err_at.get(int(LG.LEAK_REPORT_LAG_TICKS))} |")
+                         f"{err_at.get(lag0)} |")
     lines += ["", "- lags with no residual on every use with a leak: "
               + (_intervals(sorted(allowed_all)) if allowed_all else "none"),
               f"- uses with a leak, by class: {dict(sorted(tally.items()))}",
@@ -830,6 +845,7 @@ def bank_lines(k_max: int, params: Any, which: str = "all") -> list[str]:
              f"T({k_max + 2})", "",
              "| seat | sample | withdrawal tick | banks | jump | rule's balance | inside / off by |", "|---|---|---|---|---|---|---|"]
     um: list[str] = []
+    low: list[str] = []
     n = inside = 0
     offs: list[float] = []
     done = set()
@@ -849,14 +865,18 @@ def bank_lines(k_max: int, params: Any, which: str = "all") -> list[str]:
         for w in rp.L.withdrawals(q):
             if int(w["sample"]) > t_end:
                 continue
-            n += 1
             lo, hi, j = float(w["balance_lo"]), float(w["balance_hi"]), float(w["jump"])
+            if w.get("how") == "below the rule":
+                tiers = [rp.L._tiers_at(q, int(k_), int(w["tick"])) for k_ in w["banks"]]
+                low.append(f"| {mid}/{q} | {w['sample']} | {w['tick']} | {w['banks']} {tiers} | {j:.0f} | "
+                           f"{lo:.0f} .. {hi:.0f} | {j - lo:+.0f} | {j / lo if lo else 0:.2f} |")
+                continue
+            n += 1
             off = 0.0 if lo <= j <= hi else (j - hi if j > hi else j - lo)
             inside += off == 0.0
             offs.append(off)
             lines.append(f"| {mid}/{q} | {w['sample']} | {w['tick']} | {w['banks']} | {j:.0f} | {lo:.0f} .. {hi:.0f} | "
-                         f"{'inside' if off == 0.0 else f'{off:+.0f}'}"
-                         f"{' (below the rule: WITHDRAW_LOW_SHARE)' if w.get('how') == 'below the rule' else ''} |")
+                         f"{'inside' if off == 0.0 else f'{off:+.0f}'} |")
         for u in (getattr(rp.L, "unmatched", {}) or {}).get(q, ()):
             if int(u["sample"]) <= t_end:
                 um.append(f"| {mid}/{q} | {u['sample']} | {u['jump']:.0f} | "
@@ -864,6 +884,12 @@ def bank_lines(k_max: int, params: Any, which: str = "all") -> list[str]:
                           + _span_text(rp, q, int(u["sample"])) + " |")
     lines += ["", f"- withdrawals {n}; jump inside the rule's interval {inside}; outside it (within "
                   f"WITHDRAW_TOL {LG.WITHDRAW_TOL:g}) {n - inside}", "",
+              f"### Withdrawals below the bank rule (WITHDRAW_LOW_SHARE {LG.WITHDRAW_LOW_SHARE:g}): {len(low)}", "",
+              "The record's withdrawal is less than the bank rule's balance: the rule (and the engine's bank, which "
+              "it follows) over-fills these banks. Matched as withdrawals (the balance after them is exact), listed "
+              "until the engine's bank rule is fixed (OPEN_ISSUES, the simulator agent).", "",
+              "| seat | sample | withdrawal tick | bank [tiers] | record's withdrawal | rule's balance | record - rule "
+              "| share |", "|---|---|---|---|---|---|---|---|"] + low + ["",
               "### Jumps of at least WITHDRAW_MIN with a bank standing that no set of banks explains", "",
               "| seat | sample | jump | standing banks' balances | the span (from the sample before) |",
               "|---|---|---|---|---|"] + um + [""]
