@@ -9,9 +9,32 @@
 > 4. L8 "baking" (stored `round_<k>.json` files, baked entries first in the lab queue, §2.6) is withdrawn by the
 >    owner's no-table rule (plan §5.A items 7-8). It is replaced by fitting the evaluation, the option generation
 >    and the search order (`docs/league/DECISION_DESIGN_2026-11-13.md`, in writing).
-> 5. The pool is ZOMG only (31 records, 62 seats; plan §5.3), not the 232 seats this document counts.
+> 5. The pool is ZOMG only (31 records, 62 seats; plan §5.3), not the 232 seats this document counts. The ladder
+>    also plays 25 P seats only (`pool.json` `p_seats`, below): 56 records, 87 seats, 87 survival fixtures in all.
 > 6. Every number and estimate below predates the simulator audit (`docs/league/SIM_AUDIT_2026-11-13.md`) and is
 >    not a result.
+> 7. **P comes from the record** (`LadderParams.P_SOURCE = "record"`, `tools/ladder_lib/precord.py`; the cash rules
+>    in `bloonsim/replay/ledger.py`, shared with the extractor's `cash_before`, dataset `real_matches_v13`), not
+>    from run P. Run P (§2.1 item 5) only fills a quantity the record lacks, and never for a manual-aim P.
+>    - Exact: lives (the record's change points); towers and tiers; `sell_total` from the priced spend
+>      (Price Gouge, the village aura); farm rate.
+>    - Cash and income at T(j+1): the last sample moved by every priced effect in between. These are own decisions,
+>      sends with the camo / regrow cost mods, payouts and the opponent's Eco Choke / Nerf, each pickup at its own
+>      value, round-start pay, economy powers, Salted Wounds' leak income and bank withdrawals.
+>    - The move's per-window choices (payout phase, a decision or pickup stamped after a sample that holds it,
+>      Salted Wounds' leak lag, a round's pay in a sample on the round-start tick) are settled by the samples on
+>      both sides. `psource --audit --round 14`: 1150 priced rows, 1149 with no residual at the next sample.
+>    - Fitted to the next sample, not derived: a Bloon Trap's catch (the record has no RBE), and a pickup from a
+>      farm upgraded since its drop.
+>    - Bounded: a bank's balance, an interval [lo, hi] from the bank rule over the recorded tiers, round starts
+>      and inferred withdrawals (the midpoint in `sell_total`). A withdrawal pins it, since it empties the bank.
+>      The rule over-fills some banks, for example the 2/4 at DUDOKRY/0; that is open with the simulator agent.
+>    - Rows a record ended before: missing, the reason named.
+> 8. **Pool switches** (`bloonsim/league/paths.py`). `POOL_EXCLUDE_TOWERS_AS_OPPONENT` (Dartling, Mortar) is
+>    every use that simulates a seat's own recorded play: the opponent, the league's seats, validity, base games,
+>    takeover positions. `POOL_EXCLUDE_TOWERS_AS_P` is `()`: a manual-aim pro whose opponent holds none enters as
+>    a P seat only (`p_only`). The ladder plays and judges it (`pool.schedule(pool, ladder=True)`,
+>    `pool.ladder_seats`); the league never schedules it; its run P is untrusted (`ref.untrusted_slots`).
 
 Written 2026-11-13 by a Fable planning agent. Docs only, nothing built, nothing run. Every number marked
 [estimate] was not measured; the first brief measures it. Every "file:line" was read on main at 7495c829.

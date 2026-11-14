@@ -567,7 +567,7 @@ def _rules_of(game: Mapping[str, Any]) -> tuple[str, str]:
     row = _SEATS.get(seat)
     if row is None:
         if not _SEATS:
-            for s in P.load_pool()["seats"]:
+            for s in P.ladder_seats(P.load_pool()):  # [pool-roles] the P seats only too
                 _SEATS[str(s["seat"])] = s
         row = _SEATS.get(seat) or {}
     return str(row.get("mode") or "Arena"), str(row.get("ruleset") or "Default")
@@ -581,7 +581,7 @@ def seat_row(seat: str) -> dict[str, Any]:
     from bloonsim.league import pool as P
 
     if not _SEATS:
-        for s in P.load_pool()["seats"]:
+        for s in P.ladder_seats(P.load_pool()):  # [pool-roles] the P seats only too
             _SEATS[str(s["seat"])] = s
     return _SEATS.get(str(seat)) or {}
 

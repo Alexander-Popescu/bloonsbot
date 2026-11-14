@@ -63,7 +63,7 @@ def _record_rows(ref: Mapping[str, Any], q: int, k: int) -> list[list[Any]]:
 def openings(games: Sequence[Mapping[str, Any]], refs: Mapping[str, Mapping[str, Any]], k: int) -> list[dict]:
     from bloonsim.league import pool as PL
 
-    won = {str(s["seat"]): s.get("won") for s in PL.load_pool()["seats"]}
+    won = {str(s["seat"]): s.get("won") for s in PL.ladder_seats(PL.load_pool())}  # [pool-roles] P seats only too
     out = []
     for g in games:
         if g.get("crash") or g.get("bot_slot") is None:

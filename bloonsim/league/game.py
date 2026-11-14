@@ -522,6 +522,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         pool = P.load_pool()
         fixture = dict(P.fixture(pool, a.fid))
+        if (fixture.get("seat_row") or {}).get("p_only"):  # [pool-roles] the ladder's seat, never a league game
+            raise RuntimeError(f"{a.fid}: {fixture['seat_row']['p_only']}")
         fixture["dataset"] = (pool.get("dataset") or {}).get("path")
         fixture["opp_kind"] = a.opp_kind or R.opp_kind_of_fixture(fixture)
         fixture.setdefault("seat", R.seat_of_fid(a.fid))

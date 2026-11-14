@@ -37,9 +37,12 @@ never read). The cash model is ``bloonsim.replay.ledger.Ledger`` (shared with th
 * ``collect`` (a reported column, never in W: forward wealth uses ``FARM_COLLECT`` for B and P alike): the seat's
   banana pickup share over the rounds 1 .. j whose eco towers did not change inside the round (``rec["bananas"]``)
   when those are at least ``P_COLLECT_MIN_BANANAS`` bananas, else ``FARM_COLLECT``.
-* The cash move's payout phase, stamp jitter and the choke's relay lag are settled per window
-  (:meth:`RecordP.resolve`): the smallest residual (in ``RESIDUAL_STEP`` dollars) over the samples before and after
-  ``T``, then affordability.
+* The cash move's payout phase, stamp jitter (decisions and pickups), the choke's relay lag, Salted Wounds' leak
+  report lag (``LEAK_LAGS``: no one lag fits the dataset, ``psource --leaks``) and a round's pay already in a sample
+  on the round-start tick are settled per window (:meth:`RecordP.resolve`): the smallest residual (in
+  ``RESIDUAL_STEP`` dollars) over the samples before and after ``T``, then affordability.
+* Seats: the ladder's (``pool.ladder_seats``: the league seats and the P seats only, [pool-roles]); a P seat only's run
+  P is untrusted (``ref.untrusted_slots``) and never fills a quantity.
 """
 
 from __future__ import annotations
@@ -142,13 +145,20 @@ class RecordP:
 
     def move(self, slot: int, t0: int, cash: float, inc: float, t: int, pays: Sequence[int] | None = None,
              skip: Sequence[int] = (), extra: Sequence[int] = (), choke: bool = True,
-             pick_skip: Sequence[tuple[int, int]] = (), pick_extra: Sequence[tuple[int, int]] = ()) -> dict[str, Any]:
+             pick_skip: Sequence[tuple[int, int]] = (), pick_extra: Sequence[tuple[int, int]] = (),
+             leak_shift: int = 0, round_in_sample: bool = False) -> dict[str, Any]:
         """``ledger.Ledger.move``: cash and income at the end of trace tick ``t`` from ``(cash, inc)`` at ``t0`` (less
         ``skip`` / ``pick_skip``, already in the sample at ``t0``; plus ``extra`` / ``pick_extra``, stamped after ``t``
-        but already in it)."""
+        but already in it; Salted Wounds' leak credits ``leak_shift`` ticks off ``LEAK_REPORT_LAG_TICKS``;
+        ``round_in_sample``: the sample at ``t0``, on a round-start tick, already holds that round's pay)."""
         assert self.L is not None
         return self.L.move(slot, t0, cash, inc, t, pays, skip, extra, choke, pick_skip=pick_skip,
-                           pick_extra=pick_extra)
+                           pick_extra=pick_extra, leak_shift=leak_shift, round_in_sample=round_in_sample)
+
+    #: [leak-lag] the leak report lags (ticks after the victim's recorded life change) a window may take: no one lag
+    #: fits the dataset's Salted Wounds uses (``psource --leaks``: fitting lags 0 .. 200, per use), so the window's
+    #: samples choose, like the payout phase
+    LEAK_LAGS = tuple(range(0, 201, 5))
 
     #: a decision stamped at most this many ticks after a GT sample may already be in it (a decision's tick is its
     #: message's arrival time, ``replay.record`` [cash])
@@ -185,35 +195,53 @@ class RecordP:
         start = int(pv[0]) if pv is not None else int(t0)
         chokes = (True, False) if any(a0 < t1 and b0 > start for a0, b0, _m, _b in self.cash_mults.get(int(slot), ())) \
             else (True,)
+        # [leak-lag] Salted Wounds' leak credits near the windows: their report lag is searched with the phase
+        leak_ds = [0]
+        if self.L is not None and any(start - 250 <= int(q) <= t1 + 250
+                                      for q, _v in self.L.leak_income.get(int(slot), ())):
+            from bloonsim.replay.ledger import LEAK_REPORT_LAG_TICKS
+            leak_ds = sorted({int(L) - int(LEAK_REPORT_LAG_TICKS) for L in self.LEAK_LAGS} | {0})
         best: tuple | None = None
         for ch in chokes:
             for s in range(s_fit - half, s_fit - half + period):
                 pays = [q + s for q in base if q + s >= 0]
-                for a in range(len(early) + 1):
-                    r0 = 0.0
-                    if pv is not None and pv[1] is not None and pv[2] is not None:
-                        m0 = self.move(slot, int(pv[0]), float(pv[1]), float(pv[2]), int(t0), pays, (), early[:a],
-                                       choke=ch)
-                        r0 = (abs(float(m0["cash"]) - float(c0)) + abs(float(m0["income"]) - float(i0))
-                              if m0["cash"] is not None else 0.0)
-                    for b in range(len(late) + 1):
-                        mv = self.move(slot, t0, c0, i0, t1, pays, early[:a], late[:b], choke=ch)
-                        if mv["cash"] is None:  # an unpriced decision before the next sample: the earlier window
-                            mv = self.move(slot, t0, c0, i0, int(t if t is not None else t0), pays, early[:a], (),
-                                           choke=ch)  # alone decides
-                            if mv["cash"] is None:
-                                info["fix"] = f"unpriced {mv['unpriced']}: fitted phase"
-                                return fitted, [], info
-                            info["check_unpriced"] = True
-                            r = 0.0
-                        else:
-                            r = abs(float(mv["cash"]) - c1) + abs(float(mv["income"]) - i1)
-                        bad = mv["low"] is not None and float(mv["low"]) < -0.5
-                        key = (int((r0 + r) // self.RESIDUAL_STEP), bad, a + b, 0 if ch else 1, abs(s - s_fit))
-                        if best is None or key < best[0]:
-                            best = (key, pays, early[:a], late[:b], s, round(r, 2), round(r0, 2), ch)
+                for d in leak_ds:
+                    for a in range(len(early) + 1):
+                        r0 = 0.0
+                        if pv is not None and pv[1] is not None and pv[2] is not None:
+                            m0 = self.move(slot, int(pv[0]), float(pv[1]), float(pv[2]), int(t0), pays, (),
+                                           early[:a], choke=ch, leak_shift=d)
+                            r0 = (abs(float(m0["cash"]) - float(c0)) + abs(float(m0["income"]) - float(i0))
+                                  if m0["cash"] is not None else 0.0)
+                        for b in range(len(late) + 1):
+                            mv = self.move(slot, t0, c0, i0, t1, pays, early[:a], late[:b], choke=ch, leak_shift=d)
+                            if mv["cash"] is None:  # an unpriced decision before the next sample: the earlier window
+                                mv = self.move(slot, t0, c0, i0, int(t if t is not None else t0), pays, early[:a],
+                                               (), choke=ch, leak_shift=d)  # alone decides
+                                if mv["cash"] is None:
+                                    info["fix"] = f"unpriced {mv['unpriced']}: fitted phase"
+                                    return fitted, [], info
+                                info["check_unpriced"] = True
+                                r = 0.0
+                            else:
+                                r = abs(float(mv["cash"]) - c1) + abs(float(mv["income"]) - i1)
+                            bad = mv["low"] is not None and float(mv["low"]) < -0.5
+                            key = (int((r0 + r) // self.RESIDUAL_STEP), bad, a + b, 0 if ch else 1, abs(s - s_fit),
+                                   abs(d))
+                            if best is None or key < best[0]:
+                                best = (key, pays, early[:a], late[:b], s, round(r, 2), round(r0, 2), ch, d)
         assert best is not None
-        key, pays, skip, extra, s, r, r0, ch = best
+        key, pays, skip, extra, s, r, r0, ch, lsh = best
+        # [round-in-sample] a sample stamped on a round-start tick may already hold the round's pay
+        from bloonsim.replay.ledger import ROUND_PAY_LAG
+        ris = False
+        if r >= 0.5 and self.L is not None and any(int(rs) <= int(t0) < int(rs) + int(ROUND_PAY_LAG)
+                                                   for rs in self.L.starts[int(slot)].values()):
+            mv = self.move(slot, t0, c0, i0, t1, pays, skip, extra, choke=ch, leak_shift=lsh, round_in_sample=True)
+            if mv["cash"] is not None:
+                rr = abs(float(mv["cash"]) - c1) + abs(float(mv["income"]) - i1)
+                if rr + 0.5 < r:
+                    ris, r = True, round(rr, 2)
         # second pass at the chosen phase: pickups stamped within JITTER_TICKS after a sample that already holds them
         # (a multi-id pickup message can lag the GT: DUDOHXT/1 7547, one of its two ids in the sample at 7539)
         p_early = self.L.pickups_in(slot, int(t0), int(t0) + J) if self.L is not None else []
@@ -227,7 +255,7 @@ class RecordP:
                     if a == 0 and b == 0:
                         continue
                     mv = self.move(slot, t0, c0, i0, t1, pays, skip, extra, choke=ch, pick_skip=p_early[:a],
-                                   pick_extra=p_late[:b])
+                                   pick_extra=p_late[:b], leak_shift=lsh, round_in_sample=ris)
                     if mv["cash"] is None:
                         continue
                     rr = abs(float(mv["cash"]) - c1) + abs(float(mv["income"]) - i1)
@@ -248,8 +276,14 @@ class RecordP:
             bits.append(f"{len(pk_skip)} pickup(s) already in the sample at {t0}")
         if pk_extra:
             bits.append(f"{len(pk_extra)} pickup(s) already in the sample at {t1}")
+        if lsh:
+            from bloonsim.replay.ledger import LEAK_REPORT_LAG_TICKS
+            bits.append(f"Salted Wounds leak credits at lag {int(LEAK_REPORT_LAG_TICKS) + lsh} ticks")
+        if ris:
+            bits.append(f"the round's pay already in the sample at {t0} (on the round-start tick)")
         info.update(fix="; ".join(bits) or None, residual=r, residual_before=r0, unaffordable=bool(key[1]),
-                    extra=list(extra), shift=s, pick_skip=pk_skip, pick_extra=pk_extra)
+                    extra=list(extra), shift=s, pick_skip=pk_skip, pick_extra=pk_extra, leak_shift=lsh,
+                    round_in_sample=ris)
         return pays, skip, info
 
     def _sample(self, slot: int, t: int, after: bool = False) -> list[Any] | None:
@@ -341,7 +375,10 @@ class RecordP:
                 pays, skip, fix = self.resolve(slot, t0, float(c0), float(i0), nx, pv, int(t))
                 ch = bool(fix.get("choke", True))
                 psk = fix.get("pick_skip") or ()
-                mv = self.move(slot, t0, float(c0), float(i0), int(t), pays, skip, choke=ch, pick_skip=psk)
+                lsh = int(fix.get("leak_shift") or 0)
+                ris = bool(fix.get("round_in_sample"))
+                mv = self.move(slot, t0, float(c0), float(i0), int(t), pays, skip, choke=ch, pick_skip=psk,
+                               leak_shift=lsh, round_in_sample=ris)
                 out.update(cash=mv["cash"], income=mv["income"], sample_tick=t0 - self.off if t0 >= 0 else None,
                            sample_age=int(t) - t0 if t0 >= 0 else None, cash_sample=c0, income_sample=i0,
                            moved={k: mv.get(k) for k in ("decisions", "payouts", "choked", "round_pay", "pickups",
@@ -359,7 +396,8 @@ class RecordP:
                     out["notes"].append(f"{mv['choked']} payout(s) scaled by the opponent's Eco Choke / Eco Nerf")
                 if nx is not None and mv["cash"] is not None:
                     ck = self.move(slot, t0, float(c0), float(i0), int(nx[0]), pays, skip, fix.get("extra") or (),
-                                   choke=ch, pick_skip=psk, pick_extra=fix.get("pick_extra") or ())
+                                   choke=ch, pick_skip=psk, pick_extra=fix.get("pick_extra") or (), leak_shift=lsh,
+                                   round_in_sample=ris)
                     if ck["cash"] is not None:
                         out.update(cash_check=round(float(ck["cash"]) - float(nx[1]), 2),
                                    income_check=round(float(ck["income"]) - float(nx[2]), 2),
@@ -496,17 +534,25 @@ def main_psource(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--banks", action="store_true", help="every pool P seat's banks: the inferred withdrawals "
                                                          "(jump against the bank rule's balance interval) and the "
                                                          "unmatched jumps, through round --round")
+    ap.add_argument("--which", default="all", choices=("all", "league", "p-only"),
+                    help="--audit / --banks: the ladder's seats (all), the league seats, or the P seats only "
+                         "([pool-roles] pool p_seats)")
+    ap.add_argument("--leaks", action="store_true", help="every Salted Wounds use of the records dataset: the leak "
+                                                         "report lags the samples allow")
     a = ap.parse_args(list(argv) if argv is not None else None)
     params = LadderParams()
     k = int(a.k)
+    if a.leaks:
+        print("\n".join(leak_lines()))
+        return 0
     if a.banks:
-        print("\n".join(bank_lines(k, params)))
+        print("\n".join(bank_lines(k, params, a.which)))
         return 0
     if a.detail:
         print("\n".join(detail_lines(str(a.detail), k, params)))
         return 0
     if a.audit:
-        print("\n".join(audit_lines(k, params, a.brief)))
+        print("\n".join(audit_lines(k, params, a.brief, a.which)))
         return 0
     if a.find:
         print("\n".join(find_lines(a.find, limit=60 if a.find == "aimed" else 12)))
@@ -657,7 +703,121 @@ def find_lines(what: str, limit: int = 12) -> list[str]:
     return out
 
 
-def bank_lines(k_max: int, params: Any) -> list[str]:
+def leak_lines(lags: Sequence[int] = tuple(range(0, 201))) -> list[str]:
+    """Every Salted Wounds use in ``PRO_RECORDS_DATASET`` (any room): the leak report lags ``L`` (the user's income
+    credited ``L`` ticks after the victim's recorded life change, ``ledger.LEAK_REPORT_LAG_TICKS``) under which the
+    ledger's move between each pair of the user's samples in the power's window (its DurationTime + 300 ticks) leaves
+    no cash / income residual, as intervals, and the lag with the smallest total residual."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.league import paths
+    from bloonsim.players.pro import load_records
+    from bloonsim.replay import ledger as LG
+
+    d = paths.records_dir()
+    if d is None:
+        return ["no records dataset"]
+    lines = [f"## Salted Wounds uses in {d.name}: the leak report lag (LEAK_REPORT_LAG_TICKS "
+             f"{LG.LEAK_REPORT_LAG_TICKS}) the samples allow", "",
+             "| record / user slot | use tick | leaks (income) | sample spans | lags with no residual | best lag "
+             "(residual) | residual at the current lag |", "|---|---|---|---|---|---|---|"]
+    allowed_all: set[int] | None = None
+    tally: dict[str, int] = {}
+    fit_lo: list[int] = []
+    fit_hi: list[int] = []
+    for mid, rec in sorted(load_records(str(d)).items()):
+        uses = [a for a in rec.get("actions") or () if a.get("type") == "ActivatePower"
+                and a.get("power") == "EconomyPower_SaltedWounds"]
+        if not uses:
+            continue
+        try:
+            gd = load_game_data(None, str(rec.get("mode") or "Arena"), str(rec.get("ruleset") or "Default"))
+            led = LG.Ledger(rec, gd)
+        except Exception as e:  # noqa: BLE001 - a record the ledger cannot read: listed
+            lines.append(f"| {mid} | - | - | - | ledger: {type(e).__name__}: {e} | - | - |")
+            continue
+        base = {p: [(int(t) - int(LG.LEAK_REPORT_LAG_TICKS), v) for t, v in led.leak_income[p]] for p in (0, 1)}
+        for u in uses:
+            p, t_u = int(u["p"]), int(u["tick"])
+            fx = LG.power_effects(gd, "EconomyPower_SaltedWounds").get("leaks") or [{}]
+            dur = int(round(float(fx[0].get("DurationTime", 25.0)) * 60))
+            mine = [(t, v) for t, v in base[p] if t_u <= t <= t_u + dur]
+            rows = [r for r in rec.get("series", {}).get(str(p)) or () if r[1] is not None and r[2] is not None]
+            spans = [(a, b) for a, b in zip(rows, rows[1:]) if int(b[0]) > t_u and int(a[0]) <= t_u + dur + 300]
+            err_at: dict[int, float] = {}
+            for L in lags:
+                led.leak_income[p] = [(t + int(L), v) for t, v in base[p]]
+                err = 0.0
+                for a, b in spans:
+                    mv = led.move(p, int(a[0]), float(a[1]), float(a[2]), int(b[0]))
+                    if mv.get("cash") is None:
+                        err = float("inf")
+                        break
+                    err += abs(float(b[1]) - float(mv["cash"])) + abs(float(b[2]) - float(mv["income"]))
+                err_at[int(L)] = round(err, 2)
+            led.leak_income[p] = [(t + int(LG.LEAK_REPORT_LAG_TICKS), v) for t, v in base[p]]
+            ok = sorted(L for L, e in err_at.items() if e < 0.5)
+            iv, start, prev = [], None, None
+            for L in ok:
+                if start is None:
+                    start = prev = L
+                elif L == prev + 1:
+                    prev = L
+                else:
+                    iv.append((start, prev))
+                    start = prev = L
+            if start is not None:
+                iv.append((start, prev))
+            best = min(err_at, key=lambda L: (err_at[L], abs(L - int(LG.LEAK_REPORT_LAG_TICKS))))
+            if mine:
+                allowed_all = set(ok) if allowed_all is None else (allowed_all & set(ok))
+                cls = ("fits the current lag" if int(LG.LEAK_REPORT_LAG_TICKS) in ok else
+                       "fits another lag only" if ok else
+                       "no lag fits, the lag moves the residual" if len(set(err_at.values())) > 1 else
+                       "no lag fits, the residual does not depend on the lag")
+                tally[cls] = tally.get(cls, 0) + 1
+                if ok:
+                    fit_lo.append(min(ok))
+                    fit_hi.append(max(ok))
+            lines.append(f"| {mid}/{p} | {t_u} | {len(mine)} ({sum(v for _t, v in mine):g}) | {len(spans)} | "
+                         + (", ".join(f"{a}..{b}" for a, b in iv) or "none") + f" | {best} ({err_at[best]:g}) | "
+                         f"{err_at.get(int(LG.LEAK_REPORT_LAG_TICKS))} |")
+    lines += ["", "- lags with no residual on every use with a leak: "
+              + (_intervals(sorted(allowed_all)) if allowed_all else "none"),
+              f"- uses with a leak, by class: {dict(sorted(tally.items()))}",
+              f"- uses with a fitting lag: lowest fitting lag max {max(fit_lo) if fit_lo else '-'}, highest fitting lag "
+              f"min {min(fit_hi) if fit_hi else '-'}; lowest-fit median "
+              f"{statistics.median(fit_lo) if fit_lo else '-'}, highest-fit median "
+              f"{statistics.median(fit_hi) if fit_hi else '-'}", ""]
+    return lines
+
+
+def _intervals(xs: Sequence[int]) -> str:
+    out, start, prev = [], None, None
+    for x in xs:
+        if start is None:
+            start = prev = x
+        elif x == prev + 1:
+            prev = x
+        else:
+            out.append(f"{start}..{prev}")
+            start = prev = x
+    if start is not None:
+        out.append(f"{start}..{prev}")
+    return ", ".join(out)
+
+
+def _seats(params: Any, which: str = "all") -> list[dict[str, Any]]:
+    """The pool seats of the rooms ``params.ROOMS``: ``all`` the ladder's (league seats and P seats only), ``league``
+    the league seats, ``p-only`` the P seats only ([pool-roles])."""
+    from bloonsim.league import pool as PL
+
+    pool = PL.load_pool()
+    src = {"all": PL.ladder_seats(pool), "league": list(pool.get("seats") or []),
+           "p-only": list(pool.get("p_seats") or [])}[str(which)]
+    return [s for s in src if params.room_ok(s.get("room"))]
+
+
+def bank_lines(k_max: int, params: Any, which: str = "all") -> list[str]:
     """Every pool P seat with a bank (rooms ``params.ROOMS``): each withdrawal the ledger inferred up to the record's
     start of round k_max + 2 (the jump at the sample against the bank rule's balance interval at the withdrawal: the
     check of the rule) and each jump of at least ``ledger.WITHDRAW_MIN`` it left unmatched."""
@@ -665,8 +825,9 @@ def bank_lines(k_max: int, params: Any) -> list[str]:
     from bloonsim.league import pool as PL
     from bloonsim.replay import ledger as LG
 
-    seats = [s for s in PL.load_pool()["seats"] if params.room_ok(s.get("room"))]
-    lines = [f"## Bank withdrawals, pool P seats (rooms {', '.join(params.ROOMS) or 'all'}), through T({k_max + 2})", "",
+    seats = _seats(params, which)
+    lines = [f"## Bank withdrawals, pool P seats ({which}; rooms {', '.join(params.ROOMS) or 'all'}), through "
+             f"T({k_max + 2})", "",
              "| seat | sample | withdrawal tick | banks | jump | rule's balance | inside / off by |", "|---|---|---|---|---|---|---|"]
     um: list[str] = []
     n = inside = 0
@@ -694,28 +855,60 @@ def bank_lines(k_max: int, params: Any) -> list[str]:
             inside += off == 0.0
             offs.append(off)
             lines.append(f"| {mid}/{q} | {w['sample']} | {w['tick']} | {w['banks']} | {j:.0f} | {lo:.0f} .. {hi:.0f} | "
-                         f"{'inside' if off == 0.0 else f'{off:+.0f}'} |")
+                         f"{'inside' if off == 0.0 else f'{off:+.0f}'}"
+                         f"{' (below the rule: WITHDRAW_LOW_SHARE)' if w.get('how') == 'below the rule' else ''} |")
         for u in (getattr(rp.L, "unmatched", {}) or {}).get(q, ()):
             if int(u["sample"]) <= t_end:
                 um.append(f"| {mid}/{q} | {u['sample']} | {u['jump']:.0f} | "
-                          + ", ".join(f"{k}: {v[0]:.0f} .. {v[1]:.0f}" for k, v in u["banks"].items()) + " |")
+                          + ", ".join(f"{k}: {v[0]:.0f} .. {v[1]:.0f}" for k, v in u["banks"].items()) + " | "
+                          + _span_text(rp, q, int(u["sample"])) + " |")
     lines += ["", f"- withdrawals {n}; jump inside the rule's interval {inside}; outside it (within "
                   f"WITHDRAW_TOL {LG.WITHDRAW_TOL:g}) {n - inside}", "",
               "### Jumps of at least WITHDRAW_MIN with a bank standing that no set of banks explains", "",
-              "| seat | sample | jump | standing banks' balances |", "|---|---|---|---|"] + um + [""]
+              "| seat | sample | jump | standing banks' balances | the span (from the sample before) |",
+              "|---|---|---|---|---|"] + um + [""]
     return lines
 
 
-def audit_lines(k_max: int, params: Any, brief: bool = False) -> list[str]:
-    """Every pool seat's P (the record's other slot; rooms ``params.ROOMS``) at the record's start of rounds 2 ..
-    k_max + 1: how many cash moves end with a non-zero residual at the next sample (``cash_check``), each such
-    window, and the rows holding a bank, a village or a note."""
-    from bloonsim.data.gamedata import load_game_data
-    from bloonsim.league import pool as PL
+def _span_text(rp: Any, q: int, t1: int) -> str:
+    """One line on the span ending at the sample ``t1``: the sample before, its income, the jump in incomes, and the
+    seat's decisions (type, tower, delta), payouts, pickups and round starts in it."""
+    rows = [r for r in rp.series.get(str(q)) or () if r[1] is not None and r[2] is not None]
+    prev = [r for r in rows if int(r[0]) < int(t1)]
+    if not prev:
+        return "-"
+    a = prev[-1]
+    b = next(r for r in rows if int(r[0]) == int(t1))
+    t0 = int(a[0])
+    bits = [f"from {t0} (cash {a[1]}, income {a[2]}) to cash {b[1]}, income {b[2]}"]
+    d = rp.L.deltas
+    for i, e in enumerate(rp.acts):
+        if int(e["p"]) == int(q) and t0 < int(e["tick"]) <= int(t1) + 10:
+            bits.append(f"{e['tick']} {e['type']} {e.get('tower_type') or e.get('bloonset') or e.get('power') or ''}"
+                        f"{' #' + str(e.get('tower')) if e.get('tower') is not None else ''} {d[i]}")
+    pays = [p for p in ((rp.cm or {}).get("payouts") or {}).get(q, ()) if t0 < int(p) <= int(t1)]
+    if pays:
+        bits.append(f"payouts {pays}")
+    picks = [r for r in (rp.rec.get("collects") or {}).get(str(q)) or () if t0 < int(r[0]) <= int(t1)]
+    if picks:
+        bits.append(f"pickups {sum(len(r[2] or ()) for r in picks)}")
+    rs = [r for r, ts in rp.starts[q].items() if t0 < int(ts) <= int(t1)]
+    if rs:
+        bits.append(f"round start {rs}")
+    return "; ".join(bits)
 
-    seats = [s for s in PL.load_pool()["seats"] if params.room_ok(s.get("room"))]
+
+def audit_lines(k_max: int, params: Any, brief: bool = False, which: str = "all") -> list[str]:
+    """Every pool seat's P (the record's other slot; rooms ``params.ROOMS``; ``which`` as :func:`_seats`) at the
+    record's start of rounds 2 .. k_max + 1: how many cash moves end with a non-zero residual at the next sample
+    (``cash_check``), each such window, the rows holding a bank, a village or a note, and how many rows have every
+    quantity from the record."""
+    from bloonsim.data.gamedata import load_game_data
+
+    seats = _seats(params, which)
     cache: dict[str, Any] = {}
-    n = checked = zero = noted = 0
+    n = checked = zero = noted = full = 0
+    missing: dict[str, int] = {}
     bad: list[str] = []
     flagged: list[str] = []
     for s in seats:
@@ -731,6 +924,10 @@ def audit_lines(k_max: int, params: Any, brief: bool = False) -> list[str]:
         for j in range(1, int(k_max) + 1):
             row = rp.row(q, j, float(params.FARM_COLLECT), float(params.P_COLLECT_MIN_BANANAS))
             n += 1
+            if not row.get("missing"):
+                full += 1
+            for m_ in row.get("missing") or ():
+                missing[m_] = missing.get(m_, 0) + 1
             types = {b[0] for b in row.get("towers") or []}
             if row.get("cash_check") is not None:
                 checked += 1
@@ -748,10 +945,13 @@ def audit_lines(k_max: int, params: Any, brief: bool = False) -> list[str]:
                 flagged.append(f"| {mid}/{q} | T({j + 1}) {row.get('T')} | {', '.join(extra) or '-'}; missing "
                                f"{row.get('missing') or '-'}; {'; '.join(row.get('notes') or []) or '-'}"
                                f"{(' ' + str(row['why'])) if row.get('why') else ''} |")
-    return ([f"## P's record rows, pool seats (rooms {', '.join(params.ROOMS) or 'all'}), T(2) .. T({int(k_max) + 1})",
+    return ([f"## P's record rows, pool seats ({which}; rooms {', '.join(params.ROOMS) or 'all'}), T(2) .. "
+             f"T({int(k_max) + 1})",
              "", f"- rows {n}; with a priced move to the next sample {checked}; residual 0 {zero}; non-zero "
                  f"{len(bad)}; rows with a note {noted}" + (" (listed only with a bank, a village or a missing "
-                                                            "quantity)" if brief else ""), "",
+                                                            "quantity)" if brief else ""),
+             f"- rows with every quantity from the record {full}; missing quantities "
+             f"{dict(sorted(missing.items())) or '-'}", "",
              "### Non-zero residuals at the next sample", "", "| seat | at | residual | towers |", "|---|---|---|---|"]
             + bad + ["", "### Rows with a bank, a village, a note or a missing quantity", "", "| seat | at | what |",
                      "|---|---|---|"] + flagged + [""])
@@ -780,7 +980,7 @@ def pool_rows(k: int, params: Any, seats_arg: Sequence[str] | None = None) -> li
             seats.append({"match_id": mid, "slot": 1 - q, "seat": f"{mid}/{1 - q}", "mode": rec.get("mode"),
                           "ruleset": rec.get("ruleset")})
     else:
-        seats = [s for s in PL.load_pool()["seats"] if params.room_ok(s.get("room"))]
+        seats = [s for s in PL.ladder_seats(PL.load_pool()) if params.room_ok(s.get("room"))]
     refs = {}
     for s in seats:
         mid = str(s["match_id"])

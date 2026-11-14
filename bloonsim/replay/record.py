@@ -108,7 +108,10 @@ KIND = "battles_tv_replay"
 #: pickups valued per collectable id, round-start tower payments (Wired Funds, a bank's income), the opponent's
 #: Eco Choke / Eco Nerf, economy powers, Salted Wounds' leak income, the Monkey Village aura in prices, bank sales
 #: and withdrawals; ``bananas`` values with ``CollectableIncomeMul``. Inputs files unchanged
-REPLAY_EXTRACTOR_VERSION = 13
+#: 14 (2026-11-13, ladder-rec round 4): [ledger] the withdrawals behind ``cash_before``: a jump a decision / pickup
+#: stamped after the sample that holds it explains is no withdrawal (``ledger.STAMP_JITTER_TICKS``); one bank's jump
+#: below its rule balance (down to ``ledger.WITHDRAW_LOW_SHARE``) is one, the bank emptied. Inputs files unchanged
+REPLAY_EXTRACTOR_VERSION = 14
 SOURCE_KIND = "replay"
 NULL_FIELDS = ("sends[].arrive", "sends[].head", "sends[].end", "sends[].queue_pos", "sends[].interval",
                "round_state[].board_spent", "players[].rank", "players[].rank_date", "players[].rank_board",

@@ -70,19 +70,23 @@ PRO_PHASE_RETIME = True
 #: ``validity.run_match`` "base", ``tools/probe_diverge.py``) impose the record's round starts instead and play the
 #: inputs on the recorded ticks (``PRO_PHASE_RETIME`` off for them only).
 ROUND_COMPLETE_TRANSIT_TICKS = 10
-#: records where either seat's loadout (the lottery tower included) holds one of these towers are left out of the pool
-#: (``pool.build_pool``) and of the validity run (``validity.pool_records``); the takeover positions of such a seat are
-#: unusable (``takeover.unusable_reason``). Their recorded pointer aims replayed open loop pop far less than the real
-#: game. () leaves none out.
+#: the manual-aim towers: their recorded pointer aims replayed open loop pop far less than the real game. The list the
+#: two switches below are made of, and the one the reports name; no reader decides with it directly.
 POOL_EXCLUDE_TOWERS: tuple[str, ...] = ("DartlingGun", "MortarTower")
-#: [pool-roles] the pool's two uses of a seat, switched apart (``pool.seat_excluded``; both default to
-#: ``POOL_EXCLUDE_TOWERS``, which keeps today's pool: a record with such a tower in either seat is out). A pool seat is
-#: the bot's chair: the pro who sat in it is P (judged from the record, ``LadderParams.P_SOURCE`` "record") and the
-#: other slot is the opponent (his recorded inputs and sends replayed against the bot). A seat is left out when P's
-#: loadout holds a tower of ``POOL_EXCLUDE_TOWERS_AS_P`` or the opponent's holds one of
-#: ``POOL_EXCLUDE_TOWERS_AS_OPPONENT``. With ``_AS_P`` () a Dartling / Mortar pro enters as P only: his run P (the
-#: reference replay of his own aims, open loop) is untrusted (``ref.untrusted_slots``) and never fills a quantity
-POOL_EXCLUDE_TOWERS_AS_P: tuple[str, ...] = POOL_EXCLUDE_TOWERS
+#: [pool-roles] a seat's two kinds of use, switched apart. A pool seat is the bot's chair: the pro who sat in it is P,
+#: the other slot the opponent.
+#: ``POOL_EXCLUDE_TOWERS_AS_OPPONENT``: every use that SIMULATES a seat's own recorded play and trusts the result: the
+#: opponent of a pool seat (his recorded inputs replayed against the bot; ``pool.seat_excluded``), the validity run and
+#: its bands (``validity.pool_records`` via ``pool.excluded_towers``), the league's base / reference games and
+#: reacting-seat fits (over the league seats and ``validity.pool_records``), the takeover positions
+#: (``takeover.unusable_reason``), ``tools/probe_cash.py`` / ``tools/probe_diverge.py``. A record with such a tower in
+#: either seat is in none of these.
+#: ``POOL_EXCLUDE_TOWERS_AS_P``: the ladder's P seat, judged from the record (``LadderParams.P_SOURCE`` "record"). ()
+#: (2026-11-13, the coordinator): a Dartling / Mortar pro whose opponent holds none enters as a P seat only
+#: (``pool["p_seats"]``, ``p_only``): the ladder plays and judges it, the league skips it (``pool.schedule`` without
+#: ``ladder``), and its run P (his own aims replayed open loop) is untrusted (``ref.untrusted_slots``) and never fills a
+#: quantity.
+POOL_EXCLUDE_TOWERS_AS_P: tuple[str, ...] = ()
 POOL_EXCLUDE_TOWERS_AS_OPPONENT: tuple[str, ...] = POOL_EXCLUDE_TOWERS
 #: records that used the lobby's random-roll ("lottery") 4th tower slot are left out of the pool for the bot's games
 #: (``pool.build_pool``). False: they are in, the pro seat plays his 4 towers (``pool.record_towers``) under
@@ -121,7 +125,9 @@ POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: ``income_before`` moved by pickups, round-start tower pay, the opponent's cash multipliers, economy powers, the
 #: village aura, bank sales and withdrawals; ``bananas`` values x CollectableIncomeMul. Every inputs file equal to
 #: v12's (310 records); sidecars as v12's.
-PRO_RECORDS_DATASET: str | None = "real_matches_v13"
+#: ``real_matches_v14`` (2026-11-13, ladder-rec round 4): extractor version 14 ([ledger] the withdrawal inference
+#: behind ``cash_before``: stamp jitter, a bank emptied below its rule balance). Inputs and sidecars as v13's.
+PRO_RECORDS_DATASET: str | None = "real_matches_v14"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
 RECORDS_FALLBACK: set[str] = set()
 

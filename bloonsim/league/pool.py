@@ -217,18 +217,20 @@ def lottery_of(rec: dict[str, Any], selectable: int = 3) -> bool:
 
 
 def excluded_towers(rec: dict[str, Any]) -> list[str]:
-    """The towers of ``paths.POOL_EXCLUDE_TOWERS`` either seat's loadout (:func:`record_towers`) holds."""
-    ban = set(paths.POOL_EXCLUDE_TOWERS)
+    """The towers of ``paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT`` (the simulated uses, [pool-roles]) either seat's loadout
+    (:func:`record_towers`) holds: such a record is out of the league seats and of every simulated use."""
+    ban = set(paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT)
     return sorted({t for s in (0, 1) for t in record_towers(rec, s) if t in ban})
 
 
 def seat_excluded(rec: dict[str, Any], slot: int) -> list[str]:
-    """[pool-roles] Why the pool seat ``slot`` of ``rec`` (the bot's chair) is left out: the towers of P's loadout (the
-    pro in the seat) in ``paths.POOL_EXCLUDE_TOWERS_AS_P`` and of the opponent's (the other slot) in
-    ``paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT`` (:func:`record_towers`); [] = kept."""
+    """[pool-roles] Why the pool seat ``slot`` of ``rec`` is left out. A pool seat is the recorded opponent the bot
+    plays (his inputs replayed); the bot sits in the other slot, whose pro is P (``1 - slot``, judged from the
+    record). Out when the opponent's loadout (:func:`record_towers`) holds a tower of
+    ``paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT`` or P's one of ``paths.POOL_EXCLUDE_TOWERS_AS_P``; [] = kept."""
     as_p, as_opp = set(paths.POOL_EXCLUDE_TOWERS_AS_P), set(paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT)
-    out = [f"P {t}" for t in record_towers(rec, int(slot)) if t in as_p]
-    out += [f"opponent {t}" for t in record_towers(rec, 1 - int(slot)) if t in as_opp]
+    out = [f"opponent {t}" for t in record_towers(rec, int(slot)) if t in as_opp]
+    out += [f"P {t}" for t in record_towers(rec, 1 - int(slot)) if t in as_p]
     return out
 
 
@@ -300,16 +302,25 @@ def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FI
     reported: dict[str, int] = {}
     for thr in FIDELITY_PROBES:
         probes[f"{thr:g}"] = {"records": 0, "seats": 0, "fixtures": 0}
+    p_seats: list[dict[str, Any]] = []
+    p_records: list[str] = []
     for e in entries:
         ss, dropped = seats_of(e, native)
         aimed = excluded_towers(e["rec"])
         ss_all = ss
-        if aimed:  # [pool-roles] per seat: P's towers against _AS_P, the opponent's against _AS_OPPONENT
-            ss = [s for s in ss if not seat_excluded(e["rec"], int(s["slot"]))]
+        if aimed and not e["below"] and not (lottery_of(e["rec"]) and paths.POOL_EXCLUDE_LOTTERY):
+            # [pool-roles] out of the league (a simulated seat holds a manual-aim tower); a seat (the recorded
+            # opponent) holding none, with P (the other slot) admitted by _AS_P (``seat_excluded``), is a P seat only
             for s in ss:
-                s["aimed"] = sorted(set(record_towers(e["rec"], int(s["slot"]))) & set(paths.POOL_EXCLUDE_TOWERS))
-            if ss:
-                aimed = []
+                if seat_excluded(e["rec"], int(s["slot"])):
+                    continue
+                q = 1 - int(s["slot"])
+                mine = sorted(set(record_towers(e["rec"], q)) & set(paths.POOL_EXCLUDE_TOWERS))
+                p_seats.append({**s, "aimed": mine, "p_slot": q, "p_only": (
+                    f"P seat only: P (slot {q}) plays {', '.join(mine)} (manual aim): judged from the record, his "
+                    f"run P untrusted; not a league seat")})
+                if e["rec"]["match_id"] not in p_records:
+                    p_records.append(e["rec"]["match_id"])
         lot = lottery_of(e["rec"])
         if not e["below"]:
             nfx = sum(s["weight"] for s in ss_all) + len(ss_all)
@@ -351,7 +362,10 @@ def build_pool(dataset: Path | None = None, *, min_fidelity: float = MIN_SEAT_FI
         if lot:
             reported["lottery_in_pool"] = reported.get("lottery_in_pool", 0) + 1
     seats.sort(key=lambda s: s["seat"])
+    p_seats.sort(key=lambda s: s["seat"])
     pool = {
+        # [pool-roles] the ladder's P seats only (``p_only``): not league seats; ``schedule(pool, ladder=True)``
+        "p_seats": p_seats, "p_records": sorted(p_records),
         "schema": SCHEMA, "min_seat_fidelity": min_fidelity,
         # [pool-rooms] the room filter the pool was built with ([] = none)
         "pool_rooms": list(paths.POOL_ROOMS),
@@ -391,7 +405,7 @@ def apply_validity(pool: dict, validity: dict | None = None) -> dict:
     from bloonsim.league import scoring as SC
 
     v = validity if validity is not None else SC.load_validity()
-    for s in pool.get("seats") or []:
+    for s in list(pool.get("seats") or []) + list(pool.get("p_seats") or []):
         if v is None:
             s.pop("win_bands", None)
         else:
@@ -415,12 +429,18 @@ def _fx(fid: str, seat: str, kind: str) -> tuple[str, dict]:
     return h, {"fid": fid, "seat": seat, "seed": int(h[:8], 16), "opp_kind": kind}
 
 
-def schedule(pool: dict) -> list[dict]:
-    """Every fixture ``{fid, seat, seed, opp_kind}`` of the pool, sorted by ``sha1(fid)`` (module docstring)."""
+def ladder_seats(pool: dict) -> list[dict]:
+    """[pool-roles] The ladder's seats: the league seats and the P seats only (``p_seats``, ``p_only``), by seat."""
+    return sorted(list(pool.get("seats") or []) + list(pool.get("p_seats") or []), key=lambda s: str(s["seat"]))
+
+
+def schedule(pool: dict, ladder: bool = False) -> list[dict]:
+    """Every fixture ``{fid, seat, seed, opp_kind}`` of the pool, sorted by ``sha1(fid)`` (module docstring): the
+    league seats; with ``ladder`` also the P seats only ([pool-roles] :func:`ladder_seats`)."""
     from bloonsim.league.scoring import REACTING, RECORDED, SURVIVAL_SUFFIX
 
     out = []
-    for s in pool["seats"]:
+    for s in (ladder_seats(pool) if ladder else pool["seats"]):
         for k in range(int(s["weight"])):
             out.append(_fx(f"{s['seat']}#{k}", s["seat"], REACTING))
         out.append(_fx(f"{s['seat']}{SURVIVAL_SUFFIX}", s["seat"], RECORDED))
@@ -436,7 +456,9 @@ def fixture(pool: dict, fid: str) -> dict:
     fid = str(fid)
     kind = fixture_kind(fid)
     seat = seat_of(fid)
-    by_seat = {s["seat"]: s for s in pool["seats"]}
+    # [pool-roles] a P seat only resolves too (the ladder's fixtures); its row carries ``p_only``, and the league's
+    # fixture lists (``schedule`` without ``ladder``) never name it
+    by_seat = {s["seat"]: s for s in ladder_seats(pool)}
     if kind is None or seat not in by_seat:
         raise KeyError(f"fixture {fid!r} is not in the pool")
     if kind == REACTING and int(fid.rpartition("#")[2]) >= int(by_seat[seat]["weight"]):
@@ -521,6 +543,15 @@ def summary(pool: dict) -> str:
                          f"{e['seats']} seats, {e['fixtures']} fixtures (fidelity >= {pool['min_seat_fidelity']:g})")
         lines.append(f"  records under both switches: {ex['both']['records']}; aimed-tower records by tower: "
                      f"{dict(sorted(ex['by_tower'].items()))}")
+    ps = pool.get("p_seats")
+    if ps is not None:  # [pool-roles]
+        pfx = schedule(pool, ladder=True)
+        lines.append(f"P seats only (paths.POOL_EXCLUDE_TOWERS_AS_P {tuple(paths.POOL_EXCLUDE_TOWERS_AS_P)}; the "
+                     f"ladder's, not the league's): {len(pool.get('p_records') or [])} records, {len(ps)} seats, "
+                     f"{len(pfx) - len(fx)} fixtures ({sum(1 for f in pfx if f['seat'] in {s['seat'] for s in ps} and f['opp_kind'] == RECORDED)} "
+                     f"survival); P plays: {dict(sorted(Counter(t for s in ps for t in s.get('aimed') or ()).items()))}; "
+                     f"ladder total {len(pool['records']) + len(pool.get('p_records') or [])} records, "
+                     f"{len(seats) + len(ps)} seats, {len(pfx)} fixtures")
     rt = pool.get("reported_towers")
     if rt is not None:
         lines.append(f"records in the pool holding {' / '.join(REPORTED_TOWERS)} (reported, not excluded): "

@@ -329,8 +329,9 @@ def main_ref(argv: Sequence[str] | None = None) -> int:
     root = Path(bloonsim.__file__).resolve().parents[1]
     mids = list(a.matches or [])
     mids += [str(s).split("/")[0] for s in a.seats or ()]
-    if not mids:
-        mids = [str(m) for m in P.load_pool()["records"]]
+    if not mids:  # [pool-roles] the P seats only's records too (their run P is untrusted, the record part is used)
+        pool = P.load_pool()
+        mids = [str(m) for m in list(pool["records"]) + list(pool.get("p_records") or ())]
     mids = sorted(set(mids))
     jobs = []
     have = 0
