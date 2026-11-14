@@ -303,9 +303,6 @@ class TablesPlayer(RootPlayer):
         dl.line_his_quiet_ticks = int(c.line_his_quiet_ticks or 0)
         dl.line_his_types_top_rows = int(c.line_his_types_top_rows or 0)  # round 9 item 1
         dl.line_his_type2_min = float(c.line_his_type2_min)
-        # round 10 decision A: his typed part's RBE gate
-        tr = c.line_his_typed_rbe if c.line_his_typed_rbe is not None else c.pi_react_rbe
-        dl.line_his_typed_rbe = None if tr is None or float(tr) <= 0.0 else float(tr)
         # round 11: the one danger trigger (``opponent.danger``) for every reaction
         drbe = c.react_progress_rbe if c.react_progress_rbe is not None else c.pi_react_rbe
         dl.react_danger = {"rbe": 60.0 if drbe is None else float(drbe), "progress": float(c.react_progress),

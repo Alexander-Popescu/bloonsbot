@@ -219,7 +219,7 @@ class RuleCoreV2:
     #: horizon), its own cash gate deciding inside the fork, and has the cash-only upgrades when he has no eco to sell;
     #: None: his cash at the root (a broke root had no mirror)
     line_his_mirror_cash_rounds: float | None = 2.0
-    #: round 10 decision A: his typed part's burst RBE in our line forks (None: ``pi_react_rbe``; 0: the first wave)
+    #: round 10 decision A: his typed part's burst RBE in our line forks (unread since round 11's danger trigger)
     line_his_typed_rbe: float | None = None
     #: round 11 (coordinator: one trigger for every reaction): our reaction live and in the forks, his typed burst and
     #: his mirror in the forks fire on danger seen on the field (``opponent.danger``): a leak there, or live bloons
