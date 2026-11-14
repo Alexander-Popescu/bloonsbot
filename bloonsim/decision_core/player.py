@@ -195,6 +195,8 @@ class TablesPlayer(RootPlayer):
         self.pi_unpriced = 0
         self._pi_state: tuple[str, tuple[str, ...]] | None = None
         self._pi_danger = False
+        self.pi_log: list[str] = []  # the state-change notes, for the decision log
+        self._pi_log_logged = 0
         #: M8 (design §10, ``RuleCoreV2.follow_line``): the line being followed (``_start_line``), the trigger of the
         #: last decision, and the counters the log carries (``follow`` in each record)
         self._line: dict[str, Any] | None = None
@@ -1551,8 +1553,11 @@ class TablesPlayer(RootPlayer):
             self.pi_unpriced += 1
         if (state, keys) != self._pi_state:
             self._pi_state = (state, keys)
-            self._note(f"t{tick} pi {state}: {','.join(keys)} ({len(pacts)} actions: "
-                       f"{', '.join(type(a).__name__ for a in pacts)}): {what}")
+            msg = (f"t{tick} pi {state}: {','.join(keys)} ({len(pacts)} actions: "
+                   f"{', '.join(type(a).__name__ for a in pacts)}): {what}")
+            self._note(msg)
+            if len(self.pi_log) < 2000:
+                self.pi_log.append(msg)  # the decision log carries them (``pi_priced``)
         if state == "unpriced" and not self._pi_danger:
             # item (e): the root that prices the reaction is read: a new decision now (the followed line ends)
             self._pi_danger = True
@@ -1763,7 +1768,9 @@ class TablesPlayer(RootPlayer):
             self._pi_refused_logged = len(self.pi_refused)
             if bool(getattr(self.core, "live_react_priced", False)):  # the priced reaction's counters so far
                 rec["pi_priced"] = {"issued": int(self.pi_issued), "priced_out": int(self.pi_priced_out),
-                                    "unpriced": int(self.pi_unpriced)}
+                                    "unpriced": int(self.pi_unpriced),
+                                    "notes": list(self.pi_log[self._pi_log_logged:])[:40]}
+                self._pi_log_logged = len(self.pi_log)
         except Exception as e:  # noqa: BLE001 - a record failure never stops the match
             self._note(f"t{tick} tables record: {type(e).__name__}: {e}")
             return
