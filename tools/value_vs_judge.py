@@ -87,7 +87,14 @@ def child(a: argparse.Namespace) -> int:
               f"{getattr(lab, 'line_horizon_rounds', '?')} rounds; chosen {chosen}; search keys {keys}")
         vp = getattr(lab, "line_value_params", None) or V.ValueParams()
         price = float(lp.life_price(kk))
-        for k in keys + [WAIT_KEY] + ([chosen] if chosen and chosen not in keys and chosen != WAIT_KEY else []):
+        # round 10 decision C: extra openings by key substring (e.g. "eco:send:Red"), and the ranking at the end
+        extra = [k for s in (x for x in str(a.keys or "").split(",") if x) for k in g.openings if s in str(k)]
+        if a.keys and not extra:
+            print(f"  --keys {a.keys}: no opening matches; the root's openings: {sorted(map(str, g.openings))[:80]}")
+        ranks: list[tuple[str, float, float, float | None, float | None]] = []
+        order = keys + [WAIT_KEY] + ([chosen] if chosen and chosen not in keys and chosen != WAIT_KEY else [])
+        order += [k for k in dict.fromkeys(extra) if k not in order]
+        for k in order:
             if k not in g.openings:
                 print(f"  {k}: not an opening of this root")
                 continue
@@ -151,6 +158,34 @@ def child(a: argparse.Namespace) -> int:
                     print(f"       scenarios: {len(scen)} read ({', '.join(sorted(scen)[:4])}...)")
             else:
                 print(f"     core: no row read at this root (V {v})")
+            vn = None
+            if row:
+                try:  # round 10 decision C: the same row on the near horizon's tail
+                    wrow = g.line_rows.get(WAIT_KEY) or {}
+                    if row.get("scen_def") or row.get("send"):
+                        rn = V.line_scen_value(row, gd, rnd, V.near_params(vp), wait=None if k == WAIT_KEY else wrow,
+                                               dfw=float(row.get("dfw") or 0.0),
+                                               timing=str(getattr(lab, "threat_timing", "equal")),
+                                               wait_round_ticks=wrow.get("round_ticks"))
+                    else:
+                        rn = V.line_row_value(row, gd, rnd, V.near_params(vp), wait_round_ticks=wrow.get("round_ticks"))
+                    vn = None if rn is None else rn["V"]
+                except Exception as e:  # noqa: BLE001
+                    print(f"     V_near: {type(e).__name__}: {e}")
+            ranks.append((str(k), fwe + price * lives, fwn + price * lives, None if v is None else float(v),
+                          None if vn is None else float(vn)))
+        # round 10 decision C: the judge's end / near measure and the core's V (end tail) / V_near of the same forks,
+        # each option against wait, and whether the two orders agree
+        wv = next((r for r in ranks if r[0] == WAIT_KEY), None)
+        if wv is not None:
+            print("\n  vs wait (judge W end, judge W near, core V, core V_near):")
+            for r in ranks:
+                d = [None if x is None or y is None else round(x - y) for x, y in zip(r[1:], wv[1:])]
+                print(f"     {r[0]}: {d}")
+        je = [r[0] for r in sorted(ranks, key=lambda r: -r[1])]
+        cv = [r[0] for r in sorted((r for r in ranks if r[3] is not None), key=lambda r: -float(r[3]))]
+        print(f"  order by judge end: {je}\n  order by core V:     {cv}\n  agree: "
+              f"{[x for x in je if x in cv] == cv}")
 
     def decide(self, snap, **kw):
         d = orig_dec(self, snap, **kw)
@@ -189,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--track-to", type=int, default=0)
     ap.add_argument("--collect", type=int, default=None,
                     help="round 9 item 6: the compared forks collect bananas every this many ticks (default: the core's)")
+    ap.add_argument("--keys", default="", help="round 10 decision C: more openings to fork, by key substring "
+                                               "(comma-separated, e.g. eco:send:Red)")
     ap.add_argument("--child", action="store_true")
     a = ap.parse_args(argv)
     if a.child:
@@ -201,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
         args += ["--k", str(a.k)]
     if a.collect is not None:
         args += ["--collect", str(a.collect)]
+    if a.keys:
+        args += ["--keys", str(a.keys)]
     if a.stop:
         args.append("--stop")
     cmd = Vv.game_cmd(ROOT, "tools/value_vs_judge.py", "--child", *args)

@@ -42,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--describe", action="store_true")
     ap.add_argument("--job", type=int, default=None, help="only this job of a batch (index)")
     ap.add_argument("--recipe", action="store_true", help="build the base from the recipe, as the worker did")
+    ap.add_argument("--compare", action="store_true", help="the native state hash of the full base and the recipe's")
     ap.add_argument("--mode", default=None, help="the game data's mode (default: the file's)")
     ap.add_argument("--ruleset", default=None, help="the game data's ruleset (default: the file's)")
     a = ap.parse_args(argv)
@@ -52,6 +53,15 @@ def main(argv: list[str] | None = None) -> int:
     kw = {k: v for k, v in (("mode", a.mode or d.get("mode")), ("ruleset", a.ruleset or d.get("ruleset"))) if v}
     gd = load_game_data(**kw)
     print(f"game data {kw}", flush=True)
+    if a.compare and d.get("recipe") is not None:
+        from collections import OrderedDict
+
+        full = P.forker_from_spec(d["base"], gd)
+        beliefs = OrderedDict([(int(d["belief_key"]), P.loads(d["belief"], gd))])
+        rec = P.forker_from_recipe(d["recipe"], beliefs, gd)
+        hf, hr = int(full.base.state_hash()), int(rec.base.state_hash())
+        print(f"base hash: full spec {hf:#x}, recipe {hr:#x}: {'same' if hf == hr else 'DIFFERENT'}", flush=True)
+        return 0
     if a.recipe and d.get("recipe") is not None:
         from collections import OrderedDict
 

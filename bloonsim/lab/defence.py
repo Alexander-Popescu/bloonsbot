@@ -1081,10 +1081,10 @@ class DefenceLab:
         n = None if bound else int(getattr(self, "line_rows_max", 16))
         hr = int(getattr(self, "line_horizon_rounds", 2))
         cap = max(1, int(getattr(self, "line_horizon_cap_ticks", 6000)))
-        from bloonsim.decision_core.value import ValueParams, by_round
+        from bloonsim.decision_core.value import ValueParams, tail_rounds
 
         vp = getattr(self, "line_value_params", None) or ValueParams()
-        vr = float(by_round(vp.fw_tail_rounds_by_round, int(rnd), 0.0) or 0.0)  # the same tail as the value
+        vr = tail_rounds(int(rnd), vp)  # the same tail as the value (round 10 decision C: to the match's end)
         stop_round = int(rnd) + hr
         bad = tuple(bad_spots or ())
         gd = self.gd
