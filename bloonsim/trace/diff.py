@@ -232,6 +232,36 @@ class _RefResolver:
                 self.to_fire.append((ta, action))
 
     def _run(self, ms: Any, gd: Any, ctx: Any, apply: Callable[[Any, Any, Any], None]) -> None:
+        # [same-tick-ref] an input on a tower placed earlier in the same tick (a placement and its upgrade in one frame:
+        # interchange trace 231523 frame 12964, Cobra placed and upgraded to 1/0) refers to a placement this tick's
+        # pass has not made yet: those inputs wait out of the pending list, the rest is applied, then they are
+        # resolved against the new placements and applied in a second pass
+        held = []
+        if self.ordinal:
+            keep = []
+            for sa in ms.pending_actions:
+                if sa.tick <= ctx.tick and self._unplaced_ref(sa):
+                    held.append(sa)
+                else:
+                    keep.append(sa)
+            ms.pending_actions[:] = keep
+        self._run_pass(ms, gd, ctx, apply)
+        if held:
+            from bloonsim.match.match import _sa_key
+
+            ms.pending_actions[:] = sorted(list(ms.pending_actions) + held, key=_sa_key)
+            self._run_pass(ms, gd, ctx, apply)
+
+    def _unplaced_ref(self, sa: Any) -> bool:
+        lst = self.placed[sa.player]
+        for field in ("tower_id", "target_tower_id"):
+            tid = getattr(sa.action, field, None)
+            k = I.ref_ordinal(tid) if isinstance(tid, int) else None
+            if k is not None and k >= len(lst):
+                return True
+        return False
+
+    def _run_pass(self, ms: Any, gd: Any, ctx: Any, apply: Callable[[Any, Any, Any], None]) -> None:
         from bloonsim.match import actions as A
 
         if self.ordinal:
@@ -582,7 +612,7 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
              tol: float = 0.0, ignore: Sequence[str] = (), sync_rng: bool = True, max_ticks: int | None = None,
              xform: Xform | None = None, notes: Sequence[str] = (),
              sim_xform: Xform | None = None, label_ignore: Sequence[tuple[str, str]] = (),
-             scan: bool = False) -> DiffReport:
+             scan: bool = False, round_seed: int | None = None) -> DiffReport:
     """Step the sim alongside ``frames`` and stop at the first frame with a difference. ``xform`` maps the real
     frame's coordinates, ``sim_xform`` the sim's (``main`` uses the latter: sim local -> game coordinates).
     ``label_ignore``: (label glob, generic path glob) pairs; a difference is dropped when both match (``--ignore-label``).
@@ -594,6 +624,8 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
 
     match, rr = _new_match(config, gd, tower_ref, [a for a in actions if a.late], [a for a in actions if a.rng_after])
     ms = match.state
+    if round_seed is not None:
+        ms.round.round_seed = int(round_seed)  # [trace-seed] kept by the "constant" round-seed model
     ex = SimExporter(gd, dead=match.phase_overrides[Phase.CLEAN_TARGETS])
     rep = DiffReport(diverged=False, offset=offset, notes=list(notes) + [battles_layer_note(ignore)])
     slot_ignore = {s: ignore_for_slot(ignore, s) for s in (0, 1)}  # [a0] ``s<N>:`` patterns apply to slot N only
@@ -836,6 +868,9 @@ def _main(argv: Sequence[str] | None = None) -> tuple[int, DiffReport | None]:
     ap.add_argument("--mode", default=None, help="default: recorded game mode")
     ap.add_argument("--ruleset", default=None, help="default: the ruleset matching the recorded rule names")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--round-seed", default="auto",
+                    help="the round-factory seed (not in a trace): 'auto' solves it from the Cobra bloon adjustments "
+                         "when a loadout has a Cobra (trace.round_seed), 'sim' keeps the simulator's draw, or a number")
     for i in (0, 1):
         ap.add_argument(f"--loadout{i}", help="comma-separated tower TypeNames (default: recorded, else inferred)")
         ap.add_argument(f"--powers{i}", help="comma-separated power TypeNames (default: recorded, else inferred)")
@@ -937,7 +972,10 @@ def _main(argv: Sequence[str] | None = None) -> tuple[int, DiffReport | None]:
     config = MatchConfig(map_name=map_name, loadouts=(loadouts[0], loadouts[1]), seed=a.seed,
                          map_sides=sides, mode=mode, ruleset=ruleset, sandbox=sandbox, lottery_tower=lottery,
                          spectator=spectator, local_slot=client_slot, hand_aim="off",  # [dec-aim] recorded aims only
-                         unknowns=UnknownsConfig(round_timer_list=GAME_TIMER_LIST))
+                         unknowns=UnknownsConfig(round_timer_list=GAME_TIMER_LIST),
+                         # [client-rc] a host client: the guest's completions come from the recorded timers
+                         recorded_opponent_rounds=(client_slot is not None
+                                                   and int(client_slot) == int(UnknownsConfig().host_slot)))
     ignore = list(a.ignore)
     if sandbox:
         # [sandbox] MatchConfig.sandbox does not model the Sandbox HUD's cash top-up (CSandboxHud::Process
@@ -1007,10 +1045,22 @@ def _main(argv: Sequence[str] | None = None) -> tuple[int, DiffReport | None]:
             return 2, None
         lg, pg = spec.split("::", 1)
         label_ignore.append((lg, pg))
+    round_seed: int | None = None
+    if a.round_seed == "auto":
+        # [trace-seed] a trace does not hold the round-factory seed; a Cobra's bloon adjustments read it
+        if any("CobraMonkey" in lo.towers for lo in loadouts):
+            from bloonsim.trace.round_seed import solve_from_trace
+
+            round_seed, seed_note = solve_from_trace(config, gd, actions, tr.frames, offset=offset, tower_ref=ref,
+                                                     max_ticks=a.max_ticks)
+            notes.append(seed_note)
+    elif a.round_seed != "sim":
+        round_seed = int(a.round_seed)
+        notes.append(f"round seed {round_seed} (--round-seed)")
     rep = run_diff(tr.frames(), lambda: Names.of_trace(tr), gd, config, actions, tower_ref=ref, offset=offset,
                    tol=a.tol, ignore=ignore, sync_rng=not a.no_sync_rng, max_ticks=a.max_ticks, xform=None,
                    notes=notes, sim_xform=rect_inverse_xform(tr.match) if xform else None,
-                   label_ignore=label_ignore, scan=a.scan)
+                   label_ignore=label_ignore, scan=a.scan, round_seed=round_seed)
     print(rep.format(a.show))
     return (1 if rep.diverged else 0), rep
 

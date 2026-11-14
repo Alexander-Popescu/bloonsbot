@@ -291,6 +291,23 @@ def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepConte
     if not rs.timers:
         return
     dt = ctx.dt
+    if any(t.reason in SPECTATOR_FIELD_REASON for t in rs.timers):
+        # [spec-field] a spectator's per-field recorded starts: each due timer starts its own field (once per round)
+        due: list[tuple[int, int]] = []
+        keep_f = []
+        for t in rs.timers:
+            t.elapsed = f32(t.elapsed + dt)
+            if t.reason in SPECTATOR_FIELD_REASON:
+                if t.elapsed >= t.threshold:
+                    due.append((SPECTATOR_FIELD_REASON.index(t.reason), int(t.round)))
+                    continue
+            keep_f.append(t)
+        rs.timers = keep_f
+        for slot in SLOT_ORDER:
+            for s_, r_ in due:
+                if s_ == slot and r_ > ms.sides[slot].round.round:
+                    spectator_field_start(ms, gd, ctx, slot, r_)
+        return
     if not game_timer_list(ms):
         # "legacy": the pre-A0 list (Python-only since the C++ engine runs "game", fs_round.cpp)
         fire_l: int | None = None
@@ -321,15 +338,61 @@ def process_round_start_timers(ms: "MatchState", gd: "GameData", ctx: "StepConte
         start_round(ms, gd, ctx, fire, host=_schedules(ms))
 
 
-def spectator_round_timer(ms: "MatchState", ctx: "StepContext", round_index: int) -> None:
+#: [spec-field] the reason of a spectator's recorded round-start timer for one field (``spectator_round_timer``)
+SPECTATOR_FIELD_REASON = ("recorded_field0", "recorded_field1")
+
+
+def spectator_field_start(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: int, round_index: int) -> None:
+    """[spec-field] A spectator's round start on field ``slot`` only: ``StartNextRound`` of that field's round manager
+    (the round generated from the seed held, as ``start_round(host=False)`` does for both fields), its
+    ROUND_START_HOOKS, nothing of the host's. A Battles TV spectator starts each mirror on its own: baggage_claim trace
+    btdb_20261027_231710, field 0 starts rounds 2-7 at 1720 / 2803 / 3825 / 6143 / 7181, field 1 at 1719 / 2799 /
+    3824 / 6139 / 7179 (rounds 5 and 8 on the same frame); interchange 231523 round 3, supermonkey 231845, offside
+    230748 alike. Both on one tick = ``start_round(host=False)`` (slot order)."""
+    from bloonsim.engine import phases
+    from bloonsim.engine.spawning import load_round
+    from bloonsim.match.events import Event, EventKind
+    from bloonsim.rng import MinStdRand
+
+    rs = ms.round
+    if round_index > rs.current:
+        rs.current = round_index
+        rs.round_started_at = ms.time
+        rs.host_completed_at = None
+        rs.guest_completed_at = None
+    rs.round_rng = MinStdRand.seeded(rs.round_seed)
+    rnd = round_def(ms, gd, round_index)
+    ctx.emit(Event(kind=EventKind.ROUND_STARTED, tick=ctx.tick, player=slot, side=slot,
+                   data={"round": round_index, "generated": bool(rnd.generated)}))
+    side = ms.sides[slot]
+    sr = side.round
+    sr.round = round_index
+    sr.active = True
+    sr.completed_at = None
+    prev = ctx.slot
+    ctx.slot = slot
+    try:
+        load_round(side, gd, ctx, rnd)
+    finally:
+        ctx.slot = prev
+    _run_hooks(ms, gd, ctx, slot, phases.ROUND_START_HOOKS)
+
+
+def spectator_round_timer(ms: "MatchState", ctx: "StepContext", round_index: int, slot: int | None = None) -> None:
     """[spectator] ``HostStartRound``: a round-start timer that fires in this tick's ROUND_START_TIMERS phase
     (threshold 0: ``elapsed += dt`` makes it due at once), so the round starts where a timer start happens (after the
     tick's inputs and network deliveries, before both fields). The recorded round record gives the tick, not the
-    host's ``hostTime - myGameTime`` arithmetic (``HandleHostStartingARound`` @0x1004dbe14)."""
+    host's ``hostTime - myGameTime`` arithmetic (``HandleHostStartingARound`` @0x1004dbe14). [spec-field] ``slot``
+    given: the timer starts that field only (:func:`spectator_field_start`)."""
     from bloonsim.match.events import Event, EventKind
     from bloonsim.match.state import RoundTimer
 
-    add_timer(ms, RoundTimer(threshold=0.0, elapsed=0.0, round=int(round_index), reason="recorded"))
+    reason = "recorded" if slot is None else SPECTATOR_FIELD_REASON[int(slot)]
+    if slot is not None:
+        # [spec-field] one timer per field: AddTimer's same-round drop does not apply between the two fields' starts
+        ms.round.timers.append(RoundTimer(threshold=0.0, elapsed=0.0, round=int(round_index), reason=reason))
+    else:
+        add_timer(ms, RoundTimer(threshold=0.0, elapsed=0.0, round=int(round_index), reason=reason))
     ctx.emit(Event(kind=EventKind.ROUND_SCHEDULED, tick=ctx.tick,
                    data={"round": int(round_index), "delay": 0.0, "reason": "recorded"}))
 
@@ -399,6 +462,13 @@ def complete_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", slot: i
         if rs.guest_completed_at is not None:
             schedule(ms, ctx, sr.round + 1, NEXT_ROUND_BOTH_COMPLETE_HOST_LAST_S, "both_host_last")
     else:
+        if getattr(ms.config, "recorded_opponent_rounds", False):
+            from bloonsim.match.client import is_mirror
+
+            if is_mirror(ms.config, slot):
+                # [client-rc] a host client's mirror of the guest field: the guest's own completion arrives as an
+                # input (actions.OpponentRoundComplete); the mirror's clear sends nothing
+                return
         # [rc-transit] MatchConfig.round_complete_transit_ticks (0: the network latency)
         tt = int(getattr(ms.config, "round_complete_transit_ticks", 0) or 0)
         network.post(ms, ctx, slot, "round_complete", {"round": sr.round},
@@ -436,6 +506,15 @@ def handle_round_complete(ms: "MatchState", gd: "GameData", ctx: "StepContext", 
         return  # stale: that round is over
     ms.round.guest_completed_at = ms.time
     schedule(ms, ctx, r + 1, NEXT_ROUND_AFTER_GUEST_COMPLETE_S, "guest_complete")
+
+
+def opponent_round_complete(ms: "MatchState", ctx: "StepContext", round_index: int) -> None:
+    """[client-rc] ``actions.OpponentRoundComplete``: the guest's round-complete message arriving at a host client,
+    handled as :func:`handle_round_complete` (stale rounds ignored)."""
+    if int(round_index) != ms.round.current:
+        return
+    ms.round.guest_completed_at = ms.time
+    schedule(ms, ctx, int(round_index) + 1, NEXT_ROUND_AFTER_GUEST_COMPLETE_S, "guest_complete")
 
 
 def handle_host_start_round(ms: "MatchState", gd: "GameData", ctx: "StepContext", msg: "NetMessage") -> None:

@@ -671,7 +671,12 @@ static void process_flying(Ctx& c, Side& side, Tower& a) {
     }
     update_motion(c, side, a, ts);
     // [package 6+] Duration, TerminateAtEndOfPath, a carrier without a new target: removed in the same tick
-    if (a.air.remove) remove_tower(c, side, a.id);
+    if (a.air.remove) {
+        remove_tower(c, side, a.id);
+        return;
+    }
+    const Val* sold = dget(a.flags, K2::sold);  // [air-sold] its parent was removed this tick: after this run
+    if (sold && sold->truthy()) remove_tower(c, side, a.id);
 }
 
 // engine.subtowers.process_aircraft: the AIRCRAFT phase of field c.slot (aircraft in insertion order)
@@ -733,6 +738,13 @@ void air_remove_children(Ctx& c, Side& side, const Tower& t) {
         Tower* ch = side.tower(cid);
         if (!ch) continue;
         if (ch->kind == K2::k_subtower) {
+            dset(ch->flags, K2::sold, Val::bo(true));
+            ch->has_parent = false;
+            ch->parent_id = 0;
+        } else if (ch->kind == K2::k_aircraft && ch->air.present) {
+            // [air-sold] a sold tower's aircraft runs once more in this tick's AIRCRAFT phase, then leaves
+            // (process_flying); it keeps its own resolved spec (offside trace 230748 frame 2247: the darts 1940 /
+            // 1941 fired by aircraft 1899 in its parent's removal tick)
             dset(ch->flags, K2::sold, Val::bo(true));
             ch->has_parent = false;
             ch->parent_id = 0;

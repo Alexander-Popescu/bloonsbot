@@ -889,6 +889,8 @@ static bool process_generic(Ctx& c, Side& side, i64 row, u64 bit) {
         }
     }
     bool expired = false;
+    // [boost-stale] status._process_one: a BloonSpeedBoost made with remaining <= 0 is never stepped nor expired
+    if (bit == ST_BLOON_SPEED_BOOST && !st->permanent && !(st->remaining > 0.0)) return false;
     if (!st->permanent) {
         st->remaining = f32(st->remaining - DT);
         if (bit == ST_SPEED_FX) expired = st->remaining < 0.0;  // CParticleEffectStatusEffect: 0 > remaining
