@@ -1,13 +1,103 @@
 {
  "map": "shallow_river",
  "left": [
-  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [84.0, 20.0]},
-  {"kind": "buy", "tick": 1821, "round": 2, "tower": "Bloonchipper", "spot": [114.0, 168.0]},
-  {"kind": "upgrade", "tick": 2169, "round": 2, "tower": "Bloonchipper", "spot": [114.0, 168.0], "path": 0, "tier": 1}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    92.0,
+    188.0
+   ],
+   "tick": 0,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 1,
+   "spot": [
+    92.0,
+    188.0
+   ],
+   "tick": 419,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    84.0,
+    20.0
+   ],
+   "tick": 1815,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 2,
+   "spot": [
+    84.0,
+    20.0
+   ],
+   "tick": 2342,
+   "tier": 1,
+   "tower": "BananaFarm"
+  }
  ],
  "right": [
-  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [24.0, 22.0]},
-  {"kind": "buy", "tick": 1449, "round": 1, "tower": "Bloonchipper", "spot": [110.0, 168.0]},
-  {"kind": "upgrade", "tick": 1923, "round": 2, "tower": "Bloonchipper", "spot": [110.0, 168.0], "path": 0, "tier": 1}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    142.0,
+    168.0
+   ],
+   "tick": 0,
+   "tower": "Bloonchipper"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 1845,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 2205,
+   "tier": 1,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "sell",
+   "round": 2,
+   "spot": [
+    142.0,
+    168.0
+   ],
+   "tick": 2625,
+   "tower": "Bloonchipper"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    98.0,
+    22.0
+   ],
+   "tick": 2925,
+   "tower": "BananaFarm"
+  }
  ]
 }

@@ -1,13 +1,119 @@
 {
  "map": "hydro_dam",
  "left": [
-  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
-  {"kind": "buy", "tick": 1449, "round": 1, "tower": "MonkeyApprentice", "spot": [172.0, 116.0]},
-  {"kind": "power", "tick": 1761, "round": 2, "spot": [204.0, 263.0], "what": "TrackPower_RedHotSpikes"}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    156.0,
+    116.0
+   ],
+   "tick": 0,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 1,
+   "spot": [
+    156.0,
+    116.0
+   ],
+   "tick": 360,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 1839,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "upgrade",
+   "path": 1,
+   "round": 2,
+   "spot": [
+    156.0,
+    116.0
+   ],
+   "tick": 2199,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 2559,
+   "tier": 1,
+   "tower": "BananaFarm"
+  }
  ],
  "right": [
-  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [212.0, 20.0]},
-  {"kind": "buy", "tick": 1455, "round": 1, "tower": "Bloonchipper", "spot": [68.0, 116.0]},
-  {"kind": "upgrade", "tick": 1935, "round": 2, "tower": "Bloonchipper", "spot": [68.0, 116.0], "path": 0, "tier": 1}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    230.0,
+    276.0
+   ],
+   "tick": 0,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 1,
+   "spot": [
+    230.0,
+    276.0
+   ],
+   "tick": 360,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 1,
+   "round": 1,
+   "spot": [
+    230.0,
+    276.0
+   ],
+   "tick": 720,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    212.0,
+    20.0
+   ],
+   "tick": 2199,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 2,
+   "spot": [
+    212.0,
+    20.0
+   ],
+   "tick": 2559,
+   "tier": 1,
+   "tower": "BananaFarm"
+  }
  ]
 }

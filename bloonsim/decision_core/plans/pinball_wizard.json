@@ -1,7 +1,48 @@
 {
  "map": "pinball_wizard",
  "right": [
-  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
-  {"kind": "buy", "tick": 1761, "round": 2, "tower": "MonkeyApprentice", "spot": [108.0, 84.0]}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 720,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    148.0,
+    164.0
+   ],
+   "tick": 1440,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "target",
+   "round": 1,
+   "spot": [
+    148.0,
+    164.0
+   ],
+   "tick": 1441,
+   "tower": "MonkeyApprentice",
+   "what": "Strong"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 1839,
+   "tier": 1,
+   "tower": "BananaFarm"
+  }
  ]
 }

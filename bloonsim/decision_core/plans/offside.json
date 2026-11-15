@@ -1,14 +1,95 @@
 {
  "map": "offside",
  "left": [
-  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
-  {"kind": "buy", "tick": 1737, "round": 2, "tower": "MonkeyApprentice", "spot": [122.0, 218.0]},
-  {"kind": "upgrade", "tick": 1809, "round": 2, "tower": "MonkeyApprentice", "spot": [122.0, 218.0], "path": 1, "tier": 1}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    112.95504760742188,
+    165.42831420898438
+   ],
+   "tick": 0,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 1,
+   "spot": [
+    112.95504760742188,
+    165.42831420898438
+   ],
+   "tick": 418,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 2139,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 2559,
+   "tier": 1,
+   "tower": "BananaFarm"
+  }
  ],
  "right": [
-  {"kind": "power", "tick": 387, "round": 1, "spot": [128.4, 201.1], "what": "TrackPower_RedHotSpikes"},
-  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
-  {"kind": "buy", "tick": 1863, "round": 2, "tower": "MonkeyApprentice", "spot": [118.0, 216.0]},
-  {"kind": "upgrade", "tick": 1881, "round": 2, "tower": "MonkeyApprentice", "spot": [118.0, 216.0], "path": 1, "tier": 1}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    118.0,
+    216.0
+   ],
+   "tick": 0,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 1,
+   "round": 1,
+   "spot": [
+    118.0,
+    216.0
+   ],
+   "tick": 420,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 1917,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 2577,
+   "tier": 1,
+   "tower": "BananaFarm"
+  }
  ]
 }
