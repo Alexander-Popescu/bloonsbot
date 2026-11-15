@@ -1,13 +1,115 @@
 {
  "map": "shapes",
  "left": [
-  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
-  {"kind": "buy", "tick": 2169, "round": 2, "tower": "BananaFarm", "spot": [20.0, 60.0]},
-  {"kind": "buy", "tick": 2685, "round": 2, "tower": "MonkeyApprentice", "spot": [157.7, 206.4]}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    170.0,
+    190.0
+   ],
+   "tick": 0,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 1,
+   "round": 1,
+   "spot": [
+    170.0,
+    190.0
+   ],
+   "tick": 420,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "sell",
+   "round": 2,
+   "spot": [
+    170.0,
+    190.0
+   ],
+   "tick": 2860,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 2920,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 2980,
+   "tier": 1,
+   "tower": "BananaFarm"
+  }
  ],
  "right": [
-  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
-  {"kind": "buy", "tick": 2169, "round": 2, "tower": "BananaFarm", "spot": [60.0, 20.0]},
-  {"kind": "buy", "tick": 2595, "round": 2, "tower": "MonkeyApprentice", "spot": [82.4, 206.5]}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    70.0,
+    194.0
+   ],
+   "tick": 0,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 1,
+   "spot": [
+    70.0,
+    194.0
+   ],
+   "tick": 420,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "sell",
+   "round": 2,
+   "spot": [
+    70.0,
+    194.0
+   ],
+   "tick": 2740,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 2800,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 2,
+   "spot": [
+    20.0,
+    20.0
+   ],
+   "tick": 2860,
+   "tier": 1,
+   "tower": "BananaFarm"
+  }
  ]
 }

@@ -1,12 +1,83 @@
 {
  "map": "temple",
  "left": [
-  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 112.0]},
-  {"kind": "buy", "tick": 1737, "round": 2, "tower": "MonkeyApprentice", "spot": [96.0, 240.0]}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    96.0,
+    256.0
+   ],
+   "tick": 0,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 1,
+   "spot": [
+    96.0,
+    256.0
+   ],
+   "tick": 420,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    20.0,
+    84.0
+   ],
+   "tick": 2199,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "upgrade",
+   "path": 0,
+   "round": 2,
+   "spot": [
+    20.0,
+    84.0
+   ],
+   "tick": 2919,
+   "tier": 1,
+   "tower": "BananaFarm"
+  }
  ],
  "right": [
-  {"kind": "buy", "tick": 9, "round": 1, "tower": "MonkeyApprentice", "spot": [142.0, 240.0]},
-  {"kind": "buy", "tick": 1449, "round": 1, "tower": "BananaFarm", "spot": [220.0, 84.0]},
-  {"kind": "buy", "tick": 2889, "round": 2, "tower": "BananaFarm", "spot": [220.0, 124.0]}
+  {
+   "kind": "buy",
+   "round": 1,
+   "spot": [
+    120.0,
+    244.0
+   ],
+   "tick": 0,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "path": 1,
+   "round": 1,
+   "spot": [
+    120.0,
+    244.0
+   ],
+   "tick": 420,
+   "tier": 1,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "buy",
+   "round": 2,
+   "spot": [
+    220.0,
+    84.0
+   ],
+   "tick": 2560,
+   "tower": "BananaFarm"
+  }
  ]
 }

@@ -3,8 +3,8 @@
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/ladder.py <subcommand> [args...]
 
 Subcommands: one, run (``ladder_lib.game``), ref (``ladder_lib.ref``), table (``ladder_lib.table``), diff
-(``ladder_lib.diff``), search (``ladder_lib.search2``). ``ref-one`` is the child of ``ref``, ``search-one`` of
-``search``. A version is played by ``run`` in child processes started
+(``ladder_lib.diff``), search (``ladder_lib.search``, the plan per map side). ``ref-one`` is the child of ``ref``,
+``search-one`` of ``search``. A version is played by ``run`` in child processes started
 with ``version.game_cmd`` (PYTHONHASHSEED=0, no ``-I``), the version's pinned worktree as the root and this file as
 the script, so ``import bloonsim`` is the version's and ``import ladder_lib`` is this folder's: ``tools/`` is
 appended to ``sys.path`` AFTER the root that ``venv_run.py`` put first.
@@ -22,16 +22,10 @@ if str(HERE) not in sys.path:
 
 SUBCOMMANDS = {"one": "game:main_one", "run": "game:main_run", "ref": "ref:main_ref", "ref-one": "ref:main_ref_one",
                "table": "table:main_table", "diff": "diff:main_diff"}
-SUBCOMMANDS["search"] = "search2:main_search2"
-SUBCOMMANDS["search-one"] = "search2:main_search2_one"
-SUBCOMMANDS["search-show"] = "search2:main_search2_show"
-SUBCOMMANDS["spots"] = "spots2:main_spots"
-SUBCOMMANDS["frontier-one"] = "search2:main_frontier_one"
+SUBCOMMANDS["search"] = "search:main_search"
+SUBCOMMANDS["search-one"] = "search:main_search_one"
+SUBCOMMANDS["search-show"] = "search:main_search_show"
 SUBCOMMANDS["psource"] = "precord:main_psource"
-SUBCOMMANDS["search-covers"] = "search2:main_search2_covers"
-SUBCOMMANDS["drill-defence"] = "drill_core:main_drill"
-SUBCOMMANDS["loadouts"] = "loadouts2:main_loadouts"
-SUBCOMMANDS["search-table"] = "table2:main_table2"
 SUBCOMMANDS["same"] = "same:main_same"
 
 
