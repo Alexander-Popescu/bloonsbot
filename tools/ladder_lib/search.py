@@ -674,6 +674,7 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--fids", nargs="*", default=None)
     ap.add_argument("--loadout", default="own")
     ap.add_argument("--procs", type=int, default=3)
+    ap.add_argument("--rerun", action="store_true", help="search again the map sides whose result is on disk")
     a = ap.parse_args(list(argv) if argv is not None else None)
     groups: dict[tuple, list[str]] = defaultdict(list)
     for fid in a.fids or survival_fids():
@@ -684,17 +685,23 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     od = _dir(a.version, a.loadout, a.k)
     jobs = [(key, V.game_cmd(root, str(script_path()), "search-one", "--version", a.version, "--round", str(a.k),
                              "--loadout", a.loadout, "--fids", *fids),
-             od / "_proc" / f"{safe(key[0])}_{safe(key[1])}.log") for key, fids in sorted(groups.items())]
+             od / "_proc" / f"{safe(key[0])}_{safe(key[1])}.log") for key, fids in sorted(groups.items())
+            if a.rerun or not any(json.loads(f.read_text(encoding="utf-8"))["fids"] == fids
+                                  for f in od.glob(f"{safe(key[0])}_*.json"))]
     print(f"search {a.version} r{a.k} {a.loadout}: {len(jobs)} map sides, {sum(map(len, groups.values()))} seats, "
           f"{a.procs} at a time", flush=True)
     t0 = time.perf_counter()
     run_procs(jobs, a.procs, 7200.0, lambda key, rc, log: print(f"{key[0]} {key[1]}: rc {rc}", flush=True))
-    plans: dict[str, dict] = {}  # the format of bloonsim/decision_core/plan.py: {"map", "left": steps, "right": steps}
-    for f in sorted(od.glob("*.json")):
-        r = json.loads(f.read_text(encoding="utf-8"))
-        plans.setdefault(r["map"], {"map": r["map"]})[r["side"]] = r["steps"]
+    # the files of bloonsim/decision_core/plan.py: {"map", "left": steps, "right": steps}; a side with no seat keeps
+    # what the file holds
     pd = root / "bloonsim" / "decision_core" / "plans"
     pd.mkdir(parents=True, exist_ok=True)
+    plans: dict[str, dict] = {}
+    for f in sorted(od.glob("*.json")):
+        r = json.loads(f.read_text(encoding="utf-8"))
+        pf = pd / f"{r['map']}.json"
+        p = plans.setdefault(r["map"], json.loads(pf.read_text(encoding="utf-8")) if pf.is_file() else {})
+        p.update({"map": r["map"], r["side"]: [{k: v for k, v in st.items() if k != "offset"} for st in r["steps"]]})
     for name, p in plans.items():
         (pd / f"{name}.json").write_text(json.dumps(p, indent=1) + "\n", encoding="utf-8")
     print(f"search: wall {time.perf_counter() - t0:.0f} s, {len(plans)} plans -> {pd}")
