@@ -133,8 +133,12 @@ def step_live(ticks: int = LIVE_TICKS) -> tuple[bool, str]:
     with contextlib.redirect_stdout(buf):
         out = run_trace(str(trace), workers=0, fast=True, max_ticks=int(ticks))
     rep = out.get("player_report") or {}
-    return True, (f"{session.name}: replay of {trace.name} ran {int(ticks)} ticks "
-                  f"({rep.get('decisions')} decisions, {rep.get('held_back')} held back; follow {rep.get('follow')})")
+    errs = list(out.get("first_errors") or []) + ([out["warm_up_error"]] if out.get("warm_up_error") else [])
+    if errs:  # a decision that raised is a row in the loop's log, not an exception here
+        return False, f"{session.name}: {len(errs)} decision errors, first: {errs[0]}"
+    return True, (f"{session.name}: replay of {trace.name} ran {int(ticks)} ticks ({rep.get('decisions')} thinks, "
+                  f"{rep.get('forks_run')} forks)\n  queue: " + "\n         ".join(rep.get("queue") or ["-"])
+                  + "\n  weighing: " + "\n            ".join(rep.get("weighing") or ["-"]))
 
 
 def main(argv: list[str] | None = None) -> int:

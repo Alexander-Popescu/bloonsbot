@@ -1,0 +1,7 @@
+{
+ "map": "pinball_wizard",
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
+  {"kind": "buy", "tick": 1761, "round": 2, "tower": "MonkeyApprentice", "spot": [108.0, 84.0]}
+ ]
+}

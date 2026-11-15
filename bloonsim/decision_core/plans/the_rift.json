@@ -1,0 +1,12 @@
+{
+ "map": "the_rift",
+ "left": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [156.0, 20.0]},
+  {"kind": "buy", "tick": 1449, "round": 1, "tower": "MonkeyApprentice", "spot": [136.0, 144.0]}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
+  {"kind": "power", "tick": 873, "round": 1, "spot": [110.6, 156.2], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 2169, "round": 2, "tower": "BananaFarm", "spot": [60.0, 20.0]}
+ ]
+}

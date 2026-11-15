@@ -80,7 +80,9 @@ def save(map_name: str, side: str, steps: Sequence[Step]) -> Path:
         doc = {}
     doc.update({"map": str(map_name), str(side): [s.to_dict() for s in steps]})
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    rows = ['"map": ' + json.dumps(doc["map"])] + [
+        f'"{sd}": [\n  ' + ",\n  ".join(json.dumps(s) for s in doc[sd]) + "\n ]" for sd in ("left", "right") if sd in doc]
+    path.write_text("{\n " + ",\n ".join(rows) + "\n}\n", encoding="utf-8")  # one step per line
     load.cache_clear()
     return path
 
@@ -103,17 +105,18 @@ def _uses(state: Any, me: int, power: str | None) -> int:
 
 def done(steps: Sequence[Step], i: int, state: Any, me: int, sold: frozenset | set = frozenset()) -> bool:
     """Whether step ``i`` is done on ``state``. ``sold``: the indexes of the sell steps that went out (a sold tower
-    and one never bought look alike on the board)."""
+    and one never bought look alike on the board) and of the steps the engine refused (the plan goes on without
+    them)."""
     s = steps[i]
+    t = tower_at(state, me, s.tower, s.spot)
+    if s.kind == "sell":
+        return i in sold and t is None
+    if i in sold or any(j > i and steps[j].kind == "sell" and steps[j].spot == s.spot for j in sold):
+        return True  # refused, or this tower was bought and later sold by the plan
     if s.kind == "eco":
         return float(state.players[int(me)].income) + 1e-6 >= float(s.income or 0.0)
     if s.kind == "power":
         return _uses(state, me, s.what) >= sum(1 for x in steps[:i + 1] if x.kind == "power" and x.what == s.what)
-    t = tower_at(state, me, s.tower, s.spot)
-    if s.kind == "sell":
-        return i in sold and t is None
-    if any(j > i and steps[j].spot == s.spot for j in sold):
-        return True  # this tower was bought and later sold by the plan
     if s.kind == "buy":
         return t is not None
     if s.kind == "upgrade":

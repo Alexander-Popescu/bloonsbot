@@ -615,15 +615,13 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
                        decider: Any = None, log_sink: Any = None, match_id: str | None = None,
                        seed: int | None = None, think_mode: str | None = None,
                        echo: Callable[[str], None] | None = print, spot_margin: float = 0.0) -> LivePlayer:
-    """The loop's player: ``decision_core.player.make_tables_player``, the table core over a lab pool of ``workers``
-    (``"all"`` = ``os.cpu_count()``; the caller passes it) with the scheduler's background thread, ``log_sink``
-    getting one ``tables/1`` row per decision, reset with ``info`` (``match.match.match_info`` of the importer's
-    state). ``preset_name`` / ``clock`` / ``overrides`` / ``decider`` / ``think_mode`` / ``spot_margin`` are ignored
-    (kept so ``live.run`` and the trace replays call it unchanged)."""
-    from bloonsim.decision_core.player import make_tables_player
+    """The loop's player: ``decision_core.player.make_plan_player`` (the plan bot; it forks in the decider's
+    thread), ``log_sink`` getting its ``plan/1`` records, reset with ``info`` (``match.match.match_info`` of the
+    importer's state). ``preset_name`` / ``workers`` / ``clock`` / ``overrides`` / ``decider`` / ``think_mode`` /
+    ``spot_margin`` are ignored (kept so ``live.run`` and the trace replays call it unchanged)."""
+    from bloonsim.decision_core.player import make_plan_player
 
-    return make_tables_player(gd, index, info, workers=workers, log_sink=log_sink, match_id=match_id, seed=seed,
-                              echo=echo)
+    return make_plan_player(gd, index, info, log_sink=log_sink, match_id=match_id, seed=seed, echo=echo)
 
 
 # ------------------------------------------------------------------------------------------------------------------

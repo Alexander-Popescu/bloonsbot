@@ -1,0 +1,13 @@
+{
+ "map": "water_hazard",
+ "left": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [164.0, 20.0]},
+  {"kind": "buy", "tick": 1827, "round": 2, "tower": "MonkeyApprentice", "spot": [82.0, 88.0]}
+ ],
+ "right": [
+  {"kind": "power", "tick": 9, "round": 1, "spot": [221.7, 194.9], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
+  {"kind": "buy", "tick": 1713, "round": 2, "tower": "MonkeyApprentice", "spot": [154.0, 72.0]},
+  {"kind": "upgrade", "tick": 2265, "round": 2, "tower": "MonkeyApprentice", "spot": [154.0, 72.0], "path": 0, "tier": 1}
+ ]
+}

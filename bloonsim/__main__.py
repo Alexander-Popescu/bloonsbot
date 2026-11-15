@@ -21,16 +21,15 @@ SAFETY_MAX_TICKS = 60 * 60 * 60
 
 def _make_player(kind: str, gd=None, towers: str = DEFAULT_TOWERS, *, workers: int = 0,  # noqa: ANN001, ANN202
                  lab_budget_s: float = 1.0, record_tables: str | None = None):
-    if kind == "tables":  # [T9] the table core (decision_core.player.TablesPlayer): labs stepped inside each decision
-        from bloonsim.decision_core.player import TablesPlayer
+    if kind == "tables":  # the bot (decision_core.player.PlanPlayer)
+        from bloonsim.decision_core.player import PlanPlayer
 
         sink = None
         if record_tables:
             from bloonsim.live.declog import JsonlWriter
 
             sink = JsonlWriter(record_tables)
-        return TablesPlayer(gd, workers=int(workers), log_sink=sink, towers=tuple(t for t in towers.split(",") if t),
-                            lab_budget_s=float(lab_budget_s), background=False)
+        return PlanPlayer(gd, log_sink=sink, towers=tuple(t for t in towers.split(",") if t))
     if kind == "idle":
         from bloonsim.players.idle import IdlePlayer
 

@@ -1,0 +1,7 @@
+{
+ "map": "volcano",
+ "left": [
+  {"kind": "buy", "tick": 9, "round": 1, "tower": "MonkeyApprentice", "spot": [88.0, 184.0]},
+  {"kind": "buy", "tick": 1449, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]}
+ ]
+}
