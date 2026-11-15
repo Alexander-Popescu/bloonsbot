@@ -28,8 +28,8 @@ from typing import Any, Sequence
 SCHEMA = "plan-search/1"
 #: the plan clock's grid in ticks
 D = 60
-#: lines kept per layer; of one board (tower types and tiers); expansion passes inside one layer
-WIDTH, GROUP, DEPTH = 32, 4, 2
+#: lines kept per layer; of one board (tower types and tiers)
+WIDTH, GROUP = 32, 4
 #: coverage spots per tower type besides the pros' spots
 N_COVER = 4
 #: the powers the plan may spend. None: the verdict puts no price on a use, so a search that may spend them spends
@@ -267,17 +267,17 @@ class Seat:
         return _fw(liq, float(o.me.income or 0.0), self.farm_rate(o), mark[1][0], mark[1][1], self.collect) + \
             mark[3] * lives
 
-    def playout(self, r: Any) -> float:
-        """The search's value of the line that stops at ``r``: the mean of its W near at the verdict ticks."""
-        c = r.clone()
-        total = 0.0
-        for mark in self.marks:
-            self.run_to(c, mark[0] + 1)
-            w = self.value(c, mark)
-            if w <= DEAD:
-                return DEAD
-            total += w
-        return total / len(self.marks)
+    def playout(self, r: Any, known: Sequence[float] = ()) -> list[float]:
+        """W near at every verdict tick of the line that stops at ``r``; a tick ``r`` is already past keeps its
+        ``known`` value (the parent line's: later moves do not change it)."""
+        c, ws = r.clone(), []
+        for m, mark in enumerate(self.marks):
+            if int(c.tick) > mark[0] + 1:
+                ws.append(known[m])
+            else:
+                self.run_to(c, mark[0] + 1)
+                ws.append(self.value(c, mark))
+        return ws
 
     def _judge(self, game: dict) -> dict:
         from ladder_lib.table import judge_whole
@@ -317,7 +317,8 @@ class Seat:
         c = self.root.clone()
         for st in line:
             self.apply(c, st)
-        return {**out, "value": round(self.playout(c), 1)}
+        self.run_to(c, self.T2 + 1)
+        return {**out, "W_T2": round(self.value(c, self.marks[-1]), 1)}
 
     def bound(self) -> float:
         """The mean over the verdict ticks of :meth:`bound_at`."""
@@ -390,10 +391,12 @@ def _row_action(name: str, what: Any, a: Any, b: Any) -> Any:
 
 
 class Node:
-    __slots__ = ("rs", "obs", "line", "li", "val", "fresh", "keep")
+    __slots__ = ("rs", "obs", "line", "li", "ws", "val", "fresh", "keep")
 
-    def __init__(self, rs: list, obs: list, line: tuple, li: int, val: float, fresh: bool, keep: bool = False) -> None:
-        self.rs, self.obs, self.line, self.li, self.val, self.fresh, self.keep = rs, obs, line, li, val, fresh, keep
+    def __init__(self, rs: list, obs: list, line: tuple, li: int, ws: list, fresh: bool, keep: bool = False) -> None:
+        self.rs, self.obs, self.line, self.li, self.ws, self.fresh, self.keep = rs, obs, line, li, ws, fresh, keep
+        flat = [w for s in ws for w in s]  # per seat, per verdict tick
+        self.val = DEAD if min(flat) <= DEAD else sum(flat) / len(flat)
 
 
 class Search:
@@ -412,13 +415,12 @@ class Search:
         self.best: Node | None = None
 
     # ---- nodes ----
-    def node(self, rs: list, line: tuple, li: int, keep: bool = False) -> Node:
-        vals = [s.playout(r) for s, r in zip(self.seats, rs)]
+    def node(self, rs: list, line: tuple, li: int, known: Sequence = (), keep: bool = False) -> Node:
+        ws = [s.playout(r, known[i] if known else ()) for i, (s, r) in enumerate(zip(self.seats, rs))]
         self.c["playouts"] += len(rs)
-        val = DEAD if min(vals) <= DEAD else sum(vals) / len(vals)
-        n = Node(rs, [r.observe(s.me, since_tick=int(r.tick)) for s, r in zip(self.seats, rs)], line, li, val, True,
+        n = Node(rs, [r.observe(s.me, since_tick=int(r.tick)) for s, r in zip(self.seats, rs)], line, li, ws, True,
                  keep)
-        if self.best is None or val > self.best.val:
+        if self.best is None or n.val > self.best.val:
             self.best = n
         return n
 
@@ -437,7 +439,7 @@ class Search:
         if rs2 is None:
             self.c["refused"] += 1
             return None
-        return self.node(rs2, n.line + (step,), li)
+        return self.node(rs2, n.line + (step,), li, n.ws)
 
     def atoms(self, n: Node) -> tuple[list, list]:
         """(purchases, timed moves) of ``n``, each ``((kind, tower, x, y, arg), cost, is a farm)``; read on the
@@ -526,36 +528,33 @@ class Search:
         rs = [r.clone() for r in n.rs]
         for s, r in zip(self.seats, rs):
             s.run_to(r, s.tick_of(*self.layers[li]))
-        return Node(rs, [r.observe(s.me, since_tick=int(r.tick)) for s, r in zip(self.seats, rs)], n.line, li, n.val,
+        return Node(rs, [r.observe(s.me, since_tick=int(r.tick)) for s, r in zip(self.seats, rs)], n.line, li, n.ws,
                     n.fresh, n.keep)
 
     def run(self, seeds: dict[str, list[tuple]]) -> dict[str, Any]:
         t0 = time.perf_counter()
         buckets: dict[int, list[Node]] = defaultdict(list)
-        buckets[0].append(self.node([s.root.clone() for s in self.seats], (), 0, keep=True))
-        follow = {name: {"rs": [s.root.clone() for s in self.seats], "i": 0, "line": ()} for name in seeds}
+        root = self.node([s.root.clone() for s in self.seats], (), 0, keep=True)
+        buckets[0].append(root)
+        follow = {name: {"n": root, "i": 0} for name in seeds}  # each seed's line so far, as a node
+
+        def advance(f: dict, st: tuple, li: int) -> None:
+            rs = self.act(f["n"].rs, st)
+            f["i"] += 1
+            if rs is not None:
+                f["n"] = self.node(rs, f["n"].line + (st,), li, f["n"].ws, keep=True)
+
         for li, tl in enumerate(self.layers):
             for name, f in follow.items():  # the seed's moves before this layer, as a protected node
-                steps, moved = seeds[name], False
-                while f["i"] < len(steps) and steps[f["i"]][:2] < tl:
-                    rs = self.act(f["rs"], steps[f["i"]])
-                    if rs is not None:
-                        f["rs"], f["line"], moved = rs, f["line"] + (steps[f["i"]],), True
-                    f["i"] += 1
-                if moved:
-                    n = self.node(f["rs"], f["line"], li, keep=True)
-                    buckets[li].append(self.wait(n, li))
-            pool = self.select(buckets.pop(li, []))
-            done = list(pool)
-            for _ in range(DEPTH):
-                kids = []
-                for n in pool:
-                    for c in self.expand(n):
-                        (kids if c.li == li else buckets[c.li]).append(c)
-                pool = self.select(kids)
-                done += pool
-                if not pool:
-                    break
+                n0 = f["n"]
+                while f["i"] < len(seeds[name]) and seeds[name][f["i"]][:2] < tl:
+                    advance(f, seeds[name][f["i"]], li)
+                if f["n"] is not n0:
+                    buckets[li].append(self.wait(f["n"], li))
+            done = self.select(buckets.pop(li, []))
+            for n in list(done):  # a child made now waits with its parent and is expanded at the next layer
+                for c in self.expand(n):
+                    (done if c.li == li else buckets[c.li]).append(c)
             if li + 1 < len(self.layers):
                 buckets[li + 1] += [self.wait(n, li + 1) for n in self.select(done)]
             if li % 10 == 0:
@@ -563,19 +562,13 @@ class Search:
                 print(f"layer {li}/{len(self.layers)} {tl}: best {self.best.val:.0f}, {self.c['playouts']} playouts, "
                       f"{time.perf_counter() - t0:.0f} s, python ticks {getattr(r0, 'python_ticks', None)}, "
                       f"observation fallbacks {dict(getattr(r0, 'obs_fallbacks', None) or {})}", flush=True)
-        best, source = self.best, "search"
         out_seeds = {}
-        for name, f in follow.items():  # the seeds' whole lines
+        for name, f in follow.items():  # the seeds' whole lines (nodes too: the best is never below one)
             for st in seeds[name][f["i"]:]:
-                rs = self.act(f["rs"], st)
-                if rs is not None:
-                    f["rs"], f["line"] = rs, f["line"] + (st,)
-            n = self.node(f["rs"], f["line"], len(self.layers) - 1)
-            out_seeds[name] = n
-            if n.val > best.val or (n.val == best.val and source == "search" and n.line != best.line):
-                best, source = n, name
-        if best.line and any(best.line == n.line for n in out_seeds.values()):
-            source = next(name for name, n in out_seeds.items() if n.line == best.line)
+                advance(f, st, len(self.layers) - 1)
+            out_seeds[name] = f["n"]
+        best = self.best
+        source = next((name for name, n in out_seeds.items() if n.line == best.line), "search")
         bound = sum(s.bound() for s in self.seats) / len(self.seats)
         return {"best": {"source": source, "val": round(best.val, 1), "line": [list(st) for st in best.line],
                          "seats": {s.fid: s.play(best.line) for s in self.seats}},
