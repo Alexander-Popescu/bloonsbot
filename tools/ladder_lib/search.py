@@ -35,7 +35,6 @@ N_COVER = 4
 #: the powers the plan may spend. None: the verdict puts no price on a use, so a search that may spend them spends
 #: every Red Hot Spikes in round 1 (measured on DUDOBHC/1); they stay with the bot's live reactions
 PLAN_POWERS: tuple[str, ...] = ()
-DEAD = -1e9
 
 
 def _towers(o: Any) -> list[Any]:
@@ -211,7 +210,8 @@ class Seat:
                     A.SellTower(int(tv.id)) if kind == "sell" else A.SetTargeting(int(tv.id), str(arg))]
         seq = [r.submit(self.me, a, at_tick=t + i).seq for i, a in enumerate(acts)][0]
         r.step(1)
-        return not any(s == seq and not ok for s, ok, _why in r.poll_results())
+        self.why = next((why for s, ok, why in r.poll_results() if s == seq and not ok), None)
+        return self.why is None
 
     def steps_of(self, rows: Sequence[tuple]) -> list[tuple]:
         """Recorded moves ``[(tick, action, tower type or None)]`` as steps: replayed here, each tower id read as
@@ -256,12 +256,11 @@ class Seat:
         return self._rate[key]
 
     def value(self, r: Any, mark: tuple) -> float:
-        """W near of ``r``'s position at ``mark``'s verdict tick (the bot dead: ``DEAD``)."""
+        """W near of ``r``'s position at ``mark``'s verdict tick (the bot dead: no lives, the position it died in;
+        a recorded rush that kills every line must still leave the lines ordered)."""
         from ladder_lib.table import _fw
 
-        lives = int(r.lives(self.me))
-        if lives <= 0:
-            return DEAD
+        lives = max(0, int(r.lives(self.me)))
         o = r.observe(self.me, since_tick=int(r.tick))
         liq = float(o.me.cash or 0.0) + sum(float(t.sell_value or 0.0) for t in _towers(o))
         return _fw(liq, float(o.me.income or 0.0), self.farm_rate(o), mark[1][0], mark[1][1], self.collect) + \
@@ -396,7 +395,7 @@ class Node:
     def __init__(self, rs: list, obs: list, line: tuple, li: int, ws: list, fresh: bool, keep: bool = False) -> None:
         self.rs, self.obs, self.line, self.li, self.ws, self.fresh, self.keep = rs, obs, line, li, ws, fresh, keep
         flat = [w for s in ws for w in s]  # per seat, per verdict tick
-        self.val = DEAD if min(flat) <= DEAD else sum(flat) / len(flat)
+        self.val = sum(flat) / len(flat)
 
 
 class Search:
@@ -437,7 +436,7 @@ class Search:
         step = self.layers[li] + atom[0]
         rs2 = self.act(rs, step)
         if rs2 is None:
-            self.c["refused"] += 1
+            self.c[f"refused: {step[2]} {next((s.why for s in self.seats if getattr(s, 'why', None)), 'no tower')}"] += 1
             return None
         return self.node(rs2, n.line + (step,), li, n.ws)
 
@@ -499,7 +498,7 @@ class Search:
                 later = [a for a in later if a[1] > cash]
                 if not later:
                     break
-        return [c for c in out if c is not None and c.val > DEAD]
+        return [c for c in out if c is not None]
 
     def select(self, nodes: Sequence[Node]) -> list[Node]:
         """Duplicates merged on the state hashes; kept: the protected nodes, then up to ``WIDTH`` by value, every
@@ -736,7 +735,7 @@ def table_lines(od: Path) -> list[str]:
     for f in sorted(od.glob("*.json")):
         r = json.loads(f.read_text(encoding="utf-8"))
         wall += float(r["wall_s"])
-        seed = max([sd["val"] for sd in r["seeds"].values()] + [DEAD])
+        seed = max((sd["val"] for sd in r["seeds"].values()), default=r["best"]["val"])
         for fid in r["fids"]:
             v, b = r["best"]["seats"][fid], r["ladder"].get(fid) or {}
             n += 1
