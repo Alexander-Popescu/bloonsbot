@@ -1,75 +1,7 @@
 {
  "map": "swamp",
  "right": [
-  {
-   "kind": "buy",
-   "offset": 9,
-   "round": 1,
-   "spot": [
-    96.0,
-    148.0
-   ],
-   "tick": 9,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "upgrade",
-   "offset": 60,
-   "path": 1,
-   "round": 1,
-   "spot": [
-    96.0,
-    148.0
-   ],
-   "tick": 419,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "offset": 120,
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 1839,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "offset": 840,
-   "path": 0,
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 2559,
-   "tier": 1,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "sell",
-   "offset": 1260,
-   "round": 2,
-   "spot": [
-    96.0,
-    148.0
-   ],
-   "tick": 2979,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "offset": 0,
-   "round": 3,
-   "spot": [
-    60.0,
-    20.0
-   ],
-   "tick": 2989,
-   "tower": "BananaFarm"
-  }
+  {"kind": "buy", "tick": 9, "round": 1, "tower": "MonkeyApprentice", "spot": [96.0, 148.0]},
+  {"kind": "buy", "tick": 1449, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]}
  ]
 }

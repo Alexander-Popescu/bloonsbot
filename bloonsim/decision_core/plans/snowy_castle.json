@@ -1,103 +1,13 @@
 {
  "map": "snowy_castle",
  "left": [
-  {
-   "kind": "buy",
-   "offset": 0,
-   "round": 1,
-   "spot": [
-    182.0,
-    148.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "upgrade",
-   "offset": 60,
-   "path": 0,
-   "round": 1,
-   "spot": [
-    182.0,
-    148.0
-   ],
-   "tick": 420,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "offset": 480,
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 1870,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "offset": 960,
-   "path": 0,
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 2350,
-   "tier": 1,
-   "tower": "BananaFarm"
-  }
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
+  {"kind": "buy", "tick": 1539, "round": 2, "tower": "MonkeyApprentice", "spot": [161.1, 170.9]},
+  {"kind": "upgrade", "tick": 1965, "round": 2, "tower": "BananaFarm", "spot": [20.0, 20.0], "path": 0, "tier": 1},
+  {"kind": "upgrade", "tick": 2175, "round": 2, "tower": "MonkeyApprentice", "spot": [161.1, 170.9], "path": 1, "tier": 1}
  ],
  "right": [
-  {
-   "kind": "buy",
-   "offset": 0,
-   "round": 1,
-   "spot": [
-    78.0,
-    180.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "upgrade",
-   "offset": 60,
-   "path": 0,
-   "round": 1,
-   "spot": [
-    78.0,
-    180.0
-   ],
-   "tick": 419,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "offset": 480,
-   "round": 2,
-   "spot": [
-    188.0,
-    20.0
-   ],
-   "tick": 1886,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "offset": 900,
-   "path": 0,
-   "round": 2,
-   "spot": [
-    188.0,
-    20.0
-   ],
-   "tick": 2306,
-   "tier": 1,
-   "tower": "BananaFarm"
-  }
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [188.0, 20.0]},
+  {"kind": "buy", "tick": 1683, "round": 1, "tower": "MonkeyApprentice", "spot": [54.8, 157.1]}
  ]
 }

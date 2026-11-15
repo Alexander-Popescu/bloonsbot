@@ -1,40 +1,9 @@
 {
  "map": "cards",
  "left": [
-  {
-   "kind": "buy",
-   "offset": 0,
-   "round": 1,
-   "spot": [
-    132.0,
-    122.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "offset": 300,
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 1823,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "offset": 960,
-   "path": 0,
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 2483,
-   "tier": 1,
-   "tower": "BananaFarm"
-  }
+  {"kind": "buy", "tick": 1089, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
+  {"kind": "power", "tick": 1737, "round": 2, "spot": [135.5, 49.8], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 2529, "round": 2, "tower": "BananaFarm", "spot": [60.0, 20.0]},
+  {"kind": "power", "tick": 2697, "round": 2, "spot": [135.5, 49.8], "what": "TrackPower_RedHotSpikes"}
  ]
 }

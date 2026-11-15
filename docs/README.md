@@ -5,10 +5,12 @@ the rules of work; `league/OPEN_ISSUES.md` is the one issues list; `REFACTOR_202
 way for each thing" and its state. Everything else under `docs/` is a fact sheet derived from the game binary, the
 game data or recorded play. Finished plans, reports and notes are under `archive/docs/`.
 
-Tests: `tools/smoke.py` (20 s), and when an engine file changed `tests/conformance` and `tests/fast` (`tests/verify`,
-`tests/helpers`, `tests/fixtures` serve them). Every other suite named in the table below is under
-`archive/tests_2026-11-14/`. The decision core is `decision_core/` + `lab/`; it is measured on the round ladder
-(`tools/ladder.py run`, `table`).
+Tests: `tools/smoke.py` (5 s; it prints the overlay's two lists from the live replay), and when an engine file
+changed `tests/conformance` and `tests/fast` (`tests/verify`, `tests/helpers`, `tests/fixtures` serve them). Every
+other suite named in the table below is under `archive/tests_2026-11-14/`. The decision core is `decision_core/`
+(the bot plays its map's plan and leaves it only on a trigger: `league/DECISION_DESIGN_2026-11-13.md`); it is
+measured on the round ladder (`tools/ladder.py run`, `table`; 87 seats take 75 s). The line-table core it replaced
+is `archive/table_core/`.
 
 Project rule (the owner, 2026-11-14): the bot holds no tower aimed or positioned by hand (Dartling Gun, Mortar,
 HeliPilot); its loadout is Banana Farm, Bloon Chipper, Monkey Apprentice on every map (`league.game.BOT_TOWERS`).
@@ -27,7 +29,8 @@ branches, and the ladder result folders under `game_data/league/ladder/`.
 | `fast/` | Python side of the `_cfull` engine: state packing, drive, rollouts | `bridge.py`, `drive.py`, `rollout.py` | `tests/fast` |
 | `fork/` | The fork engine: every "what happens if" the bot asks of the simulator | `pool.py` (ForkPool), `vulnfinder.py`, `killfinder.py`, `forker.py`, `inline.py` | `tests/fork` |
 | `search/` | The decision: candidates -> evaluate -> root, one decision per call | `root.py` (`decide`), `candidates.py`, `evaluate.py`, `moves.py`, `player.py` | `tests/search` |
-| `lab/` | Status-table decision core (Job 2): answer enumeration, table store, scheduler | `answers.py` | `tests/lab` |
+| `decision_core/` | The bot: the plan's format and loader, the plans (one file per map), the player that follows a plan and leaves it on a trigger, the forks of answers and kills | `plan.py`, `plans/<map>.json`, `player.py` (`PlanPlayer`), `react.py` | `tools/smoke.py` |
+| `lab/` | The engine's price of purchases, the placement environment, the power button's check | `answers.py` | - |
 | `opponent/` | Opponent model: defender types, online belief, the interval cash belief, send model, instant reaction policy | `types.py`, `belief.py`, `interval_belief.py`, `cash_model.py`, `instant.py`, `sends.py` | `tests/opponent` |
 | `economy/` | Ledger concepts the decisions price: farm rates, banks, curves, sell values, the ECO table | `ledger.py`, `eco_table.py`, `curves.py`, `sells.py`, `opponent_ledger.py` | `tests/economy` |
 | `rush/` | Rush specification and enumeration, send bursts, power use | `lattice.py`, `enumerate.py`, `burst.py`, `powers.py`, `profiles.py` | `tests/rush` |
@@ -38,7 +41,7 @@ branches, and the ladder result folders under `game_data/league/ladder/`.
 | `analysis/` | Questions answered by forking the simulator (coverage, sends, eco timing) | `_core.py`, `coverage.py`, `sends.py`, `eco.py` | `tests/analysis` |
 | `live/` | The live bot: memory feed -> MatchState -> Observation, the loop, the transactional enactor, the decision log | `run.py` (entry), `loop.py`, `importer.py`, `state.py`, `transaction.py`, `enact.py`, `declog.py` | `tests/live` |
 | `screen/` | Window geometry, calibration, HUD layouts, actuation | `actuator.py`, `calibrate.py`, `layout.py`; `python -m bloonsim.screen calibrate\|doctor\|capture` | `tests/screen` |
-| `ui/` | UI catalog, overlays, the analysis table the live bot shows | `catalog.py`, `overlay.py`, `table.py` | `tests/ui` |
+| `ui/` | UI catalog, overlays (the live overlay itself is `live/overlay.py`: the plan's next steps and what the bot is weighing) | `catalog.py`, `overlay.py` | `tests/ui` |
 | `trace/` | Ground-truth traces of the real game, the dataset, positions and their comparison with the sim | `dataset.py`, `position.py`, `propos.py`, `humanpos.py`, `position_records.py` | `tests/trace`, `tests/trace_real` |
 | `replay/` | Battles TV replay dumps: wire format, parser, mapping to sim actions, records | `format.py`, `parser.py`, `record.py` | `tests/replay` |
 | `btv/` | The headless Battles TV harvester and its process / in-process helpers | `harvest.py`, `__main__.py` | `tests/btv` |
@@ -64,12 +67,14 @@ branches, and the ladder result folders under `game_data/league/ladder/`.
 
 | What | Command |
 |---|---|
-| Live bot | `run -m bloonsim.live.run practice\|arena\|live` (the table core, labs on every core; every real match needs the owner's go) |
-| Headless match | `run -m bloonsim --map park --p0 scripted --p1 idle --seed 1` (`--p0 tables --workers 4` for the table core) |
+| Live bot | `run -m bloonsim.live.run practice\|arena\|live` (the plan bot; every real match needs the owner's go) |
+| Headless match | `run -m bloonsim --map park --p0 scripted --p1 idle --seed 1` (`--p0 tables` for the plan bot) |
 | Replay harvest | `run -m bloonsim.btv harvest` |
 | Build | `run tools/build_core.py` (C++ core), `run tools/trace/build.py` (recorder dylib) |
 | Smoke check | `run tools/smoke.py` |
 | Ladder | `run tools/ladder.py run --version worktree --round 1 --loadout own --procs 3`, then `run tools/ladder.py table ...` |
+| A game's plan log | `run tools/plan_log.py <log.jsonl.gz> [--acts]` (what the bot issued, its queue, what it weighed) |
+| Stand-in plans | `run tools/plan_from_ladder.py --version <ladder folder>` (until the optimiser writes `decision_core/plans/`) |
 | Unused files | `run tools/unused.py` |
 
 ## Docs
@@ -80,7 +85,7 @@ branches, and the ladder result folders under `game_data/league/ladder/`.
 | [PLAN_2026-11-12_LEAGUE.md](PLAN_2026-11-12_LEAGUE.md) | **The current plan:** the round ladder (the bot made perfect one round at a time against the ZOMG pro in the same seat: position, search, defence and attack drills, baking; the league as the last gate of each block of rounds), minimal testing, steps R1, R2-5, gates after 5 / 10 / 15 / 20, live block |
 | [REFACTOR_2026-11-14.md](REFACTOR_2026-11-14.md) | The refactor to one way for each thing: steps, done / next, seat counts, leftovers |
 | [league/OPEN_ISSUES.md](league/OPEN_ISSUES.md) | The one issues list |
-| [league/DECISION_DESIGN_2026-11-13.md](league/DECISION_DESIGN_2026-11-13.md) | Design of the decision core (the line table); Appendix A: its parameters |
+| [league/DECISION_DESIGN_2026-11-13.md](league/DECISION_DESIGN_2026-11-13.md) | The decision method on one page: the plan, the triggers, the reactions, the two lists; done / next |
 | [league/ROUND_LADDER.md](league/ROUND_LADDER.md), [league/SEARCH_V2.md](league/SEARCH_V2.md) | Design of the ladder (games, verdict, table) and of its search |
 | [league/R1_REFERENCE_11.md](league/R1_REFERENCE_11.md) | Round 1: the failing seats classified |
 | [RESULTS.md](RESULTS.md) | Every live match |
