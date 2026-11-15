@@ -17,11 +17,25 @@ Done (2026-11-14):
   bot) merged; the 25 plan files written over its stand-ins; the 87 ladder games played with them
   (`run --version worktree --round 1 --out-version plan-search-1`, 39 s) and judged. Numbers below.
 
+- Search and ladder are one game (branch `plan-exact`, 2026-11-14). The 72 against 79 had three causes, traced on
+  DUDOBHC/1: the ladder ran on the simulator's round clock and the search on the record's; the bot played a free
+  step at an absolute tick of another seat's game (the sell never came), where the search clamped a step past a
+  short round to the tick before the verdict (three steps in three ticks, which no bot can play); the hold check
+  reacted to any life lost in its fork, where the search prices a life. Now: the ladder game runs on the record's
+  clock (`ladder_lib/clock.py`); one timing rule, `plan.due` (ticks into the round, at once when the round is
+  over, cash covers it), read by the bot, its forks and `Seat.apply`, which plays a step on the bot's decision
+  ticks with its action delay; the plan is the line's steps of rounds up to K+1 with `round` and `offset`; the
+  plan file stores `lives` (what the plan alone keeps to T(K+3) on its worst seat) and the hold check reacts only
+  below it, and buys an answer only when it would do worse one think later.
+- Searched again (`search --version plan-exact-0`, 6,949 s of search, no bot seeds: that folder held no ladder
+  games) and played (`plan-exact-2`): the plan passes 78 of 87 in the search and 78 on the ladder, the same nine
+  seats failing (46 of the 48 without a power flag); eight of the nine have the search's W near to the dollar.
+  The one difference: DUDOCSF/1 (fails in both), where the pro's cash jump fires the sell-to-rush trigger and the
+  bot sells its farm for a Chipper against a rush that the record does not hold.
+
 Next (open):
-1. The plan as the plan bot plays it on the ladder passes 72 of 87 (44 of the 48 without a power flag); the same
-   plan replayed step by step in the search passes 79. Trace the difference on one seat (DUDOBHC/1: FW near 5,728
-   on the ladder against 6,441 in the search) before trusting either number: the bot's own round clock, its
-   reactions, or the order and time at which it plays the steps.
+1. Bananas: the search collects every 60 ticks, the bot as they settle; no seat's verdict moved on it, the cash
+   can differ by a banana for some ticks.
 2. A price for a power use, so powers can be plan steps (`PLAN_POWERS`).
 3. A tighter bound (the gap is 7,300 to 10,200 on every map side: it proves nothing).
 

@@ -1,61 +1,13 @@
 {
  "map": "wattle_resorts",
  "left": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    182.0,
-    68.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "upgrade",
-   "path": 1,
-   "round": 1,
-   "spot": [
-    182.0,
-    68.0
-   ],
-   "tick": 361,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  }
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [182.0, 68.0], "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 0, "path": 1, "round": 1, "spot": [182.0, 68.0], "tier": 1, "tower": "MonkeyApprentice"}
  ],
  "right": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    180.0,
-    20.0
-   ],
-   "tick": 720,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "buy",
-   "round": 2,
-   "spot": [
-    92.0,
-    252.0
-   ],
-   "tick": 1566,
-   "tower": "Bloonchipper"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 2,
-   "spot": [
-    180.0,
-    20.0
-   ],
-   "tick": 2286,
-   "tier": 1,
-   "tower": "BananaFarm"
-  }
- ]
+  {"kind": "buy", "offset": 360, "round": 1, "spot": [180.0, 20.0], "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 60, "round": 2, "spot": [92.0, 252.0], "tower": "Bloonchipper"},
+  {"kind": "upgrade", "offset": 780, "path": 0, "round": 2, "spot": [180.0, 20.0], "tier": 1, "tower": "BananaFarm"}
+ ],
+ "lives": {"left": 150, "right": 145}
 }

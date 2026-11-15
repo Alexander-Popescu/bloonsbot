@@ -1,71 +1,14 @@
 {
  "map": "water_hazard",
  "left": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    68.0,
-    116.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "round": 2,
-   "spot": [
-    164.0,
-    20.0
-   ],
-   "tick": 1923,
-   "tower": "BananaFarm"
-  }
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [68.0, 116.0], "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 480, "round": 2, "spot": [164.0, 20.0], "tower": "BananaFarm"}
  ],
  "right": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    148.0,
-    76.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "upgrade",
-   "path": 1,
-   "round": 1,
-   "spot": [
-    148.0,
-    76.0
-   ],
-   "tick": 360,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 1803,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 2403,
-   "tier": 1,
-   "tower": "BananaFarm"
-  }
- ]
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [148.0, 76.0], "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 0, "path": 1, "round": 1, "spot": [148.0, 76.0], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 360, "round": 2, "spot": [20.0, 20.0], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 960, "path": 0, "round": 2, "spot": [20.0, 20.0], "tier": 1, "tower": "BananaFarm"}
+ ],
+ "lives": {"left": 77, "right": 147}
 }

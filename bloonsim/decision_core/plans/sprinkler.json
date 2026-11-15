@@ -1,95 +1,16 @@
 {
  "map": "sprinkler",
  "left": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    124.0,
-    132.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "upgrade",
-   "path": 1,
-   "round": 1,
-   "spot": [
-    124.0,
-    132.0
-   ],
-   "tick": 360,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "round": 2,
-   "spot": [
-    60.0,
-    20.0
-   ],
-   "tick": 1847,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 2,
-   "spot": [
-    60.0,
-    20.0
-   ],
-   "tick": 2507,
-   "tier": 1,
-   "tower": "BananaFarm"
-  }
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [124.0, 132.0], "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 0, "path": 1, "round": 1, "spot": [124.0, 132.0], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 420, "round": 2, "spot": [60.0, 20.0], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 1080, "path": 0, "round": 2, "spot": [60.0, 20.0], "tier": 1, "tower": "BananaFarm"}
  ],
  "right": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    64.0,
-    166.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "round": 2,
-   "spot": [
-    156.0,
-    20.0
-   ],
-   "tick": 1889,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 2,
-   "spot": [
-    156.0,
-    20.0
-   ],
-   "tick": 2549,
-   "tier": 1,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "path": 1,
-   "round": 2,
-   "spot": [
-    64.0,
-    166.0
-   ],
-   "tick": 2609,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  }
- ]
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [64.0, 166.0], "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 180, "round": 2, "spot": [156.0, 20.0], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 840, "path": 0, "round": 2, "spot": [156.0, 20.0], "tier": 1, "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 900, "path": 1, "round": 2, "spot": [64.0, 166.0], "tier": 1, "tower": "MonkeyApprentice"}
+ ],
+ "lives": {"left": 147, "right": 145}
 }

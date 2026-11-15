@@ -1,95 +1,16 @@
 {
  "map": "yellow_brick",
  "left": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    108.0,
-    146.0
-   ],
-   "tick": 0,
-   "tower": "Bloonchipper"
-  },
-  {
-   "kind": "buy",
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 2200,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 2920,
-   "tier": 1,
-   "tower": "BananaFarm"
-  }
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [108.0, 146.0], "tower": "Bloonchipper"},
+  {"kind": "buy", "offset": 480, "round": 2, "spot": [20.0, 20.0], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 1200, "path": 0, "round": 2, "spot": [20.0, 20.0], "tier": 1, "tower": "BananaFarm"}
  ],
  "right": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    96.0,
-    140.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "upgrade",
-   "path": 1,
-   "round": 1,
-   "spot": [
-    96.0,
-    140.0
-   ],
-   "tick": 419,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 1,
-   "spot": [
-    96.0,
-    140.0
-   ],
-   "tick": 779,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "round": 2,
-   "spot": [
-    116.0,
-    20.0
-   ],
-   "tick": 2200,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 2,
-   "spot": [
-    116.0,
-    20.0
-   ],
-   "tick": 2620,
-   "tier": 1,
-   "tower": "BananaFarm"
-  }
- ]
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [96.0, 140.0], "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 60, "path": 1, "round": 1, "spot": [96.0, 140.0], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 420, "path": 0, "round": 1, "spot": [96.0, 140.0], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 480, "round": 2, "spot": [116.0, 20.0], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 900, "path": 0, "round": 2, "spot": [116.0, 20.0], "tier": 1, "tower": "BananaFarm"}
+ ],
+ "lives": {"left": 150, "right": 150}
 }

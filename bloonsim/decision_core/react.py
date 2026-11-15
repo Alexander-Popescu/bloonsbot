@@ -19,6 +19,8 @@ from bloonsim.decision_core import plan as P
 
 #: how far a hold fork looks ahead (ticks): what is on the field and in the queue now has passed by then
 HOLD_TICKS = 1200
+#: the player thinks this often; an answer that holds as well when bought one think later is not bought yet
+THINK_TICKS = 60
 #: the cap of a fork with a send stream (it ends earlier once the stream is out and its bloons are gone)
 RUSH_TICKS = 3600
 #: the bloon sets tried per budget: the largest by total RBE
@@ -54,10 +56,11 @@ def bananas(ms: Any, me: int) -> list[tuple[float, float]]:
 
 
 def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence[Any] = (), stream: Sequence[Any] = (),
-        by: int | None = None, steps: Sequence[P.Step] = (), sold: Any = (), ticks: int = HOLD_TICKS) -> tuple[int, int]:
+        by: int | None = None, steps: Sequence[P.Step] = (), sold: Any = (), ticks: int = HOLD_TICKS,
+        late: int = 0) -> tuple[int, int]:
     """One fork of ``state``: (lives we lost, lives he lost). ``ours`` / ``his``: actions landing after the enact
-    delay; ``stream``: player ``by``'s sends (and a Bloon Boost after them), each issued when the queue takes it;
-    ``steps`` / ``sold``: our plan, followed as live. With a stream the fork ends when its bloons are gone."""
+    delay (ours ``late`` ticks later still); ``stream``: player ``by``'s sends (and a Bloon Boost after them), each issued when the queue takes it;
+    ``steps`` / ``sold``: our plan, followed as live (``plan.due``). With a stream the fork ends when its bloons are gone."""
     from bloonsim.constants import SEND_QUEUE_SIZE
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import CollectAt
@@ -72,7 +75,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     r = Rollout(ms, gd, copy=False, require_native=False)
     t0 = int(r.tick)
     for a in ours:
-        r.submit(me, a, t0 + DELAY_TICKS)
+        r.submit(me, a, t0 + DELAY_TICKS + int(late))
     for a in his:
         r.submit(him, a, t0 + DELAY_TICKS)
     left, sold, wait = list(stream), set(sold), 0
@@ -83,9 +86,10 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
             r.submit(me, CollectAt(x, y))
         if steps and now >= wait:
             i = P.next_index(steps, ms, me, sold)
-            a = None if i is None else P.action(steps[i], ms, me)
-            if a is not None and due(steps[i], a, ms, me, gd, now):
-                r.submit(me, a, now + DELAY_TICKS)
+            acts = () if i is None else P.actions(steps[i], ms, me, gd)
+            if acts and P.due(steps[i], acts, ms, me, gd):
+                for a in acts:
+                    r.submit(me, a, now + DELAY_TICKS)
                 wait = now + DELAY_TICKS + 1
                 if steps[i].kind == "sell":
                     sold.add(i)
@@ -99,12 +103,6 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
             break
         r.step(CHUNK_TICKS)
     return lives0[0] - int(r.lives(me)), lives0[1] - int(r.lives(him))
-
-
-def due(s: P.Step, a: Any, ms: Any, me: int, gd: Any, tick: int) -> bool:
-    """The plan's rule: a step that costs cash goes out when the cash covers it, a free one at its tick."""
-    c = P.cost(a, ms, me, gd)
-    return c <= float(ms.players[int(me)].cash) + 1e-6 if c > 0 else int(tick) >= int(s.tick)
 
 
 # ---- the answers ----
@@ -189,13 +187,19 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], spots: dict[str,
 
 
 def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[P.Step], sold: Any, rows: list,
-           stream: Sequence[Any] = (), what: str = "what is on our side") -> Answer | None:
-    """Fork the position (with ``stream``: a rush of his); when lives are lost, fork the answers cheapest first and
-    return the first that holds, else the one that loses fewest lives (None: it holds, or nothing helps). Every fork
-    is a row of ``rows`` (the overlay's list)."""
+           stream: Sequence[Any] = (), what: str = "what is on our side", spare: int = 0) -> Answer | None:
+    """Fork the position (with ``stream``: a rush of his); when lives are lost beyond the ``spare`` ones the plan
+    itself gives away (``plan.lives``), fork the answers cheapest first and return the first that holds, else the
+    one that loses fewest lives (None: it holds, nothing helps, or the answer does as well bought one think later:
+    defence is bought at the last think it still works). Every fork is a row of ``rows`` (the overlay's
+    list); ``lost`` there counts past the spare lives."""
     by = None if not stream else 1 - int(me)
     kw = dict(stream=stream, by=by, steps=steps, sold=sold, ticks=RUSH_TICKS if stream else HOLD_TICKS)
-    base = run(state, me, gd, **kw)[0]
+
+    def fork(ours: Sequence[Any] = (), late: int = 0) -> int:
+        return max(0, run(state, me, gd, ours=ours, late=late, **kw)[0] - int(spare))
+
+    base = fork()
     rows.append({"kind": "attack", "what": what, "lost": base, "state": "holds" if base <= 0 else "does not hold"})
     if base <= 0:
         return None
@@ -203,7 +207,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
              if s.kind == "buy" and not P.done(steps, i, state, me, sold)}
     best: tuple[int, Answer] | None = None
     for a in answers(state, me, gd, towers, spots):
-        lost = run(state, me, gd, ours=a.actions, **kw)[0]
+        lost = fork(a.actions)
         rows.append({"kind": "answer", "what": a.label, "cost": a.cost, "sells": list(a.sells), "lost": lost,
                      "state": "holds" if lost <= 0 else "does not hold"})
         if best is None or lost < best[0]:
@@ -211,6 +215,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         if lost <= 0:
             break
     if best is None or best[0] >= base:
+        return None
+    if fork(best[1].actions, THINK_TICKS) <= best[0]:  # it does as well at the next think: defence is bought last
+        rows.append({"kind": "answer", "what": best[1].label, "state": "can wait"})
         return None
     rows.append({"kind": "answer", "what": best[1].label, "state": "taken"})
     return best[1]
@@ -294,8 +301,8 @@ def row_words(r: dict) -> str:
     if r["kind"] == "attack":
         return f"{r['what']}: {r['state']}" + (f" ({r['lost']} lives lost in the fork)" if r["lost"] > 0 else "")
     if r["kind"] == "answer":
-        if r["state"] == "taken":
-            return f"answer taken: {r['what']}"
+        if r["state"] in ("taken", "can wait"):
+            return f"answer {r['state']}: {r['what']}"
         return f"answer {r['what']} ${r['cost']:,.0f}{sells}: {r['state']}" + (f" ({r['lost']} lost)" if r["lost"] > 0 else "")
     dmg = "" if r["damage"] is None else f": damage {r['damage']} against {r['lives']} lives (needs {r['need']:.0f})"
     his = f", he answers with {r['his_answer']}" if r.get("his_answer") else ""
@@ -303,4 +310,4 @@ def row_words(r: dict) -> str:
 
 
 __all__ = ["Answer", "HOLD_TICKS", "KILL_MARGIN", "POWER_USE_PRICE", "RUSH_N", "RUSH_TICKS", "answers", "bananas",
-           "defend", "due", "kill", "row_words", "run", "rushes"]
+           "defend", "kill", "row_words", "run", "rushes"]
