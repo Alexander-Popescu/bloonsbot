@@ -13,13 +13,17 @@ Done (2026-11-14):
 - Output is one plan per map side in the format of `bloonsim/decision_core/plan.py` (branch `plan-bot`), written to
   `bloonsim/decision_core/plans/<map>.json`.
 
-- Three seats run (40 to 112 s each): the plan is above the bot's ladder game on all three at T(3).
+- All 45 map sides searched once (`search --version nh-wiz --round 1 --procs 6`, 1,217 s wall); main (the plan
+  bot) merged; the 25 plan files written over its stand-ins; the 87 ladder games played with them
+  (`run --version worktree --round 1 --out-version plan-search-1`, 39 s) and judged. Numbers below.
 
-Next:
-1. All 45 map sides once (`search --version nh-wiz --round 1 --procs 6`): running, 14 of 45 done after about
-   15 min, so about 35 min more.
-2. Merge main (the plan bot), write the plans over its stand-in files, play the 87 ladder games with them (the
-   number to beat: 70 of 87 pass with the stand-ins), smoke, merge into main, report.
+Next (open):
+1. The plan as the plan bot plays it on the ladder passes 72 of 87 (44 of the 48 without a power flag); the same
+   plan replayed step by step in the search passes 79. Trace the difference on one seat (DUDOBHC/1: FW near 5,728
+   on the ladder against 6,441 in the search) before trusting either number: the bot's own round clock, its
+   reactions, or the order and time at which it plays the steps.
+2. A price for a power use, so powers can be plan steps (`PLAN_POWERS`).
+3. A tighter bound (the gap is 7,300 to 10,200 on every map side: it proves nothing).
 
 ## The choice, and why (ten lines)
 
@@ -72,6 +76,18 @@ seat's clock) and `offset` (ticks into the round, the search's own clock). Resul
 the pro and the bot's ladder game on every seat, the seeds, counts, time): `game_data/league/ladder/<version>/own/
 r<K>/search/<map>_<side>.json`; `search-show --version V --round K` prints the table of all, with `--map` one side.
 
-## Result, round 1, all seats
+## Result, round 1, all seats (2026-11-14; bot games of `nh-wiz`, the loadout Farm + Chipper + Apprentice)
 
-(filled in after the run.)
+In the search (each plan replayed on its seats on the record's clock, judged by `judge_whole` at T(3)):
+- the plan passes the verdict on 79 of 87 seats; the bot's ladder games of `nh-wiz` on 61;
+- the plan is above the bot's game (W near) on 73 of 87; every plan's value is above its best seed (by 325 to
+  2,970 mean W), all 45 found by the search, none a seed;
+- the 8 that fail: 5 where the pro used Copy Eco or other powers the bot cannot have (DUAATBU/0 and /1, DUDLYPA/1,
+  DUEKUHP/0, DUDOVLS/0, 1,200 to 2,200 behind), DUDOCSF/1 (-762), DUDODGU/1 (-302), DUDOTXX/1 (-428);
+- no map side exhausted; gap to the bound 7,271 to 10,186; no hang, no Python-engine fallback;
+- time: 43 to 436 s a map side (1 to 4 seats), 7,138 s summed, 1,217 s wall at 6 processes.
+
+On the ladder (the plan bot playing the plans, `plan-search-1`): 72 of 87 pass (the stand-in plans: 70); of the
+48 seats without a power flag 44 pass (the stand-ins: 45). See "Next" item 1.
+
+The table of every seat: `tools/ladder.py search-show --version nh-wiz --round 1`.
