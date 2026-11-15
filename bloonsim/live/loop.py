@@ -48,10 +48,9 @@ which frame a decision sees and where a deadline cuts a think depend on wall tim
 send-to-action times. Each row's ``decision_id`` is the ``DecisionRecord`` id of that act in the player's decision log
 (``live/declog.py``; ``run_trace(decision_log=)``).
 
-**The table core decides**: :func:`make_search_player` builds ``decision_core.player.TablesPlayer`` behind the
-:class:`LivePlayer` hooks; the chosen candidate's ``live.transaction.Transaction`` goes to the loop's
-``transaction.Runner`` (``LiveLoop._act``). :meth:`LiveLoop.run` calls the player's ``warm_up`` (its tables) before
-the clock starts.
+**The plan bot decides**: :func:`make_search_player` builds ``decision_core.player.PlanPlayer`` behind the
+:class:`LivePlayer` hooks; the actions of one call go to the loop's ``transaction.Runner`` as one transaction
+(``LiveLoop._act``); the enactor's results go back to the player (``enact_results``).
 
     python -m bloonsim.live.loop replay TRACE [--workers 2] [--speed 1 | --fast] [--log out.jsonl]
                                        [--decision-log decisions.jsonl]

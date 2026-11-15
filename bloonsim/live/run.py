@@ -23,8 +23,8 @@ reaches the game.
 map and our map side (a practice match's map is the lobby's choice: riverside, jungle, ink_blot, mondrian on
 2026-11-02).
 
-The player (``live`` / ``practice`` / ``arena`` / ``replay``) is the table core,
-``decision_core.player.TablesPlayer``, its labs in the background on every core (``replay``: on ``--workers``).
+The player (``live`` / ``practice`` / ``arena`` / ``replay``) is the plan bot,
+``decision_core.player.PlanPlayer`` (``--workers`` is kept and ignored: it forks in the decider's thread).
 
 * ``live``: :func:`feed.open_live` (ring or file) -> the importer -> ``loop.make_search_player`` (deferred thinks)
   -> ``LiveLoop(feed, player, enact.MemoryEnactor(ScreenActuator(...)))`` (the loop sees only the ``Enactor``
