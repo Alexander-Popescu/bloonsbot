@@ -1,16 +1,12 @@
-"""Round 11: the one reaction trigger (coordinator 2026-11-13): a reaction answers danger seen on the field, never a
-wave's class (eco or rush). Its four users read it alike: our reaction live (``TablesPlayer._live_react``), our
-reaction in the line forks (``LinePolicy.react`` in ``VulnForker.run_vuln``), his typed burst and his mirror in our
-line forks (``decision_core.his_policy.HisSidePolicy``).
+"""The danger trigger: danger seen on a field, never a wave's class (eco or rush). The plan bot
+(``decision_core.player.PlanPlayer.act``) thinks at once when it fires; ``fork.vulnfinder`` reads it in its forks.
 
 Danger on a field, at a decision:
 
-* a leak on that field since the previous decision (the reaction's ``on_leak``), or
-* live bloons on that field past ``react_progress`` of their route whose RBE (the bloon type's, ``features.bloon_rbe``)
-  adds up to at least ``react_progress_rbe``: the defence let a real amount through most of the track.
-
-Both numbers are named parameters (``RuleCoreV2.react_progress`` placeholder 0.6, ``react_progress_rbe`` placeholder
-``pi_react_rbe``); the drills fit them.
+* a leak on that field since the previous decision, or
+* live bloons on that field past :data:`REACT_PROGRESS` of their route whose RBE (the bloon type's,
+  ``features.bloon_rbe``) adds up to at least :data:`REACT_PROGRESS_RBE`: the defence let a real amount through most
+  of the track.
 """
 
 from __future__ import annotations
@@ -19,7 +15,7 @@ from typing import Any, Iterable
 
 #: the share of its route a bloon has covered from which it counts as deep (placeholder)
 REACT_PROGRESS = 0.6
-#: the deep RBE that is danger (placeholder: ``RuleCoreV2.pi_react_rbe``)
+#: the deep RBE that is danger (placeholder)
 REACT_PROGRESS_RBE = 60.0
 
 

@@ -147,7 +147,6 @@ def load_game(path: Path, version: str, rows_by_tier: dict[str, list[dict[str, A
               max_round: int | None = None) -> Game:
     """A :class:`Game` from one decision log (``record.read``) and its game row (matched on fixture and seed; a
     ladder log has none). ``max_round``: only the records of rounds up to it (the end of round K)."""
-    from bloonsim.decision_core.record import read
     from bloonsim.live.declog import iter_log
 
     fixture, tier = fixture_of(path, version)
@@ -156,11 +155,13 @@ def load_game(path: Path, version: str, rows_by_tier: dict[str, list[dict[str, A
         if r.get("type") == "header":
             header = r
         break
-    from bloonsim.decision_core.record import SCHEMA, TYPE
+    # the archived table core's records (archive/table_core/record.py); the plan bot writes ``plan/1`` records,
+    # which this scan does not read yet
+    SCHEMA, TYPE = "tables/1", "tables"
 
     cut = False
     try:
-        got = read(path)
+        got = [r for r in iter_log(path) if r.get("type") == TYPE and r.get("schema") == SCHEMA]
     except (EOFError, ValueError, OSError):  # a log cut short (a game still writing, or killed): what is there
         cut = True
         got = [r for r in iter_log(path, live=True) if r.get("type") == TYPE and r.get("schema") == SCHEMA]

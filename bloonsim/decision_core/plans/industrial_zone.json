@@ -1,0 +1,14 @@
+{
+ "map": "industrial_zone",
+ "left": [
+  {"kind": "power", "tick": 615, "round": 1, "spot": [100.9, 155.1], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 1089, "round": 1, "tower": "BananaFarm", "spot": [108.0, 20.0]},
+  {"kind": "buy", "tick": 2091, "round": 2, "tower": "MonkeyApprentice", "spot": [160.0, 188.0]},
+  {"kind": "upgrade", "tick": 2529, "round": 2, "tower": "MonkeyApprentice", "spot": [160.0, 188.0], "path": 1, "tier": 1}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [26.0, 22.0]},
+  {"kind": "buy", "tick": 1629, "round": 2, "tower": "MonkeyApprentice", "spot": [100.0, 154.0]},
+  {"kind": "power", "tick": 1665, "round": 2, "spot": [88.3, 284.1], "what": "TrackPower_RedHotSpikes"}
+ ]
+}

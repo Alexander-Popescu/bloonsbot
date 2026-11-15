@@ -1,0 +1,7 @@
+{
+ "map": "in_ruins",
+ "left": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [60.0, 20.0]},
+  {"kind": "buy", "tick": 1755, "round": 2, "tower": "MonkeyApprentice", "spot": [52.0, 188.0]}
+ ]
+}

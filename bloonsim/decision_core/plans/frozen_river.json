@@ -1,0 +1,10 @@
+{
+ "map": "frozen_river",
+ "left": [
+  {"kind": "buy", "tick": 1209, "round": 1, "tower": "BananaFarm", "spot": [20.0, 108.0]}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [220.0, 108.0]},
+  {"kind": "buy", "tick": 1449, "round": 1, "tower": "MonkeyApprentice", "spot": [154.0, 228.0]}
+ ]
+}

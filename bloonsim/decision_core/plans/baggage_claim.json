@@ -1,0 +1,12 @@
+{
+ "map": "baggage_claim",
+ "left": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [140.0, 20.0]}
+ ],
+ "right": [
+  {"kind": "power", "tick": 9, "round": 1, "spot": [190.0, 157.4], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
+  {"kind": "buy", "tick": 1671, "round": 2, "tower": "MonkeyApprentice", "spot": [156.0, 224.0]},
+  {"kind": "power", "tick": 1761, "round": 2, "spot": [160.6, 56.4], "what": "TrackPower_RedHotSpikes"}
+ ]
+}

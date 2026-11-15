@@ -1,0 +1,11 @@
+{
+ "map": "yellow_brick",
+ "left": [
+  {"kind": "buy", "tick": 1089, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
+  {"kind": "buy", "tick": 1827, "round": 2, "tower": "MonkeyApprentice", "spot": [100.0, 140.0]}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [116.0, 20.0]},
+  {"kind": "buy", "tick": 1467, "round": 1, "tower": "Bloonchipper", "spot": [148.0, 228.0]}
+ ]
+}

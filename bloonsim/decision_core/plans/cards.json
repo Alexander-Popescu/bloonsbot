@@ -1,0 +1,9 @@
+{
+ "map": "cards",
+ "left": [
+  {"kind": "buy", "tick": 1089, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
+  {"kind": "power", "tick": 1737, "round": 2, "spot": [135.5, 49.8], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 2529, "round": 2, "tower": "BananaFarm", "spot": [60.0, 20.0]},
+  {"kind": "power", "tick": 2697, "round": 2, "spot": [135.5, 49.8], "what": "TrackPower_RedHotSpikes"}
+ ]
+}

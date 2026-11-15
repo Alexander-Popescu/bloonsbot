@@ -1,0 +1,12 @@
+{
+ "map": "wattle_resorts",
+ "left": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]},
+  {"kind": "buy", "tick": 1467, "round": 1, "tower": "MonkeyApprentice", "spot": [148.0, 68.0]}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 9, "round": 1, "tower": "MonkeyApprentice", "spot": [108.0, 82.0]},
+  {"kind": "buy", "tick": 1449, "round": 1, "tower": "BananaFarm", "spot": [180.0, 20.0]},
+  {"kind": "upgrade", "tick": 2169, "round": 2, "tower": "BananaFarm", "spot": [180.0, 20.0], "path": 0, "tier": 1}
+ ]
+}

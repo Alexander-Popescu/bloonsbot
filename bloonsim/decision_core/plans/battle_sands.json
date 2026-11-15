@@ -1,0 +1,16 @@
+{
+ "map": "battle_sands",
+ "left": [
+  {"kind": "power", "tick": 813, "round": 1, "spot": [119.6, 229.3], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 1089, "round": 1, "tower": "BananaFarm", "spot": [220.0, 76.0]},
+  {"kind": "power", "tick": 1749, "round": 2, "spot": [119.6, 229.3], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 1863, "round": 2, "tower": "MonkeyApprentice", "spot": [114.0, 140.0]},
+  {"kind": "upgrade", "tick": 2529, "round": 2, "tower": "MonkeyApprentice", "spot": [114.0, 140.0], "path": 1, "tier": 1},
+  {"kind": "upgrade", "tick": 2889, "round": 2, "tower": "MonkeyApprentice", "spot": [114.0, 140.0], "path": 0, "tier": 1}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 76.0]},
+  {"kind": "power", "tick": 1737, "round": 2, "spot": [67.7, 197.5], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 2169, "round": 2, "tower": "BananaFarm", "spot": [20.0, 116.0]}
+ ]
+}

@@ -1,0 +1,14 @@
+{
+ "map": "ying_yang",
+ "left": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [68.0, 140.0]},
+  {"kind": "power", "tick": 825, "round": 1, "spot": [144.1, 315.3], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 1905, "round": 2, "tower": "MonkeyApprentice", "spot": [96.0, 64.0]},
+  {"kind": "buy", "tick": 2889, "round": 2, "tower": "BananaFarm", "spot": [68.0, 180.0]}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [124.0, 76.0]},
+  {"kind": "power", "tick": 1737, "round": 2, "spot": [130.4, 265.8], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 2181, "round": 2, "tower": "BananaFarm", "spot": [124.0, 116.0]}
+ ]
+}

@@ -1,0 +1,15 @@
+{
+ "map": "sprinkler",
+ "left": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [60.0, 20.0]},
+  {"kind": "power", "tick": 1545, "round": 2, "spot": [114.3, 310.9], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 1593, "round": 2, "tower": "Bloonchipper", "spot": [158.0, 170.0]},
+  {"kind": "buy", "tick": 2199, "round": 2, "tower": "MonkeyApprentice", "spot": [160.0, 196.0]},
+  {"kind": "upgrade", "tick": 2529, "round": 2, "tower": "MonkeyApprentice", "spot": [160.0, 196.0], "path": 0, "tier": 1}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [180.0, 28.0]},
+  {"kind": "buy", "tick": 1737, "round": 2, "tower": "MonkeyApprentice", "spot": [72.0, 180.0]},
+  {"kind": "upgrade", "tick": 2079, "round": 2, "tower": "MonkeyApprentice", "spot": [72.0, 180.0], "path": 0, "tier": 1}
+ ]
+}

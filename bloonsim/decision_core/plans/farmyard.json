@@ -1,0 +1,14 @@
+{
+ "map": "farmyard",
+ "left": [
+  {"kind": "power", "tick": 9, "round": 1, "spot": [122.3, 144.2], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 220.0]},
+  {"kind": "power", "tick": 1575, "round": 2, "spot": [119.0, 201.5], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 2169, "round": 2, "tower": "BananaFarm", "spot": [20.0, 260.0]}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [204.0, 220.0]},
+  {"kind": "buy", "tick": 1761, "round": 2, "tower": "MonkeyApprentice", "spot": [144.0, 164.0]},
+  {"kind": "upgrade", "tick": 1809, "round": 2, "tower": "MonkeyApprentice", "spot": [144.0, 164.0], "path": 1, "tier": 1}
+ ]
+}

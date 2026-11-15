@@ -1,0 +1,15 @@
+{
+ "map": "supermonkey",
+ "left": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [76.0, 116.0]},
+  {"kind": "power", "tick": 1035, "round": 1, "spot": [135.3, 170.8], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 2067, "round": 2, "tower": "MonkeyApprentice", "spot": [100.0, 132.0]},
+  {"kind": "buy", "tick": 2889, "round": 2, "tower": "BananaFarm", "spot": [188.0, 236.0]}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [76.0, 116.0]},
+  {"kind": "power", "tick": 855, "round": 1, "spot": [104.9, 66.9], "what": "TrackPower_RedHotSpikes"},
+  {"kind": "buy", "tick": 2079, "round": 2, "tower": "MonkeyApprentice", "spot": [100.0, 132.0]},
+  {"kind": "buy", "tick": 2889, "round": 2, "tower": "BananaFarm", "spot": [188.0, 156.0]}
+ ]
+}

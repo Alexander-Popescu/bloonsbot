@@ -345,11 +345,10 @@ def game_ends() -> list[tuple[int, int]]:
 
 def payout_ticks(gd: Any) -> float:
     """The income payout interval in ticks: ``GiveCashTimer`` (``data/rules.py`` ``give_cash_timer``, read by
-    ``match/economy.py`` ``process_income``) x the tick rate (``decision_core.value.payout_ticks``, the one
-    definition)."""
-    from bloonsim.decision_core.value import payout_ticks as _pt
+    ``match/economy.py`` ``process_income``) x the tick rate."""
+    from bloonsim.constants import TICK_RATE_HZ
 
-    return _pt(gd)
+    return float(gd.rules.give_cash_timer) * float(TICK_RATE_HZ)
 
 
 def remaining_payouts(E: int, gd: Any) -> float:

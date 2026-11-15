@@ -13,16 +13,17 @@ owner's go every time. One-off probes, checks, audits, proofs and log printers a
 |---|---|---|
 | `venv_run.py` | runs a module or script with the main checkout's `.venv`, the worktree first on `sys.path` | see above |
 | `build_core.py` | builds the C++ extensions `_ccore` and `_cfull` (`docs/BUILD.md`); once per new worktree | `run build_core.py` |
-| `smoke.py` | the smoke check: import, one round-1 ladder seat, the live loop's replay starts (20 s) | `run smoke.py [--full]` |
+| `smoke.py` | the smoke check: import, one round-1 ladder seat, the live loop's replay with the overlay's two lists printed (5 s; a decision error in the replay fails it) | `run smoke.py [--full]` |
+| `plan_log.py` | a game's decision log in words: what the bot issued, the plan's next steps, what it weighed | `run plan_log.py <log.jsonl.gz> [--acts]` |
+| `plan_from_ladder.py` | stand-in plans (`bloonsim/decision_core/plans/`) from the best ladder game of each map side, until the optimiser writes them | `run plan_from_ladder.py --version <ladder folder>` |
 | `ladder.py` + `ladder_lib/` | the round ladder: games against the pro in the same seat, the table with the verdict, the search, the drills (`docs/league/ROUND_LADDER.md`, `SEARCH_V2.md`) | `run ladder.py run --version worktree --round K --loadout own --procs 3`; `run ladder.py table\|same\|diff\|search\|...` (`--help`) |
-| `scan.py` | every decision of a ladder folder or a version's league games that breaks a named check, with the lives it cost; `--around TICK --lines` prints a decision's line table | `run scan.py --logs <ladder>/<version>/<loadout>/r<K>` |
+| `scan.py` | every decision of a ladder folder or a version's league games that breaks a named check, with the lives it cost. It reads the archived table core's `tables/1` records: on the plan bot's logs it finds nothing until it is rewritten for `plan/1` records | `run scan.py --logs <ladder>/<version>/<loadout>/r<K>` |
 | `league.py` | the league (the gate after a block of rounds; the coordinator runs it) | `run league.py ...` |
 | `unused.py` | Python files no entry point imports | `run unused.py` |
 
 ## Data builders (from the recorded matches to the files the bot reads)
 
-`build_dataset.py`, `build_positions.py`, `build_defence_curve.py`, `build_opening_lines.py`,
-`build_spike_points.py`, `build_timing_tables.py`, `timing_tables.py`, `build_withdrawals.py`, `build_book_sim.py`,
+`build_dataset.py`, `build_positions.py`, `build_defence_curve.py`, `build_timing_tables.py`, `timing_tables.py`, `build_withdrawals.py`, `build_book_sim.py`,
 `farm_timing_stats.py`, `live_rush_rows.py`, `extract_jet.py`, `extract_assets.py`, `decode_mask.py`,
 `replay/crosscheck.py`. Each prints its usage with `--help`.
 

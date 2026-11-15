@@ -1,0 +1,7 @@
+{
+ "map": "swamp",
+ "right": [
+  {"kind": "buy", "tick": 9, "round": 1, "tower": "MonkeyApprentice", "spot": [96.0, 148.0]},
+  {"kind": "buy", "tick": 1449, "round": 1, "tower": "BananaFarm", "spot": [20.0, 20.0]}
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "map": "shallow_river",
+ "left": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [84.0, 20.0]},
+  {"kind": "buy", "tick": 1821, "round": 2, "tower": "Bloonchipper", "spot": [114.0, 168.0]},
+  {"kind": "upgrade", "tick": 2169, "round": 2, "tower": "Bloonchipper", "spot": [114.0, 168.0], "path": 0, "tier": 1}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [24.0, 22.0]},
+  {"kind": "buy", "tick": 1449, "round": 1, "tower": "Bloonchipper", "spot": [110.0, 168.0]},
+  {"kind": "upgrade", "tick": 1923, "round": 2, "tower": "Bloonchipper", "spot": [110.0, 168.0], "path": 0, "tier": 1}
+ ]
+}

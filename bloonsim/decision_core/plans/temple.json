@@ -1,0 +1,12 @@
+{
+ "map": "temple",
+ "left": [
+  {"kind": "buy", "tick": 729, "round": 1, "tower": "BananaFarm", "spot": [20.0, 112.0]},
+  {"kind": "buy", "tick": 1737, "round": 2, "tower": "MonkeyApprentice", "spot": [96.0, 240.0]}
+ ],
+ "right": [
+  {"kind": "buy", "tick": 9, "round": 1, "tower": "MonkeyApprentice", "spot": [142.0, 240.0]},
+  {"kind": "buy", "tick": 1449, "round": 1, "tower": "BananaFarm", "spot": [220.0, 84.0]},
+  {"kind": "buy", "tick": 2889, "round": 2, "tower": "BananaFarm", "spot": [220.0, 124.0]}
+ ]
+}
