@@ -13,9 +13,11 @@ Done (2026-11-14):
 - Output is one plan per map side in the format of `bloonsim/decision_core/plan.py` (branch `plan-bot`), written to
   `bloonsim/decision_core/plans/<map>.json`.
 
+- Three seats run (40 to 112 s each): the plan is above the bot's ladder game on all three at T(3).
+
 Next:
-1. Three seats with the window one round past the plan and powers out of the move set (running).
-2. All map sides once (`search --version nh-wiz --round 1 --procs 6`), the table below, smoke, merge into main.
+1. All 45 map sides once (`search --version nh-wiz --round 1 --procs 6`, running, about 25 min), the table
+   below, smoke, merge into main.
 
 ## The choice, and why (ten lines)
 
@@ -34,8 +36,9 @@ Next:
    their prefixes enter every layer, so the result is never below a seed and deviations from them are searched.
 7. One plan per map side: a line is a list of steps keyed by (round, ticks into the round, tower type, spot),
    played on every recorded seat of that side at once; its value is the mean verdict value over those seats.
-8. The search plays one round past the plan (to T(K+3)) and values a line there; the plan is the line's rounds
-   1..K+1. So the plan's last round is not the search's last: it cannot win at T(K+2) by selling the defence.
+8. The search plays one round past the plan (to T(K+3)); a line's value is the mean of its W at every verdict
+   tick of the window (T(3) .. T(K+3)); the plan is the line's rounds 1..K+1. So the plan's last round is not the
+   search's last: it cannot win at T(K+2) by selling the defence, nor at T(K+3) by giving up T(K+2).
 9. Time is bounded by construction: layers x beam width x moves per node simulations; no wall cap. Status:
    `exhausted` only if the beam never cut; else `gap` = a true upper bound minus the best (the bound is loose).
 10. Rejected: fixing v2 (3,800 lines; depth-first under a time cap with a bound twice the reachable value explores
