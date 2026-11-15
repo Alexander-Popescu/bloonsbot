@@ -18,16 +18,16 @@ segment or a log:
   ``--summary``, tailed as they grow, the gzip decision log too; ``--session DIR`` finds them in one folder: the
   arena run's ``--session-dir`` names ``lat.jsonl`` / ``dec.jsonl.gz`` / ``act.jsonl`` / ``summary.json``, else
   the newest ``*latency*`` / ``*decision*`` / ``*actuation*`` / ``*summary*`` file): every decision (think latency vs
-  the ``budgets.json`` budgets), the decision log's records (the line pick, the newest threat / event verdict, the
-  analysis-table rows of ``bloonsim.ui.table``, rush events, the vulnerability forks' break ticks and threat
-  classes, the fix need, the bot's own planned sends) and every action with its result (labels the clicks: place /
+  the ``budgets.json`` budgets), the decision log's ``plan`` records (``decision_core.player``: the queue of the
+  plan's next steps with the round each is due by, and everything the bot is weighing: whether its board holds, each
+  defensive answer, each rush or kill send with its state) and every action with its result (labels the clicks: place /
   upgrade / sell / target / send / power / aim); at the session's end ``<session>/reading.md``'s class and first fix;
 * the game window's bounds (``screen.backends.find_game_window``, refreshed every second) and the stop file.
 
 **Drawn** (window points: the capture frame's top-left, the input ring's own coordinates, so no mapping but the
 window origin): the bot's cursor (crosshair + trail), every click / key as a fading ring with its action label, and a
 side strip over the opponent's half (``--beside``: beside the window, with a mini view of the window for the cursor):
-state, decision, rush status, a 15 s timeline; a red banner when the actuator is disarmed, the stop file exists, the
+state, the plan's next steps, what the bot is weighing, a 15 s timeline; a red banner when the actuator is disarmed, the stop file exists, the
 window is lost or the input is dormant.
 
     python -m bloonsim.live.overlay [--session DIR] [--pid PID] [--beside] [--state ring|logs]
@@ -65,8 +65,6 @@ BESIDE_GAP = 6.0
 TRAIL_S = 0.6
 RING_S = 1.6
 TIMELINE_S = 15.0
-#: a decision record older than this (game s) is drawn dimmed
-STALE_S = 15.0
 #: window points of the newest input commands taken for the cursor at attach (no rings for them)
 ATTACH_BACKLOG = 4
 #: an input ring whose drain heartbeat is older than this (s) belongs to a game that is not running: no cursor
@@ -80,8 +78,6 @@ LOG_KINDS = {"latency": "*latency*.jsonl", "decision": "*decision*.jsonl", "actu
 #: ``run.READING_NAME``), taken first when present
 SESSION_NAMES = {"latency": ("lat.jsonl",), "decision": ("dec.jsonl.gz", "dec.jsonl"), "actuation": ("act.jsonl",),
                  "summary": ("summary.json",), "reading": ("reading.md",)}
-#: the panel text's advance per character (SF Mono / Menlo: 0.60 em) at :func:`render`'s default 10.5 pt
-CHAR_PT = 0.61 * 10.5
 LEVELS: dict[str, tuple[int, int, int]] = {
     "alert": (255, 85, 75), "warn": (255, 190, 60), "go": (120, 235, 110), "ok": (150, 210, 255),
     "info": (235, 235, 235), "idle": (150, 150, 150), "dim": (120, 120, 120)}
@@ -507,47 +503,6 @@ def parse_reading(text: str) -> dict[str, Any]:
     return out
 
 
-def compact_verdict(answer: str) -> tuple[str, str]:
-    """A threat / event think's outcome (``player._threat_think``: ``armed <key>; break:<plan>:<verdict> (<n>
-    failing) -> <fix> [tags]``) with the actionable part first: ``<fix> [tags] | break:<plan>... [classes ...]``
-    (``; armed <key>`` when one is armed), and its level (alert: no held fix or an empty-board buy)."""
-    import re
-
-    s = str(answer or "").strip()
-    armed = ""
-    if s.startswith("armed ") and "; " in s:
-        armed, s = s[len("armed "):].split("; ", 1)
-    classes = ""
-    m = re.search(r" \[classes [^\]]*\]", s)
-    if m:
-        classes, s = m.group(0), s[:m.start()] + s[m.end():]
-    empty = None
-    i = s.find(" [empty-board: ")
-    if i >= 0:  # the tag's own text may hold brackets: up to its matching one
-        depth, j = 0, i + 1
-        for j in range(i + 1, len(s)):
-            depth += {"[": 1, "]": -1}.get(s[j], 0)
-            if depth == 0:
-                break
-        empty, s = s[i + len(" [empty-board: "):j], s[:i] + s[j + 1:]
-    if " -> " in s:
-        brk, fix = s.split(" -> ", 1)
-        if empty is not None:  # the buy first: "EMPTY-BOARD BUY new:<tower> $<cost> (<why>)"
-            fix = re.sub(r"^fix (.*?)(?: held=\w+)?(?= \[|$)", lambda g: f"EMPTY-BOARD BUY {g.group(1)} ({empty})",
-                         fix, count=1)
-        s = f"{fix} | {brk}"
-    elif empty is not None:
-        s = f"EMPTY-BOARD BUY ({empty}) {s}"
-    s += classes + (f"; armed {armed}" if armed and armed != "none" else "")
-    if empty is not None or "held=False" in s or s.startswith("no fix"):
-        lvl = "alert"
-    elif s.startswith("safe"):
-        lvl = "ok"
-    else:
-        lvl = "warn"
-    return s, lvl
-
-
 def obs_state(st: Any, *, channel: str = "ring") -> dict[str, Any]:
     """The state panel's values of one stamped Observation of the feed (memory: the truth): ours, the opponent's as
     last network-synced with the age of that net tick, the waves on our track and the opponent's queue against us."""
@@ -685,8 +640,6 @@ class OverlayModel:
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic, stop_file: str | Path | None = None,
                  budgets: Any = None) -> None:
-        from bloonsim.ui.table import TableModel
-
         self.clock = clock
         self.stop_file = Path(stop_file) if stop_file else None
         self.cursor: tuple[float, float] | None = None
@@ -694,28 +647,24 @@ class OverlayModel:
         self.trail: deque[tuple[float, float, float]] = deque(maxlen=64)
         self.clicks: deque[Click] = deque(maxlen=64)
         self.timeline: deque[TimelineEntry] = deque(maxlen=200)
-        self.table = TableModel()
         self.input_status: dict[str, Any] = {}
         self.screen: dict[str, Any] = {}
         self.ring_state: dict[str, Any] | None = None
         self.state_status = ""
-        self.decision: dict[str, Any] | None = None  # the newest decision record
+        #: the newest ``plan`` record of the decision log (``decision_core.player``): ``queue``, the plan's next
+        #: steps in words; ``weighing``, every fork of the bot's last think in words; ``state``
+        self.plan: dict[str, Any] | None = None
+        self.plan_n = 0
         self.decision_t: float | None = None
         self.latency: dict[str, Any] | None = None  # the newest latency row
         self.latency_t: float | None = None
         self.latency_n = 0
         self.think_ms: deque[float] = deque(maxlen=200)
-        self.rush: dict[str, Any] | None = None  # the newest rush event record
-        self.vuln: dict[int, list[dict[str, Any]]] = {}  # think tick -> its vuln fork records
-        self.vuln_tick: int | None = None
-        self.fix_outcomes: dict[str, str] = {}  # fix label -> how the option ended
         self.actions: deque[dict[str, Any]] = deque(maxlen=50)
         self.counts = {"rows": 0, "ok": 0, "failed": 0}
         self.dry_run: bool | None = None
         self.disarmed: str | None = None
         self.summary: dict[str, Any] | None = None
-        self.line_pick: dict[str, Any] | None = None  # the decision log's {"type": "line"} record
-        self.verdict: dict[str, Any] | None = None  # the newest threat / event think: query_id, tick, answer
         self.reading: dict[str, Any] | None = None  # <session>/reading.md (parse_reading)
         self.window: WindowGeom | None = None
         self.window_problem: str | None = None
@@ -797,71 +746,22 @@ class OverlayModel:
             self._tl(f"decision error: {_cut(str(row['error']), 80)}", "alert", row.get("tick"))
 
     def on_decision_record(self, rec: dict[str, Any]) -> None:
+        """One record of the bot's decision log: a ``header`` starts a match, a ``plan`` record carries the bot's
+        two lists; a taken answer and a guaranteed kill go to the timeline."""
         kind = rec.get("type")
         if kind == "header":
-            self.table.reset()
-            self.table.feed(rec)
-            self.vuln.clear()
-            self.line_pick = self.verdict = None
-            return
-        if kind == "line":
-            self.line_pick = dict(rec)
-            self._tl(f"line: {rec.get('line')} ({rec.get('source')})", "info")
-            return
-        if kind == "fork":
-            self._on_fork(rec)
-            return
-        if kind == "summary":
-            return
-        if kind != "decision":
+            self.plan = None
+        if kind != "plan":
             return
         now = self.clock()
-        self.table.feed(rec)
-        self.decision, self.decision_t = rec, now
-        tick = int((rec.get("ids") or {}).get("tick") or (rec.get("state") or {}).get("tick") or 0)
+        before = (self.plan or {}).get("weighing") or []
+        self.plan, self.decision_t = rec, now
+        self.plan_n += 1
+        tick = int(rec.get("tick") or 0)
         self._see_tick(tick, now)
-        for t in rec.get("thinks") or []:
-            role = t.get("role") or t.get("kind")
-            if t.get("kind") != "threat" and role not in ("threat", "event") or t.get("answer") is None:
-                continue
-            ttick = int(t.get("tick") or tick)
-            if self.verdict is None or ttick >= int(self.verdict["tick"]):
-                self.verdict = {"tick": ttick, "role": role, "query_id": t.get("query_id") or f"{role}@{ttick}",
-                                "answer": str(t.get("answer"))}
-                if "[empty-board" in self.verdict["answer"]:
-                    self._tl(f"empty-board buy ({self.verdict['query_id']})", "alert", ttick)
-        for ev in rec.get("events") or []:
-            self.rush = dict(ev)
-            waves = list(ev.get("waves") or [])
-            self._tl(f"RUSH {len(waves)} waves {'+'.join(waves[-3:])} {_money(ev.get('cost'))} "
-                     f"({ev.get('reason')})", "alert", ev.get("tick"))
-        for o in rec.get("options") or []:
-            key = str(o.get("key") or "")
-            if o.get("event") == "end" and key.startswith("fix:"):
-                self.fix_outcomes[key[4:]] = str(o.get("outcome") or "ended")
-            if o.get("event") == "start" and key.startswith("fix:"):
-                self.fix_outcomes.pop(key[4:], None)
-            if o.get("event") in ("start", "end") and o.get("kind") in ("send", "fix", "hold"):
-                self._tl(f"{o.get('event')} {key}" + (f": {_cut(str(o.get('outcome')), 50)}" if o.get("outcome")
-                                                      else ""), "go" if key.startswith("send:") else "info",
-                         o.get("tick"))
-        for h in (rec.get("choices") or {}).get("holds") or []:
-            self._tl(f"hold {h.get('reason')} {h.get('key') or ''} "
-                     + (_money(h.get("amount")) if h.get("amount") is not None else ""), "warn", tick)
-
-    def _on_fork(self, rec: dict[str, Any]) -> None:
-        if rec.get("kind") != "vuln":
-            return
-        ctx = rec.get("context") or {}
-        tick = ctx.get("tick")
-        if tick is None:
-            return
-        tick = int(tick)
-        self.vuln.setdefault(tick, []).append(rec)
-        if self.vuln_tick is None or tick >= self.vuln_tick:
-            self.vuln_tick = tick
-        for k in sorted(self.vuln)[:-4]:  # the newest four thinks are enough
-            del self.vuln[k]
+        for w in rec.get("weighing") or []:
+            if w not in before and (str(w).startswith("answer taken") or "GUARANTEED KILL" in str(w)):
+                self._tl(_cut(str(w), 80), "alert", tick)
 
     def on_actuation(self, row: dict[str, Any]) -> None:
         self.actions.append(row)
@@ -942,8 +842,7 @@ class OverlayModel:
                     fr.rings.append((*lay.to_overlay(c.x, c.y), max(0.0, age) / RING_S, lab, col))
         fr.banners = self.banners(now, live=live)
         fr.badge = self.badge()
-        fr.panels = [self.state_panel(now), self.decision_panel(now, width_chars=panel_chars(lay)),
-                     self.rush_panel(now)]
+        fr.panels = [self.state_panel(now), self.plan_panel(now), self.weighing_panel(now)]
         fr.timeline = self.timeline_lines(now)
         return fr
 
@@ -984,8 +883,7 @@ class OverlayModel:
                             + (f"  {scr['why']}" if scr.get("why") else ""),
                             "idle" if scr.get("why") else "info"))
         rs = self.ring_state
-        rec = self.decision
-        st = (rec or {}).get("state") or {}
+        st = (self.plan or {}).get("state") or {}
         if rs is not None:
             src_age = now - float(rs.get("t", now))
             p.lines.append((f"round {rs['round']} {rs['phase']}  tick {rs['tick']}"
@@ -1013,11 +911,6 @@ class OverlayModel:
                             + (f"; {self.state_status}" if self.state_status else ""), "dim"))
         else:
             p.lines.append(("no game state yet" + (f" ({self.state_status})" if self.state_status else ""), "idle"))
-        est = ((st.get("them") or {}).get("cash_est")) if st else None
-        if est and est.get("cash") is not None:
-            p.lines.append((f"  bot projection at t{st.get('tick')}: {_money(est.get('cash'))} "
-                            f"[{_money(est.get('lo'))}-{_money(est.get('hi'))}] +{_money(est.get('income'))}",
-                            "dim"))
         ist = self.input_status
         if ist.get("ready"):
             hb = ist.get("heartbeat_age_s")
@@ -1036,12 +929,10 @@ class OverlayModel:
             p.lines.append((f"actions {c['rows']} (ok {c['ok']}, failed {c['failed']})", "dim"))
         return p
 
-    def decision_panel(self, now: float, *, width_chars: int = 66) -> Panel:
-        """The latency row, the line pick (``line: <name> (<source>)``, the decision log's line record; no line
-        without one), the newest threat / event verdict (:func:`compact_verdict`, cut to two strip lines of
-        ``width_chars``), then the
-        analysis-table rows (the table's ``line`` row, this decision's purchases, is labelled ``bought``)."""
-        p = Panel("decision")
+    def plan_panel(self, now: float) -> Panel:
+        """The latency row, then the bot's queue: the plan's next steps with the round each is due by (the first one
+        is what it is saving for or about to play)."""
+        p = Panel("plan: next steps")
         row = self.latency
         if row is not None:
             b = self.budgets
@@ -1062,116 +953,34 @@ class OverlayModel:
             over = (p95 is not None and act_b is not None and p95 > act_b) or any(
                 (x[5] or 0) > (b.get("think_late") or 0) for x in late)
             p.lines.append(("; ".join(parts), "warn" if over else "info"))
-        lp = self.line_pick
-        if lp is not None:
-            p.lines.append((_cut(f"line: {lp.get('line') or '-'} ({lp.get('source') or '?'})", width_chars), "info"))
-        v = self.verdict
-        if v is not None:
-            text, lvl = compact_verdict(v["answer"])
-            p.lines.append((_cut(f"verdict {v['query_id']}: {text}", 2 * width_chars), lvl))  # two strip lines
-        rows = {r.key: r for r in self.table.rows}
-        dtick = self.table.decision_tick
-        nt = self.now_tick(now)
-        for key in ("decision", "kill", "threat", "line", "fix", "powers"):
-            r = rows.get(key)
-            if r is None:
-                continue
-            age = r.age_s(nt) if nt is not None else 0.0
-            lvl = "dim" if age > STALE_S else r.level
-            eta = r.eta(nt) if nt is not None else ""
-            label = "bought" if key == "line" else r.label
-            p.lines.append((f"{label}: {r.text}" + (f" [{eta}]" if eta else ""), lvl))
-        if not self.table.rows:
-            p.lines.append(("no decision record yet" if dtick is None else "-", "idle"))
+        queue = (self.plan or {}).get("queue")
+        for i, q in enumerate(queue or ()):
+            p.lines.append((("next: " if i == 0 else f"{i + 1}. ") + str(q),
+                            "warn" if "(behind)" in str(q) else "go" if i == 0 else "info"))
+        if queue is None:
+            p.lines.append(("no plan record yet", "idle"))
+        elif not queue:
+            p.lines.append(("the plan is played out", "idle"))
         return p
 
-    def rush_panel(self, now: float) -> Panel:
-        p = Panel("rush")
-        nt = self.now_tick(now)
-
-        def eta(tick: Any) -> str:
-            if tick is None or nt is None:
-                return ""
-            s = (int(tick) - nt) / TICKS_PER_S
-            return f" (in {s:.0f}s)" if s >= 0 else f" ({-s:.0f}s ago)"
-
+    def weighing_panel(self, now: float) -> Panel:
+        """What is on our track, then everything the bot forked at its last think: whether its board holds, each
+        defensive answer, each rush of his it tested, each kill send with what it sells, the damage against his
+        lives and whether it clears the margin."""
+        p = Panel("weighing now")
         rs = self.ring_state
-        st = ((self.decision or {}).get("state") or {})
         if rs is not None:
             waves = rs.get("waves") or []
             q = rs.get("queue")
             p.lines.append((f"on our track: {', '.join(str(w[1]) for w in waves[-4:]) or 'none'}"
                             + (f"; queued vs us: {len(q)}" + (f" ({', '.join(q[:4])})" if q else "")
                                if q is not None else ""), "warn" if waves else "idle"))
-        elif st.get("own_field_sends") is not None:
-            ws = st.get("own_field_sends") or []
-            p.lines.append((f"recent waves on our track (t{st.get('tick')}): "
-                            f"{', '.join(str(w[1]) for w in ws[-4:]) or 'none'}", "warn" if ws else "idle"))
-        ev = self.rush
-        if ev:
-            waves = list(ev.get("waves") or [])
-            p.lines.append((f"RUSH t{ev.get('tick')}{eta(ev.get('tick'))} r{ev.get('round')}: {_money(ev.get('cost'))} "
-                            f"rbe {ev.get('rbe')} ({ev.get('reason')}, threshold {_money(ev.get('threshold'))}), "
-                            f"{len(waves)} waves {'+'.join(waves[-3:])}", "alert"))
-            react = ev.get("reaction")
-            p.lines.append(((f"  reaction {react} at t{ev.get('reaction_tick')}" if react else "  no reaction issued")
-                            + f"; armed {ev.get('armed')}", "go" if react else "warn"))
-        # the newest vulnerability think: failing plans, their break ticks, the threat classes
-        rows = self.vuln.get(self.vuln_tick) if self.vuln_tick is not None else None
-        if rows:
-            classes = [r for r in rows if (r.get("context") or {}).get("mode") == "class"]
-            failing = [r for r in rows if (r.get("answer") or {}).get("verdict") in ("broken", "dead")
-                       and (r.get("context") or {}).get("mode") != "class"]
-            failing.sort(key=lambda r: (r.get("answer") or {}).get("leak_tick") or 1 << 30)
-            for r in failing[:2]:
-                a, q = r.get("answer") or {}, r.get("question") or {}
-                plan = (q.get("plan") or {}).get("key")
-                p.lines.append((f"breaks us: {_cut(str(plan), 34)} {a.get('verdict')} -{a.get('lives_lost')} lives, "
-                                f"leak t{a.get('leak_tick')}{eta(a.get('leak_tick'))}"
-                                + (f", dead t{a.get('death_tick')}" if a.get("death_tick") is not None else ""),
-                                "alert"))
-            if not failing:
-                p.lines.append((f"think t{self.vuln_tick}: no affordable rush breaks us", "ok"))
-            for r in classes[:3]:
-                x = r.get("extra") or {}
-                plan = ((r.get("question") or {}).get("plan") or {}).get("key")
-                p.lines.append((f"  class {x.get('class')}/{x.get('action')} {_cut(str(plan), 30)}"
-                                + (f" window {x.get('window')} t" if x.get("window") is not None else "")
-                                + (f" affordable t{x.get('affordable_at')}" if x.get("affordable_at") else ""),
-                                "warn" if x.get("class") == "must" else "info"))
-        stt = ((self.decision or {}).get("status") or {})
-        need = stt.get("need")
-        if need:
-            cash = ((rs or {}).get("me") or {}).get("cash") if rs else (st.get("me") or {}).get("cash")
-            left = float(need.get("cost") or 0) - float(need.get("spent") or 0)
-            aff = "?" if cash is None else ("yes" if float(cash) >= left else f"no, short {_money(left - float(cash))}")
-            p.lines.append((f"fix {need.get('label')} {_money(need.get('cost'))} by t{need.get('needed_by')}"
-                            f"{eta(need.get('needed_by'))} [{need.get('state')}]; affordable: {aff}", "alert"
-                            if need.get("state") != "react" else "warn"))
-        for lab, out in list(self.fix_outcomes.items())[-2:]:
-            p.lines.append((f"fix {lab}: {_cut(out, 60)}", "ok"))
-        du = stt.get("danger_until")
-        if du is not None and nt is not None and int(du) > nt:
-            p.lines.append((f"danger until t{du}{eta(du)}", "alert"))
-        k = stt.get("kill_order")
-        if k:
-            p.lines.append((f"OUR SEND {k.get('label')} {_money(k.get('cost'))}: {k.get('issued')} sent, "
-                            f"{k.get('remaining')} left" + (" +boost" if k.get("boosted") else "")
-                            + f", until t{k.get('expires')}", "go"))
-        kp = stt.get("kill_pending")
-        if kp:
-            p.lines.append((f"our send pending {kp.get('key')} {_money(kp.get('cost'))} at payout "
-                            f"t{kp.get('payout_tick')}{eta(kp.get('payout_tick'))}", "go"))
-        kh = stt.get("kill_hold")
-        if kh:
-            p.lines.append((f"saving for {kh.get('key')} {_money(kh.get('cost'))}, ready t{kh.get('ready')}"
-                            f"{eta(kh.get('ready'))}", "go"))
-        c = stt.get("counter")
-        if c:
-            p.lines.append((f"counter-rush {c.get('key')} {c.get('mode')}"
-                            + (" verified" if c.get("verified") else " waiting for a held verdict"), "go"))
-        if len(p.lines) == 0:
-            p.lines.append(("nothing seen yet", "idle"))
+        for w in (self.plan or {}).get("weighing") or ():
+            w = str(w)
+            p.lines.append((w, "go" if "GUARANTEED KILL" in w or w.startswith("answer taken") else
+                            "alert" if "does not hold" in w else "ok" if w.endswith("holds") else "info"))
+        if not p.lines:
+            p.lines.append(("nothing weighed yet", "idle"))
         return p
 
     def timeline_lines(self, now: float) -> list[tuple[str, str]]:
@@ -1212,11 +1021,6 @@ def _short_action(rep: Any) -> str:
             pass
         vals.append(v)
     return _cut(" ".join(vals), 40)
-
-
-def panel_chars(lay: Layout) -> int:
-    """The characters of panel text one strip line holds (:func:`render`'s 8 pt padding, :data:`CHAR_PT`)."""
-    return max(20, int((lay.strip[2] - lay.strip[0] - 16.0) / CHAR_PT))
 
 
 def _q(xs: list[float], q: float) -> float | None:
@@ -1425,7 +1229,7 @@ class Overlay:
             if self._due("resolve", 1.0, now):
                 for kind in self.files.resolve():
                     if kind == "decision":
-                        m.table.reset()
+                        m.plan = None
             got = self.files.poll()
             for row in got.get("latency", ()):
                 m.on_latency(row)
@@ -1500,8 +1304,8 @@ def cmd_render(a: Any, out: Callable[[str], None] = print) -> int:
         out(json.dumps({"render": a.render, "size": img.size, "panels": {p.title: len(p.lines) for p in fr.panels},
                         "timeline": len(fr.timeline), "banners": [b for b, _l in fr.banners],
                         "logs": {k: str(t.path) for k, t in ov.files.tails.items()},
-                        "decisions": m.table.decisions, "actions": m.counts["rows"],
-                        "line": (m.line_pick or {}).get("line"), "verdict": (m.verdict or {}).get("query_id"),
+                        "decisions": m.plan_n, "actions": m.counts["rows"],
+                        "lines": {p.title: [t for t, _l in p.lines] for p in fr.panels},
                         "reading": None if m.reading is None else m.reading.get("class")}))
     finally:
         ov.close()

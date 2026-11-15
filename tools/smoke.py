@@ -128,17 +128,29 @@ def _newest_session_trace() -> tuple[Path, Path]:
 def step_live(ticks: int = LIVE_TICKS) -> tuple[bool, str]:
     from bloonsim.live.loop import run_trace
 
+    from bloonsim.live.declog import iter_log
+    from bloonsim.live.overlay import OverlayModel
+
     session, trace = _newest_session_trace()
+    log = ROOT / "game_data" / "league" / "smoke" / "live_dec.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        out = run_trace(str(trace), workers=0, fast=True, max_ticks=int(ticks))
+        out = run_trace(str(trace), workers=0, fast=True, max_ticks=int(ticks), decision_log=str(log))
     rep = out.get("player_report") or {}
     errs = list(out.get("first_errors") or []) + ([out["warm_up_error"]] if out.get("warm_up_error") else [])
     if errs:  # a decision that raised is a row in the loop's log, not an exception here
         return False, f"{session.name}: {len(errs)} decision errors, first: {errs[0]}"
+    # the overlay's two lists, from the decision log the replay wrote (what the owner sees over the game)
+    m = OverlayModel(clock=lambda: 0.0, budgets={})
+    for rec in iter_log(log):
+        m.on_decision_record(rec)
+    panels = "".join(f"\n  [{p.title}]" + "".join(f"\n    {t}" for t, _l in p.lines)
+                     for p in (m.plan_panel(0.0), m.weighing_panel(0.0)))
+    if m.plan is None:
+        return False, f"{session.name}: the replay wrote no plan record for the overlay"
     return True, (f"{session.name}: replay of {trace.name} ran {int(ticks)} ticks ({rep.get('decisions')} thinks, "
-                  f"{rep.get('forks_run')} forks)\n  queue: " + "\n         ".join(rep.get("queue") or ["-"])
-                  + "\n  weighing: " + "\n            ".join(rep.get("weighing") or ["-"]))
+                  f"{rep.get('forks_run')} forks, {m.plan_n} plan records); the overlay shows:{panels}")
 
 
 def main(argv: list[str] | None = None) -> int:

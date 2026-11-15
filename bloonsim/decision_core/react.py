@@ -116,14 +116,12 @@ def _defence(ms: Any, side: int) -> list[Any]:
 
 
 def _farm_sales(ms: Any, side: int, gd: Any) -> list[tuple[int, float, str]]:
-    """(tower id, what its sale pays, words) of ``side``'s eco towers, the one whose future pays least first."""
+    """(tower id, what its sale pays, words) of ``side``'s eco towers, the one with the least in it first."""
     from bloonsim.economy.sells import sell_values
-    from bloonsim.lab.answers import sell_order
 
-    pay = dict(sell_values(ms, gd, int(side)))
     tw = ms.sides[int(side)].towers
-    return [(int(i), float(pay[i]), f"{P.NAMES.get(tw[i].type_name, tw[i].type_name)} +${pay[i]:,.0f}")
-            for i in sell_order(ms, int(side), gd) if i in pay]
+    return [(int(i), float(v), f"{P.NAMES.get(tw[i].type_name, tw[i].type_name)} +${v:,.0f}")
+            for i, v in sorted(sell_values(ms, gd, int(side)), key=lambda x: (x[1], x[0]))]
 
 
 def _spot(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str) -> tuple[float, float] | None:
