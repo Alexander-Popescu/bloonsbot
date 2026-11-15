@@ -120,9 +120,7 @@ def apply_loadout(cfg: Any, game: dict[str, Any], fixture: Mapping[str, Any], gd
         note = (note + "; " if note else "") + "the pro's powers"
     qp = q_powers(str(loadout))
     if qp is not None:  # round 6 decision 1: a q_ loadout with its own powers, from POWERS_AVAILABLE
-        from ladder_lib.params2 import SearchV2Params
-
-        avail = set(powers_available(SearchV2Params()))
+        avail = set(powers_available())
         bad = [x for x in qp if avail and x not in avail]
         if bad:
             raise ValueError(f"loadout {loadout!r}: powers not available {bad}")

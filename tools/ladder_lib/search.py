@@ -1,0 +1,753 @@
+"""The plan search (``docs/league/SEARCH_V2.md``): one line of play per map side, the best by the ladder's verdict
+over the recorded seats of that side.
+
+A line is a tuple of steps ``(round, ticks into the round, kind, tower, x, y, arg)``; kinds place / upgrade (arg the
+path) / sell / target (arg the mode) / eco (arg ``[bloonset, n]``) / power (arg the power). A step names its tower by
+type and spot, so one line plays on every seat (:meth:`Seat.apply`), each on its record's round clock with the
+recorded opponent's inputs.
+
+The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is a line played on
+every seat up to its layer; its value is the mean over the seats of ``W = FW near + life price x lives`` at the
+verdict tick when nothing more is done (``table._fw`` with the ladder's parameters), found by simulating. A node is
+expanded once with every purchase, bought now or at the first layer the cash allows; sells, eco sends and powers are
+offered at every layer. Seeds (each seat's pro, each seat's ladder game of the bot) enter every layer as prefixes.
+The best line and the seeds are judged per seat by ``table.judge_whole`` itself.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Sequence
+
+SCHEMA = "plan-search/1"
+#: the plan clock's grid in ticks
+D = 60
+#: lines kept per layer; of one board (tower types and tiers); expansion passes inside one layer
+WIDTH, GROUP, DEPTH = 32, 4, 2
+#: coverage spots per tower type besides the pros' spots
+N_COVER = 4
+#: rules of the move set (the verdict reads the position at its tick only; both can be switched off here): no farm
+#: bought or upgraded this close to the verdict tick, no tower type bought again after it was sold
+LAST_FARM_TICKS = 360
+REBUY = False
+DEAD = -1e9
+
+
+def _towers(o: Any) -> list[Any]:
+    return [t for t in (o.my_board.towers or ()) if str(t.kind) == "tower"]
+
+
+def _tower_at(o: Any, typ: str, x: float, y: float) -> Any:
+    return next((t for t in _towers(o) if t.type_name == typ and abs(t.x - x) < 1.0 and abs(t.y - y) < 1.0), None)
+
+
+class _OwnTowers:
+    """The recorded player, his placements of towers outside ``towers`` dropped (the bot cannot place them)."""
+
+    def __init__(self, player: Any, towers: Sequence[str]) -> None:
+        self.player, self.towers = player, frozenset(towers)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.player, name)
+
+    def act(self, obs: Any) -> list[Any]:
+        return [a for a in self.player.act(obs) or ()
+                if type(a).__name__ != "PlaceTower" or str(a.tower) in self.towers]
+
+
+def record_rows(root: Any, gd: Any, slot: int, to_round: int, dataset: str, mid: str,
+                towers: Sequence[str]) -> list[tuple[int, Any]]:
+    """The record's ``slot`` played on a clone of ``root`` until round ``to_round`` starts: ``[(tick, action)]``."""
+    from bloonsim.league import game as G
+    from bloonsim.league import validity as VV
+    from bloonsim.match.match import match_info
+    from bloonsim.match.runner import PlayerSlot
+    from bloonsim.players.pro import load_records
+
+    from ladder_lib.game import Driver
+
+    rec = load_records(dataset)[mid]
+    _cfg, seats = VV.record_match_config(rec, gd)
+    fx = {"fid": f"{mid}/{slot}#0", "seat": f"{mid}/{slot}", "seed": VV.seat_seed(mid, slot),
+          "opp_kind": "pro_recorded", "withhold": True, "seat_row": {**seats[slot], "match_id": mid}}
+    player = _OwnTowers(G.make_opponent(fx, gd, slot, dataset), towers)
+    c = root.clone()
+    slots = [PlayerSlot(player, decision_period_ticks=1, reaction_delay_ticks=0) for _ in (0, 1)]
+    slots[1 - slot] = PlayerSlot(None, decision_period_ticks=1 << 30, next_decision_tick=1 << 40)  # type: ignore
+    bind = getattr(player, "bind_match", None)
+    if bind is not None:
+        bind(c, slot)
+    player.reset(match_info(c.state, gd, slot))
+    slots[slot].next_decision_tick = slots[slot].last_observed_tick = int(c.tick)
+    log: list[tuple] = []
+    Driver(c, slots, slot, log, [], None, int(c.tick) + 20000).to_round(int(to_round))
+    return [(int(x[0]), x[4]) for x in log]
+
+
+class Seat:
+    """One recorded seat: the root on the record's clock with the opponent's inputs, the verdict's numbers, the
+    seeds, and how a step is played here."""
+
+    def __init__(self, fid: str, vid: str, loadout: str, k: int, ctx: Any, lp: Any) -> None:
+        from bloonsim.data.gamedata import load_game_data
+        from bloonsim.fast import Rollout
+        from bloonsim.league import game as G
+        from bloonsim.league import paths
+        from bloonsim.league.pool import record_towers
+        from bloonsim.match.match import new_state
+        from bloonsim.players.pro import load_records
+        from bloonsim.trace.dataset import default_dataset_dir
+
+        from ladder_lib.clock import clocked, record_clock
+        from ladder_lib.game import _fixture, safe
+        from ladder_lib.loadout import apply_loadout
+        from ladder_lib.params import out_dir
+        from ladder_lib.ref import load_ref
+
+        fx = _fixture(fid)
+        row = fx["seat_row"]
+        self.fid, self.seat, self.k, self.ctx, self.lp = fid, str(fx["seat"]), int(k), ctx, lp
+        self.gd = gd = load_game_data(None, str(row["mode"]), str(row["ruleset"]))
+        cfg, game = G.match_config(fx, gd)
+        cfg, _ = apply_loadout(cfg, game, fx, gd, loadout)
+        self.me = me = int(game["bot_slot"])
+        self.towers = tuple(cfg.loadouts[me].towers)
+        self.powers = tuple(cfg.loadouts[me].powers)
+        ms = new_state(cfg, gd)
+        ms.players[1 - me].lives = int(ms.players[1 - me].lives) + G.LIVES_OFFSET
+        self.map, self.side = str(ms.sides[me].map_name), str(ms.sides[me].map_side)
+        mid = self.mid = str(row["match_id"])
+        ds = str(paths.records_dataset(fx.get("dataset") or str(default_dataset_dir()), mid))
+        rec = load_records(ds)[mid]
+        starts, seeds = record_clock(rec)
+        self.starts = {int(r): int(t) for r, t in starts.items()}
+        self.T = self.starts[self.k + 2]
+        self.root = clocked(Rollout(ms, gd, copy=False, require_native=False), starts, seeds)
+        for t, a in record_rows(self.root, gd, 1 - me, self.k + 2, ds, mid, record_towers(rec, 1 - me)):
+            if t <= self.T:
+                self.root.submit(1 - me, a, at_tick=t)
+        self.pro = [(t, a, None) for t, a in record_rows(self.root, gd, me, self.k + 2, ds, mid, self.towers)]
+        # the verdict's numbers (table.judge_whole's, for round k at T(k+2))
+        j = self.k + 1
+        self.near, self.end = ctx.near(j, lp.NEAR_ROUNDS, gd), ctx.end(j, self.T, gd)
+        self.price, self.collect = float(lp.life_price(self.k)), float(lp.FARM_COLLECT)
+        self.ref = load_ref(mid)
+        self._rate: dict[tuple, float] = {}
+        # the bot's ladder game of this seat: its verdict, and its moves on this clock (round offsets kept)
+        self.ladder, self.bot = None, None
+        f = out_dir(vid, "own", self.k) / f"{safe(fid)}.ladder.json"
+        if f.is_file():
+            g = json.loads(f.read_text(encoding="utf-8"))
+            self.ladder = self.brief(self._judge(g))
+            tg = {int(r): int(t) for r, t in (g.get("round_ticks") or {}).items()}
+            self.bot = []
+            for t, rnd, name, what, a, b, ok in g.get("bot_actions") or ():
+                act = _row_action(name, what, a, b)
+                if act is None or ok is False:
+                    continue
+                if int(rnd) in tg and int(rnd) in self.starts:
+                    t = min(self.starts[int(rnd)] + int(t) - tg[int(rnd)], self.starts.get(int(rnd) + 1, 1 << 30) - 1)
+                if t <= self.T:
+                    self.bot.append((max(0, int(t)), act, what if name != "PlaceTower" else None))
+            self.bot.sort(key=lambda x: x[0])
+
+    # ---- the plan clock ----
+    def tick_of(self, rnd: int, off: int) -> int:
+        return min((self.starts[rnd] if rnd else 0) + off, self.starts.get(rnd + 1, 1 << 30) - 1)
+
+    def time_of(self, tick: int) -> tuple[int, int]:
+        rnd = max((r for r, t in self.starts.items() if t <= tick), default=0)
+        return rnd, tick - (self.starts[rnd] if rnd else 0)
+
+    # ---- playing ----
+    def run_to(self, r: Any, to: int) -> None:
+        """Step ``r`` to tick ``to``; bananas are collected one tick before every grid tick."""
+        from bloonsim.match.actions import CollectAt
+
+        while r.tick < to and not r.over:
+            t = int(r.tick)
+            if t % D == D - 1:
+                for c in r.observe(self.me, since_tick=t).my_board.collectables or ():
+                    r.submit(self.me, CollectAt(float(c.x), float(c.y)), at_tick=t)
+                nxt = t + 1
+            else:
+                nxt = t - t % D + D - 1
+            if not r.step(min(to, nxt) - t):
+                break
+
+    def apply(self, r: Any, step: tuple) -> bool:
+        """Play ``step`` on ``r`` at its tick here (not before ``r.tick``), one tick; False when the tower is not
+        there or the engine refuses."""
+        from bloonsim.match import actions as A
+
+        rnd, off, kind, typ, x, y, arg = step
+        t = max(self.tick_of(rnd, off), int(r.tick))
+        self.run_to(r, t)
+        if r.over:
+            return False
+        if kind == "place":
+            acts = [A.PlaceTower(typ, x, y)]
+        elif kind == "eco":
+            acts = [A.SendBloons(arg[0])] * int(arg[1])
+        elif kind == "power":
+            acts = [A.ActivatePower(arg, x, y)]
+        else:
+            tv = _tower_at(r.observe(self.me, since_tick=t), typ, x, y)
+            if tv is None:
+                return False
+            acts = [A.UpgradeTower(int(tv.id), int(arg)) if kind == "upgrade" else
+                    A.SellTower(int(tv.id)) if kind == "sell" else A.SetTargeting(int(tv.id), str(arg))]
+        seq = [r.submit(self.me, a, at_tick=t + i).seq for i, a in enumerate(acts)][0]
+        r.step(1)
+        return not any(s == seq and not ok for s, ok, _why in r.poll_results())
+
+    def steps_of(self, rows: Sequence[tuple]) -> list[tuple]:
+        """Recorded moves ``[(tick, action, tower type or None)]`` as steps: replayed here, each tower id read as
+        the type and spot of the tower standing there (a wrong id: the only tower of the row's type)."""
+        c, out = self.root.clone(), []
+        for t, a, typ in rows:
+            t = max(int(t), int(c.tick))
+            self.run_to(c, t)
+            name, tid = type(a).__name__, getattr(a, "tower_id", None)
+            rnd, off = self.time_of(t)
+            if name == "PlaceTower":
+                st = (rnd, off, "place", str(a.tower), float(a.x), float(a.y), None)
+            elif name == "SendBloons":
+                st = (rnd, off, "eco", None, None, None, [str(a.bloonset), 1])
+            elif name == "ActivatePower":
+                st = (rnd, off, "power", None, a.x, a.y, str(a.power))
+            elif name in ("UpgradeTower", "SellTower", "SetTargeting") and tid is not None:
+                tw = _towers(c.observe(self.me, since_tick=t))
+                tv = next((v for v in tw if int(v.id) == int(tid) and (typ is None or v.type_name == typ)), None)
+                if tv is None:
+                    alt = [v for v in tw if v.type_name == typ]
+                    if len(alt) != 1:
+                        continue
+                    tv, a = alt[0], dataclasses.replace(a, tower_id=int(alt[0].id))
+                kind = {"UpgradeTower": "upgrade", "SellTower": "sell", "SetTargeting": "target"}[name]
+                st = (rnd, off, kind, str(tv.type_name), float(tv.x), float(tv.y),
+                      int(a.path) if kind == "upgrade" else str(a.mode) if kind == "target" else None)
+            else:
+                continue
+            c.submit(self.me, a, at_tick=t)
+            out.append(st)
+        return out
+
+    # ---- the verdict ----
+    def farm_rate(self, o: Any) -> float:
+        from bloonsim.economy.ledger import farm_rate
+        from bloonsim.economy.sells import ECO_TOWERS
+
+        key = tuple(sorted((str(t.type_name), int(t.p1), int(t.p2)) for t in _towers(o) if t.type_name in ECO_TOWERS))
+        if key not in self._rate:
+            self._rate[key] = float(farm_rate(self.gd, list(key))) if key else 0.0
+        return self._rate[key]
+
+    def value(self, r: Any) -> tuple[float, list[float]]:
+        """(W near, [lives, FW near, FW end]) of ``r``'s position (the bot dead: ``DEAD``)."""
+        from ladder_lib.table import _fw
+
+        lives = int(r.lives(self.me))
+        if lives <= 0:
+            return DEAD, [0, 0.0, 0.0]
+        o = r.observe(self.me, since_tick=int(r.tick))
+        liq = float(o.me.cash or 0.0) + sum(float(t.sell_value or 0.0) for t in _towers(o))
+        inc, fr = float(o.me.income or 0.0), self.farm_rate(o)
+        fn = _fw(liq, inc, fr, self.near[0], self.near[1], self.collect)
+        fe = _fw(liq, inc, fr, self.end[0], self.end[1], self.collect)
+        return fn + self.price * lives, [lives, round(fn, 1), round(fe, 1)]
+
+    def playout(self, r: Any) -> tuple[float, list[float]]:
+        c = r.clone()
+        self.run_to(c, self.T + 1)
+        return self.value(c)
+
+    def _judge(self, game: dict) -> dict:
+        from ladder_lib.table import judge_whole
+
+        return judge_whole(game, self.ref, self.ctx, self.lp, self.k)
+
+    def judge(self, r: Any) -> dict:
+        """``table.judge_whole`` of ``r``'s position at the verdict tick, as a ladder game's."""
+        from ladder_lib.game import snapshot
+
+        j = self.k + 1
+        if int(r.lives(self.me)) <= 0:
+            return self._judge({"fid": self.fid, "seat": self.seat, "bot_slot": self.me, "snaps": {},
+                                "end": {"bot_dead": True}})
+        return self._judge({"fid": self.fid, "seat": self.seat, "bot_slot": self.me,
+                            "snaps": {str(j): {"bot": snapshot(r.state, self.me, self.gd)}},
+                            "round_ticks": {str(j + 1): self.T}})
+
+    @staticmethod
+    def brief(w: dict) -> dict:
+        B, P, g = w.get("B") or {}, w.get("P") or {}, w.get("gap") or {}
+        return {"pass": bool(w.get("counted")) and not w.get("fail"), "counted": w.get("counted"),
+                "failed": w.get("failed"), "why": w.get("why"), "lives": B.get("lives"), "fw_near": B.get("fw_near"),
+                "W_near": B.get("W_near"), "W_end": B.get("W_end"), "P_lives": P.get("lives"),
+                "P_W_near": P.get("W_near"), "P_W_end": P.get("W_end"), "d_W_near": g.get("W_near"),
+                "d_W_end": g.get("W_end")}
+
+    def play(self, line: Sequence[tuple]) -> dict:
+        """``line`` played here from the start and judged by the ladder's verdict."""
+        c = self.root.clone()
+        for st in line:
+            self.apply(c, st)
+        self.run_to(c, self.T + 1)
+        return {**self.brief(self.judge(c)), "W_search": round(self.value(c)[0], 1)}
+
+    def bound(self) -> float:
+        """A true upper bound on W near at the verdict tick: lives cannot rise; cash arrives only as the start
+        cash and the income payouts; a dollar grows at most at the best eco rate per payout and the best farm rate
+        per round it touches, and is worth at the tick at most the best forward value per dollar."""
+        from bloonsim.economy.ledger import farm_rate
+        from bloonsim.economy.sells import ECO_TOWERS
+        from bloonsim.lab.answers import NEW_TOWER, price_actions
+        from bloonsim.league.takeover import payout_ticks
+        from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+        o = self.root.observe(self.me, since_tick=int(self.root.tick))
+        per = float(payout_ticks(self.gd))
+        eco = max([float(s.income_change) / float(s.cost) for s in o.send_menu if float(s.cost) > 0] + [0.0])
+        ms, farm = self.root.state, 0.0
+        for typ in (t for t in self.towers if t in ECO_TOWERS):
+            cost = {}
+            for a in range(3):
+                for b in range(3):
+                    acts = (PlaceTower(typ, 0.0, 0.0),) + tuple(UpgradeTower(NEW_TOWER, p) for p in [0] * a + [1] * b)
+                    c = price_actions(ms, self.me, self.gd, acts)
+                    if c:
+                        cost[(a, b)] = (float(c), float(farm_rate(self.gd, [(typ, a, b)])))
+            for (a, b), (c, rate) in cost.items():
+                for prev in ((a - 1, b), (a, b - 1)):
+                    c0, r0 = cost.get(prev, (0.0, 0.0)) if prev != (-1, 0) and prev != (0, -1) else (0.0, 0.0)
+                    if (prev in cost or (a, b) == (0, 0)) and c > c0:
+                        farm = max(farm, (rate - r0) / (c - c0))
+        worth = max(1.0 + farm * self.near[1] * self.collect, eco * self.near[0], 1.0)
+
+        def grown(t: float) -> float:
+            rounds = sum(1 for r, s in self.starts.items() if s <= self.T and self.starts.get(r + 1, 1 << 30) > t)
+            return (1.0 + eco) ** max(0, -int(-(self.T - t) // per)) * (1.0 + farm) ** rounds
+
+        total = float(o.me.cash or 0.0) * grown(float(self.root.tick))
+        t = float(self.root.tick) + float(o.next_income_in) * 60.0
+        while t <= self.T:
+            total += float(o.me.income or 0.0) * grown(t)
+            t += per
+        return self.price * int(self.root.lives(self.me)) + worth * total + float(o.me.income or 0.0) * self.near[0]
+
+
+def _row_action(name: str, what: Any, a: Any, b: Any) -> Any:
+    """A stored ladder-game row (``league.game.action_row``) back as its action (None: not a move of a line)."""
+    from bloonsim.match import actions as A
+
+    if name == "PlaceTower":
+        return A.PlaceTower(str(what), float(a), float(b))
+    if name == "UpgradeTower":
+        return A.UpgradeTower(int(a), int(b))
+    if name == "SellTower":
+        return A.SellTower(int(a))
+    if name == "SendBloons":
+        return A.SendBloons(str(what), bool(a), bool(b))
+    if name == "ActivatePower":
+        return A.ActivatePower(str(what), a, b)
+    if name == "SetTargeting":
+        return A.SetTargeting(int(a), str(b))
+    return None
+
+
+class Node:
+    __slots__ = ("rs", "obs", "line", "li", "val", "fresh", "sold", "keep")
+
+    def __init__(self, rs: list, obs: list, line: tuple, li: int, val: float, fresh: bool, sold: frozenset,
+                 keep: bool = False) -> None:
+        self.rs, self.obs, self.line, self.li, self.val = rs, obs, line, li, val
+        self.fresh, self.sold, self.keep = fresh, sold, keep
+
+
+class Search:
+    def __init__(self, seats: Sequence[Seat]) -> None:
+        from ladder_lib.atoms import AtomSource
+
+        self.seats = list(seats)
+        s0 = self.seats[0]
+        lp = dataclasses.replace(s0.lp, N_COVER=N_COVER, TARGETING_ATOMS=True)
+        places = [a for s in self.seats for _t, a, _ in s.pro if type(a).__name__ == "PlaceTower"]
+        self.src = AtomSource.build(s0.root.state, s0.me, s0.gd, s0.towers, 1, lp, places)
+        k = s0.k
+        self.layers = [(0, o) for o in range(0, max(s.starts[1] for s in seats), D)]
+        for rnd in range(1, k + 2):
+            self.layers += [(rnd, o) for o in range(0, max(s.starts[rnd + 1] - s.starts[rnd] for s in seats), D)]
+        self.c: dict[str, int] = defaultdict(int)
+        self.best: Node | None = None
+
+    # ---- nodes ----
+    def node(self, rs: list, line: tuple, li: int, sold: frozenset, keep: bool = False) -> Node:
+        vals = [s.playout(r)[0] for s, r in zip(self.seats, rs)]
+        self.c["playouts"] += len(rs)
+        val = DEAD if min(vals) <= DEAD else sum(vals) / len(vals)
+        n = Node(rs, [r.observe(s.me, since_tick=int(r.tick)) for s, r in zip(self.seats, rs)], line, li, val, True,
+                 sold, keep)
+        if self.best is None or val > self.best.val:
+            self.best = n
+        return n
+
+    def act(self, rs: list, step: tuple) -> list | None:
+        out = []
+        for s, r in zip(self.seats, rs):
+            c = r.clone()
+            if not s.apply(c, step):
+                return None
+            out.append(c)
+        return out
+
+    def child(self, n: Node, rs: list, atom: tuple, li: int) -> Node | None:
+        proto, _cost, eco = atom
+        step = self.layers[li] + proto
+        s0 = self.seats[0]
+        if eco and s0.T - s0.tick_of(*self.layers[li]) < LAST_FARM_TICKS:
+            return None
+        rs2 = self.act(rs, step)
+        if rs2 is None:
+            self.c["refused"] += 1
+            return None
+        sold = n.sold | {proto[1]} if proto[0] == "sell" and not REBUY else n.sold
+        return self.node(rs2, n.line + (step,), li, sold)
+
+    def atoms(self, n: Node) -> tuple[list, list]:
+        """(purchases, timed moves) of ``n``, each ``((kind, tower, x, y, arg), cost, is a farm)``; read on the
+        first seat, the cash the least of the seats'."""
+        src, o, s0 = self.src, n.obs[0], self.seats[0]
+        cash = min(float(x.me.cash or 0.0) for x in n.obs)
+        towers = _towers(o)
+        buy, timed = [], []
+        if n.fresh:
+            pr = src._prices(o, n.rs[0])
+            for (typ, x, y), c in pr["place"].items():
+                if c is not None and typ not in n.sold and not src._overlaps(typ, (x, y), towers):
+                    buy.append((("place", typ, x, y, None), float(c), typ in src.eco))
+            for tv in towers:
+                for path in (0, 1):
+                    c = pr["up"].get((int(tv.id), path))
+                    if c is not None:
+                        buy.append((("upgrade", str(tv.type_name), float(tv.x), float(tv.y), path), float(c),
+                                    tv.type_name in src.eco))
+            last = n.line[-1] if n.line else None
+            if last is not None and last[2] == "place":  # the targeting of a tower, once, when it is placed
+                tv = _tower_at(o, last[3], last[4], last[5])
+                for m in (pr["modes"].get(int(tv.id), ()) if tv is not None else ()):
+                    if tv.targeting is None or m != str(tv.targeting):
+                        buy.append((("target", last[3], last[4], last[5], m), 0.0, False))
+        for so in o.send_menu or ():
+            c = float(so.cost)
+            if so.unlocked and float(so.income_change) > 0.0 and 0.0 < c <= cash:
+                timed.append((("eco", None, None, None, [str(so.bloonset), 1]), c, False))
+                m = min(int(cash // c), int(s0.lp.SEND_QUEUE_LIMIT))
+                if m >= 2:
+                    timed.append((("eco", None, None, None, [str(so.bloonset), m]), c * m, False))
+        for tv in towers:
+            if float(tv.sell_value or 0.0) > 0.0:
+                timed.append((("sell", str(tv.type_name), float(tv.x), float(tv.y), None), 0.0, False))
+        for pw in o.me.powers or ():
+            a = src._power_action(str(pw.power))
+            if a is not None and int(pw.uses_left) > 0 and float(pw.ready_in) <= 0.0:
+                timed.append((("power", None, a.x, a.y, str(pw.power)), 0.0, False))
+        return buy, timed
+
+    def expand(self, n: Node) -> list[Node]:
+        """The children of ``n``: every move it can make now, and (once) every purchase it cannot pay yet, bought at
+        the first layer the cash of every seat allows when nothing else is done."""
+        buy, timed = self.atoms(n)
+        n.fresh = False
+        cash = min(float(x.me.cash or 0.0) for x in n.obs)
+        out = [self.child(n, n.rs, a, n.li) for a in timed + [a for a in buy if a[1] <= cash]]
+        later = [a for a in buy if a[1] > cash]
+        if later:
+            ws = [r.clone() for r in n.rs]
+            for lj in range(n.li + 1, len(self.layers)):
+                for s, w in zip(self.seats, ws):
+                    s.run_to(w, s.tick_of(*self.layers[lj]))
+                cash = min(float(w.cash(s.me)) for s, w in zip(self.seats, ws))
+                out += [self.child(n, ws, a, lj) for a in later if a[1] <= cash]
+                later = [a for a in later if a[1] > cash]
+                if not later:
+                    break
+        return [c for c in out if c is not None and c.val > DEAD]
+
+    def select(self, nodes: Sequence[Node]) -> list[Node]:
+        """Duplicates merged on the state hashes; kept: the protected nodes, then up to ``WIDTH`` by value, every
+        board's best before any board's second, at most ``GROUP`` of a board."""
+        seen: set = set()
+        groups: dict[tuple, list[Node]] = defaultdict(list)
+        keep: list[Node] = []
+        for n in sorted(nodes, key=lambda n: (not n.keep, -n.val, n.fresh)):
+            h = tuple(r.state_hash() for r in n.rs)
+            if h in seen:
+                self.c["merged"] += 1
+                continue
+            seen.add(h)
+            if n.keep:
+                keep.append(n)
+            else:
+                o = n.obs[0]
+                groups[(tuple(sorted((str(t.type_name), int(t.p1), int(t.p2)) for t in _towers(o))),
+                        tuple(int(p.uses_left) for p in o.me.powers or ()))].append(n)
+        ranked = sorted(((i, -n.val, j, n) for j, g in enumerate(groups.values()) for i, n in enumerate(g[:GROUP])),
+                        key=lambda x: x[:3])
+        self.c["cut"] += max(0, sum(len(g) for g in groups.values()) - min(WIDTH, len(ranked)))
+        return keep + [x[3] for x in ranked[:WIDTH]]
+
+    def wait(self, n: Node, li: int) -> Node:
+        rs = [r.clone() for r in n.rs]
+        for s, r in zip(self.seats, rs):
+            s.run_to(r, s.tick_of(*self.layers[li]))
+        return Node(rs, [r.observe(s.me, since_tick=int(r.tick)) for s, r in zip(self.seats, rs)], n.line, li, n.val,
+                    n.fresh, n.sold, n.keep)
+
+    def run(self, seeds: dict[str, list[tuple]]) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        buckets: dict[int, list[Node]] = defaultdict(list)
+        buckets[0].append(self.node([s.root.clone() for s in self.seats], (), 0, frozenset(), keep=True))
+        follow = {name: {"rs": [s.root.clone() for s in self.seats], "i": 0, "line": ()} for name in seeds}
+        for li, tl in enumerate(self.layers):
+            for name, f in follow.items():  # the seed's moves before this layer, as a protected node
+                steps, moved = seeds[name], False
+                while f["i"] < len(steps) and steps[f["i"]][:2] < tl:
+                    rs = self.act(f["rs"], steps[f["i"]])
+                    if rs is not None:
+                        f["rs"], f["line"], moved = rs, f["line"] + (steps[f["i"]],), True
+                    f["i"] += 1
+                if moved:
+                    n = self.node(f["rs"], f["line"], li, frozenset(), keep=True)
+                    buckets[li].append(self.wait(n, li))
+            pool = self.select(buckets.pop(li, []))
+            done = list(pool)
+            for _ in range(DEPTH):
+                kids = []
+                for n in pool:
+                    for c in self.expand(n):
+                        (kids if c.li == li else buckets[c.li]).append(c)
+                pool = self.select(kids)
+                done += pool
+                if not pool:
+                    break
+            if li + 1 < len(self.layers):
+                buckets[li + 1] += [self.wait(n, li + 1) for n in self.select(done)]
+            if li % 10 == 0:
+                print(f"layer {li}/{len(self.layers)} {tl}: best {self.best.val:.0f}, {self.c['playouts']} playouts, "
+                      f"{time.perf_counter() - t0:.0f} s", flush=True)
+        best, source = self.best, "search"
+        out_seeds = {}
+        for name, f in follow.items():  # the seeds' whole lines
+            for st in seeds[name][f["i"]:]:
+                rs = self.act(f["rs"], st)
+                if rs is not None:
+                    f["rs"], f["line"] = rs, f["line"] + (st,)
+            n = self.node(f["rs"], f["line"], len(self.layers) - 1, frozenset())
+            out_seeds[name] = n
+            if n.val > best.val or (n.val == best.val and source == "search" and n.line != best.line):
+                best, source = n, name
+        if best.line and any(best.line == n.line for n in out_seeds.values()):
+            source = next(name for name, n in out_seeds.items() if n.line == best.line)
+        bound = sum(s.bound() for s in self.seats) / len(self.seats)
+        return {"best": {"source": source, "val": round(best.val, 1), "line": [list(st) for st in best.line],
+                         "seats": {s.fid: s.play(best.line) for s in self.seats}},
+                "seeds": {name: {"val": round(n.val, 1), "seats": {s.fid: s.play(n.line) for s in self.seats}}
+                          for name, n in out_seeds.items()},
+                "bound": round(bound, 1), "gap": round(bound - best.val, 1), "exhausted": self.c["cut"] == 0,
+                "counts": dict(self.c), "layers": len(self.layers), "wall_s": round(time.perf_counter() - t0, 1)}
+
+
+def plan_steps(line: Sequence[Sequence[Any]], seat: Seat) -> list[dict[str, Any]]:
+    """A line as plan steps, in order: kind, tower, spot, path and tier, the round and the ticks into it by which
+    the step is due, and that tick on ``seat``'s clock."""
+    tiers: dict[tuple, list[int]] = {}
+    out = []
+    for rnd, off, kind, typ, x, y, arg in line:
+        st = {"kind": kind, "tower": typ, "x": x, "y": y, "round": rnd, "offset": off, "tick": seat.tick_of(rnd, off)}
+        if kind == "upgrade":
+            t = tiers.setdefault((typ, x, y), [0, 0])
+            t[int(arg)] += 1
+            st.update(path=int(arg), tier=t[int(arg)])
+        elif kind == "target":
+            st["mode"] = arg
+        elif kind == "eco":
+            st.update(bloonset=arg[0], count=int(arg[1]))
+        elif kind == "power":
+            st["power"] = arg
+        out.append(st)
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# command lines
+# ------------------------------------------------------------------------------------------------------------------
+def _dir(vid: str, loadout: str, k: int) -> Path:
+    from ladder_lib.params import out_dir
+
+    return out_dir(vid, loadout, k) / "search"
+
+
+def main_search_one(argv: Sequence[str] | None = None) -> int:
+    """``ladder.py search-one``: the plan of one map side from its seats (``--fids``), written to
+    ``ladder/<version>/<loadout>/r<K>/search/<map>_<side>.json``."""
+    from ladder_lib.game import safe, write_json
+    from ladder_lib.params import LadderParams
+    from ladder_lib.ref import pool_refs
+    from ladder_lib.table import Context
+
+    ap = argparse.ArgumentParser(prog="tools/ladder.py search-one")
+    ap.add_argument("--version", required=True, help="the ladder folder: the bot's games are read from it")
+    ap.add_argument("--round", type=int, required=True, dest="k", help="K: the window is rounds 1..K+1, judged at T(K+2)")
+    ap.add_argument("--fids", nargs="+", required=True)
+    ap.add_argument("--loadout", default="own")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    t0 = time.perf_counter()
+    ctx, lp = Context(pool_refs()), LadderParams()
+    seats = []
+    for fid in a.fids:
+        seats.append(Seat(fid, a.version, a.loadout, a.k, ctx, lp))
+        print(f"seat {fid}: {seats[-1].map} {seats[-1].side}, T {seats[-1].T}, {time.perf_counter() - t0:.0f} s",
+              flush=True)
+    s0 = seats[0]
+    if any((s.map, s.side) != (s0.map, s0.side) for s in seats):
+        print("search-one: the seats are not of one map side", file=sys.stderr)
+        return 2
+    seeds = {}
+    for s in seats:
+        seeds[f"pro:{s.fid}"] = s.steps_of(s.pro)
+        if s.bot is not None:
+            seeds[f"bot:{s.fid}"] = s.steps_of(s.bot)
+    res = Search(seats).run(seeds)
+    res.update({"schema": SCHEMA, "map": s0.map, "side": s0.side, "k": a.k, "loadout": a.loadout,
+                "towers": list(s0.towers), "powers": list(s0.powers), "fids": list(a.fids),
+                "ladder": {s.fid: s.ladder for s in seats}, "steps": plan_steps(res["best"]["line"], s0),
+                "python_ticks": [int(s.root.python_ticks) for s in seats],
+                "wall_s": round(time.perf_counter() - t0, 1)})
+    write_json(_dir(a.version, a.loadout, a.k) / f"{safe(s0.map)}_{safe(s0.side)}.json", res)
+    print("\n".join(show_lines(res)))
+    return 0
+
+
+def main_search(argv: Sequence[str] | None = None) -> int:
+    """``ladder.py search``: one ``search-one`` per map side of the ladder's seats (``--maps`` / ``--fids`` narrow
+    them), in child processes; then one plan file per map, ``ladder/<version>/plans/<map>.json``."""
+    from bloonsim.league import version as V
+    from bloonsim.league.row import seat_of_fid
+    from bloonsim.league.takeover import run_procs
+
+    from ladder_lib.game import safe, script_path, survival_fids, write_json
+    from ladder_lib.params import ladder_root
+    from ladder_lib.table import seat_row
+
+    ap = argparse.ArgumentParser(prog="tools/ladder.py search")
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--round", type=int, required=True, dest="k")
+    ap.add_argument("--maps", nargs="*", default=None)
+    ap.add_argument("--fids", nargs="*", default=None)
+    ap.add_argument("--loadout", default="own")
+    ap.add_argument("--procs", type=int, default=3)
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    groups: dict[tuple, list[str]] = defaultdict(list)
+    for fid in a.fids or survival_fids():
+        row = seat_row(seat_of_fid(fid))
+        if not a.maps or str(row.get("map")) in a.maps:
+            groups[(str(row.get("map")), str(row.get("side")))].append(fid)
+    root = Path(__file__).resolve().parents[2]
+    od = _dir(a.version, a.loadout, a.k)
+    jobs = [(key, V.game_cmd(root, str(script_path()), "search-one", "--version", a.version, "--round", str(a.k),
+                             "--loadout", a.loadout, "--fids", *fids),
+             od / "_proc" / f"{safe(key[0])}_{safe(key[1])}.log") for key, fids in sorted(groups.items())]
+    print(f"search {a.version} r{a.k} {a.loadout}: {len(jobs)} map sides, {sum(map(len, groups.values()))} seats, "
+          f"{a.procs} at a time", flush=True)
+    t0 = time.perf_counter()
+    run_procs(jobs, a.procs, 7200.0, lambda key, rc, log: print(f"{key[0]} {key[1]}: rc {rc}", flush=True))
+    plans: dict[str, dict] = {}
+    for f in sorted(od.glob("*.json")):
+        r = json.loads(f.read_text(encoding="utf-8"))
+        p = plans.setdefault(r["map"], {"schema": "plan/0", "map": r["map"], "loadout": r["towers"],
+                                        "powers": r["powers"], "round": r["k"], "sides": {}})
+        p["sides"][r["side"]] = {"steps": r["steps"], "value": r["best"]["val"], "source": r["best"]["source"],
+                                 "seats": r["fids"]}
+    for name, p in plans.items():
+        write_json(ladder_root() / a.version / "plans" / f"{safe(name)}.json", p)
+    print(f"search: wall {time.perf_counter() - t0:.0f} s, {len(plans)} plans -> {ladder_root() / a.version / 'plans'}")
+    print("\n".join(table_lines(od)))
+    return 0
+
+
+def _fmt(v: Any) -> str:
+    return "-" if v is None else f"{v:.0f}" if isinstance(v, float) else str(v)
+
+
+def show_lines(res: dict) -> list[str]:
+    out = [f"{res['map']} {res['side']} r{res['k']} {res['loadout']}: best {res['best']['val']} ({res['best']['source']})"
+           f", bound {res['bound']}, gap {res['gap']}, exhausted {res['exhausted']}, {res['wall_s']} s, "
+           f"{res['counts']}, python ticks {res.get('python_ticks')}"]
+    for st in res["steps"]:
+        what = st.get("power") or st.get("bloonset") or f"{st['tower']}@{st['x']:.0f},{st['y']:.0f}"
+        extra = st.get("mode") or (f"path {st['path']} tier {st['tier']}" if st["kind"] == "upgrade" else "") or \
+            (f"x{st['count']}" if st["kind"] == "eco" else "")
+        out.append(f"  r{st['round']}+{st['offset']} (tick {st['tick']}): {st['kind']} {what} {extra}")
+    out += ["", "| seat | line | pass | lives | W near | d W near | d W end | P lives | P W near |", "|---|" * 1 + "---|" * 8]
+    for fid in res["fids"]:
+        rows = [("plan", res["best"]["seats"][fid]), ("bot's ladder game", res["ladder"].get(fid))]
+        rows += [(name, sd["seats"][fid]) for name, sd in res["seeds"].items() if name.endswith(fid)]
+        for label, v in rows:
+            v = v or {}
+            out.append(f"| {fid} | {label} | {v.get('pass')} | {_fmt(v.get('lives'))} | {_fmt(v.get('W_near'))} | "
+                       f"{_fmt(v.get('d_W_near'))} | {_fmt(v.get('d_W_end'))} | {_fmt(v.get('P_lives'))} | "
+                       f"{_fmt(v.get('P_W_near'))} |")
+    return out
+
+
+def table_lines(od: Path) -> list[str]:
+    """Every seat of the results in ``od``: the plan against the pro (the verdict) and against the bot's game."""
+    out = ["| map side | seat | plan passes | plan d W near | bot's game passes | plan - bot W near | plan - best seed "
+           "(mean W) | source | gap | s |", "|---|---|---|---|---|---|---|---|---|---|"]
+    n = passed = bot_passed = above = with_bot = 0
+    wall = 0.0
+    for f in sorted(od.glob("*.json")):
+        r = json.loads(f.read_text(encoding="utf-8"))
+        wall += float(r["wall_s"])
+        seed = max([sd["val"] for sd in r["seeds"].values()] + [DEAD])
+        for fid in r["fids"]:
+            v, b = r["best"]["seats"][fid], r["ladder"].get(fid) or {}
+            n += 1
+            passed += bool(v.get("pass"))
+            bot_passed += bool(b.get("pass"))
+            d = None if b.get("W_near") is None or v.get("W_near") is None else v["W_near"] - b["W_near"]
+            with_bot += d is not None
+            above += d is not None and d > 0
+            out.append(f"| {r['map']} {r['side']} | {fid} | {v.get('pass')} | {_fmt(v.get('d_W_near'))} | "
+                       f"{b.get('pass')} | {_fmt(d)} | {_fmt(r['best']['val'] - seed)} | {r['best']['source']} | "
+                       f"{'exhausted' if r['exhausted'] else _fmt(r['gap'])} | {_fmt(r['wall_s'])} |")
+    out += ["", f"{n} seats: the plan passes the verdict on {passed}, the bot's ladder game on {bot_passed}; the plan "
+                f"is above the bot's game (W near) on {above} of {with_bot}; search time {wall:.0f} s in all."]
+    return out
+
+
+def main_search_show(argv: Sequence[str] | None = None) -> int:
+    """``ladder.py search-show``: one map side's result (``--map --side``), or with neither the table of all."""
+    from ladder_lib.game import safe
+
+    ap = argparse.ArgumentParser(prog="tools/ladder.py search-show")
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--round", type=int, required=True, dest="k")
+    ap.add_argument("--loadout", default="own")
+    ap.add_argument("--map", default=None)
+    ap.add_argument("--side", default=None)
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    od = _dir(a.version, a.loadout, a.k)
+    if a.map is None:
+        print("\n".join(table_lines(od)))
+        return 0
+    for f in sorted(od.glob(f"{safe(a.map)}_{safe(a.side or '*')}.json")):
+        print("\n".join(show_lines(json.loads(f.read_text(encoding="utf-8")))))
+    return 0
