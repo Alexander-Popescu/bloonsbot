@@ -226,7 +226,7 @@ class Seat:
                 st = (rnd, off, "place", str(a.tower), float(a.x), float(a.y), None)
             elif name == "SendBloons":
                 st = (rnd, off, "eco", None, None, None, [str(a.bloonset), 1])
-            elif name == "ActivatePower":
+            elif name == "ActivatePower" and str(a.power) in PLAN_POWERS:
                 st = (rnd, off, "power", None, a.x, a.y, str(a.power))
             elif name in ("UpgradeTower", "SellTower", "SetTargeting") and tid is not None:
                 tw = _towers(c.observe(self.me, since_tick=t))
