@@ -126,9 +126,10 @@ class Seat:
         rec = load_records(ds)[mid]
         starts, seeds = record_clock(rec)
         self.starts = {int(r): int(t) for r, t in starts.items()}
-        #: the verdict tick of round k, T(k+2); the search plays one round further, to T2 = T(k+3), and values a
-        #: line there (round k+1's verdict tick), so the plan's rounds 1..k+1 are not the last ones searched: a line
-        #: cannot win at T by stripping what the next round needs
+        #: the verdict tick of round k, T(k+2); the search plays one round further, to T2 = T(k+3), round k+1's
+        #: verdict tick, and a line's value is the mean of its W at every verdict tick up to there (``marks``): the
+        #: plan's rounds 1..k+1 are not the last ones searched, so a line cannot win at T by stripping what the
+        #: next round needs, nor at T2 by giving up T
         self.T = self.starts[self.k + 2]
         self.T2 = self.starts.get(self.k + 3, self.T)
         self.rounds = self.k + (2 if self.T2 > self.T else 1)
@@ -138,10 +139,10 @@ class Seat:
                 self.root.submit(1 - me, a, at_tick=t)
         self.pro = [(t, a, None) for t, a in record_rows(self.root, gd, me, self.k + 3, ds, mid, self.towers)
                     if t <= self.T2]
-        # the verdict's numbers at T2 (table.judge_whole's for the round judged there)
-        j = self.rounds
-        self.near, self.end = ctx.near(j, lp.NEAR_ROUNDS, gd), ctx.end(j, self.T2, gd)
-        self.price, self.collect = float(lp.life_price(j - 1)), float(lp.FARM_COLLECT)
+        # per judged round r: (its verdict tick, near horizon, end horizon, life price), table.judge_whole's numbers
+        self.marks = [(self.starts[r + 2], ctx.near(r + 1, lp.NEAR_ROUNDS, gd), ctx.end(r + 1, self.starts[r + 2], gd),
+                       float(lp.life_price(r))) for r in range(1, self.rounds)]
+        self.collect = float(lp.FARM_COLLECT)
         self.ref = load_ref(mid)
         self._rate: dict[tuple, float] = {}
         # the bot's ladder game of this seat: its verdict, and its moves on this clock (round offsets kept)
@@ -254,25 +255,29 @@ class Seat:
             self._rate[key] = float(farm_rate(self.gd, list(key))) if key else 0.0
         return self._rate[key]
 
-    def value(self, r: Any) -> tuple[float, list[float]]:
-        """(W near, [lives, FW near, FW end]) of ``r``'s position (the bot dead: ``DEAD``)."""
+    def value(self, r: Any, mark: tuple) -> float:
+        """W near of ``r``'s position at ``mark``'s verdict tick (the bot dead: ``DEAD``)."""
         from ladder_lib.table import _fw
 
         lives = int(r.lives(self.me))
         if lives <= 0:
-            return DEAD, [0, 0.0, 0.0]
+            return DEAD
         o = r.observe(self.me, since_tick=int(r.tick))
         liq = float(o.me.cash or 0.0) + sum(float(t.sell_value or 0.0) for t in _towers(o))
-        inc, fr = float(o.me.income or 0.0), self.farm_rate(o)
-        fn = _fw(liq, inc, fr, self.near[0], self.near[1], self.collect)
-        fe = _fw(liq, inc, fr, self.end[0], self.end[1], self.collect)
-        return fn + self.price * lives, [lives, round(fn, 1), round(fe, 1)]
+        return _fw(liq, float(o.me.income or 0.0), self.farm_rate(o), mark[1][0], mark[1][1], self.collect) + \
+            mark[3] * lives
 
     def playout(self, r: Any) -> float:
-        """The search's value of the line that stops at ``r``: W near at T2."""
+        """The search's value of the line that stops at ``r``: the mean of its W near at the verdict ticks."""
         c = r.clone()
-        self.run_to(c, self.T2 + 1)
-        return self.value(c)[0]
+        total = 0.0
+        for mark in self.marks:
+            self.run_to(c, mark[0] + 1)
+            w = self.value(c, mark)
+            if w <= DEAD:
+                return DEAD
+            total += w
+        return total / len(self.marks)
 
     def _judge(self, game: dict) -> dict:
         from ladder_lib.table import judge_whole
@@ -301,22 +306,25 @@ class Seat:
                 "d_W_end": g.get("W_end")}
 
     def play(self, line: Sequence[tuple]) -> dict:
-        """``line`` played here from the start: the ladder's verdict of round k on its moves up to T, and the
-        whole line's value and lives at T2."""
+        """``line`` played here from the start: the ladder's verdict of round k on its moves up to T (with the
+        search's own W there, the same number), and the whole line's value."""
         c = self.root.clone()
         for st in line:
             if self.tick_of(st[0], st[1]) <= self.T:
                 self.apply(c, st)
         self.run_to(c, self.T + 1)
-        out = self.brief(self.judge(c))
+        out = {**self.brief(self.judge(c)), "W_search": round(self.value(c, self.marks[0]), 1)}
         c = self.root.clone()
         for st in line:
             self.apply(c, st)
-        self.run_to(c, self.T2 + 1)
-        return {**out, "W_T2": round(self.value(c)[0], 1), "lives_T2": max(0, int(c.lives(self.me)))}
+        return {**out, "value": round(self.playout(c), 1)}
 
     def bound(self) -> float:
-        """A true upper bound on W near at T2 (called the tick below): lives cannot rise; cash arrives only as the start
+        """The mean over the verdict ticks of :meth:`bound_at`."""
+        return sum(self.bound_at(*m) for m in self.marks) / len(self.marks)
+
+    def bound_at(self, T: int, near: tuple, _end: tuple, price: float) -> float:
+        """A true upper bound on W near at the verdict tick ``T``: lives cannot rise; cash arrives only as the start
         cash and the income payouts; ``V[i]``, the most a dollar in hand at payout i is worth at the tick, is the
         best of holding it (1), an eco send (its income at the best rate of the sends unlocked by the tick: the
         forward payouts, and each payout inside the window worth ``V`` then) and a farm tier (resale at most the
@@ -330,8 +338,8 @@ class Seat:
         o = self.root.observe(self.me, since_tick=int(self.root.tick))
         per = float(payout_ticks(self.gd))
         end = self.root.clone()
-        self.run_to(end, self.T2)
-        menu = end.observe(self.me, since_tick=self.T2).send_menu
+        self.run_to(end, T)
+        menu = end.observe(self.me, since_tick=T).send_menu
         eco = max([float(s.income_change) / float(s.cost) for s in menu if s.unlocked and float(s.cost) > 0] + [0.0])
         ms, farm = self.root.state, 0.0
         for typ in (t for t in self.towers if t in ECO_TOWERS):  # bananas per round per dollar, the best tier set
@@ -343,7 +351,7 @@ class Seat:
                         farm = max(farm, float(farm_rate(self.gd, [(typ, a, b)])) / float(c))
         times = [float(self.root.tick)]  # the start cash, then every payout up to the tick
         t = float(self.root.tick) + float(o.next_income_in) * 60.0
-        while t <= self.T2:
+        while t <= T:
             times.append(t)
             t += per
         n = len(times)
@@ -351,14 +359,14 @@ class Seat:
         for i in range(n - 1, -1, -1):  # the later payouts first
             # a farm's bananas of a round come after the round's start and after the purchase: worth V then
             at = [max(i, max(j for j in range(n) if times[j] <= max(times[i], s))) for r, s in self.starts.items()
-                  if s < self.T2 and self.starts.get(r + 1, 1 << 30) > times[i]]
-            by_farm = (1.0 + farm * self.near[1] * self.collect + farm * sum(V[j] for j in at if j > i)) / \
+                  if s < T and self.starts.get(r + 1, 1 << 30) > times[i]]
+            by_farm = (1.0 + farm * near[1] * self.collect + farm * sum(V[j] for j in at if j > i)) / \
                 max(1e-9, 1.0 - farm * sum(1 for j in at if j == i))
-            V[i] = max(1.0, eco * (self.near[0] + sum(V[i + 1:])), by_farm)
+            V[i] = max(1.0, eco * (near[0] + sum(V[i + 1:])), by_farm)
         inc = float(o.me.income or 0.0)
         self.bound_parts = {"eco_rate": round(eco, 4), "farm_rate": round(farm, 4), "V": [round(v, 2) for v in V],
                             "menu": [[s.bloonset, s.cost, s.income_change] for s in menu if s.unlocked]}
-        return self.price * int(self.root.lives(self.me)) + inc * self.near[0] + \
+        return price * int(self.root.lives(self.me)) + inc * near[0] + \
             float(o.me.cash or 0.0) * V[0] + inc * sum(V[1:])
 
 
@@ -551,8 +559,10 @@ class Search:
             if li + 1 < len(self.layers):
                 buckets[li + 1] += [self.wait(n, li + 1) for n in self.select(done)]
             if li % 10 == 0:
+                r0 = done[0].rs[0] if done else None
                 print(f"layer {li}/{len(self.layers)} {tl}: best {self.best.val:.0f}, {self.c['playouts']} playouts, "
-                      f"{time.perf_counter() - t0:.0f} s", flush=True)
+                      f"{time.perf_counter() - t0:.0f} s, python ticks {getattr(r0, 'python_ticks', None)}, "
+                      f"observation fallbacks {dict(getattr(r0, 'obs_fallbacks', None) or {})}", flush=True)
         best, source = self.best, "search"
         out_seeds = {}
         for name, f in follow.items():  # the seeds' whole lines
