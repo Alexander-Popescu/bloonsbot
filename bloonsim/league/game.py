@@ -7,7 +7,7 @@ max_ticks=last_tick + END_PAD_TICKS, core="cpp_full")``: the pro keeps his recor
 the other slot and side. Pro: his recorded towers (his lottery tower included, ``MatchConfig.lottery_tower``) and
 powers (made legal for the rules, ``trace.diff._rules_powers``),
 ``players.pro.ProReplayPlayer`` (unchanged) every tick with no delay. Bot (``bots.make_bot``): towers
-``loadout.loadouts.best_for_map(map)`` (manual-aim towers banned), else :data:`DEFAULT_TOWERS`; powers
+:data:`BOT_TOWERS` (one loadout on every map); powers
 :data:`BOT_POWERS` unless the rules force a set; actions stamped :data:`REACTION_DELAY_TICKS` (9, the live 0.15 s)
 later; observed every :data:`BOT_PERIOD_TICKS`. GameData: ``load_game_data(None, mode, ruleset)``.
 
@@ -55,8 +55,9 @@ from typing import Any, Mapping, Sequence
 from bloonsim.league import paths
 from bloonsim.league.row import DEFAULT_OPP_KIND as _ROW_DEFAULT_OPP_KIND
 
-#: the bot's loadout when the map has no best loadout (design §2)
-DEFAULT_TOWERS = ("DartMonkey", "TackTower", "BombTower")
+#: the bot's loadout on every map: the owner's choice (2026-11-14), no tower aimed or positioned by hand. The one
+#: constant: the league, the ladder's ``own`` loadout and the live default (``live.run.default_live_loadout``) read it
+BOT_TOWERS = ("BananaFarm", "Bloonchipper", "MonkeyApprentice")
 #: the bot's powers: the only three of the normal-rule top arena (the owner, 2026-11-14)
 BOT_POWERS = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")
 #: the bot's actions apply this many ticks after its observation (the live 0.15 s)
@@ -135,20 +136,8 @@ def resolve_version(vid: str, bot: str | None = None, core: Mapping[str, Any] | 
 # configuration
 # ------------------------------------------------------------------------------------------------------------------
 def bot_towers_for(map_name: str, gd: Any) -> tuple[str, ...]:
-    """``best_for_map(map)["towers"]`` (manual-aim towers banned) when every tower is in the game data and native,
-    else :data:`DEFAULT_TOWERS`."""
-    from bloonsim.fast.bridge import native_tower_types
-    from bloonsim.loadout.loadouts import best_for_map
-
-    native = native_tower_types()
-    try:
-        best = best_for_map(map_name)
-    except Exception:  # noqa: BLE001 - no table: the default loadout
-        best = None
-    towers = tuple(best["towers"]) if best else ()
-    ok = bool(towers) and all(t in gd.towers and (native is None or t in native) for t in towers)
-    n = int(getattr(gd.rules, "selectable_tower_count", 3) or 3)
-    return towers if ok and len(towers) <= n else DEFAULT_TOWERS
+    """:data:`BOT_TOWERS`, on every map."""
+    return BOT_TOWERS
 
 
 def bot_powers_for(gd: Any) -> tuple[str, ...]:
@@ -558,6 +547,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["BOT_PERIOD_TICKS", "BOT_POWERS", "CHUNK_TICKS", "DEFAULT_OPP_KIND", "DEFAULT_TOWERS", "END_PAD_TICKS",
+__all__ = ["BOT_PERIOD_TICKS", "BOT_POWERS", "CHUNK_TICKS", "BOT_TOWERS", "DEFAULT_OPP_KIND","END_PAD_TICKS",
            "LIVES_OFFSET", "REACTION_DELAY_TICKS", "action_row", "bot_powers_for", "bot_towers_for", "main",
            "make_opponent", "match_config", "opp_kind_of", "resolve_version", "run_game", "worktree_version"]
