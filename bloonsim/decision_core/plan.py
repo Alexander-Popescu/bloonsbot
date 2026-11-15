@@ -1,0 +1,191 @@
+"""The bot's plan: one file per map, ``decision_core/plans/<map>.json``, written by the optimiser, read here.
+
+    {"map": "park", "left": [step, ...], "right": [step, ...]}
+
+The steps of a map side are in the order they are played. A step is an object with only the fields its kind needs:
+
+| kind      | fields                          | done when                                                        |
+|-----------|---------------------------------|------------------------------------------------------------------|
+| buy       | tower, spot                     | a tower of the type stands at the spot                           |
+| upgrade   | tower, spot, path, tier         | that tower has ``tier`` upgrades on ``path`` (0 or 1)            |
+| sell      | tower, spot                     | the sale went out and the tower is gone                          |
+| target    | tower, spot, what (the mode)    | that tower's targeting is ``what``                               |
+| eco       | what (the bloon set), income    | our income is at least ``income`` (``what`` is sent until then)  |
+| power     | what (the power), spot or none  | the power's uses are at least its count among the plan's steps   |
+
+and every step has ``tick`` and ``round``: when the optimiser's own game played it (what the overlay prints as
+"by round N", and what "behind the plan" is measured against). ``spot`` is ``[x, y]`` on that map side.
+
+Live (:class:`~bloonsim.decision_core.player.PlanPlayer`): the first step not done is the next one; a step that
+costs cash goes out as soon as the cash covers it, a free one (sell, target, power) at its ``tick``. What is done is
+read from the board, so after a reaction the bot is back in the plan at the first step its board does not satisfy.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Sequence
+
+PLANS_DIR = Path(__file__).resolve().parent / "plans"
+KINDS = ("buy", "upgrade", "sell", "target", "eco", "power")
+#: a tower is "at the spot" within this many pixels
+SPOT_PX = 4.0
+NAMES = {"BananaFarm": "farm", "Bloonchipper": "Chipper", "MonkeyApprentice": "Apprentice",
+         "TowerPower_Boost": "Tower Boost", "BloonPower_Boost": "Bloon Boost", "TrackPower_RedHotSpikes": "Red Hot Spikes"}
+
+
+@dataclass(frozen=True)
+class Step:
+    kind: str
+    tick: int = 0
+    round: int = 1
+    tower: str | None = None
+    spot: tuple[float, float] | None = None
+    path: int | None = None
+    tier: int | None = None
+    what: str | None = None
+    income: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: (list(v) if k == "spot" else v) for k, v in asdict(self).items() if v is not None}
+
+
+def step_from(d: dict[str, Any]) -> Step:
+    if d.get("kind") not in KINDS:
+        raise ValueError(f"plan step kind {d.get('kind')!r} is not one of {KINDS}")
+    spot = d.get("spot")
+    return Step(**{**d, "spot": None if spot is None else (float(spot[0]), float(spot[1]))})
+
+
+@lru_cache(maxsize=None)
+def load(map_name: str, side: str) -> tuple[Step, ...]:
+    """The steps of ``map_name``'s ``side`` (``left`` / ``right``); () when the map has no plan file."""
+    try:
+        doc = json.loads((PLANS_DIR / f"{map_name}.json").read_text(encoding="utf-8"))
+    except OSError:
+        return ()
+    return tuple(step_from(s) for s in doc.get(str(side)) or ())
+
+
+def save(map_name: str, side: str, steps: Sequence[Step]) -> Path:
+    """Write ``steps`` as ``side`` of ``map_name``'s plan (the other side of the file is kept)."""
+    path = PLANS_DIR / f"{map_name}.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        doc = {}
+    doc.update({"map": str(map_name), str(side): [s.to_dict() for s in steps]})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    load.cache_clear()
+    return path
+
+
+# ---- a step against a position (``state``: a MatchState; ``me``: our slot) ----
+def tower_at(state: Any, me: int, tower: str | None, spot: Sequence[float] | None) -> Any:
+    """Our tower of type ``tower`` within :data:`SPOT_PX` of ``spot`` (None: none)."""
+    if spot is None:
+        return None
+    for _i, t in sorted(state.sides[int(me)].towers.items()):
+        if getattr(t, "kind", "tower") == "tower" and (tower is None or t.type_name == tower) \
+                and math.hypot(float(t.x) - spot[0], float(t.y) - spot[1]) <= SPOT_PX:
+            return t
+    return None
+
+
+def _uses(state: Any, me: int, power: str | None) -> int:
+    return next((int(t.uses) for t in state.players[int(me)].powers if str(t.power) == power), 1 << 30)
+
+
+def done(steps: Sequence[Step], i: int, state: Any, me: int, sold: frozenset | set = frozenset()) -> bool:
+    """Whether step ``i`` is done on ``state``. ``sold``: the indexes of the sell steps that went out (a sold tower
+    and one never bought look alike on the board)."""
+    s = steps[i]
+    if s.kind == "eco":
+        return float(state.players[int(me)].income) + 1e-6 >= float(s.income or 0.0)
+    if s.kind == "power":
+        return _uses(state, me, s.what) >= sum(1 for x in steps[:i + 1] if x.kind == "power" and x.what == s.what)
+    t = tower_at(state, me, s.tower, s.spot)
+    if s.kind == "sell":
+        return i in sold and t is None
+    if any(j > i and steps[j].spot == s.spot for j in sold):
+        return True  # this tower was bought and later sold by the plan
+    if s.kind == "buy":
+        return t is not None
+    if s.kind == "upgrade":
+        return t is not None and tuple(t.upgrade_seq).count(int(s.path or 0)) >= int(s.tier or 0)
+    return t is not None and str(t.targeting) == str(s.what)
+
+
+def next_index(steps: Sequence[Step], state: Any, me: int, sold: frozenset | set = frozenset()) -> int | None:
+    """The first step not done (None: the plan is played out)."""
+    return next((i for i in range(len(steps)) if not done(steps, i, state, me, sold)), None)
+
+
+def action(s: Step, state: Any, me: int) -> Any:
+    """The action that plays ``s`` on ``state`` (None: its tower does not stand)."""
+    from bloonsim.match.actions import ActivatePower, PlaceTower, SellTower, SendBloons, SetTargeting, UpgradeTower
+
+    if s.kind == "buy":
+        return PlaceTower(str(s.tower), float(s.spot[0]), float(s.spot[1]))
+    if s.kind == "eco":
+        return SendBloons(str(s.what))
+    if s.kind == "power":
+        return ActivatePower(str(s.what)) if s.spot is None else ActivatePower(str(s.what), float(s.spot[0]),
+                                                                              float(s.spot[1]))
+    t = tower_at(state, me, s.tower, s.spot)
+    if t is None:
+        return None
+    if s.kind == "upgrade":
+        return UpgradeTower(int(t.id), int(s.path or 0))
+    return SellTower(int(t.id)) if s.kind == "sell" else SetTargeting(int(t.id), str(s.what))
+
+
+def cost(a: Any, state: Any, me: int, gd: Any) -> float:
+    """The cash ``a`` takes on ``state`` (a purchase at the engine's price, a send at its quote, else 0; inf: the
+    engine would refuse it)."""
+    name = type(a).__name__
+    if name in ("PlaceTower", "UpgradeTower"):
+        from bloonsim.lab.answers import price_actions
+
+        c = price_actions(state, me, gd, (a,))
+        return math.inf if c is None else float(c)
+    if name == "SendBloons":
+        from bloonsim.match.sends import quote
+
+        q = quote(state, gd, int(me), a.bloonset, bool(a.camo), bool(a.regrow))
+        return float(q.cost) if q.unlocked and q.modifiers_allowed else math.inf
+    return 0.0
+
+
+def words(steps: Sequence[Step], i: int) -> str:
+    """Step ``i`` as a person reads it: "farm 1/0 by round 3", "eco to 400 by round 5", "Chipper at 512,300 by
+    round 4"."""
+    s = steps[i]
+    n = NAMES.get(str(s.tower or s.what), str(s.tower or s.what))
+    at = "" if s.spot is None else f" at {s.spot[0]:.0f},{s.spot[1]:.0f}"
+    if s.kind == "buy":
+        txt = f"{n}{at}"
+    elif s.kind == "upgrade":
+        tiers = [0, 0]
+        for x in steps[:i + 1]:
+            if x.kind == "upgrade" and x.spot == s.spot:
+                tiers[int(x.path or 0)] = max(tiers[int(x.path or 0)], int(x.tier or 0))
+        txt = f"{n} {tiers[0]}/{tiers[1]}{at}"
+    elif s.kind == "eco":
+        txt = f"eco to {float(s.income or 0):.0f} ({s.what})"
+    elif s.kind == "sell":
+        txt = f"sell {n}{at}"
+    elif s.kind == "target":
+        txt = f"{n}{at} targets {s.what}"
+    else:
+        txt = f"{n}{at}"
+    return f"{txt} by round {int(s.round)}"
+
+
+__all__ = ["KINDS", "PLANS_DIR", "SPOT_PX", "Step", "action", "cost", "done", "load", "next_index", "save",
+           "step_from", "tower_at", "words"]
