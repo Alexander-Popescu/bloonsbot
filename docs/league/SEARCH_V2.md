@@ -16,8 +16,10 @@ Done (2026-11-14):
 - Three seats run (40 to 112 s each): the plan is above the bot's ladder game on all three at T(3).
 
 Next:
-1. All 45 map sides once (`search --version nh-wiz --round 1 --procs 6`, running, about 25 min), the table
-   below, smoke, merge into main.
+1. All 45 map sides once (`search --version nh-wiz --round 1 --procs 6`): running, 14 of 45 done after about
+   15 min, so about 35 min more.
+2. Merge main (the plan bot), write the plans over its stand-in files, play the 87 ladder games with them (the
+   number to beat: 70 of 87 pass with the stand-ins), smoke, merge into main, report.
 
 ## The choice, and why (ten lines)
 
