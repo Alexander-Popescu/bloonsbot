@@ -1,0 +1,40 @@
+{
+ "map": "in_ruins",
+ "left": [
+  {
+   "kind": "buy",
+   "offset": 360,
+   "round": 1,
+   "spot": [
+    44.0,
+    20.0
+   ],
+   "tick": 720,
+   "tower": "BananaFarm"
+  },
+  {
+   "kind": "buy",
+   "offset": 1080,
+   "round": 1,
+   "spot": [
+    66.0,
+    190.0
+   ],
+   "tick": 1440,
+   "tower": "MonkeyApprentice"
+  },
+  {
+   "kind": "upgrade",
+   "offset": 360,
+   "path": 0,
+   "round": 2,
+   "spot": [
+    44.0,
+    20.0
+   ],
+   "tick": 1857,
+   "tier": 1,
+   "tower": "BananaFarm"
+  }
+ ]
+}
