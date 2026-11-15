@@ -32,10 +32,6 @@ D = 60
 WIDTH, GROUP, DEPTH = 32, 4, 2
 #: coverage spots per tower type besides the pros' spots
 N_COVER = 4
-#: rules of the move set (the verdict reads the position at its tick only; both can be switched off here): no farm
-#: bought or upgraded this close to the verdict tick, no tower type bought again after it was sold
-LAST_FARM_TICKS = 360
-REBUY = False
 DEAD = -1e9
 
 
@@ -127,10 +123,12 @@ class Seat:
         rec = load_records(ds)[mid]
         starts, seeds = record_clock(rec)
         self.starts = {int(r): int(t) for r, t in starts.items()}
+        #: the verdict tick T(k+2), and the end of the hold: the next round with the board as it stands
         self.T = self.starts[self.k + 2]
+        self.T2 = self.starts.get(self.k + 3, self.T)
         self.root = clocked(Rollout(ms, gd, copy=False, require_native=False), starts, seeds)
-        for t, a in record_rows(self.root, gd, 1 - me, self.k + 2, ds, mid, record_towers(rec, 1 - me)):
-            if t <= self.T:
+        for t, a in record_rows(self.root, gd, 1 - me, self.k + 3, ds, mid, record_towers(rec, 1 - me)):
+            if t <= self.T2:
                 self.root.submit(1 - me, a, at_tick=t)
         self.pro = [(t, a, None) for t, a in record_rows(self.root, gd, me, self.k + 2, ds, mid, self.towers)]
         # the verdict's numbers (table.judge_whole's, for round k at T(k+2))
@@ -263,10 +261,17 @@ class Seat:
         fe = _fw(liq, inc, fr, self.end[0], self.end[1], self.collect)
         return fn + self.price * lives, [lives, round(fn, 1), round(fe, 1)]
 
-    def playout(self, r: Any) -> tuple[float, list[float]]:
+    def playout(self, r: Any) -> float:
+        """The search's value of the line that stops at ``r``: W near at the verdict tick, less the lives the
+        standing board then loses in the next round at the life price (a line cannot win by stripping the defence
+        the next round needs)."""
         c = r.clone()
         self.run_to(c, self.T + 1)
-        return self.value(c)
+        w, vec = self.value(c)
+        if w > DEAD and self.T2 > self.T:
+            self.run_to(c, self.T2 + 1)
+            w -= self.price * (vec[0] - max(0, int(c.lives(self.me))))
+        return w
 
     def _judge(self, game: dict) -> dict:
         from ladder_lib.table import judge_whole
@@ -300,12 +305,16 @@ class Seat:
         for st in line:
             self.apply(c, st)
         self.run_to(c, self.T + 1)
-        return {**self.brief(self.judge(c)), "W_search": round(self.value(c)[0], 1)}
+        out = {**self.brief(self.judge(c)), "W_search": round(self.value(c)[0], 1)}
+        self.run_to(c, self.T2 + 1)
+        return {**out, "hold_lives": max(0, int(c.lives(self.me)))}
 
     def bound(self) -> float:
         """A true upper bound on W near at the verdict tick: lives cannot rise; cash arrives only as the start
-        cash and the income payouts; a dollar grows at most at the best eco rate per payout and the best farm rate
-        per round it touches, and is worth at the tick at most the best forward value per dollar."""
+        cash and the income payouts; ``V[i]``, the most a dollar in hand at payout i is worth at the tick, is the
+        best of holding it (1), an eco send (its income at the best rate of the sends unlocked by the tick: the
+        forward payouts, and each payout inside the window worth ``V`` then) and a farm tier (resale at most the
+        price, the forward bananas, and its bananas of every round it touches worth at most ``V[i]``)."""
         from bloonsim.economy.ledger import farm_rate
         from bloonsim.economy.sells import ECO_TOWERS
         from bloonsim.lab.answers import NEW_TOWER, price_actions
@@ -314,33 +323,37 @@ class Seat:
 
         o = self.root.observe(self.me, since_tick=int(self.root.tick))
         per = float(payout_ticks(self.gd))
-        eco = max([float(s.income_change) / float(s.cost) for s in o.send_menu if float(s.cost) > 0] + [0.0])
+        end = self.root.clone()
+        self.run_to(end, self.T)
+        menu = end.observe(self.me, since_tick=self.T).send_menu
+        eco = max([float(s.income_change) / float(s.cost) for s in menu if s.unlocked and float(s.cost) > 0] + [0.0])
         ms, farm = self.root.state, 0.0
-        for typ in (t for t in self.towers if t in ECO_TOWERS):
-            cost = {}
-            for a in range(3):
-                for b in range(3):
+        for typ in (t for t in self.towers if t in ECO_TOWERS):  # bananas per round per dollar, the best tier set
+            for a in range(5):
+                for b in range(5):
                     acts = (PlaceTower(typ, 0.0, 0.0),) + tuple(UpgradeTower(NEW_TOWER, p) for p in [0] * a + [1] * b)
                     c = price_actions(ms, self.me, self.gd, acts)
                     if c:
-                        cost[(a, b)] = (float(c), float(farm_rate(self.gd, [(typ, a, b)])))
-            for (a, b), (c, rate) in cost.items():
-                for prev in ((a - 1, b), (a, b - 1)):
-                    c0, r0 = cost.get(prev, (0.0, 0.0)) if prev != (-1, 0) and prev != (0, -1) else (0.0, 0.0)
-                    if (prev in cost or (a, b) == (0, 0)) and c > c0:
-                        farm = max(farm, (rate - r0) / (c - c0))
-        worth = max(1.0 + farm * self.near[1] * self.collect, eco * self.near[0], 1.0)
-
-        def grown(t: float) -> float:
-            rounds = sum(1 for r, s in self.starts.items() if s <= self.T and self.starts.get(r + 1, 1 << 30) > t)
-            return (1.0 + eco) ** max(0, -int(-(self.T - t) // per)) * (1.0 + farm) ** rounds
-
-        total = float(o.me.cash or 0.0) * grown(float(self.root.tick))
+                        farm = max(farm, float(farm_rate(self.gd, [(typ, a, b)])) / float(c))
+        times = [float(self.root.tick)]  # the start cash, then every payout up to the tick
         t = float(self.root.tick) + float(o.next_income_in) * 60.0
         while t <= self.T:
-            total += float(o.me.income or 0.0) * grown(t)
+            times.append(t)
             t += per
-        return self.price * int(self.root.lives(self.me)) + worth * total + float(o.me.income or 0.0) * self.near[0]
+        n = len(times)
+        V = [1.0] * n
+        for i in range(n - 1, -1, -1):  # the later payouts first
+            # a farm's bananas of a round come after the round's start and after the purchase: worth V then
+            at = [max(i, max(j for j in range(n) if times[j] <= max(times[i], s))) for r, s in self.starts.items()
+                  if s <= self.T and self.starts.get(r + 1, 1 << 30) > times[i]]
+            by_farm = (1.0 + farm * self.near[1] * self.collect + farm * sum(V[j] for j in at if j > i)) / \
+                max(1e-9, 1.0 - farm * sum(1 for j in at if j == i))
+            V[i] = max(1.0, eco * (self.near[0] + sum(V[i + 1:])), by_farm)
+        inc = float(o.me.income or 0.0)
+        self.bound_parts = {"eco_rate": round(eco, 4), "farm_rate": round(farm, 4), "V": [round(v, 2) for v in V],
+                            "menu": [[s.bloonset, s.cost, s.income_change] for s in menu if s.unlocked]}
+        return self.price * int(self.root.lives(self.me)) + inc * self.near[0] + \
+            float(o.me.cash or 0.0) * V[0] + inc * sum(V[1:])
 
 
 def _row_action(name: str, what: Any, a: Any, b: Any) -> Any:
@@ -363,12 +376,10 @@ def _row_action(name: str, what: Any, a: Any, b: Any) -> Any:
 
 
 class Node:
-    __slots__ = ("rs", "obs", "line", "li", "val", "fresh", "sold", "keep")
+    __slots__ = ("rs", "obs", "line", "li", "val", "fresh", "keep")
 
-    def __init__(self, rs: list, obs: list, line: tuple, li: int, val: float, fresh: bool, sold: frozenset,
-                 keep: bool = False) -> None:
-        self.rs, self.obs, self.line, self.li, self.val = rs, obs, line, li, val
-        self.fresh, self.sold, self.keep = fresh, sold, keep
+    def __init__(self, rs: list, obs: list, line: tuple, li: int, val: float, fresh: bool, keep: bool = False) -> None:
+        self.rs, self.obs, self.line, self.li, self.val, self.fresh, self.keep = rs, obs, line, li, val, fresh, keep
 
 
 class Search:
@@ -388,12 +399,12 @@ class Search:
         self.best: Node | None = None
 
     # ---- nodes ----
-    def node(self, rs: list, line: tuple, li: int, sold: frozenset, keep: bool = False) -> Node:
-        vals = [s.playout(r)[0] for s, r in zip(self.seats, rs)]
+    def node(self, rs: list, line: tuple, li: int, keep: bool = False) -> Node:
+        vals = [s.playout(r) for s, r in zip(self.seats, rs)]
         self.c["playouts"] += len(rs)
         val = DEAD if min(vals) <= DEAD else sum(vals) / len(vals)
         n = Node(rs, [r.observe(s.me, since_tick=int(r.tick)) for s, r in zip(self.seats, rs)], line, li, val, True,
-                 sold, keep)
+                 keep)
         if self.best is None or val > self.best.val:
             self.best = n
         return n
@@ -408,17 +419,12 @@ class Search:
         return out
 
     def child(self, n: Node, rs: list, atom: tuple, li: int) -> Node | None:
-        proto, _cost, eco = atom
-        step = self.layers[li] + proto
-        s0 = self.seats[0]
-        if eco and s0.T - s0.tick_of(*self.layers[li]) < LAST_FARM_TICKS:
-            return None
+        step = self.layers[li] + atom[0]
         rs2 = self.act(rs, step)
         if rs2 is None:
             self.c["refused"] += 1
             return None
-        sold = n.sold | {proto[1]} if proto[0] == "sell" and not REBUY else n.sold
-        return self.node(rs2, n.line + (step,), li, sold)
+        return self.node(rs2, n.line + (step,), li)
 
     def atoms(self, n: Node) -> tuple[list, list]:
         """(purchases, timed moves) of ``n``, each ``((kind, tower, x, y, arg), cost, is a farm)``; read on the
@@ -430,7 +436,7 @@ class Search:
         if n.fresh:
             pr = src._prices(o, n.rs[0])
             for (typ, x, y), c in pr["place"].items():
-                if c is not None and typ not in n.sold and not src._overlaps(typ, (x, y), towers):
+                if c is not None and not src._overlaps(typ, (x, y), towers):
                     buy.append((("place", typ, x, y, None), float(c), typ in src.eco))
             for tv in towers:
                 for path in (0, 1):
@@ -508,12 +514,12 @@ class Search:
         for s, r in zip(self.seats, rs):
             s.run_to(r, s.tick_of(*self.layers[li]))
         return Node(rs, [r.observe(s.me, since_tick=int(r.tick)) for s, r in zip(self.seats, rs)], n.line, li, n.val,
-                    n.fresh, n.sold, n.keep)
+                    n.fresh, n.keep)
 
     def run(self, seeds: dict[str, list[tuple]]) -> dict[str, Any]:
         t0 = time.perf_counter()
         buckets: dict[int, list[Node]] = defaultdict(list)
-        buckets[0].append(self.node([s.root.clone() for s in self.seats], (), 0, frozenset(), keep=True))
+        buckets[0].append(self.node([s.root.clone() for s in self.seats], (), 0, keep=True))
         follow = {name: {"rs": [s.root.clone() for s in self.seats], "i": 0, "line": ()} for name in seeds}
         for li, tl in enumerate(self.layers):
             for name, f in follow.items():  # the seed's moves before this layer, as a protected node
@@ -524,7 +530,7 @@ class Search:
                         f["rs"], f["line"], moved = rs, f["line"] + (steps[f["i"]],), True
                     f["i"] += 1
                 if moved:
-                    n = self.node(f["rs"], f["line"], li, frozenset(), keep=True)
+                    n = self.node(f["rs"], f["line"], li, keep=True)
                     buckets[li].append(self.wait(n, li))
             pool = self.select(buckets.pop(li, []))
             done = list(pool)
@@ -549,7 +555,7 @@ class Search:
                 rs = self.act(f["rs"], st)
                 if rs is not None:
                     f["rs"], f["line"] = rs, f["line"] + (st,)
-            n = self.node(f["rs"], f["line"], len(self.layers) - 1, frozenset())
+            n = self.node(f["rs"], f["line"], len(self.layers) - 1)
             out_seeds[name] = n
             if n.val > best.val or (n.val == best.val and source == "search" and n.line != best.line):
                 best, source = n, name
@@ -560,7 +566,7 @@ class Search:
                          "seats": {s.fid: s.play(best.line) for s in self.seats}},
                 "seeds": {name: {"val": round(n.val, 1), "seats": {s.fid: s.play(n.line) for s in self.seats}}
                           for name, n in out_seeds.items()},
-                "bound": round(bound, 1), "gap": round(bound - best.val, 1), "exhausted": self.c["cut"] == 0,
+                "bound": round(bound, 1), "bound_parts": self.seats[0].bound_parts, "gap": round(bound - best.val, 1), "exhausted": self.c["cut"] == 0,
                 "counts": dict(self.c), "layers": len(self.layers), "wall_s": round(time.perf_counter() - t0, 1)}
 
 
@@ -690,6 +696,7 @@ def show_lines(res: dict) -> list[str]:
     out = [f"{res['map']} {res['side']} r{res['k']} {res['loadout']}: best {res['best']['val']} ({res['best']['source']})"
            f", bound {res['bound']}, gap {res['gap']}, exhausted {res['exhausted']}, {res['wall_s']} s, "
            f"{res['counts']}, python ticks {res.get('python_ticks')}"]
+    out.append(f"  bound parts: {res.get('bound_parts')}")
     for st in res["steps"]:
         what = st.get("power") or st.get("bloonset") or f"{st['tower']}@{st['x']:.0f},{st['y']:.0f}"
         extra = st.get("mode") or (f"path {st['path']} tier {st['tier']}" if st["kind"] == "upgrade" else "") or \
