@@ -57,7 +57,7 @@ Named numbers, all of them: `react.HOLD_TICKS` 1200, `RUSH_TICKS` 3600, `RUSH_N`
 - done: stand-in plans (`tools/plan_from_ladder.py --version nh-wiz`): per map side the best ladder game of the
   table core, its actions up to its first sale or Tower Boost. They are not optimal plans; the optimiser's replace
   them (same files).
-- measured: round 1, 87 seats: 70 pass, 45 of the 48 without a power flag (`pb-87a`); the same loadout on the
+- measured: round 1, 87 seats: 70 pass, 45 of the 48 without a power flag (`pb-87b`, the final code; `pb-87a` before the kill model gave the same); the same loadout on the
   table core: 61 and 36 (`nh-wiz`). Every seat has 150 lives at the end of round 1 and all 17 failing seats have
   150 in the table; all 17 failures are economy. A game
   takes 1.5 s (the table core: 20 s), the 87 seats 74 s. One whole league game against the reacting pro
