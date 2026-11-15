@@ -1986,12 +1986,10 @@ def _live_loadout_arg(s: str) -> tuple[str, ...]:
 
 
 def default_live_loadout() -> tuple[str, ...]:
-    """The practice / arena ``--loadout`` default: the loadout table's choice (no table row for ``practice``: the
-    pooled row) with the manual-aim towers' rows skipped ([live-no-manual-aim] ``loadouts.MANUAL_AIM_TOWERS``,
-    owner rule 2026-11-03)."""
-    from bloonsim.loadout import loadouts
+    """The practice / arena ``--loadout`` default: the bot's one loadout (``league.game.BOT_TOWERS``)."""
+    from bloonsim.league.game import BOT_TOWERS
 
-    return tuple(loadouts.choice("practice", "left", exclude=loadouts.MANUAL_AIM_TOWERS)["towers"])
+    return BOT_TOWERS
 
 
 def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = None,

@@ -10,6 +10,9 @@ Tests: `tools/smoke.py` (20 s), and when an engine file changed `tests/conforman
 `archive/tests_2026-11-14/`. The decision core is `decision_core/` + `lab/`; it is measured on the round ladder
 (`tools/ladder.py run`, `table`).
 
+Project rule (the owner, 2026-11-14): the bot holds no tower aimed or positioned by hand (Dartling Gun, Mortar,
+HeliPilot); its loadout is Banana Farm, Bloon Chipper, Monkey Apprentice on every map (`league.game.BOT_TOWERS`).
+
 Kept as archive, never deleted, moved or pruned (the owner, 2026-11-14): the old worktrees under `wt/`, the old
 branches, and the ladder result folders under `game_data/league/ladder/`.
 

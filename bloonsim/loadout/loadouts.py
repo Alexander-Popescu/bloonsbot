@@ -99,12 +99,17 @@ POOL = "*"
 SIDES = ("left", "right")
 #: values of the ``loadout=`` player-spec param
 MODES = ("map",)
-#: [live-no-manual-aim] towers the live bot does not play: their attack goes where a hand-set target point says,
-#: and the bot's point is not human-like (owner 2026-11-03: "dont use manually targeting towers until you can make
-#: the targeting more human like, nobody is setting targst for dartling so precise"; live match 2's Dartling missed
-#: everything with a parked hover aim). The live loadout choice skips rows holding one (``choice(exclude=)``, the
-#: ``live.run`` practice / arena default) and the live line never places one (``live.loop.LivePlayer.follow_loadout``)
-MANUAL_AIM_TOWERS = ("DartlingGun", "MortarTower")
+#: The towers the bot never holds (the one list; owner 2026-11-03 and 2026-11-14: "the bot should avoid manually
+#: positioned towers"): a tower the player aims or positions by hand. From the game data: Dartling Gun
+#: (``TargetingMode`` ManualPassive: fires at the pointer), Mortar (ManualActive: a hand-set ground target),
+#: HeliPilot (``HeliPilotAircraft`` flight modes FollowPlayer / LockInPlace / Patrol: it flies where the player
+#: points). Not the Monkey Ace: ``AcePlane`` has no flight mode, it flies its fixed path. The bot's own loadout is
+#: fixed (``league.game.BOT_TOWERS``); this list is still read where another loadout can reach the bot: the
+#: ladder's ``pro`` / ``q_`` loadouts (``ladder_lib.loadout``, ``loadouts2``), the live ``--loadout`` argument
+#: (``live.run``) and every option generator (``decision_core.options`` / ``rules``, ``lab.answers``,
+#: ``search.moves``, ``ladder_lib.atoms`` / ``spots2``). ``league.paths.POOL_EXCLUDE_TOWERS`` is another question
+#: (records whose replayed aims are not trusted), not the bot's loadout.
+MANUAL_AIM_TOWERS = ("DartlingGun", "MortarTower", "HeliPilot")
 #: [t9-powers-loadout] the live power triple (overhaul plan T9, doc removed 2026-11-06; E10 match 6 lost
 #: r18 with Monkey Glue / Eco Boost / Improved Boost: no power that pops a MOAB). One per category (MaximumPowers 3,
 #: one per category): Tower = Tower Boost (the MOAB answer; pro data ``power_use.json``: 205 holders, 268 uses);
@@ -364,40 +369,6 @@ def choice(map_name: str, side: str | None = None, *, table: Mapping[str, Any] |
         r = _first_playable(pool.get("any", ()), ex)
         if r is not None:
             return {"towers": tuple(r["towers"]), "source": "pool", "row": dict(r)}
-    return None
-
-
-#: [loadout-by-map] a loadout decides on a map with at least this many pro player-matches there (owner cap 2026-11-05)
-BEST_MIN_N = 3
-PLANS_PRO = Path(__file__).with_name("plans") / "pro"
-
-
-def _has_line(map_name: str, key: str, plans: Path) -> bool:
-    return (plans / map_name / f"{key}.json").is_file() or (plans / "_pool" / f"{key}.json").is_file()
-
-
-def best_for_map(map_name: str, *, banned: Iterable[str] = MANUAL_AIM_TOWERS, table: Mapping[str, Any] | None = None,
-                 min_n: int = BEST_MIN_N, plans: Path | None = None) -> dict[str, Any] | None:
-    """[loadout-by-map] The highest pro win-rate loadout (wins / (wins + losses)) with ``n >= min_n`` player-matches on
-    ``map_name``, no ``banned`` tower and a line (``plans/pro/<map>/<key>.json`` or ``_pool``); else the same rule over
-    the pooled ``"*"`` rows; ties by n. ``{"towers", "key", "source", "n", "wins", "losses", "win_rate"}`` or None."""
-    ex = frozenset(banned)
-    t = load_table() if table is None else table
-    pd = PLANS_PRO if plans is None else Path(plans)
-    maps = t.get("maps") or {}
-    for src, name in ((f"map:{map_name}", map_name), ("pool", POOL)):
-        cands = []
-        for r in (maps.get(name) or {}).get("any", ()):
-            known = int(r.get("wins", 0)) + int(r.get("losses", 0))
-            if int(r.get("n", 0)) < min_n or not known or ex.intersection(r.get("towers") or ()):
-                continue
-            if not _has_line(map_name, r["key"], pd):
-                continue
-            cands.append((int(r["wins"]) / known, int(r["n"]), r))
-        if cands:
-            wr, n, r = max(cands, key=lambda c: (c[0], c[1]))
-            return {"towers": tuple(r["towers"]), "key": r["key"], "source": src, "n": n, "wins": int(r["wins"]),
-                    "losses": int(r["losses"]), "win_rate": round(wr, 3)}
     return None
 
 
