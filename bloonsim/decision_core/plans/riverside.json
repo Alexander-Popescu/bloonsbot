@@ -1,95 +1,16 @@
 {
  "map": "riverside",
  "left": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    124.0,
-    100.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "target",
-   "round": 1,
-   "spot": [
-    124.0,
-    100.0
-   ],
-   "tick": 60,
-   "tower": "MonkeyApprentice",
-   "what": "Last"
-  },
-  {
-   "kind": "upgrade",
-   "path": 1,
-   "round": 1,
-   "spot": [
-    124.0,
-    100.0
-   ],
-   "tick": 420,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  }
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [124.0, 100.0], "tower": "MonkeyApprentice"},
+  {"kind": "target", "offset": 60, "round": 0, "spot": [124.0, 100.0], "tower": "MonkeyApprentice", "what": "Last"},
+  {"kind": "upgrade", "offset": 60, "path": 1, "round": 1, "spot": [124.0, 100.0], "tier": 1, "tower": "MonkeyApprentice"}
  ],
  "right": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    124.0,
-    252.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "target",
-   "round": 1,
-   "spot": [
-    124.0,
-    252.0
-   ],
-   "tick": 60,
-   "tower": "MonkeyApprentice",
-   "what": "Last"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 1,
-   "spot": [
-    124.0,
-    252.0
-   ],
-   "tick": 420,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 1829,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 2249,
-   "tier": 1,
-   "tower": "BananaFarm"
-  }
- ]
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [124.0, 252.0], "tower": "MonkeyApprentice"},
+  {"kind": "target", "offset": 60, "round": 0, "spot": [124.0, 252.0], "tower": "MonkeyApprentice", "what": "Last"},
+  {"kind": "upgrade", "offset": 60, "path": 0, "round": 1, "spot": [124.0, 252.0], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 480, "round": 2, "spot": [20.0, 20.0], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 900, "path": 0, "round": 2, "spot": [20.0, 20.0], "tier": 1, "tower": "BananaFarm"}
+ ],
+ "lives": {"left": 149, "right": 137}
 }

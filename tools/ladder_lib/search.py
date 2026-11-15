@@ -3,8 +3,10 @@ over the recorded seats of that side.
 
 A line is a tuple of steps ``(round, ticks into the round, kind, tower, x, y, arg)``; kinds place / upgrade (arg the
 path) / sell / target (arg the mode) / eco (arg ``[bloonset, n]``) / power (arg the power). A step names its tower by
-type and spot, so one line plays on every seat (:meth:`Seat.apply`), each on its record's round clock with the
-recorded opponent's inputs.
+type and spot, so one line plays on every seat, each on its record's round clock with the recorded opponent's
+inputs: the ladder's game. A step is played as the bot plays a plan step there (:meth:`Seat.apply`: the rule
+``plan.due`` on the bot's decision ticks, landing after its delay), so a plan scores on the ladder what it scored
+here; bananas are the one difference (collected here every ``D`` ticks, by the bot as they settle).
 
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is a line played on
 every seat up to its layer; its value is the mean over the seats of ``W = FW near + life price x lives`` at the
@@ -186,31 +188,42 @@ class Seat:
             if not r.step(min(to, nxt) - t):
                 break
 
-    def apply(self, r: Any, step: tuple) -> bool:
-        """Play ``step`` on ``r`` at its tick here (not before ``r.tick``), one tick; False when the tower is not
-        there or the engine refuses."""
-        from bloonsim.match import actions as A
+    def apply(self, r: Any, step: tuple, until: int = 1 << 30) -> bool:
+        """Play ``step`` on ``r`` as the bot plays a plan step on the ladder: decided at the first of the bot's
+        decision ticks (every ``BOT_PERIOD_TICKS``) at which it is due (``plan.clock``: its ticks into its round, at
+        once when the round is over), landing ``REACTION_DELAY_TICKS`` later; ``r`` ends past the landing, where the
+        bot can decide again. False when it would land after ``until`` (not played), the tower is not there, the
+        cash does not cover it or the engine refuses."""
+        from bloonsim.decision_core import plan as P
+        from bloonsim.league.game import BOT_PERIOD_TICKS as PERIOD, REACTION_DELAY_TICKS as DELAY
+        from bloonsim.match.actions import SendBloons
 
         rnd, off, kind, typ, x, y, arg = step
-        t = max(self.tick_of(rnd, off), int(r.tick))
-        self.run_to(r, t)
-        if r.over:
-            return False
-        if kind == "place":
-            acts = [A.PlaceTower(typ, x, y)]
-        elif kind == "eco":
-            acts = [A.SendBloons(arg[0])] * int(arg[1])
-        elif kind == "power":
-            acts = [A.ActivatePower(arg, x, y)]
-        else:
-            tv = _tower_at(r.observe(self.me, since_tick=t), typ, x, y)
-            if tv is None:
+        t = max(self.tick_of(rnd, off) - PERIOD, int(r.tick))
+        t += -t % PERIOD
+        while True:
+            if t + DELAY > until:
+                self.why = "late"
                 return False
-            acts = [A.UpgradeTower(int(tv.id), int(arg)) if kind == "upgrade" else
-                    A.SellTower(int(tv.id)) if kind == "sell" else A.SetTargeting(int(tv.id), str(arg))]
-        seq = [r.submit(self.me, a, at_tick=t + i).seq for i, a in enumerate(acts)][0]
-        r.step(1)
-        self.why = next((why for s, ok, why in r.poll_results() if s == seq and not ok), None)
+            self.run_to(r, t)
+            if r.over:
+                return False
+            ms = r.state
+            if P.clock(ms) >= (rnd, off):
+                break
+            t += PERIOD
+        if kind == "eco":
+            acts = tuple(SendBloons(arg[0]) for _ in range(int(arg[1])))
+        else:
+            acts = P.actions(P.Step("buy" if kind == "place" else kind, tower=typ, spot=None if x is None else (x, y),
+                                    path=arg if kind == "upgrade" else None,
+                                    what=arg if kind in ("target", "power") else None), ms, self.me, self.gd)
+        if not acts or P.cost(acts, ms, self.me, self.gd) > float(ms.players[self.me].cash) + 1e-6:
+            self.why = "no tower" if not acts else "cash"
+            return False
+        seqs = {r.submit(self.me, a, at_tick=t + DELAY).seq for a in acts}
+        self.run_to(r, t + DELAY + 1)
+        self.why = next((why for s, ok, why in r.poll_results() if s in seqs and not ok), None)
         return self.why is None
 
     def steps_of(self, rows: Sequence[tuple]) -> list[tuple]:
@@ -305,19 +318,23 @@ class Seat:
                 "d_W_end": g.get("W_end")}
 
     def play(self, line: Sequence[tuple]) -> dict:
-        """``line`` played here from the start: the ladder's verdict of round k on its moves up to T (with the
-        search's own W there, the same number), and the whole line's value."""
+        """``line`` played here from the start: the ladder's verdict of round k on the plan (the line's steps of
+        rounds up to k+1) as far as it has landed by T (with the search's own W there, the same number); the lives
+        the plan alone keeps to T2; and the whole line's value."""
+        plan = [st for st in line if st[0] <= self.k + 1]
         c = self.root.clone()
-        for st in line:
-            if self.tick_of(st[0], st[1]) <= self.T:
-                self.apply(c, st)
+        for st in plan:
+            if not self.apply(c, st, self.T) and self.why == "late":
+                break
         self.run_to(c, self.T + 1)
         out = {**self.brief(self.judge(c)), "W_search": round(self.value(c, self.marks[0]), 1)}
-        c = self.root.clone()
-        for st in line:
-            self.apply(c, st)
-        self.run_to(c, self.T2 + 1)
-        return {**out, "W_T2": round(self.value(c, self.marks[-1]), 1)}
+        for steps, key in ((plan, "lives_T2"), (line, "W_T2")):
+            c = self.root.clone()
+            for st in steps:
+                self.apply(c, st)
+            self.run_to(c, self.T2 + 1)
+            out[key] = max(0, int(c.lives(self.me))) if key == "lives_T2" else round(self.value(c, self.marks[-1]), 1)
+        return out
 
     def bound(self) -> float:
         """The mean over the verdict ticks of :meth:`bound_at`."""
@@ -579,18 +596,16 @@ class Search:
 
 def plan_steps(line: Sequence[Sequence[Any]], seat: Seat) -> list[dict[str, Any]]:
     """A line as the steps of ``bloonsim/decision_core/plan.py`` (kinds buy / upgrade / sell / target / eco / power;
-    ``tick`` and ``round`` as played on ``seat``; an eco step's ``income`` is the income after its sends), plus
-    ``offset``, the ticks into the round."""
+    ``round`` and ``offset`` the line's own; an eco step's ``income`` is the income after its sends on ``seat``)."""
     tiers: dict[tuple, list[int]] = {}
     out = []
     c = seat.root.clone()
     for st in line:
         rnd, off, kind, typ, x, y, arg = st
-        if seat.tick_of(rnd, off) > seat.T:  # the round searched beyond the plan
+        if rnd > seat.k + 1:  # the round searched beyond the plan
             break
         seat.apply(c, st)
-        d: dict[str, Any] = {"kind": "buy" if kind == "place" else kind, "tick": int(c.tick) - 1, "round": max(1, rnd),
-                             "offset": off}
+        d: dict[str, Any] = {"kind": "buy" if kind == "place" else kind, "round": rnd, "offset": off}
         if typ is not None:
             d["tower"] = typ
         if x is not None:
@@ -650,6 +665,7 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     res.update({"schema": SCHEMA, "map": s0.map, "side": s0.side, "k": a.k, "loadout": a.loadout,
                 "towers": list(s0.towers), "powers": list(s0.powers), "fids": list(a.fids),
                 "ladder": {s.fid: s.ladder for s in seats}, "steps": plan_steps(res["best"]["line"], s0),
+                "lives": min(v["lives_T2"] for v in res["best"]["seats"].values()),
                 "python_ticks": [int(s.root.python_ticks) for s in seats],
                 "wall_s": round(time.perf_counter() - t0, 1)})
     write_json(_dir(a.version, a.loadout, a.k) / f"{safe(s0.map)}_{safe(s0.side)}.json", res)
@@ -692,19 +708,13 @@ def main_search(argv: Sequence[str] | None = None) -> int:
           f"{a.procs} at a time", flush=True)
     t0 = time.perf_counter()
     run_procs(jobs, a.procs, 7200.0, lambda key, rc, log: print(f"{key[0]} {key[1]}: rc {rc}", flush=True))
-    # the files of bloonsim/decision_core/plan.py: {"map", "left": steps, "right": steps}; a side with no seat keeps
-    # what the file holds
-    pd = root / "bloonsim" / "decision_core" / "plans"
-    pd.mkdir(parents=True, exist_ok=True)
-    plans: dict[str, dict] = {}
+    # the files of bloonsim/decision_core/plan.py; a side with no seat keeps what the file holds
+    from bloonsim.decision_core import plan as P
+
     for f in sorted(od.glob("*.json")):
         r = json.loads(f.read_text(encoding="utf-8"))
-        pf = pd / f"{r['map']}.json"
-        p = plans.setdefault(r["map"], json.loads(pf.read_text(encoding="utf-8")) if pf.is_file() else {})
-        p.update({"map": r["map"], r["side"]: [{k: v for k, v in st.items() if k != "offset"} for st in r["steps"]]})
-    for name, p in plans.items():
-        (pd / f"{name}.json").write_text(json.dumps(p, indent=1) + "\n", encoding="utf-8")
-    print(f"search: wall {time.perf_counter() - t0:.0f} s, {len(plans)} plans -> {pd}")
+        P.save(r["map"], r["side"], r["steps"], r["lives"])
+    print(f"search: wall {time.perf_counter() - t0:.0f} s, plans -> {P.PLANS_DIR}")
     print("\n".join(table_lines(od)))
     return 0
 
@@ -719,7 +729,7 @@ def show_lines(res: dict) -> list[str]:
            f"{res['counts']}, python ticks {res.get('python_ticks')}"]
     out.append(f"  bound parts: {res.get('bound_parts')}")
     for st in res["steps"]:
-        out.append(f"  r{st['round']}+{st['offset']} (tick {st['tick']}): " + " ".join(
+        out.append(f"  r{st['round']}+{st['offset']}: " + " ".join(
             f"{st[x]}" for x in ("kind", "tower", "what", "spot", "path", "tier", "income") if x in st))
     out += ["", "| seat | line | pass | lives | W near | d W near | d W end | P lives | P W near |", "|---|" * 1 + "---|" * 8]
     for fid in res["fids"]:

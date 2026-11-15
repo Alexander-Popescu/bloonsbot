@@ -1,8 +1,9 @@
 """The bot's plan: one file per map, ``decision_core/plans/<map>.json``, written by the optimiser, read here.
 
-    {"map": "park", "left": [step, ...], "right": [step, ...]}
+    {"map": "park", "left": [step, ...], "right": [step, ...], "lives": {"left": 120, "right": 150}}
 
-The steps of a map side are in the order they are played. A step is an object with only the fields its kind needs:
+``lives`` (:func:`lives`): the lives the side's plan keeps through the rounds it was searched over, on its worst
+seat; what the plan gives away is no attack. The steps of a map side are in the order they are played. A step is an object with only the fields its kind needs:
 
 | kind      | fields                          | done when                                                        |
 |-----------|---------------------------------|------------------------------------------------------------------|
@@ -13,12 +14,13 @@ The steps of a map side are in the order they are played. A step is an object wi
 | eco       | what (the bloon set), income    | our income is at least ``income`` (``what`` is sent until then)  |
 | power     | what (the power), spot or none  | the power's uses are at least its count among the plan's steps   |
 
-and every step has ``tick`` and ``round``: when the optimiser's own game played it (what the overlay prints as
-"by round N", and what "behind the plan" is measured against). ``spot`` is ``[x, y]`` on that map side.
+and every step has ``round`` and ``offset``: when it is played, in ticks into that round (round 0: before round 1
+starts). ``spot`` is ``[x, y]`` on that map side.
 
-Live (:class:`~bloonsim.decision_core.player.PlanPlayer`): the first step not done is the next one; a step that
-costs cash goes out as soon as the cash covers it, a free one (sell, target, power) at its ``tick``. What is done is
-read from the board, so after a reaction the bot is back in the plan at the first step its board does not satisfy.
+The first step not done is the next one, and it is played by one rule (:func:`due`), read by the live player, its
+forks and the plan search alike: at its ticks into its round (at once when its round is over), and not before the
+cash covers it. What is done is read from the board, so after a reaction the bot is back in the plan at the first
+step its board does not satisfy.
 """
 
 from __future__ import annotations
@@ -41,8 +43,8 @@ NAMES = {"BananaFarm": "farm", "Bloonchipper": "Chipper", "MonkeyApprentice": "A
 @dataclass(frozen=True)
 class Step:
     kind: str
-    tick: int = 0
     round: int = 1
+    offset: int = 0
     tower: str | None = None
     spot: tuple[float, float] | None = None
     path: int | None = None
@@ -58,32 +60,43 @@ def step_from(d: dict[str, Any]) -> Step:
     if d.get("kind") not in KINDS:
         raise ValueError(f"plan step kind {d.get('kind')!r} is not one of {KINDS}")
     spot = d.get("spot")
+    d = {k: v for k, v in d.items() if k in Step.__dataclass_fields__}  # a stand-in plan's ``tick`` is not read
     return Step(**{**d, "spot": None if spot is None else (float(spot[0]), float(spot[1]))})
 
 
 @lru_cache(maxsize=None)
+def _doc(map_name: str) -> dict[str, Any]:
+    try:
+        return json.loads((PLANS_DIR / f"{map_name}.json").read_text(encoding="utf-8"))
+    except OSError:
+        return {}
+
+
 def load(map_name: str, side: str) -> tuple[Step, ...]:
     """The steps of ``map_name``'s ``side`` (``left`` / ``right``); () when the map has no plan file."""
-    try:
-        doc = json.loads((PLANS_DIR / f"{map_name}.json").read_text(encoding="utf-8"))
-    except OSError:
-        return ()
-    return tuple(step_from(s) for s in doc.get(str(side)) or ())
+    return tuple(step_from(s) for s in _doc(map_name).get(str(side)) or ())
 
 
-def save(map_name: str, side: str, steps: Sequence[Step]) -> Path:
-    """Write ``steps`` as ``side`` of ``map_name``'s plan (the other side of the file is kept)."""
+def lives(map_name: str, side: str) -> int:
+    """The lives the side's plan keeps on its worst searched seat (no number: every life counts)."""
+    return int((_doc(map_name).get("lives") or {}).get(str(side), 1 << 30))
+
+
+def save(map_name: str, side: str, steps: Sequence[Any], kept: int | None = None) -> Path:
+    """Write ``steps`` (:class:`Step` or their dicts) as ``side`` of ``map_name``'s plan, with the lives it keeps
+    (the other side of the file is kept)."""
     path = PLANS_DIR / f"{map_name}.json"
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except OSError:
-        doc = {}
-    doc.update({"map": str(map_name), str(side): [s.to_dict() for s in steps]})
+    doc = dict(_doc(map_name))
+    doc.update({"map": str(map_name), str(side): [s.to_dict() if isinstance(s, Step) else dict(s) for s in steps]})
+    doc["lives"] = {k: v for k, v in (doc.get("lives") or {}).items() if k != str(side)}
+    if kept is not None:
+        doc["lives"][str(side)] = int(kept)
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = ['"map": ' + json.dumps(doc["map"])] + [
         f'"{sd}": [\n  ' + ",\n  ".join(json.dumps(s) for s in doc[sd]) + "\n ]" for sd in ("left", "right") if sd in doc]
+    rows.append('"lives": ' + json.dumps(doc["lives"]))
     path.write_text("{\n " + ",\n ".join(rows) + "\n}\n", encoding="utf-8")  # one step per line
-    load.cache_clear()
+    _doc.cache_clear()
     return path
 
 
@@ -129,40 +142,59 @@ def next_index(steps: Sequence[Step], state: Any, me: int, sold: frozenset | set
     return next((i for i in range(len(steps)) if not done(steps, i, state, me, sold)), None)
 
 
-def action(s: Step, state: Any, me: int) -> Any:
-    """The action that plays ``s`` on ``state`` (None: its tower does not stand)."""
+def actions(s: Step, state: Any, me: int, gd: Any) -> tuple:
+    """The actions that play ``s`` on ``state``: one, or every send an eco step's income still needs ((): its tower
+    does not stand)."""
     from bloonsim.match.actions import ActivatePower, PlaceTower, SellTower, SendBloons, SetTargeting, UpgradeTower
 
     if s.kind == "buy":
-        return PlaceTower(str(s.tower), float(s.spot[0]), float(s.spot[1]))
+        return (PlaceTower(str(s.tower), float(s.spot[0]), float(s.spot[1])),)
     if s.kind == "eco":
-        return SendBloons(str(s.what))
+        from bloonsim.match.sends import quote
+
+        up = float(quote(state, gd, int(me), str(s.what), False, False).income_change)
+        need = float(s.income or 0.0) - float(state.players[int(me)].income)
+        return tuple(SendBloons(str(s.what)) for _ in range(max(1, math.ceil(need / up - 1e-9) if up > 0 else 1)))
     if s.kind == "power":
-        return ActivatePower(str(s.what)) if s.spot is None else ActivatePower(str(s.what), float(s.spot[0]),
-                                                                              float(s.spot[1]))
+        return (ActivatePower(str(s.what)) if s.spot is None else ActivatePower(str(s.what), float(s.spot[0]),
+                                                                               float(s.spot[1])),)
     t = tower_at(state, me, s.tower, s.spot)
     if t is None:
-        return None
+        return ()
     if s.kind == "upgrade":
-        return UpgradeTower(int(t.id), int(s.path or 0))
-    return SellTower(int(t.id)) if s.kind == "sell" else SetTargeting(int(t.id), str(s.what))
+        return (UpgradeTower(int(t.id), int(s.path or 0)),)
+    return (SellTower(int(t.id)) if s.kind == "sell" else SetTargeting(int(t.id), str(s.what)),)
 
 
-def cost(a: Any, state: Any, me: int, gd: Any) -> float:
-    """The cash ``a`` takes on ``state`` (a purchase at the engine's price, a send at its quote, else 0; inf: the
-    engine would refuse it)."""
-    name = type(a).__name__
+def cost(acts: Sequence[Any], state: Any, me: int, gd: Any) -> float:
+    """The cash a step's actions take on ``state`` (purchases at the engine's price, sends at their quote, else 0;
+    inf: the engine would refuse them)."""
+    name = type(acts[0]).__name__
     if name in ("PlaceTower", "UpgradeTower"):
         from bloonsim.lab.answers import price_actions
 
-        c = price_actions(state, me, gd, (a,))
+        c = price_actions(state, me, gd, tuple(acts))
         return math.inf if c is None else float(c)
     if name == "SendBloons":
         from bloonsim.match.sends import quote
 
+        a = acts[0]
         q = quote(state, gd, int(me), a.bloonset, bool(a.camo), bool(a.regrow))
-        return float(q.cost) if q.unlocked and q.modifiers_allowed else math.inf
+        return len(acts) * float(q.cost) if q.unlocked and q.modifiers_allowed else math.inf
     return 0.0
+
+
+def clock(state: Any) -> tuple[int, int]:
+    """(the round, ticks into it) of ``state``; before round 1 starts (0, ticks since the match started)."""
+    r = state.round
+    return int(r.current or 0), int(round((float(state.time) - float(r.round_started_at)) * 60.0))
+
+
+def due(s: Step, acts: Sequence[Any], state: Any, me: int, gd: Any) -> bool:
+    """The plan's one timing rule: ``s`` is played at its ticks into its round (at once when its round is over) and
+    not before the cash covers it."""
+    return clock(state) >= (int(s.round), int(s.offset)) and \
+        cost(acts, state, me, gd) <= float(state.players[int(me)].cash) + 1e-6
 
 
 def words(steps: Sequence[Step], i: int) -> str:
@@ -187,8 +219,8 @@ def words(steps: Sequence[Step], i: int) -> str:
         txt = f"{n}{at} targets {s.what}"
     else:
         txt = f"{n}{at}"
-    return f"{txt} by round {int(s.round)}"
+    return f"{txt} by round {max(1, int(s.round))}"
 
 
-__all__ = ["KINDS", "PLANS_DIR", "SPOT_PX", "Step", "action", "cost", "done", "load", "next_index", "save",
-           "step_from", "tower_at", "words"]
+__all__ = ["KINDS", "PLANS_DIR", "SPOT_PX", "Step", "actions", "clock", "cost", "done", "due", "lives", "load",
+           "next_index", "save", "step_from", "tower_at", "words"]

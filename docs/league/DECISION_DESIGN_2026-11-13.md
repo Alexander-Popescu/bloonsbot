@@ -7,16 +7,21 @@ Approved by the owner 2026-11-14; it replaces the line-table core (archived with
 
 1. **The plan.** Offline, the optimiser writes one plan per map for the bot's fixed loadout (Banana Farm, Bloon
    Chipper, Monkey Apprentice; Tower Boost, Bloon Boost, Red Hot Spikes): `decision_core/plans/<map>.json`,
-   `{"map", "left": [steps], "right": [steps]}`. A step is `{kind, tick, round}` plus what its kind needs:
+   `{"map", "left": [steps], "right": [steps], "lives": {side: n}}`. A step is `{kind, round, offset}` (ticks into
+   the round; round 0 is before round 1 starts) plus what its kind needs:
    `buy` (tower, spot), `upgrade` (tower, spot, path, tier), `sell` (tower, spot), `target` (tower, spot, what),
    `eco` (what = the bloon set, income = send until our income is at least this), `power` (what, spot or none).
    The format, the loader and `save` are in `plan.py`, with the table of when a step counts as done.
-2. **Following it** (`PlanPlayer._step`). The next step is the first one the board does not satisfy. A step that
-   costs cash goes out as soon as the cash covers it; a free one (sell, target, power) at its tick. Nothing is
-   weighed. A step the engine refuses for good, or that cannot be played at all, is dropped and the plan goes on.
+2. **Following it** (`PlanPlayer._step`). The next step is the first one the board does not satisfy. It is played
+   by one rule, `plan.due`, read by the player, its forks and the plan search (`Seat.apply`): at its ticks into
+   its round (at once when that round is over), and not before the cash covers it; an eco step sends at once
+   every send its income needs. The ladder game runs on the record's round clock, as the search does, so a plan
+   scores on the ladder what it scored in the search. Nothing is weighed. A step the engine refuses for good, or that cannot be played at all, is dropped and the plan goes on.
 3. **The triggers**, read at a think (every 60 ticks; `PlanPlayer._think`):
    - *an attack*: the real position is forked 1,200 ticks ahead with the plan followed inside the fork and bananas
-     collected; lives lost in the fork is the trigger. The danger trigger (`opponent/danger.py`: a leak, or sent
+     collected; lives lost in the fork is the trigger, past the ones the plan itself gives away (the file's
+     `lives`: what the plan's line keeps through its searched rounds on its worst seat; the search prices a life
+     and may let some go, and that is no attack). The danger trigger (`opponent/danger.py`: a leak, or sent
      bloons deep on our side) brings the next think forward to 15 ticks after the last one;
    - *a sell to rush* (`_he_sold`): a tower of his is gone, or his cash rose between two looks by more than his
      income plus `CASH_JUMP` (500). Each of the three largest sends his cash pays is forked on our side;
@@ -69,6 +74,5 @@ Named numbers, all of them: `react.HOLD_TICKS` 1200, `RUSH_TICKS` 3600, `RUSH_N`
 - open: a kill found "guaranteed" has run once in a league game before his repeated answers were added (fork 191
   damage, real 34); with them the same send reads 37 and is not sent. No kill has been sent since: the sending
   path ran, a real kill has not been seen.
-- open: a free step's tick comes from the plan's own game, whose rounds start at other ticks than the match's;
-  live the forks run on the decider's thread and their wall time per think is not measured.
+- open: live the forks run on the decider's thread and their wall time per think is not measured.
 - open: sends with camo or regrow are not candidates; his reaction in a kill fork lands at once (9 ticks).

@@ -39,7 +39,8 @@ def steps_of(g: dict, gd) -> list:  # noqa: ANN001
     for tick, rnd, name, what, a, b, _ok in rows:
         if name == "SellTower" or what == "TowerPower_Boost":
             break  # that game's reaction to its opponent starts here: the quiet plan ends before it
-        kw = {"kind": KIND[name], "tick": int(tick), "round": max(1, int(rnd))}
+        start = int((g.get("round_ticks") or {}).get(str(int(rnd)), 0))
+        kw = {"kind": KIND[name], "round": int(rnd), "offset": max(0, int(tick) - start)}
         if name == "PlaceTower":
             kw.update(tower=what, spot=(float(a), float(b)))
         elif name == "SendBloons":

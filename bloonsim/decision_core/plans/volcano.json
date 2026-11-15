@@ -1,37 +1,9 @@
 {
  "map": "volcano",
  "left": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 779,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    96.0,
-    198.0
-   ],
-   "tick": 1499,
-   "tower": "Bloonchipper"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 2,
-   "spot": [
-    20.0,
-    20.0
-   ],
-   "tick": 2161,
-   "tier": 1,
-   "tower": "BananaFarm"
-  }
- ]
+  {"kind": "buy", "offset": 420, "round": 1, "spot": [20.0, 20.0], "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 1140, "round": 1, "spot": [96.0, 198.0], "tower": "Bloonchipper"},
+  {"kind": "upgrade", "offset": 660, "path": 0, "round": 2, "spot": [20.0, 20.0], "tier": 1, "tower": "BananaFarm"}
+ ],
+ "lives": {"left": 116}
 }

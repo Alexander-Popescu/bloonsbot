@@ -1,59 +1,13 @@
 {
  "map": "frozen_river",
  "left": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    58.00520324707031,
-    132.265625
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "round": 2,
-   "spot": [
-    20.0,
-    108.0
-   ],
-   "tick": 1812,
-   "tower": "BananaFarm"
-  }
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [58.00520324707031, 132.265625], "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 420, "round": 2, "spot": [20.0, 108.0], "tower": "BananaFarm"}
  ],
  "right": [
-  {
-   "kind": "buy",
-   "round": 1,
-   "spot": [
-    92.0,
-    164.0
-   ],
-   "tick": 0,
-   "tower": "MonkeyApprentice"
-  },
-  {
-   "kind": "buy",
-   "round": 2,
-   "spot": [
-    220.0,
-    108.0
-   ],
-   "tick": 1452,
-   "tower": "BananaFarm"
-  },
-  {
-   "kind": "upgrade",
-   "path": 0,
-   "round": 2,
-   "spot": [
-    92.0,
-    164.0
-   ],
-   "tick": 1812,
-   "tier": 1,
-   "tower": "MonkeyApprentice"
-  }
- ]
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [92.0, 164.0], "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 60, "round": 2, "spot": [220.0, 108.0], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 420, "path": 0, "round": 2, "spot": [92.0, 164.0], "tier": 1, "tower": "MonkeyApprentice"}
+ ],
+ "lives": {"left": 111, "right": 102}
 }

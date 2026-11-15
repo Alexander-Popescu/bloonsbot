@@ -6,8 +6,8 @@
 
 The tier default is ``ladder_lib.params.LADDER_TIER`` (shared with every search's replay of the bot's game).
 
-A ladder game is the league's survival game (``league.game.run_game``'s construction, its loop constants) driven by
-:class:`Driver`, which stops exactly when a round starts (``StopWhen(round_reached=R)``). ``--round K`` plays rounds
+A ladder game is the league's survival game (``league.game.run_game``'s construction, its loop constants) on the
+record's round clock (:mod:`ladder_lib.clock`, as the plan search plays), driven by :class:`Driver`, which stops exactly when a round starts (``StopWhen(round_reached=R)``). ``--round K`` plays rounds
 1..K and round K+1 with the bot still acting, and stops at T(K+2) (``hold_rounds`` 2: T(K+3)). At every stop T(j+1):
 the snapshot of both seats, the state stored (``fork.pool.dumps``) and a clone of the rollout kept for the frozen hold
 of round j (run once the main run has reached T(j+2), when the opponent's round-(j+1) submissions are known).
@@ -253,7 +253,15 @@ def _setup_rest(fixture: Mapping[str, Any], gd: Any, cfg: Any, game: dict, b: in
     start = {"lives": start_lives, "cash": [float(ms0.players[0].cash), float(ms0.players[1].cash)],
              "income": [float(ms0.players[0].income), float(ms0.players[1].income)]}
     ms0.players[p].lives = int(ms0.players[p].lives) + G.LIVES_OFFSET
-    r = Rollout(ms0, gd, copy=False, require_native=False)
+    # one clock: the record's round starts and seeds, the clock of the opponent's inputs, of P and of the plan search
+    from bloonsim.league import paths
+    from bloonsim.players.pro import load_records
+
+    from ladder_lib.clock import clocked, record_clock
+
+    mid = str(fixture["seat_row"]["match_id"])
+    rec = load_records(str(paths.records_dataset(dataset, mid)))[mid]
+    r = clocked(Rollout(ms0, gd, copy=False, require_native=False), *record_clock(rec))
     for i, s in enumerate(slots):
         bind = getattr(s.player, "bind_match", None)
         if bind is not None:
