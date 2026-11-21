@@ -60,8 +60,12 @@ Done (2026-11-14):
     of 34 without a flag), 4,365 s (a second copy ran beside it for some minutes). Every failing seat but one
     in each round is a pro with a power the bot cannot have. DUDOCSF/1: the same W in the search and on the
     ladder (10,231), no farm sale.
-  - The long run: `python3 -I tools/venv_run.py <root> tools/ladder.py rounds --from 4 --to 10 --procs 6` (rounds
-    1 to 3 are on disk in `ladder/rounds` and are skipped). About an hour a round from round 2 on.
+  - Round 3 was stopped in its search with 13 of 28 plans on disk (no plan file written: the files hold the
+    round-2 plans); the long run goes on from them.
+  - The long run: `python3 -I tools/venv_run.py <root> tools/ladder.py rounds --from 3 --to 10 --procs 6` (rounds
+    1 and 2 are on disk in `ladder/rounds` and are skipped). About an hour a round from round 2 on. A stop of the
+    command can leave its six search processes running until their map is done; wait for them before starting it
+    again, or two copies search the same maps.
   - Eco sends are in the move set (every layer, one send and as many as the cash and queue take) and lose on
     value in rounds 1-2: the near horizon is `NEAR_ROUNDS` 5 rounds, about 16 payouts, so a 42-dollar send (+1.7
     income, 0.0405 a dollar) returns about 0.65 dollars a dollar when bought last and about 1.0 with the window's

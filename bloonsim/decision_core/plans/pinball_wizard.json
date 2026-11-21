@@ -1,10 +1,22 @@
 {
  "map": "pinball_wizard",
+ "left": [
+  {"kind": "buy", "offset": 360, "round": 1, "spot": [219.07899739852786, 19.073410751913677], "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 1080, "round": 1, "spot": [90.00477056283559, 163.55211927245597], "tower": "MonkeyApprentice"},
+  {"kind": "target", "offset": 1080, "round": 1, "spot": [90.00477056283559, 163.55211927245597], "tower": "MonkeyApprentice", "what": "Strong"},
+  {"kind": "upgrade", "offset": 120, "path": 0, "round": 2, "spot": [219.07899739852786, 19.073410751913677], "tier": 1, "tower": "BananaFarm"},
+  {"income": 251.0, "kind": "eco", "offset": 0, "round": 3, "what": "RedGroup1"},
+  {"kind": "upgrade", "offset": 60, "path": 1, "round": 3, "spot": [90.00477056283559, 163.55211927245597], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 1140, "path": 0, "round": 3, "spot": [219.07899739852786, 19.073410751913677], "tier": 2, "tower": "BananaFarm"}
+ ],
  "right": [
   {"kind": "buy", "offset": 360, "round": 1, "spot": [20.0, 20.0], "tower": "BananaFarm"},
   {"kind": "buy", "offset": 1080, "round": 1, "spot": [148.0, 164.0], "tower": "MonkeyApprentice"},
   {"kind": "target", "offset": 1080, "round": 1, "spot": [148.0, 164.0], "tower": "MonkeyApprentice", "what": "Strong"},
-  {"kind": "upgrade", "offset": 120, "path": 0, "round": 2, "spot": [20.0, 20.0], "tier": 1, "tower": "BananaFarm"}
+  {"kind": "upgrade", "offset": 120, "path": 0, "round": 2, "spot": [20.0, 20.0], "tier": 1, "tower": "BananaFarm"},
+  {"income": 251.0, "kind": "eco", "offset": 0, "round": 3, "what": "RedGroup1"},
+  {"kind": "upgrade", "offset": 60, "path": 1, "round": 3, "spot": [148.0, 164.0], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 1140, "path": 0, "round": 3, "spot": [20.0, 20.0], "tier": 2, "tower": "BananaFarm"}
  ],
- "lives": {"right": 144}
+ "lives": {"left": 148, "right": 148}
 }
