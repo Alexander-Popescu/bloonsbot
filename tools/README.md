@@ -17,6 +17,7 @@ owner's go every time. One-off probes, checks, audits, proofs and log printers a
 | `plan_log.py` | a game's decision log in words: what the bot issued, the plan's next steps, what it weighed | `run plan_log.py <log.jsonl.gz> [--acts]` |
 | `plan_from_ladder.py` | stand-in plans (`bloonsim/decision_core/plans/`) from the best ladder game of each map side, until the optimiser writes them | `run plan_from_ladder.py --version <ladder folder>` |
 | `ladder.py` + `ladder_lib/` | the round ladder: games against the pro in the same seat, the table with the verdict, the search, the drills (`docs/league/ROUND_LADDER.md`, `SEARCH_V2.md`) | `run ladder.py run --version worktree --round K --loadout own --procs 3`; `run ladder.py table\|same\|diff\|search\|...` (`--help`) |
+| `watch.py` | a window that shows the bot playing one recorded pro seat as the ladder does (its field, round, cash, income, lives, the plan's next steps and what it weighs); space pauses, up/down speed, escape quits | `run watch.py --map <map> [--seat <match/side>] [--speed N]` |
 | `scan.py` | every decision of a ladder folder or a version's league games that breaks a named check, with the lives it cost. It reads the archived table core's `tables/1` records: on the plan bot's logs it finds nothing until it is rewritten for `plan/1` records | `run scan.py --logs <ladder>/<version>/<loadout>/r<K>` |
 | `league.py` | the league (the gate after a block of rounds; the coordinator runs it) | `run league.py ...` |
 | `unused.py` | Python files no entry point imports | `run unused.py` |
