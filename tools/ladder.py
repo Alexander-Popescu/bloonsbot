@@ -3,7 +3,7 @@
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/ladder.py <subcommand> [args...]
 
 Subcommands: one, run (``ladder_lib.game``), ref (``ladder_lib.ref``), table (``ladder_lib.table``), diff
-(``ladder_lib.diff``), search (``ladder_lib.search``, the plan per map side). ``ref-one`` is the child of ``ref``,
+(``ladder_lib.diff``), search / rounds (``ladder_lib.search``, the plan per map). ``ref-one`` is the child of ``ref``,
 ``search-one`` of ``search``. A version is played by ``run`` in child processes started
 with ``version.game_cmd`` (PYTHONHASHSEED=0, no ``-I``), the version's pinned worktree as the root and this file as
 the script, so ``import bloonsim`` is the version's and ``import ladder_lib`` is this folder's: ``tools/`` is
