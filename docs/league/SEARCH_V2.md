@@ -18,6 +18,7 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    `towers`: `react.defend` on every think); what the defence costs and sells is in the W read after it. Dead in
    the fork: below every board that lives, the later the better.
 5. Between round ends the beam is ordered by W of "these moves, then nothing more" with the round bloons only.
+   The plan file no longer stores a `lives` floor: live, as in the test, the bot weighs every leak (`spare` 0).
 6. Cost bound: the rush test runs only at a round's end and only on the lines the beam keeps: at most `WIDTH` (32)
    tests a round, 3 rounds a search (96 tests, about a second each). Purchases are offered once a round.
 7. The pro recordings are only the comparison afterwards: `rounds` plays the ladder games after each round's

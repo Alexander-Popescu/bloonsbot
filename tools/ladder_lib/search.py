@@ -495,7 +495,7 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     for f in sorted(od.glob("*.json")):
         r = json.loads(f.read_text(encoding="utf-8"))
         for side, steps in r["steps"].items():
-            P.save(r["map"], side, steps, r["lives"])
+            P.save(r["map"], side, steps)  # no ``lives`` floor: live, as in the test, every leak is weighed
         print(f"{r['map']} {r['side']}: value {r['val']}, lives {r['lives']}, {len(r['steps'][r['side']])} steps, "
               f"{r['wall_s']} s")
     print(f"search: wall {time.perf_counter() - t0:.0f} s, plans -> {P.PLANS_DIR}")
