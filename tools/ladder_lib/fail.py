@@ -111,7 +111,7 @@ def fixture_md(game: Mapping[str, Any], ref: Mapping[str, Any] | None, v: Mappin
              "## Tests", ""]
     if whole:
         B, P, g = whole.get("B") or {}, whole.get("P") or {}, whole.get("gap") or {}
-        lines += [f"- whole verdict at {whole.get('at')} (life price ${_f(whole.get('price'), 0)}): "
+        lines += [f"- whole verdict at {whole.get('at')}: "
                   f"{'FAIL ' + ','.join(wf) + ' (' + str(whole.get('why')) + ')' if wf else 'pass'}; class "
                   f"{whole.get('cls')}; lives {B.get('lives')} / {P.get('lives')}; live round {k + 1} lost "
                   f"{B.get('live_lost')} / {P.get('live_lost')}; FW near {B.get('fw_near')} / {P.get('fw_near')}; W near "

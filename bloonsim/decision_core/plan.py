@@ -36,6 +36,20 @@ PLANS_DIR = Path(__file__).resolve().parent / "plans"
 KINDS = ("buy", "upgrade", "sell", "target", "eco", "power")
 #: a tower is "at the spot" within this many pixels
 SPOT_PX = 4.0
+#: what lives are worth, the two named numbers: dollars per life from full down to ``HALF_LIVES``, and that point
+LIFE_PRICE, HALF_LIVES = 20.0, 75
+
+
+def lives_worth(n: int) -> float:
+    """What ``n`` lives are worth in dollars, the one price of lives (the verdict, the plan search, the reactions):
+    ``LIFE_PRICE * n`` down to ``HALF_LIVES``; below, ``LIFE_PRICE * HALF_LIVES * (1 + ln(n / HALF_LIVES))`` (the
+    next life costs ``LIFE_PRICE * HALF_LIVES / n``: continuous at half, without bound toward 0); dead: below every
+    live position."""
+    if n <= 0:
+        return -1e9
+    return LIFE_PRICE * (n if n >= HALF_LIVES else HALF_LIVES * (1.0 + math.log(n / HALF_LIVES)))
+
+
 NAMES = {"BananaFarm": "farm", "Bloonchipper": "Chipper", "MonkeyApprentice": "Apprentice",
          "TowerPower_Boost": "Tower Boost", "BloonPower_Boost": "Bloon Boost", "TrackPower_RedHotSpikes": "Red Hot Spikes"}
 
@@ -222,5 +236,6 @@ def words(steps: Sequence[Step], i: int) -> str:
     return f"{txt} by round {max(1, int(s.round))}"
 
 
-__all__ = ["KINDS", "PLANS_DIR", "SPOT_PX", "Step", "actions", "clock", "cost", "done", "due", "lives", "load",
+__all__ = ["HALF_LIVES", "KINDS", "LIFE_PRICE", "PLANS_DIR", "SPOT_PX", "Step", "actions", "clock", "cost", "done",
+           "due", "lives", "lives_worth", "load",
            "next_index", "save", "step_from", "tower_at", "words"]
