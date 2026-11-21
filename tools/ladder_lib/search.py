@@ -37,9 +37,9 @@ D = 60
 WIDTH, GROUP = 32, 4
 #: coverage spots per tower type besides the map book's spots
 N_COVER = 4
-#: the power the plan may spend: Red Hot Spikes (the boosts are never plan moves). Every use of a power of ours is
-#: charged ``react.POWER_USE_PRICE`` in a board's worth (:meth:`Game.value`): a use is worth what it would be worth
-#: later; uncharged, the search spent every one in round 1
+#: the power the plan may spend: Red Hot Spikes, free (the owner: they cost nothing and are useless after a few
+#: rounds). The boosts are never plan moves; a boost used in the test rush is charged ``react.POWER_USE_PRICE``
+#: in a board's worth (:meth:`Game.value`)
 PLAN_POWERS: tuple[str, ...] = ("TrackPower_RedHotSpikes",)
 SIDES = ("left", "right")
 #: a map's two sides are one track mirrored when points at equal fractions of their routes keep their distances to
@@ -204,7 +204,8 @@ class Game:
 
         o = r.observe(ME, since_tick=int(r.tick))
         liq = float(o.me.cash or 0.0) + sum(float(t.sell_value or 0.0) for t in _towers(o))
-        spent = sum(self.uses[str(p.power)] - int(p.uses_left) for p in o.me.powers or ())
+        spent = sum(self.uses[str(p.power)] - int(p.uses_left) for p in o.me.powers or ()
+                    if str(p.power) not in PLAN_POWERS)
         return _fw(liq, float(o.me.income or 0.0), self.src.farm_rate(o), *self.near[m], float(self.lp.FARM_COLLECT)) \
             + lives_worth(int(r.lives(ME))) - POWER_USE_PRICE * spent
 

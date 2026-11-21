@@ -194,7 +194,8 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], spots: dict[str,
         xy = track_point(gd, sd.map_name, sd.map_side, name) if pd.placement_mode == "Tower" else None
         if pd.placement_mode != "Tower" or xy is not None:
             a = ActivatePower(name) if xy is None else ActivatePower(name, float(xy[0]), float(xy[1]))
-            out.append(Answer(P.NAMES.get(name, name.split("_", 1)[-1]), (a,), POWER_USE_PRICE))
+            out.append(Answer(P.NAMES.get(name, name.split("_", 1)[-1]), (a,),
+                              0.0 if name == "TrackPower_RedHotSpikes" else POWER_USE_PRICE))
     return sorted(out, key=lambda x: (bool(x.sells), x.cost))
 
 
