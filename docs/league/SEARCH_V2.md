@@ -33,6 +33,45 @@ Done (2026-11-14):
   The one difference: DUDOCSF/1 (fails in both), where the pro's cash jump fires the sell-to-rush trigger and the
   bot sells its farm for a Chipper against a rush that the record does not hold.
 
+- All rounds, one plan per map (branch `all-rounds`, 2026-11-20):
+  - Lives: `W = FW + plan.lives_worth(lives)` in the verdict and the search (flat 20 a life down to 75, then
+    `1500 * (1 + ln(lives / 75))`, dead below every live position); `LIFE_PRICE_BY_ROUND` is deleted.
+  - Powers: `PLAN_POWERS` is Red Hot Spikes only; a planned use is charged `react.POWER_USE_PRICE` (500) in a
+    line's value (the search's `W_search` is the verdict's W less that charge). Boosts are never plan moves.
+  - Round k: the stored plan's steps of rounds before k are played and kept, rounds k, k+1 and k+2 are searched
+    (the beam's layers), the value is the mean W at T(k+1), T(k+2), T(k+3), and the line's rounds up to k+1 are
+    written back to the same plan file. The stored plan's later steps are a seed (`plan`); round 1 starts afresh.
+    A seat whose record ends before T(k+2) is left out of round k.
+  - One plan per map: all recorded seats of both sides are valued together; a step's spot is in the first seat's
+    side and is mirrored on the other by `maps_ai.placement._mirror` (route fraction and offset; the sides' files
+    are x-flipped drawings 1 to 2 px apart, not exact copies), and the plan file's two lists are that one line. A
+    map whose routes are not congruent within `MIRROR_TOL_PX` (8) keeps a plan per side: cards, snowy_castle,
+    swamp, yellow_brick, ying_yang.
+  - `tools/ladder.py rounds --from A --to B --procs 6 [--version rounds] [--rerun]`: per round the search, the
+    plans, the 87 ladder games to that round, the table, one line (also `ladder/<version>/own/r<K>/ROUND.txt`; a
+    round with that file is skipped; a stopped round goes on from the results and games it has; everything else
+    it prints is in `rounds.log` beside it). Rerunning an early round cuts the plans back to that round.
+  - Time is bounded by layers (60 ticks apart over three rounds, 66 to 74) x `WIDTH` 32 lines x moves per line x
+    the map's seats; the window is three rounds at every k, so the cost per round grows only with the round's
+    length, the towers on the board (two upgrades and a sale each, every layer) and the bloons simulated. A round's
+    wall time is its largest map's: offside (7 seats) took 2,200 s in round 2, battle_sands (3 seats) 460 s.
+  - Measured (`rounds --from 1 --to 3 --procs 6`, folder `ladder/rounds`): round 1: 28 plans, search 77 of 87
+    seats pass, ladder 76 of 87 (47 of the 48 without a power flag), 1,759 s; round 2: search 75, ladder 73 (33
+    of 34 without a flag), 4,365 s (a second copy ran beside it for some minutes). Every failing seat but one
+    in each round is a pro with a power the bot cannot have. DUDOCSF/1: the same W in the search and on the
+    ladder (10,231), no farm sale.
+  - Round 3 was stopped in its search with 13 of 28 plans on disk (no plan file written: the files hold the
+    round-2 plans); the long run goes on from them.
+  - The long run: `python3 -I tools/venv_run.py <root> tools/ladder.py rounds --from 3 --to 10 --procs 6` (rounds
+    1 and 2 are on disk in `ladder/rounds` and are skipped). About an hour a round from round 2 on. A stop of the
+    command can leave its six search processes running until their map is done; wait for them before starting it
+    again, or two copies search the same maps.
+  - Eco sends are in the move set (every layer, one send and as many as the cash and queue take) and lose on
+    value in rounds 1-2: the near horizon is `NEAR_ROUNDS` 5 rounds, about 16 payouts, so a 42-dollar send (+1.7
+    income, 0.0405 a dollar) returns about 0.65 dollars a dollar when bought last and about 1.0 with the window's
+    9 payouts added, against 1.0 for cash held and about 1.3 for a farm dollar (its resale counts as liquid). Only
+    the search's value is near-only; the verdict also reads the end horizon, where income wins.
+
 Next (open):
 1. Bananas: the search collects every 60 ticks, the bot as they settle; no seat's verdict moved on it, the cash
    can differ by a banana for some ticks.

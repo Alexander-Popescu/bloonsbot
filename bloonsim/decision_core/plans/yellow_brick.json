@@ -10,7 +10,8 @@
   {"kind": "upgrade", "offset": 60, "path": 1, "round": 1, "spot": [96.0, 140.0], "tier": 1, "tower": "MonkeyApprentice"},
   {"kind": "upgrade", "offset": 420, "path": 0, "round": 1, "spot": [96.0, 140.0], "tier": 1, "tower": "MonkeyApprentice"},
   {"kind": "buy", "offset": 480, "round": 2, "spot": [116.0, 20.0], "tower": "BananaFarm"},
-  {"kind": "upgrade", "offset": 900, "path": 0, "round": 2, "spot": [116.0, 20.0], "tier": 1, "tower": "BananaFarm"}
+  {"kind": "upgrade", "offset": 900, "path": 0, "round": 2, "spot": [116.0, 20.0], "tier": 1, "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 1020, "round": 3, "spot": [218.0, 22.0], "tower": "BananaFarm"}
  ],
- "lives": {"left": 150, "right": 150}
+ "lives": {"left": 150, "right": 148}
 }

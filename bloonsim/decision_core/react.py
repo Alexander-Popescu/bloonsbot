@@ -25,7 +25,8 @@ THINK_TICKS = 60
 RUSH_TICKS = 3600
 #: the bloon sets tried per budget: the largest by total RBE
 RUSH_N = 3
-#: what one use of a power costs when answers are ordered by price (dollars)
+#: what one use of a power costs (dollars): an answer's cost here, and the charge of a planned Red Hot Spikes in
+#: the plan search (a use is worth what it would be worth later)
 POWER_USE_PRICE = 500.0
 #: a kill is guaranteed only when the fork's damage is at least his lives times this (latency, fork error)
 KILL_MARGIN = 1.25
@@ -188,33 +189,46 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], spots: dict[str,
 
 def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[P.Step], sold: Any, rows: list,
            stream: Sequence[Any] = (), what: str = "what is on our side", spare: int = 0) -> Answer | None:
-    """Fork the position (with ``stream``: a rush of his); when lives are lost beyond the ``spare`` ones the plan
-    itself gives away (``plan.lives``), fork the answers cheapest first and return the first that holds, else the
-    one that loses fewest lives (None: it holds, nothing helps, or the answer does as well bought one think later:
-    defence is bought at the last think it still works). Every fork is a row of ``rows`` (the overlay's
-    list); ``lost`` there counts past the spare lives."""
+    """Fork the position; when lives are lost beyond the ``spare`` ones the plan itself gives away (``plan.lives``),
+    fork the answers cheapest first up to the first that holds, and return the one that leaves us worth most: what
+    the lives it keeps are worth (``plan.lives_worth``) less its cost (None: it holds, no answer is worth its cost,
+    or the answer does as well bought one think later: defence is bought at the last think it still works).
+
+    ``stream``: a rush of his that is anticipated (he sold, his cash jumped) and not on the track. Against it the
+    answers are placements of base towers paid from cash: no upgrade, no power, no sale of a farm. The full list
+    is for what is on our side and seen. Every fork is a row of ``rows`` (the overlay's list); ``lost`` there
+    counts past the spare lives."""
     by = None if not stream else 1 - int(me)
     kw = dict(stream=stream, by=by, steps=steps, sold=sold, ticks=RUSH_TICKS if stream else HOLD_TICKS)
+    lives, spare = int(state.players[int(me)].lives), int(spare)
 
     def fork(ours: Sequence[Any] = (), late: int = 0) -> int:
-        return max(0, run(state, me, gd, ours=ours, late=late, **kw)[0] - int(spare))
+        return run(state, me, gd, ours=ours, late=late, **kw)[0]
+
+    def worth(lost: int, cost: float = 0.0) -> float:
+        # dead in the fork: only the lives lost count, so the answers that cut the damage are still taken, think
+        # after think, until one holds
+        return P.lives_worth(lives - lost) - cost if lost < lives else P.lives_worth(0) - lost
 
     base = fork()
-    rows.append({"kind": "attack", "what": what, "lost": base, "state": "holds" if base <= 0 else "does not hold"})
-    if base <= 0:
+    rows.append({"kind": "attack", "what": what, "lost": max(0, base - spare),
+                 "state": "holds" if base <= spare else "does not hold"})
+    if base <= spare:
         return None
     spots = {s.tower: s.spot for i, s in reversed(list(enumerate(steps)))
              if s.kind == "buy" and not P.done(steps, i, state, me, sold)}
     best: tuple[int, Answer] | None = None
     for a in answers(state, me, gd, towers, spots):
+        if stream and (a.sells or type(a.actions[0]).__name__ != "PlaceTower"):
+            continue
         lost = fork(a.actions)
-        rows.append({"kind": "answer", "what": a.label, "cost": a.cost, "sells": list(a.sells), "lost": lost,
-                     "state": "holds" if lost <= 0 else "does not hold"})
-        if best is None or lost < best[0]:
+        rows.append({"kind": "answer", "what": a.label, "cost": a.cost, "sells": list(a.sells),
+                     "lost": max(0, lost - spare), "state": "holds" if lost <= spare else "does not hold"})
+        if best is None or worth(lost, a.cost) > worth(best[0], best[1].cost):
             best = (lost, a)
-        if lost <= 0:
+        if lost <= spare:
             break
-    if best is None or best[0] >= base:
+    if best is None or worth(best[0], best[1].cost) <= worth(base):
         return None
     if fork(best[1].actions, THINK_TICKS) <= best[0]:  # it does as well at the next think: defence is bought last
         rows.append({"kind": "answer", "what": best[1].label, "state": "can wait"})

@@ -1,18 +1,20 @@
 {
  "map": "industrial_zone",
  "left": [
-  {"kind": "buy", "offset": 0, "round": 0, "spot": [134.0, 166.0], "tower": "MonkeyApprentice"},
-  {"kind": "target", "offset": 60, "round": 0, "spot": [134.0, 166.0], "tower": "MonkeyApprentice", "what": "Strong"},
-  {"kind": "buy", "offset": 240, "round": 2, "spot": [108.0, 20.0], "tower": "BananaFarm"},
-  {"kind": "sell", "offset": 960, "round": 2, "spot": [134.0, 166.0], "tower": "MonkeyApprentice"},
-  {"kind": "upgrade", "offset": 1020, "path": 0, "round": 2, "spot": [108.0, 20.0], "tier": 1, "tower": "BananaFarm"}
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [156.000068476015, 187.99993713121896], "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 60, "path": 1, "round": 1, "spot": [156.000068476015, 187.99993713121896], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 960, "round": 2, "spot": [209.8271505576449, 62.00011146374836], "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 600, "round": 3, "spot": [138.00026616328933, 230.0000577444029], "tower": "Bloonchipper"},
+  {"kind": "sell", "offset": 1080, "round": 3, "spot": [156.000068476015, 187.99993713121896], "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 1320, "round": 3, "spot": [211.72749257596254, 21.14369767589966], "tower": "BananaFarm"}
  ],
  "right": [
-  {"kind": "buy", "offset": 0, "round": 0, "spot": [82.0, 230.0], "tower": "MonkeyApprentice"},
-  {"kind": "upgrade", "offset": 60, "path": 0, "round": 1, "spot": [82.0, 230.0], "tier": 1, "tower": "MonkeyApprentice"},
-  {"kind": "buy", "offset": 240, "round": 2, "spot": [20.0, 20.0], "tower": "BananaFarm"},
-  {"kind": "upgrade", "offset": 600, "path": 1, "round": 2, "spot": [82.0, 230.0], "tier": 1, "tower": "MonkeyApprentice"},
-  {"kind": "upgrade", "offset": 960, "path": 0, "round": 2, "spot": [20.0, 20.0], "tier": 1, "tower": "BananaFarm"}
+  {"kind": "buy", "offset": 0, "round": 0, "spot": [84.0, 188.0], "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 60, "path": 1, "round": 1, "spot": [84.0, 188.0], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 960, "round": 2, "spot": [30.0, 62.0], "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 600, "round": 3, "spot": [102.0, 230.0], "tower": "Bloonchipper"},
+  {"kind": "sell", "offset": 1080, "round": 3, "spot": [84.0, 188.0], "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 1320, "round": 3, "spot": [26.0, 22.0], "tower": "BananaFarm"}
  ],
- "lives": {"left": 91, "right": 143}
+ "lives": {"left": 138, "right": 138}
 }

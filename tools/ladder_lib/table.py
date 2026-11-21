@@ -21,6 +21,8 @@ import statistics
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from bloonsim.decision_core.plan import lives_worth
+
 #: quantities of the per-round table, in order: (key, label, worse side, winners' line or None)
 QUANTITIES = (("lives", "lives", "low", None), ("lives_lost", "lives lost in the round", "high", "lives_lost"),
               ("income", "income", "low", "income"), ("liquid", "liquid (cash + sell)", "low", None),
@@ -380,11 +382,9 @@ def p_wealth(row: Mapping[str, Any], T: int, collect: float, j: int, ctx: Contex
     inc, fr, liq = float(row.get("income") or 0.0), float(row.get("farm_rate") or 0.0), float(row["liquid"])
     pn, rn = ctx.near(int(j), params.NEAR_ROUNDS, gd)
     pe, re_ = ctx.end(int(j), int(T), gd)
-    price = float(params.life_price(int(j) - 1))
     fn, fe = _fw(liq, inc, fr, pn, rn, collect), _fw(liq, inc, fr, pe, re_, collect)
-    lv = int(row["lives"])
-    return {"fw_near": round(fn, 1), "fw_end": round(fe, 1), "W_near": round(fn + price * lv, 1),
-            "W_end": round(fe + price * lv, 1)}
+    lw = lives_worth(int(row["lives"]))
+    return {"fw_near": round(fn, 1), "fw_end": round(fe, 1), "W_near": round(fn + lw, 1), "W_end": round(fe + lw, 1)}
 
 
 #: the quantities of ``P_diff`` (record - run P)
@@ -430,7 +430,7 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
                 k: int) -> dict[str, Any]:
     """The whole-position verdict of round ``k`` (ROUND1_READING.md §4a, the owner's rule): judged at T(k+2), after
     the bot played round k+1 itself, against P at its own T(k+2) (run P, else the record; ``sim_off`` by the same
-    tolerances there). ``W = FW + life_price(k) x lives`` at the near and end horizons (FW as H3, from round k+1,
+    tolerances there). ``W = FW + plan.lives_worth(lives)`` at the near and end horizons (FW as H3, from round k+1,
     the bot's liquid moved to P's clock). V1: ``W_B < FW_FRAC x W_P - W_EPS`` at both horizons; V2: ``lives_B <
     lives_P`` and ``FW_B < FW_P`` at both horizons. ``cls``: behind on both / lives only / economy only / none (FW at
     the near horizon). The frozen hold of round k+1 is reported with its natural / sent split, never a fail.
@@ -525,7 +525,6 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     else:
         T_P = int(((sim or {}).get("round_ticks") or {}).get(str(j + 1)) or P.get("tick")) if src == "sim" else \
             int(P.get("engine_tick") or P.get("tick"))
-    price = float(params.life_price(k))
     inc_B, inc_P = float(B["income"]), float(P.get("income") or 0.0)
     fr_B, fr_P = float(B.get("farm_rate") or 0.0), float(P.get("farm_rate") or 0.0)
     adj = inc_B * (T_P - T_B) / per if params.CLOCK_ADJUST and per > 0 else 0.0
@@ -537,8 +536,9 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
           "end_B": _fw(liq_B, inc_B, fr_B, pe, re_, params.FARM_COLLECT),
           "end_P": _fw(liq_P, inc_P, fr_P, pe, re_, collect_P)}
     lb, lp = int(B["lives"]), int(P["lives"])
-    W = {h: fw[h] + price * (lb if h.endswith("_B") else lp) for h in fw}
-    behind_w = [W[f"{h}_B"] < float(params.FW_FRAC) * W[f"{h}_P"] - float(params.W_EPS) for h in ("near", "end")]
+    W = {h: fw[h] + lives_worth(lb if h.endswith("_B") else lp) for h in fw}
+    behind_w = [W[f"{h}_B"] < W[f"{h}_P"] - (1.0 - float(params.FW_FRAC)) * abs(W[f"{h}_P"]) - float(params.W_EPS)
+                for h in ("near", "end")]  # W can be negative below half lives
     behind_fw = [fw[f"{h}_B"] < fw[f"{h}_P"] for h in ("near", "end")]
     v1 = all(behind_w)
     v2 = lb < lp and all(behind_fw)
@@ -558,7 +558,7 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     else:
         lp0 = (((((ref or {}).get("record") or {}).get(str(q))) or {}).get(str(k)) or {}).get("lives")
     out.update({
-        "fail": bool(failed), "failed": failed, "cls": cls, "price": price, "collect_P": round(collect_P, 4),
+        "fail": bool(failed), "failed": failed, "cls": cls, "collect_P": round(collect_P, 4),
         "B": {**B, "T": T_B, "liquid_clock": round(liq_B, 1), "fw_near": round(fw["near_B"], 1),
               "fw_end": round(fw["end_B"], 1), "W_near": round(W["near_B"], 1), "W_end": round(W["end_B"], 1),
               "live_lost": max(0, lb0 - lb)},
@@ -772,8 +772,8 @@ def whole_lines(vs: Sequence[Mapping[str, Any]], k: int, params: Any) -> list[st
     counted = [(v, w) for v, w in ws if w.get("counted")]
     fails = [(v, w) for v, w in counted if w.get("fail")]
     pw = [w for _v, w in counted if w.get("p_powers")]
-    lines = [f"## Whole verdict of round {k} at T({k + 2}) (the bot played round {k + 1}; life price "
-             f"${params.life_price(k):.0f}, unfitted)", "",
+    lines = [f"## Whole verdict of round {k} at T({k + 2}) (the bot played round {k + 1}; lives priced by "
+             f"plan.lives_worth)", "",
              f"- fixtures: {len(vs)}; counted: {len(counted)}; passed: {len(counted) - len(fails)} "
              f"({(100.0 * (len(counted) - len(fails)) / len(counted)) if counted else 0:.1f} %); failed V1 "
              f"{sum(1 for _v, w in fails if 'V1' in w['failed'])}, V2 {sum(1 for _v, w in fails if 'V2' in w['failed'])}",

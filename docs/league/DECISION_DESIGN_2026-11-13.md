@@ -55,6 +55,18 @@ Named numbers, all of them: `react.HOLD_TICKS` 1200, `RUSH_TICKS` 3600, `RUSH_N`
 
 ## Done / next
 
+- done (2026-11-20, branch `all-rounds`): lives have one price, `plan.lives_worth` (`LIFE_PRICE` 20 a life down
+  to `HALF_LIVES` 75; below, `20 * 75 * (1 + ln(lives / 75))`, so the next life costs `1500 / lives`; dead is below
+  every live position), read by the ladder's verdict, the plan search and `react.defend`. `defend` no longer takes
+  the first answer that holds: it takes the answer that leaves us worth most (the worth of the lives it keeps less
+  its cost; a power use costs `POWER_USE_PRICE`), and none when no answer is worth its cost.
+- done: rush anticipation. On the sell or cash-jump trigger alone (`defend` with a `stream`) the answers are base
+  towers placed from cash: no upgrade, no power, no farm sale. The full list (upgrades, placements, Tower Boost,
+  Red Hot Spikes, farm sales last) is for what is on our side and seen (the hold fork of the real position).
+- done: powers. The plan holds no Tower Boost or Bloon Boost (they stay in `defend` and `kill`); it may hold Red
+  Hot Spikes, each planned use charged `POWER_USE_PRICE` in the search's value. One plan per map: the file's two
+  sides are one line, the spots mirrored (`tools/ladder_lib/search.py`).
+
 - done: the format and loader; the player; the three triggers; the answers and the kill by forks; the two lists,
   the overlay panels and the smoke check printing them from the live replay; the table core, the labs, the answer
   enumeration, `economy/moves.py`, `ui/table.py` and the two opening builders archived (`archive/table_core/`).

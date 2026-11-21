@@ -48,13 +48,10 @@ class LadderParams:
     #: ``room`` (the record's ``room.name``, ``pool._room``) holds one of the words, case-insensitive; () = all rooms
     ROOMS: tuple = ("ZOMG",)
     # ---- the verdict (ROUND1_READING.md §4a, the owner's rule of 2026-11-13) ----
-    #: "whole": round k is judged at T(k+2), after the bot played round k+1 itself, on W = FW + life price x lives
-    #: (V1: behind on W at both horizons beyond ``FW_FRAC``; V2: behind on lives AND on FW at both horizons);
+    #: "whole": round k is judged at T(k+2), after the bot played round k+1 itself, on W = FW + what the lives are
+    #: worth (``decision_core.plan.lives_worth``, the one price of lives) (V1: behind on W at both horizons beyond ``FW_FRAC``; V2: behind on lives AND on FW at both horizons);
     #: "split": the old H1 / H2 / H3 at T(k+1). Both are always printed; this one decides pass / fail
     VERDICT: str = "whole"
-    #: ((from round, $ per life), ...): the price of round r is the last entry whose round is <= r (unfitted: the
-    #: core's flat $20)
-    LIFE_PRICE_BY_ROUND: tuple = ((1, 20.0),)
     #: V1 also needs W_B < W_P - W_EPS
     W_EPS: float = 0.0
     #: where the whole verdict's P comes from: "record" = the record itself (lives from the event-9 timeline; cash
@@ -117,10 +114,6 @@ class LadderParams:
     #: the frozen hold of a fork: the opponent's round-(j+1) submissions moved by the fork's T(j+1) - the main run's
     #: (his recorded inputs are re-timed onto the simulator's round clock, §1.1.3)
     HOLD_RETIME: bool = True
-    #: the owner 2026-11-13: lives are not a hard constraint; the search keeps every non-dominated end-of-round
-    #: line. ``LIFE_PRICE`` ($ per life) None = no weighting (frontier only); a number adds the line
-    #: ``FW_near - LIFE_PRICE x lives lost`` as "best priced" to the report (never used to prune)
-    LIFE_PRICE: float | None = None
     #: a defensive power use counts as a cost in the frontier (one more dimension, fewer is better)
     POWERS_IN_FRONTIER: bool = True
     #: wall cap of one search in seconds (the best so far is reported when it hits)
@@ -131,13 +124,6 @@ class LadderParams:
             return True
         low = str(room or "").lower()
         return any(str(w).strip().lower() in low for w in self.ROOMS if str(w).strip())
-
-    def life_price(self, r: int) -> float:
-        price = 0.0
-        for rr, v in sorted((int(a), float(b)) for a, b in self.LIFE_PRICE_BY_ROUND):
-            if rr <= int(r):
-                price = v
-        return price
 
     def beam(self, j: int) -> int:
         return int(self.BEAM_EARLY if int(j) <= self.BEAM_EARLY_ROUNDS else self.BEAM_LATE)

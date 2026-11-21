@@ -1,16 +1,18 @@
 {
  "map": "farmyard",
  "left": [
-  {"kind": "buy", "offset": 360, "round": 1, "spot": [20.0, 220.0], "tower": "BananaFarm"},
-  {"kind": "buy", "offset": 1080, "round": 1, "spot": [113.0, 166.0], "tower": "MonkeyApprentice"},
-  {"kind": "upgrade", "offset": 120, "path": 0, "round": 2, "spot": [20.0, 220.0], "tier": 1, "tower": "BananaFarm"},
-  {"kind": "upgrade", "offset": 480, "path": 1, "round": 2, "spot": [113.0, 166.0], "tier": 1, "tower": "MonkeyApprentice"},
-  {"kind": "upgrade", "offset": 660, "path": 0, "round": 2, "spot": [113.0, 166.0], "tier": 1, "tower": "MonkeyApprentice"}
+  {"kind": "buy", "offset": 360, "round": 1, "spot": [36.0, 220.00044243957552], "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 1080, "round": 1, "spot": [113.00028914965223, 166.0001802407069], "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 120, "path": 0, "round": 2, "spot": [36.0, 220.00044243957552], "tier": 1, "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 480, "path": 1, "round": 2, "spot": [113.00028914965223, 166.0001802407069], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 1020, "path": 0, "round": 3, "spot": [36.0, 220.00044243957552], "tier": 2, "tower": "BananaFarm"}
  ],
  "right": [
   {"kind": "buy", "offset": 360, "round": 1, "spot": [204.0, 220.0], "tower": "BananaFarm"},
-  {"kind": "buy", "offset": 1080, "round": 1, "spot": [134.0, 148.0], "tower": "Bloonchipper"},
-  {"kind": "buy", "offset": 1200, "round": 2, "spot": [76.0, 278.0], "tower": "BananaFarm"}
+  {"kind": "buy", "offset": 1080, "round": 1, "spot": [126.99971085034785, 166.00018024070684], "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 120, "path": 0, "round": 2, "spot": [204.0, 220.0], "tier": 1, "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 480, "path": 1, "round": 2, "spot": [126.99971008300781, 166.00018310546875], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 1020, "path": 0, "round": 3, "spot": [204.0, 220.0], "tier": 2, "tower": "BananaFarm"}
  ],
- "lives": {"left": 150, "right": 127}
+ "lives": {"left": 73, "right": 73}
 }
