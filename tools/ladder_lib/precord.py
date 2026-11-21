@@ -496,7 +496,7 @@ def _q(xs: Sequence[float]) -> str:
             f"{sum(1 for x in xs if abs(x) < 0.5)}")
 
 
-DIFF_KEYS = ("lives", "cash", "income", "liquid", "sell_total", "farm_rate", "fw_near", "W_near", "W_end", "T")
+DIFF_KEYS = ("lives", "cash", "income", "liquid", "sell_total", "farm_rate", "fw_near", "eco", "T")
 
 
 def diff_lines(rows: Sequence[Mapping[str, Any]], title: str) -> list[str]:
@@ -505,13 +505,13 @@ def diff_lines(rows: Sequence[Mapping[str, Any]], title: str) -> list[str]:
     lines = [f"## {title}", "", "| quantity | record - run P |", "|---|---|"]
     for key in DIFF_KEYS:
         lines.append(f"| {key} | {_q([(r.get('diff') or {}).get(key) for r in rows])} |")
-    lines += ["", "| seat | lives rec / sim | cash rec / sim | liquid rec / sim | W near rec / sim | d W near | T rec / "
+    lines += ["", "| seat | lives rec / sim | cash rec / sim | liquid rec / sim | economy rec / sim | d economy | T rec / "
               "sim | sample age | cash check | collect | simulated / why |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         a, b, d = r.get("rec") or {}, r.get("sim") or {}, r.get("diff") or {}
         lines.append(f"| {r.get('fid')} | {a.get('lives')} / {b.get('lives')} | {_f(a.get('cash'))} / "
-                     f"{_f(b.get('cash'))} | {_f(a.get('liquid'))} / {_f(b.get('liquid'))} | {_f(a.get('W_near'))} / "
-                     f"{_f(b.get('W_near'))} | {_f(d.get('W_near'))} | {a.get('T')} / {b.get('T')} | "
+                     f"{_f(b.get('cash'))} | {_f(a.get('liquid'))} / {_f(b.get('liquid'))} | {_f(a.get('eco'))} / "
+                     f"{_f(b.get('eco'))} | {_f(d.get('eco'))} | {a.get('T')} / {b.get('T')} | "
                      f"{a.get('sample_age')} | {_f(a.get('cash_check'))} | {a.get('collect')} | "
                      f"{','.join(r.get('simulated') or []) or '-'}{(' ' + str(r['why'])) if r.get('why') else ''} |")
     lines.append("")

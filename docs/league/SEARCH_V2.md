@@ -2,30 +2,27 @@
 
 Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search | search-one | search-show | rounds`.
 
-## The value now (branch `search-solo`, 2026-11-21): no opponent in the search
+## The score now (branch `one-score`, 2026-11-21): one order, no prices; the same in the search and live
 
-1. The game searched is the map, the bot's fixed loadout, and a second player who does nothing (lives raised so the
-   round bloons cannot end the match), on the simulator's own round clock. No recording is replayed and no seat is
-   needed: every map of the game gets a plan (`--maps` narrows). Seeds (pro, bot game) are gone.
-2. Moves: place, upgrade (towers and farms), eco sends, Red Hot Spikes. No sale, no boost, no targeting change.
-3. A line's value is the mean, over the ends of rounds k, k+1, k+2, of what its board is worth after the test rush:
-   `W = table._fw(cash + sale values, income, farm rate; the verdict's near horizon) + plan.lives_worth(lives)
-   - react.POWER_USE_PRICE per power use`, read when the rush is gone and the next round has started.
-4. The test rush (`Game.test`): budget = the cash plus every tower's sale (`react.funds`, the kill's own budget rule)
-   of the richest line the beam holds at that round's end, the same for every line of the round; the sends =
-   `react.rushes` (as many of one unlocked set as the budget buys, then Bloon Boost; the 3 largest by RBE), of which
-   the one that takes most lives from the board as it stands. The bot defends in the fork as live (`react.run` with
-   `towers`: `react.defend` on every think); what the defence costs and sells is in the W read after it. Dead in
-   the fork: below every board that lives, the later the better.
-5. Between round ends the beam is ordered by W of "these moves, then nothing more" with the round bloons only.
-   The plan file no longer stores a `lives` floor: live, as in the test, the bot weighs every leak (`spare` 0).
-6. Cost bound: the rush test runs only at a round's end and only on the lines the beam keeps: at most `WIDTH` (32)
-   tests a round, 3 rounds a search (96 tests, about a second each). Purchases are offered once a round.
-7. The pro recordings are only the comparison afterwards: `rounds` plays the ladder games after each round's
-   search and prints the seats passing the verdict. The verdict is unchanged; its horizon (`Context.near`) is the
-   one number the value still reads from the pool's references.
-8. The old valuation (plans replayed against recorded sends, `Seat`, seeds, the bound) was functions of
-   `search.py`; it is in git history only (before `search-solo`). Everything below this section describes it.
+1. The game searched: the map, the bot's loadout, nobody on the other side (round bloons only). Moves: place,
+   upgrade, eco sends, Red Hot Spikes (free). Never a sale or a boost. Rounds k to k+2 searched, plan kept to k+1.
+2. Economy (`plan.economy`): the money at the end of round `END_ROUND` (16) when nothing more is done = cash + every
+   tower's sale + income x the payouts left + farm bananas a round x `FARM_COLLECT` x the rounds left (at least
+   `MIN_ROUNDS_LEFT`, 5). Eco income and farm output are one rate; there is no near horizon.
+3. The order (`plan.score`): dead below everything (later death better); alive, every life below `HALF_LIVES`
+   (75) before any economy; at or above half, economy only. No price of a life, a boost or a tower anywhere.
+4. A line's value: the mean of that score at the ends of rounds k, k+1, k+2 with the round bloons only; a round end
+   whose board dies to the test rush (`Game.test`) counts as dead there, one that lives keeps its score.
+5. The test rush: budget = cash + every sale of the richest line (`react.funds`); candidates `react.rushes` (the 3
+   largest sets, each plain, camo, regrow, camo regrow where sold: at most 12 forks); the one that takes most lives
+   is forked once with the bot defending as live. At most 32 tests a round end, 3 round ends a search.
+6. Live (`react.defend`): a fork holds when it ends with at least half the lives (below half: no life lost). Else
+   the answers are forked in order (cash purchases and Red Hot Spikes cheapest first, then Tower Boost, then farm
+   sales) to the first that holds; the one whose fork ends best by the same score is taken, at the last think.
+7. Anticipation (`player._think`): when he sold a tower and every `KILL_PERIOD_TICKS`, each rush his cash pays (same
+   list) is forked; the answer is base towers from cash. The kill uses the same list.
+8. The verdict (`table.judge_whole`): economy and lives side by side (V1 economy behind beyond `FW_FRAC`; V2 behind
+   on lives and economy). Everything below this section is the older design.
 
 ## State (updated as work lands; branch `search-fix`, worktree `wt/search-fix`)
 

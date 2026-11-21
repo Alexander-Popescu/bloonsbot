@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from bloonsim.decision_core.plan import FARM_COLLECT as _FARM_COLLECT
+
 #: the one budget tier (a key of ``bloonsim.league.bots.TIERS``) of every offline ladder game and of every search's
 #: replay of the bot's game (``ladder.py one / run``, ``search``, ``search-one``, the
 #: drills): the search then replays the same bot game the ladder played at the same commit. The live loop does not
@@ -33,7 +35,7 @@ class LadderParams:
     #: H3 priced: the near horizon in rounds
     NEAR_ROUNDS: int = 5
     #: H3 priced: the share of a farm's bananas per round counted (collection loss)
-    FARM_COLLECT: float = 0.98
+    FARM_COLLECT: float = _FARM_COLLECT
     #: B's liquid moved to P's boundary tick by its income (``clock`` of §2.2)
     CLOCK_ADJUST: bool = True
     #: the frozen hold window is capped at the main run's T(j+2) + this many ticks (§2.1 item 4)
@@ -48,11 +50,12 @@ class LadderParams:
     #: ``room`` (the record's ``room.name``, ``pool._room``) holds one of the words, case-insensitive; () = all rooms
     ROOMS: tuple = ("ZOMG",)
     # ---- the verdict (ROUND1_READING.md §4a, the owner's rule of 2026-11-13) ----
-    #: "whole": round k is judged at T(k+2), after the bot played round k+1 itself, on W = FW + what the lives are
-    #: worth (``decision_core.plan.lives_worth``, the one price of lives) (V1: behind on W at both horizons beyond ``FW_FRAC``; V2: behind on lives AND on FW at both horizons);
+    #: "whole": round k is judged at T(k+2), after the bot played round k+1 itself, on the economy
+    #: (``decision_core.plan.economy``) and the lives side by side (V1: economy behind beyond ``FW_FRAC``; V2:
+    #: behind on lives AND on economy);
     #: "split": the old H1 / H2 / H3 at T(k+1). Both are always printed; this one decides pass / fail
     VERDICT: str = "whole"
-    #: V1 also needs W_B < W_P - W_EPS
+    #: V1 also needs the economy this many dollars behind
     W_EPS: float = 0.0
     #: where the whole verdict's P comes from: "record" = the record itself (lives from the event-9 timeline; cash
     #: and income from the last GT sample before T(k+2) moved to it by the recorded decisions, payouts and pickups;

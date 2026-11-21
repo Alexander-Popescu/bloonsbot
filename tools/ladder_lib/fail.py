@@ -114,9 +114,8 @@ def fixture_md(game: Mapping[str, Any], ref: Mapping[str, Any] | None, v: Mappin
         lines += [f"- whole verdict at {whole.get('at')}: "
                   f"{'FAIL ' + ','.join(wf) + ' (' + str(whole.get('why')) + ')' if wf else 'pass'}; class "
                   f"{whole.get('cls')}; lives {B.get('lives')} / {P.get('lives')}; live round {k + 1} lost "
-                  f"{B.get('live_lost')} / {P.get('live_lost')}; FW near {B.get('fw_near')} / {P.get('fw_near')}; W near "
-                  f"{B.get('W_near')} / {P.get('W_near')}, end {B.get('W_end')} / {P.get('W_end')}; break-even "
-                  f"$/life {g.get('breakeven_price')}",
+                  f"{B.get('live_lost')} / {P.get('live_lost')}; FW near {B.get('fw_near')} / {P.get('fw_near')}; economy "
+                  f"{B.get('eco')} / {P.get('eco')} (gap {g.get('eco')})",
                   f"- at {whole.get('at')}: bot T {B.get('T')} cash {_f(B.get('cash'), 0)} income {_f(B.get('income'), 0)} "
                   f"liquid {_f(B.get('liquid'), 0)} (clock {_f(B.get('liquid_clock'), 0)}) farm rate "
                   f"{_f(B.get('farm_rate'), 0)} towers {' '.join(f'{t[0]}{t[1]}{t[2]}' for t in B.get('towers') or [])}; "
