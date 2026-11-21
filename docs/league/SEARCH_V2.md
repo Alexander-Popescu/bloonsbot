@@ -51,9 +51,17 @@ Done (2026-11-14):
     plans, the 87 ladder games to that round, the table, one line (also `ladder/<version>/own/r<K>/ROUND.txt`; a
     round with that file is skipped; a stopped round goes on from the results and games it has; everything else
     it prints is in `rounds.log` beside it). Rerunning an early round cuts the plans back to that round.
-  - Time is bounded by layers (60 ticks apart over three rounds, about 66) x `WIDTH` 32 lines x moves per line;
-    the window is three rounds at every k, so the cost per round grows only with the round's length, the towers
-    on the board (two upgrades and a sale each, every layer) and the bloons simulated.
+  - Time is bounded by layers (60 ticks apart over three rounds, 66 to 74) x `WIDTH` 32 lines x moves per line x
+    the map's seats; the window is three rounds at every k, so the cost per round grows only with the round's
+    length, the towers on the board (two upgrades and a sale each, every layer) and the bloons simulated. A round's
+    wall time is its largest map's: offside (7 seats) took 2,200 s in round 2, battle_sands (3 seats) 460 s.
+  - Measured (`rounds --from 1 --to 3 --procs 6`, folder `ladder/rounds`): round 1: 28 plans, search 77 of 87
+    seats pass, ladder 76 of 87 (47 of the 48 without a power flag), 1,759 s; round 2: search 75, ladder 73 (33
+    of 34 without a flag), 4,365 s (a second copy ran beside it for some minutes). Every failing seat but one
+    in each round is a pro with a power the bot cannot have. DUDOCSF/1: the same W in the search and on the
+    ladder (10,231), no farm sale.
+  - The long run: `python3 -I tools/venv_run.py <root> tools/ladder.py rounds --from 4 --to 10 --procs 6` (rounds
+    1 to 3 are on disk in `ladder/rounds` and are skipped). About an hour a round from round 2 on.
   - Eco sends are in the move set (every layer, one send and as many as the cash and queue take) and lose on
     value in rounds 1-2: the near horizon is `NEAR_ROUNDS` 5 rounds, about 16 payouts, so a 42-dollar send (+1.7
     income, 0.0405 a dollar) returns about 0.65 dollars a dollar when bought last and about 1.0 with the window's
