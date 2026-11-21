@@ -5,13 +5,15 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing o
 
 1. on a **think** (every :data:`PERIOD_TICKS`, sooner when the danger trigger fires) the triggers are read:
    * **a sell to rush** (:meth:`_he_sold`: a tower of his is gone, or his cash rose by more than his income plus
-     :data:`CASH_JUMP`): each rush his cash pays is forked on our side;
+     :data:`CASH_JUMP`): each rush his cash pays is forked on our side; on this anticipation alone the answer is
+     a base tower placed from cash, never an upgrade, a power or a farm sale (those wait until the rush is seen);
    * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan followed in it;
      lives lost in the fork below what the plan itself keeps (``plan.lives``) is the trigger. The danger trigger (``opponent.danger``: a leak, or sent bloons deep on
      our side) brings this fork forward;
    * **an opening to kill** (every :data:`KILL_PERIOD_TICKS`): the sends our cash and our sales pay, forked on his
      side against his own answers, with a margin (:func:`~.react.kill`).
-   A trigger's reaction: the cheapest answer that holds (:func:`~.react.defend`), or the kill's sales and sends;
+   A trigger's reaction: the answer worth most by what lives are worth (:func:`~.react.defend`,
+   ``plan.lives_worth``), or the kill's sales and sends;
 2. else the send stream of a kill under way; else **the plan**: its first step the board does not satisfy, issued
    when it is due (:func:`~.plan.due`). That is also the return to the plan after a reaction, and what "the plan
    no longer fits" comes to: the bot is at the first step its board does not satisfy.
