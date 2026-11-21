@@ -1,6 +1,31 @@
 # The plan search (replaces search v1 / v2; their design is `archive/search_v2/SEARCH_V2_design.md`)
 
-Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search | search-one | search-show`.
+Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search | search-one | search-show | rounds`.
+
+## The value now (branch `search-solo`, 2026-11-21): no opponent in the search
+
+1. The game searched is the map, the bot's fixed loadout, and a second player who does nothing (lives raised so the
+   round bloons cannot end the match), on the simulator's own round clock. No recording is replayed and no seat is
+   needed: every map of the game gets a plan (`--maps` narrows). Seeds (pro, bot game) are gone.
+2. Moves: place, upgrade (towers and farms), eco sends, Red Hot Spikes. No sale, no boost, no targeting change.
+3. A line's value is the mean, over the ends of rounds k, k+1, k+2, of what its board is worth after the test rush:
+   `W = table._fw(cash + sale values, income, farm rate; the verdict's near horizon) + plan.lives_worth(lives)
+   - react.POWER_USE_PRICE per power use`, read when the rush is gone and the next round has started.
+4. The test rush (`Game.test`): budget = the cash plus every tower's sale (`react.funds`, the kill's own budget rule)
+   of the richest line the beam holds at that round's end, the same for every line of the round; the sends =
+   `react.rushes` (as many of one unlocked set as the budget buys, then Bloon Boost; the 3 largest by RBE), of which
+   the one that takes most lives from the board as it stands. The bot defends in the fork as live (`react.run` with
+   `towers`: `react.defend` on every think); what the defence costs and sells is in the W read after it. Dead in
+   the fork: below every board that lives, the later the better.
+5. Between round ends the beam is ordered by W of "these moves, then nothing more" with the round bloons only.
+   The plan file no longer stores a `lives` floor: live, as in the test, the bot weighs every leak (`spare` 0).
+6. Cost bound: the rush test runs only at a round's end and only on the lines the beam keeps: at most `WIDTH` (32)
+   tests a round, 3 rounds a search (96 tests, about a second each). Purchases are offered once a round.
+7. The pro recordings are only the comparison afterwards: `rounds` plays the ladder games after each round's
+   search and prints the seats passing the verdict. The verdict is unchanged; its horizon (`Context.near`) is the
+   one number the value still reads from the pool's references.
+8. The old valuation (plans replayed against recorded sends, `Seat`, seeds, the bound) was functions of
+   `search.py`; it is in git history only (before `search-solo`). Everything below this section describes it.
 
 ## State (updated as work lands; branch `search-fix`, worktree `wt/search-fix`)
 
