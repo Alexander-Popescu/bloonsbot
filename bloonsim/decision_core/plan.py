@@ -2,8 +2,8 @@
 
     {"map": "park", "left": [step, ...], "right": [step, ...], "lives": {"left": 120, "right": 150}}
 
-``lives`` (:func:`lives`): the lives the side's plan keeps through the rounds it was searched over, on its worst
-seat; what the plan gives away is no attack. The steps of a map side are in the order they are played. A step is an object with only the fields its kind needs:
+``lives`` is no longer read (the half-lives rule of :func:`score` replaced the plan's floor). The steps of a map
+side are in the order they are played. A step is an object with only the fields its kind needs:
 
 | kind      | fields                          | done when                                                        |
 |-----------|---------------------------------|------------------------------------------------------------------|
@@ -36,18 +36,45 @@ PLANS_DIR = Path(__file__).resolve().parent / "plans"
 KINDS = ("buy", "upgrade", "sell", "target", "eco", "power")
 #: a tower is "at the spot" within this many pixels
 SPOT_PX = 4.0
-#: what lives are worth, the two named numbers: dollars per life from full down to ``HALF_LIVES``, and that point
-LIFE_PRICE, HALF_LIVES = 20.0, 75
+#: the round the economy is projected to: the median last round of the pro-room recordings
+#: (``economy/farm_curve.json`` ``game_len`` p50, 98 matches); and the least rounds counted ahead (the same file:
+#: the matches that reached round 16 went on a median 5 more), so the value does not collapse near the end round
+END_ROUND, MIN_ROUNDS_LEFT = 16, 5
+#: half the starting lives: leaks down to here are free, every life below is kept if anything keeps it
+HALF_LIVES = 75
+#: the share of a farm's bananas counted (collection loss)
+FARM_COLLECT = 0.98
+#: the order of :func:`score` written as one number: a life below half outranks any economy, death outranks those
+_LIFE_RANK, _DEAD = 1e9, -1e15
 
 
-def lives_worth(n: int) -> float:
-    """What ``n`` lives are worth in dollars, the one price of lives (the verdict, the plan search, the reactions):
-    ``LIFE_PRICE * n`` down to ``HALF_LIVES``; below, ``LIFE_PRICE * HALF_LIVES * (1 + ln(n / HALF_LIVES))`` (the
-    next life costs ``LIFE_PRICE * HALF_LIVES / n``: continuous at half, without bound toward 0); dead: below every
-    live position."""
-    if n <= 0:
-        return -1e9
-    return LIFE_PRICE * (n if n >= HALF_LIVES else HALF_LIVES * (1.0 + math.log(n / HALF_LIVES)))
+def economy(liquid: float, income: float, farm_rate: float, rnd: int, gd: Any, into: int = 0) -> float:
+    """The economy of a position, the one number of the plan search, the live reactions and the verdict: the money
+    it has at the end of round :data:`END_ROUND` when nothing more is done. ``liquid`` (cash + what every tower
+    sells for) + ``income`` x the payouts left + ``farm_rate`` (bananas a round) x :data:`FARM_COLLECT` x the rounds
+    left, counted from ``into`` ticks into round ``rnd`` (round lengths: the game's rounds table)."""
+    from bloonsim.constants import TICK_RATE_HZ
+    from bloonsim.economy.ledger import round_ticks
+
+    rnd = max(1, int(rnd))
+    n = max(MIN_ROUNDS_LEFT, END_ROUND + 1 - rnd)
+    key = (id(gd), rnd, n)
+    if key not in _TICKS:
+        _TICKS[key] = (float(round_ticks(gd, rnd)), float(sum(round_ticks(gd, rnd + i) for i in range(n))))
+    first, ticks = _TICKS[key]
+    gone = min(1.0, max(0.0, float(into) / first))
+    return float(liquid) + float(income) * (ticks - gone * first) / (float(gd.rules.give_cash_timer) * TICK_RATE_HZ) \
+        + float(farm_rate) * FARM_COLLECT * (n - gone)
+
+
+_TICKS: dict[tuple, tuple[float, float]] = {}
+
+
+def score(eco: float, lives: int, ticks: int = 0) -> float:
+    """The one order of positions, as one number: dead is below everything (the later the death, ``ticks``, the
+    better); alive, every life below :data:`HALF_LIVES` comes before any economy; at or above half only the
+    economy (:func:`economy`) counts. Lives have no price: the two ranks only keep the three levels apart."""
+    return _DEAD + ticks if lives <= 0 else float(eco) - _LIFE_RANK * max(0, HALF_LIVES - int(lives))
 
 
 NAMES = {"BananaFarm": "farm", "Bloonchipper": "Chipper", "MonkeyApprentice": "Apprentice",
@@ -89,11 +116,6 @@ def _doc(map_name: str) -> dict[str, Any]:
 def load(map_name: str, side: str) -> tuple[Step, ...]:
     """The steps of ``map_name``'s ``side`` (``left`` / ``right``); () when the map has no plan file."""
     return tuple(step_from(s) for s in _doc(map_name).get(str(side)) or ())
-
-
-def lives(map_name: str, side: str) -> int:
-    """The lives the side's plan keeps on its worst searched seat (no number: every life counts)."""
-    return int((_doc(map_name).get("lives") or {}).get(str(side), 1 << 30))
 
 
 def save(map_name: str, side: str, steps: Sequence[Any], kept: int | None = None) -> Path:
@@ -237,6 +259,6 @@ def words(steps: Sequence[Step], i: int) -> str:
     return f"{txt} by round {max(1, int(s.round))}"
 
 
-__all__ = ["HALF_LIVES", "KINDS", "LIFE_PRICE", "PLANS_DIR", "SPOT_PX", "Step", "actions", "clock", "cost", "done",
-           "due", "lives", "lives_worth", "load",
-           "next_index", "save", "step_from", "tower_at", "words"]
+__all__ = ["END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "SPOT_PX", "Step",
+           "actions", "clock", "cost", "done", "due", "economy", "load", "next_index", "save", "score", "step_from",
+           "tower_at", "words"]

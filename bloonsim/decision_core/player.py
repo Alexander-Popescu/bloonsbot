@@ -4,16 +4,17 @@
 Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing of ours is still on its way,
 
 1. on a **think** (every :data:`PERIOD_TICKS`, sooner when the danger trigger fires) the triggers are read:
-   * **a sell to rush** (:meth:`_he_sold`: a tower of his is gone, or his cash rose by more than his income plus
-     :data:`CASH_JUMP`): each rush his cash pays is forked on our side; on this anticipation alone the answer is
-     a base tower placed from cash, never an upgrade, a power or a farm sale (those wait until the rush is seen);
+   * **his rush, anticipated** (when a tower of his is gone, :meth:`_he_sold`, and every
+     :data:`KILL_PERIOD_TICKS`): each rush his cash pays (:func:`~.react.rushes`) that could take us below half
+     our lives is forked on our side; on this anticipation alone the answer is a base tower placed from cash,
+     never an upgrade, a power or a farm sale (those wait until the rush is seen);
    * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan followed in it;
-     lives lost in the fork below what the plan itself keeps (``plan.lives``) is the trigger. The danger trigger (``opponent.danger``: a leak, or sent bloons deep on
-     our side) brings this fork forward;
+     a fork that ends below half the starting lives (below half already: with a life lost) is the trigger. The
+     danger trigger (``opponent.danger``: a leak, or sent bloons deep on our side) brings this fork forward;
    * **an opening to kill** (every :data:`KILL_PERIOD_TICKS`): the sends our cash and our sales pay, forked on his
      side against his own answers, with a margin (:func:`~.react.kill`).
-   A trigger's reaction: the answer worth most by what lives are worth (:func:`~.react.defend`,
-   ``plan.lives_worth``), or the kill's sales and sends;
+   A trigger's reaction: the answer that holds and leaves most economy (:func:`~.react.defend`, ``plan.score``),
+   or the kill's sales and sends;
 2. else the send stream of a kill under way; else **the plan**: its first step the board does not satisfy, issued
    when it is due (:func:`~.plan.due`). That is also the return to the plan after a reaction, and what "the plan
    no longer fits" comes to: the bot is at the first step its board does not satisfy.
@@ -35,10 +36,8 @@ SCHEMA = "plan/1"
 PERIOD_TICKS = R.THINK_TICKS
 #: after a reaction, and when the danger trigger fires, the next think comes this soon (the answer has landed)
 URGENT_TICKS = R.DELAY_TICKS + 6
-#: the kill analysis runs this often
+#: the kill analysis and the look at the rushes his cash pays run this often
 KILL_PERIOD_TICKS = 300
-#: his cash up by more than his income plus this between two looks = he sold or withdrew
-CASH_JUMP = 500.0
 #: an action of ours with no result after this many ticks is taken as lost
 RETRY_TICKS = 120
 #: the queue shows this many steps
@@ -62,7 +61,6 @@ class PlanPlayer(RootPlayer):
 
     def _new_match(self) -> None:
         self.steps: tuple[P.Step, ...] | None = None  # loaded at the first call (the map side is the state's)
-        self.floor = 1 << 30  # the lives the plan keeps (plan.lives): what it gives away is no attack
         self.sold: set[int] = set()  # the plan's sell steps that went out
         self.queue: list[str] = []
         self.weighing: list[dict[str, Any]] = []
@@ -71,7 +69,7 @@ class PlanPlayer(RootPlayer):
         self._step_i: int | None = None
         self._stream: list[Any] = []  # the sends of a kill under way
         self._think_at = self._kill_at = self._last_think = 0
-        self._his: tuple[int, float] | None = None
+        self._his: int | None = None
         self._alarm = False
         self._lives: int | None = None
         self._shown: Any = None
@@ -114,7 +112,6 @@ class PlanPlayer(RootPlayer):
         if self.steps is None:
             sd = st.sides[me]
             self.steps = P.load(str(sd.map_name), str(sd.map_side))
-            self.floor = P.lives(str(sd.map_name), str(sd.map_side))
             self._note(f"plan {sd.map_name} {sd.map_side}: {len(self.steps)} steps")
         self.enact_results(getattr(obs, "action_results", None) or ())
         self._pending = [x for x in self._pending if tick - x[1] <= RETRY_TICKS]
@@ -177,27 +174,28 @@ class PlanPlayer(RootPlayer):
 
     # ---- the triggers and their reactions ----
     def _he_sold(self, st: Any, me: int) -> bool:
-        """The sell-to-rush trigger: a tower of his is gone, or his cash jumped."""
-        him = st.players[1 - me]
+        """The sell-to-rush trigger: a tower of his is gone."""
         n = sum(1 for t in st.sides[1 - me].towers.values() if getattr(t, "kind", "tower") == "tower")
-        prev, self._his = self._his, (n, float(him.cash))
-        return prev is not None and (n < prev[0] or float(him.cash) - prev[1] > float(him.income) + CASH_JUMP)
+        prev, self._his = self._his, n
+        return prev is not None and n < prev
 
     def _think(self, st: Any, me: int, tick: int) -> list[Any]:
         gd, towers, rows = self.gd, self.cfg.towers, []
         self.n_thinks += 1
         self._last_think = tick
         ans = None
-        spare = max(0, int(st.players[me].lives) - self.floor)
-        if self._alarm:
-            self._alarm = False
-            for label, _rbe, _cost, stream in R.rushes(st, 1 - me, gd, float(st.players[1 - me].cash)):
-                ans = ans or R.defend(st, me, gd, towers, self.steps, self.sold, rows, stream,
-                                      f"his rush {label} after his sale", spare)
-        ans = ans or R.defend(st, me, gd, towers, self.steps, self.sold, rows, spare=spare)
-        acts = list(ans.actions) if ans is not None else []
-        if not acts and not self._stream and tick >= self._kill_at:
+        period = tick >= self._kill_at
+        if period:
             self._kill_at = tick + KILL_PERIOD_TICKS
+        if self._alarm or period:  # the rushes his cash pays; one whose bloons cannot take us below half is no fork
+            self._alarm = False
+            lives = int(st.players[me].lives)
+            for label, rbe, _cost, stream in R.rushes(st, 1 - me, gd, float(st.players[1 - me].cash)):
+                if rbe > lives - min(lives, P.HALF_LIVES):
+                    ans = ans or R.defend(st, me, gd, towers, self.steps, self.sold, rows, stream, f"his rush {label}")
+        ans = ans or R.defend(st, me, gd, towers, self.steps, self.sold, rows)
+        acts = list(ans.actions) if ans is not None else []
+        if not acts and not self._stream and period:
             self._kill_rows = []
             k = R.kill(st, me, gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows)
             if k is not None:
@@ -276,4 +274,4 @@ def make_plan_player(gd: Any, index: int, info: Any, *, log_sink: Any = None, ma
     return lp
 
 
-__all__ = ["CASH_JUMP", "KILL_PERIOD_TICKS", "PERIOD_TICKS", "PlanPlayer", "SCHEMA", "make_plan_player"]
+__all__ = ["KILL_PERIOD_TICKS", "PERIOD_TICKS", "PlanPlayer", "SCHEMA", "make_plan_player"]
