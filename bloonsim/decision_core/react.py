@@ -42,7 +42,8 @@ FORKS = [0]
 
 @dataclass(frozen=True)
 class Answer:
-    """One answer: its actions in order (sales first), the cash it takes, what it sells (words)."""
+    """One answer: its actions in order (sales first), what it costs (the price, plus what its sales lose: the sold
+    towers' spend less what they pay back), what it sells (words)."""
 
     label: str
     actions: tuple
@@ -58,8 +59,9 @@ def bananas(ms: Any, me: int) -> list[tuple[float, float]]:
 
 def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence[Any] = (), stream: Sequence[Any] = (),
         by: int | None = None, steps: Sequence[P.Step] = (), sold: Any = (), ticks: int = HOLD_TICKS,
-        late: int = 0) -> tuple[int, int]:
-    """One fork of ``state``: (lives we lost, lives he lost). ``ours`` / ``his``: actions landing after the enact
+        late: int = 0) -> tuple[int, int, int]:
+    """One fork of ``state``: (lives we lost, lives he lost, ticks it ran: to the death when a side dies). ``ours`` /
+    ``his``: actions landing after the enact
     delay (ours ``late`` ticks later still); ``stream``: player ``by``'s sends (and a Bloon Boost after them), each issued when the queue takes it;
     ``steps`` / ``sold``: our plan, followed as live (``plan.due``). With a stream the fork ends when its bloons are gone."""
     from bloonsim.constants import SEND_QUEUE_SIZE
@@ -103,7 +105,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
                 and not r.inflight_sends(by):
             break
         r.step(CHUNK_TICKS)
-    return lives0[0] - int(r.lives(me)), lives0[1] - int(r.lives(him))
+    return lives0[0] - int(r.lives(me)), lives0[1] - int(r.lives(him)), int(r.tick) - t0
 
 
 # ---- the answers ----
@@ -172,8 +174,10 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], spots: dict[str,
         sells: list[tuple[int, float, str]] = []
         while cash + sum(x[1] for x in sells) < c and len(sells) < len(farms):
             sells.append(farms[len(sells)])
-        if cash + sum(x[1] for x in sells) >= c:
-            out.append(Answer(label, tuple(SellTower(x[0]) for x in sells) + (a,), float(c), tuple(x[2] for x in sells)))
+        if cash + sum(x[1] for x in sells) >= c:  # charged the price and what the sales lose (spent - paid back)
+            loss = sum(float(ms.sides[side].towers[x[0]].total_spent) - x[1] for x in sells)
+            out.append(Answer(label, tuple(SellTower(x[0]) for x in sells) + (a,), float(c) + max(0.0, loss),
+                              tuple(x[2] for x in sells)))
     sd = ms.sides[side]
     for name in [str(t.power) for t in ms.players[side].powers]:
         pd = gd.powers.get(name)
@@ -202,35 +206,37 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     kw = dict(stream=stream, by=by, steps=steps, sold=sold, ticks=RUSH_TICKS if stream else HOLD_TICKS)
     lives, spare = int(state.players[int(me)].lives), int(spare)
 
-    def fork(ours: Sequence[Any] = (), late: int = 0) -> int:
-        return run(state, me, gd, ours=ours, late=late, **kw)[0]
+    def fork(ours: Sequence[Any] = (), late: int = 0) -> tuple[int, int]:
+        f = run(state, me, gd, ours=ours, late=late, **kw)
+        return f[0], f[2]
 
-    def worth(lost: int, cost: float = 0.0) -> float:
-        # dead in the fork: only the lives lost count, so the answers that cut the damage are still taken, think
-        # after think, until one holds
-        return P.lives_worth(lives - lost) - cost if lost < lives else P.lives_worth(0) - lost
+    def worth(f: tuple[int, int], cost: float = 0.0) -> float:
+        # dead in the fork: the longer it lives the better, cost aside, so the answer that survives longest is
+        # taken, think after think, each on top of the last, until one holds
+        return P.lives_worth(lives - f[0]) - cost if f[0] < lives else P.lives_worth(0) + f[1]
 
     base = fork()
-    rows.append({"kind": "attack", "what": what, "lost": max(0, base - spare),
-                 "state": "holds" if base <= spare else "does not hold"})
-    if base <= spare:
+    rows.append({"kind": "attack", "what": what, "lost": max(0, base[0] - spare),
+                 "state": "holds" if base[0] <= spare else "does not hold"})
+    if base[0] <= spare:
         return None
     spots = {s.tower: s.spot for i, s in reversed(list(enumerate(steps)))
              if s.kind == "buy" and not P.done(steps, i, state, me, sold)}
-    best: tuple[int, Answer] | None = None
+    best: tuple[tuple[int, int], Answer] | None = None
     for a in answers(state, me, gd, towers, spots):
         if stream and (a.sells or type(a.actions[0]).__name__ != "PlaceTower"):
             continue
-        lost = fork(a.actions)
+        f = fork(a.actions)
         rows.append({"kind": "answer", "what": a.label, "cost": a.cost, "sells": list(a.sells),
-                     "lost": max(0, lost - spare), "state": "holds" if lost <= spare else "does not hold"})
-        if best is None or worth(lost, a.cost) > worth(best[0], best[1].cost):
-            best = (lost, a)
-        if lost <= spare:
+                     "lost": max(0, f[0] - spare), "state": "holds" if f[0] <= spare else "does not hold"})
+        if best is None or worth(f, a.cost) > worth(best[0], best[1].cost):
+            best = (f, a)
+        if f[0] <= spare:
             break
-    if best is None or worth(best[0], best[1].cost) <= worth(base):
+    # dead without an answer: the one that survives longest is taken (never die holding cash)
+    if best is None or (base[0] < lives and worth(best[0], best[1].cost) <= worth(base)):
         return None
-    if fork(best[1].actions, THINK_TICKS) <= best[0]:  # it does as well at the next think: defence is bought last
+    if worth(fork(best[1].actions, THINK_TICKS)) >= worth(best[0]):  # as good at the next think: bought last
         rows.append({"kind": "answer", "what": best[1].label, "state": "can wait"})
         return None
     rows.append({"kind": "answer", "what": best[1].label, "state": "taken"})
