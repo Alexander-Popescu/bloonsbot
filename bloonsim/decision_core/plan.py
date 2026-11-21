@@ -135,11 +135,12 @@ def done(steps: Sequence[Step], i: int, state: Any, me: int, sold: frozenset | s
     and one never bought look alike on the board) and of the steps the engine refused (the plan goes on without
     them)."""
     s = steps[i]
-    t = tower_at(state, me, s.tower, s.spot)
     if s.kind == "sell":
-        return i in sold and t is None
-    if i in sold or any(j > i and steps[j].kind == "sell" and steps[j].spot == s.spot for j in sold):
+        return i in sold  # once out, a later buy at the spot does not reopen it
+    if i in sold or any(j > i and steps[j].kind == "sell" and s.spot is not None and steps[j].spot is not None
+                        and math.dist(steps[j].spot, s.spot) <= SPOT_PX for j in sold):
         return True  # refused, or this tower was bought and later sold by the plan
+    t = tower_at(state, me, s.tower, s.spot)
     if s.kind == "eco":
         return float(state.players[int(me)].income) + 1e-6 >= float(s.income or 0.0)
     if s.kind == "power":
