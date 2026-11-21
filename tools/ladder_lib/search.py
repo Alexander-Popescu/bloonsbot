@@ -1,16 +1,18 @@
-"""The plan search (``docs/league/SEARCH_V2.md``): one line of play per map side, the best by the ladder's verdict
-over the recorded seats of that side.
+"""The plan search (``docs/league/SEARCH_V2.md``): one line of play per map, the best by the ladder's verdict over
+the recorded seats of both its sides (a map whose sides are not one track mirrored, :func:`mirrored`: per side).
 
 A line is a tuple of steps ``(round, ticks into the round, kind, tower, x, y, arg)``; kinds place / upgrade (arg the
 path) / sell / target (arg the mode) / eco (arg ``[bloonset, n]``) / power (arg the power). A step names its tower by
-type and spot, so one line plays on every seat, each on its record's round clock with the recorded opponent's
-inputs: the ladder's game. A step is played as the bot plays a plan step there (:meth:`Seat.apply`: the rule
+type and spot (in the coordinates of the first seat's side, mirrored on the other: :meth:`Seat.loc`), so one line
+plays on every seat, each on its record's round clock with the recorded opponent's inputs: the ladder's game.
+Round k's search plays the stored plan's rounds before k, searches rounds k to k+2 and stores the line's rounds up
+to k+1 (``ladder.py rounds`` does this round after round). A step is played as the bot plays a plan step there (:meth:`Seat.apply`: the rule
 ``plan.due`` on the bot's decision ticks, landing after its delay), so a plan scores on the ladder what it scored
 here; bananas are the one difference (collected here every ``D`` ticks, by the bot as they settle).
 
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is a line played on
-every seat up to its layer; its value is the mean over the seats of ``W = FW near + life price x lives`` at the
-verdict tick when nothing more is done (``table._fw`` with the ladder's parameters), found by simulating. A node is
+every seat up to its layer; its value is the mean over the seats of ``W = FW near + plan.lives_worth(lives)`` at
+the verdict ticks when nothing more is done (``table._fw`` with the ladder's parameters), found by simulating. A node is
 expanded once with every purchase, bought now or at the first layer the cash allows; sells, eco sends and powers are
 offered at every layer. Seeds (each seat's pro, each seat's ladder game of the bot) enter every layer as prefixes.
 The best line and the seeds are judged per seat by ``table.judge_whole`` itself.
@@ -272,7 +274,8 @@ class Seat:
                 self.why = "late"
                 return False
             self.run_to(r, t)
-            if r.over:
+            if r.over or int(r.tick) < t:  # the game ended (a rollout that no longer steps: the bot is dead)
+                self.why = "over"
                 return False
             ms = r.state
             if P.clock(ms) >= (rnd, off):
@@ -664,10 +667,12 @@ class Search:
                     (done if c.li == li else buckets[c.li]).append(c)
             if li + 1 < len(self.layers):
                 buckets[li + 1] += [self.wait(n, li + 1) for n in self.select(done)]
-            if li % 10 == 0:
+            if li < 3 or li % 10 == 0:
+                from bloonsim.fast.rollout import FALLBACK_TICKS
+
                 r0 = done[0].rs[0] if done else None
                 print(f"layer {li}/{len(self.layers)} {tl}: best {self.best.val:.0f}, {self.c['playouts']} playouts, "
-                      f"{time.perf_counter() - t0:.0f} s, python ticks {getattr(r0, 'python_ticks', None)}, "
+                      f"{time.perf_counter() - t0:.0f} s, {len(done)} nodes, python ticks {dict(FALLBACK_TICKS)}, "
                       f"observation fallbacks {dict(getattr(r0, 'obs_fallbacks', None) or {})}", flush=True)
         out_seeds = {}
         for name, f in follow.items():  # the seeds' whole lines (nodes too: the best is never below one)
