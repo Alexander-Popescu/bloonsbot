@@ -34,9 +34,10 @@ D = 60
 WIDTH, GROUP = 32, 4
 #: coverage spots per tower type besides the pros' spots
 N_COVER = 4
-#: the powers the plan may spend. None: the verdict puts no price on a use, so a search that may spend them spends
-#: every Red Hot Spikes in round 1 (measured on DUDOBHC/1); they stay with the bot's live reactions
-PLAN_POWERS: tuple[str, ...] = ()
+#: the powers the plan may spend: Red Hot Spikes only (Tower Boost and Bloon Boost are weighed only in a rush, by
+#: the bot's reactions). A planned use is charged ``react.POWER_USE_PRICE`` in a line's value (:meth:`Seat.value`):
+#: a use is worth what it would be worth later; uncharged, the search spent every one in round 1
+PLAN_POWERS: tuple[str, ...] = ("TrackPower_RedHotSpikes",)
 
 
 def _towers(o: Any) -> list[Any]:
@@ -45,6 +46,44 @@ def _towers(o: Any) -> list[Any]:
 
 def _tower_at(o: Any, typ: str, x: float, y: float) -> Any:
     return next((t for t in _towers(o) if t.type_name == typ and abs(t.x - x) < 1.0 and abs(t.y - y) < 1.0), None)
+
+
+SIDES = ("left", "right")
+#: a map's two sides are one track mirrored when points at equal fractions of their routes keep their distances to
+#: one another within this many pixels (the sides are drawn by hand: battle_sands differs by 1 to 2)
+MIRROR_TOL_PX = 8.0
+
+
+def mirror(gd: Any, map_name: str, src: str, dst: str, x: float, y: float) -> tuple[float, float] | None:
+    """The spot ``(x, y)`` of side ``src`` on side ``dst``: the same fraction along the route and offset from it
+    (``maps_ai.placement._mirror``, the one mirror of the repository)."""
+    if src == dst:
+        return float(x), float(y)
+    from types import SimpleNamespace
+
+    from bloonsim.maps_ai.placement import _mirror
+
+    return _mirror(SimpleNamespace(gd=gd, map_name=map_name, side=dst), float(x), float(y), src)
+
+
+def mirrored(gd: Any, map_name: str) -> bool:
+    """Whether the two sides of ``map_name`` are one track mirrored (:data:`MIRROR_TOL_PX`): then the map has one
+    plan, its spots mirrored for the other side."""
+    import math
+
+    from bloonsim.maps_ai.probook import GameGeometry, _pick_route, route_point
+
+    geo = GameGeometry(gd)
+    for kind in ("sent", "natural"):
+        pts = []
+        for side in SIDES:
+            rt = _pick_route(geo.routes(map_name, side), kind)
+            pts.append([None if rt is None else route_point(rt, i / 16.0, 0.0) for i in range(17)])
+        if any(p is None for p in pts[0] + pts[1]) or any(
+                abs(math.dist(pts[0][i], pts[0][j]) - math.dist(pts[1][i], pts[1][j])) > MIRROR_TOL_PX
+                for i in range(17) for j in range(i)):
+            return False
+    return True
 
 
 class _OwnTowers:
@@ -122,15 +161,21 @@ class Seat:
         ms = new_state(cfg, gd)
         ms.players[1 - me].lives = int(ms.players[1 - me].lives) + G.LIVES_OFFSET
         self.map, self.side = str(ms.sides[me].map_name), str(ms.sides[me].map_side)
+        #: the side whose coordinates a line's spots are in (the first seat's), and the spots of it on this side
+        self.home, self._loc = self.side, {}
         mid = self.mid = str(row["match_id"])
         ds = str(paths.records_dataset(fx.get("dataset") or str(default_dataset_dir()), mid))
         rec = load_records(ds)[mid]
         starts, seeds = record_clock(rec)
         self.starts = {int(r): int(t) for r, t in starts.items()}
+        #: False: the record ends before round k's verdict tick; the seat is not searched
+        self.ok = self.k + 2 in self.starts
+        if not self.ok:
+            return
         #: the verdict tick of round k, T(k+2); the search plays one round further, to T2 = T(k+3), round k+1's
-        #: verdict tick, and a line's value is the mean of its W at every verdict tick up to there (``marks``): the
-        #: plan's rounds 1..k+1 are not the last ones searched, so a line cannot win at T by stripping what the
-        #: next round needs, nor at T2 by giving up T
+        #: verdict tick, and a line's value is the mean of its W at every verdict tick the searched rounds (k on;
+        #: round 1: all) reach (``marks``): the plan's rounds up to k+1 are not the last ones searched, so a line
+        #: cannot win at T by stripping what the next round needs, nor at T2 by giving up T
         self.T = self.starts[self.k + 2]
         self.T2 = self.starts.get(self.k + 3, self.T)
         self.rounds = self.k + (2 if self.T2 > self.T else 1)
@@ -140,10 +185,11 @@ class Seat:
                 self.root.submit(1 - me, a, at_tick=t)
         self.pro = [(t, a, None) for t, a in record_rows(self.root, gd, me, self.k + 3, ds, mid, self.towers)
                     if t <= self.T2]
-        # per judged round r: (its verdict tick, near horizon, end horizon, life price), table.judge_whole's numbers
-        self.marks = [(self.starts[r + 2], ctx.near(r + 1, lp.NEAR_ROUNDS, gd), ctx.end(r + 1, self.starts[r + 2], gd),
-                       float(lp.life_price(r))) for r in range(1, self.rounds)]
+        # per judged round r: (its verdict tick, near horizon, end horizon), table.judge_whole's numbers
+        self.marks = [(self.starts[r + 2], ctx.near(r + 1, lp.NEAR_ROUNDS, gd), ctx.end(r + 1, self.starts[r + 2], gd))
+                      for r in range(max(1, self.k - 1), self.rounds)]
         self.collect = float(lp.FARM_COLLECT)
+        self.uses = {str(p.power): int(p.uses_left) for p in self.root.observe(me, since_tick=int(self.root.tick)).me.powers or ()}
         self.ref = load_ref(mid)
         self._rate: dict[tuple, float] = {}
         # the bot's ladder game of this seat: its verdict, and its moves on this clock (round offsets kept)
@@ -163,6 +209,20 @@ class Seat:
                 if t <= self.T:
                     self.bot.append((max(0, int(t)), act, what if name != "PlaceTower" else None))
             self.bot.sort(key=lambda x: x[0])
+
+    # ---- the line's spots on this side ----
+    def loc(self, x: float, y: float) -> tuple[float, float] | None:
+        """A line's spot (the home side's coordinates) on this seat's side."""
+        if self.side == self.home:
+            return x, y
+        if (x, y) not in self._loc:
+            self._loc[(x, y)] = mirror(self.gd, self.map, self.home, self.side, x, y)
+        return self._loc[(x, y)]
+
+    def home_xy(self, x: float, y: float) -> tuple[float, float] | None:
+        """A spot of this seat's side (a recorded move's) in the line's coordinates. Every spot is played through
+        :meth:`loc`, the mapping the plan file's other side is written with, so a line is one line everywhere."""
+        return mirror(self.gd, self.map, self.side, self.home, x, y)
 
     # ---- the plan clock ----
     def tick_of(self, rnd: int, off: int) -> int:
@@ -199,6 +259,12 @@ class Seat:
         from bloonsim.match.actions import SendBloons
 
         rnd, off, kind, typ, x, y, arg = step
+        if x is not None:
+            p = self.loc(x, y)
+            if p is None:
+                self.why = "no tower"
+                return False
+            x, y = p
         t = max(self.tick_of(rnd, off) - PERIOD, int(r.tick))
         t += -t % PERIOD
         while True:
@@ -212,12 +278,14 @@ class Seat:
             if P.clock(ms) >= (rnd, off):
                 break
             t += PERIOD
-        if kind == "eco":
+        eco = kind == "eco"
+        if eco and arg[1] is not None:
             acts = tuple(SendBloons(arg[0]) for _ in range(int(arg[1])))
-        else:
+        else:  # an eco step of the stored plan ([set, None, income]): the sends its income needs, as the bot plays it
             acts = P.actions(P.Step("buy" if kind == "place" else kind, tower=typ, spot=None if x is None else (x, y),
-                                    path=arg if kind == "upgrade" else None,
-                                    what=arg if kind in ("target", "power") else None), ms, self.me, self.gd)
+                                    path=arg if kind == "upgrade" else None, income=arg[2] if eco else None,
+                                    what=arg[0] if eco else arg if kind in ("target", "power") else None),
+                             ms, self.me, self.gd)
         if not acts or P.cost(acts, ms, self.me, self.gd) > float(ms.players[self.me].cash) + 1e-6:
             self.why = "no tower" if not acts else "cash"
             return False
@@ -255,7 +323,9 @@ class Seat:
             else:
                 continue
             c.submit(self.me, a, at_tick=t)
-            out.append(st)
+            p = None if st[4] is None else self.home_xy(st[4], st[5])
+            if st[4] is None or p is not None:
+                out.append(st if p is None else st[:4] + p + st[6:])
         return out
 
     # ---- the verdict ----
@@ -269,15 +339,20 @@ class Seat:
         return self._rate[key]
 
     def value(self, r: Any, mark: tuple) -> float:
-        """W near of ``r``'s position at ``mark``'s verdict tick (the bot dead: no lives, the position it died in;
-        a recorded rush that kills every line must still leave the lines ordered)."""
+        """W near of ``r``'s position at ``mark``'s verdict tick, less the charge of the planned power uses (the bot
+        dead: ``lives_worth`` puts it below every live line, and the position it died in still orders the lines a
+        recorded rush kills)."""
+        from bloonsim.decision_core.plan import lives_worth
+        from bloonsim.decision_core.react import POWER_USE_PRICE
+
         from ladder_lib.table import _fw
 
-        lives = max(0, int(r.lives(self.me)))
         o = r.observe(self.me, since_tick=int(r.tick))
         liq = float(o.me.cash or 0.0) + sum(float(t.sell_value or 0.0) for t in _towers(o))
+        spent = sum(self.uses[str(p.power)] - int(p.uses_left) for p in o.me.powers or ()
+                    if str(p.power) in PLAN_POWERS)
         return _fw(liq, float(o.me.income or 0.0), self.farm_rate(o), mark[1][0], mark[1][1], self.collect) + \
-            mark[3] * lives
+            lives_worth(int(r.lives(self.me))) - POWER_USE_PRICE * spent
 
     def playout(self, r: Any, known: Sequence[float] = ()) -> list[float]:
         """W near at every verdict tick of the line that stops at ``r``; a tick ``r`` is already past keeps its
@@ -327,7 +402,8 @@ class Seat:
             if not self.apply(c, st, self.T) and self.why == "late":
                 break
         self.run_to(c, self.T + 1)
-        out = {**self.brief(self.judge(c)), "W_search": round(self.value(c, self.marks[0]), 1)}
+        out = {**self.brief(self.judge(c)),
+               "W_search": round(self.value(c, next(m for m in self.marks if m[0] == self.T)), 1)}
         for steps, key in ((plan, "lives_T2"), (line, "W_T2")):
             c = self.root.clone()
             for st in steps:
@@ -340,7 +416,7 @@ class Seat:
         """The mean over the verdict ticks of :meth:`bound_at`."""
         return sum(self.bound_at(*m) for m in self.marks) / len(self.marks)
 
-    def bound_at(self, T: int, near: tuple, _end: tuple, price: float) -> float:
+    def bound_at(self, T: int, near: tuple, _end: tuple) -> float:
         """A true upper bound on W near at the verdict tick ``T``: lives cannot rise; cash arrives only as the start
         cash and the income payouts; ``V[i]``, the most a dollar in hand at payout i is worth at the tick, is the
         best of holding it (1), an eco send (its income at the best rate of the sends unlocked by the tick: the
@@ -383,7 +459,9 @@ class Seat:
         inc = float(o.me.income or 0.0)
         self.bound_parts = {"eco_rate": round(eco, 4), "farm_rate": round(farm, 4), "V": [round(v, 2) for v in V],
                             "menu": [[s.bloonset, s.cost, s.income_change] for s in menu if s.unlocked]}
-        return price * int(self.root.lives(self.me)) + inc * near[0] + \
+        from bloonsim.decision_core.plan import lives_worth
+
+        return lives_worth(int(self.root.lives(self.me))) + inc * near[0] + \
             float(o.me.cash or 0.0) * V[0] + inc * sum(V[1:])
 
 
@@ -422,11 +500,17 @@ class Search:
         self.seats = list(seats)
         s0 = self.seats[0]
         lp = dataclasses.replace(s0.lp, N_COVER=N_COVER, TARGETING_ATOMS=True)
-        places = [a for s in self.seats for _t, a, _ in s.pro if type(a).__name__ == "PlaceTower"]
+        places = []  # the pros' spots, in the line's coordinates
+        for s in self.seats:
+            for _t, a, _ in s.pro:
+                p = s.home_xy(a.x, a.y) if type(a).__name__ == "PlaceTower" else None
+                if p is not None:
+                    places.append(dataclasses.replace(a, x=p[0], y=p[1]))
         self.src = AtomSource.build(s0.root.state, s0.me, s0.gd, s0.towers, 1, lp, places)
-        self.layers = [(0, o) for o in range(0, max(s.starts[1] for s in seats), D)]
-        for rnd in range(1, min(s.rounds for s in seats) + 1):
-            self.layers += [(rnd, o) for o in range(0, max(s.starts[rnd + 1] - s.starts[rnd] for s in seats), D)]
+        # the searched rounds: k (round 1: with the time before it) to the last one played
+        self.layers = []
+        for rnd in range(s0.k if s0.k > 1 else 0, min(s.rounds for s in seats) + 1):
+            self.layers += [(rnd, o) for o in range(0, max(s.starts[rnd + 1] - s.starts.get(rnd, 0) for s in seats), D)]
         self.c: dict[str, int] = defaultdict(int)
         self.best: Node | None = None
 
@@ -547,10 +631,17 @@ class Search:
         return Node(rs, [r.observe(s.me, since_tick=int(r.tick)) for s, r in zip(self.seats, rs)], n.line, li, n.ws,
                     n.fresh, n.keep)
 
-    def run(self, seeds: dict[str, list[tuple]]) -> dict[str, Any]:
+    def run(self, seeds: dict[str, list[tuple]], prefix: Sequence[tuple] = ()) -> dict[str, Any]:
+        """``prefix``: the stored plan's steps of the rounds before the searched ones; they are played, and every
+        line starts with them."""
         t0 = time.perf_counter()
         buckets: dict[int, list[Node]] = defaultdict(list)
-        root = self.node([s.root.clone() for s in self.seats], (), 0, keep=True)
+        rs, line = [s.root.clone() for s in self.seats], ()
+        for st in prefix:
+            done = self.act(rs, st)
+            if done is not None:
+                rs, line = done, line + (tuple(st),)
+        root = self.wait(self.node(rs, line, 0, keep=True), 0)
         buckets[0].append(root)
         follow = {name: {"n": root, "i": 0} for name in seeds}  # each seed's line so far, as a node
 
@@ -594,9 +685,10 @@ class Search:
                 "counts": dict(self.c), "layers": len(self.layers), "wall_s": round(time.perf_counter() - t0, 1)}
 
 
-def plan_steps(line: Sequence[Sequence[Any]], seat: Seat) -> list[dict[str, Any]]:
-    """A line as the steps of ``bloonsim/decision_core/plan.py`` (kinds buy / upgrade / sell / target / eco / power;
-    ``round`` and ``offset`` the line's own; an eco step's ``income`` is the income after its sends on ``seat``)."""
+def plan_steps(line: Sequence[Sequence[Any]], seat: Seat, side: str) -> list[dict[str, Any]]:
+    """A line as the steps of ``bloonsim/decision_core/plan.py`` for ``side`` (kinds buy / upgrade / sell / target /
+    eco / power; ``round`` and ``offset`` the line's own; the spots mirrored from the line's side; an eco step's
+    ``income`` is the income after its sends on ``seat``)."""
     tiers: dict[tuple, list[int]] = {}
     out = []
     c = seat.root.clone()
@@ -609,7 +701,10 @@ def plan_steps(line: Sequence[Sequence[Any]], seat: Seat) -> list[dict[str, Any]
         if typ is not None:
             d["tower"] = typ
         if x is not None:
-            d["spot"] = [x, y]
+            p = mirror(seat.gd, seat.map, seat.home, side, x, y)
+            if p is None:
+                continue
+            d["spot"] = list(p)
         if kind == "upgrade":
             t = tiers.setdefault((typ, x, y), [0, 0])
             t[int(arg)] += 1
@@ -620,6 +715,16 @@ def plan_steps(line: Sequence[Sequence[Any]], seat: Seat) -> list[dict[str, Any]
             d.update(what=arg[0], income=float(c.income(seat.me)))
         out.append(d)
     return out
+
+
+def stored_line(map_name: str, side: str) -> list[tuple]:
+    """The stored plan of the map side as a line (an eco step ``[set, None, income]``: :meth:`Seat.apply` plays it
+    as the bot does)."""
+    from bloonsim.decision_core import plan as P
+
+    return [(s.round, s.offset, "place" if s.kind == "buy" else s.kind, s.tower, *(s.spot or (None, None)),
+             s.path if s.kind == "upgrade" else [s.what, None, s.income] if s.kind == "eco" else
+             s.what if s.kind in ("target", "power") else None) for s in P.load(map_name, side)]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -649,22 +754,33 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     ctx, lp = Context(pool_refs()), LadderParams()
     seats = []
     for fid in a.fids:
-        seats.append(Seat(fid, a.version, a.loadout, a.k, ctx, lp))
-        print(f"seat {fid}: {seats[-1].map} {seats[-1].side}, T {seats[-1].T}, {time.perf_counter() - t0:.0f} s",
-              flush=True)
+        s = Seat(fid, a.version, a.loadout, a.k, ctx, lp)
+        print(f"seat {fid}: {s.map} {s.side}, " + (f"T {s.T}" if s.ok else f"its record ends before round {a.k + 2}")
+              + f", {time.perf_counter() - t0:.0f} s", flush=True)
+        seats += [s] if s.ok else []
+    if not seats:
+        return 0
     s0 = seats[0]
-    if any((s.map, s.side) != (s0.map, s0.side) for s in seats):
-        print("search-one: the seats are not of one map side", file=sys.stderr)
+    sides = SIDES if mirrored(s0.gd, s0.map) else (s0.side,)
+    if any(s.map != s0.map or s.side not in sides for s in seats):
+        print("search-one: the seats are not of one map (or of one side of a map whose sides are not mirrored)",
+              file=sys.stderr)
         return 2
-    seeds = {}
     for s in seats:
-        seeds[f"pro:{s.fid}"] = s.steps_of(s.pro)
+        s.home = s0.side
+    # the stored plan: its rounds before k are played and kept (round 1 starts afresh), the rest is a seed
+    stored = stored_line(s0.map, s0.side)
+    prefix = [st for st in stored if a.k > 1 and st[0] < a.k]
+    seeds = {"plan": stored[len(prefix):]}
+    for s in seats:
+        seeds[f"pro:{s.fid}"] = [st for st in s.steps_of(s.pro) if st[0] >= a.k or a.k == 1]
         if s.bot is not None:
-            seeds[f"bot:{s.fid}"] = s.steps_of(s.bot)
-    res = Search(seats).run(seeds)
+            seeds[f"bot:{s.fid}"] = [st for st in s.steps_of(s.bot) if st[0] >= a.k or a.k == 1]
+    res = Search(seats).run(seeds, prefix)
     res.update({"schema": SCHEMA, "map": s0.map, "side": s0.side, "k": a.k, "loadout": a.loadout,
-                "towers": list(s0.towers), "powers": list(s0.powers), "fids": list(a.fids),
-                "ladder": {s.fid: s.ladder for s in seats}, "steps": plan_steps(res["best"]["line"], s0),
+                "towers": list(s0.towers), "powers": list(s0.powers), "fids": [s.fid for s in seats],
+                "asked": list(a.fids), "ladder": {s.fid: s.ladder for s in seats},
+                "steps": {sd: plan_steps(res["best"]["line"], s0, sd) for sd in sides},
                 "lives": min(v["lives_T2"] for v in res["best"]["seats"].values()),
                 "python_ticks": [int(s.root.python_ticks) for s in seats],
                 "wall_s": round(time.perf_counter() - t0, 1)})
@@ -692,20 +808,28 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--procs", type=int, default=3)
     ap.add_argument("--rerun", action="store_true", help="search again the map sides whose result is on disk")
     a = ap.parse_args(list(argv) if argv is not None else None)
+    from bloonsim.data.gamedata import load_game_data
+
     groups: dict[tuple, list[str]] = defaultdict(list)
+    one: dict[str, bool] = {}  # per map: its sides are one track mirrored, so it has one plan
     for fid in a.fids or survival_fids():
         row = seat_row(seat_of_fid(fid))
-        if not a.maps or str(row.get("map")) in a.maps:
-            groups[(str(row.get("map")), str(row.get("side")))].append(fid)
+        m = str(row.get("map"))
+        if not a.maps or m in a.maps:
+            if m not in one:
+                one[m] = mirrored(load_game_data(None, str(row.get("mode") or "Arena"),
+                                                 str(row.get("ruleset") or "Default")), m)
+            groups[(m, "both" if one[m] else str(row.get("side")))].append(fid)
+    print(f"maps whose sides are not mirrored (a plan per side): {sorted(m for m, v in one.items() if not v)}")
     root = Path(__file__).resolve().parents[2]
     od = _dir(a.version, a.loadout, a.k)
     jobs = [(key, V.game_cmd(root, str(script_path()), "search-one", "--version", a.version, "--round", str(a.k),
                              "--loadout", a.loadout, "--fids", *fids),
              od / "_proc" / f"{safe(key[0])}_{safe(key[1])}.log") for key, fids in sorted(groups.items())
-            if a.rerun or not any(json.loads(f.read_text(encoding="utf-8"))["fids"] == fids
+            if a.rerun or not any(json.loads(f.read_text(encoding="utf-8")).get("asked") == fids
                                   for f in od.glob(f"{safe(key[0])}_*.json"))]
-    print(f"search {a.version} r{a.k} {a.loadout}: {len(jobs)} map sides, {sum(map(len, groups.values()))} seats, "
-          f"{a.procs} at a time", flush=True)
+    print(f"search {a.version} r{a.k} {a.loadout}: {len(jobs)} of {len(groups)} plans to search, "
+          f"{sum(map(len, groups.values()))} seats, {a.procs} at a time", flush=True)
     t0 = time.perf_counter()
     run_procs(jobs, a.procs, 7200.0, lambda key, rc, log: print(f"{key[0]} {key[1]}: rc {rc}", flush=True))
     # the files of bloonsim/decision_core/plan.py; a side with no seat keeps what the file holds
@@ -713,9 +837,52 @@ def main_search(argv: Sequence[str] | None = None) -> int:
 
     for f in sorted(od.glob("*.json")):
         r = json.loads(f.read_text(encoding="utf-8"))
-        P.save(r["map"], r["side"], r["steps"], r["lives"])
+        for side, steps in r["steps"].items():
+            P.save(r["map"], side, steps, r["lives"])
     print(f"search: wall {time.perf_counter() - t0:.0f} s, plans -> {P.PLANS_DIR}")
     print("\n".join(table_lines(od)))
+    return 0
+
+
+def main_rounds(argv: Sequence[str] | None = None) -> int:
+    """``ladder.py rounds --from A --to B --procs N``: for each round in turn the search (it starts from the stored
+    plans and writes the longer ones back), then the ladder games of the recorded seats to that round with those
+    plans, then one line: the seats passing the verdict in the search and on the ladder, the wall time. A round
+    whose line is on disk (``ladder/<version>/own/r<K>/ROUND.txt``) is not done again without ``--rerun``; a round
+    that was stopped goes on from the plans and games it has. What the search and the games print goes to
+    ``rounds.log`` beside it."""
+    import contextlib
+
+    from ladder_lib.game import main_run
+    from ladder_lib.params import out_dir
+    from ladder_lib.table import write_table
+
+    ap = argparse.ArgumentParser(prog="tools/ladder.py rounds")
+    ap.add_argument("--from", type=int, required=True, dest="a")
+    ap.add_argument("--to", type=int, required=True, dest="b")
+    ap.add_argument("--procs", type=int, default=6)
+    ap.add_argument("--version", default="rounds", help="the ladder folder of the results")
+    ap.add_argument("--rerun", action="store_true", help="search and play again the rounds that are done")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    for k in range(a.a, a.b + 1):
+        od = out_dir(a.version, "own", k)
+        if not a.rerun and (od / "ROUND.txt").is_file():
+            print((od / "ROUND.txt").read_text(encoding="utf-8").strip() + " (on disk)", flush=True)
+            continue
+        t0 = time.perf_counter()
+        od.mkdir(parents=True, exist_ok=True)
+        args = ["--round", str(k), "--procs", str(a.procs)] + (["--rerun"] if a.rerun else [])
+        with open(od / "rounds.log", "a", encoding="utf-8") as log, contextlib.redirect_stdout(log):
+            main_search(["--version", a.version] + args)
+            main_run(["--version", "worktree", "--out-version", a.version] + args)
+            vk = write_table(a.version, "own", k)[1]
+        res = [json.loads(f.read_text(encoding="utf-8")) for f in sorted(_dir(a.version, "own", k).glob("*.json"))]
+        sp = [bool(v.get("pass")) for r in res for v in r["best"]["seats"].values()]
+        lw = [not w.get("fail") for w in (v.get("whole") or {} for v in vk) if w.get("counted")]
+        line = (f"round {k}: {len(res)} plans; passing the verdict: search {sum(sp)} of {len(sp)} seats, ladder "
+                f"{sum(lw)} of {len(lw)} counted; wall {time.perf_counter() - t0:.0f} s")
+        (od / "ROUND.txt").write_text(line + "\n", encoding="utf-8")
+        print(line, flush=True)
     return 0
 
 
@@ -728,7 +895,7 @@ def show_lines(res: dict) -> list[str]:
            f", bound {res['bound']}, gap {res['gap']}, exhausted {res['exhausted']}, {res['wall_s']} s, "
            f"{res['counts']}, python ticks {res.get('python_ticks')}"]
     out.append(f"  bound parts: {res.get('bound_parts')}")
-    for st in res["steps"]:
+    for st in res["steps"][res["side"]]:
         out.append(f"  r{st['round']}+{st['offset']}: " + " ".join(
             f"{st[x]}" for x in ("kind", "tower", "what", "spot", "path", "tier", "income") if x in st))
     out += ["", "| seat | line | pass | lives | W near | d W near | d W end | P lives | P W near |", "|---|" * 1 + "---|" * 8]
