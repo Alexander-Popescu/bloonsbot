@@ -59,11 +59,13 @@ def bananas(ms: Any, me: int) -> list[tuple[float, float]]:
 
 def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence[Any] = (), stream: Sequence[Any] = (),
         by: int | None = None, steps: Sequence[P.Step] = (), sold: Any = (), ticks: int = HOLD_TICKS,
-        late: int = 0) -> tuple[int, int, int]:
-    """One fork of ``state``: (lives we lost, lives he lost, ticks it ran: to the death when a side dies). ``ours`` /
-    ``his``: actions landing after the enact
+        late: int = 0, towers: Sequence[str] | None = None, to_round: int = 0) -> tuple[int, int, int, Any]:
+    """One fork of ``state``: (lives we lost, lives he lost, ticks it ran: to the death when a side dies, the fork's
+    rollout at its end). ``ours`` / ``his``: actions landing after the enact
     delay (ours ``late`` ticks later still); ``stream``: player ``by``'s sends (and a Bloon Boost after them), each issued when the queue takes it;
-    ``steps`` / ``sold``: our plan, followed as live (``plan.due``). With a stream the fork ends when its bloons are gone."""
+    ``steps`` / ``sold``: our plan, followed as live (``plan.due``). With a stream the fork ends when its bloons are
+    gone and round ``to_round`` has started. ``towers``: our loadout; given, we defend in the fork as live (on every
+    think the answer of :func:`defend` to what is on our side) and keep our real lives."""
     from bloonsim.constants import SEND_QUEUE_SIZE
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import CollectAt
@@ -72,7 +74,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     FORKS[0] += 1
     me, him = int(me), 1 - int(me)
     ms = clone_state(state)
-    if by is not None:
+    if by is not None and towers is None:
         ms.players[1 - by].lives += _EXTRA_LIVES
     lives0 = (int(ms.players[me].lives), int(ms.players[him].lives))
     r = Rollout(ms, gd, copy=False, require_native=False)
@@ -81,12 +83,17 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         r.submit(me, a, t0 + DELAY_TICKS + int(late))
     for a in his:
         r.submit(him, a, t0 + DELAY_TICKS)
-    left, sold, wait = list(stream), set(sold), 0
+    left, sold, wait, think = list(stream), set(sold), 0, 0
     while int(r.tick) < t0 + int(ticks) and not r.over:
         now = int(r.tick)
         ms = r.state
         for x, y in bananas(ms, me):
             r.submit(me, CollectAt(x, y))
+        if towers is not None and now >= think:
+            a = defend(ms, me, gd, towers, steps, sold, [])
+            think = now + (THINK_TICKS if a is None else DELAY_TICKS + 6)
+            for x in () if a is None else a.actions:
+                r.submit(me, x, now + DELAY_TICKS)
         if steps and now >= wait:
             i = P.next_index(steps, ms, me, sold)
             acts = () if i is None else P.actions(steps[i], ms, me, gd)
@@ -102,10 +109,10 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
                 room -= type(left[0]).__name__ == "SendBloons"
                 r.submit(by, left.pop(0))
         elif by is not None and not left and not r.sent_alive(1 - by) and not r.queue_len(1 - by) \
-                and not r.inflight_sends(by):
+                and not r.inflight_sends(by) and int(r.round) >= int(to_round):
             break
         r.step(CHUNK_TICKS)
-    return lives0[0] - int(r.lives(me)), lives0[1] - int(r.lives(him)), int(r.tick) - t0
+    return lives0[0] - int(r.lives(me)), lives0[1] - int(r.lives(him)), int(r.tick) - t0, r
 
 
 # ---- the answers ----
@@ -263,9 +270,24 @@ def rushes(ms: Any, sender: int, gd: Any, budget: float) -> list[tuple[str, int,
     return sorted(out, key=lambda x: -x[1])[:RUSH_N]
 
 
+def funds(state: Any, me: int, gd: Any) -> list[tuple[tuple, float, list]]:
+    """What a player can add to his cash for a send, least first: (the towers sold, what the sales pay, words) with
+    nothing sold, with the farms sold, with every tower sold. The one budget rule: our kill, and the rush a board is
+    tested against in the plan search (the last entry of the richest line)."""
+    farms = _farm_sales(state, me, gd)
+    rest = [(int(t.id), _sale(t, state, me, gd), P.NAMES.get(t.type_name, t.type_name)) for t in _defence(state, me)]
+    out = [((), 0.0, [])]
+    if farms:
+        out.append((tuple(x[0] for x in farms), sum(x[1] for x in farms), [x[2] for x in farms]))
+    if rest:
+        out.append((out[-1][0] + tuple(x[0] for x in rest), out[-1][1] + sum(x[1] for x in rest),
+                    out[-1][2] + [f"{x[2]} +${x[1]:,.0f}" for x in rest]))
+    return out
+
+
 def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list) -> tuple[tuple, list] | None:
     """The guaranteed kill, if there is one: (our sales, the stream). The money counted is our cash, then cash plus
-    the farms' sales, then plus every tower's. A send is forked on his field only when its RBE could take his lives
+    the farms' sales, then plus every tower's (:func:`funds`). A send is forked on his field only when its RBE could take his lives
     times :data:`KILL_MARGIN`; it is a kill when the damage is at least that against his board as it stands and
     still is after he has added, one at a time, the answer of his own short list that saves him most, for as long as
     one helps (the engine refuses what his cash and farm sales do not pay). Every candidate is a row of ``rows``."""
@@ -274,15 +296,7 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list) ->
     me, him = int(me), 1 - int(me)
     need = int(state.players[him].lives) * KILL_MARGIN
     cash = float(state.players[me].cash)
-    farms = _farm_sales(state, me, gd)
-    rest = [(int(t.id), _sale(t, state, me, gd), P.NAMES.get(t.type_name, t.type_name)) for t in _defence(state, me)]
-    funds = [((), 0.0, [])]
-    if farms:
-        funds.append((tuple(x[0] for x in farms), sum(x[1] for x in farms), [x[2] for x in farms]))
-    if rest:
-        funds.append((funds[-1][0] + tuple(x[0] for x in rest), funds[-1][1] + sum(x[1] for x in rest),
-                      funds[-1][2] + [f"{x[2]} +${x[1]:,.0f}" for x in rest]))
-    for ids, extra, sells in funds:
+    for ids, extra, sells in funds(state, me, gd):
         sales = tuple(SellTower(i) for i in ids)
         for label, rbe, cost, stream in rushes(state, me, gd, cash + extra):
             row = {"kind": "kill", "what": label, "cost": cost, "sells": sells, "lives": int(state.players[him].lives),
@@ -330,4 +344,4 @@ def row_words(r: dict) -> str:
 
 
 __all__ = ["Answer", "HOLD_TICKS", "KILL_MARGIN", "POWER_USE_PRICE", "RUSH_N", "RUSH_TICKS", "answers", "bananas",
-           "defend", "kill", "row_words", "run", "rushes"]
+           "defend", "funds", "kill", "row_words", "run", "rushes"]
