@@ -33,6 +33,33 @@ Done (2026-11-14):
   The one difference: DUDOCSF/1 (fails in both), where the pro's cash jump fires the sell-to-rush trigger and the
   bot sells its farm for a Chipper against a rush that the record does not hold.
 
+- All rounds, one plan per map (branch `all-rounds`, 2026-11-20):
+  - Lives: `W = FW + plan.lives_worth(lives)` in the verdict and the search (flat 20 a life down to 75, then
+    `1500 * (1 + ln(lives / 75))`, dead below every live position); `LIFE_PRICE_BY_ROUND` is deleted.
+  - Powers: `PLAN_POWERS` is Red Hot Spikes only; a planned use is charged `react.POWER_USE_PRICE` (500) in a
+    line's value (the search's `W_search` is the verdict's W less that charge). Boosts are never plan moves.
+  - Round k: the stored plan's steps of rounds before k are played and kept, rounds k, k+1 and k+2 are searched
+    (the beam's layers), the value is the mean W at T(k+1), T(k+2), T(k+3), and the line's rounds up to k+1 are
+    written back to the same plan file. The stored plan's later steps are a seed (`plan`); round 1 starts afresh.
+    A seat whose record ends before T(k+2) is left out of round k.
+  - One plan per map: all recorded seats of both sides are valued together; a step's spot is in the first seat's
+    side and is mirrored on the other by `maps_ai.placement._mirror` (route fraction and offset; the sides' files
+    are x-flipped drawings 1 to 2 px apart, not exact copies), and the plan file's two lists are that one line. A
+    map whose routes are not congruent within `MIRROR_TOL_PX` (8) keeps a plan per side: cards, snowy_castle,
+    swamp, yellow_brick, ying_yang.
+  - `tools/ladder.py rounds --from A --to B --procs 6 [--version rounds] [--rerun]`: per round the search, the
+    plans, the 87 ladder games to that round, the table, one line (also `ladder/<version>/own/r<K>/ROUND.txt`; a
+    round with that file is skipped; a stopped round goes on from the results and games it has; everything else
+    it prints is in `rounds.log` beside it). Rerunning an early round cuts the plans back to that round.
+  - Time is bounded by layers (60 ticks apart over three rounds, about 66) x `WIDTH` 32 lines x moves per line;
+    the window is three rounds at every k, so the cost per round grows only with the round's length, the towers
+    on the board (two upgrades and a sale each, every layer) and the bloons simulated.
+  - Eco sends are in the move set (every layer, one send and as many as the cash and queue take) and lose on
+    value in rounds 1-2: the near horizon is `NEAR_ROUNDS` 5 rounds, about 16 payouts, so a 42-dollar send (+1.7
+    income, 0.0405 a dollar) returns about 0.65 dollars a dollar when bought last and about 1.0 with the window's
+    9 payouts added, against 1.0 for cash held and about 1.3 for a farm dollar (its resale counts as liquid). Only
+    the search's value is near-only; the verdict also reads the end horizon, where income wins.
+
 Next (open):
 1. Bananas: the search collects every 60 ticks, the bot as they settle; no seat's verdict moved on it, the cash
    can differ by a banana for some ticks.

@@ -206,7 +206,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         return run(state, me, gd, ours=ours, late=late, **kw)[0]
 
     def worth(lost: int, cost: float = 0.0) -> float:
-        return P.lives_worth(lives - lost) - cost
+        # dead in the fork: only the lives lost count, so the answers that cut the damage are still taken, think
+        # after think, until one holds
+        return P.lives_worth(lives - lost) - cost if lost < lives else P.lives_worth(0) - lost
 
     base = fork()
     rows.append({"kind": "attack", "what": what, "lost": max(0, base - spare),
