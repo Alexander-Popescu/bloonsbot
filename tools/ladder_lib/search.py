@@ -7,12 +7,13 @@ path) / eco (arg ``[bloonset, n]``) / power (arg the power: Red Hot Spikes). Nev
 played as the bot plays a plan step (:meth:`Game.apply`: the rule ``plan.due`` on the bot's decision ticks, landing
 after its delay).
 
-The value of a line is the mean, over the ends of the searched rounds, of what its board is worth there:
+The value of a line is the mean, over the ends of the searched rounds, of the one score of its board there
+(``plan.score``: survive first, then at least half the lives, then the economy ``plan.economy``; no prices):
 
-* between round ends (to order the beam): ``W = FW near + plan.lives_worth(lives) - the power uses`` of the line
-  when nothing more is done (``table._fw`` with the ladder's parameters), found by simulating;
-* at a round's end, for the lines the beam keeps: the board is forked against the strongest rush an opponent could
-  pay for then (:meth:`Game.test`), defended by the bot's live reactions, and W is read when the rush is over.
+* the score of the line when nothing more is done and only the round bloons come, found by simulating;
+* at a round's end, for the lines the beam keeps: the board is forked against the rush an opponent could pay for
+  then that hurts it most (:meth:`Game.test`), defended by the bot's live reactions; a board that dies there is
+  dead at that round end (the later the better), one that lives keeps its score without the rush.
 
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is expanded once a
 round with every purchase, bought now or at the first layer of the round the cash allows; eco sends and Red Hot
@@ -38,8 +39,7 @@ WIDTH, GROUP = 32, 4
 #: coverage spots per tower type besides the map book's spots
 N_COVER = 4
 #: the power the plan may spend: Red Hot Spikes, free (the owner: they cost nothing and are useless after a few
-#: rounds). The boosts are never plan moves; a boost used in the test rush is charged ``react.POWER_USE_PRICE``
-#: in a board's worth (:meth:`Game.value`)
+#: rounds). The boosts are never plan moves
 PLAN_POWERS: tuple[str, ...] = ("TrackPower_RedHotSpikes",)
 SIDES = ("left", "right")
 #: a map's two sides are one track mirrored when points at equal fractions of their routes keep their distances to
@@ -101,7 +101,7 @@ class Game:
     """One map side with the bot's loadout and nobody playing the other side: the root, how a step is played, what
     a board is worth."""
 
-    def __init__(self, map_name: str, side: str, k: int, ctx: Any, lp: Any) -> None:
+    def __init__(self, map_name: str, side: str, k: int, lp: Any) -> None:
         from bloonsim.fast import Rollout
         from bloonsim.league import game as G
         from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
@@ -125,9 +125,6 @@ class Game:
         #: up to k+1 are not the last ones searched, so a line cannot win by being weak in the round after it
         self.rounds = list(range(self.k if self.k > 1 else 0, self.k + 3))
         self.marks = [m for m in self.rounds if m >= 1]
-        #: the verdict's near horizon (payouts, rounds) after each round
-        self.near = {m: ctx.near(m, lp.NEAR_ROUNDS, gd) for m in range(self.marks[0], self.marks[-1] + 2)}
-        self.uses = {str(p.power): int(p.uses_left) for p in self.root.observe(ME, since_tick=0).me.powers or ()}
         self.src = AtomSource.build(self.root.state, ME, gd, self.towers, 1,
                                     dataclasses.replace(lp, N_COVER=N_COVER, TARGETING_ATOMS=False))
         self.why: str | None = None
@@ -193,51 +190,45 @@ class Game:
         return self.why is None
 
     # ---- what a board is worth ----
-    def value(self, r: Any, m: int) -> float:
-        """W near of ``r``'s position as the end of round ``m``: forward economy (cash and what the towers sell
-        for, the income and the farms over the verdict's horizon), what the lives are worth, less the charge of the
-        power uses."""
-        from bloonsim.decision_core.plan import lives_worth
-        from bloonsim.decision_core.react import POWER_USE_PRICE
+    def value(self, r: Any) -> float:
+        """The one score of ``r``'s position (``plan.score``): its economy (``plan.economy``: cash and what the
+        towers sell for, the income and the farms to the end round) and its lives; dead, the tick."""
+        from bloonsim.decision_core import plan as P
 
-        from ladder_lib.table import _fw
-
+        lives = 0 if r.over else int(r.lives(ME))
+        if lives <= 0:
+            return P.score(0.0, 0, int(r.tick))
         o = r.observe(ME, since_tick=int(r.tick))
         liq = float(o.me.cash or 0.0) + sum(float(t.sell_value or 0.0) for t in _towers(o))
-        spent = sum(self.uses[str(p.power)] - int(p.uses_left) for p in o.me.powers or ()
-                    if str(p.power) not in PLAN_POWERS)
-        return _fw(liq, float(o.me.income or 0.0), self.src.farm_rate(o), *self.near[m], float(self.lp.FARM_COLLECT)) \
-            + lives_worth(int(r.lives(ME))) - POWER_USE_PRICE * spent
+        return P.score(P.economy(liq, float(o.me.income or 0.0), self.src.farm_rate(o), int(r.round), self.gd), lives)
 
     def playout(self, r: Any, known: Sequence[float] = ()) -> list[float]:
-        """W at every valued round end of the line that stops at ``r``, with the round bloons only; a round end
-        ``r`` is past keeps its ``known`` value (the parent line's: later moves do not change it)."""
+        """The score at every valued round end of the line that stops at ``r``, with the round bloons only; a round
+        end ``r`` is past keeps its ``known`` value (the parent line's: later moves do not change it)."""
         c, ws = r.clone(), []
         for i, m in enumerate(self.marks):
             if c.round > m:
                 ws.append(known[i])
             else:
                 self.run(c, rnd=m + 1)
-                ws.append(self.value(c, m))
+                ws.append(self.value(c))
         return ws
 
-    def test(self, ms: Any, m: int, budget: float) -> float:
-        """Defence capability: what the board ``ms`` (round ``m`` just over; ours to change) is worth after the
-        strongest rush ``budget`` pays for. The rush: of ``react.rushes`` (as many of one unlocked bloon set as the
-        money buys, then Bloon Boost; the ``RUSH_N`` largest by RBE) the one that takes most lives from the board
-        as it stands. It is then forked with the bot defending as live (``react.defend`` on every think: towers,
-        upgrades, Tower Boost, Red Hot Spikes, farm sales) until the rush is gone and round ``m + 2`` starts, and W
-        is read there: what the defence cost and sold is in it. Dead: below every board that lives, the later the
-        better."""
-        from bloonsim.decision_core import plan as P
+    def test(self, ms: Any, budget: float) -> int | None:
+        """Defence capability: whether the board ``ms`` (a round just over; ours to change) survives the rush
+        ``budget`` pays for that hurts it most, with the lives it has (None: it does; else the ticks to its death).
+        The rush: of ``react.rushes`` (the ``RUSH_N`` largest sets, plain, camo, regrow, camo regrow: at most 12
+        forks) the one that takes most lives from the board as it stands. It is then forked once with the bot
+        defending as live (``react.defend`` on every think: towers, upgrades, Red Hot Spikes, Tower Boost, farm
+        sales) until the rush is gone."""
         from bloonsim.decision_core import react as R
 
         ms.players[HIM].cash = float(budget)
         kw = dict(by=HIM, ticks=R.RUSH_TICKS)
         stream = max((x[3] for x in R.rushes(ms, HIM, self.gd, budget)),
                      key=lambda s: R.run(ms, ME, self.gd, stream=s, **kw)[0], default=[])
-        _lost, _his, ticks, c = R.run(ms, ME, self.gd, stream=stream, towers=self.towers, to_round=m + 2, **kw)
-        return P.lives_worth(0) + ticks if c.over else self.value(c, m + 1)
+        _lost, _his, ticks, c = R.run(ms, ME, self.gd, stream=stream, towers=self.towers, **kw)
+        return ticks if c.over else None
 
 
 class Node:
@@ -337,6 +328,7 @@ class Search:
     def run(self, prefix: Sequence[tuple] = ()) -> Node:
         """The best line. ``prefix``: the stored plan's steps of the rounds before the searched ones; they are
         played, and every line starts with them."""
+        from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
         from bloonsim.match.snapshot import clone_state
 
@@ -360,19 +352,21 @@ class Search:
                     g.run(n.r, n.t0 + off + D - int(n.r.tick), rnd + 1)
                     n.look()
                     (ends if n.r.over or n.r.round > rnd else buckets.setdefault(off + D, [])).append(n)
-            nodes, budget = self.select(ends), 0.0  # the round is over on every line
+            nodes, budget, dead = self.select(ends), 0.0, 0  # the round is over on every line
             if rnd in g.marks:  # the rush test: one budget for all, the richest line's cash and sales
                 live = [(n, clone_state(n.r.state)) for n in nodes if not n.r.over]
                 budget = max((float(ms.players[ME].cash) + R.funds(ms, ME, g.gd)[-1][1] for _n, ms in live), default=0.0)
                 for n, ms in live:
-                    n.ws[g.marks.index(rnd)] = g.test(ms, rnd, budget)
+                    ticks = g.test(ms, budget)
                     self.c["tests"] += 1
+                    if ticks is not None:  # dead at this round end; a board that lives keeps its score
+                        n.ws[g.marks.index(rnd)] = P.score(0.0, 0, ticks)
+                        dead += 1
             for n in nodes:
                 n.t0, n.fresh = int(n.r.tick), True
                 n.look()
             best = max(nodes, key=lambda n: n.val)
-            print(f"round {rnd} over: {len(nodes)} lines, rush budget {budget:.0f}, "
-                  f"{sum(n.ws[g.marks.index(rnd)] < 0 for n in nodes) if rnd in g.marks else 0} die to it, "
+            print(f"round {rnd} over: {len(nodes)} lines, rush budget {budget:.0f}, {dead} die to it, "
                   f"best {best.val:.0f} {[round(w) for w in best.ws]}, "
                   f"{dict(self.c)}, {time.perf_counter() - t0:.0f} s", flush=True)
         return best
@@ -432,8 +426,6 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     gets the same steps with mirrored spots), written to ``ladder/<version>/own/r<K>/search/<map>_<side>.json``."""
     from ladder_lib.game import safe, write_json
     from ladder_lib.params import LadderParams
-    from ladder_lib.ref import pool_refs
-    from ladder_lib.table import Context
 
     ap = argparse.ArgumentParser(prog="tools/ladder.py search-one")
     ap.add_argument("--version", required=True, help="the ladder folder of the result")
@@ -443,7 +435,7 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--side", default=SIDES[0], choices=SIDES)
     a = ap.parse_args(list(argv) if argv is not None else None)
     t0 = time.perf_counter()
-    g = Game(a.map, a.side, a.k, Context(pool_refs()), LadderParams())
+    g = Game(a.map, a.side, a.k, LadderParams())
     # the stored plan's rounds before k are played and kept (round 1 starts afresh)
     s = Search(g)
     best = s.run([st for st in stored_line(g.map, g.side) if a.k > 1 and st[0] < a.k])
