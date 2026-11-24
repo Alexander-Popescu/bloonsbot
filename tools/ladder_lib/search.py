@@ -366,7 +366,7 @@ class Search:
         g, pts, own = self.g, [], []  # pts: [board, tick, the plan in the test], then the test's result
         for n in nodes:
             c, mine = n.r0.clone(), []
-            steps = tuple(s for s in steps_of(n.line) if s.kind != "eco" and s.tower not in g.src.eco)
+            steps = tuple(s for s in steps_of(n.line) if not R.money(s))
             for st in () if n.r.over else n.line:
                 if st[0] == rnd and g.apply(c, st) and st[2] in ("place", "upgrade") and not c.over:
                     mine.append([clone_state(c.state), int(c.tick), steps])
