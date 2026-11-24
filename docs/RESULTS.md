@@ -2,14 +2,14 @@
 
 Every live match, one line per session folder under `game_data/live_sessions/` that holds a `reading.md`, newest first. Written by `tools/league.py ledger` (`bloonsim/league/ledger.py`) from the readings alone: a field a reading does not carry is "not read". Core: `tables` when the reading says the decision log holds `tables/1` rows, `search` when it shows `search/1` decision rows at a moment, else not read. Loss label: the reading's classification (`tools/match_reading.py` section 6), for a loss only. The positions of the newest losses are kept in `game_data/league/live_positions.jsonl` for reproducing a loss; they are never counted.
 
-30 session(s) with a reading.
+31 session(s) with a reading.
 
 ## Totals by core
 
 | core | sessions | wins | losses | other result | mean round reached | loss labels |
 |---|---|---|---|---|---|---|
 | search | 22 | 7 | 14 | 1 | 17.5 | actuation 9, perception 4, strategy 1 |
-| not read | 6 | 2 | 3 | 1 | 22.4 | perception 2, actuation 1 |
+| not read | 7 | 2 | 4 | 1 | 20.3 | perception 3, actuation 1 |
 | tables | 2 | 0 | 2 | 0 | 14.5 | perception 1, actuation 1 |
 
 ## Sessions
@@ -17,6 +17,7 @@ Every live match, one line per session folder under `game_data/live_sessions/` t
 <!-- ledger:begin -->
 | session | date | core | map | result | round | loss label |
 |---|---|---|---|---|---|---|
+| `arena_20261124_plan` | 2026-11-24 | not read | park | loss | 10 | perception |
 | `arena_20261107T210808Z` | 2026-11-07 | tables | ying_yang | loss | 8 | perception |
 | `arena_20261107T170852Z` | 2026-11-07 | tables | park | loss | 21 | actuation |
 | `arena_20261107T053406Z` | 2026-11-07 | not read | frozen_river | loss | 21 | perception |
@@ -53,4 +54,4 @@ Readings that failed (their fields are not read):
 
 - `e10_match10`: FileNotFoundError: /Users/alex/Documents/Programming Projects/bloonsBot/game_data/live_sessions/e10_match10: no session summary or logs
 
-Session folders without a `reading.md` (not in the ledger; some are not matches): `_prune_gate`, `e10_match22_ceramic`, `e10_match4`, `e10_match7`, `e10_match7b`, `e10_match9`, `e4_armed1`, `e4_armed2`, `e4_armed3`, `e4_armed4`, `e4_dry1`, `observe_1`, `observe_rooms_1`, `observe_rooms_2`, `observe_rooms_3`, `ui_walk_fix_main_menu`.
+Session folders without a `reading.md` (not in the ledger; some are not matches): `_prune_gate`, `e10_match22_ceramic`, `e10_match4`, `e10_match7`, `e10_match7b`, `e10_match9`, `e4_armed1`, `e4_armed2`, `e4_armed3`, `e4_armed4`, `e4_dry1`, `observe_1`, `observe_rooms_1`, `observe_rooms_2`, `observe_rooms_3`, `practice_20261124_plan`, `ui_walk_fix_main_menu`.
