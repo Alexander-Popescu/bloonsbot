@@ -4,17 +4,14 @@
 Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing of ours is still on its way,
 
 1. on a **think** (every :data:`PERIOD_TICKS`, sooner when the danger trigger fires) the triggers are read:
-   * **his rush, anticipated** (when a tower of his is gone, :meth:`_he_sold`, and every
-     :data:`KILL_PERIOD_TICKS`): each rush his cash pays (:func:`~.react.rushes`) that could take us below half
-     our lives is forked on our side; on this anticipation alone the answer is a base tower placed from cash,
-     never an upgrade, a power or a farm sale (those wait until the rush is seen);
    * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan followed in it;
      a fork that ends below half the starting lives (below half already: with a life lost) is the trigger. The
-     danger trigger (``opponent.danger``: a leak, or sent bloons deep on our side) brings this fork forward;
+     danger trigger (``opponent.danger``: a leak, or sent bloons deep on our side) brings this fork forward.
+     Nothing is bought against a rush that is not on our side;
    * **an opening to kill** (every :data:`KILL_PERIOD_TICKS`): the sends our cash and our sales pay, forked on his
      side against his own answers, with a margin (:func:`~.react.kill`).
-   A trigger's reaction: the answer that holds and leaves most economy (:func:`~.react.defend`, ``plan.score``),
-   or the kill's sales and sends;
+   A trigger's reaction: of the answers that hold, in their order (the plan's own steps first), the one that ends
+   the next round best (:func:`~.react.defend`, ``plan.score``), or the kill's sales and sends;
 2. else the send stream of a kill under way; else **the plan**: its first step the board does not satisfy, issued
    when it is due (:func:`~.plan.due`). That is also the return to the plan after a reaction, and what "the plan
    no longer fits" comes to: the bot is at the first step its board does not satisfy.
@@ -37,7 +34,7 @@ SCHEMA = "plan/1"
 PERIOD_TICKS = R.THINK_TICKS
 #: after a reaction, and when the danger trigger fires, the next think comes this soon (the answer has landed)
 URGENT_TICKS = R.DELAY_TICKS + 6
-#: the kill analysis and the look at the rushes his cash pays run this often
+#: the kill analysis runs this often
 KILL_PERIOD_TICKS = 300
 #: an action of ours with no result after this many ticks is taken as lost
 RETRY_TICKS = 120
@@ -75,9 +72,8 @@ class PlanPlayer(RootPlayer):
         self._step_i: int | None = None
         self._stream: list[Any] = []  # the sends of a kill under way
         self._think_at = self._kill_at = self._last_think = 0
-        self._his: int | None = None
-        self._alarm = False
         self._lives: int | None = None
+        self.slowest_think_s = 0.0
         self._shown: Any = None
         self.n_thinks = self.reactions = self.kills = self.steps_played = 0
         self._forks0 = R.FORKS[0]
@@ -123,7 +119,6 @@ class PlanPlayer(RootPlayer):
         self._pending = [x for x in self._pending if tick - x[1] <= RETRY_TICKS]
         lives = int(st.players[me].lives)
         leak, self._lives = self._lives is not None and lives < self._lives, lives
-        self._alarm = self._he_sold(st, me) or self._alarm
         if urgent or in_danger(obs_deep_rbe(obs), leak):
             self._think_at = min(self._think_at, self._last_think + URGENT_TICKS)
         acts: list[Any] = []
@@ -211,27 +206,17 @@ class PlanPlayer(RootPlayer):
         return None if q is None else PlaceTower(str(s.tower), *q)
 
     # ---- the triggers and their reactions ----
-    def _he_sold(self, st: Any, me: int) -> bool:
-        """The sell-to-rush trigger: a tower of his is gone."""
-        n = sum(1 for t in st.sides[1 - me].towers.values() if getattr(t, "kind", "tower") == "tower")
-        prev, self._his = self._his, n
-        return prev is not None and n < prev
-
     def _think(self, st: Any, me: int, tick: int) -> list[Any]:
+        import time
+
+        t0 = time.perf_counter()
         gd, towers, rows = self.gd, self.cfg.towers, []
         self.n_thinks += 1
         self._last_think = tick
-        ans = None
         period = tick >= self._kill_at
         if period:
             self._kill_at = tick + KILL_PERIOD_TICKS
-        if self._alarm or period:  # the rushes his cash pays; one whose bloons cannot take us below half is no fork
-            self._alarm = False
-            lives = int(st.players[me].lives)
-            for label, rbe, _cost, stream in R.rushes(st, 1 - me, gd, float(st.players[1 - me].cash)):
-                if rbe > lives - min(lives, P.HALF_LIVES):
-                    ans = ans or R.defend(st, me, gd, towers, self.steps, self.sold, rows, stream, f"his rush {label}")
-        ans = ans or R.defend(st, me, gd, towers, self.steps, self.sold, rows)
+        ans = R.defend(st, me, gd, towers, self.steps, self.sold, rows)
         acts = list(ans.actions) if ans is not None else []
         if not acts and not self._stream and period:
             self._kill_rows = []
@@ -243,6 +228,7 @@ class PlanPlayer(RootPlayer):
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
         self._think_at = tick + (URGENT_TICKS if acts else PERIOD_TICKS)
+        self.slowest_think_s = max(self.slowest_think_s, time.perf_counter() - t0)
         return acts
 
     def _send(self, st: Any, me: int) -> list[Any]:
@@ -292,7 +278,7 @@ class PlanPlayer(RootPlayer):
     def report(self) -> dict[str, Any]:
         return {"decisions": self.n_thinks, "reactions": self.reactions, "kills": self.kills,
                 "steps_played": self.steps_played, "plan_steps": len(self.steps or ()),
-                "forks_run": R.FORKS[0] - self._forks0, "queue": list(self.queue),
+                "forks_run": R.FORKS[0] - self._forks0, "slowest_think_s": round(self.slowest_think_s, 3), "queue": list(self.queue),
                 "weighing": [R.row_words(r) for r in self.weighing], "notes": list(self.notes[-20:])}
 
     def eval_report(self) -> dict[str, Any]:

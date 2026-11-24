@@ -342,6 +342,7 @@ def run_ladder_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier
         res["python_ticks"] = int(r.python_ticks)
         rep = bot.report() if hasattr(bot, "report") else {}
         res["forks"] = (rep or {}).get("forks_run")
+        res["slowest_think_s"] = (rep or {}).get("slowest_think_s")
         res["opp_stats"] = {kk: v for kk, v in dict(pro.stats()).items() if kk != "react"}
     except Exception as e:  # noqa: BLE001 - a ladder game never raises
         res["crash"] = crash_text(e)
@@ -445,7 +446,7 @@ def main_one(argv: Sequence[str] | None = None) -> int:
     bt = (last.get("bot") or {})
     print(f"one {a.fid} {res.get('version')} r{a.k}: end {res.get('end')} round_ticks {res.get('round_ticks')} "
           f"stop_ticks {res.get('stop_ticks')} bot lives {bt.get('lives')} cash {bt.get('cash')} income "
-          f"{bt.get('income')} forks {res.get('forks')} wall {res.get('wall_s')} s"
+          f"{bt.get('income')} forks {res.get('forks')} slowest think {res.get('slowest_think_s')} s wall {res.get('wall_s')} s"
           + (f"\ncrash: {res['crash']}" if res.get("crash") else ""))
     return 0
 
