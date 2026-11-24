@@ -1,0 +1,274 @@
+"""Base validity games (both seats replayed) against their records.
+
+  sim_late_probe.py --base OUT.json                         the pool records' base games, survive agreement per band
+  sim_late_probe.py --seats OUT.json                        every seat's towers and lives lost sim - record per round
+  sim_late_probe.py --file OUT.json [--band 11-15]          worst base seats of a band
+  sim_late_probe.py --match MID                             one base game round by round
+  sim_late_probe.py --match MID --events SLOT R0 R1 [Q]     record lives steps beside sim leaks, per Q ticks
+  sim_late_probe.py --match MID --watch SLOT T0 T1 STEP     the field's bloons and weapons every STEP ticks
+  sim_late_probe.py --match MID --acts T0 T1 [--all]        the record's actions, boards, lives
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from bloonsim.league import paths, validity as V  # noqa: E402
+from bloonsim.players.pro import load_records  # noqa: E402
+
+
+def _ds():
+    from bloonsim.league.pool import load_pool
+    pool = load_pool()
+    ds = str((pool.get("dataset") or {}).get("path") or "")
+    if not ds:
+        from bloonsim.trace.dataset import default_dataset_dir
+        ds = str(default_dataset_dir())
+    return ds
+
+
+def _rec(ds, mid):
+    return load_records(str(paths.records_dataset(ds, mid)))[mid]
+
+
+def base_all(out):
+    """Base games of every pool record, in this process; writes {"detail": [...]} and prints the band table."""
+    from bloonsim.league.pool import load_pool
+    ds = _ds()
+    res = []
+    for mid in V.pool_records(load_pool()):
+        g = V.run_match(_rec(ds, mid), "base", ds)
+        print(mid, g["end"], g["lives"], g["wall_s"], (g["crash"] or "")[-200:], flush=True)
+        res.append(g)
+    Path(out).write_text(json.dumps({"detail": res}, default=str))
+    by = {}
+    for g in res:
+        for s in (0, 1):
+            for c in V.seat_cells(g, s):
+                if "censored" not in c:
+                    by.setdefault(c["band"], []).append(c)
+    for b, cs in by.items():
+        a = V._agg(cs)
+        print(b, "survive", a["survive_agreement"], a["counts"]["survive_agree"], "/", a["counts"]["survive"],
+              "death", a["death_agreement"], a["counts"]["died_agree"], "/", a["counts"]["died"],
+              "lives_err", a["lives_error"])
+
+
+def from_file(path, band):
+    doc = json.loads(Path(path).read_text())
+    ds = _ds()
+    rows = []
+    for g in doc["detail"]:
+        if g["mode"] != "base" or g.get("crash"):
+            if g.get("crash"):
+                print("CRASH", g["match_id"], g["mode"], str(g["crash"])[:200])
+            continue
+        rec = _rec(ds, g["match_id"])
+        gd = V._gd_of(rec)
+        g = dict(g)
+        g["record"] = {}
+        for s in (0, 1):
+            rr = V.recorded_rounds(rec, s, gd)
+            g["record"][str(s)] = {"rounds": rr, **V.record_outcome(rec, s, rr)}
+        for s in (0, 1):
+            pr = V.part_round(g, s)
+            for c in V.seat_cells(g, s):
+                if c["band"] != band:
+                    continue
+                pro = (g.get("pro") or [None, None])[s] or {}
+                rows.append((V._badness(c), g["match_id"], s, rec.get("map"), c, pr, pro, g["end"], g["lives"]))
+    rows.sort(key=lambda x: -x[0])
+    n = len([r for r in rows if "censored" not in r[4]])
+    ag = len([r for r in rows if r[4].get("agree")])
+    print(f"band {band}: {len(rows)} cells, {n} counted, {ag} agree")
+    for b, mid, s, mp, c, pr, pro, end, lives in rows:
+        if b < 5 and "censored" not in c:
+            continue
+        print(f"{mid}/{s} {mp} bad {b:.0f} {c}")
+        print(f"    part {pr}")
+        print(f"    end {end} lives {lives} dropped {pro.get('dropped_by')} refused {pro.get('refused_by')} "
+              f"unplayed {pro.get('unplayed')}")
+
+
+def seats(path):
+    """Every seat of a --base file: the towers he placed, the per-round lives lost sim - record (rounds both played),
+    and the sum of their absolute values."""
+    ds = _ds()
+    for g in json.loads(Path(path).read_text())["detail"]:
+        rec = _rec(ds, g["match_id"])
+        for s in (0, 1):
+            tw = sorted({str(a.get("tower_type")) for a in rec.get("actions") or ()
+                         if a.get("type") == "PlaceTower" and int(a.get("p", -1)) == s})
+            sim = {int(x[0]): x for x in g["rounds"][s]}
+            d = [(int(x["r"]), int(sim[int(x["r"])][2] or 0) - int(x["lost"] or 0))
+                 for x in g["record"][str(s)]["rounds"] if int(x["r"]) in sim]
+            print(f"{g['match_id']}/{s} {rec.get('map')} {','.join(tw)} abs {sum(abs(v) for _r, v in d)} "
+                  + " ".join(f"{r}:{v:+d}" for r, v in d if v))
+
+
+def one(mid):
+    ds = _ds()
+    rec = _rec(ds, mid)
+    g = V.run_match(rec, "base", ds)
+    print("end", g["end"], "lives", g["lives"], "crash", g["crash"], "result", rec.get("result"))
+    for s in (0, 1):
+        print(f"seat {s}", {k: v for k, v in g["record"][str(s)].items() if k != "rounds"})
+        print("  pro", g["pro"][s])
+        sim = {int(x[0]): x for x in g["rounds"][s]}
+        rr = g["record"][str(s)]["rounds"]
+        lb = V._lives_by_round(sim, rr[0]["lives"] if rr else None)
+        print("    r | rec lives_end  sim | rec lost sim | rec def  sim def | sim cash income tick | rec cash income "
+              "(next round start)")
+        rst = (rec.get("round_state") or {}).get(str(s)) or {}
+        for x in rr:
+            r = int(x["r"])
+            a = sim.get(r)
+            n = rst.get(str(r + 1)) or {}
+            x = {**x, "nc": n.get("cash"), "ni": n.get("income")}
+            print(f"  {r:3d} | {x['lives_end']!s:>6} {lb.get(r)!s:>6} | {x['lost']!s:>5} "
+                  f"{(a[2] if a else None)!s:>5} | {x['def_value_end']!s:>8} {(a[3] if a else None)!s:>8} | "
+                  f"{(a[4] if a else None)!s:>8} {(a[5] if a else None)!s:>6} {(a[6] if a else None)!s:>6} | "
+                  f"{x['nc']!s:>8} {x['ni']!s:>6}")
+
+
+def events(mid, slot, r0, r1, q=60):
+    """Seat ``slot``, rounds r0..r1: the record's lives steps beside the sim's leaks (per ``q`` ticks, by bloon type),
+    and every rejected action of the game."""
+    from collections import Counter
+    ds = _ds()
+    rec = _rec(ds, mid)
+    off = int(rec.get("tick_offset") or 0)
+    game = V.RecordGame(rec, "base", ds)
+    r = game.r
+    i = 0
+    leaks, rej, rstart, unk = {}, [], {}, Counter()
+    while game.advance(60):
+        evs = r.state.events.events
+        for e in evs[i:]:
+            k = str(getattr(e.kind, "value", e.kind))
+            if k == "bloon_leaked" and e.player == slot:
+                leaks.setdefault(int(e.tick) // q * q, Counter())[
+                    f"{e.data.get('type')}{'' if e.data.get('sent') else '(nat)'}x{e.data.get('rbe')}"] += 1
+            elif k == "action_rejected":
+                rej.append((int(e.tick), e.player, dict(e.data)))
+            elif k in ("unknown_fallback", "unimplemented"):
+                unk[f"{k} {dict(e.data)}"] += 1
+            elif k == "round_started":
+                rstart[int(e.data.get("round", 0))] = int(e.tick)
+        i = len(evs)
+    print("sim round starts", rstart)
+    print("unknowns", dict(unk))
+    from bloonsim.players.pro import record_round_starts
+    rs = record_round_starts(dict(rec))
+    t0, t1 = rs.get(r0, 0), rs.get(r1 + 1, 1 << 60)
+    print(f"ticks {t0}..{t1}; rejected actions:")
+    for t, p, d in rej:
+        print("  rej", t, p, d)
+    tl = [(int(a) - off, int(b)) for a, b in (rec.get("lives") or {}).get(str(slot)) or () if b is not None]
+    rows = {}
+    prev = None
+    for t, n in tl:
+        if prev is not None and n != prev and t0 <= t <= t1:
+            rows.setdefault(t // q * q, [0, None])[0] += prev - n
+        prev = n
+    for t, c in leaks.items():
+        if t0 <= t <= t1:
+            rows.setdefault(t, [0, None])[1] = c
+    cr = cs = 0
+    for t in sorted(rows):
+        a, c = rows[t]
+        s = sum(int(k.rsplit("x", 1)[1]) * v for k, v in (c or {}).items())
+        cr += a
+        cs += s
+        rd = max((k for k, v in rs.items() if v <= t), default=0)
+        print(f"  t {t:6d} r{rd:2d} rec -{a:4d} (sum {cr:4d}) | sim -{s:4d} (sum {cs:4d}) {dict(c) if c else ''}")
+    for s in (0, 1):
+        print("pro", s, game.players[s].stats())
+
+
+def watch(mid, slot, t0, t1, step):
+    """Seat ``slot``'s field every ``step`` ticks of t0..t1: bloons (type, distance, health), tasks, and each tower's
+    weapons (phase, timer, target)."""
+    from collections import Counter
+    ds = _ds()
+    game = V.RecordGame(_rec(ds, mid), "base", ds)
+    r = game.r
+    while r.tick < t0 and game.advance(min(60, t0 - r.tick)):
+        pass
+    order = game.gd.bloon_order
+    while r.tick <= t1:
+        sd = r.state.sides[slot]
+        b = sd.bloons
+        rows = sorted(((float(b.distance[i]), order[int(b.type_idx[i])], float(b.health[i]), int(b.id[i]),
+                        bool(b.sent[i])) for i in range(b.n) if b.alive[i]), reverse=True)
+        print(f"t {r.tick} lives {r.state.players[slot].lives} bloons {len(rows)} tasks "
+              f"{dict(Counter(type(t).__name__ for t in sd.tasks.values()))}")
+        print("   ", " ".join(f"{n}{'' if s else '(n)'}#{i}@{d:.0f}" + (f"h{h:g}" if h != 1 else "")
+                              for d, n, h, i, s in rows[:40]))
+        for t in sd.towers.values():
+            if "Farm" in t.type_name:
+                continue
+            print(f"    {t.id} {t.type_name} {t.p1}/{t.p2} ({t.x:.0f},{t.y:.0f}) {t.targeting} en {t.enabled} "
+                  + " ".join(f"[{w.slot} {w.phase.name} {w.timer:.3f} tg {w.target}]" for w in t.weapons if w))
+        if not game.advance(step):
+            break
+
+
+def acts(mid, t0, t1, brief=True):
+    rec = _rec(_ds(), mid)
+    off = int(rec.get("tick_offset") or 0)
+    print("map", rec.get("map"), "players", [(p.get("towers"), p.get("powers_sim") or p.get("powers"))
+                                             for p in rec.get("players") or ()])
+    board = {0: {}, 1: {}}
+    for a in sorted(rec.get("actions") or (), key=lambda a: int(a["tick"])):
+        t = int(a["tick"]) - off
+        p, k, typ = int(a.get("p", -1)), a.get("tower"), a.get("type")
+        if k is not None and p in board:
+            if typ == "PlaceTower":
+                board[p][int(k)] = [a.get("tower_type"), 0, 0, a.get("x"), a.get("y")]
+            elif typ == "UpgradeTower" and int(k) in board[p] and a.get("path") in (0, 1):
+                board[p][int(k)][1 + int(a["path"])] += 1
+            elif typ == "SellTower":
+                board[p].pop(int(k), None)
+        if t0 <= t <= t1 and (not brief or typ in ("PlaceTower", "UpgradeTower", "SellTower", "UseAbility",
+                                                   "ActivatePower")):
+            print(t, {k: v for k, v in a.items() if k not in ("tick", "income_before", "dt", "category")})
+        if t > t1:
+            break
+    for p in (0, 1):
+        print("board", p, board[p])
+        print("lives", p, [(int(a) - off, b) for a, b in (rec.get("lives") or {}).get(str(p)) or ()
+                           if t0 <= int(a) - off <= t1 + 3000])
+    print("result", rec.get("result"), "ticks", [int(x) - off for x in rec.get("ticks") or ()],
+          "rounds", [(x.get("round"), x.get("start")) for x in rec.get("rounds") or ()][-4:])
+
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--acts", nargs=2, help="T0 T1 with --match: the record's actions in engine ticks")
+ap.add_argument("--events", nargs="+", help="SLOT R0 R1 [TICKS PER ROW, default 60] with --match")
+ap.add_argument("--watch", nargs=4, help="SLOT T0 T1 STEP with --match: the field's bloons and weapons")
+ap.add_argument("--file")
+ap.add_argument("--band", default="11-15")
+ap.add_argument("--match")
+ap.add_argument("--base")
+ap.add_argument("--all", action="store_true")
+ap.add_argument("--seats", help="a --base file: every seat's towers and lives lost sim - record per round")
+a = ap.parse_args()
+if a.seats:
+    seats(a.seats)
+elif a.base:
+    base_all(a.base)
+elif a.match and a.acts:
+    for m in a.match.split(","):
+        print("==", m)
+        acts(m, *[int(x) for x in a.acts], brief=not a.all)
+elif a.match and a.watch:
+    watch(a.match, *[int(x) for x in a.watch])
+elif a.match and a.events:
+    events(a.match, *[int(x) for x in a.events])
+elif a.match:
+    one(a.match)
+else:
+    from_file(a.file, a.band)
