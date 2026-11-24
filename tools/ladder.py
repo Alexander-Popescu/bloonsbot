@@ -26,6 +26,7 @@ SUBCOMMANDS["search"] = "search:main_search"
 SUBCOMMANDS["search-one"] = "search:main_search_one"
 SUBCOMMANDS["search-show"] = "search:main_search_show"
 SUBCOMMANDS["rounds"] = "search:main_rounds"
+SUBCOMMANDS["plan-repair"] = "search:main_plan_repair"
 SUBCOMMANDS["psource"] = "precord:main_psource"
 SUBCOMMANDS["same"] = "same:main_same"
 
