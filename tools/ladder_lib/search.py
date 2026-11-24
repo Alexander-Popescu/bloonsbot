@@ -236,7 +236,7 @@ class Game:
         kw = dict(by=HIM, ticks=R.RUSH_TICKS)
         words, stream = max(((x[0], x[3]) for x in R.rushes(ms, HIM, self.gd, budget)),
                             key=lambda s: R.run(ms, ME, self.gd, stream=s[1], **kw)[0], default=("no send", []))
-        lost, _his, ticks, c = R.run(ms, ME, self.gd, stream=stream, towers=self.towers, **kw)
+        lost, _his, ticks, c, _at = R.run(ms, ME, self.gd, stream=stream, towers=self.towers, **kw)
         return (ticks if c.over else None), _boosts(c.state) > _boosts(ms), lost, words
 
 
