@@ -73,7 +73,7 @@ class PlanPlayer(RootPlayer):
         self._stream: list[Any] = []  # the sends of a kill under way
         self._think_at = self._kill_at = self._last_think = 0
         self._lives: int | None = None
-        self._holds = True  # the last think's fork with no answer held
+        self._keep = False  # the last think waits for the cash of a purchase (``react.defend``'s ``keep`` row)
         self.slowest_think_s = 0.0
         self._shown: Any = None
         self.n_thinks = self.reactions = self.kills = self.steps_played = 0
@@ -159,12 +159,11 @@ class PlanPlayer(RootPlayer):
     # ---- the plan ----
     def _step(self, st: Any, me: int, tick: int, thought: bool) -> list[Any]:
         """The plan's next step when it is due. A step that cannot be played at all (its tower does not stand, the
-        engine has no price for it) is dropped. A farm, farm upgrade or eco step is issued only on a call whose think
-        (``thought``, else one run now when the last think held) found the board holds with the plan followed, so
-        with the step bought: otherwise the think's answer is bought and the step waits for a think that holds."""
+        engine has no price for it) is dropped. A money step (``react.money``) is issued only on a call whose think
+        (``thought``, else one run now) bought nothing and keeps no cash (:attr:`_keep`): the think's answer comes
+        first, and so does the purchase it waits to pay from cash instead of selling a farm; when no purchase
+        helps, the step is played whether the board holds or not."""
         import math
-
-        from bloonsim.economy.sells import ECO_TOWERS
 
         while True:
             i = P.next_index(self.steps, st, me, self.sold)
@@ -178,13 +177,12 @@ class PlanPlayer(RootPlayer):
             self._note(f"plan step {i} ({P.words(self.steps, i)}) cannot be played; the plan goes on without it")
         if not P.due(s, acts, st, me, self.gd):
             return []
-        if s.kind == "eco" or (s.kind in ("buy", "upgrade") and s.tower in ECO_TOWERS):
-            if not thought and self._holds:
+        if R.money(s):
+            if not thought and not self._keep:
                 ans = self._think(st, me, tick)
                 if ans:
                     return ans
-                thought = True
-            if not (thought and self._holds):
+            if self._keep:
                 return []
         if s.kind == "sell":
             self.sold.add(i)
@@ -231,7 +229,7 @@ class PlanPlayer(RootPlayer):
         if period:
             self._kill_at = tick + KILL_PERIOD_TICKS
         ans = R.defend(st, me, gd, towers, self.steps, self.sold, rows)
-        self._holds = rows[0]["state"] == "holds"  # the fork with the plan followed and no answer
+        self._keep = any(r.get("keep") for r in rows)  # the cash is waited for: no money step meanwhile
         acts = list(ans.actions) if ans is not None else []
         if not acts and not self._stream and period:
             self._kill_rows = []
