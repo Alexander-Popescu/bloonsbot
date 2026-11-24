@@ -2,6 +2,10 @@
 
 Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search | search-one | search-show | rounds`.
 
+Test rush timing (branch `rush-when`, 2026-11-24; replaces "at the round end" in 4 and 5): for the lines kept at a
+round end, right after each purchase of the line in that round (none bought: at the round end), budget = the most
+cash + sales of the tested boards up to that tick; dead when a test kills it or a 4th test needs Tower Boost.
+
 ## The score now (branch `one-score`, 2026-11-21): one order, no prices; the same in the search and live
 
 1. The game searched: the map, the bot's loadout, nobody on the other side (round bloons only). Moves: place,

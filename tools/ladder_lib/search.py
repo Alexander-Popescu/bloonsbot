@@ -11,9 +11,11 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
 (``plan.score``: survive first, then at least half the lives, then the economy ``plan.economy``; no prices):
 
 * the score of the line when nothing more is done and only the round bloons come, found by simulating;
-* at a round's end, for the lines the beam keeps: the board is forked against the rush an opponent could pay for
-  then that hurts it most (:meth:`Game.test`), defended by the bot's live reactions; a board that dies there is
-  dead at that round end (the later the better), one that lives keeps its score without the rush.
+* for the lines the beam keeps at a round's end: the board right after each purchase of the line in that round
+  (its cash is lowest then; a line that bought nothing: its board at the round's end) is forked against the rush
+  an opponent could pay for at that tick that hurts it most (:meth:`Game.test`), defended by the bot's live
+  reactions; a line that dies in one of them, or needs Tower Boost in more tests than a match has uses, is dead at
+  that round end (the later the better), one that lives keeps its score without the rush.
 
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is expanded once a
 round with every purchase, bought now or at the first layer of the round the cash allows; eco sends and Red Hot
@@ -46,6 +48,11 @@ SIDES = ("left", "right")
 #: one another within this many pixels (the sides are drawn by hand: battle_sands differs by 1 to 2)
 MIRROR_TOL_PX = 8.0
 ME, HIM = 0, 1
+TOWER_BOOST = "TowerPower_Boost"
+
+
+def _boosts(ms: Any) -> int:
+    return sum(int(t.uses) for t in ms.players[ME].powers if str(t.power) == TOWER_BOOST)
 
 
 def _towers(o: Any) -> list[Any]:
@@ -121,6 +128,8 @@ class Game:
         ms = new_state(cfg, gd)
         ms.players[HIM].lives = int(ms.players[HIM].lives) + G.LIVES_OFFSET
         self.root = Rollout(ms, gd, copy=False, require_native=False)
+        #: the Tower Boost uses of a match: a line may need the boost in at most this many of its tests
+        self.boost_uses = sum(int(t.max_uses) for t in ms.players[ME].powers if str(t.power) == TOWER_BOOST)
         #: the searched rounds (round 1: with the time before it), and those whose end is valued: the plan's rounds
         #: up to k+1 are not the last ones searched, so a line cannot win by being weak in the round after it
         self.rounds = list(range(self.k if self.k > 1 else 0, self.k + 3))
@@ -214,28 +223,31 @@ class Game:
                 ws.append(self.value(c))
         return ws
 
-    def test(self, ms: Any, budget: float) -> int | None:
-        """Defence capability: whether the board ``ms`` (a round just over; ours to change) survives the rush
-        ``budget`` pays for that hurts it most, with the lives it has (None: it does; else the ticks to its death).
-        The rush: of ``react.rushes`` (the ``RUSH_N`` largest sets, plain, camo, regrow, camo regrow: at most 12
-        forks) the one that takes most lives from the board as it stands. It is then forked once with the bot
-        defending as live (``react.defend`` on every think: towers, upgrades, Red Hot Spikes, Tower Boost, farm
-        sales) until the rush is gone."""
+    def test(self, ms: Any, budget: float) -> tuple[int | None, bool, int, str]:
+        """Defence capability: whether the board ``ms`` (ours to change) survives the rush ``budget`` pays for that
+        hurts it most, with the lives it has: (None when it does, else the ticks to its death; whether it used
+        Tower Boost; the lives lost; the rush in words). The rush: of ``react.rushes`` (the ``RUSH_N`` largest
+        sets, plain, camo, regrow, camo regrow: at most 12 forks) the one that takes most lives from the board as
+        it stands. It is then forked once with the bot defending as live (``react.defend`` on every think, landing
+        after the live delay: purchases from cash and Red Hot Spikes, then Tower Boost, then farm sales) until the
+        rush is gone."""
         from bloonsim.decision_core import react as R
 
         ms.players[HIM].cash = float(budget)
         kw = dict(by=HIM, ticks=R.RUSH_TICKS)
-        stream = max((x[3] for x in R.rushes(ms, HIM, self.gd, budget)),
-                     key=lambda s: R.run(ms, ME, self.gd, stream=s, **kw)[0], default=[])
-        _lost, _his, ticks, c = R.run(ms, ME, self.gd, stream=stream, towers=self.towers, **kw)
-        return ticks if c.over else None
+        words, stream = max(((x[0], x[3]) for x in R.rushes(ms, HIM, self.gd, budget)),
+                            key=lambda s: R.run(ms, ME, self.gd, stream=s[1], **kw)[0], default=("no send", []))
+        lost, _his, ticks, c = R.run(ms, ME, self.gd, stream=stream, towers=self.towers, **kw)
+        return (ticks if c.over else None), _boosts(c.state) > _boosts(ms), lost, words
 
 
 class Node:
-    __slots__ = ("r", "obs", "line", "ws", "val", "t0", "fresh")
+    #: ``r0``: the line's position at the start of the round searched; ``boosts``: the rounds of its tests that
+    #: needed Tower Boost
+    __slots__ = ("r", "obs", "line", "ws", "val", "t0", "fresh", "r0", "boosts")
 
-    def __init__(self, r: Any, line: tuple, ws: list, t0: int) -> None:
-        self.r, self.line, self.ws, self.t0, self.fresh = r, line, ws, t0, True
+    def __init__(self, r: Any, line: tuple, ws: list, t0: int, r0: Any = None, boosts: tuple = ()) -> None:
+        self.r, self.line, self.ws, self.t0, self.fresh, self.r0, self.boosts = r, line, ws, t0, True, r0, boosts
         self.look()
 
     def look(self) -> None:
@@ -248,16 +260,55 @@ class Search:
         self.g = g
         self.c: dict[str, int] = defaultdict(int)
 
-    def node(self, r: Any, line: tuple, t0: int, known: Sequence[float] = ()) -> Node:
+    def node(self, r: Any, line: tuple, t0: int, known: Sequence[float] = (), **kw: Any) -> Node:
         self.c["playouts"] += 1
-        return Node(r, line, self.g.playout(r, known), t0)
+        return Node(r, line, self.g.playout(r, known), t0, **kw)
 
     def child(self, n: Node, r: Any, atom: tuple, rnd: int, off: int) -> Node | None:
         step, c = (rnd, off) + atom[0], r.clone()
         if not self.g.apply(c, step):
             self.c[f"refused: {step[2]} {self.g.why}"] += 1
             return None
-        return self.node(c, n.line + (step,), n.t0, n.ws)
+        return self.node(c, n.line + (step,), n.t0, n.ws, r0=n.r0, boosts=n.boosts)
+
+    def test(self, nodes: Sequence[Node], rnd: int) -> int:
+        """The rush tests of round ``rnd`` for the kept lines; the lines that die get the dead score at that round
+        end; the number that die. A line is tested right after each of its purchases in the round (replayed from
+        the round's start), one that bought nothing at the round's end; a test is run once for the lines that
+        share it. The budget at a tick: the most cash and sales (``react.funds``) of the tested boards up to that
+        tick. A line dies with its first test that kills it or is one more than ``Game.boost_uses`` needing Tower
+        Boost. At most the kept lines times the purchases of one in a round (at least 1) tests."""
+        from bloonsim.decision_core import plan as P
+        from bloonsim.decision_core import react as R
+        from bloonsim.match.snapshot import clone_state
+
+        g, pts, own = self.g, {}, []  # pts: the line up to the purchase -> [board, tick, cash and sales]
+        for n in nodes:
+            c, keys = n.r0.clone(), []
+            for j, st in enumerate(() if n.r.over else n.line):
+                if st[0] == rnd and g.apply(c, st) and st[2] in ("place", "upgrade") and not c.over:
+                    keys.append(str(n.line[:j + 1]))
+                    pts.setdefault(keys[-1], [clone_state(c.state), int(c.tick)])
+            if not keys and not n.r.over:
+                keys.append(str(n.line) + " end")
+                pts[keys[-1]] = [clone_state(n.r.state), int(n.r.tick)]
+            own.append(keys)
+        budget = 0.0
+        for p in sorted(pts.values(), key=lambda p: p[1]):
+            budget = max(budget, float(p[0].players[ME].cash) + R.funds(p[0], ME, g.gd)[-1][1])
+            p.append(g.test(p[0], budget))
+            self.c["tests"] += 1
+            print(f"  test r{rnd}+{p[1] - int(nodes[0].r0.tick)}: budget {budget:.0f}, {p[2][3]}, {p[2][2]} lives lost"
+                  + ", Tower Boost" * p[2][1] + ", dies" * (p[2][0] is not None), flush=True)
+        dead = 0
+        for n, keys in zip(nodes, own):
+            for _ms, tick, (ticks, boost, _lost, _words) in (pts[k] for k in keys):
+                n.boosts += (rnd,) * boost
+                if ticks is not None or len(n.boosts) > g.boost_uses:
+                    n.ws[g.marks.index(rnd)] = P.score(0.0, 0, tick - int(n.r0.tick) + (ticks or 0))
+                    dead += 1
+                    break
+        return dead
 
     def atoms(self, n: Node) -> tuple[list, list]:
         """(purchases, timed moves) of ``n``, each ``((kind, tower, x, y, arg), cost)``: towers and farms placed
@@ -325,13 +376,9 @@ class Search:
         self.c["cut"] += max(0, sum(len(g) for g in groups.values()) - min(WIDTH, len(ranked)))
         return [x[3] for x in ranked[:WIDTH]]
 
-    def run(self, prefix: Sequence[tuple] = ()) -> Node:
+    def run(self, prefix: Sequence[tuple] = (), boosts: tuple = ()) -> Node:
         """The best line. ``prefix``: the stored plan's steps of the rounds before the searched ones; they are
-        played, and every line starts with them."""
-        from bloonsim.decision_core import plan as P
-        from bloonsim.decision_core import react as R
-        from bloonsim.match.snapshot import clone_state
-
+        played, and every line starts with them (``boosts``: the rounds of their tests that needed Tower Boost)."""
         g, t0 = self.g, time.perf_counter()
         r, line = g.root.clone(), ()
         for st in prefix:
@@ -339,8 +386,10 @@ class Search:
             if g.apply(c, st):
                 r, line = c, line + (tuple(st),)
         g.run(r, rnd=g.rounds[0])
-        nodes = [self.node(r, line, int(r.tick))]
+        nodes = [self.node(r, line, int(r.tick), boosts=tuple(boosts))]
         for rnd in g.rounds:
+            for n in nodes:
+                n.r0 = n.r.clone()
             buckets, ends = {0: nodes}, []
             while buckets:
                 off = min(buckets)
@@ -352,21 +401,13 @@ class Search:
                     g.run(n.r, n.t0 + off + D - int(n.r.tick), rnd + 1)
                     n.look()
                     (ends if n.r.over or n.r.round > rnd else buckets.setdefault(off + D, [])).append(n)
-            nodes, budget, dead = self.select(ends), 0.0, 0  # the round is over on every line
-            if rnd in g.marks:  # the rush test: one budget for all, the richest line's cash and sales
-                live = [(n, clone_state(n.r.state)) for n in nodes if not n.r.over]
-                budget = max((float(ms.players[ME].cash) + R.funds(ms, ME, g.gd)[-1][1] for _n, ms in live), default=0.0)
-                for n, ms in live:
-                    ticks = g.test(ms, budget)
-                    self.c["tests"] += 1
-                    if ticks is not None:  # dead at this round end; a board that lives keeps its score
-                        n.ws[g.marks.index(rnd)] = P.score(0.0, 0, ticks)
-                        dead += 1
+            nodes = self.select(ends)  # the round is over on every line
+            dead = self.test(nodes, rnd) if rnd in g.marks else 0
             for n in nodes:
                 n.t0, n.fresh = int(n.r.tick), True
                 n.look()
             best = max(nodes, key=lambda n: n.val)
-            print(f"round {rnd} over: {len(nodes)} lines, rush budget {budget:.0f}, {dead} die to it, "
+            print(f"round {rnd} over: {len(nodes)} lines, {dead} die to a rush test, "
                   f"best {best.val:.0f} {[round(w) for w in best.ws]}, "
                   f"{dict(self.c)}, {time.perf_counter() - t0:.0f} s", flush=True)
         return best
@@ -438,7 +479,11 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     g = Game(a.map, a.side, a.k, LadderParams())
     # the stored plan's rounds before k are played and kept (round 1 starts afresh)
     s = Search(g)
-    best = s.run([st for st in stored_line(g.map, g.side) if a.k > 1 and st[0] < a.k])
+    out = _dir(a.version, a.k) / f"{safe(g.map)}_{safe(g.side)}.json"
+    prev = _dir(a.version, a.k - 1) / out.name  # the plan's earlier rounds: their tests that needed Tower Boost
+    boosts = json.loads(prev.read_text(encoding="utf-8")).get("boosts", []) if prev.is_file() else []
+    best = s.run([st for st in stored_line(g.map, g.side) if a.k > 1 and st[0] < a.k],
+                 tuple(b for b in boosts if b < a.k))
     steps, lives = plan_steps(best.line, g)
     by_side = {g.side: steps}
     if mirrored(g.gd, g.map):
@@ -448,9 +493,10 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
                              if "spot" not in d or p is not None] for sd, ps in spots.items()})
     res = {"schema": SCHEMA, "map": g.map, "side": g.side, "k": a.k, "towers": list(g.towers), "val": round(best.val, 1),
            "ws": [round(w, 1) for w in best.ws], "line": [list(st) for st in best.line], "steps": by_side,
-           "lives": lives, "counts": dict(s.c), "spots": g.src.spot_table(), "notes": list(g.src.notes),
+           "lives": lives, "boosts": list(best.boosts), "counts": dict(s.c), "spots": g.src.spot_table(),
+           "notes": list(g.src.notes),
            "python_ticks": int(g.root.python_ticks), "wall_s": round(time.perf_counter() - t0, 1)}
-    write_json(_dir(a.version, a.k) / f"{safe(g.map)}_{safe(g.side)}.json", res)
+    write_json(out, res)
     print("\n".join(show_lines(res)))
     return 0
 
