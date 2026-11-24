@@ -78,6 +78,11 @@ def score(eco: float, lives: int, ticks: int = 0) -> float:
     return _DEAD + ticks if lives <= 0 else float(eco) - _LIFE_RANK * max(0, HALF_LIVES - int(lives))
 
 
+def dead(w: float) -> bool:
+    """Whether the score ``w`` (:func:`score`) is a dead position's."""
+    return w < _DEAD / 2
+
+
 NAMES = {"BananaFarm": "farm", "Bloonchipper": "Chipper", "MonkeyApprentice": "Apprentice",
          "TowerPower_Boost": "Tower Boost", "BloonPower_Boost": "Bloon Boost", "TrackPower_RedHotSpikes": "Red Hot Spikes"}
 
@@ -321,5 +326,5 @@ def words(steps: Sequence[Step], i: int) -> str:
 
 
 __all__ = ["END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "SPOT_PX", "Step",
-           "actions", "clock", "cost", "done", "due", "economy", "gain", "load", "next_index", "save", "score",
+           "actions", "clock", "cost", "dead", "done", "due", "economy", "gain", "load", "next_index", "save", "score",
            "step_from", "tower_at", "turn", "words"]

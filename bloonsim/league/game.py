@@ -79,6 +79,15 @@ LIVES_OFFSET = 100_000
 DEFAULT_OPP_KIND = _ROW_DEFAULT_OPP_KIND
 
 
+def raise_lives(ms: Any, p: int, bot: Any = None) -> None:
+    """Player ``p`` of the fresh state ``ms`` gets :data:`LIVES_OFFSET` more lives, so nothing sent ends the game
+    (the league's ``pro_recorded`` game, the ladder game, the plan search), and ``bot`` is told (its kill is judged
+    against his real lives, ``react.kill``'s ``offset``)."""
+    ms.players[p].lives = int(ms.players[p].lives) + LIVES_OFFSET
+    if bot is not None:
+        bot.his_extra_lives = LIVES_OFFSET
+
+
 # ------------------------------------------------------------------------------------------------------------------
 # versions (until M0-C's version.py)
 # ------------------------------------------------------------------------------------------------------------------
@@ -359,8 +368,7 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
         start_lives = [int(ms0.players[0].lives), int(ms0.players[1].lives)]
         off = LIVES_OFFSET if kind == "pro_recorded" else 0
         if off:  # the survival game: nothing we send ends it (his real lives are read from his events)
-            ms0.players[p].lives = int(ms0.players[p].lives) + off
-            bot.his_extra_lives = off  # the bot's kill is judged against his real lives
+            raise_lives(ms0, p, bot)
         r = Rollout(ms0, gd, copy=False, require_native=False)
         for i, s in enumerate(slots):
             bind = getattr(s.player, "bind_match", None)
