@@ -17,8 +17,11 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    (none bought: at the round end). Budget: the most cash + sales (`react.funds`) of the boards tested so far in the
    round. The rush: of `react.rushes` (3 largest sets x plain, camo, regrow, camo regrow) the one that takes most
    lives. It is forked with the bot defending as live, the whole line its plan: first with no Tower Boost; if it
-   dies, with the uses the line has left (3 a match). Dead in a test = dead at that round end; a line that lives
-   keeps its score, also when it sold farms in the test (the rush is everything he has).
+   dies, with the uses the line has left (3 a match). Dead in a test = dead at that round end. A line that lives:
+   the test's fork (with the defender's sales, purchases, power uses and lives lost in it) is played on to the
+   round end, round bloons only, no plan step (a fork already past it: valued where it is), and the line's score at
+   that round end is the lower of its score and the fork's (the lowest over its tests in the round). Later round
+   ends keep their values. Nothing done in a test is a step of the line.
 6. A round whose kept lines all die is searched again (`Search.round` strict): a line is tested when it is first
    kept after a purchase and passed over when it dies, lines that bought defence in the round rank first; the lines
    that come out get the tests of 5 with their whole line.

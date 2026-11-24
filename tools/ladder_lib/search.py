@@ -19,7 +19,10 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
   reactions with the line as its plan, first with no Tower Boost use (a test the purchases and sales survive
   needs none), then, if it dies, with the uses the line has left of the match's (``Game.boost_uses``; the uses a
   test needs are gone for the line's later tests); a line that dies in a test is dead at that round end (the
-  later the better), one that lives keeps its score.
+  later the better); for one that lives, the test's fork (the rush answered: the defender's sales, purchases,
+  power uses and lives lost in it) is played on to the round's end with the round bloons only and no plan step,
+  and the line's score at that round end is the lower of its score and the fork's there (the lowest over its
+  tests in the round). Nothing done in a test is a step of the line.
 
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is expanded once a
 round with every purchase, bought now or at the first layer of the round the cash allows; eco sends and Red Hot
@@ -295,10 +298,11 @@ class Game:
         return ws
 
     def test(self, ms: Any, budget: float, steps: Sequence[Any] = (), boosts: int = 0
-             ) -> tuple[int | None, int, int, str]:
+             ) -> tuple[int | None, int, int, str, Any]:
         """Defence capability: whether the board ``ms`` (ours to change) survives the rush ``budget`` pays for that
         hurts it most, with the lives it has: (None when it does, else the ticks to its death; the Tower Boost
-        uses it needed; the lives lost; the rush in words). The rush: of ``react.rushes`` (the ``RUSH_N`` largest
+        uses it needed; the lives lost; the rush in words; the fork at its end, the defender's reactions applied).
+        The rush: of ``react.rushes`` (the ``RUSH_N`` largest
         sets, plain, camo, regrow, camo regrow: at most 12 forks) the one that takes most lives from the board as
         it stands. It is then forked with the bot defending as live with ``steps`` (the line) as its plan
         (``react.defend`` on every think, landing after the live delay, in the order of ``react.answers``) until
@@ -319,7 +323,7 @@ class Game:
             lost, _his, ticks, c, _at = R.run(ms, ME, self.gd, stream=stream, towers=self.towers, steps=steps, **kw)
             if not c.over:
                 break
-        return (ticks if c.over else None), _boosts(c.state) - b0, lost, words
+        return (ticks if c.over else None), _boosts(c.state) - b0, lost, words, c
 
 
 class Node:
@@ -363,7 +367,9 @@ class Search:
         change) at ``tick``, the line as its plan: whether it lives. The budget: the most cash and sales
         (``react.funds``) of the boards judged so far in the round. The Tower Boost uses the test needed are the
         line's from then on (a match has ``Game.boost_uses``; a later test gets what is left); a line that dies
-        gets the dead score at that round end and no further test in the round."""
+        gets the dead score at that round end and no further test in the round. A line that lives scores at that
+        round end at most the score of the test's fork played on to the round's end (:meth:`Game.run`, the round
+        bloons only, no plan step; a fork past it: where it is): the lowest over its tests in the round."""
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
 
@@ -371,14 +377,20 @@ class Search:
         self.budget = max(self.budget, float(ms.players[ME].cash) + R.funds(ms, ME, g.gd)[-1][1])
         if P.dead(n.ws[i]):
             return False
-        ticks, used, lost, words = g.test(ms, self.budget, steps_of(n.line), g.boost_uses - len(n.boosts))
+        ticks, used, lost, words, c = g.test(ms, self.budget, steps_of(n.line), g.boost_uses - len(n.boosts))
         n.boosts += (rnd,) * used
         if ticks is not None:
             n.ws[i] = P.score(0.0, 0, tick - int(n.r0.tick) + ticks)
+        else:
+            g.run(c, rnd=rnd + 1)
+            after = g.value(c)
+            n.ws[i] = min(n.ws[i], after)
+        n.look()
         self.c["tests"] += 1
         self.c["test s"] += time.perf_counter() - t0
         print(f"  test r{rnd}+{tick - int(n.r0.tick)}: budget {self.budget:.0f}, {words}, {lost} lives lost"
-              + f", Tower Boost x{used}" * (used > 0) + ", dies" * (ticks is not None), flush=True)
+              + f", Tower Boost x{used}" * (used > 0)
+              + (", dies" if ticks is not None else f", value after {after:.0f}"), flush=True)
         return ticks is None
 
     def test(self, nodes: Sequence[Node], rnd: int) -> None:
