@@ -13,25 +13,29 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
 * inside a round: the score of the line when nothing more is done and only the round bloons come, by simulating;
 * for the lines the beam keeps at a round's end, the economy is read ``FORWARD_ROUNDS`` rounds later, the line
   played on by one fixed reinvestment rule (:meth:`Game.forward`), with the lives it has at the round's end;
-* for the same lines: the board right after each purchase of the line in that round
-  (its cash is lowest then; a line that bought nothing: its board at the round's end) is forked against the rush
-  an opponent could pay for at that tick that hurts it most (:meth:`Game.test`), defended by the bot's live
-  reactions with the line as its plan, first with no Tower Boost use (a test the purchases and sales survive
-  needs none), then, if it dies, with the uses the line has left of the match's (``Game.boost_uses``; the uses a
-  test needs are gone for the line's later tests); a line that dies in a test is dead at that round end (the
-  later the better); for one that lives, the test's fork (the rush answered: the defender's sales, purchases,
-  power uses and lives lost in it) is played on to the round's end with the round bloons only and no plan step,
-  and the line's score at that round end is the lower of its score and the fork's there (the lowest over its
-  tests in the round). Nothing done in a test is a step of the line.
+* for the same lines, two rush tests (:meth:`Game.test`: of a budget's rushes the one that hurts the board most,
+  forked with the bot's live reactions defending, the line as its plan, first with no Tower Boost use, then, if
+  it dies, with the uses the line has left of the match's, ``Game.boost_uses``). A line that dies in a test is
+  dead at that round end (the later the better). Nothing done in a test is a step of the line.
+
+  * test B, on the board right after each purchase of the line in that round (a line that bought nothing: its
+    board at the round's end): the budget is the board's income times the round's income payouts (what a peer
+    banks in the round without selling); no Tower Boost use is recorded. For a line that lives, the fork (the
+    defender's sales, purchases, power uses and lives lost in it) is played on to the round's end with the round
+    bloons only and no plan step and valued by :meth:`Game.forward`, as the line's round end is; the line's score
+    there is the lower of the two (the lowest over its tests B in the round);
+  * test A, once on the board at the round's end: the budget is the most cash and sales of the boards tested in
+    the round (everything an opponent has); live or die only. The Tower Boost uses it needs are gone for the
+    line's later tests.
 
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is expanded once a
 round with every purchase, bought now or at the first layer of the round the cash allows; eco sends and Red Hot
 Spikes are offered at every layer. A round at whose end every kept line is dead to its tests is searched once
 more from the same round starts with the tests inside it: the lines that bought defence in the round come first
-in the order, a line is tested when it is first kept after a purchase (its plan in that test ends at the purchase:
+in the order, a line is tested (test A) when it is first kept after a purchase (its plan in that test ends at the purchase:
 its later steps are not chosen yet) and one that dies is passed over for the next in the order
 (``Search.select``); the lines that come out then get the round-end tests with their whole line, as in a first
-search. A round costs at most its search twice plus 2 x ``WIDTH`` tests a
+search. A round costs at most its search twice plus 2 x ``WIDTH`` tests A a
 selection of the second search. Round k's search plays the stored plan's rounds before k, searches rounds k to
 k+2 and stores the line's rounds up to k+1 (``ladder.py rounds`` does this round after round).
 """
@@ -362,43 +366,56 @@ class Search:
             step = step[:6] + ([*step[6], float(c.income(ME))],)
         return self.node(c, n.line + (step,), n.t0, n.ws, r0=n.r0, boosts=n.boosts)
 
-    def judge(self, n: Node, rnd: int, ms: Any, tick: int) -> bool:
+    def judge(self, n: Node, rnd: int, ms: Any, tick: int, peer: bool = False) -> bool:
         """One rush test (:meth:`Game.test`) of the line ``n`` in round ``rnd``, on its board ``ms`` (ours to
-        change) at ``tick``, the line as its plan: whether it lives. The budget: the most cash and sales
-        (``react.funds``) of the boards judged so far in the round. The Tower Boost uses the test needed are the
-        line's from then on (a match has ``Game.boost_uses``; a later test gets what is left); a line that dies
-        gets the dead score at that round end and no further test in the round. A line that lives scores at that
-        round end at most the score of the test's fork played on to the round's end (:meth:`Game.run`, the round
-        bloons only, no plan step; a fork past it: where it is): the lowest over its tests in the round."""
+        change) at ``tick``, the line as its plan: whether it lives; a line that dies gets the dead score at that
+        round end (the tick of its death) and no further test in the round.
+
+        * test A (``peer`` False): the budget is the most cash and sales (``react.funds``) of the boards judged so
+          far in the round; live or die only. The Tower Boost uses it needed are the line's from then on (a match
+          has ``Game.boost_uses``; a later test gets what is left).
+        * test B (``peer``): the budget is the board's income times the income payouts in round ``rnd`` (its
+          length, ``ledger.round_ticks``, over ``give_cash_timer``); the Tower Boost uses the line has left, none
+          recorded. A line that lives: the fork is played on to the round's end (the round bloons only, no plan
+          step; a fork past it: from where it is) and valued as a kept line's round end is (:meth:`Game.forward`);
+          the line's score there is the lower of its score and that value."""
+        from bloonsim.constants import TICK_RATE_HZ
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
+        from bloonsim.economy.ledger import round_ticks
 
         g, i, t0 = self.g, self.g.marks.index(rnd), time.perf_counter()
         self.budget = max(self.budget, float(ms.players[ME].cash) + R.funds(ms, ME, g.gd)[-1][1])
         if P.dead(n.ws[i]):
             return False
-        ticks, used, lost, words, c = g.test(ms, self.budget, steps_of(n.line), g.boost_uses - len(n.boosts))
-        n.boosts += (rnd,) * used
+        pays = round_ticks(g.gd, rnd) // int(float(g.gd.rules.give_cash_timer) * TICK_RATE_HZ)
+        budget = float(ms.players[ME].income) * pays if peer else self.budget
+        ticks, used, lost, words, c = g.test(ms, budget, steps_of(n.line), g.boost_uses - len(n.boosts))
+        before, after = n.ws[i], None
+        if not peer:
+            n.boosts += (rnd,) * used
         if ticks is not None:
-            n.ws[i] = P.score(0.0, 0, tick - int(n.r0.tick) + ticks)
-        else:
+            n.ws[i] = P.score(0.0, 0, tick + ticks)
+        elif peer:
             g.run(c, rnd=rnd + 1)
-            after = g.value(c)
+            after = g.value(c) if c.over else g.forward(c)
             n.ws[i] = min(n.ws[i], after)
         n.look()
         self.c["tests"] += 1
         self.c["test s"] += time.perf_counter() - t0
-        print(f"  test r{rnd}+{tick - int(n.r0.tick)}: budget {self.budget:.0f}, {words}, {lost} lives lost"
-              + f", Tower Boost x{used}" * (used > 0)
-              + (", dies" if ticks is not None else f", value after {after:.0f}"), flush=True)
+        print(f"  test {'B' if peer else 'A'} r{rnd}+{tick - int(n.r0.tick)}: budget {budget:.0f}, {words}, "
+              f"{lost} lives lost" + f", Tower Boost x{used}" * (used > 0)
+              + (", dies" if ticks is not None else
+                 f", value before {before:.0f}, value after {after:.0f}" if peer else ""), flush=True)
         return ticks is None
 
     def test(self, nodes: Sequence[Node], rnd: int) -> None:
-        """The rush tests (:meth:`judge`) of round ``rnd`` for the lines kept at its end, in the order of their
-        ticks: a line is tested right after each of its purchases in the round (replayed from the round's start),
-        one that bought nothing at the round's end. At most the kept lines times the purchases of one in a round
-        (at least 1) tests. The Tower Boost uses of the round are counted here (those of the tests made as the
-        lines were kept in a round searched again are dropped first)."""
+        """The rush tests (:meth:`judge`) of round ``rnd`` for the lines kept at its end: first the tests B, in the
+        order of their ticks (a line right after each of its purchases in the round, replayed from the round's
+        start; one that bought nothing at the round's end), then one test A of each line at the round's end. At
+        most the kept lines times (the purchases of one in a round, at least 1, + 1) tests. The Tower Boost uses
+        of the round are counted here (those of the tests made as the lines were kept in a round searched again
+        are dropped first)."""
         from bloonsim.match.snapshot import clone_state
 
         g, pts = self.g, []  # (tick, the line's place, the line, its board)
@@ -412,7 +429,10 @@ class Search:
             if len(pts) == k and not n.r.over:
                 pts.append((int(n.r.tick), j, n, clone_state(n.r.state)))
         for tick, _j, n, ms in sorted(pts, key=lambda p: p[:2]):
-            self.judge(n, rnd, ms, tick)
+            self.judge(n, rnd, ms, tick, peer=True)
+        for n in nodes:
+            if not n.r.over:
+                self.judge(n, rnd, clone_state(n.r.state), int(n.r.tick))
 
     def atoms(self, n: Node) -> tuple[list, list]:
         """(purchases, timed moves) of ``n``, each ``((kind, tower, x, y, arg), cost)``: towers and farms placed
