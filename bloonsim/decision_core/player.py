@@ -25,6 +25,7 @@ steps in words, and :attr:`weighing`, every fork of the last think (rows of :mod
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any, Callable, Sequence
 
 from bloonsim.decision_core import plan as P
@@ -45,6 +46,9 @@ QUEUE_N = 6
 #: the engine's refusals that will not change: such a plan step is dropped
 REFUSED_FOR_GOOD = ("invalid_placement", "not_in_loadout", "no_such_tower", "max_tier", "illegal_crosspath",
                     "invalid_target_mode", "power_no_uses", "power_invalid_target", "unknown_send", "invalid_argument")
+#: a planned placement is issued this many px (at most, each axis) off its spot, times :data:`JITTER_GROW` per
+#: ``invalid_placement`` refusal of the step, up to :data:`JITTER_MAX_PX`; a refused placement is never dropped
+JITTER_PX, JITTER_GROW, JITTER_MAX_PX = 2.0, 1.5, 40.0
 
 
 class PlanPlayer(RootPlayer):
@@ -62,6 +66,8 @@ class PlanPlayer(RootPlayer):
     def _new_match(self) -> None:
         self.steps: tuple[P.Step, ...] | None = None  # loaded at the first call (the map side is the state's)
         self.sold: set[int] = set()  # the plan's sell steps that went out
+        self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
+        self._tries: dict[int, int] = {}  # a buy step's invalid_placement refusals
         self.queue: list[str] = []
         self.weighing: list[dict[str, Any]] = []
         self._kill_rows: list[dict[str, Any]] = []
@@ -136,7 +142,8 @@ class PlanPlayer(RootPlayer):
 
     def enact_results(self, results: Sequence[Any]) -> None:
         """Results of our actions (the harness's observation, the live enactor): they are no longer on their way. A
-        plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan."""
+        plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan, except a refused
+        placement: it is tried again (:meth:`_place`)."""
         for r in results:
             a = getattr(r, "action", None)
             j = next((i for i, x in enumerate(self._pending) if x[0] is a or x[0] == a), None)
@@ -144,7 +151,10 @@ class PlanPlayer(RootPlayer):
                 continue
             i = self._pending.pop(j)[2]
             why = str(getattr(getattr(r, "reason", None), "value", ""))
-            if i is not None and why in REFUSED_FOR_GOOD:
+            if i is not None and why == "invalid_placement" and self.steps[i].kind == "buy":
+                self._tries[i] = self._tries.get(i, 0) + 1
+                self._note(f"plan step {i} ({P.words(self.steps, i)}) refused: {why}; try {self._tries[i] + 1} next")
+            elif i is not None and why in REFUSED_FOR_GOOD:
                 self.sold.add(i)
                 self._note(f"plan step {i} ({P.words(self.steps, i)}) refused: {why}; the plan goes on without it")
 
@@ -159,7 +169,7 @@ class PlanPlayer(RootPlayer):
             if i is None:
                 return []
             s = self.steps[i]
-            acts = P.actions(s, st, me, self.gd)
+            acts = P.actions(s, st, me, self.gd) if s.kind != "buy" else (self._place(st, me, i),)
             if acts and (s.kind == "eco" or P.cost(acts, st, me, self.gd) < math.inf):
                 break
             self.sold.add(i)
@@ -168,9 +178,27 @@ class PlanPlayer(RootPlayer):
             return []
         if s.kind == "sell":
             self.sold.add(i)
+        if s.kind == "buy":  # the tower's steps from here on follow the spot issued
+            q, old = (float(acts[0].x), float(acts[0].y)), s.spot
+            self.steps = tuple(dataclasses.replace(x, spot=q) if j >= i and x.tower == s.tower and x.spot is not None
+                               and math.dist(x.spot, old) <= P.SPOT_PX else x for j, x in enumerate(self.steps))
         self.steps_played += 1
         self._step_i = i
         return list(acts)
+
+    def _place(self, st: Any, me: int, i: int) -> Any:
+        """Buy step ``i``'s placement: its planned spot plus a random offset of at most :data:`JITTER_PX` each axis,
+        grown by :data:`JITTER_GROW` per refusal; the generator is seeded by the map side, the step and the try, so
+        a game replays the same."""
+        import random
+
+        from bloonsim.match.actions import PlaceTower
+
+        s, n, sd = self.steps[i], self._tries.get(i, 0), st.sides[me]
+        x, y = self._spot0.setdefault(i, s.spot)
+        rng = random.Random(f"{sd.map_name}/{sd.map_side}/{i}/{n}")
+        r = min(JITTER_MAX_PX, JITTER_PX * JITTER_GROW ** n)
+        return PlaceTower(str(s.tower), x + rng.uniform(-r, r), y + rng.uniform(-r, r))
 
     # ---- the triggers and their reactions ----
     def _he_sold(self, st: Any, me: int) -> bool:
