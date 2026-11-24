@@ -73,6 +73,7 @@ class PlanPlayer(RootPlayer):
         self._stream: list[Any] = []  # the sends of a kill under way
         self._think_at = self._kill_at = self._last_think = 0
         self._lives: int | None = None
+        self._holds = True  # the last think's fork with no answer held
         self.slowest_think_s = 0.0
         self._shown: Any = None
         self.n_thinks = self.reactions = self.kills = self.steps_played = 0
@@ -124,9 +125,10 @@ class PlanPlayer(RootPlayer):
         acts: list[Any] = []
         self._step_i = None
         if not self._pending:
-            if tick >= self._think_at:
+            thought = tick >= self._think_at
+            if thought:
                 acts = self._think(st, me, tick)
-            acts = acts or self._send(st, me) or self._step(st, me, tick)
+            acts = acts or self._send(st, me) or self._step(st, me, tick, thought)
         if acts:
             token = f"plan@{tick}"
             clear_tokens(keep=token)
@@ -155,10 +157,14 @@ class PlanPlayer(RootPlayer):
                 self._note(f"plan step {i} ({P.words(self.steps, i)}) refused: {why}; the plan goes on without it")
 
     # ---- the plan ----
-    def _step(self, st: Any, me: int, tick: int) -> list[Any]:
+    def _step(self, st: Any, me: int, tick: int, thought: bool) -> list[Any]:
         """The plan's next step when it is due. A step that cannot be played at all (its tower does not stand, the
-        engine has no price for it) is dropped."""
+        engine has no price for it) is dropped. A farm, farm upgrade or eco step is issued only on a call whose think
+        (``thought``, else one run now when the last think held) found the board holds with the plan followed, so
+        with the step bought: otherwise the think's answer is bought and the step waits for a think that holds."""
         import math
+
+        from bloonsim.economy.sells import ECO_TOWERS
 
         while True:
             i = P.next_index(self.steps, st, me, self.sold)
@@ -172,6 +178,14 @@ class PlanPlayer(RootPlayer):
             self._note(f"plan step {i} ({P.words(self.steps, i)}) cannot be played; the plan goes on without it")
         if not P.due(s, acts, st, me, self.gd):
             return []
+        if s.kind == "eco" or (s.kind in ("buy", "upgrade") and s.tower in ECO_TOWERS):
+            if not thought and self._holds:
+                ans = self._think(st, me, tick)
+                if ans:
+                    return ans
+                thought = True
+            if not (thought and self._holds):
+                return []
         if s.kind == "sell":
             self.sold.add(i)
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
@@ -217,6 +231,7 @@ class PlanPlayer(RootPlayer):
         if period:
             self._kill_at = tick + KILL_PERIOD_TICKS
         ans = R.defend(st, me, gd, towers, self.steps, self.sold, rows)
+        self._holds = rows[0]["state"] == "holds"  # the fork with the plan followed and no answer
         acts = list(ans.actions) if ans is not None else []
         if not acts and not self._stream and period:
             self._kill_rows = []
