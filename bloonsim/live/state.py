@@ -1,8 +1,6 @@
 """The game state: the one contract from perception (memory or the simulator) to the decision side.  [contract]
 
-Three layers, two contracts (owner, 2026-11-03: "state in, like your towers, opponents towers, money of both, etc.
-then decision can scan rush vulnerabilities on both sides and do the future analysis it was doing"; "keep everything
-separate. well define the interfaces between the bot decision logic and the enactment logic on the game"):
+Three layers, two contracts:
 
     perception (memory importer | simulator)  --GameState-->  decision  --Action-->  enactment (bloonsim.live.enact)
 

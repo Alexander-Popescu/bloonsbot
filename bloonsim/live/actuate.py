@@ -103,8 +103,7 @@ PLACE_BIG_FOOTPRINT = 30.0
 #: of this radius): the measured click errors are at most ~0.35 units (bench_1 +0.09 / +0.35, bench_3 -0.06 / +0.15,
 #: +0.02 / +0.23), and the sim's mask is pixel-quantised (1 unit), so 2 units cover both
 PLACE_MARGIN_BIG = 2.0
-#: PlaceTower jitter (owner 2026-11-04: "placements should have minor spacing randomness compared to the hardcoded
-#: placements, so it doesnt repeat identically each game and gets flagged serverside"): draws of the offset around the
+#: PlaceTower jitter (a placement does not repeat at the identical point each game): draws of the offset around the
 #: decision's spot before the unjittered point is taken (``MemoryActionPlanner.place_point``)
 PLACE_JITTER_TRIES = 8
 #: the tower-panel guard (``MemoryActionPlanner.before_click``): the screen classes of a selected tower's panel (the

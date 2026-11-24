@@ -392,8 +392,8 @@ P_DIFF_KEYS = ("lives", "cash", "income", "liquid", "sell_total", "farm_rate", "
 
 def _both_sources(out: dict[str, Any], pr: Mapping[str, Any], ps: Mapping[str, Any] | None, sim_T: Any, j: int,
                   ctx: Context, gd: Any, params: Any) -> None:
-    """``out["P_record"]`` / ``["P_sim"]`` (each with its own W at its own T, both with ``FARM_COLLECT``: the
-    coordinator 2026-11-13, B and P share one forward collection share; the record's pickup share ``collect`` is a
+    """``out["P_record"]`` / ``["P_sim"]`` (each with its own W at its own T, both with ``FARM_COLLECT``:
+    B and P share one forward collection share; the record's pickup share ``collect`` is a
     reported column only) and ``["P_diff"]`` = record - run P, whatever ``P_SOURCE`` is."""
     rec = None
     if pr and not pr.get("excluded") and pr.get("T") is not None:
@@ -426,7 +426,7 @@ def seat_whole_rows(games: Sequence[Mapping[str, Any]], ws: Sequence[Mapping[str
 
 def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Context, params: Any,
                 k: int) -> dict[str, Any]:
-    """The whole-position verdict of round ``k`` (ROUND1_READING.md §4a, the owner's rule): judged at T(k+2), after
+    """The whole-position verdict of round ``k``: judged at T(k+2), after
     the bot played round k+1 itself, against P at its own T(k+2) (run P, else the record; ``sim_off`` by the same
     tolerances there). Economy (``plan.economy``, the search's own; the bot's liquid moved to P's clock) and lives
     side by side, no price between them. V1: ``eco_B < FW_FRAC x eco_P - W_EPS``; V2: ``lives_B < lives_P`` and
@@ -436,7 +436,7 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     ``params.P_SOURCE`` "record" (default): P's lives, cash, income, board and T(k+2) from the record itself
     (``precord``), each quantity the record lacks from run P (listed in ``p_simulated``); no seat is left out for
     ``sim_off`` or for a tower run P cannot play. FW uses ``FARM_COLLECT`` for B and P alike. "sim": run P
-    (else the reference file's record part, not counted), the behaviour before. Both sources' P and their difference
+    (else the reference file's record part, not counted). Both sources' P and their difference
     (record - run P) are always carried: ``P_record``, ``P_sim``, ``P_diff``."""
     from bloonsim.league.takeover import payout_ticks
 
@@ -459,7 +459,7 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     gd = ctx.gd(*(_rules_of(game)))
     mid = str(game.get("seat") or game.get("fid") or "").split("/")[0]
     pr = ctx.p_record(mid, q, j, gd, params) if q in (0, 1) else {"excluded": "no bot slot", "missing": []}
-    # the flag (the owner, 2026-11-14): the powers P used by this verdict's tick that the bot cannot have
+    # the flag: the powers P used by this verdict's tick that the bot cannot have
     from bloonsim.league.game import BOT_POWERS
 
     t_p = pr.get("T")

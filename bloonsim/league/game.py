@@ -55,10 +55,10 @@ from typing import Any, Mapping, Sequence
 from bloonsim.league import paths
 from bloonsim.league.row import DEFAULT_OPP_KIND as _ROW_DEFAULT_OPP_KIND
 
-#: the bot's loadout on every map: the owner's choice (2026-11-14), no tower aimed or positioned by hand. The one
+#: the bot's loadout on every map; no tower aimed or positioned by hand. The one
 #: constant: the league, the ladder's ``own`` loadout and the live default (``live.run.default_live_loadout``) read it
 BOT_TOWERS = ("BananaFarm", "Bloonchipper", "MonkeyApprentice")
-#: the bot's powers: the only three of the normal-rule top arena (the owner, 2026-11-14)
+#: the bot's powers: the only three of the normal-rule top arena
 BOT_POWERS = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")
 #: the bot's actions apply this many ticks after its observation (the live 0.15 s)
 REACTION_DELAY_TICKS = 9

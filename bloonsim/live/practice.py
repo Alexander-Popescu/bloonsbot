@@ -435,8 +435,7 @@ class LaunchRefused(RuntimeError):
 
 class CaptureRefused(RuntimeError):
     """A screen capture asked for while :attr:`Navigator.in_match` is set (the arena match: from the READY press
-    until the end screen is left, the run reads the memscreen ring only; the owner, 2026-11-03: "if you are using
-    memory there is no reason to take a screenshot")."""
+    until the end screen is left, the run reads the memscreen ring only)."""
 
 
 @dataclass(frozen=True)

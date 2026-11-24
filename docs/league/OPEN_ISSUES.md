@@ -1,7 +1,9 @@
 # Open issues: nothing moves on while one of these is open for the step it blocks
 
-Owner's rule, 2026-11-12: bugs are corrected as they come up; work does not move to the next step unless
-everything is in its expected state of correctness. This file is the single list. An issue is closed only when the
+Most rows below were written against the search core and the line-table core, both archived (`archive/`); a row's
+finding and numbers are of the code of its date and are to be checked against the present code before use.
+
+This file is the single list. An issue is closed only when the
 fix has actually run and its result was read; "built, never run" is open. Each line: what, where found, what it
 blocks, state.
 

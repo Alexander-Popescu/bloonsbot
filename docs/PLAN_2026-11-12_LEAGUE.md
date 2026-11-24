@@ -4,11 +4,11 @@ This is the current plan. The file keeps its name because `CLAUDE.md` and other 
 stays as the statement of the goal and the doctrine. Design and briefs: `docs/league/ROUND_LADDER.md`. Bugs:
 `docs/league/OPEN_ISSUES.md`.
 
-**What changed and why (rewritten 2026-11-13).**
-1. Before: a league of whole games judged every change, and work went topic by topic (economy, defence, attack).
-2. That did not scale: 90+ paired games to learn a version was level, while a bad early game caused the later death.
-3. Now: the bot is made perfect one round at a time from round 1, against the pro in the same seat, by search and
-   drills; the league only checks a finished block of rounds.
+**State of this text.** It was written on 2026-11-13 / 14 and has not been rewritten since. It names mechanisms
+that are not in the code now: drills (`drill-defence`), the table core / table stack and its labs, search v1 / v2
+(`search_lines.json`, baking), fitted life prices, the scanner on `tables/1` records. Where it describes those, the
+code (`bloonsim/decision_core/`, `tools/ladder_lib/`) is what exists; the status blocks (§5.1, §5.2, §7) and their
+numbers are of that date.
 
 Marks: **[M]** measured, **[E]** estimate, **[TBD]** a number still to be set.
 
@@ -388,8 +388,7 @@ the ladder table and the drills. The block column is this rewrite's assignment.
 ### 5.6 What is not in the loop
 
 No neural network and no learning from scratch: one laptop cannot pay for it. A small learned value is a later
-challenger, admitted through the same ladder and gate. No new decision architecture: every change is a change to
-the table stack.
+challenger, admitted through the same ladder and gate.
 
 ### 5.7 The simulator standard (the entry condition of every round block)
 
@@ -464,8 +463,7 @@ champion `search-a6eecfb`). Old M2 (tuner, recalibrator) moved to §5.4; old M3 
 
 ## 8. Rules of work under this plan
 
-The binding rules are in the repo root `CLAUDE.md`. Where §8.1 lists a line of it that no longer matches, `CLAUDE.md`
-holds until the owner approves the change.
+The binding rules are in the repo root `CLAUDE.md`.
 
 1. **Offline until the owner says otherwise.** A real match and the replay harvest both open the game and both
    wait for the owner's go.
@@ -495,17 +493,6 @@ holds until the owner approves the change.
    match into `docs/RESULTS.md`; a missing behaviour is added to §5.5; unused features are archived, not deleted;
    input only through the dylib ring; no manual-aim towers live; command shapes as `CLAUDE.md` lists them.
 
-### 8.1 `CLAUDE.md` lines that no longer match this plan (for the owner to approve; not edited)
-
-| # | line today | proposed wording |
-|---|---|---|
-| 1 | "The plan is `docs/PLAN_2026-11-12_LEAGUE.md` (the league: every change is judged by simulated games against pro replays; the work list is its §5.5)" | "The plan is `docs/PLAN_2026-11-12_LEAGUE.md` (the round ladder: the bot is made perfect one round at a time against the ZOMG pro in the same seat, by search and drills; the league is the last gate of each block of rounds; the work list is its §5.5)" |
-| 2 | "Agents run no games and judge no change. A code change is handed to the league (`tools/league.py submit`) as a challenger; it is accepted when the league promotes it. The league runs in the background on the free cores and is the only thing that plays games." | "An agent may run ladder rounds and searches (`tools/ladder.py`) on the round and seats its brief names, as the measurement of its own fix: one run at a time, at most 6 processes. A change is accepted for a round when the round's exit numbers hold (plan §5.A item 9) and earlier rounds did not move. The league is run only by the coordinator, as the gate after a block of rounds, on a version with a clean scan." |
-| 3 | "League opponents and reference numbers come only from the pro replays (winners' seats weighted). No invented, scripted or tuned opponent, and no bot-against-bot game, counts toward a verdict." | "Opponents and reference numbers come only from ZOMG-arena pro replays. On the ladder the bot is compared with the pro who sat in the same seat. Drills (recorded rushes moved onto the bot's position, and sends the opponent can pay for) train and score the bot and decide when a round is done; a league gate verdict uses pro seats only (winners' seats weighted). No bot-against-bot game counts anywhere." |
-| 4 | "Bugs are corrected as they come up. Hand nothing back with a known defect open inside the brief; list every defect, doubt and never-run path you know of." | add: "A fix is started in the same turn a bug is found; every open issue names the owner of its fix." |
-| 5 | "Where no trustworthy price exists, a rule is allowed only as a named parameter the league can tune or switch off." | "... a named parameter the ladder or the league can tune or switch off." |
-| 6 | "a test that blocks a change the league promotes is removed with the change" | "a test that blocks a change the ladder accepts is removed with the change" |
-
 ---
 
 ## 9. Open questions for the owner
@@ -518,8 +505,8 @@ holds until the owner approves the change.
 3. The search: a better search algorithm (`docs/league/SEARCH_V2.md`: proves its answer or states the gap), not an
    accepted lower bound.
 4. Loadout: the bot uses whatever loadout it chooses.
-5. The base version: "table core / table stack" in this document only names the bot's current decision code; the
-   method is the one of §5.A items 7-8 (no table of moves), designed in `docs/league/DECISION_DESIGN_2026-11-13.md`.
+5. The base version: the bot's decision code is `bloonsim/decision_core/`
+   (`docs/league/DECISION_DESIGN_2026-11-13.md`).
 6. Gate games are played to the end.
 7. The live block is the owner testing the work; it is not a step of this plan's sequence.
 8. `CLAUDE.md` was updated on the owner's go.
@@ -533,20 +520,8 @@ Also: nothing runs (ladder, search for results, drills, league) until `archive/d
    Accept "the bot is no worse than the best line found" as the reference, or spend more time per seat-round?
 4. **Loadout.** The bot plays its own best loadout for the map, P played his. Is "beat the pro in the same seat"
    judged in the bot's loadout, or in P's (the pro-loadout mode, L3), or both?
-5. **The base version.** The league champion is the search core (`search-a6eecfb`); the ladder works on the table
-   stack (`enact-fix` line), as `CLAUDE.md` says. Confirm the table stack stays the base even though it has not yet
-   beaten the champion in the league.
+5. (withdrawn: it concerned the archived table core.)
 6. **The gate's games.** At the gate after round 5, are games cut at the end of round 5, or played to the end with
    only rounds 1-5 trusted?
 7. **Rounds after 20 and the live block.** Does the live block wait for rounds 21+, or come after the round-20 gate?
-8. **The `CLAUDE.md` changes of §8.1.**
-
----
-
-## 10. Old section -> new section
-
-§1 (five decisions) cut; §2 -> §2; §3, §3.1-3.5 -> same numbers; §4, §4.1, §4.2 -> same; §5.A, §5.0, §5.5, §5.6 ->
-same (5.A items 1-8 keep their numbers; 9-10 are new; §5.7 the simulator standard is new); old §5.1 tuner and §5.2 recalibrator -> §5.4; old §5.3 more
-replays -> §5.3; old §5.4 agents -> §8; §6 -> §6; §7 steps M0-M5 -> §7 (R1, R2-5, G5, ..., Live); §7.1 -> §7.1; §8 -> §8.
-A1's wording changed: "first farm at the earliest tick" is now "at the tick the forks say" (the opening is chosen
-by fork, instruction 3; the records' median winner does not farm first in round 1).
+8. (withdrawn: `CLAUDE.md` was updated.)

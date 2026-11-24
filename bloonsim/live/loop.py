@@ -568,8 +568,7 @@ def _guard_verdict(action: Any, obs: Any) -> str:
 
     * ``"free"``: not a guarded kind (:data:`GUARDED_KINDS`): CollectAt, SetTargeting, TowerCommand, UseAbility (no
       cash outlay, no board change the planner prices), the hand aim, and the rest;
-    * ``"farm"``: a PlaceTower / UpgradeTower of an eco type (``reactions.ECO_TOWERS``: farms first, the owner's
-      doctrine) without a valid token: submitted (exempt), counted as ``guard_farm``;
+    * ``"farm"``: a PlaceTower / UpgradeTower of an eco type (``reactions.ECO_TOWERS``) without a valid token: submitted (exempt), counted as ``guard_farm``;
     * ``"ok"``: a guarded action with a valid plan token (``search.root.token_of`` / ``verify``);
     * ``"refused"``: a guarded action without one (or the invariants module missing: the guard is absolute)."""
     kind = type(action).__name__
@@ -969,7 +968,7 @@ class LiveLoop:
         of the root's decision (``search.root.token_of`` / ``verify``: the root stamps its
         ``Decision.first_step``). Exempt, submitted without one: CollectAt, SetTargeting, TowerCommand, UseAbility
         (free: no cash outlay, nothing the planner prices) and every other unguarded kind (the hand aim), and a
-        PlaceTower / UpgradeTower of an eco type (``reactions.ECO_TOWERS``; farms first, the owner's doctrine;
+        PlaceTower / UpgradeTower of an eco type (``reactions.ECO_TOWERS``;
         counted in ``guard_farm``). A refused action is never submitted: ``req.guard_refused`` (the row's
         ``guard_refused``, the summary's total) and one note per (decision, action kind) in ``result_notes`` and the
         row's ``guard``: ``t<tick> d<seq> guard: refused <Action>(<target>) (no plan token)``. The early path

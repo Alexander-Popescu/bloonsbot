@@ -12,8 +12,7 @@ from typing import Any
 from bloonsim.decision_core.plan import FARM_COLLECT as _FARM_COLLECT
 
 #: the one budget tier (a key of ``bloonsim.league.bots.TIERS``) of every offline ladder game and of every search's
-#: replay of the bot's game (``ladder.py one / run``, ``search``, ``search-one``, the
-#: drills): the search then replays the same bot game the ladder played at the same commit. The live loop does not
+#: replay of the bot's game (``ladder.py one / run``, ``search``, ``search-one``): the search then replays the same bot game the ladder played at the same commit. The live loop does not
 #: read it.
 LADDER_TIER = "full"
 
@@ -46,14 +45,14 @@ class LadderParams:
     SIM_LIVES_TOL_REL: float = 0.05
     SIM_CASH_TOL: float = 150.0
     SIM_CASH_TOL_REL: float = 0.10
-    #: the arena rooms whose seats are judged (the owner 2026-11-13: ZOMG only). A seat is kept when its pool row's
+    #: the arena rooms whose seats are judged. A seat is kept when its pool row's
     #: ``room`` (the record's ``room.name``, ``pool._room``) holds one of the words, case-insensitive; () = all rooms
     ROOMS: tuple = ("ZOMG",)
-    # ---- the verdict (ROUND1_READING.md §4a, the owner's rule of 2026-11-13) ----
+    # ---- the verdict ----
     #: "whole": round k is judged at T(k+2), after the bot played round k+1 itself, on the economy
     #: (``decision_core.plan.economy``) and the lives side by side (V1: economy behind beyond ``FW_FRAC``; V2:
     #: behind on lives AND on economy);
-    #: "split": the old H1 / H2 / H3 at T(k+1). Both are always printed; this one decides pass / fail
+    #: "split": H1 / H2 / H3 at T(k+1). Both are always printed; this one decides pass / fail
     VERDICT: str = "whole"
     #: V1 also needs the economy this many dollars behind
     W_EPS: float = 0.0
@@ -61,7 +60,7 @@ class LadderParams:
     #: and income from the last GT sample before T(k+2) moved to it by the recorded decisions, payouts and pickups;
     #: the board from the recorded inputs; T(k+2) the record's own round start), a quantity the record lacks from
     #: run P and marked (``ladder_lib.precord``); "sim" = run P, the record only where run P is off it (``sim_off``,
-    #: not counted), as before 2026-11-13. Forward wealth uses ``FARM_COLLECT`` for B and P alike either way
+    #: not counted). Forward wealth uses ``FARM_COLLECT`` for B and P alike either way
     P_SOURCE: str = "record"
     #: the reported column ``collect`` of P's record row (never in W): his recorded pickups over the bananas his farms
     #: dropped in the completed rounds whose farms did not change inside the round, when those bananas are at least

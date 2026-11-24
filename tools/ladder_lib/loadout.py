@@ -6,7 +6,7 @@ lottery tower dropped (``players.pro.record_slot(rec, slot)["towers"]``). A seat
 (``league.game.bot_towers_for``) and is marked ``fallback: <tower>``. With ``pro`` only the towers change: the bot
 keeps its own powers (``league.game.bot_powers_for``).
 
-Round 6 decision 1: powers are part of the loadout. ``pro_p``: P's towers and P's powers (a candidate of the loadout
+``pro_p``: P's towers and P's powers (a candidate of the loadout
 search); ``q_<A>+<B>+<C>@<P1>+<P2>+<P3>``: any three towers with powers from ``POWERS_AVAILABLE``
 (:func:`powers_available`; default every power seen in the ZOMG records).
 """
@@ -17,7 +17,7 @@ import dataclasses
 from typing import Any, Mapping
 
 LOADOUTS = ("own", "pro", "pro_p")
-#: S8 (2026-11-13 round 4): any three towers, ``q_<A>+<B>+<C>`` (a loadout candidate of ``loadouts``)
+#: any three towers, ``q_<A>+<B>+<C>`` (a loadout candidate of ``loadouts``)
 Q_PREFIX = "q_"
 
 

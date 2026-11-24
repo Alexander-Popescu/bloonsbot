@@ -93,12 +93,11 @@ READ_CHUNK_TICKS = 60
 STRONGEST_GAP_TICKS = 60
 #: ``strongest``: the latency percentile (§2.2)
 STRONGEST_LATENCY_Q = 0.10
-#: every delay draw is clipped to these percentiles of its latency cell (coordinator 2026-11-13)
+#: every delay draw is clipped to these percentiles of its latency cell
 DELAY_CLIP_Q = (0.10, 0.90)
 #: ``withhold``: a withheld recorded input fires at its recorded tick plus min(this percentile of the type's latency
 #: cell for the recorded rush that covers it (round band, threat class), :data:`WITHHOLD_RELEASE_CAP` ticks), unless
-#: a burst brought it forward earlier. Default cap 0: it fires at its recorded tick (coordinator 2026-11-13, the
-#: reacting-dx analysis; the old rule was cap 600 with the 50th percentile)
+#: a burst brought it forward earlier. Default cap 0: it fires at its recorded tick
 WITHHOLD_RELEASE_Q = 0.5
 WITHHOLD_RELEASE_CAP = 0
 #: False: a burst neither brings a recorded power use forward nor makes a power use (or a tower ability use) the
@@ -116,15 +115,13 @@ BRING_FORWARD_TICKS: int | None = 600
 #: upgrades: they stay for their recorded ticks). False: listed anyway (the old rule; the engine refuses it)
 SKIP_SPOT_SOLD_LATER = True
 #: True: a death reading (lives lost >= his lives) spends all his cash (and the sellable value when he may sell) on the
-#: whole affordable list, with no spend fraction and no prefix search. False: the old rule. Off by default with
-#: :data:`SPEND_CLIP_Q` (2026-11-13 sweep: on, death agreement fell 0.10 / 0.23 / 0.10 in bands 6-10 / 11-15 / 16-20)
+#: whole affordable list, with no spend fraction and no prefix search. False: the spend fraction and the prefix search apply.
 DEATH_ALL_IN = False
 #: the spend-fraction draw is clipped to these percentiles of the type's spend fraction (as :data:`DELAY_CLIP_Q` clips
 #: the delay; the tried value (0.10, 0.90)); (0.0, 1.0): unclipped, the old rule and the default (with DEATH_ALL_IN)
 SPEND_CLIP_Q = (0.0, 1.0)
 #: True: the economy gate holds a farm input under a threat only between the threat's opening and its first burst, and
-#: at most :data:`FARM_GATE_MAX_TICKS` past its recorded tick. False: the old rule (held while any threat is on), the
-#: default until it is measured without :data:`DEATH_ALL_IN` (2026-11-13)
+#: at most :data:`FARM_GATE_MAX_TICKS` past its recorded tick. False: held while any threat is on
 FARM_GATE_LIMITED = False
 #: the longest a farm input is held under a threat past its recorded tick (None: the type's ``reburst_ticks``, else
 #: :data:`DEFAULT_GAP_TICKS`)

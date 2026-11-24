@@ -16,7 +16,7 @@ has, which widgets lead where, and which classes are popups.
 goal's one step) -> at most one click -> wait for the tree to change (bounded) -> repeat. A step budget and a time
 limit per goal; every step is a log row (role, the widget with its rect and name, why, the ranking that chose it).
 
-**No blind input** (owner, 2026-11-04: "this should NEVER happen ... it should be reactive to any state"). Every
+**No blind input.** Every
 click is the best-ranked widget of the real tree for the exit's meaning (:meth:`screens.Catalogue.rank` against the
 derived table: the client's own buttons read from the binary). There is no key press, no position fallback, no
 guessed name anywhere. When no widget carries the meaning on a KNOWN screen the tree is read again for up to
@@ -39,8 +39,7 @@ pressed, since leaving is the intent), then the goal resumes; at most once per g
 **Repeats** (the backstop): the same (screen state, action) pair 3 times within the goal's last 12 actions is
 ``nav_stuck`` + :class:`NavigationStuck` (an A-B oscillation trips after 3 cycles).
 
-**The derived table is the authority** (owner, 2026-11-04: "you have the source code you have every possible
-button"). Every screen class with derived rows (its own, its RTTI bases', its hosted components') is acted on by
+**The derived table.** Every screen class with derived rows (its own, its RTTI bases', its hosted components') is acted on by
 looking its buttons up in the live tree; no real ui tree record is a precondition for a click on any screen (the
 ``require_observed`` / ``observed`` arguments are accepted and ignored). Every screen also resolves the generic
 meanings (back / home / close / cancel / no / ok / continue: :meth:`screens.Catalogue.generic_exits`) through the

@@ -293,7 +293,7 @@ def send_where(bloonset: str) -> dict[str, Any] | None:
 #: the upgrade AND a PinkSpaced1 went out, 18 times; SecondUpgrade's centre lay inside the Regen toggle and flipped it
 #: at every path-2 upgrade)
 CLICK_CLEARANCE = 0.75
-#: a widget click lands at a uniform random point of the inner share of the widget's rect (owner 2026-11-04: not its
+#: a widget click lands at a uniform random point of the inner share of the widget's rect (not its
 #: exact centre every time), the :data:`CLICK_CLEARANCE` rule kept; :data:`CLICK_JITTER_TRIES` draws, then the point
 #: :func:`click_point` chose
 CLICK_INNER = 0.6

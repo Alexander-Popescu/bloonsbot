@@ -9,13 +9,12 @@ Tests: `tools/smoke.py` (5 s; it prints the overlay's two lists from the live re
 changed `tests/conformance` and `tests/fast` (`tests/verify`, `tests/helpers`, `tests/fixtures` serve them). Every
 other suite named in the table below is under `archive/tests_2026-11-14/`. The decision core is `decision_core/`
 (the bot plays its map's plan and leaves it only on a trigger: `league/DECISION_DESIGN_2026-11-13.md`); it is
-measured on the round ladder (`tools/ladder.py run`, `table`; 87 seats take 75 s). The line-table core it replaced
-is `archive/table_core/`.
+measured on the round ladder (`tools/ladder.py run`, `table`). The archived line-table core is `archive/table_core/`.
 
-Project rule (the owner, 2026-11-14): the bot holds no tower aimed or positioned by hand (Dartling Gun, Mortar,
-HeliPilot); its loadout is Banana Farm, Bloon Chipper, Monkey Apprentice on every map (`league.game.BOT_TOWERS`).
+The bot's loadout is Banana Farm, Bloon Chipper, Monkey Apprentice on every map (`league.game.BOT_TOWERS`); it
+holds no tower aimed or positioned by hand (Dartling Gun, Mortar, HeliPilot).
 
-Kept as archive, never deleted, moved or pruned (the owner, 2026-11-14): the old worktrees under `wt/`, the old
+Kept as archive, not deleted, moved or pruned: the old worktrees under `wt/`, the old
 branches, and the ladder result folders under `game_data/league/ladder/`.
 
 ## `bloonsim/` packages
@@ -82,7 +81,7 @@ branches, and the ladder result folders under `game_data/league/ladder/`.
 | Path | What it is |
 |---|---|
 | [PLAN.md](PLAN.md) | Goals, research findings, the three properties of "cannot lose", target architecture, proofs, open questions |
-| [PLAN_2026-11-12_LEAGUE.md](PLAN_2026-11-12_LEAGUE.md) | **The current plan:** the round ladder (the bot made perfect one round at a time against the ZOMG pro in the same seat: position, search, defence and attack drills, baking; the league as the last gate of each block of rounds), minimal testing, steps R1, R2-5, gates after 5 / 10 / 15 / 20, live block |
+| [PLAN_2026-11-12_LEAGUE.md](PLAN_2026-11-12_LEAGUE.md) | The work plan: the round ladder (the bot compared round by round with the ZOMG pro in the same seat; the league as the gate of each block of rounds); parts of it describe mechanisms that no longer exist (see its top) |
 | [REFACTOR_2026-11-14.md](REFACTOR_2026-11-14.md) | The refactor to one way for each thing: steps, done / next, seat counts, leftovers |
 | [league/OPEN_ISSUES.md](league/OPEN_ISSUES.md) | The one issues list |
 | [league/DECISION_DESIGN_2026-11-13.md](league/DECISION_DESIGN_2026-11-13.md) | The decision method on one page: the plan, the triggers, the reactions, the two lists; done / next |

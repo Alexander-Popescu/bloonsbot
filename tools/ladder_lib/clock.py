@@ -1,9 +1,8 @@
-"""The record's round clock on a search rollout (round 5 item 1, ``SearchV2Params.ROUND_CLOCK = "record"``).
+"""The record's round clock on a search rollout (``SearchV2Params.ROUND_CLOCK = "record"``).
 
-The search's root comes from the bot's ladder game, whose rounds start when its own fields clear (later than the
-record's on DUAATBU: T(3) 2308 against 2268, T(4) 3408 against 3243). The comparison the owner asked for is the pro
-in the same seat receiving the same sends, so under ``"record"`` every rollout of the search plays on the record's
-own round starts and round seeds, as the record replays (``league.validity`` base games) do:
+The search's root comes from the bot's ladder game, whose rounds start when its own fields clear, which can differ
+from the record's round starts. Under ``"record"`` every rollout of the search plays on the record's own round
+starts and round seeds, as the record replays (``league.validity`` base games) do:
 
 * :class:`ClockRollout` wraps a ``fast.Rollout`` (which has ``__slots__``: a proxy, every other attribute is the
   rollout's): ``step`` runs in chunks of at most ``validity.IMPOSE_EVERY_TICKS`` ticks; before each chunk the next
