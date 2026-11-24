@@ -20,7 +20,8 @@ starts). ``spot`` is ``[x, y]`` on that map side.
 The first step not done is the next one, and it is played by one rule (:func:`due`), read by the live player, its
 forks and the plan search alike: at its ticks into its round (at once when its round is over), and not before the
 cash covers it. What is done is read from the board, so after a reaction the bot is back in the plan at the first
-step its board does not satisfy.
+step its board does not satisfy. While that step waits for cash, the live player and its forks play a due eco step
+ahead of it when that earns more than the delay costs (:func:`turn`).
 """
 
 from __future__ import annotations
@@ -179,9 +180,16 @@ def next_index(steps: Sequence[Step], state: Any, me: int, sold: frozenset | set
     return next((i for i in range(len(steps)) if not done(steps, i, state, me, sold)), None)
 
 
+def _room(state: Any, me: int) -> int:
+    """The sends our queue on his side still takes."""
+    from bloonsim.constants import SEND_QUEUE_SIZE
+
+    return SEND_QUEUE_SIZE - len(state.sides[1 - int(me)].spawner.send_queue)
+
+
 def actions(s: Step, state: Any, me: int, gd: Any) -> tuple:
-    """The actions that play ``s`` on ``state``: one, or every send an eco step's income still needs ((): its tower
-    does not stand)."""
+    """The actions that play ``s`` on ``state``: one, or every send an eco step's income still needs and the send
+    queue takes ((): its tower does not stand)."""
     from bloonsim.match.actions import ActivatePower, PlaceTower, SellTower, SendBloons, SetTargeting, UpgradeTower
 
     if s.kind == "buy":
@@ -191,7 +199,8 @@ def actions(s: Step, state: Any, me: int, gd: Any) -> tuple:
 
         up = float(quote(state, gd, int(me), str(s.what), False, False).income_change)
         need = float(s.income or 0.0) - float(state.players[int(me)].income)
-        return tuple(SendBloons(str(s.what)) for _ in range(max(1, math.ceil(need / up - 1e-9) if up > 0 else 1)))
+        n = min(math.ceil(need / up - 1e-9) if up > 0 else 1, _room(state, me))  # the engine refuses past the queue
+        return tuple(SendBloons(str(s.what)) for _ in range(max(1, n)))
     if s.kind == "power":
         return (ActivatePower(str(s.what)) if s.spot is None else ActivatePower(str(s.what), float(s.spot[0]),
                                                                                float(s.spot[1])),)
@@ -229,9 +238,61 @@ def clock(state: Any) -> tuple[int, int]:
 
 def due(s: Step, acts: Sequence[Any], state: Any, me: int, gd: Any) -> bool:
     """The plan's one timing rule: ``s`` is played at its ticks into its round (at once when its round is over) and
-    not before the cash covers it."""
+    not before the cash covers it; an eco send not while the send queue is full; a power not while the engine's
+    button check holds it back for a time (the lock after another power, its cooldown)."""
+    from bloonsim.lab.answers import power_refused_now
+
     return clock(state) >= (int(s.round), int(s.offset)) and \
-        cost(acts, state, me, gd) <= float(state.players[int(me)].cash) + 1e-6
+        cost(acts, state, me, gd) <= float(state.players[int(me)].cash) + 1e-6 and \
+        (s.kind != "eco" or _room(state, me) > 0) and \
+        (s.kind != "power" or power_refused_now(state, gd, int(me), str(s.what)) not in ("power_locked", "power_not_ready"))
+
+
+def gain(s: Step, state: Any, me: int, gd: Any) -> float:
+    """The money per eco payout that playing ``s`` adds: an eco step's income, a farm step's bananas a round spread
+    over the round's payouts; 0 for every other step."""
+    from bloonsim.constants import TICK_RATE_HZ
+    from bloonsim.economy.ledger import farm_rate, round_ticks
+    from bloonsim.economy.sells import ECO_TOWERS
+
+    if s.kind == "eco":
+        return max(0.0, float(s.income or 0.0) - float(state.players[int(me)].income))
+    if s.kind not in ("buy", "upgrade") or s.tower not in ECO_TOWERS:
+        return 0.0
+    t = tower_at(state, me, s.tower, s.spot) if s.kind == "upgrade" else None
+    if (t is None) != (s.kind == "buy"):
+        return 0.0
+    a = [0, 0] if t is None else [tuple(t.upgrade_seq).count(0), tuple(t.upgrade_seq).count(1)]
+    was = 0.0 if t is None else farm_rate(gd, [(s.tower, *a)])
+    if t is not None:
+        a[int(s.path or 0)] += 1
+    return (farm_rate(gd, [(s.tower, *a)]) - was) * float(gd.rules.give_cash_timer) * TICK_RATE_HZ \
+        / round_ticks(gd, max(1, clock(state)[0]))
+
+
+def turn(steps: Sequence[Step], state: Any, me: int, gd: Any, sold: frozenset | set = frozenset()) -> int | None:
+    """The step whose turn it is (None: the plan is played out): the first not done. When that step's time has come
+    and the cash does not cover it, a later eco step that is due is played before it if the income it adds over the
+    wait is at least what its cost takes from the dear step by delaying it: with ``need`` the cash still missing,
+    ``gain(eco) * need >= gain(dear) * cost(eco)`` (both sides are the money over ``need / income`` and
+    ``cost / income`` payouts). The first such step in plan order is returned."""
+    i = next_index(steps, state, me, sold)
+    if i is None or clock(state) < (int(steps[i].round), int(steps[i].offset)):
+        return i
+    acts = actions(steps[i], state, me, gd)
+    need = (cost(acts, state, me, gd) if acts else math.inf) - float(state.players[int(me)].cash)
+    if need <= 1e-6 or need == math.inf:
+        return i
+    lose = gain(steps[i], state, me, gd)
+    for j in range(i + 1, len(steps)):
+        s = steps[j]
+        if clock(state) < (int(s.round), int(s.offset)):
+            break
+        if s.kind == "eco" and not done(steps, j, state, me, sold):
+            a = actions(s, state, me, gd)
+            if due(s, a, state, me, gd) and gain(s, state, me, gd) * need >= lose * cost(a, state, me, gd):
+                return j
+    return i
 
 
 def words(steps: Sequence[Step], i: int) -> str:
@@ -260,5 +321,5 @@ def words(steps: Sequence[Step], i: int) -> str:
 
 
 __all__ = ["END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "SPOT_PX", "Step",
-           "actions", "clock", "cost", "done", "due", "economy", "load", "next_index", "save", "score", "step_from",
-           "tower_at", "words"]
+           "actions", "clock", "cost", "done", "due", "economy", "gain", "load", "next_index", "save", "score",
+           "step_from", "tower_at", "turn", "words"]
