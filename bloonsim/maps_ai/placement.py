@@ -535,6 +535,76 @@ def can_place(env: Env, tower: str, x: float, y: float) -> bool:
         return False
 
 
+#: the nearest legal spot is looked for on a grid of this many px around the point, nearest first
+LEGAL_STEP_PX = 2.0
+#: the other side of a mirrored map: a defence tower's spot is the best of the legal spots this near the mirrored
+#: point, by its view of the track in this many bins of route fraction
+EQUIV_PX, VIEW_BINS = 24.0, 20
+
+
+@lru_cache(maxsize=None)
+def _rings() -> tuple[tuple[float, float, float], ...]:
+    """(distance, dx, dy) on the :data:`LEGAL_STEP_PX` grid reaching across any field, nearest first."""
+    from bloonsim import constants as C
+
+    s, nx, ny = LEGAL_STEP_PX, int(C.SIDE_WIDTH / LEGAL_STEP_PX), int(C.SIDE_HEIGHT / LEGAL_STEP_PX)
+    return tuple(sorted((math.hypot(i * s, j * s), i * s, j * s) for i in range(-nx, nx + 1) for j in range(-ny, ny + 1)))
+
+
+def _around(x: float, y: float) -> Iterable[tuple[float, tuple[float, float]]]:
+    """(distance, point) of the grid points around ``(x, y)`` inside the field, nearest first."""
+    from bloonsim import constants as C
+
+    for d, dx, dy in _rings():
+        px, py = x + dx, y + dy
+        if 0.0 <= px < C.SIDE_WIDTH and 0.0 <= py < C.SIDE_HEIGHT:
+            yield d, (px, py)
+
+
+def legal(side: Any, gd: "GameData", tower: str, x: float, y: float) -> bool:
+    """Whether ``tower`` can be placed at ``(x, y)`` on ``side`` (a ``SideState``): ``engine.placement.can_place``
+    (mask, field bounds, the towers standing)."""
+    from bloonsim.engine.placement import can_place as _cp
+
+    return bool(_cp(side, gd, str(side.map_name), tower, float(x), float(y)).ok)
+
+
+def nearest_legal(side: Any, gd: "GameData", tower: str, x: float, y: float) -> tuple[float, float] | None:
+    """The legal spot (:func:`legal`) nearest ``(x, y)`` inside the field, on a :data:`LEGAL_STEP_PX` grid; None:
+    nowhere."""
+    return next((q for _d, q in _around(float(x), float(y)) if legal(side, gd, tower, *q)), None)
+
+
+def _view(sp: "SpotPlanner", rng: float, p: Sequence[float]) -> np.ndarray:
+    """The track a tower of range ``rng`` at ``p`` sees on ``sp``'s side: its length in range per route-fraction bin."""
+    hit = ((sp.samples[:, 0] - p[0]) ** 2 + (sp.samples[:, 1] - p[1]) ** 2) <= rng * rng
+    b = np.minimum((sp.frac[hit] * VIEW_BINS).astype(np.int64), VIEW_BINS - 1)
+    return np.bincount(b, minlength=VIEW_BINS) * sp.sample_step
+
+
+def equivalent_spot(side: Any, gd: "GameData", tower: str, src_side: str, src: Sequence[float],
+                    xy: Sequence[float]) -> tuple[float, float] | None:
+    """The spot on ``side`` (a ``SideState``) equivalent to ``src`` on map side ``src_side``, ``xy`` its mirrored
+    point. A farm (``ECO_TOWERS``) or a tower without range: the nearest legal spot to ``xy``. A defence tower: of the
+    legal spots within :data:`EQUIV_PX` of ``xy`` the one whose view of the track (:func:`_view`) differs least from
+    ``src``'s on its side, the nearer on a tie; none: the nearest legal spot."""
+    rng = 0.0 if tower in ECO_TOWERS else _tower_range(gd, tower)
+    if rng > 0.0:
+        mn = str(side.map_name)
+        v0 = _view(_place_planner(gd, mn, src_side, (tower,), 8.0), rng, src)
+        sp = _place_planner(gd, mn, str(side.map_side), (tower,), 8.0)
+        best = None
+        for d, q in _around(float(xy[0]), float(xy[1])):
+            if d > EQUIV_PX:
+                break
+            if legal(side, gd, tower, *q):
+                k = (float(np.abs(_view(sp, rng, q) - v0).sum()), d, q)
+                best = k if best is None or k < best else best
+        if best is not None:
+            return best[2]
+    return nearest_legal(side, gd, tower, *xy)
+
+
 def farm_spot(env: Env, tower: str) -> tuple[float, float] | None:
     """The SpotPlanner's "farm" spot anchored on our last placed tower of the type, else the pro spot."""
     try:
@@ -626,6 +696,7 @@ def pro_spot(env: Env, tower: str) -> tuple[float, float] | None:
     return None
 
 
-__all__ = ["BAD_SPOT_PX", "FARM_CLUSTER_WEIGHT", "FARM_PATH_CLEARANCE_PX", "ROUTE_SAMPLE_STEP_PX", "SAME_SPOT_PX",
-           "SPOT_MARGIN_PX", "FieldGeometry", "Point", "SpotPlanner", "bad_spot", "best_spot", "can_place",
-           "farm_spot", "footprint_for", "placement_candidates", "pro_line_steps", "pro_spot", "pro_spots"]
+__all__ = ["BAD_SPOT_PX", "EQUIV_PX", "FARM_CLUSTER_WEIGHT", "FARM_PATH_CLEARANCE_PX", "LEGAL_STEP_PX",
+           "ROUTE_SAMPLE_STEP_PX", "SAME_SPOT_PX", "SPOT_MARGIN_PX", "VIEW_BINS", "FieldGeometry", "Point",
+           "SpotPlanner", "bad_spot", "best_spot", "can_place", "equivalent_spot", "farm_spot", "footprint_for",
+           "legal", "nearest_legal", "placement_candidates", "pro_line_steps", "pro_spot", "pro_spots"]

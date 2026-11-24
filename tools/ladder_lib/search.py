@@ -443,14 +443,56 @@ def plan_steps(line: Sequence[Sequence[Any]], g: Game) -> tuple[list[dict[str, A
     return out, max(0, int(c.lives(ME)))
 
 
+def line_step(s: Any) -> tuple:
+    """A plan step (``plan.Step``) as a step of a line (an eco step ``[set, None, income]``: :meth:`Game.apply`
+    plays it as the bot does)."""
+    return (s.round, s.offset, "place" if s.kind == "buy" else s.kind, s.tower, *(s.spot or (None, None)),
+            s.path if s.kind == "upgrade" else [s.what, None, s.income] if s.kind == "eco" else
+            s.what if s.kind in ("target", "power") else None)
+
+
 def stored_line(map_name: str, side: str) -> list[tuple]:
-    """The stored plan of the map side as a line (an eco step ``[set, None, income]``: :meth:`Game.apply` plays it
-    as the bot does)."""
+    """The stored plan of the map side as a line."""
     from bloonsim.decision_core import plan as P
 
-    return [(s.round, s.offset, "place" if s.kind == "buy" else s.kind, s.tower, *(s.spot or (None, None)),
-             s.path if s.kind == "upgrade" else [s.what, None, s.income] if s.kind == "eco" else
-             s.what if s.kind in ("target", "power") else None) for s in P.load(map_name, side)]
+    return [line_step(s) for s in P.load(map_name, side)]
+
+
+def other_side(map_name: str, src: str, dst: str, steps: Sequence[dict]) -> tuple[list[dict], list[tuple]]:
+    """The plan steps ``steps`` of side ``src`` of a mirrored map written for side ``dst``: their spots mirrored
+    (:func:`mirror`; a step whose spot has no mirror is left out), then played in order on ``dst`` in the simulator
+    (:meth:`Game.apply`); a placement's spot is the best equivalent there of its spot on ``src``
+    (``maps_ai.placement.equivalent_spot``, against the towers standing when it is played), and its tower's later
+    steps follow it. (The steps, the placements moved off their mirrored point: (step, tower, mirrored point,
+    spot).) A placement with no legal spot is left out with its tower's later steps."""
+    import math
+
+    from bloonsim.decision_core import plan as P
+    from bloonsim.maps_ai.placement import equivalent_spot
+
+    from ladder_lib.params import LadderParams
+
+    g = Game(map_name, dst, 1, LadderParams())
+    c, out, moves, at = g.root.clone(), [], [], []  # at: (tower, its spot on src, its spot on dst or None)
+    for d in steps:
+        d = dict(d)
+        if "spot" in d:
+            o, typ = tuple(d["spot"]), d.get("tower")
+            p = mirror(g.gd, g.map, src, dst, *o)
+            q = next((q for t, s, q in reversed(at) if t == typ and math.dist(o, s) <= P.SPOT_PX), p)
+            if d["kind"] == "buy":
+                q = None if p is None else equivalent_spot(c.state.sides[ME], g.gd, str(typ), src, o, p)
+                at.append((typ, o, q))
+                if q is None:
+                    print(f"{map_name} {dst}: {typ} of {o} has no legal spot; its steps are left out", flush=True)
+                elif math.dist(q, p) > 0.0:
+                    moves.append((len(out), typ, p, q))
+            if q is None:
+                continue
+            d["spot"] = list(q)
+        out.append(d)
+        g.apply(c, line_step(P.step_from(d)))
+    return out, moves
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -487,10 +529,9 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     steps, lives = plan_steps(best.line, g)
     by_side = {g.side: steps}
     if mirrored(g.gd, g.map):
-        spots = {sd: [None if "spot" not in d else mirror(g.gd, g.map, g.side, sd, *d["spot"]) for d in steps]
-                 for sd in SIDES if sd != g.side}
-        by_side.update({sd: [d if p is None else {**d, "spot": list(p)} for d, p in zip(steps, ps)
-                             if "spot" not in d or p is not None] for sd, ps in spots.items()})
+        for sd in SIDES:
+            if sd != g.side:
+                by_side[sd] = show_moves(g.map, sd, *other_side(g.map, g.side, sd, steps))
     res = {"schema": SCHEMA, "map": g.map, "side": g.side, "k": a.k, "towers": list(g.towers), "val": round(best.val, 1),
            "ws": [round(w, 1) for w in best.ws], "line": [list(st) for st in best.line], "steps": by_side,
            "lives": lives, "boosts": list(best.boosts), "counts": dict(s.c), "spots": g.src.spot_table(),
@@ -580,6 +621,36 @@ def main_rounds(argv: Sequence[str] | None = None) -> int:
                 f"{sum(lw)} of {len(lw)} counted seats pass the verdict; wall {time.perf_counter() - t0:.0f} s")
         (od / "ROUND.txt").write_text(line + "\n", encoding="utf-8")
         print(line, flush=True)
+    return 0
+
+
+def show_moves(map_name: str, side: str, steps: list[dict], moves: Sequence[tuple]) -> list[dict]:
+    """Print the placements :func:`other_side` moved off their mirrored point; ``steps``."""
+    import math
+
+    for i, typ, p, q in moves:
+        print(f"{map_name} {side} step {i} {typ}: mirrored ({p[0]:.1f}, {p[1]:.1f}) -> ({q[0]:.1f}, {q[1]:.1f}), "
+              f"{math.dist(p, q):.1f} px", flush=True)
+    return steps
+
+
+def main_plan_repair(argv: Sequence[str] | None = None) -> int:
+    """``ladder.py plan-repair --maps <map>...``: the stored plan of each mirrored map gets its other side written
+    again from its searched side (``left``) by :func:`other_side`."""
+    from bloonsim.decision_core import plan as P
+
+    ap = argparse.ArgumentParser(prog="tools/ladder.py plan-repair")
+    ap.add_argument("--maps", nargs="+", required=True)
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    gd = arena()[0]
+    for m in a.maps:
+        doc = P._doc(m)
+        if not doc.get(SIDES[0]) or not mirrored(gd, m):
+            print(f"{m}: no plan of side {SIDES[0]}, or its sides are not mirrored; nothing to repair")
+            continue
+        for sd in SIDES[1:]:
+            steps = show_moves(m, sd, *other_side(m, SIDES[0], sd, doc[SIDES[0]]))
+            print(f"{m} {sd}: {len(steps)} steps -> {P.save(m, sd, steps, (doc.get('lives') or {}).get(sd))}")
     return 0
 
 
