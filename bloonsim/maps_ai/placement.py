@@ -654,10 +654,15 @@ _GEO: dict[int, Any] = {}
 
 
 def _mirror(env: Env, x: float, y: float, src: str) -> tuple[float, float] | None:
-    """The point ``(x, y)`` of ``src`` side on our side: the same route kind / fraction / offset
+    """The point ``(x, y)`` of ``src`` side on our side: moved by the map's stored side transform
+    (``maps_ai.mirror.move``); a map without one: the same route kind / fraction / offset
     (``maps_ai.probook.mirror_point``)."""
+    from bloonsim.maps_ai.mirror import move
     from bloonsim.maps_ai.probook import GameGeometry, mirror_point, route_coords
 
+    p = move(env.map_name, src, env.side, x, y)
+    if p is not None:
+        return p
     geo = _GEO.get(id(env.gd))
     if geo is None:
         geo = _GEO[id(env.gd)] = GameGeometry(env.gd)

@@ -8,9 +8,9 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing o
      a fork that ends below half the starting lives (below half already: with a life lost) is the trigger. The
      danger trigger (``opponent.danger``: a leak, or sent bloons deep on our side) brings this fork forward.
      Nothing is bought against a rush that is not on our side;
-   * **an opening to kill** (on every think in which our side holds as it is, one candidate send a think, in
-     turn): a send our cash and our sales pay, forked on his side against the board he has after spending all he
-     has on defence, with a margin (:func:`~.react.kill`).
+   * **an opening to kill** (on a think in which our side holds as it is, after a change in what decides a kill,
+     :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked on his side with the round's own bloons, against the board he has after spending all he
+     has on defence and against his own strongest rush at us, with a margin (:func:`~.react.kill`).
    A trigger's reaction: of the answers that hold, in their order (the plan's own steps first), the one that is
    back on the plan soonest (:func:`~.react.defend`), or the kill's sales and sends;
 2. else the send stream of a kill under way (until it is out, no plan step is played); else **the
@@ -41,7 +41,7 @@ RETRY_TICKS = 120
 #: the queue shows this many steps
 QUEUE_N = 6
 #: the engine's refusals that will not change: such a plan step is dropped
-REFUSED_FOR_GOOD = ("invalid_placement", "not_in_loadout", "no_such_tower", "max_tier", "illegal_crosspath",
+REFUSED_FOR_GOOD = ("not_in_loadout", "no_such_tower", "max_tier", "illegal_crosspath",
                     "invalid_target_mode", "power_no_uses", "power_invalid_target", "unknown_send", "invalid_argument")
 #: a planned placement is issued at most this many px (each axis) off its spot, inside the field, where legal
 JITTER_PX = 7.0
@@ -72,15 +72,18 @@ class PlanPlayer(RootPlayer):
         self.steps: tuple[P.Step, ...] | None = None  # loaded at the first call (the map side is the state's)
         self.sold: set[int] = set()  # the plan's sell steps that went out
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
-        self._at: dict[int, tuple[float, float] | None] = {}  # a buy step's spot to issue
-        self._refused: set[int] = set()  # the buy steps the engine refused once (invalid_placement)
+        self._refused: set[int] = set()  # the buy steps whose refused placement has its note
         self.queue: list[str] = []
         self.weighing: list[dict[str, Any]] = []
         self._kill_rows: list[dict[str, Any]] = []
         self._pending: list[tuple[Any, int, int | None]] = []  # (action, tick, plan step) with no result yet
         self._step_i: int | None = None
         self._stream: list[Any] = []  # the sends of a kill under way
-        self._think_at = self._kill_n = self._last_think = 0
+        self._think_at = self._last_think = 0
+        self._kill_seen: dict | None = None  # ``react.watch`` at the last think that looked for a kill
+        self._kill_at: int | None = None  # the tick of the start a kill waits for
+        self.kill_checks = self.kill_forks = 0
+        self.kill_triggers: dict[str, int] = {}  # kill checks by the change that asked for them
         self._lives: int | None = None
         self._keep = False  # the last think waits for the cash of a purchase (``react.defend``'s ``keep`` row)
         self.slowest_think_s = 0.0
@@ -149,8 +152,9 @@ class PlanPlayer(RootPlayer):
 
     def enact_results(self, results: Sequence[Any]) -> None:
         """Results of our actions (the harness's observation, the live enactor): they are no longer on their way. A
-        plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan, except a placement
-        refused the first time: it is tried once more, at the nearest legal spot (:meth:`_place`)."""
+        plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
+        issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
+        note with the spot and the reason, and the step stays the plan's open step."""
         for r in results:
             a = getattr(r, "action", None)
             j = next((i for i, x in enumerate(self._pending) if x[0] is a or x[0] == a), None)
@@ -158,10 +162,11 @@ class PlanPlayer(RootPlayer):
                 continue
             i = self._pending.pop(j)[2]
             why = str(getattr(getattr(r, "reason", None), "value", ""))
-            if i is not None and why == "invalid_placement" and self.steps[i].kind == "buy" and i not in self._refused:
-                self._refused.add(i)
-                self._at.pop(i, None)
-                self._note(f"plan step {i} ({P.words(self.steps, i)}) refused: {why}; the nearest legal spot next")
+            if i is not None and why == "invalid_placement":
+                if i not in self._refused:
+                    self._refused.add(i)
+                    self._note(f"plan step {i} ({P.words(self.steps, i)}) refused at "
+                               f"{getattr(a, 'x', None)},{getattr(a, 'y', None)}: {why}; the legality check passed it")
             elif i is not None and why in REFUSED_FOR_GOOD:
                 self.sold.add(i)
                 self._note(f"plan step {i} ({P.words(self.steps, i)}) refused: {why}; the plan goes on without it")
@@ -202,10 +207,10 @@ class PlanPlayer(RootPlayer):
         return list(acts)
 
     def _place(self, st: Any, me: int, i: int) -> Any:
-        """Buy step ``i``'s placement: its planned spot plus a random offset of at most :data:`JITTER_PX` each axis,
-        inside the field (the generator seeded by the map side and the step, so a game replays the same); where that
-        is not legal (``maps_ai.placement.legal``), and after the engine refused the step once, the legal spot nearest
-        the planned one (``nearest_legal``). The spot is kept while it stays legal. None: no legal spot."""
+        """Buy step ``i``'s placement, at a spot the engine's legality check passes (``maps_ai.placement.legal``): its
+        planned spot plus a random offset of at most :data:`JITTER_PX` each axis, inside the field (the generator
+        seeded by the map side and the step, so a game replays the same); where that is not legal, the legal spot
+        nearest the planned one (``nearest_legal``). None: no legal spot."""
         import random
 
         from bloonsim import constants as C
@@ -214,14 +219,11 @@ class PlanPlayer(RootPlayer):
 
         s, sd, gd = self.steps[i], st.sides[me], self.gd
         x, y = self._spot0.setdefault(i, s.spot)
-        q = self._at.get(i)
-        if q is None or not legal(sd, gd, str(s.tower), *q):
-            rng = random.Random(f"{sd.map_name}/{sd.map_side}/{i}")
-            q = (min(max(x + rng.uniform(-JITTER_PX, JITTER_PX), 0.0), C.SIDE_WIDTH - 1.0),
-                 min(max(y + rng.uniform(-JITTER_PX, JITTER_PX), 0.0), C.SIDE_HEIGHT - 1.0))
-            if i in self._refused or not legal(sd, gd, str(s.tower), *q):
-                q = nearest_legal(sd, gd, str(s.tower), x, y)
-            self._at[i] = q
+        rng = random.Random(f"{sd.map_name}/{sd.map_side}/{i}")
+        q = (min(max(x + rng.uniform(-JITTER_PX, JITTER_PX), 0.0), C.SIDE_WIDTH - 1.0),
+             min(max(y + rng.uniform(-JITTER_PX, JITTER_PX), 0.0), C.SIDE_HEIGHT - 1.0))
+        if not legal(sd, gd, str(s.tower), *q):
+            q = nearest_legal(sd, gd, str(s.tower), x, y)
         return None if q is None else PlaceTower(str(s.tower), *q)
 
     # ---- the triggers and their reactions ----
@@ -236,10 +238,8 @@ class PlanPlayer(RootPlayer):
         self._keep = R.keeps(rows)  # the cash is waited for: no money step meanwhile
         acts = list(ans.actions) if ans is not None else []
         self._kill_rows = []
-        if len(rows) == 1 and not self._stream:  # our side holds as it is: one kill candidate
-            self._kill_n += 1
-            k = R.kill(st, me, gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, self.his_extra_lives,
-                       self._kill_n)
+        if len(rows) == 1 and not self._stream:  # our side holds as it is
+            k = self._kill(st, me, tick)
             if k is not None:
                 self.kills += 1
                 acts, self._stream = list(k[0]), list(k[1])
@@ -249,6 +249,34 @@ class PlanPlayer(RootPlayer):
         self._think_at = tick + (URGENT_TICKS if acts else PERIOD_TICKS)
         self.slowest_think_s = max(self.slowest_think_s, time.perf_counter() - t0)
         return acts
+
+    def _kill(self, st: Any, me: int, tick: int) -> tuple | None:
+        """The kill check of this think, if one is due: (our sales, the stream) of a guaranteed kill. A change in
+        what decides a kill since the last think (``react.changed``: a new round, his lives dropped, his cash fell,
+        his towers changed, a send our cash now pays, a new send or Bloon Boost) asks for the check
+        (``react.kill``); with no change, no fork. When the stream does the damage only started later (the check's
+        wait), the check is run again at that tick."""
+        seen = R.watch(st, me, self.gd, self.his_extra_lives)
+        why = R.changed(self._kill_seen, seen)
+        self._kill_seen = seen
+        due = self._kill_at is not None and tick >= self._kill_at
+        if due:
+            why, self._kill_at = ["the start chosen"], None
+        if not why:
+            return None
+        f0 = R.FORKS[0]
+        k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, self.his_extra_lives,
+                   not due)
+        for r in self._kill_rows:
+            r["why"] = why
+        self.kill_checks += R.FORKS[0] > f0
+        self.kill_forks += R.FORKS[0] - f0
+        for w in why if R.FORKS[0] > f0 else ():
+            self.kill_triggers[w] = self.kill_triggers.get(w, 0) + 1
+        if k is not None and k[2]:
+            self._kill_at = tick + k[2]
+            return None
+        return k
 
     def _send(self, st: Any, me: int) -> list[Any]:
         """The next sends of the kill under way: as many as his queue takes."""
@@ -298,6 +326,7 @@ class PlanPlayer(RootPlayer):
     def report(self) -> dict[str, Any]:
         return {"decisions": self.n_thinks, "reactions": self.reactions, "kills": self.kills,
                 "steps_played": self.steps_played, "plan_steps": len(self.steps or ()),
+                "kill_checks": self.kill_checks, "kill_forks": self.kill_forks, "kill_triggers": dict(self.kill_triggers),
                 "forks_run": R.FORKS[0] - self._forks0, "slowest_think_s": round(self.slowest_think_s, 3), "queue": list(self.queue),
                 "weighing": [R.row_words(r) for r in self.weighing], "notes": list(self.notes[-20:])}
 

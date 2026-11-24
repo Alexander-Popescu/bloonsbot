@@ -55,9 +55,6 @@ FORWARD_ROUNDS, DEF_TRIES = 4, 3
 #: rounds). The boosts are never plan moves
 PLAN_POWERS: tuple[str, ...] = ("TrackPower_RedHotSpikes",)
 SIDES = ("left", "right")
-#: a map's two sides are one track mirrored when points at equal fractions of their routes keep their distances to
-#: one another within this many pixels (the sides are drawn by hand: battle_sands differs by 1 to 2)
-MIRROR_TOL_PX = 8.0
 ME, HIM = 0, 1
 TOWER_BOOST = "TowerPower_Boost"
 
@@ -71,8 +68,8 @@ def _towers(o: Any) -> list[Any]:
 
 
 def mirror(gd: Any, map_name: str, src: str, dst: str, x: float, y: float) -> tuple[float, float] | None:
-    """The spot ``(x, y)`` of side ``src`` on side ``dst``: the same fraction along the route and offset from it
-    (``maps_ai.placement._mirror``, the one mirror of the repository)."""
+    """The spot ``(x, y)`` of side ``src`` on side ``dst`` (``maps_ai.placement._mirror``, the one mirror of the
+    repository: the map's stored transform)."""
     if src == dst:
         return float(x), float(y)
     from types import SimpleNamespace
@@ -82,24 +79,12 @@ def mirror(gd: Any, map_name: str, src: str, dst: str, x: float, y: float) -> tu
     return _mirror(SimpleNamespace(gd=gd, map_name=map_name, side=dst), float(x), float(y), src)
 
 
-def mirrored(gd: Any, map_name: str) -> bool:
-    """Whether the two sides of ``map_name`` are one track mirrored (:data:`MIRROR_TOL_PX`): then the map has one
-    plan, its spots mirrored for the other side."""
-    import math
+def mirrored(map_name: str) -> bool:
+    """Whether ``map_name`` has a stored side transform (``maps_ai/mirror.json``, ``tools/mirror_scan.py``): then the
+    map has one plan, its spots moved to the other side."""
+    from bloonsim.maps_ai.mirror import transform
 
-    from bloonsim.maps_ai.probook import GameGeometry, _pick_route, route_point
-
-    geo = GameGeometry(gd)
-    for kind in ("sent", "natural"):
-        pts = []
-        for side in SIDES:
-            rt = _pick_route(geo.routes(map_name, side), kind)
-            pts.append([None if rt is None else route_point(rt, i / 16.0, 0.0) for i in range(17)])
-        if any(p is None for p in pts[0] + pts[1]) or any(
-                abs(math.dist(pts[0][i], pts[0][j]) - math.dist(pts[1][i], pts[1][j])) > MIRROR_TOL_PX
-                for i in range(17) for j in range(i)):
-            return False
-    return True
+    return transform(map_name) is not None
 
 
 def arena() -> tuple[Any, str, str]:
@@ -681,7 +666,7 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
                  tuple(b for b in boosts if b < a.k))
     steps, lives = plan_steps(best.line, g)
     by_side = {g.side: steps}
-    if mirrored(g.gd, g.map):
+    if mirrored(g.map):
         for sd in SIDES:
             if sd != g.side:
                 by_side[sd] = show_moves(g.map, sd, *other_side(g.map, g.side, sd, steps))
@@ -697,8 +682,9 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
 
 def main_search(argv: Sequence[str] | None = None) -> int:
     """``ladder.py search``: one ``search-one`` per map (per side of a map whose sides are not mirrored; ``--maps``
-    narrows them, default every map of the game), in child processes; then one plan file per map,
-    ``bloonsim/decision_core/plans/<map>.json``."""
+    narrows them, default the ZOMG arena's maps, ``maps_ai/arena_maps.json``), in child processes; then one plan file
+    per map, ``bloonsim/decision_core/plans/<map>.json``."""
+    from bloonsim import maps_ai
     from bloonsim.decision_core import plan as P
     from bloonsim.league import version as V
     from bloonsim.league.takeover import run_procs
@@ -712,12 +698,12 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--procs", type=int, default=6)
     ap.add_argument("--rerun", action="store_true", help="search again the maps whose result is on disk")
     a = ap.parse_args(list(argv) if argv is not None else None)
-    gd = arena()[0]
     root = Path(__file__).resolve().parents[2]
     od = _dir(a.version, a.k)
     jobs = []
-    for m in a.maps or [row[0] for row in gd.map_list]:
-        for side in SIDES[:1] if mirrored(gd, m) else SIDES:
+    arena_maps = Path(maps_ai.__file__).with_name("arena_maps.json")
+    for m in a.maps or json.loads(arena_maps.read_text(encoding="utf-8"))["search"]:
+        for side in SIDES[:1] if mirrored(m) else SIDES:
             if a.rerun or not (od / f"{safe(m)}_{safe(side)}.json").is_file():
                 jobs.append(((m, side), V.game_cmd(root, str(script_path()), "search-one", "--version", a.version,
                                                    "--round", str(a.k), "--map", m, "--side", side),
@@ -752,7 +738,7 @@ def main_rounds(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--from", type=int, required=True, dest="a")
     ap.add_argument("--to", type=int, required=True, dest="b")
     ap.add_argument("--procs", type=int, default=6)
-    ap.add_argument("--maps", nargs="*", default=None, help="search these maps only (default: every map)")
+    ap.add_argument("--maps", nargs="*", default=None, help="search these maps only (default: the arena's maps)")
     ap.add_argument("--version", default="solo", help="the ladder folder of the results")
     ap.add_argument("--rerun", action="store_true", help="search and play again the rounds that are done")
     a = ap.parse_args(list(argv) if argv is not None else None)
@@ -795,10 +781,9 @@ def main_plan_repair(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tools/ladder.py plan-repair")
     ap.add_argument("--maps", nargs="+", required=True)
     a = ap.parse_args(list(argv) if argv is not None else None)
-    gd = arena()[0]
     for m in a.maps:
         doc = P._doc(m)
-        if not doc.get(SIDES[0]) or not mirrored(gd, m):
+        if not doc.get(SIDES[0]) or not mirrored(m):
             print(f"{m}: no plan of side {SIDES[0]}, or its sides are not mirrored; nothing to repair")
             continue
         for sd in SIDES[1:]:
