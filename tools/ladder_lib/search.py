@@ -24,9 +24,11 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is expanded once a
 round with every purchase, bought now or at the first layer of the round the cash allows; eco sends and Red Hot
 Spikes are offered at every layer. A round at whose end every kept line is dead to its tests is searched once
-more from the same round starts with the tests inside it: a line is tested when it is first kept after a purchase
-and one that dies is passed over for the next in the order (``Search.select``), so the lines kept at every layer
-are the best by economy of those that live. A round costs at most its search twice plus 2 x ``WIDTH`` tests a
+more from the same round starts with the tests inside it: the lines that bought defence in the round come first
+in the order, a line is tested when it is first kept after a purchase (its plan in that test ends at the purchase:
+its later steps are not chosen yet) and one that dies is passed over for the next in the order
+(``Search.select``); the lines that come out then get the round-end tests with their whole line, as in a first
+search. A round costs at most its search twice plus 2 x ``WIDTH`` tests a
 selection of the second search. Round k's search plays the stored plan's rounds before k, searches rounds k to
 k+2 and stores the line's rounds up to k+1 (``ladder.py rounds`` does this round after round).
 """
@@ -383,11 +385,14 @@ class Search:
         """The rush tests (:meth:`judge`) of round ``rnd`` for the lines kept at its end, in the order of their
         ticks: a line is tested right after each of its purchases in the round (replayed from the round's start),
         one that bought nothing at the round's end. At most the kept lines times the purchases of one in a round
-        (at least 1) tests."""
+        (at least 1) tests. The Tower Boost uses of the round are counted here (those of the tests made as the
+        lines were kept in a round searched again are dropped first)."""
         from bloonsim.match.snapshot import clone_state
 
         g, pts = self.g, []  # (tick, the line's place, the line, its board)
+        self.budget = 0.0  # a round searched again: the budget grows with the tested boards afresh
         for j, n in enumerate(nodes):
+            n.boosts = tuple(b for b in n.boosts if b != rnd)  # a round searched again: its uses are counted here
             c, k = n.r0.clone(), len(pts)
             for st in () if n.r.over else n.line:
                 if st[0] == rnd and g.apply(c, st) and st[2] in ("place", "upgrade") and not c.over:
@@ -447,7 +452,8 @@ class Search:
 
     def select(self, nodes: Sequence[Node], rnd: int, end: bool = False) -> list[Node]:
         """Duplicates merged on the state hash; kept: up to ``WIDTH`` by value, every board's best before any
-        board's second, at most ``GROUP`` of a board. In a round searched again (``strict``) a line is tested
+        board's second, at most ``GROUP`` of a board. In a round searched again (``strict``) the lines with a
+        defence purchase in the round come before the others, and a line is tested
         (:meth:`judge`) before it is kept, on its board right after its purchase (the first time it is in the
         order after buying; one that bought nothing in the round: at the round's ``end``), and one that dies is
         passed over for the next in the order; after ``WIDTH`` deaths the rest is cut (at most 2 x ``WIDTH``
@@ -464,11 +470,15 @@ class Search:
             seen.add(h)
             groups[(tuple(sorted((str(t.type_name), int(t.p1), int(t.p2)) for t in _towers(n.obs))),
                     tuple(int(p.uses_left) for p in n.obs.me.powers or ()))].append(n)
-        ranked = sorted(((i, -n.val, j, n) for j, g in enumerate(groups.values()) for i, n in enumerate(g[:GROUP])),
-                        key=lambda x: x[:3])
+        strict = self.strict and rnd in self.g.marks
+        eco = self.g.src.eco  # in a round searched again the lines that bought defence in it come first
+        bare = lambda n: strict and not any(s[0] == rnd and s[2] in ("place", "upgrade") and s[3] not in eco  # noqa: E731
+                                            for s in n.line)
+        ranked = sorted(((bare(n), i, -n.val, j, n) for j, g in enumerate(groups.values())
+                         for i, n in enumerate(g[:GROUP])), key=lambda x: x[:4])
         self.c["cut"] += max(0, sum(len(g) for g in groups.values()) - min(WIDTH, len(ranked)))
-        if not self.strict or rnd not in self.g.marks:
-            return [x[3] for x in ranked[:WIDTH]]
+        if not strict:
+            return [x[-1] for x in ranked[:WIDTH]]
         out: list[Node] = []
         died = 0
         for *_key, n in ranked:
@@ -485,8 +495,8 @@ class Search:
 
     def round(self, nodes: list[Node], rnd: int, strict: bool = False) -> list[Node]:
         """The beam over round ``rnd`` from the lines ``nodes`` at its start: the lines kept at its end, with (a
-        valued round) their economy read ahead (:meth:`Game.forward`) and their rush tests: at the round's end
-        (:meth:`test`), or with ``strict`` as the lines are kept (:meth:`select`; only lines that live come out)."""
+        valued round) their economy read ahead (:meth:`Game.forward`) and their rush tests (:meth:`test`); with
+        ``strict`` the lines are also tested as they are kept (:meth:`select`; only lines that live come out)."""
         g = self.g
         self.budget, self.strict = 0.0, strict
         buckets: dict[int, list[Node]] = {0: nodes}
@@ -508,8 +518,7 @@ class Search:
                 if not n.r.over:
                     n.ws[g.marks.index(rnd)] = g.forward(n.r)
             self.c["forward s"] += time.perf_counter() - t1
-            if not strict:
-                self.test(nodes, rnd)
+            self.test(nodes, rnd)
         return nodes
 
     def run(self, prefix: Sequence[tuple] = (), boosts: tuple = ()) -> Node:
