@@ -1,0 +1,4367 @@
+{
+ "route_max_px": 6.0,
+ "agree_min": 0.98,
+ "grid_px": 4.0,
+ "towers": [
+  "BananaFarm",
+  "MonkeyApprentice"
+ ],
+ "maps": [
+  {
+   "map": "cards",
+   "class": "none",
+   "transform": null,
+   "best": "rot180",
+   "offset": [
+    247.5,
+    330.27
+   ],
+   "route_max_px": 29.62,
+   "route_mean_px": 12.69,
+   "legal_agree": {
+    "BananaFarm": 0.8771,
+    "MonkeyApprentice": 0.7981
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      23.04,
+      -54.86
+     ],
+     "route_max_px": 369.03,
+     "route_mean_px": 188.68,
+     "legal_agree": {
+      "BananaFarm": 0.7373,
+      "MonkeyApprentice": 0.5256
+     }
+    },
+    "flip_x": {
+     "offset": [
+      247.5,
+      -54.86
+     ],
+     "route_max_px": 353.25,
+     "route_mean_px": 159.04,
+     "legal_agree": {
+      "BananaFarm": 0.6994,
+      "MonkeyApprentice": 0.491
+     }
+    },
+    "flip_y": {
+     "offset": [
+      23.04,
+      330.27
+     ],
+     "route_max_px": 204.35,
+     "route_mean_px": 79.97,
+     "legal_agree": {
+      "BananaFarm": 0.6735,
+      "MonkeyApprentice": 0.5088
+     }
+    },
+    "rot180": {
+     "offset": [
+      247.5,
+      330.27
+     ],
+     "route_max_px": 29.62,
+     "route_mean_px": 12.69,
+     "legal_agree": {
+      "BananaFarm": 0.8771,
+      "MonkeyApprentice": 0.7981
+     }
+    }
+   }
+  },
+  {
+   "map": "jungle",
+   "class": "none",
+   "transform": null,
+   "best": "rot180",
+   "offset": [
+    241.61,
+    321.49
+   ],
+   "route_max_px": 6.08,
+   "route_mean_px": 3.19,
+   "legal_agree": {
+    "BananaFarm": 0.9965,
+    "MonkeyApprentice": 0.9431
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      10.57,
+      19.7
+     ],
+     "route_max_px": 48.43,
+     "route_mean_px": 34.34,
+     "legal_agree": {
+      "BananaFarm": 0.9958,
+      "MonkeyApprentice": 0.7592
+     }
+    },
+    "flip_x": {
+     "offset": [
+      241.61,
+      19.7
+     ],
+     "route_max_px": 196.55,
+     "route_mean_px": 104.06,
+     "legal_agree": {
+      "BananaFarm": 0.9958,
+      "MonkeyApprentice": 0.6669
+     }
+    },
+    "flip_y": {
+     "offset": [
+      10.57,
+      321.49
+     ],
+     "route_max_px": 208.33,
+     "route_mean_px": 104.81,
+     "legal_agree": {
+      "BananaFarm": 0.996,
+      "MonkeyApprentice": 0.6765
+     }
+    },
+    "rot180": {
+     "offset": [
+      241.61,
+      321.49
+     ],
+     "route_max_px": 6.08,
+     "route_mean_px": 3.19,
+     "legal_agree": {
+      "BananaFarm": 0.9965,
+      "MonkeyApprentice": 0.9431
+     }
+    }
+   }
+  },
+  {
+   "map": "mine",
+   "class": "mirrored",
+   "transform": "rot180",
+   "best": "rot180",
+   "offset": [
+    240.0,
+    320.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      14.19,
+      -11.15
+     ],
+     "route_max_px": 398.88,
+     "route_mean_px": 200.57,
+     "legal_agree": {
+      "BananaFarm": 0.825,
+      "MonkeyApprentice": 0.4863
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      -11.15
+     ],
+     "route_max_px": 396.85,
+     "route_mean_px": 141.41,
+     "legal_agree": {
+      "BananaFarm": 0.849,
+      "MonkeyApprentice": 0.6406
+     }
+    },
+    "flip_y": {
+     "offset": [
+      14.19,
+      320.0
+     ],
+     "route_max_px": 334.75,
+     "route_mean_px": 121.44,
+     "legal_agree": {
+      "BananaFarm": 0.8979,
+      "MonkeyApprentice": 0.6298
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      320.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    }
+   }
+  },
+  {
+   "map": "park",
+   "class": "mirrored",
+   "transform": "rot180",
+   "best": "rot180",
+   "offset": [
+    240.0,
+    320.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -21.4,
+      13.22
+     ],
+     "route_max_px": 103.47,
+     "route_mean_px": 67.5,
+     "legal_agree": {
+      "BananaFarm": 0.955,
+      "MonkeyApprentice": 0.6125
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      13.22
+     ],
+     "route_max_px": 135.94,
+     "route_mean_px": 99.71,
+     "legal_agree": {
+      "BananaFarm": 0.9163,
+      "MonkeyApprentice": 0.6575
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -21.4,
+      320.0
+     ],
+     "route_max_px": 175.22,
+     "route_mean_px": 85.02,
+     "legal_agree": {
+      "BananaFarm": 0.914,
+      "MonkeyApprentice": 0.6156
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      320.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    }
+   }
+  },
+  {
+   "map": "temple",
+   "class": "route_only",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.19,
+    0.03
+   ],
+   "route_max_px": 5.01,
+   "route_mean_px": 2.17,
+   "legal_agree": {
+    "BananaFarm": 0.9944,
+    "MonkeyApprentice": 0.9754
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -51.32,
+      0.03
+     ],
+     "route_max_px": 200.26,
+     "route_mean_px": 84.8,
+     "legal_agree": {
+      "BananaFarm": 0.775,
+      "MonkeyApprentice": 0.5142
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.19,
+      0.03
+     ],
+     "route_max_px": 5.01,
+     "route_mean_px": 2.17,
+     "legal_agree": {
+      "BananaFarm": 0.9944,
+      "MonkeyApprentice": 0.9754
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -51.32,
+      373.94
+     ],
+     "route_max_px": 467.72,
+     "route_mean_px": 212.46,
+     "legal_agree": {
+      "BananaFarm": 0.7752,
+      "MonkeyApprentice": 0.516
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.19,
+      373.94
+     ],
+     "route_max_px": 465.98,
+     "route_mean_px": 187.82,
+     "legal_agree": {
+      "BananaFarm": 0.7898,
+      "MonkeyApprentice": 0.6542
+     }
+    }
+   }
+  },
+  {
+   "map": "ying_yang",
+   "class": "none",
+   "transform": null,
+   "best": "rot180",
+   "offset": [
+    240.04,
+    338.3
+   ],
+   "route_max_px": 20.95,
+   "route_mean_px": 6.07,
+   "legal_agree": {
+    "BananaFarm": 0.9894,
+    "MonkeyApprentice": 0.9727
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -13.11,
+      37.79
+     ],
+     "route_max_px": 382.4,
+     "route_mean_px": 201.33,
+     "legal_agree": {
+      "BananaFarm": 0.7887,
+      "MonkeyApprentice": 0.5621
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.04,
+      37.79
+     ],
+     "route_max_px": 331.14,
+     "route_mean_px": 180.34,
+     "legal_agree": {
+      "BananaFarm": 0.8246,
+      "MonkeyApprentice": 0.6548
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -13.11,
+      338.3
+     ],
+     "route_max_px": 201.75,
+     "route_mean_px": 67.09,
+     "legal_agree": {
+      "BananaFarm": 0.8215,
+      "MonkeyApprentice": 0.719
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.04,
+      338.3
+     ],
+     "route_max_px": 20.95,
+     "route_mean_px": 6.07,
+     "legal_agree": {
+      "BananaFarm": 0.9894,
+      "MonkeyApprentice": 0.9727
+     }
+    }
+   }
+  },
+  {
+   "map": "hydro_dam",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    -0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9973
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -21.27,
+      -0.0
+     ],
+     "route_max_px": 389.27,
+     "route_mean_px": 151.64,
+     "legal_agree": {
+      "BananaFarm": 0.9563,
+      "MonkeyApprentice": 0.7706
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      -0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9973
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -21.27,
+      340.35
+     ],
+     "route_max_px": 416.36,
+     "route_mean_px": 233.84,
+     "legal_agree": {
+      "BananaFarm": 0.9563,
+      "MonkeyApprentice": 0.7979
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      340.35
+     ],
+     "route_max_px": 389.65,
+     "route_mean_px": 153.3,
+     "legal_agree": {
+      "BananaFarm": 0.9569,
+      "MonkeyApprentice": 0.8085
+     }
+    }
+   }
+  },
+  {
+   "map": "battle_park",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.58,
+    -0.39
+   ],
+   "route_max_px": 4.29,
+   "route_mean_px": 2.53,
+   "legal_agree": {
+    "BananaFarm": 0.995,
+    "MonkeyApprentice": 0.9831
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -18.43,
+      -0.39
+     ],
+     "route_max_px": 161.2,
+     "route_mean_px": 83.09,
+     "legal_agree": {
+      "BananaFarm": 0.9646,
+      "MonkeyApprentice": 0.7927
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.58,
+      -0.39
+     ],
+     "route_max_px": 4.29,
+     "route_mean_px": 2.53,
+     "legal_agree": {
+      "BananaFarm": 0.995,
+      "MonkeyApprentice": 0.9831
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -18.43,
+      344.81
+     ],
+     "route_max_px": 424.85,
+     "route_mean_px": 168.23,
+     "legal_agree": {
+      "BananaFarm": 0.9446,
+      "MonkeyApprentice": 0.5415
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.58,
+      344.81
+     ],
+     "route_max_px": 424.84,
+     "route_mean_px": 138.15,
+     "legal_agree": {
+      "BananaFarm": 0.9521,
+      "MonkeyApprentice": 0.6131
+     }
+    }
+   }
+  },
+  {
+   "map": "battle_river",
+   "class": "none",
+   "transform": null,
+   "best": "flip_x",
+   "offset": [
+    240.29,
+    -0.65
+   ],
+   "route_max_px": 9.11,
+   "route_mean_px": 3.06,
+   "legal_agree": {
+    "BananaFarm": 0.9969,
+    "MonkeyApprentice": 0.9715
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      16.58,
+      -0.65
+     ],
+     "route_max_px": 200.59,
+     "route_mean_px": 76.75,
+     "legal_agree": {
+      "BananaFarm": 0.966,
+      "MonkeyApprentice": 0.7238
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.29,
+      -0.65
+     ],
+     "route_max_px": 9.11,
+     "route_mean_px": 3.06,
+     "legal_agree": {
+      "BananaFarm": 0.9969,
+      "MonkeyApprentice": 0.9715
+     }
+    },
+    "flip_y": {
+     "offset": [
+      16.58,
+      338.89
+     ],
+     "route_max_px": 435.46,
+     "route_mean_px": 176.37,
+     "legal_agree": {
+      "BananaFarm": 0.959,
+      "MonkeyApprentice": 0.631
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.29,
+      338.89
+     ],
+     "route_max_px": 425.96,
+     "route_mean_px": 135.89,
+     "legal_agree": {
+      "BananaFarm": 0.959,
+      "MonkeyApprentice": 0.6748
+     }
+    }
+   }
+  },
+  {
+   "map": "battle_sands",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    239.8,
+    0.09
+   ],
+   "route_max_px": 5.08,
+   "route_mean_px": 2.87,
+   "legal_agree": {
+    "BananaFarm": 0.9965,
+    "MonkeyApprentice": 0.9858
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      0.53,
+      0.09
+     ],
+     "route_max_px": 150.51,
+     "route_mean_px": 90.49,
+     "legal_agree": {
+      "BananaFarm": 0.7987,
+      "MonkeyApprentice": 0.7025
+     }
+    },
+    "flip_x": {
+     "offset": [
+      239.8,
+      0.09
+     ],
+     "route_max_px": 5.08,
+     "route_mean_px": 2.87,
+     "legal_agree": {
+      "BananaFarm": 0.9965,
+      "MonkeyApprentice": 0.9858
+     }
+    },
+    "flip_y": {
+     "offset": [
+      0.53,
+      316.8
+     ],
+     "route_max_px": 17.44,
+     "route_mean_px": 11.34,
+     "legal_agree": {
+      "BananaFarm": 0.9506,
+      "MonkeyApprentice": 0.8429
+     }
+    },
+    "rot180": {
+     "offset": [
+      239.8,
+      316.8
+     ],
+     "route_max_px": 147.52,
+     "route_mean_px": 90.63,
+     "legal_agree": {
+      "BananaFarm": 0.7921,
+      "MonkeyApprentice": 0.6562
+     }
+    }
+   }
+  },
+  {
+   "map": "yellow_brick",
+   "class": "none",
+   "transform": null,
+   "best": "flip_x",
+   "offset": [
+    241.39,
+    -0.18
+   ],
+   "route_max_px": 7.98,
+   "route_mean_px": 3.74,
+   "legal_agree": {
+    "BananaFarm": 0.9746,
+    "MonkeyApprentice": 0.9592
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      25.85,
+      -0.18
+     ],
+     "route_max_px": 245.7,
+     "route_mean_px": 100.19,
+     "legal_agree": {
+      "BananaFarm": 0.8323,
+      "MonkeyApprentice": 0.62
+     }
+    },
+    "flip_x": {
+     "offset": [
+      241.39,
+      -0.18
+     ],
+     "route_max_px": 7.98,
+     "route_mean_px": 3.74,
+     "legal_agree": {
+      "BananaFarm": 0.9746,
+      "MonkeyApprentice": 0.9592
+     }
+    },
+    "flip_y": {
+     "offset": [
+      25.85,
+      326.33
+     ],
+     "route_max_px": 352.85,
+     "route_mean_px": 177.92,
+     "legal_agree": {
+      "BananaFarm": 0.8219,
+      "MonkeyApprentice": 0.506
+     }
+    },
+    "rot180": {
+     "offset": [
+      241.39,
+      326.33
+     ],
+     "route_max_px": 344.24,
+     "route_mean_px": 127.79,
+     "legal_agree": {
+      "BananaFarm": 0.7958,
+      "MonkeyApprentice": 0.6385
+     }
+    }
+   }
+  },
+  {
+   "map": "swamp",
+   "class": "none",
+   "transform": null,
+   "best": "rot180",
+   "offset": [
+    238.7,
+    318.72
+   ],
+   "route_max_px": 11.89,
+   "route_mean_px": 6.48,
+   "legal_agree": {
+    "BananaFarm": 0.9844,
+    "MonkeyApprentice": 0.9783
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      22.91,
+      -0.51
+     ],
+     "route_max_px": 398.61,
+     "route_mean_px": 171.7,
+     "legal_agree": {
+      "BananaFarm": 0.9054,
+      "MonkeyApprentice": 0.6973
+     }
+    },
+    "flip_x": {
+     "offset": [
+      238.7,
+      -0.51
+     ],
+     "route_max_px": 352.5,
+     "route_mean_px": 108.63,
+     "legal_agree": {
+      "BananaFarm": 0.9219,
+      "MonkeyApprentice": 0.7667
+     }
+    },
+    "flip_y": {
+     "offset": [
+      22.91,
+      318.72
+     ],
+     "route_max_px": 222.17,
+     "route_mean_px": 113.95,
+     "legal_agree": {
+      "BananaFarm": 0.9119,
+      "MonkeyApprentice": 0.6415
+     }
+    },
+    "rot180": {
+     "offset": [
+      238.7,
+      318.72
+     ],
+     "route_max_px": 11.89,
+     "route_mean_px": 6.48,
+     "legal_agree": {
+      "BananaFarm": 0.9844,
+      "MonkeyApprentice": 0.9783
+     }
+    }
+   }
+  },
+  {
+   "map": "patch",
+   "class": "mirrored",
+   "transform": "rot180",
+   "best": "rot180",
+   "offset": [
+    240.0,
+    320.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9952
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -34.32,
+      1.24
+     ],
+     "route_max_px": 371.66,
+     "route_mean_px": 159.85,
+     "legal_agree": {
+      "BananaFarm": 0.9879,
+      "MonkeyApprentice": 0.5333
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      1.24
+     ],
+     "route_max_px": 352.41,
+     "route_mean_px": 113.5,
+     "legal_agree": {
+      "BananaFarm": 0.9919,
+      "MonkeyApprentice": 0.8783
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -34.32,
+      320.0
+     ],
+     "route_max_px": 308.35,
+     "route_mean_px": 98.48,
+     "legal_agree": {
+      "BananaFarm": 0.9877,
+      "MonkeyApprentice": 0.5327
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      320.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9952
+     }
+    }
+   }
+  },
+  {
+   "map": "snowfall",
+   "class": "none",
+   "transform": null,
+   "best": "rot180",
+   "offset": [
+    240.6,
+    320.78
+   ],
+   "route_max_px": 7.23,
+   "route_mean_px": 3.21,
+   "legal_agree": {
+    "BananaFarm": 0.9363,
+    "MonkeyApprentice": 0.925
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -1.19,
+      13.19
+     ],
+     "route_max_px": 401.95,
+     "route_mean_px": 170.88,
+     "legal_agree": {
+      "BananaFarm": 0.7392,
+      "MonkeyApprentice": 0.5033
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.6,
+      13.19
+     ],
+     "route_max_px": 400.85,
+     "route_mean_px": 169.98,
+     "legal_agree": {
+      "BananaFarm": 0.739,
+      "MonkeyApprentice": 0.5083
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -1.19,
+      320.78
+     ],
+     "route_max_px": 35.47,
+     "route_mean_px": 17.86,
+     "legal_agree": {
+      "BananaFarm": 0.895,
+      "MonkeyApprentice": 0.7352
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.6,
+      320.78
+     ],
+     "route_max_px": 7.23,
+     "route_mean_px": 3.21,
+     "legal_agree": {
+      "BananaFarm": 0.9363,
+      "MonkeyApprentice": 0.925
+     }
+    }
+   }
+  },
+  {
+   "map": "water_hazard",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      28.49,
+      0.0
+     ],
+     "route_max_px": 317.67,
+     "route_mean_px": 121.07,
+     "legal_agree": {
+      "BananaFarm": 0.7098,
+      "MonkeyApprentice": 0.4429
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      28.49,
+      305.05
+     ],
+     "route_max_px": 147.81,
+     "route_mean_px": 68.36,
+     "legal_agree": {
+      "BananaFarm": 0.7135,
+      "MonkeyApprentice": 0.4492
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      305.05
+     ],
+     "route_max_px": 184.48,
+     "route_mean_px": 132.2,
+     "legal_agree": {
+      "BananaFarm": 0.856,
+      "MonkeyApprentice": 0.7265
+     }
+    }
+   }
+  },
+  {
+   "map": "indoor_pools",
+   "class": "mirrored",
+   "transform": "flip_y",
+   "best": "flip_y",
+   "offset": [
+    -1.83,
+    313.74
+   ],
+   "route_max_px": 0.97,
+   "route_mean_px": 0.45,
+   "legal_agree": {
+    "BananaFarm": 0.995,
+    "MonkeyApprentice": 0.9898
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -1.83,
+      -2.59
+     ],
+     "route_max_px": 379.5,
+     "route_mean_px": 95.65,
+     "legal_agree": {
+      "BananaFarm": 0.7631,
+      "MonkeyApprentice": 0.5975
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.82,
+      -2.59
+     ],
+     "route_max_px": 377.62,
+     "route_mean_px": 39.88,
+     "legal_agree": {
+      "BananaFarm": 0.8752,
+      "MonkeyApprentice": 0.7583
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -1.83,
+      313.74
+     ],
+     "route_max_px": 0.97,
+     "route_mean_px": 0.45,
+     "legal_agree": {
+      "BananaFarm": 0.995,
+      "MonkeyApprentice": 0.9898
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.82,
+      313.74
+     ],
+     "route_max_px": 378.44,
+     "route_mean_px": 96.21,
+     "legal_agree": {
+      "BananaFarm": 0.8783,
+      "MonkeyApprentice": 0.7987
+     }
+    }
+   }
+  },
+  {
+   "map": "game",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      8.46,
+      0.0
+     ],
+     "route_max_px": 370.61,
+     "route_mean_px": 122.83,
+     "legal_agree": {
+      "BananaFarm": 0.9915,
+      "MonkeyApprentice": 0.9681
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      8.46,
+      354.52
+     ],
+     "route_max_px": 351.89,
+     "route_mean_px": 136.05,
+     "legal_agree": {
+      "BananaFarm": 0.8471,
+      "MonkeyApprentice": 0.4504
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      354.52
+     ],
+     "route_max_px": 355.67,
+     "route_mean_px": 129.9,
+     "legal_agree": {
+      "BananaFarm": 0.8454,
+      "MonkeyApprentice": 0.4548
+     }
+    }
+   }
+  },
+  {
+   "map": "ice_flow",
+   "class": "mirrored",
+   "transform": "rot180",
+   "best": "rot180",
+   "offset": [
+    240.0,
+    320.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9996
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      22.44,
+      35.6
+     ],
+     "route_max_px": 130.65,
+     "route_mean_px": 56.11,
+     "legal_agree": {
+      "BananaFarm": 0.986,
+      "MonkeyApprentice": 0.8535
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      35.6
+     ],
+     "route_max_px": 143.27,
+     "route_mean_px": 72.89,
+     "legal_agree": {
+      "BananaFarm": 0.9856,
+      "MonkeyApprentice": 0.8419
+     }
+    },
+    "flip_y": {
+     "offset": [
+      22.44,
+      320.0
+     ],
+     "route_max_px": 178.76,
+     "route_mean_px": 75.72,
+     "legal_agree": {
+      "BananaFarm": 0.9854,
+      "MonkeyApprentice": 0.8858
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      320.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9996
+     }
+    }
+   }
+  },
+  {
+   "map": "offside",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -33.3,
+      0.0
+     ],
+     "route_max_px": 377.34,
+     "route_mean_px": 126.17,
+     "legal_agree": {
+      "BananaFarm": 0.6498,
+      "MonkeyApprentice": 0.549
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -33.3,
+      351.08
+     ],
+     "route_max_px": 377.34,
+     "route_mean_px": 173.45,
+     "legal_agree": {
+      "BananaFarm": 0.645,
+      "MonkeyApprentice": 0.4487
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      351.08
+     ],
+     "route_max_px": 218.31,
+     "route_mean_px": 86.52,
+     "legal_agree": {
+      "BananaFarm": 0.6469,
+      "MonkeyApprentice": 0.5831
+     }
+    }
+   }
+  },
+  {
+   "map": "snowy_castle",
+   "class": "none",
+   "transform": null,
+   "best": "flip_x",
+   "offset": [
+    235.94,
+    0.07
+   ],
+   "route_max_px": 17.02,
+   "route_mean_px": 6.58,
+   "legal_agree": {
+    "BananaFarm": 0.9973,
+    "MonkeyApprentice": 0.945
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -28.42,
+      0.07
+     ],
+     "route_max_px": 242.61,
+     "route_mean_px": 117.01,
+     "legal_agree": {
+      "BananaFarm": 0.9933,
+      "MonkeyApprentice": 0.7408
+     }
+    },
+    "flip_x": {
+     "offset": [
+      235.94,
+      0.07
+     ],
+     "route_max_px": 17.02,
+     "route_mean_px": 6.58,
+     "legal_agree": {
+      "BananaFarm": 0.9973,
+      "MonkeyApprentice": 0.945
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -28.42,
+      303.9
+     ],
+     "route_max_px": 245.9,
+     "route_mean_px": 170.17,
+     "legal_agree": {
+      "BananaFarm": 0.9929,
+      "MonkeyApprentice": 0.6881
+     }
+    },
+    "rot180": {
+     "offset": [
+      235.94,
+      303.9
+     ],
+     "route_max_px": 178.14,
+     "route_mean_px": 106.89,
+     "legal_agree": {
+      "BananaFarm": 0.9925,
+      "MonkeyApprentice": 0.7883
+     }
+    }
+   }
+  },
+  {
+   "map": "interchange",
+   "class": "mirrored",
+   "transform": "translate",
+   "best": "translate",
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      0.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_x": {
+     "offset": [
+      222.14,
+      0.0
+     ],
+     "route_max_px": 135.14,
+     "route_mean_px": 64.09,
+     "legal_agree": {
+      "BananaFarm": 0.8452,
+      "MonkeyApprentice": 0.7271
+     }
+    },
+    "flip_y": {
+     "offset": [
+      0.0,
+      334.83
+     ],
+     "route_max_px": 124.35,
+     "route_mean_px": 64.98,
+     "legal_agree": {
+      "BananaFarm": 0.9033,
+      "MonkeyApprentice": 0.8092
+     }
+    },
+    "rot180": {
+     "offset": [
+      222.14,
+      334.83
+     ],
+     "route_max_px": 36.68,
+     "route_mean_px": 20.43,
+     "legal_agree": {
+      "BananaFarm": 0.8365,
+      "MonkeyApprentice": 0.7292
+     }
+    }
+   }
+  },
+  {
+   "map": "concrete_alley",
+   "class": "none",
+   "transform": null,
+   "best": "flip_x",
+   "offset": [
+    238.24,
+    -1.52
+   ],
+   "route_max_px": 12.83,
+   "route_mean_px": 5.49,
+   "legal_agree": {
+    "BananaFarm": 0.9969,
+    "MonkeyApprentice": 0.9919
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -2.15,
+      -1.52
+     ],
+     "route_max_px": 264.22,
+     "route_mean_px": 105.62,
+     "legal_agree": {
+      "BananaFarm": 0.9396,
+      "MonkeyApprentice": 0.8231
+     }
+    },
+    "flip_x": {
+     "offset": [
+      238.24,
+      -1.52
+     ],
+     "route_max_px": 12.83,
+     "route_mean_px": 5.49,
+     "legal_agree": {
+      "BananaFarm": 0.9969,
+      "MonkeyApprentice": 0.9919
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -2.15,
+      351.52
+     ],
+     "route_max_px": 67.54,
+     "route_mean_px": 45.15,
+     "legal_agree": {
+      "BananaFarm": 0.9219,
+      "MonkeyApprentice": 0.7006
+     }
+    },
+    "rot180": {
+     "offset": [
+      238.24,
+      351.52
+     ],
+     "route_max_px": 226.2,
+     "route_mean_px": 107.58,
+     "legal_agree": {
+      "BananaFarm": 0.9348,
+      "MonkeyApprentice": 0.694
+     }
+    }
+   }
+  },
+  {
+   "map": "swan_lake",
+   "class": "none",
+   "transform": null,
+   "best": "flip_x",
+   "offset": [
+    238.7,
+    -0.02
+   ],
+   "route_max_px": 6.86,
+   "route_mean_px": 3.82,
+   "legal_agree": {
+    "BananaFarm": 0.9992,
+    "MonkeyApprentice": 0.9998
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -4.54,
+      -0.02
+     ],
+     "route_max_px": 252.05,
+     "route_mean_px": 117.44,
+     "legal_agree": {
+      "BananaFarm": 0.9335,
+      "MonkeyApprentice": 0.8548
+     }
+    },
+    "flip_x": {
+     "offset": [
+      238.7,
+      -0.02
+     ],
+     "route_max_px": 6.86,
+     "route_mean_px": 3.82,
+     "legal_agree": {
+      "BananaFarm": 0.9992,
+      "MonkeyApprentice": 0.9998
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -4.54,
+      334.92
+     ],
+     "route_max_px": 253.54,
+     "route_mean_px": 121.54,
+     "legal_agree": {
+      "BananaFarm": 0.9027,
+      "MonkeyApprentice": 0.8006
+     }
+    },
+    "rot180": {
+     "offset": [
+      238.7,
+      334.92
+     ],
+     "route_max_px": 47.78,
+     "route_mean_px": 23.48,
+     "legal_agree": {
+      "BananaFarm": 0.9181,
+      "MonkeyApprentice": 0.8131
+     }
+    }
+   }
+  },
+  {
+   "map": "mondrian",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.1,
+    0.78
+   ],
+   "route_max_px": 3.92,
+   "route_mean_px": 1.18,
+   "legal_agree": {
+    "BananaFarm": 0.9998,
+    "MonkeyApprentice": 0.9979
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -20.97,
+      0.78
+     ],
+     "route_max_px": 232.96,
+     "route_mean_px": 97.7,
+     "legal_agree": {
+      "BananaFarm": 0.8635,
+      "MonkeyApprentice": 0.6825
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.1,
+      0.78
+     ],
+     "route_max_px": 3.92,
+     "route_mean_px": 1.18,
+     "legal_agree": {
+      "BananaFarm": 0.9998,
+      "MonkeyApprentice": 0.9979
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -20.97,
+      405.89
+     ],
+     "route_max_px": 87.66,
+     "route_mean_px": 84.92,
+     "legal_agree": {
+      "BananaFarm": 0.8702,
+      "MonkeyApprentice": 0.5396
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.1,
+      405.89
+     ],
+     "route_max_px": 214.96,
+     "route_mean_px": 127.88,
+     "legal_agree": {
+      "BananaFarm": 0.8702,
+      "MonkeyApprentice": 0.5825
+     }
+    }
+   }
+  },
+  {
+   "map": "bloon_circles",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      33.2,
+      0.0
+     ],
+     "route_max_px": 358.2,
+     "route_mean_px": 86.23,
+     "legal_agree": {
+      "BananaFarm": 0.8525,
+      "MonkeyApprentice": 0.7565
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      33.2,
+      331.24
+     ],
+     "route_max_px": 390.0,
+     "route_mean_px": 148.2,
+     "legal_agree": {
+      "BananaFarm": 0.8254,
+      "MonkeyApprentice": 0.6985
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      331.24
+     ],
+     "route_max_px": 254.06,
+     "route_mean_px": 107.59,
+     "legal_agree": {
+      "BananaFarm": 0.8696,
+      "MonkeyApprentice": 0.7844
+     }
+    }
+   }
+  },
+  {
+   "map": "ink_blot",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    239.4,
+    0.23
+   ],
+   "route_max_px": 4.55,
+   "route_mean_px": 2.47,
+   "legal_agree": {
+    "BananaFarm": 0.9996,
+    "MonkeyApprentice": 0.9983
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -82.73,
+      0.23
+     ],
+     "route_max_px": 230.66,
+     "route_mean_px": 78.86,
+     "legal_agree": {
+      "BananaFarm": 0.8446,
+      "MonkeyApprentice": 0.6294
+     }
+    },
+    "flip_x": {
+     "offset": [
+      239.4,
+      0.23
+     ],
+     "route_max_px": 4.55,
+     "route_mean_px": 2.47,
+     "legal_agree": {
+      "BananaFarm": 0.9996,
+      "MonkeyApprentice": 0.9983
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -82.73,
+      318.42
+     ],
+     "route_max_px": 428.68,
+     "route_mean_px": 187.8,
+     "legal_agree": {
+      "BananaFarm": 0.846,
+      "MonkeyApprentice": 0.606
+     }
+    },
+    "rot180": {
+     "offset": [
+      239.4,
+      318.42
+     ],
+     "route_max_px": 410.16,
+     "route_mean_px": 177.91,
+     "legal_agree": {
+      "BananaFarm": 0.7952,
+      "MonkeyApprentice": 0.7488
+     }
+    }
+   }
+  },
+  {
+   "map": "blastapopoulos",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      38.12,
+      0.0
+     ],
+     "route_max_px": 256.13,
+     "route_mean_px": 93.18,
+     "legal_agree": {
+      "BananaFarm": 0.81,
+      "MonkeyApprentice": 0.6052
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      38.12,
+      284.04
+     ],
+     "route_max_px": 427.48,
+     "route_mean_px": 177.11,
+     "legal_agree": {
+      "BananaFarm": 0.7852,
+      "MonkeyApprentice": 0.4835
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      284.04
+     ],
+     "route_max_px": 361.27,
+     "route_mean_px": 134.31,
+     "legal_agree": {
+      "BananaFarm": 0.8435,
+      "MonkeyApprentice": 0.7179
+     }
+    }
+   }
+  },
+  {
+   "map": "bloonarius",
+   "class": "mirrored",
+   "transform": "translate",
+   "best": "translate",
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      0.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_x": {
+     "offset": [
+      200.77,
+      0.0
+     ],
+     "route_max_px": 217.83,
+     "route_mean_px": 90.91,
+     "legal_agree": {
+      "BananaFarm": 0.8573,
+      "MonkeyApprentice": 0.5983
+     }
+    },
+    "flip_y": {
+     "offset": [
+      0.0,
+      296.2
+     ],
+     "route_max_px": 122.71,
+     "route_mean_px": 77.21,
+     "legal_agree": {
+      "BananaFarm": 0.7823,
+      "MonkeyApprentice": 0.581
+     }
+    },
+    "rot180": {
+     "offset": [
+      200.77,
+      296.2
+     ],
+     "route_max_px": 158.87,
+     "route_mean_px": 93.65,
+     "legal_agree": {
+      "BananaFarm": 0.8192,
+      "MonkeyApprentice": 0.4823
+     }
+    }
+   }
+  },
+  {
+   "map": "dreadbloon",
+   "class": "mirrored",
+   "transform": "translate",
+   "best": "translate",
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      0.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_x": {
+     "offset": [
+      235.12,
+      0.0
+     ],
+     "route_max_px": 185.32,
+     "route_mean_px": 90.34,
+     "legal_agree": {
+      "BananaFarm": 0.7992,
+      "MonkeyApprentice": 0.7135
+     }
+    },
+    "flip_y": {
+     "offset": [
+      0.0,
+      338.84
+     ],
+     "route_max_px": 431.9,
+     "route_mean_px": 138.18,
+     "legal_agree": {
+      "BananaFarm": 0.7754,
+      "MonkeyApprentice": 0.6804
+     }
+    },
+    "rot180": {
+     "offset": [
+      235.12,
+      338.84
+     ],
+     "route_max_px": 443.14,
+     "route_mean_px": 182.07,
+     "legal_agree": {
+      "BananaFarm": 0.7827,
+      "MonkeyApprentice": 0.6015
+     }
+    }
+   }
+  },
+  {
+   "map": "vortex",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      19.39,
+      0.0
+     ],
+     "route_max_px": 288.42,
+     "route_mean_px": 113.11,
+     "legal_agree": {
+      "BananaFarm": 0.916,
+      "MonkeyApprentice": 0.6694
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      19.39,
+      352.43
+     ],
+     "route_max_px": 32.79,
+     "route_mean_px": 13.27,
+     "legal_agree": {
+      "BananaFarm": 0.9277,
+      "MonkeyApprentice": 0.7454
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      352.43
+     ],
+     "route_max_px": 282.19,
+     "route_mean_px": 113.33,
+     "legal_agree": {
+      "BananaFarm": 0.9373,
+      "MonkeyApprentice": 0.7069
+     }
+    }
+   }
+  },
+  {
+   "map": "volcano",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      9.16,
+      0.0
+     ],
+     "route_max_px": 359.38,
+     "route_mean_px": 99.42,
+     "legal_agree": {
+      "BananaFarm": 0.7369,
+      "MonkeyApprentice": 0.4744
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      9.16,
+      273.1
+     ],
+     "route_max_px": 450.91,
+     "route_mean_px": 183.41,
+     "legal_agree": {
+      "BananaFarm": 0.7562,
+      "MonkeyApprentice": 0.4377
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      273.1
+     ],
+     "route_max_px": 355.48,
+     "route_mean_px": 156.15,
+     "legal_agree": {
+      "BananaFarm": 0.9215,
+      "MonkeyApprentice": 0.8106
+     }
+    }
+   }
+  },
+  {
+   "map": "zen_garden",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -100.87,
+      0.0
+     ],
+     "route_max_px": 303.13,
+     "route_mean_px": 111.75,
+     "legal_agree": {
+      "BananaFarm": 0.911,
+      "MonkeyApprentice": 0.5502
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -100.87,
+      228.38
+     ],
+     "route_max_px": 436.16,
+     "route_mean_px": 198.58,
+     "legal_agree": {
+      "BananaFarm": 0.9244,
+      "MonkeyApprentice": 0.4954
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      228.38
+     ],
+     "route_max_px": 507.73,
+     "route_mean_px": 173.3,
+     "legal_agree": {
+      "BananaFarm": 0.9369,
+      "MonkeyApprentice": 0.5827
+     }
+    }
+   }
+  },
+  {
+   "map": "inlets",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.44,
+    0.26
+   ],
+   "route_max_px": 3.97,
+   "route_mean_px": 1.66,
+   "legal_agree": {
+    "BananaFarm": 0.999,
+    "MonkeyApprentice": 0.9871
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      64.17,
+      0.26
+     ],
+     "route_max_px": 187.46,
+     "route_mean_px": 70.96,
+     "legal_agree": {
+      "BananaFarm": 0.9783,
+      "MonkeyApprentice": 0.7219
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.44,
+      0.26
+     ],
+     "route_max_px": 3.97,
+     "route_mean_px": 1.66,
+     "legal_agree": {
+      "BananaFarm": 0.999,
+      "MonkeyApprentice": 0.9871
+     }
+    },
+    "flip_y": {
+     "offset": [
+      64.17,
+      349.07
+     ],
+     "route_max_px": 347.1,
+     "route_mean_px": 161.13,
+     "legal_agree": {
+      "BananaFarm": 0.9785,
+      "MonkeyApprentice": 0.7252
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.44,
+      349.07
+     ],
+     "route_max_px": 309.55,
+     "route_mean_px": 136.54,
+     "legal_agree": {
+      "BananaFarm": 0.9785,
+      "MonkeyApprentice": 0.7573
+     }
+    }
+   }
+  },
+  {
+   "map": "ghostly_coast",
+   "class": "none",
+   "transform": null,
+   "best": "rot180",
+   "offset": [
+    239.84,
+    332.5
+   ],
+   "route_max_px": 31.12,
+   "route_mean_px": 19.15,
+   "legal_agree": {
+    "BananaFarm": 0.9621,
+    "MonkeyApprentice": 0.9494
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      16.23,
+      22.01
+     ],
+     "route_max_px": 330.57,
+     "route_mean_px": 116.9,
+     "legal_agree": {
+      "BananaFarm": 0.6794,
+      "MonkeyApprentice": 0.4071
+     }
+    },
+    "flip_x": {
+     "offset": [
+      239.84,
+      22.01
+     ],
+     "route_max_px": 330.54,
+     "route_mean_px": 111.48,
+     "legal_agree": {
+      "BananaFarm": 0.941,
+      "MonkeyApprentice": 0.9317
+     }
+    },
+    "flip_y": {
+     "offset": [
+      16.23,
+      332.5
+     ],
+     "route_max_px": 64.9,
+     "route_mean_px": 26.58,
+     "legal_agree": {
+      "BananaFarm": 0.6767,
+      "MonkeyApprentice": 0.3925
+     }
+    },
+    "rot180": {
+     "offset": [
+      239.84,
+      332.5
+     ],
+     "route_max_px": 31.12,
+     "route_mean_px": 19.15,
+     "legal_agree": {
+      "BananaFarm": 0.9621,
+      "MonkeyApprentice": 0.9494
+     }
+    }
+   }
+  },
+  {
+   "map": "wizards_keep",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.23,
+    0.05
+   ],
+   "route_max_px": 2.63,
+   "route_mean_px": 0.84,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9983
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      21.76,
+      0.05
+     ],
+     "route_max_px": 152.0,
+     "route_mean_px": 65.11,
+     "legal_agree": {
+      "BananaFarm": 0.9492,
+      "MonkeyApprentice": 0.8175
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.23,
+      0.05
+     ],
+     "route_max_px": 2.63,
+     "route_mean_px": 0.84,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9983
+     }
+    },
+    "flip_y": {
+     "offset": [
+      21.76,
+      328.85
+     ],
+     "route_max_px": 315.75,
+     "route_mean_px": 131.53,
+     "legal_agree": {
+      "BananaFarm": 0.9465,
+      "MonkeyApprentice": 0.7983
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.23,
+      328.85
+     ],
+     "route_max_px": 314.92,
+     "route_mean_px": 102.46,
+     "legal_agree": {
+      "BananaFarm": 0.946,
+      "MonkeyApprentice": 0.79
+     }
+    }
+   }
+  },
+  {
+   "map": "supermonkey",
+   "class": "mirrored",
+   "transform": "translate",
+   "best": "translate",
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      0.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_x": {
+     "offset": [
+      212.49,
+      0.0
+     ],
+     "route_max_px": 310.58,
+     "route_mean_px": 109.08,
+     "legal_agree": {
+      "BananaFarm": 0.8473,
+      "MonkeyApprentice": 0.6148
+     }
+    },
+    "flip_y": {
+     "offset": [
+      0.0,
+      345.87
+     ],
+     "route_max_px": 378.16,
+     "route_mean_px": 134.26,
+     "legal_agree": {
+      "BananaFarm": 0.8442,
+      "MonkeyApprentice": 0.6008
+     }
+    },
+    "rot180": {
+     "offset": [
+      212.49,
+      345.87
+     ],
+     "route_max_px": 384.08,
+     "route_mean_px": 190.7,
+     "legal_agree": {
+      "BananaFarm": 0.8438,
+      "MonkeyApprentice": 0.5635
+     }
+    }
+   }
+  },
+  {
+   "map": "wattle_resorts",
+   "class": "mirrored",
+   "transform": "rot180",
+   "best": "rot180",
+   "offset": [
+    240.11,
+    319.83
+   ],
+   "route_max_px": 2.93,
+   "route_mean_px": 2.03,
+   "legal_agree": {
+    "BananaFarm": 0.9994,
+    "MonkeyApprentice": 0.9946
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -30.42,
+      30.85
+     ],
+     "route_max_px": 328.14,
+     "route_mean_px": 191.88,
+     "legal_agree": {
+      "BananaFarm": 0.8556,
+      "MonkeyApprentice": 0.5056
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.11,
+      30.85
+     ],
+     "route_max_px": 314.4,
+     "route_mean_px": 161.03,
+     "legal_agree": {
+      "BananaFarm": 0.9185,
+      "MonkeyApprentice": 0.6631
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -30.42,
+      319.83
+     ],
+     "route_max_px": 235.35,
+     "route_mean_px": 80.31,
+     "legal_agree": {
+      "BananaFarm": 0.8538,
+      "MonkeyApprentice": 0.5827
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.11,
+      319.83
+     ],
+     "route_max_px": 2.93,
+     "route_mean_px": 2.03,
+     "legal_agree": {
+      "BananaFarm": 0.9994,
+      "MonkeyApprentice": 0.9946
+     }
+    }
+   }
+  },
+  {
+   "map": "airfield",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      0.7,
+      0.0
+     ],
+     "route_max_px": 139.12,
+     "route_mean_px": 59.61,
+     "legal_agree": {
+      "BananaFarm": 0.8054,
+      "MonkeyApprentice": 0.7119
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      0.7,
+      384.67
+     ],
+     "route_max_px": 219.42,
+     "route_mean_px": 113.04,
+     "legal_agree": {
+      "BananaFarm": 0.7477,
+      "MonkeyApprentice": 0.4858
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      384.67
+     ],
+     "route_max_px": 275.06,
+     "route_mean_px": 105.16,
+     "legal_agree": {
+      "BananaFarm": 0.7452,
+      "MonkeyApprentice": 0.4587
+     }
+    }
+   }
+  },
+  {
+   "map": "roadblock",
+   "class": "none",
+   "transform": null,
+   "best": "rot180",
+   "offset": [
+    243.96,
+    321.93
+   ],
+   "route_max_px": 7.28,
+   "route_mean_px": 4.14,
+   "legal_agree": {
+    "BananaFarm": 0.9792,
+    "MonkeyApprentice": 0.9481
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      18.0,
+      7.62
+     ],
+     "route_max_px": 409.59,
+     "route_mean_px": 170.56,
+     "legal_agree": {
+      "BananaFarm": 0.7462,
+      "MonkeyApprentice": 0.6
+     }
+    },
+    "flip_x": {
+     "offset": [
+      243.96,
+      7.62
+     ],
+     "route_max_px": 339.67,
+     "route_mean_px": 129.5,
+     "legal_agree": {
+      "BananaFarm": 0.7648,
+      "MonkeyApprentice": 0.5065
+     }
+    },
+    "flip_y": {
+     "offset": [
+      18.0,
+      321.93
+     ],
+     "route_max_px": 228.91,
+     "route_mean_px": 90.32,
+     "legal_agree": {
+      "BananaFarm": 0.7752,
+      "MonkeyApprentice": 0.4269
+     }
+    },
+    "rot180": {
+     "offset": [
+      243.96,
+      321.93
+     ],
+     "route_max_px": 7.28,
+     "route_mean_px": 4.14,
+     "legal_agree": {
+      "BananaFarm": 0.9792,
+      "MonkeyApprentice": 0.9481
+     }
+    }
+   }
+  },
+  {
+   "map": "riverside",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.2,
+    -0.52
+   ],
+   "route_max_px": 3.66,
+   "route_mean_px": 1.08,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9962
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      15.25,
+      -0.52
+     ],
+     "route_max_px": 241.66,
+     "route_mean_px": 85.67,
+     "legal_agree": {
+      "BananaFarm": 0.971,
+      "MonkeyApprentice": 0.774
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.2,
+      -0.52
+     ],
+     "route_max_px": 3.66,
+     "route_mean_px": 1.08,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9962
+     }
+    },
+    "flip_y": {
+     "offset": [
+      15.25,
+      327.95
+     ],
+     "route_max_px": 242.7,
+     "route_mean_px": 85.7,
+     "legal_agree": {
+      "BananaFarm": 0.9519,
+      "MonkeyApprentice": 0.7308
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.2,
+      327.95
+     ],
+     "route_max_px": 4.6,
+     "route_mean_px": 1.97,
+     "legal_agree": {
+      "BananaFarm": 0.9752,
+      "MonkeyApprentice": 0.9404
+     }
+    }
+   }
+  },
+  {
+   "map": "space_station",
+   "class": "mirrored",
+   "transform": "rot180",
+   "best": "rot180",
+   "offset": [
+    240.38,
+    317.92
+   ],
+   "route_max_px": 4.78,
+   "route_mean_px": 1.86,
+   "legal_agree": {
+    "BananaFarm": 0.9985,
+    "MonkeyApprentice": 0.9952
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      10.86,
+      30.67
+     ],
+     "route_max_px": 315.37,
+     "route_mean_px": 157.52,
+     "legal_agree": {
+      "BananaFarm": 0.9788,
+      "MonkeyApprentice": 0.8642
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.38,
+      30.67
+     ],
+     "route_max_px": 315.44,
+     "route_mean_px": 157.52,
+     "legal_agree": {
+      "BananaFarm": 0.979,
+      "MonkeyApprentice": 0.8646
+     }
+    },
+    "flip_y": {
+     "offset": [
+      10.86,
+      317.92
+     ],
+     "route_max_px": 3.11,
+     "route_mean_px": 1.78,
+     "legal_agree": {
+      "BananaFarm": 0.999,
+      "MonkeyApprentice": 0.9896
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.38,
+      317.92
+     ],
+     "route_max_px": 4.78,
+     "route_mean_px": 1.86,
+     "legal_agree": {
+      "BananaFarm": 0.9985,
+      "MonkeyApprentice": 0.9952
+     }
+    }
+   }
+  },
+  {
+   "map": "mountain_pass",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    239.46,
+    -0.19
+   ],
+   "route_max_px": 3.78,
+   "route_mean_px": 1.49,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      41.58,
+      -0.19
+     ],
+     "route_max_px": 147.54,
+     "route_mean_px": 59.78,
+     "legal_agree": {
+      "BananaFarm": 0.9892,
+      "MonkeyApprentice": 0.8052
+     }
+    },
+    "flip_x": {
+     "offset": [
+      239.46,
+      -0.19
+     ],
+     "route_max_px": 3.78,
+     "route_mean_px": 1.49,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      41.58,
+      342.66
+     ],
+     "route_max_px": 361.14,
+     "route_mean_px": 168.5,
+     "legal_agree": {
+      "BananaFarm": 0.9819,
+      "MonkeyApprentice": 0.7525
+     }
+    },
+    "rot180": {
+     "offset": [
+      239.46,
+      342.66
+     ],
+     "route_max_px": 348.48,
+     "route_mean_px": 149.39,
+     "legal_agree": {
+      "BananaFarm": 0.9821,
+      "MonkeyApprentice": 0.7929
+     }
+    }
+   }
+  },
+  {
+   "map": "industrial_zone",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    239.83,
+    -0.0
+   ],
+   "route_max_px": 0.17,
+   "route_mean_px": 0.09,
+   "legal_agree": {
+    "BananaFarm": 0.999,
+    "MonkeyApprentice": 0.999
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -16.34,
+      -0.0
+     ],
+     "route_max_px": 305.29,
+     "route_mean_px": 102.92,
+     "legal_agree": {
+      "BananaFarm": 0.6696,
+      "MonkeyApprentice": 0.5683
+     }
+    },
+    "flip_x": {
+     "offset": [
+      239.83,
+      -0.0
+     ],
+     "route_max_px": 0.17,
+     "route_mean_px": 0.09,
+     "legal_agree": {
+      "BananaFarm": 0.999,
+      "MonkeyApprentice": 0.999
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -16.34,
+      407.48
+     ],
+     "route_max_px": 306.68,
+     "route_mean_px": 171.22,
+     "legal_agree": {
+      "BananaFarm": 0.6969,
+      "MonkeyApprentice": 0.4662
+     }
+    },
+    "rot180": {
+     "offset": [
+      239.83,
+      407.48
+     ],
+     "route_max_px": 275.49,
+     "route_mean_px": 116.9,
+     "legal_agree": {
+      "BananaFarm": 0.7485,
+      "MonkeyApprentice": 0.5563
+     }
+    }
+   }
+  },
+  {
+   "map": "frozen_river",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    -0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 0.9998,
+    "MonkeyApprentice": 0.9883
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -20.86,
+      -0.0
+     ],
+     "route_max_px": 145.17,
+     "route_mean_px": 76.33,
+     "legal_agree": {
+      "BananaFarm": 0.9525,
+      "MonkeyApprentice": 0.696
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      -0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 0.9998,
+      "MonkeyApprentice": 0.9883
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -20.86,
+      305.19
+     ],
+     "route_max_px": 403.28,
+     "route_mean_px": 184.88,
+     "legal_agree": {
+      "BananaFarm": 0.954,
+      "MonkeyApprentice": 0.6342
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      305.19
+     ],
+     "route_max_px": 403.77,
+     "route_mean_px": 162.36,
+     "legal_agree": {
+      "BananaFarm": 0.985,
+      "MonkeyApprentice": 0.7283
+     }
+    }
+   }
+  },
+  {
+   "map": "shallow_river",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    -0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9923
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      21.72,
+      -0.0
+     ],
+     "route_max_px": 146.18,
+     "route_mean_px": 99.56,
+     "legal_agree": {
+      "BananaFarm": 0.9627,
+      "MonkeyApprentice": 0.8829
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      -0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9923
+     }
+    },
+    "flip_y": {
+     "offset": [
+      21.72,
+      352.6
+     ],
+     "route_max_px": 146.76,
+     "route_mean_px": 103.88,
+     "legal_agree": {
+      "BananaFarm": 0.8906,
+      "MonkeyApprentice": 0.6552
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      352.6
+     ],
+     "route_max_px": 112.82,
+     "route_mean_px": 77.53,
+     "legal_agree": {
+      "BananaFarm": 0.9113,
+      "MonkeyApprentice": 0.7544
+     }
+    }
+   }
+  },
+  {
+   "map": "moon_landing",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    -0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9998
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      68.25,
+      -0.0
+     ],
+     "route_max_px": 302.99,
+     "route_mean_px": 113.24,
+     "legal_agree": {
+      "BananaFarm": 0.8227,
+      "MonkeyApprentice": 0.5075
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      -0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9998
+     }
+    },
+    "flip_y": {
+     "offset": [
+      68.25,
+      370.95
+     ],
+     "route_max_px": 319.04,
+     "route_mean_px": 116.5,
+     "legal_agree": {
+      "BananaFarm": 0.8206,
+      "MonkeyApprentice": 0.484
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      370.95
+     ],
+     "route_max_px": 203.03,
+     "route_mean_px": 89.26,
+     "legal_agree": {
+      "BananaFarm": 0.775,
+      "MonkeyApprentice": 0.5594
+     }
+    }
+   }
+  },
+  {
+   "map": "shapes",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    -0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      8.71,
+      -0.0
+     ],
+     "route_max_px": 272.29,
+     "route_mean_px": 101.98,
+     "legal_agree": {
+      "BananaFarm": 0.8925,
+      "MonkeyApprentice": 0.6929
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      -0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      8.71,
+      373.93
+     ],
+     "route_max_px": 283.65,
+     "route_mean_px": 146.28,
+     "legal_agree": {
+      "BananaFarm": 0.8542,
+      "MonkeyApprentice": 0.5165
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      373.93
+     ],
+     "route_max_px": 208.25,
+     "route_mean_px": 105.22,
+     "legal_agree": {
+      "BananaFarm": 0.8538,
+      "MonkeyApprentice": 0.5533
+     }
+    }
+   }
+  },
+  {
+   "map": "pinball_wizard",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9988
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -65.66,
+      0.0
+     ],
+     "route_max_px": 174.21,
+     "route_mean_px": 79.37,
+     "legal_agree": {
+      "BananaFarm": 0.9273,
+      "MonkeyApprentice": 0.5904
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9988
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -65.66,
+      349.24
+     ],
+     "route_max_px": 333.94,
+     "route_mean_px": 170.23,
+     "legal_agree": {
+      "BananaFarm": 0.9275,
+      "MonkeyApprentice": 0.6167
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      349.24
+     ],
+     "route_max_px": 319.74,
+     "route_mean_px": 149.72,
+     "legal_agree": {
+      "BananaFarm": 0.9294,
+      "MonkeyApprentice": 0.6475
+     }
+    }
+   }
+  },
+  {
+   "map": "treasure_hunt",
+   "class": "none",
+   "transform": null,
+   "best": "flip_x",
+   "offset": [
+    239.0,
+    -2.97
+   ],
+   "route_max_px": 9.92,
+   "route_mean_px": 6.07,
+   "legal_agree": {
+    "BananaFarm": 0.9979,
+    "MonkeyApprentice": 0.9794
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      4.42,
+      -2.97
+     ],
+     "route_max_px": 186.86,
+     "route_mean_px": 97.98,
+     "legal_agree": {
+      "BananaFarm": 0.9929,
+      "MonkeyApprentice": 0.8229
+     }
+    },
+    "flip_x": {
+     "offset": [
+      239.0,
+      -2.97
+     ],
+     "route_max_px": 9.92,
+     "route_mean_px": 6.07,
+     "legal_agree": {
+      "BananaFarm": 0.9979,
+      "MonkeyApprentice": 0.9794
+     }
+    },
+    "flip_y": {
+     "offset": [
+      4.42,
+      341.82
+     ],
+     "route_max_px": 186.65,
+     "route_mean_px": 100.48,
+     "legal_agree": {
+      "BananaFarm": 0.9935,
+      "MonkeyApprentice": 0.8237
+     }
+    },
+    "rot180": {
+     "offset": [
+      239.0,
+      341.82
+     ],
+     "route_max_px": 128.26,
+     "route_mean_px": 91.77,
+     "legal_agree": {
+      "BananaFarm": 0.9929,
+      "MonkeyApprentice": 0.8354
+     }
+    }
+   }
+  },
+  {
+   "map": "glacier",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    -0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9994
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -16.63,
+      -0.0
+     ],
+     "route_max_px": 354.56,
+     "route_mean_px": 113.06,
+     "legal_agree": {
+      "BananaFarm": 0.5083,
+      "MonkeyApprentice": 0.4979
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      -0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9994
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -16.63,
+      363.67
+     ],
+     "route_max_px": 163.16,
+     "route_mean_px": 96.26,
+     "legal_agree": {
+      "BananaFarm": 0.4842,
+      "MonkeyApprentice": 0.3671
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      363.67
+     ],
+     "route_max_px": 252.28,
+     "route_mean_px": 125.49,
+     "legal_agree": {
+      "BananaFarm": 0.671,
+      "MonkeyApprentice": 0.6285
+     }
+    }
+   }
+  },
+  {
+   "map": "shipwreck",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9996
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -24.19,
+      0.0
+     ],
+     "route_max_px": 275.85,
+     "route_mean_px": 104.83,
+     "legal_agree": {
+      "BananaFarm": 0.9954,
+      "MonkeyApprentice": 0.896
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9996
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -24.19,
+      336.46
+     ],
+     "route_max_px": 272.9,
+     "route_mean_px": 104.9,
+     "legal_agree": {
+      "BananaFarm": 0.996,
+      "MonkeyApprentice": 0.8971
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      336.46
+     ],
+     "route_max_px": 18.16,
+     "route_mean_px": 7.86,
+     "legal_agree": {
+      "BananaFarm": 0.9973,
+      "MonkeyApprentice": 0.9558
+     }
+    }
+   }
+  },
+  {
+   "map": "farmyard",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -0.44,
+      0.0
+     ],
+     "route_max_px": 274.7,
+     "route_mean_px": 85.17,
+     "legal_agree": {
+      "BananaFarm": 0.9123,
+      "MonkeyApprentice": 0.7552
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -0.44,
+      329.43
+     ],
+     "route_max_px": 257.38,
+     "route_mean_px": 108.55,
+     "legal_agree": {
+      "BananaFarm": 0.8885,
+      "MonkeyApprentice": 0.6277
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      329.43
+     ],
+     "route_max_px": 252.84,
+     "route_mean_px": 65.49,
+     "legal_agree": {
+      "BananaFarm": 0.8881,
+      "MonkeyApprentice": 0.6219
+     }
+    }
+   }
+  },
+  {
+   "map": "shipyard",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -1.07,
+      0.0
+     ],
+     "route_max_px": 146.89,
+     "route_mean_px": 69.78,
+     "legal_agree": {
+      "BananaFarm": 0.9156,
+      "MonkeyApprentice": 0.7098
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -1.07,
+      304.53
+     ],
+     "route_max_px": 32.07,
+     "route_mean_px": 16.81,
+     "legal_agree": {
+      "BananaFarm": 0.8875,
+      "MonkeyApprentice": 0.5946
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      304.53
+     ],
+     "route_max_px": 140.98,
+     "route_mean_px": 71.32,
+     "legal_agree": {
+      "BananaFarm": 0.8946,
+      "MonkeyApprentice": 0.6056
+     }
+    }
+   }
+  },
+  {
+   "map": "marsh",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    239.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      30.38,
+      0.0
+     ],
+     "route_max_px": 220.56,
+     "route_mean_px": 89.62,
+     "legal_agree": {
+      "BananaFarm": 0.9654,
+      "MonkeyApprentice": 0.6852
+     }
+    },
+    "flip_x": {
+     "offset": [
+      239.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      30.38,
+      329.24
+     ],
+     "route_max_px": 389.95,
+     "route_mean_px": 172.6,
+     "legal_agree": {
+      "BananaFarm": 0.9667,
+      "MonkeyApprentice": 0.6673
+     }
+    },
+    "rot180": {
+     "offset": [
+      239.0,
+      329.24
+     ],
+     "route_max_px": 367.52,
+     "route_mean_px": 127.47,
+     "legal_agree": {
+      "BananaFarm": 0.9744,
+      "MonkeyApprentice": 0.8706
+     }
+    }
+   }
+  },
+  {
+   "map": "in_ruins",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      19.4,
+      0.0
+     ],
+     "route_max_px": 292.96,
+     "route_mean_px": 115.31,
+     "legal_agree": {
+      "BananaFarm": 0.9827,
+      "MonkeyApprentice": 0.7808
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      19.4,
+      347.05
+     ],
+     "route_max_px": 46.19,
+     "route_mean_px": 16.89,
+     "legal_agree": {
+      "BananaFarm": 0.9788,
+      "MonkeyApprentice": 0.7533
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      347.05
+     ],
+     "route_max_px": 212.39,
+     "route_mean_px": 115.58,
+     "legal_agree": {
+      "BananaFarm": 0.9788,
+      "MonkeyApprentice": 0.7419
+     }
+    }
+   }
+  },
+  {
+   "map": "dungeon",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    -0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      7.75,
+      -0.0
+     ],
+     "route_max_px": 273.16,
+     "route_mean_px": 103.09,
+     "legal_agree": {
+      "BananaFarm": 0.7627,
+      "MonkeyApprentice": 0.5504
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      -0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      7.75,
+      318.07
+     ],
+     "route_max_px": 232.57,
+     "route_mean_px": 133.63,
+     "legal_agree": {
+      "BananaFarm": 0.7506,
+      "MonkeyApprentice": 0.5569
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      318.07
+     ],
+     "route_max_px": 200.26,
+     "route_mean_px": 95.06,
+     "legal_agree": {
+      "BananaFarm": 0.7925,
+      "MonkeyApprentice": 0.6112
+     }
+    }
+   }
+  },
+  {
+   "map": "celtic_knot",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.51,
+    -0.13
+   ],
+   "route_max_px": 1.93,
+   "route_mean_px": 0.96,
+   "legal_agree": {
+    "BananaFarm": 0.9996,
+    "MonkeyApprentice": 0.9981
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      9.81,
+      -0.13
+     ],
+     "route_max_px": 18.9,
+     "route_mean_px": 14.61,
+     "legal_agree": {
+      "BananaFarm": 0.9935,
+      "MonkeyApprentice": 0.9313
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.51,
+      -0.13
+     ],
+     "route_max_px": 1.93,
+     "route_mean_px": 0.96,
+     "legal_agree": {
+      "BananaFarm": 0.9996,
+      "MonkeyApprentice": 0.9981
+     }
+    },
+    "flip_y": {
+     "offset": [
+      9.81,
+      311.9
+     ],
+     "route_max_px": 245.06,
+     "route_mean_px": 118.69,
+     "legal_agree": {
+      "BananaFarm": 0.9929,
+      "MonkeyApprentice": 0.8862
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.51,
+      311.9
+     ],
+     "route_max_px": 246.14,
+     "route_mean_px": 117.98,
+     "legal_agree": {
+      "BananaFarm": 0.9971,
+      "MonkeyApprentice": 0.9496
+     }
+    }
+   }
+  },
+  {
+   "map": "bottomless_pit",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      34.08,
+      0.0
+     ],
+     "route_max_px": 296.17,
+     "route_mean_px": 117.62,
+     "legal_agree": {
+      "BananaFarm": 0.95,
+      "MonkeyApprentice": 0.7396
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      34.08,
+      304.27
+     ],
+     "route_max_px": 294.28,
+     "route_mean_px": 117.62,
+     "legal_agree": {
+      "BananaFarm": 0.9021,
+      "MonkeyApprentice": 0.5737
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      304.27
+     ],
+     "route_max_px": 2.35,
+     "route_mean_px": 1.26,
+     "legal_agree": {
+      "BananaFarm": 0.9367,
+      "MonkeyApprentice": 0.8163
+     }
+    }
+   }
+  },
+  {
+   "map": "off_piste",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -10.26,
+      0.0
+     ],
+     "route_max_px": 139.77,
+     "route_mean_px": 79.86,
+     "legal_agree": {
+      "BananaFarm": 0.9375,
+      "MonkeyApprentice": 0.5533
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -10.26,
+      333.49
+     ],
+     "route_max_px": 403.96,
+     "route_mean_px": 201.55,
+     "legal_agree": {
+      "BananaFarm": 0.939,
+      "MonkeyApprentice": 0.5463
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      333.49
+     ],
+     "route_max_px": 409.38,
+     "route_mean_px": 164.07,
+     "legal_agree": {
+      "BananaFarm": 0.9575,
+      "MonkeyApprentice": 0.8952
+     }
+    }
+   }
+  },
+  {
+   "map": "sprinkler",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    -0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9977
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -36.27,
+      -0.0
+     ],
+     "route_max_px": 175.62,
+     "route_mean_px": 67.17,
+     "legal_agree": {
+      "BananaFarm": 0.7358,
+      "MonkeyApprentice": 0.5498
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      -0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9977
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -36.27,
+      319.33
+     ],
+     "route_max_px": 385.93,
+     "route_mean_px": 172.95,
+     "legal_agree": {
+      "BananaFarm": 0.8208,
+      "MonkeyApprentice": 0.6358
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      319.33
+     ],
+     "route_max_px": 385.75,
+     "route_mean_px": 136.55,
+     "legal_agree": {
+      "BananaFarm": 0.771,
+      "MonkeyApprentice": 0.5892
+     }
+    }
+   }
+  },
+  {
+   "map": "baggage_claim",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      73.0,
+      0.0
+     ],
+     "route_max_px": 182.37,
+     "route_mean_px": 71.0,
+     "legal_agree": {
+      "BananaFarm": 0.7852,
+      "MonkeyApprentice": 0.5635
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      73.0,
+      308.74
+     ],
+     "route_max_px": 346.45,
+     "route_mean_px": 175.66,
+     "legal_agree": {
+      "BananaFarm": 0.7835,
+      "MonkeyApprentice": 0.5081
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      308.74
+     ],
+     "route_max_px": 337.57,
+     "route_mean_px": 153.16,
+     "legal_agree": {
+      "BananaFarm": 0.8183,
+      "MonkeyApprentice": 0.6538
+     }
+    }
+   }
+  },
+  {
+   "map": "the_rift",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -10.33,
+      0.0
+     ],
+     "route_max_px": 229.94,
+     "route_mean_px": 104.93,
+     "legal_agree": {
+      "BananaFarm": 0.6967,
+      "MonkeyApprentice": 0.6275
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -10.33,
+      296.5
+     ],
+     "route_max_px": 419.07,
+     "route_mean_px": 175.47,
+     "legal_agree": {
+      "BananaFarm": 0.669,
+      "MonkeyApprentice": 0.5735
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      296.5
+     ],
+     "route_max_px": 397.96,
+     "route_mean_px": 132.39,
+     "legal_agree": {
+      "BananaFarm": 0.5381,
+      "MonkeyApprentice": 0.4988
+     }
+    }
+   }
+  },
+  {
+   "map": "mayan_temple",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      19.94,
+      0.0
+     ],
+     "route_max_px": 276.04,
+     "route_mean_px": 82.76,
+     "legal_agree": {
+      "BananaFarm": 0.9287,
+      "MonkeyApprentice": 0.7475
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      19.94,
+      357.55
+     ],
+     "route_max_px": 206.24,
+     "route_mean_px": 88.12,
+     "legal_agree": {
+      "BananaFarm": 0.9146,
+      "MonkeyApprentice": 0.5502
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      357.55
+     ],
+     "route_max_px": 211.98,
+     "route_mean_px": 75.19,
+     "legal_agree": {
+      "BananaFarm": 0.9125,
+      "MonkeyApprentice": 0.624
+     }
+    }
+   }
+  },
+  {
+   "map": "leaky_pipes",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      59.4,
+      0.0
+     ],
+     "route_max_px": 171.17,
+     "route_mean_px": 71.45,
+     "legal_agree": {
+      "BananaFarm": 0.8656,
+      "MonkeyApprentice": 0.5423
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      59.4,
+      237.98
+     ],
+     "route_max_px": 313.29,
+     "route_mean_px": 159.51,
+     "legal_agree": {
+      "BananaFarm": 0.8492,
+      "MonkeyApprentice": 0.4763
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      237.98
+     ],
+     "route_max_px": 332.66,
+     "route_mean_px": 135.89,
+     "legal_agree": {
+      "BananaFarm": 0.8808,
+      "MonkeyApprentice": 0.6362
+     }
+    }
+   }
+  },
+  {
+   "map": "circuit_board",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.0,
+    -0.0
+   ],
+   "route_max_px": 0.0,
+   "route_mean_px": 0.0,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 1.0
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      13.31,
+      -0.0
+     ],
+     "route_max_px": 167.96,
+     "route_mean_px": 107.01,
+     "legal_agree": {
+      "BananaFarm": 0.8423,
+      "MonkeyApprentice": 0.5944
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.0,
+      -0.0
+     ],
+     "route_max_px": 0.0,
+     "route_mean_px": 0.0,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 1.0
+     }
+    },
+    "flip_y": {
+     "offset": [
+      13.31,
+      313.42
+     ],
+     "route_max_px": 404.72,
+     "route_mean_px": 198.86,
+     "legal_agree": {
+      "BananaFarm": 0.8712,
+      "MonkeyApprentice": 0.7096
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.0,
+      313.42
+     ],
+     "route_max_px": 382.64,
+     "route_mean_px": 150.3,
+     "legal_agree": {
+      "BananaFarm": 0.8629,
+      "MonkeyApprentice": 0.7179
+     }
+    }
+   }
+  },
+  {
+   "map": "lily_pads",
+   "class": "mirrored",
+   "transform": "flip_x",
+   "best": "flip_x",
+   "offset": [
+    240.12,
+    0.55
+   ],
+   "route_max_px": 3.01,
+   "route_mean_px": 1.21,
+   "legal_agree": {
+    "BananaFarm": 1.0,
+    "MonkeyApprentice": 0.9996
+   },
+   "candidates": {
+    "translate": {
+     "offset": [
+      -15.99,
+      0.55
+     ],
+     "route_max_px": 301.12,
+     "route_mean_px": 84.62,
+     "legal_agree": {
+      "BananaFarm": 0.9717,
+      "MonkeyApprentice": 0.7137
+     }
+    },
+    "flip_x": {
+     "offset": [
+      240.12,
+      0.55
+     ],
+     "route_max_px": 3.01,
+     "route_mean_px": 1.21,
+     "legal_agree": {
+      "BananaFarm": 1.0,
+      "MonkeyApprentice": 0.9996
+     }
+    },
+    "flip_y": {
+     "offset": [
+      -15.99,
+      385.49
+     ],
+     "route_max_px": 282.9,
+     "route_mean_px": 149.21,
+     "legal_agree": {
+      "BananaFarm": 0.9727,
+      "MonkeyApprentice": 0.664
+     }
+    },
+    "rot180": {
+     "offset": [
+      240.12,
+      385.49
+     ],
+     "route_max_px": 293.8,
+     "route_mean_px": 148.8,
+     "legal_agree": {
+      "BananaFarm": 0.9735,
+      "MonkeyApprentice": 0.764
+     }
+    }
+   }
+  }
+ ]
+}
