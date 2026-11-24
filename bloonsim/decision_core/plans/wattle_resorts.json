@@ -4,13 +4,35 @@
   {"kind": "buy", "offset": 0, "round": 0, "spot": [182.0, 68.0], "tower": "MonkeyApprentice"},
   {"kind": "target", "offset": 0, "round": 2, "spot": [182.0, 68.0], "tower": "MonkeyApprentice", "what": "Strong"},
   {"kind": "upgrade", "offset": 60, "path": 1, "round": 2, "spot": [182.0, 68.0], "tier": 1, "tower": "MonkeyApprentice"},
-  {"kind": "buy", "offset": 300, "round": 3, "spot": [20.0, 60.0], "tower": "BananaFarm"}
+  {"kind": "buy", "offset": 300, "round": 3, "spot": [20.0, 60.0], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 360, "path": 0, "round": 4, "spot": [20.0, 60.0], "tier": 1, "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 360, "path": 0, "round": 4, "spot": [182.0, 68.0], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 0, "round": 5, "spot": [140.0, 86.0], "tower": "Bloonchipper"},
+  {"kind": "upgrade", "offset": 60, "path": 0, "round": 5, "spot": [140.0, 86.0], "tier": 1, "tower": "Bloonchipper"},
+  {"kind": "sell", "offset": 600, "round": 5, "spot": [182.0, 68.0], "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 840, "path": 0, "round": 5, "spot": [20.0, 60.0], "tier": 2, "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 840, "round": 6, "spot": [23.496726989746094, 215.98715209960938], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 300, "path": 0, "round": 7, "spot": [23.496726989746094, 215.98715209960938], "tier": 1, "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 840, "round": 7, "spot": [124.0, 92.0], "tower": "Bloonchipper"},
+  {"kind": "target", "offset": 840, "round": 7, "spot": [124.0, 92.0], "tower": "Bloonchipper", "what": "Strong"},
+  {"kind": "upgrade", "offset": 720, "path": 0, "round": 8, "spot": [23.496726989746094, 215.98715209960938], "tier": 2, "tower": "BananaFarm"}
  ],
  "right": [
   {"kind": "buy", "offset": 0, "round": 0, "spot": [57.29774652111318, 252.2772975065417], "tower": "MonkeyApprentice"},
   {"kind": "target", "offset": 0, "round": 2, "spot": [57.29774652111318, 252.2772975065417], "tower": "MonkeyApprentice", "what": "Strong"},
   {"kind": "upgrade", "offset": 60, "path": 1, "round": 2, "spot": [57.29774652111318, 252.2772975065417], "tier": 1, "tower": "MonkeyApprentice"},
-  {"kind": "buy", "offset": 300, "round": 3, "spot": [218.78445848016315, 262.0734766948645], "tower": "BananaFarm"}
+  {"kind": "buy", "offset": 300, "round": 3, "spot": [218.78445848016315, 262.0734766948645], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 360, "path": 0, "round": 4, "spot": [218.78445848016315, 262.0734766948645], "tier": 1, "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 360, "path": 0, "round": 4, "spot": [57.29774652111318, 252.2772975065417], "tier": 1, "tower": "MonkeyApprentice"},
+  {"kind": "buy", "offset": 0, "round": 5, "spot": [99.06062431795924, 235.50309410590796], "tower": "Bloonchipper"},
+  {"kind": "upgrade", "offset": 60, "path": 0, "round": 5, "spot": [99.06062431795924, 235.50309410590796], "tier": 1, "tower": "Bloonchipper"},
+  {"kind": "sell", "offset": 600, "round": 5, "spot": [57.29774652111318, 252.2772975065417], "tower": "MonkeyApprentice"},
+  {"kind": "upgrade", "offset": 840, "path": 0, "round": 5, "spot": [218.78445848016315, 262.0734766948645], "tier": 2, "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 840, "round": 6, "spot": [216.9446563831948, 103.6814871189193], "tower": "BananaFarm"},
+  {"kind": "upgrade", "offset": 300, "path": 0, "round": 7, "spot": [216.9446563831948, 103.6814871189193], "tier": 1, "tower": "BananaFarm"},
+  {"kind": "buy", "offset": 840, "round": 7, "spot": [115.21538837363258, 229.88098744158052], "tower": "Bloonchipper"},
+  {"kind": "target", "offset": 840, "round": 7, "spot": [115.21538837363258, 229.88098744158052], "tower": "Bloonchipper", "what": "Strong"},
+  {"kind": "upgrade", "offset": 720, "path": 0, "round": 8, "spot": [216.9446563831948, 103.6814871189193], "tier": 2, "tower": "BananaFarm"}
  ],
- "lives": {"left": 137, "right": 137}
+ "lives": {"left": 144, "right": 144}
 }
