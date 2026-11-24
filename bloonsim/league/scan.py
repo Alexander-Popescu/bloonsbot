@@ -178,14 +178,15 @@ def check_refused(g: Game) -> list[dict[str, Any]]:
 
 
 def check_no_answer(g: Game) -> list[dict[str, Any]]:
-    """A think whose fork with no answer does not hold and in which no answer was taken (a record repeats the last
-    think's rows until the next think: one hit per change of the rows)."""
+    """A think whose fork with no answer does not hold, in which no answer was taken and no purchase waits for the
+    cash (a ``keep`` row); a record repeats the last think's rows until the next think: one hit per change of the
+    rows."""
     out, last = [], None
     for r in g.recs:
         rows = r.get("rows") or []
         new, last = rows != last, rows
         if (new and rows and rows[0].get("kind") == "attack" and rows[0].get("state") == "does not hold"
-                and not any(x.get("state") == "taken" for x in rows)):
+                and not any(x.get("state") == "taken" or x.get("keep") for x in rows)):
             out.append(hit(g, "no_answer", int(r["tick"]), f"{rows[0].get('lost')} lives lost in the fork, "
                            f"{sum(x.get('kind') == 'answer' for x in rows)} answers weighed", r))
     return out
