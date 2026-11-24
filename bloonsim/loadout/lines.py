@@ -20,7 +20,7 @@ A :class:`Line` is what a scripted strategy encodes, made explicit and searchabl
 
 Every scripted strategy is a line (:func:`line_from_config`): ``line_from_config(load_strategy("meta")).to_config()
 == load_strategy("meta")``. The hand-built scripts are OPPONENT scripts (``bloonsim/players/opponents``,
-:func:`strategy_line`); the decision player never plays one (owner 2026-11-05, spec §5 (f)): its base is
+:func:`strategy_line`); the decision player does not play one: its base is
 :func:`bot_config` (no build, no rush) and a map / loadout without a pro line plays :func:`bot_line` (no line prior).
 
 A line is executed by :class:`LinePlayer` (a ``ScriptedPlayer`` whose eco policy follows the windows, whose steps
@@ -298,7 +298,7 @@ def with_default_eco(line: Line, default: Line) -> Line:
 def no_line(own: Line, towers: Sequence[str]) -> Line:
     """[live-no-meta] No line prior for a loadout without a pro line: ``own`` (the player's own config as a line:
     its eco windows / reactions) with no build step and no scheduled rush, ``towers`` its loadout; the planner /
-    farm rules / scan decide every purchase. Never a hand-built strategy's build (owner 2026-11-05)."""
+    farm rules / scan decide every purchase; no hand-built strategy's build."""
     base = replace(own.base, towers=tuple(towers), rushes=())
     return replace(own, name="no_line", build=(), base=base, meta={"no_line": True})
 

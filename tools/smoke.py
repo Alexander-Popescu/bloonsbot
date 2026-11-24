@@ -1,5 +1,4 @@
-"""The smoke check (``docs/PLAN_2026-11-12_LEAGUE.md`` §6, ``archive/docs/DESIGN.md`` §1): the only check an agent
-runs.
+"""The smoke check.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/smoke.py [--skip-game] [--skip-live]
 
@@ -49,9 +48,9 @@ def step_import() -> tuple[bool, str]:
 def step_game(core: str | None = None, tag: str | None = None, fixture: str | None = None,
               full: bool = False) -> tuple[bool, str]:
     """One fast game as its own process, started as the runner starts games (``version.game_cmd`` / ``game_env``:
-    ``PYTHONHASHSEED=0``); ``core``: a JSON object of ``RuleCoreV2`` fields over the defaults (a switch's check);
-    ``tag``: the decision log goes to ``logs/<tag>/`` (its name carries the commit hash: no run overwrites another's);
-    ``fixture``: this pool fixture id instead of the schedule's first (round 7 item 5)."""
+    ``PYTHONHASHSEED=0``); ``core``: the version's params as a JSON object (the plan bot takes none: a non-empty
+    one raises, ``league.bots.make_bot``); ``tag``: the decision log goes to ``logs/<tag>/`` (its name carries the
+    commit hash: no run overwrites another's); ``fixture``: this pool fixture id instead of the schedule's first."""
     import subprocess
 
     from bloonsim.league import pool as P
@@ -141,7 +140,7 @@ def step_live(ticks: int = LIVE_TICKS) -> tuple[bool, str]:
     errs = list(out.get("first_errors") or []) + ([out["warm_up_error"]] if out.get("warm_up_error") else [])
     if errs:  # a decision that raised is a row in the loop's log, not an exception here
         return False, f"{session.name}: {len(errs)} decision errors, first: {errs[0]}"
-    # the overlay's two lists, from the decision log the replay wrote (what the owner sees over the game)
+    # the overlay's two lists, from the decision log the replay wrote
     m = OverlayModel(clock=lambda: 0.0, budgets={})
     for rec in iter_log(log):
         m.on_decision_record(rec)

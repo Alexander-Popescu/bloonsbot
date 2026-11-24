@@ -103,8 +103,7 @@ LANES = ("core", "lab")
 
 
 def resolve_workers(workers: "int | str | None") -> int:
-    """A worker count: ``"all"`` (or None) = ``os.cpu_count()``, else the int (the owner allows every core live,
-    PLAN 2026-11-07 §3 Q4; the live default is switched by the T9 swap, not here)."""
+    """A worker count: ``"all"`` (or None) = ``os.cpu_count()``, else the int."""
     if workers is None or (isinstance(workers, str) and workers.strip().lower() == "all"):
         return max(1, int(os.cpu_count() or 2))
     return int(workers)

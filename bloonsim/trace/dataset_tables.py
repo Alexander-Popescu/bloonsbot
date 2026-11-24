@@ -104,7 +104,7 @@ HUMAN_KINDS = ("battles_tv", "private", "battles_tv_replay")
 #: own rooms named after the arenas, e.g. CardBattle_Ceramic)
 NON_PRO_MODES = ("CardBattle", "Defense")
 REPLAY_KIND = "battles_tv_replay"
-#: [zomg-only] THE definition of a pro room (owner 2026-11-13: only ZOMG-arena matches are pro reference): a record is
+#: [zomg-only] the one definition of a pro room: a record is
 #: pro when its room NAME (``room.name``, recorder v8 / the replay file's metadata) equals one of these strings
 #: exactly (case and spelling as the data names them: ``"ZOMG"`` is the ZOMG Superdome room; ``"ZOMG_Club"``,
 #: ``"BFB"``, ``"BFB_Club"``, ``"Current_Tournament"``, the boss rooms are not). A record without a room name is

@@ -534,11 +534,11 @@ def _pro_income_p50(rnd: int) -> float | None:
 
 def threat_reserve(kept: list[Evaluation], evals: Sequence[Evaluation], ctx: SearchContext,
                    threat: Mapping[str, Any]) -> tuple[list[Evaluation], list[Refusal], dict[str, Any] | None]:
-    """The threat reserve (2026-11-09, the only form of it): while the hold's future-death risk > THREAT_PDF, an
+    """The threat reserve: while the hold's future-death risk > THREAT_PDF, an
     economy candidate may not leave free cash below the cheapest P1-passing fix (a tower answer whose own future
     death is <= THREAT_PDF; none: the one that lowers it most, the cheaper on a tie). Returns (kept, refusals,
     the fix row or None). Under any threat, an eco-chain send is refused once our income is at or above the pros'
-    p50 income of the round (arena_20261107T000608Z, the owner: eco sends stop when we are not behind)."""
+    p50 income of the round."""
     eco_refs: list[Refusal] = []
     if threat.get("on"):
         p50 = _pro_income_p50(int(ctx.round))

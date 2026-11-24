@@ -2,7 +2,7 @@
 
     E(side)  = cash + bananas (alive + expired) x 0.98 + bank + income x P_rem + farm_rate x R_rem x 0.98 + resale
     lead     = E(ours) - E(his) - (the defence towers our candidate sold: a sale turns a tower into cash, no economy)
-    lives    = LIFE_VALUE x (lives ours - lives his)              ($50 per life, the owner's price)
+    lives    = LIFE_VALUE x (lives ours - lives his)              ($50 per life)
     V        = win_curve(lead + lives, round)
 
 ``E`` is :func:`economy` (R_rem / P_rem: the rounds / payouts to the pro p50 game length, ``farm_curve.json``),
@@ -11,9 +11,7 @@ Deviation from SPEC's literal ``win_curve(lead) + 50 x dLives / 150``: the lives
 curve (a life = $50 of lead), so both terms share one scale; P1 decides at the lives boundary, V only away from it.
 
 ``win_curve``: the logistic per round band of ``bloonsim/search/win_curve.json`` (``tools/proof.py win_curve --fit``;
-``n < 100`` -> the pooled row). Without the file, the logistic ``sigmoid(4 x lead / E_ref(round))`` (2026-11-09:
-was the clipped linear ``clip(0.5 + lead / E_ref, 0, 1)``, same centre slope; the clip tied every candidate behind
-on lives at 0) with ``E_ref`` = the pro p50 income of the round (``income_curve.json``) times the payouts left to
+``n < 100`` -> the pooled row). Without the file, the logistic ``sigmoid(4 x lead / E_ref(round))`` with ``E_ref`` = the pro p50 income of the round (``income_curve.json``) times the payouts left to
 the pro p50 game length, floored at $2,000.
 """
 
