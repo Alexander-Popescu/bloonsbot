@@ -46,11 +46,9 @@ sends pushed every later order 3-11 s back. The rules now:
   input) on the gap: its inner gaps are pre-sampled and taken off the first (``InputPacer.fit``).
 * ``idle``: nothing queued or posting, and no open verification other than a send's or an aim's.
 * ``close`` finishes every ticket: the ones the worker had not taken and the pending verifications get an
-  ``"executor closed ..."`` result, so no order's row is lost (E10 match 2: 131 submitted, 130 rows).
+  ``"executor closed ..."`` result, so no order's row is lost.
 
-Human input timing (branch live-human-timing; owner 2026-11-04: "every input needs this treatment, bruh half a second
-between each send is not human at all ... you literally have real data"; earlier "dont send everything on the same
-tick"): every input an executor posts is spaced from the one before it by a gap sampled from the pro tables
+Human input timing: every input an executor posts is spaced from the one before it by a gap sampled from the pro tables
 (``rush/human_timing.json`` key ``executor``, built by ``tools/timing_tables.py`` from the 285 pro replay matches;
 :class:`HumanGaps`), never a fixed constant:
 
@@ -356,8 +354,7 @@ class HumanGaps:
 
     def cycle_plan(self, actions: Any, *, sold_xy: tuple[float, float] | None = None, min_shift: float = 12.0,
                    max_shift: float = 40.0, valid: Any = None, tries: int = 12) -> tuple[list[Any], list[float]]:
-        """[scan.cycle] (owner 2026-11-05: "slight position changes and timing randomness on each sell / rebuy") The
-        live inputs of a sell -> rebuy -> tiers -> ability cycle: the rebuy's spot redrawn at ``min_shift`` ..
+        """[scan.cycle] The live inputs of a sell -> rebuy -> tiers -> ability cycle: the rebuy's spot redrawn at ``min_shift`` ..
         ``max_shift`` units from ``sold_xy`` (random angle / radius, ``valid(x, y)`` the client's can_place; the
         planned spot when no draw is valid) and the gap before each input sampled from the pro tables
         (:meth:`between`), never fixed. Returns (actions, gaps_s)."""

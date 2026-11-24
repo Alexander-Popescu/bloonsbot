@@ -1,4 +1,4 @@
-"""One ladder game (``ROUND_LADDER.md`` §2.1, brief L1; the hold test of L2 through :mod:`ladder_lib.hold`).
+"""One ladder game (the hold test through :mod:`ladder_lib.hold`).
 
     tools/ladder.py one --fid F --version V --round K [--tier full] [--loadout own] [--hold-rounds 1]
     tools/ladder.py run --version V --round K [--procs 4] [--tier full] [--fids ...] [--rerun] [--cap-s 900]
@@ -32,7 +32,8 @@ from typing import Any, Mapping, Sequence
 #: the bot's banana clicks are left out of the action lists (as ``league.game.run_game``)
 CLICKS = ("CollectAt", "HoverCollect")
 SCHEMA = "ladder-game/1"
-#: the ``--core`` argument's help (``ladder_lib.params.core_arg``)
+#: the ``--core`` argument's help (``ladder_lib.params.core_arg``; the plan bot takes no params: a non-empty one
+#: raises, ``league.bots.make_bot``)
 CORE_HELP = ("with --version worktree: RuleCoreV2 fields for the version's params, as a JSON object or a path to a "
              "JSON file holding one (the version id then carries their hash)")
 
@@ -144,7 +145,7 @@ class Driver:
 
 def drive_to_round(r: Any, slots: Sequence[Any], target_round: int, bot_slot: int, bot_log: list, pro_log: list,
                    *, sampler: Any = None, cap: int = 1 << 30) -> bool:
-    """One :class:`Driver` run to ``target_round`` (the brief's name; a game keeps one :class:`Driver`)."""
+    """One :class:`Driver` run to ``target_round`` (a game keeps one :class:`Driver`)."""
     return Driver(r, slots, bot_slot, bot_log, pro_log, sampler, cap).to_round(target_round)
 
 

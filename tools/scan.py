@@ -1,17 +1,16 @@
-"""The scanner (``docs/PLAN_2026-11-12_LEAGUE.md`` §5.0 item 1): every decision of a version's finished league games
-that breaks a named check (``bloonsim/league/scan.py``), with the lives it cost.
+"""The scanner: every event of a version's finished games that breaks a named check (``bloonsim/league/scan.py``:
+crashes, refused actions, thinks with no answer, deaths), read from the plan bot's decision logs.
 
     python tools/scan.py --version <id> [--fixture <match>/<slot>] [--out DIR] [--league DIR] [--compare <id2>]
     python tools/scan.py --version <id> --fixture <match>/<slot> --around TICK [--window N]
-                         [--lines [--top N] [--full-keys K ...]]
     python tools/scan.py --logs <ladder>/<version>/<loadout>/r<K> [--max-round K] [--version <id>]
 
-Reads ``<league>/logs/<version>/`` (the decision logs the league keeps) and ``<league>/games/<version>/<tier>.jsonl``;
-writes ``games.jsonl`` (one line per hit) and ``SCAN.md`` (ranked table over the games, one table per game) to
-``<league>/scan/<version>/`` (``--out``); prints the ranked table. ``--compare``: the two versions' class totals side
-by side on the logged games both have (also written to ``compare_<id2>.md`` there). ``--league`` defaults to the main
-checkout's ``game_data/league`` (``league.paths.league_dir``), also from a worktree. ``--around``: for reading a hit
-by hand, the game's decisions and its submitted actions (with their engine result) near a tick; writes nothing.
+Reads ``<league>/logs/<version>/`` and ``<league>/games/<version>/<tier>.jsonl`` (or, with ``--logs``, a ladder
+folder's logs and their ``.ladder.json``); writes ``games.jsonl`` (one line per hit) and ``SCAN.md`` to
+``<league>/scan/<version>/`` (``--out``; with ``--logs``, ``<logs>/scan``); prints the ranked table. ``--compare``:
+the two versions' check totals side by side on the logged games both have (also written to ``compare_<id2>.md``).
+``--league`` defaults to the main checkout's ``game_data/league`` (``league.paths.league_dir``). ``--around``: the
+game's records and submitted actions (with their engine result) near a tick; writes nothing.
 """
 
 from __future__ import annotations
@@ -33,19 +32,14 @@ def main(argv=None) -> int:
     ap.add_argument("--version", default=None, help="the version id (with --logs: a label, default the folder's)")
     ap.add_argument("--logs", default=None, help="read the decision logs of this folder instead of <league>/logs/"
                                                  "<version>/ (a ladder folder ladder/<version>/<loadout>/r<K>/)")
-    ap.add_argument("--max-round", type=int, default=None, help="only decisions up to the end of round K")
+    ap.add_argument("--max-round", type=int, default=None, help="only events up to the end of round K")
     ap.add_argument("--fixture", default=None, help="one game, <match>/<slot> (e.g. DUEKGRF/0)")
     ap.add_argument("--out", default=None, help="output folder (default <league>/scan/<version>)")
     ap.add_argument("--league", default=None, help="league folder (default the main checkout's game_data/league)")
-    ap.add_argument("--compare", default=None, help="a second version: class totals side by side on shared games")
-    ap.add_argument("--around", type=int, default=None, help="with --fixture: print the decisions and the game row's "
+    ap.add_argument("--compare", default=None, help="a second version: check totals side by side on shared games")
+    ap.add_argument("--around", type=int, default=None, help="with --fixture: print the records and the game's "
                                                                   "actions near this tick, write nothing")
     ap.add_argument("--window", type=int, default=150, help="--around: ticks either side (default 150)")
-    ap.add_argument("--lines", action="store_true", help="--around: after each decision, the line table it was made "
-                                                         "on (header, values, full rows of wait and the chosen line)")
-    ap.add_argument("--top", type=int, default=12, help="--lines: at most N value rows (wait and chosen always shown; "
-                                                        "default 12)")
-    ap.add_argument("--full-keys", nargs="+", default=(), help="--lines: also print these line keys' full rows")
     a = ap.parse_args(argv)
     league = Path(a.league) if a.league else paths.league_dir()
     logs = Path(a.logs) if a.logs else None
@@ -63,7 +57,7 @@ def main(argv=None) -> int:
             return 1
         g = scan.load_game(ps[0], a.version, {}, league, a.max_round)
         print(f"{g.label}: {g.outcome}")
-        print("\n".join(scan.around(g, a.around, a.window, lines=a.lines, top=a.top, full_keys=a.full_keys)))
+        print("\n".join(scan.around(g, a.around, a.window)))
         return 0
     out = Path(a.out) if a.out else (league / "scan" / a.version if logs is None else logs / "scan")
     if a.compare:
@@ -79,30 +73,29 @@ def main(argv=None) -> int:
         print(f"no logged games for {a.version}" + (f" fixture {a.fixture}" if a.fixture else "")
               + f" under {logs if logs is not None else league / 'logs' / a.version}")
         return 1
-    tot = scan.write_out(out, a.version, games, hits)
-    if logs is not None:  # [D2] a ladder folder: the bot against the pro in its chair, from his record
+    scan.write_out(out, a.version, games, hits)
+    if logs is not None:  # a ladder folder: the bot against the pro in its chair, from his record
         seat = seat_lines(games, a.max_round)
         with open(out / "SCAN.md", "a", encoding="utf-8") as fh:
             fh.write("\n".join(seat) + "\n")
         print("\n".join(seat))
-    died = sum(1 for g in games if g.died)
-    print(f"{a.version}: {len(games)} games ({died} dead, {sum(1 for g in games if g.row is None)} without a game "
-          f"row, {sum(1 for g in games if g.log_cut)} logs cut short), {len(hits)} hits")
-    print("\n".join(scan.ranked_table(tot)))
-    print(f"passing_row_not_bought refusals: {scan.why_breakdown(hits)}")
-    part = [c.name for c in scan.CHECKS if c.partial]
-    print(f"partial: {', '.join(part)}; left out: {', '.join(scan.LEFT_OUT)}")
+    print(f"{a.version}: {len(games)} games ({sum(1 for g in games if g.died)} dead, "
+          f"{sum(1 for g in games if g.row is None)} without a game row, "
+          f"{sum(1 for g in games if g.log_cut)} logs cut short), {len(hits)} hits")
+    print("\n".join(scan.ranked_table(scan.totals(hits))))
+    print("left out: " + "; ".join(f"{k} ({v})" for k, v in scan.LEFT_OUT.items()))
     print(f"written: {out / 'games.jsonl'}, {out / 'SCAN.md'}")
     return 0
 
 
 def seat_lines(games, max_round=None) -> list[str]:
-    """[D2] Per survival game and round start r >= 2 (up to ``max_round`` + 1): the bot's first decision record of
-    round r against P, the pro in the bot's chair (the record's other slot), at the record's start of round r
+    """Per survival game and round start r >= 2 (up to ``max_round`` + 1): the bot's first record of round r
+    against P, the pro in the bot's chair (the record's other slot), at the record's start of round r
     (``tools/ladder_lib/precord.py``: lives, cash moved to the tick, income from the record)."""
     if str(ROOT / "tools") not in sys.path:
         sys.path.append(str(ROOT / "tools"))
     from bloonsim.data.gamedata import load_game_data
+    from bloonsim.league.scan import me
     from ladder_lib import precord as PR
 
     lines = ["", "## Seat comparison: the bot against P (his record) at each round start", "",
@@ -126,10 +119,10 @@ def seat_lines(games, max_round=None) -> list[str]:
         for rnd in sorted(first):
             if rnd < 2 or (max_round is not None and rnd > int(max_round) + 1):
                 continue
-            b, p = first[rnd], rp.row(1 - int(s), rnd - 1, 0.98)
-            lines.append(f"| {g.label} | {rnd} | {(b.get('lives') or [None])[0]} / {p.get('lives')} | {b.get('cash')} / "
-                         f"{p.get('cash')} | {b.get('income')} / {p.get('income')} | {b.get('tick')} / {p.get('T')} | "
-                         f"{'; '.join(p.get('notes') or []) or p.get('why') or '-'} |")
+            b, p = me(first[rnd]), rp.row(1 - int(s), rnd - 1, 0.98)
+            lines.append(f"| {g.label} | {rnd} | {b.get('lives')} / {p.get('lives')} | {b.get('cash')} / "
+                         f"{p.get('cash')} | {b.get('income')} / {p.get('income')} | {first[rnd].get('tick')} / "
+                         f"{p.get('T')} | {'; '.join(p.get('notes') or []) or p.get('why') or '-'} |")
     return lines
 
 

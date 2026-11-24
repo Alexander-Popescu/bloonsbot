@@ -62,7 +62,7 @@ WithdrawBank (2026-11-05; a BananaFarm with path 2 at tier 3+: the tower's panel
 ``CollectBalance`` (derived row collect_balance, SetupBankButton 0x1006cdde8, not yet seen in a real tree) located in
 the panel at click time -> one click -> Escape; verified by our cash rising by at least 1; no CollectBalance in the
 bank's panel: Escape, failed, and every later WithdrawBank refused ``unsupported: WithdrawBank (...)`` for the match).
-Refused ``unsupported: <kind>``: SetAimPoint (owner rule: no manual-aim towers) and every other kind of
+Refused ``unsupported: <kind>``: SetAimPoint (no manual-aim towers) and every other kind of
 ``enact.UNSUPPORTED``.
 
 Human input (branch live-human-timing; ``screen.actuator`` module docstring): every input of a gesture waits a gap
