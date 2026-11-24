@@ -1,5 +1,4 @@
-"""The search's atoms (``ROUND_LADDER.md`` §2.3 "Atoms", brief L4 item 1): one action each, chains come from
-sequencing.
+"""The search's atoms: one action each, chains come from sequencing.
 
 An :class:`AtomSource` is built once per search on the root state (an exported ``MatchState``): the spot list of
 every placeable tower type, and price caches. Per node it reads only the node's native observation
@@ -342,7 +341,7 @@ def _towers(obs: Any) -> list[Any]:
 
 def atoms(state: Any, me: int, gd: Any, loadout: Sequence[str], rnd: int, pro_round_actions: Sequence[Any],
           params: Any) -> list[Atom]:
-    """The brief's one-shot form: the atoms of ``me`` on an exported ``state`` (a Rollout is made of it for the
+    """The one-shot form: the atoms of ``me`` on an exported ``state`` (a Rollout is made of it for the
     observation and the price export)."""
     from bloonsim.fast import Rollout
 

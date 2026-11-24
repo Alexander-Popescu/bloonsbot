@@ -7,7 +7,7 @@ money at a horizon, given that the board survives the field and the reserves sta
     V(m) = cash_H + (uncollected_H + expired_H) x collect_rate + bank_H + income_H x P_rem
            + farm_rate_H x R_rem x collect_rate + sell_H
 
-``sell_H`` (``econ.sell_value``, owner 2026-11-05): the eco towers' sell-back at H, the engine's rule
+``sell_H`` (``econ.sell_value``): the eco towers' sell-back at H, the engine's rule
 (``engine.towers.sell_value``: trunc(total spent x SellPriceModifier), CGameRules::CalculateTowerSellPrice; the kill
 finder's sells and ``scan.sell_to_defend`` use the same): a farm tier is an asset the bot can sell, so its downside is
 the sell loss, not its price.
@@ -253,8 +253,7 @@ def farm_rate(gd: Any, farms: Iterable[tuple[str, int, int]]) -> float:
 
 def economy_parts(board: Iterable[Any] | None, income: float | None, gd: Any, rnd: int | None = None
                   ) -> dict[str, float]:
-    """One side's economy per round (owner 2026-11-05: "are you bundling farm income with eco to give an overall eco
-    score to both players to compare"): ``income`` = the game's income x the payouts in round ``rnd`` (its length
+    """One side's economy per round: ``income`` = the game's income x the payouts in round ``rnd`` (its length
     from the rounds table / ``give_cash_timer``), ``farms`` = every eco tower's bananas per round from the tier data
     (:func:`farm_rate`, the planner's rate; a bank's deposits are its Collectables), ``bank`` = the banks' interest
     per round where the board carries balances (``TowerState.bank``: balance x (InterestMultiplier - 1), capped at
@@ -528,7 +527,7 @@ def withdraw_moves(moves: Sequence[EconMove], banks: dict[int, float], free: flo
 
 
 def withdraw_cash_move(banks: dict[int, float]) -> EconMove | None:
-    """[owner 2026-11-05: "the bot is able to withdraw at any time"] ``withdraw:<ids>:cash``: every bank with a
+    """``withdraw:<ids>:cash``: every bank with a
     balance withdrawn now, nothing bought (the cash in hand vs the balance kept compounding in the bank: the forks
     value both against hold). None without a balance."""
     from bloonsim.match.actions import WithdrawBank

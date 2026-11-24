@@ -1,12 +1,12 @@
 """The live bot on the real client, offline: ``live`` (E4), ``practice`` (E4 without hands), ``probe`` (E1 / E6) and
 ``replay`` (the dry-run chain).  [IO]
 
-The G3 plan §3.9 (doc removed 2026-11-06) is the design, docs/io/LIVE_CALIBRATION.md §7b the user's steps. **This is the
+docs/io/LIVE_CALIBRATION.md §7b has the user's steps. **This is the
 only module that constructs the bot's armed input backend** (the in-process ring, ``btv.inproc.InProcBackend`` behind
 :class:`WindowInput`, in :func:`_input_backend`), and only after :meth:`actuate.OfflineGuard.check` passed for the
 match being played. The other ``InProcBackend`` of ``bloonsim/live`` is ``practice.real_world``'s, behind
 ``live.session.GuardedBackend``: the menu / lobby / Quit?-flag clicks of the ``practice`` navigation, never a bot
-action. No global OS event is posted (owner rule 2026-10-26: input goes through the dylib's ``/btdb_input`` ring);
+action. No global OS event is posted (input goes through the dylib's ``/btdb_input`` ring);
 ``QuartzBackend`` is not used here. A dry run is the default: the ``DryRunBackend`` prints every click and nothing
 reaches the game.
 
@@ -20,8 +20,7 @@ reaches the game.
     python -m bloonsim.live.run replay TRACE --calib CALIB|synthetic [--fast] [--workers 0]
 
 ``--calib`` may hold ``{map}`` / ``{side}`` (e.g. ``screen_calibration/calib_{map}.json``): filled with the match's
-map and our map side (a practice match's map is the lobby's choice: riverside, jungle, ink_blot, mondrian on
-2026-11-02).
+map and our map side (a practice match's map is the lobby's choice).
 
 The player (``live`` / ``practice`` / ``arena`` / ``replay``) is the plan bot,
 ``decision_core.player.PlanPlayer`` (``--workers`` is kept and ignored: it forks in the decider's thread).
@@ -43,8 +42,7 @@ The player (``live`` / ``practice`` / ``arena`` / ``replay``) is the plan bot,
   only the end screen's home) and quits the game. An unknown screen anywhere: the ``unknown_*.png`` shot and the
   ``nav.jsonl`` row in ``--nav-dir`` (default ``<trace dir>/practice_nav``), the game quit, exit 4. The summary gets a
   ``practice`` block (loadout picked / seen, nav log, how it left, how the game was quit).
-* ``arena`` (ROADMAP E10; the owner's go of 2026-11-02 for one match): the one live online Battle Arena match in
-  Yellow Stadium, the lowest arena. One ``--session-dir`` per match (default
+* ``arena``: one live online Battle Arena match in Yellow Stadium, the lowest arena. One ``--session-dir`` per match (default
   ``game_data/live_sessions/arena_<UTC start>/``, printed, created when the attempt is recorded): every per-session
   path not given explicitly defaults into it (:data:`ARENA_SESSION_PATHS`: ``traces/``, ``nav/``, ``summary.json``,
   ``lat.jsonl``, ``dec.jsonl.gz``, ``act.jsonl``; the once file ``nav/arena_once.json``; the stop file
@@ -61,8 +59,7 @@ The player (``live`` / ``practice`` / ``arena`` / ``replay``) is the plan bot,
   shots (not when blind: ``lobby_loadout.png`` before READY, ``nav_*.png``, ``unknown_*.png``) go to the session's
   nav dir; only ``tools/take_lobby_shots.py`` writes the reference set. From the READY press until the end /
   rematch screen is left the run reads the memscreen ring only: no capture, no PNG, no window listing (the session's
-  window is the last pre-READY capture's, ``PracticeGame.match_window``), no activation (owner, 2026-11-03: "if you
-  are using memory there is no reason to take a screenshot"); the game exiting after the match is a normal end
+  window is the last pre-READY capture's, ``PracticeGame.match_window``), no activation; the game exiting after the match is a normal end
   (``left``: ``game exited after the match``). The summary gets an ``arena``
   block; each match summary a ``final`` block (:func:`final_state`). Once the match started (a normal end, the
   bot's error or Ctrl-C), after the quit: the match reading (``tools/match_reading.py``) of the session folder
@@ -427,9 +424,8 @@ class UIGame:
         from bloonsim.live.navigator2 import NavigationStuck
 
         self.nav.check_alive()
-        # [owner 2026-11-05: "never ever leave the game unless the round is over, always react to the current state"]
         # a stuck navigation or a code error while the game is alive is logged and the step run again over the state
-        # as it is now (e10_match7: a map skip; e10_match7b: a deepcopy error), for up to RETRY_S
+        # as it is now, for up to RETRY_S
         t0 = self.game.world.clock()
         tries = 0
         while True:
@@ -465,8 +461,8 @@ class UIGame:
         """The game gone: the hard ``EXITED`` :class:`practice.Abort` (raised by the old navigator's check)."""
         self.nav.check_alive()
 
-    #: lobbies that closed before the match (the opponent left / a disconnect alert: e10_match9) re-entered at most
-    #: this many times; the game is never left for it (the owner's rule), only when no match came after all of them
+    #: lobbies that closed before the match (the opponent left / a disconnect alert) re-entered at most this many
+    #: times; the game is left for it only when no match came after all of them
     LOBBY_RETRIES = 5
 
     def _into_match(self, loadout: Sequence[str] | None, first: Callable[[], Any], step: str) -> Any:
@@ -485,8 +481,7 @@ class UIGame:
             except PR.Abort as e:
                 if self.nav2.match_seen or (self.nav2.last is not None
                                             and getattr(self.nav2.last, "role", "") in ("game", "popup_rules")):
-                    # [owner 2026-11-05: "stop closing the game when something goes wrong"] the match is on: whatever
-                    # the lobby step reported, the session plays it
+                    # the match is on: whatever the lobby step reported, the session plays it
                     self.game.log.row("ui_into_match_anyway", step=step, why=str(e)[:200])
                     break
                 closed = "the lobby closed" in str(e) or "opponent left" in str(e) or "declined" in str(e)
@@ -591,8 +586,7 @@ FALLBACK_CALIB = "calib_tablet.json"
 
 def calib_fallback(spec: str, path: str) -> str | None:
     """The file to load when a ``{map}`` / ``{side}`` spec's file ``path`` is missing: ``calib_tablet.json`` beside it
-    (E4 armed run 3, 2026-11-02: the match was on marsh, no ``calib_marsh.json``; the tablet HUD and the field
-    rectangle are the same on every map). None: no fallback (a plain spec, the file exists, or no tablet file)."""
+    (the tablet HUD and the field rectangle are the same on every map). None: no fallback (a plain spec, the file exists, or no tablet file)."""
     if ("{map}" not in spec and "{side}" not in spec) or Path(path).is_file():
         return None
     fb = Path(path).parent / FALLBACK_CALIB
@@ -679,16 +673,15 @@ class RunFeed:
     through).
 
     Game over: the recorder raises the ring's ended flag only from ``end_match``, i.e. when ``CGameScreen::Process``
-    next sees other game objects (the next match) or at exit, so in an online match it never fired (E10 match 1: no
-    "match ... ended" line, the run waited 30 s for ``idle_s``). A game-over frame ends the run as "match ended" at
+    next sees other game objects (the next match) or at exit, so in an online match it does not fire at the match's
+    end. A game-over frame ends the run as "match ended" at
     that frame (``end_detail`` says which); ``idle_s`` stays the backstop. Game over = a slot's ``over2``
     (CGame+0xe16) going 0 -> 1 during the run, or its lives at 0 after they were seen above 0, held on ``confirm_n``
     consecutive snapshots spanning at least ``confirm_s`` of trace time (ticks at 60 per second); only then is the
     run ended and the actuator disarmed. A candidate that goes away first resets the count, the run goes on and
     ``notes`` gets one line. An over2 already set on the slot's first frame of the run is ignored for the whole run.
-    ``over1`` (CGame+0xe15) never ends the run: E10 match 16 (riverside Arena, 2026-11-05 172851) had it pulse to 1
-    on both slots for one recorded frame at t21893 in round 19 (lives 147 / 73, over2 0, back to 0 at t21973), and
-    the run, which then took any 0 -> 1 of either flag as the end, disarmed and left a live match.
+    ``over1`` (CGame+0xe15) does not end the run: a recorded Arena trace (riverside, 2026-11-05 172851) has it pulse
+    to 1 on both slots for one frame at t21893 in round 19 (lives 147 / 73, over2 0, back to 0 at t21973).
 
     What the flags do in the recorded traces (first frame, then changes):
     - over2 is the end-of-match flag: 0 at tick 1 everywhere; E10 match 1 (online Arena) 0 -> 1 on both slots at
@@ -1271,7 +1264,6 @@ def _play(a: Any, reader: Any, imp: Any, slot: int, feed: Any, act: Any, enactor
 
             sink = SessionSink(FileSink(a.decision_log), a.session)
         ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
-        # the table core's lab pool takes every core ("all", owner answer Q4)
         lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset,
                                 workers="all", clock=feed.clock, overrides=ov, log_sink=sink,
                                 match_id=Path(str(getattr(reader, "path", "live"))).name, think_mode=a.think_mode,
@@ -1371,8 +1363,7 @@ overlay_popen: Callable[..., Any] = _popen
 
 
 def overlay_argv(a: Any, *, session_dir: Path, stop_file: Path, pid: int | None) -> list[str]:
-    """The overlay child's command line: ``--session <session dir>`` (over the game window, not beside it: the owner
-    watches the match through it) plus the run's trace dir / ring / stop
+    """The overlay child's command line: ``--session <session dir>`` (over the game window, not beside it) plus the run's trace dir / ring / stop
     file (the overlay finds the recorder's ring and the stop file there), the game's pid (its window), and each of
     the run's logs given explicitly (``practice``: they need not sit in the session folder)."""
     argv = [sys.executable, "-m", OVERLAY_MODULE, "--session", str(session_dir),
@@ -1470,7 +1461,7 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
     def stamp(s: str) -> None:
         out(time.strftime("%H:%M:%S ") + s)
 
-    if a.loadout is None:  # E4 armed runs 1-2 (2026-11-02): a loadout the bot has no opening for leaves it idle
+    if a.loadout is None:
         a.loadout = default_live_loadout()
         out(f"loadout: {','.join(a.loadout)} (the bot's loadout table, no manual-aim tower)")
     block: dict[str, Any] = {"nav_dir": str(nav_dir), "nav_log": str(nav_dir / "nav.jsonl"),
@@ -1678,7 +1669,7 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
     """``arena`` (module docstring): the one live online Battle Arena match in Yellow Stadium. The locks, in order:
     ``--armed --online`` and nothing else online; the once file (no match started yet, fewer than
     :data:`ARENA_ATTEMPTS` launches); the dylib's mode file ``matchmaking``; the typed line ``I accept the ban
-    risk`` (``--accept-ban-risk`` passes it non-interactively: the owner's go of 2026-11-02) for the matchmaking
+    risk`` (``--accept-ban-risk`` passes it non-interactively) for the matchmaking
     launch and again for the ``--online`` guard. Then launch (``allow_matchmaking``, ``online_file``: the guard
     and the importer read the match's trace file), :meth:`practice.PracticeGame.enter_arena`, the ``live``
     session, leave, quit. ``arena_game``: ``practice.PracticeGame.launch`` (tests pass a fake game's)."""
@@ -1735,7 +1726,7 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
         out(f"loadout: {','.join(a.loadout)} (the bot's loadout table, no manual-aim tower)")
     attempt = int(once.get("attempts") or 0) + 1
     sdir.mkdir(parents=True, exist_ok=True)
-    room = str(getattr(a, "arena_room", None) or PR.ARENA_ROOM)  # --arena-room (owner 2026-11-05: Ceramic Crucible)
+    room = str(getattr(a, "arena_room", None) or PR.ARENA_ROOM)  # --arena-room
     once.update(attempts=attempt, last_session=a.session, last_start_utc=_utc(time.time()), arena=room,
                 session_dir=str(sdir))
     _write_json(str(once_path), once)
@@ -1774,8 +1765,7 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
             game.enter_arena(a.loadout, shots_dir=Path(a.shots_dir), room=room)
         except PR.Abort as e:
             block["stop"] = f"before the match: {e} (screen {e.state})"
-            # [owner 2026-11-05: "stop closing the game when something goes wrong"] the game stays open for the
-            # owner; only a game that already exited is reported as such
+            # the game stays open; only a game that already exited is reported as such
             keep_open = e.state != "EXITED"
             out(f"arena: stopped before the match: {e} (screen {e.state}); the game is left open")
             return EXIT_NAV
@@ -1970,7 +1960,7 @@ def _loadout_arg(s: str) -> tuple[str, ...]:
 
 def _live_loadout_arg(s: str) -> tuple[str, ...]:
     """``arena --loadout``: :func:`_loadout_arg` plus [live-no-manual-aim]: a tower of ``loadouts.MANUAL_AIM_TOWERS``
-    (the bot cannot aim it live; owner rule 2026-11-03) is refused at the command line, before any lock or launch."""
+    (the bot cannot aim it live) is refused at the command line, before any lock or launch."""
     import argparse
 
     from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS

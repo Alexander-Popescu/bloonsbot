@@ -589,7 +589,7 @@ def future_rushes(ctx: SearchContext, H: int, max_rushes: int = 1) -> list[tuple
     return out
 
 
-#: the blimp look-ahead (2026-11-07, the owner: "didnt put down a single moab bloonchipper upgrade"): a Blimp family
+#: the blimp look-ahead: a Blimp family
 #: at or above this send-model probability whose cheapest send his cash does not cover yet is forked at the tick his
 #: income pays it, at most BLIMP_AHEAD_ROUNDS rounds ahead
 BLIMP_P_MIN = 0.1

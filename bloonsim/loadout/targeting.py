@@ -1,9 +1,4 @@
-"""[T11] Targeting modes and flight paths chosen by the engine (decision overhaul T11; owner 2026-11-05: "you take
-into account best targeting modes for each tower in its placement / type / upgrades right including pathing for
-ace?").
-
-Before this module a targeting change came only from a pro line's step or the book's pick, and the Ace's spot was
-scored on its default figure-8 (``DefaultFlightPath`` 0) only.
+"""[T11] Targeting modes and flight paths chosen by the engine.
 
 * :func:`best_mode`: for one placed tower, fork each of its options against the current field (our bloons on the
   field, the waves queued against us, the natural round for ``horizon_s``; the opponent sends nothing more) with the

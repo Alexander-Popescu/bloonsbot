@@ -1,9 +1,9 @@
-"""The per-fixture file of a failing fixture (``ROUND_LADDER.md`` §2.7, brief L2 item 5): ``fail/<fid>_r<K>.md``.
+"""The per-fixture file of a failing fixture: ``fail/<fid>_r<K>.md``.
 
-Three columns by tick within round K: the bot's decisions (read from the game's decision log with
-``bloonsim.live.declog.iter_log``, fields as ``tools/tables_log.py`` prints them; the top three ANSWER rows), the
-search's best line (empty until L4/L5), and the pro in the seat's recorded actions of round K (the reference file's
-``recorded``); under them the end snapshots (bot, P from run P, P from the record) and the frozen holds.
+Three columns by tick within round K: the bot's decision records (the game's decision log, ``plan`` records read
+with ``bloonsim.live.declog.iter_log``), its submitted actions, and the pro in the seat's recorded actions of round
+K (the reference file's ``recorded``); under them the end snapshots (bot, P from run P, P from the record) and the
+frozen holds.
 """
 
 from __future__ import annotations
@@ -24,7 +24,8 @@ def _f(x: Any, nd: int = 3) -> str:
 
 
 def bot_decisions(log: str | Path, lo: int, hi: int) -> list[tuple[int, str]]:
-    """(tick, text) of the decision records with ``lo <= tick < hi`` (``tables`` records)."""
+    """(tick, text) of the decision records with ``lo <= tick < hi`` (``plan`` records: what was issued, the plan's
+    next step, the forks weighed)."""
     from bloonsim.live.declog import iter_log
 
     out: list[tuple[int, str]] = []
@@ -33,31 +34,16 @@ def bot_decisions(log: str | Path, lo: int, hi: int) -> list[tuple[int, str]]:
         return [(lo, f"(no decision log at {p})")]
     try:
         for r in iter_log(p, live=True):
-            if r.get("type") != "tables":
+            if r.get("type") != "plan":
                 continue
             t = r.get("tick")
             if t is None or not (int(lo) <= int(t) < int(hi)):
                 continue
-            d = r.get("decision") or {}
-            hold = r.get("hold") or {}
-            by = hold.get("p_death_by_horizon") or {}
-            if not d:
-                txt = f"HELD: {r.get('held_back')}"
-            else:
-                txt = (f"{d.get('kind')} {d.get('id')} ({d.get('how')}) cost {_f(d.get('cost'), 0)} sells "
-                       f"{d.get('sells')}")
-            lv = r.get("lives") or [None]
-            txt += (f"; cash {_f(r.get('cash'), 0)}; lives {lv[0]}; hold leak expected {_f(hold.get('e_lives_lost'), 1)}"
-                    f" natural {_f(hold.get('natural_lives_lost'), 1)} (worst horizon {hold.get('worst_horizon')})"
-                    f"; P(death) now {_f(by.get('now'))} +1 {_f(by.get('+1'))}")
-            if d:
-                fl = d.get("flags") or []
-                why = str(d.get("reason") or "").split(";")[0].split(". ")[0][:120]
-                txt += (f"; flags {','.join(str(x) for x in fl) if fl else '-'}; why: {why or '-'}")
-            rows = ((r.get("tables") or {}).get("answer") or [])[:3]
-            if rows:
-                txt += "; top: " + ", ".join(f"{x.get('key')} pd {_f(x.get('p_death_expected'))} $"
-                                              f"{_f(x.get('cost'), 0)}" for x in rows)
+            m = (r.get("state") or {}).get("me") or {}
+            txt = (f"issued {'; '.join(r.get('acts') or ()) or '-'}; cash {_f(m.get('cash'), 0)}; lives "
+                   f"{m.get('lives')}; next {(r.get('queue') or ['-'])[0]}")
+            if r.get("weighing"):
+                txt += "; weighing: " + "; ".join(r["weighing"])
             out.append((int(t), txt.replace("|", "/")))
     except (OSError, ValueError, EOFError) as e:
         out.append((int(lo), f"(log unreadable: {type(e).__name__}: {e})"))
@@ -130,19 +116,19 @@ def fixture_md(game: Mapping[str, Any], ref: Mapping[str, Any] | None, v: Mappin
         lines.append("- gaps: " + "; ".join(v["gaps"]))
     lines += ["", f"## Round {k} by tick (bot: ticks {lo}-{hi}; pro: his recorded offset into round {k} placed from "
               f"this run's T({k}))", "",
-              "| tick | bot decision | bot action | search best | pro in the seat (offset into the round) |",
-              "|---|---|---|---|---|"]
+              "| tick | bot decision | bot action | pro in the seat (offset into the round) |",
+              "|---|---|---|---|"]
     rows: dict[int, list[str]] = {}
     for t, s in decs:
-        rows.setdefault(t, ["", "", "", ""])[0] += s
+        rows.setdefault(t, ["", "", ""])[0] += s
     for t, s in acts:
-        rows.setdefault(t, ["", "", "", ""])[1] += (" / " if rows.get(t, [""])[1] else "") + s
+        rows.setdefault(t, ["", "", ""])[1] += (" / " if rows[t][1] else "") + s
     for off_t, s in pro:
         tt = anchor + int(off_t)
-        rows.setdefault(tt, ["", "", "", ""])[3] += (" / " if rows.get(tt, ["", "", "", ""])[3] else "") + s
+        rows.setdefault(tt, ["", "", ""])[2] += (" / " if rows[tt][2] else "") + s
     for t in sorted(rows):
         r = rows[t]
-        lines.append(f"| {t} | {r[0]} | {r[1]} | {r[2]} | {r[3]} |")
+        lines.append(f"| {t} | {r[0]} | {r[1]} | {r[2]} |")
     lines += ["", "## End of the round", "",
               "| side | T | lives | cash | income | liquid | farm rate | def value | towers |", "|---|---|---|---|---|---|---|---|---|",
               _snap_line("bot", v.get("B")), _snap_line("P (sim)", v.get("P_sim")),

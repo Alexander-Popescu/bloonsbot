@@ -40,7 +40,7 @@ def _stream(seed: int) -> Stream:
 
 #: the data file (git-tracked; rebuilt by :func:`main`)
 DATA_FILE = Path(__file__).with_name("rush_burst.json")
-#: consecutive rush sends further apart than this are not one burst (the owner's 2 s window)
+#: consecutive rush sends further apart than this are not one burst (2 s)
 WINDOW_TICKS = 120
 #: a Bloon Boost counts as the rush's when fired within this many ticks before its first send
 BOOST_BEFORE_TICKS = 600
