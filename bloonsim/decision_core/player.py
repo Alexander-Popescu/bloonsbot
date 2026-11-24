@@ -8,12 +8,14 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing o
      a fork that ends below half the starting lives (below half already: with a life lost) is the trigger. The
      danger trigger (``opponent.danger``: a leak, or sent bloons deep on our side) brings this fork forward.
      Nothing is bought against a rush that is not on our side;
-   * **an opening to kill** (on a think in which our side holds as it is, after a change in what decides a kill,
-     :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked on his side with the round's own bloons, against the board he has after spending all he
-     has on defence and against his own strongest rush at us, with a margin (:func:`~.react.kill`).
+   * **an opening to kill** (on a think in which our side holds as it is; a candidate is forked only when what
+     its last fork found can have changed, :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked
+     on his side with the round's own bloons, against the board he has after spending all he has on defence and
+     against his own strongest rush at us, with a margin (:func:`~.react.kill`).
    A trigger's reaction: of the answers that hold, in their order (the plan's own steps first), the one that is
    back on the plan soonest (:func:`~.react.defend`), or the kill's sales and sends;
-2. else the send stream of a kill under way (until it is out, no plan step is played); else **the
+2. else the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
+   the cash beyond the stream's, and the kill is called off when we would be dead before he is); else **the
    plan**: its first step the board does not satisfy (a due eco step before it while it waits for cash,
    :func:`~.plan.turn`), issued when it is due (:func:`~.plan.due`). That is also the return to the plan after a reaction, and what "the plan
    no longer fits" comes to: the bot is at the first step its board does not satisfy.
@@ -45,6 +47,9 @@ REFUSED_FOR_GOOD = ("not_in_loadout", "no_such_tower", "max_tier", "illegal_cros
                     "invalid_target_mode", "power_no_uses", "power_invalid_target", "unknown_send", "invalid_argument")
 #: a planned placement is issued at most this many px (each axis) off its spot, inside the field, where legal
 JITTER_PX = 7.0
+#: a placed tower is looked for this far from its issued spot (``live.actuate``: ``place_move_max`` 6 px a step of
+#: its grid, plus its jitter)
+MOVED_PX = 12.0
 
 
 class PlanPlayer(RootPlayer):
@@ -73,6 +78,7 @@ class PlanPlayer(RootPlayer):
         self.sold: set[int] = set()  # the plan's sell steps that went out
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
         self._refused: set[int] = set()  # the buy steps whose refused placement has its note
+        self._issued: dict[int, tuple[float, float]] = {}  # a buy step's issued spot until its tower is seen
         self.queue: list[str] = []
         self.weighing: list[dict[str, Any]] = []
         self._kill_rows: list[dict[str, Any]] = []
@@ -80,13 +86,14 @@ class PlanPlayer(RootPlayer):
         self._step_i: int | None = None
         self._stream: list[Any] = []  # the sends of a kill under way
         self._think_at = self._last_think = 0
-        self._kill_seen: dict | None = None  # ``react.watch`` at the last think that looked for a kill
+        self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
         self._kill_at: int | None = None  # the tick of the start a kill waits for
         self.kill_checks = self.kill_forks = 0
-        self.kill_triggers: dict[str, int] = {}  # kill checks by the change that asked for them
+        self.kill_triggers: dict[str, int] = {}  # the kill candidates forked, by the change that asked for it
         self._lives: int | None = None
         self._keep = False  # the last think waits for the cash of a purchase (``react.defend``'s ``keep`` row)
         self.slowest_think_s = 0.0
+        self.kill_think_s = [0.0, 0.0]  # the slowest think with no kill fork, with one
         self._shown: Any = None
         self.n_thinks = self.reactions = self.kills = self.steps_played = 0
         self._forks0 = R.FORKS[0]
@@ -129,6 +136,7 @@ class PlanPlayer(RootPlayer):
             self.steps = P.load(str(sd.map_name), str(sd.map_side))
             self._note(f"plan {sd.map_name} {sd.map_side}: {len(self.steps)} steps")
         self.enact_results(getattr(obs, "action_results", None) or ())
+        self._follow(st, me)
         self._pending = [x for x in self._pending if tick - x[1] <= RETRY_TICKS]
         lives = int(st.players[me].lives)
         leak, self._lives = self._lives is not None and lives < self._lives, lives
@@ -199,12 +207,40 @@ class PlanPlayer(RootPlayer):
         if s.kind == "sell":
             self.sold.add(i)
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
-            q, old = (float(acts[0].x), float(acts[0].y)), s.spot
-            self.steps = tuple(dataclasses.replace(x, spot=q) if j >= i and x.tower == s.tower and x.spot is not None
-                               and math.dist(x.spot, old) <= P.SPOT_PX else x for j, x in enumerate(self.steps))
+            self._issued[i] = self._respot(i, (float(acts[0].x), float(acts[0].y)))
         self.steps_played += 1
         self._step_i = i
         return list(acts)
+
+    def _respot(self, i: int, q: tuple[float, float]) -> tuple[float, float]:
+        """Buy step ``i`` and its tower's later steps now have spot ``q``; returns it."""
+        import math
+
+        s = self.steps[i]
+        self.steps = tuple(dataclasses.replace(x, spot=q) if j >= i and x.tower == s.tower and x.spot is not None
+                           and math.dist(x.spot, s.spot) <= P.SPOT_PX else x for j, x in enumerate(self.steps))
+        return q
+
+    def _follow(self, st: Any, me: int) -> None:
+        """An issued placement whose tower stands elsewhere (the live enactor moves a spot that lacks room): the
+        plan follows the position the game reports, the tower of the step's type nearest the issued spot within
+        :data:`MOVED_PX` that is no other step's."""
+        import math
+
+        for i, q in list(self._issued.items()):
+            s = self.steps[i]
+            if P.tower_at(st, me, s.tower, q) is None:
+                spots = [x.spot for x in self.steps if x.kind == "buy" and x.tower == s.tower and x is not s]
+                near = [(math.dist((float(t.x), float(t.y)), q), float(t.x), float(t.y))
+                        for t in st.sides[me].towers.values() if t.type_name == s.tower
+                        and not any(math.dist((float(t.x), float(t.y)), p) <= P.SPOT_PX for p in spots)]
+                d, x, y = min(near, default=(math.inf, 0.0, 0.0))
+                if d > MOVED_PX:
+                    continue  # not placed yet
+                self._respot(i, (x, y))
+                self._note(f"plan step {i} ({P.words(self.steps, i)}): the tower stands at {x:.0f},{y:.0f}, "
+                           f"issued at {q[0]:.0f},{q[1]:.0f}")
+            del self._issued[i]
 
     def _place(self, st: Any, me: int, i: int) -> Any:
         """Buy step ``i``'s placement, at a spot the engine's legality check passes (``maps_ai.placement.legal``): its
@@ -231,13 +267,30 @@ class PlanPlayer(RootPlayer):
         import time
 
         t0 = time.perf_counter()
-        gd, towers, rows = self.gd, self.cfg.towers, []
+        from bloonsim.league.game import BOT_TOWERS
+
+        # the bot's towers, whatever else the match's loadout offers
+        gd, towers, rows = self.gd, tuple(t for t in self.cfg.towers if t in BOT_TOWERS), []
         self.n_thinks += 1
         self._last_think = tick
-        ans = R.defend(st, me, gd, towers, self.steps, self.sold, rows)
+        spare = st
+        off: list = []
+        if self._stream and not R.stands(st, me, gd, self._stream, self.his_extra_lives):
+            self._stream = []  # we would be dead before he is: the defence takes the kill's cash
+            off = [{"kind": "answer", "what": "the kill is called off: we would be dead before he is",
+                    "state": "taken"}]
+        if self._stream:  # the cash the kill's sends still take is not the defence's
+            from bloonsim.match.snapshot import clone_state
+
+            c = P.cost([a for a in self._stream if type(a).__name__ == "SendBloons"] or self._stream, st, me, gd)
+            spare = clone_state(st)
+            spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
+        ans = R.defend(spare, me, gd, towers, self.steps, self.sold, rows)
+        rows += off
         self._keep = R.keeps(rows)  # the cash is waited for: no money step meanwhile
         acts = list(ans.actions) if ans is not None else []
         self._kill_rows = []
+        f0 = self.kill_forks
         if len(rows) == 1 and not self._stream:  # our side holds as it is
             k = self._kill(st, me, tick)
             if k is not None:
@@ -247,32 +300,26 @@ class PlanPlayer(RootPlayer):
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
         self._think_at = tick + (URGENT_TICKS if acts else PERIOD_TICKS)
-        self.slowest_think_s = max(self.slowest_think_s, time.perf_counter() - t0)
+        dt = time.perf_counter() - t0
+        self.slowest_think_s = max(self.slowest_think_s, dt)
+        k = self.kill_forks > f0  # slowest think that forked for a kill, and slowest that did not
+        self.kill_think_s[k] = max(self.kill_think_s[k], round(dt, 3))
         return acts
 
     def _kill(self, st: Any, me: int, tick: int) -> tuple | None:
-        """The kill check of this think, if one is due: (our sales, the stream) of a guaranteed kill. A change in
-        what decides a kill since the last think (``react.changed``: a new round, his lives dropped, his cash fell,
-        his towers changed, a send our cash now pays, a new send or Bloon Boost) asks for the check
-        (``react.kill``); with no change, no fork. When the stream does the damage only started later (the check's
-        wait), the check is run again at that tick."""
-        seen = R.watch(st, me, self.gd, self.his_extra_lives)
-        why = R.changed(self._kill_seen, seen)
-        self._kill_seen = seen
+        """The kill check of this think: (our sales, the stream) of a guaranteed kill (``react.kill``). A candidate
+        is forked only when what its last fork found (:attr:`_kill_seen`) can have changed (``react._open``), so
+        most thinks fork nothing. When the stream does the damage only started later (the check's wait), every
+        candidate is forked again at that tick."""
         due = self._kill_at is not None and tick >= self._kill_at
         if due:
-            why, self._kill_at = ["the start chosen"], None
-        if not why:
-            return None
+            self._kill_at = None
+            self._kill_seen.clear()
         f0 = R.FORKS[0]
-        k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, self.his_extra_lives,
-                   not due)
-        for r in self._kill_rows:
-            r["why"] = why
+        k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, self._kill_seen,
+                   self.his_extra_lives, not due, self.kill_triggers)
         self.kill_checks += R.FORKS[0] > f0
         self.kill_forks += R.FORKS[0] - f0
-        for w in why if R.FORKS[0] > f0 else ():
-            self.kill_triggers[w] = self.kill_triggers.get(w, 0) + 1
         if k is not None and k[2]:
             self._kill_at = tick + k[2]
             return None
@@ -327,6 +374,7 @@ class PlanPlayer(RootPlayer):
         return {"decisions": self.n_thinks, "reactions": self.reactions, "kills": self.kills,
                 "steps_played": self.steps_played, "plan_steps": len(self.steps or ()),
                 "kill_checks": self.kill_checks, "kill_forks": self.kill_forks, "kill_triggers": dict(self.kill_triggers),
+                "kill_think_s": {"without a kill fork": self.kill_think_s[0], "with": self.kill_think_s[1]},
                 "forks_run": R.FORKS[0] - self._forks0, "slowest_think_s": round(self.slowest_think_s, 3), "queue": list(self.queue),
                 "weighing": [R.row_words(r) for r in self.weighing], "notes": list(self.notes[-20:])}
 

@@ -1315,12 +1315,12 @@ class Navigator2:
         return self._goal(EnterArena(self, room_name))
 
     def pick_loadout(self, towers: Sequence[str], powers: Sequence[str] | None = None) -> GoalResult:
-        """Pick ``towers`` by name with read-back, then READY; ``powers`` (default ``loadouts.LIVE_POWERS``) are read
-        back from the lobby's power slots into the result's detail (``powers_*``), never clicked."""
+        """Pick ``towers`` by name with read-back, then READY; ``powers`` (default ``league.game.BOT_POWERS``) are
+        read back from the lobby's power slots into the result's detail (``powers_*``), never clicked."""
         if powers is None:
-            from bloonsim.loadout.loadouts import LIVE_POWERS
+            from bloonsim.league.game import BOT_POWERS
 
-            powers = LIVE_POWERS
+            powers = BOT_POWERS
         self.last_loadout, self.last_powers = tuple(towers), tuple(powers)  # wait_match_start re-picks after a map skip
         return self._goal(PickLoadout(self, towers, powers))
 
