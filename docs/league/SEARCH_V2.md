@@ -2,39 +2,26 @@
 
 Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search | search-one | search-show | rounds`.
 
-Defence in the search (branch `search-defend`, 2026-11-24): a test is forked with no Tower Boost first and, if that dies,
-with the uses the line has left (3 a match, counted by use); a round whose kept lines all die is searched again with each
-line tested as it is kept (`Search.round` strict); the test's plan is the whole line (`react.money_step`, live's rule).
-
-Round-end economy (branch `search-open`, 2026-11-24): the kept lines are played 4 rounds on by one rule (`Game.forward`:
-the farm, farm upgrade or eco send earned back soonest counting the wait for its cash; defence only when a round ends
-below half lives), `plan.economy` read there (`END_ROUND` 19, ZOMG pool).
-
-Test rush timing (branch `rush-when`, 2026-11-24; replaces "at the round end" in 4 and 5): for the lines kept at a
-round end, right after each purchase of the line in that round (none bought: at the round end), budget = the most
-cash + sales of the tested boards up to that tick; dead when a test kills it.
-
-## The score now (branch `one-score`, 2026-11-21): one order, no prices; the same in the search and live
+## The score and the tests
 
 1. The game searched: the map, the bot's loadout, nobody on the other side (round bloons only). Moves: place,
    upgrade, eco sends, Red Hot Spikes (free). Never a sale or a boost. Rounds k to k+2 searched, plan kept to k+1.
-2. Economy (`plan.economy`): the money at the end of round `END_ROUND` (16) when nothing more is done = cash + every
+2. Economy (`plan.economy`): the money at the end of round `END_ROUND` (19) when nothing more is done = cash + every
    tower's sale + income x the payouts left + farm bananas a round x `FARM_COLLECT` x the rounds left (at least
-   `MIN_ROUNDS_LEFT`, 5). Eco income and farm output are one rate; there is no near horizon.
+   `MIN_ROUNDS_LEFT`, 4).
 3. The order (`plan.score`): dead below everything (later death better); alive, every life below `HALF_LIVES`
-   (75) before any economy; at or above half, economy only. No price of a life, a boost or a tower anywhere.
-4. A line's value: the mean of that score at the ends of rounds k, k+1, k+2 with the round bloons only; a round end
-   whose board dies to the test rush (`Game.test`) counts as dead there, one that lives keeps its score.
-5. The test rush: budget = cash + every sale of the richest line (`react.funds`); candidates `react.rushes` (the 3
-   largest sets, each plain, camo, regrow, camo regrow where sold: at most 12 forks); the one that takes most lives
-   is forked once with the bot defending as live. At most 32 tests a round end, 3 round ends a search.
-6. Live (`react.defend`): a fork holds when it ends with at least half the lives (below half: no life lost). Else
-   the answers are forked in order (cash purchases and Red Hot Spikes cheapest first, then Tower Boost, then farm
-   sales) to the first that holds; the one whose fork ends best by the same score is taken, at the last think.
-7. Anticipation (`player._think`): when he sold a tower and every `KILL_PERIOD_TICKS`, each rush his cash pays (same
-   list) is forked; the answer is base towers from cash. The kill uses the same list.
-8. The verdict (`table.judge_whole`): economy and lives side by side (V1 economy behind beyond `FW_FRAC`; V2 behind
-   on lives and economy). Everything below this section is the older design.
+   (75) before any economy; at or above half, economy only. No price of a life, a boost or a tower.
+4. A line's value: the mean of that score at the ends of rounds k, k+1, k+2. For the lines kept at a round end the
+   economy is read `FORWARD_ROUNDS` (4) rounds later, played on by one reinvestment rule (`Game.forward`).
+5. The rush tests of those lines (`Search.test`, `Game.test`): right after each purchase of the line in the round
+   (none bought: at the round end). Budget: the most cash + sales (`react.funds`) of the boards tested so far in the
+   round. The rush: of `react.rushes` (3 largest sets x plain, camo, regrow, camo regrow) the one that takes most
+   lives. It is forked with the bot defending as live, the whole line its plan: first with no Tower Boost; if it
+   dies, with the uses the line has left (3 a match). Dead in a test = dead at that round end; a line that lives
+   keeps its score, also when it sold farms in the test (the rush is everything he has).
+6. A round whose kept lines all die is searched again (`Search.round` strict): a line is tested when it is first
+   kept after a purchase and passed over when it dies, lines that bought defence in the round rank first; the lines
+   that come out get the tests of 5 with their whole line.
 
 ## Older design
 

@@ -8,12 +8,14 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing o
      a fork that ends below half the starting lives (below half already: with a life lost) is the trigger. The
      danger trigger (``opponent.danger``: a leak, or sent bloons deep on our side) brings this fork forward.
      Nothing is bought against a rush that is not on our side;
-   * **an opening to kill** (on a think in which our side holds as it is, after a change in what decides a kill,
-     :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked on his side with the round's own bloons, against the board he has after spending all he
-     has on defence and against his own strongest rush at us, with a margin (:func:`~.react.kill`).
+   * **an opening to kill** (on a think in which our side holds as it is; a candidate is forked only when what
+     its last fork found can have changed, :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked
+     on his side with the round's own bloons, against the board he has after spending all he has on defence and
+     against his own strongest rush at us, with a margin (:func:`~.react.kill`).
    A trigger's reaction: of the answers that hold, in their order (the plan's own steps first), the one that is
    back on the plan soonest (:func:`~.react.defend`), or the kill's sales and sends;
-2. else the send stream of a kill under way (until it is out, no plan step is played); else **the
+2. else the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
+   the cash beyond the stream's, and the kill is called off when we would be dead before he is); else **the
    plan**: its first step the board does not satisfy (a due eco step before it while it waits for cash,
    :func:`~.plan.turn`), issued when it is due (:func:`~.plan.due`). That is also the return to the plan after a reaction, and what "the plan
    no longer fits" comes to: the bot is at the first step its board does not satisfy.

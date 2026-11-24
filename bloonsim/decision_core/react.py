@@ -8,7 +8,8 @@ actions, a list of his, and a stream of sends by one side. A fork returns the li
 plan's checkpoint was reached. Nothing here has a price.
 
 Named numbers (each a parameter, nothing else is tuned): :data:`HOLD_TICKS`, :data:`HOLD_N`, :data:`GOAL_N`,
-:data:`RUSH_TICKS`, :data:`RUSH_N`, :data:`KILL_MARGIN`, :data:`DEFEND_MARGIN`, :data:`SALE_MARGIN`.
+:data:`RUSH_TICKS`, :data:`RUSH_N`, :data:`KILL_MARGIN`, :data:`KILL_AHEAD`, :data:`KILL_N`, :data:`DEFEND_MARGIN`,
+:data:`SALE_MARGIN`.
 """
 
 from __future__ import annotations
@@ -502,8 +503,9 @@ def _natural(gd: Any, rnd: int) -> float:
 
 def _open(old: tuple | None, rbe: float, need: float, board: tuple, nat: float, cash: float) -> str | None:
     """Why a kill candidate is forked now, in words (None: it is not). ``old``: what its last fork found, (the RBE
-    sent, the damage, the damage a kill needed, his towers, the RBE of the round's own bloons, his cash, whether it
-    did the damage on his board as it stood). A fork is run only when its inputs moved so that "no kill" can have
+    sent, the damage of the fork that failed, the damage a kill needed, his towers, the RBE of the round's own
+    bloons, his cash, whether it did the damage on his board as it stood, the damage there). A fork is run only
+    when its inputs moved so that "no kill" can have
     become "kill": a tower of his is gone; or the gap can have closed: a unit of RBE more on his track, ours or the
     round's own, takes at most one more life, so the damage now is at most the old damage plus the RBE added, and
     that reaches what a kill needs now; or the candidate did the damage and failed on his answer, and he has less
