@@ -443,7 +443,7 @@ class ReactionConfig:
     buys: bool = True
     targeting: bool = True
     abilities: bool = True
-    #: [dec-farm, owner 2026-11-04: "you shouldnt sell if a rush might come bruh sell if it DOES come"] a reaction's
+    #: [dec-farm] a reaction's
     #: SellTower actions (``sell_buy``, a ``buy`` funded by eco sells) go out only while the arming's rush trigger
     #: holds on the window (opponent waves first seen on our track: :meth:`ReactionPolicy.rush_on_field`; a life lost
     #: to the natural round is not a rush) and only as far as the cash on hand (``ReactionView.cash``) does not cover

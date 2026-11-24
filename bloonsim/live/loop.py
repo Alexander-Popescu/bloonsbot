@@ -77,9 +77,8 @@ REFUSE_DECISIONS = 10
 #: added to a finder's fork count when the deadline stops its think (its budget check fails from then on); taken
 #: off the player's records again after the act (:meth:`LivePlayer.decide`). Real fork counts stay far below it.
 DEADLINE_MARK = 1_000_000
-#: [overhaul v2 guard] the action kinds :meth:`LiveLoop._issue` submits only with a valid plan token of the planner
-#: (overhaul v2 spec §5 "Enactor guard", doc removed 2026-11-06; ``search.root.token_of`` /
-#: ``verify``): every cash outlay or board change the planner priced
+#: the action kinds :meth:`LiveLoop._issue` submits only with a valid plan token of the planner
+#: (``search.root.token_of`` / ``verify``): every cash outlay or board change the planner priced
 GUARDED_KINDS: frozenset[str] = frozenset({"PlaceTower", "UpgradeTower", "SellTower", "SendBloons", "ActivatePower"})
 
 #: the deferred-think kinds of the periodic decisions (the deleted think pipeline's; kept for old latency logs)
@@ -119,7 +118,6 @@ LATENCY_FIELDS: dict[str, str] = {
     "send_seen_to_decision_ms": "event: send frame built by the loop -> act end (the loop's own share)",
     "send_seen_to_action_ms": "event: send frame built by the loop -> first action",
     "error": "an exception out of act (the decision is lost; the loop goes on)",
-    # branch live-async (G3 plan §4.3, doc removed 2026-11-06)
     "think_mode": "'inline' (the act runs its thinks, DeadlineForks deadlines) or 'deferred' (the act preps and "
                   "submits them to the think thread; their results apply at their ready tick)",
     "round": "the decision Observation's round",
@@ -140,7 +138,6 @@ LATENCY_FIELDS: dict[str, str] = {
     # branch live-urgency
     "urgent": "how many of this decision's submitted orders carried an urgent mark (a fix need / reaction on the "
               "pros' reaction timing from its trigger; routine orders keep the pair gaps)",
-    # overhaul v2 (spec §5 "Enactor guard", doc removed 2026-11-06)
     "guard_refused": "actions of this decision the enactor guard refused (a PlaceTower / UpgradeTower / SellTower / "
                      "SendBloons / ActivatePower without a valid plan token; never submitted)",
     "guard_farm": "PlaceTower / UpgradeTower of an eco type (reactions.ECO_TOWERS) submitted without a plan token "
@@ -336,9 +333,9 @@ class DecisionRequest:
     stopped: str | None = None  # [dec-reactions] actions not submitted at all: why (LiveLoop._stop_reason)
     stopped_n: int = 0
     urgent_n: int = 0  # [live-urgency] urgent actions submitted (their reaction timing from the trigger)
-    guard_refused: int = 0  # [overhaul v2] actions the enactor guard refused (no valid plan token)
-    guard_farm: int = 0  # [overhaul v2] eco placements / tiers submitted without a token (farms first: exempt)
-    guard_notes: list[str] = field(default_factory=list)  # [overhaul v2] the guard's notes of this decision
+    guard_refused: int = 0  # actions the enactor guard refused (no valid plan token)
+    guard_farm: int = 0  # eco placements / tiers submitted without a token (exempt)
+    guard_notes: list[str] = field(default_factory=list)  # the guard's notes of this decision
     tx: str | None = None  # [W8] the transaction this decision started (live.transaction)
     tx_held: str | None = None  # [W8] the transaction not started: one was running (never superseded)
 
@@ -564,7 +561,7 @@ def _tower_type(obs: Any, tower_id: Any) -> str | None:
 
 
 def _guard_verdict(action: Any, obs: Any) -> str:
-    """[overhaul v2] The enactor guard on one action (overhaul v2 spec §5, doc removed 2026-11-06):
+    """The enactor guard on one action:
 
     * ``"free"``: not a guarded kind (:data:`GUARDED_KINDS`): CollectAt, SetTargeting, TowerCommand, UseAbility (no
       cash outlay, no board change the planner prices), the hand aim, and the rest;
@@ -710,7 +707,7 @@ class LatencyLog:
             "thinks": sum(len(r.get("thinks") or ()) for r in rows),
             "thinks_stopped": sum(1 for r in rows for t in (r.get("thinks") or ()) if t[4]),
             "actions": sum(r["actions"] for r in rows), "errors": sum(1 for r in rows if r.get("error")),
-            # [overhaul v2] the enactor guard (LiveLoop._issue)
+            # the enactor guard (LiveLoop._issue)
             "guard_refused": sum(int(r.get("guard_refused") or 0) for r in rows),
             "guard_farm": sum(int(r.get("guard_farm") or 0) for r in rows),
             **deferred,
@@ -775,8 +772,8 @@ class LiveLoop:
         self.aim = aim
         self.clock = clock or getattr(feed, "clock", time.monotonic)
         self.enactor: Any = as_enactor(actuator, self.clock)
-        #: [live-loadout-line] read once right after the match's first PlaceTower is submitted (``fn() -> dict``;
-        #: E10 match 1 started under CRuleSetPopup and its placements never landed): the summary's
+        #: [live-loadout-line] read once right after the match's first PlaceTower is submitted (``fn() -> dict``):
+        #: the summary's
         #: ``screen_at_first_place`` (the session summary's ``loop`` block), done on the enactment side
         #: (``enact.ScreenProbeEnactor`` around the enactor). None = ``enact.default_screen_probe()`` (the dylib's
         #: screen segment, read-only) when ``realtime``, else off; False = off
@@ -877,7 +874,7 @@ class LiveLoop:
         self.last_tick: int | None = None
         #: [live-log-gaps] the loop clock when :meth:`run` handed the first / the newest frame to :meth:`on_frame`:
         #: the real-time comparison of :meth:`summary` runs over this span, not to ``t_end`` (which includes the
-        #: feed's idle wait after the last frame: E10 match 1, wall 98 s for 68 s of play)
+        #: feed's idle wait after the last frame)
         self.t_first_frame: float | None = None
         self.t_last_frame: float | None = None
 
@@ -963,7 +960,7 @@ class LiveLoop:
         order goes on the pros' reaction timing from its trigger, a routine one on the pair gaps (a burst's later
         inputs keep their scheduled ``gap_s``). ``urgent_n``: the urgent actions submitted (the row's ``urgent``).
 
-        **The enactor guard** ([overhaul v2], spec §5, doc removed 2026-11-06; no knob: absolute):
+        **The enactor guard** (no knob):
         a PlaceTower / UpgradeTower / SellTower / SendBloons / ActivatePower is submitted only with a valid plan token
         of the root's decision (``search.root.token_of`` / ``verify``: the root stamps its
         ``Decision.first_step``). Exempt, submitted without one: CollectAt, SetTargeting, TowerCommand, UseAbility
@@ -1234,8 +1231,8 @@ class LiveLoop:
                     continue
                 self.result_notes.append(f"t{r.ticket.tick} d{r.ticket.decision} {r.status} {r.action!r}: "
                                          f"{r.reason}")
-                # [e10_match11] a CollectAt refusal is per pickup (the actuator's hover cap): its key ("CollectAt",
-                # None) held back every collect of the match for refuse_decisions (9 refusals, ~11 s each)
+                # a CollectAt refusal is per pickup (the actuator's hover cap): its key ("CollectAt", None) would
+                # hold back every collect for refuse_decisions
                 if r.status == "refused" and not r.detail.get("rejected") and self.refuse_decisions \
                         and type(r.action).__name__ != "CollectAt":
                     self._refused[action_key(r.action)] = self._seq + self.refuse_decisions
@@ -1614,8 +1611,8 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
               think_mode: str | None = "deferred", spot_margin: float | None = None,
               from_log: str | None = None) -> dict[str, Any]:
     """One pass of the loop over a recorded trace with a dry-run actuator: the summary (latencies, counts) plus the
-    trace's identity and the machine's load; the table core's labs on ``workers``. ``decision_log``: the player's
-    ``tables/1`` rows (``declog.FileSink``, ``.jsonl`` or ``.jsonl.gz``). ``preset_name`` / ``overrides`` /
+    trace's identity and the machine's load. ``decision_log``: the player's ``plan/1`` records (``declog.FileSink``,
+    ``.jsonl`` or ``.jsonl.gz``). ``preset_name`` / ``overrides`` /
     ``decider`` / ``think_mode`` / ``spot_margin`` / ``from_log`` are accepted and ignored."""
     import os
 

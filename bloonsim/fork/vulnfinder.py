@@ -2406,8 +2406,7 @@ def _granted(state: "MatchState", me: int, shortfall: float) -> "MatchState":
     return st
 
 
-#: [scan.cycle] (owner 2026-11-05: "quickly selling and rebuying the tower to refresh ability. mainly for big things
-#: like ace bomb") an ability slot qualifies when a Damage / DamageSpread under it hits at least this much (game data,
+#: [scan.cycle] an ability slot qualifies when a Damage / DamageSpread under it hits at least this much (game data,
 #: ``engine.abilities.ability_slots`` / the aircraft's ManuallyFired weapons): Ace 0-4 Ground Zero (aircraft slot 5,
 #: AoE 400 + MultiLayerDamage), Buccaneer 0-4 harpoon (slot 3, 20000 + Kill), Sub 0-4 First Strike (slot 3, 6000),
 #: Super 0-4 (slot 6, 1000), Bomb 0-4 (slot 1, 1000); plus the Apprentice 0-4 Phoenix (slot 5, LaunchAircraft
@@ -2548,8 +2547,7 @@ class _UniformStream:
 def cycle_candidates(state: "MatchState", me: int, gd: "GameData", *, cap: float, loadout: Iterable[str] = (),
                      rng: Any = None, min_shift: float = CYCLE_MIN_SHIFT, max_shift: float = CYCLE_MAX_SHIFT,
                      max_n: int = CYCLE_MAX, min_damage: float = CYCLE_MIN_DAMAGE) -> list[Any]:
-    """[scan.cycle] (owner 2026-11-05: "have that as a defence option, quickly selling and rebuying the tower to
-    refresh ability ... slight position changes and timing randomness on each sell / rebuy") ``cycle:<type>#<id>``
+    """[scan.cycle] ``cycle:<type>#<id>``
     rows: a standing tower at its ability tier (:func:`cycle_ability`) whose ability is not ready is sold, placed
     again at a valid spot ``min_shift``..``max_shift`` units from the sold spot (random among valid draws), tiered to
     the ability and fired; ``cycle:<type>`` rows: a loadout ability tower not standing, placed at its best spot

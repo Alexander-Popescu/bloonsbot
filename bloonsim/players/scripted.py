@@ -56,8 +56,7 @@ if TYPE_CHECKING:
     from bloonsim.players.base import MatchInfo
 
 #: the hand-built OPPONENT scripts (meta, easy, bank_farmer, checkpoint_banker): the headless evaluation's scripted
-#: opponents only (owner 2026-11-05: "only the newest strategy should ever work"; the bot never reads this directory)
-#: (in ``bloonsim/eval/opponents`` until the evaluation harness was archived, 2026-11-07)
+#: opponents only (the bot does not read this directory)
 OPPONENT_DIR = Path(__file__).resolve().parent / "opponents"
 
 

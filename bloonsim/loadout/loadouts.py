@@ -99,8 +99,7 @@ POOL = "*"
 SIDES = ("left", "right")
 #: values of the ``loadout=`` player-spec param
 MODES = ("map",)
-#: The towers the bot never holds (the one list; owner 2026-11-03 and 2026-11-14: "the bot should avoid manually
-#: positioned towers"): a tower the player aims or positions by hand. From the game data: Dartling Gun
+#: The towers the bot never holds (the one list): a tower the player aims or positions by hand. From the game data: Dartling Gun
 #: (``TargetingMode`` ManualPassive: fires at the pointer), Mortar (ManualActive: a hand-set ground target),
 #: HeliPilot (``HeliPilotAircraft`` flight modes FollowPlayer / LockInPlace / Patrol: it flies where the player
 #: points). Not the Monkey Ace: ``AcePlane`` has no flight mode, it flies its fixed path. The bot's own loadout is
