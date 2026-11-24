@@ -42,4 +42,10 @@ exclude`). One line per feature: what it was, the last commit it ran in, what wo
 
 - `search_core/`: `tools/replay_session.py` (re-decides a recorded session with `search.root.decide`) and `tools/prune_gate.py` (the identical-decision-records gate, also on the root), archived 2026-11-14 when the search core stopped being selectable (`--core search`, bot kind `search`); the table core is the only decision core. `bloonsim/search/` stays: the table player subclasses `RootPlayer` and the labs use its modules. Last ran in e8c5f68d; revive by moving the tools back and restoring the `core="search"` branch of `live.loop.make_search_player`.
 
+## plans_old_search
+
+- `plans_old_search/`: the 25 plan files of `bloonsim/decision_core/plans/` written by the plan search before its
+  rewrite (the owner, 2026-11-24: invalid); last ran in d0f4a1f1; with no plan file the bot plays its reactions
+  only (`plan.load` returns no steps); revive a file by moving it back to `bloonsim/decision_core/plans/`.
+
 `eval_harness/bloonsim/eval/stats.py` moved to `bloonsim/league/stats.py` (2026-11-12, the league; `pair_wdl` and `bot_score` copied there from `harness.py`).
