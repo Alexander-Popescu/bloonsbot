@@ -102,7 +102,7 @@ def affordable_rushes(obs: Any, state: Any, gd: Any, *, him: int, cash_hi: float
     return out[:max(0, int(max_plans))]
 
 
-#: the rounds the pros rush at (the owner, 2026-11-07: "you cant win if you dont rush"): the round's pro templates
+#: the rounds the pros rush at: the round's pro templates
 #: become explicit attack candidates there (``template_rushes``)
 PRO_RUSH_ROUNDS = (8, 13, 18, 20, 23)
 

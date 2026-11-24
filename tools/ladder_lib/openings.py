@@ -1,4 +1,4 @@
-"""The ``openings`` table (ROUND1_READING.md brief T2(a)): ``OPENINGS_r<K>.md`` beside ``TABLE_r<K>.md``.
+"""The ``openings`` table: ``OPENINGS_r<K>.md`` beside ``TABLE_r<K>.md``.
 
 Per seat: the pro in the seat's first three purchases (``PlaceTower`` / ``UpgradeTower`` the engine accepted,
 rounds 0..K, from run P's action rows of his slot in the reference file; the record's when there is no run P), with
