@@ -169,7 +169,7 @@ class PlanPlayer(RootPlayer):
     # ---- the plan ----
     def _step(self, st: Any, me: int, tick: int, thought: bool) -> list[Any]:
         """The plan's step whose turn it is (``plan.turn``) when it is due. A step that cannot be played at all (its tower does not stand, the
-        engine has no price for it) is dropped. A money step (``react.money``) is issued only on a call whose think
+        engine has no price for it) is dropped. A money step (``react.money``) is issued by ``react.money_step``: only on a call whose think
         (``thought``, else one run now) bought nothing and keeps no cash (:attr:`_keep`): the think's answer comes
         first, and so does the purchase it waits to pay from cash instead of selling a farm; when no purchase
         helps, the step is played whether the board holds or not."""
@@ -188,12 +188,9 @@ class PlanPlayer(RootPlayer):
         if not P.due(s, acts, st, me, self.gd):
             return []
         if R.money(s):
-            if not thought and not self._keep:
-                ans = self._think(st, me, tick)
-                if ans:
-                    return ans
-            if self._keep:
-                return []
+            ans = R.money_step(thought, lambda: self._keep, lambda: self._think(st, me, tick))
+            if ans is not None:
+                return ans
         if s.kind == "sell":
             self.sold.add(i)
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
@@ -236,7 +233,7 @@ class PlanPlayer(RootPlayer):
         self.n_thinks += 1
         self._last_think = tick
         ans = R.defend(st, me, gd, towers, self.steps, self.sold, rows)
-        self._keep = any(r.get("keep") for r in rows)  # the cash is waited for: no money step meanwhile
+        self._keep = R.keeps(rows)  # the cash is waited for: no money step meanwhile
         acts = list(ans.actions) if ans is not None else []
         self._kill_rows = []
         if len(rows) == 1 and not self._stream:  # our side holds as it is: one kill candidate

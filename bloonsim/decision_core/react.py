@@ -70,6 +70,21 @@ def money(s: P.Step) -> bool:
     return s.kind == "eco" or (s.kind in ("buy", "upgrade") and s.tower in ECO_TOWERS)
 
 
+def keeps(rows: Sequence[dict]) -> bool:
+    """Whether the think that wrote ``rows`` (:func:`defend`) waits for the cash of a purchase (its ``keep`` row)."""
+    return any(r.get("keep") for r in rows)
+
+
+def money_step(thought: bool, keep: Any, think: Any) -> list | None:
+    """The one rule of a due money step of the plan (:func:`money`), for the live player and the defended fork
+    (:func:`run` with ``towers``): it is played only after a think that bought nothing and waits for no cash.
+    ``thought``: a think ran on this call (and bought nothing); ``keep()``: the last think waits for cash;
+    ``think()``: run a think now, its actions. None: play the step; else the actions played instead of it (the
+    think's answer; []: the step waits)."""
+    acts = [] if thought or keep() else think()
+    return acts if acts or keep() else None
+
+
 def bananas(ms: Any, me: int) -> list[tuple[float, float]]:
     from bloonsim.engine.collectables import collectables_of
 
@@ -88,7 +103,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     (:func:`money`) of the plan is played, as live; ``stream``: player ``by``'s sends (and a Bloon Boost after them), each issued when the queue takes it;
     ``steps`` / ``sold``: our plan, followed as live (``plan.turn``, ``plan.due``). With a stream the fork ends when its bloons are
     gone. ``towers``: our loadout; given, we defend in the fork as live (on every
-    think the answer of :func:`defend` to what is on our side) and keep our real lives."""
+    think the answer of :func:`defend` to what is on our side, played before any plan step; a money step by
+    :func:`money_step`) and keep our real lives."""
     from bloonsim.constants import SEND_QUEUE_SIZE
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import CollectAt
@@ -106,8 +122,18 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         r.submit(me, a, t0 + DELAY_TICKS)
     for a in his:
         r.submit(him, a, t0 + DELAY_TICKS)
-    left, sold, wait, think, at, late = list(stream), set(sold), 0, 0, None, tuple(late)
+    left, sold, wait, think, at, late, keep = list(stream), set(sold), 0, 0, None, tuple(late), False
     hurt, was = 0, lives0[1]  # his losses summed by chunk: a life pickup that cuts his lives to the game's limit is none
+
+    def ponder(ms: Any, now: int) -> list:
+        """A think of the defended fork: its answer's actions."""
+        nonlocal think, keep
+        rows: list = []
+        a = defend(ms, me, gd, towers, steps, sold, rows)
+        keep = keeps(rows)
+        think = now + (THINK_TICKS if a is None else DELAY_TICKS + 6)
+        return [] if a is None else list(a.actions)
+
     while int(r.tick) < t0 + int(ticks) and not r.over:
         now = int(r.tick)
         ms = r.state
@@ -119,24 +145,25 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
                 break
         for x, y in bananas(ms, me):
             r.submit(me, CollectAt(x, y))
-        if towers is not None and now >= think:
-            a = defend(ms, me, gd, towers, steps, sold, [])
-            think = now + (THINK_TICKS if a is None else DELAY_TICKS + 6)
-            for x in () if a is None else a.actions:
-                r.submit(me, x, now + DELAY_TICKS)
+        thought = towers is not None and now >= think
+        play = ponder(ms, now) if thought else []  # the think's answer comes before any plan step, as live
         if late and P.cost(late, ms, me, gd) <= float(ms.players[me].cash) + 1e-6:
             for a in late:
                 r.submit(me, a, now + DELAY_TICKS)
             late, wait = (), now + DELAY_TICKS + 1
-        if steps and now >= wait:
+        if not play and steps and now >= wait:
             i = P.turn(steps, ms, me, gd, sold)
             acts = () if i is None else P.actions(steps[i], ms, me, gd)
             if acts and P.due(steps[i], acts, ms, me, gd) and not (late and money(steps[i])):
-                for a in acts:
-                    r.submit(me, a, now + DELAY_TICKS)
-                wait = now + DELAY_TICKS + 1
-                if steps[i].kind == "sell":
+                held = money_step(thought, lambda: keep, lambda: ponder(ms, now)) \
+                    if towers is not None and money(steps[i]) else None
+                play = list(acts) if held is None else held
+                if held is None and steps[i].kind == "sell":
                     sold.add(i)
+        for a in play:
+            r.submit(me, a, now + DELAY_TICKS)
+        if play:
+            wait = now + DELAY_TICKS + 1
         if left and now >= t0 + DELAY_TICKS:
             room = SEND_QUEUE_SIZE - int(r.queued_against(by))
             while left and (room > 0 or type(left[0]).__name__ != "SendBloons"):
@@ -436,7 +463,8 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, of
     from bloonsim.match.actions import SellTower
 
     me, him = int(me), 1 - int(me)
-    lives = int(state.players[him].lives) - int(offset)
+    lives = int(state.players[him].lives)
+    lives -= int(offset) * (lives > int(offset))  # a life pickup cut his raised lives to the game's limit: no offset
     need = lives * KILL_MARGIN
     cash = float(state.players[me].cash)
     levels = funds(state, me, gd)
@@ -523,4 +551,4 @@ def row_words(r: dict) -> str:
 
 
 __all__ = ["Answer", "HOLD_N", "HOLD_TICKS", "KILL_MARGIN", "RUSH_N", "RUSH_TICKS", "answers", "bananas", "defend",
-           "economy_of", "funds", "kill", "money", "row_words", "run", "rushes"]
+           "economy_of", "funds", "keeps", "kill", "money", "money_step", "row_words", "run", "rushes"]
