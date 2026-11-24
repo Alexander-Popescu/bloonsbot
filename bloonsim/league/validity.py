@@ -51,7 +51,7 @@ over the same seats (both slots), ``not_worse_than_base`` (each agreement at lea
 Pass levels: :data:`SURVIVE_MIN`, :data:`DEATH_MIN`, :data:`LIVES_ERROR_MAX`, :data:`SPEND_LO`-:data:`SPEND_HI`. A
 line with no cells is not judged (``pass`` None; its count is in ``counts``). A band is judged at
 :data:`MIN_SEAT_BANDS` counted cells or more, and **trusted** when judged, its survive line is judged and passes, and
-every other judged line passes (coordinator 2026-11-13). ``counts.fail`` counts the band's seats by failure kind. A failing band names
+every other judged line passes. ``counts.fail`` counts the band's seats by failure kind. A failing band names
 what to fix (``fix``: survive agreement low = under-defends; death agreement low = over-defends for the seats that
 survived what killed him, under-defends for those that died more than :data:`DEATH_ROUNDS` rounds early (both counted);
 spend above the range = over-defends; below = under-spends) and its :data:`WORST_N` worst seats with what went wrong

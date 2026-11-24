@@ -88,8 +88,8 @@ BUFFERED = 2
 FLOATING_LEVEL = 3
 #: NSWindowCollectionBehavior bits
 CAN_JOIN_ALL_SPACES, MOVE_TO_ACTIVE_SPACE, MANAGED, FULL_SCREEN_AUXILIARY = 1 << 0, 1 << 1, 1 << 2, 1 << 8
-#: managed (the window stays on the ONE Space it was created on: the game's; owner 2026-11-02, the first build joined
-#: every Space) + full-screen auxiliary (it may sit over a full-screen game); never canJoinAllSpaces / moveToActiveSpace
+#: managed (the window stays on the ONE Space it was created on: the game's)
+#: + full-screen auxiliary (it may sit over a full-screen game); never canJoinAllSpaces / moveToActiveSpace
 COLLECTION = MANAGED | FULL_SCREEN_AUXILIARY
 ACCESSORY = 1
 ALPHA_PREMULTIPLIED_LAST = 1

@@ -81,8 +81,8 @@ POOL_EXCLUDE_TOWERS: tuple[str, ...] = ("DartlingGun", "MortarTower")
 #: reacting-seat fits (over the league seats and ``validity.pool_records``), the takeover positions
 #: (``takeover.unusable_reason``), ``tools/probe_cash.py`` / ``tools/probe_diverge.py``. A record with such a tower in
 #: either seat is in none of these.
-#: ``POOL_EXCLUDE_TOWERS_AS_P``: the ladder's P seat, judged from the record (``LadderParams.P_SOURCE`` "record"). ()
-#: (2026-11-13, the coordinator): a Dartling / Mortar pro whose opponent holds none enters as a P seat only
+#: ``POOL_EXCLUDE_TOWERS_AS_P``: the ladder's P seat, judged from the record (``LadderParams.P_SOURCE`` "record").
+#: (): a Dartling / Mortar pro whose opponent holds none enters as a P seat only
 #: (``pool["p_seats"]``, ``p_only``): the ladder plays and judges it, the league skips it (``pool.schedule`` without
 #: ``ladder``), and its run P (his own aims replayed open loop) is untrusted (``ref.untrusted_slots``) and never fills a
 #: quantity.
@@ -97,7 +97,7 @@ POOL_EXCLUDE_LOTTERY = False
 #: and spelling as the data names them: ``"ZOMG"`` is the ZOMG Superdome room; ``"ZOMG_Club"``, ``"BFB"``,
 #: ``"BFB_Club"``, ``"Current_Tournament"`` are other rooms and do not match). A record without a room name is left
 #: out while the filter is on (its own skip reason). () = no room filter beyond the pro selection's own (which is
-#: [zomg-only] the same exact-name set). Owner 2026-11-13: only ZOMG-arena matches are the pro pool. The one
+#: [zomg-only] the same exact-name set). The one
 #: definition is ``dataset_tables.PRO_ROOMS_EXACT``.
 POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: [records-dataset] the dataset the pro seats' records, inputs and withdrawal sidecars are loaded from: a folder name
@@ -142,9 +142,8 @@ PRO_RECORDS_DATASET: str | None = "real_matches_v18"
 #: fidelity), ``reference.json`` (the winner rows) and the takeover positions (``takeover``: the rows at S and E)
 #: read. ``"positions_v6"``: the resync replay of 2026-11-06 (SetCash / SetLives mirror). ``"positions_v18_base"``
 #: (``tools/build_positions.py`` with ``trace.positions.BASE_REPLAY``, 2026-11-13, core ABI 21): the league's base
-#: game of the v18 records; with it the pool's fidelity >= 0.4 holds 18 records (the [local-lives] check; 17 of the
-#: current 31: a seat that dies early in the base game fails its unreached rows), so the switch waits for the
-#: coordinator.
+#: game of the v18 records (under it a seat that dies early in the base game fails its unreached rows of the
+#: pool's fidelity check).
 POOL_POSITIONS: str = "positions_v6"
 #: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
 RECORDS_FALLBACK: set[str] = set()

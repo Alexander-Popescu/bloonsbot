@@ -28,7 +28,7 @@ E, lost: his lives lost S..E, next: the v6 row's next, first: his first move (be
 process per record (``version.game_cmd``), ``--procs`` at a time. A forced rebuild (``--force``) removes the old
 result rows of that record's positions (:func:`clear_results`).
 
-**Usable positions** (coordinator 2026-11-12; :func:`unusable_reason`). Each position is also played at build with
+**Usable positions** (:func:`unusable_reason`). Each position is also played at build with
 the seat's OWN recorded inputs from ``S`` to ``E`` on the run's loop (no bot) and judged against his record at ``E``
 like the bot (:func:`compare_pro`): the self check. A position is not usable when the self check fails or crashed (the
 simulator does not reproduce that window: the pro himself would "lose" it), or when the seat's loadout holds a
@@ -53,7 +53,7 @@ loadout, the version's bot and params, seed ``sha1(pid)``) takes ``slot``; the o
 his standing towers of the same type within :data:`BIND_PX` px (latest placement first), the rest marked sold. Play to
 ``E`` (or a death).
 
-**Compared with the pro at E** (his v6 row at ``E``; coordinator 2026-11-12: income bought is priced): ``ok`` when
+**Compared with the pro at E** (his v6 row at ``E``; income bought is priced): ``ok`` when
 the bot is alive if he was, its lives >= his - :data:`OK_LIVES_SLACK`, and its wealth >= :data:`OK_WEALTH_FRAC` x his,
 ``wealth = cash + every tower's sell value + income x expected remaining payouts`` (:func:`wealth_of`; the payouts
 left after ``E`` = the seat-weighted mean of ``(game end - E) / payout interval`` over the pool's games that end after

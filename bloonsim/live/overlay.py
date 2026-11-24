@@ -166,8 +166,7 @@ def layout(win: WindowGeom, *, beside: bool = False, screen: tuple[float, float,
     point = overlay point) and the strip covers the opponent's half. ``beside``: a strip ``strip_w`` wide right of the
     window (left of it when ``screen`` (x, y, w, h) has no room on the right), with a mini view of the window."""
     if not beside:
-        # [owner 2026-11-05: "move the text part of the overlay off the game, I just want to see the clicks"] the
-        # overlay spans the window plus a strip right of it (left when the screen has no room): the cursor, the click
+        # the overlay spans the window plus a strip right of it (left when the screen has no room): the cursor, the click
         # rings and the banners over the game, every text panel in the strip outside it
         pad = 8.0
         sx = win.w + BESIDE_GAP  # the strip's x in overlay points (right of the window)

@@ -3,7 +3,7 @@
 The catalogue DATA is ``bloonsim/live/screens_spec.json`` over the minimal :data:`STARTER` (an entry with the same
 ``id`` replaces the starter's, a new ``id`` is added, ``"replace_starter": true`` drops the starter).
 
-**Nothing is invented** (owner, 2026-11-04: "why are you inventing ANYTHING ... you have the game binary"). Every
+Every
 widget the navigator may click is identified against the spec's ``derived`` table: the buttons the client's code
 constructs, read from the binary (``game_data/bin/BTDB-Steam``) with their evidence (the constructor call, the name /
 text / sprite / UILayout literals passed there, the handler's compare of the name). An exit states its MEANING
@@ -64,8 +64,7 @@ MATCH_ROLES = frozenset({"game", "end"})
 EXIT_TARGETS: tuple[str, ...] = ROLES + ("dismiss",)
 
 SCREEN_CLASS_PATTERN = r"(Screen|Popup)(_[A-Za-z]+)?$"
-#: the words that close a popup (owner, 2026-11-04: "a popup is closed only by a widget whose text/sprite says
-#: Back/Close/No/Cancel/OK/Continue"); kept for the old field name only
+#: the words that close a popup; kept for the old field name only
 RECOVERY_WORDS: tuple[str, ...] = ("back", "close", "no", "cancel", "ok", "continue")
 #: a meaning -> the tokens a widget's name / text / sprite must hold to carry it when no derived row identifies it
 #: (generic popups); a meaning not here needs a derived row
@@ -81,7 +80,7 @@ MEANING_WORDS: dict[str, frozenset[str]] = {
     # a popup that may be an offer: never its ok / continue (they may buy, watch, join)
     "close_offer": frozenset({"close", "back", "no", "cancel", "later"}),
 }
-#: the generic exit meanings every screen resolves (owner, 2026-11-04: "you have every possible button"): through the
+#: the generic exit meanings every screen resolves: through the
 #: screen's (and its RTTI bases') derived rows whose name / text / icon tokens say the word
 #: (:meth:`Catalogue.meaning_rows`), else through the live widget's tokens. In the order a screen is left by them when
 #: the catalogue gives it no exit toward the goal (navigator2's route fallback)

@@ -4,9 +4,6 @@ Three layers, two contracts (``bloonsim.live.state`` has the first one):
 
     perception --GameState--> decision (bloonsim.search, bloonsim.live.loop) --Action--> enactment (this contract)
 
-Owner, 2026-11-03: "keep everything separate. well define the interfaces between the bot decision logic and the
-enactment logic on the game. These things can be perfected individually".
-
 **The two sides.**
 
 * The decision side (``bloonsim/search`` and the packages it forks through, ``bloonsim.live.loop``) turns a ``GameState`` into
