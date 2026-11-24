@@ -762,7 +762,8 @@ def main_rounds(argv: Sequence[str] | None = None) -> int:
         with open(od / "rounds.log", "a", encoding="utf-8") as log, contextlib.redirect_stdout(log):
             main_search(["--version", a.version] + args + (["--maps", *a.maps] if a.maps else []))
             ts = time.perf_counter() - t0
-            main_run(["--version", "worktree", "--out-version", a.version] + args)
+            main_run(["--version", "worktree", "--out-version", a.version] + args
+                     + (["--maps", *a.maps] if a.maps else []))
             vk = write_table(a.version, "own", k)[1]
         lw = [not w.get("fail") for w in (v.get("whole") or {} for v in vk) if w.get("counted")]
         line = (f"round {k}: {len(list(_dir(a.version, k).glob('*.json')))} plans, search {ts:.0f} s; ladder: "

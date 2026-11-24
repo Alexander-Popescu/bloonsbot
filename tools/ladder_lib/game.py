@@ -453,13 +453,15 @@ def main_one(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def survival_fids() -> list[str]:
+def survival_fids(maps: Sequence[str] | None = None) -> list[str]:
     """Every ``pool.schedule`` fixture of kind ``pro_recorded``, in schedule order, the P seats only included
     ([pool-roles] ``schedule(ladder=True)``)."""
     from bloonsim.league import pool as P
     from bloonsim.league.scoring import RECORDED
 
-    return [str(f["fid"]) for f in P.schedule(P.load_pool(), ladder=True) if f["opp_kind"] == RECORDED]
+    pool = P.load_pool()
+    on = {s["seat"] for s in P.ladder_seats(pool) if maps is None or s["map"] in maps}
+    return [str(f["fid"]) for f in P.schedule(pool, ladder=True) if f["opp_kind"] == RECORDED and f["seat"] in on]
 
 
 def script_path() -> Path:
@@ -489,6 +491,7 @@ def main_run(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--loadout", default="own", choices=("own", "pro"))
     ap.add_argument("--hold-rounds", type=int, default=1, choices=(1, 2))
     ap.add_argument("--fids", nargs="*", default=None)
+    ap.add_argument("--maps", nargs="*", default=None, help="only the seats on these maps")
     ap.add_argument("--first", type=int, default=None, help="only the first N fixtures of the schedule")
     ap.add_argument("--rerun", action="store_true")
     ap.add_argument("--cap-s", type=float, default=900.0, help="wall seconds a game may take (a round-6 game "
@@ -508,7 +511,7 @@ def main_run(argv: Sequence[str] | None = None) -> int:
     if not V.engine_built(root):
         print(f"run: {root}: no built engine (tools/league.py repin, or tools/build_core.py there)", file=sys.stderr)
         return 2
-    fids = list(a.fids) if a.fids else survival_fids()
+    fids = list(a.fids) if a.fids else survival_fids(a.maps)
     if a.first is not None:
         fids = fids[: int(a.first)]
     od = out_dir(a.out_version or vid, a.loadout, a.k)
