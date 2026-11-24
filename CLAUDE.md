@@ -1,9 +1,9 @@
 # Rules of work (read by every agent)
 
-The plan is `docs/PLAN_2026-11-12_LEAGUE.md` (the round ladder: the bot is made perfect one round at a time from
-round 1 against the ZOMG pro in the same seat, by search and drills; the league is only the last gate of each block
-of rounds; the work list is its §5.5); goals and doctrine are `docs/PLAN.md` §2. `docs/README.md` is the map of the
-repo. This file is the operating rules; it is short on purpose.
+How the bot decides: it plays a stored plan per map (`bloonsim/decision_core/`, plans in its `plans/` folder) and
+reacts live to what the opponent does; the plans are written by the plan search (`tools/ladder_lib/search.py`,
+described at the top of `docs/league/SEARCH_V2.md`). `docs/README.md` is the map of the repo. Older plan documents
+describe mechanisms that no longer exist; the code is the truth. This file is the operating rules.
 
 ## Guiding principle (the owner, 2026-11-14): fast, simple, one way
 
@@ -52,14 +52,12 @@ For every agent:
 
 - One agent per task, one worktree under `wt/` per code task. Code only; docs only when the task says so.
 - The only check an agent runs is the smoke check: `tools/smoke.py` (imports, one short headless game to its end,
-  the live loop's replay mode starts; until that tool exists, `-m pytest -q tests/test_smoke.py -x`). Engine
+  the live loop's replay mode starts). Engine
   checks (`tests/conformance`, `tests/fast`) only when a file under `engine/`, `cpp/`, `fast/` or `match/` changed.
 - No new tests outside those. The rest of `tests/` is frozen: not extended, not required to pass; a test that
   blocks a change the ladder accepts is removed with the change.
 - An agent may run ladder rounds and searches (`tools/ladder.py`) on the round and seats its brief names, as the
-  measurement of its own fix: one run at a time, at most 6 processes. A change is accepted for a round when the
-  round's exit numbers hold (plan §5.A) and earlier rounds did not move. The league is run only by the
-  coordinator, as the gate after a block of rounds, on a version with a clean scan.
+  measurement of its own fix: one run at a time, at most 6 processes. The league is run only by the coordinator.
 - Bugs are fixed at once: a fix is started in the same turn a bug is found, and every open issue names who is
   fixing it. Hand nothing back with a known defect open inside the brief; list every
   defect, doubt and never-run path you know of. The coordinator keeps them in `docs/league/OPEN_ISSUES.md`; an issue
@@ -72,24 +70,19 @@ For every agent:
 - Unused features are archived under `archive/<feature>/` with their tests, never deleted; only duplicates of a
   surviving concept are deleted.
 - Input to the game only through the dylib ring; no manual-aim towers live; every real match needs the owner's go.
-- A proxy term in a value is a rule in disguise; price real effects (forward economy, lives, his forced spend).
-  Where no trustworthy price exists, a rule is allowed only as a named parameter the ladder or the league can tune
-  or switch off.
-- Opponents and reference numbers come only from ZOMG-arena pro replays. On the ladder the bot, playing whatever
-  loadout it chooses, is compared with the pro who sat in the same seat receiving the same sends; the bar for a
-  round is a better winning position than every recording, unless the recording shows a longer play (a later
-  defence or rush) that explains the difference. Drills (recorded rushes moved onto the bot's position, and sends
-  the opponent can pay for) train and score the bot; a league gate verdict uses pro seats only. No
+- The plan search has no opponent: it never replays a recording or a recorded send. A board is ranked by
+  surviving the strongest rush an opponent could afford, then by its economy (cash, tower sale values, eco income
+  and farm output to the end round). Nothing is priced in dollars that is not money (no price of a life or of a
+  power use). A plan never sells a tower and never plans a boost; nothing bought to survive a test rush is saved
+  to the plan.
+- The bot's fixed loadout and powers are constants (`league.game.BOT_TOWERS`, `BOT_POWERS`). Pro recordings
+  (ZOMG-arena rooms only) are used as a comparison afterwards (the ladder), never inside the search. No
   bot-against-bot game counts anywhere.
-- Moves and behaviours may be stored (the owner, 2026-11-13) on two conditions: (1) the bot always plays
-  optimally: a stored move is one the per-round search or drills found best for that situation, and it is used
-  only where it still is; (2) the bot can react to anything in real time: there is never a situation where it has
-  no recourse, so the live decision always reads the real position, generates and forks its own options beside
-  any stored one, and takes the better. What cannot be stored (the unseen) is covered by the evaluation, option
-  generation and search the round's work fits. Stored material is tested on matches held out of it.
+- Live, the bot plays its plan and reacts to what is really on the track: there is never a situation where it has
+  no recourse. Before a rush is seen it may only place base towers from cash; upgrades, powers and farm sales
+  wait until the rush is on the track.
 - The simulator must replay the ZOMG records with no gameplay-affecting difference (randomness and floating-point
-  differences are tolerated). Any such difference is a bug fixed at once, never a reason to exclude a match or
-  accept a percentage; a round block is opened only when none remains in it.
-- No new decision architecture: every change is a challenger to the champion on the table stack.
+  differences are tolerated). Any such difference is a bug fixed at once, never a reason to exclude a match.
+- Comments and docs state what the code does and checkable facts. No verdicts, no past results as reasons, no
+  strategy opinions: decisions are made by logic at the time.
 - Every live match is entered in `docs/RESULTS.md`; its positions are kept for reproducing a loss.
-- A behaviour found missing is added to the plan's §5.5 list, never parked.
