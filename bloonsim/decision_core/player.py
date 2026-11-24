@@ -10,8 +10,8 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing o
      Nothing is bought against a rush that is not on our side;
    * **an opening to kill** (every :data:`KILL_PERIOD_TICKS`): the sends our cash and our sales pay, forked on his
      side against his own answers, with a margin (:func:`~.react.kill`).
-   A trigger's reaction: of the answers that hold, in their order (the plan's own steps first), the one that ends
-   the next round best (:func:`~.react.defend`, ``plan.score``), or the kill's sales and sends;
+   A trigger's reaction: of the answers that hold, in their order (the plan's own steps first), the one that is
+   back on the plan soonest (:func:`~.react.defend`), or the kill's sales and sends;
 2. else the send stream of a kill under way; else **the plan**: its first step the board does not satisfy, issued
    when it is due (:func:`~.plan.due`). That is also the return to the plan after a reaction, and what "the plan
    no longer fits" comes to: the bot is at the first step its board does not satisfy.
