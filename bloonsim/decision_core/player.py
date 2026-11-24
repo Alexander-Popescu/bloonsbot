@@ -80,13 +80,14 @@ class PlanPlayer(RootPlayer):
         self._step_i: int | None = None
         self._stream: list[Any] = []  # the sends of a kill under way
         self._think_at = self._last_think = 0
-        self._kill_seen: dict | None = None  # ``react.watch`` at the last think that looked for a kill
+        self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
         self._kill_at: int | None = None  # the tick of the start a kill waits for
         self.kill_checks = self.kill_forks = 0
-        self.kill_triggers: dict[str, int] = {}  # kill checks by the change that asked for them
+        self.kill_triggers: dict[str, int] = {}  # the kill candidates forked, by the change that asked for it
         self._lives: int | None = None
         self._keep = False  # the last think waits for the cash of a purchase (``react.defend``'s ``keep`` row)
         self.slowest_think_s = 0.0
+        self.kill_think_s = [0.0, 0.0]  # the slowest think with no kill fork, with one
         self._shown: Any = None
         self.n_thinks = self.reactions = self.kills = self.steps_played = 0
         self._forks0 = R.FORKS[0]
@@ -234,10 +235,24 @@ class PlanPlayer(RootPlayer):
         gd, towers, rows = self.gd, self.cfg.towers, []
         self.n_thinks += 1
         self._last_think = tick
-        ans = R.defend(st, me, gd, towers, self.steps, self.sold, rows)
+        spare = st
+        off: list = []
+        if self._stream and not R.stands(st, me, gd, self._stream, self.his_extra_lives):
+            self._stream = []  # we would be dead before he is: the defence takes the kill's cash
+            off = [{"kind": "answer", "what": "the kill is called off: we would be dead before he is",
+                    "state": "taken"}]
+        if self._stream:  # the cash the kill's sends still take is not the defence's
+            from bloonsim.match.snapshot import clone_state
+
+            c = P.cost([a for a in self._stream if type(a).__name__ == "SendBloons"] or self._stream, st, me, gd)
+            spare = clone_state(st)
+            spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
+        ans = R.defend(spare, me, gd, towers, self.steps, self.sold, rows)
+        rows += off
         self._keep = R.keeps(rows)  # the cash is waited for: no money step meanwhile
         acts = list(ans.actions) if ans is not None else []
         self._kill_rows = []
+        f0 = self.kill_forks
         if len(rows) == 1 and not self._stream:  # our side holds as it is
             k = self._kill(st, me, tick)
             if k is not None:
@@ -247,32 +262,26 @@ class PlanPlayer(RootPlayer):
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
         self._think_at = tick + (URGENT_TICKS if acts else PERIOD_TICKS)
-        self.slowest_think_s = max(self.slowest_think_s, time.perf_counter() - t0)
+        dt = time.perf_counter() - t0
+        self.slowest_think_s = max(self.slowest_think_s, dt)
+        k = self.kill_forks > f0  # slowest think that forked for a kill, and slowest that did not
+        self.kill_think_s[k] = max(self.kill_think_s[k], round(dt, 3))
         return acts
 
     def _kill(self, st: Any, me: int, tick: int) -> tuple | None:
-        """The kill check of this think, if one is due: (our sales, the stream) of a guaranteed kill. A change in
-        what decides a kill since the last think (``react.changed``: a new round, his lives dropped, his cash fell,
-        his towers changed, a send our cash now pays, a new send or Bloon Boost) asks for the check
-        (``react.kill``); with no change, no fork. When the stream does the damage only started later (the check's
-        wait), the check is run again at that tick."""
-        seen = R.watch(st, me, self.gd, self.his_extra_lives)
-        why = R.changed(self._kill_seen, seen)
-        self._kill_seen = seen
+        """The kill check of this think: (our sales, the stream) of a guaranteed kill (``react.kill``). A candidate
+        is forked only when what its last fork found (:attr:`_kill_seen`) can have changed (``react._open``), so
+        most thinks fork nothing. When the stream does the damage only started later (the check's wait), every
+        candidate is forked again at that tick."""
         due = self._kill_at is not None and tick >= self._kill_at
         if due:
-            why, self._kill_at = ["the start chosen"], None
-        if not why:
-            return None
+            self._kill_at = None
+            self._kill_seen.clear()
         f0 = R.FORKS[0]
-        k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, self.his_extra_lives,
-                   not due)
-        for r in self._kill_rows:
-            r["why"] = why
+        k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, self._kill_seen,
+                   self.his_extra_lives, not due, self.kill_triggers)
         self.kill_checks += R.FORKS[0] > f0
         self.kill_forks += R.FORKS[0] - f0
-        for w in why if R.FORKS[0] > f0 else ():
-            self.kill_triggers[w] = self.kill_triggers.get(w, 0) + 1
         if k is not None and k[2]:
             self._kill_at = tick + k[2]
             return None
@@ -327,6 +336,7 @@ class PlanPlayer(RootPlayer):
         return {"decisions": self.n_thinks, "reactions": self.reactions, "kills": self.kills,
                 "steps_played": self.steps_played, "plan_steps": len(self.steps or ()),
                 "kill_checks": self.kill_checks, "kill_forks": self.kill_forks, "kill_triggers": dict(self.kill_triggers),
+                "kill_think_s": {"without a kill fork": self.kill_think_s[0], "with": self.kill_think_s[1]},
                 "forks_run": R.FORKS[0] - self._forks0, "slowest_think_s": round(self.slowest_think_s, 3), "queue": list(self.queue),
                 "weighing": [R.row_words(r) for r in self.weighing], "notes": list(self.notes[-20:])}
 
