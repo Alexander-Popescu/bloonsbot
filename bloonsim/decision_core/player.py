@@ -8,12 +8,14 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing o
      a fork that ends below half the starting lives (below half already: with a life lost) is the trigger. The
      danger trigger (``opponent.danger``: a leak, or sent bloons deep on our side) brings this fork forward.
      Nothing is bought against a rush that is not on our side;
-   * **an opening to kill** (every :data:`KILL_PERIOD_TICKS`): the sends our cash and our sales pay, forked on his
-     side against his own answers, with a margin (:func:`~.react.kill`).
+   * **an opening to kill** (on every think in which our side holds as it is, one candidate send a think, in
+     turn): a send our cash and our sales pay, forked on his side against the board he has after spending all he
+     has on defence, with a margin (:func:`~.react.kill`).
    A trigger's reaction: of the answers that hold, in their order (the plan's own steps first), the one that is
    back on the plan soonest (:func:`~.react.defend`), or the kill's sales and sends;
-2. else the send stream of a kill under way; else **the plan**: its first step the board does not satisfy, issued
-   when it is due (:func:`~.plan.due`). That is also the return to the plan after a reaction, and what "the plan
+2. else the send stream of a kill under way (until it is out, no plan step is played); else **the
+   plan**: its first step the board does not satisfy (a due eco step before it while it waits for cash,
+   :func:`~.plan.turn`), issued when it is due (:func:`~.plan.due`). That is also the return to the plan after a reaction, and what "the plan
    no longer fits" comes to: the bot is at the first step its board does not satisfy.
 
 What it shows (the overlay, the decision log's ``plan`` records, :meth:`report`): :attr:`queue`, the plan's next
@@ -34,8 +36,6 @@ SCHEMA = "plan/1"
 PERIOD_TICKS = R.THINK_TICKS
 #: after a reaction, and when the danger trigger fires, the next think comes this soon (the answer has landed)
 URGENT_TICKS = R.DELAY_TICKS + 6
-#: the kill analysis runs this often
-KILL_PERIOD_TICKS = 300
 #: an action of ours with no result after this many ticks is taken as lost
 RETRY_TICKS = 120
 #: the queue shows this many steps
@@ -52,12 +52,21 @@ class PlanPlayer(RootPlayer):
     per change of the two lists; ``own_schedule`` False = live (actions are stamped for the loop's guard either way)."""
 
     name = "plan"
+    #: lives a harness added to the opponent to keep a recorded seat alive; the kill is judged without them
+    his_extra_lives = 0
 
     def __init__(self, gd: Any = None, *, log_sink: Any = None, seed: int = 1,
                  echo: Callable[[str], None] | None = None, towers: Sequence[str] = (),
                  own_schedule: bool = True) -> None:
+        self._fresh: list[str] = []  # the notes not yet in a ``plan`` record
         super().__init__(gd, log_sink=log_sink, seed=seed, echo=echo, towers=towers, own_schedule=own_schedule)
         self._new_match()
+
+    def _note(self, msg: str) -> None:
+        """A note (a plan step dropped, a placement moved): kept for :meth:`report` and written in the next ``plan``
+        record's ``notes``."""
+        super()._note(msg)
+        self._fresh.append(msg)
 
     def _new_match(self) -> None:
         self.steps: tuple[P.Step, ...] | None = None  # loaded at the first call (the map side is the state's)
@@ -71,7 +80,7 @@ class PlanPlayer(RootPlayer):
         self._pending: list[tuple[Any, int, int | None]] = []  # (action, tick, plan step) with no result yet
         self._step_i: int | None = None
         self._stream: list[Any] = []  # the sends of a kill under way
-        self._think_at = self._kill_at = self._last_think = 0
+        self._think_at = self._kill_n = self._last_think = 0
         self._lives: int | None = None
         self._keep = False  # the last think waits for the cash of a purchase (``react.defend``'s ``keep`` row)
         self.slowest_think_s = 0.0
@@ -128,7 +137,8 @@ class PlanPlayer(RootPlayer):
             thought = tick >= self._think_at
             if thought:
                 acts = self._think(st, me, tick)
-            acts = acts or self._send(st, me) or self._step(st, me, tick, thought)
+            # a kill under way: no plan step is played with its cash
+            acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought))
         if acts:
             token = f"plan@{tick}"
             clear_tokens(keep=token)
@@ -158,7 +168,7 @@ class PlanPlayer(RootPlayer):
 
     # ---- the plan ----
     def _step(self, st: Any, me: int, tick: int, thought: bool) -> list[Any]:
-        """The plan's next step when it is due. A step that cannot be played at all (its tower does not stand, the
+        """The plan's step whose turn it is (``plan.turn``) when it is due. A step that cannot be played at all (its tower does not stand, the
         engine has no price for it) is dropped. A money step (``react.money``) is issued only on a call whose think
         (``thought``, else one run now) bought nothing and keeps no cash (:attr:`_keep`): the think's answer comes
         first, and so does the purchase it waits to pay from cash instead of selling a farm; when no purchase
@@ -166,7 +176,7 @@ class PlanPlayer(RootPlayer):
         import math
 
         while True:
-            i = P.next_index(self.steps, st, me, self.sold)
+            i = P.turn(self.steps, st, me, self.gd, self.sold)
             if i is None:
                 return []
             s = self.steps[i]
@@ -225,15 +235,14 @@ class PlanPlayer(RootPlayer):
         gd, towers, rows = self.gd, self.cfg.towers, []
         self.n_thinks += 1
         self._last_think = tick
-        period = tick >= self._kill_at
-        if period:
-            self._kill_at = tick + KILL_PERIOD_TICKS
         ans = R.defend(st, me, gd, towers, self.steps, self.sold, rows)
         self._keep = any(r.get("keep") for r in rows)  # the cash is waited for: no money step meanwhile
         acts = list(ans.actions) if ans is not None else []
-        if not acts and not self._stream and period:
-            self._kill_rows = []
-            k = R.kill(st, me, gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows)
+        self._kill_rows = []
+        if len(rows) == 1 and not self._stream:  # our side holds as it is: one kill candidate
+            self._kill_n += 1
+            k = R.kill(st, me, gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, self.his_extra_lives,
+                       self._kill_n)
             if k is not None:
                 self.kills += 1
                 acts, self._stream = list(k[0]), list(k[1])
@@ -264,14 +273,15 @@ class PlanPlayer(RootPlayer):
         if not steps:
             self.queue = [f"no plan for {st.sides[me].map_name} {st.sides[me].map_side}"]
         words = [R.row_words(r) for r in self.weighing]
-        if (self.queue, words) == self._shown and not acts:
+        if (self.queue, words) == self._shown and not acts and not self._fresh:
             return
         self._shown = (list(self.queue), words)
+        notes, self._fresh = self._fresh, []
         pl = st.players
         side = lambda p: {"cash": round(float(pl[p].cash), 1), "income": round(float(pl[p].income), 1),  # noqa: E731
                           "lives": int(pl[p].lives)}
         self._write({"type": "plan", "schema": SCHEMA, "tick": tick, "round": rnd, "queue": list(self.queue),
-                     "weighing": words, "rows": self.weighing, "acts": [repr(a) for a in acts],
+                     "weighing": words, "rows": self.weighing, "acts": [repr(a) for a in acts], "notes": notes,
                      "state": {"tick": tick, "round": rnd, "me": side(me), "them": side(1 - me)}})
         if self.echo is not None:
             self.echo(f"t{tick} r{rnd} plan: " + " | ".join(self.queue[:3]))
@@ -311,4 +321,4 @@ def make_plan_player(gd: Any, index: int, info: Any, *, log_sink: Any = None, ma
     return lp
 
 
-__all__ = ["KILL_PERIOD_TICKS", "PERIOD_TICKS", "PlanPlayer", "SCHEMA", "make_plan_player"]
+__all__ = ["PERIOD_TICKS", "PlanPlayer", "SCHEMA", "make_plan_player"]

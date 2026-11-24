@@ -360,6 +360,7 @@ def run_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier: str, 
         off = LIVES_OFFSET if kind == "pro_recorded" else 0
         if off:  # the survival game: nothing we send ends it (his real lives are read from his events)
             ms0.players[p].lives = int(ms0.players[p].lives) + off
+            bot.his_extra_lives = off  # the bot's kill is judged against his real lives
         r = Rollout(ms0, gd, copy=False, require_native=False)
         for i, s in enumerate(slots):
             bind = getattr(s.player, "bind_match", None)

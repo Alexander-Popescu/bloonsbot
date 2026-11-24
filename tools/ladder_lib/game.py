@@ -254,6 +254,7 @@ def _setup_rest(fixture: Mapping[str, Any], gd: Any, cfg: Any, game: dict, b: in
     start = {"lives": start_lives, "cash": [float(ms0.players[0].cash), float(ms0.players[1].cash)],
              "income": [float(ms0.players[0].income), float(ms0.players[1].income)]}
     ms0.players[p].lives = int(ms0.players[p].lives) + G.LIVES_OFFSET
+    bot.his_extra_lives = G.LIVES_OFFSET  # the bot's kill is judged against his real lives
     # one clock: the record's round starts and seeds, the clock of the opponent's inputs, of P and of the plan search
     from bloonsim.league import paths
     from bloonsim.players.pro import load_records
