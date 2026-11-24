@@ -79,8 +79,9 @@ For every agent:
   (ZOMG-arena rooms only) are used as a comparison afterwards (the ladder), never inside the search. No
   bot-against-bot game counts anywhere.
 - Live, the bot plays its plan and reacts to what is really on the track: there is never a situation where it has
-  no recourse. Before a rush is seen it may only place base towers from cash; upgrades, powers and farm sales
-  wait until the rush is on the track.
+  no recourse. It buys nothing against a rush that is not on the track. Against one that is, upgrades come before
+  new towers, and the answer taken is the one that leaves the best position with the plan continuing, not the
+  cheapest.
 - The simulator must replay the ZOMG records with no gameplay-affecting difference (randomness and floating-point
   differences are tolerated). Any such difference is a bug fixed at once, never a reason to exclude a match.
 - Comments and docs state what the code does and checkable facts. No verdicts, no past results as reasons, no
