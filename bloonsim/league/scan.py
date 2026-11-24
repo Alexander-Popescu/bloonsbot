@@ -6,8 +6,7 @@ League logs: ``logs/<version>/<version>__<match>_<slot>_s__<tier>.jsonl.gz``; la
 ``ladder/<version>/<loadout>/r<K>/<match>_<slot>_s.jsonl.gz``.
 
 A check is a function ``check(game) -> [hit]`` registered in :data:`CHECKS`. A hit: ``game``, ``check``, ``tick``,
-``round``, ``lives``, ``cash``, ``what``. Not in the log: the plan steps the player dropped (its ``notes``, kept in
-``PlanPlayer.report`` only), see :data:`LEFT_OUT`.
+``round``, ``lives``, ``cash``, ``what``. The player's notes (a plan step dropped) are each record's ``notes``.
 """
 
 from __future__ import annotations
@@ -209,11 +208,16 @@ class Check:
     fn: Callable[[Game], list[dict[str, Any]]]
 
 
+def check_dropped(g: Game) -> list[dict[str, Any]]:
+    """A plan step the player dropped (refused for good, or not playable): a note of a record's ``notes``."""
+    return [hit(g, "dropped", int(r["tick"]), str(n), r) for r in g.recs for n in r.get("notes") or ()
+            if "the plan goes on without it" in str(n)]
+
+
 CHECKS: tuple[Check, ...] = tuple(Check(f.__name__[6:], (f.__doc__ or "").strip().rstrip("."), f) for f in (
-    check_crash, check_no_plan, check_refused, check_no_answer, check_death))
+    check_crash, check_no_plan, check_refused, check_dropped, check_no_answer, check_death))
 #: what a scan cannot read from the logs
-LEFT_OUT = {"dropped_steps": "the plan steps the player dropped (refused for good, or not playable) are in its "
-                             "notes, which the log does not hold"}
+LEFT_OUT: dict[str, str] = {}
 
 
 def scan_game(g: Game) -> list[dict[str, Any]]:
