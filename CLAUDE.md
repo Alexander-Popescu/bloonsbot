@@ -36,7 +36,9 @@ A command outside the shapes below is blocked or, worse, prompts a user who is n
 
 ## Agents
 
-Two kinds of agent, by model:
+Two kinds of agent, by model, and no other (the owner, 2026-11-24): every agent runs on Fable or Opus. Never
+Haiku, never Sonnet, for any task, including searches and file reads; an agent type that would run on another
+model (Explore, a default subagent model) is not used, and every spawn names its model.
 
 - **Fable: analysis, planning, orchestration.** The coordinator is Fable. Fable agents read the league report and
   the losses, decide what to change and why, write the briefs, read the diffs, and give verdicts. A Fable agent
