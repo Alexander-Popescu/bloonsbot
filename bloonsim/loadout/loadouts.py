@@ -109,14 +109,8 @@ MODES = ("map",)
 #: ``search.moves``, ``ladder_lib.atoms`` / ``spots2``). ``league.paths.POOL_EXCLUDE_TOWERS`` is another question
 #: (records whose replayed aims are not trusted), not the bot's loadout.
 MANUAL_AIM_TOWERS = ("DartlingGun", "MortarTower", "HeliPilot")
-#: [t9-powers-loadout] the live power triple (overhaul plan T9, doc removed 2026-11-06; E10 match 6 lost
-#: r18 with Monkey Glue / Eco Boost / Improved Boost: no power that pops a MOAB). One per category (MaximumPowers 3,
-#: one per category): Tower = Tower Boost (the MOAB answer; pro data ``power_use.json``: 205 holders, 268 uses);
-#: Track = Red Hot Spikes (the most used defensive power: 206 holders, 440 uses; Lightning Bolts 177 / 422 is the
-#: same category, so one of them only); Bloon = Improved Bloon Boost (kept for the rush bursts, ``live.enact``
-#: ``is_bloon_boost``). Eco Boost goes (the Economy category has no slot left). The arena lobby does not change
-#: powers (profile-level: the POWERS & TOWERS menu's powers loadout); the lobby reads them back against this
-LIVE_POWERS = ("TowerPower_Boost", "TrackPower_RedHotSpikes", "BloonPower_ImprovedBoost")
+#: The bot's powers are one constant, ``league.game.BOT_POWERS``; the arena lobby does not change powers (they are
+#: the profile's powers loadout), it reads them back against that constant (``live.navigator2.pick_loadout``).
 #: the most powers a loadout holds (``MaximumPowers``, Default.mode)
 MAX_POWERS = 3
 

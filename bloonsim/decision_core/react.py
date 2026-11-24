@@ -39,6 +39,9 @@ KILL_MARGIN = 1.25
 KILL_AHEAD = 2.0
 #: the kill candidates forked in one think (the most damage found so far first; the rest at the next thinks)
 KILL_N = 3
+#: a kill's first send lands this many ticks after its sales are decided (live: each sale is clicked and verified,
+#: then the send panel is opened; session arena_20261124_plan: two sales and the panel, about 460)
+KILL_LAG = 450
 #: a defence holds only if it would still hold with this many times the lives the fork loses
 DEFEND_MARGIN = 1.25
 #: a farm is sold only when the fork with no answer, and the fork that waits for the cash, each end too low: the
@@ -99,6 +102,7 @@ def bananas(ms: Any, me: int) -> list[tuple[float, float]]:
 
 def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence[Any] = (), stream: Sequence[Any] = (),
         by: int | None = None, counter: Sequence[Any] = (), start: int = 0, need: float | None = None,
+        lag: int = 0, foe: bool = False,
         steps: Sequence[P.Step] = (), sold: Any = (), ticks: int = HOLD_TICKS,
         towers: Sequence[str] | None = None, goal: int | None = None, least: int = 0, late: Sequence[Any] = ()
         ) -> tuple[int, int, int, Any, int | None]:
@@ -106,8 +110,10 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     rollout at its end, the ticks after which every step of ``steps`` up to index ``goal`` was done: None, not within
     ``ticks``). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
     ``ours`` / ``his``: actions landing after the enact delay (ours ``start`` ticks later); ``late``: ours, issued at
-    the first chunk our cash covers them; ``stream``: player ``by``'s sends and Bloon Boost, from ``start`` ticks on,
-    each send issued when the queue takes it; ``counter``: the other player's, from now. With a stream the fork ends
+    the first chunk our cash covers them; ``stream``: player ``by``'s sends and Bloon Boost, from ``start`` plus
+    ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from now. ``foe``:
+    the stream's target uses every defensive power he holds (:func:`powers`; ours: the bot's) as soon as the engine
+    takes it while sent bloons are on his track. With a stream the fork ends
     when the streams are out and their bloons gone; with ``need`` (the race of a kill) also once he has lost ``need``
     lives or we have lost ours counting :data:`DEFEND_MARGIN` times the fork's.
     ``steps`` / ``sold``: our plan, followed as live (``plan.turn``, ``plan.due``); a money step by the one rule
@@ -132,7 +138,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         r.submit(me, a, t0 + int(start) + DELAY_TICKS)
     for a in his:
         r.submit(him, a, t0 + DELAY_TICKS)
-    flows = [] if by is None else [(by, list(stream), t0 + int(start) + DELAY_TICKS)]  # (sender, sends left, from)
+    # (sender, sends left, from)
+    flows = [] if by is None else [(by, list(stream), t0 + int(start) + int(lag) + DELAY_TICKS)]
     if counter:
         flows.append((1 - by, list(counter), t0 + DELAY_TICKS))
     sold, wait, think, at, late, keep = set(sold), 0, 0, None, tuple(late), False
@@ -187,6 +194,11 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
             break
         r.step(CHUNK_TICKS)
         now = int(r.lives(him))
+        if foe and r.sent_alive(1 - by):
+            from bloonsim.league.game import BOT_POWERS
+
+            for a in powers(r.state, 1 - by, gd, BOT_POWERS if 1 - by == me else None):
+                r.submit(1 - by, a.actions[0])
         hurt, was = hurt + (was - now if 0 < was - now < _EXTRA_LIVES // 2 else 0), now
         if need is not None and (hurt >= need or (lives0[0] - int(r.lives(me))) * DEFEND_MARGIN >= lives0[0]):
             break
@@ -240,18 +252,17 @@ def _spot(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str) -> tuple
     return None
 
 
-def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: Sequence[P.Step] = (), sold: Any = ()
-            ) -> list[Answer]:
+def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: Sequence[P.Step] = (), sold: Any = (),
+            only: Sequence[str] | None = None) -> list[Answer]:
     """The answers of ``side`` in the order they are tried: (0) the defence steps of its plan (``steps``) that are
     not done and can be played now, in plan order: a tower's placement, the next tier of a standing tower; (1) the
-    next tier of each standing defence tower, cheapest first; (2) Red Hot Spikes; (3) Tower Boost (the powers it
-    holds and the engine takes now); (4) a new tower of each defence type at the map's spot; then the purchases
-    of (0), (1) and (4) the cash does not cover, paid by farm sales, in the same order."""
+    next tier of each standing defence tower, cheapest first; (2) Red Hot Spikes; (3) Tower Boost (:func:`powers`,
+    of the names ``only``); (4) a new tower of each defence type of ``towers`` at the map's spot; then the
+    purchases of (0), (1) and (4) the cash does not cover, paid by farm sales, in the same order."""
     from bloonsim.economy.sells import ECO_TOWERS
-    from bloonsim.lab.answers import power_refused_now, price_actions
+    from bloonsim.lab.answers import price_actions
     from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
-    from bloonsim.match.actions import ActivatePower, PlaceTower, SellTower, UpgradeTower
-    from bloonsim.opponent.instant import DEFENSIVE_CATEGORIES, track_point
+    from bloonsim.match.actions import PlaceTower, SellTower, UpgradeTower
 
     side = int(side)
     buys: list[tuple[int, str, Any]] = []
@@ -286,18 +297,31 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: Sequence[
         if cash + sum(x[1] for x in sells) >= c:
             out.append(Answer(label, tuple(SellTower(x[0]) for x in sells) + (a,), float(c),
                               tuple(x[2] for x in sells), group))
+    out += powers(ms, side, gd, only)
+    return sorted(out, key=lambda x: (bool(x.sells), x.group, x.cost * (x.group != 0)))  # stable: (0) in plan order
+
+
+def powers(ms: Any, side: int, gd: Any, only: Sequence[str] | None = None) -> list[Answer]:
+    """The defensive powers ``side`` holds and the engine takes now, as answers (group 2 Red Hot Spikes, 3 the
+    others); ``only``: of these names (ours: the bot's three, whatever the match's loadout gives)."""
+    from bloonsim.lab.answers import power_refused_now
+    from bloonsim.match.actions import ActivatePower
+    from bloonsim.opponent.instant import DEFENSIVE_CATEGORIES, track_point
+
+    side, out = int(side), []
     sd = ms.sides[side]
     for name in [str(t.power) for t in ms.players[side].powers]:
         pd = gd.powers.get(name)
         if pd is None or pd.category not in DEFENSIVE_CATEGORIES or pd.targeting_side not in ("Self", "") \
-                or pd.placement_mode not in ("Tower", "InstantUse", "") or power_refused_now(ms, gd, side, name):
+                or pd.placement_mode not in ("Tower", "InstantUse", "") or power_refused_now(ms, gd, side, name) \
+                or (only is not None and name not in only):
             continue
         xy = track_point(gd, sd.map_name, sd.map_side, name) if pd.placement_mode == "Tower" else None
         if pd.placement_mode != "Tower" or xy is not None:
             a = ActivatePower(name) if xy is None else ActivatePower(name, float(xy[0]), float(xy[1]))
             out.append(Answer(P.NAMES.get(name, name.split("_", 1)[-1]), (a,), 0.0,
                               group=2 + int(name != "TrackPower_RedHotSpikes")))
-    return sorted(out, key=lambda x: (bool(x.sells), x.group, x.cost * (x.group != 0)))  # stable: (0) in plan order
+    return out
 
 
 def _resort(a: Answer) -> tuple:
@@ -359,7 +383,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     held: list[Answer] = []
     best: tuple[float, Answer | None] = (base[1], None)
     sale: bool | None = None
-    for a in answers(state, me, gd, towers, steps, sold):
+    from bloonsim.league.game import BOT_POWERS
+
+    for a in answers(state, me, gd, towers, steps, sold, BOT_POWERS):
         if held and _resort(a) != _resort(held[0]):
             break
         if a.sells and sale is None:  # a farm is sold only when no answer and waiting for the cash both end too low
@@ -480,7 +506,7 @@ def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], offset: int = 0)
     position with nothing bought: he has lost his lives times :data:`KILL_MARGIN` before we have lost ours
     (counting :data:`DEFEND_MARGIN` times the fork's)."""
     need = _his(state, me, offset) * KILL_MARGIN
-    lost, hurt, _n, _r, _at = run(state, me, gd, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS)
+    lost, hurt, _n, _r, _at = run(state, me, gd, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS, foe=True)
     return hurt >= need and lost * DEFEND_MARGIN < int(state.players[int(me)].lives)
 
 
@@ -586,7 +612,8 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
 
     sold = lambda level: tuple(SellTower(i) for i in level[0])  # noqa: E731
     fork = lambda level, c, start=0, board=state, **kw: run(  # noqa: E731
-        board, me, gd, ours=sold(level), stream=c[3], by=me, start=start, ticks=start + RUSH_TICKS, **kw)
+        board, me, gd, ours=sold(level), stream=c[3], by=me, start=start, lag=KILL_LAG, foe=True,
+        ticks=start + KILL_LAG + RUSH_TICKS, **kw)
 
     def note(c: tuple, rbe: float, dmg: float, deep: bool = False, stood: float | None = None) -> None:
         """What ``seen`` keeps of ``c``: the damage of the last fork that failed (``deep``: on his board after
@@ -688,7 +715,8 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
 def _all_in(state: Any, him: int, gd: Any, towers: Sequence[str], ticks: int) -> tuple[Any, list[str]]:
     """(a copy of ``state``, the words) in which ``him`` has spent on defence all he has: his cash, the income of
     the next ``ticks`` paid now, and his farms' sales. He buys the first answer of his list (:func:`answers`, listed
-    again on the new board after each purchase) until the list is empty; one the engine refuses is not tried again."""
+    again on the new board after each purchase) until the list is empty; one the engine refuses is not tried again.
+    His powers are not used here: he uses them when the bloons are on his track (:func:`run` with ``foe``)."""
     from bloonsim.constants import TICK_RATE_HZ
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.snapshot import clone_state
@@ -703,7 +731,7 @@ def _all_in(state: Any, him: int, gd: Any, towers: Sequence[str], ticks: int) ->
     said: list[str] = []
     while True:
         was = board(r.state)
-        a = next((a for a in answers(r.state, him, gd, towers) if a.actions not in refused), None)
+        a = next((a for a in answers(r.state, him, gd, towers, only=()) if a.actions not in refused), None)
         if a is None:
             return r.state, said
         for x in a.actions:

@@ -47,6 +47,9 @@ REFUSED_FOR_GOOD = ("not_in_loadout", "no_such_tower", "max_tier", "illegal_cros
                     "invalid_target_mode", "power_no_uses", "power_invalid_target", "unknown_send", "invalid_argument")
 #: a planned placement is issued at most this many px (each axis) off its spot, inside the field, where legal
 JITTER_PX = 7.0
+#: a placed tower is looked for this far from its issued spot (``live.actuate``: ``place_move_max`` 6 px a step of
+#: its grid, plus its jitter)
+MOVED_PX = 12.0
 
 
 class PlanPlayer(RootPlayer):
@@ -75,6 +78,7 @@ class PlanPlayer(RootPlayer):
         self.sold: set[int] = set()  # the plan's sell steps that went out
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
         self._refused: set[int] = set()  # the buy steps whose refused placement has its note
+        self._issued: dict[int, tuple[float, float]] = {}  # a buy step's issued spot until its tower is seen
         self.queue: list[str] = []
         self.weighing: list[dict[str, Any]] = []
         self._kill_rows: list[dict[str, Any]] = []
@@ -132,6 +136,7 @@ class PlanPlayer(RootPlayer):
             self.steps = P.load(str(sd.map_name), str(sd.map_side))
             self._note(f"plan {sd.map_name} {sd.map_side}: {len(self.steps)} steps")
         self.enact_results(getattr(obs, "action_results", None) or ())
+        self._follow(st, me)
         self._pending = [x for x in self._pending if tick - x[1] <= RETRY_TICKS]
         lives = int(st.players[me].lives)
         leak, self._lives = self._lives is not None and lives < self._lives, lives
@@ -202,12 +207,40 @@ class PlanPlayer(RootPlayer):
         if s.kind == "sell":
             self.sold.add(i)
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
-            q, old = (float(acts[0].x), float(acts[0].y)), s.spot
-            self.steps = tuple(dataclasses.replace(x, spot=q) if j >= i and x.tower == s.tower and x.spot is not None
-                               and math.dist(x.spot, old) <= P.SPOT_PX else x for j, x in enumerate(self.steps))
+            self._issued[i] = self._respot(i, (float(acts[0].x), float(acts[0].y)))
         self.steps_played += 1
         self._step_i = i
         return list(acts)
+
+    def _respot(self, i: int, q: tuple[float, float]) -> tuple[float, float]:
+        """Buy step ``i`` and its tower's later steps now have spot ``q``; returns it."""
+        import math
+
+        s = self.steps[i]
+        self.steps = tuple(dataclasses.replace(x, spot=q) if j >= i and x.tower == s.tower and x.spot is not None
+                           and math.dist(x.spot, s.spot) <= P.SPOT_PX else x for j, x in enumerate(self.steps))
+        return q
+
+    def _follow(self, st: Any, me: int) -> None:
+        """An issued placement whose tower stands elsewhere (the live enactor moves a spot that lacks room): the
+        plan follows the position the game reports, the tower of the step's type nearest the issued spot within
+        :data:`MOVED_PX` that is no other step's."""
+        import math
+
+        for i, q in list(self._issued.items()):
+            s = self.steps[i]
+            if P.tower_at(st, me, s.tower, q) is None:
+                spots = [x.spot for x in self.steps if x.kind == "buy" and x.tower == s.tower and x is not s]
+                near = [(math.dist((float(t.x), float(t.y)), q), float(t.x), float(t.y))
+                        for t in st.sides[me].towers.values() if t.type_name == s.tower
+                        and not any(math.dist((float(t.x), float(t.y)), p) <= P.SPOT_PX for p in spots)]
+                d, x, y = min(near, default=(math.inf, 0.0, 0.0))
+                if d > MOVED_PX:
+                    continue  # not placed yet
+                self._respot(i, (x, y))
+                self._note(f"plan step {i} ({P.words(self.steps, i)}): the tower stands at {x:.0f},{y:.0f}, "
+                           f"issued at {q[0]:.0f},{q[1]:.0f}")
+            del self._issued[i]
 
     def _place(self, st: Any, me: int, i: int) -> Any:
         """Buy step ``i``'s placement, at a spot the engine's legality check passes (``maps_ai.placement.legal``): its
@@ -234,7 +267,10 @@ class PlanPlayer(RootPlayer):
         import time
 
         t0 = time.perf_counter()
-        gd, towers, rows = self.gd, self.cfg.towers, []
+        from bloonsim.league.game import BOT_TOWERS
+
+        # the bot's towers, whatever else the match's loadout offers
+        gd, towers, rows = self.gd, tuple(t for t in self.cfg.towers if t in BOT_TOWERS), []
         self.n_thinks += 1
         self._last_think = tick
         spare = st
