@@ -7,6 +7,9 @@
   sim_late_probe.py --match MID --events SLOT R0 R1 [Q]     record lives steps beside sim leaks, per Q ticks
   sim_late_probe.py --match MID --watch SLOT T0 T1 STEP     the field's bloons and weapons every STEP ticks
   sim_late_probe.py --match MID --acts T0 T1 [--all]        the record's actions, boards, lives
+  sim_late_probe.py --match MID --trace TRACE SLOT [T0 [IGNORE ...]]   the base game against the recorder trace its
+      record was built from (tools/build_dataset.py --out DIR --ingest TRACE --no-sim), frame by frame: first difference
+  --dataset DIR   the record's dataset folder (default the pool's);  --lag N   send lag (a trace record: 0)
 """
 import argparse
 import json
@@ -19,7 +22,12 @@ from bloonsim.league import paths, validity as V  # noqa: E402
 from bloonsim.players.pro import load_records  # noqa: E402
 
 
+DATASET = None
+
+
 def _ds():
+    if DATASET:
+        return DATASET
     from bloonsim.league.pool import load_pool
     pool = load_pool()
     ds = str((pool.get("dataset") or {}).get("path") or "")
@@ -216,6 +224,43 @@ def watch(mid, slot, t0, t1, step):
             break
 
 
+def trace_diff(mid, path, slot, t0, ignore):
+    """Seat ``slot`` of the base game against the trace its record was built from, frame by frame from trace tick
+    ``t0``: the first frame that differs and its differences (``ignore``: path globs of ``trace.view``)."""
+    from bloonsim.trace.diff import group_ticks, rect_inverse_xform, rect_usable
+    from bloonsim.trace.reader import Trace
+    from bloonsim.trace.sim_export import SimExporter, sim_frames
+    from bloonsim.trace.view import Names, canonical, compare
+    ds = _ds()
+    rec = _rec(ds, mid)
+    off = int(rec.get("tick_offset") or 0)
+    game = V.RecordGame(rec, "base", ds)
+    r = game.r
+    tr = Trace.open(path)
+    ex = SimExporter(game.gd)
+    sx = rect_inverse_xform(tr.match) if rect_usable(tr.match) else None
+    n = 0
+    for t, by in group_ticks(tr.frames()):
+        target = t - off + 1
+        if t < t0 or slot not in by or target < 1:
+            continue
+        while r.tick < target and game.advance(min(60, target - r.tick)):
+            pass
+        if r.tick != target:
+            print("sim ended at", r.tick)
+            break
+        sim = sim_frames(ex, r.state, (slot,))[0]
+        d = list(compare(canonical(by[slot], Names.of_trace(tr)),
+                         canonical(sim, Names(ex.tower_names, ex.power_names, 0, 1), sx), tol=1e-5, ignore=ignore))
+        n += 1
+        if d:
+            print(f"first difference: trace tick {t} (sim tick {r.tick}, offset {off}), {n} frames compared")
+            for x in d[:30]:
+                print("  ", x)
+            return
+    print(f"no difference in {n} frames")
+
+
 def acts(mid, t0, t1, brief=True):
     rec = _rec(_ds(), mid)
     off = int(rec.get("tick_offset") or 0)
@@ -255,7 +300,14 @@ ap.add_argument("--match")
 ap.add_argument("--base")
 ap.add_argument("--all", action="store_true")
 ap.add_argument("--seats", help="a --base file: every seat's towers and lives lost sim - record per round")
+ap.add_argument("--dataset", help="with --match: the record's dataset folder (default the pool's)")
+ap.add_argument("--trace", nargs="+", help="TRACE SLOT [T0 [IGNORE ...]] with --match: the base game against "
+                                             "the trace the record was built from, frame by frame")
+ap.add_argument("--lag", type=int, help="replayed sends land this many ticks after their stamp (a trace record: 0)")
 a = ap.parse_args()
+DATASET = a.dataset
+if a.lag is not None:
+    paths.PRO_SEND_LAG_TICKS = a.lag
 if a.seats:
     seats(a.seats)
 elif a.base:
@@ -264,6 +316,8 @@ elif a.match and a.acts:
     for m in a.match.split(","):
         print("==", m)
         acts(m, *[int(x) for x in a.acts], brief=not a.all)
+elif a.match and a.trace:
+    trace_diff(a.match, a.trace[0], int(a.trace[1]), int(a.trace[2]) if len(a.trace) > 2 else 0, a.trace[3:])
 elif a.match and a.watch:
     watch(a.match, *[int(x) for x in a.watch])
 elif a.match and a.events:
