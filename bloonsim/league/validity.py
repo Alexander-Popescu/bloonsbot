@@ -302,11 +302,20 @@ def record_end_tick(rec: Mapping[str, Any]) -> int | None:
     (replay extractor v12: the message that ended the match) minus ``tick_offset``; None for a death (its lives
     timeline is the end, :func:`record_death`: the end message is stamped on another client's clock and the loser's
     last lives events land up to ~50 ticks after it) and for a record without the field. DUEKWGM: the surrender at
-    171, both clients' GTs go on to 469 without round 1's payout."""
+    171, both clients' GTs go on to 469 without round 1's payout. A disconnect ends at the leaver's (the loser's)
+    last own message, his last action or lives step: the other client's messages go on after he is gone (DUEKCRA:
+    seat 1's last message at 14419, the end message at 16819)."""
     res = rec.get("result") or {}
     if res.get("end_tick") is None or res.get("ended") == "lives":
         return None
-    return int(res["end_tick"]) - int(rec.get("tick_offset") or 0)
+    end = int(res["end_tick"])
+    if res.get("ended") == "disconnect" and res.get("winner") is not None:
+        s = 1 - int(res["winner"])
+        own = [int(a["tick"]) for a in rec.get("actions") or () if int(a.get("p", -1)) == s]
+        own += [int(t) for t, _n in (rec.get("lives") or {}).get(str(s)) or ()]
+        if own:
+            end = min(end, max(own))
+    return end - int(rec.get("tick_offset") or 0)
 
 
 def record_death(rec: Mapping[str, Any]) -> dict[str, int] | None:
@@ -449,7 +458,8 @@ def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = N
     death = record_death(rec)
     if death is not None and not rt:
         end_tick = min(end_tick, int(death["tick"]))
-    max_ticks = max(0, end_tick) + G.END_PAD_TICKS
+    # the pad lets a recorded death land; a surrender / disconnect has nothing recorded after its end
+    max_ticks = max(0, end_tick) + (0 if rend is not None else G.END_PAD_TICKS)
     cfg = MatchConfig(map_name=str(seats[0]["map"]), loadouts=(los[0], los[1]),
                       seed=match_seed(mid) if seed is None else int(seed),
                       map_sides=(str(seats[0]["side"]), str(seats[1]["side"])), mode=str(seats[0]["mode"]),
