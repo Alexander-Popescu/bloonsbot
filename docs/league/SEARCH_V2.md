@@ -2,6 +2,10 @@
 
 Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search | search-one | search-show | rounds`.
 
+Round-end economy (branch `search-open`, 2026-11-24): the kept lines are played 4 rounds on by one rule (`Game.forward`:
+the farm, farm upgrade or eco send earned back soonest counting the wait for its cash; defence only when a round ends
+below half lives), `plan.economy` read there (`END_ROUND` 19, ZOMG pool). The test's plan: the line's defence steps.
+
 Test rush timing (branch `rush-when`, 2026-11-24; replaces "at the round end" in 4 and 5): for the lines kept at a
 round end, right after each purchase of the line in that round (none bought: at the round end), budget = the most
 cash + sales of the tested boards up to that tick; dead when a test kills it or a 4th test needs Tower Boost.
