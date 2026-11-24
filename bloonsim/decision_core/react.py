@@ -13,6 +13,7 @@ Named numbers (each a parameter, nothing else is tuned): :data:`HOLD_TICKS`, :da
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -28,6 +29,8 @@ RUSH_TICKS = 3600
 RUSH_N = 3
 #: a kill is guaranteed only when the fork's damage is at least his lives times this (latency, fork error)
 KILL_MARGIN = 1.25
+#: a defence holds only if it would still hold with this many times the lives the fork loses
+DEFEND_MARGIN = 1.25
 #: a fork is stepped in chunks of this many ticks; our actions land this many ticks after they are decided
 CHUNK_TICKS = 30
 DELAY_TICKS = 9
@@ -232,14 +235,16 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     lives = int(state.players[int(me)].lives)
     need = min(lives, P.HALF_LIVES)
 
-    def fork(ours: Sequence[Any] = (), late: int = 0) -> tuple[int, float]:
-        """(the lives left, the score) at the fork's end."""
+    def fork(ours: Sequence[Any] = (), late: int = 0) -> tuple[int, float, int]:
+        """(the lives left if the real game leaks ``DEFEND_MARGIN`` times the fork's, the score, the fork's own
+        lives left) at the fork's end. Holding is judged on the first: the simulator may leak less than the game."""
         lost, _his, ticks, r = run(state, me, gd, ours=ours, late=late, **kw)
         left = lives - lost
-        return left, P.score(economy_of(r.state, me, gd) if left > 0 else 0.0, left, ticks)
+        return (lives - math.ceil(lost * DEFEND_MARGIN),
+                P.score(economy_of(r.state, me, gd) if left > 0 else 0.0, left, ticks), left)
 
-    def row(kind: str, label: str, f: tuple[int, float], **kv: Any) -> None:
-        rows.append({"kind": kind, "what": label, "lost": lives - f[0],
+    def row(kind: str, label: str, f: tuple[int, float, int], **kv: Any) -> None:
+        rows.append({"kind": kind, "what": label, "lost": lives - f[2],
                      "state": "holds" if f[0] >= need else "does not hold", **kv})
 
     base = fork()
