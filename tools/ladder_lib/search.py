@@ -229,8 +229,7 @@ class Game:
         Tower Boost; the lives lost; the rush in words). The rush: of ``react.rushes`` (the ``RUSH_N`` largest
         sets, plain, camo, regrow, camo regrow: at most 12 forks) the one that takes most lives from the board as
         it stands. It is then forked once with the bot defending as live (``react.defend`` on every think, landing
-        after the live delay: purchases from cash and Red Hot Spikes, then Tower Boost, then farm sales) until the
-        rush is gone."""
+        after the live delay, in the order of ``react.answers``) until the rush is gone."""
         from bloonsim.decision_core import react as R
 
         ms.players[HIM].cash = float(budget)
