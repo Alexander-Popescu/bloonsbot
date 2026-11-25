@@ -19,16 +19,15 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    every think, farm sales as live, every use of every power of ours set as spent: powers stay the live bot's
    margin) and played to the start
    of round m+1: (a) the round's own bloons; (b) the peer's rush issued from the round's start, the sends the queue
-   takes inside the round; (c) the same rush issued from half the round's length on. The sent bloons still on the
-   track or queued at the round's end go on into forward, and the lives they take from the towers alone until they
-   are gone (`react.run`) are taken from the lives that future scores. The live hold bar: the lives by which
+   takes inside the round; (c) the same rush issued from half the round's length on. The lives the sent bloons
+   still on the track or queued at the round's end take from the towers alone until they are gone (`react.run`)
+   are taken from the lives that future scores. The live hold bar: the lives by which
    `DEFEND_MARGIN` x (lost in the fork + carried) pass `plan.spare` of the lives at the round's start are scored
    as lives below half (fewer past the bar first, then economy). Every step is valued against a rush in its
    own round. The rush: of `react.rushes` for the peer budget of round m the row that takes most lives from the
    towers standing at the round's start alone (round 1: sends are locked, (a) only).
-   Each future's end is scored with its economy read at the start of round m+1+`FORWARD_ROUNDS` (4), the same
-   round for the three (a rush that outlasts its round included), played on by one reinvestment rule
-   (`Game.forward`). A rescue (a farm sold, a tower bought) is worth what it cost; nothing done
+   Each future's end is scored by `plan.score` there (`Game.value`: `plan.economy`, the figure the ladder compares
+   with the pros). A rescue (a farm sold, a tower bought) is worth what it cost; nothing done
    in a future is a step of the line. The log's round line gives the best line's futures (lives lost, farms sold,
    spikes used by the reaction, score); the counts give the futures, their forks and seconds.
 6. The peer budget (`Game.peer`), one number a round, computed before the search: the peer is the stored plan's

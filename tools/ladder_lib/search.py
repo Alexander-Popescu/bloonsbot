@@ -17,12 +17,11 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
   live (``react.run`` with the loadout: the line its plan, its round-m steps played by the live rules, the answers
   of ``react.defend`` on every think, farm sales as live, no power: a plan does not rest on a limited power):
   (a) the round's own bloons only; (b) the peer's rush issued inside round m from its start; (c) the same rush
-  issued from half the round on (what is still on the track at the round's end goes on into forward, the lives it
-  takes counted). Every step is so valued against a rush in its own round. The
-  rush: of ``react.rushes`` for the peer budget of round m the row that takes most lives from the towers standing
-  at the round's start alone. Each future's end is scored by :meth:`Game.forward` (its economy read at the start
-  of round m+1+``FORWARD_ROUNDS``, the same for the three, played on by one fixed reinvestment rule, its lives the
-  future's): a rescue (a farm sold, a tower bought) is worth what it cost.
+  issued from half the round on (what is still on the track at the round's end: the lives it takes counted).
+  Every step is so valued against a rush in its own round. The rush: of ``react.rushes`` for the peer budget of
+  round m the row that takes most lives from the towers standing at the round's start alone. Each future's end is
+  scored by ``plan.score`` there (:meth:`Game.value`: ``plan.economy``, the lives by the live hold bar): a rescue
+  (a farm sold, a tower bought) is worth what it cost.
 
 The peer budget of round m (:meth:`Game.peer`, one number a round, computed before the search): the peer is the
 stored plan's board at the start of the searched rounds, playing round k by the stored plan's round k (round 1: the
@@ -58,9 +57,6 @@ D = 60
 WIDTH, END_N = 32, 2
 #: coverage spots per tower type besides the map book's spots
 N_COVER = 4
-#: the rounds after a future's round m+1 before its economy is read (the same round for the three futures, a rush
-#: that outlasts its round included), and the defence purchases tried in one of them (:meth:`Game.forward`)
-FORWARD_ROUNDS, DEF_TRIES = 4, 3
 #: the power the plan may spend: Red Hot Spikes, free (the owner: they cost nothing and are useless after a few
 #: rounds). The boosts are never plan moves
 SPIKES = "TrackPower_RedHotSpikes"
@@ -304,37 +300,6 @@ class Game:
             if int(r.tick) == t:
                 break
 
-    def forward(self, r: Any, to: int, lives: int | None = None) -> tuple[float, Any]:
-        """The score of the board ``r`` with its economy read at the start of round ``to`` (and that rollout), the
-        round bloons only, each round (the rest of ``r``'s first) played by :meth:`invest`. A round that ends below
-        half the lives (below half already: with a life lost) or dead is played again from its start with one more
-        defence purchase, the first of ``react.answers`` the cash pays (no sale, no boost), at most ``DEF_TRIES``
-        times. The lives scored are ``lives`` (default ``r``'s); a line dead at the end scores no economy."""
-        from bloonsim.decision_core import plan as P
-        from bloonsim.decision_core import react as R
-        from bloonsim.league.game import REACTION_DELAY_TICKS as DELAY
-
-        c = r.clone()
-        for _ in range(to - int(r.round)):
-            for i in range(DEF_TRIES + 1):
-                p = c.clone()
-                self.invest(p)
-                if not p.over and int(p.lives(ME)) >= min(int(c.lives(ME)), P.HALF_LIVES):
-                    break
-                a = next((a for a in R.answers(c.state, ME, self.gd, self.towers) if not a.sells and not a.short
-                          and a.group != 3),
-                         None) if i < DEF_TRIES else None
-                if a is None:
-                    break
-                for x in a.actions:
-                    c.submit(ME, x)
-                self.run(c, DELAY + 1)
-            c = p
-            if c.over:
-                break
-        lives = int(r.lives(ME)) if lives is None else lives
-        return (self.value(c, lives) if lives > 0 else P.score(0.0, 0, int(c.tick))), c
-
     def terms(self, r: Any) -> str:
         """The economy terms of ``r`` in words: the tick, cash, what the towers sell for, income, farm output."""
         o = r.observe(ME, since_tick=int(r.tick))
@@ -392,16 +357,16 @@ class Game:
         live (``react.run`` with the loadout: ``line`` its plan, its round-m steps played by the live rules, the
         answers of ``react.defend`` on every think, farm sales as live, every use of every power of ours set as
         spent, the plan's own Red Hot Spikes steps included) for the round's length (the line's, ``r0`` to ``r``;
-        what is left of the round after it: the towers alone), its end scored by :meth:`forward` at the start of
-        round m+1+``FORWARD_ROUNDS``: (a) the round's own bloons; (b) the peer's rush (of ``react.rushes`` for
+        what is left of the round after it: the towers alone), its end scored by ``plan.score`` there
+        (:meth:`value`): (a) the round's own bloons; (b) the peer's rush (of ``react.rushes`` for
         ``budget[m]`` the row that takes most lives from the towers standing at the round's start alone) issued
         from the round's start, the sends the queue takes inside the round; (c) the same rush issued from half the
-        round's length on. The sent bloons still on the track or in the queue at the round's end go on into
-        forward; the lives they take from the towers alone (``react.run`` until they are gone) are taken from the
-        lives forward scores. The live hold bar: the lives by which ``react.DEFEND_MARGIN`` times those lost in
-        the fork and carried pass ``plan.spare`` of the lives at the round's start are scored as lives below half
-        (``plan.score``: fewer past the bar first, then the economy). (The value, the futures in words: lives lost, carried, farms sold, Red Hot Spikes
-        uses of the reaction, what the fork bought, the economy terms at the fork's end and at the read, score.)"""
+        round's length on. The lives the sent bloons still on the track or in the queue at the round's end take
+        from the towers alone (``react.run`` until they are gone) are taken from the lives scored. The live hold
+        bar: the lives by which ``react.DEFEND_MARGIN`` times those lost in the fork and carried pass
+        ``plan.spare`` of the lives at the round's start are scored as lives below half (``plan.score``: fewer past
+        the bar first, then the economy). (The value, the futures in words: lives lost, carried, farms sold, Red
+        Hot Spikes uses of the reaction, what the fork bought, the economy terms at the fork's end, score.)"""
         import math
 
         from bloonsim.decision_core import plan as P
@@ -441,12 +406,12 @@ class Game:
             left, past = int(f.lives(ME)) - carried, max(0, math.ceil((lost + carried) * R.DEFEND_MARGIN)
                                                          - P.spare(int(ms.players[ME].lives)))
             scored = max(1, min(left, P.HALF_LIVES) - past) if past and left > 0 else left
-            w, e = (self.value(f), f) if f.over else self.forward(f, m + 1 + FORWARD_ROUNDS, scored)
+            w = self.value(f) if f.over else self.value(f, scored) if scored > 0 else P.score(0.0, 0, int(f.tick))
             ws.append(w)
             said.append(f"{name} {lost} lost (+{carried} carried, {past} past the bar), "
                         f"{len(farms(ms) - farms(f.state))} farms sold, "
                         f"{spikes(f.state) - spikes(ms)} spikes, bought [{', '.join(buys)}], "
-                        f"ends r{f.round}+{P.clock(f.state)[1]} ({self.terms(f)}), read ({self.terms(e)}), {w:.0f}")
+                        f"ends r{f.round}+{P.clock(f.state)[1]} ({self.terms(f)}), {w:.0f}")
         return sum(ws) / len(ws), f"r{m} rush {words} (budget {budget:.0f}): " + "; ".join(said)
 
 
