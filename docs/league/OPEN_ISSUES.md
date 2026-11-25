@@ -5,36 +5,39 @@
 closes it named) / **cannot tell** (reading does not settle it; the one run that would) / **gone** (the code it is
 about is archived or no longer exists). An issue is closed only when the fix has run and its output was read.
 
+2026-11-25, second pass (branch `docs-sync` 41bf7904; the search at `order-search` 2f2af6a0): every open row checked
+against the commits of `git log --oneline -60`; closed 1 (537b550a) and 163 (3dca98fc); 161 gone (34ebc0c8); rows
+166-176 added.
+
 | state | rows |
 |---|---|
-| open | 47 (15 earlier rows, 5 new rows 161-165, 27 rows moved from cannot tell by the 2026-11-25 runs below) |
+| open | 55 (162, 165, 63; 11 comparison rows; 3 housekeeping rows; 27 simulator-departure rows; 11 new rows 166-176) |
 | fixed-unverified | 2 |
 | cannot tell | 11 |
-| gone | 66 |
+| gone | 67 |
 | closed / accepted (kept as they were) | the rest, below |
 
 Facts used throughout: the bot is `decision_core.player.PlanPlayer` (`bloonsim/decision_core/` holds `plan.py`,
 `player.py`, `react.py` only; `league/bots.py:14` `KINDS = ("tables",)` names it); the table core is in
 `archive/table_core/`, the search core in `archive/search_core/`, search v2 in `archive/search_v2/`, the probe
-tools in `archive/tools_2026-11-14/`; the plan search is `tools/ladder_lib/search.py` (method D); ladder games play
+tools in `archive/tools_2026-11-14/`; the plan search is `tools/ladder_lib/search.py` (the build-order search, 34ebc0c8; `docs/league/SEARCH_V2.md`); ladder games play
 the recorded pro seats only (`tools/ladder_lib/game.py:464`, `opp_kind == RECORDED`).
 
 ## Open: blocking the search finding good plans
 
 | # | issue | evidence | fixer | next step |
 |---|---|---|---|---|
-| 161 | 2026-11-25: the live fork and the search's future disagree on the same board (snowy_castle DUEKAPK/0 t2178: 21 lives against 9); under diagnosis. | coordinator | search | play the t2178 board once in each path with the same clock and the same rush, print lives per round |
-| 162 | 2026-11-25: the plan search does not produce a farm-first opening on snowy_castle and it is not known whether it valued one; under test. | coordinator | search | one search of snowy_castle round 1-2 with the log of every valued line; look for a line whose first step is the farm |
-| 165 | 2026-11-25: the comparison game imposes the recording's round starts on the bot's state and forks (`tools/ladder_lib/clock.py:56-71`) while the plan search uses the engine's round rule: on snowy_castle DUEKAPK/0 round 2 is 990 ticks against about 1290, and the same board's hold fork loses 23-24 lives against 10-13; the round rule is under check (#63). | `clock.py:56-71` (`impose_round_start`); `game.py:265` `clocked(..., *record_clock(rec))`; `search.py:4` "on the simulator's round clock" | engine | settle which round start is the game's for DUEKAPK/0 round 2 (record against engine rule), then one clock for search and game |
-| 63 | The simulator's round starts differ from the record's (fields clear at other ticks); the record clock is imposed in comparison games, not in the search (165). Base validity games impose it too (`validity.py:401`), so `sim_late_probe` does not measure field clears; its `round_started` events are the record's ticks. | `tools/ladder_lib/clock.py:56-71`; `search.py:4` | engine | as 165 |
+| 162 | 2026-11-25: the plan search does not produce a farm-first opening on snowy_castle and it is not known whether it valued one; under test. The line search it was about is replaced by the build-order search (34ebc0c8); `tools/line_probe.py` values fixed plans with the farm first (0cfb2443). | `order-search` `search.py:563` prints every valued plan | coordinator | one `search-one` of snowy_castle round 1 at `order-search`; look for a valued plan whose first economy item is the farm |
+| 165 | 2026-11-25: the comparison game imposes the recording's round starts on the bot's state and forks while the plan search uses the engine's round rule: on snowy_castle DUEKAPK/0 round 2 is 990 ticks against about 1290, and the same board's hold fork loses 23-24 lives against 10-13; the round rule is under check (#63). Since 8fd1194b the record's next start is in the state only from `SHOW_TICKS` (120) before it; it is still imposed. | `tools/ladder_lib/clock.py:56-79` (`impose_round_start`); `game.py:262` `clocked(..., *record_clock(rec))`; `order-search` `search.py:3-4` (his field armed, the engine's round end) | engine | settle which round start is the game's for DUEKAPK/0 round 2 (record against engine rule), then one clock for search and game |
+| 63 | The simulator's round starts differ from the record's (fields clear at other ticks); the record clock is imposed in comparison games, not in the search (165). Base validity games impose it too (`validity.py:401`), so `sim_late_probe` does not measure field clears; its `round_started` events are the record's ticks. | `tools/ladder_lib/clock.py:56-79`; `league/validity.py:401` | engine | as 165 |
+| 175 | Rounds past 3 have never been searched with the build-order search. | `ladder/<version>/own/r<K>/search/` has no K > 3 result of it | coordinator | `ladder.py rounds` from round 4 after the open search rows |
+| 176 | 18 of 21 maps have never been searched with the build-order search (the coordinator's count; the "search" list of `maps_ai/arena_maps.json`, `search`'s default, has more than 21 names). | the same folders | coordinator | `ladder.py search` on the maps not searched |
 
 ## Open: blocking a trustworthy comparison
 
 | # | issue | evidence | fixer | next step |
 |---|---|---|---|---|
-| 1 | An open-loop recorded pro seat dies to sends its real opponent never made; a kill of it is counted as a pass. | `tools/ladder_lib/game.py:464` plays `RECORDED` seats only; `tools/ladder_lib/table.py:428-431` passes a seat whose opponent's lives reached 0 (e5dc521c) | tooling | report kills against a recorded seat apart from the verdict's passes in `table.py` |
 | 60, 83 | 40 ZOMG records with a Dartling Gun or a Mortar are left out of every simulated opponent use for the aim replay (A8); a match is not to be left out for a simulator shortfall. Room words part of 83 gone (`trace/dataset_tables.py:115-119`: no table is built with `PRO_ROOM_WORDS`); 60's `reference.py:422` 3-tower read gone (grep finds none). | `bloonsim/league/paths.py:75` `POOL_EXCLUDE_TOWERS = ("DartlingGun", "MortarTower")`, `paths.py:90` `_AS_OPPONENT = POOL_EXCLUDE_TOWERS` | engine | aim replay (`wt/aim-replay`), then `POOL_EXCLUDE_TOWERS_AS_OPPONENT = ()` and the pool rebuilt |
-| 163 | 2026-11-25: games on disk are reused whatever commit made them (`tools/ladder_lib/game.py` skip), only searches check the commit. | `tools/ladder_lib/game.py:552` skips a fixture when `<fid>.ladder.json` exists, no commit compared | tooling | compare the stored game's `commit` (written at `game.py:290`) with the version's before skipping |
 | 69 | Event 50 `OpponentSentCardBloonWave` is not turned into an input. Other parts (dataset rebuild, `tick_recv` never run on bot games) cannot tell. | `bloonsim/replay/format.py:94, 420` parse it; no reference in `bloonsim/replay/record.py` (grep) | data | count event 50 in the ZOMG records of `real_matches_v18`; map it to a send input if any |
 | 100, 106, 114 | Heli Downdraft push is not modelled. Other items of these rows (bloon order after a Chipper release, round-start-tick order, record clears DUDOFVR r3 / DUEKAPK r2) cannot tell. | grep `downdraft` in `bloonsim/engine`, `bloonsim/cpp`: nothing | engine | a trace with a Heli Downdraft (needs the game: owner's go) |
 | 117, 119, 124 | Sentry dart cut-off (4 darts) and the homing turn at exactly behind are unsettled engine knobs; the other listed items (bloon health on 3 traces, mine 163720, tier-4 bank after withdrawals, sabotage timing) cannot tell. | `bloonsim/unknowns.py:587-599` (sentry), `:602-609` `target_turn_at_behind` | engine | the live read of the game named at `unknowns.py:599` (owner's go) |
@@ -54,6 +57,20 @@ DUDODKT, DUDOBHC, DUDOLAO, DUEKCRA); `tools/league.py validity` (35 records, 105
 | 30, 39, 56, 59, 72, 73, 84, 91, 94, 95, 98 | Lives lost per round differ between the base replay and the record on 64 of 70 seats (`--seats`: abs 0 on DUDODGR/1, DUDOBVS/1, DUEKAPK/1, DUDOFVR/0, DUEKFRG/1, DUEFLUO/0 only); 47 of 70 seats differ in rounds 1-6; the first difference is in round 1 on 4 seats (DUEKFRG/0 `1:-2`, DUEKHAP/1, DUEKGRF/1, DUAFLPX/0); the largest in rounds 1-6 is DUDODGR/0 `5:+15`; base survive agreement 1.00 (rounds 1-10), 0.882 (11-15), 0.80 (16-20). A lives difference becomes an income difference when the other seat uses Salted Wounds (+10 income per life lost, for the rest of the game). | DUAGFDM (battle_sands): record seat 1 loses 4 lives at t5656 (round 5), sim 0 (`5:-4`); seat 0 used Salted Wounds at t5455, so seat 0's income is 320.6 in the record and 280.6 in the sim from round 5 to round 17. Seat 0's cash falls 40 behind at t5860 and 160 behind by t6860, and its farm upgrade is late (defence at round 6 end: record 2851, sim 1901). DUDODKT/1: Salted Wounds at t3962, sim seat 0 loses 2 more lives in round 4, sim income +20 from round 4 | engine | trace the first lives difference of one seat in round 1-2 (`--match DUEKFRG --events 0 1 2`, `--watch`) to its bloon and tower |
 | 28, 28a, 57, 67, 70, 71, 75 | Reacting-seat agreement by band (`league.py validity`, 35 records): trusted bands 1-5 and 6-10 (survive 1.00 / 0.98, lives error 3.04 / 6.73); 11-15 not trusted (survive 0.882, the same as base; death 0.714 against base 0.875); 16-20 survive 0.80 (= base). Outside rounds 1-10 the reacting seats' failures match the base replay's failures. | `11-15  58  0.88/51  0.71/7  13.45 ... base 1.00 0.88` | engine (the base departures above) | rerun validity after the first lives fix |
 | 37, 65, 66, 99, 102, 104, 107, 109, 111 | Bank withdrawals through T(40) (`psource --banks --round 38`): 165 matched withdrawals, 51 inside the bank rule's interval, 114 outside it within WITHDRAW_TOL 20 (most +15); 37 below the rule (the record withdraws less than the rule's balance: -21 to -5,765, every one a tier-4 bank, 21 of them DUDOKRY/0); 30 jumps with a bank standing that nothing explains. The first one is at t13568 (round 11 or later): none in rounds 1-6. | `DUDOKRY/0 | 56220 | 56101 | [20] [['BananaFarm', 2, 4]] | 14181 | 19946 .. 19946 | -5765 | 0.71` | engine (bank rule, with 117-124) | fix the tier-4 bank fill against those 37 rows |
+| 167 | The simulated bank balance of a replayed seat is not corrected by the record-cash sync: (o) sets the seat's cash before each recorded purchase (271c6942), not what its banks hold. | `bloonsim/players/pro.py:118-123` (o) [record-cash], `:821` | coordinator | read a replayed bank seat's balance against the record's withdrawals (with 37-111 above) |
+| 168 | Seven recorded seats die early in the simulation to sent bloons: DUDOHXT/1, DUEKWXS/0, DUDOPGU/1, DUEKFFT/1, DVVSOSF/0, DUDOLAO/1, DUDODGR/0; cause open. | coordinator's list | coordinator (an agent is on it) | the first lives difference of each against its record |
+| 169 | DUDOKRY/1 dies in round 48 in the simulation. | coordinator's list | coordinator | its first lives or cash difference against the record |
+| 170 | Engineer 4/0 sentry type: which sentry it makes is not decided from the data. | `bloonsim/unknowns.py:587-599` (the sentry darts) | coordinator | a game trace (owner's go) |
+| 171 | The steered Heli's path between its sampled targets is not known. | no trace of it | coordinator | a game trace (owner's go) |
+
+## Open: paths never run or unverified
+
+| # | issue | evidence | fixer | next step |
+|---|---|---|---|---|
+| 166 | The kill funded by farm sales fires on 2 of 16 control positions (DUDOVLS r18, DUEKHAP r18); unverified offline. | `tools/kill_probe.py` (c20df36a, e351f11f); `react.py:777` the `funds` levels | coordinator | replay the two fired controls forward and read whether he dies |
+| 172 | The mirrored side of a mirrored map has run only on shapes and battle_sands. | `order-search` `search.py:608-631` (`other_side`), `:818-833` (`plan-repair`) | coordinator | one ladder game on the mirrored side of another mirrored map |
+| 173 | The reaction's "buy the economy item when nothing holds" branch has never been taken in a game. | `bloonsim/decision_core/react.py:522-528` (group 5 answer) | coordinator | find it in a ladder round's decision logs (`weighing` "answer taken: economy step") |
+| 174 | The pending-action paths of the live player have never run against the game. | `player.py:277` (`_landed`, `RETRY_TICKS`), `:286-295`, `:327-337` (`not_enacted`); `react.py:150-151` (`issued`) | coordinator | a live match (owner's go) |
 
 ## Open: housekeeping (not removable under the command rules)
 
@@ -95,11 +112,15 @@ DUDODKT, DUDOBHC, DUDOLAO, DUEKCRA); `tools/league.py validity` (35 records, 105
 - 88, 89: the 2026-11-13 rules and tool list; superseded by `CLAUDE.md`; `LIFE_PRICE_BY_ROUND` grep in `tools/ladder_lib`: nothing.
 - 128, 147: power loadout; `league/game.py:62` `BOT_POWERS = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")` (no Salted Wounds, no Copy Eco).
 - 155: `scan --around --lines`; `tools/scan.py` has no `--lines` (grep).
+- 161: the search's futures it compared with the live fork are deleted (34ebc0c8: `Game.futures`, `playout` gone);
+  the search's value games run `react.run`, the live fork's code. The clock part is 165.
 
 ## Closed and accepted rows, as they were
 
 | # | issue | found | state |
 |---|---|---|---|
+| 1 | An open-loop recorded pro seat dies to sends its real opponent never made; a kill of it was counted as a pass. | 2026-11-25 | closed by 537b550a: a seat whose recorded opponent died is judged by the verdict like every other; the kills line says it is not part of the verdict (`tools/ladder_lib/table.py:846-847`) |
+| 163 | Games on disk were reused whatever commit made them. | 2026-11-25 | closed by 3dca98fc: a game is reused only at the running version's commit with the same plan file (`tools/ladder_lib/game.py:559-565`, `plan_sha256`) |
 | 11 | Pool fidelity threshold 0.4 is a guess (216 records; 246 at 0.25; 121 at 0.6). | M0-A hand-back | accepted for M0; revisit with the validity table, which shows per-seat reproduction directly |
 | 31 | The live executor cannot place under the three power buttons although pros do (two recorded farm spots on park right are there). | farm-spot hand-back | accepted for the league (the bot's spot choice skips the zones, shown on 8 map sides); listed for the live block: another input path would be needed to use those spots |
 | 27 | closed: HUD zones built from the screen layout and 33 recorded sessions (`bloonsim/maps_ai/hud_zones.json`): all 73 refused placements fall inside a zone, none of 267 accepted ones; spot choice for farms and defence towers skips them. | farm-spot 9858ef88 | closed (remaining limit: widgets the bot never met, other window sizes) |
