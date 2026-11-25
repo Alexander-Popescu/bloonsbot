@@ -589,31 +589,28 @@ def add(inputs):
 
 def farms(maps):
     """Per map side the farms the search's farm spots hold (``Game``'s ``AtomSource``: the farm chain clear of the
-    measured best defence spots) with ``atoms.FARM_KEEP_CLEAR`` at the top 5 Apprentice / 4 Chipper and at the top
-    3 / 2, and the first 3 farm spots of the first."""
+    measured best defence spots), the ``atoms.FARM_KEEP_CLEAR`` level the chain ended on, and the farm spots."""
+    import re
     from types import SimpleNamespace
 
     import ladder_lib.atoms as AT
     from ladder_lib.params import LadderParams
     from ladder_lib.search import Game
 
-    keep = dict(AT.FARM_KEEP_CLEAR)
-    print("| map | side | farms held: top 5+4 clear / top 3+2 clear | first 3 farm spots (5+4) |\n|---|---|---|---|")
+    print("| map | side | farms held | keep-clear level | farm spots |\n|---|---|---|---|---|")
     for name in maps:
         for side in ("left", "right"):
-            row = []
-            for a, c in ((5, 4), (3, 2)):
-                AT.FARM_KEEP_CLEAR.update({"MonkeyApprentice": a, "Bloonchipper": c})
-                with contextlib.redirect_stdout(io.StringIO()):
-                    src = Game(name, side, 1, LadderParams()).src
-                stand = []
-                for x, y, _w in src.spots.get("BananaFarm") or ():
-                    if not src._overlaps("BananaFarm", (x, y), stand):
-                        stand.append(SimpleNamespace(type_name="BananaFarm", x=x, y=y))
-                row.append(stand)
-            first = " ".join(f"{s.x:.0f},{s.y:.0f}" for s in row[0][:3])
-            print(f"| {name} | {side} | {len(row[0])} / {len(row[1])} | {first} |", flush=True)
-    AT.FARM_KEEP_CLEAR.update(keep)
+            with contextlib.redirect_stdout(io.StringIO()):
+                src = Game(name, side, 1, LadderParams()).src
+            stand = []
+            for x, y, _w in src.spots.get("BananaFarm") or ():
+                if not src._overlaps("BananaFarm", (x, y), stand):
+                    stand.append(SimpleNamespace(type_name="BananaFarm", x=x, y=y))
+            short = [int(m[1]) for n in src.notes if (m := re.match(r"farm chain BananaFarm keep-clear level (\d+): (\d+)", n))
+                     and int(m[2]) < AT.FARM_MIN]
+            level = min(max(short) + 1, len(AT.FARM_KEEP_CLEAR) - 1) if short else 0
+            spots = " ".join(f"{s.x:.0f},{s.y:.0f}" for s in stand)
+            print(f"| {name} | {side} | {len(stand)} | {level} | {spots} |", flush=True)
     return 0
 
 

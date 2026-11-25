@@ -39,10 +39,17 @@ def main() -> int:
     ap.add_argument("--rows", action="store_true", help="every think: the track, pending actions and every row")
     ap.add_argument("--kinds", nargs="*", default=["plain", "camo", "regrow", "lead"],
                     help="of plain camo regrow lead ceramic moab")
+    ap.add_argument("--set", default=None, help="send this bloon set (plain) instead of --kinds")
+    ap.add_argument("--shape", action="store_true", help="play plan_vs_pros' S1 shape (round: the first of --rounds)")
     a = ap.parse_args()
     g = S.Game(a.map, a.side, 1, LadderParams())
     gd, me, him = g.gd, S.ME, S.HIM
-    plan = P.load(a.map, a.side)
+    if a.shape:
+        import plan_vs_pros as PVP
+
+        plan = PVP.shape(a.map, a.side, min(a.rounds), "measured", {})
+    else:
+        plan = P.load(a.map, a.side)
     defend = R.defend
     log: list = []
 
@@ -125,8 +132,10 @@ def main() -> int:
         board = ", ".join(_tower(t) for t in R._defence(st0, me))
         print(f"== round {k} start t{int(st0.tick)}: lives {int(st0.players[me].lives)} cash "
               f"{float(st0.players[me].cash):.0f}; our defence: {board}", flush=True)
-        for kind, budget in [(x, b) for x in a.kinds for b in a.budgets]:
-            pick = _pick(st0, gd, him, kind)
+        for kind, budget in [(x, b) for x in ([a.set] if a.set else a.kinds) for b in a.budgets]:
+            q0 = quote(st0, gd, int(him), kind, False, False) if a.set else None
+            pick = (kind, False, False, float(q0.cost)) if q0 is not None and q0.unlocked else \
+                None if a.set else _pick(st0, gd, him, kind)
             if pick is None:
                 print(f"  {kind} ${budget:.0f}: no unlocked set", flush=True)
                 continue
@@ -142,6 +151,12 @@ def main() -> int:
                   f"{lost} lives lost in {ticks} ticks; our defence at the end: "
                   + ", ".join(_tower(t) + (" camo" if gd.resolved(t.type_name, tuple(t.upgrade_seq)).can_target_camo
                                            else "") for t in end), flush=True)
+            print(f"    cash {float(ms.players[me].cash):.0f} -> {float(rr.state.players[me].cash):.0f}; ours: "
+                  + ", ".join(f"t{int(x.tick)} {type(x.action).__name__} " + str(
+                      next((getattr(x.action, k) for k in ("tower", "tower_id", "power", "bloonset")
+                            if getattr(x.action, k, None) is not None), ""))
+                      for x in rr.state.action_results[len(ms.action_results):]
+                      if int(x.player) == me and x.accepted and type(x.action).__name__ != "CollectAt"), flush=True)
             for tick, lives, cash, rows, taken, left in log:
                 if len(rows) < 2 and taken is None:
                     continue
