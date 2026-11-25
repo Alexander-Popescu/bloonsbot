@@ -16,7 +16,10 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
   round m, each forked from the line's board at the round's start and played to its end with the bot playing as
   live (``react.run`` with the loadout: the line its plan, its round-m steps played by the live rules, the answers
   of ``react.defend`` on every think, farm sales as live, no power: a plan does not rest on a limited power):
-  (a) the round's own bloons only; (b) the peer's rush issued inside round m from its start; (c) the same rush
+  his eco stream is the round's eco set of the shortest payback, one each tick the queue takes it, as long as his
+  income of the round pays (:meth:`Game.peer`, :meth:`Game.stream`), the same for every line; one queue, so he ecos
+  or rushes: the eco stream runs the whole round in (a), not at all in (b), until the rush's start in (c);
+  (a) the round's own bloons and that eco only; (b) the peer's rush on top, issued inside round m from its start; (c) the same rush
   issued from half the round on (what is still on the track at the round's end: the lives it takes counted).
   Every step is so valued against a rush in its own round. The rush: of ``react.rushes`` for the peer budget of
   round m the row that takes most lives from the towers standing at the round's start alone. Each future's end is
@@ -45,7 +48,7 @@ import argparse
 import dataclasses
 import json
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -54,7 +57,7 @@ SCHEMA = "plan-search/2"
 D = 60
 #: lines kept per layer (and valued by their futures at a round's end); of each group (defence purchases of the
 #: round) valued there
-WIDTH, END_N = 32, 2
+WIDTH, END_N = 24, 2
 #: coverage spots per tower type besides the map book's spots
 N_COVER = 4
 #: the power the plan may spend: Red Hot Spikes, free (the owner: they cost nothing and are useless after a few
@@ -128,6 +131,8 @@ class Game:
         self.root = Rollout(ms, gd, copy=False, require_native=False)
         #: the peer budget of each round after a valued round end (:meth:`peer`)
         self.budget: dict[int, float] = {}
+        #: the peer's eco sends in each such round (:meth:`peer`): (ticks into the round, bloon set)
+        self.eco: dict[int, list[tuple[int, str]]] = {}
         #: the searched rounds (round 1: with the time before it), and those whose end is valued: the plan's rounds
         #: up to k+1 are not the last ones searched, so a line cannot win by being weak in the round after it
         self.rounds = list(range(self.k if self.k > 1 else 0, self.k + 3))
@@ -330,16 +335,20 @@ class Game:
         return int((float(timer) + int(ticks) * DT) // float(self.gd.rules.give_cash_timer))
 
     def peer(self, r: Any, steps: Sequence[tuple]) -> None:
-        """The peer budget of each valued round m (``budget``): the peer is ``r`` (the start of the searched rounds)
-        playing round k by ``steps`` (the stored plan's steps of round k), then each later round by :meth:`invest`;
-        his budget of a round is his cash at its start plus his income at its start times the income payouts in
-        it."""
+        """The peer budget of each valued round m (``budget``) and his eco sends in it (``eco``: ticks into the
+        round, bloon set): the peer is ``r`` (the start of the searched rounds) playing round k by ``steps`` (the
+        stored plan's steps of round k), then each later round by :meth:`invest`; his budget of a round is his cash
+        at its start plus his income at its start times the income payouts in it; his eco sends of a round are
+        :meth:`stream` from its start for its length, paid by that income times those payouts."""
+        from bloonsim.decision_core import plan as P
+
         p = r.clone()
         self.run(p, rnd=self.k)
         words = []
         for m in self.marks:
             t, cash, inc = int(p.tick), float(p.cash(ME)), float(p.income(ME))
-            timer = float(p.state.players[ME].income_timer)
+            timer, start = float(p.state.players[ME].income_timer), t - P.clock(p.state)[1]
+            q = p.clone()
             if m == self.k:
                 for st in steps:
                     self.apply(p, st)
@@ -348,8 +357,33 @@ class Game:
                 self.invest(p)
             n = self.payouts(timer, int(p.tick) - t)
             self.budget[m] = cash + inc * n
-            words.append(f"r{m} cash {cash:.0f} + income {inc:.0f} x {n} = {self.budget[m]:.0f}")
+            self.eco[m] = self.stream(q, int(p.tick) - t, inc * n, start)
+            words.append(f"r{m} cash {cash:.0f} + income {inc:.0f} x {n} = {self.budget[m]:.0f}, "
+                         f"{len(self.eco[m])} eco sends {self.eco[m][0][1] if self.eco[m] else ''}")
         print(f"peer ({len(steps)} stored steps of round {self.k}): " + "; ".join(words), flush=True)
+
+    @staticmethod
+    def stream(q: Any, ticks: int, money: float, start: int) -> list[tuple[int, str]]:
+        """His eco sends of the round ``q`` starts (ticks into the round from ``start``, bloon set): the unlocked
+        send of the round's send menu with an income change above 0 and the shortest payback (cost over income
+        change), one sent each tick the queue takes it, for ``ticks`` ticks, as long as ``money`` pays for them."""
+        from bloonsim.match.actions import SendBloons
+
+        menu = [s for s in q.observe(ME, since_tick=int(q.tick)).send_menu or ()
+                if s.unlocked and float(s.income_change) > 0.0 and float(s.cost) > 0.0]
+        if not menu:
+            return []
+        so = min(menu, key=lambda s: float(s.cost) / float(s.income_change))
+        what, cost, out = str(so.bloonset), float(so.cost), []
+        for _ in range(int(ticks)):
+            if (len(out) + 1) * cost > money:
+                break
+            q.state.players[ME].cash = cost
+            seq = q.submit(ME, SendBloons(what), at_tick=int(q.tick)).seq
+            q.step(1)
+            if any(s == seq and ok for s, ok, _w in q.poll_results()):
+                out.append((int(q.tick) - 1 - start, what))
+        return out
 
     def futures(self, r0: Any, r: Any, line: Sequence[tuple]) -> tuple[float, str]:
         """The value at the end of round m of the line ``line``, its board ``r0`` at the round's start and ``r``
@@ -358,10 +392,12 @@ class Game:
         answers of ``react.defend`` on every think, farm sales as live, every use of every power of ours set as
         spent, the plan's own Red Hot Spikes steps included) for the round's length (the line's, ``r0`` to ``r``;
         what is left of the round after it: the towers alone), its end scored by ``plan.score`` there
-        (:meth:`value`): (a) the round's own bloons; (b) the peer's rush (of ``react.rushes`` for
+        (:meth:`value`). His eco stream of round m (``eco``, from :meth:`peer`, the same for every line) is
+        sent at us at its ticks of the round, paid on top of his budget; one queue, so he ecos or he rushes. (a) The
+        round's own bloons and the eco stream for the whole round; (b) the peer's rush (of ``react.rushes`` for
         ``budget[m]`` the row that takes most lives from the towers standing at the round's start alone) issued
-        from the round's start, the sends the queue takes inside the round; (c) the same rush issued from half the
-        round's length on. The lives the sent bloons still on the track or in the queue at the round's end take
+        from the round's start, the sends the queue takes inside the round, no eco stream; (c) the eco stream until
+        half the round's length, then the same rush. The lives the sent bloons still on the track or in the queue at the round's end take
         from the towers alone (``react.run`` until they are gone) are taken from the lives scored. The live hold
         bar: the lives by which ``react.DEFEND_MARGIN`` times those lost in the fork and carried pass
         ``plan.spare`` of the lives at the round's start are scored as lives below half (``plan.score``: fewer past
@@ -372,30 +408,55 @@ class Game:
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
         from bloonsim.economy.sells import ECO_TOWERS
+        from bloonsim.fast import Rollout
+        from bloonsim.match.actions import SendBloons
+        from bloonsim.match.sends import quote
         from bloonsim.match.snapshot import clone_state
 
         m, steps, length = int(r0.round), steps_of(line), int(r.tick) - int(r0.tick)
-        ms = clone_state(r0.state)
-        ms.players[HIM].cash = budget = self.budget[m]
-        for t in ms.players[ME].powers:  # no power: a plan does not rest on a limited power (the live bot's margin)
-            t.uses = int(t.max_uses)
+        # the peer's own eco sends of round m (Game.peer), at their ticks of the round, sent at us (paid on top of
+        # his budget): the same stream for every line
+        start = int(r0.tick) - P.clock(r0.state)[1]
+        eco = [(max(int(r0.tick), start + off), what) for off, what in self.eco.get(m, ())]
+        budget = self.budget[m]
+
+        def fork(cut: int) -> Any:
+            """``r0`` with his eco sends before tick ``cut`` submitted, his cash the budget plus their price, every
+            power of ours spent (a plan does not rest on a limited power: the live bot's margin)."""
+            x = Rollout(clone_state(r0.state), self.gd, copy=False, require_native=False)
+            mine = [(t, w) for t, w in eco if t < cut]
+            for t, what in mine:
+                x.submit(HIM, SendBloons(what), at_tick=t)
+            s = clone_state(x.state)
+            s.players[HIM].cash = budget + sum(float(quote(s, self.gd, HIM, w, False, False).cost) for _t, w in mine)
+            for t in s.players[ME].powers:
+                t.uses = int(t.max_uses)
+            return s
+
+        bare = fork(int(r0.tick))
         spikes = lambda s: sum(int(t.uses) for t in s.players[ME].powers if str(t.power) == SPIKES)  # noqa: E731
         kw = dict(by=HIM, ticks=R.RUSH_TICKS)
-        words, stream = max(((x[0], x[3]) for x in R.rushes(ms, HIM, self.gd, budget)),
-                            default=("no send", []), key=lambda s: R.run(ms, ME, self.gd, stream=s[1], **kw)[0])
+        words, stream = max(((x[0], x[3]) for x in R.rushes(bare, HIM, self.gd, budget)),
+                            default=("no send", []), key=lambda s: R.run(bare, ME, self.gd, stream=s[1], **kw)[0])
         farms = lambda s: {i for i, t in s.sides[ME].towers.items() if t.type_name in ECO_TOWERS}  # noqa: E731
         ws, said = [], []
-        for name, kw in (("bloons", dict(ticks=length)),
-                         ("rush", dict(stream=stream, by=HIM, ticks=length, whole=True)),
-                         ("rush late", dict(stream=stream, by=HIM, lag=length // 2, ticks=length, whole=True))):
+        # one queue: he ecos or he rushes; the bloons future has his eco stream for the whole round, the rush none,
+        # the late rush his eco stream until the rush's start
+        for name, cut, kw in (("bloons", 1 << 30, dict(ticks=length)),
+                              ("rush", int(r0.tick), dict(stream=stream, by=HIM, ticks=length, whole=True)),
+                              ("rush late", int(r0.tick) + length // 2,
+                               dict(stream=stream, by=HIM, lag=length // 2, ticks=length, whole=True))):
             if not stream and name != "bloons":
                 continue
+            ms = fork(cut)
             lost, _his, _n, f, _at = R.run(ms, ME, self.gd, towers=self.towers, steps=steps, **kw)
             buys = [f"+{int(x.tick) - int(r0.tick)} {type(x.action).__name__} "
                     + str(getattr(x.action, "tower", None) or getattr(x.action, "tower_id", ""))
                     + (f" ${float(x.info['cost']):.0f}" if "cost" in (x.info or {}) else "")
                     for x in f.state.action_results[len(ms.action_results):] if int(x.player) == ME and x.accepted
                     and type(x.action).__name__ in ("PlaceTower", "UpgradeTower", "SellTower")]
+            got = Counter(str(x.action.bloonset) for x in f.state.action_results if int(x.player) == HIM
+                          and x.accepted and type(x.action).__name__ == "SendBloons" and int(x.tick) >= int(r0.tick))
             self.run(f, rnd=m + 1)
             # the sent bloons still on the track or in the queue at the round's end: the lives they take from the
             # towers alone until they are gone count in this future's lives
@@ -408,11 +469,13 @@ class Game:
             scored = max(1, min(left, P.HALF_LIVES) - past) if past and left > 0 else left
             w = self.value(f) if f.over else self.value(f, scored) if scored > 0 else P.score(0.0, 0, int(f.tick))
             ws.append(w)
-            said.append(f"{name} {lost} lost (+{carried} carried, {past} past the bar), "
+            said.append(f"{name} {lost} lost (+{carried} carried, {past} past the bar), his sends the queue took "
+                        f"{dict(got)}, "
                         f"{len(farms(ms) - farms(f.state))} farms sold, "
                         f"{spikes(f.state) - spikes(ms)} spikes, bought [{', '.join(buys)}], "
                         f"ends r{f.round}+{P.clock(f.state)[1]} ({self.terms(f)}), {w:.0f}")
-        return sum(ws) / len(ws), f"r{m} rush {words} (budget {budget:.0f}): " + "; ".join(said)
+        return sum(ws) / len(ws), (f"r{m} rush {words} (budget {budget:.0f}), his eco {len(eco)} sends: "
+                                   + "; ".join(said))
 
 
 class Node:
@@ -880,8 +943,10 @@ def main_plan_repair(argv: Sequence[str] | None = None) -> int:
 
 
 def show_lines(res: dict) -> list[str]:
+    from bloonsim.decision_core import plan as P
+
     out = [f"{res['map']} {res['side']} r{res['k']}: value {res['val']} (round ends {res['ws']}), the plan alone "
-           f"keeps {res['lives']} lives, {res['wall_s']} s, {res['counts']}, python ticks {res.get('python_ticks')}"]
+           f"keeps {res['lives']} lives, spare {P.spare(150)}, {res['wall_s']} s, {res['counts']}, python ticks {res.get('python_ticks')}"]
     for st in res["steps"][res["side"]]:
         out.append(f"  r{st['round']}+{st['offset']}: " + " ".join(
             f"{st[x]}" for x in ("kind", "tower", "what", "spot", "path", "tier", "income") if x in st))

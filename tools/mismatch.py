@@ -60,7 +60,7 @@ def read_plans(d: Path, map_name: str | None) -> dict:
             continue
         for side, steps in r["steps"].items():
             for st, ln in zip(steps, r["line"]):
-                st["n"] = ln[6][1] if st["kind"] == "eco" and isinstance(ln[6], list) else 1
+                st["n"] = (ln[6][1] or 1) if st["kind"] == "eco" and isinstance(ln[6], list) else 1
             plans[(r["map"], side)] = steps
     return plans
 
@@ -138,17 +138,26 @@ def m3(g: dict, k: int) -> list:
 
 
 def m4(g: dict, k: int, v: dict | None) -> list:
+    """Counted: dead; lives under 75 at any snapshot; under 100 at a snapshot before round 7; under the pro's by more
+    than 5 at a round end while the economy there is not above the pro's (behind on both). Behind on lives only:
+    printed, not counted."""
     out = []
     v = v or {}
     for at, src in (("T(K+1)", v), ("T(K+2)", v.get("whole") or {})):
         b, p = src.get("B") or {}, src.get("P") or {}
         if b.get("lives") is not None and p.get("lives") is not None and b["lives"] < p["lives"] - 5:
-            out.append(line("M4", g, b.get("tick", 0), b.get("round", 0), f"lives {b['lives']} vs pro {p['lives']} at {at}"))
+            ahead = b.get("eco") is not None and p.get("eco") is not None and b["eco"] > p["eco"]
+            mid, s = line("M4", g, b.get("tick", 0), b.get("round", 0), f"lives {b['lives']} vs pro {p['lives']} at {at}")
+            out.append((None, s + f" (economy {b['eco']:.0f} above the pro's {p['eco']:.0f}: behind on lives only, "
+                                  "not counted)") if ahead else (mid, s))
     low = [(s["bot"]["lives"], s["bot"]["tick"], s["bot"]["round"]) for s in (g.get("snaps") or {}).values()]
     low += [(r["state"]["me"]["lives"], r["tick"], r["round"]) for r in g["recs"]]
     lo = min(low, default=None)
     if lo is not None and lo[0] < 75:
         out.append(line("M4", g, lo[1], lo[2], f"lives {lo[0]} < 75"))
+    early = min((x for x in low if x[2] < 7), default=None)
+    if early is not None and 75 <= early[0] < 100:
+        out.append(line("M4", g, early[1], early[2], f"lives {early[0]} < 100 before round 7"))
     if (g.get("end") or {}).get("bot_dead"):
         out.append(line("M4", g, g["end"]["tick"], g["end"]["round"], "dead"))
     return out
@@ -168,21 +177,51 @@ def m5(vs: list[dict], k: int) -> list:
     return out
 
 
+_GD: list = []
+
+
+def price(head: str) -> float | None:
+    """The price of the plan step a queue line names ("farm 2/0 at 20,20 by round 4": the upgrade to it, the
+    cheaper path when both tiers are up; "Chipper at ..": the tower), from the arena's game data; None for others."""
+    m = re.match(r"(\w+)( (\d)/(\d))? at ", head)
+    typ = m and next((v for n, v in NAMES.items() if n.lower() == m.group(1).lower()), None)
+    if not typ:
+        return None
+    if not _GD:
+        from ladder_lib.search import arena
+
+        _GD.append(arena()[0])
+    t = _GD[0].towers[typ]
+    if not m.group(2):
+        return float(t.base_cost)
+    tiers = (int(m.group(3)), int(m.group(4)))
+    return min((float(t.upgrade_prices[p][n - 1]) for p, n in enumerate(tiers) if n > 0), default=None)
+
+
 def m6(g: dict, k: int) -> list:
-    out, start = [], None
+    """A stretch of records with cash > $700 for more than WINDOW ticks; not counted when at every record of it the
+    queue's next step is eco (sent as the queue takes it), costs more than the cash held (saving for the next plan
+    step) or is played there."""
+    out, run = [], []
     recs = g["recs"] + [{"tick": (g.get("end") or {}).get("tick", 0), "round": k + 1, "state": {"me": {"cash": 0}},
                          "queue": [], "end": True}]
     for r in recs:
         c = r["state"]["me"]["cash"]
-        if c > 700 and start is None:
-            start = r
-        elif c <= 700 and start is not None:
-            if r["tick"] - start["tick"] > WINDOW:
-                farm = any("Farm" in q for q in start.get("queue") or ()[:1])
-                out.append(line("M6", g, start["tick"], start["round"],
-                                f"cash {start['state']['me']['cash']:.0f} > 700 for {r['tick'] - start['tick']} ticks"
-                                + (" (plan farm step open; eco queue not in the log)" if farm else "")))
-            start = None
+        if c > 700:
+            run.append(r)
+            continue
+        if run and r["tick"] - run[0]["tick"] > WINDOW:
+            mid, s = line("M6", g, run[0]["tick"], run[0]["round"],
+                          f"cash {run[0]['state']['me']['cash']:.0f} > 700 for {r['tick'] - run[0]['tick']} ticks")
+            heads = [((x.get("queue") or ["-"])[0], x["state"]["me"]["cash"]) for x in run]
+            saving = [(h, price(h)) for h, cash in heads if (price(h) or 0) > cash]
+            if saving and all(h.startswith("eco ") or (price(h) or 0) > cash or x.get("acts")
+                              for x, (h, cash) in zip(run, heads)):
+                out.append((None, s + f" (saving for the next plan step: {saving[-1][0]}, ${saving[-1][1]:.0f}: "
+                                      "not counted)"))
+            else:
+                out.append((mid, s))
+        run = []
     return out
 
 
