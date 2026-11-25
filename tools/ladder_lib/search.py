@@ -143,7 +143,7 @@ class Game:
         for t in s.players[ME].powers:
             t.uses = int(t.max_uses)
         self.start = Rollout(s, self.gd, copy=False, require_native=False)
-        what = next((p["eco"][0][1] for p in self.peers.values() if p["eco"]), None)
+        what = next((p["eco"][0][1].bloonset for p in self.peers.values() if p["eco"]), None)
         if what is not None:
             self.eco_set = (what, float(quote(s, self.gd, ME, what, False, False).income_change))
 
@@ -315,17 +315,36 @@ class Game:
             ticks = int(p.tick) - t
             n = self.payouts(timer, ticks)
             eco = self.stream(q, ticks, inc * n, start)
-            cost = float(quote(q.state, self.gd, ME, eco[0][1], False, False).cost) if eco else 0.0
+            cost = float(quote(q.state, self.gd, ME, eco[0][1].bloonset, False, False).cost) if eco else 0.0
             self.peers[m] = dict(cash=cash, inc=inc, timer=timer, ticks=ticks, eco=eco, cost=cost)
             words.append(f"r{m} cash {cash:.0f}, income {inc:.0f} x {n}, {ticks} ticks, "
-                         f"{len(eco)} eco sends {eco[0][1] if eco else ''}")
+                         f"{len(eco)} eco sends {eco[0][1].bloonset if eco else ''}")
         print(f"peer: " + "; ".join(words), flush=True)
 
     @staticmethod
-    def stream(q: Any, ticks: int, money: float, start: int) -> list[tuple[int, str]]:
-        """His eco sends of the round ``q`` starts (ticks into the round from ``start``, bloon set): the unlocked
-        send of the round's send menu with an income change above 0 and the shortest payback (cost over income
-        change), one sent each tick the queue takes it, for ``ticks`` ticks, as long as ``money`` pays for them."""
+    def queue(q: Any, acts: Sequence[tuple[int, Any]], ticks: int, start: int, who: int = ME) -> list[tuple[int, Any]]:
+        """The ticks into the round (from ``start``) at which player ``who``'s actions ``acts`` ((not before this
+        tick into the round, action), in order) are taken on ``q``, up to ``ticks`` ticks into the round: each
+        submitted every tick from its time until the engine takes it (a send: when the queue takes it); (tick,
+        action)."""
+        q = q.clone()
+        out, acts = [], list(acts)
+        while acts and int(q.tick) - start < ticks:
+            q.state.players[who].cash = 1e12
+            if int(q.tick) - start >= acts[0][0]:
+                seq = q.submit(who, acts[0][1], at_tick=int(q.tick)).seq
+                q.step(1)
+                if any(s == seq and ok for s, ok, _w in q.poll_results()):
+                    out.append((int(q.tick) - 1 - start, acts.pop(0)[1]))
+            else:
+                q.step(acts[0][0] - (int(q.tick) - start))
+        return out
+
+    @classmethod
+    def stream(cls, q: Any, ticks: int, money: float, start: int) -> list[tuple[int, Any]]:
+        """His eco sends of the round ``q`` starts (:meth:`queue`): the unlocked send of the round's send menu with
+        an income change above 0 and the shortest payback (cost over income change), as many as ``money`` pays,
+        each from the tick the queue takes it, for ``ticks`` ticks."""
         from bloonsim.match.actions import SendBloons
 
         menu = [s for s in q.observe(ME, since_tick=int(q.tick)).send_menu or ()
@@ -333,25 +352,15 @@ class Game:
         if not menu:
             return []
         so = min(menu, key=lambda s: float(s.cost) / float(s.income_change))
-        what, cost, out = str(so.bloonset), float(so.cost), []
-        for _ in range(int(ticks)):
-            if (len(out) + 1) * cost > money:
-                break
-            q.state.players[ME].cash = cost
-            seq = q.submit(ME, SendBloons(what), at_tick=int(q.tick)).seq
-            q.step(1)
-            if any(s == seq and ok for s, ok, _w in q.poll_results()):
-                out.append((int(q.tick) - 1 - start, what))
-        return out
+        return cls.queue(q, [(0, SendBloons(str(so.bloonset)))] * int(money // float(so.cost)), ticks, start)
 
-    def send(self, r: Any, eco: Sequence[tuple[int, str]]) -> None:
-        """His eco sends ``eco`` submitted on ``r`` at their ticks into ``r``'s round (one in the past: now)."""
+    def send(self, r: Any, acts: Sequence[tuple[int, Any]]) -> None:
+        """His actions ``acts`` submitted on ``r`` at their ticks into ``r``'s round (one in the past: now)."""
         from bloonsim.decision_core import plan as P
-        from bloonsim.match.actions import SendBloons
 
         start = int(r.tick) - P.clock(r.state)[1]
-        for off, what in eco:
-            r.submit(HIM, SendBloons(what), at_tick=max(int(r.tick), start + off))
+        for off, a in acts:
+            r.submit(HIM, a, at_tick=max(int(r.tick), start + off))
 
     def rush(self, r: Any, budget: float) -> tuple[str, list]:
         """Of ``react.rushes`` for ``budget`` the row that takes most lives from the towers standing on ``r`` alone:
@@ -373,7 +382,7 @@ class Game:
         # the live hold bar of a round: the lives by which DEFEND_MARGIN times those lost in it pass plan.spare of
         # the lives at its start (react.defend's rule)
         bar = lambda a, b: max(0, math.ceil((a - int(b.lives(ME))) * R.DEFEND_MARGIN) - P.spare(a))  # noqa: E731
-        at, pasts, starts = None, 0, []  # starts: the tick each round started
+        at, pasts, starts, lives = None, 0, [], []  # the tick each round started, our lives at each round's end
         for m in range(1, last):
             r = self.go(r, m, kw)
             starts.append(int(r.tick) - P.clock(r.state)[1])
@@ -381,6 +390,7 @@ class Game:
             if pm:
                 self.send(r, pm["eco"])
             r = self.go(r, m + 1, kw, int(r.tick) - P.clock(r.state)[1] + pm["ticks"] - CHUNK if pm else 0)
+            lives.append(int(r.lives(ME)))
             pasts += bar(a, r)
             if at is None and m in self.marks and bar(a, r):
                 at = m
@@ -389,27 +399,28 @@ class Game:
         past = lambda g: pasts + bar(a, g)  # noqa: E731
         pm = self.peers[last]
         start, half = int(base.tick) - P.clock(base.state)[1], pm["ticks"] // 2
-        early = [(o, w) for o, w in pm["eco"] if o < half]
-        games = []
-        for name in ("stream", "rush", "rush late"):
-            g = base.clone()
-            if name != "rush":
-                self.send(g, pm["eco"] if name == "stream" else early)
-            said = ""
-            if name != "stream":
-                budget = pm["cash"] if name == "rush" else \
-                    pm["cash"] + pm["inc"] * self.payouts(pm["timer"], half) - len(early) * pm["cost"]
-                words, stream = self.rush(base, budget)
-                lag = 0 if name == "rush" else max(0, start + half - int(g.tick))
-                said = f"{words} (budget {budget:.0f})"
-                if stream:  # the sends the queue takes by the round's end (the peer's length)
-                    g = R.run(g.state, ME, self.gd, towers=self.towers, stream=stream, by=HIM, lag=lag, whole=True,
-                              ticks=start + pm["ticks"] - int(g.tick), **kw)[3]
-            g = self.go(g, last + 1, kw, start + pm["ticks"] - CHUNK)
-            ends = [*starts, start, int(g.tick) - P.clock(g.state)[1]]
-            while not g.over and (g.sent_alive(ME) or g.queue_len(ME) or g.inflight_sends(HIM)):
-                g = self.fwd(g, CHUNK, **kw)
-            games.append({**self.end(g, name, said, lives0, past(g)), "rounds": [b - a for a, b in zip(ends, ends[1:])]})
+        early = [(o, x) for o, x in pm["eco"] if o < half]
+        # his schedule in each game (ticks into the round, action: :meth:`queue`); a schedule is played once
+        plans = [("stream", "", pm["eco"])]
+        for name, budget in (("rush", pm["cash"]), ("rush late", pm["cash"] + pm["inc"] * self.payouts(
+                pm["timer"], half) - len(early) * pm["cost"])):
+            words, stream = self.rush(base, budget)
+            plans.append((name, f"{words} (budget {budget:.0f})", self.queue(
+                base, [(0, x) for x in stream] if name == "rush" else early + [(half, x) for x in stream],
+                pm["ticks"], start, HIM)))
+        games, done = [], {}
+        for name, said, sched in plans:
+            key = tuple((o, repr(x)) for o, x in sched)
+            if key not in done:
+                g = base.clone()
+                self.send(g, sched)
+                g = self.go(g, last + 1, kw, start + pm["ticks"] - CHUNK)
+                ends = [*starts, start, int(g.tick) - P.clock(g.state)[1]]
+                while not g.over and (g.sent_alive(ME) or g.queue_len(ME) or g.inflight_sends(HIM)):
+                    g = self.fwd(g, CHUNK, **kw)
+                done[key] = {**self.end(g, name, said, lives0, past(g)), "lives": [*lives, int(g.lives(ME))],
+                             "rounds": [y - x for x, y in zip(ends, ends[1:])]}
+            games.append({**done[key], "name": name, "rush": said})
         if at is None and any(x["past"] for x in games):
             at = last
         if any(x["dead"] for x in games):
@@ -802,7 +813,8 @@ def show_lines(res: dict) -> list[str]:
     out = [f"{res['map']} {res['side']} r{res['k']}: value {res['val']} (empty plan {res['empty']}), "
            f"{res['nodes']} plans valued, {res['wall_s']} s", "  " + words(plan)]
     for x in res["games"]:
-        out.append(f"  {x['name']} {x['rush']}: {x['lost']} lost, {x['past']} past, eco {x['eco']}, {x['terms']}, "
+        out.append(f"  {x['name']} {x['rush']}: {x['lost']} lost, {x['past']} past, lives at each round's end "
+                   f"{x['lives']}, round ticks {x['rounds']}, eco {x['eco']}, {x['terms']}, "
                    f"his {x['his']}, bought {x['bought']}")
     return out
 
