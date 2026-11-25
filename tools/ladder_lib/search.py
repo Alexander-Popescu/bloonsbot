@@ -232,25 +232,11 @@ class Game:
     # ---- playing ----
     def fwd(self, r: Any, ticks: int, line: dict | None = None, **kw: Any) -> Any:
         """``r`` played ``ticks`` ticks by ``react.run`` (the plan of ``kw`` by the live rules, the live reaction).
-        ``line``: the game's ``{"sold": the plan steps it goes on without, "hush": the round of our last sale}``
-        (the live player's ``dropped`` and ``hush``), passed to the call and kept across calls: a tower of ours
-        gone in the call (sold) drops the plan's steps of it (its type within ``plan.SPOT_PX`` of its spot) and
-        hushes the round the call ends in."""
-        from bloonsim.decision_core import plan as P
+        ``line``: the game's ``{"dropped": set, "hush": -1}``, the state the live player carries from call to call
+        (``react.run``'s ``line``)."""
         from bloonsim.decision_core import react as R
 
-        if line is None:
-            return R.run(r.state, ME, self.gd, ticks=max(1, int(ticks)), towers=self.towers, **kw)[3]
-        had = {i: (str(t.type_name), (float(t.x), float(t.y))) for i, t in r.state.sides[ME].towers.items()}
-        out = R.run(r.state, ME, self.gd, ticks=max(1, int(ticks)), towers=self.towers, sold=line["sold"],
-                    hush=line["hush"], **kw)[3]
-        st, steps = out.state, kw["steps"].all
-        gone = [v for i, v in had.items() if i not in st.sides[ME].towers]
-        if gone:
-            line["hush"] = P.clock(st)[0]
-            line["sold"] |= {j for j, s in enumerate(steps) for typ, xy in gone
-                             if s.tower == typ and s.spot is not None and math.dist(s.spot, xy) <= P.SPOT_PX}
-        return out
+        return R.run(r.state, ME, self.gd, ticks=max(1, int(ticks)), towers=self.towers, line=line, **kw)[3]
 
     def go(self, r: Any, m: int, kw: dict, est: int = 0) -> Any:
         """``r`` played by :meth:`fwd` to the start of round ``m``: to tick ``est`` at once, then ``CHUNK`` ticks
@@ -386,7 +372,7 @@ class Game:
         r = self.start.clone()
         lives0 = int(r.lives(ME))
         starts, lives = [], []  # the tick each round started, our lives at its end
-        line = dict(sold=set(), hush=-1)  # the common start's (:meth:`fwd`); each game goes on from a copy
+        line = dict(dropped=set(), hush=-1)  # the common start's (:meth:`fwd`); each game goes on from a copy
         r = self.play(r, 1, plan, True, line=line)
         for m in range(1, last):
             starts.append(int(r.tick) - P.clock(r.state)[1])
@@ -400,7 +386,7 @@ class Game:
         s = self.start.clone()
         s.state.players[HIM].lives -= LIVES_OFFSET
         s.invalidate()
-        s = self.play(s, last, plan, False, line=dict(sold=set(), hush=-1))
+        s = self.play(s, last, plan, False, line=dict(dropped=set(), hush=-1))
         sv = dict(cash=float(s.cash(HIM)), inc=float(s.income(HIM)), timer=float(s.state.players[HIM].income_timer),
                   lives=int(s.lives(HIM)), bought=self.end(s, "", "", 0, [0.0])["his_bought"])
         pm = self.peers[last]
@@ -417,7 +403,7 @@ class Game:
                     nxt[0] = int(q.tick) + R.THINK_TICKS
 
             # the stream: he plays the eco peer on; a rush: no eco of his, the rush paid by the saver's budget
-            kl = dict(steps=plan, answer=sample, line=dict(sold=set(line["sold"]), hush=line["hush"]),
+            kl = dict(steps=plan, answer=sample, line=dict(dropped=set(line["dropped"]), hush=line["hush"]),
                       rival=(Plan(self.eco_step(g, HIM) if name == "stream" else (), ()), True))
             if at:
                 g = self.fwd(g, start + at - int(g.tick), **kl)
