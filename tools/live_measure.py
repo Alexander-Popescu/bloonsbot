@@ -173,7 +173,38 @@ def think(sessions: list[Path], version: str) -> None:
     print(f"  ladder games whose slowest think is over 30 ticks: {sum(x * HZ > 30 for x in sl)}")
 
 
+def seats(dirs: list[str], fids: list[str]) -> None:
+    """``seats <round dir>... -- <fid>...``: per seat and round dir, the bot's lives and economy at each snapshot, and
+    per action kind the ticks from the decision (the latest ``plan`` record at or before its landing whose acts
+    hold that kind) to its landing (``bot_actions``)."""
+    for fid in fids:
+        name = fid.replace("/", "_").replace("~", "_")
+        for d in dirs:
+            p = Path(d) / f"{name}.ladder.json"
+            g = json.loads(p.read_text())
+            print(f"{fid} {p.parent.parent.parent.name}: end {g['end']}")
+            for k, sn in sorted(g["snaps"].items(), key=lambda x: int(x[0])):
+                b = sn["bot"]
+                print(f"  snap {k} t{b['tick']} r{b['round']}: lives {b['lives']} cash {b['cash']:.0f} income "
+                      f"{b['income']:.0f} liquid {b['liquid']:.0f} def {b['def_value']:.0f} farms {b['farms']} "
+                      f"farm_rate {b['farm_rate']:.0f}")
+            dec = [r for r in jl(p.with_suffix("").with_suffix(".jsonl.gz")) if r.get("type") == "plan" and r["acts"]]
+            gap: dict[str, list[int]] = defaultdict(list)
+            for a in g["bot_actions"]:
+                land, kind = int(a[0]), str(a[2])
+                r = next((r for r in reversed(dec) if r["tick"] <= land and any(x.startswith(kind) for x in r["acts"])),
+                         None)
+                if r is not None:
+                    gap[kind].append(land - r["tick"])
+            for k in sorted(gap):
+                print(f"  decision -> landing {k:<14} {sorted(gap[k])}")
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["seats"]:
+        i = sys.argv.index("--")
+        seats(sys.argv[2:i], sys.argv[i + 1:])
+        return
     sessions = sorted(p for p in (DATA / "live_sessions").iterdir() if (p / "act.jsonl").exists())
     landing(sessions)
     pending(sessions)
