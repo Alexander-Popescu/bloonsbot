@@ -344,6 +344,10 @@ def summary(files):
                 lv = r[mode]["level"] if r[mode]["fired"] else "-"
                 t[(k, band(r["round"]), lv)] += 1
         print(f"{mode}: (kind, round band, level fired or -): n", dict(sorted(t.items())))
+        walls = sorted(r[mode]["wall"] for r in rows if mode in r)
+        if walls:
+            print(f"{mode}: seconds per kill check (two calls): mean {sum(walls) / len(walls):.1f}, median "
+                  f"{walls[len(walls) // 2]:.1f}, max {walls[-1]:.1f}")
         drift = Counter((band(r["round"]), r["his_lives"] - r["sim_lives"][1] > 20) for r in rows
                         if r["counted"] and r.get(mode, {}).get("fired") and r["pos"] != "t1" and "sim_lives" in r)
         print(f"{mode}: fired controls (round band, his simulated lives more than 20 below the record's): n",

@@ -706,6 +706,10 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     most :data:`KILL_N` candidates are forked in one call (``wait`` False: all). The candidates forked past the
     first fork are rows of ``rows``. No kill is called against a board whose defence is more than half, by sale
     value, towers played by flight or pointer inputs (``pool.REPORTED_TOWERS``): the forks make none of those inputs.
+    No kill either when, before any candidate is forked, the fork of the position without our sends
+    (:data:`KILL_LAG` + :data:`RUSH_TICKS` ticks, his all-in answer from now) does not hold for him by the bot's own
+    bar (``plan.past`` of the lives he loses there and his lives): the forks' model of his board fails against
+    bloons it does not stop without us, or he goes down without us.
     ``offset``: the lives of his in ``state`` that are not his (a harness that keeps a recorded seat alive)."""
     from bloonsim.economy.ledger import round_ticks
     from bloonsim.league.pool import REPORTED_TOWERS
@@ -738,6 +742,11 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     levels = funds(state, me, gd)
     nxt = max(0, round_ticks(gd, max(1, rnd)) - into * (rnd > 0))  # 0: the round runs past its length
     starts = (0, nxt) if wait and nxt else (0,)
+    if opened or len(starts) > 1:  # his board without our sends, once a call: no kill when it does not hold
+        lost = run(state, me, gd, by=me, whole=True, ticks=KILL_LAG + RUSH_TICKS,
+                   answer=_answer(him, gd, his_towers, 0)[0])[1]
+        if P.past(lost, lives) > 0:
+            return None
 
     sold = lambda level: tuple(SellTower(i) for i in level[0])  # noqa: E731
     fork = lambda level, c, start=0, board=state, **kw: run(  # noqa: E731
