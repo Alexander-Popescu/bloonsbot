@@ -715,7 +715,7 @@ def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_t
         log.append(f"t{int(state.tick)}: done {done}, still to do {need:.0f}, the {len(stream)} sends left: he loses "
                    f"{hurt} with his answer; the race: {race}")
     if hurt < need:
-        return "his answer outgrew it"
+        return f"his answer outgrew it (done {done}, the {len(stream)} sends left take {hurt} of the {need:.0f} still to do)"
     return f"we would be dead before he is (the race: {race})" \
         if lost >= int(state.players[int(me)].lives) or hit < lives else None
 
