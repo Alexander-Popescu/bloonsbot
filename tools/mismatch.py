@@ -138,17 +138,26 @@ def m3(g: dict, k: int) -> list:
 
 
 def m4(g: dict, k: int, v: dict | None) -> list:
+    """Counted: dead; lives under 75 at any snapshot; under 100 at a snapshot before round 7; under the pro's by more
+    than 5 at a round end while the economy there is not above the pro's (behind on both). Behind on lives only:
+    printed, not counted."""
     out = []
     v = v or {}
     for at, src in (("T(K+1)", v), ("T(K+2)", v.get("whole") or {})):
         b, p = src.get("B") or {}, src.get("P") or {}
         if b.get("lives") is not None and p.get("lives") is not None and b["lives"] < p["lives"] - 5:
-            out.append(line("M4", g, b.get("tick", 0), b.get("round", 0), f"lives {b['lives']} vs pro {p['lives']} at {at}"))
+            ahead = b.get("eco") is not None and p.get("eco") is not None and b["eco"] > p["eco"]
+            mid, s = line("M4", g, b.get("tick", 0), b.get("round", 0), f"lives {b['lives']} vs pro {p['lives']} at {at}")
+            out.append((None, s + f" (economy {b['eco']:.0f} above the pro's {p['eco']:.0f}: behind on lives only, "
+                                  "not counted)") if ahead else (mid, s))
     low = [(s["bot"]["lives"], s["bot"]["tick"], s["bot"]["round"]) for s in (g.get("snaps") or {}).values()]
     low += [(r["state"]["me"]["lives"], r["tick"], r["round"]) for r in g["recs"]]
     lo = min(low, default=None)
     if lo is not None and lo[0] < 75:
         out.append(line("M4", g, lo[1], lo[2], f"lives {lo[0]} < 75"))
+    early = min((x for x in low if x[2] < 7), default=None)
+    if early is not None and 75 <= early[0] < 100:
+        out.append(line("M4", g, early[1], early[2], f"lives {early[0]} < 100 before round 7"))
     if (g.get("end") or {}).get("bot_dead"):
         out.append(line("M4", g, g["end"]["tick"], g["end"]["round"], "dead"))
     return out
