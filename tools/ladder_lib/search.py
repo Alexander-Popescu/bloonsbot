@@ -10,10 +10,10 @@ reaction when its hold fork fails, list items first. Never a sale, a boost or a 
 
 The value of a plan for the search of round K (:meth:`Game.value`): three continuous games from the match's start
 to the end of round K+2, the plan executed by ``react.run`` (the live rules, and the live reaction on every think;
-every power of ours set as spent), each scored once at its end by ``plan.score`` (``plan.economy`` there plus the
-end credit of :meth:`Game.credit`, the cash in hand counted pro rata toward the plan's first open economy item at
-what buying it adds, and the lives left: dead below everything, every life below half before any economy). A game
-ends when round K+2 is over
+every power of ours set as spent), each scored by ``plan.score``: its economy the mean of ``plan.economy`` (from
+the ticks into the round) at round K+2's start, every think period after it and the game's end (cash counts as
+cash until spent; a purchase counts from the tick it lands), its lives and levels (dead below everything, every
+life below half before any economy) those of its end. A game ends when round K+2 is over
 and his sent bloons are gone or have leaked, the bot reacting to the last tick. In each round K to K+2 his eco
 stream (:meth:`Game.peer` playing our plan, :meth:`Game.stream`) is sent at us from the round's start; in round
 K+2 the games part: (1) the stream; (2) a rush at the round's start; (3) a rush at half the round (the peer's
@@ -260,40 +260,6 @@ class Game:
         return r
 
     # ---- what a board is worth ----
-    def credit(self, r: Any, plan: Plan) -> tuple[float, str]:
-        """The value game's end credit (the search's value only; ``plan.economy`` and the ladder do not use it): the
-        cash in hand counted toward the plan's first open economy item, pro rata. Its gain is :meth:`eco` of the
-        position with the item bought now and its price added to the cash, less :meth:`eco` of the position as it
-        is, both played the ticks the item takes to land; the credit is min(1, spendable cash / its price) x the
-        gain, spendable cash being the cash less what our actions on their way take (``react.owed``). Nothing when
-        the plan has no open economy item, the engine has no price for it, or the gain is not positive.
-        (credit, words)."""
-        from bloonsim.decision_core import plan as P
-        from bloonsim.decision_core import react as R
-        from bloonsim.fast import Rollout
-        from bloonsim.match.snapshot import clone_state
-
-        st, gd = r.state, self.gd
-        plan = P.fit(plan, st, ME, gd)[0]  # a buy step's spot as the live player would place it
-        i = next(iter(P.open_steps(plan, st, ME)), None)
-        acts = () if i is None else P.actions(plan.all[i], st, ME, gd)
-        price = P.cost(acts, st, ME, gd) if acts else math.inf
-        if not 0.0 < price < math.inf:
-            return 0.0, "no open economy item with a price"
-        mine = [(a.action, int(a.tick)) for a in st.pending_actions if int(a.player) == ME]
-        spend = max(0.0, float(st.players[ME].cash) - R.owed(mine, st, ME, gd))
-        ticks = max(map(R.delay, acts)) + 1
-        paid = clone_state(st)
-        paid.players[ME].cash += price
-        now, buy = (Rollout(s, gd, copy=False, require_native=False) for s in (clone_state(st), paid))
-        for a in acts:
-            buy.submit(ME, a)
-        now.step(ticks)
-        buy.step(ticks)
-        gain = self.eco(buy) - self.eco(now)
-        got = min(1.0, spend / price) * gain if gain > 0.0 else 0.0
-        return got, f"credit {got:.0f}: {P.words(plan, i)} ${price:.0f}, cash {spend:.0f}, gain {gain:.0f}"
-
     def eco(self, r: Any) -> float:
         """The economy of ``r``'s position (``plan.economy``: cash and what the towers sell for, the income and the
         farms to the end round, counted from the ticks into its round)."""
@@ -468,6 +434,7 @@ class Game:
     def value(self, plan: Plan) -> tuple[float, list[dict]]:
         """(the value of ``plan`` (module docstring), its three games' ends)."""
         from bloonsim.decision_core import plan as P
+        from bloonsim.decision_core import react as R
 
         kw, last = dict(steps=plan), self.k + 2
         r = self.start.clone()
@@ -487,27 +454,38 @@ class Game:
         games, done = [], {}
         for name, at in (("stream", 0), ("rush", 0), ("rush late", pm["ticks"] // 2)):
             g = base.clone()
+            # the economy every think period of the last round, from its start to the game's end
+            samples, nxt = [self.eco(g)], [start + R.THINK_TICKS]
+
+            def sample(q: Any, _n: int) -> None:  # ``react.run``'s ``answer``: called after every chunk
+                if int(q.tick) >= nxt[0]:
+                    samples.append(self.eco(q))
+                    nxt[0] = int(q.tick) + R.THINK_TICKS
+
+            kl = dict(kw, answer=sample)
             if at:
-                g = self.fwd(g, start + at - int(g.tick), **kw)
+                g = self.fwd(g, start + at - int(g.tick), **kl)
             said, sched = ("", pm["eco"]) if name == "stream" else \
                 self.rush(g, sv["cash"] + sv["inc"] * self.payouts(sv["timer"], at))
             key = (at, tuple((o, repr(x)) for o, x in sched))  # a schedule is played once
             if key not in done:
                 self.send(g, sched)
-                g = self.go(g, last + 1, kw, start + pm["ticks"] - CHUNK)
+                g = self.go(g, last + 1, kl, start + pm["ticks"] - CHUNK)
                 ends = [*starts, start, int(g.tick) - P.clock(g.state)[1]]
                 while not g.over and (g.sent_alive(ME) or g.queue_len(ME) or g.inflight_sends(HIM)):
-                    g = self.fwd(g, CHUNK, **kw)
-                done[key] = {**self.end(g, name, said, lives0, plan), "lives": [*lives, int(g.lives(ME))],
+                    g = self.fwd(g, CHUNK, **kl)
+                samples.append(self.eco(g))
+                done[key] = {**self.end(g, name, said, lives0, samples), "lives": [*lives, int(g.lives(ME))],
                              "rounds": [y - x for x, y in zip(ends, ends[1:])]}
             games.append({**done[key], "name": name, "rush": said})
         if any(x["dead"] for x in games):
             return P.score(0.0, 0, min(x["tick"] for x in games)), games
         return P.score(sum(x["eco"] for x in games) / 3, min(x["scored"] for x in games)), games
 
-    def end(self, g: Any, name: str, said: str, lives0: int, plan: Plan) -> dict:
+    def end(self, g: Any, name: str, said: str, lives0: int, samples: Sequence[float]) -> dict:
         """A value game's end: lives lost, the lives left, what we bought, his sends the queue took, the economy
-        (:meth:`eco` and :meth:`credit`) and its terms."""
+        (the mean of ``samples``, :meth:`eco` every think period of the last round; its first and last beside it)
+        and the end's terms."""
         left = int(g.lives(ME))
         bought = [f"t{int(x.tick)} {type(x.action).__name__[:-5]} "
                   + str(getattr(x.action, "tower", None) or getattr(x.action, "tower_id", ""))
@@ -517,10 +495,9 @@ class Game:
         his = Counter(str(x.action.bloonset) for x in g.state.action_results if int(x.player) == HIM
                       and x.accepted and type(x.action).__name__ == "SendBloons")
         dead = bool(g.over) or left <= 0
-        got, words = (0.0, "dead") if dead else self.credit(g, plan)
         return dict(name=name, rush=said, lost=lives0 - left, dead=dead, tick=int(g.tick), scored=left,
-                    eco=0.0 if dead else round(self.eco(g) + got, 1), terms=f"{self.terms(g)}; {words}",
-                    bought=bought, his=dict(his))
+                    eco=0.0 if dead else round(sum(samples) / len(samples), 1), eco_first=round(samples[0], 1),
+                    eco_last=round(samples[-1], 1), terms=self.terms(g), bought=bought, his=dict(his))
 
 
 # ------------------------------------------------------------------------------------------------------------------
