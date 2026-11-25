@@ -283,7 +283,7 @@ def rounds_main(search_files):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="spot and round facts (module docstring)")
-    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary"))
+    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources"))
     ap.add_argument("inputs", nargs="*", help="merge: the spots --out files")
     ap.add_argument("--maps", nargs="*", default=(), help="map or map:side (both sides when no side)")
     ap.add_argument("--cap", type=int, default=20)
@@ -301,6 +301,8 @@ def main(argv=None) -> int:
         return noise(a.inputs)
     if a.what == "summary":
         return summary()
+    if a.what == "sources":
+        return sources([m for m in a.maps] or sorted(json.loads(DATA.read_text(encoding="utf-8"))["maps"]))
     global QUIET
     QUIET = a.quiet
     allrows, runs = [], []
@@ -380,6 +382,103 @@ def summary():
     for lab, xs in agg.items():
         print(f"| {lab} | {len(xs)} | {sum(x[0] == 1 for x in xs)} | {S.median(x[0] for x in xs)} | "
               f"{sum(x[2] <= 5 for x in xs)} | {sum(x[3] <= 5 for x in xs)} | {sum(x[4] <= 5 for x in xs)} |")
+    return 0
+
+
+RECORDED = ("data", "mirror", "pro_line")  # + "transfer:<map>": spots derived from recorded pro placements
+
+
+def provenance(name, side):
+    """{(tower, x, y) rounded to 1 px: source}: the pro book's own provenance of its spots
+    (``book_pro.json`` ``simscore.picks[map][side][k].side_source``: data / mirror / transfer:<map> from the
+    recorded placements, simscore / book from the base book), and "pro_line" for the recorded pro line's place
+    steps (``placement.pro_line_steps``)."""
+    from bloonsim.maps_ai.book import BOOK_PRO_PATH
+
+    from bloonsim.league.game import BOT_TOWERS
+    from bloonsim.loadout.loadouts import loadout_key
+    from bloonsim.maps_ai.placement import pro_line_steps
+
+    from ladder_lib.search import arena, mirror
+
+    d = json.loads(Path(BOOK_PRO_PATH).read_text(encoding="utf-8"))
+    out = {}
+    for p in ((d.get("simscore") or {}).get("picks") or {}).get(name, {}).get(side, ()):
+        out[(p["tower"], round(p["spot"][0]), round(p["spot"][1]))] = str(p["side_source"])
+    gd = arena()[0]
+    for t, x, y, s in pro_line_steps(name, loadout_key(tuple(BOT_TOWERS))):
+        q = (x, y) if s == side else mirror(gd, name, s, side, x, y)
+        if q is not None:
+            out[(t, round(q[0]), round(q[1]))] = "pro_line"
+    return out
+
+
+def sources(maps):
+    """Per map side and type: the spot table's candidates by source; per strength config the best recorded-derived
+    and the best geometry-derived spot (rank, total); farms: counts and whether the first 3 change (module
+    docstring of the brief: ``spot_facts.py sources``)."""
+    from collections import Counter
+
+    from ladder_lib.params import LadderParams
+    from ladder_lib.search import Game
+
+    strength = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
+    kind = lambda s: ("recorded" if s in RECORDED or s.startswith("transfer") else  # noqa: E731
+                      "geometry" if s in ("coverage", "farm_spot") else "base book" if s in ("simscore", "book")
+                      else s)
+    per_cfg = {lab: [] for _t, lab, _s in CONFIGS}
+    farm_rows, counts = [], Counter()
+    for name in maps:
+        for side in ("left", "right"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                g = Game(name, side, 1, LadderParams())
+            prov = provenance(name, side)
+
+            def src_of(t, x, y, why):
+                if why != "pro_book":
+                    return why
+                return prov.get((t, round(x), round(y)), "pro_book unmatched")
+
+            line = []
+            for t, short in (("MonkeyApprentice", "A"), ("Bloonchipper", "C"), ("BananaFarm", "F")):
+                srcs = [src_of(t, x, y, w) for x, y, w in g.src.spots.get(t) or ()]
+                c = Counter(kind(s) for s in srcs)
+                counts.update({(short, k): v for k, v in Counter(srcs).items()})
+                line.append(f"{short} " + ", ".join(f"{k} {v}" for k, v in sorted(c.items())))
+                if t == "BananaFarm":
+                    allf = [(x, y) for x, y, _w in g.src.spots.get(t) or ()]
+                    geo = [(x, y) for (x, y, w), s in zip(g.src.spots.get(t) or (), srcs) if kind(s) == "geometry"]
+                    farm_rows.append((name, side, len(geo), allf[:3] != geo[:3]))
+            for tw, lab, _s in CONFIGS:
+                rows = strength[name][side][lab]
+                for r in rows:
+                    r["src"] = kind(src_of(tw, r["x"], r["y"], r["from"]))
+                best = min(rows, key=lambda r: r["rank"])
+                geo = [r for r in rows if r["src"] == "geometry"]
+                rec = [r for r in rows if r["src"] == "recorded"]
+                bg = min(geo, key=lambda r: r["rank"]) if geo else None
+                br = min(rec, key=lambda r: r["rank"]) if rec else None
+                per_cfg[lab].append({"side": f"{name} {side}", "best_src": best["src"], "n_geo": len(geo),
+                                     "geo_rank": bg and bg["rank"], "rec_rank": br and br["rank"],
+                                     "gap": None if bg is None else bg["total"] - best["total"],
+                                     "geo_vs_rec": None if bg is None or br is None else bg["total"] - br["total"]})
+            print(f"{name} {side}: " + "; ".join(line), flush=True)
+    print("\nsources (all sides): " + ", ".join(f"{k[0]} {k[1]} {v}" for k, v in sorted(counts.items())))
+    print("\n| config | sides | best is recorded / base book / geometry | best geometry rank (median) | best recorded "
+          "rank (median) | geometry-only gap to the best, median / worst | best geometry - best recorded, median | "
+          "sides with < 3 geometry spots |\n|---|---|---|---|---|---|---|---|")
+    for lab, xs in per_cfg.items():
+        c = Counter(x["best_src"] for x in xs)
+        gaps = [x["gap"] for x in xs if x["gap"] is not None]
+        gv = [x["geo_vs_rec"] for x in xs if x["geo_vs_rec"] is not None]
+        print(f"| {lab} | {len(xs)} | {c['recorded']} / {c['base book']} / {c['geometry']} | "
+              f"{S.median(x['geo_rank'] for x in xs if x['geo_rank'])} | "
+              f"{S.median(x['rec_rank'] for x in xs if x['rec_rank']) if any(x['rec_rank'] for x in xs) else '-'} | "
+              f"{S.median(gaps):.0f} / {max(gaps):.0f} ({max(xs, key=lambda x: x['gap'] or 0)['side']}) | "
+              f"{S.median(gv) if gv else '-'} (n {len(gv)}) | {sum(x['n_geo'] < 3 for x in xs)} |")
+    print(f"\nfarms: sides with < 3 geometry farm spots {sum(n < 3 for _m, _s, n, _c in farm_rows)} of {len(farm_rows)}; "
+          f"first 3 farm spots change with geometry only on {sum(c for *_x, c in farm_rows)}: "
+          + ", ".join(f"{m} {s} ({n} geometry)" for m, s, n, c in farm_rows if c))
     return 0
 
 
