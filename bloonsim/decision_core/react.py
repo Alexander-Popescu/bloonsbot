@@ -716,7 +716,8 @@ def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_t
                    f"{hurt} with his answer; the race: {race}")
     if hurt < need:
         return "his answer outgrew it"
-    return "we would be dead before he is" if lost >= int(state.players[int(me)].lives) or hit < lives else None
+    return f"we would be dead before he is (the race: {race})" \
+        if lost >= int(state.players[int(me)].lives) or hit < lives else None
 
 
 def _top(state: Any, me: int, gd: Any, offset: int, times: float = 1.0) -> tuple[int, float, list]:
