@@ -569,10 +569,27 @@ def legal(side: Any, gd: "GameData", tower: str, x: float, y: float) -> bool:
     return bool(_cp(side, gd, str(side.map_name), tower, float(x), float(y)).ok)
 
 
+@lru_cache(maxsize=256)
+def _mask_spots(gd: "GameData", map_name: str, map_side: Any, tower: str, x: float, y: float) -> tuple:
+    """The grid points around ``(x, y)`` (:func:`_around`, nearest first) the map side's mask allows ``tower`` on:
+    the part of ``engine.placement.can_place`` that no standing tower changes."""
+    from bloonsim import constants as C
+    from bloonsim.data.mask import mask_allows
+    from bloonsim.engine.placement import footprint_of
+
+    fp, mask = footprint_of(gd, tower), gd.map(map_name).sides[map_side].mask
+    bounds = (0.0, float(C.SIDE_WIDTH), 0.0, float(C.SIDE_HEIGHT))
+    return tuple(q for _d, q in _around(x, y) if mask_allows(mask, fp, *q, bounds))
+
+
 def nearest_legal(side: Any, gd: "GameData", tower: str, x: float, y: float) -> tuple[float, float] | None:
     """The legal spot (:func:`legal`) nearest ``(x, y)`` inside the field, on a :data:`LEGAL_STEP_PX` grid; None:
-    nowhere."""
-    return next((q for _d, q in _around(float(x), float(y)) if legal(side, gd, tower, *q)), None)
+    nowhere. The mask's part of the test is kept per point asked for (:func:`_mask_spots`); the standing towers'
+    part (``engine.placement.overlap_check``) is made on each call."""
+    from bloonsim.engine.placement import overlap_check
+
+    return next((q for q in _mask_spots(gd, str(side.map_name), side.map_side, tower, float(x), float(y))
+                 if overlap_check(side, gd, tower, *q).ok), None)
 
 
 def _view(sp: "SpotPlanner", rng: float, p: Sequence[float]) -> np.ndarray:
