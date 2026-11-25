@@ -389,8 +389,9 @@ def tables(recs, missing):
          len(own), "the RBE of the winner's sends in W >= 1.25 x the loser's lives at t1"),
         ("one bloon set per kill (rushes: each candidate is one set repeated) (react.py:521-532)", "-", len(one),
          "the winner's sends in W are of one bloonset"),
-        ("our money: a kill is paid from cash only, nothing is sold: one bloon set as many as cash pays, RBE >= "
-         "need (react._top)", "-", f"{len(ccash)} (cash) / {len(cfarms)} (cash + farms)",
+        ("our money: the first forks sell every tower (funds()[-1], react.py:717-720); a kill with less sold "
+         "(nothing, then the farms) is taken first, with the same bloon set as many as cash + that level's sales pay "
+         "and RBE >= need (react.py:747-754)", "-", f"{len(ccash)} (cash) / {len(cfarms)} (cash + farms)",
          "the plain one-set stream the winner's cash at t1 (then cash + his farms' sale) buys has RBE >= 1.25 x "
          "the loser's lives"),
         ("(the recorded package) paid without selling defence", "-",
@@ -409,8 +410,9 @@ def tables(recs, missing):
          f"{med([k['T'] - k['t1'] for k in ks])} ticks; the defence value he really added t1..T "
          f"{med([k['ldefT'] - k['ldef'] for k in ks])} against all-in money {med([k['allin'] for k in ks])}"),
         ("his counter-rush: the one-set stream his cash buys with RBE x DEFEND_MARGIN >= our lives that takes most "
-         "lives from our board is sent at us from decision + DELAY_TICKS, ours lands from "
-         "decision + KILL_LAG + DELAY_TICKS (react._counter)", f"DEFEND_MARGIN {R.DEFEND_MARGIN}, head start {R.KILL_LAG} ticks", f"{len(ctr)} of {n} had "
+         "lives from our board after the kill's sales is sent at us from decision + DELAY_TICKS, ours lands from "
+         "decision + KILL_LAG + DELAY_TICKS; with everything sold our board is empty (react.py:614-622, 155-157, "
+         "710-711)", f"DEFEND_MARGIN {R.DEFEND_MARGIN}, head start {R.KILL_LAG} ticks", f"{len(ctr)} of {n} had "
          "such a counter in cash", "the plain one-set stream the loser's cash at t1 buys has RBE x 1.25 >= the "
          "winner's lives at t1 (then the race is forked)"),
         ("race: he has lost need before we have lost our lives / DEFEND_MARGIN, we buy nothing (react.py:707-715, "
