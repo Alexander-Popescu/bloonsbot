@@ -151,10 +151,14 @@ def m1(g: dict, k: int) -> list:
 
 
 def m1_search(res: list[dict]) -> list:
-    """A search game past the hold bar: counted in the stream game (no rush), printed in a rush game."""
+    """A search game that ends dead or below half lives: counted in the stream game (no rush), printed in a rush
+    game."""
+    from bloonsim.decision_core.plan import HALF_LIVES
+
     return [("M1" if i == 0 else None, f"M1 search {r['map']} {r['side']} t0 r0: game {x['name']} {x['rush']}: "
-             f"{x['lost']} lives lost, {x['past']} past the hold bar" + ("" if i == 0 else " (a rush game: not counted)"))
-            for r in res for i, x in enumerate(r.get("games") or ()) if x.get("past")]
+             f"{x['lost']} lives lost, lives at round ends {x.get('lives')}"
+             + ("" if i == 0 else " (a rush game: not counted)"))
+            for r in res for i, x in enumerate(r.get("games") or ()) if x.get("dead") or x["scored"] < HALF_LIVES]
 
 
 def m2(g: dict, k: int) -> list:

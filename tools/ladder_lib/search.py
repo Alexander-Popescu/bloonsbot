@@ -23,7 +23,8 @@ at the round's start alone. His actions in each game are submitted at the ticks 
 The plan's value: the fewest lives left of the three games (``plan.score``'s order), then the mean of their
 economies; dead in one: dead.
 
-The search (:func:`search`): a best-first beam over plans, ``WIDTH`` a layer. Fixed are the round K-1 result's
+The search (:func:`search`): a best-first beam over plans, the best ``WIDTH`` of a layer and the best of each
+defence timing (the round of the first defence item with a round, or none) not among them. Fixed are the round K-1 result's
 items bought by round K's start in its value game (first in their list, in order); every other item is free. A
 node's children insert one item at any place after the fixed items of its list (a tier: after its tower's items)
 or remove one free item (an eco item, or a tower's last item): in ``economy`` the next farm at the first free farm
@@ -580,7 +581,10 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
               f"{time.perf_counter() - t0:.0f} s", flush=True)
         if stale >= 2:
             break
-        beam = sorted(kids, key=lambda c: -vals[c][0])[:WIDTH]
+        ranked = sorted(kids, key=lambda c: -vals[c][0])
+        # besides the best WIDTH, the best of each defence timing (the round of the first defence item with one)
+        timing = lambda p: next((s.round for s in p.defence if s.round), None)  # noqa: E731
+        beam = ranked[:WIDTH] + [c for c in {timing(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
     return max(vals, key=lambda p: vals[p][0]), vals
 
 
