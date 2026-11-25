@@ -276,13 +276,21 @@ def clock(state: Any) -> tuple[int, int]:
     return int(r.current or 0), int(round((float(state.time) - float(r.round_started_at)) * 60.0))
 
 
+def farm(s: Step) -> bool:
+    """Whether ``s`` buys or upgrades a farm."""
+    from bloonsim.economy.sells import ECO_TOWERS
+
+    return s.kind in ("buy", "upgrade") and s.tower in ECO_TOWERS
+
+
 def due(s: Step, acts: Sequence[Any], state: Any, me: int, gd: Any) -> bool:
-    """The plan's one timing rule: ``s`` is played at its ticks into its round (at once when its round is over) and
-    not before the cash covers it; an eco send not while the send queue is full; a power not while the engine's
-    button check holds it back for a time (the lock after another power, its cooldown)."""
+    """The plan's one timing rule: ``s`` is played at its ticks into its round (at once when its round is over; a
+    farm step (:func:`farm`) from its round's start) and not before the cash covers it; an eco send not while the
+    send queue is full; a power not while the engine's button check holds it back for a time (the lock after
+    another power, its cooldown)."""
     from bloonsim.lab.answers import power_refused_now
 
-    return clock(state) >= (int(s.round), int(s.offset)) and \
+    return (clock(state) >= (int(s.round), int(s.offset)) or (farm(s) and clock(state)[0] >= int(s.round))) and \
         cost(acts, state, me, gd) <= float(state.players[int(me)].cash) + 1e-6 and \
         (s.kind != "eco" or _room(state, me) > 0) and \
         (s.kind != "power" or power_refused_now(state, gd, int(me), str(s.what)) not in ("power_locked", "power_not_ready"))
@@ -318,12 +326,23 @@ def turn(steps: Sequence[Step], state: Any, me: int, gd: Any, sold: frozenset | 
     money over ``need / income`` and ``cost / income`` payouts). The first such step in plan order is returned. A
     defence step the cash does not cover is waited for: no eco step is played before it. A farm step (a farm, a
     farm upgrade) gives its turn to the first open defence step (a tower, a tower upgrade) after it whose time
-    has come too: the farm is bought when the defence the plan has by now stands."""
+    has come too: the farm is bought when the defence the plan has by now stands. When no open step's time has
+    come, the first open farm step of the current round (or an earlier one) is the turn when the cash covers it,
+    before the steps not yet due (:func:`due` lets a farm step go from its round's start)."""
     from bloonsim.economy.sells import ECO_TOWERS
 
     i = next_index(steps, state, me, sold)
     now = clock(state)
-    if i is None or now < (int(steps[i].round), int(steps[i].offset)):
+    if i is None:
+        return i
+    if now < (int(steps[i].round), int(steps[i].offset)):  # no open step's time has come: the first open farm
+        for j in range(i, len(steps)):                     # step of this round, when the cash covers it
+            s = steps[j]
+            if int(s.round) > now[0]:
+                break
+            if farm(s) and not done(steps, j, state, me, sold):
+                a = actions(s, state, me, gd)
+                return j if a and cost(a, state, me, gd) <= float(state.players[int(me)].cash) + 1e-6 else i
         return i
     tower = lambda s: s.kind in ("buy", "upgrade")  # noqa: E731
     if tower(steps[i]) and steps[i].tower in ECO_TOWERS:
