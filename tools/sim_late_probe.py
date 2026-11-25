@@ -240,7 +240,7 @@ def trace_diff(mid, path, slot, t0, ignore):
 
 
 def acts(mid, t0, t1, brief=True):
-    rec = _rec(_ds(), mid)
+    rec = _rec(mid)
     off = int(rec.get("tick_offset") or 0)
     print("map", rec.get("map"), "players", [(p.get("towers"), p.get("powers_sim") or p.get("powers"))
                                              for p in rec.get("players") or ()])
