@@ -24,16 +24,21 @@ the towers standing then alone. His actions in each game are submitted at the ti
 The plan's value: the fewest lives left of the three games (``plan.score``'s order), then the mean of their
 economies; dead in one: dead.
 
-The search (:func:`search`): a best-first beam over plans, the best ``WIDTH`` of a layer and the best of each
-defence timing (the round of the first defence item with a round, or none) not among them. Fixed are the round K-1 result's
-items bought by round K's start in its value game (first in their list, in order); every other item is free. A
-node's children insert one item at any place after the fixed items of its list (a tier: after its tower's items)
+The search (:func:`search`). Fixed are the round K-1 result's items bought by round K's start in its value game
+(first in their list, in order); every other item is free. (1) Enumerated plans (:func:`candidates`): after the fixed
+items, every economy of ``N_MOVES`` moves, each the next farm at its first free spot, the next path-0 tier of the
+first farm of the list that has one, or an eco item (merged into an eco item it follows), a sequence with an
+impossible move left out; each with every defence opening (none, or a tower of each defence type at its first free
+spot by round K or by round K+1). They and the round K-1 result (fixed items first) are valued. (2) A best-first
+beam from the best ``WIDTH`` of them and the best of each defence opening not among them; after that a layer keeps
+the best ``WIDTH`` and the best of each defence timing (the round of the first defence item with a round, or none)
+not among them. A node's children insert one item at any place after the fixed items of its list (a tier: after its tower's items)
 or remove one free item (an eco item, or a tower's last item): in ``economy`` the next farm at the first free farm
 spot of the spot table, each open farm tier, eco of the round's eco set to ``ECO_STEP`` more income (merged into a
 free eco item it follows); in ``defence`` each tower type at its first free spot and each open tier of a tower of
-the list, each without a round, by round K and by round K+1. The roots: the empty plan (K = 1), or the round K-1
-result and its fixed items alone; the empty plan is valued too. It stops when no child beats its parent two layers
-running or the plan has ``MAX_ITEMS`` items. Two plans with the same lists are one node. A node costs three games
+the list, each without a round, by round K and by round K+1. It stops at the first layer whose best does not beat
+the best valued before it, or when no node has fewer than ``MAX_ITEMS`` items. Two plans with the same lists are one
+node. A node costs three games
 from the match's start (no state is cached).
 """
 
@@ -53,8 +58,8 @@ from bloonsim.decision_core.plan import Plan, Step
 SCHEMA = "plan-search/3"
 #: plans kept a layer; items a plan may have; processes valuing plans beside the search's own
 WIDTH, MAX_ITEMS, WORKERS = 3, 16, 12
-#: the income an eco item adds
-ECO_STEP = 10.0
+#: the income an eco item adds; the economy moves of an enumerated plan
+ECO_STEP, N_MOVES = 10.0, 4
 #: the ticks a value game runs at a time past an estimate (the live think period)
 CHUNK = 60
 #: coverage spots per tower type besides the map book's spots
@@ -161,9 +166,9 @@ class Game:
         lists = [[(i + o in got, s) for i, s in enumerate(lst)] for o, lst in ((0, pl.economy), (n, pl.defence))]
         bought = [tuple(s for b, s in lst if b) for lst in lists]
         self.frozen = tuple(map(len, bought))
-        #: the search's roots: the prefix with its bought items first, and its bought items alone
-        self.roots = list(dict.fromkeys([Plan(*(b + tuple(s for x, s in lst if not x) for b, lst in zip(bought, lists))),
-                                         Plan(*bought)]))
+        #: the prefix with its bought items first (a candidate), and its bought items alone (the enumeration's start)
+        self.prev = Plan(*(b + tuple(s for x, s in lst if not x) for b, lst in zip(bought, lists)))
+        self.base = Plan(*bought)
 
     def arm(self, r: Any) -> None:
         """His field plays what the peer has (the round's end, ``match.rounds``, then waits for his clear as in a
@@ -499,17 +504,63 @@ def _value(plan: Plan) -> tuple:
     return (*_G.value(plan), round(time.perf_counter() - t, 1), R.FORKS[0] - n)
 
 
-def children(g: Game, plan: Plan) -> list[Plan]:
-    """The plans one change from ``plan`` (module docstring), every change after the fixed items of each list."""
+def free(g: Game, plan: Plan, typ: str) -> tuple[float, float] | None:
+    """The first spot of ``typ`` in the spot table that no tower ``plan`` buys overlaps."""
     from types import SimpleNamespace
 
+    stand = [SimpleNamespace(type_name=s.tower, x=s.spot[0], y=s.spot[1]) for s in plan.all if s.kind == "buy"]
+    return next(((x, y) for x, y, _w in g.src.spots.get(typ, ()) if not g.src._overlaps(typ, (x, y), stand)), None)
+
+
+def eco_item(g: Game, eco: tuple, j: int) -> tuple:
+    """``eco`` with an eco item of ``ECO_STEP`` more income than the items before place ``j`` at ``j`` (merged into
+    a free eco item right before it: the summed target)."""
+    merge = j > g.frozen[0] and eco[j - 1].kind == "eco"
+    base = max((float(s.income) for s in eco[:j] if s.kind == "eco"), default=g.income0)
+    return (*eco[:j - merge], Step("eco", what=g.eco_set, income=base + ECO_STEP), *eco[j:])
+
+
+def candidates(g: Game) -> list[Plan]:
+    """The enumerated plans (module docstring): after the fixed items, every economy of ``N_MOVES`` moves F (the
+    next farm at its first free spot), T (the next path-0 tier of the first farm of the list that has one), E (an
+    eco item, :func:`eco_item`), a sequence with an impossible move left out; each with every defence opening: none,
+    or a tower of each defence type at its first free spot by round K or by round K+1."""
+    import itertools
+
+    farm = next(t for t in g.src.place_types if t in g.src.eco)
+    out = []
+    for moves in itertools.product("FTE", repeat=N_MOVES):
+        eco = g.base.economy
+        for m in moves:
+            farms = [s.spot for s in eco if s.kind == "buy" and s.tower == farm]
+            tier = {f: [sum(s.kind == "upgrade" and s.spot == f and s.path == p for s in eco) for p in (0, 1)]
+                    for f in farms}
+            if m == "F":
+                spot = free(g, Plan(eco, g.base.defence), farm)
+                nxt = None if spot is None else (*eco, Step("buy", farm, spot))
+            elif m == "T":  # the tier limits of ``children``'s: at most 4, and the other path at most 2 then
+                f = next((f for f in farms if tier[f][0] < 4 and min(tier[f][0] + 1, tier[f][1]) <= 2), None)
+                nxt = None if f is None else (*eco, Step("upgrade", farm, f, 0, tier[f][0] + 1))
+            else:
+                nxt = None if g.eco_set is None else eco_item(g, eco, len(eco))
+            if nxt is None:
+                break
+            eco = nxt
+        else:
+            bare = Plan(eco, g.base.defence)
+            out.append(bare)
+            for typ in (t for t in g.src.place_types if t not in g.src.eco):
+                spot = free(g, bare, typ)
+                out += [] if spot is None else [Plan(eco, (*g.base.defence, Step("buy", typ, spot, round=r)))
+                                                for r in (g.k, g.k + 1)]
+    return list(dict.fromkeys(out))
+
+
+def children(g: Game, plan: Plan) -> list[Plan]:
+    """The plans one change from ``plan`` (module docstring), every change after the fixed items of each list."""
     eco, dfc = plan.economy, plan.defence
     src, (ne, nd) = g.src, g.frozen
-    stand = [SimpleNamespace(type_name=s.tower, x=s.spot[0], y=s.spot[1]) for s in plan.all if s.kind == "buy"]
     tower = lambda s: (s.tower, s.spot)  # noqa: E731
-
-    def free(typ: str) -> tuple[float, float] | None:
-        return next(((x, y) for x, y, _w in src.spots.get(typ, ()) if not src._overlaps(typ, (x, y), stand)), None)
 
     def ups(lst: Sequence[Any], rounds: Sequence[int | None]) -> list[Any]:
         tiers: dict[tuple, list[int]] = {}
@@ -539,17 +590,13 @@ def children(g: Game, plan: Plan) -> list[Plan]:
 
     es, ds = cut(eco, ne), cut(dfc, nd)
     farm = next(t for t in src.place_types if t in src.eco)
-    f = free(farm)
+    f = free(g, plan, farm)
     for s in ([Step("buy", farm, f)] if f else []) + ups(eco, (None,)):
         es += into(eco, ne, s)
-    for j in range(ne, len(eco) + 1) if g.eco_set is not None else ():
-        # an eco item right after a free eco item merges into it (the summed target)
-        merge = j > ne and eco[j - 1].kind == "eco"
-        base = max((float(s.income) for s in eco[:j] if s.kind == "eco"), default=g.income0)
-        es.append((*eco[:j - merge], Step("eco", what=g.eco_set, income=base + ECO_STEP), *eco[j:]))
+    es += [eco_item(g, eco, j) for j in range(ne, len(eco) + 1)] if g.eco_set is not None else []
     rounds = (None, g.k, g.k + 1)
     for typ in src.place_types:
-        p = None if typ in src.eco else free(typ)
+        p = None if typ in src.eco else free(g, plan, typ)
         for rnd in rounds if p is not None else ():
             ds += into(dfc, nd, Step("buy", typ, p, round=rnd))
     for s in ups(dfc, rounds):
@@ -573,9 +620,10 @@ def words(plan: Plan) -> str:
 
 
 def search(g: Game, pool: Any) -> tuple[Plan, dict]:
-    """The best plan and every plan's (value, games, seconds, forks); the empty plan is valued as well."""
+    """The best plan and every plan's (value, games, seconds, forks)."""
     vals: dict[Plan, tuple] = {}
     t0 = time.perf_counter()
+    opening = lambda p: p.defence[g.frozen[1]:]  # noqa: E731 - an enumerated plan's defence opening
 
     def value(plans: list[Plan]) -> None:
         new = [p for p in dict.fromkeys(plans) if p not in vals]
@@ -584,22 +632,21 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
             print(f"{v[0]:.0f} {words(p)}: " + "; ".join(f"{x['name']} {x['lost']} lost {x['eco']:.0f}"
                                                          for x in v[1]) + f" ({v[2]} s, {v[3]} forks)", flush=True)
 
-    value([*g.roots, EMPTY])
-    beam, stale = list(g.roots), 0
+    first = [*candidates(g), g.prev]
+    value(first)
+    ranked = sorted(dict.fromkeys(first), key=lambda c: -vals[c][0])
+    print(f"enumerated: {len(ranked)} plans valued, best {vals[ranked[0]][0]:.0f}, {time.perf_counter() - t0:.0f} s",
+          flush=True)
+    beam = ranked[:WIDTH] + [c for c in {opening(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
     while beam:
-        kids: dict[Plan, Plan] = {}
-        for p in beam:
-            if len(p.all) < MAX_ITEMS:
-                for c in children(g, p):
-                    kids.setdefault(c, p)
-        kids = {c: p for c, p in kids.items() if c not in vals}
+        kids = list(dict.fromkeys(c for p in beam if len(p.all) < MAX_ITEMS for c in children(g, p) if c not in vals))
         if not kids:
             break
-        value(list(kids))
-        stale = 0 if any(vals[c][0] > vals[p][0] for c, p in kids.items()) else stale + 1
-        print(f"layer: {len(kids)} plans valued, best {max(vals[c][0] for c in kids):.0f}, stale {stale}, "
-              f"{time.perf_counter() - t0:.0f} s", flush=True)
-        if stale >= 2:
+        top = max(v[0] for v in vals.values())
+        value(kids)
+        best = max(vals[c][0] for c in kids)
+        print(f"layer: {len(kids)} plans valued, best {best:.0f}, {time.perf_counter() - t0:.0f} s", flush=True)
+        if best <= top:
             break
         ranked = sorted(kids, key=lambda c: -vals[c][0])
         # besides the best WIDTH, the best of each defence timing (the round of the first defence item with one)
@@ -720,7 +767,7 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
                 by_side[sd] = plan_dict(show_moves(g.map, sd, p, moves))
     v = vals[best]
     res = {"schema": SCHEMA, "map": g.map, "side": g.side, "k": a.k, "towers": list(g.towers), "val": round(v[0], 1),
-           "games": v[1], "empty": round(vals[EMPTY][0], 1), "prev": round(vals[g.roots[0]][0], 1),
+           "games": v[1], "prev": round(vals[g.prev][0], 1),
            "fixed": list(g.frozen), "nodes": len(vals), "width": WIDTH, "steps": by_side,
            # the best plan with a defence item standing by round 1 or 2 (a tower before the farm)
            "early": next(({"val": round(vals[p][0], 1), "plan": words(p), "games": vals[p][1]}
@@ -775,7 +822,7 @@ def main_search(argv: Sequence[str] | None = None) -> int:
         r = json.loads(f.read_text(encoding="utf-8"))
         for side, steps in r["steps"].items():
             P.save(r["map"], side, plan_of(steps))
-        print(f"{r['map']} {r['side']}: value {r['val']} (empty plan {r['empty']}), {r['nodes']} plans valued, "
+        print(f"{r['map']} {r['side']}: value {r['val']} (previous plan {r.get('prev')}), {r['nodes']} plans valued, "
               f"{r['wall_s']} s")
     print(f"search: wall {time.perf_counter() - t0:.0f} s, plans -> {P.PLANS_DIR}")
     return 0
@@ -856,8 +903,8 @@ def main_plan_repair(argv: Sequence[str] | None = None) -> int:
 
 def show_lines(res: dict) -> list[str]:
     plan = plan_of(res["steps"][res["side"]])
-    out = [f"{res['map']} {res['side']} r{res['k']}: value {res['val']} (empty plan {res['empty']}, previous plan "
-           f"{res.get('prev')}, fixed items {res.get('fixed')}), "
+    out = [f"{res['map']} {res['side']} r{res['k']}: value {res['val']} (previous plan {res.get('prev')}, fixed items "
+           f"{res.get('fixed')}), "
            f"{res['nodes']} plans valued, {res['wall_s']} s, width {res.get('width')}", "  " + words(plan)]
 
     def games(gs: list[dict]) -> list[str]:
