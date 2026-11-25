@@ -203,18 +203,20 @@ class Game:
                 r.submit(HIM, UpgradeTower(int(t.id), int(seq[len(t.upgrade_seq)])))
 
     def eco_step(self, r: Any, who: int) -> tuple:
-        """The test opponent's plan for the round ``r`` is in: one eco step (of the round's send menu the unlocked
-        send with an income change above 0 and the shortest payback, to the income ``who``'s income now times the
-        income payouts in the round's length, ``ledger.round_ticks``, pays); (): no such send."""
+        """The test opponent's plan for the round ``r`` is in: one eco step (of the set the executor sends,
+        ``plan.eco_set``, as many sends as ``who``'s income now times the income payouts in the round's length,
+        ``ledger.round_ticks``, pays, to the income they add); (): no such set."""
+        from bloonsim.decision_core import plan as P
         from bloonsim.economy.ledger import round_ticks
+        from bloonsim.match.sends import quote
 
+        name = P.eco_set(r.state, who, self.gd)
+        if name is None:
+            return ()
+        q = quote(r.state, self.gd, int(who), name, False, False)
         inc = float(r.income(who))
         n = self.payouts(float(r.state.players[who].income_timer), round_ticks(self.gd, max(1, int(r.round))))
-        menu = [s for s in r.observe(who, since_tick=int(r.tick)).send_menu or ()
-                if s.unlocked and float(s.income_change) > 0.0 and float(s.cost) > 0.0]
-        so = min(menu, key=lambda s: float(s.cost) / float(s.income_change), default=None)
-        return () if so is None else \
-            (Step("eco", income=inc + (inc * n // float(so.cost)) * float(so.income_change)),)
+        return (Step("eco", income=inc + (inc * n // float(q.cost)) * float(q.income_change)),)
 
     def play(self, r: Any, m: int, plan: Plan, eco: bool, est: int = 0, **kw: Any) -> Any:
         """``r`` played by :meth:`go` to the start of round ``m``, ``plan`` ours, he live (``react.run``'s
