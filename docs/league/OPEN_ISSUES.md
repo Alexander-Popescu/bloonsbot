@@ -9,10 +9,15 @@ about is archived or no longer exists). An issue is closed only when the fix has
 against the commits of `git log --oneline -60`; closed 1 (537b550a) and 163 (3dca98fc); 161 gone (34ebc0c8); rows
 166-176 added.
 
+2026-11-25, third pass (branch `housekeeping` from `rush-cost` fbe37023): every open row checked against the
+commits since c18d6851; 162 fixed-unverified (93c08d1d); 166 rewritten on the scaled kill table (23a1ad16); 175
+and 176 one row on the current search; 174's offline runs added; line references moved to fbe37023; rows 177-187
+added.
+
 | state | rows |
 |---|---|
-| open | 55 (162, 165, 63; 11 comparison rows; 3 housekeeping rows; 27 simulator-departure rows; 11 new rows 166-176) |
-| fixed-unverified | 2 |
+| open | 65 (165, 63; 11 comparison rows; 3 housekeeping rows; 29 simulator-departure rows (with 178, 179); 166-176 but 175 + 176 one row; 177, 180-187) |
+| fixed-unverified | 3 |
 | cannot tell | 11 |
 | gone | 67 |
 | closed / accepted (kept as they were) | the rest, below |
@@ -27,11 +32,12 @@ the recorded pro seats only (`tools/ladder_lib/game.py:464`, `opp_kind == RECORD
 
 | # | issue | evidence | fixer | next step |
 |---|---|---|---|---|
-| 162 | 2026-11-25: the plan search does not produce a farm-first opening on snowy_castle and it is not known whether it valued one; under test. The line search it was about is replaced by the build-order search (34ebc0c8); `tools/line_probe.py` values fixed plans with the farm first (0cfb2443). | `order-search` `search.py:563` prints every valued plan | coordinator | one `search-one` of snowy_castle round 1 at `order-search`; look for a valued plan whose first economy item is the farm |
-| 165 | 2026-11-25: the comparison game imposes the recording's round starts on the bot's state and forks while the plan search uses the engine's round rule: on snowy_castle DUEKAPK/0 round 2 is 990 ticks against about 1290, and the same board's hold fork loses 23-24 lives against 10-13; the round rule is under check (#63). Since 8fd1194b the record's next start is in the state only from `SHOW_TICKS` (120) before it; it is still imposed. | `tools/ladder_lib/clock.py:56-79` (`impose_round_start`); `game.py:262` `clocked(..., *record_clock(rec))`; `order-search` `search.py:3-4` (his field armed, the engine's round end) | engine | settle which round start is the game's for DUEKAPK/0 round 2 (record against engine rule), then one clock for search and game |
+| 165 | 2026-11-25: the comparison game imposes the recording's round starts on the bot's state and forks while the plan search uses the engine's round rule: on snowy_castle DUEKAPK/0 round 2 is 990 ticks against about 1290, and the same board's hold fork loses 23-24 lives against 10-13; the round rule is under check (#63). Since 8fd1194b the record's next start is in the state only from `SHOW_TICKS` (120) before it; it is still imposed. | `tools/ladder_lib/clock.py:56-79` (`impose_round_start`); `game.py:262` `clocked(..., *record_clock(rec))`; fbe37023 `search.py:3-5` (his field armed, the engine's round end) | engine | settle which round start is the game's for DUEKAPK/0 round 2 (record against engine rule), then one clock for search and game |
 | 63 | The simulator's round starts differ from the record's (fields clear at other ticks); the record clock is imposed in comparison games, not in the search (165). Base validity games impose it too (`validity.py:401`), so `sim_late_probe` does not measure field clears; its `round_started` events are the record's ticks. | `tools/ladder_lib/clock.py:56-79`; `league/validity.py:401` | engine | as 165 |
-| 175 | Rounds past 3 have never been searched with the build-order search. | `ladder/<version>/own/r<K>/search/` has no K > 3 result of it | coordinator | `ladder.py rounds` from round 4 after the open search rows |
-| 176 | 18 of 21 maps have never been searched with the build-order search (the coordinator's count; the "search" list of `maps_ai/arena_maps.json`, `search`'s default, has more than 21 names). | the same folders | coordinator | `ladder.py search` on the maps not searched |
+| 175, 176 | The search on its current control (enumerate then refine, 93c08d1d and later) has run only on snowy_castle left, round 1: the right side, round 2 and later, and 42 other maps are not searched with it. | `ladder/<version>/own/r<K>/search/` (the coordinator's count) | coordinator | `ladder.py search-one` on snowy_castle right, then `rounds` from round 2, then the other maps |
+| 180 | The search's rush is chosen per plan among single sets only: each candidate is one bloon set of `react.rushes`' rows sent as many times as the budget pays; no mix of sets is a candidate. | fbe37023 `search.py:440-466` (`Game.rush`) | coordinator | decide whether a mix of sets is a candidate |
+| 181 | The search's Apprentice / Chipper spot comes from one pass over the first `N_SPOTS` (5) free spots of the spot table, on the enumeration's best and on the final best; farm spots are not in the pass (the first free farm spot is always taken). | fbe37023 `search.py:69`, `:700-711` (`spot_pass`), `:560-570` (`spots`, `free`) | coordinator | decide whether farm spots enter the pass |
+| 184 | The bot sends no eco in rounds 1-3 on its current plans while the recorded pros eco from round 2. | `bloonsim/decision_core/plans/*.json`; `docs/league/OPENING_FACTS_2026-11-25.md` | coordinator | read the snowy_castle r1 search's valued plans with an E move against the best, game by game |
 
 ## Open: blocking a trustworthy comparison
 
@@ -42,6 +48,7 @@ the recorded pro seats only (`tools/ladder_lib/game.py:464`, `opp_kind == RECORD
 | 100, 106, 114 | Heli Downdraft push is not modelled. Other items of these rows (bloon order after a Chipper release, round-start-tick order, record clears DUDOFVR r3 / DUEKAPK r2) cannot tell. | grep `downdraft` in `bloonsim/engine`, `bloonsim/cpp`: nothing | engine | a trace with a Heli Downdraft (needs the game: owner's go) |
 | 117, 119, 124 | Sentry dart cut-off (4 darts) and the homing turn at exactly behind are unsettled engine knobs; the other listed items (bloon health on 3 traces, mine 163720, tier-4 bank after withdrawals, sabotage timing) cannot tell. | `bloonsim/unknowns.py:587-599` (sentry), `:602-609` `target_turn_at_behind` | engine | the live read of the game named at `unknowns.py:599` (owner's go) |
 | 10 | The winners' reference: the "better" direction per line was set by the builder and not reviewed. | `bloonsim/league/reference.py:76` (direction table) | tooling | review each direction at `reference.py:76` before `verdict.scorecard_ok` is used |
+| 182 | The comparison-game measurement stops a round before the search's horizon: the search values a plan to round K+3's start (the end of K+2), the ladder games of `rounds` are played with `--round K`. | fbe37023 `search.py:497`, `:957-962` (`main_rounds`) | coordinator | one ladder horizon equal to the search's |
 | 54 | Takeover wealth has no bank balance. Its never-run paths cannot tell. | grep `bank|balance` in `bloonsim/league/takeover.py`: nothing | tooling | add the bank balance (`replay/ledger.py`) to takeover wealth |
 
 ## Open: simulator departures from the ZOMG records (runs of 2026-11-25, branch `sim-departures`, today's engine)
@@ -62,15 +69,27 @@ DUDODKT, DUDOBHC, DUDOLAO, DUEKCRA); `tools/league.py validity` (35 records, 105
 | 169 | DUDOKRY/1 dies in round 48 in the simulation. | coordinator's list | coordinator | its first lives or cash difference against the record |
 | 170 | Engineer 4/0 sentry type: which sentry it makes is not decided from the data. | `bloonsim/unknowns.py:587-599` (the sentry darts) | coordinator | a game trace (owner's go) |
 | 171 | The steered Heli's path between its sampled targets is not known. | no trace of it | coordinator | a game trace (owner's go) |
+| 178 | The simulated bank balance counts a payment twice; no effect on play (a counter only). | the coordinator's note; `tools/sim_late_probe.py --cash` (6abbe242) prints the seat's bank balances | coordinator | find the counter's second payment and count it once |
+| 179 | Engine constants taken from the binary or the game data and never checked against a game: the Chipper's MOAB-class shred constants, the whirlwind / tempest blowback, the phoenix duration. | `bloonsim/unknowns.py:460-484` (shred, launched aircraft) | coordinator | a game trace of each (owner's go) |
 
 ## Open: paths never run or unverified
 
 | # | issue | evidence | fixer | next step |
 |---|---|---|---|---|
-| 166 | The kill funded by farm sales fires on 2 of 16 control positions (DUDOVLS r18, DUEKHAP r18); unverified offline. | `tools/kill_probe.py` (c20df36a, e351f11f); `react.py:777` the `funds` levels | coordinator | replay the two fired controls forward and read whether he dies |
-| 172 | The mirrored side of a mirrored map has run only on shapes and battle_sands. | `order-search` `search.py:608-631` (`other_side`), `:818-833` (`plan-repair`) | coordinator | one ladder game on the mirrored side of another mirrored map |
-| 173 | The reaction's "buy the economy item when nothing holds" branch has never been taken in a game. | `bloonsim/decision_core/react.py:522-528` (group 5 answer) | coordinator | find it in a ladder round's decision logs (`weighing` "answer taken: economy step") |
-| 174 | The pending-action paths of the live player have never run against the game. | `player.py:277` (`_landed`, `RETRY_TICKS`), `:286-295`, `:327-337` (`not_enacted`); `react.py:150-151` (`issued`) | coordinator | a live match (owner's go) |
+| 172 | The mirrored side of a mirrored map has run only on shapes and battle_sands. | fbe37023 `search.py:771-794` (`other_side`), `:981-996` (`plan-repair`) | coordinator | one ladder game on the mirrored side of another mirrored map |
+| 185 | space_station is stored as mirrored but its two sides hold different farm counts. | `bloonsim/maps_ai/mirror.json`; `tools/map_audit.py` (3f295d0f, farm capacity per side) | coordinator | read both sides' map data; store it unmirrored or fix the transform |
+| 173 | The reaction's "buy the economy item when nothing holds" branch has never been taken in a game. | `bloonsim/decision_core/react.py:530-536` (group 5 answer) | coordinator | find it in a ladder round's decision logs (`weighing` "answer taken: economy step") |
+| 174 | The pending-action paths of the live player have never run against the game. Offline, `tools/live_paths.py` (346a3cfb, e8dd0040, 992290df) plays the late, lost, refused, shifted, stale, slow, failed, dropped, cashwait and permanent scenarios on a snowy_castle seat. | `player.py:287` (`_landed`, `RETRY_TICKS`), `:318-330`, `:352` (`not_enacted`), `:377` (`_landed`); `react.py:152-153` (`issued`) | coordinator | a live match (owner's go) |
+| 186 | The live loop's `refuse_decisions` hold-back, guard tokens, Runner pacing, partial transactions and preemption have never run. | the coordinator's list | coordinator (an agent is on it in `wt/live-loop`) | the agent's hand-back |
+
+## Open: the reaction and the kill
+
+| # | issue | evidence | fixer | next step |
+|---|---|---|---|---|
+| 166 | The kill fires on 39 of 330 control positions (about 12%) after the no-stream guard (`tools/kill_probe.py --scale`, wait False); the fires that remain are against boards that hold without our send. Recorded kills found at t1: 2 of 14. (Replaces the 2 of 16 farm-sale controls of c20df36a / e351f11f.) | 23a1ad16 (guard: 50 -> 39 fired); `react.py:745` the `funds` levels | coordinator | read the 39 fired rows (`kill_probe --sum`, `--trace`) for what the kill's forks have that the record's board does not |
+| 177 | The kill check's `wait=True` path (a later start) has not been rerun after 43ed3576 and 23a1ad16: both were measured with wait False. | 43ed3576, 23a1ad16 messages | coordinator | `kill_probe --scale --wait` once, read the fired rows |
+| 183 | The reaction's continuation comparison of holders has no lives term above half: lives count there only through `plan.past`, 0 while the loss is within `plan.spare`, so the later terms (back on the plan, steps, cash) decide (a new Apprentice taken over a Chipper for $142 more cash and 11 more lives lost). | `react.py:556` (the end tuple: past the bar, back on the plan, ticks, steps, cash) | coordinator | decide the lives term above half |
+| 187 | The reaction's behaviour in rounds 4-8 has never been examined. | the coordinator's list | coordinator (an agent is on it in `wt/react-late`) | the agent's hand-back |
 
 ## Open: housekeeping (not removable under the command rules)
 
@@ -84,6 +103,7 @@ DUDODKT, DUDOBHC, DUDOLAO, DUEKCRA); `tools/league.py validity` (35 records, 105
 
 | # | issue | commit | run still needed | fixer |
 |---|---|---|---|---|
+| 162 | The plan search did not produce a farm-first opening on snowy_castle and it was not known whether it valued one. Since 93c08d1d the enumeration values every economy of `N_MOVES` F/T/E moves after the fixed items, those starting with F among them, each with every defence opening (fbe37023 `search.py:587-620`). | 93c08d1d | read the snowy_castle left r1 result's printed values: the farm-first plans' values and rank against the best | coordinator |
 | 121, 123 | Rebuild: positions on the base replay; builders skip the modified client; `lab/calibration_tables.json` archived (`archive/lab_calibration_tables/`). Open in the row: pool / `reference.json` / takeover on the new positions, `book_sim.json`, Play With Fire start cash. | be314bf7 and the 2026-11-14 merge (126); skip at `tools/build_positions.py:100`, `tools/build_timing_tables.py:107`, `league/pool.py:165`, `ladder_lib/precord.py:90` | `tools/build_positions.py` once, read the fidelity by band and the skipped list | data |
 
 ## Cannot tell by reading

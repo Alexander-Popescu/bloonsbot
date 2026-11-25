@@ -7,8 +7,10 @@ Every question is one fork: a copy of the real position stepped on the engine wi
 actions, a list of his, and a stream of sends by one side. A fork returns the lives each side lost and when the
 plan's checkpoint was reached. Nothing here has a price.
 
-Named numbers (each a parameter, nothing else is tuned): :data:`HOLD_TICKS`, :data:`HOLD_N`, :data:`GOAL_N`,
-:data:`RUSH_TICKS`, :data:`RUSH_N`, :data:`KILL_MARGIN`, :data:`KILL_AHEAD`, :data:`KILL_N`, :data:`DEFEND_MARGIN`.
+Named numbers defined here: :data:`HOLD_TICKS`, :data:`THINK_TICKS`, :data:`HOLD_N`, :data:`GOAL_N`,
+:data:`RUSH_TICKS`, :data:`RUSH_N`, :data:`KILL_MARGIN`, :data:`KILL_AHEAD`, :data:`KILL_N`, :data:`KILL_LAG`,
+:data:`CHUNK_TICKS`, :data:`DELAY_TICKS`, :data:`PANEL_DELAY_TICKS`. ``DEFEND_MARGIN``, ``HALF_LIVES`` and
+``BUFFER_RUSHES`` are in :mod:`~bloonsim.decision_core.plan` (``DEFEND_MARGIN`` imported here).
 """
 
 from __future__ import annotations
@@ -39,8 +41,8 @@ KILL_MARGIN = 1.25
 KILL_AHEAD = 2.0
 #: the kill candidates forked in one think (the most damage found so far first; the rest at the next thinks)
 KILL_N = 3
-#: a kill's first send lands this many ticks after its sales are decided (live: each sale is clicked and verified,
-#: then the send panel is opened; session arena_20261124_plan: two sales and the panel, about 460)
+#: ticks from a kill's decision to its first send in the forks (live, each sale is clicked and verified, then the
+#: send panel is opened, before the first send)
 KILL_LAG = 450
 #: a fork is stepped in chunks of this many ticks
 CHUNK_TICKS = 30
@@ -600,8 +602,8 @@ def rushes(ms: Any, sender: int, gd: Any, budget: float) -> list[tuple[str, int,
 
 def funds(state: Any, me: int, gd: Any) -> list[tuple[tuple, float, list]]:
     """What a player can add to his cash for a send, least first: (the towers sold, what the sales pay, words) with
-    nothing sold, with the farms sold, with every tower sold. The one budget rule: our kill, and the rush a board is
-    tested against in the plan search (the last entry of the richest line)."""
+    nothing sold, with the farms sold, with every tower sold: the funding levels of our kill (:func:`kill`,
+    :func:`_top`)."""
     farms = _farm_sales(state, me, gd)
     rest = [(int(t.id), _sale(t, state, me, gd), P.NAMES.get(t.type_name, t.type_name)) for t in _defence(state, me)]
     out = [((), 0.0, [])]

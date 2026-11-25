@@ -5,16 +5,19 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
 
 1. on a **think** (whether or not an action of ours is still on its way: those are in every fork as issued, and
    an answer equal to one is not issued again) (every :data:`PERIOD_TICKS`, sooner when the danger trigger fires) the triggers are read:
-   * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan followed in it;
-     a fork that ends below half the starting lives (below half already: with a life lost) is the trigger. The
-     danger trigger (:mod:`~.danger`: a leak, or sent bloons deep on our side) brings this fork forward.
+   * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan's defence followed
+     in it and no economy step (:func:`~.react.defend`); the trigger is a fork whose lost lives, counted
+     ``plan.DEFEND_MARGIN`` times, are more than ``plan.spare`` (``plan.past`` above 0: a third of the lives above
+     half; at or below half, any life lost). The danger trigger (:mod:`~.danger`: a leak, or sent bloons deep on
+     our side) brings this fork forward.
      Nothing is bought against a rush that is not on our side;
    * **an opening to kill** (on a think in which our side holds as it is; a candidate is forked only when what
      its last fork found can have changed, :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked
      on his side with the round's own bloons, against the board he has after spending all he has on defence and
      against his own strongest rush at us, with a margin (:func:`~.react.kill`).
-   A trigger's reaction: of the answers that hold, in their order (the plan's own steps first), the one that is
-   back on the plan soonest (:func:`~.react.defend`), or the kill's sales and sends;
+   A trigger's reaction: the first of the plan's own defence steps that holds; else of the answers that hold,
+   the one with fewest lives past ``plan.past``'s bar, then back on the plan soonest (:func:`~.react.defend`); or
+   the kill's sales and sends;
 2. else, when nothing of ours is still on its way, the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
    the cash beyond the stream's, and the kill is called off when we would be dead before he is); else **the
    plan**: what :func:`~.plan.next` plays now (a due defence step, read before the think and played instead of
