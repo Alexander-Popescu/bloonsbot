@@ -118,7 +118,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     ``ticks``). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
     ``ours`` / ``his``: actions landing after the enact delay (ours ``start`` ticks later); ``late``: ours, issued at
     the first chunk our cash covers them; ``stream``: player ``by``'s sends and Bloon Boost, from ``start`` plus
-    ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from now. ``foe``:
+    ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from now; his sends (``by`` him or his ``counter``) each when his cash pays it too. ``foe``:
     the stream's target uses every defensive power he holds (:func:`powers`; ours: the bot's) as soon as the engine
     takes it while sent bloons are on his track. With a stream the fork ends
     when the streams are out and their bloons gone (``whole``: not then; it runs its ``ticks``, the plan followed
@@ -221,7 +221,9 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         out = bool(flows) and not any(q for _s, q, _t in flows)  # the streams were out before this chunk
         for s, q, t in flows:
             room = SEND_QUEUE_SIZE - int(r.queued_against(s))
-            while q and now >= t and (room > 0 or type(q[0]).__name__ != "SendBloons"):
+            # his sends wait for his cash (his income as the fork pays it)
+            while q and now >= t and (room > 0 or type(q[0]).__name__ != "SendBloons") and \
+                    (s == me or P.cost(q[:1], r.state, s, gd) <= float(r.state.players[s].cash) + 1e-6):
                 room -= type(q[0]).__name__ == "SendBloons"
                 r.submit(s, q.pop(0))
         if out and not whole and all(_gone(r, s) for s, _q, _t in flows) or \
@@ -708,9 +710,10 @@ def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_t
     lives = _his(state, me, offset)
     done = his0 - lives
     need = his0 * KILL_MARGIN - done
-    hurt = run(state, me, gd, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS, foe=True,
-               answer=_answer(1 - int(me), gd, his_towers, 0)[0])[1]
-    lost, hit, race = _race(state, me, gd, stream, lives, 0, pending)
+    f = run(state, me, gd, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS, foe=True,
+            answer=_answer(1 - int(me), gd, his_towers, 0)[0])
+    hurt = f[1]
+    lost, hit, race = _race(state, me, gd, stream, lives, 0, pending, until=_issued(f[3], me, int(state.tick)))
     if log is not None:
         log.append(f"t{int(state.tick)}: done {done}, still to do {need:.0f}, the {len(stream)} sends left: he loses "
                    f"{hurt} with his answer; the race: {race}")
@@ -759,15 +762,21 @@ def _open(old: tuple | None, rbe: float, need: float, board: tuple, nat: float, 
     return "he has less cash to answer with" if deep and board == board0 and cash < cash0 - 1e-6 else None
 
 
+def _issued(r: Any, s: int, t0: int) -> int:
+    """The ticks from ``t0`` to the last send of player ``s`` the engine took in rollout ``r`` (0: none)."""
+    return max((int(x.tick) - int(t0) for x in r.state.action_results if int(x.player) == int(s) and x.accepted
+                and int(x.tick) >= int(t0) and type(x.action).__name__ == "SendBloons"), default=0)
+
+
 def _race(state: Any, me: int, gd: Any, stream: Sequence[Any], need: float, lag: int,
-          issued: Sequence[tuple[Any, int]] = (), sales: Sequence[Any] = ()) -> tuple[int, int, str]:
+          issued: Sequence[tuple[Any, int]] = (), sales: Sequence[Any] = (), until: int = 0) -> tuple[int, int, str]:
     """The one race of a kill, for its start (:func:`kill`, with its margins) and while it runs (:func:`stands`,
     without them): (the lives we lose, the lives he loses, stopped once he has lost ``need``, its inputs and results
     in words). The fork of the real position: the kill's ``sales`` now, our ``stream`` from ``lag`` ticks on, the
-    strongest rush his cash pays now (:func:`_counter`) sent at us from now, ours ``issued`` on their way, nothing
-    else bought."""
+    strongest rush his money pays by ``until`` ticks from now (our last send's issue, :func:`_counter`) sent at us
+    from now as his cash pays each send, ours ``issued`` on their way, nothing else bought."""
     him = 1 - int(me)
-    words, counter = _counter(state, me, gd, sales)
+    words, counter = _counter(state, me, gd, sales, until)
     lost, hurt, n, _r, _at = run(state, me, gd, ours=sales, stream=stream, by=int(me), lag=lag, counter=counter,
                                  need=need, issued=issued, foe=True, ticks=lag + RUSH_TICKS)
     lives = int(state.players[int(me)].lives)
@@ -777,13 +786,16 @@ def _race(state: Any, me: int, gd: Any, stream: Sequence[Any], need: float, lag:
                  f"he has lost {hurt} lives (needs {need:.0f}), we {lost}")
 
 
-def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = ()) -> tuple[str, list]:
-    """(words, the stream) of the send his cash pays (:func:`rushes` from his side) that takes most lives from our
-    board after ``sales``, of those whose RBE times :data:`DEFEND_MARGIN` reaches our lives; ("", []) with none.
-    A fork a candidate."""
+def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int = 0) -> tuple[str, list]:
+    """(words, the stream) of the send his money pays (:func:`rushes` from his side; his cash now plus his income
+    times the payouts in the next ``until`` ticks, ``plan.payouts``) that takes most lives from our board after
+    ``sales``, of those whose RBE times :data:`DEFEND_MARGIN` reaches our lives; ("", []) with none. A fork a
+    candidate."""
     him = 1 - int(me)
     lives = int(state.players[int(me)].lives)
-    cs = [c for c in rushes(state, him, gd, float(state.players[him].cash)) if c[1] * DEFEND_MARGIN >= lives]
+    p = state.players[him]
+    money = float(p.cash) + float(p.income) * P.payouts(gd, float(p.income_timer), until)
+    cs = [c for c in rushes(state, him, gd, money) if c[1] * DEFEND_MARGIN >= lives]
     return max(((c[0], c[3]) for c in cs), default=("", []),
                key=lambda c: run(state, me, gd, ours=sales, stream=c[1], by=him, ticks=RUSH_TICKS)[0])
 
@@ -885,11 +897,12 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
         row.update(damage=dmg, state="no kill: short of the margin")
         return dmg, row
 
-    def first(level: tuple, c: tuple, row: dict) -> bool:
+    def first(level: tuple, c: tuple, row: dict, until: int) -> bool:
         """Whether he has lost the damage before we have lost our lives when he answers send ``c`` with his own
-        rush and we buy nothing (:func:`_race` with ``level``'s sales, our first send :data:`KILL_LAG` ticks out),
-        with the margins: the damage needed and our lives lost times :data:`DEFEND_MARGIN` below our lives."""
-        lost, hurt, row["his_rush"] = _race(state, me, gd, c[3], need, KILL_LAG, sales=sold(level))
+        rush and we buy nothing (:func:`_race` with ``level``'s sales, our first send :data:`KILL_LAG` ticks out,
+        his money to ``until``: our last send's issue), with the margins: the damage needed and our lives lost
+        times :data:`DEFEND_MARGIN` below our lives."""
+        lost, hurt, row["his_rush"] = _race(state, me, gd, c[3], need, KILL_LAG, sales=sold(level), until=until)
         won = hurt >= need and lost * DEFEND_MARGIN < int(state.players[me].lives)
         row["state"] = "GUARANTEED KILL" if won else "no kill: he is not dead before we are"
         return won
@@ -916,7 +929,7 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
                 mode = max((0, 1, 2), key=lambda m: (dmgs[m], -m))
                 row["boost"] = ("no Bloon Boost: it adds no damage", "Bloon Boost before the sends",
                                 "Bloon Boost after the sends")[mode] + f" (damage without / before / after: {dmgs})"
-            if first(level, lay(x, mode), row):
+            if first(level, lay(x, mode), row, _issued(f[3], me, int(state.tick))):
                 return sold(level), lay(x, mode)[3], 0
         note(c, c[1], stood if deep is None else deep, deep is not None, stood)
         if stood <= 0:  # no damage says nothing of how far off it is: once more with more than our money pays
