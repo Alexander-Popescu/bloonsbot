@@ -200,7 +200,54 @@ def seats(dirs: list[str], fids: list[str]) -> None:
                 print(f"  decision -> landing {k:<14} {sorted(gap[k])}")
 
 
+def late(sessions: list[Path]) -> None:
+    """``late``: placements and upgrades with input sent: seconds from the last ring input to the game's event
+    (``effect.event_tick`` - the frame's tick, less the frame -> last input wall time), against the verification
+    bound (``screen.actuator.DEFAULT_VERIFY_BOUNDS``): landed after the bound (late) and never landed (lost: no
+    effect, not refused, not dropped)."""
+    from bloonsim.screen.actuator import DEFAULT_VERIFY_BOUNDS
+
+    for kind in ("PlaceTower", "UpgradeTower"):
+        bound = float(DEFAULT_VERIFY_BOUNDS.get(kind, DEFAULT_VERIFY_BOUNDS["*"]))
+        landed, lost, failed_landed = [], 0, 0
+        for s in sessions:
+            for r in jl(s / "act.jsonl"):
+                if r["kind"] != kind or r.get("t_last_input") is None or r.get("t_frame_source") is None:
+                    continue
+                ev = (r.get("effect") or {}).get("event_tick")
+                if ev is not None:
+                    landed.append((ev - r["tick"]) / HZ - (r["t_last_input"] - r["t_frame_source"]))
+                    failed_landed += not r.get("ok")
+                elif not r.get("rejected") and not r.get("dropped"):
+                    lost += 1
+        n_late = sum(x > bound for x in landed)
+        print(f"{kind}: bound {bound:g} s | landed {len(landed)}: last input -> event s median "
+              f"{q(landed, .5) if landed else None:.3f} p99 {q(landed, .99) if landed else None:.3f} max "
+              f"{max(landed, default=0):.3f} | landed after the bound {n_late} | reported not ok but landed "
+              f"{failed_landed} | input sent, never landed {lost}")
+
+
+def lost(sessions: list[Path]) -> None:
+    """``lost``: one line per placement whose input was sent and that never landed (no effect, not refused, not
+    dropped): session, decision tick, the action, ok, its reason, seconds since the previous action's last input."""
+    for s in sessions:
+        prev = None
+        for r in jl(s / "act.jsonl"):
+            if r["kind"] == "PlaceTower" and r.get("t_last_input") is not None \
+                    and (r.get("effect") or {}).get("event_tick") is None and not r.get("rejected") \
+                    and not r.get("dropped"):
+                gap = None if prev is None else r["t_first_input"] - prev
+                print(f"{s.name} t{r['tick']} {r['action']} ok {r.get('ok')} gap "
+                      f"{'-' if gap is None else f'{gap:.2f}'} s | {str(r.get('reason') or '')[:150]}")
+            if r.get("t_last_input") is not None:
+                prev = r["t_last_input"]
+
+
 def main() -> None:
+    if sys.argv[1:2] in (["late"], ["lost"]):
+        f = late if sys.argv[1] == "late" else lost
+        f(sorted(p for p in (DATA / "live_sessions").iterdir() if (p / "act.jsonl").exists()))
+        return
     if sys.argv[1:2] == ["seats"]:
         i = sys.argv.index("--")
         seats(sys.argv[2:i], sys.argv[i + 1:])
