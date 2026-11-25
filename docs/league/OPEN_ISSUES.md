@@ -7,9 +7,9 @@ about is archived or no longer exists). An issue is closed only when the fix has
 
 | state | rows |
 |---|---|
-| open | 20 (15 earlier rows, 5 new rows 161-165) |
+| open | 47 (15 earlier rows, 5 new rows 161-165, 27 rows moved from cannot tell by the 2026-11-25 runs below) |
 | fixed-unverified | 2 |
-| cannot tell | 38 |
+| cannot tell | 11 |
 | gone | 66 |
 | closed / accepted (kept as they were) | the rest, below |
 
@@ -26,7 +26,7 @@ the recorded pro seats only (`tools/ladder_lib/game.py:464`, `opp_kind == RECORD
 | 161 | 2026-11-25: the live fork and the search's future disagree on the same board (snowy_castle DUEKAPK/0 t2178: 21 lives against 9); under diagnosis. | coordinator | search | play the t2178 board once in each path with the same clock and the same rush, print lives per round |
 | 162 | 2026-11-25: the plan search does not produce a farm-first opening on snowy_castle and it is not known whether it valued one; under test. | coordinator | search | one search of snowy_castle round 1-2 with the log of every valued line; look for a line whose first step is the farm |
 | 165 | 2026-11-25: the comparison game imposes the recording's round starts on the bot's state and forks (`tools/ladder_lib/clock.py:56-71`) while the plan search uses the engine's round rule: on snowy_castle DUEKAPK/0 round 2 is 990 ticks against about 1290, and the same board's hold fork loses 23-24 lives against 10-13; the round rule is under check (#63). | `clock.py:56-71` (`impose_round_start`); `game.py:265` `clocked(..., *record_clock(rec))`; `search.py:4` "on the simulator's round clock" | engine | settle which round start is the game's for DUEKAPK/0 round 2 (record against engine rule), then one clock for search and game |
-| 63 | The simulator's round starts differ from the record's (fields clear at other ticks); the record clock is imposed in comparison games, not in the search (165). | `tools/ladder_lib/clock.py:56-71`; `search.py:4` | engine | as 165 |
+| 63 | The simulator's round starts differ from the record's (fields clear at other ticks); the record clock is imposed in comparison games, not in the search (165). Base validity games impose it too (`validity.py:401`), so `sim_late_probe` does not measure field clears; its `round_started` events are the record's ticks. | `tools/ladder_lib/clock.py:56-71`; `search.py:4` | engine | as 165 |
 
 ## Open: blocking a trustworthy comparison
 
@@ -40,6 +40,20 @@ the recorded pro seats only (`tools/ladder_lib/game.py:464`, `opp_kind == RECORD
 | 117, 119, 124 | Sentry dart cut-off (4 darts) and the homing turn at exactly behind are unsettled engine knobs; the other listed items (bloon health on 3 traces, mine 163720, tier-4 bank after withdrawals, sabotage timing) cannot tell. | `bloonsim/unknowns.py:587-599` (sentry), `:602-609` `target_turn_at_behind` | engine | the live read of the game named at `unknowns.py:599` (owner's go) |
 | 10 | The winners' reference: the "better" direction per line was set by the builder and not reviewed. | `bloonsim/league/reference.py:76` (direction table) | tooling | review each direction at `reference.py:76` before `verdict.scorecard_ok` is used |
 | 54 | Takeover wealth has no bank balance. Its never-run paths cannot tell. | grep `bank|balance` in `bloonsim/league/takeover.py`: nothing | tooling | add the bank balance (`replay/ledger.py`) to takeover wealth |
+
+## Open: simulator departures from the ZOMG records (runs of 2026-11-25, branch `sim-departures`, today's engine)
+
+Runs: `tools/sim_late_probe.py --base` (35 pool records, 70 seats) then `--seats` on its file; `--match` on the 9
+records of the snowy_castle, battle_sands and shapes ladder seats (DUDOKEW, DUEFRCU, DUEKAPK, DUEKUCB, DUAGFDM,
+DUDODKT, DUDOBHC, DUDOLAO, DUEKCRA); `tools/league.py validity` (35 records, 105 games, 158 s);
+`tools/ladder.py psource --banks --round 38`. Base games impose the record's round starts
+(`league/validity.py:401` `impose_round_start`), so these runs do not show field-clear timing (63, 165).
+
+| # | issue | example (the run's output line) | fixer | next step |
+|---|---|---|---|---|
+| 30, 39, 56, 59, 72, 73, 84, 91, 94, 95, 98 | Lives lost per round differ between the base replay and the record on 64 of 70 seats (`--seats`: abs 0 on DUDODGR/1, DUDOBVS/1, DUEKAPK/1, DUDOFVR/0, DUEKFRG/1, DUEFLUO/0 only); 47 of 70 seats differ in rounds 1-6; the first difference is in round 1 on 4 seats (DUEKFRG/0 `1:-2`, DUEKHAP/1, DUEKGRF/1, DUAFLPX/0); the largest in rounds 1-6 is DUDODGR/0 `5:+15`; base survive agreement 1.00 (rounds 1-10), 0.882 (11-15), 0.80 (16-20). A lives difference becomes an income difference when the other seat uses Salted Wounds (+10 income per life lost, for the rest of the game). | DUAGFDM (battle_sands): record seat 1 loses 4 lives at t5656 (round 5), sim 0 (`5:-4`); seat 0 used Salted Wounds at t5455, so seat 0's income is 320.6 in the record and 280.6 in the sim from round 5 to round 17. Seat 0's cash falls 40 behind at t5860 and 160 behind by t6860, and its farm upgrade is late (defence at round 6 end: record 2851, sim 1901). DUDODKT/1: Salted Wounds at t3962, sim seat 0 loses 2 more lives in round 4, sim income +20 from round 4 | engine | trace the first lives difference of one seat in round 1-2 (`--match DUEKFRG --events 0 1 2`, `--watch`) to its bloon and tower |
+| 28, 28a, 57, 67, 70, 71, 75 | Reacting-seat agreement by band (`league.py validity`, 35 records): trusted bands 1-5 and 6-10 (survive 1.00 / 0.98, lives error 3.04 / 6.73); 11-15 not trusted (survive 0.882, the same as base; death 0.714 against base 0.875); 16-20 survive 0.80 (= base). Outside rounds 1-10 the reacting seats' failures match the base replay's failures. | `11-15  58  0.88/51  0.71/7  13.45 ... base 1.00 0.88` | engine (the base departures above) | rerun validity after the first lives fix |
+| 37, 65, 66, 99, 102, 104, 107, 109, 111 | Bank withdrawals through T(40) (`psource --banks --round 38`): 165 matched withdrawals, 51 inside the bank rule's interval, 114 outside it within WITHDRAW_TOL 20 (most +15); 37 below the rule (the record withdraws less than the rule's balance: -21 to -5,765, every one a tier-4 bank, 21 of them DUDOKRY/0); 30 jumps with a bank standing that nothing explains. The first one is at t13568 (round 11 or later): none in rounds 1-6. | `DUDOKRY/0 | 56220 | 56101 | [20] [['BananaFarm', 2, 4]] | 14181 | 19946 .. 19946 | -5765 | 0.71` | engine (bank rule, with 117-124) | fix the tier-4 bank fill against those 37 rows |
 
 ## Open: housekeeping (not removable under the command rules)
 
@@ -59,10 +73,7 @@ the recorded pro seats only (`tools/ladder_lib/game.py:464`, `opp_kind == RECORD
 
 | # | issue (short) | the run that settles it |
 |---|---|---|
-| 30, 39, 56, 59, 72, 73, 84, 91, 94, 95, 98 | Simulator departures from the ZOMG records (leaks rounds 4-8, field clears, crate / banana timing, Knock Out on an Ace, razor-edge seats). `tools/probe_diverge.py` is archived. | `tools/sim_late_probe.py --base` and `--seats` on today's engine |
-| 28, 28a, 57, 67, 70, 71, 75 | Reacting-seat agreement with the record by band (`bloonsim/league/reacting.py`); ladder games do not use reacting seats. | `tools/league.py validity` (reacting against base, by band) |
-| 37, 65, 66, 99, 102, 104, 107, 109, 111 | Bank withdrawal inference and record-side cash residuals (large sale errors, unmatched late jumps, negative jumps not listed). | `tools/ladder.py psource --banks` through T(40) |
-| 25 | 4/2 farm sales missing by -2,400 to -6,900 in the replay. | the same `psource --banks` run, read on those sales |
+| 25 | 4/2 farm sales missing by -2,400 to -6,900 in the replay. `psource --banks` (2026-11-25) lists withdrawals only, not sales: not settled by it. | `tools/ladder.py psource --audit --round 38`, read on those sales |
 | 62 | Cobra Wired Funds refill: inferred from one record; Python engine path not run. | `tools/diff_engines.py` on DUEFPWG |
 | 68 | Send-timing open items (residual shape, seats DUEKHAP p1, DUEKWOO p1, DUEKWXS p0, DUDOKRY p1 base-only). | `tools/sim_late_probe.py --match` on those seats |
 | 61 | The bot's own sends are not lagged; matters for live transfer. | a live match (owner's go) |
