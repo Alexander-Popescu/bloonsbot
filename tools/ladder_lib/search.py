@@ -302,10 +302,10 @@ class Game:
             if int(r.tick) == t:
                 break
 
-    def forward(self, r: Any, to: int) -> float:
-        """The score of the board ``r`` with its economy read at the start of round ``to``, the round bloons only,
-        each round (the rest of ``r``'s first) played by :meth:`invest`. A round that ends below half the lives (below
-        half already: with a life lost) or dead is played again from its start with one more defence purchase,
+    def forward(self, r: Any, to: int) -> tuple[float, Any]:
+        """The score of the board ``r`` with its economy read at the start of round ``to`` (and that rollout), the
+        round bloons only, each round (the rest of ``r``'s first) played by :meth:`invest`. A round that ends below
+        half the lives (below half already: with a life lost) or dead is played again from its start with one more defence purchase,
         the first of ``react.answers`` the cash pays (no sale, no boost), at most ``DEF_TRIES`` times. The lives
         scored are ``r``'s; a line dead at the end scores no economy."""
         from bloonsim.decision_core import plan as P
@@ -330,7 +330,14 @@ class Game:
             c = p
             if c.over:
                 break
-        return self.value(c, int(r.lives(ME)))
+        return self.value(c, int(r.lives(ME))), c
+
+    def terms(self, r: Any) -> str:
+        """The economy terms of ``r`` in words: the tick, cash, what the towers sell for, income, farm output."""
+        o = r.observe(ME, since_tick=int(r.tick))
+        return (f"t{int(r.tick)} r{int(r.round)} cash {float(o.me.cash or 0):.0f} sell "
+                f"{sum(float(t.sell_value or 0) for t in _towers(o)):.0f} income {float(o.me.income or 0):.0f} "
+                f"farms {self.src.farm_rate(o):.0f}")
 
     def playout(self, r: Any, known: Sequence[float] = ()) -> tuple[list[float], int]:
         """The score at every valued round end of the line that stops at ``r``, with the round bloons only; a round
@@ -414,10 +421,11 @@ class Game:
                     for x in f.state.action_results[len(ms.action_results):] if int(x.player) == ME and x.accepted
                     and type(x.action).__name__ in ("PlaceTower", "UpgradeTower", "SellTower")]
             self.run(f, rnd=m + 1)
-            ws.append(self.value(f) if f.over else self.forward(f, m + 1 + FORWARD_ROUNDS))
+            w, e = (self.value(f), f) if f.over else self.forward(f, m + 1 + FORWARD_ROUNDS)
+            ws.append(w)
             said.append(f"{name} {lost} lost, {len(farms(ms) - farms(f.state))} farms sold, "
                         f"{spikes(f.state) - spikes(ms)} spikes, bought [{', '.join(buys)}], "
-                        f"ends r{f.round}+{P.clock(f.state)[1]}, {ws[-1]:.0f}")
+                        f"ends r{f.round}+{P.clock(f.state)[1]} ({self.terms(f)}), read ({self.terms(e)}), {w:.0f}")
         return sum(ws) / len(ws), f"r{m} rush {words} (budget {budget:.0f}): " + "; ".join(said)
 
 
