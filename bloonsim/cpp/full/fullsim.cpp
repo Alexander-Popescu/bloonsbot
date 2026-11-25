@@ -501,7 +501,7 @@ static PyObject* sim_clone(PySim* self, PyObject*) {
     return (PyObject*)o;
 }
 
-// dump(light=False): light leaves out each side's bloons and spawner (None in their places)
+// dump(light=False): light leaves out each side's bloons (None in their place)
 static PyObject* sim_dump(PySim* self, PyObject* args) {
     int light = 0;
     if (!PyArg_ParseTuple(args, "|p", &light)) return nullptr;
@@ -1252,7 +1252,7 @@ static PyMethodDef SIM_METHODS[] = {
     {"outcome", (PyCFunction)sim_outcome, METH_NOARGS,
      "[D] (tick, round, result|None, lives, cash, income, rejected) without an export."},
     {"clone", (PyCFunction)sim_clone, METH_NOARGS, "Independent copy."},
-    {"dump", (PyCFunction)sim_dump, METH_VARARGS, "Export pack (bloonsim/fast/bridge.py); dump(True): without bloons and spawner."},
+    {"dump", (PyCFunction)sim_dump, METH_VARARGS, "Export pack (bloonsim/fast/bridge.py); dump(True): without bloons."},
     {"clear_log", (PyCFunction)sim_clear_log, METH_NOARGS, "Forget the new events / action results."},
     {"submit", (PyCFunction)sim_submit, METH_VARARGS, "Queue a natively applied action."},
     {"lives", (PyCFunction)sim_lives, METH_O, ""},

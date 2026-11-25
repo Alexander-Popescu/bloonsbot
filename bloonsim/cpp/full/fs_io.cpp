@@ -1685,22 +1685,17 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
     return true;
 }
 
-// light: the bloons and the spawner are None (bridge.export_into(light=True) leaves those fields as they were)
+// light: the bloons are None (bridge.export_into(light=True) leaves them as they were)
 static PyObject* side_to(const Data& d, const Side& sd, bool light) {
-    PyObject* sp = Py_None;
-    if (light) {
-        Py_INCREF(sp);
-    } else {
-        PyObject* nw = PyList_New((Py_ssize_t)sd.spawner.natural_waves.size());
-        for (size_t i = 0; i < sd.spawner.natural_waves.size(); i++)
-            PyList_SET_ITEM(nw, i, wave_to(sd.spawner.natural_waves[i]));
-        PyObject* sq = PyList_New((Py_ssize_t)sd.spawner.send_queue.size());
-        for (size_t i = 0; i < sd.spawner.send_queue.size(); i++) PyList_SET_ITEM(sq, i, wave_to(sd.spawner.send_queue[i]));
-        PyObject* selfq = PyList_New((Py_ssize_t)sd.spawner.self_queue.size());  // [pwf]
-        for (size_t i = 0; i < sd.spawner.self_queue.size(); i++)
-            PyList_SET_ITEM(selfq, i, wave_to(sd.spawner.self_queue[i]));
-        sp = Py_BuildValue("(NNLN)", nw, sq, sd.spawner.spawn_counter, selfq);
-    }
+    PyObject* nw = PyList_New((Py_ssize_t)sd.spawner.natural_waves.size());
+    for (size_t i = 0; i < sd.spawner.natural_waves.size(); i++)
+        PyList_SET_ITEM(nw, i, wave_to(sd.spawner.natural_waves[i]));
+    PyObject* sq = PyList_New((Py_ssize_t)sd.spawner.send_queue.size());
+    for (size_t i = 0; i < sd.spawner.send_queue.size(); i++) PyList_SET_ITEM(sq, i, wave_to(sd.spawner.send_queue[i]));
+    PyObject* selfq = PyList_New((Py_ssize_t)sd.spawner.self_queue.size());  // [pwf]
+    for (size_t i = 0; i < sd.spawner.self_queue.size(); i++)
+        PyList_SET_ITEM(selfq, i, wave_to(sd.spawner.self_queue[i]));
+    PyObject* sp = Py_BuildValue("(NNLN)", nw, sq, sd.spawner.spawn_counter, selfq);
     PyObject* mods = PyList_New((Py_ssize_t)sd.spawn_modifiers.size());
     for (size_t i = 0; i < sd.spawn_modifiers.size(); i++) {
         const SpawnModifier& m = sd.spawn_modifiers[i];
