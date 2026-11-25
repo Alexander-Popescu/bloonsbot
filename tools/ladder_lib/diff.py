@@ -48,6 +48,10 @@ def main_diff(argv: Sequence[str] | None = None) -> int:
     ctx = Context(refs)
     params = LadderParams()
     print(f"diff {v} against {w}, rounds 1..{a.k} ({a.loadout}): {len(gv)} / {len(gw)} games")
+    shas = [{str(g.get("fid")): (str(g.get("map")), g.get("plan_sha256")) for g in gs} for gs in (gv, gw)]
+    other = sorted({shas[0][f][0] for f in set(shas[0]) & set(shas[1]) if shas[0][f][1] != shas[1][f][1]})
+    if other:
+        print(f"WARNING: the two versions played different plan files (plan_sha256) on {', '.join(other)}")
     for j in range(1, int(a.k) + 1):
         jv = {x["fid"]: x for x in judge_all(gv, refs, ctx, params, j)}
         jw = {x["fid"]: x for x in judge_all(gw, refs, ctx, params, j)}
