@@ -171,8 +171,19 @@ def lost(tl, a, b):
     return n
 
 
-def field_rounds(rec, rounds=4, only=None):
-    """Every field-round 1..``rounds`` of ``rec`` (module docstring of ``--all``) as dicts."""
+def left_on(st, gd, s):
+    """The round's own bloons (not sent, natural or children) alive on field ``s``: [type, distance, camo, regrow,
+    top-level natural (the ones that hold the clear)]."""
+    from bloonsim.engine.bloons import tables
+
+    b, order = st.sides[s].bloons, tables(gd).order
+    return [[order[int(b.type_idx[i])], round(float(b.distance[i])), bool(b.camo[i]), bool(b.regrow[i]),
+             bool(b.natural[i])] for i in range(int(b.n)) if b.alive[i] and not b.sent[i]]
+
+
+def field_rounds(rec, lo=1, hi=4, only=None):
+    """Every field-round ``lo``..``hi`` of ``rec`` whose next round has a recorded start (module docstring of
+    ``--all``) as dicts; ``rec`` None: the record never reports that field clear."""
     from bloonsim.league import paths
     from bloonsim.league.validity import RecordGame
     from bloonsim.players.pro import record_round_starts
@@ -182,18 +193,26 @@ def field_rounds(rec, rounds=4, only=None):
     off = int(rec.get("tick_offset") or 0)
     rst = record_round_starts(dict(rec))
     rp = paths.main_checkout() / "game_data" / "traces" / "replays" / f"{mid}.btdbreplay"
-    if not rp.exists() or rounds + 1 not in rst:
+    if not rp.exists():
         return []
     rc = rec_clears(load_replay(rp, with_actions=False), off, rst)
-    want = [(s, r) for s in (0, 1) for r in range(1, rounds + 1)
-            if (s, r) in rc and (only is None or (mid, s, r) in only)]
+    want = [(s, r) for s in (0, 1) for r in range(lo, hi + 1)
+            if r in rst and r + 1 in rst and (only is None or (mid, s, r) in only)]
     if not want:
         return []
     g = RecordGame(rec, "base")
     r = g.r
-    end = rst[max(x[1] for x in want) + 1]
-    while int(r.tick) < end and g.advance(30, edits=True):
-        pass
+    held = {}  # (slot, round) -> what the field holds one tick before the recorded next start
+    stops = sorted({rst[k + 1] - 1 for _s, k in want})
+    for t in stops:
+        while int(r.tick) < t and g.advance(min(30, t - int(r.tick)), edits=True):
+            pass
+        if int(r.tick) < t:
+            break
+        st = r.state
+        for s, k in want:
+            if rst[k + 1] - 1 == t:
+                held[(s, k)] = left_on(st, g.gd, s)
     done, starts, leak = {}, {}, {0: [], 1: []}
     for e in r.state.events.events:
         k = str(getattr(e.kind, "value", e.kind))
@@ -205,17 +224,19 @@ def field_rounds(rec, rounds=4, only=None):
             leak[int(e.side)].append((int(e.tick), int(e.data.get("rbe") or 0)))
     out = []
     for s, k in want:
-        if k not in starts:
+        if k not in starts or (s, k) not in held:
             continue
         a, b = rst[k], rst[k + 1]
         # None: the simulated field had not cleared when the next round started (the record's start, imposed)
         sim = done[(s, k)] - starts[k] if (s, k) in done and done[(s, k)] < starts.get(k + 1, 1 << 40) else None
+        rk = rc.get((s, k))
         sends = [x for x in rec.get("actions") or () if x.get("type") == "SendBloons" and int(x.get("p", -1)) == 1 - s
-                 and a - 300 <= int(x["tick"]) - off < a + max(sim or 0, rc[(s, k)])]
+                 and a - 300 <= int(x["tick"]) - off < b]
         tl = [(int(t) - off, v) for t, v in (rec.get("lives") or {}).get(str(s)) or ()]
-        out.append({"mid": mid, "map": rec.get("map"), "slot": s, "round": k, "rec": rc[(s, k)], "sim": sim,
-                    "towers": board(rec, s, a + off + rc[(s, k)]), "sent": len(sends),
-                    "lost_rec": lost(tl, a, b), "lost_sim": sum(n for t, n in leak[s] if a <= t < b)})
+        out.append({"mid": mid, "map": rec.get("map"), "slot": s, "round": k, "rec": rk, "sim": sim,
+                    "towers": board(rec, s, a + off + (rk if rk is not None else b - a)), "sent": len(sends),
+                    "lost_rec": lost(tl, a, b), "lost_sim": sum(n for t, n in leak[s] if a <= t < b),
+                    "held": held[(s, k)] if sim is None else []})
     return out
 
 
@@ -224,7 +245,10 @@ def table(files):
     import statistics as S
     from collections import defaultdict
 
-    allrows = [json.loads(line) for f in files for line in Path(f).read_text().splitlines() if line.strip()]
+    every = [json.loads(line) for f in files for line in Path(f).read_text().splitlines() if line.strip()]
+    if any(x["round"] > 4 for x in every):
+        return bands(every)
+    allrows = [x for x in every if x["rec"] is not None]
     rows = [x for x in allrows if x["sim"] is not None]
     cen = [x for x in allrows if x["sim"] is None]
     print(f"recorded clear, simulated field not clear by the (imposed) next round start: {len(cen)} of {len(allrows)}; "
@@ -263,6 +287,105 @@ def table(files):
         print(f"  {k}: n {len(ds)}" + (f", median {S.median(ds):+.0f}, range {ds[0]:+d}..{ds[-1]:+d}" if ds else "")
               + f"; not clear {len(nc)}" + (": " + ", ".join(f"{x['mid']}/{x['slot']}/r{x['round']} rec {x['rec']}"
                                                               for x in nc) if nc else ""))
+
+
+BANDS = ((5, 8), (9, 12), (13, 16), (17, 20))
+BOT = {"MonkeyApprentice": "Apprentice", "Bloonchipper": "Chipper"}
+MOABS = ("MOAB", "BFB", "ZOMG", "DDT")
+
+
+def kind_left(held):
+    """What a field still holds, by its hardest bloon: MOAB-class, ceramic, camo, lead, regrow, plain."""
+    ts = {h[0] for h in held}
+    if ts & set(MOABS):
+        return "MOAB-class"
+    if "Ceramic" in ts:
+        return "ceramic"
+    if any(h[2] for h in held):
+        return "camo"
+    if "Lead" in ts:
+        return "lead"
+    if any(h[3] for h in held):
+        return "regrow"
+    return "plain"
+
+
+def bands(rows):
+    """Rounds 5-20 (``--all --rounds 5-20``): the band tables, the bot-tower tables, the late cases of the first
+    band whose not-cleared share passes 15 %."""
+    import statistics as S
+    from collections import Counter, defaultdict
+
+    from bloonsim.league.reference import tower_value
+
+    from ladder_lib.search import arena
+
+    gd = arena()[0]
+    band = lambda r: next((f"{a}-{b}" for a, b in BANDS if a <= r <= b), None)  # noqa: E731
+
+    def line(xs):
+        both = sorted(x["sim"] - x["rec"] for x in xs if x["rec"] is not None and x["sim"] is not None)
+        rc = [x for x in xs if x["rec"] is not None]
+        nc = sum(x["sim"] is None for x in rc)
+        rn = [x for x in xs if x["rec"] is None]
+        rev = sum(x["sim"] is not None for x in rn)
+        st = (f"{len(both)} | {S.median(both):+.0f} | {both[len(both) // 10]:+d} / {both[(9 * len(both)) // 10]:+d} | "
+              f"{sum(abs(v) <= 10 for v in both) / len(both):.0%} | {sum(abs(v) <= 30 for v in both) / len(both):.0%}"
+              if both else "0 | - | - | - | -")
+        return f"{st} | {nc} of {len(rc)} ({nc / max(1, len(rc)):.0%}) | {rev} of {len(rn)}"
+
+    head = ("| band | sent | n both | median sim-rec | p10 / p90 | within 10 | within 30 | sim not clear by the next start "
+            "| sim clears, record never |\n|---|---|---|---|---|---|---|---|---|")
+    split = (("all", lambda x: True), ("sent", lambda x: x["sent"] > 0), ("no sent", lambda x: x["sent"] == 0))
+    print(f"## Rounds 5-20 ({len({x['mid'] for x in rows})} records, {len(rows)} field-rounds)\n\n{head}")
+    for a, b in BANDS:
+        for lab, f in split:
+            xs = [x for x in rows if a <= x["round"] <= b and f(x)]
+            print(f"| {a}-{b} | {lab} | {line(xs)} |")
+
+    def bot_share(x):
+        de = [t for t in x["towers"] if t[0] not in NOT_DEFENCE]
+        tot = sum(tower_value(gd, t[0], t[1], t[2]) for t in de)
+        return sum(tower_value(gd, t[0], t[1], t[2]) for t in de if t[0] in BOT) / tot if tot else 0.0
+
+    bot = [x for x in rows if bot_share(x) >= 0.5]
+    print(f"\n## Fields whose defence value is at least half Apprentice and Chipper ({len(bot)} field-rounds)\n\n"
+          f"{head}")
+    for a, b in BANDS:
+        print(f"| {a}-{b} | all | {line([x for x in bot if a <= x['round'] <= b])} |")
+    grp = defaultdict(list)
+    for x in bot:
+        for t in x["towers"]:
+            if t[0] in BOT:
+                for k in {f"{BOT[t[0]]} {t[1]}/x", f"{BOT[t[0]]} x/{t[2]}"}:
+                    if x not in grp[k]:
+                        grp[k].append(x)
+    print("\n| tier group (rounds 5-20) | n both | median sim-rec | p10 / p90 | within 10 | within 30 | sim not clear "
+          "| sim clears, record never |\n|---|---|---|---|---|---|---|---|")
+    for k, xs in sorted(grp.items()):
+        if len(xs) >= 5:
+            print(f"| {k} | {line(xs)} |")
+    first = next(((a, b) for a, b in BANDS
+                  if (lambda rc: rc and sum(x["sim"] is None for x in rc) / len(rc) > 0.15)(
+                      [x for x in rows if a <= x["round"] <= b and x["rec"] is not None])), None)
+    a, b = first if first is not None and "--first-band" in sys.argv else (BANDS[0][0], BANDS[-1][1])
+    late = [x for x in rows if a <= x["round"] <= b and x["rec"] is not None and x["sim"] is None]
+    print(f"\nfirst band over 15 % not cleared: {first}\n\n## Not cleared by the recorded next start, rounds {a}-{b} "
+          f"({len(late)} cases; --first-band: only that band's)\n\nby what the simulated field still "
+          "holds at the recorded next start: " + ", ".join(f"{k} {v}" for k, v in Counter(
+              kind_left(x["held"]) for x in late).most_common()))
+    print("\n| record | field | round | sent | towers | held at the recorded start (type x n; distance range; camo, "
+          "regrow) | kind |\n|---|---|---|---|---|---|---|")
+    for x in sorted(late, key=lambda x: -len(x["held"]))[:10]:
+        h = x["held"]
+        ds = [v[1] for v in h]
+        tw = ", ".join(f"{t[0]} {t[1]}/{t[2]}" for t in x["towers"] if t[0] not in NOT_DEFENCE)
+        print(f"| {x['mid']} | {x['slot']} | {x['round']} | {x['sent']} | {tw} | "
+              + ", ".join(f"{k} x{v}" for k, v in Counter(v[0] for v in h).most_common())
+              + (f"; {min(ds)}-{max(ds)} px; camo {sum(v[2] for v in h)}, regrow {sum(v[3] for v in h)}" if h else "")
+              + ("; top-level: " + ", ".join(f"{k} x{v}" for k, v in Counter(v[0] for v in h if v[4]).most_common())
+                 if h and len(h[0]) > 4 else "")
+              + f" | {kind_left(h)} |")
 
 
 def patch(var):
@@ -328,14 +451,21 @@ def main(argv):
                     (x.split(":") for x in argv[argv.index("--only") + 1].split(","))}
         if "--var" in argv:
             patch(argv[argv.index("--var") + 1])
+        import time
+
+        lo, hi = (int(x) for x in (argv[argv.index("--rounds") + 1] if "--rounds" in argv else "1-4").split("-"))
+        stop = time.time() + 60 * float(argv[argv.index("--minutes") + 1]) if "--minutes" in argv else None
         recs = load_records(str(paths.records_dir()))
         mids = [m for i, m in enumerate(sorted(recs)) if i % n == part]
         if only is not None:
             mids = [m for m in mids if any(m == o[0] for o in only)]
         with out.open("w") as f:
             for m in mids:
+                if stop is not None and time.time() > stop:
+                    print(f"time limit: stopped before {m}", flush=True)
+                    break
                 try:
-                    rows = field_rounds(recs[m], only=only)
+                    rows = field_rounds(recs[m], lo, hi, only=only)
                 except Exception as e:  # noqa: BLE001 - a record that does not replay is a line
                     print(f"{m}: {type(e).__name__}: {e}", flush=True)
                     continue
