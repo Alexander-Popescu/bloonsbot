@@ -20,8 +20,8 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
    the kill's sales and sends;
 2. else, when nothing of ours is still on its way, the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
    the cash beyond the stream's, and the kill is called off when the damage done since it started plus the rest
-   of the stream's against his answer no longer reaches its need, or when our side does not hold and no answer the
-   cash beyond the stream's pays holds; no new kill in the round of a call-off); else **the
+   of the stream's against his answer no longer reaches its need, or when the start's race without its margins
+   finds us dead before he is; no new kill in the round of a call-off); else **the
    plan**: what :func:`~.plan.next` plays now (a due defence step, read before the think and played instead of
    it; else the first open economy step). What is done is read from the board, so after a reaction the bot is
    back at the first open step of each list.
@@ -592,10 +592,6 @@ class PlanPlayer:
             spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
         self.thinks_pending += bool(self._pending)
         ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush)
-        if self._stream and not why and not R.held(rows) and not any(
-                r["kind"] == "answer" and r.get("state") == "holds" and not r.get("sells") for r in rows):
-            why, rows = "our side does not hold and no answer the cash left pays holds", []  # defence comes first
-            ans = R.defend(st, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush)
         if why:
             self._stream, self._off_round = [], P.clock(st)[0]  # no new kill this round
             off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]

@@ -698,20 +698,25 @@ def _his(state: Any, me: int, offset: int) -> int:
 
 def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_towers: Sequence[str],
            offset: int = 0, log: list | None = None, pending: Sequence[tuple[Any, int]] = ()) -> str | None:
-    """"his answer outgrew it", or None while the kill under way stands: the sends it has still to make (``stream``,
-    out from now) forked on the real position while he spends all he has on defence from now (:func:`_answer`), the
-    fork :func:`kill` started it on; ``his0``: his lives when it started. It stands while the damage done since
-    (``his0`` less his lives now) plus the fork's reaches ``his0`` times :data:`KILL_MARGIN`. The race
-    (:func:`_race`) only starts a kill, it never stops one (the player stops one when our side does not hold).
-    ``log``: a line of what was computed is appended, with the race (ours ``pending`` on their way)."""
-    done = his0 - _his(state, me, offset)
+    """Why the kill under way is called off, None while it stands: the sends it has still to make (``stream``, out
+    from now) forked on the real position by the two forks :func:`kill` started it on; ``his0``: his lives when it
+    started. "his answer outgrew it": he spends all he has on defence from now (:func:`_answer`) and the damage done
+    since (``his0`` less his lives now) plus the fork's falls short of ``his0`` times :data:`KILL_MARGIN`. "we would
+    be dead before he is": the race (:func:`_race`, ours ``pending`` on their way) without the start's margins: the
+    lives we lose there reach our lives, or he loses fewer than his lives now. ``log``: a line of what was computed
+    is appended."""
+    lives = _his(state, me, offset)
+    done = his0 - lives
     need = his0 * KILL_MARGIN - done
     hurt = run(state, me, gd, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS, foe=True,
                answer=_answer(1 - int(me), gd, his_towers, 0)[0])[1]
+    lost, hit, race = _race(state, me, gd, stream, lives, 0, pending)
     if log is not None:
         log.append(f"t{int(state.tick)}: done {done}, still to do {need:.0f}, the {len(stream)} sends left: he loses "
-                   f"{hurt} with his answer; the race: {_race(state, me, gd, stream, need, 0, pending)[1]}")
-    return None if hurt >= need else "his answer outgrew it"
+                   f"{hurt} with his answer; the race: {race}")
+    if hurt < need:
+        return "his answer outgrew it"
+    return "we would be dead before he is" if lost >= int(state.players[int(me)].lives) or hit < lives else None
 
 
 def _top(state: Any, me: int, gd: Any, offset: int, times: float = 1.0) -> tuple[int, float, list]:
@@ -754,19 +759,18 @@ def _open(old: tuple | None, rbe: float, need: float, board: tuple, nat: float, 
 
 
 def _race(state: Any, me: int, gd: Any, stream: Sequence[Any], need: float, lag: int,
-          issued: Sequence[tuple[Any, int]] = (), sales: Sequence[Any] = ()) -> tuple[bool, str]:
-    """The one race of a kill, for its start (:func:`kill`) and in the log of each check while it runs
-    (:func:`stands`): (whether he has lost ``need`` lives before we have lost ours counting :data:`DEFEND_MARGIN`
-    times the fork's, its inputs and results in words). The fork of the real position: the kill's ``sales`` now, our
-    ``stream`` from ``lag`` ticks on, the strongest rush his cash pays now (:func:`_counter`) sent at us from now,
-    ours ``issued`` on their way, nothing else bought."""
+          issued: Sequence[tuple[Any, int]] = (), sales: Sequence[Any] = ()) -> tuple[int, int, str]:
+    """The one race of a kill, for its start (:func:`kill`, with its margins) and while it runs (:func:`stands`,
+    without them): (the lives we lose, the lives he loses, stopped once he has lost ``need``, its inputs and results
+    in words). The fork of the real position: the kill's ``sales`` now, our ``stream`` from ``lag`` ticks on, the
+    strongest rush his cash pays now (:func:`_counter`) sent at us from now, ours ``issued`` on their way, nothing
+    else bought."""
     him = 1 - int(me)
     words, counter = _counter(state, me, gd, sales)
     lost, hurt, n, _r, _at = run(state, me, gd, ours=sales, stream=stream, by=int(me), lag=lag, counter=counter,
                                  need=need, issued=issued, foe=True, ticks=lag + RUSH_TICKS)
     lives = int(state.players[int(me)].lives)
-    won = hurt >= need and lost * DEFEND_MARGIN < lives
-    return won, (f"{words or 'none his cash pays'}: at t{int(state.tick)}, our lives {lives}, his cash "
+    return lost, hurt, (f"{words or 'none his cash pays'}: at t{int(state.tick)}, our lives {lives}, his cash "
                  f"{float(state.players[him].cash):,.0f}, {len(sales)} sold, our {len(stream)} sends from {lag} ticks, "
                  f"our towers {len(state.sides[int(me)].towers)}, {len(issued)} of ours on their way; after {n} ticks "
                  f"he has lost {hurt} lives (needs {need:.0f}), we {lost}")
@@ -882,8 +886,10 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
 
     def first(level: tuple, c: tuple, row: dict) -> bool:
         """Whether he has lost the damage before we have lost our lives when he answers send ``c`` with his own
-        rush and we buy nothing (:func:`_race` with ``level``'s sales, our first send :data:`KILL_LAG` ticks out)."""
-        won, row["his_rush"] = _race(state, me, gd, c[3], need, KILL_LAG, sales=sold(level))
+        rush and we buy nothing (:func:`_race` with ``level``'s sales, our first send :data:`KILL_LAG` ticks out),
+        with the margins: the damage needed and our lives lost times :data:`DEFEND_MARGIN` below our lives."""
+        lost, hurt, row["his_rush"] = _race(state, me, gd, c[3], need, KILL_LAG, sales=sold(level))
+        won = hurt >= need and lost * DEFEND_MARGIN < int(state.players[me].lives)
         row["state"] = "GUARANTEED KILL" if won else "no kill: he is not dead before we are"
         return won
 
