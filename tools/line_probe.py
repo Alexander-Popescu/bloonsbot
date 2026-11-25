@@ -39,7 +39,7 @@ def main() -> int:
         for (name, p), v in zip(plans.items(), ex.map(S._value, plans.values())):
             print(f"({name}) {v[0]:.0f} {S.words(p)}; {v[2]} s, {v[3]} forks", flush=True)
             for x in v[1]:
-                print(f"    {x['name']} {x['rush']}: {x['lost']} lost, {x['past']} past, scored {x['scored']}, "
+                print(f"    {x['name']} {x['rush']}: {x['lost']} lost, scored {x['scored']}, "
                       f"eco {x['eco']}, {x['terms']}, round ticks {x['rounds']}, lives at round ends {x['lives']},his {x['his']}, bought {x['bought']}",
                       flush=True)
     return 0
