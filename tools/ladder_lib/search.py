@@ -37,7 +37,8 @@ items, every economy of ``N_MOVES`` moves, each the next farm at its first free 
 first farm of the list that has one, or an eco item (merged into an eco item it follows), a sequence with an
 impossible move left out; each with every defence opening (none, or a tower of each defence type at its first free
 spot by round K+1 or by round K+2: due from round K's or round K+1's start). They and the round K-1 result (fixed
-items first) are valued. The spot pass (:func:`search`) on the best of them: each free defence tower in turn
+items first) are valued; with ``search-one --seed``, in place of the enumeration, another map side's result
+moved here (:func:`seeded`, after the fixed items: :func:`after_base`). The spot pass (:func:`search`) on the best of them: each free defence tower in turn
 valued at each of its first ``N_SPOTS`` spots (:func:`spots`), the best kept; each winning spot is then its tower
 type's first spot (``Game.pref``), and the enumeration's best ``N_TOP`` are valued again with their towers there.
 (2) A best-first beam from the best ``WIDTH`` of all these and the best of each defence opening not among them;
@@ -685,9 +686,10 @@ def words(plan: Plan) -> str:
     return "[" + ", ".join(map(one, plan.economy)) + "] [" + ", ".join(map(one, plan.defence)) + "]"
 
 
-def search(g: Game, pool: Any, save: Any) -> tuple[Plan, dict]:
+def search(g: Game, pool: Any, save: Any, seed: Plan | None = None) -> tuple[Plan, dict]:
     """The best plan and every plan's (value, games, seconds, forks); ``save(best, vals, False)`` after the spot
-    pass and after every layer (the best so far: a stopped run leaves a result)."""
+    pass and after every layer (the best so far: a stopped run leaves a result). ``seed``: the first stage values
+    it and ``prev`` in place of the enumeration (:func:`candidates`)."""
     vals: dict[Plan, tuple] = {}
     t0 = time.perf_counter()
     nd = g.frozen[1]
@@ -720,10 +722,10 @@ def search(g: Game, pool: Any, save: Any) -> tuple[Plan, dict]:
                 p = move(p, (s.tower, s.spot), g.pref[s.tower])
         return p
 
-    first = [*candidates(g), g.prev]
+    first = [*(candidates(g) if seed is None else [seed]), g.prev]
     value(first)
     ranked = sorted(dict.fromkeys(first), key=lambda c: -vals[c][0])
-    print(f"enumerated: {len(ranked)} plans valued, best {vals[ranked[0]][0]:.0f}, {time.perf_counter() - t0:.0f} s",
+    print(f"{'enumerated' if seed is None else 'seeded'}: {len(ranked)} plans valued, best {vals[ranked[0]][0]:.0f}, {time.perf_counter() - t0:.0f} s",
           flush=True)
     n0 = len(vals)
     spot_pass(ranked[0])
@@ -791,6 +793,30 @@ def seeded(g: Game, d: dict) -> Plan:
     return Plan(*(tuple(s if s.spot is None else dataclasses.replace(s, spot=to[(s.tower, s.spot)])
                         for s in lst if s.spot is None or to.get((s.tower, s.spot)) is not None)
                   for lst in (src.economy, src.defence)))
+
+
+def after_base(g: Game, seed: Plan) -> Plan:
+    """``seed`` (:func:`seeded`) after the items this side's prefix has bought (``g.base``, fixed first, as every
+    candidate): the seed's n-th tower of a type is the base's n-th of that type when the base has one (its
+    upgrades with it); then each seed item in its order but one the base holds: a buy or upgrade equal to a base
+    item in kind, tower, spot, path and tier, an eco item of no more income than the base's highest."""
+    import collections
+
+    have: dict[str, list] = {}
+    for s in (s for s in g.base.all if s.kind == "buy"):
+        have.setdefault(s.tower, []).append(s.spot)
+    n, at = collections.Counter(), {}
+    for s in (s for s in seed.all if s.kind == "buy"):
+        hs = have.get(s.tower, [])
+        at[(s.tower, s.spot)] = hs[n[s.tower]] if n[s.tower] < len(hs) else s.spot
+        n[s.tower] += 1
+    key = lambda s: (s.kind, s.tower, s.spot, s.path, s.tier)  # noqa: E731
+    held = {key(s) for s in g.base.all}
+    top = max((float(s.income) for s in g.base.economy if s.kind == "eco"), default=-math.inf)
+    mv = lambda s: s if s.spot is None else dataclasses.replace(s, spot=at[(s.tower, s.spot)])  # noqa: E731
+    rest = [tuple(x for x in map(mv, lst) if not (float(x.income) <= top if x.kind == "eco" else key(x) in held))
+            for lst in (seed.economy, seed.defence)]
+    return Plan(g.base.economy + rest[0], g.base.defence + rest[1])
 
 
 def other_side(map_name: str, src: str, dst: str, plan: Plan) -> tuple[Plan, list[tuple]]:
@@ -864,6 +890,8 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--round", type=int, required=True, dest="k", help="K: the plan is valued to the end of K+2")
     ap.add_argument("--map", required=True)
     ap.add_argument("--side", default=SIDES[0], choices=SIDES)
+    ap.add_argument("--seed", default=None, metavar="FILE", help="another map side's result (this round's), moved "
+                    "here (seeded, after_base): the first stage values it and prev, no enumeration")
     a = ap.parse_args(list(argv) if argv is not None else None)
 
     t0 = time.perf_counter()
@@ -899,8 +927,9 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
         write_json(out, res)
         return res
 
+    seed = None if a.seed is None else after_base(g, seeded(g, json.loads(Path(a.seed).read_text(encoding="utf-8"))))
     with pool(g) as ex:
-        best, vals = search(g, ex, save)
+        best, vals = search(g, ex, save, seed)
     print("\n".join(show_lines(save(best, vals, True))))
     return 0
 
