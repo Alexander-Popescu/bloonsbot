@@ -16,7 +16,8 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
   round m, each forked from the line's board at the round's start and played to its end with the bot playing as
   live (``react.run`` with the loadout: the line its plan, its round-m steps played by the live rules, the answers
   of ``react.defend`` on every think, farm sales as live, no power: a plan does not rest on a limited power):
-  (a) the round's own bloons only; (b) the peer's rush issued inside round m from its start; (c) the same rush
+  in all three the peer sends at us the eco sends of the line's own round m, at their ticks (he plays as we do);
+  (a) the round's own bloons and that eco only; (b) the peer's rush on top, issued inside round m from its start; (c) the same rush
   issued from half the round on (what is still on the track at the round's end: the lives it takes counted).
   Every step is so valued against a rush in its own round. The rush: of ``react.rushes`` for the peer budget of
   round m the row that takes most lives from the towers standing at the round's start alone. Each future's end is
@@ -358,7 +359,8 @@ class Game:
         answers of ``react.defend`` on every think, farm sales as live, every use of every power of ours set as
         spent, the plan's own Red Hot Spikes steps included) for the round's length (the line's, ``r0`` to ``r``;
         what is left of the round after it: the towers alone), its end scored by ``plan.score`` there
-        (:meth:`value`): (a) the round's own bloons; (b) the peer's rush (of ``react.rushes`` for
+        (:meth:`value`). In all three the peer plays as we do: he sends at us the eco sends of ``line``'s round m,
+        the same sets at the same ticks of the round (paid on top of his budget). (a) The round's own bloons; (b) the peer's rush (of ``react.rushes`` for
         ``budget[m]`` the row that takes most lives from the towers standing at the round's start alone) issued
         from the round's start, the sends the queue takes inside the round; (c) the same rush issued from half the
         round's length on. The lives the sent bloons still on the track or in the queue at the round's end take
@@ -372,11 +374,23 @@ class Game:
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
         from bloonsim.economy.sells import ECO_TOWERS
+        from bloonsim.fast import Rollout
+        from bloonsim.match.actions import SendBloons
+        from bloonsim.match.sends import quote
         from bloonsim.match.snapshot import clone_state
 
         m, steps, length = int(r0.round), steps_of(line), int(r.tick) - int(r0.tick)
-        ms = clone_state(r0.state)
-        ms.players[HIM].cash = budget = self.budget[m]
+        # the peer plays as we do: the eco sends of the line's round m, the same sets at the same ticks of the
+        # round, sent at us (paid on top of his budget)
+        start = int(r0.tick) - P.clock(r0.state)[1]
+        eco = [(max(int(r0.tick), start + s[1]), s[6][0]) for s in line if s[0] == m and s[2] == "eco"
+               for _ in range(int(s[6][1] or 0))]
+        x = Rollout(clone_state(r0.state), self.gd, copy=False, require_native=False)
+        for t, what in eco:
+            x.submit(HIM, SendBloons(what), at_tick=t)
+        ms = clone_state(x.state)
+        budget = self.budget[m]
+        ms.players[HIM].cash = budget + sum(float(quote(ms, self.gd, HIM, w, False, False).cost) for _t, w in eco)
         for t in ms.players[ME].powers:  # no power: a plan does not rest on a limited power (the live bot's margin)
             t.uses = int(t.max_uses)
         spikes = lambda s: sum(int(t.uses) for t in s.players[ME].powers if str(t.power) == SPIKES)  # noqa: E731
@@ -396,6 +410,8 @@ class Game:
                     + (f" ${float(x.info['cost']):.0f}" if "cost" in (x.info or {}) else "")
                     for x in f.state.action_results[len(ms.action_results):] if int(x.player) == ME and x.accepted
                     and type(x.action).__name__ in ("PlaceTower", "UpgradeTower", "SellTower")]
+            got = sum(1 for x in f.state.action_results[len(ms.action_results):] if int(x.player) == HIM
+                      and x.accepted and type(x.action).__name__ == "SendBloons")
             self.run(f, rnd=m + 1)
             # the sent bloons still on the track or in the queue at the round's end: the lives they take from the
             # towers alone until they are gone count in this future's lives
@@ -408,11 +424,12 @@ class Game:
             scored = max(1, min(left, P.HALF_LIVES) - past) if past and left > 0 else left
             w = self.value(f) if f.over else self.value(f, scored) if scored > 0 else P.score(0.0, 0, int(f.tick))
             ws.append(w)
-            said.append(f"{name} {lost} lost (+{carried} carried, {past} past the bar), "
+            said.append(f"{name} {lost} lost (+{carried} carried, {past} past the bar), {got} of his sends, "
                         f"{len(farms(ms) - farms(f.state))} farms sold, "
                         f"{spikes(f.state) - spikes(ms)} spikes, bought [{', '.join(buys)}], "
                         f"ends r{f.round}+{P.clock(f.state)[1]} ({self.terms(f)}), {w:.0f}")
-        return sum(ws) / len(ws), f"r{m} rush {words} (budget {budget:.0f}): " + "; ".join(said)
+        return sum(ws) / len(ws), (f"r{m} rush {words} (budget {budget:.0f}), his eco {len(eco)} sends: "
+                                   + "; ".join(said))
 
 
 class Node:
