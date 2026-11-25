@@ -43,9 +43,9 @@ KILL_N = 3
 #: a kill's first send lands this many ticks after its sales are decided (live: each sale is clicked and verified,
 #: then the send panel is opened; session arena_20261124_plan: two sales and the panel, about 460)
 KILL_LAG = 450
-#: a farm is sold only when the fork with no answer, and the fork that waits for the cash, each end too low: the
-#: lives left, counting this many times the lives the fork loses, are under (2 - this) times the lives a hold needs
-#: (half the starting lives; below half already, the lives we have). Death is the same case.
+#: a farm is sold only when the fork with no answer, and the fork that waits for the cash, each end too low: above
+#: half the starting lives, the lives left, counting this many times the lives the fork loses, are under (2 - this)
+#: times half the starting lives; at or below half, a life lost. Death is the same case.
 SALE_MARGIN = 1.10
 #: a fork is stepped in chunks of this many ticks
 CHUNK_TICKS = 30
@@ -413,7 +413,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     need = lives - P.spare(lives)
     after = lambda lost: lives - math.ceil(lost * DEFEND_MARGIN) if lost < lives else 0  # noqa: E731
     holds = lambda lost: P.past(lost, lives) == 0  # noqa: E731
-    low = lambda lost: lives - lost * SALE_MARGIN < (2 - SALE_MARGIN) * min(lives, P.HALF_LIVES)  # noqa: E731
+    low = lambda lost: lost >= 1 if lives <= P.HALF_LIVES else \
+        lives - lost * SALE_MARGIN < (2 - SALE_MARGIN) * P.HALF_LIVES  # noqa: E731
     # the order of fork ends: the lives left up to ``need`` first, then ``plan.score``
     rank = lambda left, r, n: (min(left, need), P.score(economy_of(r.state, me, gd) if left > 0 else 0.0, left, n))  # noqa: E731
 
