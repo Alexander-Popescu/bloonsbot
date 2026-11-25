@@ -1,0 +1,313 @@
+"""Print the behavioural mismatches M1-M11 (``docs/league/SEARCH_LOOPS.md``) of a ladder round from its files on disk:
+one line each, then ``round K: clean`` or ``round K: N mismatches (ids)``; exit 0 clean, 1 not. Nothing is played.
+
+    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/mismatch.py --version V --round K [--to K2] [--map M]
+
+Sends received by the bot: the ladder json's ``pro_actions`` SendBloons rows (the recorded opponent's sends, at
+their tick). An eco send is a Red / Blue / Green / Yellow / Pink bloonset (the eco sends of
+``bloonsim/economy/income_curve.json``) without camo or regrow. M1 counts the search log's "the plan alone keeps"
+lives below 150 by more than the log's spare, and a game's "does not hold" with no send at all in the last 600
+ticks; M2 is excused only by a send that is not eco in the last 600 ticks.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import statistics
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+for p in (ROOT, ROOT / "tools"):
+    if str(p) not in sys.path:
+        sys.path.append(str(p))
+
+WINDOW = 600  # ticks: sends received, cash idle, eco stall
+ECO_COLOURS = ("Red", "Blue", "Green", "Yellow", "Pink")
+NAMES = {"Chipper": "Bloonchipper", "Apprentice": "MonkeyApprentice", "Farm": "BananaFarm"}
+
+
+# ---- readers, one per file kind ----
+def read_games(d: Path, k: int, map_name: str | None) -> list[dict]:
+    """Per seat: the ladder json, its decision-log plan records to round K+1, the plan side from the log's note."""
+    from bloonsim.live.declog import iter_log
+
+    games = []
+    for f in sorted(d.glob("*.ladder.json")):
+        g = json.loads(f.read_text(encoding="utf-8"))
+        if map_name and g["map"] != map_name:
+            continue
+        log = f.with_name(f.name.replace(".ladder.json", ".jsonl.gz"))
+        g["recs"] = [r for r in iter_log(log) if r.get("type") == "plan" and r["round"] <= k + 1] if log.is_file() else []
+        notes = [n for r in g["recs"][:3] for n in r.get("notes") or () if n.startswith("plan ")]
+        g["side"] = notes[0].split()[2].rstrip(":") if notes else "left"
+        sends = [a for a in g.get("pro_actions") or () if a[2] == "SendBloons" and a[-1]]
+        g["sends"] = [a[0] for a in sends]
+        g["rushes"] = [a[0] for a in sends if not (str(a[3]).startswith(ECO_COLOURS) and not a[4] and not a[5])]
+        games.append(g)
+    return games
+
+
+def read_plans(d: Path, map_name: str | None) -> dict:
+    """(map, side) -> the stored plan's steps of round K (``search/<map>_<side>.json``, as ``search-show`` reads it),
+    with the line's eco counts beside them."""
+    plans = {}
+    for f in sorted((d / "search").glob("*.json")):
+        r = json.loads(f.read_text(encoding="utf-8"))
+        if map_name and r["map"] != map_name:
+            continue
+        for side, steps in r["steps"].items():
+            for st, ln in zip(steps, r["line"]):
+                st["n"] = ln[6][1] if st["kind"] == "eco" and isinstance(ln[6], list) else 1
+            plans[(r["map"], side)] = steps
+    return plans
+
+
+def read_verdict(d: Path, k: int, map_name: str | None) -> list[dict]:
+    f = d / f"verdict_r{k}.json"
+    vs = json.loads(f.read_text(encoding="utf-8"))["verdicts"] if f.is_file() else []
+    return [v for v in vs if not map_name or v.get("map") == map_name]
+
+
+def read_search_logs(d: Path, map_name: str | None) -> list[tuple[str, float, int, int, str]]:
+    """(map side, seconds, lives the plan alone keeps, spare (0 when the log has none), the line) of each search
+    log's result line."""
+    out = []
+    for f in sorted((d / "search" / "_proc").glob("*.log")):
+        text = f.read_text(encoding="utf-8", errors="replace")
+        sp = re.search(r"spare (\d+)", text)
+        for ln in text.splitlines():
+            m = re.match(r"(\S+) (\S+) r\d+: value .*?the plan alone keeps (\d+) lives, ([\d.]+) s, ", ln)
+            if m and (not map_name or m[1] == map_name):
+                out.append((f"{m[1]} {m[2]}", float(m[4]), int(m[3]), int(sp[1]) if sp else 0, ln[:160]))
+    return out
+
+
+# ---- helpers ----
+def attack(r: dict) -> bool:
+    return any(x.get("kind") == "attack" and x.get("state") == "does not hold" for x in r.get("rows") or ())
+
+
+def sent(g: dict, t: int, key: str = "rushes") -> bool:
+    return any(t - WINDOW <= s <= t for s in g[key])
+
+
+def line(mid: str, g: dict, t: int, rnd: int, what: str) -> tuple[str, str]:
+    return mid, f"{mid} {g['fid']} t{t} r{rnd}: {what}"
+
+
+# ---- checks: each returns (id, line) pairs that count, and lines printed but not counted ----
+def m1(g: dict, k: int) -> list:
+    """A run of "does not hold" records (gaps up to 120 ticks): counted when no send at all (eco or not) was
+    received in the last 600 ticks, else printed marked."""
+    out, last = [], None
+    for r in g["recs"]:
+        if attack(r):
+            w = next(x for x in r["weighing"] if "does not hold" in x)
+            if last is not None and r["round"] == last[2] and r["tick"] - last[1] <= 120:
+                last[1], last[3] = r["tick"], last[3] + 1
+                continue
+            last = [r, r["tick"], r["round"], 1, w, sent(g, r["tick"], "sends")]
+            out.append(last)
+    return [(None if a[5] else "M1", line("M1", g, a[0]["tick"], a[2], a[4] + (f" ({a[3]} records to t{a[1]})" if a[3] > 1 else "")
+             + (" (eco sends on track: not counted)" if a[5] else ""))[1]) for a in out]
+
+
+def m1_search(logs: list) -> list:
+    return [("M1", f"M1 search {side} t0 r0: the plan alone loses {150 - kept} lives, spare {spare}: {ln}")
+            for side, _, kept, spare, ln in logs if 150 - kept > spare]
+
+
+def m2(g: dict, k: int) -> list:
+    out = []
+    for r in g["recs"]:
+        taken = [x for x in r["weighing"] if x.startswith("answer taken: new ") or x == "answer taken: Tower Boost"]
+        taken += ["ActivatePower Tower Boost" for a in r.get("acts") or () if "TowerPower_Boost" in a
+                  and "answer taken: Tower Boost" not in taken]
+        for x in taken:
+            mid, s = line("M2", g, r["tick"], r["round"], x)
+            out.append((mid if not sent(g, r["tick"]) else None, s + (" (sends on track: not a mismatch)" if sent(g, r["tick"]) else "")))
+    return out
+
+
+def m3(g: dict, k: int) -> list:
+    return [line("M3", g, r["tick"], r["round"], a) for r in g["recs"] for a in r.get("acts") or ()
+            if a.startswith("SellTower")]
+
+
+def m4(g: dict, k: int, v: dict | None) -> list:
+    out = []
+    v = v or {}
+    for at, src in (("T(K+1)", v), ("T(K+2)", v.get("whole") or {})):
+        b, p = src.get("B") or {}, src.get("P") or {}
+        if b.get("lives") is not None and p.get("lives") is not None and b["lives"] < p["lives"] - 5:
+            out.append(line("M4", g, b.get("tick", 0), b.get("round", 0), f"lives {b['lives']} vs pro {p['lives']} at {at}"))
+    low = [(s["bot"]["lives"], s["bot"]["tick"], s["bot"]["round"]) for s in (g.get("snaps") or {}).values()]
+    low += [(r["state"]["me"]["lives"], r["tick"], r["round"]) for r in g["recs"]]
+    lo = min(low, default=None)
+    if lo is not None and lo[0] < 75:
+        out.append(line("M4", g, lo[1], lo[2], f"lives {lo[0]} < 75"))
+    if (g.get("end") or {}).get("bot_dead"):
+        out.append(line("M4", g, g["end"]["tick"], g["end"]["round"], "dead"))
+    return out
+
+
+def m5(vs: list[dict], k: int) -> list:
+    rows = [(v["fid"], v["whole"]["B"]["eco"], v["whole"]["P"]["eco"]) for v in vs
+            if v.get("counted") and not (v["whole"].get("p_powers")) and v["whole"].get("B", {}).get("eco") is not None
+            and v["whole"].get("P", {}).get("eco")]
+    under = [(f, b / p) for f, b, p in rows if b < 0.97 * p]
+    out = [("M5" if len(under) > 1 else None,
+            f"M5 {f} r{k + 1}: economy {x:.3f} of the pro's" + ("" if len(under) > 1 else " (one seat: not counted)"))
+           for f, x in under]
+    if rows and statistics.median(b for _, b, _ in rows) < statistics.median(p for _, _, p in rows):
+        out.append(("M5", f"M5 all r{k + 1}: economy median {statistics.median(b for _, b, _ in rows):.0f} "
+                          f"< pros' {statistics.median(p for _, _, p in rows):.0f}"))
+    return out
+
+
+def m6(g: dict, k: int) -> list:
+    out, start = [], None
+    recs = g["recs"] + [{"tick": (g.get("end") or {}).get("tick", 0), "round": k + 1, "state": {"me": {"cash": 0}},
+                         "queue": [], "end": True}]
+    for r in recs:
+        c = r["state"]["me"]["cash"]
+        if c > 700 and start is None:
+            start = r
+        elif c <= 700 and start is not None:
+            if r["tick"] - start["tick"] > WINDOW:
+                farm = any("Farm" in q for q in start.get("queue") or ()[:1])
+                out.append(line("M6", g, start["tick"], start["round"],
+                                f"cash {start['state']['me']['cash']:.0f} > 700 for {r['tick'] - start['tick']} ticks"
+                                + (" (plan farm step open; eco queue not in the log)" if farm else "")))
+            start = None
+    return out
+
+
+def m7(g: dict, k: int) -> list:
+    """A stretch of records from round 2 with cash >= $100 and no "does not hold", ended by an eco send, by a record
+    outside it or by the game's end; the plan's next step at its start is shown."""
+    out, since = [], None
+    end = {"tick": (g.get("end") or {}).get("tick", 0), "round": k + 1, "state": {"me": {"cash": 0}}, "acts": [],
+           "rows": []}
+    for r in g["recs"] + [end]:
+        ok = (r is not end and r["round"] >= 2 and r["state"]["me"]["cash"] >= 100 and not attack(r)
+              and not any("SendBloons" in a for a in r.get("acts") or ()))
+        if ok and since is None:
+            since = r
+        elif not ok and since is not None:
+            if r["tick"] - since["tick"] > WINDOW:
+                head = (since.get("queue") or ["-"])[0]
+                mid, s = line("M7", g, since["tick"], since["round"], f"no eco send for {r['tick'] - since['tick']} "
+                              f"ticks, cash {since['state']['me']['cash']:.0f}, the position holds; next plan step: {head}")
+                eco = head.startswith("eco ")
+                out.append((mid if eco else None, s + ("" if eco else " (the plan's next step is not eco: not counted)")))
+            since = None
+    return out
+
+
+def m8(games: list[dict], plans: dict, k: int) -> list:
+    """Each plan step matched in order to the first unused bot action of its kind and name (eco: its count of sends)."""
+    kinds = {"buy": "PlaceTower", "upgrade": "UpgradeTower", "eco": "SendBloons", "power": "ActivatePower"}
+    bad: dict = {}
+    for g in games:
+        steps = plans.get((g["map"], g["side"])) or []
+        acts, used = g.get("bot_actions") or [], set()
+        starts = {int(r): int(t) for r, t in (g.get("round_ticks") or {}).items()}
+        end = (g.get("end") or {}).get("tick", 0)
+        for i, st in enumerate(steps):
+            due = (0 if st["round"] == 0 else starts.get(st["round"], 10 ** 9)) + st["offset"]
+            name = st.get("tower") or st.get("what")
+            hit = [j for j, a in enumerate(acts) if j not in used and a[2] == kinds.get(st["kind"]) and a[3] == name]
+            hit = hit[:st.get("n", 1)]
+            used.update(hit)
+            if not hit:
+                why = "never played" if end > due + 300 else None
+            elif acts[hit[0]][-1] is False:
+                why = f"refused at t{acts[hit[0]][0]}"
+            elif acts[hit[0]][0] > due + 300:
+                why = f"played at t{acts[hit[0]][0]}, {acts[hit[0]][0] - due} ticks late"
+            else:
+                why = None
+            if why:
+                bad.setdefault((g["map"], g["side"], i), []).append((g, due, st, why))
+    n = {(g["map"], g["side"]): sum(1 for x in games if (x["map"], x["side"]) == (g["map"], g["side"])) for g in games}
+    per: dict = {}  # seat -> [(step, due, st, why, counted)], a line per run of consecutive steps
+    for (mp, sd, i), rows in sorted(bad.items(), key=lambda x: x[0]):
+        for g, due, st, why in rows:
+            per.setdefault(g["fid"], (g, []))[1].append((i, due, st, why, 2 * len(rows) >= n[(mp, sd)], len(rows)))
+    out = []
+    for g, rows in per.values():
+        runs: list = []
+        for r in rows:
+            if runs and r[0] == runs[-1][-1][0] + 1 and r[3].split()[0] == runs[-1][-1][3].split()[0]:
+                runs[-1].append(r)
+            else:
+                runs.append([r])
+        for run in runs:
+            i, due, st, why, _, m = run[0]
+            mid = "M8" if any(x[4] for x in run) else None
+            s = line("M8", g, due, st["round"], f"step {i} r{st['round']}+{st['offset']} {st['kind']} "
+                     f"{st.get('tower') or st.get('what')}: {why} ({m} of {n[(g['map'], g['side'])]} seats)"
+                     + (f", to step {run[-1][0]} ({len(run)} steps)" if len(run) > 1 else ""))[1]
+            out.append((mid, s + ("" if mid else " (under half the seats: not counted)")))
+    return out
+
+
+def m9(g: dict, k: int) -> list:
+    rhs = [r for r in g["recs"] for a in r.get("acts") or () if "TrackPower_RedHotSpikes" in a and r["round"] < 3]
+    return [line("M9", g, rhs[2]["tick"], rhs[2]["round"], f"Red Hot Spikes x{len(rhs)} before round 3 (t"
+                 + ", t".join(str(r["tick"]) for r in rhs) + ")")] if len(rhs) >= 3 else []
+
+
+def m10(plans: dict) -> list:
+    return [("M10", f"M10 plan {mp} {sd} t0 r{st['round']}: step {i} {st['kind']} {st.get('tower') or st.get('what')}")
+            for (mp, sd), steps in plans.items() for i, st in enumerate(steps)
+            if st["kind"] == "sell" or "Boost" in str(st.get("what"))]
+
+
+def m11(logs: list) -> list:
+    return [("M11", f"M11 search {side} t0 r0: {s:.0f} s > 180: {ln}") for side, s, _, _, ln in logs if s > 180]
+
+
+def check(version: str, k: int, map_name: str | None) -> int:
+    from ladder_lib.params import out_dir
+
+    d = out_dir(version, "own", k)
+    if not d.is_dir():
+        print(f"round {k}: no results at {d}")
+        return 1
+    games, plans = read_games(d, k, map_name), read_plans(d, map_name)
+    vs = {v["fid"]: v for v in read_verdict(d, k, map_name)}
+    found: list = []
+    for g in games:
+        for f in (m1, m2, m3, m6, m7, m9):
+            found += f(g, k)
+        found += m4(g, k, vs.get(g["fid"]))
+    logs = read_search_logs(d, map_name)
+    found += m5(list(vs.values()), k) + m8(games, plans, k) + m10(plans) + m1_search(logs) + m11(logs)
+    for _, s in found:
+        print(s)
+    ids = sorted({m for m, _ in found if m}, key=lambda x: int(x[1:]))
+    n = sum(1 for m, _ in found if m)
+    print(f"round {k}: clean" if not n else f"round {k}: {n} mismatches ({', '.join(ids)})")
+    return 1 if n else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--round", type=int, required=True, dest="k")
+    ap.add_argument("--to", type=int, default=None, help="rounds K..TO, stopping at the first that is not clean")
+    ap.add_argument("--map", default=None)
+    a = ap.parse_args(argv)
+    for k in range(a.k, (a.to or a.k) + 1):
+        if check(a.version, k, a.map):
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
