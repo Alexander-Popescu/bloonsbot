@@ -18,8 +18,10 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    the loadout: the line its plan, its round-m steps played by the live rules, the answers of `react.defend` on
    every think, farm sales as live, every use of every power of ours set as spent: powers stay the live bot's
    margin) and played to the start
-   of round m+1: (a) the round's own bloons; (b) the peer's rush from the round's start, until it is out and its
-   bloons are gone; (c) the same rush half the round's length later. Every step is valued against a rush in its
+   of round m+1: (a) the round's own bloons; (b) the peer's rush issued from the round's start, the sends the queue
+   takes inside the round; (c) the same rush issued from half the round's length on. The sent bloons still on the
+   track or queued at the round's end go on into forward, and the lives they take from the towers alone until they
+   are gone (`react.run`) are taken from the lives that future scores. Every step is valued against a rush in its
    own round. The rush: of `react.rushes` for the peer budget of round m the row that takes most lives from the
    towers standing at the round's start alone (round 1: sends are locked, (a) only).
    Each future's end is scored with its economy read at the start of round m+1+`FORWARD_ROUNDS` (4), the same
