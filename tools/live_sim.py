@@ -55,6 +55,9 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     # our lives at 60 at round 5's start and a rush there: the reaction sells a farm (``lowsell``: its input lost once)
     "low60": {"rush": [(5, 0, "PinkSpaced1", 6000.0)], "lives_at": (5, 60), "end": 6},
     "low60s": {"rush": [(5, 0, "PinkSpaced1", 6000.0)], "lives_at": (5, 60), "end": 6, "lose_sell": True},
+    # lives 40 and cash 0 at round 5's start and a rush there past what the powers hold: a farm sale pays the answer
+    # (the sale round, hush)
+    "sell": {"rush": [(5, 0, "PinkSpaced1", 12000.0)], "lives_at": (5, 40, 0.0), "end": 6},
     "low": {"rush": [(5, 0, "PinkSpaced1", 3000.0)], "lives_at": (5, 80), "end": 6},
     "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
               "end": 5},
@@ -164,7 +167,7 @@ class FakeGame:
 
     def _submit(self, a: Any, why: str = "") -> None:
         tk = int(self.r.tick)
-        rec = {"in": tk, "a": a, "ok": None, "why": why, "land": None}
+        rec = {"in": tk, "r": int(self.r.round), "a": a, "ok": None, "why": why, "land": None}
         t = self.r.state.sides[self.b].towers.get(getattr(a, "tower_id", None))
         if type(a).__name__ == "SellTower" and t is not None:  # the sold tower's type and spot (the double-buy count)
             rec["at"] = (str(t.type_name), float(t.x), float(t.y))
@@ -319,12 +322,14 @@ class FakeGame:
         run = self.runner.active() if self.runner is not None else None
         # a 5th field "sends": not before a transaction of ours with only sends runs
         busy = {True: run is not None, "sends": run is not None and all(s.verify == "send_queued" for s in run.steps)}
-        lv = self.f.get("lives_at")  # (round, lives): our lives set at that round's start
+        lv = self.f.get("lives_at")  # (round, lives[, cash]): our lives (and cash) set at that round's start
         if lv and rnd == lv[0] and not self._lives_set:
             self._lives_set = True
             self.r.state.players[self.b].lives = int(lv[1])
+            if len(lv) > 2:
+                self.r.state.players[self.b].cash = float(lv[2])
             self.r.invalidate()
-            self.notes.append(f"t{tk} our lives set to {lv[1]}")
+            self.notes.append(f"t{tk} our lives set to {lv[1]}" + (f", cash to {lv[2]}" if len(lv) > 2 else ""))
         for w in self.f["rush"]:  # a 5th field True: also not before a transaction of ours runs
             # "sends": the first send-only transaction of ours from round w[0] on
             if w not in self._rush_done and (rnd == w[0] or len(w) > 4 and w[4] == "sends" and rnd >= w[0]) \
@@ -554,7 +559,7 @@ def show(res: dict[str, Any]) -> None:
     print(f"   collects: {len(coll)} ({collections.Counter(r.status for r in coll)})")
     print("   game actions the client made of the inputs:")
     for x in g.log:
-        print(f"     input t{x['in']} {x['a']!r}: {'accepted' if x['ok'] else 'refused' if x['ok'] is False else '-'}"
+        print(f"     input t{x['in']} r{x['r']} {x['a']!r}:{'accepted' if x['ok'] else 'refused' if x['ok'] is False else '-'}"
               f" {x['why']} land t{x['land']}")
     # double buys: two accepted placements of one type within 12 px with no accepted sale of that tower between them
     acc = [x for x in g.log if x["ok"]]
