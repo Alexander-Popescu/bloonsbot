@@ -134,24 +134,57 @@ def measures(gd, cfg, name, side, sp, tower, seq, x, y):
     return cov, frac, rng
 
 
-def spots_side(name, side, cap):
+NATURAL = ("r2", "r3", "r4")
+SENDS = ("Red20", "Blue15", "Pink10")
+
+
+def rank(rows, key):
+    """Ranks 1.. by ``key`` lives (ascending), ties by more pops."""
+    order = sorted(rows, key=lambda r: (key(r), -r["pops"]))
+    return {id(r): k + 1 for k, r in enumerate(order)}
+
+
+def spots_side(name, side, cap, seeds=(1,), detail=None):
+    """Per config the table spots measured (module docstring); each test's lives and pops are the mean over
+    ``seeds`` (``MatchConfig.seed``). ``detail``: a dict filled with the per-spot data for the data file."""
+    import dataclasses
+
     from ladder_lib.params import LadderParams
     from ladder_lib.search import Game
 
     with contextlib.redirect_stdout(io.StringIO()):
         g = Game(name, side, 1, LadderParams())
-    gd, cfg, sp = g.gd, g.root.state.config, g.src._planner
+    gd, cfg0, sp = g.gd, g.root.state.config, g.src._planner
+    cfgs = [dataclasses.replace(cfg0, seed=int(s)) for s in seeds]
+    cfg = cfgs[0]
     out = []
     for tower, label, seq in CONFIGS:
         rows = []
         for i, (x, y, why) in enumerate((g.src.spots.get(tower) or [])[:cap]):
             cov, frac, rng = measures(gd, cfg, name, side, sp, tower, seq, x, y)
-            res = {t[0]: one(gd, cfg, tower, seq, x, y, t) for t in TESTS}
+            res, per_seed = {}, {}
+            for t in TESTS:
+                rs = [one(gd, c, tower, seq, x, y, t) for c in cfgs]
+                per_seed[t[0]] = [v[0] for v in rs]
+                res[t[0]] = (S.fmean(v[0] for v in rs), S.fmean(v[1] for v in rs), max(v[2] for v in rs),
+                             set().union(*(v[3] for v in rs)))
             rows.append({"i": i, "xy": (round(x), round(y)), "why": why, "cov": cov, "frac": frac, "rng": rng,
-                         "res": res, "lost": sum(v[0] for v in res.values()), "pops": sum(v[1] for v in res.values())})
-        order = sorted(rows, key=lambda r: (r["lost"], -r["pops"]))
-        for k, r in enumerate(order):
-            r["rank"] = k + 1
+                         "res": res, "seeds": per_seed, "lost": sum(v[0] for v in res.values()),
+                         "pops": sum(v[1] for v in res.values())})
+        rk = rank(rows, lambda r: r["lost"])
+        rn = rank(rows, lambda r: sum(r["res"][k][0] for k in NATURAL))
+        rs_ = rank(rows, lambda r: sum(r["res"][k][0] for k in SENDS))
+        for r in rows:
+            r["rank"] = rk[id(r)]
+        order = sorted(rows, key=lambda r: r["rank"])
+        if detail is not None:
+            detail[label] = [{"table_index": r["i"] + 1, "x": float((g.src.spots[tower])[r["i"]][0]),
+                              "y": float((g.src.spots[tower])[r["i"]][1]), "from": r["why"],
+                              "lives": {k: round(v[0], 2) for k, v in r["res"].items()},
+                              "lives_per_seed": r["seeds"], "pops": round(r["pops"], 1),
+                              "total": round(r["lost"], 2), "rank": r["rank"], "rank_natural": rn[id(r)],
+                              "rank_sends": rs_[id(r)], "path_in_range_px": round(r["cov"]), "range": r["rng"]}
+                             for r in rows]
         lost = [r["lost"] for r in rows]
         agree = spearman([r["i"] for r in rows], [r["rank"] for r in rows])
         pc = spearman([-r["cov"] for r in rows], lost)
@@ -174,7 +207,8 @@ def spots_side(name, side, cap):
                   if best else "no spots",
                   f"Static measure vs total lives lost (rho, + = the measure predicts fewer lives lost): path in "
                   f"range {f2(pc)}, centre fraction (earlier on the track = higher) {f2(-pf) if pf is not None else '-'}.", ""]
-        print("\n".join(lines), flush=True)
+        if not QUIET:
+            print("\n".join(lines), flush=True)
         out.append({"map": name, "side": side, "cfg": label, "n": len(rows), "agree": agree, "cov": pc,
                     "frac": None if pf is None else -pf, "best": None if best is None else best["i"] + 1,
                     "best_xy": None if best is None else best["xy"], "first_xy": rows[0]["xy"] if rows else None,
@@ -249,29 +283,125 @@ def rounds_main(search_files):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="spot and round facts (module docstring)")
-    ap.add_argument("what", choices=("spots", "rounds"))
+    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary"))
+    ap.add_argument("inputs", nargs="*", help="merge: the spots --out files")
     ap.add_argument("--maps", nargs="*", default=(), help="map or map:side (both sides when no side)")
     ap.add_argument("--cap", type=int, default=20)
+    ap.add_argument("--seeds", nargs="*", type=int, default=[1], help="MatchConfig seeds; each test's mean")
+    ap.add_argument("--quiet", action="store_true", help="no per-spot tables")
     ap.add_argument("--search", nargs="*", default=(), help="search JSON files (rounds)")
-    ap.add_argument("--out", default=None, help="the spot summaries as JSON")
+    ap.add_argument("--out", default=None, help="spots: the per-spot data as JSON (written after every side)")
     a = ap.parse_args(argv)
     if a.what == "rounds":
         rounds_main(a.search)
         return 0
-    allrows = []
+    if a.what == "merge":
+        return merge(a.inputs, a.seeds)
+    if a.what == "noise":
+        return noise(a.inputs)
+    if a.what == "summary":
+        return summary()
+    global QUIET
+    QUIET = a.quiet
+    allrows, runs = [], []
     for m in a.maps:
         name, _, side = m.partition(":")
         for sd in ([side] if side else ["left", "right"]):
-            allrows += spots_side(name, sd, a.cap)
+            detail = {}
+            try:
+                allrows += spots_side(name, sd, a.cap, a.seeds, detail)
+            except Exception as e:  # noqa: BLE001 - a map side that does not load is a line, the batch goes on
+                print(f"{name} {sd}: {type(e).__name__}: {e}", flush=True)
+                continue
+            runs.append({"map": name, "side": sd, "seeds": list(a.seeds), "configs": detail})
+            if a.out:  # written after every side: a batch stopped early keeps what it measured
+                Path(a.out).write_text(json.dumps({"runs": runs, "summary": allrows}, default=str), encoding="utf-8")
+            print(f"done {name} {sd}", flush=True)
     print("## Summary\n\n| map | side | config | spots | rho table~rank | rho path-in-range | rho centre | best # | "
           "best xy | first xy | best lost | first lost |\n|---|---|---|---|---|---|---|---|---|---|---|---|")
     f2 = lambda v: "-" if v is None else f"{v:+.2f}"  # noqa: E731
     for r in allrows:
         print(f"| {r['map']} | {r['side']} | {r['cfg']} | {r['n']} | {f2(r['agree'])} | {f2(r['cov'])} | "
               f"{f2(r['frac'])} | {r['best']} | {r['best_xy']} | {r['first_xy']} | {r['best_lost']} | {r['first_lost']} |")
-    if a.out:
-        Path(a.out).write_text(json.dumps(allrows, default=str), encoding="utf-8")
     return 0
+
+
+DATA = Path(__file__).resolve().parents[1] / "bloonsim" / "maps_ai" / "spot_strength.json"
+VERSION = "spot_facts/1"
+
+
+def merge(inputs, seeds):
+    """The per-run JSONs of ``spots --out`` into :data:`DATA`: a header (tool version, tests, configs, seeds,
+    ranking rules) and per map, side and config the candidate spots in the table's order."""
+    maps = {}
+    for f in inputs:
+        for run in json.loads(Path(f).read_text(encoding="utf-8"))["runs"]:
+            maps.setdefault(run["map"], {})[run["side"]] = run["configs"]
+    head = {"tool": VERSION, "written_by": "tools/spot_facts.py spots --out F ...; spot_facts.py merge F ...",
+            "seeds": list(seeds), "tests": {t[0]: (f"round {t[1]}'s natural waves alone" if isinstance(t[1], int)
+                                                   else f"{t[2]} x {t[1]} sent in round {SEND_ROUND}, no natural waves")
+                                            for t in TESTS},
+            "configs": {lab: f"{tw} bought {list(seq)} (path order)" for tw, lab, seq in CONFIGS},
+            "spots": "atoms.AtomSource spot table of search.Game(map, side, 1), in its order, at most 20 per type",
+            "ranks": {"rank": "total lives lost over the six tests, ties: more pops", "rank_natural":
+                      "lives lost in r2-r4", "rank_sends": "lives lost to the three sends"},
+            "lives": "mean over the seeds of the field's lives lost in each test (one tower alone, lives 100000)"}
+    DATA.write_text(json.dumps({"header": head, "maps": dict(sorted(maps.items()))}, indent=1) + "\n",
+                    encoding="utf-8")
+    print(f"wrote {DATA}: {len(maps)} maps, {sum(len(v) for v in maps.values())} sides", flush=True)
+    return 0
+
+
+def summary():
+    """From :data:`DATA`: per map side, per config the table's first spot's rank / spots and the measured best spot's
+    table index; then per config how often the first is the best and the first's median rank."""
+    from collections import defaultdict
+
+    d = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
+    agg = defaultdict(list)
+    print("| map | side | " + " | ".join(f"{lab}: #1 rank / n, best #" for _t, lab, _s in CONFIGS) + " |")
+    print("|---|---|" + "---|" * len(CONFIGS))
+    for m, sides in d.items():
+        for sd, cf in sides.items():
+            cells = []
+            for _t, lab, _s in CONFIGS:
+                rows = cf.get(lab) or []
+                if not rows:
+                    cells.append("-")
+                    continue
+                best = min(rows, key=lambda r: r["rank"])
+                agg[lab].append((rows[0]["rank"], len(rows), best["table_index"],
+                                 next(r for r in rows if r["rank_natural"] == 1)["table_index"],
+                                 next(r for r in rows if r["rank_sends"] == 1)["table_index"]))
+                cells.append(f"{rows[0]['rank']}/{len(rows)}, #{best['table_index']} ({best['x']:.0f},{best['y']:.0f})")
+            print(f"| {m} | {sd} | " + " | ".join(cells) + " |")
+    print("\n| config | sides | table #1 is the best | #1 median rank | best within the first 5 | best by r2-r4 "
+          "within the first 5 | best by sends within the first 5 |\n|---|---|---|---|---|---|---|")
+    for lab, xs in agg.items():
+        print(f"| {lab} | {len(xs)} | {sum(x[0] == 1 for x in xs)} | {S.median(x[0] for x in xs)} | "
+              f"{sum(x[2] <= 5 for x in xs)} | {sum(x[3] <= 5 for x in xs)} | {sum(x[4] <= 5 for x in xs)} |")
+    return 0
+
+
+def noise(inputs):
+    """Per run, config and spot: the total lives lost per seed (its spread), against the gaps between neighbouring
+    ranks of the mean totals."""
+    for f in inputs:
+        for run in json.loads(Path(f).read_text(encoding="utf-8"))["runs"]:
+            for lab, rows in run["configs"].items():
+                per = [[sum(v[i] for v in r["lives_per_seed"].values()) for i in range(len(run["seeds"]))]
+                       for r in rows]
+                spread = [max(p) - min(p) for p in per]
+                tot = sorted(r["total"] for r in rows)
+                gaps = [round(b - a, 2) for a, b in zip(tot, tot[1:])]
+                print(f"{run['map']} {run['side']} {lab} seeds {run['seeds']}: per-spot total spread over seeds "
+                      f"max {max(spread)}, median {S.median(spread)}; rank gaps of the means median "
+                      f"{S.median(gaps) if gaps else '-'}, min {min(gaps) if gaps else '-'}; totals per seed "
+                      + "; ".join(f"#{r['table_index']} {p}" for r, p in zip(rows, per)), flush=True)
+    return 0
+
+
+QUIET = False
 
 
 if __name__ == "__main__":
