@@ -482,7 +482,7 @@ def no_plan(fids: Sequence[str]) -> list[str]:
     for fid in fids:
         seat = P.fixture(pool, fid)["seat_row"]
         side = "right" if str(seat["side"]) == "left" else "left"
-        if not PL.load(str(seat["map"]), side):
+        if not PL.load(str(seat["map"]), side).all:
             out.add(f"{seat['map']} {side}")
     return sorted(out)
 
