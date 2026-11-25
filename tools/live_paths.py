@@ -216,7 +216,8 @@ def play(fid: str, sc: str) -> dict[str, Any]:
         for y in recs[i + 1:]:
             if y["key"] != x["key"]:
                 continue
-            if x["fate"] == "landed" and y["ptick"] < x["land"]:  # issued again on a view without the first's effect
+            if x["kind"] in ("PlaceTower", "UpgradeTower") and x["fate"] == "landed" and y["ptick"] < x["land"]:
+                # issued again on a view without the first's effect (an eco step's sends repeat by design)
                 doubles.append(f"{x['kind']} {x['key']} issued t{x['issue']} and t{y['issue']} (seeing t{y['ptick']}; "
                                f"the first landed t{x['land']}; the second {y['fate']} {y['why'] or ''})")
             break

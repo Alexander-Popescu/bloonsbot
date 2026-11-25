@@ -308,7 +308,9 @@ class PlanPlayer:
             if j is None:
                 continue
             i = self._pending.pop(j)[2]
-            why = str(getattr(getattr(r, "reason", None), "value", ""))
+            # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its detail
+            why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
+                      .get("rejected") or "")
             if i is not None and why == "invalid_placement":
                 self._issued.pop(i, None)
                 at = f"{getattr(a, 'x', None)},{getattr(a, 'y', None)}"
