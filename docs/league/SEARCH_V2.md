@@ -1,7 +1,8 @@
 # The plan, the reaction and the plan search
 
 From the code: `bloonsim/decision_core/` and `tools/mismatch.py` at 41bf7904 (`rush-cost`); `react.defend`,
-`react.kill` and the search, `tools/ladder_lib/search.py`, at fbe37023 (`rush-cost`, `order-search` merged). Older
+`react.kill` and the search, `tools/ladder_lib/search.py`, at fbe37023 (`rush-cost`, `order-search` merged); the spots (§4, Spots) and `react.answers` (4) at d652748f
+(`spot-facts`). Older
 designs (search v1 / v2, the line search, method D): this file's git history and `archive/search_v2/`.
 
 ## 1. The plan (`plan.py`)
@@ -37,8 +38,8 @@ designs (search v1 / v2, the line search, method D): this file's git history and
   `owed`: the cash our actions on their way still take; plan steps and late purchases take only the rest. `held`:
   the think's first row is "holds". `money_step`: an economy step only after a think that bought nothing and held.
 - `answers` order: (0) the plan's open defence steps, one, then it and the next, as far as the cash covers; (1)
-  the next tier of each standing defence tower, cheapest first; (4) a new tower of each defence type at the map's
-  spot; then Red Hot Spikes (2) and Tower Boost (3); then the purchases the cash does not cover, paid by farm sales
+  the next tier of each standing defence tower, cheapest first; (4) a new tower of each defence type at each of
+  its `_spots` (§4, Spots), each its own answer; then Red Hot Spikes (2) and Tower Boost (3); then the purchases the cash does not cover, paid by farm sales
   (the farm with least in it first) or `short` (only waited for). A camo-only tier is offered only with camo present.
 - `defend`: the base fork (`HOLD_TICKS`, plan defence followed, no economy step, pending actions as issued) holds
   when `past(lost, lives)` is 0: no answer. Else (1) the group-0 answers from cash, the first that holds taken.
@@ -115,7 +116,7 @@ answer, else the kill stream's next sends, else (no stream) the plan step of `ne
 - Spot pass (`spot_pass`, on the enumeration's best): each free defence buy item in turn at each of its first
   `N_SPOTS` free spots (`spots`: the type's pass winner first, then the spot table's order, none overlapping the
   plan's towers), the best kept and made its type's first spot (`pref`); the best `N_TOP` are valued again with
-  their towers there (`relocate`). Farms are not in the pass.
+  their towers there (`relocate`). Farms are not in the pass. Where the spots come from: Spots, below.
 - Refine: the beam starts as the best `WIDTH` valued plus the best of each defence opening. A layer values (by
   `WORKERS` processes) every new child of the beam's plans under `MAX_ITEMS` items: one item inserted after the
   fixed items (a tier after its tower's items) or one free item removed (an eco item, a tower's last item);
@@ -129,6 +130,54 @@ answer, else the kill stream's next sends, else (no stream) the plan step of `ne
   round 1 or 2), the spot table and notes, wall seconds, commit / dirty / argv); reused only at the same commit and
   uncommitted changes; `search` writes each side to `decision_core/plans/<map>.json`. A mirrored map is searched on
   `left`; the other side gets mirrored spots (`other_side`, `equivalent_spot`; no legal spot: the item left out).
+
+### Spots (`tools/ladder_lib/atoms.py`, `bloonsim/maps_ai/placement.py`, `bloonsim/maps_ai/spot_strength.json`)
+
+- The spot table (`AtomSource.build`, once per `Game` on the root board; `spot_table()` is saved with the search
+  result). Per placeable loadout tower, candidates kept when `can_place` on the root and 4 px from every kept one:
+  - Apprentice, Chipper: `placement.pro_spots` without the recording-derived ones, then the planner's coverage
+    spots (`_coverage`: grid points every `COVER_GRID_PX` by descending `SpotPlanner.score("coverage")`, mask-valid,
+    free, `COVER_SEP_PX` apart), at most `N_COVER` of them (`search.py` sets `N_COVER`, overriding
+    `LadderParams.N_COVER`). The list is then ordered as `placement.measured_spots` (`_by_strength`); a spot the
+    measured list does not hold goes after, in table order.
+  - Banana Farm: the farm chain only (`_farm_chain`): the planner's "farm" spot (`SpotPlanner.choose`, anchored on
+    the last chain spot), free of the root board, of the chain's held spots and of the first
+    `FARM_KEEP_CLEAR` spots of `measured_spots` (Apprentice 3, Chipper 2), until `FARM_SPOTS` (8) farms fit without
+    overlap or none is free (a note says which). No recorded or pro-book spot.
+- Recording-derived (`placement.recorded` of `placement.pro_provenance`): provenance "data", "mirror", "data-weak"
+  (a simscore / book cluster with recorded rows), "pro_line" (the recorded pro line's place steps) and "transfer*".
+  The base books' spots (`book_sim.json`, `book.json`, "book") and clusters without recorded rows are kept.
+- `measured_spots(gd, map, side, tower)`: the `spot_strength.json` rows of the type's early config (`STRENGTH`:
+  Apprentice A0/0, Chipper C0/0) on the map side, sorted by `rank` + `late.rank_late`, ties by `rank`, the
+  recording-derived ones removed; [] for another type; a side the file does not hold raises. Cached per process.
+- `spot_strength.json` (header: tests, configs, seeds, ranks, `added`, `late`). Per map, side and config
+  (A0/0, A1/1 bought path 1 then path 0, C0/0, C1/0) one row per spot: `x`, `y`, `from`, `table_index` (its place in
+  the table it was measured from; null for an added row), per test `lives` and `lives_per_seed`, `pops`, `total`,
+  `rank`, `rank_natural`, `rank_sends`; the A0/0 and C0/0 rows also `late`.
+  - Early tests: the one tower alone on our field (`match.scenario`, the root's config, cash 0, lives 100000; C++
+    engine): round 2's, 3's and 4's natural waves, and 20 x RedGroup1, 15 x BlueSpaced1, 10 x PinkSpaced1 sent in
+    round 8 with no natural waves. `total` the lives lost over the six; `rank` 1.. by `total`, ties more pops.
+    Rows with a `table_index`: the spot table of `search.Game(map, side, 1)` when measured, up to 20 a type, seed 1.
+    Added rows: the coverage spots a table with `N_COVER` 12 adds (`spot_facts.py more`), seed 1; `add` recomputes
+    every rank over all rows.
+  - Late tests (`late`): A0/0 rows as Apprentice 2/3 (path order 0, 0, 1, 1, 1), C0/0 rows as Chipper 2/1 (0, 0,
+    1), alone, against 1 and 3 x RainbowGroup1 regrow, 6 x CeramicGroup1 and 1 x MOABSpaced1, each sent in round 18
+    with no natural waves; the MOAB test at Apprentice 2/4 and Chipper 3/1. `lives` the RBE leaked (lives 100000),
+    the mean over seeds 1, 2, 3; `total` their sum; `rank_late` 1.. by `total`, ties by `rank`.
+- Who takes what: the search's enumeration and refine take a type's first free spot (`free`); the spot pass tries
+  its first `N_SPOTS` (5) free spots, the pass winner (`pref`) first. The reaction (`react._spots`) offers a new
+  Apprentice or Chipper at the first `NEW_SPOTS` (3) spots of `measured_spots` that `can_place` on the board and
+  overlap no open plan buy step's spot, each its own answer; none: `nearest_legal` of the first measured spot with
+  the plan's spots kept clear. The live player places plan steps at their plan spots (`plan.fit`, `_place`).
+- Rebuilding the data file (`tools/spot_facts.py`, scripts by `tools/venv_run.py`):
+  1. `spots --maps M ... --quiet --out F` per batch, then `merge F ...` (writes the file anew: early rows only);
+     batches of 8-24 sides took 3-9 minutes a process.
+  2. `more --maps M ... --n-cover 12 --out G`, then `add G ...`: only coverage spots beyond the search's own table
+     (`search.N_COVER`) are added, so with the table at 12 this step adds none; batches of 20 sides ran within 12
+     minutes a process.
+  3. `late --maps M ... --seeds 1 2 3 --out H`, then `late-add H ...`; batches of 14 sides ran within 12 minutes a
+     process.
+  Reports: `summary`, `sources`, `farms`, `noise`, `late-summary`, `late-noise`, `late-combined --maps M:side`.
 
 ## 5. Commands (`tools/ladder.py`)
 
@@ -166,4 +215,8 @@ own `EconomyPower_*` leaves the seat out of M5 only.
 | `HOLD_TICKS`, `THINK_TICKS`, `CHUNK_TICKS`, `HOLD_N`, `GOAL_N` | 1200, 60, 30, 3, 3 | `react.py` |
 | `RUSH_TICKS`, `RUSH_N`, `DELAY_TICKS`, `PANEL_DELAY_TICKS`, `KILL_MARGIN`, `KILL_AHEAD`, `KILL_N`, `KILL_LAG` | 3600, 3, 9, 50, 1.25, 2.0, 3, 450 | `react.py` |
 | `PERIOD_TICKS`, `URGENT_TICKS`, `RETRY_TICKS`, `JITTER_PX`, `MOVED_PX` | 60, 15, 240, 7.0 px, 12.0 px | `player.py` |
-| `WIDTH`, `MAX_ITEMS`, `WORKERS`, `ECO_STEP`, `N_MOVES`, `N_SPOTS`, `N_TOP`, `CHUNK`, `N_COVER` | 3, 16, 12, 10.0, 4, 5, 10, 60, 4 | `search.py` (fbe37023) |
+| `WIDTH`, `MAX_ITEMS`, `WORKERS`, `ECO_STEP`, `N_MOVES`, `N_SPOTS`, `N_TOP`, `CHUNK`, `N_COVER` | 3, 16, 12, 10.0, 4, 5, 10, 60, 12 | `search.py` |
+| `NEW_SPOTS` | 3 | `react.py` |
+| `FARM_SPOTS`, `FARM_KEEP_CLEAR` | 8, Apprentice 3 / Chipper 2 | `tools/ladder_lib/atoms.py` |
+| `COVER_SEP_PX`, `COVER_GRID_PX` | 24.0 px, 8.0 px | `tools/ladder_lib/params.py` |
+| `STRENGTH` | Apprentice A0/0, Chipper C0/0 | `bloonsim/maps_ai/placement.py` |
