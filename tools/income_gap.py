@@ -43,6 +43,7 @@ def main(dirs):
 
     gd = arena()[0]
     tot = defaultdict(float)
+    per = defaultdict(list)
     for f in sorted(g for d in dirs for g in Path(d).rglob("*.ladder.json")):
         g = json.loads(f.read_text(encoding="utf-8"))
         log = Path(g["log"])
@@ -91,6 +92,7 @@ def main(dirs):
             print(f"| {rnd} | {o['income']:.0f} | {o['farms']}/{o['farm_tiers']} | {o['cash']:.0f} | "
                   f"{dict(pc) or '-'} ${pcost:,.0f} +{pinc:.0f} | {b['income']:.0f} | {b['farms']}/{b['farm_tiers']} | "
                   f"{b['cash']:.0f} | {dict(bc) or '-'} ${bcost:,.0f} +{binc:.0f} | {idle:,.0f} | {why} | {buys} |")
+            per[rnd].append((b["income"], bcost, idle, why not in ("-", "no item left"), o["lives"]))
             tot["pro_inc"] += o["income"]
             tot["bot_inc"] += b["income"]
             tot["pro_eco$"] += pcost
@@ -101,6 +103,12 @@ def main(dirs):
             tot["pro_def"] += o["def_value"]
             tot["bot_def"] += b["def_value"]
     print("\ntotals over seats and rounds:", {k: round(v) for k, v in tot.items()})
+    med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
+    print("\n| r | seats | bot eco income (median) | bot eco sends $ (sum) | idle $ (sum) | eco item open at the end "
+          "| pro lives (median) |\n|---|---|---|---|---|---|---|")
+    for rnd, xs in sorted(per.items()):
+        print(f"| {rnd} | {len(xs)} | {med([x[0] for x in xs]):.0f} | {sum(x[1] for x in xs):,.0f} | "
+              f"{sum(x[2] for x in xs):,.0f} | {sum(x[3] for x in xs)} | {med([x[4] for x in xs])} |")
 
 
 def sets() -> None:
