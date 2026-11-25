@@ -19,7 +19,8 @@ and his sent bloons are gone or have leaked, the bot reacting to the last tick. 
 (each round's :meth:`Game.eco_step`, what his defence leaves); in round
 K+2 the games part: (1) the stream; (2) a rush at the round's start; (3) a rush at half the round (the peer's
 length of it, :meth:`Game.peer`), no eco of his in round K+2 in either. The rush: of ``react.rushes`` for the cash
-of the saver at the rush tick (he in a game of his own against the plan, no eco: his cash at round K+2's start,
+of the saver at the rush tick (he in a game of his own against the plan, no eco, his real lives under the bot's
+own lives rule: his cash at round K+2's start,
 plus the income paid by the rush tick), added to his cash at the rush, chosen per plan and rush game on the plan's
 own board
 at the rush tick (:meth:`Game.rush`): the set whose whole stream, as the queue takes it, takes most lives from
@@ -71,8 +72,8 @@ WIDTH, MAX_ITEMS, WORKERS = 3, 16, 12
 ECO_STEP, N_MOVES, N_SPOTS, N_TOP = 10.0, 4, 5, 10
 #: the ticks a value game runs at a time past an estimate (the live think period)
 CHUNK = 60
-#: coverage spots per tower type besides the map book's spots
-N_COVER = 4
+#: coverage spots per tower type besides the map book's spots (the geometry spots ``spot_strength.json`` measures)
+N_COVER = 12
 SIDES = ("left", "right")
 ME, HIM = 0, 1
 EMPTY = Plan()
@@ -218,11 +219,12 @@ class Game:
 
     def play(self, r: Any, m: int, plan: Plan, eco: bool, est: int = 0, **kw: Any) -> Any:
         """``r`` played by :meth:`go` to the start of round ``m``, ``plan`` ours, he live (``react.run``'s
-        ``rival``: his own thinks, holding only when a fork loses no lives, from his own cash and income) with, if
-        ``eco``, each round's :meth:`eco_step` as his plan (the eco peer; else none: the saver)."""
+        ``rival``: his own thinks, from his own cash and income) with, if ``eco``, each round's :meth:`eco_step` as
+        his plan, his thinks holding only when a fork loses no lives (the eco peer); else no plan and the bot's own
+        lives rule (``react.defend``: the saver)."""
         while not r.over and r.round < m:
             rnd = int(r.round)
-            r = self.go(r, rnd + 1, dict(kw, steps=plan, rival=(Plan(self.eco_step(r, HIM) if eco else (), ()), True)),
+            r = self.go(r, rnd + 1, dict(kw, steps=plan, rival=(Plan(self.eco_step(r, HIM) if eco else (), ()), eco)),
                         est)
             est = 0
         return r
@@ -296,16 +298,22 @@ class Game:
         print(f"peer: " + "; ".join(words) + f"; lives lost {int(self.root.lives(ME)) - int(p.lives(ME))}", flush=True)
 
     @staticmethod
+    def fund(r: Any, who: int, cash: float) -> None:
+        """``cash`` added to player ``who``'s on ``r``: written to the state and the engine copy rebuilt from it
+        (``Rollout.invalidate``; a state write alone is lost at the next export)."""
+        r.state.players[who].cash += cash
+        r.invalidate()
+
+    @staticmethod
     def queue(q: Any, acts: Sequence[tuple[int, Any]], ticks: int, start: int, who: int = ME) -> list[tuple[int, Any]]:
         """The ticks into the round (from ``start``) at which player ``who``'s actions ``acts`` ((not before this
         tick into the round, action), in order) are taken on ``q``, up to ``ticks`` ticks into the round: each
         submitted every tick from its time until the engine takes it (a send: when the queue takes it); (tick,
         action)."""
         q = q.clone()
+        Game.fund(q, who, 1e12)
         out, acts = [], list(acts)
         while acts and not q.over and int(q.tick) - start < ticks:
-            if not q.is_native:  # on the C++ engine the write is to the Python mirror, which the next export overwrites
-                q.state.players[who].cash = 1e12
             if int(q.tick) - start >= acts[0][0]:
                 seq = q.submit(who, acts[0][1], at_tick=int(q.tick)).seq
                 q.step(1)
@@ -343,6 +351,7 @@ class Game:
             n = int(budget // float(q.cost))
             sched = self.queue(b, [(0, x) for x in [a] * n + boost], ticks, start, HIM)
             g = b.clone()
+            self.fund(g, HIM, budget)
             self.send(g, sched)
             lost = R.run(g.state, ME, self.gd, by=HIM, whole=True, ticks=ticks + R.RUSH_TICKS)[0]
             took = sum(type(x).__name__ == "SendBloons" for _o, x in sched)
@@ -366,9 +375,16 @@ class Game:
             r = self.play(r, m + 1, plan, True, starts[-1] + self.peers[m]["ticks"] - CHUNK)
             lives.append(int(r.lives(ME)))
         base = r
-        # the saver: he from the match's start with no eco, to round K+2's start, against this plan
-        s = self.play(self.start.clone(), last, plan, False)
-        sv = dict(cash=float(s.cash(HIM)), inc=float(s.income(HIM)), timer=float(s.state.players[HIM].income_timer))
+        # the saver: he from the match's start with no eco, to round K+2's start, against this plan, with his real
+        # lives (the bot's lives rule judges them)
+        from bloonsim.league.game import LIVES_OFFSET
+
+        s = self.start.clone()
+        s.state.players[HIM].lives -= LIVES_OFFSET
+        s.invalidate()
+        s = self.play(s, last, plan, False)
+        sv = dict(cash=float(s.cash(HIM)), inc=float(s.income(HIM)), timer=float(s.state.players[HIM].income_timer),
+                  lives=int(s.lives(HIM)), bought=self.end(s, "", "", 0, [0.0])["his_bought"])
         pm = self.peers[last]
         start = int(base.tick) - P.clock(base.state)[1]
         games, done = [], {}
@@ -392,7 +408,7 @@ class Game:
             key = (at, tuple((o, repr(x)) for o, x in sched))  # a schedule is played once
             if key not in done:
                 if sched:
-                    g.state.players[HIM].cash += budget
+                    self.fund(g, HIM, budget)
                 self.send(g, sched)
                 g = self.go(g, last + 1, kl, start + pm["ticks"] - CHUNK)
                 ends = [*starts, start, int(g.tick) - P.clock(g.state)[1]]
@@ -401,7 +417,8 @@ class Game:
                 samples.append(self.eco(g))
                 done[key] = {**self.end(g, name, said, lives0, samples), "lives": [*lives, int(g.lives(ME))],
                              "rounds": [y - x for x, y in zip(ends, ends[1:])],
-                             "saver": f"cash {sv['cash']:.0f}, income {sv['inc']:.0f} at r{last}'s start"}
+                             "saver": f"cash {sv['cash']:.0f}, income {sv['inc']:.0f}, lives {sv['lives']} at "
+                                      f"r{last}'s start, bought {sv['bought']}"}
             games.append({**done[key], "name": name, "rush": said})
         if any(x["dead"] for x in games):
             return P.score(0.0, 0, min(x["tick"] for x in games)), games
@@ -587,8 +604,9 @@ def words(plan: Plan) -> str:
     return "[" + ", ".join(map(one, plan.economy)) + "] [" + ", ".join(map(one, plan.defence)) + "]"
 
 
-def search(g: Game, pool: Any) -> tuple[Plan, dict]:
-    """The best plan and every plan's (value, games, seconds, forks)."""
+def search(g: Game, pool: Any, save: Any) -> tuple[Plan, dict]:
+    """The best plan and every plan's (value, games, seconds, forks); ``save(best, vals, False)`` after the spot
+    pass and after every layer (the best so far: a stopped run leaves a result)."""
     vals: dict[Plan, tuple] = {}
     t0 = time.perf_counter()
     nd = g.frozen[1]
@@ -633,7 +651,8 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
     ranked = sorted(vals, key=lambda c: -vals[c][0])
     print(f"spot pass and the top {N_TOP} again: {len(vals) - n0} plans valued, best {vals[ranked[0]][0]:.0f}, "
           f"{time.perf_counter() - t0:.0f} s; first spots {g.pref}", flush=True)
-    beam = ranked[:WIDTH] + [c for c in {opening(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
+    save(ranked[0], vals, False)
+    beam =ranked[:WIDTH] + [c for c in {opening(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
     while beam:
         kids = list(dict.fromkeys(c for p in beam if len(p.all) < MAX_ITEMS for c in children(g, p) if c not in vals))
         if not kids:
@@ -642,6 +661,7 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
         value(kids)
         best = max(vals[c][0] for c in kids)
         print(f"layer: {len(kids)} plans valued, best {best:.0f}, {time.perf_counter() - t0:.0f} s", flush=True)
+        save(max(vals, key=lambda p: vals[p][0]), vals, False)
         if best <= top:
             break
         ranked = sorted(kids, key=lambda c: -vals[c][0])
@@ -755,27 +775,32 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
         prefix = plan_of(json.loads(prev.read_text(encoding="utf-8"))["steps"][a.side])
     g = Game(a.map, a.side, a.k, LadderParams(), prefix)
     g.setup()
-    with pool(g) as ex:
-        best, vals = search(g, ex)
     out = _dir(a.version, a.k) / f"{safe(g.map)}_{safe(g.side)}.json"
-    by_side = {g.side: plan_dict(best)}
-    if mirrored(g.map):
-        for sd in SIDES:
-            if sd != g.side:
-                p, moves = other_side(g.map, g.side, sd, best)
-                by_side[sd] = plan_dict(show_moves(g.map, sd, p, moves))
-    v = vals[best]
-    res = {"schema": SCHEMA, "map": g.map, "side": g.side, "k": a.k, "towers": list(g.towers), "val": round(v[0], 1),
-           "games": v[1], "prev": round(vals[g.prev][0], 1),
-           "fixed": list(g.frozen), "nodes": len(vals), "width": WIDTH, "steps": by_side,
-           # the best plan with a defence item standing by round 1 or 2 (a tower before the farm)
-           "early": next(({"val": round(vals[p][0], 1), "plan": words(p), "games": vals[p][1]}
-                          for p in sorted(vals, key=lambda p: -vals[p][0])
-                          if any(s.round in (1, 2) for s in p.defence)), None),
-           "spots": g.src.spot_table(), "notes": list(g.src.notes), "wall_s": round(time.perf_counter() - t0, 1),
-           **code()}
-    write_json(out, res)
-    print("\n".join(show_lines(res)))
+
+    def save(best: Plan, vals: dict, done: bool) -> dict:
+        """The result file of ``best`` (``done`` False: the best so far, written after a layer)."""
+        by_side = {g.side: plan_dict(best)}
+        if mirrored(g.map):
+            for sd in SIDES:
+                if sd != g.side:
+                    p, moves = other_side(g.map, g.side, sd, best)
+                    by_side[sd] = plan_dict(show_moves(g.map, sd, p, moves))
+        v = vals[best]
+        res = {"schema": SCHEMA, "map": g.map, "side": g.side, "k": a.k, "towers": list(g.towers),
+               "val": round(v[0], 1), "games": v[1], "prev": round(vals[g.prev][0], 1), "done": done,
+               "fixed": list(g.frozen), "nodes": len(vals), "width": WIDTH, "steps": by_side,
+               # the best plan with a defence item standing by round 1 or 2 (a tower before the farm)
+               "early": next(({"val": round(vals[p][0], 1), "plan": words(p), "games": vals[p][1]}
+                              for p in sorted(vals, key=lambda p: -vals[p][0])
+                              if any(s.round in (1, 2) for s in p.defence)), None),
+               "spots": g.src.spot_table(), "notes": list(g.src.notes), "wall_s": round(time.perf_counter() - t0, 1),
+               **code()}
+        write_json(out, res)
+        return res
+
+    with pool(g) as ex:
+        best, vals = search(g, ex, save)
+    print("\n".join(show_lines(save(best, vals, True))))
     return 0
 
 

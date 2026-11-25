@@ -48,7 +48,7 @@ def named() -> dict:
 
     f, t1, t2 = (Step("buy", FARM, (20.0, 20.0)), Step("upgrade", FARM, (20.0, 20.0), 0, 1),
                  Step("upgrade", FARM, (20.0, 20.0), 0, 2))
-    f2 = Step("buy", FARM, (120.13, 153.1))
+    f2 = Step("buy", FARM, (116.0, 148.0))
     eco = lambda x: Step("eco", what=ECO_SET, income=float(x))  # noqa: E731
     a3 = (Step("buy", APP, (182.0, 148.0), round=3),)
     return {"P2": Plan((f, t1, t2, eco(270)), (Step("buy", APP, (170.0, 160.0), round=2),)),
@@ -57,10 +57,13 @@ def named() -> dict:
             "E2": Plan((f, t1, eco(260), t2, f2), a3),
             "E3": Plan((f, t1, eco(280), t2, f2), a3),
             "E4": Plan((f, eco(270), t1, eco(290), t2), a3),
-            "E5": Plan((f, eco(300), f2, eco(330)), a3)}
+            "E5": Plan((f, eco(300), f2, eco(330)), a3),
+            "OS13": Plan((f, eco(260), t1, f2, Step("upgrade", FARM, (116.0, 148.0), 0, 1), eco(280)), a3),
+            "OS14": Plan((f, eco(270), t1, f2, Step("upgrade", FARM, (116.0, 148.0), 0, 1), eco(280)),
+                         (Step("buy", APP, (164.0, 196.0)), Step("upgrade", APP, (164.0, 196.0), 1, 1, round=2)))}
 
 
-PLANS = ("P2", "W11", "E1", "E2", "E3", "E4", "E5")
+PLANS = ("P2", "W11", "E1", "E2", "E3", "E4", "E5", "OS13", "OS14")
 
 
 def shape(map_name: str, side: str, k: int, where: str, apps: dict):

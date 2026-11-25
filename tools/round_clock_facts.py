@@ -40,17 +40,25 @@ def field(st, s):
             "nat_far_px": None if far is None else round(far), "lives": int(st.players[s].lives)}
 
 
-def play(g, plan, rounds=4):
-    from bloonsim.decision_core import plan as P
+def towers(st, s):
+    return [f"{t.type_name} {t.p1}/{t.p2} {t.targeting or '-'}" for _i, t in sorted(st.sides[s].towers.items())
+            if getattr(t, "kind", "tower") == "tower"]
 
-    kw = dict(steps=plan)
+
+def play(g, plan, rounds=3):
+    from bloonsim.decision_core import plan as P
+    from bloonsim.decision_core.plan import Plan
+
+    from ladder_lib.search import HIM
+
     r = g.start.clone()
     while int(r.round) < 1:
-        r = g.fwd(r, 60, **kw)
+        r = g.fwd(r, 60, steps=plan, rival=(Plan(), True))
     out = {}
     for m in range(1, rounds + 1):
         st = r.state
         start = int(r.tick) - P.clock(st)[1]
+        kw = dict(steps=plan, rival=(Plan(g.eco_step(r, HIM), ()), True))  # the value games' stream: he live
         first, at_med, last_timers = {}, None, []
         while not r.over and int(r.round) == m:
             r = g.fwd(r, 60, **kw)
@@ -69,7 +77,7 @@ def play(g, plan, rounds=4):
                     if ok:
                         first.setdefault((s, k), t)
             if at_med is None and t >= MEDIAN[m]:
-                at_med = (t, field(st, 0), field(st, 1))
+                at_med = (t, field(st, 0), field(st, 1), towers(st, 0), towers(st, 1))
             last = (t, field(st, 0), field(st, 1))
         out[m] = {"len": int(r.tick) - start - P.clock(r.state)[1], "first": first, "at_med": at_med,
                   "by": last_timers[0] if last_timers else None, "lives": int(r.lives(0)), "last": last}
@@ -85,10 +93,38 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--map", default="snowy_castle")
     ap.add_argument("--side", default="left")
-    ap.add_argument("--apps", nargs="*", default=["182,148", "161,171"])
+    ap.add_argument("--plans", nargs="*", default=["P2", "OS14"], help="plan_vs_pros' named plans")
     ap.add_argument("--value", action="store_true")
     ap.add_argument("--ids", action="store_true")
+    ap.add_argument("--records", action="store_true")
     a = ap.parse_args()
+    if a.records:  # per record of the map: each round's length and the eco sends each seat made in it
+        import statistics
+
+        from bloonsim.league import paths
+
+        rows = []
+        with open(paths.records_dir() / "matches.jsonl") as f:
+            for line in f:
+                rec = json.loads(line)
+                if rec.get("map") != a.map:
+                    continue
+                st = {int(x["round"]): int(x["start"][0] if x["start"][0] is not None else x["start"][1])
+                      for x in rec.get("rounds") or () if (x["start"][0], x["start"][1]) != (None, None)}
+                eco = {(int(x["r"]), int(x["p"])): 0 for x in rec.get("sends") or ()}
+                for x in rec.get("sends") or ():
+                    if x.get("eco"):
+                        eco[(int(x["r"]), int(x["p"]))] += 1
+                for r in range(1, 5):
+                    if r in st and r + 1 in st:
+                        n0, n1 = eco.get((r, 0), 0), eco.get((r, 1), 0)
+                        rows.append((r, st[r + 1] - st[r], n0, n1))
+                        print(f"{rec['match_id']} r{r}: {st[r + 1] - st[r]} ticks, eco sends seat 0 {n0}, seat 1 {n1}")
+        for r in range(1, 5):
+            for name, keep in (("eco sent in it", lambda x: x[2] + x[3] > 0), ("no eco", lambda x: x[2] + x[3] == 0)):
+                ls = [x[1] for x in rows if x[0] == r and keep(x)]
+                print(f"r{r} {name}: n {len(ls)}, median {statistics.median(ls) if ls else '-'}, {sorted(ls)}")
+        return 0
     if a.ids:
         from bloonsim.league import paths
 
@@ -101,24 +137,20 @@ def main() -> int:
     with contextlib.redirect_stdout(io.StringIO()):
         g = S.Game(a.map, a.side, 1, LadderParams())
         g.setup()
-    farm = "BananaFarm"
-    eco = (Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
-           Step("upgrade", farm, (20.0, 20.0), 0, 2), Step("buy", farm, (120.13, 153.1)),
-           Step("eco", what=g.eco_set, income=260.0))
+    from plan_vs_pros import named
+
     sides = g.root.state.config.map_sides
     print("route lengths px (sent route): " + ", ".join(
         f"f{s} {sd} {g.gd.map(a.map).sides[sd].sent_route().length:.0f}" for s, sd in enumerate(sides)), flush=True)
-    print(f"peer ticks per round:{ {m: p['ticks'] for m, p in g.peers.items()} } ({g.eco_set})", flush=True)
-    for xy in a.apps:
-        x, y = (float(v) for v in xy.split(","))
-        plan = Plan(eco, (Step("buy", "MonkeyApprentice", (x, y), round=3),))
-        print(f"\n## Apprentice at {xy}", flush=True)
+    for name in a.plans:
+        plan = named()[name]
+        print(f"\n## {name}", flush=True)
         res = play(g, plan)
         for m, v in res.items():
             fs = "; ".join(f"f{s} " + " ".join(f"{k} {v['first'].get((s, k), '-')}"
                                                for k in ("spawned", "nat0", "own0", "empty", "done")) for s in (0, 1))
             med = v["at_med"]
-            ms = "-" if med is None else f"t{med[0]}: f0 {med[1]} f1 {med[2]}"
+            ms = "-" if med is None else f"t{med[0]}: f0 {med[1]} {med[3]} f1 {med[2]} {med[4]}"
             print(f"r{m}: length {v['len']}, next round by {v['by']}, lives {v['lives']}; first tick: {fs}; "
                   f"at the median: {ms}; last sample: t{v['last'][0]} f0 {v['last'][1]} f1 {v['last'][2]}", flush=True)
         if a.value:

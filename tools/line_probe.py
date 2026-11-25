@@ -1,16 +1,20 @@
 """The plan search's value (``ladder_lib.search``, :meth:`Game.value`) of fixed plans on map sides, round 1 (the
 horizon: round 3's end): (P2) [farm at (20,20), farm 1/0, farm 2/0, eco to 270] [Apprentice at (182,148) by
-round 2]; (P2e) [farm at (20,20), farm 1/0, farm 2/0, farm at (120,153), eco to 260] [Apprentice at (182,148) by
+round 2]; (P2e) [farm at (20,20), farm 1/0, farm 2/0, farm at (116,148), eco to 260] [Apprentice at (182,148) by
 round 2]; (os11) that with the Apprentice by round 3; (os13) [farm at (20,20), eco to 260, farm 1/0, farm at
-(120,153), its 1/0, eco to 280] [Apprentice at (182,148) by round 3]; (os9) [farm at (120,153), farm at (220,300),
-farm at (20,20), farm 1/0, eco to 260] []. ``--shape``: only the plan ``plan_vs_pros.shape`` builds for the side
-(S1, the Apprentice spot ``--apprentice``). Each printed with its three games, his purchases and sends in them; the
-map sides run ``--procs`` at a time (one process each). Then per side one table row and the flags: an exception, a
-round at the fail-safe (``spot_facts.recorded_rounds``), a round more than 15% from the map's recorded median (all
-records of the map), his lives lost, a rush budget under $800 or over $2,500, our side dead, a value over 8 s.
+(116,148), its 1/0, eco to 280] [Apprentice at (182,148) by round 3]; (os14) [farm at (20,20), eco to 270, farm 1/0,
+farm at (116,148), its 1/0, eco to 280] [Apprentice at (164,196), its 0/1 by round 2]; (os9) [farm at (116,148),
+farm at (220,292), farm at (20,20), farm 1/0, eco to 260] []. ``--shape``: only the plan ``plan_vs_pros.shape``
+builds for the side (S1, the Apprentice spot ``--apprentice``); ``--shape both``: S1 and the fixed plans. Each
+printed with the side's spot table, its three games, his purchases and sends in them; the map sides run ``--procs``
+at a time (one process each). Then per side one table row and the flags: an exception, a round at the fail-safe
+(``spot_facts.recorded_rounds``), a round more than 15% from the map's recorded median (all records of the map), his
+lives lost, a rush budget under $800 or over $2,500, our side dead, a value over 8 s. ``--profile``: cProfile of the
+valuations and the ticks every Rollout steps per plan; ``--dump``: per side and plan the value, forks and games as
+JSON (no times). ``--rush B``: on the first map side, P2's round-3 rushes of budget B (:func:`rush`).
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/line_probe.py [--map M ...] [--side S ...]
-        [--shape --apprentice measured|first] [--procs 3]
+        [--shape [both] --apprentice measured|first] [--procs 3] [--profile] [--dump FILE] [--rush B]
 
 Without ``--map``: every map of the ladder seats; without ``--side``: both; a side with no recorded seat
 (``plan_vs_pros.seats``) is skipped.
@@ -33,28 +37,89 @@ if str(HERE) not in sys.path:
     sys.path.append(str(HERE))
 
 
+def rush(g, plan, budget) -> int:
+    """``plan``'s value-game board at round 3's start (he the eco peer before it), then rushes of ``budget`` paid
+    on top of his cash, his reaction and ours on (``Game.value``'s rush games): (a) the test's chooser
+    (``Game.rush``); (b) RedGroup1, as many as the budget pays, each when the queue takes it; (c) (b) with 5
+    RedGroup1 sent 300 ticks before round 3's start (the queue full at the round's start). Per rush: sends taken,
+    dollars landed, our lives lost from round 3's start to the end."""
+    from bloonsim.decision_core import plan as P
+    from bloonsim.match.actions import SendBloons
+
+    from ladder_lib.search import HIM, ME
+
+    r = g.play(g.start.clone(), 2, plan, True)
+    base = g.play(r.clone(), 3, plan, True)
+    pre = g.fwd(r, int(base.tick) - P.clock(base.state)[1] - 300 - int(r.tick), steps=plan,
+                rival=(P.Plan(g.eco_step(r, HIM), ()), True))  # 300 ticks before round 3's start
+    start, ticks = int(base.tick) - P.clock(base.state)[1], g.peers[3]["ticks"]
+    red = SendBloons("RedGroup1")
+
+    def play(b, sched, early=0):
+        b = b.clone()
+        g.fund(b, HIM, budget)
+        for _ in range(early):
+            b.submit(HIM, red)
+        if early:
+            b = g.play(b, 3, plan, True)
+        lives = int(b.lives(ME))
+        g.send(b, sched)
+        kl = dict(steps=plan, rival=(P.Plan(), True))
+        b = g.go(b, 4, kl, start + ticks - 60)
+        while not b.over and (b.sent_alive(ME) or b.queue_len(ME) or b.inflight_sends(HIM)):
+            b = g.fwd(b, 60, **kl)
+        took = [x for x in b.state.action_results if int(x.player) == HIM and x.accepted
+                and type(x.action).__name__ == "SendBloons" and int(x.tick) >= start - 300]
+        return len(took), sum(float(x.info.get("cost", 0)) for x in took), lives - int(b.lives(ME))
+
+    said, sched = g.rush(base, budget)
+    n = int(budget // 25)
+    for name, b, sc, early in (("chooser " + said.split(" (")[0], base, sched, 0),
+                               (f"{n}x RedGroup1 from the round's start", base,
+                                g.queue(base, [(0, red)] * n, ticks, start, HIM), 0),
+                               (f"5x RedGroup1 300 ticks before + {n - 5}x RedGroup1", pre,
+                                None, 5)):
+        if sc is None:
+            mid = g.play(b.clone(), 3, plan, True)
+            sc = g.queue(mid, [(0, red)] * (n - 5), ticks, start, HIM)
+        took, dollars, lost = play(b, sc, early)
+        print(f"{name}: scheduled {len(sc) + early}, taken {took}, ${dollars:,.0f} landed, our lives lost {lost}",
+              flush=True)
+    return 0
+
+
 def fixed(g) -> dict:
     from bloonsim.decision_core.plan import Plan, Step
 
     farm, app = "BananaFarm", "MonkeyApprentice"
     eco = (Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
            Step("upgrade", farm, (20.0, 20.0), 0, 2), Step("eco", what=g.eco_set, income=270.0))
-    win = (*eco[:3], Step("buy", farm, (120.13, 153.1)), Step("eco", what=g.eco_set, income=260.0))
+    win = (*eco[:3], Step("buy", farm, (116.0, 148.0)), Step("eco", what=g.eco_set, income=260.0))
     plans = {}
     for name, e, rnd in (("P2", eco, 2), ("P2e", win, 2), ("os11", win, 3)):
         plans[name] = Plan(e, (Step("buy", app, (182.0, 148.0), round=rnd),))
     plans["os13"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", what=g.eco_set, income=260.0),
-                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (120.13, 153.1)),
-                          Step("upgrade", farm, (120.13, 153.1), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
+                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (116.0, 148.0)),
+                          Step("upgrade", farm, (116.0, 148.0), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
                          (Step("buy", app, (182.0, 148.0), round=3),))
     plans["os14"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", what=g.eco_set, income=270.0),
-                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (120.13, 153.1)),
-                          Step("upgrade", farm, (120.13, 153.1), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
+                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (116.0, 148.0)),
+                          Step("upgrade", farm, (116.0, 148.0), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
                          (Step("buy", app, (164.0, 196.0)), Step("upgrade", app, (164.0, 196.0), 1, 1, round=2)))
-    plans["os9"] = Plan((Step("buy", farm, (120.13, 153.1)), Step("buy", farm, (220.0, 300.0)),
+    plans["os9"] = Plan((Step("buy", farm, (116.0, 148.0)), Step("buy", farm, (220.0, 292.0)),
                          Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
                          Step("eco", what=g.eco_set, income=260.0)))
     return plans
+
+
+def game(mp: str, side: str):
+    from ladder_lib import search as S
+    from ladder_lib.params import LadderParams
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        g = S.Game(mp, side, 1, LadderParams())
+        g.setup()
+    return g
 
 
 def task(job: tuple) -> dict:
@@ -63,15 +128,14 @@ def task(job: tuple) -> dict:
 
     import plan_vs_pros as PV
     from ladder_lib import search as S
-    from ladder_lib.params import LadderParams
 
     mp, side, shape, where, profile = job
     out = {"map": mp, "side": side, "plans": []}
     try:
         t0 = time.perf_counter()
-        with contextlib.redirect_stdout(io.StringIO()):
-            g = S.Game(mp, side, 1, LadderParams())
-            g.setup()
+        g = game(mp, side)
+        out["spots"] = "; ".join(f"{t} " + " ".join(f"{s[0]:.0f},{s[1]:.0f}" for s in v)
+                                 for t, v in g.src.spots.items())
         plans = {f"S1-{where}": PV.shape(mp, side, 1, where, {})} if shape else fixed(g)
         if shape == "both":
             plans.update(fixed(g))
@@ -155,9 +219,13 @@ def main() -> int:
     ap.add_argument("--profile", action="store_true", help="cProfile of the valuations, the ticks stepped per plan")
     ap.add_argument("--procs", type=int, default=3)
     ap.add_argument("--dump", default=None, help="per side and plan the value, forks and games as JSON (no times)")
+    ap.add_argument("--rush", type=float, default=0.0, help="P2's round-3 rushes of this budget (rush())")
     a = ap.parse_args()
-    dump = []
     maps = a.map or sorted({str(s["map"]) for s in P.ladder_seats(P.load_pool())})
+    if a.rush:
+        g = game(maps[0], a.side[0])
+        return rush(g, fixed(g)["P2"], a.rush)
+    dump = []
     jobs = [(m, s, a.shape, a.apprentice, a.profile) for m in maps for s in a.side if PV.seats(m, s)]
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)
@@ -168,7 +236,8 @@ def main() -> int:
         for res in ex.imap(task, jobs):
             mp, side = res["map"], res["side"]
             med = {r: statistics.median(v[0]) for r, v in by[mp].items() if v[0]}
-            print(f"\n## {mp} {side} (setup {res.get('setup_s', '-')} s)", flush=True)
+            print(f"\n## {mp} {side} (setup {res.get('setup_s', '-')} s)\nspot table: {res.get('spots', '-')}",
+                  flush=True)
             if res.get("error"):
                 print(res["error"], flush=True)
                 rows.append(f"| {mp} {side} | - | ERROR | - | - | - | - | - | - | - | - |")
@@ -180,12 +249,12 @@ def main() -> int:
                           f"{x['lives']}, eco mean {x['eco']} (first {x['eco_first']}, last {x['eco_last']}), "
                           f"{x['terms']}, bought {x['bought']}\n      he: bought {x['his_bought']}, sends {x['his']} "
                           f"at {x['his_sends']}, lives lost {x['his_lost']}; the saver {x['saver']}", flush=True)
-                rush = "; ".join(f"{x['name']}: {(x['rush'] or '-').split('; candidates')[0]})" for x in games[1:])
+                rush_w = "; ".join(f"{x['name']}: {(x['rush'] or '-').split('; candidates')[0]})" for x in games[1:])
                 rows.append(f"| {mp} {side} | {name} | {v:.0f} | {secs} | {forks} | "
                             + "; ".join(f"{x['name']} {x['rounds']}" for x in games)
                             + f" ({', '.join(f'{med.get(r, 0):.0f}' for r in (1, 2, 3))}) | "
                             + "; ".join(f"{x['name']}: {', '.join(x['his_bought']) or '-'}" for x in games)
-                            + f" | {'/'.join(str(x['his_lost']) for x in games)} | {games[0]['saver']} | {rush} | "
+                            + f" | {'/'.join(str(x['his_lost']) for x in games)} | {games[0]['saver']} | {rush_w} | "
                             + "/".join(str(x["lost"]) for x in games) + " |")
             for name, n in res.get("ticks") or ():
                 ends = [x["tick"] for p in res["plans"] if p[0] == name for x in p[5]]

@@ -324,10 +324,78 @@ def tables(recs):
     return "\n".join(out)
 
 
+def big(recs, rounds=(3, 4), least=1000.0):
+    """Every sender-round of ``rounds`` whose sends cost ``least`` or more: map, round, the sends in order (runs of one
+    set), dt of the first and last send, dollars, sends in the last 300 ticks of the round before, the receiver's
+    lives lost from the first send to the last + ``WIN``; then the medians, all maps and snowy_castle."""
+    gds, out = {}, []
+    for rec in recs:
+        if not rec.get("sends_attributed", True):
+            continue
+        m = KF.Rec(rec, gds)
+        gd = m.gd
+
+        def cost(a):
+            c = float(a.get("cost") or 0)
+            if not is_moab_class(gd, a.get("bloon") or ""):
+                c *= float(gd.rules.camo_cost_mod) if a.get("camo") else 1.0
+                c *= float(gd.rules.regen_cost_mod) if a.get("regen") else 1.0
+            return c
+
+        for s in (0, 1):
+            rst = {int(k): v for k, v in rec["round_state"][str(s)].items()}
+            ss = m.sends(s, 0, 1 << 40)
+            for r in rounds:
+                rs = [a for a in ss if int(a.get("r") or 0) == r]
+                c = sum(cost(a) for a in rs)
+                if c < least or r not in rst:
+                    continue
+                runs = []
+                for a in rs:
+                    k = a["bloonset"] + " camo" * bool(a.get("camo")) + " regrow" * bool(a.get("regen"))
+                    if runs and runs[-1][0] == k:
+                        runs[-1][1] += 1
+                    else:
+                        runs.append([k, 1])
+                t0, tl = int(rs[0]["tick"]), int(rs[-1]["tick"])
+                before = sum(1 for a in ss if int(a.get("r") or 0) == r - 1 and int(a["tick"]) >= int(rst[r]["tick"]) - 300)
+                out.append({"mid": rec["match_id"], "map": rec.get("map"), "s": s, "r": r, "cost": c, "n": len(rs),
+                            "runs": ", ".join(f"{n}x {k}" for k, n in runs), "d0": int(rs[0].get("dt") or 0),
+                            "d1": int(rs[-1].get("dt") or 0), "before": before, "lost": drop(m, 1 - s, t0, tl + WIN),
+                            "sets": len({a["bloonset"] for a in rs})})
+    for x in sorted(out, key=lambda x: -x["lost"]):
+        print(f"{x['mid']} {x['map']} seat {x['s']} r{x['r']}: ${x['cost']:,.0f}, {x['n']} sends ({x['sets']} sets): "
+              f"{x['runs']}; dt {x['d0']}-{x['d1']}; {x['before']} sends in the round before's last 300 ticks; "
+              f"receiver lost {x['lost']}")
+    from bloonsim.match.sends import unlock_round
+
+    from ladder_lib.search import arena
+
+    gd = arena()[0]
+    for d in sorted(gd.sends, key=lambda d: float(d.cost)):
+        if float(d.cost) > 0 and unlock_round(gd, d) <= max(rounds):
+            dur = int(d.quantity) * float(d.interval) * 60
+            print(f"set {d.name}: unlocked r{unlock_round(gd, d)}, ${float(d.cost):.0f}, {int(d.quantity)}x {d.bloon} "
+                  f"(RBE {int(d.quantity) * bloon_rbe(d.bloon)[0]:.0f}), {dur:.0f} ticks a wave, "
+                  f"${float(d.cost) / max(dur, 1e-9) * 60:.1f} a second through one queue")
+    for name, xs in (("all maps", out), ("snowy_castle", [x for x in out if x["map"] == "snowy_castle"])):
+        if xs:
+            md = lambda k: S.median(x[k] for x in xs)  # noqa: E731
+            print(f"{name}: n {len(xs)}, median ${md('cost'):,.0f}, {md('n')} sends, {md('sets')} sets, dt "
+                  f"{md('d0')}-{md('d1')}, lives lost {md('lost')}; with 2+ sets {sum(x['sets'] > 1 for x in xs)}, "
+                  f"started in the round before {sum(x['before'] > 0 for x in xs)}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--out")
+    ap.add_argument("--big", action="store_true", help="the sender-rounds of --rounds with --least dollars of sends")
+    ap.add_argument("--rounds", default="3,4")
+    ap.add_argument("--least", type=float, default=1000.0)
     a = ap.parse_args()
+    if a.big:
+        big(load(), tuple(int(x) for x in a.rounds.split(",")), a.least)
+        raise SystemExit(0)
     text = tables(load())
     print(text)
     if a.out:
