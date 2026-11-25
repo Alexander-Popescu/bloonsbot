@@ -389,6 +389,15 @@ class Game:
         s = self.play(s, last, plan, False, line=dict(dropped=set(), hush=-1))
         sv = dict(cash=float(s.cash(HIM)), inc=float(s.income(HIM)), timer=float(s.state.players[HIM].income_timer),
                   lives=int(s.lives(HIM)), bought=self.end(s, "", "", 0, [0.0])["his_bought"])
+        # his cash and income timer at round K+2's start: the payouts in the ticks the sample is into it taken back
+        from bloonsim.constants import DT
+
+        into, period = P.clock(s.state)[1], float(self.gd.rules.give_cash_timer)
+        x = into * DT - sv["timer"]
+        n = math.ceil(x / period - 1e-6) if x > 1e-6 else 0
+        sv["cash"] -= sv["inc"] * n
+        sv["timer"] += n * period - into * DT
+        sv["into"] = f"sampled +{into} ticks, {n} payouts taken back"
         pm = self.peers[last]
         start = int(base.tick) - P.clock(base.state)[1]
         games, done = [], {}
@@ -422,7 +431,7 @@ class Game:
                 done[key] = {**self.end(g, name, said, lives0, samples), "lives": [*lives, int(g.lives(ME))],
                              "rounds": [y - x for x, y in zip(ends, ends[1:])],
                              "saver": f"cash {sv['cash']:.0f}, income {sv['inc']:.0f}, lives {sv['lives']} at "
-                                      f"r{last}'s start, bought {sv['bought']}"}
+                                      f"r{last}'s start ({sv['into']}), bought {sv['bought']}"}
             games.append({**done[key], "name": name, "rush": said})
         if any(x["dead"] for x in games):
             return P.score(0.0, 0, lives0, min(x["tick"] for x in games)), games
