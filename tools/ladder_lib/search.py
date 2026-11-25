@@ -19,7 +19,8 @@ and his sent bloons are gone or have leaked, the bot reacting to the last tick. 
 (each round's :meth:`Game.eco_step`, what his defence leaves); in round
 K+2 the games part: (1) the stream; (2) a rush at the round's start; (3) a rush at half the round (the peer's
 length of it, :meth:`Game.peer`), no eco of his in round K+2 in either. The rush: of ``react.rushes`` for the cash
-of the saver at the rush tick (he in a game of his own against the plan, no eco: his cash at round K+2's start,
+of the saver at the rush tick (he in a game of his own against the plan, no eco, his real lives under the bot's
+own lives rule: his cash at round K+2's start,
 plus the income paid by the rush tick), added to his cash at the rush, chosen per plan and rush game on the plan's
 own board
 at the rush tick (:meth:`Game.rush`): the set whose whole stream, as the queue takes it, takes most lives from
@@ -218,11 +219,12 @@ class Game:
 
     def play(self, r: Any, m: int, plan: Plan, eco: bool, est: int = 0, **kw: Any) -> Any:
         """``r`` played by :meth:`go` to the start of round ``m``, ``plan`` ours, he live (``react.run``'s
-        ``rival``: his own thinks, holding only when a fork loses no lives, from his own cash and income) with, if
-        ``eco``, each round's :meth:`eco_step` as his plan (the eco peer; else none: the saver)."""
+        ``rival``: his own thinks, from his own cash and income) with, if ``eco``, each round's :meth:`eco_step` as
+        his plan, his thinks holding only when a fork loses no lives (the eco peer); else no plan and the bot's own
+        lives rule (``react.defend``: the saver)."""
         while not r.over and r.round < m:
             rnd = int(r.round)
-            r = self.go(r, rnd + 1, dict(kw, steps=plan, rival=(Plan(self.eco_step(r, HIM) if eco else (), ()), True)),
+            r = self.go(r, rnd + 1, dict(kw, steps=plan, rival=(Plan(self.eco_step(r, HIM) if eco else (), ()), eco)),
                         est)
             est = 0
         return r
@@ -365,9 +367,15 @@ class Game:
             r = self.play(r, m + 1, plan, True, starts[-1] + self.peers[m]["ticks"] - CHUNK)
             lives.append(int(r.lives(ME)))
         base = r
-        # the saver: he from the match's start with no eco, to round K+2's start, against this plan
-        s = self.play(self.start.clone(), last, plan, False)
-        sv = dict(cash=float(s.cash(HIM)), inc=float(s.income(HIM)), timer=float(s.state.players[HIM].income_timer))
+        # the saver: he from the match's start with no eco, to round K+2's start, against this plan, with his real
+        # lives (the bot's lives rule judges them)
+        from bloonsim.league.game import LIVES_OFFSET
+
+        s = self.start.clone()
+        s.state.players[HIM].lives -= LIVES_OFFSET
+        s = self.play(s, last, plan, False)
+        sv = dict(cash=float(s.cash(HIM)), inc=float(s.income(HIM)), timer=float(s.state.players[HIM].income_timer),
+                  lives=int(s.lives(HIM)), bought=self.end(s, "", "", 0, [0.0])["his_bought"])
         pm = self.peers[last]
         start = int(base.tick) - P.clock(base.state)[1]
         games, done = [], {}
@@ -400,7 +408,8 @@ class Game:
                 samples.append(self.eco(g))
                 done[key] = {**self.end(g, name, said, lives0, samples), "lives": [*lives, int(g.lives(ME))],
                              "rounds": [y - x for x, y in zip(ends, ends[1:])],
-                             "saver": f"cash {sv['cash']:.0f}, income {sv['inc']:.0f} at r{last}'s start"}
+                             "saver": f"cash {sv['cash']:.0f}, income {sv['inc']:.0f}, lives {sv['lives']} at "
+                                      f"r{last}'s start, bought {sv['bought']}"}
             games.append({**done[key], "name": name, "rush": said})
         if any(x["dead"] for x in games):
             return P.score(0.0, 0, min(x["tick"] for x in games)), games
