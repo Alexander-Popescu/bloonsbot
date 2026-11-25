@@ -26,7 +26,6 @@ steps in words, and :attr:`weighing`, every fork of the last think (rows of :mod
 
 from __future__ import annotations
 
-import dataclasses
 from typing import Any, Callable, Sequence
 
 from bloonsim.decision_core import plan as P
@@ -137,6 +136,7 @@ class PlanPlayer(RootPlayer):
             self._note(f"plan {sd.map_name} {sd.map_side}: {len(self.steps)} steps")
         self.enact_results(getattr(obs, "action_results", None) or ())
         self._follow(st, me)
+        self._fit(st, me)
         self._pending = [x for x in self._pending if tick - x[1] <= RETRY_TICKS]
         lives = int(st.players[me].lives)
         leak, self._lives = self._lives is not None and lives < self._lives, lives
@@ -213,13 +213,19 @@ class PlanPlayer(RootPlayer):
         return list(acts)
 
     def _respot(self, i: int, q: tuple[float, float]) -> tuple[float, float]:
-        """Buy step ``i`` and its tower's later steps now have spot ``q``; returns it."""
-        import math
-
-        s = self.steps[i]
-        self.steps = tuple(dataclasses.replace(x, spot=q) if j >= i and x.tower == s.tower and x.spot is not None
-                           and math.dist(x.spot, s.spot) <= P.SPOT_PX else x for j, x in enumerate(self.steps))
+        """Buy step ``i`` and its tower's later steps now have spot ``q`` (``plan.respot``); returns it."""
+        self.steps = P.respot(self.steps, i, q)
         return q
+
+    def _fit(self, st: Any, me: int) -> None:
+        """A buy step not done whose spot a standing tower has made illegal moves to the legal spot nearest it
+        (``plan.fit``, the rule of the forks too), so the answers and the plan place it there; a step whose
+        placement is on its way is left."""
+        self.steps, moved = P.fit(self.steps, st, me, self.gd, self.sold, skip=self._issued)
+        for i, q in moved:
+            self._spot0[i] = q
+            self._note(f"plan step {i} ({P.words(self.steps, i)}): its spot is not legal on the board, moved to "
+                       f"{q[0]:.0f},{q[1]:.0f}")
 
     def _follow(self, st: Any, me: int) -> None:
         """An issued placement whose tower stands elsewhere (the live enactor moves a spot that lacks room): the
@@ -245,21 +251,33 @@ class PlanPlayer(RootPlayer):
     def _place(self, st: Any, me: int, i: int) -> Any:
         """Buy step ``i``'s placement, at a spot the engine's legality check passes (``maps_ai.placement.legal``): its
         planned spot plus a random offset of at most :data:`JITTER_PX` each axis, inside the field (the generator
-        seeded by the map side and the step, so a game replays the same); where that is not legal, the legal spot
-        nearest the planned one (``nearest_legal``). None: no legal spot."""
+        seeded by the map side and the step, so a game replays the same). The offset is taken only where every
+        other buy step of the plan not done whose spot is legal now stays legal with this tower there; else half
+        of it, else none. Where none of those is legal, the legal spot nearest the planned one
+        (``nearest_legal``). None: no legal spot."""
+        import math
         import random
 
         from bloonsim import constants as C
+        from bloonsim.data.mask import footprints_overlap
+        from bloonsim.engine.placement import footprint_of
+        from bloonsim.engine.targeting import field_origin
         from bloonsim.maps_ai.placement import legal, nearest_legal
         from bloonsim.match.actions import PlaceTower
 
         s, sd, gd = self.steps[i], st.sides[me], self.gd
         x, y = self._spot0.setdefault(i, s.spot)
         rng = random.Random(f"{sd.map_name}/{sd.map_side}/{i}")
-        q = (min(max(x + rng.uniform(-JITTER_PX, JITTER_PX), 0.0), C.SIDE_WIDTH - 1.0),
-             min(max(y + rng.uniform(-JITTER_PX, JITTER_PX), 0.0), C.SIDE_HEIGHT - 1.0))
-        if not legal(sd, gd, str(s.tower), *q):
-            q = nearest_legal(sd, gd, str(s.tower), x, y)
+        dx, dy = rng.uniform(-JITTER_PX, JITTER_PX), rng.uniform(-JITTER_PX, JITTER_PX)
+        fp, origin = footprint_of(gd, str(s.tower)), field_origin(sd)
+        later = [(footprint_of(gd, str(v.tower)), v.spot) for j, v in enumerate(self.steps)
+                 if v.kind == "buy" and j != i and math.dist(v.spot, s.spot) > P.SPOT_PX
+                 and not P.done(self.steps, j, st, me, self.sold) and legal(sd, gd, str(v.tower), *v.spot)]
+        for k in (1.0, 0.5, 0.0):
+            q = (min(max(x + k * dx, 0.0), C.SIDE_WIDTH - 1.0), min(max(y + k * dy, 0.0), C.SIDE_HEIGHT - 1.0))
+            if legal(sd, gd, str(s.tower), *q) and not any(footprints_overlap(f, p, fp, q, origin) for f, p in later):
+                return PlaceTower(str(s.tower), *q)
+        q = nearest_legal(sd, gd, str(s.tower), x, y)
         return None if q is None else PlaceTower(str(s.tower), *q)
 
     # ---- the triggers and their reactions ----
