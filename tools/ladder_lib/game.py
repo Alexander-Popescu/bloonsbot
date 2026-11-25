@@ -546,12 +546,27 @@ def main_run(argv: Sequence[str] | None = None) -> int:
         print(f"run: no plan steps for {', '.join(bare)}; no game is played", file=sys.stderr)
         return 2
     od = out_dir(a.out_version or vid, a.loadout, a.k)
+    from bloonsim.league import pool as P
+
+    pool = P.load_pool()
     jobs = []
     skipped = 0
     for fid in fids:
-        if not a.rerun and (od / f"{safe(fid)}.ladder.json").is_file():
-            skipped += 1
-            continue
+        f = od / f"{safe(fid)}.ladder.json"
+        if not a.rerun and f.is_file():  # reused only when made at this commit with the plan it would play now
+            try:
+                g = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                g = {}
+            sha = plan_sha256(str(P.fixture(pool, fid)["seat_row"]["map"]))
+            same_commit = g.get("commit") is not None and g.get("commit") == version.get("commit")
+            same_plan = sha is not None and g.get("plan_sha256") == sha
+            if same_commit and same_plan:
+                skipped += 1
+                continue
+            print(f"{fid}: made at {g.get('commit')} with {'the same' if same_plan else 'another'} plan, played again ("
+                  + " and ".join(x for x, d in (("commit", not same_commit), ("plan", not same_plan)) if d)
+                  + " differed)", flush=True)
         cmd = V.game_cmd(root, str(script_path()), "one", "--fid", fid, "--version", a.version, "--round",
                          str(a.k), "--tier", a.tier, "--loadout", a.loadout, "--hold-rounds", str(a.hold_rounds),
                          "--out-root", str(od), *(("--core", core_child) if core_child is not None else ()))
