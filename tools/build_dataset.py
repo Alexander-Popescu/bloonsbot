@@ -21,6 +21,11 @@ Run from any checkout (``<repo>`` = the checkout root)::
   and replay extractor version, as ``kind battles_tv_replay`` records of the same schema. A replay of a match that
   was also traced (same map and player names, the same placements / upgrades / sells) is a duplicate of the trace
   record: the trace is kept (the verified one). ``--ingest-replay FILE ...`` extracts just these.
+* ``--rooms NAMES`` (default ``dataset_tables.PRO_ROOMS_EXACT``, ``ZOMG``): every replay build (default,
+  ``--ingest-replay``, ``--v6``) takes only the replay files whose ``.meta.json`` ``room_name`` is exactly one of the
+  comma-separated names; it prints the files found and taken per room, and for each club room (``*_Club``) named
+  that its records carry club rules (``CLUB_RULES.md``) and are not pool records. ``--dry-run``: list what a build
+  would take, write nothing.
 * ``--pro-rooms NAMES`` (default ``dataset_tables.PRO_ROOMS``, [zomg-only] ``ZOMG``): the pro tables take a match
   only when its arena room name is exactly one of the comma-separated names (a match without a room, "room unknown",
   is left out); ``--pro-rooms ""`` turns the filter off. ``--check`` prints the matches per room.
@@ -167,6 +172,33 @@ def ingest_replays(ds: Path, paths: list[Path], force: bool) -> tuple[int, list[
               f"{len(rec['actions'])} decisions, {len(rec['sends'])} sends, winner {res['winner']} ({res['ended']}) "
               f"({time.time() - t0:.1f} s)")
     return n, failed
+
+
+def select_replays(replays: list[Path], rooms: tuple[str, ...]) -> list[Path]:
+    """The replay files whose room (``RR.replay_room``) is exactly one of ``rooms`` (no substring match: ``ZOMG_Club``
+    is not ``ZOMG``; a file without a room is left out). Prints the files found and taken per room, and one line per
+    club room (a name ending in ``_Club``) in ``rooms``."""
+    room = {p: RR.replay_room(p) for p in replays}
+    taken = [p for p in replays if room[p] in rooms]
+    took = Counter(room[p] for p in taken)
+    for r, n in sorted(Counter(room.values()).items()):
+        print(f"replays room {r or '(none)'}: {n} found, {took[r]} taken")
+    for r in rooms:
+        if r.endswith("_Club"):
+            print(f"club room {r}: its records carry club rules (game_data/traces/replays/CLUB_RULES.md) and are not "
+                  f"pool records")
+    return taken
+
+
+def dry_run(paths: list[Path], replays: list[Path]) -> int:
+    """``--dry-run``: the traces and replay files a build would take (each still skipped when up to date); nothing
+    is written."""
+    for p in paths:
+        print(f"would take trace {p.name}")
+    for p in replays:
+        print(f"would take replay {p.name} (room {RR.replay_room(p)})")
+    print(f"dry run: {len(paths)} traces, {len(replays)} replay files; nothing written")
+    return 0
 
 
 def cmd_build(ds: Path, paths: list[Path], force: bool, rank_max: int | None = None,
@@ -394,6 +426,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="Battles TV replay files (<id>.btdbreplay + .meta.json) to extract (bloonsim.replay.record)")
     ap.add_argument("--replays", type=Path, default=None,
                     help="replay directory of the default build (default: <traces>/replays)")
+    ap.add_argument("--rooms", default=DT.PRO_ROOMS,
+                    help="replay files: only those whose room name is exactly one of these comma-separated names "
+                         "(default: dataset_tables.PRO_ROOMS_EXACT, %(default)s)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="list the traces and replay files a build would take, write nothing")
     ap.add_argument("--pro-rooms", default=DT.PRO_ROOMS,
                     help="pro tables: only matches whose arena room name is exactly one of these comma-separated "
                          "names; a match without a room is left out (room unknown). Default: "
@@ -421,10 +458,13 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     a.pro_rooms = a.pro_rooms if str(a.pro_rooms or "").strip() else None  # "" = no room filter
     traces = (a.traces or DS.default_traces_root()).resolve()
+    rooms = DT.room_set(a.rooms)
     if a.v6:
         out = (a.out or (traces.parent / "datasets" / "real_matches").joinpath(*V6_SUBDIR)).resolve()
-        return cmd_v6(out, RR.replay_files(a.replays or traces / "replays"), max(1, a.workers), a.limit,
-                      a.sidecars_from)
+        replays = select_replays(RR.replay_files(a.replays or traces / "replays"), rooms)
+        if a.dry_run:
+            return dry_run([], replays)
+        return cmd_v6(out, replays, max(1, a.workers), a.limit, a.sidecars_from)
     ds = (a.out or (traces.parent / "datasets" / "real_matches")).resolve()
     if a.check:
         return cmd_check(ds, traces, a.rank_max, a.pro_rooms)
@@ -441,6 +481,9 @@ def main(argv: list[str] | None = None) -> int:
         paths, replays = list(a.ingest or []), list(a.ingest_replay or [])
     else:
         paths, replays = DS.human_traces(traces), RR.replay_files(a.replays or traces / "replays")
+    replays = select_replays(replays, rooms)
+    if a.dry_run:
+        return dry_run(paths, replays)
     if not paths and not replays:
         print(f"no traces under {traces}/battles_tv or {traces}/private and no replay files")
         return 1
