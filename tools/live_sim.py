@@ -50,6 +50,11 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "rush": {"rush": [(4, 0, "BlueGroup1", 30), (4, 900, "PinkSpaced1", 15, True)], "delay": 60, "end": 5},
     "late": {"delay": 200}, "late280": {"delay": 280}, "lost5": {"lose": 5, "end": 5},
     "lost8": {"lose": 5, "end": 8},
+    # his rush lands while a transaction of ours with only (eco) sends runs: the urgent answer behind sends only
+    "ecorush": {"rush": [(4, 0, "PinkSpaced1", 3000.0, "sends")], "end": 8},
+    # our lives at 60 at round 5's start and a rush there: the reaction sells a farm (``lowsell``: its input lost once)
+    "low60": {"rush": [(5, 0, "PinkSpaced1", 6000.0)], "lives_at": (5, 60), "end": 6},
+    "low60s": {"rush": [(5, 0, "PinkSpaced1", 6000.0)], "lives_at": (5, 60), "end": 6, "lose_sell": True},
     "low": {"rush": [(5, 0, "PinkSpaced1", 3000.0)], "lives_at": (5, 80), "end": 6},
     "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
               "end": 5},
@@ -245,6 +250,11 @@ class FakeGame:
     def _apply(self, kind: str, args: tuple) -> None:
         from bloonsim.match.actions import ActivatePower, SendBloons
 
+        if self.f.get("lose_sell") and not getattr(self, "_sell_lost", False) and (
+                kind == "key" and args[0] == "backspace" or kind == "click" and self._button(*args) == "sell"):
+            self._sell_lost, self.n_lost = True, self.n_lost + 1  # the first sale's input is lost
+            self.notes.append(f"t{int(self.r.tick)} sale input lost: {kind} {args}")
+            return
         if kind != "move":
             self.n_inputs += 1
             if self.f.get("lose") and self.n_inputs % int(self.f["lose"]) == 0:
@@ -306,7 +316,9 @@ class FakeGame:
         tk, rnd = int(self.r.tick), int(self.r.round)
         if rnd != self._rnd:
             self._rnd, self._rnd_t = rnd, tk
-        busy = self.runner is not None and self.runner.active() is not None
+        run = self.runner.active() if self.runner is not None else None
+        # a 5th field "sends": not before a transaction of ours with only sends runs
+        busy = {True: run is not None, "sends": run is not None and all(s.verify == "send_queued" for s in run.steps)}
         lv = self.f.get("lives_at")  # (round, lives): our lives set at that round's start
         if lv and rnd == lv[0] and not self._lives_set:
             self._lives_set = True
@@ -314,7 +326,9 @@ class FakeGame:
             self.r.invalidate()
             self.notes.append(f"t{tk} our lives set to {lv[1]}")
         for w in self.f["rush"]:  # a 5th field True: also not before a transaction of ours runs
-            if w not in self._rush_done and rnd == w[0] and tk >= self._rnd_t + w[1] and (len(w) < 5 or busy):
+            # "sends": the first send-only transaction of ours from round w[0] on
+            if w not in self._rush_done and (rnd == w[0] or len(w) > 4 and w[4] == "sends" and rnd >= w[0]) \
+                    and tk >= self._rnd_t + w[1] and (len(w) < 5 or busy[w[4]]):
                 self._rush_done.append(w)
                 s, n = w[2], int(w[3])
                 if isinstance(w[3], float):  # a float: dollars, as many sends of the set as they buy now
@@ -604,6 +618,7 @@ def show(res: dict[str, Any]) -> None:
     for r in ours:
         if type(r.action).__name__ in ("SellTower", "ActivatePower"):
             print(f"     {type(r.action).__name__} t{r.ticket.tick} {r.action!r}: {r.status} effect t{tk(r.t_effect)}")
+    print(f"   hush (the round of the last sale seen landed): {getattr(lp.player, 'hush', None)}")
     for rec in lp.player.log_sink.recs[:12]:
         st = rec["state"]["me"]
         print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")
