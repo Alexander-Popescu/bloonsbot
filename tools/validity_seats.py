@@ -383,7 +383,27 @@ def rush(mid, slot, t0, t1):
     print("record lives steps:", rs, "lost", (rs[0][1] - rs[-1][1]) if rs else 0)
 
 
+def tower(name, seqs):
+    """The sim's resolved weapons (``data.upgrades.resolve_tower``) of tower ``name`` per upgrade sequence ("p1/p2"
+    pairs, path 1 bought first): per active slot the weapon fields and each task's parameters."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.data.upgrades import resolve_tower
+    gd = load_game_data()
+    for s in seqs.split(","):
+        p1, p2 = (int(x) for x in s.split("/"))
+        rt = resolve_tower(gd, name, (0,) * p1 + (1,) * p2)
+        print(f"== {name} {p1}/{p2} camo {rt.can_target_camo} active {rt.active_slots}")
+        for i, w in enumerate(rt.weapons):
+            if w is None or (i < len(rt.active_slots) and not rt.active_slots[i]):
+                continue
+            print(f"   slot {i}", {k: v for k, v in w.params.items() if not isinstance(v, (list, dict))})
+            for tk in w.walk():
+                print(f"      {tk.type}", {k: v for k, v in tk.params.items() if k not in ("Tasks", "SpriteFile")})
+
+
 ap = argparse.ArgumentParser()
+ap.add_argument("--skip-power", help="POWER: the replayed seats' recorded inputs of this power are not played")
+ap.add_argument("--tower", nargs=2, help="NAME P1/P2,P1/P2: the sim's resolved weapons per tier")
 ap.add_argument("--rush", nargs=4, help="MID SLOT T0 T1: the sent bloons on the defender's track against the record")
 ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
 ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
@@ -394,9 +414,18 @@ ap.add_argument("--table")
 ap.add_argument("--vs")
 ap.add_argument("--nobanks", action="store_true", help="the record-cash sync leaves the banks alone (before c466f2da)")
 a = ap.parse_args()
+if a.skip_power:
+    _o_reset = P.ProReplayPlayer.reset
+
+    def _reset(self, info):
+        _o_reset(self, info)
+        self._powers = frozenset(p for p in self._powers if p != a.skip_power)  # its inputs are dropped ("power")
+    P.ProReplayPlayer.reset = _reset
 if a.nobanks:
     P.ProReplayPlayer._set_banks = lambda self, t: None
-if a.rush:
+if a.tower:
+    tower(*a.tower)
+elif a.rush:
     rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]))
 elif a.top:
     top(a.top)
