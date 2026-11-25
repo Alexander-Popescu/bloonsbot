@@ -29,8 +29,9 @@ import json
 from pathlib import Path
 from typing import Any, Sequence
 
+from bloonsim.opponent.instant import DEFENSIVE_CATEGORIES
+
 DATA_FILE = Path(__file__).with_name("power_use.json")
-DEFENSIVE_CATEGORIES = ("Tower", "Track")
 ECO_BOOSTS: tuple[str, ...] = ("EconomyPower_EcoBoost", "EconomyPower_ImprovedEcoBoost", "EconomyPower_SuperEcoBoost",
                                "EconomyPower_DualEcoBoost")
 RESERVE_ROUNDS: tuple[int, ...] = (5, 10, 15, 20)

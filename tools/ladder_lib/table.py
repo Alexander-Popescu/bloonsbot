@@ -458,10 +458,7 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
     if game.get("crash"):
         out.update(fail=True, failed=["crash"], counted=False, why="crash")
         return out
-    if opp_dead(game):  # his real lives reached 0 in the game: the seat passes
-        out["why"] = "opponent dead"
-        return out
-    B = ((game.get("snaps") or {}).get(str(j)) or {}).get("bot")
+    B =((game.get("snaps") or {}).get(str(j)) or {}).get("bot")
     sim = (ref or {}).get("sim") or None
     P_sim = (((sim or {}).get("snaps") or {}).get(str(j)) or {}).get(str(q)) if sim else None
     P_rec = ((((ref or {}).get("record") or {}).get(str(q))) or {}).get(str(j))
@@ -846,8 +843,8 @@ def write_table(vid: str, loadout: str, k: int, params: Any = None,
              f"where run P is untrusted). Verdict: {params.VERDICT} (the round-{k} boundary lines below "
              f"are at T({int(k) + 1})). The winners' p25 / p50 / p75 come from `reference.json`, built over all rooms. "
              "Search column empty (L5 not built).", "",
-             f"- kills {sum(1 for g in games if opp_dead(g))} of {len(games)} (the opponent's real lives at 0: the "
-             f"seat passes the whole verdict); kill sends {sum(int((g.get('kill') or {}).get('kills') or 0) for g in games)}",
+             f"- kills {sum(1 for g in games if opp_dead(g))} of {len(games)} (the recorded opponent does not react: not "
+             f"part of the verdict); kill sends {sum(int((g.get('kill') or {}).get('kills') or 0) for g in games)}",
              ""]
     verdicts: dict[int, list[dict[str, Any]]] = {}
     for j in range(1, int(k) + 1):

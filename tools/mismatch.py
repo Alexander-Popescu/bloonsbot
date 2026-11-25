@@ -4,10 +4,13 @@ one line each, then ``round K: clean`` or ``round K: N mismatches (ids)``; exit 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/mismatch.py --version V --round K [--to K2] [--map M]
 
 Sends received by the bot: the ladder json's ``pro_actions`` SendBloons rows (the recorded opponent's sends, at
-their tick). An eco send is a Red / Blue / Green / Yellow / Pink bloonset (the eco sends of
-``bloonsim/economy/income_curve.json``) without camo or regrow. M1 counts the search log's "the plan alone keeps"
-lives below 150 by more than the log's spare, and a game's "does not hold" with no send at all in the last 600
-ticks; M2 is excused only by a send that is not eco in the last 600 ticks.
+their tick). The sends of the last 600 ticks are eco when the game's send queue (6 sets held, one taken per 40
+ticks) takes each of them, filled from empty at the window's start, whatever the colour; a rush when one finds it
+full. M1 counts the search log's "the plan alone keeps" lives below 150 by more than the log's spare, and a game's
+"does not hold" with no send at all in the last 600 ticks; M2 is excused only by a rush in the last 600 ticks.
+A seat where the pro used a power not in ``BOT_POWERS`` that acts on the bot (``ON_BOT``) is outside the bot's
+rules: its lines are printed marked and none counts (M5 and M8 are taken over the other seats). A pro's own economy
+power (``EconomyPower_*``) leaves the seat out of M5 only; his own track or tower power leaves out nothing.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import json
 import re
 import statistics
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +29,10 @@ for p in (ROOT, ROOT / "tools"):
         sys.path.append(str(p))
 
 WINDOW = 600  # ticks: sends received, cash idle, eco stall
-ECO_COLOURS = ("Red", "Blue", "Green", "Yellow", "Pink")
+QUEUE, QUEUE_TICKS = 6, 40  # the game's send queue: sets held, ticks per set taken
+# the power categories whose definitions (game_data/Assets/JSON/PowerDefinitions) target the opponent and act on his
+# side: sabotage, and bloon powers on the bloons sent at him
+ON_BOT = ("SabotagePower_", "BloonPower_")
 NAMES = {"Chipper": "Bloonchipper", "Apprentice": "MonkeyApprentice", "Farm": "BananaFarm"}
 
 
@@ -43,9 +50,7 @@ def read_games(d: Path, k: int, map_name: str | None) -> list[dict]:
         g["recs"] = [r for r in iter_log(log) if r.get("type") == "plan" and r["round"] <= k + 1] if log.is_file() else []
         notes = [n for r in g["recs"][:3] for n in r.get("notes") or () if n.startswith("plan ")]
         g["side"] = notes[0].split()[2].rstrip(":") if notes else "left"
-        sends = [a for a in g.get("pro_actions") or () if a[2] == "SendBloons" and a[-1]]
-        g["sends"] = [a[0] for a in sends]
-        g["rushes"] = [a[0] for a in sends if not (str(a[3]).startswith(ECO_COLOURS) and not a[4] and not a[5])]
+        g["sends"] = [a for a in g.get("pro_actions") or () if a[2] == "SendBloons" and a[-1]]
         games.append(g)
     return games
 
@@ -85,13 +90,45 @@ def read_search_logs(d: Path, map_name: str | None) -> list[tuple[str, float, in
     return out
 
 
+def read_clock(d: Path) -> dict:
+    """(map, side) -> {round M: tick} from each search log's "round N over" lines: the first fork end of the best
+    line, "ends r<M>+<o> (t<tick>", round M starting (round M-1 ending) at tick - o."""
+    out: dict = {}
+    for f in sorted((d / "search" / "_proc").glob("*.log")):
+        text = f.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r"^round \d+ over:.*?ends r(\d+)\+(\d+) \(t(\d+)", text, re.M):
+            out.setdefault(tuple(f.stem.rsplit("_", 1)), {})[int(m[1])] = int(m[3]) - int(m[2])
+    return out
+
+
+def clock(g: dict, ends: dict) -> list:
+    """One line, not counted: the game's round starts (``round_ticks``) beside the search's for the rounds both have."""
+    game = {int(r): int(t) for r, t in (g.get("round_ticks") or {}).items()}
+    srch = ends.get((g["map"], g["side"])) or {}
+    rs = sorted(set(game) & set(srch))
+    far = any(abs(srch[r] - game[r]) > 150 for r in rs)
+    return [(None, f"clock {g['fid']} {g['side']}: round starts game/search (search log fork ends) "
+             + (", ".join(f"r{r} {game[r]}/{srch[r]} ({srch[r] - game[r]:+d})" for r in rs)
+                or ("none in common" if srch else f"no search log {g['map']}_{g['side']}"))
+             + ("; round clock differs" if far else ""))]
+
+
 # ---- helpers ----
 def attack(r: dict) -> bool:
     return any(x.get("kind") == "attack" and x.get("state") == "does not hold" for x in r.get("rows") or ())
 
 
-def sent(g: dict, t: int, key: str = "rushes") -> bool:
-    return any(t - WINDOW <= s <= t for s in g[key])
+def window(g: dict, t: int) -> tuple[int, bool, str]:
+    """The sends received in the last WINDOW ticks: (count, rush, text). A rush when one of them finds the send queue
+    full: the queue filled by the window's sends from empty, holding QUEUE sets, taking one set per QUEUE_TICKS."""
+    ws, level, last = [a for a in g["sends"] if t - WINDOW <= a[0] <= t], 0.0, t - WINDOW
+    rush = False
+    for a in ws:
+        level, last = max(0.0, level - (a[0] - last) / QUEUE_TICKS) + 1, a[0]
+        rush |= level > QUEUE
+    sets = Counter(str(a[3]) + " camo" * bool(a[4]) + " regrow" * bool(a[5]) for a in ws)
+    return len(ws), rush, (f"{len(ws)} sets in {WINDOW} ticks: " + ", ".join(f"{s} x{n}" for s, n in sets.items())
+                           + (": rush" if rush else ": eco")) if ws else f"no sets in {WINDOW} ticks"
 
 
 def line(mid: str, g: dict, t: int, rnd: int, what: str) -> tuple[str, str]:
@@ -109,10 +146,10 @@ def m1(g: dict, k: int) -> list:
             if last is not None and r["round"] == last[2] and r["tick"] - last[1] <= 120:
                 last[1], last[3] = r["tick"], last[3] + 1
                 continue
-            last = [r, r["tick"], r["round"], 1, w, sent(g, r["tick"], "sends")]
+            last = [r, r["tick"], r["round"], 1, w, window(g, r["tick"])]
             out.append(last)
-    return [(None if a[5] else "M1", line("M1", g, a[0]["tick"], a[2], a[4] + (f" ({a[3]} records to t{a[1]})" if a[3] > 1 else "")
-             + (" (eco sends on track: not counted)" if a[5] else ""))[1]) for a in out]
+    return [(None if a[5][0] else "M1", line("M1", g, a[0]["tick"], a[2], a[4] + (f" ({a[3]} records to t{a[1]})" if a[3] > 1 else "")
+             + f" ({a[5][2]}" + (": sends on track, not counted)" if a[5][0] else ")"))[1]) for a in out]
 
 
 def m1_search(logs: list) -> list:
@@ -128,7 +165,8 @@ def m2(g: dict, k: int) -> list:
                   and "answer taken: Tower Boost" not in taken]
         for x in taken:
             mid, s = line("M2", g, r["tick"], r["round"], x)
-            out.append((mid if not sent(g, r["tick"]) else None, s + (" (sends on track: not a mismatch)" if sent(g, r["tick"]) else "")))
+            _, rush, why = window(g, r["tick"])
+            out.append((None if rush else mid, s + f" ({why}" + (": not a mismatch)" if rush else ")")))
     return out
 
 
@@ -164,14 +202,18 @@ def m4(g: dict, k: int, v: dict | None) -> list:
 
 
 def m5(vs: list[dict], k: int) -> list:
+    """Over the counted verdicts, less those where the pro used his own economy power (``p_powers`` EconomyPower_*)."""
+    eco = {v["fid"]: [p for p in v["whole"].get("p_powers") or () if p.startswith("EconomyPower_")] for v in vs}
     rows = [(v["fid"], v["whole"]["B"]["eco"], v["whole"]["P"]["eco"]) for v in vs
-            if v.get("counted") and not (v["whole"].get("p_powers")) and v["whole"].get("B", {}).get("eco") is not None
+            if v.get("counted") and not eco[v["fid"]] and v["whole"].get("B", {}).get("eco") is not None
             and v["whole"].get("P", {}).get("eco")]
     under = [(f, b / p) for f, b, p in rows if b < 0.97 * p]
-    out = [("M5" if len(under) > 1 else None,
+    left = [f"{f} {'+'.join(p)}" for f, p in eco.items() if p]
+    out = [(None, f"M5 r{k + 1}: left out, the pro's own economy power: " + ", ".join(left))] if left else []
+    out += [("M5" if len(under) > 1 else None,
             f"M5 {f} r{k + 1}: economy {x:.3f} of the pro's" + ("" if len(under) > 1 else " (one seat: not counted)"))
            for f, x in under]
-    if rows and statistics.median(b for _, b, _ in rows) < statistics.median(p for _, _, p in rows):
+    if len(rows) > 1 and statistics.median(b for _, b, _ in rows) < statistics.median(p for _, _, p in rows):
         out.append(("M5", f"M5 all r{k + 1}: economy median {statistics.median(b for _, b, _ in rows):.0f} "
                           f"< pros' {statistics.median(p for _, _, p in rows):.0f}"))
     return out
@@ -311,6 +353,28 @@ def m11(logs: list) -> list:
     return [("M11", f"M11 search {side} t0 r0: {s:.0f} s > 180: {ln}") for side, s, _, _, ln in logs if s > 180]
 
 
+def off_rules(g: dict) -> list[str]:
+    """The powers the pro used in the seat (``pro_actions`` ActivatePower rows) that act on the bot (``ON_BOT``) and
+    that ``BOT_POWERS`` does not have."""
+    from bloonsim.league.game import BOT_POWERS
+
+    return sorted({str(a[3]) for a in g.get("pro_actions") or () if a[2] == "ActivatePower" and a[3] not in BOT_POWERS
+                   and str(a[3]).startswith(ON_BOT)})
+
+
+def seat_lines(games: list[dict], vs: dict, plans: dict, k: int, ends: dict) -> list:
+    """The checks of these seats: per game (its clock line first), then M5 over their verdicts and M8 over their
+    plan sides."""
+    found: list = []
+    for g in games:
+        found += clock(g, ends)
+        for f in (m1, m2, m3, m6, m7, m9):
+            found += f(g, k)
+        found += m4(g, k, vs.get(g["fid"]))
+    fids = {g["fid"] for g in games}
+    return found + m5([v for f, v in vs.items() if f in fids], k) + m8(games, plans, k)
+
+
 def check(version: str, k: int, map_name: str | None) -> int:
     from ladder_lib.params import out_dir
 
@@ -320,18 +384,21 @@ def check(version: str, k: int, map_name: str | None) -> int:
         return 1
     games, plans = read_games(d, k, map_name), read_plans(d, map_name)
     vs = {v["fid"]: v for v in read_verdict(d, k, map_name)}
-    found: list = []
+    off, ends = {g["fid"]: p for g in games if (p := off_rules(g))}, read_clock(d)
+    found = seat_lines([g for g in games if g["fid"] not in off], vs, plans, k, ends)
     for g in games:
-        for f in (m1, m2, m3, m6, m7, m9):
-            found += f(g, k)
-        found += m4(g, k, vs.get(g["fid"]))
+        if g["fid"] in off:
+            mark = f" (pro used {', '.join(off[g['fid']])}: seat outside the rules, not counted)"
+            found += [(None, s + mark) for _, s in seat_lines([g], vs, plans, k, ends)]
     logs = read_search_logs(d, map_name)
-    found += m5(list(vs.values()), k) + m8(games, plans, k) + m10(plans) + m1_search(logs) + m11(logs)
+    found += m10(plans) + m1_search(logs) + m11(logs)
     for _, s in found:
         print(s)
     ids = sorted({m for m, _ in found if m}, key=lambda x: int(x[1:]))
     n = sum(1 for m, _ in found if m)
-    print(f"round {k}: clean" if not n else f"round {k}: {n} mismatches ({', '.join(ids)})")
+    left = (f"; {len(off)} seats left out: the pro used a power outside the bot's rules ("
+            + ", ".join(f"{f} {'+'.join(p)}" for f, p in off.items()) + ")") if off else ""
+    print((f"round {k}: clean" if not n else f"round {k}: {n} mismatches ({', '.join(ids)})") + left)
     return 1 if n else 0
 
 
