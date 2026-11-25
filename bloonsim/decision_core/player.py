@@ -5,7 +5,7 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
 
 1. on a **think** (whether or not an action of ours is still on its way: those are in every fork as issued, and
    an answer equal to one is not issued again) (every :data:`PERIOD_TICKS`, sooner when the danger trigger fires) the triggers are read:
-   * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan's defence followed
+   * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead (and on until his sent bloons are gone) with the plan's defence followed
      in it and no economy step (:func:`~.react.defend`); the trigger is a fork whose lost lives, counted
      ``plan.DEFEND_MARGIN`` times, are more than ``plan.spare`` (``plan.past`` above 0: a third of the lives above
      half; at or below half, any life lost). The danger trigger (:mod:`~.danger`: a leak, or sent bloons deep on
@@ -44,12 +44,13 @@ PERIOD_TICKS = R.THINK_TICKS
 #: when the danger trigger fires, the next think comes this soon after the last (after a reaction: the answer's
 #: landing delay, ``react.delay``, plus 6)
 URGENT_TICKS = R.DELAY_TICKS + 6
-#: an action of ours whose result is final (accepted / ok, or ``failed`` live) and whose effect is not seen this
-#: many ticks after that result is taken as lost; an action with no result yet is never re-issued
+#: an action of ours whose result is accepted / ok and whose effect is not seen this many ticks after that result
+#: is taken as lost; an action with no result yet is never re-issued; a ``failed`` one (live: its effect not seen in
+#: the verification bound; ``tools/live_measure.py late``: every live placement and upgrade landed before its last
+#: input was done) is decided again at the next decision
 RETRY_TICKS = 240
-#: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted, or ``failed`` live (input sent,
-#: the effect not seen in time: it may still come), they stay pending until it does or :data:`RETRY_TICKS` pass
-#: after that result
+#: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted / ok, they stay pending until it
+#: does or :data:`RETRY_TICKS` pass after that result
 LANDED_KINDS = ("PlaceTower", "UpgradeTower", "SellTower", "ActivatePower")
 #: the queue shows this many steps
 QUEUE_N = 6
@@ -218,6 +219,7 @@ class PlanPlayer:
     def _new_match(self) -> None:
         self.steps: P.Plan | None = None  # loaded at the first call (the map side is the state's)
         self.dropped: set[int] = set()  # the plan steps the plan goes on without (refused, not playable)
+        self.hush = -1  # the round our last sale was seen done on the board: no economy step in it (``react.run``)
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
         # the buy steps refused once -> the refused spot: issued next at the legal spot nearest clear of it
         self._refused: dict[int, tuple[float, float]] = {}
@@ -291,8 +293,11 @@ class PlanPlayer:
         self._follow(st, me)
         self._fit(st, me)
         # the retry clock of an action starts at its final result (:meth:`enact_results`); until then it stays pending
+        landed = [x for x in self._pending if self._landed(st, me, x)]
+        if any(type(x[0]).__name__ == "SellTower" for x in landed):  # a sale seen done: the round is hushed
+            self.hush = P.clock(st)[0]
         self._pending = [x for x in self._pending if tick - self._final.get(id(x[0]), tick) <= RETRY_TICKS
-                         and not self._landed(st, me, x)]
+                         and not any(x is y for y in landed)]
         self._final = {k: v for k, v in self._final.items() if any(id(x[0]) == k for x in self._pending)}
         lives = int(st.players[me].lives)
         leak, self._lives = self._lives is not None and lives < self._lives, lives
@@ -341,8 +346,9 @@ class PlanPlayer:
 
     def enact_results(self, results: Sequence[Any]) -> None:
         """Results of our actions (the harness's observation, the live enactor): they are no longer on their way (an
-        accepted or failed one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect,
-        :meth:`_landed`, or :data:`RETRY_TICKS` after this result; an action with no result yet stays pending). A
+        accepted / ok one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect,
+        :meth:`_landed`, or :data:`RETRY_TICKS` after this result; a ``failed`` one is decided again at the next
+        decision; an action with no result yet stays pending). A
         plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
         issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
         note with the spot and the reason, the step stays the plan's open step and is issued next at the legal spot
@@ -361,12 +367,14 @@ class PlanPlayer:
             # live, a ``failed`` result also comes as the Observation's ``action_results`` copy (``live.actuate
             # ScreenActuator._result``): accepted False with no RejectReason (the engine always names its refusal)
             unverified = getattr(r, "accepted", None) is False and getattr(r, "reason", "") is None
-            if type(a).__name__ in LANDED_KINDS and (bool(getattr(r, "accepted", False)) or unverified
-                                                     or getattr(r, "status", "") in ("ok", "failed")):
+            if type(a).__name__ in LANDED_KINDS and (bool(getattr(r, "accepted", False))
+                                                     or getattr(r, "status", "") == "ok"):
                 # pending until the state seen shows it (:meth:`_landed`) or RETRY_TICKS after this final result
                 self._final.setdefault(id(self._pending[j][0]), self._at)
                 continue
             self._pending.pop(j)
+            if unverified or getattr(r, "status", "") == "failed":
+                continue  # live: its effect not seen in the verification bound: lost, decided again; not a refusal
             # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its detail
             why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
                       .get("rejected") or "")
@@ -448,7 +456,8 @@ class PlanPlayer:
                 return []
             acts = (a,)
         if i < len(self.steps.economy):
-            ans = R.money_step(thought, lambda: self._short, lambda: self._think(st, me, tick))
+            ans = R.money_step(thought, lambda: self._short or P.clock(st)[0] == self.hush,
+                               lambda: self._think(st, me, tick))
             if ans is not None:
                 return ans
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
@@ -488,11 +497,13 @@ class PlanPlayer:
         """A buy step not done whose spot a standing tower has made illegal moves to the legal spot nearest it
         (``plan.fit``, the rule of the forks too), so the answers and the plan place it there; a step whose
         placement is on its way is left."""
+        old = self.steps.all
         self.steps, moved = P.fit(self.steps, st, me, self.gd, self.dropped, skip=self._issued)
         for i, q in moved:
             self._spot0[i] = q
-            self._note(f"plan step {i} ({P.words(self.steps, i)}): its spot is not legal on the board, moved to "
-                       f"{q[0]:.0f},{q[1]:.0f}")
+            if math.dist(old[i].spot, q) >= 1.0:  # a move under 1 px is not noted
+                self._note(f"plan step {i} ({P.words(self.steps, i)}): its spot is not legal on the board, moved "
+                           f"to {q[0]:.0f},{q[1]:.0f}")
 
     def _follow(self, st: Any, me: int) -> None:
         """An issued placement whose tower stands elsewhere (the live enactor moves a spot that lacks room): the
@@ -576,7 +587,7 @@ class PlanPlayer:
             spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
         self.thinks_pending += bool(self._pending)
         ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows,
-                       pending=[(x[0], x[1] + R.delay(x[0])) for x in self._pending])
+                       pending=[(x[0], x[1] + R.delay(x[0])) for x in self._pending], hush=self.hush)
         rows += off
         self._short = not R.held(rows)  # no economy step until a think finds the position holding
         acts = [self._own(st, me, a) for a in ans.actions if all(a != x[0] for x in self._pending)] \

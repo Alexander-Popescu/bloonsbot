@@ -41,8 +41,10 @@ HALF_LIVES = 75
 BUFFER_RUSHES = 3
 #: the share of a farm's bananas counted (collection loss)
 FARM_COLLECT = 0.98
-#: the order of :func:`score` written as one number: a life below half outranks any economy, death outranks those
-_LIFE_RANK, _DEAD = 1e9, -1e15
+#: the order of :func:`score` written as one number: a life lost past the spare outranks any economy, death
+#: outranks those;
+#: dead, a life leaked past the death outranks any tick of survival
+_LIFE_RANK, _DEAD, _LEAK_RANK = 1e9, -1e15, 1e5
 
 
 def economy(liquid: float, income: float, farm_rate: float, rnd: int, gd: Any, into: int = 0) -> float:
@@ -67,11 +69,15 @@ def economy(liquid: float, income: float, farm_rate: float, rnd: int, gd: Any, i
 _TICKS: dict[tuple, tuple[float, float]] = {}
 
 
-def score(eco: float, lives: int, ticks: int = 0) -> float:
-    """The one order of positions, as one number: dead is below everything (the later the death, ``ticks``, the
-    better); alive, every life below :data:`HALF_LIVES` comes before any economy; at or above half only the
-    economy (:func:`economy`) counts. Lives have no price: the two ranks only keep the three levels apart."""
-    return _DEAD + ticks if lives <= 0 else float(eco) - _LIFE_RANK * max(0, HALF_LIVES - int(lives))
+def score(eco: float, lives: int, start: int, ticks: int = 0) -> float:
+    """The one order of positions, as one number, of an end with ``lives`` left from ``start`` (the lives the
+    comparison starts from): dead is below everything (the fewer ``lives`` below zero, the leak past the death, the
+    better, then the later the death, ``ticks``); alive, an end that lost at most :func:`spare` of ``start`` ranks
+    by the economy (:func:`economy`) alone; every life below that line comes before any economy (so an end past the
+    spare ranks below every end within it, and one below :data:`HALF_LIVES` below those). Lives have no price: the
+    ranks only keep the levels apart."""
+    return _DEAD + _LEAK_RANK * int(lives) + ticks if lives <= 0 else \
+        float(eco) - _LIFE_RANK * max(0, int(start) - spare(start) - int(lives))
 
 
 def spare(lives: int) -> int:
@@ -261,9 +267,33 @@ def _room(state: Any, me: int) -> int:
     return SEND_QUEUE_SIZE - len(state.sides[1 - int(me)].spawner.send_queue)
 
 
+def eco_set(state: Any, me: int, gd: Any) -> str | None:
+    """The set an eco step sends on ``state`` (None: none): of the sets unlocked for us now (plain) whose dollars per
+    +1 income is no higher than the cheapest rate of the sets unlocked in round 2, the one with the most income per
+    tick its wave holds our queue slot (income per send / (count x interval): the queue's head wave spawns its count
+    one interval apart and the next starts when it ends, ``engine.spawning.process_spawning``); ties: the cheaper
+    send. Kept per round of our side."""
+    from bloonsim.match.sends import quote
+
+    key = (id(gd), int(state.sides[int(me)].round.round))
+    if key not in _ECO:
+        qs = [(s, quote(state, gd, int(me), s.name, False, False), quote(state, gd, int(me), s.name, False, False,
+                                                                           round=2)) for s in gd.sends]
+        rate = lambda q: float(q.cost) / float(q.income_change)  # noqa: E731
+        base = min((rate(q2) for _s, _q, q2 in qs if q2.unlocked and float(q2.income_change) > 0), default=None)
+        ok = [] if base is None else [
+            (float(q.income_change) / (int(s.quantity) * float(s.interval)), -float(q.cost), s.name) for s, q, _q2 in qs
+            if q.unlocked and float(q.income_change) > 0 and rate(q) <= base * (1 + 1e-6)]  # float32 rates
+        _ECO[key] = max(ok)[2] if ok else None
+    return _ECO[key]
+
+
+_ECO: dict[tuple, str | None] = {}
+
+
 def actions(s: Step, state: Any, me: int, gd: Any) -> tuple:
-    """The actions that play ``s`` on ``state``: one, or every send an eco step's income still needs and the send
-    queue takes ((): its tower does not stand)."""
+    """The actions that play ``s`` on ``state``: one, or every send of :func:`eco_set` an eco step's income still
+    needs and the send queue takes ((): its tower does not stand, no eco set)."""
     from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower
 
     if s.kind == "buy":
@@ -271,10 +301,13 @@ def actions(s: Step, state: Any, me: int, gd: Any) -> tuple:
     if s.kind == "eco":
         from bloonsim.match.sends import quote
 
-        up = float(quote(state, gd, int(me), str(s.what), False, False).income_change)
+        name = eco_set(state, me, gd)
+        if name is None:
+            return ()
+        up = float(quote(state, gd, int(me), name, False, False).income_change)
         need = float(s.income or 0.0) - float(state.players[int(me)].income)
         n = min(math.ceil(need / up - 1e-9) if up > 0 else 1, _room(state, me))  # the engine refuses past the queue
-        return tuple(SendBloons(str(s.what)) for _ in range(max(1, n)))
+        return tuple(SendBloons(name) for _ in range(max(1, n)))
     t = tower_at(state, me, s.tower, s.spot)
     return () if t is None else (UpgradeTower(int(t.id), int(s.path or 0)),)
 
@@ -329,7 +362,7 @@ def next(plan: Plan, state: Any, me: int, gd: Any, dropped: set) -> tuple[int, t
 
 
 def words(plan: Plan, i: int) -> str:
-    """Step ``i`` of ``plan.all`` as a person reads it: "farm 1/0", "eco to 400 (RedGroup1)", "Chipper at 512,300
+    """Step ``i`` of ``plan.all`` as a person reads it: "farm 1/0", "eco to 400", "Chipper at 512,300
     by round 4" (a defence step with a round)."""
     steps = plan.all
     s = steps[i]
@@ -342,10 +375,10 @@ def words(plan: Plan, i: int) -> str:
                 tiers[int(x.path or 0)] = max(tiers[int(x.path or 0)], int(x.tier or 0))
         txt = f"{n} {tiers[0]}/{tiers[1]}{at}"
     else:
-        txt = f"eco to {float(s.income or 0):.0f} ({s.what})" if s.kind == "eco" else f"{n}{at}"
+        txt = f"eco to {float(s.income or 0):.0f}" if s.kind == "eco" else f"{n}{at}"
     return txt if s.round is None else f"{txt} by round {max(1, int(s.round))}"
 
 
 __all__ = ["DEFEND_MARGIN", "END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "Plan",
-           "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "economy", "fit", "load", "next",
+           "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "eco_set", "economy", "fit", "load", "next",
            "open_steps", "past", "respot", "save", "score", "spare", "step_from", "tower_at", "words"]

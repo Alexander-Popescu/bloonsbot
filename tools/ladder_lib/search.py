@@ -12,7 +12,8 @@ The value of a plan for the search of round K (:meth:`Game.value`): three contin
 to the end of round K+2, the plan executed by ``react.run`` (the live rules, and the live reaction on every think;
 every power of ours set as spent), each scored once at its end by ``plan.score`` (``plan.economy`` there plus the
 end credit of :meth:`Game.credit`, the cash in hand counted pro rata toward the plan's first open economy item at
-what buying it adds, and the lives left: dead below everything, every life below half before any economy). A game
+what buying it adds, and the lives left from the game's starting lives: dead below everything, every life past
+``plan.spare`` of them before any economy). A game
 ends when round K+2 is over
 and his sent bloons are gone or have leaked, the bot reacting to the last tick. In each round K to K+2 his eco
 stream (:meth:`Game.peer`: our seat playing the round K-1 result in round K, then :meth:`Game.invest`;
@@ -503,8 +504,8 @@ class Game:
                              "rounds": [y - x for x, y in zip(ends, ends[1:])]}
             games.append({**done[key], "name": name, "rush": said})
         if any(x["dead"] for x in games):
-            return P.score(0.0, 0, min(x["tick"] for x in games)), games
-        return P.score(sum(x["eco"] for x in games) / 3, min(x["scored"] for x in games)), games
+            return P.score(0.0, 0, lives0, min(x["tick"] for x in games)), games
+        return P.score(sum(x["eco"] for x in games) / 3, min(x["scored"] for x in games), lives0), games
 
     def end(self, g: Any, name: str, said: str, lives0: int, plan: Plan) -> dict:
         """A value game's end: lives lost, the lives left, what we bought, his sends the queue took, the economy

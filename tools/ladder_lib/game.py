@@ -446,7 +446,7 @@ def main_one(argv: Sequence[str] | None = None) -> int:
     last = snaps.get(str(a.k)) or {}
     bt = (last.get("bot") or {})
     print(f"one {a.fid} {res.get('version')} r{a.k}: end {res.get('end')} round_ticks {res.get('round_ticks')} "
-          f"stop_ticks {res.get('stop_ticks')} bot lives {bt.get('lives')} cash {bt.get('cash')} income "
+          f"stop_ticks {res.get('stop_ticks')} at T{bt.get('round')} (t{bt.get('tick')}): bot lives {bt.get('lives')} cash {bt.get('cash')} income "
           f"{bt.get('income')} forks {res.get('forks')} slowest think {res.get('slowest_think_s')} s wall {res.get('wall_s')} s"
           + (f"\ncrash: {res['crash']}" if res.get("crash") else ""))
     return 0
@@ -592,7 +592,8 @@ def main_run(argv: Sequence[str] | None = None) -> int:
             g = json.loads(f.read_text(encoding="utf-8"))
             sn = (g.get("snaps") or {}).get(str(a.k)) or {}
             bt, op = sn.get("bot") or {}, sn.get("opp") or {}
-            line = (f"rc {rc} end {(g.get('end') or {}).get('why')} T {g.get('round_ticks')} bot lives "
+            line = (f"rc {rc} end {(g.get('end') or {}).get('why')} T {g.get('round_ticks')} at T{bt.get('round')} "
+                    f"(t{bt.get('tick')}): bot lives "
                     f"{bt.get('lives')} cash {bt.get('cash')} inc {bt.get('income')} | opp lives {op.get('lives')} "
                     f"wall {g.get('wall_s')} s" + (" CRASH" if g.get("crash") else ""))
         except (OSError, ValueError):
