@@ -40,7 +40,7 @@ def main() -> int:
              "e": Plan((Step("eco", what=g.eco_set, income=g.income0 + 40),), dfc)}
     with S.pool(g) as ex:
         for (name, p), v in zip(plans.items(), ex.map(S._value, plans.values())):
-            print(f"({name}) {v[0]:.0f} {S.words(p)}; past the bar in r{v[2]}; {v[3]} s, {v[4]} forks", flush=True)
+            print(f"({name}) {v[0]:.0f} {S.words(p)}; {v[2]} s, {v[3]} forks", flush=True)
             for x in v[1]:
                 print(f"    {x['name']} {x['rush']}: {x['lost']} lost, {x['past']} past, scored {x['scored']}, "
                       f"eco {x['eco']}, {x['terms']}, round ticks {x['rounds']}, lives at round ends {x['lives']},his {x['his']}, bought {x['bought']}",
