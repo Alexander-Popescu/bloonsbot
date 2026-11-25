@@ -4,10 +4,10 @@ one line each, then ``round K: clean`` or ``round K: N mismatches (ids)``; exit 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/mismatch.py --version V --round K [--to K2] [--map M]
 
 Sends received by the bot: the ladder json's ``pro_actions`` SendBloons rows (the recorded opponent's sends, at
-their tick). An eco send is a Red / Blue / Green / Yellow / Pink bloonset (the eco sends of
-``bloonsim/economy/income_curve.json``) without camo or regrow. M1 counts the search log's "the plan alone keeps"
-lives below 150 by more than the log's spare, and a game's "does not hold" with no send at all in the last 600
-ticks; M2 is excused only by a send that is not eco in the last 600 ticks. A seat where the pro used a power not in
+their tick). The sends of the last 600 ticks are eco when the game's send queue (6 sets held, one taken per 40
+ticks) takes each of them, filled from empty at the window's start, whatever the colour; a rush when one finds it
+full. M1 counts the search log's "the plan alone keeps" lives below 150 by more than the log's spare, and a game's
+"does not hold" with no send at all in the last 600 ticks; M2 is excused only by a rush in the last 600 ticks. A seat where the pro used a power not in
 ``BOT_POWERS`` is outside the bot's rules: its lines are printed marked and none counts (M5 and M8 are taken over
 the other seats).
 """
@@ -19,6 +19,7 @@ import json
 import re
 import statistics
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +28,7 @@ for p in (ROOT, ROOT / "tools"):
         sys.path.append(str(p))
 
 WINDOW = 600  # ticks: sends received, cash idle, eco stall
-ECO_COLOURS = ("Red", "Blue", "Green", "Yellow", "Pink")
+QUEUE, QUEUE_TICKS = 6, 40  # the game's send queue: sets held, ticks per set taken
 NAMES = {"Chipper": "Bloonchipper", "Apprentice": "MonkeyApprentice", "Farm": "BananaFarm"}
 
 
@@ -45,9 +46,7 @@ def read_games(d: Path, k: int, map_name: str | None) -> list[dict]:
         g["recs"] = [r for r in iter_log(log) if r.get("type") == "plan" and r["round"] <= k + 1] if log.is_file() else []
         notes = [n for r in g["recs"][:3] for n in r.get("notes") or () if n.startswith("plan ")]
         g["side"] = notes[0].split()[2].rstrip(":") if notes else "left"
-        sends = [a for a in g.get("pro_actions") or () if a[2] == "SendBloons" and a[-1]]
-        g["sends"] = [a[0] for a in sends]
-        g["rushes"] = [a[0] for a in sends if not (str(a[3]).startswith(ECO_COLOURS) and not a[4] and not a[5])]
+        g["sends"] = [a for a in g.get("pro_actions") or () if a[2] == "SendBloons" and a[-1]]
         games.append(g)
     return games
 
@@ -104,8 +103,9 @@ def clock(g: dict, ends: dict) -> list:
     srch = ends.get((g["map"], g["side"])) or {}
     rs = sorted(set(game) & set(srch))
     far = any(abs(srch[r] - game[r]) > 150 for r in rs)
-    return [(None, f"clock {g['fid']}: round starts game/search (search log fork ends) "
-             + (", ".join(f"r{r} {game[r]}/{srch[r]} ({srch[r] - game[r]:+d})" for r in rs) or "none in common")
+    return [(None, f"clock {g['fid']} {g['side']}: round starts game/search (search log fork ends) "
+             + (", ".join(f"r{r} {game[r]}/{srch[r]} ({srch[r] - game[r]:+d})" for r in rs)
+                or ("none in common" if srch else f"no search log {g['map']}_{g['side']}"))
              + ("; round clock differs" if far else ""))]
 
 
@@ -114,8 +114,17 @@ def attack(r: dict) -> bool:
     return any(x.get("kind") == "attack" and x.get("state") == "does not hold" for x in r.get("rows") or ())
 
 
-def sent(g: dict, t: int, key: str = "rushes") -> bool:
-    return any(t - WINDOW <= s <= t for s in g[key])
+def window(g: dict, t: int) -> tuple[int, bool, str]:
+    """The sends received in the last WINDOW ticks: (count, rush, text). A rush when one of them finds the send queue
+    full: the queue filled by the window's sends from empty, holding QUEUE sets, taking one set per QUEUE_TICKS."""
+    ws, level, last = [a for a in g["sends"] if t - WINDOW <= a[0] <= t], 0.0, t - WINDOW
+    rush = False
+    for a in ws:
+        level, last = max(0.0, level - (a[0] - last) / QUEUE_TICKS) + 1, a[0]
+        rush |= level > QUEUE
+    sets = Counter(str(a[3]) + " camo" * bool(a[4]) + " regrow" * bool(a[5]) for a in ws)
+    return len(ws), rush, (f"{len(ws)} sets in {WINDOW} ticks: " + ", ".join(f"{s} x{n}" for s, n in sets.items())
+                           + (": rush" if rush else ": eco")) if ws else f"no sets in {WINDOW} ticks"
 
 
 def line(mid: str, g: dict, t: int, rnd: int, what: str) -> tuple[str, str]:
@@ -133,10 +142,10 @@ def m1(g: dict, k: int) -> list:
             if last is not None and r["round"] == last[2] and r["tick"] - last[1] <= 120:
                 last[1], last[3] = r["tick"], last[3] + 1
                 continue
-            last = [r, r["tick"], r["round"], 1, w, sent(g, r["tick"], "sends")]
+            last = [r, r["tick"], r["round"], 1, w, window(g, r["tick"])]
             out.append(last)
-    return [(None if a[5] else "M1", line("M1", g, a[0]["tick"], a[2], a[4] + (f" ({a[3]} records to t{a[1]})" if a[3] > 1 else "")
-             + (" (eco sends on track: not counted)" if a[5] else ""))[1]) for a in out]
+    return [(None if a[5][0] else "M1", line("M1", g, a[0]["tick"], a[2], a[4] + (f" ({a[3]} records to t{a[1]})" if a[3] > 1 else "")
+             + f" ({a[5][2]}" + (": sends on track, not counted)" if a[5][0] else ")"))[1]) for a in out]
 
 
 def m1_search(logs: list) -> list:
@@ -152,7 +161,8 @@ def m2(g: dict, k: int) -> list:
                   and "answer taken: Tower Boost" not in taken]
         for x in taken:
             mid, s = line("M2", g, r["tick"], r["round"], x)
-            out.append((mid if not sent(g, r["tick"]) else None, s + (" (sends on track: not a mismatch)" if sent(g, r["tick"]) else "")))
+            _, rush, why = window(g, r["tick"])
+            out.append((None if rush else mid, s + f" ({why}" + (": not a mismatch)" if rush else ")")))
     return out
 
 
