@@ -338,7 +338,7 @@ static bool normalize_spec_indices(const State& s, PyObject* pack) {
 
 // [C5] the hash of the export pack (see the top of this file); false with a Python error set on failure
 bool state_hash(const State& s, bool logs, u64* out) {
-    PyObject* pack = state_to_pack(s);
+    PyObject* pack = state_to_pack(s, false);
     if (!pack) return false;
     if (!PyTuple_Check(pack)) {
         Py_DECREF(pack);

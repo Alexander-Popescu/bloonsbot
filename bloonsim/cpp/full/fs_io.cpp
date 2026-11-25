@@ -1685,14 +1685,22 @@ static bool side_from(const Data& d, PyObject* o, Side& sd) {
     return true;
 }
 
-static PyObject* side_to(const Data& d, const Side& sd) {
-    PyObject* nw = PyList_New((Py_ssize_t)sd.spawner.natural_waves.size());
-    for (size_t i = 0; i < sd.spawner.natural_waves.size(); i++) PyList_SET_ITEM(nw, i, wave_to(sd.spawner.natural_waves[i]));
-    PyObject* sq = PyList_New((Py_ssize_t)sd.spawner.send_queue.size());
-    for (size_t i = 0; i < sd.spawner.send_queue.size(); i++) PyList_SET_ITEM(sq, i, wave_to(sd.spawner.send_queue[i]));
-    PyObject* selfq = PyList_New((Py_ssize_t)sd.spawner.self_queue.size());  // [pwf]
-    for (size_t i = 0; i < sd.spawner.self_queue.size(); i++) PyList_SET_ITEM(selfq, i, wave_to(sd.spawner.self_queue[i]));
-    PyObject* sp = Py_BuildValue("(NNLN)", nw, sq, sd.spawner.spawn_counter, selfq);
+// light: the bloons and the spawner are None (bridge.export_into(light=True) leaves those fields as they were)
+static PyObject* side_to(const Data& d, const Side& sd, bool light) {
+    PyObject* sp = Py_None;
+    if (light) {
+        Py_INCREF(sp);
+    } else {
+        PyObject* nw = PyList_New((Py_ssize_t)sd.spawner.natural_waves.size());
+        for (size_t i = 0; i < sd.spawner.natural_waves.size(); i++)
+            PyList_SET_ITEM(nw, i, wave_to(sd.spawner.natural_waves[i]));
+        PyObject* sq = PyList_New((Py_ssize_t)sd.spawner.send_queue.size());
+        for (size_t i = 0; i < sd.spawner.send_queue.size(); i++) PyList_SET_ITEM(sq, i, wave_to(sd.spawner.send_queue[i]));
+        PyObject* selfq = PyList_New((Py_ssize_t)sd.spawner.self_queue.size());  // [pwf]
+        for (size_t i = 0; i < sd.spawner.self_queue.size(); i++)
+            PyList_SET_ITEM(selfq, i, wave_to(sd.spawner.self_queue[i]));
+        sp = Py_BuildValue("(NNLN)", nw, sq, sd.spawner.spawn_counter, selfq);
+    }
     PyObject* mods = PyList_New((Py_ssize_t)sd.spawn_modifiers.size());
     for (size_t i = 0; i < sd.spawn_modifiers.size(); i++) {
         const SpawnModifier& m = sd.spawn_modifiers[i];
@@ -1708,7 +1716,9 @@ static PyObject* side_to(const Data& d, const Side& sd) {
     PyObject* tw = PyList_New((Py_ssize_t)sd.towers.size());
     for (size_t i = 0; i < sd.towers.size(); i++) PyList_SET_ITEM(tw, i, tower_to(sd.towers[i]));
     std::vector<PyObject*> gone_cache;  // [package 6+] one GoneTower object per Bloons::gone entry (statuses, tasks)
-    PyObject* bl = bloons_to(sd.bloons, gone_cache);
+    PyObject* bl = Py_None;
+    if (light) Py_INCREF(bl);
+    else bl = bloons_to(sd.bloons, gone_cache);
     PyObject* tk = PyList_New((Py_ssize_t)sd.tasks.size());
     for (size_t i = 0; i < sd.tasks.size(); i++) PyList_SET_ITEM(tk, i, task_to(d, sd.tasks[i], sd.bloons, gone_cache));
     PyObject* pt = PyList_New((Py_ssize_t)sd.pending_tasks.size());
@@ -1915,7 +1925,7 @@ bool state_from_pack(std::shared_ptr<const Data> data, PyObject* pack, State* s)
     return true;
 }
 
-PyObject* state_to_pack(const State& s) {
+PyObject* state_to_pack(const State& s, bool light) {
     PyObject* streams = PyList_New((Py_ssize_t)s.streams.size());
     for (size_t i = 0; i < s.streams.size(); i++)
         PyList_SET_ITEM(streams, i, Py_BuildValue("(OK)", pystr(s.streams[i].first), (unsigned long long)s.streams[i].second));
@@ -1928,7 +1938,7 @@ PyObject* state_to_pack(const State& s) {
                                   opt_float_py(rs.has_host_completed, rs.host_completed_at),
                                   opt_float_py(rs.has_guest_completed, rs.guest_completed_at), rs.round_started_at);
     PyObject* players = Py_BuildValue("(NN)", player_to(s.players[0]), player_to(s.players[1]));
-    PyObject* sides = Py_BuildValue("(NN)", side_to(*s.data, s.sides[0]), side_to(*s.data, s.sides[1]));
+    PyObject* sides = Py_BuildValue("(NN)", side_to(*s.data, s.sides[0], light), side_to(*s.data, s.sides[1], light));
     PyObject* pending = PyList_New((Py_ssize_t)s.pending.size());
     for (size_t i = 0; i < s.pending.size(); i++) {
         Py_INCREF(s.pending[i].obj);

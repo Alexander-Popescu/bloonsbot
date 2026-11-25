@@ -1493,7 +1493,7 @@ def export_into(sim: Any, ms: "MatchState", light: bool = False) -> None:
     from bloonsim.match.state import MatchResult, NetMessage, RoundTimer
     from bloonsim.rng import MinStdRand, Stream
 
-    d = sim.dump()
+    d = sim.dump(light)
     (tick, next_id, action_seq, net_seq, _seed, streams, rnd, players, sides, pending, net, result, reported, events,
      results) = d
     ms.tick = tick
