@@ -36,6 +36,7 @@ def main() -> int:
     ap.add_argument("--side", default="left")
     ap.add_argument("--rounds", type=int, nargs="*", default=[5, 7, 9])
     ap.add_argument("--budgets", type=float, nargs="*", default=[1500.0, 3000.0])
+    ap.add_argument("--rows", action="store_true", help="every think: the track, pending actions and every row")
     ap.add_argument("--kinds", nargs="*", default=["plain", "camo", "regrow", "lead"],
                     help="of plain camo regrow lead ceramic moab")
     a = ap.parse_args()
@@ -59,6 +60,52 @@ def main() -> int:
                     left.append(label)
         log.append((int(state.tick), int(state.players[me_].lives), float(state.players[me_].cash), rows[n:],
                     None if ans is None else ans.label, left))
+        if a.rows:  # every think: the track, what is pending, every row as the fork wrote it
+            from bloonsim.decision_core.danger import bloon_rbe
+            from bloonsim.match.observation import _bloon_views
+
+            bv = _bloon_views(state, gd_, me_, False)
+            moabs = [f"{b.type_name} {b.distance / b.route_length:.2f}" for b in bv
+                     if bloon_rbe(b.type_name)[1] and b.route_length]
+            pend = kw.get("pending", args[1] if len(args) > 1 else ())
+            print(f"    [rows] t{int(state.tick)} lives {int(state.players[me_].lives)} cash "
+                  f"{float(state.players[me_].cash):.0f}: track RBE {sum(bloon_rbe(b.type_name)[0] for b in bv):.0f}, "
+                  f"MOAB-class {moabs}; pending {[repr(x) for x, _t in pend]} => "
+                  f"{None if ans is None else ans.label}", flush=True)
+            for x in rows[n:]:
+                print(f"      {x}", flush=True)
+            # the chained purchase: the cash answers (no power, no sale) by the lives their fork lost, then their
+            # order; the first, it and the next, ... up to 4, while the cash pays them, each forked as ``defend`` does
+            # but RUSH_TICKS long
+            from bloonsim.lab.answers import price_actions
+
+            lost = {x["what"]: x["lost"] for x in rows[n:] if x.get("kind") == "answer" and "lost" in x}
+            todo = [b for b in R.answers(state, me_, gd_, towers, steps, sold, BOT_POWERS)
+                    if b.group not in (2, 3) and not (b.sells or b.short) and b.label in lost]
+            todo.sort(key=lambda b: lost[b.label])
+            acts, words = [], []
+            for b in todo[:4]:
+                c = price_actions(state, me_, gd_, tuple(acts + list(b.actions)))
+                if c is None or c > float(state.players[me_].cash):
+                    break
+                acts += list(b.actions)
+                words.append(b.label)
+                got = R.run(state, me_, gd_, ours=acts, steps=steps, sold=sold, issued=pend, money=False,
+                            ticks=R.RUSH_TICKS)
+                print(f"      chain {' + '.join(words)} (${c:,.0f}): {got[0]} lost", flush=True)
+            # by hand: three path-1 tiers on each 0/0 Apprentice, alone and with path 1 on every other Apprentice
+            from bloonsim.match.actions import UpgradeTower
+
+            apps = [t for t in R._defence(state, me_) if t.type_name == "MonkeyApprentice"]
+            for t in [t for t in apps if not tuple(t.upgrade_seq)]:
+                for extra in ([], [UpgradeTower(int(o.id), 1) for o in apps if o is not t]):
+                    acts = [UpgradeTower(int(t.id), 1)] * 3 + extra
+                    c = price_actions(state, me_, gd_, tuple(acts))
+                    got = R.run(state, me_, gd_, ours=acts, steps=steps, sold=sold, issued=pend, money=False,
+                                ticks=R.RUSH_TICKS)
+                    print(f"      hand Apprentice 0/3 at {float(t.x):.0f},{float(t.y):.0f}"
+                          + (" + path 1 on the others" if extra else "")
+                          + f" ({'refused' if c is None else f'${c:,.0f}'}): {got[0]} lost", flush=True)
         return ans
 
     from bloonsim.match.sends import is_moab_class, modifier_unlock_rounds, unlock_round
