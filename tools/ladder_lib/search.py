@@ -715,6 +715,31 @@ def _dir(vid: str, k: int) -> Path:
     return out_dir(vid, "own", k) / "search"
 
 
+def code() -> dict[str, Any]:
+    """The code this process runs: the worktree's head ``commit``, ``dirty`` (its uncommitted changes to tracked
+    files, ``git status --porcelain`` lines), ``argv``, ``date``, ``worktree``."""
+    import sys
+
+    from bloonsim.league import version as V
+
+    root = Path(__file__).resolve().parents[2]
+    return {"commit": V.git_head(root), "dirty": V.git_changes(root), "argv": list(sys.argv),
+            "date": time.strftime("%Y-%m-%d %H:%M:%S"), "worktree": str(root)}
+
+
+def made_here(f: Path, here: dict[str, Any]) -> bool:
+    """``f`` (a result or a ``MANIFEST.json``) names ``here``'s commit and uncommitted changes; else False and one
+    line ``made at <commit>, searched again``."""
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    if d.get("commit") == here["commit"] and d.get("dirty") == here["dirty"]:
+        return True
+    print(f"{f}: made at {d.get('commit')}{' (dirty)' if d.get('dirty') else ''}, searched again", flush=True)
+    return False
+
+
 def main_search_one(argv: Sequence[str] | None = None) -> int:
     """``ladder.py search-one``: the plan of one map (``--side``: the side searched; a mirrored map's other side
     gets the same steps with mirrored spots), written to ``ladder/<version>/own/r<K>/search/<map>_<side>.json``."""
@@ -728,14 +753,21 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--map", required=True)
     ap.add_argument("--side", default=SIDES[0], choices=SIDES)
     a = ap.parse_args(list(argv) if argv is not None else None)
+    from bloonsim.decision_core import plan as P
+
     t0 = time.perf_counter()
+    stored: list[tuple] = []
+    if a.k > 1:  # the prefix: the steps of this version's round k-1 result of the map side (round 1 starts afresh)
+        prev = _dir(a.version, a.k - 1) / f"{safe(a.map)}_{safe(a.side)}.json"
+        if not prev.is_file():
+            print(f"search-one {a.map} {a.side} r{a.k}: no round {a.k - 1} result {prev}", flush=True)
+            return 2
+        stored = [line_step(P.step_from(d)) for d in json.loads(prev.read_text(encoding="utf-8"))["steps"][a.side]]
     g = Game(a.map, a.side, a.k, LadderParams())
-    # the stored plan's rounds before k are played and kept (round 1 starts afresh)
     s = Search(g)
     out = _dir(a.version, a.k) / f"{safe(g.map)}_{safe(g.side)}.json"
-    # the prefix: the stored plan's rounds before k; its round k, searched as the round after the plan's last, is
-    # the peer's round k
-    stored = stored_line(g.map, g.side) if a.k > 1 else []
+    # its rounds before k are played and kept; its round k, searched as the round after the plan's last, is the
+    # peer's round k
     best = s.run([st for st in stored if st[0] < a.k], [st for st in stored if st[0] == a.k])
     steps, lives = plan_steps(best.line, g)
     by_side = {g.side: steps}
@@ -747,7 +779,7 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
            "ws": [round(w, 1) for w in best.ws], "line": [list(st) for st in best.line], "steps": by_side,
            "lives": lives, "counts": counts(s.c), "spots": g.src.spot_table(),
            "notes": list(g.src.notes),
-           "python_ticks": int(g.root.python_ticks), "wall_s": round(time.perf_counter() - t0, 1)}
+           "python_ticks": int(g.root.python_ticks), "wall_s": round(time.perf_counter() - t0, 1), **code()}
     write_json(out, res)
     print("\n".join(show_lines(res)))
     return 0
@@ -775,16 +807,23 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     od = _dir(a.version, a.k)
     jobs = []
     arena_maps = Path(maps_ai.__file__).with_name("arena_maps.json")
-    for m in a.maps or json.loads(arena_maps.read_text(encoding="utf-8"))["search"]:
-        for side in SIDES[:1] if mirrored(m) else SIDES:
-            if a.rerun or not (od / f"{safe(m)}_{safe(side)}.json").is_file():
-                jobs.append(((m, side), V.game_cmd(root, str(script_path()), "search-one", "--version", a.version,
-                                                   "--round", str(a.k), "--map", m, "--side", side),
-                             od / "_proc" / f"{safe(m)}_{safe(side)}.log"))
+    keys = [(m, side) for m in a.maps or json.loads(arena_maps.read_text(encoding="utf-8"))["search"]
+            for side in (SIDES[:1] if mirrored(m) else SIDES)]
+    here = code()
+    for m, side in keys:
+        f = od / f"{safe(m)}_{safe(side)}.json"
+        if a.rerun or not f.is_file() or not made_here(f, here):  # a result is reused at the same code only
+            jobs.append(((m, side), V.game_cmd(root, str(script_path()), "search-one", "--version", a.version,
+                                               "--round", str(a.k), "--map", m, "--side", side),
+                         od / "_proc" / f"{safe(m)}_{safe(side)}.log"))
     print(f"search {a.version} r{a.k}: {len(jobs)} plans to search, {a.procs} at a time", flush=True)
     t0 = time.perf_counter()
     run_procs(jobs, a.procs, 7200.0, lambda key, rc, log: print(f"{key[0]} {key[1]}: rc {rc}", flush=True))
-    for f in sorted(od.glob("*.json")):
+    for m, side in keys:  # this call's maps and sides only: another map's result in the folder is not saved
+        f = od / f"{safe(m)}_{safe(side)}.json"
+        if not f.is_file():
+            print(f"{m} {side}: no result, no plan saved", flush=True)
+            continue
         r = json.loads(f.read_text(encoding="utf-8"))
         for side, steps in r["steps"].items():
             P.save(r["map"], side, steps)  # no ``lives`` floor: live, as in the test, every leak is weighed
@@ -798,9 +837,10 @@ def main_rounds(argv: Sequence[str] | None = None) -> int:
     """``ladder.py rounds --from A --to B --procs N``: for each round in turn the search (it starts from the stored
     plans and writes the longer ones back), then, as the comparison afterwards, the ladder games of the recorded
     seats to that round with those plans, then one line: the plans, the seats passing the verdict on the ladder,
-    the wall time. A round whose line is on disk (``ladder/<version>/own/r<K>/ROUND.txt``) is not done again
-    without ``--rerun``; a round that was stopped goes on from the plans and games it has. What the search and the
-    games print goes to ``rounds.log`` beside it."""
+    the wall time. A round whose line is on disk (``ladder/<version>/own/r<K>/ROUND.txt``) made at the running
+    code (``MANIFEST.json`` beside it: commit, uncommitted changes, argv, date, worktree) is not done again without
+    ``--rerun``; a round that was stopped goes on from the plans and games it has. What the search and the games
+    print goes to ``rounds.log`` beside it."""
     import contextlib
 
     from ladder_lib.game import main_run
@@ -812,12 +852,14 @@ def main_rounds(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--to", type=int, required=True, dest="b")
     ap.add_argument("--procs", type=int, default=6)
     ap.add_argument("--maps", nargs="*", default=None, help="search these maps only (default: the arena's maps)")
-    ap.add_argument("--version", default="solo", help="the ladder folder of the results")
+    ap.add_argument("--version", required=True, help="the ladder folder of the results")
     ap.add_argument("--rerun", action="store_true", help="search and play again the rounds that are done")
     a = ap.parse_args(list(argv) if argv is not None else None)
+    here = code()
     for k in range(a.a, a.b + 1):
         od = out_dir(a.version, "own", k)
-        if not a.rerun and (od / "ROUND.txt").is_file():
+        # a round on disk is reused at the same code only (its MANIFEST.json: commit and uncommitted changes)
+        if not a.rerun and (od / "ROUND.txt").is_file() and made_here(od / "MANIFEST.json", here):
             print((od / "ROUND.txt").read_text(encoding="utf-8").strip() + " (on disk)", flush=True)
             continue
         t0 = time.perf_counter()
@@ -833,6 +875,7 @@ def main_rounds(argv: Sequence[str] | None = None) -> int:
         line = (f"round {k}: {len(list(_dir(a.version, k).glob('*.json')))} plans, search {ts:.0f} s; ladder: "
                 f"{sum(lw)} of {len(lw)} counted seats pass the verdict; wall {time.perf_counter() - t0:.0f} s")
         (od / "ROUND.txt").write_text(line + "\n", encoding="utf-8")
+        (od / "MANIFEST.json").write_text(json.dumps(here, indent=1) + "\n", encoding="utf-8")
         print(line, flush=True)
     return 0
 
