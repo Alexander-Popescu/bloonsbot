@@ -28,7 +28,7 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    in round r as the parent board plays it from its start to its end with nothing done), the row that takes most
    lives from the towers standing alone (no
    think, no power, nothing bought or sold), forked again with the bot defending as live (the line its plan, its
-   cash 0 at the start and the income the engine pays, Red Hot Spikes, no Tower Boost, no sale: `react.run(sales=False)`),
+   cash 0 at the start and the income the engine pays, none of our powers (their uses set as spent), no sale: `react.run(sales=False)`),
    loses at most `allowance` = (start lives - `HALF_LIVES`) // `REQ_RUSHES` (3) = 25 lives; every fork runs on to
    the end of round r. The board of the stored plan's rounds before k, played to the start of round k+1 with
    nothing bought and its cash set to 0, gets purchases until it holds round k+1: each time, of every next upgrade

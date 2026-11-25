@@ -24,7 +24,7 @@ The defence requirement of round k (:meth:`Game.requirement`), computed before t
 stored plan's rounds before k: the purchases with which that board, played to the start of round k+1 with nothing
 bought and its cash 0 there, holds a peer's rush there (:meth:`Game.holds`: of the rushes the board's income pays
 for over the income payouts of that round as it is played from there, the one that takes most lives from the
-towers alone, forked to the round's end with the bot defending as live, no Tower Boost, no sale; at most
+towers alone, forked to the round's end with the bot defending as live, no power of ours, no sale; at most
 ``Game.allowance`` lives lost, the lives above half over ``REQ_RUSHES``), chosen greedily by lives saved per
 dollar. Every line has them by the end of round k: they are offered at every layer of round k; at round k's end a
 line that misses some buys them there, as steps of round k at the offset ``AT_END`` (played when round k is over),
@@ -347,16 +347,15 @@ class Game:
         """Whether the board ``ms`` (at the start of round ``rnd``) holds a peer's rush: of ``react.rushes`` for
         ``budget`` (:meth:`peer_budget`) the one that takes most lives from the towers standing alone, forked
         with the bot defending as live (``steps`` its plan, its cash 0 at the start, the income the engine pays, no
-        Tower Boost, no sale); each fork runs to the end of round ``rnd``. It holds when that fork loses at most
+        power of ours, no sale); each fork runs to the end of round ``rnd``. It holds when that fork loses at most
         ``allowance`` lives. (Whether it holds, the rush in words, its lives lost.)"""
         from bloonsim.decision_core import react as R
         from bloonsim.match.snapshot import clone_state
 
         ms, kw = clone_state(ms), dict(by=HIM, ticks=R.RUSH_TICKS)
         ms.players[HIM].cash, ms.players[ME].cash = budget, 0.0
-        for t in ms.players[ME].powers:
-            if str(t.power) == TOWER_BOOST:
-                t.uses = int(t.max_uses)
+        for t in ms.players[ME].powers:  # no use left: a line may spend its Red Hot Spikes as plan steps in round k
+            t.uses = int(t.max_uses)
         words, stream = max(((x[0], x[3]) for x in R.rushes(ms, HIM, self.gd, budget)), default=("no send", []),
                             key=lambda s: self._lost(R.run(ms, ME, self.gd, stream=s[1], **kw), rnd))
         lost = self._lost(R.run(ms, ME, self.gd, stream=stream, towers=self.towers, steps=steps, sales=False, **kw),
