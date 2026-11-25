@@ -16,8 +16,9 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
   round m, each forked from the line's board at the round's start and played to its end with the bot playing as
   live (``react.run`` with the loadout: the line its plan, its round-m steps played by the live rules, the answers
   of ``react.defend`` on every think, farm sales as live, no power: a plan does not rest on a limited power):
-  in all three the peer sends at us the eco sends of the stored plan's latest round (:meth:`Game.peer`), at their
-  ticks of the round, the same for every line;
+  in all three the peer sends at us the round's eco set of the shortest payback, one each tick the queue takes it,
+  for the round, as long as his income of the round pays (:meth:`Game.peer`, :meth:`Game.stream`), the same for
+  every line;
   (a) the round's own bloons and that eco only; (b) the peer's rush on top, issued inside round m from its start; (c) the same rush
   issued from half the round on (what is still on the track at the round's end: the lives it takes counted).
   Every step is so valued against a rush in its own round. The rush: of ``react.rushes`` for the peer budget of
@@ -337,9 +338,8 @@ class Game:
         """The peer budget of each valued round m (``budget``) and his eco sends in it (``eco``: ticks into the
         round, bloon set): the peer is ``r`` (the start of the searched rounds) playing round k by ``steps`` (the
         stored plan's steps of round k), then each later round by :meth:`invest`; his budget of a round is his cash
-        at its start plus his income at its start times the income payouts in it; his eco sends in every round are
-        those the engine took from him in round k (the stored plan's eco steps of its latest round; the first
-        search: none)."""
+        at its start plus his income at its start times the income payouts in it; his eco sends of a round are
+        :meth:`stream` from its start for its length, paid by that income times those payouts."""
         from bloonsim.decision_core import plan as P
 
         p = r.clone()
@@ -348,7 +348,7 @@ class Game:
         for m in self.marks:
             t, cash, inc = int(p.tick), float(p.cash(ME)), float(p.income(ME))
             timer, start = float(p.state.players[ME].income_timer), t - P.clock(p.state)[1]
-            n0 = len(p.state.action_results)
+            q = p.clone()
             if m == self.k:
                 for st in steps:
                     self.apply(p, st)
@@ -357,13 +357,33 @@ class Game:
                 self.invest(p)
             n = self.payouts(timer, int(p.tick) - t)
             self.budget[m] = cash + inc * n
-            # his eco: the sends the stored plan's steps of round k issue (the latest stored round), every round
-            self.eco[m] = [(int(x.tick) - start, str(x.action.bloonset)) for x in p.state.action_results[n0:]
-                           if int(x.player) == ME and x.accepted and type(x.action).__name__ == "SendBloons"
-                           ] if m == self.k else self.eco[self.k]
+            self.eco[m] = self.stream(q, int(p.tick) - t, inc * n, start)
             words.append(f"r{m} cash {cash:.0f} + income {inc:.0f} x {n} = {self.budget[m]:.0f}, "
-                         f"{len(self.eco[m])} eco sends")
+                         f"{len(self.eco[m])} eco sends {self.eco[m][0][1] if self.eco[m] else ''}")
         print(f"peer ({len(steps)} stored steps of round {self.k}): " + "; ".join(words), flush=True)
+
+    @staticmethod
+    def stream(q: Any, ticks: int, money: float, start: int) -> list[tuple[int, str]]:
+        """His eco sends of the round ``q`` starts (ticks into the round from ``start``, bloon set): the unlocked
+        send of the round's send menu with an income change above 0 and the shortest payback (cost over income
+        change), one sent each tick the queue takes it, for ``ticks`` ticks, as long as ``money`` pays for them."""
+        from bloonsim.match.actions import SendBloons
+
+        menu = [s for s in q.observe(ME, since_tick=int(q.tick)).send_menu or ()
+                if s.unlocked and float(s.income_change) > 0.0 and float(s.cost) > 0.0]
+        if not menu:
+            return []
+        so = min(menu, key=lambda s: float(s.cost) / float(s.income_change))
+        what, cost, out = str(so.bloonset), float(so.cost), []
+        for _ in range(int(ticks)):
+            if (len(out) + 1) * cost > money:
+                break
+            q.state.players[ME].cash = cost
+            seq = q.submit(ME, SendBloons(what), at_tick=int(q.tick)).seq
+            q.step(1)
+            if any(s == seq and ok for s, ok, _w in q.poll_results()):
+                out.append((int(q.tick) - 1 - start, what))
+        return out
 
     def futures(self, r0: Any, r: Any, line: Sequence[tuple]) -> tuple[float, str]:
         """The value at the end of round m of the line ``line``, its board ``r0`` at the round's start and ``r``
