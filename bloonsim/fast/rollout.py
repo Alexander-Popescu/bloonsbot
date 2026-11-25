@@ -201,7 +201,7 @@ class Rollout:
         self._ms = clone_state(state) if copy else state
         self._sim: Any = None
         self._dirty = False  # the Sim is ahead of _ms
-        self._light = False  # _ms holds a light export (its bloons and spawner are behind the Sim)
+        self._light = False  # _ms holds a light export (its bloons are behind the Sim)
         self._match: Any = None
         #: ticks run on the Python engine (fallback) so far
         self.python_ticks = 0
@@ -298,8 +298,8 @@ class Rollout:
 
     @property
     def light_state(self) -> "MatchState":
-        """:attr:`state` without each side's bloons and spawner (those fields are stale until the next
-        :attr:`state`): for readers of the players, towers, tasks, round and logs only."""
+        """:attr:`state` without each side's bloons (stale until the next :attr:`state`): for readers of
+        everything but the bloons."""
         self._sync(True)
         return self._ms
 

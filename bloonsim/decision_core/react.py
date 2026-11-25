@@ -213,7 +213,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
 
     while int(r.tick) < t0 + int(ticks) and not r.over:
         now = int(r.tick)
-        # with no think in the fork nothing reads the bloons or the spawner of the chunk's state
+        # with no think in the fork nothing reads the bloons of the chunk's state
         ms = r.state if towers is not None else r.light_state
         if goal is not None:
             if at is None and all(P.done(mine["steps"], j, ms, me, mine["sold"]) for j in range(goal + 1)):

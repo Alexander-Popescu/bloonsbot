@@ -1360,14 +1360,14 @@ def _bloons_unpack(b: Any, t: tuple) -> None:
 def _side_unpack(side: Any, t: tuple, light: bool = False) -> None:
     from bloonsim.engine.state import SpawnModifierInstance
 
-    if not light:  # light: the bloons and the spawner are left as they were (``Rollout.light_state``)
+    if not light:  # light: the bloons are left as they were (``Rollout.light_state``)
         _bloons_unpack(side.bloons, t[3])
-        nw, sq, counter, selfq = t[4]
-        sp = side.spawner
-        sp.natural_waves = [_wave_unpack(w) for w in nw]
-        sp.send_queue = [_wave_unpack(w) for w in sq]
-        sp.self_queue = [_wave_unpack(w) for w in selfq]  # [pwf]
-        sp.spawn_counter = counter
+    nw, sq, counter, selfq = t[4]
+    sp = side.spawner
+    sp.natural_waves = [_wave_unpack(w) for w in nw]
+    sp.send_queue = [_wave_unpack(w) for w in sq]
+    sp.self_queue = [_wave_unpack(w) for w in selfq]  # [pwf]
+    sp.spawn_counter = counter
     side.spawn_modifiers = [SpawnModifierInstance(id=m[0], source=m[1], owner_player=m[2], remaining=m[3], affects=m[4],
                                                   speed_multiplier=m[5], interval_multiplier=m[6],
                                                   health_multiplier=m[7], affects_children=m[8], persists=m[9],
@@ -1487,7 +1487,7 @@ def template_from_spec(spec: tuple) -> "MatchState":
 
 def export_into(sim: Any, ms: "MatchState", light: bool = False) -> None:
     """Write ``sim`` into ``ms`` in place and append its new events / action results to the logs (the caller then
-    calls ``sim.clear_log()`` if the Sim keeps running). ``light``: every field but each side's bloons and spawner."""
+    calls ``sim.clear_log()`` if the Sim keeps running). ``light``: every field but each side's bloons."""
     from bloonsim.match.actions import ActionResult, RejectReason
     from bloonsim.match.events import Event, EventKind
     from bloonsim.match.state import MatchResult, NetMessage, RoundTimer
