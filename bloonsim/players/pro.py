@@ -115,6 +115,14 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   ``collect_events``, ``collect_ids``, ``collects_done``, ``collects_late``, ``collects_expired`` (the mapped pickup was
   already gone: the mapping is contradicted), ``collects_never_spawned``, ``collects_no_tower``.
   A record without ``collects`` keeps the own clicks above.
+* (o) [record-cash] (class attribute ``record_cash``; the reacting seat turns it off) bound to a ``Rollout``
+  (:meth:`ProReplayPlayer.bind_match`), before a recorded ``PlaceTower`` / ``UpgradeTower`` / ``SendBloons`` whose record
+  action carries ``cash_before`` (matched by recorded tick and type) is first submitted, the seat's cash is set to that
+  value, at least the purchase's price (``cash_before`` is the record's ledger model from a <= 2 s old cash sample),
+  plus the costs of its submissions still in flight (``Rollout.invalidate``). The seat's money then follows the
+  record at every purchase: pickup timing, missed bank withdrawals and lives-driven income cannot make a recorded
+  purchase unaffordable. Counters ``cash_keyed`` (purchases with a recorded cash), ``cash_set`` (times the cash was
+  changed), ``cash_set_abs`` (the summed absolute change).
 
 Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
 inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
@@ -180,6 +188,8 @@ _SETTLE_PX = 0.5
 _EXPIRY_MARGIN_S = 1.0
 _RECLICK_TICKS = 30
 _COLLECT_TYPES = (A.CollectAt, A.HoverCollect)
+#: (o) [record-cash] the recorded purchases whose ``cash_before`` sets the seat's cash before they are submitted
+_CASH_TYPES = ("PlaceTower", "UpgradeTower", "SendBloons")
 #: (n) [collects] a recorded collect of a pickup that left the board here at most this many ticks before is the same
 #: pickup taken by the slot's own collector (Monkey Farmer; the clients' clocks differ by up to 18 ticks)
 COLLECT_MATCH_TICKS = 20
@@ -270,6 +280,8 @@ class _Item:
     #: round; while ``rnd`` is set, ``tick`` is the recorded due tick (record clock)
     rnd: int | None = None
     roff: int = 0
+    #: (o) [record-cash] the record's ``cash_before`` of this purchase (None: not a purchase, or none recorded)
+    cash: float | None = None
 
 
 @dataclass(slots=True)
@@ -310,6 +322,9 @@ class ProReplayPlayer:
     ``reset``."""
 
     name = "pro"
+    #: (o) [record-cash] before each recorded purchase the seat's cash is set to the record's ``cash_before`` (the
+    #: record is the truth for a replayed seat's money); a reacting seat plays its own purchases (False)
+    record_cash = True
 
     def __init__(self, actions: Sequence["TimedAction"] | None = None, slot: int = 0, *, gd: "GameData | None" = None,
                  dataset: str | Path | None = None, match_id: str | None = None,
@@ -357,6 +372,10 @@ class ProReplayPlayer:
         self.name =f"pro:{match_id}/{self.slot}" if match_id else "pro"
         self.player = self.slot
         self._todo: list[_Item] = []
+        #: (o) [record-cash] the bound rollout whose state cash is set (None: unbound, or a reacting seat)
+        self._cash_r: Any = None
+        #: (o) (recorded tick, input type) -> the record's cash_before of the slot's purchases, in record order
+        self._rec_cash: dict[tuple[int, str], list[float]] | None = None
         self._init_state()
 
     @classmethod
@@ -377,6 +396,7 @@ class ProReplayPlayer:
         """(m) [opp-ref] Join the match's table of replayed seats (one per live match: the seats bound to the same
         rollout share it), so a power aimed at the opponent's k-th placement resolves against his accepted
         placements. A seat bound alone (the opponent is a bot) has no table to read: such a power is dropped."""
+        self._cash_r = rollout if self.record_cash and hasattr(rollout, "invalidate") else None
         reg = _BOUND
         if reg.get("r") is not rollout:
             reg.clear()
@@ -433,6 +453,8 @@ class ProReplayPlayer:
         self.n_phase_locked = self.n_phase_fallback = 0
         self.n_submitted = self.n_accepted = self.n_deferred = self.n_deferred_done = 0
         self.n_retried = self.n_skipped = 0
+        self.n_cash_keyed = self.n_cash_set = 0
+        self.cash_set_abs = 0.0
         #: (j) inferred withdrawals among the inputs, accepted, and accepted paying less than inferred (the sim's
         #: bank held less: it withdraws what is there)
         self.n_wd = self.n_wd_done = self.n_wd_short = 0
@@ -494,6 +516,16 @@ class ProReplayPlayer:
                 off = int(rec.get("tick_offset") or 0)
                 self._rec_collects = [[int(e[0]) - off, [tuple(k) for k in e[2]]]
                                       for e in (rec.get("collects") or {}).get(str(self.slot), []) if len(e) > 2]
+        if self._rec_cash is None:
+            self._rec_cash = {}
+            if self.record_cash and self.dataset is not None and self.match_id is not None:
+                rec = load_records(str(self.dataset)).get(str(self.match_id)) or {}
+                off = int(rec.get("tick_offset") or 0)
+                for a in rec.get("actions") or ():
+                    if (int(a.get("p", -1)) == self.slot and a.get("type") in _CASH_TYPES
+                            and a.get("cash_before") is not None):
+                        self._rec_cash.setdefault((int(a["tick"]) - off, str(a["type"])), []).append(
+                            float(a["cash_before"]))
         return self._source
 
     def reset(self, info: "MatchInfo") -> None:
@@ -511,6 +543,7 @@ class ProReplayPlayer:
         rs = sorted((self._rec_starts or {}).items(), key=lambda x: x[1]) if self.retime else []
         rs_ticks = [x[1] for x in rs]
         amount = {id(ta): x for ta, x in self._wd or ()}
+        rcash = {k: list(v) for k, v in (self._rec_cash or {}).items()}
         src += [ta for ta, _x in self._wd or ()]
         from bloonsim.trace.inputs import due_tick
 
@@ -555,6 +588,10 @@ class ProReplayPlayer:
                 # the arrival the unsplit rule gave (bought / used and posted at the arrival tick, delivered one tick on)
                 a = dataclasses.replace(a, transit_ticks=max(1, arrive(ta) + 1 - due(ta)))
             it = _Item(idx=len(todo), tick=due(ta), action=a)
+            cb = rcash.get((int(ta.tick), type(a).__name__))
+            if cb:
+                it.cash = cb.pop(0)
+                self.n_cash_keyed += 1
             if arrive(ta) != int(ta.tick):
                 self.n_lagged += 1
             if rtt is not None and ta.tick_recv is not None:
@@ -779,6 +816,16 @@ class ProReplayPlayer:
             it.tick, it.rnd = self._rt(it), None
         self._open.append(it)
         self._open.sort(key=lambda x: x.idx)
+
+    def _set_cash(self, v: float) -> None:
+        """(o) [record-cash] The seat's cash in the bound match's state = ``v`` (the C++ copy rebuilt)."""
+        r = self._cash_r
+        p = r.state.players[self.player]
+        if abs(float(p.cash) - v) > 1e-3:
+            self.n_cash_set += 1
+            self.cash_set_abs += abs(float(p.cash) - v)
+            p.cash = v
+            r.invalidate()
 
     def _drop(self, it: _Item, why: str) -> None:
         self.dropped_by[why] += 1
@@ -1011,6 +1058,12 @@ class ProReplayPlayer:
             cost = 0.0
             if act is not None:
                 cost, why = self._cost(obs, act)
+                if why is None and it.cash is not None and self._cash_r is not None:
+                    # (o) [record-cash] the record's cash before this purchase, at least its price (the record bought
+                    # it; its cash_before is a model of a <= 2 s old sample), the submissions still in flight added
+                    c = max(float(it.cash), cost)
+                    self._set_cash(c + sum(s.cost for s in self._sent))
+                    cash, it.cash = c, None
                 if why is None and cost > cash + 1e-6:
                     why = "cash"
             if (isinstance(a, A.UpgradeTower) and k is not None and why != "cash"
@@ -1195,6 +1248,11 @@ class ProReplayPlayer:
                   "collects_no_tower": self.n_col_no_tower, "collects_orphan": self.n_col_orphan,
                   "collects_waiting": len(self._want),
                   "pickups_spawned": len(self._spawned), "collect_contradictions": list(self._col_log)}
+        if self._cash_r is not None:
+            # (o) [record-cash] purchases keyed to a recorded cash_before; times the cash was set, and the summed
+            # absolute correction
+            wd = {**wd, "cash_keyed": self.n_cash_keyed, "cash_set": self.n_cash_set,
+                  "cash_set_abs": round(self.cash_set_abs, 1)}
         if self.retime:
             sh = sorted(self._shifts)
             wd = {**wd, "retime": True, "retimed": self.n_retimed,
