@@ -773,6 +773,26 @@ def plan_of(d: dict) -> Plan:
     return Plan(*(tuple(map(step_from, d[k])) for k in ("economy", "defence")))
 
 
+def seeded(g: Game, d: dict) -> Plan:
+    """The plan of search result ``d`` (another map side's) on ``g``'s side: the n-th tower of a type it buys (in its
+    order, economy then defence) at index n of this side's spot table of that type (``src.spots``: a farm, the farm
+    chain); upgrades follow their tower; a tower past the table is dropped with its upgrades (printed); eco items
+    copied."""
+    import collections
+
+    src, n, to = plan_of(d["steps"][d["side"]]), collections.Counter(), {}
+    for s in (s for s in src.all if s.kind == "buy"):
+        table, i = g.src.spots.get(s.tower) or [], n[s.tower]
+        n[s.tower] += 1
+        to[(s.tower, s.spot)] = tuple(table[i][:2]) if i < len(table) else None
+        if i >= len(table):
+            print(f"seed {g.map} {g.side}: {s.tower} number {i + 1}, past this side's {len(table)} spots: dropped "
+                  f"with its upgrades", flush=True)
+    return Plan(*(tuple(s if s.spot is None else dataclasses.replace(s, spot=to[(s.tower, s.spot)])
+                        for s in lst if s.spot is None or to.get((s.tower, s.spot)) is not None)
+                  for lst in (src.economy, src.defence)))
+
+
 def other_side(map_name: str, src: str, dst: str, plan: Plan) -> tuple[Plan, list[tuple]]:
     """The plan of side ``src`` of a mirrored map written for side ``dst``: each spot mirrored (:func:`mirror`); a
     tower's spot the best equivalent there of its spot on ``src`` (``maps_ai.placement.equivalent_spot`` on the

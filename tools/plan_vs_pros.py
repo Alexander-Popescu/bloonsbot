@@ -108,35 +108,13 @@ def shape(map_name: str, side: str, k: int, where: str, apps: dict):
 
 
 def seeded(path: str, map_name: str, side: str, k: int):
-    """The plan of search result ``path`` (another map side's) on this map side: each buy step's spot is its index
-    in the result's stored spot table of its tower type, then the spot at that index in this side's table
-    (``search.Game``'s ``src.spots``, as :func:`shape`); upgrade steps follow their tower; a tower whose index is past
-    this side's table is dropped with its upgrades (printed); eco steps are copied."""
-    import dataclasses
-    import math
-
-    from bloonsim.decision_core.plan import Plan, step_from
-
+    """The plan of search result ``path`` (another map side's) on this map side (``search.seeded``)."""
     from ladder_lib.params import LadderParams
-    from ladder_lib.search import Game
+    from ladder_lib.search import Game, seeded as moved
 
-    d = json.loads(Path(path).read_text(encoding="utf-8"))
     with contextlib.redirect_stdout(io.StringIO()):
-        to = Game(map_name, side, k, LadderParams()).src.spots
-    lists = d["steps"][d["side"]]
-    steps = {x: [step_from(s) for s in lists.get(x) or ()] for x in ("economy", "defence")}
-    where = {}
-    for s in (s for x in steps.values() for s in x if s.kind == "buy"):
-        table = [tuple(r[:2]) for r in d["spots"].get(s.tower) or ()]
-        i = min(range(len(table)), key=lambda j: math.dist(table[j], s.spot))
-        tgt = to.get(s.tower) or []
-        where[(s.tower, s.spot)] = tuple(tgt[i][:2]) if i < len(tgt) else None
-        if where[(s.tower, s.spot)] is None:
-            print(f"seed {map_name} {side}: {s.tower} at index {i} of the seed's table, past this side's "
-                  f"{len(tgt)} spots: dropped with its upgrades", flush=True)
-    return Plan(*(tuple(s if s.spot is None else dataclasses.replace(s, spot=where[(s.tower, s.spot)])
-                        for s in steps[x] if s.spot is None or where.get((s.tower, s.spot)) is not None)
-                  for x in ("economy", "defence")))
+        g = Game(map_name, side, k, LadderParams())
+    return moved(g, json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 def his_powers(g: dict, tick: int) -> list[str]:
