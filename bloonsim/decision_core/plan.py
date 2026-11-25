@@ -338,8 +338,9 @@ def turn(steps: Sequence[Step], state: Any, me: int, gd: Any, sold: frozenset | 
     if now < (int(steps[i].round), int(steps[i].offset)):  # no open step's time has come: the first open farm
         for j in range(i, len(steps)):                     # step of this round, when the cash covers it
             s = steps[j]
-            if int(s.round) > now[0]:
-                break
+            if int(s.round) > now[0] or (s.kind in ("buy", "upgrade") and not farm(s)
+                                         and not done(steps, j, state, me, sold)):
+                break  # a later round, or an open defence step before the farm in plan order: its cash is kept
             if farm(s) and not done(steps, j, state, me, sold):
                 a = actions(s, state, me, gd)
                 return j if a and cost(a, state, me, gd) <= float(state.players[int(me)].cash) + 1e-6 else i
