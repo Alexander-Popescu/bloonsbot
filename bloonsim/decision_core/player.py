@@ -236,6 +236,7 @@ class PlanPlayer:
         self._pending: list[tuple[Any, int, int | None, Any]] = []
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
+        self._kill_sent: set[int] = set()  # ids of the kill's sends issued (an unsent one goes back to the stream)
         self._his0 = 0  # his lives when the kill under way started
         self.stands_log: list[str] = []  # what each check of the kill under way computed, the race too (``react.stands``)
         self._off_round = -1  # the round a kill was called off in: no new kill in it
@@ -405,7 +406,7 @@ class PlanPlayer:
         out = [x for x in self._pending if f"plan@{x[1]}" == token
                and (actions is None or any(x[0] is a for a in actions))]
         self._pending = [x for x in self._pending if not any(x is y for y in out)]
-        self._stream[:0] = [x[0] for x in out if type(x[0]).__name__ == "SendBloons"]
+        self._stream[:0] = [x[0] for x in out if id(x[0]) in self._kill_sent]  # the kill's own sends only
         if out:
             self._note(f"{len(out)} actions of {token} not sent by the loop: decided again")
         return [repr(x[0]) for x in out]
@@ -652,6 +653,7 @@ class PlanPlayer:
         while self._stream and (room > 0 or type(self._stream[0]).__name__ != "SendBloons"):
             room -= type(self._stream[0]).__name__ == "SendBloons"
             out.append(self._stream.pop(0))
+        self._kill_sent.update(map(id, out))
         return out
 
     # ---- what it shows ----
