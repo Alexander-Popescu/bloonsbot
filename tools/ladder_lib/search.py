@@ -71,7 +71,7 @@ ECO_STEP, N_MOVES, N_SPOTS, N_TOP = 10.0, 4, 5, 10
 #: the ticks a value game runs at a time past an estimate (the live think period)
 CHUNK = 60
 #: coverage spots per tower type besides the map book's spots
-N_COVER = 4
+N_COVER = 12
 SIDES = ("left", "right")
 ME, HIM = 0, 1
 EMPTY = Plan()
