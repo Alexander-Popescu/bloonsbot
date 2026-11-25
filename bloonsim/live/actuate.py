@@ -2253,6 +2253,8 @@ class ScreenActuator:
         meta = self._meta.pop(t.seq, None) or _Meta(-1, -1, False, None)
         res = t.result
         reason = res.reason if res is not None else "no result"
+        if reason.startswith("error: PanelGuardError('panel guard: no tower panel"):
+            reason = DROPPED_PREFIX + reason  # the order's own click was never sent: nothing can land later
         ok = bool(res is not None and res.ok)
         chk = self._check_of(t)
         verified = (not self.dry_run) and chk is not None and chk.passed and t.t_verified is not None

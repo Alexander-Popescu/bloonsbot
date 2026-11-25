@@ -15,7 +15,8 @@ The seven groups:
    in descending order, kept when ``is_free`` and ``can_place`` and ``COVER_SEP_PX`` from every kept spot), and the
    pro in the seat's recorded placements of the type; eco towers (farm): ``farm_spot`` plus their pro spots plus
    the pro in the seat's, then the planner's farm spots chained (``_farm_chain``) until ``FARM_SPOTS`` farms fit
-   without overlap. A spot whose footprint overlaps a standing tower of the node is not offered.
+   without overlap. A spot whose footprint overlaps a standing tower of the node is not offered. The Apprentice's
+   and the Chipper's spots are then ordered by their measured rank (``_by_strength``).
 2. upgrade: every legal next tier of every standing tower, eco towers included.
 3. eco send: every send of the node's send menu that is unlocked, has an income change above 0 and costs no more
    than the cash; once, and (``ECO_MAX_ATOM``) as many as the cash and the queue take, submitted 1 tick apart.
@@ -57,6 +58,31 @@ class Atom:
 
 #: the farms the farm spots hold at least (``AtomSource._farm_chain``)
 FARM_SPOTS = 8
+
+
+#: the measured spot table of each defence type (``bloonsim/maps_ai/spot_strength.json``, its config)
+STRENGTH = {"MonkeyApprentice": "A0/0", "Bloonchipper": "C0/0"}
+_STRENGTH: dict = {}
+
+
+def _by_strength(map_name: str, side: str, t: str, spots: list) -> list:
+    """``spots`` of a ``STRENGTH`` type ordered by the measured ``rank`` of the map side's spot in
+    ``spot_strength.json``, ties and spots the file does not hold in the table's order after; other types as given."""
+    if t not in STRENGTH:
+        return spots
+    if not _STRENGTH:
+        import json
+        from pathlib import Path
+
+        import bloonsim.maps_ai as M
+
+        _STRENGTH.update(json.loads((Path(M.__file__).parent / "spot_strength.json").read_text())["maps"])
+    rows = (_STRENGTH.get(map_name) or {}).get(side, {}).get(STRENGTH[t])
+    if rows is None:
+        raise ValueError(f"no measured spots for {map_name} {side} {t}: run tools/spot_facts.py spots --maps "
+                         f"{map_name}:{side} --out F, then tools/spot_facts.py merge F ...")
+    rank = {(round(r["x"], 1), round(r["y"], 1)): r["rank"] for r in rows}
+    return sorted(spots, key=lambda s: rank.get((round(s[0], 1), round(s[1], 1)), 1 << 30))
 
 
 def _sep_ok(p: tuple[float, float], kept: Iterable[tuple[float, float]], sep: float) -> bool:
@@ -144,7 +170,7 @@ class AtomSource:
                             break
                 except Exception as e:  # noqa: BLE001
                     src.notes.append(f"coverage {t}: {type(e).__name__}: {e}")
-            src.spots[t] = out
+            src.spots[t] = _by_strength(src.map_name, src.map_side, t, out)
         return src
 
     def _farm_chain(self, env: Any, t: str, out: list, add: Any) -> None:
