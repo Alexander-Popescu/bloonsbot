@@ -10,10 +10,11 @@ is dropped by the search.
 The seven groups:
 
 1. place tower t at spot s: t over the loadout's non-manual-aim, non-eco towers; s over ``pro_spots(env, t)`` that
-   pass ``can_place`` at the root, the top ``N_COVER`` coverage spots of the map side's planner
+   pass ``can_place`` at the root and are not recording-derived (``pro_provenance``, ``recorded``), and the top
+   ``N_COVER`` coverage spots of the map side's planner
    (``placement._place_planner``; ``SpotPlanner.score("coverage", range, tower=t)`` masked by ``valid(t)``, walked
-   in descending order, kept when ``is_free`` and ``can_place`` and ``COVER_SEP_PX`` from every kept spot), and the
-   pro in the seat's recorded placements of the type; eco towers (farm): ``farm_spot`` plus their pro spots plus
+   in descending order, kept when ``is_free`` and ``can_place`` and ``COVER_SEP_PX`` from every kept spot); eco
+   towers (farm): ``farm_spot`` plus their pro spots plus
    the pro in the seat's, then the planner's farm spots chained (``_farm_chain``) until ``FARM_SPOTS`` farms fit
    without overlap. A spot whose footprint overlaps a standing tower of the node is not offered. The Apprentice's
    and the Chipper's spots are then ordered by their measured rank (``_by_strength``).
@@ -25,7 +26,7 @@ The seven groups:
    (``TowerView.ability_ready``), defensive powers with a use left and ready (the categories of
    ``opponent.instant.DEFENSIVE_CATEGORIES``; a placed power at ``track_point(.., RHS_FRACTION)``, the point the
    answers and the opening use).
-6. the pro in the seat's recorded actions of the round: his placements are spots of group 1 (his upgrades and
+6. the pro in the seat's recorded actions of the round: his farm placements are spots of group 1 (his upgrades and
    sends are the same atoms as groups 2 / 3); his whole round is a forced line of the search (``search.py``).
 7. the bot's own round: a forced line of the search (``search.py``).
 """
@@ -83,6 +84,57 @@ def _by_strength(map_name: str, side: str, t: str, spots: list) -> list:
                          f"{map_name}:{side} --out F, then tools/spot_facts.py merge F ...")
     rank = {(round(r["x"], 1), round(r["y"], 1)): r["rank"] for r in rows}
     return sorted(spots, key=lambda s: rank.get((round(s[0], 1), round(s[1], 1)), 1 << 30))
+
+
+_PROV: dict = {}
+
+
+def recorded(label: str) -> bool:
+    """Whether a spot's provenance label (:func:`pro_provenance`) derives from recorded pro placements."""
+    return label in ("data", "mirror", "data-weak", "pro_line") or label.startswith("transfer")
+
+
+def pro_provenance(gd: Any, map_name: str, side: str) -> dict[tuple[str, int, int], str]:
+    """{(tower, x, y) rounded to 1 px: provenance} of the pro spots ``placement.pro_spots`` gives: the pro book's
+    clusters (``book_pro.json`` ``pro.clusters``, ``side_source``; a ``simscore`` / ``book`` cluster with recorded
+    rows (n > 0, mirror_of, transfer_of) is "data-weak", ``probook.py`` step 2), its ``simscore.picks``, the base
+    books' spots ("book": ``book_sim.json``, ``book.json``), and the recorded pro line's place steps ("pro_line",
+    ``placement.pro_line_steps``, mirrored to ``side``)."""
+    import json
+    from pathlib import Path
+
+    from bloonsim.league.game import BOT_TOWERS
+    from bloonsim.loadout.loadouts import loadout_key
+    from bloonsim.maps_ai.book import BOOK_PATH, BOOK_PRO_PATH, BOOK_SIM_PATH, load_book, side_spots
+    from bloonsim.maps_ai.placement import _mirror, pro_line_steps
+    from types import SimpleNamespace
+
+    hit = _PROV.get((map_name, side))
+    if hit is not None:
+        return hit
+    d = json.loads(Path(BOOK_PRO_PATH).read_text(encoding="utf-8"))
+    out: dict[tuple[str, int, int], str] = _PROV.setdefault((map_name, side), {})
+    for p in ((d.get("simscore") or {}).get("picks") or {}).get(map_name, {}).get(side, ()):
+        out[(p["tower"], round(p["spot"][0]), round(p["spot"][1]))] = str(p["side_source"])
+    for t, cl in (((d.get("pro") or {}).get("clusters") or {}).get(map_name, {}).get(side) or {}).items():
+        for c in cl:
+            s = str(c["side_source"])
+            if s in ("simscore", "book") and (int(c.get("n") or 0) > 0 or c.get("mirror_of") or c.get("transfer_of")):
+                s = "data-weak"
+            out[(t, round(c["x"]), round(c["y"]))] = s
+    for path in (BOOK_SIM_PATH, BOOK_PATH):
+        try:
+            for t, pts in side_spots(load_book(path), map_name, side).items():
+                for x, y in pts:
+                    out.setdefault((t, round(x), round(y)), "book")
+        except Exception:  # noqa: BLE001 - a map the base book does not hold
+            pass
+    env = SimpleNamespace(gd=gd, map_name=map_name, side=side)
+    for t, x, y, s in pro_line_steps(map_name, loadout_key(tuple(BOT_TOWERS))):
+        q = (x, y) if s == side else _mirror(env, x, y, s)
+        if q is not None:
+            out[(t, round(q[0]), round(q[1]))] = "pro_line"
+    return out
 
 
 def _sep_ok(p: tuple[float, float], kept: Iterable[tuple[float, float]], sep: float) -> bool:
@@ -148,12 +200,15 @@ class AtomSource:
                         add(fs[0], fs[1], "farm_spot")
                 except Exception as e:  # noqa: BLE001
                     src.notes.append(f"farm_spot {t}: {type(e).__name__}: {e}")
+            # a defence type takes no recording-derived spot (the plan search uses no recording); farms take all
+            prov = {} if t in src.eco else pro_provenance(gd, src.map_name, src.map_side)
             try:
                 for x, y in PL.pro_spots(env, t):
-                    add(x, y, "pro_book")
+                    if not recorded(prov.get((t, round(x), round(y)), "")):
+                        add(x, y, "pro_book")
             except Exception as e:  # noqa: BLE001
                 src.notes.append(f"pro_spots {t}: {type(e).__name__}: {e}")
-            for a in pro_places:
+            for a in pro_places if t in src.eco else ():
                 if str(getattr(a, "tower", "")) == t:
                     add(float(a.x), float(a.y), "pro_seat")
             if t in src.eco and src._planner is not None:

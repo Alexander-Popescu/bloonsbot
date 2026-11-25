@@ -283,7 +283,7 @@ def rounds_main(search_files):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="spot and round facts (module docstring)")
-    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources", "more", "add"))
+    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources", "more", "add", "farms"))
     ap.add_argument("--n-cover", type=int, default=12, help="more: N_COVER of the larger table")
     ap.add_argument("inputs", nargs="*", help="merge: the spots --out files")
     ap.add_argument("--maps", nargs="*", default=(), help="map or map:side (both sides when no side)")
@@ -302,6 +302,8 @@ def main(argv=None) -> int:
         return noise(a.inputs)
     if a.what == "summary":
         return summary()
+    if a.what == "farms":
+        return farms(a.maps or sorted(json.loads(DATA.read_text(encoding="utf-8"))["maps"]))
     if a.what == "more":
         return more(a.maps, a.n_cover, a.out)
     if a.what == "add":
@@ -390,49 +392,18 @@ def summary():
     return 0
 
 
-RECORDED = ("data", "mirror", "data-weak", "pro_line")  # + "transfer:<map>": derived from recorded placements
-
-
 def provenance(name, side):
-    """{(tower, x, y) rounded to 1 px: source}: the pro book's own provenance of its spots
-    (``book_pro.json`` ``simscore.picks[map][side][k].side_source``: data / mirror / transfer:<map> from the
-    recorded placements, simscore / book from the base book), and "pro_line" for the recorded pro line's place
-    steps (``placement.pro_line_steps``)."""
-    from bloonsim.maps_ai.book import BOOK_PRO_PATH
+    """``atoms.pro_provenance`` of the map side (the one classification of the pro spots)."""
+    from ladder_lib.atoms import pro_provenance
+    from ladder_lib.search import arena
 
-    from bloonsim.league.game import BOT_TOWERS
-    from bloonsim.loadout.loadouts import loadout_key
-    from bloonsim.maps_ai.placement import pro_line_steps
+    return pro_provenance(arena()[0], name, side)
 
-    from ladder_lib.search import arena, mirror
 
-    d = json.loads(Path(BOOK_PRO_PATH).read_text(encoding="utf-8"))
-    out = {}
-    for p in ((d.get("simscore") or {}).get("picks") or {}).get(name, {}).get(side, ()):
-        out[(p["tower"], round(p["spot"][0]), round(p["spot"][1]))] = str(p["side_source"])
-    # the pro block's clusters (``probook.build_pro_book``): every spot of the rebuilt maps with its side_source
-    for t, cl in (((d.get("pro") or {}).get("clusters") or {}).get(name, {}).get(side) or {}).items():
-        for c in cl:
-            s = str(c["side_source"])
-            if s in ("simscore", "book") and (int(c.get("n") or 0) > 0 or c.get("mirror_of") or c.get("transfer_of")):
-                s = "data-weak"  # probook step 2: a mirrored pro cluster snapped onto a recorded (weak) cluster
-            out[(t, round(c["x"]), round(c["y"]))] = s
-    # the base books the pro book starts from (book_sim.json, book.json): no recording in them
-    from bloonsim.maps_ai.book import BOOK_PATH, BOOK_SIM_PATH, load_book, side_spots
+def is_rec(s):
+    from ladder_lib.atoms import recorded
 
-    for path in (BOOK_SIM_PATH, BOOK_PATH):
-        try:
-            for t, pts in side_spots(load_book(path), name, side).items():
-                for x, y in pts:
-                    out.setdefault((t, round(x), round(y)), "book")
-        except Exception:  # noqa: BLE001 - a map the base book does not hold
-            pass
-    gd = arena()[0]
-    for t, x, y, s in pro_line_steps(name, loadout_key(tuple(BOT_TOWERS))):
-        q = (x, y) if s == side else mirror(gd, name, s, side, x, y)
-        if q is not None:
-            out[(t, round(q[0]), round(q[1]))] = "pro_line"
-    return out
+    return recorded(s)
 
 
 def sources(maps):
@@ -445,7 +416,7 @@ def sources(maps):
     from ladder_lib.search import Game
 
     strength = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
-    kind = lambda s: ("recorded" if s in RECORDED or s.startswith("transfer") else  # noqa: E731
+    kind = lambda s: ("recorded" if is_rec(s) else  # noqa: E731
                       "geometry" if s in ("coverage", "farm_spot") else "base book" if s in ("simscore", "book")
                       else s)
     per_cfg = {lab: [] for _t, lab, _s in CONFIGS}
@@ -591,9 +562,84 @@ def add(inputs):
                 gains.append(p - best["total"])
             src = best["from"] if best["from"] != "pro_book" else kind_of[(m, sd)].get(
                 (_t, round(best["x"]), round(best["y"])), "pro_book unmatched")
-            nonrec += not (src in RECORDED or src.startswith("transfer"))
+            nonrec += not is_rec(src)
         print(f"| {lab} | {n} | {gain} | " + (f"{S.median(gains):.0f} / {max(gains):.0f}" if gains else "-")
               + f" | {nonrec} |")
+    return 0
+
+
+TOP = {"MonkeyApprentice": ("A0/0", 5), "Bloonchipper": ("C0/0", 4)}
+
+
+def farms(maps):
+    """Farm spot facts (no strength data; nothing changed): per map side
+    - the farms the current table holds (``Game``'s ``AtomSource``: farm_spot, the pro book, the farm chain) and the
+      farms the geometry rule alone holds (``placement.farm_spot`` then ``AtomSource._farm_chain`` to ``FARM_SPOTS``);
+    - how many of the measured top-5 Apprentice and top-4 Chipper spots (``spot_strength.json`` rank, A0/0 / C0/0)
+      the first 3 held farms of each table overlap (``AtomSource._overlaps``, the planner's footprints);
+    - the geometry chain on planner grids of 8, 4 and 2 px with the top defence spots held as occupied: farms held
+      (at most ``FARM_SPOTS``)."""
+    from types import SimpleNamespace
+
+    from bloonsim.lab.answers import _spot_env
+    from bloonsim.maps_ai import placement as PL
+
+    from ladder_lib.atoms import FARM_SPOTS
+    from ladder_lib.params import LadderParams
+    from ladder_lib.search import ME, Game
+
+    strength = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
+    F = "BananaFarm"
+    print("| map | side | held: table / geometry | top spots blocked by the first 3 farms: table / geometry | "
+          "geometry, top spots reserved: grid 8 / 4 / 2 px | chain stop (geometry, 8 px) |\n|---|---|---|---|---|---|")
+    for name in maps:
+        for side in ("left", "right"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                g = Game(name, side, 1, LadderParams())
+            src, gd = g.src, g.gd
+            env = _spot_env(g.root.state, ME, gd, g.towers)
+            top = [SimpleNamespace(type_name=t, x=r["x"], y=r["y"]) for t, (lab, n) in TOP.items()
+                   for r in sorted(strength[name][side][lab], key=lambda r: r["rank"])[:n]]
+
+            def held(spots):
+                stand = []
+                for x, y in spots:
+                    if not src._overlaps(F, (x, y), stand):
+                        stand.append(SimpleNamespace(type_name=F, x=x, y=y))
+                return [(s.x, s.y) for s in stand]
+
+            def blocks(farm_xy):
+                fs = [SimpleNamespace(type_name=F, x=x, y=y) for x, y in farm_xy[:3]]
+                return sum(src._overlaps(o.type_name, (o.x, o.y), fs) for o in top)
+
+            table = held([(x, y) for x, y, _w in src.spots.get(F) or ()])
+            geo, notes = [], []
+
+            def add(x, y, why):
+                if PL.can_place(env, F, float(x), float(y)) and all(math.dist((x, y), q[:2]) >= 4 for q in geo):
+                    geo.append((float(x), float(y), why))
+            fs = PL.farm_spot(env, F)
+            if fs is not None:
+                add(fs[0], fs[1], "farm_spot")
+            n0 = len(src.notes)
+            src._farm_chain(env, F, geo, add)
+            stop = "; ".join(src.notes[n0:]) or "8 held"
+            gh = held([(x, y) for x, y, _w in geo])
+            res = []
+            for step in (8.0, 4.0, 2.0):
+                sp = PL._place_planner(gd, name, side, tuple(sorted(set(src.place_types))), step)
+                fp = sp.geom.footprints.get(F)
+                occ0 = PL._occupied(env, sp) + [(sp.geom.footprints.get(o.type_name), (o.x, o.y)) for o in top]
+                got, anchor = [], None
+                while len(got) < FARM_SPOTS:
+                    p = sp.choose(F, "farm", 0.0, occ0 + [(fp, q) for q in got], (), anchor=anchor)
+                    if p is None or not PL.can_place(env, F, float(p[0]), float(p[1])):
+                        break
+                    got.append(p)
+                    anchor = p
+                res.append(len(got))
+            print(f"| {name} | {side} | {len(table)} / {len(gh)} | {blocks(table)} / {blocks(gh)} | "
+                  f"{res[0]} / {res[1]} / {res[2]} | {stop} |", flush=True)
     return 0
 
 
