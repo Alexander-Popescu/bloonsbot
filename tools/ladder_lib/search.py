@@ -287,17 +287,21 @@ class Game:
             s.players[HIM].cash = 1e9
             return Rollout(s, self.gd, copy=False, require_native=False)
 
-        seen: dict[tuple, tuple] = {}
-        sent: list = [[], 0.0, None]  # (the round's sends, his income after the last chunk, the send and its change)
-
-        def mirror(r: Any, _n: int) -> None:
-            rnd, into = P.clock(r.state)
+        def log(r: Any, seen: dict, out: list) -> list:
+            """``r``'s board as his (:meth:`board`), each change since the last call added to ``out``."""
             now = self.board(r)
             for typ, spot, seq in now:
                 if seen.get((typ, spot)) != seq:
                     seen[(typ, spot)] = seq
-                    self.his.append((rnd, into, typ, spot, seq))
-            self.sync(r, now)
+                    out.append((*P.clock(r.state), typ, spot, seq))
+            return now
+
+        seen: dict[tuple, tuple] = {}
+        sent: list = [[], 0.0, None]  # (the round's sends, his income after the last chunk, the send and its change)
+
+        def mirror(r: Any, _n: int) -> None:
+            into = P.clock(r.state)[1]
+            self.sync(r, log(r, seen, self.his))
             inc = float(r.income(ME))
             if sent[2] is not None and inc > sent[1]:
                 sent[0] += [(into, SendBloons(sent[2][0]))] * round((inc - sent[1]) / sent[2][1])
@@ -318,17 +322,21 @@ class Game:
             words.append(f"r{m} cash {cash:.0f}, income {inc:.0f} x {n}, {int(p.tick) - t} ticks, "
                          f"{len(sent[0])} eco sends {so.bloonset if so else ''} at "
                          f"{','.join(str(o) for o, _x in sent[0])}")
-        s, kz = game(), dict(steps=EMPTY, zero=True, answer=self.follow)
+        bought, seen2, cash = [], {}, []
+        s, kz = game(), dict(steps=EMPTY, zero=True, answer=lambda r, _n: (self.follow(r), log(r, seen2, bought)))
         for m in range(1, self.k + 2):
             s = self.go(s, m, kz)
+            cash.append(f"r{m} {float(s.cash(ME)):.0f}")
             self.send(s, self.peers[m]["eco"])
             s = self.go(s, m + 1, kz)
         self.saver = dict(cash=float(s.cash(ME)), inc=float(s.income(ME)),
                           timer=float(s.state.players[ME].income_timer), lost=int(self.root.lives(ME)) - int(s.lives(ME)))
-        print(f"peer: " + "; ".join(words) + "; his field: " + ", ".join(
-            f"r{a} +{b} {P.NAMES.get(c, c)} at {d[0]:.0f},{d[1]:.0f} {len(e)} tiers" for a, b, c, d, e in self.his)
-              + f"; lives lost {int(self.root.lives(ME)) - int(p.lives(ME))}; the saver at r{self.k + 2}: cash "
-              f"{self.saver['cash']:.0f}, income {self.saver['inc']:.0f}, lives lost {self.saver['lost']}", flush=True)
+        field = lambda xs: ", ".join(f"r{a} +{b} {P.NAMES.get(c, c)} at {d[0]:.0f},{d[1]:.0f} {len(e)} tiers"  # noqa: E731
+                                     for a, b, c, d, e in xs)
+        print(f"peer: " + "; ".join(words) + f"; his field: {field(self.his)}; lives lost "
+              f"{int(self.root.lives(ME)) - int(p.lives(ME))}; the saver: cash at the rounds' starts {', '.join(cash)}, "
+              f"bought {field(bought)}; at r{self.k + 2}: cash {self.saver['cash']:.0f}, income "
+              f"{self.saver['inc']:.0f}, lives lost {self.saver['lost']}", flush=True)
 
     @staticmethod
     def queue(q: Any, acts: Sequence[tuple[int, Any]], ticks: int, start: int, who: int = ME) -> list[tuple[int, Any]]:
