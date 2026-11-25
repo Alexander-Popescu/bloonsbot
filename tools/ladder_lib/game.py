@@ -303,7 +303,8 @@ def run_ladder_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier
         pro, slots, r, sampler, start_lives = gs.pro, gs.slots, gs.r, gs.sampler, gs.start_lives
         res.update({"bot_towers": game["bot_towers"], "opp_towers": game["opp_towers"], "map": game["map"],
                     "bot_slot": b, "seed": game["seed"], "max_ticks": game["max_ticks"],
-                    "loadout_note": gs.loadout_note, "start": gs.start, "plan_sha256": plan_sha256(game["map"])})
+                    "loadout_note": gs.loadout_note, "start": gs.start, "plan_sha256": plan_sha256(game["map"]),
+                    "plan": plan_lists(game["map"], game["bot_side"])})
         bot_log: list[tuple] = []
         pro_log: list[tuple] = []
         drv = Driver(r, slots, b, bot_log, pro_log, sampler, int(cfg.max_ticks) + G.CHUNK_TICKS)
@@ -470,6 +471,15 @@ def plan_sha256(map_name: str) -> str | None:
 
     f = PL.PLANS_DIR / f"{map_name}.json"
     return hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else None
+
+
+def plan_lists(map_name: str, side: str) -> dict[str, list[dict[str, Any]]]:
+    """The bot's plan of the map side as the game reads it (``plan.load``): ``{"economy": [item], "defence":
+    [item]}`` (``Step.to_dict``)."""
+    from bloonsim.decision_core import plan as PL
+
+    p = PL.load(str(map_name), str(side))
+    return {"economy": [s.to_dict() for s in p.economy], "defence": [s.to_dict() for s in p.defence]}
 
 
 def no_plan(fids: Sequence[str]) -> list[str]:
