@@ -176,6 +176,82 @@ def task(job: tuple) -> dict:
     return out
 
 
+_SHARE: dict = {}
+
+
+def trace(job: tuple) -> tuple:
+    """``--share``: plan ``i`` of the search's enumerated list on its map side valued with every ``Game.fwd`` call
+    (the value games' 60-tick steps, the saver's included) recorded: (the engine state hash at the call's start,
+    the hash of the plan's steps not done on that state (economy, defence), the ticks every Rollout stepped in the
+    call, forks included); (i, value, forks, calls, the ticks stepped in all)."""
+    from bloonsim.decision_core import plan as P
+    from bloonsim.decision_core import react as R
+    from bloonsim.fast.rollout import Rollout
+
+    from ladder_lib import search as S
+
+    mp, side, i = job
+    if not _SHARE:
+        g = game(mp, side)
+        _SHARE["g"], _SHARE["plans"], _SHARE["ticks"] = g, [*S.candidates(g), g.prev], [0]
+        step = Rollout.step
+
+        def counted(self, n=1, **kw):
+            done = step(self, n, **kw)
+            _SHARE["ticks"][0] += done
+            return done
+
+        Rollout.step = counted
+        fwd = S.Game.fwd
+
+        def fwd_traced(self, r, ticks, **kw):
+            st, pl = r.state, kw.get("steps") or P.Plan()
+            rest = tuple(tuple(repr(pl.all[j]) for j in range(a, b) if not P.done(pl, j, st, S.ME))
+                         for a, b in ((0, len(pl.economy)), (len(pl.economy), len(pl.all))))
+            t0, h = _SHARE["ticks"][0], int(r.state_hash())
+            out = fwd(self, r, ticks, **kw)
+            _SHARE["calls"].append((h, rest, _SHARE["ticks"][0] - t0))
+            return out
+
+        S.Game.fwd = fwd_traced
+    g, plan = _SHARE["g"], _SHARE["plans"][i]
+    _SHARE["calls"], t0, n = [], _SHARE["ticks"][0], R.FORKS[0]
+    v, _games = g.value(plan)
+    return i, v, R.FORKS[0] - n, _SHARE["calls"], _SHARE["ticks"][0] - t0
+
+
+def share(mp: str, side: str, n: int, procs: int) -> int:
+    """``--share N``: the first ``N`` plans the search values on the map side (``search.candidates`` and the
+    previous result, in the search's order), each traced (:func:`trace`); per plan, against the plans before it:
+    the first call whose key is new, as a share of the plan's stepped ticks, and the ticks of the calls whose key
+    was seen (a cache at the calls' starts would skip them), for two keys: (state hash) alone (an upper bound:
+    a cache must also know the plan's later reads agree) and (state hash, the plan's steps not done)."""
+    import multiprocessing
+
+    from ladder_lib import search as S
+
+    t0 = time.perf_counter()
+    with multiprocessing.get_context("spawn").Pool(procs) as ex:
+        n = min(n, len([*S.candidates(game(mp, side)), 0]))
+        res = sorted(ex.imap_unordered(trace, [(mp, side, i) for i in range(n)]))
+    print(f"{n} plans traced in {time.perf_counter() - t0:.0f} s", flush=True)
+    for name, key in (("state", lambda c: c[0]), ("state + open steps", lambda c: (c[0], c[1]))):
+        seen, firsts, saved, total, dup = set(), [], 0, 0, 0
+        for _i, _v, _f, calls, ticks in res:
+            ks = [key(c) for c in calls]
+            new = next((j for j, k in enumerate(ks) if k not in seen), None)
+            firsts.append(1.0 if new is None else sum(c[2] for c in calls[:new]) / max(1, ticks))
+            saved += sum(c[2] for c, k in zip(calls, ks) if k in seen)
+            total += ticks
+            dup += new is None
+            seen.update(ks)
+        q = statistics.quantiles(firsts, n=10) if len(firsts) > 1 else firsts
+        print(f"key {name}: saved {saved:,} of {total:,} ticks ({saved / max(1, total):.1%}); plans whose every call "
+              f"was seen: {dup} of {len(res)}; the first new call at (share of the plan's ticks) deciles "
+              + " ".join(f"{x:.2f}" for x in q) + f", mean {statistics.mean(firsts):.2f}", flush=True)
+    return 0
+
+
 def flags(res: dict, med: dict, fail: dict) -> list[str]:
     out = [f"exception: {res['error'].strip().splitlines()[-1]}"] if res.get("error") else []
     for name, _v, _w, secs, _f, games in res["plans"]:
@@ -220,8 +296,11 @@ def main() -> int:
     ap.add_argument("--procs", type=int, default=3)
     ap.add_argument("--dump", default=None, help="per side and plan the value, forks and games as JSON (no times)")
     ap.add_argument("--rush", type=float, default=0.0, help="P2's round-3 rushes of this budget (rush())")
+    ap.add_argument("--share", type=int, default=0, help="the first N plans the search values: shared work (share())")
     a = ap.parse_args()
     maps = a.map or sorted({str(s["map"]) for s in P.ladder_seats(P.load_pool())})
+    if a.share:
+        return share(maps[0], a.side[0], a.share, a.procs)
     if a.rush:
         g = game(maps[0], a.side[0])
         return rush(g, fixed(g)["P2"], a.rush)
