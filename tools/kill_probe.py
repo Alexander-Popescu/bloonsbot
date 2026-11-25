@@ -278,7 +278,8 @@ def scale(recs, a, i, n):
                    "his_income": round(float(ms.players[him].income)), "his_def": round(dist[him][3]),
                    "his_money_window": round(float(ms.players[him].cash) + float(ms.players[him].income) * window
                                              / m.pay_ticks),
-                   "winner_is_me": None if m.winner is None else int(m.winner) == me}
+                   "winner_is_me": None if m.winner is None else int(m.winner) == me,
+                   "sim_lives": list(sim[0])}
             t0 = m.lives_at(him, t_rec)
             for w in (1200, 3000):
                 row[f"his_lost_{w}"] = t0 - m.lives_min(him, t_rec, t_rec + w)
@@ -336,6 +337,10 @@ def summary(files):
                 lv = r[mode]["level"] if r[mode]["fired"] else "-"
                 t[(k, band(r["round"]), lv)] += 1
         print(f"{mode}: (kind, round band, level fired or -): n", dict(sorted(t.items())))
+        drift = Counter((band(r["round"]), r["his_lives"] - r["sim_lives"][1] > 20) for r in rows
+                        if r["counted"] and r.get(mode, {}).get("fired") and r["pos"] != "t1" and "sim_lives" in r)
+        print(f"{mode}: fired controls (round band, his simulated lives more than 20 below the record's): n",
+              dict(sorted(drift.items())))
         for r in rows:
             o = r.get(mode)
             if r["counted"] and o and (o["fired"] or r["pos"] == "t1"):
@@ -345,6 +350,78 @@ def summary(files):
                       f"{r['his_cash']} inc {r['his_income']} window {r['his_money_window']} def {r['his_def']} | "
                       f"rec: he lost {r['his_lost_1200']}/{r['his_lost_3000']} ended {r['ended_1200']}/"
                       f"{r['ended_3000']} | he sent (cost, RBE) {sent(r)} | I win match {r['winner_is_me']}")
+
+
+def trace(recs, spec):
+    """``--trace MID,SEAT,ROUND``: the kill of seat SEAT at ROUND's start + 300 (``wait`` False) and its fork with
+    his all-in answer, every 60 ticks: his lives lost, the bloons on his track (type, sent or not), his towers and
+    their damage so far; then the same fork without our stream over as many ticks: the kill's own damage is the
+    difference."""
+    from bloonsim.decision_core import plan as P
+    mid, seat, rnd = spec.split(",")
+    me, rnd = int(seat), int(rnd)
+    him = 1 - me
+    rec = next(r for r in recs if r["match_id"] == mid)
+    m = KF.Rec(rec, {})
+    t_rec = next(s for r_, s in m.starts[me] if r_ == rnd) + 300
+    game = V.RecordGame(rec, "base")
+    gd = game.gd
+    off = int(rec.get("tick_offset") or 0)
+    for r_, s in m.starts[him]:  # his lives in the simulation against the record's, at each round start to the tick
+        if s >= t_rec:
+            break
+        while game.r.tick < s - off and game.advance(min(60, s - off - int(game.r.tick))):
+            pass
+        print(f"  r{r_} start: his lives sim {int(game.r.state.players[him].lives)} rec {m.lives_at(him, s)}; "
+              f"his board rec ${board_cost(m, game.r.state, gd, him, s)[2]:,.0f} sim "
+              f"${board_cost(m, game.r.state, gd, him, s)[3]:,.0f}")
+    print("his recorded action types before the tick:", dict(Counter(
+        x.get("type") for x in m.acts if int(x.get("p", -1)) == him and int(x["tick"]) < t_rec)))
+    print("our recorded sends before the tick (tick, set, his lives then, his lowest in the next 1200):",
+          [(int(x["tick"]), x["bloonset"], m.lives_at(him, int(x["tick"])),
+            m.lives_min(him, int(x["tick"]), int(x["tick"]) + 1200)) for x in m.sends(me, 0, t_rec)])
+    print("our recorded sends in the next 6000 ticks:", [(int(x["tick"]) - t_rec, x["bloonset"], m.lives_at(him, int(
+        x["tick"]))) for x in m.sends(me, t_rec, t_rec + 6000)], "his lives at +6000:", m.lives_at(him, t_rec + 6000))
+    ms, sim, dist, counted = setup(game, m, t_rec - off, t_rec, me)
+    print(f"{mid} seat {me} r{rnd} rec tick {t_rec}: rec lives me/him {m.lives_at(me, t_rec)}/{m.lives_at(him, t_rec)}"
+          f" sim {sim[0]}; cash rec {float(ms.players[me].cash):,.0f}/{float(ms.players[him].cash):,.0f} sim "
+          f"{sim[1][0]:,.0f}/{sim[1][1]:,.0f}; income him {float(ms.players[him].income):,.0f}; boards (rec n/sim n "
+          f"rec $/sim $) me {dist[me]} him {dist[him]}; clock {P.clock(ms)} side rounds "
+          f"{[int(s.round.round) for s in ms.sides]}; his powers {[(getattr(p, 'name', p), getattr(p, 'uses', None)) for p in ms.players[him].powers]}")
+    tw = lambda s: {i: f"{t.type_name} {tuple(t.upgrade_seq).count(0)}/{tuple(t.upgrade_seq).count(1)}"  # noqa: E731
+                    for i, t in s.sides[him].towers.items()}
+    print("his towers:", tw(ms), "rec board:", m.board(him, t_rec), "defence sale values:",
+          [(t.type_name, round(R._sale(t, ms, him, gd))) for t in R._defence(ms, him)])
+    b0 = ms.sides[him].bloons
+    print("on his track at the start:", dict(Counter((gd.bloon_order[b0.type_idx[k]], bool(b0.sent[k]))
+                                                    for k in range(b0.n) if b0.alive[k])))
+    towers = record_towers(dict(rec), him)
+    res = R.kill(clone_state(ms), me, gd, towers, [], {}, wait=False)
+    print("kill:", res and (res[0], words(res[1])))
+    if not (res and res[1]):
+        return
+    ticks = R.KILL_LAG + R.RUSH_TICKS
+    for label, stream in (("with our stream", res[1]), ("without it", [])):
+        buy, said = R._answer(him, gd, towers, R.KILL_LAG + R.DELAY_TICKS)
+        log = []
+
+        def spy(r, t, buy=buy, log=log):
+            buy(r, t)
+            s, ln = r.state.sides[him], int(r.lives(him)) - R._EXTRA_LIVES
+            if t % 60 == 0 or not log or ln != log[-1][1]:
+                b = s.bloons
+                log.append((t, ln, dict(Counter(gd.bloon_order[b.type_idx[k]] + "*" * bool(b.sent[k])
+                                                for k in range(b.n) if b.alive[k])), len(s.towers),
+                            {i: round(v) for i, v in (s.stats.get("damage_by_tower") or {}).items()}))
+        lost, hurt, n, r, _ = R.run(ms, me, gd, ours=res[0],
+                                    stream=stream, by=me, lag=R.KILL_LAG, foe=True, answer=spy,
+                                    ticks=ticks if stream else ticks_with, whole=not stream)
+        if stream:
+            ticks_with = n
+        print(f"--- {label}: ran {n} ticks, he lost {hurt}, we {lost}; his answer bought: {said}; towers now "
+              f"{tw(r.state)}")
+        for t, ln, bl, ntw, dmg in log:
+            print(f"  t{t} his lives {ln} towers {ntw} bloons {bl} damage by tower {dmg}")
 
 
 def _sales(level):
@@ -363,6 +440,7 @@ def main():
     ap.add_argument("--scale", type=int, help="every recorded t1 and both seats every N-th round from 7 (JSON rows)")
     ap.add_argument("--wait", action="store_true", help="with --scale: also react.kill with wait=True")
     ap.add_argument("--limit", type=int, help="with --scale: at most this many positions a record")
+    ap.add_argument("--trace", help="MID,SEAT,ROUND: the kill's fork there, every 60 ticks, with and without it")
     ap.add_argument("--sum", nargs="+", help="the counts and fired rows of --scale outputs")
     a = ap.parse_args()
     if a.sum:
@@ -373,6 +451,8 @@ def main():
         recs = [r for r in recs if r["match_id"] in a.only.split(",")]
     if a.scale:
         return scale(recs, a, i, n)
+    if a.trace:
+        return trace(recs, a.trace)
     pos = positions(recs, not a.no_kills, not a.no_controls)
     mids = [m for m in sorted(pos)][i::n]
     byid = {r["match_id"]: r for r in recs}

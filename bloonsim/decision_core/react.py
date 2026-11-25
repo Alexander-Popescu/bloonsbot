@@ -704,9 +704,11 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     it did any, is forked starting at the next round's start (``wait`` False: not; kept in ``seen`` and forked
     again by the same rule); when it does the damage there on both boards, that start is returned as the wait. At
     most :data:`KILL_N` candidates are forked in one call (``wait`` False: all). The candidates forked past the
-    first fork are rows of ``rows``.
+    first fork are rows of ``rows``. No kill is called against a board whose defence is more than half, by sale
+    value, towers played by flight or pointer inputs (``pool.REPORTED_TOWERS``): the forks make none of those inputs.
     ``offset``: the lives of his in ``state`` that are not his (a harness that keeps a recorded seat alive)."""
     from bloonsim.economy.ledger import round_ticks
+    from bloonsim.league.pool import REPORTED_TOWERS
     from bloonsim.match.actions import SellTower
     from bloonsim.match.snapshot import clone_state
 
@@ -717,6 +719,9 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
                 if getattr(t, "kind", "tower") == "tower")
     nat, hcash = _natural(gd, rnd), float(state.players[him].cash)
     if not top:
+        return None
+    worth = [(_sale(t, state, him, gd), t.type_name in REPORTED_TOWERS) for t in _defence(state, him)]
+    if 2 * sum(v for v, steered in worth if steered) > sum(v for v, _s in worth):
         return None
     # the damage of its last fork on his board as it stood
     found = lambda c: seen[_name(c)][-1] if _name(c) in seen else math.inf  # noqa: E731
