@@ -1159,6 +1159,13 @@ def replay_files(root: Path) -> list[Path]:
     return sorted(root.glob("*.btdbreplay")) if root.is_dir() else []
 
 
+def replay_room(path: Path) -> str:
+    """The replay file's arena room name (its ``.meta.json`` ``room_name``, the record's ``room.name``), "" when it has
+    no sidecar or no room."""
+    sc = sidecar_path(Path(path))
+    return str(json.loads(sc.read_text(encoding="utf-8")).get("room_name") or "").strip() if sc.is_file() else ""
+
+
 def ingest(path: str | Path, ds: str | Path, gd: "GameData | None" = None) -> dict[str, Any]:
     """Parse one replay file, extract its record and store it in the dataset ``ds`` (manifest entry with the
     replay's sha256 and :data:`REPLAY_EXTRACTOR_VERSION`). Returns the record."""
