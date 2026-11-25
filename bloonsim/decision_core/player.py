@@ -186,6 +186,23 @@ class PlanPlayer(RootPlayer):
                 self.sold.add(i)
                 self._note(f"plan step {i} ({P.words(self.steps, i)}) refused: {why}; the plan goes on without it")
 
+    def not_enacted(self, token: str, actions: Sequence[Any] | None = None) -> list[str]:
+        """The live loop did not send our actions stamped ``token`` (``actions``: only these; the loop's transaction
+        held behind a running one, or ended with them unsent): they are no longer pending, so the next call decides
+        again; a plan sell step among them is open again and a kill's sends go back to the front of its stream.
+        Returns the actions undone (words)."""
+        out = [x for x in self._pending if f"plan@{x[1]}" == token
+               and (actions is None or any(x[0] is a for a in actions))]
+        self._pending = [x for x in self._pending if not any(x is y for y in out)]
+        self.sold -= {i for a, _t, i in out if i is not None and self.steps[i].kind == "sell"}
+        self._stream[:0] = [a for a, _t, _i in out if type(a).__name__ == "SendBloons"]
+        if out:
+            self._note(f"{len(out)} actions of {token} not sent by the loop: decided again")
+        return [repr(a) for a, _t, _i in out]
+
+    def not_run(self, token: str, actions: Sequence[Any]) -> list[str]:
+        return self.not_enacted(token, actions)
+
     # ---- the plan ----
     def _step(self, st: Any, me: int, tick: int, thought: bool) -> list[Any]:
         """The plan's step whose turn it is (``plan.turn``) when it is due. A step that cannot be played at all (its tower does not stand, the

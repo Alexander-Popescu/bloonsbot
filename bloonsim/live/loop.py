@@ -1155,6 +1155,10 @@ class LiveLoop:
             return
         tick = int(req.obs.tick)
         token = getattr(tx, "token", None)  # the decision's stamp (TablesPlayer: Decision.token)
+        if token is None and paced:  # the actions' own stamp (PlanPlayer: ``search.root.stamp``)
+            from bloonsim.search.root import token_of
+
+            token = token_of(paced[0][0])
         why = self._stop_reason(req.obs)
         if why is not None:
             self._issue([a for a, _t in paced] or [s.action for s in tx.steps], req, False)  # counts the stop
@@ -1184,7 +1188,7 @@ class LiveLoop:
             if not keep:
                 self._not_enacted(token, "every action refused by the guard or held back")
                 return
-            tx = transaction_of(keep, tick, req.seq, gaps=kgaps, ticks_per_s=tps)
+            tx = transaction_of(keep, tick, req.seq, gaps=kgaps, ticks_per_s=tps, token=token or "")
         else:
             ktags = [None] * len(tx.steps)
         with self._tx_lock:
