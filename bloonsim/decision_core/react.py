@@ -249,11 +249,8 @@ def _spot(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str) -> tuple
     from bloonsim.maps_ai.placement import best_spot, can_place, pro_spot
 
     env = _spot_env(ms, side, gd, towers)
-    for fn in (pro_spot, best_spot):
-        try:
-            p = fn(env, typ)
-        except Exception:  # noqa: BLE001 - no book for this map side
-            p = None
+    for fn in (pro_spot, best_spot):  # a missing book: no spot (None), handled inside both
+        p = fn(env, typ)
         if p is not None and can_place(env, typ, float(p[0]), float(p[1])):
             return float(p[0]), float(p[1])
     return None

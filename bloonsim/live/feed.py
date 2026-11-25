@@ -727,8 +727,15 @@ def open_live(path: str | Path | None = None, *, channel: str = "auto", ring_nam
             pump.stop()
     ctx = LiveContext.from_trace_context(tc)
     ctx.offset = None  # live: estimated from the own income timer, then the round-1 alignment
-    slot = ctx.local_slot if ctx.local_slot in (0, 1) else 0
-    return reader, Importer(ctx), slot
+    return reader, Importer(ctx), local_slot(ctx)
+
+
+def local_slot(ctx: Any) -> int:
+    """Our player slot: the trace context's ``local_slot``; one printed line and slot 0 when it is neither 0 nor 1."""
+    if ctx.local_slot in (0, 1):
+        return int(ctx.local_slot)
+    print(f"the trace's local slot is {ctx.local_slot!r}, not 0 or 1: playing slot 0")
+    return 0
 
 
 def _status_line(st: StampedObservation, channel: str) -> str:
