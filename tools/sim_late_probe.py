@@ -27,11 +27,13 @@ def _rec(mid):
     return load_records(str(paths.records_dataset(mid)))[mid]
 
 
-def base_all(out, every=False, part=None):
+def base_all(out, every=False, part=None, only=None):
     """Base games of every pool record (``every``: every record of the dataset; ``part`` "K/N": the K-th of N slices
     of that list), in this process; writes {"detail": [...]} and prints the band table."""
     from bloonsim.league.pool import load_pool
     ids = sorted(load_records(str(paths.records_dir()))) if every else V.pool_records(load_pool())
+    if only:
+        ids = only.split(",")
     if part:
         k, n = (int(x) for x in part.split("/"))
         ids = ids[k::n]
@@ -198,6 +200,52 @@ def mid_rounds(files, r0=7, r1=12, big=5):
     print("summed |sim-rec| per round:", " ".join(f"r{r}:{v}" for r, v in tot.items()), "total", sum(tot.values()))
     for kind, _mx, line in sorted(rows, key=lambda x: (x[0] == "", x[0], -x[1])):
         print(line)
+
+
+def ug_maps():
+    """Every map of the dataset's records: its underground spans (``UnknownsConfig`` underground bit and span, both
+    sides, every route), and its records."""
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.unknowns import UnknownsConfig
+    unk = UnknownsConfig()
+    by = {}
+    for mid, rec in sorted(load_records(str(paths.records_dir())).items()):
+        by.setdefault(str(rec.get("map")), []).append(mid)
+    for mp, ids in sorted(by.items()):
+        gd = V._gd_of(_rec(ids[0]))
+        sp = {s: sum(len(r.underground) for r in side_routes(gd, mp, s, unk.link_flag_underground_bit,
+                                                              underground_span=unk.underground_span).values())
+              for s in ("left", "right")}
+        print(f"{mp} spans {sp} records {len(ids)} {','.join(ids)}")
+
+
+def versus(files, only=None):
+    """--base files of the same records (``only`` "ID,ID": these) under different settings, the first the
+    reference: per file the summed
+    |sim - rec| lives lost (rounds both played) over all rounds and rounds 1-6 / 7-12 / 13+, the seats whose summed
+    |sim - rec| is lower / equal / higher than in the first file, and the survive and death agreement of all cells."""
+    def load(f):
+        out, cells = {}, []
+        for g in json.loads(Path(f).read_text())["detail"]:
+            if g.get("crash") or (only and g["match_id"] not in only.split(",")):
+                continue
+            for s in (0, 1):
+                sim = {int(x[0]): x for x in g["rounds"][s]}
+                out[f"{g['match_id']}/{s}"] = {int(x["r"]): abs(int(sim[int(x["r"])][2] or 0) - int(x["lost"] or 0))
+                                              for x in g["record"][str(s)]["rounds"] if int(x["r"]) in sim}
+                cells += [c for c in V.seat_cells(g, s) if "censored" not in c]
+        return out, cells
+    ref, _c = load(files[0])
+    for f in files:
+        d, cells = load(f)
+        tot = lambda lo, hi: sum(v for s in d.values() for r, v in s.items() if lo <= r <= hi)  # noqa: E731
+        cmp = [(sum(d[k].values()) > sum(ref[k].values())) - (sum(d[k].values()) < sum(ref[k].values()))
+               for k in d if k in ref]
+        a = V._agg(cells)
+        print(f"{Path(f).name}: all {tot(0, 999)} r1-6 {tot(1, 6)} r7-12 {tot(7, 12)} r13+ {tot(13, 999)} | seats vs "
+              f"first: better {cmp.count(-1)} same {cmp.count(0)} worse {cmp.count(1)} | survive "
+              f"{a['survive_agreement']} {a['counts']['survive_agree']}/{a['counts']['survive']} death "
+              f"{a['death_agreement']} {a['counts']['died_agree']}/{a['counts']['died']}")
 
 
 def one(mid):
@@ -426,6 +474,9 @@ ap.add_argument("--trace", nargs="+", help="TRACE SLOT [T0 [IGNORE ...]] with --
                                              "the trace the record was built from, frame by frame")
 ap.add_argument("--lag", type=int, help="replayed sends land this many ticks after their stamp (a trace record: 0)")
 ap.add_argument("--rtt", help="paths.PRO_SEND_RTT_TICKS for this run: N, or none (every send at its stamp + --lag)")
+ap.add_argument("--ids", help="ID,ID,... with --base: these records")
+ap.add_argument("--ug-maps", action="store_true", help="the dataset's maps: underground spans and records")
+ap.add_argument("--vs", nargs="+", help="--base files of the same records, the first the reference")
 ap.add_argument("--unk", nargs="+", help="KEY=VALUE ...: UnknownsConfig fields for this run (str, int, float, bool)")
 a = ap.parse_args()
 if a.unk:
@@ -449,8 +500,12 @@ if a.seats:
     seats(a.seats)
 elif a.mid:
     mid_rounds(a.mid)
+elif a.ug_maps:
+    ug_maps()
+elif a.vs:
+    versus(a.vs, a.ids)
 elif a.base:
-    base_all(a.base, a.all, a.part)
+    base_all(a.base, a.all, a.part, a.ids)
 elif a.match and a.acts:
     for m in a.match.split(","):
         print("==", m)
