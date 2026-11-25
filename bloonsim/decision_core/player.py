@@ -16,9 +16,9 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing o
    back on the plan soonest (:func:`~.react.defend`), or the kill's sales and sends;
 2. else the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
    the cash beyond the stream's, and the kill is called off when we would be dead before he is); else **the
-   plan**: its first step the board does not satisfy (a due eco step before it while it waits for cash,
-   :func:`~.plan.turn`), issued when it is due (:func:`~.plan.due`). That is also the return to the plan after a reaction, and what "the plan
-   no longer fits" comes to: the bot is at the first step its board does not satisfy.
+   plan**: what :func:`~.plan.next` plays now (a due defence step, read before the think and played instead of
+   it; else the first open economy step). What is done is read from the board, so after a reaction the bot is
+   back at the first open step of each list.
 
 What it shows (the overlay, the decision log's ``plan`` records, :meth:`report`): :attr:`queue`, the plan's next
 steps in words, and :attr:`weighing`, every fork of the last think (rows of :mod:`~.react`).
@@ -36,7 +36,8 @@ from bloonsim.decision_core import react as R
 SCHEMA = "plan/1"
 #: a think every this many ticks
 PERIOD_TICKS = R.THINK_TICKS
-#: after a reaction, and when the danger trigger fires, the next think comes this soon (the answer has landed)
+#: when the danger trigger fires, the next think comes this soon after the last (after a reaction: the answer's
+#: landing delay, ``react.delay``, plus 6)
 URGENT_TICKS = R.DELAY_TICKS + 6
 #: an action of ours with no result after this many ticks is taken as lost (above the live maximum decision ->
 #: result, 230 ticks, ``tools/live_measure.py``)
@@ -206,8 +207,8 @@ class PlanPlayer:
         self._fresh.append(msg)
 
     def _new_match(self) -> None:
-        self.steps: tuple[P.Step, ...] | None = None  # loaded at the first call (the map side is the state's)
-        self.sold: set[int] = set()  # the plan's sell steps that went out
+        self.steps: P.Plan | None = None  # loaded at the first call (the map side is the state's)
+        self.dropped: set[int] = set()  # the plan steps the plan goes on without (refused, not playable)
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
         self._refused: set[int] = set()  # the buy steps refused once: issued next at their planned spot
         self._issued: dict[int, tuple[float, float]] = {}  # a buy step's issued spot until its tower is seen
@@ -265,7 +266,8 @@ class PlanPlayer:
         if self.steps is None:
             sd = st.sides[me]
             self.steps = P.load(str(sd.map_name), str(sd.map_side))
-            self._note(f"plan {sd.map_name} {sd.map_side}: {len(self.steps)} steps")
+            self._note(f"plan {sd.map_name} {sd.map_side}: {len(self.steps.economy)} economy, "
+                       f"{len(self.steps.defence)} defence steps")
         self.enact_results(getattr(obs, "action_results", None) or ())
         self._follow(st, me)
         self._fit(st, me)
@@ -277,11 +279,13 @@ class PlanPlayer:
         acts: list[Any] = []
         self._of = {}
         if not self._pending:
-            thought = tick >= self._think_at
+            nx = P.next(self.steps, st, me, self.gd, self.dropped)
+            # a due defence step the cash covers is played before any think
+            thought = tick >= self._think_at and (nx is None or nx[0] < len(self.steps.economy))
             if thought:
                 acts = self._think(st, me, tick)
             # a kill under way: no plan step is played with its cash
-            acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought))
+            acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought, nx))
         if acts:
             token = f"plan@{tick}"
             clear_tokens(keep=token)
@@ -311,22 +315,20 @@ class PlanPlayer:
                     self._note(f"plan step {i} ({P.words(self.steps, i)}) refused at {at}: {why}; the legality "
                                f"check passed it; issued next at its planned spot")
                 else:
-                    self.sold.add(i)
+                    self.dropped.add(i)
                     self._note(f"plan step {i} ({P.words(self.steps, i)}) refused again at {at}: {why}; the plan "
                                f"goes on without it")
             elif i is not None and why in REFUSED_FOR_GOOD:
-                self.sold.add(i)
+                self.dropped.add(i)
                 self._note(f"plan step {i} ({P.words(self.steps, i)}) refused: {why}; the plan goes on without it")
 
     def not_enacted(self, token: str, actions: Sequence[Any] | None = None) -> list[str]:
         """The live loop did not send our actions stamped ``token`` (``actions``: only these; the loop's transaction
         held behind a running one, or ended with them unsent): they are no longer pending, so the next call decides
-        again; a plan sell step among them is open again and a kill's sends go back to the front of its stream.
-        Returns the actions undone (words)."""
+        again; a kill's sends go back to the front of its stream. Returns the actions undone (words)."""
         out = [x for x in self._pending if f"plan@{x[1]}" == token
                and (actions is None or any(x[0] is a for a in actions))]
         self._pending = [x for x in self._pending if not any(x is y for y in out)]
-        self.sold -= {i for a, _t, i in out if i is not None and self.steps[i].kind == "sell"}
         self._stream[:0] = [a for a, _t, _i in out if type(a).__name__ == "SendBloons"]
         if out:
             self._note(f"{len(out)} actions of {token} not sent by the loop: decided again")
@@ -336,32 +338,26 @@ class PlanPlayer:
         return self.not_enacted(token, actions)
 
     # ---- the plan ----
-    def _step(self, st: Any, me: int, tick: int, thought: bool) -> list[Any]:
-        """The plan's step whose turn it is (``plan.turn``) when it is due. A step that cannot be played at all (its tower does not stand, the
-        engine has no price for it) is dropped. A money step (``react.money``) is issued by ``react.money_step``: only on a call whose think
+    def _step(self, st: Any, me: int, tick: int, thought: bool, nx: tuple | None) -> list[Any]:
+        """The plan step ``plan.next`` plays now (``nx``), a placement at :meth:`_place`'s spot (none legal: the
+        step is dropped). An economy step is issued by ``react.money_step``: only on a call whose think
         (``thought``, else one run now) bought nothing and keeps no cash (:attr:`_keep`): the think's answer comes
-        first, and so does the purchase it waits to pay from cash instead of selling a farm; when no purchase
-        helps, the step is played whether the board holds or not."""
-        import math
-
-        while True:
-            i = P.turn(self.steps, st, me, self.gd, self.sold)
-            if i is None:
-                return []
-            s = self.steps[i]
-            acts = P.actions(s, st, me, self.gd) if s.kind != "buy" else tuple(x for x in (self._place(st, me, i),) if x)
-            if acts and (s.kind == "eco" or P.cost(acts, st, me, self.gd) < math.inf):
-                break
-            self.sold.add(i)
-            self._note(f"plan step {i} ({P.words(self.steps, i)}) cannot be played; the plan goes on without it")
-        if not P.due(s, acts, st, me, self.gd):
+        first, and so does the purchase it waits to pay from cash instead of selling a farm."""
+        if nx is None:
             return []
-        if R.money(s):
+        i, acts = nx
+        s = self.steps.all[i]
+        if s.kind == "buy":
+            a = self._place(st, me, i)
+            if a is None:
+                self.dropped.add(i)
+                self._note(f"plan step {i} ({P.words(self.steps, i)}) has no legal spot; the plan goes on without it")
+                return []
+            acts = (a,)
+        if i < len(self.steps.economy):
             ans = R.money_step(thought, lambda: self._keep, lambda: self._think(st, me, tick))
             if ans is not None:
                 return ans
-        if s.kind == "sell":
-            self.sold.add(i)
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
             self._issued[i] = self._respot(i, (float(acts[0].x), float(acts[0].y)))
         self.steps_played += 1
@@ -369,17 +365,18 @@ class PlanPlayer:
         return list(acts)
 
     def _own(self, st: Any, me: int, a: Any) -> Any:
-        """An answer's action as it is issued: the placement of a buy step of the plan not done (a tower of its
-        type at its spot) goes out as that step's (:meth:`_place`: its offset; :attr:`_issued`: the tower is
-        followed; its result is the step's); any other action as it is."""
-        import math
-
-        i = None if type(a).__name__ != "PlaceTower" else next(
-            (i for i, s in enumerate(self.steps) if s.kind == "buy" and s.tower == a.tower
-             and math.dist(s.spot, (a.x, a.y)) <= P.SPOT_PX and not P.done(self.steps, i, st, me, self.sold)), None)
+        """An answer's action as it is issued: a placement plays the plan step ``plan.claim`` gives it (a buy step
+        at its spot goes out as that step's, :meth:`_place`: its offset; a tower of a type the defence list still
+        has open as a placement closes that step at its own spot); :attr:`_issued`: the tower is followed; its
+        result is the step's. Any other action as it is."""
+        plan, i = P.claim(self.steps, st, me, a, self.dropped)
         if i is None:
             return a
-        a = self._place(st, me, i) or a
+        if math.dist(self.steps.all[i].spot, (float(a.x), float(a.y))) <= P.SPOT_PX:
+            a = self._place(st, me, i) or a
+        else:
+            self.steps = plan
+            self._spot0[i] = (float(a.x), float(a.y))
         self._issued[i] = self._respot(i, (float(a.x), float(a.y)))
         self._of[id(a)] = i
         return a
@@ -393,7 +390,7 @@ class PlanPlayer:
         """A buy step not done whose spot a standing tower has made illegal moves to the legal spot nearest it
         (``plan.fit``, the rule of the forks too), so the answers and the plan place it there; a step whose
         placement is on its way is left."""
-        self.steps, moved = P.fit(self.steps, st, me, self.gd, self.sold, skip=self._issued)
+        self.steps, moved = P.fit(self.steps, st, me, self.gd, self.dropped, skip=self._issued)
         for i, q in moved:
             self._spot0[i] = q
             self._note(f"plan step {i} ({P.words(self.steps, i)}): its spot is not legal on the board, moved to "
@@ -406,9 +403,9 @@ class PlanPlayer:
         import math
 
         for i, q in list(self._issued.items()):
-            s = self.steps[i]
+            s = self.steps.all[i]
             if P.tower_at(st, me, s.tower, q) is None:
-                spots = [x.spot for x in self.steps if x.kind == "buy" and x.tower == s.tower and x is not s]
+                spots = [x.spot for x in self.steps.all if x.kind == "buy" and x.tower == s.tower and x is not s]
                 near = [(math.dist((float(t.x), float(t.y)), q), float(t.x), float(t.y))
                         for t in st.sides[me].towers.values() if t.type_name == s.tower
                         and not any(math.dist((float(t.x), float(t.y)), p) <= P.SPOT_PX for p in spots)]
@@ -438,15 +435,15 @@ class PlanPlayer:
         from bloonsim.maps_ai.placement import legal, nearest_legal
         from bloonsim.match.actions import PlaceTower
 
-        s, sd, gd = self.steps[i], st.sides[me], self.gd
+        s, sd, gd = self.steps.all[i], st.sides[me], self.gd
         x, y = self._spot0.setdefault(i, s.spot)
         rng = random.Random(f"{sd.map_name}/{sd.map_side}/{i}")
         dx, dy = (0.0, 0.0) if i in self._refused else (rng.uniform(-JITTER_PX, JITTER_PX),
                                                          rng.uniform(-JITTER_PX, JITTER_PX))
         fp, origin = footprint_of(gd, str(s.tower)), field_origin(sd)
-        later = [(footprint_of(gd, str(v.tower)), v.spot) for j, v in enumerate(self.steps)
+        later = [(footprint_of(gd, str(v.tower)), v.spot) for j, v in enumerate(self.steps.all)
                  if v.kind == "buy" and j != i and math.dist(v.spot, s.spot) > P.SPOT_PX
-                 and not P.done(self.steps, j, st, me, self.sold) and legal(sd, gd, str(v.tower), *v.spot)]
+                 and not P.done(self.steps, j, st, me, self.dropped) and legal(sd, gd, str(v.tower), *v.spot)]
         for k in (1.0, 0.5, 0.0):
             q = (min(max(x + k * dx, 0.0), C.SIDE_WIDTH - 1.0), min(max(y + k * dy, 0.0), C.SIDE_HEIGHT - 1.0))
             if legal(sd, gd, str(s.tower), *q) and not any(footprints_overlap(f, p, fp, q, origin) for f, p in later):
@@ -477,7 +474,7 @@ class PlanPlayer:
             c = P.cost([a for a in self._stream if type(a).__name__ == "SendBloons"] or self._stream, st, me, gd)
             spare = clone_state(st)
             spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
-        ans = R.defend(spare, me, gd, towers, self.steps, self.sold, rows)
+        ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows)
         rows += off
         self._keep = R.keeps(rows)  # the cash is waited for: no money step meanwhile
         acts = [self._own(st, me, a) for a in ans.actions] if ans is not None else []
@@ -491,7 +488,7 @@ class PlanPlayer:
                 acts = acts or self._send(st, me)
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
-        self._think_at = tick + (URGENT_TICKS if acts else PERIOD_TICKS)
+        self._think_at = tick + (max(map(R.delay, acts)) + 6 if acts else PERIOD_TICKS)  # the answer has landed
         dt = time.perf_counter() - t0
         self.slowest_think_s = max(self.slowest_think_s, dt)
         k = self.kill_forks > f0  # slowest think that forked for a kill, and slowest that did not
@@ -530,11 +527,11 @@ class PlanPlayer:
 
     # ---- what it shows ----
     def _show(self, st: Any, me: int, tick: int, acts: Sequence[Any]) -> None:
-        steps = self.steps or ()
+        pl = self.steps or P.Plan()
         rnd = int(st.round.current or 0)
-        todo = [i for i in range(len(steps)) if not P.done(steps, i, st, me, self.sold)][:QUEUE_N]
-        self.queue = [P.words(steps, i) + (" (behind)" if int(steps[i].round) < rnd else "") for i in todo]
-        if not steps:
+        self.queue = [f"{k}: {P.words(pl, i)}" for k, d in (("economy", False), ("defence", True))
+                      for i in P.open_steps(pl, st, me, self.dropped, d)[:QUEUE_N // 2]]
+        if not pl.all:
             self.queue = [f"no plan for {st.sides[me].map_name} {st.sides[me].map_side}"]
         words = [R.row_words(r) for r in self.weighing]
         if (self.queue, words) == self._shown and not acts and not self._fresh:
@@ -564,7 +561,7 @@ class PlanPlayer:
 
     def report(self) -> dict[str, Any]:
         return {"decisions": self.n_thinks, "reactions": self.reactions, "kills": self.kills,
-                "steps_played": self.steps_played, "plan_steps": len(self.steps or ()),
+                "steps_played": self.steps_played, "plan_steps": len(self.steps.all if self.steps else ()),
                 "kill_checks": self.kill_checks, "kill_forks": self.kill_forks, "kill_triggers": dict(self.kill_triggers),
                 "kill_think_s": {"without a kill fork": self.kill_think_s[0], "with": self.kill_think_s[1]},
                 "forks_run": R.FORKS[0] - self._forks0, "slowest_think_s": round(self.slowest_think_s, 3), "queue": list(self.queue),
