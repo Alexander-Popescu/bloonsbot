@@ -358,10 +358,10 @@ def powers(ms: Any, side: int, gd: Any, only: Sequence[str] | None = None) -> li
 
 
 def _resort(a: Answer) -> tuple:
-    """The resort ``a`` belongs to, in the order they are gone through: plan steps, upgrades and Red Hot Spikes from
-    cash; Tower Boost; a new tower from cash; plan steps and upgrades paid by farm sales; a new tower paid by farm
-    sales."""
-    return bool(a.sells), max(a.group, 2)
+    """The resort ``a`` belongs to, in the order they are gone through: plan steps and upgrades from cash; Red Hot
+    Spikes; Tower Boost; a new tower from cash; plan steps and upgrades paid by farm sales; a new tower paid by
+    farm sales. A power (three uses a match) is weighed only when no purchase the cash pays holds."""
+    return bool(a.sells), max(a.group, 1)
 
 
 def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[P.Step], sold: Any, rows: list,
