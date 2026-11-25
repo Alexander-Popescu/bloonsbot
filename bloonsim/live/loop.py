@@ -746,13 +746,13 @@ class LiveLoop:
     is disarmed (its ``disarmed`` or a ``dropped: disarmed`` result) or ``stop_fn()`` returns a reason (e.g. the
     opponent-disconnected dialog seen on the UI tree).
 
-    ``period_ticks``: the decision cadence (the player's own: 6); a periodic decision's deadline is the next decision
+    ``period_ticks``: the dispatch cadence (None: ``league.game.BOT_PERIOD_TICKS``, the ladder game's); a periodic decision's deadline is the next decision
     frame's expected arrival (its frame's build time + ``period_ticks`` / 60 s / speed, or ``deadline_s`` after
     dispatch when given). ``event_deadline_s``: a send-triggered decision's deadline after the send frame was built.
     ``preempt``: a new send cancels a running periodic decision."""
 
     def __init__(self, feed: Any, player: Any, actuator: Any = None, clock: Callable[[], float] | None = None, *,
-                 period_ticks: int = 60, realtime: bool = True, deadline_s: float | None = None,
+                 period_ticks: int | None = None, realtime: bool = True, deadline_s: float | None = None,
                  event_deadline_s: float = 0.4, preempt: bool = True, log_path: str | None = None,
                  step_timeout: float = 5.0, fork_config: dict[str, Any] | None = None,
                  warm_up: bool = True, think_mode: str | None = None, aim: Any = None,
@@ -813,6 +813,8 @@ class LiveLoop:
         self._res_rows: list[list[Any]] = []  # polled results not yet in a latency row
         self.results: list[ActionResult] = []  # every polled result, in poll order
         self.result_notes: list[str] = []  # failed / refused / dropped, one line each
+        if period_ticks is None:  # the ladder game's observation period: the player schedules its own thinks
+            from bloonsim.league.game import BOT_PERIOD_TICKS as period_ticks
         self.period_ticks = max(1, int(period_ticks))
         self.realtime = bool(realtime)
         self.deadline_s = deadline_s
@@ -1614,7 +1616,7 @@ def replay_feed(path: str, *, player: int | None = None, speed: float = 1.0, fas
 
 def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = False, preset_name: str = "default",
               overrides: dict[str, Any] | None = None, log_path: str | None = None, max_ticks: int | None = None,
-              skip_ticks: int = 0, period_ticks: int = 60, event_deadline_s: float = 0.4,
+              skip_ticks: int = 0, period_ticks: int | None = None, event_deadline_s: float = 0.4,
               decision_log: str | None = None, decider: Any = None,
               think_mode: str | None = "deferred", spot_margin: float | None = None,
               from_log: str | None = None) -> dict[str, Any]:
@@ -1676,7 +1678,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--summary", default=None, help="write the summary JSON here")
     r.add_argument("--max-ticks", type=int, default=None)
     r.add_argument("--skip-ticks", type=int, default=0)
-    r.add_argument("--period", type=int, default=60)
+    r.add_argument("--period", type=int, default=None, help="dispatch period, ticks (default league.game.BOT_PERIOD_TICKS)")
     r.add_argument("--event-deadline", type=float, default=0.4, help="inline only")
     r.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred",
                    help="deferred (default): thinks on the think thread, results at their ready tick; inline: thinks "

@@ -58,6 +58,28 @@ def landing(sessions: list[Path]) -> None:
         for k in sorted(by):
             print(row(k, by[k]))
         print(row("every kind", [x for v in by.values() for x in v]))
+    print(" plan sessions, the action's own frame -> first ring input -> last ring input -> game event, ticks at 60 Hz"
+          " (check: verify ticks / wall ticks)")
+    parts: dict[str, list[list[float]]] = defaultdict(lambda: [[], [], [], []])
+    for s in sessions:
+        if not s.name.endswith("_plan"):
+            continue
+        for r in jl(s / "act.jsonl"):
+            ev = (r.get("effect") or {}).get("event_tick")
+            if ev is None or r.get("t_first_input") is None or r.get("t_frame_source") is None:
+                continue
+            f, i0, i1 = r["t_frame_source"], r["t_first_input"], r["t_last_input"]
+            p = parts[r["kind"]]
+            p[0].append((i0 - f) * HZ)
+            p[1].append((i1 - i0) * HZ)
+            p[2].append(ev - r["tick"] - (i1 - f) * HZ)
+            if r.get("t_verified") and r["t_verified"] > f:
+                p[3].append((r["verify_tick"] - r["tick"]) / ((r["t_verified"] - f) * HZ))
+    for k in sorted(parts):
+        a, b, c, d = parts[k]
+        print(f"  {k:<14} n={len(a):<3} frame->first input median {q(a, .5):5.1f} max {max(a):6.1f} | inputs "
+              f"median {q(b, .5):5.1f} max {max(b):6.1f} | last input->event median {q(c, .5):5.1f} max "
+              f"{max(c):6.1f} | check {q(d, .5):.2f}")
     since = [r["tick"] - r["since"] for s in sessions if s.name.endswith("_plan")
              for r in jl(s / "lat.jsonl") if r.get("kind") == "periodic" and r.get("since") is not None]
     print(row("live dispatch period (plan)", since))
