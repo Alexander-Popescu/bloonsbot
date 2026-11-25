@@ -542,8 +542,7 @@ BASE_REPLAY = True
 
 
 def replay(rec: dict[str, Any], actions: Sequence["TimedAction"] | None, gd: "GameData", want: Iterable[int], *,
-           on_state: Any = None, until: int | None = None, dataset: Any = None,
-           base: bool | None = None) -> "propos.Recon":
+           on_state: Any = None, until: int | None = None, base: bool | None = None) -> "propos.Recon":
     """[base-replay] The one replay of a record the positions, the calibration forks (``tools/proof.py``) and the
     takeover positions read their states from: ``propos.replay_base`` (``base``, default :data:`BASE_REPLAY`;
     ``actions`` unused) or the resync replay of ``actions`` (the replay a positions folder was built with is its index
@@ -551,7 +550,7 @@ def replay(rec: dict[str, Any], actions: Sequence["TimedAction"] | None, gd: "Ga
     from bloonsim.trace import propos as PP
 
     if BASE_REPLAY if base is None else base:
-        return PP.replay_base(rec, gd, want, dataset=dataset, on_state=on_state, until=until)
+        return PP.replay_base(rec, gd, want, on_state=on_state, until=until)
     if actions is None:
         raise ValueError("the resync replay needs the record's inputs")
     return PP.replay_record(rec, actions, gd, want, resync=True, on_state=on_state, until=until)
@@ -574,11 +573,10 @@ def aimed_slots(rec: dict[str, Any]) -> list[int]:
 
 
 def build_match(rec: dict[str, Any], actions: list["TimedAction"], gd: "GameData", *, out: Path,
-                every_payout: bool = True, report: bool = False, calib: bool = True,
-                dataset: Any = None) -> dict[str, Any]:
+                every_payout: bool = True, report: bool = False, calib: bool = True) -> dict[str, Any]:
     """Replay one record, write ``out/<match_id>.jsonl`` (header + rows, sorted keys: a rebuild is byte-identical)
     and ``out/calib/<match_id>.jsonl``; returns its ``_index.json`` entry. ``report``: also the seeds-off replay's
-    first divergence (the resync replay). ``dataset``: the records' dataset ([base-replay])."""
+    first divergence (the resync replay)."""
     from bloonsim.trace import propos as PP
 
     t_wall = time.perf_counter()
@@ -603,7 +601,7 @@ def build_match(rec: dict[str, Any], actions: list["TimedAction"], gd: "GameData
     # the replay runs on to the last calibration window's end (the survive side reads its leaks there)
     ends = [int(p["end"]) for ps in cal.points.values() for p in ps] if cal is not None else []
     until = min(max(want + ends + [0]), max(want + [_last_tick(rec)]))
-    recon = replay(rec, actions, gd, want, on_state=on_state, until=until, dataset=dataset)
+    recon = replay(rec, actions, gd, want, on_state=on_state, until=until)
     fid = _fidelities(rec, recon, want)
     for row in rows:
         f = fid[row["tick"]]

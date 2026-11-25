@@ -218,52 +218,20 @@ def _read_lines(path: Path) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------------------------------------------------------
 # the dataset
 # ------------------------------------------------------------------------------------------------------------------
-def dataset_dir() -> Path:
-    """The pool's dataset (``pool.json`` ``dataset.path``), else the default one."""
-    from bloonsim.league import pool as P
+def find_record(mid: str) -> tuple[dict[str, Any], Path]:
+    """(the record, the dataset dir holding its inputs): [records-dataset] ``paths.records_dataset(mid)``. The
+    positions rows the positions are checked against are ``paths.positions_dir()``'s (:func:`v6_rows`)."""
+    from bloonsim.players.pro import load_records
 
-    try:
-        p = (P.load_pool().get("dataset") or {}).get("path")
-    except (OSError, ValueError):
-        p = None
-    if p:
-        return Path(p)
-    from bloonsim.trace.dataset import default_dataset_dir
-
-    return Path(default_dataset_dir())
+    d = paths.records_dataset(mid)
+    return dict(load_records(str(d))[mid]), d
 
 
-def find_record(ds: Path, mid: str) -> tuple[dict[str, Any], Path]:
-    """(the record, the dataset dir holding its inputs): [records-dataset] the ``paths.PRO_RECORDS_DATASET`` folder when
-    it holds the record (``paths.records_dataset``), else the v6 re-extraction (``positions_v6/dataset``) before the
-    main dataset, as ``trace.positions.load_records`` overlays them. Reads ``matches.jsonl`` line by line. The
-    ``positions_v6`` rows the positions are checked against stay the pool dataset's (:func:`v6_rows`)."""
-    from bloonsim.trace import dataset as DS
+def v6_rows(mid: str) -> dict[tuple[int, int], dict[str, Any]]:
+    """(engine tick, player) -> the ``paths.POOL_POSITIONS`` row."""
     from bloonsim.trace import positions as PS
 
-    first = paths.records_dataset(ds, mid)
-    dirs = [Path(ds) / PS.POSITIONS_V6 / PS.V6_DATASET, Path(ds)]
-    if Path(first) != Path(ds):
-        dirs.insert(0, Path(first))
-    for d in dirs:
-        f = d / DS.MATCHES
-        if not f.is_file():
-            continue
-        with open(f, encoding="utf-8") as fh:
-            for raw in fh:
-                if mid not in raw:
-                    continue
-                r = json.loads(raw)
-                if str(r.get("match_id")) == mid:
-                    return r, d
-    raise KeyError(f"record {mid} is in neither {Path(ds) / PS.POSITIONS_V6 / PS.V6_DATASET} nor {ds}")
-
-
-def v6_rows(ds: Path, mid: str) -> dict[tuple[int, int], dict[str, Any]]:
-    """(engine tick, player) -> the ``positions_v6`` row."""
-    from bloonsim.trace import positions as PS
-
-    f = Path(ds) / paths.POOL_POSITIONS / f"{mid}.jsonl"
+    f = paths.positions_dir() / f"{mid}.jsonl"
     if not f.is_file():
         return {}
     return {(int(r["tick"]), int(r["player"])): r for r in PS.iter_rows(f)}
@@ -335,7 +303,7 @@ def game_ends() -> list[tuple[int, int]]:
         from bloonsim.league import pool as P
         from bloonsim.trace import positions as PS
 
-        index = PS.load_index(dataset_dir() / paths.POOL_POSITIONS)
+        index = PS.load_index(paths.positions_dir())
         for s in P.load_pool()["seats"]:
             e = (index.get(str(s["match_id"])) or {}).get("last_tick")
             if e is not None:
@@ -462,15 +430,15 @@ def candidates(rec: Mapping[str, Any], rows: Mapping[tuple[int, int], Mapping[st
     return out, why
 
 
-def build_record(mid: str, seats: Sequence[Mapping[str, Any]], ds: Path) -> dict[str, Any]:
+def build_record(mid: str, seats: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Build one record's positions (module docstring) and write its part file; returns the part's record line."""
     from bloonsim.fork.pool import dumps
     from bloonsim.trace import dataset as DS
     from bloonsim.trace import propos as PP
 
     t0 = time.perf_counter()
-    rec, where = find_record(ds, mid)
-    rows = v6_rows(ds, mid)
+    rec, where = find_record(mid)
+    rows = v6_rows(mid)
     gd = PP.game_data(rec)
     picks: list[dict[str, Any]] = []
     why: Counter = Counter()
@@ -489,7 +457,7 @@ def build_record(mid: str, seats: Sequence[Mapping[str, Any]], ds: Path) -> dict
         from bloonsim.trace import positions as PS
 
         # [base-replay] the replay the rows were read from (the positions folder's index entry), so the states match
-        base = PS.replay_of(PS.load_index(Path(ds) / paths.POOL_POSITIONS).get(mid))
+        base = PS.replay_of(PS.load_index(paths.positions_dir()).get(mid))
         actions = None if base else DS.load_inputs(where, mid)[0]
         want = sorted({p["S"] for p in picks})
         recon = PS.replay(rec, actions, gd, want, base=base)
@@ -1369,7 +1337,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not seats:
             print(f"{a.match}: no pool seat", file=sys.stderr)
             return 1
-        head = build_record(a.match, seats, dataset_dir())
+        head = build_record(a.match, seats)
         print(json.dumps(head, sort_keys=True, default=str))
         return 0
     if cmd == "list":

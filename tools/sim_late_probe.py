@@ -9,7 +9,7 @@
   sim_late_probe.py --match MID --acts T0 T1 [--all]        the record's actions, boards, lives
   sim_late_probe.py --match MID --trace TRACE SLOT [T0 [IGNORE ...]]   the base game against the recorder trace its
       record was built from (tools/build_dataset.py --out DIR --ingest TRACE --no-sim), frame by frame: first difference
-  --dataset DIR   the record's dataset folder (default the pool's);  --lag N   send lag (a trace record: 0)
+  --dataset DIR   the records dataset folder (default paths.PRO_RECORDS_DATASET);  --lag N   send lag (a trace record: 0)
 """
 import argparse
 import json
@@ -22,32 +22,16 @@ from bloonsim.league import paths, validity as V  # noqa: E402
 from bloonsim.players.pro import load_records  # noqa: E402
 
 
-DATASET = None
-
-
-def _ds():
-    if DATASET:
-        return DATASET
-    from bloonsim.league.pool import load_pool
-    pool = load_pool()
-    ds = str((pool.get("dataset") or {}).get("path") or "")
-    if not ds:
-        from bloonsim.trace.dataset import default_dataset_dir
-        ds = str(default_dataset_dir())
-    return ds
-
-
-def _rec(ds, mid):
-    return load_records(str(paths.records_dataset(ds, mid)))[mid]
+def _rec(mid):
+    return load_records(str(paths.records_dataset(mid)))[mid]
 
 
 def base_all(out):
     """Base games of every pool record, in this process; writes {"detail": [...]} and prints the band table."""
     from bloonsim.league.pool import load_pool
-    ds = _ds()
     res = []
     for mid in V.pool_records(load_pool()):
-        g = V.run_match(_rec(ds, mid), "base", ds)
+        g = V.run_match(_rec(mid), "base")
         print(mid, g["end"], g["lives"], g["wall_s"], (g["crash"] or "")[-200:], flush=True)
         res.append(g)
     Path(out).write_text(json.dumps({"detail": res}, default=str))
@@ -66,14 +50,13 @@ def base_all(out):
 
 def from_file(path, band):
     doc = json.loads(Path(path).read_text())
-    ds = _ds()
     rows = []
     for g in doc["detail"]:
         if g["mode"] != "base" or g.get("crash"):
             if g.get("crash"):
                 print("CRASH", g["match_id"], g["mode"], str(g["crash"])[:200])
             continue
-        rec = _rec(ds, g["match_id"])
+        rec = _rec(g["match_id"])
         gd = V._gd_of(rec)
         g = dict(g)
         g["record"] = {}
@@ -103,9 +86,8 @@ def from_file(path, band):
 def seats(path):
     """Every seat of a --base file: the towers he placed, the per-round lives lost sim - record (rounds both played),
     and the sum of their absolute values."""
-    ds = _ds()
     for g in json.loads(Path(path).read_text())["detail"]:
-        rec = _rec(ds, g["match_id"])
+        rec = _rec(g["match_id"])
         for s in (0, 1):
             tw = sorted({str(a.get("tower_type")) for a in rec.get("actions") or ()
                          if a.get("type") == "PlaceTower" and int(a.get("p", -1)) == s})
@@ -117,9 +99,8 @@ def seats(path):
 
 
 def one(mid):
-    ds = _ds()
-    rec = _rec(ds, mid)
-    g = V.run_match(rec, "base", ds)
+    rec = _rec(mid)
+    g = V.run_match(rec, "base")
     print("end", g["end"], "lives", g["lives"], "crash", g["crash"], "result", rec.get("result"))
     for s in (0, 1):
         print(f"seat {s}", {k: v for k, v in g["record"][str(s)].items() if k != "rounds"})
@@ -145,10 +126,9 @@ def events(mid, slot, r0, r1, q=60):
     """Seat ``slot``, rounds r0..r1: the record's lives steps beside the sim's leaks (per ``q`` ticks, by bloon type),
     and every rejected action of the game."""
     from collections import Counter
-    ds = _ds()
-    rec = _rec(ds, mid)
+    rec = _rec(mid)
     off = int(rec.get("tick_offset") or 0)
-    game = V.RecordGame(rec, "base", ds)
+    game = V.RecordGame(rec, "base")
     r = game.r
     i = 0
     leaks, rej, rstart, unk = {}, [], {}, Counter()
@@ -200,8 +180,7 @@ def watch(mid, slot, t0, t1, step):
     """Seat ``slot``'s field every ``step`` ticks of t0..t1: bloons (type, distance, health), tasks, and each tower's
     weapons (phase, timer, target)."""
     from collections import Counter
-    ds = _ds()
-    game = V.RecordGame(_rec(ds, mid), "base", ds)
+    game = V.RecordGame(_rec(mid), "base")
     r = game.r
     while r.tick < t0 and game.advance(min(60, t0 - r.tick)):
         pass
@@ -231,10 +210,9 @@ def trace_diff(mid, path, slot, t0, ignore):
     from bloonsim.trace.reader import Trace
     from bloonsim.trace.sim_export import SimExporter, sim_frames
     from bloonsim.trace.view import Names, canonical, compare
-    ds = _ds()
-    rec = _rec(ds, mid)
+    rec = _rec(mid)
     off = int(rec.get("tick_offset") or 0)
-    game = V.RecordGame(rec, "base", ds)
+    game = V.RecordGame(rec, "base")
     r = game.r
     tr = Trace.open(path)
     ex = SimExporter(game.gd)
@@ -300,12 +278,13 @@ ap.add_argument("--match")
 ap.add_argument("--base")
 ap.add_argument("--all", action="store_true")
 ap.add_argument("--seats", help="a --base file: every seat's towers and lives lost sim - record per round")
-ap.add_argument("--dataset", help="with --match: the record's dataset folder (default the pool's)")
+ap.add_argument("--dataset", help="the records dataset folder (sets paths.PRO_RECORDS_DATASET)")
 ap.add_argument("--trace", nargs="+", help="TRACE SLOT [T0 [IGNORE ...]] with --match: the base game against "
                                              "the trace the record was built from, frame by frame")
 ap.add_argument("--lag", type=int, help="replayed sends land this many ticks after their stamp (a trace record: 0)")
 a = ap.parse_args()
-DATASET = a.dataset
+if a.dataset:
+    paths.PRO_RECORDS_DATASET = str(Path(a.dataset).resolve())
 if a.lag is not None:
     paths.PRO_SEND_LAG_TICKS = a.lag
 if a.seats:

@@ -100,13 +100,15 @@ POOL_EXCLUDE_LOTTERY = False
 #: [zomg-only] the same exact-name set). The one
 #: definition is ``dataset_tables.PRO_ROOMS_EXACT``.
 POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
-#: [records-dataset] the dataset the pro seats' records, inputs and withdrawal sidecars are loaded from: a folder name
-#: under ``<main checkout>/game_data/datasets/`` (an absolute path is taken as is). The pool (its ids, the screening
-#: facts: ``positions_v6``, fidelity) stays on the pool's own dataset; a record is played from this folder when it holds
-#: the record (``matches.jsonl``) and ``inputs/<id>.json``, else from the pool's dataset (counted in
-#: :data:`RECORDS_FALLBACK`). ``real_matches_v7``: the extractor-version-7 re-extraction of the same replay files
-#: (inputs carry ``tick_recv``, :data:`PRO_SEND_RTT_TICKS`). None = the pool's dataset for every record.
-#: ``tools/validity_base.py --dataset DIR`` overrides it. ``real_matches_v8`` (2026-11-13, retime): extractor
+#: [records-dataset] the one dataset of the pool: ``pool.build_pool`` screens it by default and every pro seat's record,
+#: inputs and withdrawal sidecar are loaded from it (:func:`records_dataset`): a folder name under
+#: ``<main checkout>/game_data/datasets/`` (an absolute path is taken as is). A pool record it does not hold, or the
+#: folder missing, fails the load with one line naming it; there is no fallback. ``real_matches_v20`` (2026-11-25,
+#: dataset-guard): the ZOMG-room replay files only (``tools/build_dataset.py --v6`` default ``--rooms``), replay
+#: extractor version 18; inputs equal to v18's for the records v18 holds and to ``real_matches``' for the other 11
+#: (DVV*); withdrawal sidecars from ``real_matches/withdrawals``. History: ``real_matches_v7``: the
+#: extractor-version-7 re-extraction of the same replay files (inputs carry ``tick_recv``, :data:`PRO_SEND_RTT_TICKS`).
+#: ``real_matches_v8`` (2026-11-13, retime): extractor
 #: version 8, the Knock Out's victim tower named by his placement ordinal ([opp-ref]); otherwise as v7.
 #: ``real_matches_v9`` (2026-11-13, sim-audit): extractor version 9, every event-31 pickup per seat (``collects``:
 #: ``players.pro`` rule (n) replays them instead of the player's own clicks); withdrawal sidecars as v8's.
@@ -137,16 +139,15 @@ POOL_ROOMS: tuple[str, ...] = PRO_ROOMS_EXACT
 #: sidecars as v16's.
 #: ``real_matches_v18`` (2026-11-13, sim-audit round 12): extractor version 18 ([bank-cycle] behind ``cash_before``: a
 #: bank's deposits one ``ceil(window / MaxShots * 60) + 1``-tick cycle apart). Inputs and sidecars as v17's.
-PRO_RECORDS_DATASET: str | None = "real_matches_v18"
-#: [base-replay] the positions folder (under the pool's dataset) the pool screening (``pool.screen_records``: the seat
-#: fidelity), ``reference.json`` (the winner rows) and the takeover positions (``takeover``: the rows at S and E)
-#: read. ``"positions_v6"``: the resync replay of 2026-11-06 (SetCash / SetLives mirror). ``"positions_v18_base"``
+PRO_RECORDS_DATASET: str = "real_matches_v20"
+#: [base-replay] the positions folder the pool screening (``pool.screen_records``: the seat fidelity),
+#: ``reference.json`` (the winner rows) and the takeover positions (``takeover``: the rows at S and E) read
+#: (:func:`positions_dir`): a path under ``<main checkout>/game_data/datasets/``. ``"real_matches/positions_v6"``: the
+#: resync replay of 2026-11-06 (SetCash / SetLives mirror). ``"real_matches/positions_v18_base"``
 #: (``tools/build_positions.py`` with ``trace.positions.BASE_REPLAY``, 2026-11-13, core ABI 21): the league's base
 #: game of the v18 records (under it a seat that dies early in the base game fails its unreached rows of the
 #: pool's fidelity check).
-POOL_POSITIONS: str = "positions_v6"
-#: the match ids :func:`records_dataset` sent back to the pool's dataset in this process (not in the records dataset)
-RECORDS_FALLBACK: set[str] = set()
+POOL_POSITIONS: str = "real_matches/positions_v6"
 
 
 def datasets_dir() -> Path:
@@ -154,13 +155,19 @@ def datasets_dir() -> Path:
     return main_checkout() / "game_data" / "datasets"
 
 
-def records_dir() -> Path | None:
-    """The folder of :data:`PRO_RECORDS_DATASET` (None when it is None or empty)."""
-    v = PRO_RECORDS_DATASET
-    if not v:
-        return None
-    p = Path(str(v))
-    return p if p.is_absolute() else datasets_dir() / p
+def positions_dir() -> Path:
+    """The folder of :data:`POOL_POSITIONS`."""
+    return datasets_dir() / POOL_POSITIONS
+
+
+def records_dir() -> Path:
+    """The folder of :data:`PRO_RECORDS_DATASET`; a missing folder fails with one line naming it."""
+    p = Path(str(PRO_RECORDS_DATASET))
+    p = p if p.is_absolute() else datasets_dir() / p
+    if not (p / "matches.jsonl").is_file():
+        raise FileNotFoundError(f"records dataset {PRO_RECORDS_DATASET} missing: no {p / 'matches.jsonl'} "
+                                f"(paths.PRO_RECORDS_DATASET)")
+    return p
 
 
 def missing_reason(d: Path, match_id: str) -> str | None:
@@ -177,43 +184,27 @@ def missing_reason(d: Path, match_id: str) -> str | None:
         return f"matches.jsonl unreadable ({type(e).__name__})"
 
 
-def holds_record(d: Path, match_id: str) -> bool:
-    """``d`` holds ``inputs/<id>.json`` and the record in ``matches.jsonl``."""
-    return missing_reason(d, match_id) is None
-
-
-def records_dataset(pool_dataset: str | Path | None, match_id: str) -> Path:
+def records_dataset(match_id: str) -> Path:
     """[records-dataset] The directory a pool record's record, inputs and withdrawal sidecar are loaded from: the
-    :data:`PRO_RECORDS_DATASET` folder when it is set and holds the record (:func:`holds_record`), else
-    ``pool_dataset`` (None / "": the default dataset); a fallback while the constant is set is added to
-    :data:`RECORDS_FALLBACK`."""
+    :data:`PRO_RECORDS_DATASET` folder; a record it does not hold fails with one line naming both."""
     d = records_dir()
-    if d is not None and holds_record(d, str(match_id)):
-        return d
-    if d is not None:
-        RECORDS_FALLBACK.add(str(match_id))
-    if pool_dataset:
-        return Path(pool_dataset)
-    from bloonsim.trace.dataset import default_dataset_dir
-
-    return Path(default_dataset_dir())
+    why = missing_reason(d, str(match_id))
+    if why is not None:
+        raise FileNotFoundError(f"records dataset {PRO_RECORDS_DATASET}: {match_id} {why} ({d})")
+    return d
 
 
 def records_dataset_facts(match_ids: list[str] | tuple[str, ...] | set[str]) -> dict:
-    """``{name, path, manifest_sha256, records, fallback, fallback_ids}`` of :data:`PRO_RECORDS_DATASET` over
-    ``match_ids`` (``records``: how many it holds; None facts when the constant is None)."""
-    d = records_dir()
-    if d is None:
-        return {"name": None, "path": None, "manifest_sha256": None, "records": 0, "fallback": 0,
-                "fallback_ids": []}
+    """``{name, path, manifest_sha256, records}`` of :data:`PRO_RECORDS_DATASET` over ``match_ids`` (every one is
+    checked with :func:`records_dataset`)."""
     from bloonsim.trace.dataset import MANIFEST, sha256_file
 
-    why = {str(m): missing_reason(d, str(m)) for m in sorted(match_ids)}
-    miss = [f"{m} ({r})" for m, r in why.items() if r is not None]
+    d = records_dir()
+    for m in sorted(match_ids):
+        records_dataset(str(m))
     man = d / MANIFEST
     return {"name": str(PRO_RECORDS_DATASET), "path": str(d),
-            "manifest_sha256": sha256_file(man) if man.is_file() else None, "records": len(why) - len(miss),
-            "fallback": len(miss), "fallback_ids": miss}
+            "manifest_sha256": sha256_file(man) if man.is_file() else None, "records": len(match_ids)}
 
 
 def main_checkout() -> Path:

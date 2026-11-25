@@ -480,7 +480,7 @@ class RecordGame:
     ends at the record's end ([end-tick] :func:`record_end_tick`, [end-at-death] :func:`record_death`) plus
     ``game.END_PAD_TICKS``."""
 
-    def __init__(self, rec: Mapping[str, Any], mode: str, dataset: str | Path, gd: Any = None) -> None:
+    def __init__(self, rec: Mapping[str, Any], mode: str, gd: Any = None) -> None:
         from bloonsim.fast import Rollout
         from bloonsim.league import game as G
         from bloonsim.match.match import new_state
@@ -507,7 +507,7 @@ class RecordGame:
             kind = "pro_reacting" if s == rs else "pro_recorded"
             fx = {"fid": f"{mid}/{s}#0", "seat": f"{mid}/{s}", "seed": seat_seed(mid, s), "opp_kind": kind,
                   "withhold": True, "seat_row": {**self.seats[s], "match_id": mid}, "retime": retime}
-            self.players.append(G.make_opponent(fx, gd, s, str(dataset)))
+            self.players.append(G.make_opponent(fx, gd, s))
         self.slots = [PlayerSlot(p, decision_period_ticks=1, reaction_delay_ticks=0) for p in self.players]
         self.r = r = Rollout(new_state(self.cfg, gd), gd, copy=False, require_native=False)
         for i, sl in enumerate(self.slots):
@@ -540,7 +540,7 @@ class RecordGame:
         return True
 
 
-def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[str, Any]:
+def run_match(rec: Mapping[str, Any], mode: str) -> dict[str, Any]:
     """Play one validity game of ``rec`` (``mode`` in :data:`MODES`) and return ``{match_id, mode, react_slot, seed,
     end: {reason, winner, round, tick}, lives, rounds: [per slot [[r, lives, lost, def_value, cash, income, tick], ...]],
     record: {slot: {rounds, died, death_round, final_round, ended}}, react, pro, digest, native, wall_s, crash}``.
@@ -563,7 +563,7 @@ def run_match(rec: Mapping[str, Any], mode: str, dataset: str | Path) -> dict[st
         for s in (0, 1):
             rr = recorded_rounds(rec, s, gd)
             out["record"][str(s)] = {"rounds": rr, **record_outcome(rec, s, rr)}
-        game = RecordGame(rec, mode, dataset, gd)
+        game = RecordGame(rec, mode, gd)
         players = game.players
         r = game.r
         out["native"] = bool(r.is_native)
@@ -912,13 +912,8 @@ def pool_records(pool: Mapping[str, Any]) -> list[str]:
     if paths.POOL_EXCLUDE_TOWERS and recs:
         from bloonsim.players.pro import load_records
 
-        ds = str((pool.get("dataset") or {}).get("path") or "")
-        if not ds:
-            from bloonsim.trace.dataset import default_dataset_dir
-
-            ds = str(default_dataset_dir())
         def _rec(m: str) -> Mapping[str, Any] | None:  # [records-dataset] the record the games play
-            return load_records(str(paths.records_dataset(ds, m))).get(m)
+            return load_records(str(paths.records_dataset(m))).get(m)
 
         recs = {m for m in recs if (r := _rec(m)) is None or not excluded_towers(dict(r))}
     for f in schedule(dict(pool)):
@@ -931,7 +926,7 @@ def pool_records(pool: Mapping[str, Any]) -> list[str]:
 
 
 def _worker() -> int:
-    """``--worker``: one JSON job ``{i, match_id, mode, dataset}`` per stdin line -> one ``{i, result}`` line on a
+    """``--worker``: one JSON job ``{i, match_id, mode}`` per stdin line -> one ``{i, result}`` line on a
     private copy of stdout (anything else printed goes to stderr)."""
     from bloonsim.players.pro import load_records
 
@@ -945,8 +940,8 @@ def _worker() -> int:
         job = json.loads(line)
         try:
             # [records-dataset] the record from the records dataset; run_match's seats resolve theirs the same way
-            rec = load_records(str(paths.records_dataset(job["dataset"], str(job["match_id"]))))[str(job["match_id"])]
-            res = run_match(rec, str(job["mode"]), str(job["dataset"]))
+            rec = load_records(str(paths.records_dataset(str(job["match_id"]))))[str(job["match_id"])]
+            res = run_match(rec, str(job["mode"]))
         except Exception as e:  # noqa: BLE001
             res = {"match_id": job["match_id"], "mode": job["mode"], "crash": _crash_text(e)}
         out.write(json.dumps({"i": job["i"], "result": res}, default=str, separators=(",", ":")) + "\n")
@@ -1010,7 +1005,7 @@ class _W:
 
 
 def run_jobs(jobs: Sequence[dict[str, Any]], workers: int, game_timeout: float, log: Any = print) -> list[dict]:
-    """Run ``jobs`` (``{i, match_id, mode, dataset}``) in ``workers`` worker processes; the results in job order."""
+    """Run ``jobs`` (``{i, match_id, mode}``) in ``workers`` worker processes; the results in job order."""
     q: "queue.Queue[tuple[int, int, str | None]]" = queue.Queue()
     pending = deque(jobs)
     results: dict[int, dict[str, Any]] = {}
@@ -1304,15 +1299,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     t0 = time.monotonic()
     pool = load_pool()
-    ds = str((pool.get("dataset") or {}).get("path") or "")
-    if not ds:
-        from bloonsim.trace.dataset import default_dataset_dir
-
-        ds = str(default_dataset_dir())
+    ds = str((pool.get("dataset") or {}).get("path") or paths.records_dir())
     mids = pool_records(pool)
     if a.limit is not None:
         mids = mids[: max(0, int(a.limit))]
-    jobs = [{"i": i * len(MODES) + j, "match_id": mid, "mode": mode, "dataset": ds}
+    jobs = [{"i": i * len(MODES) + j, "match_id": mid, "mode": mode}
             for i, mid in enumerate(mids) for j, mode in enumerate(MODES)]
     out_path = Path(a.out) if a.out else paths.path(paths.VALIDITY)
     print(f"validity: {len(mids)} records x {len(MODES)} games = {len(jobs)} games on {a.workers} workers "
