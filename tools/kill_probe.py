@@ -325,6 +325,7 @@ def summary(files):
                 rows.append(json.loads(line[4:]))
             elif line.startswith("# tally:"):
                 tally.update(ast.literal_eval(line.split(":", 1)[1].strip()))
+    rows = list({(r["mid"], r["t"], r["me"]): r for r in rows}.values())  # a position run twice: its last row
     print("reach:", {k: v for k, v in tally.items() if len(k) == 2}, "rows:",
           dict(Counter((r["pos"] == "t1", r["counted"]) for r in rows)), "(t1, counted)")
     recs, gds = {r["match_id"]: r for r in KF.load()[0]}, {}
