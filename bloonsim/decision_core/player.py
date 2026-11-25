@@ -486,11 +486,13 @@ class PlanPlayer:
         """A buy step not done whose spot a standing tower has made illegal moves to the legal spot nearest it
         (``plan.fit``, the rule of the forks too), so the answers and the plan place it there; a step whose
         placement is on its way is left."""
+        old = self.steps.all
         self.steps, moved = P.fit(self.steps, st, me, self.gd, self.dropped, skip=self._issued)
         for i, q in moved:
             self._spot0[i] = q
-            self._note(f"plan step {i} ({P.words(self.steps, i)}): its spot is not legal on the board, moved to "
-                       f"{q[0]:.0f},{q[1]:.0f}")
+            if math.dist(old[i].spot, q) >= 1.0:  # a move under 1 px is not noted
+                self._note(f"plan step {i} ({P.words(self.steps, i)}): its spot is not legal on the board, moved "
+                           f"to {q[0]:.0f},{q[1]:.0f}")
 
     def _follow(self, st: Any, me: int) -> None:
         """An issued placement whose tower stands elsewhere (the live enactor moves a spot that lacks room): the
