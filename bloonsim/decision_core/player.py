@@ -216,7 +216,8 @@ class PlanPlayer:
         self.queue: list[str] = []
         self.weighing: list[dict[str, Any]] = []
         self._kill_rows: list[dict[str, Any]] = []
-        self._pending: list[tuple[Any, int, int | None]] = []  # (action, tick, plan step) with no result yet
+        # (action, tick, plan step, its mark: :meth:`_mark`) with no result yet
+        self._pending: list[tuple[Any, int, int | None, Any]] = []
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
         self._think_at = self._last_think = 0
@@ -273,7 +274,7 @@ class PlanPlayer:
         self.enact_results(getattr(obs, "action_results", None) or ())
         self._follow(st, me)
         self._fit(st, me)
-        self._pending = [x for x in self._pending if tick - x[1] <= RETRY_TICKS]
+        self._pending = [x for x in self._pending if tick - x[1] <= RETRY_TICKS and not self._landed(st, me, x)]
         lives = int(st.players[me].lives)
         leak, self._lives = self._lives is not None and lives < self._lives, lives
         if urgent or in_danger(obs_deep_rbe(obs), leak):
@@ -291,7 +292,7 @@ class PlanPlayer:
             token = f"plan@{tick}"
             clear_tokens(keep=token)
             stamp(acts, token)
-            self._pending += [(a, tick, self._of.get(id(a))) for a in acts]
+            self._pending += [(a, tick, self._of.get(id(a)), self._mark(st, me, a)) for a in acts]
         self._show(st, me, tick, acts)
         return out + acts
 
@@ -330,10 +331,38 @@ class PlanPlayer:
         out = [x for x in self._pending if f"plan@{x[1]}" == token
                and (actions is None or any(x[0] is a for a in actions))]
         self._pending = [x for x in self._pending if not any(x is y for y in out)]
-        self._stream[:0] = [a for a, _t, _i in out if type(a).__name__ == "SendBloons"]
+        self._stream[:0] = [x[0] for x in out if type(x[0]).__name__ == "SendBloons"]
         if out:
             self._note(f"{len(out)} actions of {token} not sent by the loop: decided again")
-        return [repr(a) for a, _t, _i in out]
+        return [repr(x[0]) for x in out]
+
+    @staticmethod
+    def _mark(st: Any, me: int, a: Any) -> Any:
+        """What :meth:`_landed` compares on the board, read when ``a`` is issued: an upgrade's tier count on its path,
+        a power's uses; else None."""
+        name = type(a).__name__
+        if name == "UpgradeTower":
+            t = st.sides[me].towers.get(int(a.tower_id))
+            return None if t is None else tuple(t.upgrade_seq).count(int(a.path))
+        if name == "ActivatePower":
+            return next((int(p.uses) for p in st.players[me].powers if str(p.power) == str(a.power)), None)
+        return None
+
+    @staticmethod
+    def _landed(st: Any, me: int, x: tuple) -> bool:
+        """Whether pending action ``x``'s effect is on the board already (its result not seen yet): a tower of the
+        placement's type within :data:`MOVED_PX` of its spot; the upgrade's tier above its mark; the sold tower
+        gone; the power's uses changed. A send is never read as landed (its result clears it)."""
+        a, mark, name, tw = x[0], x[3], type(x[0]).__name__, st.sides[me].towers
+        if name == "PlaceTower":
+            return any(t.type_name == a.tower and math.dist((float(t.x), float(t.y)), (float(a.x), float(a.y)))
+                       <= MOVED_PX for t in tw.values())
+        if name == "UpgradeTower":
+            t = tw.get(int(a.tower_id))
+            return t is not None and mark is not None and tuple(t.upgrade_seq).count(int(a.path)) > mark
+        if name == "SellTower":
+            return int(a.tower_id) not in tw
+        return name == "ActivatePower" and mark != PlanPlayer._mark(st, me, a)
 
     def not_run(self, token: str, actions: Sequence[Any]) -> list[str]:
         return self.not_enacted(token, actions)
@@ -477,10 +506,10 @@ class PlanPlayer:
             spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
         self.thinks_pending += bool(self._pending)
         ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows,
-                       pending=[(a, t + R.delay(a)) for a, t, _i in self._pending])
+                       pending=[(x[0], x[1] + R.delay(x[0])) for x in self._pending])
         rows += off
         self._keep = R.keeps(rows)  # the cash is waited for: no money step meanwhile
-        acts = [self._own(st, me, a) for a in ans.actions if all(a != x for x, _t, _i in self._pending)] \
+        acts = [self._own(st, me, a) for a in ans.actions if all(a != x[0] for x in self._pending)] \
             if ans is not None else []
         self._kill_rows = []
         f0 = self.kill_forks
