@@ -31,8 +31,8 @@ round with every purchase, bought now or at the first layer of the round the cas
 Spikes are offered at every layer. Inside a round the lines are kept in groups by the set of defence purchases
 (non-farm towers placed and upgraded) they made in the round and their Red Hot Spikes steps, every group's best
 before any group's second, up to
-``WIDTH`` (:meth:`Search.select`). At a valued round's end the best ``END_N`` lines of each group are valued by
-their futures and the ``WIDTH`` best by that value go on (:meth:`Search.end`). Round k's search plays the stored
+``WIDTH`` (:meth:`Search.select`). At a valued round's end the best ``END_N`` lines of each group, at most
+``END_W`` lines, are valued by their futures and go on in the order of that value (:meth:`Search.end`). Round k's search plays the stored
 plan's rounds before k, searches rounds k to k+2 and stores the line's rounds up to k+1 (``ladder.py rounds`` does
 this round after round).
 """
@@ -50,8 +50,9 @@ from typing import Any, Sequence
 SCHEMA = "plan-search/2"
 #: the plan clock's grid in ticks
 D = 60
-#: lines kept per layer; of each group (defence purchases of the round) valued by their futures at a round's end
-WIDTH, END_N = 32, 1
+#: lines kept per layer; of each group (defence purchases of the round) valued by their futures at a round's end,
+#: and the lines valued there at most (the groups' bests in the order of :meth:`Search.select`)
+WIDTH, END_N, END_W = 32, 1, 16
 #: coverage spots per tower type besides the map book's spots
 N_COVER = 4
 #: the rounds after a future's round m+1 before its economy is read (the same round for the three futures, a rush
@@ -283,17 +284,19 @@ class Game:
                 break
         return self.value(c, int(r.lives(ME)))
 
-    def playout(self, r: Any, known: Sequence[float] = ()) -> list[float]:
+    def playout(self, r: Any, known: Sequence[float] = ()) -> tuple[list[float], int]:
         """The score at every valued round end of the line that stops at ``r``, with the round bloons only; a round
-        end ``r`` is past keeps its ``known`` value (the parent line's: later moves do not change it)."""
-        c, ws = r.clone(), []
+        end ``r`` is past keeps its ``known`` value (the parent line's: later moves do not change it). With the
+        lives it loses by the next valued round end."""
+        c, ws, lost = r.clone(), [], None
         for i, m in enumerate(self.marks):
             if c.round > m:
                 ws.append(known[i])
             else:
                 self.run(c, rnd=m + 1)
                 ws.append(self.value(c))
-        return ws
+                lost = int(r.lives(ME)) - int(c.lives(ME)) if lost is None else lost
+        return ws, lost or 0
 
     # ---- the futures ----
     def payouts(self, ticks: int) -> int:
@@ -357,19 +360,26 @@ class Game:
             if not stream and name != "bloons":
                 continue
             lost, _his, _n, f, _at = R.run(ms, ME, self.gd, towers=self.towers, steps=steps, **kw)
+            buys = [f"+{int(x.tick) - int(r.tick)} {type(x.action).__name__} "
+                    + str(getattr(x.action, "tower", None) or getattr(x.action, "tower_id", ""))
+                    + (f" ${float(x.info['cost']):.0f}" if "cost" in (x.info or {}) else "")
+                    for x in f.state.action_results[len(ms.action_results):] if int(x.player) == ME and x.accepted
+                    and type(x.action).__name__ in ("PlaceTower", "UpgradeTower", "SellTower")]
             self.run(f, rnd=m + 2)
             ws.append(self.value(f) if f.over else self.forward(f, m + 2 + FORWARD_ROUNDS))
             said.append(f"{name} {lost} lost, {len(farms(ms) - farms(f.state))} farms sold, "
-                        f"{spikes(f.state) - spikes(ms)} spikes, ends r{f.round}+{P.clock(f.state)[1]}, {ws[-1]:.0f}")
+                        f"{spikes(f.state) - spikes(ms)} spikes, bought [{', '.join(buys)}], "
+                        f"ends r{f.round}+{P.clock(f.state)[1]}, {ws[-1]:.0f}")
         return sum(ws) / len(ws), f"r{m + 1} rush {words} (budget {budget:.0f}): " + "; ".join(said)
 
 
 class Node:
-    #: ``said``: its futures in words at the last valued round end
-    __slots__ = ("r", "obs", "line", "ws", "val", "t0", "fresh", "said")
+    #: ``lost``: the lives its playout loses by the next valued round end; ``said``: its futures in words at the
+    #: last valued round end
+    __slots__ = ("r", "obs", "line", "ws", "val", "t0", "fresh", "lost", "said")
 
-    def __init__(self, r: Any, line: tuple, ws: list, t0: int, said: str = "") -> None:
-        self.r, self.line, self.ws, self.t0, self.fresh, self.said = r, line, ws, t0, True, said
+    def __init__(self, r: Any, line: tuple, ws: list, t0: int, lost: int = 0) -> None:
+        self.r, self.line, self.ws, self.t0, self.fresh, self.lost, self.said = r, line, ws, t0, True, lost, ""
         self.look()
 
     def look(self) -> None:
@@ -384,7 +394,8 @@ class Search:
 
     def node(self, r: Any, line: tuple, t0: int, known: Sequence[float] = ()) -> Node:
         self.c["playouts"] += 1
-        return Node(r, line, self.g.playout(r, known), t0)
+        ws, lost = self.g.playout(r, known)
+        return Node(r, line, ws, t0, lost)
 
     def child(self, n: Node, r: Any, atom: tuple, rnd: int, off: int) -> Node | None:
         step, c = (rnd, off) + atom[0], r.clone()
@@ -397,7 +408,7 @@ class Search:
 
     def atoms(self, n: Node) -> tuple[list, list]:
         """(purchases, timed moves) of ``n``, each ``((kind, tower, x, y, arg), cost)``: towers and farms placed
-        and upgraded; eco sends and Red Hot Spikes."""
+        and upgraded; eco sends; Red Hot Spikes when the line's playout loses lives by the next valued round end."""
         src, o = self.g.src, n.obs
         cash, towers = float(o.me.cash or 0.0), _towers(o)
         buy, timed = [], []
@@ -418,7 +429,7 @@ class Search:
                 m = min(int(cash // c), int(self.g.lp.SEND_QUEUE_LIMIT))
                 if m >= 2:
                     timed.append((("eco", None, None, None, [str(so.bloonset), m]), c * m))
-        for pw in o.me.powers or ():
+        for pw in o.me.powers or () if n.lost > 0 else ():  # a spike only against a leak before the next valued end
             a = src._power_action(str(pw.power)) if str(pw.power) in PLAN_POWERS else None
             if a is not None and int(pw.uses_left) > 0 and float(pw.ready_in) <= 0.0:
                 timed.append((("power", None, a.x, a.y, str(pw.power)), 0.0))
@@ -465,12 +476,12 @@ class Search:
 
     def end(self, nodes: Sequence[Node], rnd: int) -> list[Node]:
         """The lines kept at the end of the valued round ``rnd``: of each group (:meth:`select`) the best
-        ``END_N`` get their value there from their futures (:meth:`Game.futures`), and the ``WIDTH`` best by
-        value are kept."""
+        ``END_N``, at most ``END_W`` lines, get their value there from their futures (:meth:`Game.futures`), and
+        are kept in the order of that value."""
         from bloonsim.decision_core import react as R
 
         g, i, t0, n0 = self.g, self.g.marks.index(rnd), time.perf_counter(), R.FORKS[0]
-        nodes = self.select(nodes, rnd, END_N)
+        nodes = self.select(nodes, rnd, END_N)[:END_W]
         for n in nodes:
             if not n.r.over:
                 n.ws[i], n.said = g.futures(n.r, n.line)
@@ -478,7 +489,7 @@ class Search:
         self.c["futures"] += sum(not n.r.over for n in nodes)
         self.c["future forks"] += R.FORKS[0] - n0
         self.c["future s"] += time.perf_counter() - t0
-        return sorted(nodes, key=lambda n: -n.val)[:WIDTH]
+        return sorted(nodes, key=lambda n: -n.val)
 
     def round(self, nodes: list[Node], rnd: int) -> list[Node]:
         """The beam over round ``rnd`` from the lines ``nodes`` at its start: the lines kept at its end (a valued
