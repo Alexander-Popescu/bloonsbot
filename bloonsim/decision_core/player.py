@@ -5,7 +5,7 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
 
 1. on a **think** (whether or not an action of ours is still on its way: those are in every fork as issued, and
    an answer equal to one is not issued again) (every :data:`PERIOD_TICKS`, sooner when the danger trigger fires) the triggers are read:
-   * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan's defence followed
+   * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead (and on until his sent bloons are gone) with the plan's defence followed
      in it and no economy step (:func:`~.react.defend`); the trigger is a fork whose lost lives, counted
      ``plan.DEFEND_MARGIN`` times, are more than ``plan.spare`` (``plan.past`` above 0: a third of the lives above
      half; at or below half, any life lost). The danger trigger (:mod:`~.danger`: a leak, or sent bloons deep on
