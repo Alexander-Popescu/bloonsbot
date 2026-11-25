@@ -463,6 +463,7 @@ class Game:
         left = int(g.lives(ME))
         bought = [f"t{int(x.tick)} {type(x.action).__name__[:-5]} "
                   + str(getattr(x.action, "tower", None) or getattr(x.action, "tower_id", ""))
+                  + (f" ${float(x.info['cost']):.0f}" if "cost" in (x.info or {}) else "")
                   for x in g.state.action_results if int(x.player) == ME and x.accepted
                   and type(x.action).__name__ in ("PlaceTower", "UpgradeTower", "SellTower")]
         his = Counter(str(x.action.bloonset) for x in g.state.action_results if int(x.player) == HIM
