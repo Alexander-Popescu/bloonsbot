@@ -298,15 +298,22 @@ class Game:
         print(f"peer: " + "; ".join(words) + f"; lives lost {int(self.root.lives(ME)) - int(p.lives(ME))}", flush=True)
 
     @staticmethod
+    def fund(r: Any, who: int, cash: float) -> None:
+        """``cash`` added to player ``who``'s on ``r``: written to the state and the engine copy rebuilt from it
+        (``Rollout.invalidate``; a state write alone is lost at the next export)."""
+        r.state.players[who].cash += cash
+        r.invalidate()
+
+    @staticmethod
     def queue(q: Any, acts: Sequence[tuple[int, Any]], ticks: int, start: int, who: int = ME) -> list[tuple[int, Any]]:
         """The ticks into the round (from ``start``) at which player ``who``'s actions ``acts`` ((not before this
         tick into the round, action), in order) are taken on ``q``, up to ``ticks`` ticks into the round: each
         submitted every tick from its time until the engine takes it (a send: when the queue takes it); (tick,
         action)."""
         q = q.clone()
+        Game.fund(q, who, 1e12)
         out, acts = [], list(acts)
         while acts and not q.over and int(q.tick) - start < ticks:
-            q.state.players[who].cash = 1e12
             if int(q.tick) - start >= acts[0][0]:
                 seq = q.submit(who, acts[0][1], at_tick=int(q.tick)).seq
                 q.step(1)
@@ -344,6 +351,7 @@ class Game:
             n = int(budget // float(q.cost))
             sched = self.queue(b, [(0, x) for x in [a] * n + boost], ticks, start, HIM)
             g = b.clone()
+            self.fund(g, HIM, budget)
             self.send(g, sched)
             lost = R.run(g.state, ME, self.gd, by=HIM, whole=True, ticks=ticks + R.RUSH_TICKS)[0]
             took = sum(type(x).__name__ == "SendBloons" for _o, x in sched)
@@ -373,6 +381,7 @@ class Game:
 
         s = self.start.clone()
         s.state.players[HIM].lives -= LIVES_OFFSET
+        s.invalidate()
         s = self.play(s, last, plan, False)
         sv = dict(cash=float(s.cash(HIM)), inc=float(s.income(HIM)), timer=float(s.state.players[HIM].income_timer),
                   lives=int(s.lives(HIM)), bought=self.end(s, "", "", 0, [0.0])["his_bought"])
@@ -399,7 +408,7 @@ class Game:
             key = (at, tuple((o, repr(x)) for o, x in sched))  # a schedule is played once
             if key not in done:
                 if sched:
-                    g.state.players[HIM].cash += budget
+                    self.fund(g, HIM, budget)
                 self.send(g, sched)
                 g = self.go(g, last + 1, kl, start + pm["ticks"] - CHUNK)
                 ends = [*starts, start, int(g.tick) - P.clock(g.state)[1]]
