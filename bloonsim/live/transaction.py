@@ -607,6 +607,11 @@ class Runner:
             ok = sum(1 for r in live.results.values() if r.status == "ok")
             self._note(f"tx: done {live.tx.id} {ok}/{len(live.tx.steps)} ok")
             self._active = None
+        if live is not None and self._active is live and self._urgent is not None and live.cancelled is not None \
+                and all(live.tx.steps[j].verify == "send_queued" for j in live.inflight):
+            # only sends of the cancelled one in flight: they share no UI element with the urgent answer and finish
+            # verifying in the background (the enactor's verdict, :meth:`_on_result`, :meth:`_ended`)
+            self._active = None
         if self._active is None and self._urgent is not None:
             nxt, self._urgent = self._urgent, None
             self._active = nxt

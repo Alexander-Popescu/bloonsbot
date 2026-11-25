@@ -989,6 +989,8 @@ class ActionPlanner:
                     raise PlanError("power needs a target tower")
                 tv = self._tower(est, action.target_tower_id)
                 steps += [Step("click", self.field_pt(tv.x, tv.y), note="power target", gap="hud_field")]
+            if pd.placement_mode in ("Tower", "TargetTower"):  # a lost field click leaves the power armed: the
+                steps += self._deselect()                       # next field click of any order would fire it there
             if pr is not None and pr.cooldown_frac is not None:  # the button shows the fresh cooldown
                 steps.append(Step("verify", note="power on cooldown", timeout=self.timing.verify_timeout,
                                   check=lambda e, k=i: any(p.index == k and ((p.cooldown_frac or 0.0) > 0.5)

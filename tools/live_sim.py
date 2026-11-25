@@ -48,6 +48,7 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "nocash": {"nocash": True}, "panel": {"panel_late": 0.8},
     "rush": {"rush": [(4, 0, "BlueGroup1", 30), (4, 900, "PinkSpaced1", 15, True)], "delay": 60, "end": 5},
     "late": {"delay": 200}, "late280": {"delay": 280}, "lost5": {"lose": 5, "end": 5},
+    "lost8": {"lose": 5, "end": 8},
     "low": {"rush": [(5, 0, "PinkSpaced1", 3000.0)], "lives_at": (5, 80), "end": 6},
     "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
               "end": 5},
@@ -158,6 +159,9 @@ class FakeGame:
     def _submit(self, a: Any, why: str = "") -> None:
         tk = int(self.r.tick)
         rec = {"in": tk, "a": a, "ok": None, "why": why, "land": None}
+        t = self.r.state.sides[self.b].towers.get(getattr(a, "tower_id", None))
+        if type(a).__name__ == "SellTower" and t is not None:  # the sold tower's type and spot (the double-buy count)
+            rec["at"] = (str(t.type_name), float(t.x), float(t.y))
         self.log.append(rec)
         if why:  # the client bought nothing
             return
@@ -459,7 +463,7 @@ def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
     if shape:  # the plan of the run: plan_vs_pros.py's shape S1 of this map side (the file is put back after)
         from plan_vs_pros import shape as S1
 
-        PL.save(mp, side, S1(mp, side, END_ROUND, "measured", {}))
+        PL.save(mp, side, S1(mp, side, int(f.get("end", END_ROUND)), "measured", {}))
     imp = SimImporter(gs.r.state, gd, b)
     planner = planner_for(cal, gd, imp, b)
     game = FakeGame(gs, cal, planner, f)
@@ -537,11 +541,13 @@ def show(res: dict[str, Any]) -> None:
     for x in g.log:
         print(f"     input t{x['in']} {x['a']!r}: {'accepted' if x['ok'] else 'refused' if x['ok'] is False else '-'}"
               f" {x['why']} land t{x['land']}")
-    # double buys: two accepted placements of one type within 12 px; upgrades beyond the plan's tiers
+    # double buys: two accepted placements of one type within 12 px with no accepted sale of that tower between them
     acc = [x for x in g.log if x["ok"]]
-    pl = [x["a"] for x in acc if type(x["a"]).__name__ == "PlaceTower"]
-    doubles = [f"{a!r} / {c!r}" for i, a in enumerate(pl) for c in pl[i + 1:]
-               if a.tower == c.tower and math.hypot(a.x - c.x, a.y - c.y) <= 12.0]
+    near = lambda a, t, x, y: a.tower == t and math.hypot(a.x - x, a.y - y) <= 12.0  # noqa: E731
+    pls = [(k, x["a"]) for k, x in enumerate(acc) if type(x["a"]).__name__ == "PlaceTower"]
+    pl = [a for _k, a in pls]
+    doubles = [f"{a!r} / {c!r}" for n, (i, a) in enumerate(pls) for j, c in pls[n + 1:] if near(a, c.tower, c.x, c.y)
+               and not any("at" in s and near(a, *s["at"]) for s in acc[i + 1:j])]
     key = lambda a: (type(a).__name__, getattr(a, "tower", None), getattr(a, "tower_id", None),  # noqa: E731
                      getattr(a, "path", None), getattr(a, "bloonset", None))
     ours = [r for r in loop.results if type(r.action).__name__ != "CollectAt"]
@@ -578,6 +584,25 @@ def show(res: dict[str, Any]) -> None:
         print(f"     rush: {n}")
     for n in list(lp.player.notes)[:20]:
         print(f"     player: {n[:200]}")
+    # the reaction's answers (a decision record whose weighing took an answer that is not the economy step or a
+    # called-off kill) and the enactor result of each action: the result of that action issued by that decision (the
+    # ticket's decision seq at the answer's tick); none: never sent
+    dtick = {x["seq"]: x["tick"] for x in rows}
+    ans = [(rec["tick"], a) for rec in lp.player.log_sink.recs
+           if any(w.startswith("answer taken: ") and "economy step" not in w and "called off" not in w
+                  for w in rec["weighing"]) for a in rec["acts"]]
+    got = [(t, a, next((r for r in ours if repr(r.action) == a and dtick.get(r.ticket.decision) == t), None))
+           for t, a in ans]
+    st = collections.Counter("no result" if r is None else r.status for _t, _a, r in got)
+    inp = sorted(tk(r.t_input) - t for t, a, r in got if r is not None and r.t_input is not None)
+    eff = sorted(tk(r.t_effect) - t for t, a, r in got if r is not None and r.t_effect is not None)
+    slow = max(((tk(r.t_effect) - t, a) for t, a, r in got if r is not None and r.t_effect is not None),
+               default=None)
+    print(f"   answers {len(got)} {dict(st)} | decision -> first input {inp} | decision -> effect {eff} | slowest "
+          f"{slow}")
+    for r in ours:
+        if type(r.action).__name__ in ("SellTower", "ActivatePower"):
+            print(f"     {type(r.action).__name__} t{r.ticket.tick} {r.action!r}: {r.status} effect t{tk(r.t_effect)}")
     for rec in lp.player.log_sink.recs[:12]:
         st = rec["state"]["me"]
         print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")

@@ -14,9 +14,9 @@ to the end of round K+2, the plan executed by ``react.run`` (the live rules, and
 every power of ours set as spent), each scored by ``plan.score``: its economy the mean of ``plan.economy`` (from
 the ticks into the round) at round K+2's start, every think period after it and the game's end (cash counts as
 cash until spent; a purchase counts from the tick it lands), its lives and levels (dead below everything, every
-life below half before any economy) those of its end. A game ends when round K+2 is over
-and his sent bloons are gone or have leaked, the bot reacting to the last tick. In each round he is the eco peer
-(each round's :meth:`Game.eco_step`, what his defence leaves); in round
+life past ``plan.spare`` of the game's starting lives before any economy) those of its end. A game ends when round
+K+2 is over and his sent bloons are gone or have leaked, the bot reacting to the last tick. In each round he is the
+eco peer (each round's :meth:`Game.eco_step`, what his defence leaves); in round
 K+2 the games part: (1) the stream; (2) a rush at the round's start; (3) a rush at half the round (the peer's
 length of it, :meth:`Game.peer`), no eco of his in round K+2 in either. The rush: of ``react.rushes`` for the cash
 of the saver at the rush tick (he in a game of his own against the plan, no eco, his real lives under the bot's
@@ -421,8 +421,8 @@ class Game:
                                       f"r{last}'s start, bought {sv['bought']}"}
             games.append({**done[key], "name": name, "rush": said})
         if any(x["dead"] for x in games):
-            return P.score(0.0, 0, min(x["tick"] for x in games)), games
-        return P.score(sum(x["eco"] for x in games) / 3, min(x["scored"] for x in games)), games
+            return P.score(0.0, 0, lives0, min(x["tick"] for x in games)), games
+        return P.score(sum(x["eco"] for x in games) / 3, min(x["scored"] for x in games), lives0), games
 
     def end(self, g: Any, name: str, said: str, lives0: int, samples: Sequence[float]) -> dict:
         """A value game's end: lives lost, the lives left, what we bought, his sends the queue took, the economy

@@ -392,15 +392,13 @@ def _towers(obs: Any) -> list[Any]:
     return [t for t in (getattr(obs.my_board, "towers", None) or ()) if str(getattr(t, "kind", "tower")) == "tower"]
 
 
-def atoms(state: Any, me: int, gd: Any, loadout: Sequence[str], rnd: int, pro_round_actions: Sequence[Any],
-          params: Any) -> list[Atom]:
+def atoms(state: Any, me: int, gd: Any, loadout: Sequence[str], rnd: int, params: Any) -> list[Atom]:
     """The one-shot form: the atoms of ``me`` on an exported ``state`` (a Rollout is made of it for the
     observation and the price export)."""
     from bloonsim.fast import Rollout
 
     r = Rollout(state, gd, require_native=False)
-    src = AtomSource.build(state, me, gd, loadout, rnd, params,
-                           [a for a in pro_round_actions if type(a).__name__ == "PlaceTower"])
+    src = AtomSource.build(state, me, gd, loadout, rnd, params)
     obs = r.observe(int(me), since_tick=int(r.tick))
     return src.atoms_for(obs, r, rnd)
 
