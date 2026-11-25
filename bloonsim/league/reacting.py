@@ -277,6 +277,8 @@ def _r0(x: Any) -> Any:
 class ReactingProPlayer(ProReplayPlayer):
     """His recorded inputs (the parent) plus a defence reacting to his own field (module docstring)."""
 
+    record_cash = False  # (o) his purchases are his own: the record's cash is not imposed
+
     def __init__(self, *, slot: int, gd: Any, dataset: Any, match_id: str, side: str | None = None, seed: int,
                  strongest: bool = False, withhold: bool = False, dry: str | None = None,
                  withdrawals: bool = True, send_lag: int = 0, send_rtt: int | None = None,
