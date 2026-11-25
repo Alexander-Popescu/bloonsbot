@@ -394,7 +394,7 @@ class Game:
         lives0 = int(r.lives(ME))
         # the live hold bar of a round (plan.past): lives lost in it against the lives at its start
         bar = lambda a, b: P.past(a - int(b.lives(ME)), a)  # noqa: E731
-        pasts, starts, lives = 0, [], []  # the tick each round started, our lives at each round's end
+        pasts, starts, lives = [], [], []  # lives past the bar, the tick it started, our lives at its end: per round
         for m in range(1, last):
             r = self.go(r, m, kw)
             starts.append(int(r.tick) - P.clock(r.state)[1])
@@ -403,10 +403,9 @@ class Game:
                 self.send(r, pm["eco"])
             r = self.go(r, m + 1, kw, int(r.tick) - P.clock(r.state)[1] + pm["ticks"] - CHUNK if pm else 0)
             lives.append(int(r.lives(ME)))
-            pasts += bar(a, r)
+            pasts.append(bar(a, r))
         base = self.go(r, last, kw)
         a = int(base.lives(ME))
-        past = lambda g: pasts + bar(a, g)  # noqa: E731
         pm = self.peers[last]
         start, half = int(base.tick) - P.clock(base.state)[1], pm["ticks"] // 2
         early = [(o, x) for o, x in pm["eco"] if o < half]
@@ -428,8 +427,9 @@ class Game:
                 ends = [*starts, start, int(g.tick) - P.clock(g.state)[1]]
                 while not g.over and (g.sent_alive(ME) or g.queue_len(ME) or g.inflight_sends(HIM)):
                     g = self.fwd(g, CHUNK, **kw)
-                done[key] = {**self.end(g, name, said, lives0, past(g)), "lives": [*lives, int(g.lives(ME))],
-                             "rounds": [y - x for x, y in zip(ends, ends[1:])]}
+                bars = [*pasts, bar(a, g)]
+                done[key] = {**self.end(g, name, said, lives0, sum(bars)), "lives": [*lives, int(g.lives(ME))],
+                             "bars": bars, "rounds": [y - x for x, y in zip(ends, ends[1:])]}
             games.append({**done[key], "name": name, "rush": said})
         if any(x["dead"] for x in games):
             return P.score(0.0, 0, min(x["tick"] for x in games)), games
@@ -698,7 +698,11 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     v = vals[best]
     res = {"schema": SCHEMA, "map": g.map, "side": g.side, "k": a.k, "towers": list(g.towers), "val": round(v[0], 1),
            "games": v[1], "empty": round(vals[EMPTY][0], 1), "prev": round(vals[g.roots[0]][0], 1),
-           "fixed": list(g.frozen), "nodes": len(vals), "steps": by_side,
+           "fixed": list(g.frozen), "nodes": len(vals), "width": WIDTH, "steps": by_side,
+           # the best plan with a defence item standing by round 1 or 2 (a tower before the farm)
+           "early": next(({"val": round(vals[p][0], 1), "plan": words(p), "games": vals[p][1]}
+                          for p in sorted(vals, key=lambda p: -vals[p][0])
+                          if any(s.round in (1, 2) for s in p.defence)), None),
            "spots": g.src.spot_table(), "notes": list(g.src.notes), "wall_s": round(time.perf_counter() - t0, 1),
            **code()}
     write_json(out, res)
@@ -831,12 +835,16 @@ def show_lines(res: dict) -> list[str]:
     plan = plan_of(res["steps"][res["side"]])
     out = [f"{res['map']} {res['side']} r{res['k']}: value {res['val']} (empty plan {res['empty']}, previous plan "
            f"{res.get('prev')}, fixed items {res.get('fixed')}), "
-           f"{res['nodes']} plans valued, {res['wall_s']} s", "  " + words(plan)]
-    for x in res["games"]:
-        out.append(f"  {x['name']} {x['rush']}: {x['lost']} lost, {x['past']} past, lives at each round's end "
-                   f"{x['lives']}, round ticks {x['rounds']}, eco {x['eco']}, {x['terms']}, "
-                   f"his {x['his']}, bought {x['bought']}")
-    return out
+           f"{res['nodes']} plans valued, {res['wall_s']} s, width {res.get('width')}", "  " + words(plan)]
+
+    def games(gs: list[dict]) -> list[str]:
+        return [f"  {x['name']} {x['rush']}: {x['lost']} lost, past the bar per round {x.get('bars')}, lives at each "
+                f"round's end {x['lives']}, round ticks {x['rounds']}, eco {x['eco']}, {x['terms']}, "
+                f"his {x['his']}, bought {x['bought']}" for x in gs]
+
+    out += games(res["games"])
+    e = res.get("early")
+    return out + ([f"  best with a defence item by round 1 or 2: {e['val']} {e['plan']}"] + games(e["games"]) if e else [])
 
 
 def main_search_show(argv: Sequence[str] | None = None) -> int:
