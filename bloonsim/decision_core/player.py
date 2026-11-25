@@ -523,7 +523,7 @@ class PlanPlayer:
         s, sd, gd = self.steps.all[i], st.sides[me], self.gd
         x, y = self._spot0.setdefault(i, s.spot)
         if i in self._refused:
-            q = nearest_legal(sd, gd, str(s.tower), x, y, avoid=(self._refused[i],))
+            q = nearest_legal(sd, gd, str(s.tower), x, y, avoid=((str(s.tower), self._refused[i]),))
             return None if q is None else PlaceTower(str(s.tower), *q)
         rng = random.Random(f"{sd.map_name}/{sd.map_side}/{i}")
         dx, dy = rng.uniform(-JITTER_PX, JITTER_PX), rng.uniform(-JITTER_PX, JITTER_PX)

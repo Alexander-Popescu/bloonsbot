@@ -262,15 +262,28 @@ def _farm_sales(ms: Any, side: int, gd: Any) -> list[tuple[int, float, str]]:
             for i, v in sorted(sell_values(ms, gd, int(side)), key=lambda x: (x[1], x[0]))]
 
 
-def _spot(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str) -> tuple[float, float] | None:
+def _spot(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str,
+          keep: Sequence[tuple[str, tuple[float, float]]] = ()) -> tuple[float, float] | None:
+    """A new ``typ``'s spot: the map's (``pro_spot``, else ``best_spot``); one that would make a spot of ``keep``
+    ((tower, spot) of the plan's open buy steps) illegal is replaced by the legal spot nearest it that leaves them
+    all legal (``nearest_legal`` with ``keep`` as occupied); None: no such spot."""
+    from bloonsim.data.mask import footprints_overlap
+    from bloonsim.engine.placement import footprint_of
+    from bloonsim.engine.targeting import field_origin
     from bloonsim.lab.answers import _spot_env
-    from bloonsim.maps_ai.placement import best_spot, can_place, pro_spot
+    from bloonsim.maps_ai.placement import best_spot, can_place, nearest_legal, pro_spot
 
-    env = _spot_env(ms, side, gd, towers)
+    env, sd = _spot_env(ms, side, gd, towers), ms.sides[int(side)]
+    fp, org = footprint_of(gd, typ), field_origin(sd)
     for fn in (pro_spot, best_spot):  # a missing book: no spot (None), handled inside both
         p = fn(env, typ)
-        if p is not None and can_place(env, typ, float(p[0]), float(p[1])):
-            return float(p[0]), float(p[1])
+        if p is None or not can_place(env, typ, float(p[0]), float(p[1])):
+            continue
+        q: tuple[float, float] | None = (float(p[0]), float(p[1]))
+        if any(footprints_overlap(footprint_of(gd, t), s, fp, q, org) for t, s in keep):
+            q = nearest_legal(sd, gd, typ, *q, avoid=keep)
+        if q is not None:
+            return q
     return None
 
 
@@ -334,9 +347,16 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
             if all((a,) != b[2] for b in buys) and helps(t, path):
                 buys.append((1, f"{P.NAMES.get(t.type_name, t.type_name)} {tiers[0]}/{tiers[1]} at "
                                 f"{float(t.x):.0f},{float(t.y):.0f}", (a,)))
+    from bloonsim.maps_ai.placement import legal
+
+    # the plan's open buy steps whose spot is legal now (``plan.fit``'s view): a new tower leaves them legal
+    keep = [(j, str(steps.all[j].tower), steps.all[j].spot) for j in P.open_steps(steps, ms, side, sold)
+            + P.open_steps(steps, ms, side, sold, defence=True)
+            if steps.all[j].kind == "buy" and legal(sd, gd, str(steps.all[j].tower), *steps.all[j].spot)]
     for typ in dict.fromkeys(towers):
         if typ in gd.towers and typ not in ECO_TOWERS and typ not in MANUAL_AIM_TOWERS:
-            xy = _spot(ms, side, gd, towers, typ)
+            mine = next((j for j, t, _s in keep if t == typ and j >= len(steps.economy)), None)  # it claims that one
+            xy = _spot(ms, side, gd, towers, typ, [(t, s) for j, t, s in keep if j != mine])
             if xy is not None:
                 buys.append((4, f"new {P.NAMES.get(typ, typ)} at {xy[0]:.0f},{xy[1]:.0f}",
                              (PlaceTower(typ, xy[0], xy[1]),)))
