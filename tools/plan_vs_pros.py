@@ -102,11 +102,13 @@ def shape(map_name: str, side: str, k: int, where: str, apps: dict):
     return Plan(eco, (Step("buy", APP, tuple(at), round=2),))
 
 
-def seeded(path: str, map_name: str, side: str, k: int):
+def seeded(path: str, map_name: str, side: str, k: int, how: str = "index"):
     """The plan of search result ``path`` (another map side's) on this map side: each buy step's spot is its index
     in the result's stored spot table of its tower type, then the spot at that index in this side's table
-    (``search.Game``'s ``src.spots``, as :func:`shape`); upgrade steps follow their tower; a tower whose index is past
-    this side's table is dropped with its upgrades (printed); eco steps are copied."""
+    (``search.Game``'s ``src.spots``, as :func:`shape`); ``how`` "first": a defence tower's index is instead its
+    place among the plan's towers of its type (the first at this side's index 0, a second at 1), farms as before;
+    upgrade steps follow their tower; a tower whose index is past this side's table is dropped with its upgrades
+    (printed); eco steps are copied."""
     import dataclasses
     import math
 
@@ -123,7 +125,8 @@ def seeded(path: str, map_name: str, side: str, k: int):
     where = {}
     for s in (s for x in steps.values() for s in x if s.kind == "buy"):
         table = [tuple(r[:2]) for r in d["spots"].get(s.tower) or ()]
-        i = min(range(len(table)), key=lambda j: math.dist(table[j], s.spot))
+        i = min(range(len(table)), key=lambda j: math.dist(table[j], s.spot)) if how == "index" or s.tower == FARM \
+            else sum(t == s.tower for t, _q in where)
         tgt = to.get(s.tower) or []
         where[(s.tower, s.spot)] = tuple(tgt[i][:2]) if i < len(tgt) else None
         if where[(s.tower, s.spot)] is None:
@@ -342,6 +345,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--search", nargs=2, action="append", default=[], metavar=("VERSION", "ROUND"))
     ap.add_argument("--seed", default=None, metavar="FILE", help="add the plan of this search result moved to each "
                                                                   "map side by spot table index (named seed)")
+    ap.add_argument("--seed-spots", default="index", choices=("index", "first"),
+                    help="first: the seed's defence towers at this side's spots in table order (seeded)")
     ap.add_argument("--read", nargs="*", default=[], metavar="NAME", help="plans not played: their games of an "
                     "earlier run, pvp_<NAME>_<map>_<side>_<round>, read into the tables")
     ap.add_argument("--rounds", help="ladder rounds, comma separated")
@@ -369,6 +374,7 @@ def main(argv: list[str] | None = None) -> int:
     before = {m: (PL.PLANS_DIR / f"{m}.json").read_text(encoding="utf-8")
               if (PL.PLANS_DIR / f"{m}.json").is_file() else None for m in maps}
     meds: dict = {}
+    cnt: dict = {}  # (plan, round) -> the counted seats' rows
     out, lines, summary = [], [], ["## Summary per map side and round (at T(K+2); * = his power used on the bot, "
                                    "not counted)", "", "| map side | K | seats | pass | lives bot/pro | economy bot/pro "
                                    "| worst seat (lives, economy bot/pro) |", "|---|---|---|---|---|---|---|"]
@@ -382,7 +388,7 @@ def main(argv: list[str] | None = None) -> int:
                 make = {**{n: lambda k, n=n: table[n] for n in a.plans},
                         **{f"{v}-r{j}": lambda k, v=v, j=j: searched(v, int(j), mp, side) for v, j in a.search},
                         **{f"{s}-{a.apprentice}": lambda k: shape(mp, side, k, a.apprentice, apps) for s in a.shape},
-                        **({"seed": lambda k: seeded(a.seed, mp, side, k)} if a.seed else {}),
+                        **({"seed": lambda k: seeded(a.seed, mp, side, k, a.seed_spots)} if a.seed else {}),
                         **{n: lambda k: None for n in a.read}}
                 names = list(make)
                 for name in names:
@@ -415,6 +421,7 @@ def main(argv: list[str] | None = None) -> int:
                                 lines.append(seat_line(g, plan, gd, k) + (f" | his powers {','.join(pw)}" if pw else ""))
                             if w.get("counted") and not pw and b.get("eco") is not None and p.get("eco") is not None:
                                 rows.append((v["fid"], b["lives"], p["lives"], b["eco"], p["eco"], not w.get("fail")))
+                                cnt.setdefault((name, k), []).append(rows[-1])
                                 lines.append(f"    pro {v['fid']}: " + pro_line(g, int(p.get("T") or b.get("tick")
                                                                                        or 10 ** 9)))
                         lines += [f"({time.perf_counter() - t1:.0f} s)", ""]
@@ -454,6 +461,14 @@ def main(argv: list[str] | None = None) -> int:
         summ.append(f"| {n} | " + " | ".join(
             f"{med([x[0] for x in meds.get((n, k), ())])} / {med([x[1] for x in meds.get((n, k), ())])} | "
             f"{med([x[2] for x in meds.get((n, k), ())])}" for k in rounds) + " |")
+    summ += ["", "## Counted seats pooled over every map side: pass / counted, median bot lives, median bot economy - "
+             "pro economy", "", "| plan | " + " | ".join(f"r{k} pass | r{k} lives | r{k} eco - pro" for k in rounds)
+             + " |", "|---|" + "---|---|---|" * len(rounds)]
+    for n in names:
+        rs = {k: cnt.get((n, k), []) for k in rounds}
+        summ.append(f"| {n} | " + " | ".join(
+            f"{sum(r[5] for r in rs[k])}/{len(rs[k])} | {med([r[1] for r in rs[k]])} | {med([r[3] - r[4] for r in rs[k]])}"
+            for k in rounds) + " |")
     text = "\n".join(summary + summ + [""] + out + lines + [f"{len(maps)} maps, {time.perf_counter() - t0:.0f} s"])
     print(text)
     if a.out:
