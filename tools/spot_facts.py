@@ -401,15 +401,15 @@ def summary():
 
 
 def provenance(name, side):
-    """``atoms.pro_provenance`` of the map side (the one classification of the pro spots)."""
-    from ladder_lib.atoms import pro_provenance
+    """``placement.pro_provenance`` of the map side (the one classification of the pro spots)."""
+    from bloonsim.maps_ai.placement import pro_provenance
     from ladder_lib.search import arena
 
     return pro_provenance(arena()[0], name, side)
 
 
 def is_rec(s):
-    from ladder_lib.atoms import recorded
+    from bloonsim.maps_ai.placement import recorded
 
     return recorded(s)
 
@@ -653,7 +653,7 @@ def reaction(dirs):
     from bloonsim.live.declog import iter_log
     from bloonsim.maps_ai import placement as PL
 
-    from ladder_lib.atoms import STRENGTH
+    from bloonsim.maps_ai.placement import STRENGTH
     from ladder_lib.search import arena
 
     gd = arena()[0]
