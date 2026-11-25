@@ -73,7 +73,6 @@ branches, and the ladder result folders under `game_data/league/ladder/`.
 | Smoke check | `run tools/smoke.py` |
 | Ladder | `run tools/ladder.py run --version worktree --round 1 --loadout own --procs 3`, then `run tools/ladder.py table ...` |
 | A game's plan log | `run tools/plan_log.py <log.jsonl.gz> [--acts]` (what the bot issued, its queue, what it weighed) |
-| Stand-in plans | `run tools/plan_from_ladder.py --version <ladder folder>` (until the optimiser writes `decision_core/plans/`) |
 | Unused files | `run tools/unused.py` |
 
 ## Docs
