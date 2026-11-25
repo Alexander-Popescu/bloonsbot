@@ -93,24 +93,24 @@ def fixed(g) -> dict:
 
     farm, app = "BananaFarm", "MonkeyApprentice"
     eco = (Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
-           Step("upgrade", farm, (20.0, 20.0), 0, 2), Step("eco", what=g.eco_set, income=270.0))
-    win = (*eco[:3], Step("buy", farm, (116.0, 148.0)), Step("eco", what=g.eco_set, income=260.0))
+           Step("upgrade", farm, (20.0, 20.0), 0, 2), Step("eco", income=270.0))
+    win = (*eco[:3], Step("buy", farm, (116.0, 148.0)), Step("eco", income=260.0))
     plans = {}
     for name, e, rnd in (("P2", eco, 2), ("P2e", win, 2), ("os11", win, 3)):
         plans[name] = Plan(e, (Step("buy", app, (182.0, 148.0), round=rnd),))
-    plans["os13"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", what=g.eco_set, income=260.0),
+    plans["os13"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", income=260.0),
                           Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (116.0, 148.0)),
-                          Step("upgrade", farm, (116.0, 148.0), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
+                          Step("upgrade", farm, (116.0, 148.0), 0, 1), Step("eco", income=280.0)),
                          (Step("buy", app, (182.0, 148.0), round=3),))
-    plans["os14"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", what=g.eco_set, income=270.0),
+    plans["os14"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", income=270.0),
                           Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (116.0, 148.0)),
-                          Step("upgrade", farm, (116.0, 148.0), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
+                          Step("upgrade", farm, (116.0, 148.0), 0, 1), Step("eco", income=280.0)),
                          (Step("buy", app, (164.0, 196.0)), Step("upgrade", app, (164.0, 196.0), 1, 1, round=2)))
-    plans["os15"] = Plan((*plans["os14"].economy[:-1], Step("eco", what=g.eco_set, income=300.0)),
+    plans["os15"] = Plan((*plans["os14"].economy[:-1], Step("eco", income=300.0)),
                          plans["os14"].defence)
     plans["os9"] = Plan((Step("buy", farm, (116.0, 148.0)), Step("buy", farm, (220.0, 292.0)),
                          Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
-                         Step("eco", what=g.eco_set, income=260.0)))
+                         Step("eco", income=260.0)))
     return plans
 
 

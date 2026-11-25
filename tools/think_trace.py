@@ -33,7 +33,7 @@ def value_game(name: str, t0: int, t1: int) -> None:
     farm = "BananaFarm"
     plans = dict(PV.named(), OS9=Plan((Step("buy", farm, (116.0, 148.0)), Step("buy", farm, (220.0, 292.0)),
                                        Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
-                                       Step("eco", what=g.eco_set, income=260.0)), ()))
+                                       Step("eco", income=260.0)), ()))
     plan = plans[name]
     depth, last = [0], [None]
     run0, defend0, next0 = R.run, R.defend, P.next

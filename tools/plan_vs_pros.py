@@ -13,7 +13,7 @@ for > 600 ticks), the decision notes naming a spot or a refusal.
         --rounds 1,2 [--procs 3] [--cap-s 290] [--tag T] [--out file.md]
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/plan_vs_pros.py --sales GLOB ... [--day YYYY-MM-DD]
 
-A named plan is a row of :data:`PLANS` (``line_probe.py``'s notation; the eco item's set is :data:`ECO_SET`);
+A named plan is a row of :data:`PLANS` (``line_probe.py``'s notation);
 ``--search VERSION ROUND`` adds the plan the search saved under ``ladder/VERSION/own/rROUND/search/<map>_<side>.json``
 (named ``VERSION-rROUND``); ``--shape S1`` the shape :func:`shape` builds for each map side and round (named
 ``S1-<apprentice>``). Without ``--maps``: every map of the ladder seats with ``--min-seats`` seats; without
@@ -38,8 +38,6 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.append(str(HERE))
 
-#: the eco set of the named plans' eco items (the search's eco items on snowy_castle carry it)
-ECO_SET = "RedGroup1"
 FARM, APP = "BananaFarm", "MonkeyApprentice"
 
 
@@ -49,7 +47,7 @@ def named() -> dict:
     f, t1, t2 = (Step("buy", FARM, (20.0, 20.0)), Step("upgrade", FARM, (20.0, 20.0), 0, 1),
                  Step("upgrade", FARM, (20.0, 20.0), 0, 2))
     f2 = Step("buy", FARM, (116.0, 148.0))
-    eco = lambda x: Step("eco", what=ECO_SET, income=float(x))  # noqa: E731
+    eco = lambda x: Step("eco", income=float(x))  # noqa: E731
     a3 = (Step("buy", APP, (182.0, 148.0), round=3),)
     a14 = (Step("buy", APP, (164.0, 196.0)), Step("upgrade", APP, (164.0, 196.0), 1, 1, round=2))
     t2b = Step("upgrade", FARM, (116.0, 148.0), 0, 1)
@@ -62,16 +60,18 @@ def named() -> dict:
             "E5": Plan((f, eco(300), f2, eco(330)), a3),
             "OS13": Plan((f, eco(260), t1, f2, t2b, eco(280)), a3),
             "OS14": Plan((f, eco(270), t1, f2, t2b, eco(280)), a14),
-            "OS15": Plan((f, eco(270), t1, f2, t2b, eco(300)), a14)}
+            "OS15": Plan((f, eco(270), t1, f2, t2b, eco(300)), a14),
+            "OS16": Plan((f, eco(260), t1, Step("buy", FARM, (220.0, 292.0)), eco(270),
+                          Step("upgrade", FARM, (220.0, 292.0), 0, 1), eco(290)),
+                         (Step("buy", APP, (164.0, 196.0), round=3), Step("upgrade", APP, (164.0, 196.0), 1, 1, round=2)))}
 
 
-PLANS = ("P2", "W11", "E1", "E2", "E3", "E4", "E5", "OS13", "OS14", "OS15")
+PLANS = ("P2", "W11", "E1", "E2", "E3", "E4", "E5", "OS13", "OS14", "OS15", "OS16")
 
 
 def shape(map_name: str, side: str, k: int, where: str, apps: dict):
     """Shape S1 of one map side for ladder round ``k``: economy [farm at the first farm spot, farm 1/0, farm 2/0, farm
-    at the next farm spot overlapping it not, eco of the search's eco set (``search.Game.setup``'s ``eco_set`` for
-    round ``k``) to income 260], defence [Apprentice by round 2] at the Apprentice 0/0 spot ``spot_facts.py``
+    at the next farm spot overlapping it not, eco to income 260], defence [Apprentice by round 2] at the Apprentice 0/0 spot ``spot_facts.py``
     measures strongest on that side (``where`` "measured", cached in ``apps``) or the spot table's first ("first").
     The farm and Apprentice spots: the search's spot table (``search.Game``'s ``src.spots``)."""
     from types import SimpleNamespace
@@ -102,7 +102,7 @@ def shape(map_name: str, side: str, k: int, where: str, apps: dict):
             apps[(map_name, side)] = min(rows)[2]
         at = apps[(map_name, side)]
     eco = (Step("buy", FARM, f1), Step("upgrade", FARM, f1, 0, 1), Step("upgrade", FARM, f1, 0, 2),
-           Step("buy", FARM, f2)) + ((Step("eco", what=g.eco_set, income=260.0),) if g.eco_set else ())
+           Step("buy", FARM, f2), Step("eco", income=260.0))
     return Plan(eco, (Step("buy", APP, tuple(at), round=2),))
 
 
