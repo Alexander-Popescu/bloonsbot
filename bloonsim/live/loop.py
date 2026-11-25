@@ -566,21 +566,34 @@ def _guard_verdict(action: Any, obs: Any) -> str:
     * ``"free"``: not a guarded kind (:data:`GUARDED_KINDS`): CollectAt, SetTargeting, TowerCommand, UseAbility (no
       cash outlay, no board change the planner prices), the hand aim, and the rest;
     * ``"farm"``: a PlaceTower / UpgradeTower of an eco type (``reactions.ECO_TOWERS``) without a valid token: submitted (exempt), counted as ``guard_farm``;
-    * ``"ok"``: a guarded action with a valid plan token (``search.root.token_of`` / ``verify``);
+    * ``"ok"``: a guarded action with a valid plan token (``decision_core.player.token_of`` / ``verify``);
     * ``"refused"``: a guarded action without one (or the invariants module missing: the guard is absolute)."""
     kind = type(action).__name__
     if kind not in GUARDED_KINDS:
         return "free"
-    from bloonsim.search import root as inv
+    from bloonsim.decision_core.player import token_of, verify
 
-    tok = inv.token_of(action)
-    if tok is not None and inv.verify(action, tok):
+    tok = token_of(action)
+    if tok is not None and verify(action, tok):
         return "ok"
     towers = {int(t.id): t for t in (getattr(getattr(obs, "my_board", None), "towers", None) or ())
               if getattr(t, "id", None) is not None}
-    if inv.is_farm_action(action, None, towers=towers):
+    if is_farm_action(action, None, towers=towers):
         return "farm"
     return "refused"
+
+
+def is_farm_action(a: Any, gd: Any = None, towers: Mapping[int, Any] | None = None) -> bool:
+    """A PlaceTower / UpgradeTower of an ``ECO_TOWERS`` type (an UpgradeTower needs ``towers``: id -> tower)."""
+    from bloonsim.economy.sells import ECO_TOWERS
+
+    k = type(a).__name__
+    if k == "PlaceTower":
+        return str(a.tower) in ECO_TOWERS
+    if k == "UpgradeTower" and towers is not None:
+        t = towers.get(int(a.tower_id))
+        return t is not None and str(getattr(t, "type_name", "")) in ECO_TOWERS
+    return False
 
 
 def _guard_target(action: Any, obs: Any) -> str:

@@ -37,8 +37,9 @@ import logging
 import math
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
+from bloonsim.decision_core.player import clear_tokens, stamp, token_of, verify  # noqa: F401 - the guard's tokens
 from bloonsim.rng import Stream
 from bloonsim.search.calibration import Calibration
 from bloonsim.search.candidates import Candidate, Priors, SearchContext, generate, hold_candidate, stream
@@ -108,63 +109,10 @@ class Decision:
 # plan tokens (the enactor guard)
 # ------------------------------------------------------------------------------------------------------------------
 
-#: id(action) -> (token, action): the action is held so its id is never reused while stamped (actions are frozen
-#: slots dataclasses: no attribute can be added and no weak reference taken)
-_TOKENS: dict[int, tuple[str, Any]] = {}
-
-
 def make_token(seq: int, label: str, actions: Sequence[Any]) -> str:
     """sha1 of (decision seq, candidate label, the actions' reprs), first 12 hex digits."""
     body = repr((int(seq), str(label), tuple(repr(a) for a in actions)))
     return hashlib.sha1(body.encode("utf-8")).hexdigest()[:12]
-
-
-def _bare(items: Iterable[Any]) -> Iterator[Any]:
-    for a in items:
-        if isinstance(a, tuple) and len(a) == 2 and isinstance(a[0], int):
-            yield a[1]
-        else:
-            yield a
-
-
-def stamp(actions: Iterable[Any], token: str) -> tuple[Any, ...]:
-    """Stamp each action (or the action of each ``(offset, action)``) with ``token``; returns the actions."""
-    out = tuple(_bare(actions))
-    for a in out:
-        _TOKENS[id(a)] = (str(token), a)
-    return out
-
-
-def token_of(action: Any) -> str | None:
-    hit = _TOKENS.get(id(action))
-    if hit is None or hit[1] is not action:
-        return None
-    return hit[0]
-
-
-def verify(action: Any, token: str) -> bool:
-    """The action is this very object, stamped with ``token``."""
-    t = token_of(action)
-    return t is not None and t == str(token)
-
-
-def clear_tokens(keep: str | None = None) -> None:
-    """Drop every stamp (``keep``: except those of that token), e.g. when a new decision supersedes the last."""
-    for k in [k for k, (t, _) in _TOKENS.items() if keep is None or t != keep]:
-        del _TOKENS[k]
-
-
-def is_farm_action(a: Any, gd: Any = None, towers: Mapping[int, Any] | None = None) -> bool:
-    """A PlaceTower / UpgradeTower of an ``ECO_TOWERS`` type (an UpgradeTower needs ``towers``: id -> tower)."""
-    from bloonsim.economy.sells import ECO_TOWERS
-
-    k = _name(a)
-    if k == "PlaceTower":
-        return str(a.tower) in ECO_TOWERS
-    if k == "UpgradeTower" and towers is not None:
-        t = towers.get(int(a.tower_id))
-        return t is not None and str(getattr(t, "type_name", "")) in ECO_TOWERS
-    return False
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -838,5 +786,5 @@ def _finish(ctx: SearchContext, belief: Any, st: RootState, w0: float, chosen: E
 
 
 __all__ = ["Decision", "P3_MIN", "Refusal", "RootState", "V_BAND", "below_farm_curve", "clear_tokens", "decide",
-           "farm_curve_p50", "invariants", "is_farm_action", "is_moab_send", "make_token", "regret_mix", "stamp",
+           "farm_curve_p50", "invariants", "is_moab_send", "make_token", "regret_mix", "stamp",
            "token_of", "verify"]

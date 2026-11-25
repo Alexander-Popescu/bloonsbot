@@ -24,6 +24,7 @@ import math
 from types import SimpleNamespace
 from typing import Any, Callable, Sequence
 
+from bloonsim.decision_core.player import _SinkLog
 from bloonsim.search.evaluate import Budget
 
 #: the decision period (SPEC §2.9: 1 s)
@@ -88,28 +89,6 @@ def _shared(key: str, fn: Callable[[], Any]) -> Any:
 def _kind(ev: Any) -> str:
     k = getattr(ev, "kind", "")
     return str(getattr(k, "value", k))
-
-
-class _SinkLog:
-    """``player.log`` for the owners that close it (``eval.players.Recorder``, ``live.run._close_player``)."""
-
-    def __init__(self, sink: Any) -> None:
-        self.sink = sink
-        self.n_decisions = 0
-        self._closed = False
-
-    def close(self) -> None:
-        """The log's ``summary`` row (the decision count), then the sink is closed. Idempotent."""
-        if self._closed:
-            return
-        self._closed = True
-        try:
-            self.sink.write({"type": "summary", "decisions": int(self.n_decisions)})
-        except Exception:  # noqa: BLE001 - a closed / failing sink: nothing more to write
-            pass
-        close = getattr(self.sink, "close", None)
-        if callable(close):
-            close()
 
 
 class RootPlayer:

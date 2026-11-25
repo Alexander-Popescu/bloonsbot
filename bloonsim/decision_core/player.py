@@ -26,11 +26,12 @@ steps in words, and :attr:`weighing`, every fork of the last think (rows of :mod
 
 from __future__ import annotations
 
-from typing import Any, Callable, Sequence
+import math
+from types import SimpleNamespace
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from bloonsim.decision_core import plan as P
 from bloonsim.decision_core import react as R
-from bloonsim.search.player import RootPlayer, _SinkLog
 
 SCHEMA = "plan/1"
 #: a think every this many ticks
@@ -49,11 +50,84 @@ JITTER_PX = 7.0
 #: a placed tower is looked for this far from its issued spot (``live.actuate``: ``place_move_max`` 6 px a step of
 #: its grid, plus its jitter)
 MOVED_PX = 12.0
+#: banana collection (``players.scripted.BananaPolicy``'s rule: settled or about to expire)
+SETTLE_PX = 1.5
+EXPIRY_MARGIN_S = 2.0
+RECLICK_TICKS = 30
+CLICK_RADIUS = 12.0
 
 
-class PlanPlayer(RootPlayer):
-    """Module docstring. ``towers``: our loadout; ``log_sink``: the decision log (``plan`` records); ``echo``: a line
-    per change of the two lists; ``own_schedule`` False = live (actions are stamped for the loop's guard either way)."""
+# ------------------------------------------------------------------------------------------------------------------
+# plan tokens (the enactor guard: ``live/loop.py _guard_verdict`` submits a guarded action only with a valid token)
+# ------------------------------------------------------------------------------------------------------------------
+
+#: id(action) -> (token, action): the action is held so its id is never reused while stamped (actions are frozen
+#: slots dataclasses: no attribute can be added and no weak reference taken)
+_TOKENS: dict[int, tuple[str, Any]] = {}
+
+
+def _bare(items: Iterable[Any]) -> Iterator[Any]:
+    for a in items:
+        if isinstance(a, tuple) and len(a) == 2 and isinstance(a[0], int):
+            yield a[1]
+        else:
+            yield a
+
+
+def stamp(actions: Iterable[Any], token: str) -> tuple[Any, ...]:
+    """Stamp each action (or the action of each ``(offset, action)``) with ``token``; returns the actions."""
+    out = tuple(_bare(actions))
+    for a in out:
+        _TOKENS[id(a)] = (str(token), a)
+    return out
+
+
+def token_of(action: Any) -> str | None:
+    hit = _TOKENS.get(id(action))
+    if hit is None or hit[1] is not action:
+        return None
+    return hit[0]
+
+
+def verify(action: Any, token: str) -> bool:
+    """The action is this very object, stamped with ``token``."""
+    t = token_of(action)
+    return t is not None and t == str(token)
+
+
+def clear_tokens(keep: str | None = None) -> None:
+    """Drop every stamp (``keep``: except those of that token), e.g. when a new decision supersedes the last."""
+    for k in [k for k, (t, _) in _TOKENS.items() if keep is None or t != keep]:
+        del _TOKENS[k]
+
+
+class _SinkLog:
+    """``player.log`` for the owners that close it (``eval.players.Recorder``, ``live.run._close_player``)."""
+
+    def __init__(self, sink: Any) -> None:
+        self.sink = sink
+        self.n_decisions = 0
+        self._closed = False
+
+    def close(self) -> None:
+        """The log's ``summary`` row (the decision count), then the sink is closed. Idempotent."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.sink.write({"type": "summary", "decisions": int(self.n_decisions)})
+        except Exception:  # noqa: BLE001 - a closed / failing sink: nothing more to write
+            pass
+        close = getattr(self.sink, "close", None)
+        if callable(close):
+            close()
+
+
+class PlanPlayer:
+    """Module docstring; the ``Player`` protocol (``players/base.py``) plus the ``LivePlayer`` hooks
+    (``bind_match``, ``warm_up``, ``act(obs, urgent=)``). ``towers``: our loadout; ``log_sink``: the decision log
+    (``plan`` records); ``echo``: a line per change of the two lists; ``own_schedule`` False = live (actions are
+    stamped for the loop's guard either way)."""
 
     name = "plan"
     #: lives a harness added to the opponent to keep a recorded seat alive; the kill is judged without them
@@ -63,13 +137,71 @@ class PlanPlayer(RootPlayer):
                  echo: Callable[[str], None] | None = None, towers: Sequence[str] = (),
                  own_schedule: bool = True) -> None:
         self._fresh: list[str] = []  # the notes not yet in a ``plan`` record
-        super().__init__(gd, log_sink=log_sink, seed=seed, echo=echo, towers=towers, own_schedule=own_schedule)
+        self.gd = gd
+        self.log_sink = log_sink
+        self.log = None  # eval.players.Recorder closes ``log`` when set, else the sink
+        self.log_match_id: str | None = None
+        self.seed = int(seed)
+        self.echo = echo
+        self.own_schedule = bool(own_schedule)
+        #: ``eval.players.loadout`` reads ``cfg.towers`` (the harness's default loadout of this player)
+        self.cfg = SimpleNamespace(towers=tuple(towers))
+        self.view: Any = None
+        self.index: int | None = None
+        self.info: Any = None
+        self._reset_match()
         self._new_match()
+
+    def _reset_match(self) -> None:
+        self.transaction: Any = None
+        self.tx_cancel: str | None = None
+        self.notes: list[str] = []
+        self._collect_prev: dict[int, tuple[float, float]] = {}
+        self._clicked: dict[int, int] = {}
+
+    def bind_match(self, view: Any, index: int) -> None:
+        """The fork base: ``view.state`` (a Match / Rollout in the harness, the loop's importer fork live)."""
+        self.view = view
+        self.index = int(index)
+
+    def follow_loadout(self, towers: Sequence[str]) -> None:
+        """The harness's ``loadout=map``: the generator reads the match's loadout from the Observation anyway."""
+        self.cfg = SimpleNamespace(towers=tuple(towers))
+
+    def _fork_state(self) -> Any:
+        st = getattr(self.view, "state", None)
+        if st is None:
+            return None
+        return st() if callable(st) else st
+
+    def _bananas(self, obs: Any) -> list[Any]:
+        from bloonsim.match.actions import CollectAt
+
+        cols = getattr(getattr(obs, "my_board", None), "collectables", None) or ()
+        seen: dict[int, tuple[float, float]] = {}
+        clicks: list[tuple[float, float]] = []
+        for c in sorted(cols, key=lambda c: (c.expires_in, c.id)):
+            seen[c.id] = (c.x, c.y)
+            p = self._collect_prev.get(c.id)
+            settled = p is not None and math.hypot(c.x - p[0], c.y - p[1]) <= SETTLE_PX
+            if not (settled or c.expires_in <= EXPIRY_MARGIN_S):
+                continue
+            last = self._clicked.get(c.id)
+            if last is not None and int(obs.tick) - last < RECLICK_TICKS:
+                continue
+            self._clicked[c.id] = int(obs.tick)
+            if any(math.hypot(c.x - x, c.y - y) <= CLICK_RADIUS for x, y in clicks):
+                continue
+            clicks.append((c.x, c.y))
+        self._collect_prev = seen
+        self._clicked = {cid: t for cid, t in self._clicked.items() if cid in seen}
+        return [CollectAt(x, y) for x, y in clicks]
 
     def _note(self, msg: str) -> None:
         """A note (a plan step dropped, a placement moved): kept for :meth:`report` and written in the next ``plan``
         record's ``notes``."""
-        super()._note(msg)
+        if len(self.notes) < 500:
+            self.notes.append(msg)
         self._fresh.append(msg)
 
     def _new_match(self) -> None:
@@ -122,7 +254,6 @@ class PlanPlayer(RootPlayer):
     # ---- one call ----
     def act(self, obs: Any, urgent: bool = False) -> Sequence[Any]:
         from bloonsim.opponent.danger import in_danger, obs_deep_rbe
-        from bloonsim.search.root import clear_tokens, stamp
 
         self.transaction = self.tx_cancel = None
         out: list[Any] = self._bananas(obs)
