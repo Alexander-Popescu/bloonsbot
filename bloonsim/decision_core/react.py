@@ -42,6 +42,8 @@ KILL_N = 3
 #: a kill's first send lands this many ticks after its sales are decided (live: each sale is clicked and verified,
 #: then the send panel is opened; session arena_20261124_plan: two sales and the panel, about 460)
 KILL_LAG = 450
+#: ticks between his defence thinks in a kill's fork (:func:`_answer`)
+ANSWER_TICKS = 300
 #: a fork is stepped in chunks of this many ticks
 CHUNK_TICKS = 30
 #: our action lands this many ticks after it is decided (:func:`delay`): a send (and any action not in
@@ -833,28 +835,27 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
 
 
 def _answer(him: int, gd: Any, towers: Sequence[str], at: int) -> tuple[Any, list[str]]:
-    """(the ``answer`` of :func:`run`, the words it fills) by which ``him`` spends on defence all he has as the money
-    exists: from ``at`` ticks into the fork (our first send's landing) on, after every chunk he buys the first answer
-    of his list (:func:`answers`, on the fork's board: his cash then, his farms' sales) that he pays; his income
-    comes as the fork pays it. One the engine refuses is not tried again. His powers are not used here: he uses
-    them when the bloons are on his track (:func:`run` with ``foe``)."""
-    board = lambda s: ([(i, tuple(t.upgrade_seq)) for i, t in sorted(s.sides[int(him)].towers.items())],  # noqa: E731
-                       [int(t.uses) for t in s.players[int(him)].powers])
-    refused: list[tuple] = []
+    """(the ``answer`` of :func:`run`, the words it fills) by which ``him`` defends in a kill's fork as the bot
+    defends: from ``at`` ticks into the fork (our first send's landing) on, every :data:`ANSWER_TICKS` while sent
+    bloons are on his track, the answer :func:`defend` takes for his side on the fork's position (his loadout
+    ``towers``, no plan, his real lives: the fork's extra lives taken off; his cash, farm sales and payouts as the
+    fork has them) is submitted. His powers are used by :func:`run` with ``foe`` when the bloons are on his track."""
+    from bloonsim.match.snapshot import clone_state
+
     said: list[str] = []
-    last: list = [None]  # (the board before, the actions, the words) of the purchase submitted after the last chunk
+    due = [int(at)]
 
     def buy(r: Any, t: int) -> None:
-        if t < at:
+        if t < due[0] or not r.sent_alive(int(him)):
             return
-        now = board(r.state)
-        if last[0] is not None:
-            (refused.append(last[0][1]) if now == last[0][0] else said.append(last[0][2]))
-        a = next((a for a in answers(r.state, him, gd, towers, only=()) if not a.short and a.actions not in refused),
-                 None)
-        last[0] = None if a is None else (now, a.actions, a.label)
-        for x in () if a is None else a.actions:
-            r.submit(int(him), x)
+        due[0] = t + ANSWER_TICKS
+        ms = clone_state(r.state)
+        ms.players[int(him)].lives -= _EXTRA_LIVES * (int(ms.players[int(him)].lives) > _EXTRA_LIVES // 2)
+        a = defend(ms, him, gd, towers, P.Plan(), (), [])
+        if a is not None:
+            said.append(a.label)
+            for x in a.actions:
+                r.submit(int(him), x)
 
     return buy, said
 

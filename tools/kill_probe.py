@@ -253,6 +253,12 @@ def scale(recs, a, i, n):
     import json
     import re
     pos = scale_positions(recs, a.scale)
+    if a.redo:  # only the positions of earlier rows whose first fork did the damage (his answer can change them)
+        import json as J
+        keep = {(r["mid"], r["t"], r["me"]) for f in a.redo for line in Path(f).read_text().splitlines()
+                if line.startswith("ROW ") for r in [J.loads(line[4:])] if r["now"]["stop"] in ("-", "all-in", "race")}
+        pos = {mid: [p for p in v if (mid, p[0], p[1]) in keep] for mid, v in pos.items()}
+        pos = {mid: v for mid, v in pos.items() if v}
     byid = {r["match_id"]: r for r in recs}
     gds, tally = {}, Counter()
     window = R.KILL_LAG + R.RUSH_TICKS
@@ -396,8 +402,9 @@ def trace(recs, spec):
     print("on his track at the start:", dict(Counter((gd.bloon_order[b0.type_idx[k]], bool(b0.sent[k]))
                                                     for k in range(b0.n) if b0.alive[k])))
     towers = record_towers(dict(rec), him)
+    t0, f0 = time.time(), R.FORKS[0]
     res = R.kill(clone_state(ms), me, gd, towers, [], {}, wait=False)
-    print("kill:", res and (res[0], words(res[1])))
+    print("kill:", res and (res[0], words(res[1])), f"({time.time() - t0:.1f} s, {R.FORKS[0] - f0} forks)")
     if not (res and res[1]):
         return
     ticks = R.KILL_LAG + R.RUSH_TICKS
@@ -440,6 +447,8 @@ def main():
     ap.add_argument("--scale", type=int, help="every recorded t1 and both seats every N-th round from 7 (JSON rows)")
     ap.add_argument("--wait", action="store_true", help="with --scale: also react.kill with wait=True")
     ap.add_argument("--limit", type=int, help="with --scale: at most this many positions a record")
+    ap.add_argument("--redo", nargs="+", help="with --scale: only the positions of these outputs' rows whose first "
+                                              "fork did the damage (stop -, all-in or race)")
     ap.add_argument("--trace", help="MID,SEAT,ROUND: the kill's fork there, every 60 ticks, with and without it")
     ap.add_argument("--sum", nargs="+", help="the counts and fired rows of --scale outputs")
     a = ap.parse_args()
