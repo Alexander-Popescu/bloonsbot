@@ -7,9 +7,10 @@ Sends received by the bot: the ladder json's ``pro_actions`` SendBloons rows (th
 their tick). The sends of the last 600 ticks are eco when the game's send queue (6 sets held, one taken per 40
 ticks) takes each of them, filled from empty at the window's start, whatever the colour; a rush when one finds it
 full. M1 counts the search log's "the plan alone keeps" lives below 150 by more than the log's spare, and a game's
-"does not hold" with no send at all in the last 600 ticks; M2 is excused only by a rush in the last 600 ticks. A seat where the pro used a power not in
-``BOT_POWERS`` is outside the bot's rules: its lines are printed marked and none counts (M5 and M8 are taken over
-the other seats).
+"does not hold" with no send at all in the last 600 ticks; M2 is excused only by a rush in the last 600 ticks.
+A seat where the pro used a power not in ``BOT_POWERS`` that acts on the bot (``ON_BOT``) is outside the bot's
+rules: its lines are printed marked and none counts (M5 and M8 are taken over the other seats). A pro's own economy
+power (``EconomyPower_*``) leaves the seat out of M5 only; his own track or tower power leaves out nothing.
 """
 
 from __future__ import annotations
@@ -29,6 +30,9 @@ for p in (ROOT, ROOT / "tools"):
 
 WINDOW = 600  # ticks: sends received, cash idle, eco stall
 QUEUE, QUEUE_TICKS = 6, 40  # the game's send queue: sets held, ticks per set taken
+# the power categories whose definitions (game_data/Assets/JSON/PowerDefinitions) target the opponent and act on his
+# side: sabotage, and bloon powers on the bloons sent at him
+ON_BOT = ("SabotagePower_", "BloonPower_")
 NAMES = {"Chipper": "Bloonchipper", "Apprentice": "MonkeyApprentice", "Farm": "BananaFarm"}
 
 
@@ -198,11 +202,15 @@ def m4(g: dict, k: int, v: dict | None) -> list:
 
 
 def m5(vs: list[dict], k: int) -> list:
+    """Over the counted verdicts, less those where the pro used his own economy power (``p_powers`` EconomyPower_*)."""
+    eco = {v["fid"]: [p for p in v["whole"].get("p_powers") or () if p.startswith("EconomyPower_")] for v in vs}
     rows = [(v["fid"], v["whole"]["B"]["eco"], v["whole"]["P"]["eco"]) for v in vs
-            if v.get("counted") and not (v["whole"].get("p_powers")) and v["whole"].get("B", {}).get("eco") is not None
+            if v.get("counted") and not eco[v["fid"]] and v["whole"].get("B", {}).get("eco") is not None
             and v["whole"].get("P", {}).get("eco")]
     under = [(f, b / p) for f, b, p in rows if b < 0.97 * p]
-    out = [("M5" if len(under) > 1 else None,
+    left = [f"{f} {'+'.join(p)}" for f, p in eco.items() if p]
+    out = [(None, f"M5 r{k + 1}: left out, the pro's own economy power: " + ", ".join(left))] if left else []
+    out += [("M5" if len(under) > 1 else None,
             f"M5 {f} r{k + 1}: economy {x:.3f} of the pro's" + ("" if len(under) > 1 else " (one seat: not counted)"))
            for f, x in under]
     if rows and statistics.median(b for _, b, _ in rows) < statistics.median(p for _, _, p in rows):
@@ -346,10 +354,12 @@ def m11(logs: list) -> list:
 
 
 def off_rules(g: dict) -> list[str]:
-    """The powers the pro used in the seat (``pro_actions`` ActivatePower rows) that ``BOT_POWERS`` does not have."""
+    """The powers the pro used in the seat (``pro_actions`` ActivatePower rows) that act on the bot (``ON_BOT``) and
+    that ``BOT_POWERS`` does not have."""
     from bloonsim.league.game import BOT_POWERS
 
-    return sorted({str(a[3]) for a in g.get("pro_actions") or () if a[2] == "ActivatePower" and a[3] not in BOT_POWERS})
+    return sorted({str(a[3]) for a in g.get("pro_actions") or () if a[2] == "ActivatePower" and a[3] not in BOT_POWERS
+                   and str(a[3]).startswith(ON_BOT)})
 
 
 def seat_lines(games: list[dict], vs: dict, plans: dict, k: int, ends: dict) -> list:
