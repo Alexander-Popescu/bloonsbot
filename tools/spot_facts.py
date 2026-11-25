@@ -285,7 +285,7 @@ def rounds_main(search_files):
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="spot and round facts (module docstring)")
     ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources", "more", "add", "farms",
-                                           "late", "late-add", "late-summary", "late-noise", "reaction",
+                                           "late", "late-add", "late-summary", "late-noise", "late-combined", "reaction",
                                            "snaps"))
     ap.add_argument("--n-cover", type=int, default=12, help="more: N_COVER of the larger table")
     ap.add_argument("inputs", nargs="*", help="merge: the spots --out files")
@@ -317,6 +317,8 @@ def main(argv=None) -> int:
         return late_add(a.inputs)
     if a.what == "late-summary":
         return late_summary()
+    if a.what == "late-combined":
+        return late_combined([tuple(m.split(":")) for m in a.maps])
     if a.what == "late-noise":
         return late_noise(a.inputs)
     if a.what == "farms":
@@ -704,6 +706,43 @@ def late_summary():
         print(f"== {label}: {n} sides; rho early vs late median {S.median(rhos):+.2f} min {min(rhos):+.2f} max "
               f"{max(rhos):+.2f}; early top 3 holds the late best {e3}/{n}; late top 3 holds the early best {l3}/{n}; "
               f"k: " + ", ".join(f"{v} x{sum(1 for k, _s in ks if k == v)}" for v in sorted({k for k, _s in ks})))
+    return 0
+
+
+def late_combined(show=()):
+    """Per early config, over the map sides, the rows ``placement.measured_spots`` keeps ordered by rank +
+    rank_late (ties: rank): the first spot's extra early total over the early best and extra late total over the late
+    best (median, worst), and the sides whose top 3 / top 5 hold the early best and the late best. ``show``:
+    (map, side) whose first five ``measured_spots`` are printed with both ranks."""
+    from bloonsim.maps_ai.placement import STRENGTH, measured_spots, pro_provenance, recorded
+
+    from ladder_lib.search import arena
+
+    gd = arena()[0]
+    d = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
+    for name, side in show:
+        for t, label in STRENGTH.items():
+            at = {(round(r["x"], 1), round(r["y"], 1)): r for r in d[name][side][label]}
+            print(f"{name} {side} {t}: " + "; ".join(
+                f"{x:.0f},{y:.0f} rank {at[(round(x, 1), round(y, 1))]['rank']} rank_late "
+                f"{at[(round(x, 1), round(y, 1))]['late']['rank_late']}" for x, y in measured_spots(gd, name, side, t)[:5]))
+    for t, label in STRENGTH.items():
+        ee, el, hold = [], [], defaultdict(int)
+        for name in sorted(d):
+            for side in ("left", "right"):
+                prov = pro_provenance(gd, name, side)
+                rows = [r for r in d[name][side].get(label, ()) if "late" in r
+                        and not recorded(prov.get((t, round(r["x"]), round(r["y"])), ""))]
+                comb = sorted(rows, key=lambda r: (r["rank"] + r["late"]["rank_late"], r["rank"]))
+                eb, lb = min(rows, key=lambda r: r["rank"]), min(rows, key=lambda r: r["late"]["rank_late"])
+                ee.append(comb[0]["total"] - eb["total"])
+                el.append(comb[0]["late"]["total"] - lb["late"]["total"])
+                for k in (3, 5):
+                    hold[f"top {k} holds the early best"] += eb in comb[:k]
+                    hold[f"top {k} holds the late best"] += lb in comb[:k]
+        print(f"== {label}: {len(ee)} sides; combined first vs early best: extra early lives median {S.median(ee):.1f} "
+              f"worst {max(ee):.1f}; vs late best: extra late RBE median {S.median(el):.1f} worst {max(el):.1f}; "
+              + ", ".join(f"{k} {v}" for k, v in hold.items()))
     return 0
 
 
