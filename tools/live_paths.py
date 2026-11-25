@@ -183,7 +183,7 @@ def play(fid: str, sc: str) -> dict[str, Any]:
                 inflight.append(rec)
                 last_issue = t
                 if delay_out:
-                    due.append((t + delay_out, lambda rec=rec: send_out(rec, t + delay_out)))
+                    due.append((t + delay_out, lambda rec=rec, at=t + delay_out: send_out(rec, at)))
                 else:
                     send_out(rec, t)
             next_call = t + max(G.BOT_PERIOD_TICKS, delay_out)
