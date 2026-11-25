@@ -698,14 +698,21 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--map", required=True)
     ap.add_argument("--side", default=SIDES[0], choices=SIDES)
     a = ap.parse_args(list(argv) if argv is not None else None)
+    from bloonsim.decision_core import plan as P
+
     t0 = time.perf_counter()
+    stored: list[tuple] = []
+    if a.k > 1:  # the prefix: the steps of this version's round k-1 result of the map side (round 1 starts afresh)
+        prev = _dir(a.version, a.k - 1) / f"{safe(a.map)}_{safe(a.side)}.json"
+        if not prev.is_file():
+            print(f"search-one {a.map} {a.side} r{a.k}: no round {a.k - 1} result {prev}", flush=True)
+            return 2
+        stored = [line_step(P.step_from(d)) for d in json.loads(prev.read_text(encoding="utf-8"))["steps"][a.side]]
     g = Game(a.map, a.side, a.k, LadderParams())
-    # the stored plan's rounds before k are played and kept (round 1 starts afresh)
     s = Search(g)
     out = _dir(a.version, a.k) / f"{safe(g.map)}_{safe(g.side)}.json"
-    # the prefix: the stored plan's rounds before k; its round k, searched as the round after the plan's last, is
-    # the peer's round k
-    stored = stored_line(g.map, g.side) if a.k > 1 else []
+    # its rounds before k are played and kept; its round k, searched as the round after the plan's last, is the
+    # peer's round k
     best = s.run([st for st in stored if st[0] < a.k], [st for st in stored if st[0] == a.k])
     steps, lives = plan_steps(best.line, g)
     by_side = {g.side: steps}
