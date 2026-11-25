@@ -16,12 +16,13 @@
   ``--lose N`` (every Nth click / key lost), ``--badspot`` (the first placement's click lands on a blocked spot),
   ``--nocash`` (the first purchase refused for cash: the client buys nothing), ``--panel-late S`` (a tower's panel
   opens S s after its select click; the planner's panel guard reads it), ``--rush`` (two opponent rushes injected
-  while a plan transaction runs: cash given to the opponent's state, his strongest unlocked set sent 6 times).
+  while a plan transaction runs: cash given to the opponent's state, his strongest unlocked set sent RUSH_N times).
+  ``late``: inputs 200 ticks late (an effect after the enactor's verification window).
 
 The actuator is armed with a guard result made here (the backend is this in-process object: nothing reaches a game,
 no ring, no process). No game is opened.
 
-    tools/live_sim.py SCENARIO [SCENARIO ...]   (clean stale delay lost badspot nocash rush panel)
+    tools/live_sim.py SCENARIO [SCENARIO ...]   (clean stale delay lost badspot nocash rush panel late)
 """
 from __future__ import annotations
 
@@ -45,8 +46,11 @@ END_ROUND = 3
 SCENARIOS: dict[str, dict[str, Any]] = {
     "clean": {}, "stale": {"age": 30}, "delay": {"delay": 60}, "lost": {"lose": 5}, "badspot": {"badspot": True},
     "nocash": {"nocash": True}, "rush": {"rush": True, "delay": 60}, "panel": {"panel_late": 0.8},
+    "late": {"delay": 200},
 }
 PANEL_CLASS = "CTowerUpgradeScreen_Tablet"
+#: the sends of one injected rush (20 ticks apart)
+RUSH_N = 40
 
 
 class SimImporter:
@@ -287,7 +291,7 @@ class FakeGame:
 
         run = self.runner
         tk = int(self.r.tick)
-        if len(self.rushes) >= 2 or run is None or run.active() is None or int(self.r.round) < 2:
+        if len(self.rushes) >= 2 or run is None or run.active() is None:
             return
         if self.rushes and tk - int(self.rushes[-1].split()[0][1:]) < 600:
             return
@@ -298,11 +302,11 @@ class FakeGame:
             return
         s = max(opts, key=lambda s: s.cost)
         ms = self.r.state
-        ms.players[self.p].cash += 6 * float(s.cost) + 100.0
+        ms.players[self.p].cash += RUSH_N * float(s.cost) + 100.0
         self.r.invalidate()
-        for k in range(6):
-            self.r.submit(self.p, SendBloons(s.bloonset), at_tick=tk + 10 * k)
-        self.rushes.append(f"t{tk} {s.bloonset} x6 while {run.active().id} runs")
+        for k in range(RUSH_N):
+            self.r.submit(self.p, SendBloons(s.bloonset), at_tick=tk + 20 * k)
+        self.rushes.append(f"t{tk} {s.bloonset} x{RUSH_N} while {run.active().id} runs")
 
     def _frame(self) -> None:
         ms = self._clone(self.r.state)
@@ -491,14 +495,16 @@ def show(res: dict[str, Any]) -> None:
     pl = [x["a"] for x in acc if type(x["a"]).__name__ == "PlaceTower"]
     doubles = [f"{a!r} / {c!r}" for i, a in enumerate(pl) for c in pl[i + 1:]
                if a.tower == c.tower and math.hypot(a.x - c.x, a.y - c.y) <= 12.0]
-    keys = collections.Counter((type(r.action).__name__, getattr(r.action, "tower", None),
-                                getattr(r.action, "tower_id", None), getattr(r.action, "path", None),
-                                getattr(r.action, "bloonset", None)) for r in loop.results
-                               if type(r.action).__name__ != "CollectAt")
-    retries = {k: n for k, n in keys.items() if n > 1}
+    key = lambda a: (type(a).__name__, getattr(a, "tower", None), getattr(a, "tower_id", None),  # noqa: E731
+                     getattr(a, "path", None), getattr(a, "bloonset", None))
+    ours = [r for r in loop.results if type(r.action).__name__ != "CollectAt"]
+    # a retry: an action submitted again after a result of the same (kind, target) that was not ok
+    retries = [f"#{x.ticket.id} {x.status} t{x.ticket.tick} -> #{y.ticket.id} t{y.ticket.tick} "
+               f"(+{y.ticket.tick - x.ticket.tick})" for i, x in enumerate(ours) if x.status != "ok"
+               for y in [next((y for y in ours[i + 1:] if key(y.action) == key(x.action)), None)] if y is not None]
     tr = loop.tx_runner
     act_tx = tr.active() if tr is not None else None
-    print(f"   double buys: {doubles or 'none'} | actions submitted more than once: {retries or 'none'}")
+    print(f"   double buys: {doubles or 'none'} | retries: {retries or 'none'}")
     print(f"   transactions: started {loop.tx_started} held {loop.tx_held} unsent {len(tr.unsent)} partly "
           f"{len(tr.partial)} urgent-after-wait {len(tr.urgent_started)} | active at the end: "
           f"{None if act_tx is None else act_tx.id} | not_enacted {len(loop.not_enacted)}")

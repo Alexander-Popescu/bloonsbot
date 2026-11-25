@@ -225,6 +225,7 @@ class PlanPlayer:
         self.queue: list[str] = []
         self.weighing: list[dict[str, Any]] = []
         self._kill_rows: list[dict[str, Any]] = []
+        self._answer: list[Any] = []  # the last think's reaction answer (urgent live: ``tx_cancel``)
         # (action, tick, plan step, its mark: :meth:`_mark`) with no result yet
         self._pending: list[tuple[Any, int, int | None, Any]] = []
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
@@ -292,6 +293,7 @@ class PlanPlayer:
             self._think_at = min(self._think_at, self._last_think + URGENT_TICKS)
         acts: list[Any] = []
         self._of = {}
+        self._answer = []
         nx = P.next(self.steps, st, me, self.gd, self.dropped)
         # a due defence step the cash covers is played before any think (with an action on its way it waits)
         thought = tick >= self._think_at and (nx is None or nx[0] < len(self.steps.economy) or bool(self._pending))
@@ -306,6 +308,8 @@ class PlanPlayer:
             clear_tokens(keep=token)
             stamp(acts, token)
             self._pending += [(a, tick, self._of.get(id(a)), self._mark(st, me, a)) for a in acts]
+            if any(a is b for a in acts for b in self._answer):  # live: it cancels a running plan transaction
+                self.tx_cancel = "reaction answer"
         if fresh:
             self._kept = self._key(st, me)
         self._show(st, me, tick, acts)
@@ -572,6 +576,7 @@ class PlanPlayer:
         for a in held:
             self._issued.pop(self._of.pop(id(a), None), None)
         acts = [a for a in acts if not any(a is b for b in held)]
+        self._answer = list(acts)  # the reaction's answer: urgent live (:meth:`act`, ``tx_cancel``)
         self._kill_rows = []
         f0 = self.kill_forks
         if len(rows) == 1 and not self._stream and not self._pending:  # our side holds as it is
