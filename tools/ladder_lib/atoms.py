@@ -14,7 +14,8 @@ The seven groups:
    (``placement._place_planner``; ``SpotPlanner.score("coverage", range, tower=t)`` masked by ``valid(t)``, walked
    in descending order, kept when ``is_free`` and ``can_place`` and ``COVER_SEP_PX`` from every kept spot), and the
    pro in the seat's recorded placements of the type; eco towers (farm): ``farm_spot`` plus their pro spots plus
-   the pro in the seat's. A spot whose footprint overlaps a standing tower of the node is not offered.
+   the pro in the seat's, then the planner's farm spots chained (``_farm_chain``) until ``FARM_SPOTS`` farms fit
+   without overlap. A spot whose footprint overlaps a standing tower of the node is not offered.
 2. upgrade: every legal next tier of every standing tower, eco towers included.
 3. eco send: every send of the node's send menu that is unlocked, has an income change above 0 and costs no more
    than the cash; once, and (``ECO_MAX_ATOM``) as many as the cash and the queue take, submitted 1 tick apart.
@@ -52,6 +53,10 @@ class Atom:
     @property
     def action(self) -> Any:
         return self.actions[0]
+
+
+#: the farms the farm spots hold at least (``AtomSource._farm_chain``)
+FARM_SPOTS = 8
 
 
 def _sep_ok(p: tuple[float, float], kept: Iterable[tuple[float, float]], sep: float) -> bool:
@@ -125,6 +130,11 @@ class AtomSource:
             for a in pro_places:
                 if str(getattr(a, "tower", "")) == t:
                     add(float(a.x), float(a.y), "pro_seat")
+            if t in src.eco and src._planner is not None:
+                try:
+                    src._farm_chain(env, t, out, add)
+                except Exception as e:  # noqa: BLE001
+                    src.notes.append(f"farm chain {t}: {type(e).__name__}: {e}")
             if t not in src.eco and src._planner is not None:
                 n0 = len(out)
                 try:
@@ -136,6 +146,36 @@ class AtomSource:
                     src.notes.append(f"coverage {t}: {type(e).__name__}: {e}")
             src.spots[t] = out
         return src
+
+    def _farm_chain(self, env: Any, t: str, out: list, add: Any) -> None:
+        """``out`` (the farm spots so far) extended by the planner's "farm" spot (``SpotPlanner.choose``: clear of
+        the path, near the anchor) anchored on the last spot of ``out``, free of the root board and of the held
+        spots, until ``FARM_SPOTS`` are held. Held: ``out``'s spots taken in order, each that overlaps none taken
+        before (the farms a plan can stand, ``search.children``)."""
+        from types import SimpleNamespace
+
+        from bloonsim.maps_ai import placement as PL
+
+        sp = self._planner
+        fp = sp.geom.footprints.get(t)
+
+        def held() -> list[tuple[float, float]]:
+            stand: list[Any] = []
+            for x, y, _w in out:
+                if not self._overlaps(t, (x, y), stand):
+                    stand.append(SimpleNamespace(type_name=t, x=x, y=y))
+            return [(s.x, s.y) for s in stand]
+
+        while len(h := held()) < FARM_SPOTS:
+            occ = PL._occupied(env, sp) + [(fp, q) for q in h]
+            p = sp.choose(t, "farm", 0.0, occ, (), anchor=(out[-1][0], out[-1][1]) if out else None)
+            n = len(out)
+            if p is not None:
+                add(p[0], p[1], "farm_spot")
+            if len(out) == n:
+                self.notes.append(f"farm chain {t}: {len(h)} farms, then " + (
+                    f"no free spot ({int(sp.valid(t).sum())} mask-valid cells)" if p is None else f"({p[0]:.0f},{p[1]:.0f}) refused"))
+                return
 
     def _coverage(self, env: Any, t: str) -> Iterable[tuple[float, float]]:
         """The planner's grid points by descending coverage score for ``t``, mask-valid, free on the root board,

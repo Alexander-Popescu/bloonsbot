@@ -1,0 +1,545 @@
+"""The live loop's real code against a fake game, in real time, to the end of round 3.
+
+``live.loop.LiveLoop`` + ``LivePlayer`` (the plan bot) + ``enact.MemoryEnactor`` over ``actuate.ScreenActuator`` /
+``screen.actuator.AsyncExecutor`` / ``actuate.MemoryActionPlanner`` (the screen calibration
+``screen_calibration/calib_snowy_castle.json`` of the main checkout) + ``transaction.Runner``, all unchanged, as
+``live.run`` builds them for ``live --armed``. Replaced at the two seams only:
+
+* the state source: :class:`SimFeed` (the loop's feed: ``step`` / ``importer`` / ``player`` / ``done``) and
+  :class:`SimImporter` (``ms`` / ``gd`` / ``ctx.config`` / ``fork`` / ``note_results``): every ``FRAME_TICKS`` ticks
+  a clone of the headless simulator's state (one recorded snowy_castle survival seat as the opponent, the bot's
+  engine results replaced by the ones the actuator noted, as the memory importer's are), delivered ``--age`` ticks
+  after its tick was produced (``t_capture_start`` = when the game produced it);
+* the input sink: :class:`FakeGame` as the executor's backend (``move`` / ``click`` / ``down`` / ``up`` / ``key``):
+  each input is applied ``--delay`` ticks after it was posted to a small client model (shop armed, tower selected,
+  its panel, the send panel, the toggles) that turns it back into a game action submitted to the simulator; faults:
+  ``--lose N`` (every Nth click / key lost), ``--badspot`` (the first placement's click lands on a blocked spot),
+  ``--nocash`` (the first purchase refused for cash: the client buys nothing), ``--panel-late S`` (a tower's panel
+  opens S s after its select click; the planner's panel guard reads it), ``--rush`` (two opponent rushes injected
+  while a plan transaction runs: cash given to the opponent's state, his strongest unlocked set sent 6 times).
+
+The actuator is armed with a guard result made here (the backend is this in-process object: nothing reaches a game,
+no ring, no process). No game is opened.
+
+    tools/live_sim.py SCENARIO [SCENARIO ...]   (clean stale delay lost badspot nocash rush panel)
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import math
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+if str(Path(__file__).resolve().parent) not in sys.path:  # ladder_lib, as tools/ladder.py
+    sys.path.append(str(Path(__file__).resolve().parent))
+
+TPS = 60.0
+FRAME_TICKS = 2
+END_ROUND = 3
+SCENARIOS: dict[str, dict[str, Any]] = {
+    "clean": {}, "stale": {"age": 30}, "delay": {"delay": 60}, "lost": {"lose": 5}, "badspot": {"badspot": True},
+    "nocash": {"nocash": True}, "rush": {"rush": True, "delay": 60}, "panel": {"panel_late": 0.8},
+}
+PANEL_CLASS = "CTowerUpgradeScreen_Tablet"
+
+
+class SimImporter:
+    """The importer as the loop, the planner and the actuator read it."""
+
+    def __init__(self, ms: Any, gd: Any, me: int) -> None:
+        self.ms, self.gd, self.me = ms, gd, me
+        self.ctx = SimpleNamespace(config=ms.config, local_slot=me)
+        self.net_seen = [None, None]
+        self.noted: list[Any] = []
+
+    def fork(self) -> Any:
+        from bloonsim.match.snapshot import clone_state
+
+        return clone_state(self.ms, drop_events=True)
+
+    def note_results(self, results: Any) -> None:
+        self.noted.extend(results)
+
+
+class FakeGame:
+    """The simulator on its own thread at 60 ticks/s of wall time, the client model, the input backend."""
+
+    def __init__(self, gs: Any, cal: Any, planner: Any, f: dict[str, Any]) -> None:
+        from bloonsim.match.snapshot import clone_state
+
+        self.gs, self.r, self.gd, self.b, self.p = gs, gs.r, gs.gd, gs.b, gs.p
+        self.cal, self.f = cal, f
+        self.lock = threading.Lock()
+        self.inputs: list[tuple[int, str, tuple]] = []  # (due tick, kind, args)
+        self.frames: collections.deque = collections.deque(maxlen=200)  # (tick, t_capture, ms)
+        self.log: list[dict[str, Any]] = []  # every game action the client made of our inputs
+        self.by_seq: dict[int, dict[str, Any]] = {}
+        self.notes: list[str] = []
+        self.exc: list[str] = []
+        self.n_inputs = self.n_lost = 0
+        self.armed: tuple[str, Any] | None = None  # ("tower", name) | ("power", name)
+        self.selected: int | None = None
+        self.panel_at: float | None = None
+        self.toggles = {"camo": False, "regrow": False}
+        self.placed = 0
+        self.cursor: tuple[float, float] | None = None
+        self.rushes: list[str] = []
+        self.runner: Any = None
+        self.stop = False
+        self.t0 = time.monotonic()
+        self.tick0 = int(self.r.tick)
+        self._clone = clone_state
+        self.buttons: list[tuple[float, float, str]] = []
+        for key in cal.layout.buttons:
+            try:
+                x, y = planner.button_pt(key)
+            except Exception:  # noqa: BLE001 - a pending button: not on screen
+                continue
+            self.buttons.append((x, y, key))
+        self.loadout = list(planner.loadout)
+        self.powers = list(planner.powers)
+        self.th = threading.Thread(target=self._run, name="FakeGame", daemon=True)
+
+    # ---- the input backend (executor thread) ----
+    def _post(self, kind: str, *args: Any) -> None:
+        with self.lock:
+            self.inputs.append((int(self.r.tick) + int(self.f.get("delay", 0)), kind, args))
+
+    def move(self, x: float, y: float) -> None:
+        self._post("move", x, y)
+
+    def click(self, x: float, y: float, button: str = "left") -> None:
+        self._post("click", x, y)
+
+    def down(self, x: float, y: float) -> None:
+        self._post("down", x, y)
+
+    def up(self, x: float, y: float) -> None:
+        self._post("up", x, y)
+
+    def key(self, name: str) -> None:
+        self._post("key", name)
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def screen_classes(self) -> tuple[str, ...]:
+        """The planner's panel-guard source (``MemoryActionPlanner.screen_classes``)."""
+        up = self.selected is not None and self.panel_at is not None and time.monotonic() >= self.panel_at
+        return ("CGameScreen", PANEL_CLASS) if up else ("CGameScreen",)
+
+    # ---- the client model (game thread) ----
+    def _button(self, x: float, y: float) -> str | None:
+        return next((k for bx, by, k in self.buttons if abs(bx - x) < 0.5 and abs(by - y) < 0.5), None)
+
+    def _field(self, x: float, y: float) -> tuple[float, float] | None:
+        g = self.cal.geometry
+        hit = g.canon_to_side(*g.screen_to_canon(x, y))
+        if hit is None or hit[0] != self.cal.my_map_side:
+            return None
+        return hit[1], hit[2]
+
+    def _submit(self, a: Any, why: str = "") -> None:
+        tk = int(self.r.tick)
+        rec = {"in": tk, "a": a, "ok": None, "why": why, "land": None}
+        self.log.append(rec)
+        if why:  # the client bought nothing
+            return
+        sa = self.r.submit(self.b, a, at_tick=tk)
+        self.by_seq[int(sa.seq)] = rec
+
+    def _blocked(self, tower: str, x: float, y: float) -> tuple[float, float]:
+        from bloonsim.maps_ai.placement import legal
+
+        sd = self.r.state.sides[self.b]
+        best = None
+        for dx in range(-40, 41, 2):
+            for dy in range(-40, 41, 2):
+                q = (x + dx, y + dy)
+                if 0 <= q[0] <= 240 and 0 <= q[1] <= 320 and not legal(sd, self.gd, tower, *q):
+                    d = math.hypot(dx, dy)
+                    if best is None or d < best[0]:
+                        best = (d, q)
+        return (x, y) if best is None else best[1]
+
+    def _place(self, tower: str, x: float, y: float) -> None:
+        from bloonsim.match.actions import PlaceTower
+
+        self.placed += 1
+        if self.f.get("nocash") and self.placed == 1:
+            self._submit(PlaceTower(tower, x, y), why="refused for cash by the client")
+            return
+        if self.f.get("badspot") and self.placed == 1:
+            q = self._blocked(tower, x, y)
+            self.notes.append(f"t{int(self.r.tick)} badspot: {tower} click {x:.1f},{y:.1f} lands at {q[0]:.1f},"
+                              f"{q[1]:.1f}")
+            x, y = q
+        self._submit(PlaceTower(tower, x, y))
+
+    def _select_at(self, xy: tuple[float, float]) -> None:
+        tw = self.r.state.sides[self.b].towers
+        near = min(((math.hypot(float(t.x) - xy[0], float(t.y) - xy[1]), int(i)) for i, t in tw.items()),
+                   default=(math.inf, None))
+        self.selected = near[1] if near[0] <= 10.0 else None
+        self.panel_at = None if self.selected is None else time.monotonic() + float(self.f.get("panel_late", 0.0))
+
+    def _panel_up(self) -> bool:
+        return self.selected is not None and self.panel_at is not None and time.monotonic() >= self.panel_at
+
+    def _press(self, key: str) -> None:
+        from bloonsim.match.actions import SellTower, UpgradeTower
+
+        if key.startswith("shop:"):
+            i = int(key.split(":")[1])
+            if i < len(self.loadout):
+                self.armed, self.selected = ("tower", self.loadout[i]), None
+        elif key.startswith("power:"):
+            i = int(key.split(":")[1])
+            if i < len(self.powers):
+                self._power(self.powers[i])
+        elif key.startswith("up:"):
+            if self._panel_up():
+                self._submit(UpgradeTower(int(self.selected), int(key.split(":")[1])))
+            else:
+                self.notes.append(f"t{int(self.r.tick)} {key} with no panel up: nothing")
+        elif key == "sell":
+            if self._panel_up():
+                self._submit(SellTower(int(self.selected)))
+                self.selected = None
+        elif key.startswith("toggle:"):
+            k = key.split(":")[1]
+            self.toggles[k] = not self.toggles[k]
+
+    def _power(self, power: str) -> None:
+        from bloonsim.match.actions import ActivatePower
+
+        pd = self.gd.powers[power]
+        if pd.placement_mode in ("Tower", "TargetTower"):
+            self.armed = ("power", power)
+        else:
+            self._submit(ActivatePower(power))
+
+    def _apply(self, kind: str, args: tuple) -> None:
+        from bloonsim.match.actions import ActivatePower, SendBloons
+
+        if kind != "move":
+            self.n_inputs += 1
+            if self.f.get("lose") and self.n_inputs % int(self.f["lose"]) == 0:
+                self.n_lost += 1
+                self.notes.append(f"t{int(self.r.tick)} input lost: {kind} {args}")
+                return
+        if kind == "move":
+            self.cursor = self._field(*args)
+            return
+        if kind == "key":
+            name = args[0]
+            hk = {",": "up:0", ".": "up:1", "backspace": "sell", "tab": "target"}
+            if name in ("1", "2", "3", "4"):
+                self._press(f"shop:{int(name) - 1}")
+            elif name in ("5", "6", "7"):
+                self._press(f"power:{int(name) - 5}")
+            elif name in hk:
+                self._press(hk[name])
+            elif name == "escape":
+                self.armed, self.selected, self.panel_at = None, None, None
+            return
+        x, y = args
+        btn = self._button(x, y)
+        if kind == "down":
+            if btn is not None and btn.startswith("shop:"):
+                self._press(btn)
+            return
+        if btn is not None and kind == "click":
+            if btn.startswith("send:"):
+                self._submit(SendBloons(btn.split(":", 1)[1], camo=self.toggles["camo"],
+                                        regrow=self.toggles["regrow"]))
+            elif btn != "send_panel":
+                self._press(btn)
+            return
+        xy = self._field(x, y)
+        if xy is None:
+            return
+        if self.armed is not None:
+            what, name = self.armed
+            self.armed = None
+            if what == "tower":
+                self._place(name, *xy)
+            elif self.gd.powers[name].placement_mode == "Tower":
+                self._submit(ActivatePower(name, x=xy[0], y=xy[1]))
+            else:
+                self._select_at(xy)
+                if self.selected is not None:
+                    self._submit(ActivatePower(name, target_tower_id=int(self.selected)))
+                self.selected = None
+            return
+        if kind == "click":
+            self._select_at(xy)
+
+    def _rush(self) -> None:
+        """Two rushes of his strongest unlocked set while a plan transaction of ours runs."""
+        from bloonsim.match.actions import SendBloons
+
+        run = self.runner
+        tk = int(self.r.tick)
+        if len(self.rushes) >= 2 or run is None or run.active() is None or int(self.r.round) < 2:
+            return
+        if self.rushes and tk - int(self.rushes[-1].split()[0][1:]) < 600:
+            return
+        vis = self.r.config.visibility
+        o = self.r.observe(self.p, vis[self.p], tk)
+        opts = [s for s in o.send_menu if s.unlocked]
+        if not opts:
+            return
+        s = max(opts, key=lambda s: s.cost)
+        ms = self.r.state
+        ms.players[self.p].cash += 6 * float(s.cost) + 100.0
+        self.r.invalidate()
+        for k in range(6):
+            self.r.submit(self.p, SendBloons(s.bloonset), at_tick=tk + 10 * k)
+        self.rushes.append(f"t{tk} {s.bloonset} x6 while {run.active().id} runs")
+
+    def _frame(self) -> None:
+        ms = self._clone(self.r.state)
+        noted = list(self.imp.noted)
+        ms.action_results = [x for x in ms.action_results if int(getattr(x, "player", -1)) != self.b] + noted
+        tk = int(ms.tick)
+        self.frames.append((tk, self.t0 + (tk - self.tick0) / TPS, ms))
+
+    def _run(self) -> None:
+        from bloonsim.match.actions import HoverCollect
+
+        r, slots, p = self.r, self.gs.slots, self.p
+        vis = r.config.visibility
+        try:
+            while not self.stop and not r.over:
+                target = self.tick0 + int((time.monotonic() - self.t0) * TPS)
+                if int(r.tick) >= target:
+                    time.sleep(0.001)
+                    continue
+                while int(r.tick) < target and not self.stop:
+                    t = int(r.tick)
+                    with self.lock:
+                        due = [x for x in self.inputs if x[0] <= t]
+                        self.inputs = [x for x in self.inputs if x[0] > t]
+                    for _d, kind, args in due:
+                        self._apply(kind, args)
+                    if self.f.get("rush"):
+                        self._rush()
+                    if self.cursor is not None and t % 6 == 0:  # the client's cursor pull (mouse input mode)
+                        r.submit(self.b, HoverCollect(*self.cursor), at_tick=t)
+                    if t >= slots[p].next_decision_tick:
+                        o = r.observe(p, vis[p], slots[p].last_observed_tick)
+                        slots[p].last_observed_tick = t
+                        for a in slots[p].player.act(o) or ():
+                            r.submit(p, a, at_tick=t)
+                        slots[p].next_decision_tick = t + 1
+                    r.step(1)
+                    for seq, ok, why in r.poll_results():
+                        rec = self.by_seq.get(int(seq))
+                        if rec is not None:
+                            rec["ok"], rec["why"], rec["land"] = bool(ok), why or "", int(r.tick)
+                    if int(r.tick) % FRAME_TICKS == 0:
+                        self._frame()
+        except Exception as e:  # noqa: BLE001
+            self.exc.append(f"game thread t{int(r.tick)}: {type(e).__name__}: {e}\n{traceback.format_exc()[-1200:]}")
+
+
+class SimFeed:
+    """The loop's feed: the newest frame whose tick was produced at least ``age`` ticks ago."""
+
+    speed = 1.0
+    channel = "sim"
+    source_kind = "wall"
+    freshness = None
+
+    def __init__(self, game: FakeGame, imp: SimImporter, me: int, age: int) -> None:
+        self.game, self.importer, self.player, self.age = game, imp, me, int(age)
+        self.clock = time.monotonic
+        self.done = False
+        self.seq = 0
+        self.last_tick = -1
+        self.since_tick: int | None = None
+        self.snap_log: collections.deque = collections.deque(maxlen=1200)
+
+    def decision_kwargs(self) -> dict[str, Any]:
+        return {"react_stamp_ticks": 12, "latency_s": 0.0}
+
+    def note_results(self, results: Any) -> None:
+        self.importer.note_results(results)
+
+    def step(self, timeout: float = 5.0) -> Any:
+        from bloonsim.live.feed import MemEstimate
+        from bloonsim.live.memobs import memory_visibility
+        from bloonsim.match.observation import build_observation, with_flight_paths
+        from bloonsim.screen.live import StampedObservation
+
+        deadline = time.monotonic() + timeout
+        while True:
+            now = time.monotonic()
+            ok = [f for f in list(self.game.frames) if f[0] > self.last_tick and f[1] + self.age / TPS <= now]
+            if ok:
+                break
+            if now > deadline or self.game.exc or self.game.r.over:
+                self.done = True
+                raise TimeoutError("no new frame")
+            time.sleep(0.002)
+        t_q = time.monotonic()
+        for f in ok:
+            self.snap_log.append((f[0], f[1], len(f[2].sides[1 - self.player].spawner.send_queue)))
+        tick, t_src, ms = ok[-1]
+        self.last_tick = tick
+        self.importer.ms = ms
+        since = self.since_tick if self.since_tick is not None else max(0, tick - 1)
+        obs = with_flight_paths(build_observation(ms, self.importer.gd, self.player, memory_visibility(), since), ms)
+        self.since_tick = obs.tick
+        t_b = time.monotonic()
+        est = MemEstimate(obs, None, None, {}, int((t_b - t_src) * TPS), source_kind="wall", channel="sim")
+        self.seq += 1
+        if int(obs.round) > END_ROUND or bool(obs.match_over):
+            self.done = True
+        return StampedObservation(self.seq, est, t_src, t_q, t_q, t_b, float(obs.time), t_q)
+
+
+def play(fid: str, sc: str) -> dict[str, Any]:
+    from bloonsim.decision_core import react as R
+    from bloonsim.league import game as G
+    from bloonsim.league.bots import close_bot
+    from bloonsim.league.paths import main_checkout
+    from bloonsim.live.actuate import GuardResult
+    from bloonsim.live.enact import MemoryEnactor
+    from bloonsim.live.loop import LiveLoop, make_search_player
+    from bloonsim.live.run import build_actuator, load_calibration, planner_for
+    from bloonsim.match.match import match_info
+
+    from ladder_lib.game import _fixture, setup_game
+
+    f = SCENARIOS[sc]
+    gs = setup_game(_fixture(fid), G.resolve_version("worktree"), "fast", "own", None)
+    close_bot(gs.bot)
+    b, gd = gs.b, gs.gd
+    ms0 = gs.r.state
+    side = str(ms0.sides[b].map_side)
+    cal = load_calibration(str(main_checkout() / "screen_calibration" / "calib_snowy_castle.json"),
+                           map_name="snowy_castle", my_side=side)
+    cal.my_map_side = side
+    imp = SimImporter(gs.r.state, gd, b)
+    planner = planner_for(cal, gd, imp, b)
+    game = FakeGame(gs, cal, planner, f)
+    game.imp = imp
+    planner.screen_classes = game.screen_classes
+    game._frame()
+    imp.ms = game.frames[-1][2]
+    feed = SimFeed(game, imp, b, int(f.get("age", 0)))
+    guard = GuardResult(True, "live_sim: the backend is an in-process fake game")
+    act = build_actuator(feed, planner, game, dry_run=False, guard=guard, log_path=None, stop_file=None,
+                         clock=time.monotonic, verify=True)
+    enactor = MemoryEnactor(act)
+    lp = make_search_player(gd, b, match_info(imp.ms, gd, b), echo=None)
+    loop = LiveLoop(feed, lp, enactor, time.monotonic, realtime=True, screen_probe=False)
+    game.runner = loop.tx_runner
+    w0 = time.monotonic()
+    game.th.start()
+    exc = []
+    try:
+        loop.run(seconds=600.0)
+    except Exception as e:  # noqa: BLE001
+        exc.append(f"loop.run: {type(e).__name__}: {e}\n{traceback.format_exc()[-1500:]}")
+    finally:
+        game.stop = True
+        game.th.join(timeout=5.0)
+        enactor.close()
+        loop.on_results(enactor.poll())
+    wall = time.monotonic() - w0
+    ms = game.r.state
+    return {"sc": sc, "game": game, "loop": loop, "lp": lp, "act": act, "exc": exc + game.exc, "wall": wall,
+            "round": int(game.r.round), "tick": int(ms.tick), "lives": int(ms.players[b].lives),
+            "cash": round(float(ms.players[b].cash)), "income": round(float(ms.players[b].income)),
+            "economy": round(R.economy_of(ms, b, gd)), "towers": sorted(
+                f"{t.type_name}#{i} {t.p1}-{t.p2} @{float(t.x):.0f},{float(t.y):.0f}"
+                for i, t in ms.sides[b].towers.items())}
+
+
+def show(res: dict[str, Any]) -> None:
+    g, loop, lp = res["game"], res["loop"], res["lp"]
+    t0, k0 = g.t0, g.tick0
+    tk = lambda t: None if t is None else int(round(k0 + (t - t0) * TPS))  # noqa: E731
+    rows = loop.log.rows
+    print(f"== {res['sc']}: round {res['round']} t{res['tick']} lives {res['lives']} cash {res['cash']} income "
+          f"{res['income']} economy {res['economy']} wall {res['wall']:.0f} s | towers {res['towers']}")
+    print(f"   decisions {len(rows)} inputs {g.n_inputs} lost {g.n_lost} | loop errors {loop.errors[:3]} | warm-up "
+          f"error {loop.warm_up_error}")
+    print("   enactor results (decision tick -> submit / input / effect tick, as the loop saw them):")
+    for r in loop.results:
+        if type(r.action).__name__ == "CollectAt":
+            continue
+        print(f"     #{r.ticket.id} d{r.ticket.decision} t{r.ticket.tick} {r.action!r}: {r.status} "
+              f"{r.reason[:90]!r} submit t{tk(r.t_submit)} input t{tk(r.t_input)} effect t{tk(r.t_effect)}")
+    coll = [r for r in loop.results if type(r.action).__name__ == "CollectAt"]
+    print(f"   collects: {len(coll)} ({collections.Counter(r.status for r in coll)})")
+    print("   game actions the client made of the inputs:")
+    for x in g.log:
+        print(f"     input t{x['in']} {x['a']!r}: {'accepted' if x['ok'] else 'refused' if x['ok'] is False else '-'}"
+              f" {x['why']} land t{x['land']}")
+    # double buys: two accepted placements of one type within 12 px; upgrades beyond the plan's tiers
+    acc = [x for x in g.log if x["ok"]]
+    pl = [x["a"] for x in acc if type(x["a"]).__name__ == "PlaceTower"]
+    doubles = [f"{a!r} / {c!r}" for i, a in enumerate(pl) for c in pl[i + 1:]
+               if a.tower == c.tower and math.hypot(a.x - c.x, a.y - c.y) <= 12.0]
+    keys = collections.Counter((type(r.action).__name__, getattr(r.action, "tower", None),
+                                getattr(r.action, "tower_id", None), getattr(r.action, "path", None),
+                                getattr(r.action, "bloonset", None)) for r in loop.results
+                               if type(r.action).__name__ != "CollectAt")
+    retries = {k: n for k, n in keys.items() if n > 1}
+    tr = loop.tx_runner
+    act_tx = tr.active() if tr is not None else None
+    print(f"   double buys: {doubles or 'none'} | actions submitted more than once: {retries or 'none'}")
+    print(f"   transactions: started {loop.tx_started} held {loop.tx_held} unsent {len(tr.unsent)} partly "
+          f"{len(tr.partial)} urgent-after-wait {len(tr.urgent_started)} | active at the end: "
+          f"{None if act_tx is None else act_tx.id} | not_enacted {len(loop.not_enacted)}")
+    for n in loop.result_notes:
+        if not n.startswith(("tx: start", "tx: done")) and "CollectAt(" not in n:
+            print(f"     note: {n[:200]}")
+    th = [x["think_ms"] for x in rows]
+    gaps = [b["tick"] - a["tick"] for a, b in zip(rows, rows[1:])]
+    ages = [x["frame_age_ticks"] for x in rows]
+    q = lambda xs, p: sorted(xs)[min(len(xs) - 1, int(p * len(xs)))] if xs else None  # noqa: E731
+    print(f"   think ms p50 {q(th, .5)} p95 {q(th, .95)} max {max(th, default=None)} | decision tick gap p50 "
+          f"{q(gaps, .5)} max {max(gaps, default=None)} (period {loop.period_ticks}) | frame age ticks p50 "
+          f"{q(ages, .5)} max {max(ages, default=None)} | loop frame ms max "
+          f"{round(max(loop.frame_ms, default=0), 1)}")
+    for n in g.notes[:20]:
+        print(f"     game: {n}")
+    for n in g.rushes:
+        print(f"     rush: {n}")
+    for n in list(lp.player.notes)[:20]:
+        print(f"     player: {n[:200]}")
+    for e in res["exc"]:
+        print(f"   EXCEPTION: {e}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    from ladder_lib.game import survival_fids
+
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("scenarios", nargs="+", choices=list(SCENARIOS))
+    ap.add_argument("--fid", default=None)
+    a = ap.parse_args(argv)
+    fid = a.fid or survival_fids(["snowy_castle"])[0]
+    print(f"seat {fid}", flush=True)
+    for sc in a.scenarios:
+        try:
+            show(play(fid, sc))
+        except Exception as e:  # noqa: BLE001
+            print(f"== {sc}: CRASH {type(e).__name__}: {e}\n{traceback.format_exc()[-2000:]}")
+        sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

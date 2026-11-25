@@ -7,6 +7,7 @@
   sim_late_probe.py --match MID --events SLOT R0 R1 [Q]     record lives steps beside sim leaks, per Q ticks
   sim_late_probe.py --match MID --watch SLOT T0 T1 STEP     the field's bloons and weapons every STEP ticks
   sim_late_probe.py --match MID --acts T0 T1 [--all]        the record's actions, boards, lives
+  sim_late_probe.py --match MID --cash SLOT                 the record-cash sync beside the seat's banks
   sim_late_probe.py --match MID --trace TRACE SLOT [T0 [IGNORE ...]]   the base game against the recorder trace its
       record was built from (tools/build_dataset.py --out DIR --ingest TRACE --no-sim), frame by frame: first difference
   --dataset DIR   the records dataset folder (default paths.PRO_RECORDS_DATASET);  --lag N   send lag (a trace record: 0)
@@ -26,15 +27,22 @@ def _rec(mid):
     return load_records(str(paths.records_dataset(mid)))[mid]
 
 
-def base_all(out):
-    """Base games of every pool record, in this process; writes {"detail": [...]} and prints the band table."""
+def base_all(out, every=False, part=None, only=None):
+    """Base games of every pool record (``every``: every record of the dataset; ``part`` "K/N": the K-th of N slices
+    of that list), in this process; writes {"detail": [...]} and prints the band table."""
     from bloonsim.league.pool import load_pool
+    ids = sorted(load_records(str(paths.records_dir()))) if every else V.pool_records(load_pool())
+    if only:
+        ids = only.split(",")
+    if part:
+        k, n = (int(x) for x in part.split("/"))
+        ids = ids[k::n]
     res = []
-    for mid in V.pool_records(load_pool()):
+    for mid in ids:
         g = V.run_match(_rec(mid), "base")
         print(mid, g["end"], g["lives"], g["wall_s"], (g["crash"] or "")[-200:], flush=True)
         res.append(g)
-    Path(out).write_text(json.dumps({"detail": res}, default=str))
+        Path(out).write_text(json.dumps({"detail": res}, default=str))
     by = {}
     for g in res:
         for s in (0, 1):
@@ -133,6 +141,111 @@ def seats(path):
     print(f"seats with a rounds 1-6 lives difference: {n6}; summed |sim - rec| rounds 1-6: {a6}")
     print(f"[edge] seats whose rounds 1-6 running lives lost differs beyond the leaks within {EDGE_TICKS} ticks of a "
           f"round end: {ne}")
+
+
+#: the bot's two defence towers (league.game.BOT_TOWERS without the farm)
+BOT_DEF = ("Bloonchipper", "MonkeyApprentice")
+
+
+def mid_rounds(files, r0=7, r1=12, big=5):
+    """--base files: per seat, rounds r0..r1 lives lost sim/record; the seat's defence at round r1+1's start (the
+    record's board, non-eco towers) and the share of its value in BOT_DEF; the seats by first round with
+    |sim - rec| > big; the summed |sim - rec| per round; the seats whose defence is only BOT_DEF ([only]) or at
+    least half BOT_DEF by value ([half])."""
+    from bloonsim.league.reference import ECO_TOWERS, board_value
+    from bloonsim.players.pro import record_round_starts
+    first, tot, n_seat, crash, rows = {}, {r: 0 for r in range(r0, r1 + 1)}, 0, [], []
+    for f in files:
+        for g in json.loads(Path(f).read_text())["detail"]:
+            if g.get("crash"):
+                crash.append(g["match_id"])
+                continue
+            rec = _rec(g["match_id"])
+            gd = V._gd_of(rec)
+            t_end = record_round_starts(dict(rec)).get(r1 + 1, int((rec.get("ticks") or [0, 1 << 60])[1]))
+            for s in (0, 1):
+                board = {}
+                for a in sorted(rec.get("actions") or (), key=lambda a: int(a["tick"])):
+                    if int(a.get("p", -1)) != s or a.get("tower") is None or int(a["tick"]) > t_end:
+                        continue
+                    k, typ = int(a["tower"]), a.get("type")
+                    if typ == "PlaceTower":
+                        board[k] = [str(a.get("tower_type")), 0, 0]
+                    elif typ == "UpgradeTower" and k in board and a.get("path") in (0, 1):
+                        board[k][1 + int(a["path"])] += 1
+                    elif typ == "SellTower":
+                        board.pop(k, None)
+                dv = [v for v in board.values() if v[0] not in ECO_TOWERS]
+                tv = board_value(gd, dv)
+                bv = board_value(gd, [v for v in dv if v[0] in BOT_DEF])
+                sim = {int(x[0]): x for x in g["rounds"][s]}
+                lr = [(int(x["r"]), int(sim[int(x["r"])][2] or 0), int(x["lost"] or 0))
+                      for x in g["record"][str(s)]["rounds"] if r0 <= int(x["r"]) <= r1 and int(x["r"]) in sim]
+                if not lr:
+                    continue
+                n_seat += 1
+                for r, a, b in lr:
+                    tot[r] += abs(a - b)
+                fr = next((r for r, a, b in lr if abs(a - b) > big), None)
+                if fr is not None:
+                    first.setdefault(fr, []).append(f"{g['match_id']}/{s}")
+                kind = "only" if dv and all(v[0] in BOT_DEF + ("MonkeyFarmer",) for v in dv) else "half" if tv and bv * 2 >= tv else ""
+                mx = max(abs(a - b) for _r, a, b in lr)
+                rows.append((kind, mx, f"{g['match_id']}/{s} {rec.get('map')} [{kind}] bot {bv:.0f}/{tv:.0f} max {mx} "
+                             + " ".join(f"{r}:{a}/{b}" for r, a, b in lr)
+                             + " | " + ",".join(sorted(f"{t}{p1}{p2}" for t, p1, p2 in dv))))
+    print(f"seats with a round in {r0}..{r1} played in both: {n_seat}; crashed games: {crash}")
+    for r in sorted(first):
+        print(f"first round |sim-rec| > {big}: r{r} {len(first[r])} seats: {' '.join(first[r])}")
+    print("summed |sim-rec| per round:", " ".join(f"r{r}:{v}" for r, v in tot.items()), "total", sum(tot.values()))
+    for kind, _mx, line in sorted(rows, key=lambda x: (x[0] == "", x[0], -x[1])):
+        print(line)
+
+
+def ug_maps():
+    """Every map of the dataset's records: its underground spans (``UnknownsConfig`` underground bit and span, both
+    sides, every route), and its records."""
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.unknowns import UnknownsConfig
+    unk = UnknownsConfig()
+    by = {}
+    for mid, rec in sorted(load_records(str(paths.records_dir())).items()):
+        by.setdefault(str(rec.get("map")), []).append(mid)
+    for mp, ids in sorted(by.items()):
+        gd = V._gd_of(_rec(ids[0]))
+        sp = {s: sum(len(r.underground) for r in side_routes(gd, mp, s, unk.link_flag_underground_bit,
+                                                              underground_span=unk.underground_span).values())
+              for s in ("left", "right")}
+        print(f"{mp} spans {sp} records {len(ids)} {','.join(ids)}")
+
+
+def versus(files, only=None):
+    """--base files of the same records (``only`` "ID,ID": these) under different settings, the first the
+    reference: per file the summed
+    |sim - rec| lives lost (rounds both played) over all rounds and rounds 1-6 / 7-12 / 13+, the seats whose summed
+    |sim - rec| is lower / equal / higher than in the first file, and the survive and death agreement of all cells."""
+    def load(f):
+        out, cells = {}, []
+        for g in json.loads(Path(f).read_text())["detail"]:
+            if g.get("crash") or (only and g["match_id"] not in only.split(",")):
+                continue
+            for s in (0, 1):
+                sim = {int(x[0]): x for x in g["rounds"][s]}
+                out[f"{g['match_id']}/{s}"] = {int(x["r"]): abs(int(sim[int(x["r"])][2] or 0) - int(x["lost"] or 0))
+                                              for x in g["record"][str(s)]["rounds"] if int(x["r"]) in sim}
+                cells += [c for c in V.seat_cells(g, s) if "censored" not in c]
+        return out, cells
+    ref, _c = load(files[0])
+    for f in files:
+        d, cells = load(f)
+        tot = lambda lo, hi: sum(v for s in d.values() for r, v in s.items() if lo <= r <= hi)  # noqa: E731
+        cmp = [(sum(d[k].values()) > sum(ref[k].values())) - (sum(d[k].values()) < sum(ref[k].values()))
+               for k in d if k in ref]
+        a = V._agg(cells)
+        print(f"{Path(f).name}: all {tot(0, 999)} r1-6 {tot(1, 6)} r7-12 {tot(7, 12)} r13+ {tot(13, 999)} | seats vs "
+              f"first: better {cmp.count(-1)} same {cmp.count(0)} worse {cmp.count(1)} | survive "
+              f"{a['survive_agreement']} {a['counts']['survive_agree']}/{a['counts']['survive']} death "
+              f"{a['death_agreement']} {a['counts']['died_agree']}/{a['counts']['died']}")
 
 
 def one(mid):
@@ -236,8 +349,46 @@ def watch(mid, slot, t0, t1, step):
                 continue
             print(f"    {t.id} {t.type_name} {t.p1}/{t.p2} ({t.x:.0f},{t.y:.0f}) {t.targeting} en {t.enabled} "
                   + " ".join(f"[{w.slot} {w.phase.name} {w.timer:.3f} tg {w.target}]" for w in t.weapons if w))
-        if not game.advance(step):
+        stop = r.tick + step
+        while r.tick < stop and game.advance(min(V.IMPOSE_EVERY_TICKS, stop - r.tick)):
+            pass  # the imposed round start needs a call at least every IMPOSE_EVERY_TICKS
+        if r.tick < stop:
             break
+
+
+def cash(mid, slot):
+    """Seat ``slot``'s record-cash sync ((o), ``ProReplayPlayer._set_cash``) beside its banks: every cash change with
+    the banks' summed balance, every bank withdrawal and tower sale paid; totals of the raises and cuts."""
+    from bloonsim.match.events import EventKind
+    game = V.RecordGame(_rec(mid), "base")
+    r, pl = game.r, game.players[slot]
+    rows = []
+    orig = pl._set_cash
+
+    def bank():
+        return sum(float(t.bank.balance) for t in r.state.sides[slot].towers.values()
+                   if getattr(t, "bank", None) is not None and t.kind == "tower" and not t.flags.get("sold"))
+
+    def set_cash(v):
+        c = float(r.state.players[slot].cash)
+        if abs(c - v) > 1e-3:
+            rows.append((int(r.tick), "sync", round(v - c, 1), round(bank(), 1)))
+        orig(v)
+    pl._set_cash = set_cash
+    i = 0
+    while game.advance(60):
+        evs = r.state.events.events
+        for e in evs[i:]:
+            if e.player == slot and e.kind in (EventKind.BANK_WITHDRAWN, EventKind.TOWER_SOLD):
+                rows.append((int(e.tick), e.kind.value, round(float(e.data.get("amount") or e.data.get("value") or 0), 1),
+                             round(bank(), 1)))
+        i = len(evs)
+    up = sum(x[2] for x in rows if x[1] == "sync" and x[2] > 0)
+    dn = sum(x[2] for x in rows if x[1] == "sync" and x[2] < 0)
+    for x in sorted(rows):
+        print(*x)
+    print(f"sync raises {up:.1f} cuts {dn:.1f}; raises while a bank held a balance "
+          f"{sum(x[2] for x in rows if x[1] == 'sync' and x[2] > 0 and x[3] > 0):.1f}")
 
 
 def trace_diff(mid, path, slot, t0, ignore):
@@ -309,18 +460,36 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--acts", nargs=2, help="T0 T1 with --match: the record's actions in engine ticks")
 ap.add_argument("--events", nargs="+", help="SLOT R0 R1 [TICKS PER ROW, default 60] with --match")
 ap.add_argument("--watch", nargs=4, help="SLOT T0 T1 STEP with --match: the field's bloons and weapons")
+ap.add_argument("--cash", type=int, help="SLOT with --match: the record-cash sync beside the seat's banks")
 ap.add_argument("--file")
 ap.add_argument("--band", default="11-15")
 ap.add_argument("--match")
 ap.add_argument("--base")
-ap.add_argument("--all", action="store_true")
+ap.add_argument("--all", action="store_true", help="with --acts: every action; with --base: every dataset record")
+ap.add_argument("--part", help="K/N with --base: the K-th of N slices of the records")
+ap.add_argument("--mid", nargs="+", help="--base files: rounds 7-12 lives lost sim/record per seat, bot-tower seats")
 ap.add_argument("--seats", help="a --base file: every seat's towers and lives lost sim - record per round")
 ap.add_argument("--dataset", help="the records dataset folder (sets paths.PRO_RECORDS_DATASET)")
 ap.add_argument("--trace", nargs="+", help="TRACE SLOT [T0 [IGNORE ...]] with --match: the base game against "
                                              "the trace the record was built from, frame by frame")
 ap.add_argument("--lag", type=int, help="replayed sends land this many ticks after their stamp (a trace record: 0)")
 ap.add_argument("--rtt", help="paths.PRO_SEND_RTT_TICKS for this run: N, or none (every send at its stamp + --lag)")
+ap.add_argument("--ids", help="ID,ID,... with --base: these records")
+ap.add_argument("--ug-maps", action="store_true", help="the dataset's maps: underground spans and records")
+ap.add_argument("--vs", nargs="+", help="--base files of the same records, the first the reference")
+ap.add_argument("--unk", nargs="+", help="KEY=VALUE ...: UnknownsConfig fields for this run (str, int, float, bool)")
 a = ap.parse_args()
+if a.unk:
+    from bloonsim.unknowns import UnknownsConfig
+    _init = UnknownsConfig.__init__
+    kv = dict(x.split("=", 1) for x in a.unk)
+
+    def _unk_init(self, *args, **kw):
+        _init(self, *args, **kw)
+        for k, v in kv.items():
+            cur = getattr(self, k)
+            object.__setattr__(self, k, (v == "True") if isinstance(cur, bool) else type(cur)(v))
+    UnknownsConfig.__init__ = _unk_init
 if a.rtt is not None:
     paths.PRO_SEND_RTT_TICKS = None if a.rtt == "none" else int(a.rtt)
 if a.dataset:
@@ -329,14 +498,22 @@ if a.lag is not None:
     paths.PRO_SEND_LAG_TICKS = a.lag
 if a.seats:
     seats(a.seats)
+elif a.mid:
+    mid_rounds(a.mid)
+elif a.ug_maps:
+    ug_maps()
+elif a.vs:
+    versus(a.vs, a.ids)
 elif a.base:
-    base_all(a.base)
+    base_all(a.base, a.all, a.part, a.ids)
 elif a.match and a.acts:
     for m in a.match.split(","):
         print("==", m)
         acts(m, *[int(x) for x in a.acts], brief=not a.all)
 elif a.match and a.trace:
     trace_diff(a.match, a.trace[0], int(a.trace[1]), int(a.trace[2]) if len(a.trace) > 2 else 0, a.trace[3:])
+elif a.match and a.cash is not None:
+    cash(a.match, a.cash)
 elif a.match and a.watch:
     watch(a.match, *[int(x) for x in a.watch])
 elif a.match and a.events:

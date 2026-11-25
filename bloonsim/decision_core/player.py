@@ -5,16 +5,19 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
 
 1. on a **think** (whether or not an action of ours is still on its way: those are in every fork as issued, and
    an answer equal to one is not issued again) (every :data:`PERIOD_TICKS`, sooner when the danger trigger fires) the triggers are read:
-   * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan followed in it;
-     a fork that ends below half the starting lives (below half already: with a life lost) is the trigger. The
-     danger trigger (:mod:`~.danger`: a leak, or sent bloons deep on our side) brings this fork forward.
+   * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan's defence followed
+     in it and no economy step (:func:`~.react.defend`); the trigger is a fork whose lost lives, counted
+     ``plan.DEFEND_MARGIN`` times, are more than ``plan.spare`` (``plan.past`` above 0: a third of the lives above
+     half; at or below half, any life lost). The danger trigger (:mod:`~.danger`: a leak, or sent bloons deep on
+     our side) brings this fork forward.
      Nothing is bought against a rush that is not on our side;
    * **an opening to kill** (on a think in which our side holds as it is; a candidate is forked only when what
      its last fork found can have changed, :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked
      on his side with the round's own bloons, against the board he has after spending all he has on defence and
      against his own strongest rush at us, with a margin (:func:`~.react.kill`).
-   A trigger's reaction: of the answers that hold, in their order (the plan's own steps first), the one that is
-   back on the plan soonest (:func:`~.react.defend`), or the kill's sales and sends;
+   A trigger's reaction: the first of the plan's own defence steps that holds; else of the answers that hold,
+   the one with fewest lives past ``plan.past``'s bar, then back on the plan soonest (:func:`~.react.defend`); or
+   the kill's sales and sends;
 2. else, when nothing of ours is still on its way, the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
    the cash beyond the stream's, and the kill is called off when we would be dead before he is); else **the
    plan**: what :func:`~.plan.next` plays now (a due defence step, read before the think and played instead of
@@ -43,6 +46,9 @@ URGENT_TICKS = R.DELAY_TICKS + 6
 #: an action of ours with no result after this many ticks is taken as lost (above the live maximum decision ->
 #: result, 230 ticks, ``tools/live_measure.py``)
 RETRY_TICKS = 240
+#: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted, or ``failed`` live (input sent,
+#: the effect not seen in time: it may still come), they stay pending until it does or :data:`RETRY_TICKS` pass
+LANDED_KINDS = ("PlaceTower", "UpgradeTower", "SellTower", "ActivatePower")
 #: the queue shows this many steps
 QUEUE_N = 6
 #: the engine's refusals that will not change: such a plan step is dropped
@@ -211,8 +217,11 @@ class PlanPlayer:
         self.steps: P.Plan | None = None  # loaded at the first call (the map side is the state's)
         self.dropped: set[int] = set()  # the plan steps the plan goes on without (refused, not playable)
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
-        self._refused: set[int] = set()  # the buy steps refused once: issued next at their planned spot
+        # the buy steps refused once -> the refused spot: issued next at the legal spot nearest clear of it
+        self._refused: dict[int, tuple[float, float]] = {}
         self._issued: dict[int, tuple[float, float]] = {}  # a buy step's issued spot until its tower is seen
+        self._refusals: dict[Any, tuple[int, int]] = {}  # plan step / action -> (refusals in a row, tick of the last)
+        self._at = 0  # the tick of the last call
         self.queue: list[str] = []
         self.weighing: list[dict[str, Any]] = []
         self._kill_rows: list[dict[str, Any]] = []
@@ -221,6 +230,7 @@ class PlanPlayer:
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
         self._think_at = self._last_think = 0
+        self._kept: tuple | None = None  # :meth:`_key` after the last think
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
         self._kill_at: int | None = None  # the tick of the start a kill waits for
         self.kill_checks = self.kill_forks = 0
@@ -266,6 +276,7 @@ class PlanPlayer:
         if st is None or bool(getattr(obs, "match_over", False)):
             return out
         tick, me = int(obs.tick), int(getattr(obs, "player", self.index or 0))
+        self._at = tick
         if self.steps is None:
             sd = st.sides[me]
             self.steps = P.load(str(sd.map_name), str(sd.map_side))
@@ -284,7 +295,9 @@ class PlanPlayer:
         nx = P.next(self.steps, st, me, self.gd, self.dropped)
         # a due defence step the cash covers is played before any think (with an action on its way it waits)
         thought = tick >= self._think_at and (nx is None or nx[0] < len(self.steps.economy) or bool(self._pending))
-        if thought:
+        # nothing the last think depends on changed and PERIOD_TICKS have not passed: its verdict and rows stand
+        fresh = thought and not (tick - self._last_think < PERIOD_TICKS and self._key(st, me) == self._kept)
+        if fresh:
             acts = self._think(st, me, tick)
         if not self._pending:  # a kill under way: no plan step is played with its cash
             acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought, nx))
@@ -293,29 +306,66 @@ class PlanPlayer:
             clear_tokens(keep=token)
             stamp(acts, token)
             self._pending += [(a, tick, self._of.get(id(a)), self._mark(st, me, a)) for a in acts]
+        if fresh:
+            self._kept = self._key(st, me)
         self._show(st, me, tick, acts)
         return out + acts
 
+    def _key(self, st: Any, me: int) -> tuple:
+        """What a think depends on: our towers and their tiers; the sends in our queue, on their way and whether a
+        sent bloon is on our track; the round; how many answer prices of the last think the cash covers; the
+        actions on their way; the powers the engine takes now; the kill stream."""
+        from bloonsim.lab.answers import power_refused_now
+        from bloonsim.league.game import BOT_POWERS
+
+        sd, cash, b = st.sides[me], float(st.players[me].cash), st.sides[me].bloons
+        n = int(b.n)
+        return (tuple((i, t.type_name, tuple(t.upgrade_seq)) for i, t in sorted(sd.towers.items())),
+                tuple((w.bloonset or w.bloon, w.camo, w.regrow, w.queued_tick) for w in sd.spawner.send_queue),
+                sum(m.kind == "sent_wave" and m.sender == 1 - me for m in st.network),
+                bool(n and (b.sent[:n] & b.alive[:n]).any()), int(st.round.current or 0),
+                sum(float(r["cost"]) <= cash + 1e-6 for r in self.weighing if r.get("cost") is not None),
+                tuple(repr(x[0]) for x in self._pending), len(self._stream),
+                tuple(power_refused_now(st, self.gd, me, p) is None for p in BOT_POWERS))
+
     def enact_results(self, results: Sequence[Any]) -> None:
-        """Results of our actions (the harness's observation, the live enactor): they are no longer on their way. A
+        """Results of our actions (the harness's observation, the live enactor): they are no longer on their way (an
+        accepted or failed one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect,
+        :meth:`_landed`). A
         plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
         issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
-        note with the spot and the reason, the step stays the plan's open step and is issued next at its planned
-        spot with no offset; a second refusal drops it from the plan."""
+        note with the spot and the reason, the step stays the plan's open step and is issued next at the legal spot
+        nearest its planned spot clear of the refused one (``nearest_legal``'s ``avoid``); a refusal there too drops it
+        from the plan. Any other refusal: the action (a plan step's: the step) is issued again at once after its
+        first refusal, after a second and each later one at most once per :data:`RETRY_TICKS` (:meth:`_wait`)."""
         for r in results:
             a = getattr(r, "action", None)
             j = next((i for i, x in enumerate(self._pending) if x[0] is a or x[0] == a), None)
             if j is None:
                 continue
-            i = self._pending.pop(j)[2]
-            why = str(getattr(getattr(r, "reason", None), "value", ""))
+            i = self._pending[j][2]
+            k = a if i is None else i
+            if bool(getattr(r, "accepted", False)) or getattr(r, "status", "") == "ok":
+                self._refusals.pop(k, None)
+            # live, a ``failed`` result also comes as the Observation's ``action_results`` copy (``live.actuate
+            # ScreenActuator._result``): accepted False with no RejectReason (the engine always names its refusal)
+            unverified = getattr(r, "accepted", None) is False and getattr(r, "reason", "") is None
+            if type(a).__name__ in LANDED_KINDS and (bool(getattr(r, "accepted", False)) or unverified
+                                                     or getattr(r, "status", "") in ("ok", "failed")):
+                continue  # pending until the state seen shows it (:meth:`_landed`) or RETRY_TICKS pass
+            self._pending.pop(j)
+            # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its detail
+            why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
+                      .get("rejected") or "")
+            if getattr(r, "accepted", None) is False or getattr(r, "status", "") == "refused":
+                self._refusals[k] = (self._refusals.get(k, (0, 0))[0] + 1, self._at)
             if i is not None and why == "invalid_placement":
                 self._issued.pop(i, None)
                 at = f"{getattr(a, 'x', None)},{getattr(a, 'y', None)}"
                 if i not in self._refused:
-                    self._refused.add(i)
+                    self._refused[i] = (float(a.x), float(a.y))
                     self._note(f"plan step {i} ({P.words(self.steps, i)}) refused at {at}: {why}; the legality "
-                               f"check passed it; issued next at its planned spot")
+                               f"check passed it; issued next at the legal spot nearest it clear of {at}")
                 else:
                     self.dropped.add(i)
                     self._note(f"plan step {i} ({P.words(self.steps, i)}) refused again at {at}: {why}; the plan "
@@ -373,7 +423,7 @@ class PlanPlayer:
         step is dropped). An economy step is issued by ``react.money_step``: only on a call whose think
         (``thought``, else one run now) bought nothing and found the position holding (:attr:`_short` False): the
         think's answer comes first, and while the position does not hold no economy step is played."""
-        if nx is None:
+        if nx is None or self._wait(nx[0], tick):
             return []
         i, acts = nx
         s = self.steps.all[i]
@@ -393,6 +443,11 @@ class PlanPlayer:
         self.steps_played += 1
         self._of = {id(a): i for a in acts}
         return list(acts)
+
+    def _wait(self, k: Any, tick: int) -> bool:
+        """Plan step / action ``k`` was refused twice or more in a row, the last less than :data:`RETRY_TICKS` ago."""
+        n, t = self._refusals.get(k, (0, 0))
+        return n >= 2 and tick - t < RETRY_TICKS
 
     def _own(self, st: Any, me: int, a: Any) -> Any:
         """An answer's action as it is issued: a placement plays the plan step ``plan.claim`` gives it (a buy step
@@ -449,8 +504,8 @@ class PlanPlayer:
 
     def _place(self, st: Any, me: int, i: int) -> Any:
         """Buy step ``i``'s placement, at a spot the engine's legality check passes (``maps_ai.placement.legal``): its
-        planned spot plus a random offset of at most :data:`JITTER_PX` each axis (none for a step in
-        :attr:`_refused`), inside the field (the generator
+        planned spot plus a random offset of at most :data:`JITTER_PX` each axis (a step in :attr:`_refused`: the
+        legal spot nearest the planned one clear of the refused spot), inside the field (the generator
         seeded by the map side and the step, so a game replays the same). The offset is taken only where every
         other buy step of the plan not done whose spot is legal now stays legal with this tower there; else half
         of it, else none. Where none of those is legal, the legal spot nearest the planned one
@@ -467,9 +522,11 @@ class PlanPlayer:
 
         s, sd, gd = self.steps.all[i], st.sides[me], self.gd
         x, y = self._spot0.setdefault(i, s.spot)
+        if i in self._refused:
+            q = nearest_legal(sd, gd, str(s.tower), x, y, avoid=(self._refused[i],))
+            return None if q is None else PlaceTower(str(s.tower), *q)
         rng = random.Random(f"{sd.map_name}/{sd.map_side}/{i}")
-        dx, dy = (0.0, 0.0) if i in self._refused else (rng.uniform(-JITTER_PX, JITTER_PX),
-                                                         rng.uniform(-JITTER_PX, JITTER_PX))
+        dx, dy = rng.uniform(-JITTER_PX, JITTER_PX), rng.uniform(-JITTER_PX, JITTER_PX)
         fp, origin = footprint_of(gd, str(s.tower)), field_origin(sd)
         later = [(footprint_of(gd, str(v.tower)), v.spot) for j, v in enumerate(self.steps.all)
                  if v.kind == "buy" and j != i and math.dist(v.spot, s.spot) > P.SPOT_PX
@@ -511,6 +568,10 @@ class PlanPlayer:
         self._short = not R.held(rows)  # no economy step until a think finds the position holding
         acts = [self._own(st, me, a) for a in ans.actions if all(a != x[0] for x in self._pending)] \
             if ans is not None else []
+        held = [a for a in acts if self._wait(self._of.get(id(a), a), tick)]  # refused again and again: it waits
+        for a in held:
+            self._issued.pop(self._of.pop(id(a), None), None)
+        acts = [a for a in acts if not any(a is b for b in held)]
         self._kill_rows = []
         f0 = self.kill_forks
         if len(rows) == 1 and not self._stream and not self._pending:  # our side holds as it is

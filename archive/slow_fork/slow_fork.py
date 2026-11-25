@@ -1,13 +1,14 @@
 """Time the defended fork of the plan search's rush test A on boards with a Bloonchipper against a grouped blue rush.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/slow_fork.py [--budget 2975] [--send BlueGroup1]
-        [--spot X Y] [--profile]
+    python3 -I "<main>/tools/venv_run.py" "<worktree>" archive/slow_fork/slow_fork.py [--budget 2975]
+        [--send BlueGroup1] [--spot X Y] [--profile]
 
 snowy_castle left, the line: a farm at (20,20) at r1+420, its 1/0 at r2+840, a second farm in round 3, a Bloonchipper
 at r3+1380 at each of the search's Chipper spots (``--spot``: that one). On each board the fork of ``Game.test``: the
 sends of ``--send`` the budget pays, the bot defending as live with the line as its plan
 (``react.run``). A line a board: the forks and seconds, and the fork's end (lives lost, ticks, cash, towers, state
-hash); ``--profile``: the 25 functions with most cumulative time.
+hash); ``--profile``: the 25 functions with most cumulative time. It imports ``steps_of`` and calls ``Game.apply``
+and ``Game.test``, which ``tools/ladder_lib/search.py`` no longer has: it does not run against the current search.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
 
