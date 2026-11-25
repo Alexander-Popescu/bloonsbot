@@ -113,7 +113,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         towers: Sequence[str] | None = None, goal: int | None = None, least: int = 0, late: Sequence[Any] = (),
         sales: bool = True, whole: bool = False, issued: Sequence[tuple[Any, int]] = (), money: bool = True,
         answer: Any = None, zero: bool = False, rival: tuple[P.Plan, bool] | None = None, sent: bool = False,
-        hush: int = -1) -> tuple[int, int, int, Any, int | None]:
+        hush: int = -1, until_round: int | None = None) -> tuple[int, int, int, Any, int | None]:
     """One fork of ``state``: (lives we lost, lives he lost, ticks it ran: to the death when a side dies, the fork's
     rollout at its end, the ticks after which every step of ``steps.all`` up to index ``goal`` was done: None, not within
     ``ticks``). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
@@ -142,7 +142,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     past our death: the lives we lost count the whole leak (the ticks it ran: to our death). ``hush``: the round in
     which our last farm sale was made (-1: none); in that round no economy step is played, as live. The fork sets it
     itself when a sale of ours is in it (``ours``, ``issued`` or a think's answer) and passes it to its thinks (the
-    rival's own, from -1)."""
+    rival's own, from -1). ``until_round``: the fork ends at the first chunk that starts in that round."""
     from bloonsim.constants import SEND_QUEUE_SIZE
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import CollectAt
@@ -225,7 +225,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     acts = [ours_act] + ([] if rival is None else [player(him, rival[0], (), 0, (), [], rival[1], -1)[0]])
     at = None
 
-    while int(r.tick) < t0 + (max(int(ticks), RUSH_TICKS) if sent else int(ticks)) and not r.over:
+    while int(r.tick) < t0 + (max(int(ticks), RUSH_TICKS) if sent else int(ticks)) and not r.over \
+            and (until_round is None or int(r.round) < until_round):
         now = int(r.tick)
         # with no think in the fork nothing reads the bloons of the chunk's state
         ms = r.state if towers is not None else r.light_state

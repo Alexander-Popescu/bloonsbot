@@ -238,7 +238,8 @@ class Game:
 
     def go(self, r: Any, m: int, kw: dict, est: int = 0) -> Any:
         """``r`` played by :meth:`fwd` to the start of round ``m``: to tick ``est`` at once, then ``CHUNK`` ticks
-        at a time."""
+        at a time, every call ending at the first ``react.run`` chunk in round ``m`` (``until_round``)."""
+        kw = dict(kw, until_round=m)
         if est > int(r.tick):
             r = self.fwd(r, est - int(r.tick), **kw)
         while not r.over and r.round < m:

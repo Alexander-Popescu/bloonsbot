@@ -190,8 +190,8 @@ def clocked(S, seen: dict) -> None:
     it), a line whenever the round flow changes: tick (ticks into the round), per field (natural waves all spawned,
     natural bloons alive, completed at +ticks), the host's completion and the guest message's arrival (+ticks), the
     round timers (round, reason, 30-tick periods left), the round messages in flight (kind, deliver tick)
-    (``seen["log"]``). (b) Every call of more than ``CHUNK`` ticks (``Game.go``'s jump to ``est``) that ends in a
-    later round than it began: (round before, ticks asked, ticks into the new round at its end) (``seen["cross"]``)."""
+    (``seen["log"]``). (b) Every call that ends in a later round than it began: (round before, ticks asked, ticks
+    into the new round at its end) (``seen["cross"]``)."""
     from bloonsim.decision_core import plan as P
 
     fwd0 = S.Game.fwd
@@ -227,7 +227,7 @@ def clocked(S, seen: dict) -> None:
             a0 = kw.get("answer")
             kw = dict(kw, answer=(lambda q, n: (rec(q, n), a0(q, n))) if a0 else rec)
         out = fwd0(self, r, ticks, **kw)
-        if ticks > S.CHUNK and int(out.round) > r0:
+        if int(out.round) > r0:
             seen["cross"].append((r0, int(ticks), P.clock(out.state)[1]))
         return out
 
