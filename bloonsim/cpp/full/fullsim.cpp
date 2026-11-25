@@ -206,7 +206,7 @@ bool data_from_pack(PyObject* pack, Data* D);
 bool data_add_map(Data* D, PyObject* args);
 int data_add_spec(Data* D, PyObject* key, PyObject* pack);
 bool state_from_pack(std::shared_ptr<const Data> data, PyObject* pack, State* s);
-PyObject* state_to_pack(const State& s);
+PyObject* state_to_pack(const State& s, bool light);
 
 // ------------------------------------------------------------------------------------------------------------
 // Data type
@@ -501,9 +501,12 @@ static PyObject* sim_clone(PySim* self, PyObject*) {
     return (PyObject*)o;
 }
 
-static PyObject* sim_dump(PySim* self, PyObject*) {
+// dump(light=False): light leaves out each side's bloons and spawner (None in their places)
+static PyObject* sim_dump(PySim* self, PyObject* args) {
+    int light = 0;
+    if (!PyArg_ParseTuple(args, "|p", &light)) return nullptr;
     SIM_GUARD(self, nullptr);
-    return state_to_pack(*self->s);
+    return state_to_pack(*self->s, light != 0);
 }
 
 static PyObject* sim_state_hash(PySim* self, PyObject* args, PyObject* kwargs) {
@@ -1249,7 +1252,7 @@ static PyMethodDef SIM_METHODS[] = {
     {"outcome", (PyCFunction)sim_outcome, METH_NOARGS,
      "[D] (tick, round, result|None, lives, cash, income, rejected) without an export."},
     {"clone", (PyCFunction)sim_clone, METH_NOARGS, "Independent copy."},
-    {"dump", (PyCFunction)sim_dump, METH_NOARGS, "Export pack (bloonsim/fast/bridge.py)."},
+    {"dump", (PyCFunction)sim_dump, METH_VARARGS, "Export pack (bloonsim/fast/bridge.py); dump(True): without bloons and spawner."},
     {"clear_log", (PyCFunction)sim_clear_log, METH_NOARGS, "Forget the new events / action results."},
     {"submit", (PyCFunction)sim_submit, METH_VARARGS, "Queue a natively applied action."},
     {"lives", (PyCFunction)sim_lives, METH_O, ""},
@@ -1545,6 +1548,6 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 19: [C8-5] weapon private "disabled_tasks" carried and read (the WeaponSt mirror: a build without it would
     // ignore the runtime set), node code 46 (ChangeSubtaskEnabled) with x3 "to_enable" / "to_disable"
     // 21: [pwf] the spawner pack carries the self queue (4 items); [ug-hold] the bloons pack carries ug_hold (28 items)
-    PyModule_AddIntConstant(m, "ABI", 21);
+    PyModule_AddIntConstant(m, "ABI", 22);
     return m;
 }

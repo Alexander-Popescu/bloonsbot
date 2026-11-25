@@ -221,7 +221,9 @@ def q(xs):
     return f"{S.median(xs):.0f} ({min(xs)}-{max(xs)}, n {len(xs)})" if xs else "-"
 
 
-def rounds_main(search_files):
+def recorded_rounds():
+    """(map ("*all*": every map) -> round 1-8 -> (the recorded lengths in ticks, those with no lives lost by either
+    seat), the records per map, the fail-safe length per round in ticks)."""
     from bloonsim.constants import FAILSAFE_EXTRA_S
     from bloonsim.engine.spawning import spawn_window
     from bloonsim.league import paths
@@ -261,6 +263,11 @@ def rounds_main(search_files):
                     if clean:
                         by[k][r][1].append(n)
     nrec["*all*"] = sum(nrec.values())
+    return by, nrec, fail
+
+
+def rounds_main(search_files):
+    by, nrec, fail = recorded_rounds()
     print(f"# Recorded round lengths (ticks), {nrec['*all*']} records\n")
     print("Records per map: " + ", ".join(f"{k} {v}" for k, v in sorted(nrec.items()) if k != "*all*") + "\n")
     for mp in ["*all*"] + sorted(k for k in by if k != "*all*" and nrec[k] >= 4):
