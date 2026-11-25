@@ -83,19 +83,56 @@ def from_file(path, band):
               f"unplayed {pro.get('unplayed')}")
 
 
+#: [edge] a leak stamped this many ticks or fewer from a round's end may fall on either side of it (stamp jitter)
+EDGE_TICKS = 5
+
+
 def seats(path):
     """Every seat of a --base file: the towers he placed, the per-round lives lost sim - record (rounds both played),
-    and the sum of their absolute values."""
+    and the sum of their absolute values; the towers placed before round 7 with rounds 1-6 lives lost sim/record;
+    last lines: the seats with a rounds 1-6 difference per round, and [edge] the seats whose running total of lives lost
+    differs at a round's end (rounds 1-6) by more than the record's lives lost stamped within EDGE_TICKS of that
+    round's end."""
+    from bloonsim.players.pro import record_round_starts
+    n6 = a6 = ne = 0
     for g in json.loads(Path(path).read_text())["detail"]:
         rec = _rec(g["match_id"])
+        rst = record_round_starts(dict(rec))
+        r7 = rst.get(7, 1 << 60)
+        off = int(rec.get("tick_offset") or 0)
         for s in (0, 1):
             tw = sorted({str(a.get("tower_type")) for a in rec.get("actions") or ()
                          if a.get("type") == "PlaceTower" and int(a.get("p", -1)) == s})
+            tw6 = sorted({str(a.get("tower_type")) for a in rec.get("actions") or ()
+                          if a.get("type") == "PlaceTower" and int(a.get("p", -1)) == s and int(a["tick"]) < r7})
             sim = {int(x[0]): x for x in g["rounds"][s]}
             d = [(int(x["r"]), int(sim[int(x["r"])][2] or 0) - int(x["lost"] or 0))
                  for x in g["record"][str(s)]["rounds"] if int(x["r"]) in sim]
+            l6 = [(int(x["r"]), int(sim[int(x["r"])][2] or 0), int(x["lost"] or 0))
+                  for x in g["record"][str(s)]["rounds"] if int(x["r"]) in sim and int(x["r"]) <= 6]
+            e6 = sum(abs(a - b) for _r, a, b in l6)
+            n6 += e6 > 0
+            a6 += e6
+            steps, prev = [], None
+            for t, v in (rec.get("lives") or {}).get(str(s)) or ():
+                if prev is not None and v is not None and int(v) < prev:
+                    steps.append((int(t) - off, prev - int(v)))
+                prev = prev if v is None else int(v)
+            cs = cr = 0
+            edge = False
+            for r, a, b in l6:
+                cs, cr = cs + a, cr + b
+                end = rst.get(r + 1)
+                slack = 0 if end is None else sum(n for t, n in steps if abs(t - int(end)) <= EDGE_TICKS)
+                edge |= abs(cs - cr) > slack
+            ne += edge
             print(f"{g['match_id']}/{s} {rec.get('map')} {','.join(tw)} abs {sum(abs(v) for _r, v in d)} "
-                  + " ".join(f"{r}:{v:+d}" for r, v in d if v))
+                  + " ".join(f"{r}:{v:+d}" for r, v in d if v)
+                  + f" | r1-6 towers {','.join(tw6)} lost sim/rec " + " ".join(f"{r}:{a}/{b}" for r, a, b in l6)
+                  + (" | edge-diff" if edge else ""))
+    print(f"seats with a rounds 1-6 lives difference: {n6}; summed |sim - rec| rounds 1-6: {a6}")
+    print(f"[edge] seats whose rounds 1-6 running lives lost differs beyond the leaks within {EDGE_TICKS} ticks of a "
+          f"round end: {ne}")
 
 
 def one(mid):
@@ -240,7 +277,7 @@ def trace_diff(mid, path, slot, t0, ignore):
 
 
 def acts(mid, t0, t1, brief=True):
-    rec = _rec(_ds(), mid)
+    rec = _rec(mid)
     off = int(rec.get("tick_offset") or 0)
     print("map", rec.get("map"), "players", [(p.get("towers"), p.get("powers_sim") or p.get("powers"))
                                              for p in rec.get("players") or ()])
@@ -282,7 +319,10 @@ ap.add_argument("--dataset", help="the records dataset folder (sets paths.PRO_RE
 ap.add_argument("--trace", nargs="+", help="TRACE SLOT [T0 [IGNORE ...]] with --match: the base game against "
                                              "the trace the record was built from, frame by frame")
 ap.add_argument("--lag", type=int, help="replayed sends land this many ticks after their stamp (a trace record: 0)")
+ap.add_argument("--rtt", help="paths.PRO_SEND_RTT_TICKS for this run: N, or none (every send at its stamp + --lag)")
 a = ap.parse_args()
+if a.rtt is not None:
+    paths.PRO_SEND_RTT_TICKS = None if a.rtt == "none" else int(a.rtt)
 if a.dataset:
     paths.PRO_RECORDS_DATASET = str(Path(a.dataset).resolve())
 if a.lag is not None:
