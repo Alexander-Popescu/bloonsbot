@@ -19,8 +19,9 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    and played to the start of round m+2: (a) the round's own bloons; (b) the peer's rush from the round's start,
    until it is out and its bloons are gone; (c) the same rush half the round's length later. The rush: of
    `react.rushes` for the peer budget of round m+1 the row that takes most lives from the towers standing alone.
-   Each future's end is scored with its economy read `FORWARD_ROUNDS` (4) rounds later, played on by one
-   reinvestment rule (`Game.forward`). A rescue (a farm sold, a tower bought) is worth what it cost; nothing done
+   Each future's end is scored with its economy read at the start of round m+2+`FORWARD_ROUNDS` (4), the same
+   round for the three (a rush that outlasts its round included), played on by one reinvestment rule
+   (`Game.forward`). A rescue (a farm sold, a tower bought) is worth what it cost; nothing done
    in a future is a step of the line. The log's round line gives the best line's futures (lives lost, farms sold,
    spikes used by the reaction, score); the counts give the futures, their forks and seconds.
 6. The peer budget (`Game.peer`), one number a round, computed before the search: the peer is the stored plan
