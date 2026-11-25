@@ -41,8 +41,9 @@ HALF_LIVES = 75
 BUFFER_RUSHES = 3
 #: the share of a farm's bananas counted (collection loss)
 FARM_COLLECT = 0.98
-#: the order of :func:`score` written as one number: a life below half outranks any economy, death outranks those
-_LIFE_RANK, _DEAD = 1e9, -1e15
+#: the order of :func:`score` written as one number: a life below half outranks any economy, death outranks those;
+#: dead, a life leaked past the death outranks any tick of survival
+_LIFE_RANK, _DEAD, _LEAK_RANK = 1e9, -1e15, 1e5
 
 
 def economy(liquid: float, income: float, farm_rate: float, rnd: int, gd: Any, into: int = 0) -> float:
@@ -68,10 +69,12 @@ _TICKS: dict[tuple, tuple[float, float]] = {}
 
 
 def score(eco: float, lives: int, ticks: int = 0) -> float:
-    """The one order of positions, as one number: dead is below everything (the later the death, ``ticks``, the
-    better); alive, every life below :data:`HALF_LIVES` comes before any economy; at or above half only the
-    economy (:func:`economy`) counts. Lives have no price: the two ranks only keep the three levels apart."""
-    return _DEAD + ticks if lives <= 0 else float(eco) - _LIFE_RANK * max(0, HALF_LIVES - int(lives))
+    """The one order of positions, as one number: dead is below everything (the fewer ``lives`` below zero, the leak
+    past the death, the better, then the later the death, ``ticks``); alive, every life below :data:`HALF_LIVES`
+    comes before any economy; at or above half only the economy (:func:`economy`) counts. Lives have no price: the
+    ranks only keep the levels apart."""
+    return _DEAD + _LEAK_RANK * int(lives) + ticks if lives <= 0 else \
+        float(eco) - _LIFE_RANK * max(0, HALF_LIVES - int(lives))
 
 
 def spare(lives: int) -> int:
