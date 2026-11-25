@@ -27,15 +27,20 @@ def _rec(mid):
     return load_records(str(paths.records_dataset(mid)))[mid]
 
 
-def base_all(out):
-    """Base games of every pool record, in this process; writes {"detail": [...]} and prints the band table."""
+def base_all(out, every=False, part=None):
+    """Base games of every pool record (``every``: every record of the dataset; ``part`` "K/N": the K-th of N slices
+    of that list), in this process; writes {"detail": [...]} and prints the band table."""
     from bloonsim.league.pool import load_pool
+    ids = sorted(load_records(str(paths.records_dir()))) if every else V.pool_records(load_pool())
+    if part:
+        k, n = (int(x) for x in part.split("/"))
+        ids = ids[k::n]
     res = []
-    for mid in V.pool_records(load_pool()):
+    for mid in ids:
         g = V.run_match(_rec(mid), "base")
         print(mid, g["end"], g["lives"], g["wall_s"], (g["crash"] or "")[-200:], flush=True)
         res.append(g)
-    Path(out).write_text(json.dumps({"detail": res}, default=str))
+        Path(out).write_text(json.dumps({"detail": res}, default=str))
     by = {}
     for g in res:
         for s in (0, 1):
@@ -134,6 +139,65 @@ def seats(path):
     print(f"seats with a rounds 1-6 lives difference: {n6}; summed |sim - rec| rounds 1-6: {a6}")
     print(f"[edge] seats whose rounds 1-6 running lives lost differs beyond the leaks within {EDGE_TICKS} ticks of a "
           f"round end: {ne}")
+
+
+#: the bot's two defence towers (league.game.BOT_TOWERS without the farm)
+BOT_DEF = ("Bloonchipper", "MonkeyApprentice")
+
+
+def mid_rounds(files, r0=7, r1=12, big=5):
+    """--base files: per seat, rounds r0..r1 lives lost sim/record; the seat's defence at round r1+1's start (the
+    record's board, non-eco towers) and the share of its value in BOT_DEF; the seats by first round with
+    |sim - rec| > big; the summed |sim - rec| per round; the seats whose defence is only BOT_DEF ([only]) or at
+    least half BOT_DEF by value ([half])."""
+    from bloonsim.league.reference import ECO_TOWERS, board_value
+    from bloonsim.players.pro import record_round_starts
+    first, tot, n_seat, crash, rows = {}, {r: 0 for r in range(r0, r1 + 1)}, 0, [], []
+    for f in files:
+        for g in json.loads(Path(f).read_text())["detail"]:
+            if g.get("crash"):
+                crash.append(g["match_id"])
+                continue
+            rec = _rec(g["match_id"])
+            gd = V._gd_of(rec)
+            t_end = record_round_starts(dict(rec)).get(r1 + 1, int((rec.get("ticks") or [0, 1 << 60])[1]))
+            for s in (0, 1):
+                board = {}
+                for a in sorted(rec.get("actions") or (), key=lambda a: int(a["tick"])):
+                    if int(a.get("p", -1)) != s or a.get("tower") is None or int(a["tick"]) > t_end:
+                        continue
+                    k, typ = int(a["tower"]), a.get("type")
+                    if typ == "PlaceTower":
+                        board[k] = [str(a.get("tower_type")), 0, 0]
+                    elif typ == "UpgradeTower" and k in board and a.get("path") in (0, 1):
+                        board[k][1 + int(a["path"])] += 1
+                    elif typ == "SellTower":
+                        board.pop(k, None)
+                dv = [v for v in board.values() if v[0] not in ECO_TOWERS]
+                tv = board_value(gd, dv)
+                bv = board_value(gd, [v for v in dv if v[0] in BOT_DEF])
+                sim = {int(x[0]): x for x in g["rounds"][s]}
+                lr = [(int(x["r"]), int(sim[int(x["r"])][2] or 0), int(x["lost"] or 0))
+                      for x in g["record"][str(s)]["rounds"] if r0 <= int(x["r"]) <= r1 and int(x["r"]) in sim]
+                if not lr:
+                    continue
+                n_seat += 1
+                for r, a, b in lr:
+                    tot[r] += abs(a - b)
+                fr = next((r for r, a, b in lr if abs(a - b) > big), None)
+                if fr is not None:
+                    first.setdefault(fr, []).append(f"{g['match_id']}/{s}")
+                kind = "only" if dv and all(v[0] in BOT_DEF + ("MonkeyFarmer",) for v in dv) else "half" if tv and bv * 2 >= tv else ""
+                mx = max(abs(a - b) for _r, a, b in lr)
+                rows.append((kind, mx, f"{g['match_id']}/{s} {rec.get('map')} [{kind}] bot {bv:.0f}/{tv:.0f} max {mx} "
+                             + " ".join(f"{r}:{a}/{b}" for r, a, b in lr)
+                             + " | " + ",".join(sorted(f"{t}{p1}{p2}" for t, p1, p2 in dv))))
+    print(f"seats with a round in {r0}..{r1} played in both: {n_seat}; crashed games: {crash}")
+    for r in sorted(first):
+        print(f"first round |sim-rec| > {big}: r{r} {len(first[r])} seats: {' '.join(first[r])}")
+    print("summed |sim-rec| per round:", " ".join(f"r{r}:{v}" for r, v in tot.items()), "total", sum(tot.values()))
+    for kind, _mx, line in sorted(rows, key=lambda x: (x[0] == "", x[0], -x[1])):
+        print(line)
 
 
 def one(mid):
@@ -353,7 +417,9 @@ ap.add_argument("--file")
 ap.add_argument("--band", default="11-15")
 ap.add_argument("--match")
 ap.add_argument("--base")
-ap.add_argument("--all", action="store_true")
+ap.add_argument("--all", action="store_true", help="with --acts: every action; with --base: every dataset record")
+ap.add_argument("--part", help="K/N with --base: the K-th of N slices of the records")
+ap.add_argument("--mid", nargs="+", help="--base files: rounds 7-12 lives lost sim/record per seat, bot-tower seats")
 ap.add_argument("--seats", help="a --base file: every seat's towers and lives lost sim - record per round")
 ap.add_argument("--dataset", help="the records dataset folder (sets paths.PRO_RECORDS_DATASET)")
 ap.add_argument("--trace", nargs="+", help="TRACE SLOT [T0 [IGNORE ...]] with --match: the base game against "
@@ -369,8 +435,10 @@ if a.lag is not None:
     paths.PRO_SEND_LAG_TICKS = a.lag
 if a.seats:
     seats(a.seats)
+elif a.mid:
+    mid_rounds(a.mid)
 elif a.base:
-    base_all(a.base)
+    base_all(a.base, a.all, a.part)
 elif a.match and a.acts:
     for m in a.match.split(","):
         print("==", m)
