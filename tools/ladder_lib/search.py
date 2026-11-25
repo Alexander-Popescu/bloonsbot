@@ -604,8 +604,9 @@ def words(plan: Plan) -> str:
     return "[" + ", ".join(map(one, plan.economy)) + "] [" + ", ".join(map(one, plan.defence)) + "]"
 
 
-def search(g: Game, pool: Any) -> tuple[Plan, dict]:
-    """The best plan and every plan's (value, games, seconds, forks)."""
+def search(g: Game, pool: Any, save: Any) -> tuple[Plan, dict]:
+    """The best plan and every plan's (value, games, seconds, forks); ``save(best, vals, False)`` after the spot
+    pass and after every layer (the best so far: a stopped run leaves a result)."""
     vals: dict[Plan, tuple] = {}
     t0 = time.perf_counter()
     nd = g.frozen[1]
@@ -650,7 +651,8 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
     ranked = sorted(vals, key=lambda c: -vals[c][0])
     print(f"spot pass and the top {N_TOP} again: {len(vals) - n0} plans valued, best {vals[ranked[0]][0]:.0f}, "
           f"{time.perf_counter() - t0:.0f} s; first spots {g.pref}", flush=True)
-    beam = ranked[:WIDTH] + [c for c in {opening(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
+    save(ranked[0], vals, False)
+    beam =ranked[:WIDTH] + [c for c in {opening(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
     while beam:
         kids = list(dict.fromkeys(c for p in beam if len(p.all) < MAX_ITEMS for c in children(g, p) if c not in vals))
         if not kids:
@@ -659,6 +661,7 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
         value(kids)
         best = max(vals[c][0] for c in kids)
         print(f"layer: {len(kids)} plans valued, best {best:.0f}, {time.perf_counter() - t0:.0f} s", flush=True)
+        save(max(vals, key=lambda p: vals[p][0]), vals, False)
         if best <= top:
             break
         ranked = sorted(kids, key=lambda c: -vals[c][0])
@@ -772,27 +775,32 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
         prefix = plan_of(json.loads(prev.read_text(encoding="utf-8"))["steps"][a.side])
     g = Game(a.map, a.side, a.k, LadderParams(), prefix)
     g.setup()
-    with pool(g) as ex:
-        best, vals = search(g, ex)
     out = _dir(a.version, a.k) / f"{safe(g.map)}_{safe(g.side)}.json"
-    by_side = {g.side: plan_dict(best)}
-    if mirrored(g.map):
-        for sd in SIDES:
-            if sd != g.side:
-                p, moves = other_side(g.map, g.side, sd, best)
-                by_side[sd] = plan_dict(show_moves(g.map, sd, p, moves))
-    v = vals[best]
-    res = {"schema": SCHEMA, "map": g.map, "side": g.side, "k": a.k, "towers": list(g.towers), "val": round(v[0], 1),
-           "games": v[1], "prev": round(vals[g.prev][0], 1),
-           "fixed": list(g.frozen), "nodes": len(vals), "width": WIDTH, "steps": by_side,
-           # the best plan with a defence item standing by round 1 or 2 (a tower before the farm)
-           "early": next(({"val": round(vals[p][0], 1), "plan": words(p), "games": vals[p][1]}
-                          for p in sorted(vals, key=lambda p: -vals[p][0])
-                          if any(s.round in (1, 2) for s in p.defence)), None),
-           "spots": g.src.spot_table(), "notes": list(g.src.notes), "wall_s": round(time.perf_counter() - t0, 1),
-           **code()}
-    write_json(out, res)
-    print("\n".join(show_lines(res)))
+
+    def save(best: Plan, vals: dict, done: bool) -> dict:
+        """The result file of ``best`` (``done`` False: the best so far, written after a layer)."""
+        by_side = {g.side: plan_dict(best)}
+        if mirrored(g.map):
+            for sd in SIDES:
+                if sd != g.side:
+                    p, moves = other_side(g.map, g.side, sd, best)
+                    by_side[sd] = plan_dict(show_moves(g.map, sd, p, moves))
+        v = vals[best]
+        res = {"schema": SCHEMA, "map": g.map, "side": g.side, "k": a.k, "towers": list(g.towers),
+               "val": round(v[0], 1), "games": v[1], "prev": round(vals[g.prev][0], 1), "done": done,
+               "fixed": list(g.frozen), "nodes": len(vals), "width": WIDTH, "steps": by_side,
+               # the best plan with a defence item standing by round 1 or 2 (a tower before the farm)
+               "early": next(({"val": round(vals[p][0], 1), "plan": words(p), "games": vals[p][1]}
+                              for p in sorted(vals, key=lambda p: -vals[p][0])
+                              if any(s.round in (1, 2) for s in p.defence)), None),
+               "spots": g.src.spot_table(), "notes": list(g.src.notes), "wall_s": round(time.perf_counter() - t0, 1),
+               **code()}
+        write_json(out, res)
+        return res
+
+    with pool(g) as ex:
+        best, vals = search(g, ex, save)
+    print("\n".join(show_lines(save(best, vals, True))))
     return 0
 
 
