@@ -76,17 +76,27 @@ def seats(map_name: str, side: str) -> list[str]:
     return [f for f in survival_fids([map_name]) if str(P.fixture(pool, f)["seat_row"]["side"]) != side]
 
 
+def _sale_words(r: dict) -> str:
+    """The sale of a decision record's answer taken: "<what it sells> +$N for <the answer>" from its weighing rows."""
+    w = r.get("weighing") or ()
+    taken = next((x[len("answer taken: "):] for x in w if x.startswith("answer taken: ")), None)
+    row = next((x for x in w if taken and x.startswith(f"answer {taken}") and ", sells " in x), None)
+    return f"{row.split(', sells ', 1)[1].split(':', 1)[0]} for {taken}" if row else f"answer {taken}"
+
+
 def purchases(g: dict, recs: list[dict], gd) -> tuple[list[str], int, float, int | None]:
-    """(``t<tick> <item> $<price> L|R`` of every accepted tower placement, upgrade and power; accepted sends, their
+    """(``t<tick> <item> $<price> L|R`` of every accepted tower placement, upgrade, sale (SOLD: what the answer taken
+    sells and its proceeds, from the decision record's rows) and power; accepted sends, their
     cost (``replay.record.send_cost``); the tick of the first accepted farm upgrade to path 0 tier 2). L / R: the
     decision record that issued it has no "answer taken" row (a plan item) / has one (a reaction answer); the record
     acts and the action rows are matched in order."""
     from bloonsim.decision_core.plan import NAMES
     from bloonsim.replay.record import send_cost
 
-    kinds = ("PlaceTower", "UpgradeTower", "ActivatePower")
+    kinds = ("PlaceTower", "UpgradeTower", "ActivatePower", "SellTower")
     tags = [("R" if any(w.startswith("answer taken: ") and "called off" not in w for w in r.get("weighing") or ())
              else "L") for r in recs for a in r.get("acts") or () if a.startswith(kinds)]
+    sold = [_sale_words(r) for r in recs for a in r.get("acts") or () if a.startswith("SellTower")]
     rows = [a for a in g.get("bot_actions") or () if a[2] in kinds]
     if len(tags) != len(rows):
         tags = ["?"] * len(rows)
@@ -104,8 +114,10 @@ def purchases(g: dict, recs: list[dict], gd) -> tuple[list[str], int, float, int
             item = f"{name} #{x} path {y} tier {tier[key]}"
             if ok and what == FARM and int(y) == 0 and tier[key] == 2 and t20 is None:
                 t20 = int(t)
+        elif kind == "SellTower":
+            price, item = None, f"SOLD {name} #{x} ({sold.pop(0) if sold else 'sale not in the log'})"
         else:
-            price, item = None, name
+            price, item = None, f"power {name}"
         if ok:
             out.append(f"t{t} {item} " + ("-" if price is None else f"${float(price):.0f}") + f" {tag}")
     defs = {s.name: s for s in gd.sends}
