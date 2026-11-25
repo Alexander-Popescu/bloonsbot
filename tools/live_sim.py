@@ -585,12 +585,13 @@ def show(res: dict[str, Any]) -> None:
     for n in list(lp.player.notes)[:20]:
         print(f"     player: {n[:200]}")
     # the reaction's answers (a decision record whose weighing took an answer that is not the economy step or a
-    # called-off kill) and the enactor results of their actions (matched on the decision tick and the action)
-    by = {(r.ticket.tick, repr(r.action)): r for r in ours}
+    # called-off kill) and the enactor result of each action: the first result of that action whose order started
+    # within 600 ticks of the decision (an urgent answer waits for the steps in flight); none: never sent
     ans = [(rec["tick"], a) for rec in lp.player.log_sink.recs
            if any(w.startswith("answer taken: ") and "economy step" not in w and "called off" not in w
                   for w in rec["weighing"]) for a in rec["acts"]]
-    got = [(t, a, by.get((t, a))) for t, a in ans]
+    got = [(t, a, next((r for r in ours if repr(r.action) == a and t <= r.ticket.tick <= t + 600), None))
+           for t, a in ans]
     st = collections.Counter("no result" if r is None else r.status for _t, _a, r in got)
     slow = max(((tk(r.t_effect) - t, a) for t, a, r in got if r is not None and r.t_effect is not None),
                default=None)
