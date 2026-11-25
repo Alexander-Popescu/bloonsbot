@@ -285,7 +285,7 @@ def rounds_main(search_files):
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="spot and round facts (module docstring)")
     ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources", "more", "add", "farms",
-                                           "late", "reaction"))
+                                           "late", "reaction", "snaps"))
     ap.add_argument("--n-cover", type=int, default=12, help="more: N_COVER of the larger table")
     ap.add_argument("inputs", nargs="*", help="merge: the spots --out files")
     ap.add_argument("--maps", nargs="*", default=(), help="map or map:side (both sides when no side)")
@@ -304,6 +304,8 @@ def main(argv=None) -> int:
         return noise(a.inputs)
     if a.what == "summary":
         return summary()
+    if a.what == "snaps":
+        return snaps(a.inputs)
     if a.what == "reaction":
         return reaction(a.inputs)
     if a.what == "late":
@@ -722,6 +724,21 @@ def reaction(dirs):
     print(f"\n{len(out)} new-tower answers in {len(files)} logs (commits {dict(commits)}; sells seen {sells}); "
           f"measured {len(gaps)}; the best free one {sum(1 for g in gaps if g <= 0)}; gap median "
           f"{S.median(gaps) if gaps else '-'} worst {max(gaps) if gaps else '-'} lives")
+    return 0
+
+
+def snaps(dirs, rounds=("10", "14")):
+    """Per ladder game (``*.ladder.json`` under ``dirs``): the bot's lives and liquid at the ends of ``rounds``
+    (``snaps``), the slowest think and the forks (the file's first ``"forks"``)."""
+    print("| seat | " + " | ".join(f"r{k} lives / liquid" for k in rounds) + " | slowest think s | forks |\n|---|"
+          + "---|" * (len(rounds) + 2))
+    for f in sorted(g for d in dirs for g in Path(d).rglob("*.ladder.json")):
+        text = f.read_text(encoding="utf-8")
+        d, m = json.loads(text), re.search(r'"forks":\s*(\d+)', text)
+        cells = [(lambda b: f"{b['lives']} / {b['liquid']:.0f}" if b else "-")(
+            ((d.get("snaps") or {}).get(k) or {}).get("bot")) for k in rounds]
+        print(f"| {d.get('seat')} | " + " | ".join(cells) + f" | {d.get('slowest_think_s')} | "
+              f"{m.group(1) if m else '-'} |")
     return 0
 
 
