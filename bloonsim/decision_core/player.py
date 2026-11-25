@@ -325,7 +325,10 @@ class PlanPlayer:
             k = a if i is None else i
             if bool(getattr(r, "accepted", False)) or getattr(r, "status", "") == "ok":
                 self._refusals.pop(k, None)
-            if type(a).__name__ in LANDED_KINDS and (bool(getattr(r, "accepted", False))
+            # live, a ``failed`` result also comes as the Observation's ``action_results`` copy (``live.actuate
+            # ScreenActuator._result``): accepted False with no RejectReason (the engine always names its refusal)
+            unverified = getattr(r, "accepted", None) is False and getattr(r, "reason", "") is None
+            if type(a).__name__ in LANDED_KINDS and (bool(getattr(r, "accepted", False)) or unverified
                                                      or getattr(r, "status", "") in ("ok", "failed")):
                 continue  # pending until the state seen shows it (:meth:`_landed`) or RETRY_TICKS pass
             self._pending.pop(j)
