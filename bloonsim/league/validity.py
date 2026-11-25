@@ -458,8 +458,9 @@ def record_match_config(rec: Mapping[str, Any], gd: Any, *, seed: int | None = N
     death = record_death(rec)
     if death is not None and not rt:
         end_tick = min(end_tick, int(death["tick"]))
-    # the pad lets a recorded death land; a surrender / disconnect has nothing recorded after its end
-    max_ticks = max(0, end_tick) + (0 if rend is not None else G.END_PAD_TICKS)
+    # the pad lets a recorded death land; a surrender / disconnect has nothing recorded after its end; a record that
+    # ends before its first engine tick (DUEKSOE: disconnect, tick_offset past its end) plays one tick
+    max_ticks = max(1, end_tick) + (0 if rend is not None else G.END_PAD_TICKS)
     cfg = MatchConfig(map_name=str(seats[0]["map"]), loadouts=(los[0], los[1]),
                       seed=match_seed(mid) if seed is None else int(seed),
                       map_sides=(str(seats[0]["side"]), str(seats[1]["side"])), mode=str(seats[0]["mode"]),

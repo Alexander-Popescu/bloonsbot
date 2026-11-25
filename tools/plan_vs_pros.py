@@ -2,14 +2,15 @@
 round the plan is written as the side of the map's plan file (``plan.save``, the worktree's ``plan.PLANS_DIR``,
 which the games read; the file's previous text is put back at the end), the games are played by ``ladder.py run``
 (version ``worktree``, ``--out-version pvp_<plan>_<round>``, only those seats) and judged by ``ladder.py table``'s
-``write_table``; then ONE table (rows = seats; per plan and round: lives bot/pro, economy bot/pro, the whole verdict
-at T(K+2)) and per plan, round and seat one line: purchases (tick, item, price, L plan item / R reaction answer),
-sends, lives at each round's end, cash at the end, the first open economy item and its price, the longest stretch
-of 600+ ticks of decision records with cash over $700, the decision notes naming a spot or a refusal.
+``write_table``; then per map side ONE table (rows = seats; per plan and round: lives bot/pro, economy bot/pro, the
+whole verdict at T(K+2)) and per plan, round and seat one line: purchases (tick, item, price, L plan item / R
+reaction answer), sends and their cost, income at the end, the tick farm 2/0 landed, lives at each round's end,
+cash at the end, the first open economy item and its price, the idle-cash stretches (``mismatch.m6``: cash > $700
+for > 600 ticks), the decision notes naming a spot or a refusal.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/plan_vs_pros.py [--maps M ...] [--side S]
         [--min-seats N] [--plans P2 W11] [--shape S1 --apprentice measured|first] [--search VERSION ROUND]
-        --rounds 1,2 [--procs 3] [--out file.md]
+        --rounds 1,2 [--procs 3] [--cap-s 290] [--out file.md]
 
 A named plan is a row of :data:`PLANS` (``line_probe.py``'s notation; the eco item's set is :data:`ECO_SET`);
 ``--search VERSION ROUND`` adds the plan the search saved under ``ladder/VERSION/own/rROUND/search/<map>_<side>.json``
@@ -26,6 +27,7 @@ import argparse
 import contextlib
 import io
 import json
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -42,14 +44,21 @@ FARM, APP = "BananaFarm", "MonkeyApprentice"
 def named() -> dict:
     from bloonsim.decision_core.plan import Plan, Step
 
-    f0 = (Step("buy", FARM, (20.0, 20.0)), Step("upgrade", FARM, (20.0, 20.0), 0, 1),
-          Step("upgrade", FARM, (20.0, 20.0), 0, 2))
-    return {"P2": Plan((*f0, Step("eco", what=ECO_SET, income=270.0)), (Step("buy", APP, (170.0, 160.0), round=2),)),
-            "W11": Plan((*f0, Step("buy", FARM, (120.13, 153.1)), Step("eco", what=ECO_SET, income=260.0)),
-                        (Step("buy", APP, (182.0, 148.0), round=3),))}
+    f, t1, t2 = (Step("buy", FARM, (20.0, 20.0)), Step("upgrade", FARM, (20.0, 20.0), 0, 1),
+                 Step("upgrade", FARM, (20.0, 20.0), 0, 2))
+    f2 = Step("buy", FARM, (120.13, 153.1))
+    eco = lambda x: Step("eco", what=ECO_SET, income=float(x))  # noqa: E731
+    a3 = (Step("buy", APP, (182.0, 148.0), round=3),)
+    return {"P2": Plan((f, t1, t2, eco(270)), (Step("buy", APP, (170.0, 160.0), round=2),)),
+            "W11": Plan((f, t1, t2, f2, eco(260)), a3),
+            "E1": Plan((f, eco(260), t1, t2, f2), a3),
+            "E2": Plan((f, t1, eco(260), t2, f2), a3),
+            "E3": Plan((f, t1, eco(280), t2, f2), a3),
+            "E4": Plan((f, eco(270), t1, eco(290), t2), a3),
+            "E5": Plan((f, eco(300), f2, eco(330)), a3)}
 
 
-PLANS = ("P2", "W11")
+PLANS = ("P2", "W11", "E1", "E2", "E3", "E4", "E5")
 
 
 def shape(map_name: str, side: str, k: int, where: str, apps: dict):
@@ -133,12 +142,13 @@ def seats(map_name: str, side: str) -> list[str]:
     return [f for f in survival_fids([map_name]) if str(P.fixture(pool, f)["seat_row"]["side"]) != side]
 
 
-def purchases(g: dict, recs: list[dict], gd) -> tuple[list[str], int]:
+def purchases(g: dict, recs: list[dict], gd) -> tuple[list[str], int, float, int | None]:
     """(``t<tick> <item> $<price> L|R`` of every tower placement, upgrade, sell and power, ``REFUSED`` before one the
-    engine refused; accepted sends). L / R:
-    the decision record that issued it has no "answer taken" row (a plan item) / has one (a reaction answer); the
-    record acts and the action rows are matched in order."""
+    engine refused; accepted sends, their cost (``replay.record.send_cost``); the tick of the first accepted farm
+    upgrade to path 0 tier 2). L / R: the decision record that issued it has no "answer taken" row (a plan item) /
+    has one (a reaction answer); the record acts and the action rows are matched in order."""
     from bloonsim.decision_core.plan import NAMES
+    from bloonsim.replay.record import send_cost
 
     kinds = ("PlaceTower", "UpgradeTower", "ActivatePower", "SellTower")
     tags = [("R" if any(w.startswith("answer taken: ") and "called off" not in w for w in r.get("weighing") or ())
@@ -147,7 +157,7 @@ def purchases(g: dict, recs: list[dict], gd) -> tuple[list[str], int]:
     if len(tags) != len(rows):
         tags = ["?"] * len(rows)
     tier: dict = {}
-    out = []
+    out, t20 = [], None
     for a, tag in zip(rows, tags):
         t, _, kind, what, x, y, ok = a
         name = NAMES.get(what, what)
@@ -158,21 +168,26 @@ def purchases(g: dict, recs: list[dict], gd) -> tuple[list[str], int]:
             tier[key] = tier.get(key, 0) + bool(ok)
             price = gd.towers[what].upgrade_prices[int(y)][max(0, tier[key] - 1)] if what in gd.towers else None
             item = f"{name} #{x} path {y} tier {tier[key]}"
+            if ok and what == FARM and int(y) == 0 and tier[key] == 2 and t20 is None:
+                t20 = int(t)
         else:
             price, item = None, name
         out.append(f"t{t} {'' if ok else 'REFUSED '}{kind[:-5] + ' ' if kind == 'SellTower' else ''}{item} "
                    + ("-" if price is None else f"${float(price):.0f}") + f" {tag}")
-    sends = sum(1 for a in g.get("bot_actions") or () if a[2] == "SendBloons" and a[-1])
-    return out, sends
+    defs = {s.name: s for s in gd.sends}
+    sends = [a for a in g.get("bot_actions") or () if a[2] == "SendBloons" and a[-1]]
+    cost = sum(send_cost(gd, defs[a[3]], bool(a[4]), bool(a[5])) for a in sends if a[3] in defs)
+    return out, len(sends), cost, t20
 
 
-def seat_line(g: dict, plan, gd) -> str:
+def seat_line(g: dict, plan, gd, k: int) -> str:
     import mismatch as MM
     from bloonsim.live.declog import iter_log
 
     log = Path(g["log"])
     recs = [r for r in iter_log(log) if r.get("type") == "plan"] if log.is_file() else []
-    buys, sends = purchases(g, recs, gd)
+    buys, sends, cost, t20 = purchases(g, recs, gd)
+    idle = [s.split(" ", 2)[2] for _, s in MM.m6({**g, "recs": [r for r in recs if r["round"] <= k + 1]}, k)]
     snaps = {int(j): s["bot"] for j, s in (g.get("snaps") or {}).items()}
     lives = ", ".join(f"r{j} {s['lives']}" for j, s in sorted(snaps.items()))
     items = [s.to_dict() for s in plan.all]
@@ -185,20 +200,16 @@ def seat_line(g: dict, plan, gd) -> str:
             p = MM.item_price(items[i])
             first = f"{MM.item(items[i])} " + ("(an eco send)" if p is None else f"${p:.0f}")
     cash = f"${snaps[max(snaps)]['cash']:.0f}" if snaps else "-"
+    inc = f"${snaps[max(snaps)]['income']:.0f}" if snaps else "-"
     kills = int((g.get("kill") or {}).get("kills") or 0)
-    # the longest stretch of decision records with cash over $700 (records are written on a change only)
-    run0, best = None, (0, 0, 0)
-    for r in recs:
-        c, t = float(((r.get("state") or {}).get("me") or {}).get("cash") or 0.0), int(r.get("tick") or 0)
-        run0 = (t if run0 is None else run0) if c > 700.0 else None
-        if run0 is not None and t - run0 > best[0]:
-            best = (t - run0, run0, t)
-    rich = f" | cash over $700 t{best[1]}-t{best[2]}" if best[0] >= 600 else ""
-    notes = sorted({str(n) for r in recs for n in r.get("notes") or () if any(w in str(n) for w in ("spot", "refus", "stands at"))})[:3]
-    rich += (" | notes: " + " / ".join(notes)) if notes else ""
-    return (f"{g['fid']}: " + ("; ".join(buys) or "no purchase") + f" | sends {sends}" + (f" ({kills} kills)" if kills
-            else "") + f" | lives at round ends {lives or '-'} | cash at the end {cash} | first open economy item: "
-            + first + rich + (f" | CRASH {str(g['crash']).splitlines()[0]}" if g.get("crash") else ""))
+    notes = sorted({str(n) for r in recs for n in r.get("notes") or ()
+                    if any(w in str(n) for w in ("spot", "refus", "stands at"))})[:3]
+    return (f"{g['fid']}: " + ("; ".join(buys) or "no purchase") + f" | sends {sends} ${cost:,.0f}"
+            + (f" ({kills} kills)" if kills else "") + f" | income at the end {inc} | farm 2/0 "
+            + (f"t{t20}" if t20 is not None else "not bought") + f" | lives at round ends {lives or '-'} | cash at "
+            f"the end {cash} | first open economy item: " + first + " | idle cash > $700 for > 600 ticks: "
+            + ("; ".join(idle) or "none") + (" | notes: " + " / ".join(notes) if notes else "")
+            + (f" | CRASH {str(g['crash']).splitlines()[0]}" if g.get("crash") else ""))
 
 
 def verdict_cell(v: dict) -> tuple[str, str, str]:
@@ -218,8 +229,6 @@ def main(argv: list[str] | None = None) -> int:
     from ladder_lib.search import arena, words
     from ladder_lib.table import load_games, write_table
 
-    from statistics import median
-
     from bloonsim.league import pool as P
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -232,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--search", nargs=2, action="append", default=[], metavar=("VERSION", "ROUND"))
     ap.add_argument("--rounds", required=True, help="ladder rounds, comma separated")
     ap.add_argument("--procs", type=int, default=3)
+    ap.add_argument("--cap-s", type=float, default=290.0, help="wall seconds a game may take")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
     t0 = time.perf_counter()
@@ -267,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
                         buf = io.StringIO()
                         with contextlib.redirect_stdout(buf):
                             rc = LG.main_run(["--version", "worktree", "--round", str(k), "--procs", str(a.procs),
-                                              "--out-version", vid, "--fids", *fids])
+                                              "--cap-s", str(a.cap_s), "--out-version", vid, "--fids", *fids])
                             _, vk = write_table(vid, "own", k)
                         if rc:
                             print(buf.getvalue())
@@ -283,14 +293,14 @@ def main(argv: list[str] | None = None) -> int:
                             cells[(v["fid"], name, k)] = verdict_cell(v)
                             if pw:
                                 cells[(v["fid"], name, k)] = (*cells[(v["fid"], name, k)][:2], "* " + ",".join(pw))
-                            lines.append(seat_line(g, plan, gd) + (f" | his powers {','.join(pw)}" if pw else ""))
+                            lines.append(seat_line(g, plan, gd, k) +(f" | his powers {','.join(pw)}" if pw else ""))
                             if w.get("counted") and not pw and b.get("eco") is not None and p.get("eco") is not None:
                                 rows.append((v["fid"], b["lives"], p["lives"], b["eco"], p["eco"], not w.get("fail")))
                                 lines.append(f"    pro {v['fid']}: " + pro_line(g, int(p.get("T") or b.get("tick")
                                                                                        or 10 ** 9)))
                         lines.append("")
                         if rows:
-                            m2 = lambda i: f"{median(r[i] for r in rows):,.0f}"  # noqa: E731
+                            m2 = lambda i: f"{statistics.median(r[i] for r in rows):,.0f}"  # noqa: E731
                             wr = min(rows, key=lambda r: (r[1] - r[2], r[3] - r[4]))
                             summary.append(f"| {mp} {side} {name} | {k} | {len(fids)} ({len(rows)} counted) | "
                                            f"{sum(r[5] for r in rows)} | {m2(1)}/{m2(2)} | {m2(3)}/{m2(4)} | {wr[0]} "
