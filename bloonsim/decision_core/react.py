@@ -97,6 +97,11 @@ def money_step(thought: bool, keep: Any, think: Any) -> list | None:
     return acts if acts or keep() else None
 
 
+def owed(issued: Sequence[tuple[Any, int]], ms: Any, me: int, gd: Any, now: int | None = None) -> float:
+    """The cash the (action, the tick it lands) of ``issued`` still take on ``ms`` (``now``: those landing after it)."""
+    return sum(c for a, t in issued if now is None or int(t) > now for c in (P.cost([a], ms, me, gd),) if c < math.inf)
+
+
 def bananas(ms: Any, me: int) -> list[tuple[float, float]]:
     from bloonsim.engine.collectables import collectables_of
 
@@ -186,7 +191,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         econ = nx is not None and nx[0] < len(steps.economy)
         thought = towers is not None and now >= think and (nx is None or econ)  # a due defence step comes first
         play = ponder(ms, now) if thought else []  # the think's answer comes before any economy step, as live
-        if late and P.cost(late, ms, me, gd) <= float(ms.players[me].cash) + 1e-6:
+        if late and P.cost(late, ms, me, gd) + owed(issued, ms, me, gd, now) <= float(ms.players[me].cash) + 1e-6:
             for a in late:
                 r.submit(me, a, now + delay(a))
             late, wait = (), now + max(map(delay, late)) + 1
@@ -265,7 +270,7 @@ def _spot(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str) -> tuple
 
 
 def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = P.Plan(), sold: Any = (),
-            only: Sequence[str] | None = None) -> list[Answer]:
+            only: Sequence[str] | None = None, spent: float = 0.0) -> list[Answer]:
     """The answers of ``side`` in the order they are tried: (0) the open defence steps of its plan (``steps``) in
     list order, one, then it and the next, as far as the cash covers them (the first alone also paid by farm
     sales), cut at a step that cannot be played now (a tier of a tower not standing); (1) the
@@ -274,7 +279,8 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     purchases of (0), (1) and (4) the cash does not cover, paid by farm sales, in the same order; one the
     cash and every farm sale together do not pay is listed among them as ``short`` (it is only waited for). A tier
     that gives a tower camo targeting and nothing else (Apprentice x/2, Monkey Sense) is an answer only while a
-    camo bloon is on the track or in a wave to come out."""
+    camo bloon is on the track or in a wave to come out. ``spent``: the cash our actions on their way take (the
+    cash counted is the rest)."""
     from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.lab.answers import price_actions
     from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
@@ -299,7 +305,7 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
         return camo or b.can_target_camo == a.can_target_camo or \
             (a.weapons, a.active_slots, rest(a)) != (b.weapons, b.active_slots, rest(b))
 
-    cash = float(ms.players[side].cash)
+    cash = float(ms.players[side].cash) - float(spent)
     acts: list = []
     more: dict[tuple[int, int], int] = {}  # the tiers the prefix adds to a tower path
     for i in P.open_steps(steps, ms, side, sold, defence=True):
@@ -458,7 +464,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     sale: bool | None = None
     from bloonsim.league.game import BOT_POWERS
 
-    todo = answers(state, me, gd, towers, steps, sold, BOT_POWERS)
+    todo = answers(state, me, gd, towers, steps, sold, BOT_POWERS, owed(pending, state, me, gd))
     for a in [a for a in todo if a.group == 0 and not (a.sells or a.short)]:  # the plan's defence list first
         f = fork(a.actions)
         if f[4]:
