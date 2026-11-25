@@ -41,6 +41,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Sequence
 
+from bloonsim.decision_core.plan import Plan, Step
+
 SCHEMA = "plan-search/3"
 #: plans kept a layer; items a plan may have; processes valuing plans beside the search's own
 WIDTH, MAX_ITEMS, WORKERS = 3, 16, 5
@@ -50,7 +52,7 @@ CHUNK = 60
 N_COVER = 4
 SIDES = ("left", "right")
 ME, HIM = 0, 1
-EMPTY: tuple = ((), ())
+EMPTY = Plan()
 
 
 def _towers(o: Any) -> list[Any]:
@@ -90,22 +92,11 @@ def arena() -> tuple[Any, str, str]:
     return load_game_data(None, mode, ruleset), mode, ruleset
 
 
-def adapt(plan: tuple) -> tuple:
-    """The plan ``(economy, defence)`` as the steps today's ``react.run`` follows (deleted at the merge of
-    ``order-exec``): each defence item with a round r a step of round r-1, then the economy items from round 0,
-    then the defence items without a round as steps of round 99 (only the reaction's plan answers buy those)."""
-    eco, dfc = plan
-    rep = dataclasses.replace
-    timed = [rep(s, round=max(0, s.round - 1), offset=0) for s in dfc if s.round] + \
-        [rep(s, round=0, offset=0) for s in eco]
-    return tuple(sorted(timed, key=lambda s: s.round)) + tuple(rep(s, round=99, offset=0) for s in dfc if not s.round)
-
-
 class Game:
     """One map side with the bot's loadout and the peer's towers on the other side: the root, the peer, the value
     of a plan."""
 
-    def __init__(self, map_name: str, side: str, k: int, lp: Any, prefix: tuple = EMPTY) -> None:
+    def __init__(self, map_name: str, side: str, k: int, lp: Any, prefix: Plan = EMPTY) -> None:
         from bloonsim.fast import Rollout
         from bloonsim.league import game as G
         from bloonsim.match.config import Loadout, MatchConfig, visibility_preset
@@ -144,7 +135,7 @@ class Game:
         from bloonsim.match.sends import quote
         from bloonsim.match.snapshot import clone_state
 
-        kw = dict(steps=adapt(self.prefix))
+        kw = dict(steps=self.prefix)
         self.arm(self.go(self.root.clone(), self.k, kw))
         self.peer(self.go(self.root.clone(), self.k, kw))
         s = clone_state(self.root.state)
@@ -318,7 +309,7 @@ class Game:
             timer, start = float(p.state.players[ME].income_timer), t - P.clock(p.state)[1]
             q = p.clone()
             if m == self.k:
-                p = self.go(p, m + 1, dict(steps=adapt(self.prefix)))
+                p = self.go(p, m + 1, dict(steps=self.prefix))
             else:
                 self.invest(p)
             ticks = int(p.tick) - t
@@ -370,13 +361,13 @@ class Game:
         return max(((x[0], x[3]) for x in R.rushes(r.state, HIM, self.gd, budget)), default=("no send", []),
                    key=lambda s: R.run(r.state, ME, self.gd, stream=s[1], by=HIM, ticks=R.RUSH_TICKS)[0])
 
-    def value(self, plan: tuple) -> tuple[float, list[dict], int | None]:
+    def value(self, plan: Plan) -> tuple[float, list[dict], int | None]:
         """(the value of ``plan`` (module docstring), its three games' ends, the first valued round in which a game
         passes the bar: None, none)."""
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
 
-        kw, last = dict(steps=adapt(plan)), self.k + 2
+        kw, last = dict(steps=plan), self.k + 2
         r = self.start.clone()
         lives0 = int(r.lives(ME))
         past = lambda g: max(0, math.ceil((lives0 - int(g.lives(ME))) * R.DEFEND_MARGIN) - P.spare(lives0))  # noqa: E731
@@ -442,7 +433,7 @@ class Game:
 _G: Game | None = None
 
 
-def _init(map_name: str, side: str, k: int, prefix: tuple) -> None:
+def _init(map_name: str, side: str, k: int, prefix: Plan) -> None:
     """A worker's game (built as the search's own)."""
     import contextlib
     import io
@@ -455,22 +446,20 @@ def _init(map_name: str, side: str, k: int, prefix: tuple) -> None:
         _G.setup()
 
 
-def _value(plan: tuple) -> tuple:
+def _value(plan: Plan) -> tuple:
     from bloonsim.decision_core import react as R
 
     t, n = time.perf_counter(), R.FORKS[0]
     return (*_G.value(plan), round(time.perf_counter() - t, 1), R.FORKS[0] - n)
 
 
-def children(g: Game, plan: tuple, at: int | None) -> list[tuple]:
+def children(g: Game, plan: Plan, at: int | None) -> list[Plan]:
     """The plans of one item more than ``plan`` (module docstring)."""
     from types import SimpleNamespace
 
-    from bloonsim.decision_core.plan import Step
-
-    eco, dfc = plan
+    eco, dfc = plan.economy, plan.defence
     src = g.src
-    stand = [SimpleNamespace(type_name=s.tower, x=s.spot[0], y=s.spot[1]) for s in (*eco, *dfc) if s.kind == "buy"]
+    stand = [SimpleNamespace(type_name=s.tower, x=s.spot[0], y=s.spot[1]) for s in plan.all if s.kind == "buy"]
 
     def free(typ: str) -> tuple[float, float] | None:
         return next(((x, y) for x, y, _w in src.spots.get(typ, ()) if not src._overlaps(typ, (x, y), stand)), None)
@@ -488,30 +477,29 @@ def children(g: Game, plan: tuple, at: int | None) -> list[tuple]:
                 n = list(ab)
                 n[p] += 1
                 if max(n) <= 4 and min(n) <= 2:
-                    out += [Step("upgrade", rnd, None, typ, spot, p, n[p]) for rnd in rounds]
+                    out += [Step("upgrade", typ, spot, p, n[p], round=rnd) for rnd in rounds]
         return out
 
     out = []
     farm = next(t for t in src.place_types if t in src.eco)
     f = free(farm)
     if f is not None:
-        out.append(((*eco, Step("buy", None, None, farm, f)), dfc))
-    out += [((*eco, s), dfc) for s in ups(eco, (None,))]
+        out.append(Plan((*eco, Step("buy", farm, f)), dfc))
+    out += [Plan((*eco, s), dfc) for s in ups(eco, (None,))]
     if g.eco_set is not None:
         what, d = g.eco_set
         base = max((float(s.income) for s in eco if s.kind == "eco"), default=g.income0)
-        out += [((*eco, Step("eco", None, None, what=what, income=base + n * d)), dfc)
-                for n in (1, int(g.lp.SEND_QUEUE_LIMIT))]
+        out += [Plan((*eco, Step("eco", what=what, income=base + n * d)), dfc) for n in (1, int(g.lp.SEND_QUEUE_LIMIT))]
     rounds = (None,) if at is None else (None, at)
     for typ in src.place_types:
         p = None if typ in src.eco else free(typ)
         if p is not None:
-            out += [(eco, (*dfc, Step("buy", rnd, None, typ, p))) for rnd in rounds]
-    out += [(eco, (*dfc, s)) for s in ups(dfc, rounds)]
+            out += [Plan(eco, (*dfc, Step("buy", typ, p, round=rnd))) for rnd in rounds]
+    out += [Plan(eco, (*dfc, s)) for s in ups(dfc, rounds)]
     return out
 
 
-def words(plan: tuple) -> str:
+def words(plan: Plan) -> str:
     from bloonsim.decision_core import plan as P
 
     def one(s: Any) -> str:
@@ -523,15 +511,15 @@ def words(plan: tuple) -> str:
             return f"{n} at {s.spot[0]:.0f},{s.spot[1]:.0f}{r}"
         return f"{n} p{s.path}t{s.tier}{r}"
 
-    return "[" + ", ".join(map(one, plan[0])) + "] [" + ", ".join(map(one, plan[1])) + "]"
+    return "[" + ", ".join(map(one, plan.economy)) + "] [" + ", ".join(map(one, plan.defence)) + "]"
 
 
-def search(g: Game, pool: Any) -> tuple[tuple, dict]:
+def search(g: Game, pool: Any) -> tuple[Plan, dict]:
     """The best plan and every plan's (value, games, round past the bar, seconds, forks)."""
-    vals: dict[tuple, tuple] = {}
+    vals: dict[Plan, tuple] = {}
     t0 = time.perf_counter()
 
-    def value(plans: list[tuple]) -> None:
+    def value(plans: list[Plan]) -> None:
         new = [p for p in dict.fromkeys(plans) if p not in vals]
         for p, v in zip(new, pool.map(_value, new)):
             vals[p] = v
@@ -542,9 +530,9 @@ def search(g: Game, pool: Any) -> tuple[tuple, dict]:
     value([g.prefix])
     beam, stale = [g.prefix], 0
     while beam:
-        kids: dict[tuple, tuple] = {}
+        kids: dict[Plan, Plan] = {}
         for p in beam:
-            if len(p[0]) + len(p[1]) < MAX_ITEMS:
+            if len(p.all) < MAX_ITEMS:
                 for c in children(g, p, vals[p][2]):
                     kids.setdefault(c, p)
         kids = {c: p for c, p in kids.items() if c not in vals}
@@ -569,20 +557,17 @@ def pool(g: Game) -> Any:
                                initargs=(g.map, g.side, g.k, g.prefix))
 
 
-def plan_dict(plan: tuple) -> dict[str, list[dict]]:
-    return {"economy": [s.to_dict() for s in plan[0]], "defence": [s.to_dict() for s in plan[1]]}
+def plan_dict(plan: Plan) -> dict[str, list[dict]]:
+    return {"economy": [s.to_dict() for s in plan.economy], "defence": [s.to_dict() for s in plan.defence]}
 
 
-def plan_of(d: dict) -> tuple:
-    from bloonsim.decision_core.plan import Step
+def plan_of(d: dict) -> Plan:
+    from bloonsim.decision_core.plan import step_from
 
-    def step(x: dict) -> Any:
-        return Step(**{"round": None, "offset": None, **x, **({"spot": tuple(x["spot"])} if "spot" in x else {})})
-
-    return tuple(step(x) for x in d["economy"]), tuple(step(x) for x in d["defence"])
+    return Plan(*(tuple(map(step_from, d[k])) for k in ("economy", "defence")))
 
 
-def other_side(map_name: str, src: str, dst: str, plan: tuple) -> tuple[tuple, list[tuple]]:
+def other_side(map_name: str, src: str, dst: str, plan: Plan) -> tuple[Plan, list[tuple]]:
     """The plan of side ``src`` of a mirrored map written for side ``dst``: each spot mirrored (:func:`mirror`); a
     tower's spot the best equivalent there of its spot on ``src`` (``maps_ai.placement.equivalent_spot`` on the
     empty board), its later items with it; an item whose spot has no mirror or no legal spot is left out. (The plan,
@@ -594,7 +579,7 @@ def other_side(map_name: str, src: str, dst: str, plan: tuple) -> tuple[tuple, l
     g = Game(map_name, dst, 1, LadderParams())
     to: dict[tuple, Any] = {}
     moves = []
-    for i, s in enumerate((*plan[0], *plan[1])):
+    for i, s in enumerate(plan.all):
         if s.kind == "buy":
             p = mirror(g.gd, g.map, src, dst, *s.spot)
             q = None if p is None else equivalent_spot(g.root.state.sides[ME], g.gd, str(s.tower), src, s.spot, p)
@@ -603,8 +588,9 @@ def other_side(map_name: str, src: str, dst: str, plan: tuple) -> tuple[tuple, l
                 print(f"{map_name} {dst}: {s.tower} of {s.spot} has no legal spot; its items are left out", flush=True)
             elif math.dist(q, p) > 0.0:
                 moves.append((i, s.tower, p, q))
-    return tuple(tuple(s if s.spot is None else dataclasses.replace(s, spot=tuple(to[(s.tower, s.spot)]))
-                       for s in lst if s.spot is None or to.get((s.tower, s.spot)) is not None) for lst in plan), moves
+    return Plan(*(tuple(s if s.spot is None else dataclasses.replace(s, spot=tuple(to[(s.tower, s.spot)]))
+                        for s in lst if s.spot is None or to.get((s.tower, s.spot)) is not None)
+                  for lst in (plan.economy, plan.defence))), moves
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -724,7 +710,7 @@ def main_search(argv: Sequence[str] | None = None) -> int:
             continue
         r = json.loads(f.read_text(encoding="utf-8"))
         for side, steps in r["steps"].items():
-            P.save(r["map"], side, adapt(plan_of(steps)))  # order-exec: P.save(map, side, P.Plan(...))
+            P.save(r["map"], side, plan_of(steps))
         print(f"{r['map']} {r['side']}: value {r['val']} (empty plan {r['empty']}), {r['nodes']} plans valued, "
               f"{r['wall_s']} s")
     print(f"search: wall {time.perf_counter() - t0:.0f} s, plans -> {P.PLANS_DIR}")
@@ -778,7 +764,7 @@ def main_rounds(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def show_moves(map_name: str, side: str, plan: tuple, moves: Sequence[tuple]) -> tuple:
+def show_moves(map_name: str, side: str, plan: Plan, moves: Sequence[tuple]) -> Plan:
     """Print the placements :func:`other_side` moved off their mirrored point; ``plan``."""
     for i, typ, p, q in moves:
         print(f"{map_name} {side} item {i} {typ}: mirrored ({p[0]:.1f}, {p[1]:.1f}) -> ({q[0]:.1f}, {q[1]:.1f}), "
@@ -788,8 +774,20 @@ def show_moves(map_name: str, side: str, plan: tuple, moves: Sequence[tuple]) ->
 
 def main_plan_repair(argv: Sequence[str] | None = None) -> int:
     """``ladder.py plan-repair --maps <map>...``: the stored plan of each mirrored map gets its other side written
-    again from its searched side (``left``) by :func:`other_side`. (Until ``order-exec``: not run.)"""
-    raise SystemExit("plan-repair: the stored plan format is order-exec's; not available on this branch")
+    again from its searched side (``left``) by :func:`other_side`."""
+    from bloonsim.decision_core import plan as P
+
+    ap = argparse.ArgumentParser(prog="tools/ladder.py plan-repair")
+    ap.add_argument("--maps", nargs="+", required=True)
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    for m in a.maps:
+        plan = P.load(m, SIDES[0])
+        if not plan.all or not mirrored(m):
+            print(f"{m}: no plan of side {SIDES[0]}, or its sides are not mirrored; nothing to repair")
+            continue
+        for sd in SIDES[1:]:
+            print(f"{m} {sd}: -> {P.save(m, sd, show_moves(m, sd, *other_side(m, SIDES[0], sd, plan)))}")
+    return 0
 
 
 def show_lines(res: dict) -> list[str]:

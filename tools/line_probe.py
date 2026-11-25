@@ -18,7 +18,7 @@ if str(HERE) not in sys.path:
 
 
 def main() -> int:
-    from bloonsim.decision_core.plan import Step
+    from bloonsim.decision_core.plan import Plan, Step
 
     from ladder_lib import search as S
     from ladder_lib.params import LadderParams
@@ -29,15 +29,15 @@ def main() -> int:
     a = ap.parse_args()
     g = S.Game(a.map, a.side, 1, LadderParams())
     g.setup()
-    farm = S.children(g, S.EMPTY, None)[0][0][0]
-    f10 = Step("upgrade", None, None, farm.tower, farm.spot, 0, 1)
-    app = "MonkeyApprentice"
-    ups = (Step("upgrade", None, None, app, (170.0, 160.0), 1, 1), Step("upgrade", None, None, app, (170.0, 160.0), 0, 1))
-    dfc = (Step("buy", None, None, app, (170.0, 160.0)), *ups)
-    farm2 = S.children(g, ((farm, f10), dfc), None)[0][0][2]
-    plans = {"a": S.EMPTY, "b": ((farm, f10), (Step("buy", 1, None, app, (170.0, 160.0)), *ups)),
-             "c": ((farm, f10), dfc), "d": ((farm, f10, farm2), dfc),
-             "e": ((Step("eco", None, None, what=g.eco_set[0], income=g.income0 + 40),), dfc)}
+    farm = S.children(g, S.EMPTY, None)[0].economy[0]
+    f10 = Step("upgrade", farm.tower, farm.spot, 0, 1)
+    app, at = "MonkeyApprentice", (170.0, 160.0)
+    ups = (Step("upgrade", app, at, 1, 1), Step("upgrade", app, at, 0, 1))
+    dfc = (Step("buy", app, at), *ups)
+    farm2 = S.children(g, Plan((farm, f10), dfc), None)[0].economy[2]
+    plans = {"a": S.EMPTY, "b": Plan((farm, f10), (Step("buy", app, at, round=1), *ups)),
+             "c": Plan((farm, f10), dfc), "d": Plan((farm, f10, farm2), dfc),
+             "e": Plan((Step("eco", what=g.eco_set[0], income=g.income0 + 40),), dfc)}
     with S.pool(g) as ex:
         for (name, p), v in zip(plans.items(), ex.map(S._value, plans.values())):
             print(f"({name}) {v[0]:.0f} {S.words(p)}; past the bar in r{v[2]}; {v[3]} s, {v[4]} forks", flush=True)
