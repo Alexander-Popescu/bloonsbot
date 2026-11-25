@@ -680,22 +680,20 @@ def _his(state: Any, me: int, offset: int) -> int:
 
 def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_towers: Sequence[str],
            offset: int = 0, log: list | None = None, pending: Sequence[tuple[Any, int]] = ()) -> str | None:
-    """Why the kill under way is called off, None while it stands: the sends it has still to make (``stream``, out
-    from now) forked on the real position by the two forks :func:`kill` started it on: he spends all he has on
-    defence from now (:func:`_answer`), and :func:`_race` (ours ``pending`` on their way); ``his0``: his lives when it
-    started. It stands while the damage done since (``his0`` less his lives now) plus the first fork's reaches
-    ``his0`` times :data:`KILL_MARGIN`, and the race is ours. ``log``: a line of what was computed is appended."""
+    """"his answer outgrew it", or None while the kill under way stands: the sends it has still to make (``stream``,
+    out from now) forked on the real position while he spends all he has on defence from now (:func:`_answer`), the
+    fork :func:`kill` started it on; ``his0``: his lives when it started. It stands while the damage done since
+    (``his0`` less his lives now) plus the fork's reaches ``his0`` times :data:`KILL_MARGIN`. The race
+    (:func:`_race`) only starts a kill, it never stops one (the player stops one when our side does not hold).
+    ``log``: a line of what was computed is appended, with the race (ours ``pending`` on their way)."""
     done = his0 - _his(state, me, offset)
     need = his0 * KILL_MARGIN - done
     hurt = run(state, me, gd, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS, foe=True,
                answer=_answer(1 - int(me), gd, his_towers, 0)[0])[1]
-    won, race = _race(state, me, gd, stream, need, 0, pending)
     if log is not None:
         log.append(f"t{int(state.tick)}: done {done}, still to do {need:.0f}, the {len(stream)} sends left: he loses "
-                   f"{hurt} with his answer; the race: {race}")
-    if hurt < need:
-        return "his answer outgrew it"
-    return None if won else "we would be dead before he is"
+                   f"{hurt} with his answer; the race: {_race(state, me, gd, stream, need, 0, pending)[1]}")
+    return None if hurt >= need else "his answer outgrew it"
 
 
 def _top(state: Any, me: int, gd: Any, offset: int, times: float = 1.0) -> tuple[int, float, list]:

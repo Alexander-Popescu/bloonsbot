@@ -623,12 +623,7 @@ def show(res: dict[str, Any]) -> None:
         print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")
         for w in rec["weighing"][:8]:
             print(f"       {w[:160]}")
-    sl = list(getattr(lp.player, "stands_log", ()))
-    raised = max((int(n.split()[0][1:]) for n in g.notes if "his_lives set to" in n), default=None)
-    at = lambda x: int(x.split(":")[0][1:])  # noqa: E731
-    starts = [r["tick"] for r in lp.player.log_sink.kills if any("GUARANTEED" in w for w in r["weighing"])]
-    firsts = [next((x for x in sl if at(x) > t), None) for t in starts + ([raised] if raised is not None else [])]
-    for n in [x for x in firsts if x is not None]:
+    for n in getattr(lp.player, "stands_log", ()):  # every think of a kill under way, the race too
         print(f"     stands {n}")
     for rec in lp.player.log_sink.kills:
         st = rec["state"]["me"]

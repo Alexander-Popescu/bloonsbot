@@ -236,7 +236,8 @@ class PlanPlayer:
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
         self._his0 = 0  # his lives when the kill under way started
-        self.stands_log: list[str] = []  # what each check of the kill under way computed (``react.stands``)
+        self.stands_log: list[str] = []  # what each check of the kill under way computed, the race too (``react.stands``)
+        self._off_round = -1  # the round a kill was called off in: no new kill in it
         self._think_at = self._last_think = 0
         self._kept: tuple | None = None  # :meth:`_key` after the last think
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
@@ -576,21 +577,24 @@ class PlanPlayer:
         self._last_think = tick
         spare = st
         off: list = []
+        pend = [(x[0], x[1] + R.delay(x[0])) for x in self._pending]
         why = self._stream and R.stands(st, me, gd, self._stream, self._his0, tuple(st.config.loadouts[1 - me].towers),
-                                        self.his_extra_lives, self.stands_log,
-                                        [(x[0], x[1] + R.delay(x[0])) for x in self._pending])
-        if why:
-            self._stream = []  # the defence takes the kill's cash
-            off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]
-        if self._stream:  # the cash the kill's sends still take is not the defence's
+                                        self.his_extra_lives, self.stands_log, pend)
+        if self._stream and not why:  # the cash the kill's sends still take is not the defence's
             from bloonsim.match.snapshot import clone_state
 
             c = P.cost([a for a in self._stream if type(a).__name__ == "SendBloons"] or self._stream, st, me, gd)
             spare = clone_state(st)
             spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
         self.thinks_pending += bool(self._pending)
-        ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows,
-                       pending=[(x[0], x[1] + R.delay(x[0])) for x in self._pending], hush=self.hush)
+        ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush)
+        if self._stream and not why and not R.held(rows) and not any(
+                r["kind"] == "answer" and r.get("state") == "holds" and not r.get("sells") for r in rows):
+            why, rows = "our side does not hold and no answer the cash left pays holds", []  # defence comes first
+            ans = R.defend(st, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush)
+        if why:
+            self._stream, self._off_round = [], P.clock(st)[0]  # no new kill this round
+            off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]
         rows += off
         self._short = not R.held(rows)  # no economy step until a think finds the position holding
         acts = [self._own(st, me, a) for a in ans.actions if all(a != x[0] for x in self._pending)] \
@@ -603,7 +607,8 @@ class PlanPlayer:
         self._answer = list(acts) if ans is not None and ans.group != 5 else []
         self._kill_rows = []
         f0 = self.kill_forks
-        if len(rows) == 1 and not self._stream and not self._pending:  # our side holds as it is
+        # our side holds as it is, and no kill was called off this round
+        if len(rows) == 1 and not self._stream and not self._pending and P.clock(st)[0] != self._off_round:
             k = self._kill(st, me, tick)
             if k is not None:
                 self.kills += 1
