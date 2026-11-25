@@ -496,7 +496,7 @@ def sources(maps):
 
 def more(maps, n_cover, out):
     """The coverage spots an ``AtomSource`` with ``N_COVER`` = ``n_cover`` adds over the search's own table
-    (``search.Game``'s, ``N_COVER`` 4), measured as :func:`spots_side` measures (one seed): per run the rows for
+    (``search.Game``'s, ``search.N_COVER``), measured as :func:`spots_side` measures (one seed): per run the rows for
     :func:`add`. The larger table is built here with ``dataclasses.replace(LadderParams(), N_COVER=n_cover)``, the
     way ``Game.__init__`` builds its own, so ``search.py`` is unchanged."""
     import dataclasses
