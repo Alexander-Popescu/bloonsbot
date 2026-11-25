@@ -22,6 +22,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kill_facts as KF  # noqa: E402
 from bloonsim.constants import TICK_RATE_HZ  # noqa: E402
 from bloonsim.decision_core import react as R  # noqa: E402
+from bloonsim.league.reference import ECO_TOWERS, tower_value  # noqa: E402
+
+if "--react" in sys.argv:  # another version's react.py (a worktree of an earlier commit), run on this engine
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("bloonsim.decision_core.react", sys.argv[sys.argv.index("--react") + 1])
+    R = importlib.util.module_from_spec(_spec)
+    sys.modules["bloonsim.decision_core.react"] = R
+    _spec.loader.exec_module(R)
+#: a position counts only when the defender's simulated defence cost is within this share of the record's
+BOARD_TOL = 0.15
 from bloonsim.league import validity as V  # noqa: E402
 from bloonsim.league.game import BOT_POWERS  # noqa: E402
 from bloonsim.league.pool import record_towers  # noqa: E402
@@ -81,6 +91,17 @@ def positions(recs, kills=True, controls=True):
     return {mid: sorted(v) for mid, v in out.items()}
 
 
+def board_cost(m, ms, gd, s, t_rec):
+    """(towers in the record, towers in the sim, the record's defence cost, the sim's) of seat ``s``: the record's
+    tower list after its actions before the tick against the simulated towers, priced by ``reference.tower_value``,
+    eco towers left out of the cost."""
+    rec = list(m.board(s, t_rec).values())
+    sim = [(t.type_name, tuple(t.upgrade_seq).count(0), tuple(t.upgrade_seq).count(1))
+           for t in ms.sides[s].towers.values() if getattr(t, "kind", "tower") == "tower"]
+    cost = lambda xs: sum(tower_value(gd, x[0], x[1], x[2]) for x in xs if x[0] not in ECO_TOWERS)  # noqa: E731
+    return len(rec), len(sim), cost(rec), cost(sim)
+
+
 def words(stream):
     c = Counter(a.bloonset + " camo" * bool(a.camo) + " regrow" * bool(a.regrow)
                 for a in stream if type(a).__name__ == "SendBloons")
@@ -92,7 +113,10 @@ def judge(ms, me, gd, his_towers):
     rows: list = []
     _ALLIN.clear()
     t0 = time.time()
-    res = R.kill(ms, me, gd, his_towers, rows, {}, wait=False)
+    seen: dict = {}
+    res = R.kill(ms, me, gd, his_towers, rows, seen, wait=False)
+    if not (res and res[1]):  # a second think on the same position: what the first one's forks opened (a pair)
+        res = R.kill(ms, me, gd, his_towers, rows, seen, wait=False)
     lives, need, top = R._top(ms, me, gd, 0)
     krows = [r for r in rows if r.get("kind") == "kill"]
     best = max(krows, key=lambda r: r.get("damage") or 0, default=None)
@@ -173,6 +197,7 @@ def main():
     ap.add_argument("--no-controls", action="store_true")
     ap.add_argument("--no-kills", action="store_true")
     ap.add_argument("--debug", action="store_true")
+    ap.add_argument("--react")
     a = ap.parse_args()
     i, n = (int(x) for x in a.part.split("/"))
     recs, _missing = KF.load()
@@ -181,7 +206,7 @@ def main():
     pos = positions(recs, not a.no_kills, not a.no_controls)
     mids = [m for m in sorted(pos)][i::n]
     byid = {r["match_id"]: r for r in recs}
-    gds = {}
+    gds, tally = {}, {}
     print("match | position | me | human killed | rec lives me/him | sim lives me/him | rec cash me/him | sim cash "
           "me/him | bot kills | stop | need | damage | what / package | cost | sells | his all-in (ticks, money, "
           "bought) | his rush | his answer | forks rows | wall s", flush=True)
@@ -205,13 +230,31 @@ def main():
             him = 1 - me
             ms = clone_state(game.r.state)
             ms.players[me].powers = initial_trackers(gd, tuple(BOT_POWERS))
+            sl = (int(ms.players[me].lives), int(ms.players[him].lives))
+            sc = (float(ms.players[me].cash), float(ms.players[him].cash))
+            for s in (0, 1):  # the record's lives, cash and income at the tick (an action's own in the next 60 ticks)
+                ms.players[s].lives = int(m.lives_at(s, t_rec))
+                c, i = m.cash(s, t_rec)
+                x = next((x for x in m.acts if int(x.get("p", -1)) == s and t_rec <= int(x["tick"]) <= t_rec + 60
+                          and x.get("cash_before") is not None), None)
+                if x is not None:
+                    c, i = x["cash_before"], x.get("income_before") or i
+                ms.players[s].cash, ms.players[s].income = float(c), float(i)
+            dist = {s: board_cost(m, ms, gd, s, t_rec) for s in (me, him)}
+            rd, sd = dist[him][2], dist[him][3]
+            counted = rd > 0 and abs(sd - rd) <= BOARD_TOL * rd
             if a.debug:
                 debug(ms, me, gd)
             o = judge(ms, me, gd, record_towers(dict(rec), him))
             rl = (m.lives_at(me, t_rec), m.lives_at(him, t_rec))
-            sl = (int(ms.players[me].lives), int(ms.players[him].lives))
-            rc = (m.cash(me, t_rec)[0], m.cash(him, t_rec)[0])
-            sc = (float(ms.players[me].cash), float(ms.players[him].cash))
+            rc = (float(ms.players[me].cash), float(ms.players[him].cash))
+            kind = "t1" if label == "t1" else label if label.startswith("t1") else "ctl"
+            tally.setdefault(kind, [0, 0, 0])
+            tally[kind][0] += 1
+            tally[kind][1] += counted
+            tally[kind][2] += counted and o["kill"]
+            label = f"{label} {'COUNTED' if counted else 'board differs'} (towers rec/sim me {dist[me][0]}/{dist[me][1]} "\
+                    f"def ${dist[me][2]:,.0f}/${dist[me][3]:,.0f}, him {dist[him][0]}/{dist[him][1]} def ${rd:,.0f}/${sd:,.0f})"
             ai = o["allin"]
             ais = f"{ai['ticks']}, {ai['money']:,.0f}, {ai['bought']}" if ai else "-"
             if o["kill"] and not human:
@@ -222,6 +265,7 @@ def main():
                   f"{o.get('cost') or '-'} | {o.get('sells') or '-'} | {ais} | {o.get('his_rush') or '-'} | "
                   f"{(o.get('his_answer') or '-')[:120]} | {o['n_top']} {o['rows']} | {o['wall']}", flush=True)
         print(f"# {mid} done in {time.time() - t_start:.0f} s", flush=True)
+    print("# tally (positions reached, counted, bot kills among counted):", tally, flush=True)
 
 
 if __name__ == "__main__":
