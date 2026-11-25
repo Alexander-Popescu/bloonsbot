@@ -230,6 +230,7 @@ class PlanPlayer:
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
         self._think_at = self._last_think = 0
+        self._kept: tuple | None = None  # :meth:`_key` after the last think
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
         self._kill_at: int | None = None  # the tick of the start a kill waits for
         self.kill_checks = self.kill_forks = 0
@@ -294,7 +295,9 @@ class PlanPlayer:
         nx = P.next(self.steps, st, me, self.gd, self.dropped)
         # a due defence step the cash covers is played before any think (with an action on its way it waits)
         thought = tick >= self._think_at and (nx is None or nx[0] < len(self.steps.economy) or bool(self._pending))
-        if thought:
+        # nothing the last think depends on changed and PERIOD_TICKS have not passed: its verdict and rows stand
+        fresh = thought and not (tick - self._last_think < PERIOD_TICKS and self._key(st, me) == self._kept)
+        if fresh:
             acts = self._think(st, me, tick)
         if not self._pending:  # a kill under way: no plan step is played with its cash
             acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought, nx))
@@ -303,8 +306,27 @@ class PlanPlayer:
             clear_tokens(keep=token)
             stamp(acts, token)
             self._pending += [(a, tick, self._of.get(id(a)), self._mark(st, me, a)) for a in acts]
+        if fresh:
+            self._kept = self._key(st, me)
         self._show(st, me, tick, acts)
         return out + acts
+
+    def _key(self, st: Any, me: int) -> tuple:
+        """What a think depends on: our towers and their tiers; the sends in our queue, on their way and whether a
+        sent bloon is on our track; the round; how many answer prices of the last think the cash covers; the
+        actions on their way; the powers the engine takes now; the kill stream."""
+        from bloonsim.lab.answers import power_refused_now
+        from bloonsim.league.game import BOT_POWERS
+
+        sd, cash, b = st.sides[me], float(st.players[me].cash), st.sides[me].bloons
+        n = int(b.n)
+        return (tuple((i, t.type_name, tuple(t.upgrade_seq)) for i, t in sorted(sd.towers.items())),
+                tuple((w.bloonset or w.bloon, w.camo, w.regrow, w.queued_tick) for w in sd.spawner.send_queue),
+                sum(m.kind == "sent_wave" and m.sender == 1 - me for m in st.network),
+                bool(n and (b.sent[:n] & b.alive[:n]).any()), int(st.round.current or 0),
+                sum(float(r["cost"]) <= cash + 1e-6 for r in self.weighing if r.get("cost") is not None),
+                tuple(repr(x[0]) for x in self._pending), len(self._stream),
+                tuple(power_refused_now(st, self.gd, me, p) is None for p in BOT_POWERS))
 
     def enact_results(self, results: Sequence[Any]) -> None:
         """Results of our actions (the harness's observation, the live enactor): they are no longer on their way (an
