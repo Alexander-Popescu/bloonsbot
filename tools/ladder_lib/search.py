@@ -44,10 +44,10 @@ type's first spot (``Game.pref``), and the enumeration's best ``N_TOP`` are valu
 after that a layer keeps the best ``WIDTH`` and the best of each defence timing (the round of the first defence
 item with a round, or none) not among them. A node's children insert one item at any place after the fixed items
 of its list (a tier: after its tower's items) or remove one free item (an eco item, or a tower's last item): in
-``economy`` the next farm at the first free farm spot, each open farm tier, eco of the round's eco set to
-``ECO_STEP`` more income (merged into a free eco item it follows); in ``defence`` each tower type at its first free
+``economy`` the next farm at the first free farm spot, each open farm tier, eco to each of ``ECO_STEPS`` more income
+(merged into a free eco item it follows); in ``defence`` each tower type at its first free
 spot and each open tier of a tower of the list, each without a round, by round K+1 and by round K+2. It stops at
-the first layer whose best does not beat the best valued before it by a whole dollar, or when no node has fewer than ``MAX_ITEMS``
+the first layer whose best beats the best valued before it by less than ``MIN_GAIN``, or when no node has fewer than ``MAX_ITEMS``
 items; the spot pass then runs once more on the best plan. Two plans with the same lists are one node. A node
 costs three games
 from the match's start (no state is cached).
@@ -69,9 +69,11 @@ from bloonsim.decision_core.plan import Plan, Step
 SCHEMA = "plan-search/3"
 #: plans kept a layer; items a plan may have; processes valuing plans beside the search's own
 WIDTH, MAX_ITEMS, WORKERS = 3, 16, 12
-#: the income an eco item adds; the economy moves of an enumerated plan; the spots the spot pass tries per tower;
-#: the enumerated plans valued again with the spot pass's spots
-ECO_STEP, N_MOVES, N_SPOTS, N_TOP = 10.0, 4, 5, 10
+#: the incomes an eco child adds (an enumerated eco item: the first); the economy moves of an enumerated plan; the
+#: spots the spot pass tries per tower; the enumerated plans valued again with the spot pass's spots
+ECO_STEPS, N_MOVES, N_SPOTS, N_TOP = (10.0, 30.0, 60.0), 4, 5, 10
+#: the least gain of a layer's best over the best before it for the refine to go on (dollars)
+MIN_GAIN = 20.0
 #: the ticks a value game runs at a time past an estimate (the live think period)
 CHUNK = 60
 #: coverage spots per tower type besides the map book's spots (the geometry spots ``spot_strength.json`` measures)
@@ -540,12 +542,12 @@ def move(plan: Plan, tower: tuple, to: tuple[float, float]) -> Plan:
     return Plan(tuple(map(f, plan.economy)), tuple(map(f, plan.defence)))
 
 
-def eco_item(g: Game, eco: tuple, j: int) -> tuple:
-    """``eco`` with an eco item of ``ECO_STEP`` more income than the items before place ``j`` at ``j`` (merged into
+def eco_item(g: Game, eco: tuple, j: int, step: float = ECO_STEPS[0]) -> tuple:
+    """``eco`` with an eco item of ``step`` more income than the items before place ``j`` at ``j`` (merged into
     a free eco item right before it: the summed target)."""
     merge = j > g.frozen[0] and eco[j - 1].kind == "eco"
     base = max((float(s.income) for s in eco[:j] if s.kind == "eco"), default=g.income0)
-    return (*eco[:j - merge], Step("eco", income=base + ECO_STEP), *eco[j:])
+    return (*eco[:j - merge], Step("eco", income=base + step), *eco[j:])
 
 
 def candidates(g: Game) -> list[Plan]:
@@ -621,7 +623,7 @@ def children(g: Game, plan: Plan) -> list[Plan]:
     f = free(g, plan, farm)
     for s in ([Step("buy", farm, f)] if f else []) + ups(eco, (None,)):
         es += into(eco, ne, s)
-    es += [eco_item(g, eco, j) for j in range(ne, len(eco) + 1)]
+    es += [eco_item(g, eco, j, d) for j in range(ne, len(eco) + 1) for d in ECO_STEPS]
     rounds = (None, g.k + 1, g.k + 2)
     for typ in src.place_types:
         p = None if typ in src.eco else free(g, plan, typ)
@@ -705,7 +707,7 @@ def search(g: Game, pool: Any, save: Any) -> tuple[Plan, dict]:
         best = max(vals[c][0] for c in kids)
         print(f"layer: {len(kids)} plans valued, best {best:.0f}, {time.perf_counter() - t0:.0f} s", flush=True)
         save(max(vals, key=lambda p: vals[p][0]), vals, False)
-        if round(best) <= round(top):  # values compared in whole dollars, as printed
+        if best - top < MIN_GAIN:
             break
         ranked = sorted(kids, key=lambda c: -vals[c][0])
         # besides the best WIDTH, the best of each defence timing (the round of the first defence item with one)
