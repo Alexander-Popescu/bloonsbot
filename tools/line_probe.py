@@ -77,7 +77,8 @@ def rush(g, plan, budget) -> int:
                 and type(x.action).__name__ == "SendBloons" and int(x.tick) >= start - 300]
         return len(took), sum(float(x.info.get("cost", 0)) for x in took), lives - int(b.lives(ME))
 
-    said, sched = g.rush(base, budget)
+    said, cands = g.rush(base, budget)
+    sched = cands[0]["sched"]
     n = int(budget // 25)
     for name, b, sc, early in (("chooser " + said.split(" (")[0], base, sched, 0),
                                (f"{n}x RedGroup1 from the round's start", base,
@@ -153,11 +154,9 @@ def plus2(g, plan):
 
 def traced(S, info: list) -> None:
     """``Game.end`` and ``Game.rush`` wrapped: a game's end also carries his income and every send of his taken
-    (tick, set, cost); a rush also records the rush round's start tick, the count chosen, the sends the queue takes
-    and what BlueGroup1 as many as the budget pays would land through the queue (in ``info``, in call order)."""
+    (tick, set, cost); a rush also records the rush round's start tick, the budget and its candidates (tag, words,
+    sends the queue takes, their dollars, lives on the standing board) (in ``info``, in call order)."""
     from bloonsim.decision_core import plan as P
-    from bloonsim.match.actions import SendBloons
-    from bloonsim.match.sends import quote
 
     end0, rush0 = S.Game.end, S.Game.rush
 
@@ -170,16 +169,10 @@ def traced(S, info: list) -> None:
         return d
 
     def rush(self, b, budget):
-        said, sched = rush0(self, b, budget)
-        start, ticks = int(b.tick) - P.clock(b.state)[1], self.peers[self.k + 2]["ticks"]
-        q = quote(b.state, self.gd, S.HIM, "BlueGroup1", False, False)
-        n = int(budget // float(q.cost)) if q.unlocked else 0
-        took = len(self.queue(b, [(0, SendBloons("BlueGroup1"))] * n, ticks, start, S.HIM)) if n else 0
-        m = re.match(r"(\d+)x ", said)
-        info.append(dict(start=start, budget=budget, chosen=int(m.group(1)) if m else 0,
-                         queued=sum(type(x).__name__ == "SendBloons" for _o, x in sched),
-                         blue=(n, took, took * float(q.cost))))
-        return said, sched
+        said, cands = rush0(self, b, budget)
+        info.append(dict(start=int(b.tick) - P.clock(b.state)[1], budget=budget,
+                         cands=[(c["tag"], c["words"], c["taken"], c["dollars"], c["lives"]) for c in cands]))
+        return said, cands
 
     S.Game.end, S.Game.rush = end, rush
 
@@ -405,15 +398,10 @@ def flags(res: dict, med: dict, fail: dict) -> list[str]:
             i = x.get("rinfo")
             if i is None:
                 continue
-            got, rm = landed(x), RUSH_MED.get(last)
-            if rm and got < 0.5 * min(rm, i["budget"]):
-                out.append(f"{name} {x['name']}: rush landed ${got:,.0f}, under half the recorded r{last} median "
-                           f"${rm:,.0f} with ${i['budget']:,.0f} to spend")
-            q = (x["rush"] or "").split(" (")[0]
-            unit = float(re.search(r"\$(\d+)", q).group(1)) / max(1, i["chosen"]) if "$" in q else 0.0
-            if i["queued"] * unit < i["blue"][2]:
-                out.append(f"{name} {x['name']}: chooser {q}, {i['queued']} taken by the queue (${i['queued'] * unit:,.0f})"
-                           f" < BlueGroup1 {i['blue'][1]} of {i['blue'][0]} taken (${i['blue'][2]:,.0f})")
+            rm, most = RUSH_MED.get(last), max(c[3] for c in i["cands"])
+            if rm and most < 0.5 * min(rm, i["budget"]):
+                out.append(f"{name} {x['name']}: the most dollars a candidate's queue takes ${most:,.0f}, under half "
+                           f"the recorded r{last} median ${rm:,.0f} with ${i['budget']:,.0f} to spend")
         for i, x in enumerate(games):
             tag = f"{name} {x['name']}"
             for r, n in enumerate(x["rounds"], 1):
@@ -471,7 +459,8 @@ def main() -> int:
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)
     rows = ["| map side | plan | value | s | forks | rounds (median) | his income, buys (stream) | his lost | saver "
-            "| rush: chosen, queued, $ landed; BlueGroup1 queued, $ | our lost | dead | our sales |",
+            "| rush: candidates (set, sends queued, $ queued, our lives lost in its game) -> counted | our lost "
+            "| dead | our sales |",
             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     last = a.k + 2
     flagged = []
@@ -494,12 +483,11 @@ def main() -> int:
                           f"{x['terms']}, bought {x['bought']}\n      he: income {x['his_inc']:.0f}, bought "
                           f"{x['his_bought']}, sends {x['his']} at {x['his_sends']}, lives lost {x['his_lost']}; "
                           f"the saver {x['saver']}" + ("" if i is None else
-                          f"\n      rush: from t{i['start']}, budget {i['budget']:.0f}, chosen {i['chosen']}, queued "
-                          f"{i['queued']}, ${landed(x):,.0f} landed; BlueGroup1 {i['blue'][1]} of {i['blue'][0]} "
-                          f"queued ${i['blue'][2]:,.0f}"), flush=True)
-                rush_w = "; ".join(f"{x['name']}: {(x['rush'] or '-').split(' (')[0]}, {x['rinfo']['chosen']}/"
-                                   f"{x['rinfo']['queued']}, ${landed(x):,.0f}; BG1 {x['rinfo']['blue'][1]}, "
-                                   f"${x['rinfo']['blue'][2]:,.0f}" for x in games[1:] if x.get("rinfo"))
+                          f"\n      rush: from t{i['start']}, budget {i['budget']:.0f}, counted {x['counted']}, "
+                          f"${landed(x):,.0f} landed in the counted game"), flush=True)
+                rush_w = "; ".join(f"{x['name']}: " + ", ".join(
+                    f"{c['tag']} {c['words'].split(' $')[0]} {c['taken']} sent ${c['dollars']:,.0f} lost {c['lost']}"
+                    for c in x["cands"]) + f" -> {x['counted']}" for x in games[1:] if x.get("cands"))
                 sales = "; ".join(f"{x['name']}: " + (", ".join(b for b in x["bought"] if " Sell " in b) or "-")
                                   for x in games[1:])
                 rows.append(f"| {mp} {side} | {name} | {v:.0f} | {secs} | {forks} | {games[0]['rounds']}"
