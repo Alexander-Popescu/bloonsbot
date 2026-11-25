@@ -582,14 +582,20 @@ def _mask_spots(gd: "GameData", map_name: str, map_side: Any, tower: str, x: flo
     return tuple(q for _d, q in _around(x, y) if mask_allows(mask, fp, *q, bounds))
 
 
-def nearest_legal(side: Any, gd: "GameData", tower: str, x: float, y: float) -> tuple[float, float] | None:
+def nearest_legal(side: Any, gd: "GameData", tower: str, x: float, y: float,
+                  avoid: Sequence[tuple[float, float]] = ()) -> tuple[float, float] | None:
     """The legal spot (:func:`legal`) nearest ``(x, y)`` inside the field, on a :data:`LEGAL_STEP_PX` grid; None:
     nowhere. The mask's part of the test is kept per point asked for (:func:`_mask_spots`); the standing towers'
-    part (``engine.placement.overlap_check``) is made on each call."""
-    from bloonsim.engine.placement import overlap_check
+    part (``engine.placement.overlap_check``) is made on each call. ``avoid``: spots taken as if a ``tower`` stood
+    there (a placement refused there)."""
+    from bloonsim.data.mask import footprints_overlap
+    from bloonsim.engine.placement import footprint_of, overlap_check
+    from bloonsim.engine.targeting import field_origin
 
+    fp, org = (footprint_of(gd, tower), field_origin(side)) if avoid else (None, None)
     return next((q for q in _mask_spots(gd, str(side.map_name), side.map_side, tower, float(x), float(y))
-                 if overlap_check(side, gd, tower, *q).ok), None)
+                 if overlap_check(side, gd, tower, *q).ok
+                 and not any(footprints_overlap(fp, q, fp, p, org) for p in avoid)), None)
 
 
 def _view(sp: "SpotPlanner", rng: float, p: Sequence[float]) -> np.ndarray:

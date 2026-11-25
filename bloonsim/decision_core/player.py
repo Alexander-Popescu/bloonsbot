@@ -214,7 +214,8 @@ class PlanPlayer:
         self.steps: P.Plan | None = None  # loaded at the first call (the map side is the state's)
         self.dropped: set[int] = set()  # the plan steps the plan goes on without (refused, not playable)
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
-        self._refused: set[int] = set()  # the buy steps refused once: issued next at their planned spot
+        # the buy steps refused once -> the refused spot: issued next at the legal spot nearest clear of it
+        self._refused: dict[int, tuple[float, float]] = {}
         self._issued: dict[int, tuple[float, float]] = {}  # a buy step's issued spot until its tower is seen
         self.queue: list[str] = []
         self.weighing: list[dict[str, Any]] = []
@@ -305,8 +306,9 @@ class PlanPlayer:
         :meth:`_landed`). A
         plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
         issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
-        note with the spot and the reason, the step stays the plan's open step and is issued next at its planned
-        spot with no offset; a second refusal drops it from the plan."""
+        note with the spot and the reason, the step stays the plan's open step and is issued next at the legal spot
+        nearest its planned spot clear of the refused one (``nearest_legal``'s ``avoid``); a refusal there too drops it
+        from the plan."""
         for r in results:
             a = getattr(r, "action", None)
             j = next((i for i, x in enumerate(self._pending) if x[0] is a or x[0] == a), None)
@@ -323,9 +325,9 @@ class PlanPlayer:
                 self._issued.pop(i, None)
                 at = f"{getattr(a, 'x', None)},{getattr(a, 'y', None)}"
                 if i not in self._refused:
-                    self._refused.add(i)
+                    self._refused[i] = (float(a.x), float(a.y))
                     self._note(f"plan step {i} ({P.words(self.steps, i)}) refused at {at}: {why}; the legality "
-                               f"check passed it; issued next at its planned spot")
+                               f"check passed it; issued next at the legal spot nearest it clear of {at}")
                 else:
                     self.dropped.add(i)
                     self._note(f"plan step {i} ({P.words(self.steps, i)}) refused again at {at}: {why}; the plan "
@@ -459,8 +461,8 @@ class PlanPlayer:
 
     def _place(self, st: Any, me: int, i: int) -> Any:
         """Buy step ``i``'s placement, at a spot the engine's legality check passes (``maps_ai.placement.legal``): its
-        planned spot plus a random offset of at most :data:`JITTER_PX` each axis (none for a step in
-        :attr:`_refused`), inside the field (the generator
+        planned spot plus a random offset of at most :data:`JITTER_PX` each axis (a step in :attr:`_refused`: the
+        legal spot nearest the planned one clear of the refused spot), inside the field (the generator
         seeded by the map side and the step, so a game replays the same). The offset is taken only where every
         other buy step of the plan not done whose spot is legal now stays legal with this tower there; else half
         of it, else none. Where none of those is legal, the legal spot nearest the planned one
@@ -477,9 +479,11 @@ class PlanPlayer:
 
         s, sd, gd = self.steps.all[i], st.sides[me], self.gd
         x, y = self._spot0.setdefault(i, s.spot)
+        if i in self._refused:
+            q = nearest_legal(sd, gd, str(s.tower), x, y, avoid=(self._refused[i],))
+            return None if q is None else PlaceTower(str(s.tower), *q)
         rng = random.Random(f"{sd.map_name}/{sd.map_side}/{i}")
-        dx, dy = (0.0, 0.0) if i in self._refused else (rng.uniform(-JITTER_PX, JITTER_PX),
-                                                         rng.uniform(-JITTER_PX, JITTER_PX))
+        dx, dy = rng.uniform(-JITTER_PX, JITTER_PX), rng.uniform(-JITTER_PX, JITTER_PX)
         fp, origin = footprint_of(gd, str(s.tower)), field_origin(sd)
         later = [(footprint_of(gd, str(v.tower)), v.spot) for j, v in enumerate(self.steps.all)
                  if v.kind == "buy" and j != i and math.dist(v.spot, s.spot) > P.SPOT_PX
