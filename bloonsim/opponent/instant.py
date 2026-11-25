@@ -1097,7 +1097,7 @@ class ReactionView:
     #: a SellTower of a tower no longer there is not issued (e10_match18 t17194 SellTower(518) no_such_tower)
     towers: frozenset[int] | None = None
     #: round 11: the RBE of the live bloons on our field past ``react_progress`` of their route
-    #: (``opponent.danger.deep_rbe``; None: not read): the danger trigger's input (``ReactionPolicy.danger_mode``)
+    #: (``decision_core.danger.deep_rbe``; None: not read): the danger trigger's input (``ReactionPolicy.danger_mode``)
     deep_rbe: float | None = None
 
 
@@ -1223,7 +1223,7 @@ class ReactionPolicy:
         self.round: int | None = None
         self.power_buy_tick = -1
         self._power_note: dict[str, str] = {}
-        #: round 11 (``opponent.danger``): the trigger is danger on our field, never a wave's class: a leak, or the
+        #: round 11 (``decision_core.danger``): the trigger is danger on our field, never a wave's class: a leak, or the
         #: view's ``deep_rbe`` (live bloons past ``react_progress`` of the route) at least ``danger_rbe``; the sell
         #: gate opens on the same danger. False: the RBE window of started waves (before round 11)
         self.danger_mode = False
@@ -2174,8 +2174,8 @@ class ReactionPolicy:
         b = getattr(obs, "my_board", None)
         tw = getattr(b, "towers", None) if b is not None else None
         deep = None
-        if getattr(self, "danger_mode", False):  # round 11: the one danger trigger (``opponent.danger``)
-            from bloonsim.opponent.danger import obs_deep_rbe
+        if getattr(self, "danger_mode", False):  # round 11: the one danger trigger (``decision_core.danger``)
+            from bloonsim.decision_core.danger import obs_deep_rbe
 
             deep = obs_deep_rbe(obs, float(getattr(self, "danger_progress", 0.6)))
         return ReactionView(tick=int(obs.tick), lives=int(obs.me.lives or 0), started=[r for r, _ in pend],

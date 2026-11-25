@@ -5,7 +5,7 @@ Danger on a field, at a decision:
 
 * a leak on that field since the previous decision, or
 * live bloons on that field past :data:`REACT_PROGRESS` of their route whose RBE (the bloon type's,
-  ``features.bloon_rbe``) adds up to at least :data:`REACT_PROGRESS_RBE`: the defence let a real amount through most
+  :func:`bloon_rbe`) adds up to at least :data:`REACT_PROGRESS_RBE`: the defence let a real amount through most
   of the track.
 """
 
@@ -17,13 +17,26 @@ from typing import Any, Iterable
 REACT_PROGRESS = 0.6
 #: the deep RBE that is danger (placeholder)
 REACT_PROGRESS_RBE = 60.0
+#: red bloon equivalents by bloon name prefix (lower case), MOAB-class marked
+RBE_V1: tuple[tuple[str, float, bool], ...] = (
+    ("red", 1.0, False), ("blue", 2.0, False), ("green", 3.0, False), ("yellow", 4.0, False), ("pink", 5.0, False),
+    ("black", 11.0, False), ("white", 11.0, False), ("purple", 11.0, False), ("lead", 23.0, False),
+    ("zebra", 23.0, False), ("rainbow", 47.0, False), ("ceramic", 104.0, False), ("moab", 616.0, True),
+    ("bfb", 3164.0, True), ("zomg", 16656.0, True), ("ddt", 816.0, True), ("bad", 55760.0, True))
+
+
+def bloon_rbe(name: str) -> tuple[float, bool]:
+    """(RBE, MOAB-class) of a bloon by its name (prefix match on the lower-case name; unknown: 1, not MOAB)."""
+    low = str(name).lower()
+    for pre, rbe, moab in RBE_V1:
+        if low.startswith(pre):
+            return rbe, moab
+    return 1.0, False
 
 
 def deep_rbe(bloons: Iterable[Any] | None, progress: float = REACT_PROGRESS) -> float:
     """The RBE of the live bloons of ``bloons`` (``match.observation.BloonView``: ``type_name``, ``distance``,
-    ``route_length``) past ``progress`` of their route (a bloon type's RBE, ``fork.features.bloon_rbe``)."""
-    from bloonsim.fork.features import bloon_rbe
-
+    ``route_length``) past ``progress`` of their route (a bloon type's RBE, :func:`bloon_rbe`)."""
     tot = 0.0
     for b in bloons or ():
         ln = float(getattr(b, "route_length", 0.0) or 0.0)
@@ -46,4 +59,4 @@ def in_danger(deep: float | None, leak: bool, min_rbe: float = REACT_PROGRESS_RB
     return bool(leak) or (deep is not None and float(deep) + 1e-9 >= float(min_rbe))
 
 
-__all__ = ["REACT_PROGRESS", "REACT_PROGRESS_RBE", "deep_rbe", "in_danger", "obs_deep_rbe"]
+__all__ = ["REACT_PROGRESS", "REACT_PROGRESS_RBE", "bloon_rbe", "deep_rbe", "in_danger", "obs_deep_rbe"]

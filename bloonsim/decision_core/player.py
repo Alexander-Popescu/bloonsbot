@@ -6,7 +6,7 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing o
 1. on a **think** (every :data:`PERIOD_TICKS`, sooner when the danger trigger fires) the triggers are read:
    * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan followed in it;
      a fork that ends below half the starting lives (below half already: with a life lost) is the trigger. The
-     danger trigger (``opponent.danger``: a leak, or sent bloons deep on our side) brings this fork forward.
+     danger trigger (:mod:`~.danger`: a leak, or sent bloons deep on our side) brings this fork forward.
      Nothing is bought against a rush that is not on our side;
    * **an opening to kill** (on a think in which our side holds as it is; a candidate is forked only when what
      its last fork found can have changed, :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked
@@ -253,7 +253,7 @@ class PlanPlayer:
 
     # ---- one call ----
     def act(self, obs: Any, urgent: bool = False) -> Sequence[Any]:
-        from bloonsim.opponent.danger import in_danger, obs_deep_rbe
+        from bloonsim.decision_core.danger import in_danger, obs_deep_rbe
 
         self.transaction = self.tx_cancel = None
         out: list[Any] = self._bananas(obs)

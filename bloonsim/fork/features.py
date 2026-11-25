@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 import numpy as np
 
 from bloonsim.behaviour.options import MAX_OPTIONS, OPTION_KINDS, Option
+from bloonsim.decision_core.danger import bloon_rbe
 
 if TYPE_CHECKING:
     from bloonsim.match.observation import Observation
@@ -51,12 +52,6 @@ MAPS_V1: tuple[str, ...] = ("park", "the_rift", "offside", "shipwreck", "hydro_d
 PHASES_V1: tuple[str, ...] = ("PRE_GAME", "ROUND", "BETWEEN")
 POWERS_V1: tuple[str, ...] = ("TowerPower_Boost", "TrackPower_RedHotSpikes", "BloonPower_Boost")
 THREAT_V1: tuple[str, ...] = ("safe", "accept", "unheld", "none")
-#: red bloon equivalents by bloon name prefix (lower case), MOAB-class marked
-RBE_V1: tuple[tuple[str, float, bool], ...] = (
-    ("red", 1.0, False), ("blue", 2.0, False), ("green", 3.0, False), ("yellow", 4.0, False), ("pink", 5.0, False),
-    ("black", 11.0, False), ("white", 11.0, False), ("purple", 11.0, False), ("lead", 23.0, False),
-    ("zebra", 23.0, False), ("rainbow", 47.0, False), ("ceramic", 104.0, False), ("moab", 616.0, True),
-    ("bfb", 3164.0, True), ("zomg", 16656.0, True), ("ddt", 816.0, True), ("bad", 55760.0, True))
 G = 24
 
 
@@ -87,15 +82,6 @@ OPTION_FEATURE_NAMES: tuple[str, ...] = (
     "build_lives_margin", "save_cost", "save_payouts", "save_rbe", "line_step", "line_urgent", "line_defence",
     "reserved0")
 assert len(OPTION_FEATURE_NAMES) == G
-
-
-def bloon_rbe(name: str) -> tuple[float, bool]:
-    """(RBE, MOAB-class) of a bloon by its name (prefix match on the lower-case name; unknown: 1, not MOAB)."""
-    low = str(name).lower()
-    for pre, rbe, moab in RBE_V1:
-        if low.startswith(pre):
-            return rbe, moab
-    return 1.0, False
 
 
 def _log(v: float) -> float:
@@ -290,6 +276,6 @@ def option_matrix(opts: Sequence[Option], obs: "Observation", knowledge: Any = N
 
 
 __all__ = ["F", "F2", "FEATURES_VERSION", "FEATURES_VERSION_S2", "G", "OPTION_FEATURES_VERSION", "OPTION_FEATURE_NAMES",
-           "S2_EXTRA_NAMES", "STATE_FEATURE_NAMES", "STATE_FEATURE_NAMES_S2", "TOWER_TYPES_V1", "bloon_rbe",
+           "S2_EXTRA_NAMES", "STATE_FEATURE_NAMES", "STATE_FEATURE_NAMES_S2", "TOWER_TYPES_V1",
            "downgrade_s2", "margin_features_version", "margin_state", "option_features", "option_matrix", "state_features", "state_features_s2", "type_extension",
            "upgrade_s1"]

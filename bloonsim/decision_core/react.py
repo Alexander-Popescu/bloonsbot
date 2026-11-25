@@ -501,7 +501,7 @@ def rushes(ms: Any, sender: int, gd: Any, budget: float) -> list[tuple[str, int,
     camo, regrow and camo regrow where the game sells it now (never for the MOAB class: the flags do nothing
     there). At most 4 rows a set; which one hurts most is for a fork to say."""
     from bloonsim.constants import TICK_RATE_HZ
-    from bloonsim.fork.features import bloon_rbe
+    from bloonsim.decision_core.danger import bloon_rbe
     from bloonsim.lab.answers import power_refused_now
     from bloonsim.match.actions import ActivatePower, SendBloons
     from bloonsim.match.sends import is_moab_class, quote
@@ -574,7 +574,7 @@ def _top(state: Any, me: int, gd: Any, offset: int, times: float = 1.0) -> tuple
 
 def _natural(gd: Any, rnd: int) -> float:
     """The RBE of round ``rnd``'s own bloons (the game's rounds table; past its end, its last round's)."""
-    from bloonsim.fork.features import bloon_rbe
+    from bloonsim.decision_core.danger import bloon_rbe
 
     return sum(bloon_rbe(w.bloon)[0] * w.count for w in gd.rounds[min(max(0, int(rnd)), len(gd.rounds) - 1)].waves)
 

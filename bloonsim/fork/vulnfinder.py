@@ -81,8 +81,8 @@ UNBOUNDED_LIVES = 1_000_000
 
 def field_rbe(ms: Any, side: int, gd: Any) -> float:
     """The RBE alive on, queued for, still to spawn on (natural waves) and in flight toward ``side``'s field
-    (``features.bloon_rbe`` per bloon name; a send in flight at its set's RBE)."""
-    from bloonsim.fork.features import bloon_rbe
+    (``decision_core.danger.bloon_rbe`` per bloon name; a send in flight at its set's RBE)."""
+    from bloonsim.decision_core.danger import bloon_rbe
 
     sd = ms.sides[int(side)]
     bl = sd.bloons
@@ -757,7 +757,7 @@ class VulnForker(KillFinder):
             started_seen = st
             return new
 
-        # round 11 (``opponent.danger``): the deep RBE of a field (bloons past ``react_progress`` of the route), read
+        # round 11 (``decision_core.danger``): the deep RBE of a field (bloons past ``react_progress`` of the route), read
         # while sends are alive on it, at most every ``danger_check_ticks`` (the last reading carried between reads; 0
         # once no send is alive there), for a policy in danger mode on that field
         deep_memo: dict[int, list] = {}
@@ -770,7 +770,7 @@ class VulnForker(KillFinder):
             if now - int(m[0]) >= int(danger_check):
                 m[0] = int(now)
                 try:
-                    from bloonsim.opponent.danger import obs_deep_rbe
+                    from bloonsim.decision_core.danger import obs_deep_rbe
 
                     ob = r.observe(int(side_x), since_tick=now)
                     m[1] = float(obs_deep_rbe(ob, float(progress)) or 0.0)
@@ -862,7 +862,7 @@ class VulnForker(KillFinder):
                 # round 7 item 6: his side decides on an event (a wave of ours arrived on his field, a leak there, a
                 # result of his actions), when a part asks (``HisSidePolicy.wake``), else every ``his_quiet`` ticks
                 # (his economy and cash-held purchases): not every period
-                # round 11: in danger mode the depth of our bloons on his field is an event too (``opponent.danger``)
+                # round 11: in danger mode the depth of our bloons on his field is an event too (``decision_core.danger``)
                 deep_h = (deep_of(a, now, float(getattr(hp, "danger_progress", 0.6)))
                           if hp is not None and danger_h else None)
                 ev_h = hp is not None and dec_h is not None and (

@@ -3,7 +3,7 @@
 * :func:`best_mode`: for one placed tower, fork each of its options against the current field (our bloons on the
   field, the waves queued against us, the natural round for ``horizon_s``; the opponent sends nothing more) with the
   real engine (``fast.rollout.Rollout``, in-process, native), and pick the one that loses the fewest lives, then
-  pops the most (the least RBE left on our field at the horizon, ``features.bloon_rbe``: every fork spawns the same
+  pops the most (the least RBE left on our field at the horizon, ``decision_core.danger.bloon_rbe``: every fork spawns the same
   bloons, so the difference is what was popped; the cash gain is no measure: it was equal to the dollar in every
   fork on the m6 positions). Options: the tower's targeting modes (``match.allowed_target_modes``: the
   mode list the targeting box cycles) and, for a plane that follows a path (the Ace: ``engine.aircraft.unit_paths``
@@ -216,7 +216,7 @@ def best_mode(state: "MatchState", tower_id: int, horizon_s: float = HORIZON_S, 
         ch.wall_ms = (time.perf_counter() - t0) * 1000.0
         return ch
     ticks = max(1, int(round(float(horizon_s) * 60.0)))
-    from bloonsim.fork.features import bloon_rbe
+    from bloonsim.decision_core.danger import bloon_rbe
 
     base = Rollout(state, gd, require_native=False)
     lives0 = int(base.lives(me))
