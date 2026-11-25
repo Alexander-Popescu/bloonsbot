@@ -1,9 +1,10 @@
 # The plan, the reaction and the plan search
 
-From the code: `bloonsim/decision_core/` and `tools/mismatch.py` at 41bf7904 (`rush-cost`); `react.defend`,
-`react.kill` and the search, `tools/ladder_lib/search.py`, at fbe37023 (`rush-cost`, `order-search` merged); the spots (§4, Spots) and `react.answers` (4) at d652748f
-(`spot-facts`). Older
-designs (search v1 / v2, the line search, method D): this file's git history and `archive/search_v2/`.
+From the code: §1-3 (`bloonsim/decision_core/plan.py`, `react.py`, `player.py`), §7 and the farm chain (§4,
+Spots) at 07e7a3c3 (`rush-cost`; file:line below are of that commit); the rest of the search, `tools/ladder_lib/search.py`, at
+fbe37023 (`rush-cost`, `order-search` merged); the other spot facts at d652748f (`spot-facts`); `tools/mismatch.py`
+at 41bf7904. Older designs (search v1 / v2, the line search, method D): this file's git history and
+`archive/search_v2/`.
 
 ## 1. The plan (`plan.py`)
 
@@ -12,75 +13,159 @@ designs (search v1 / v2, the line search, method D): this file's git history and
 - `Step(kind, tower, spot, path, tier, what, income, round)`: `buy` (tower, spot), `upgrade` (tower, spot, path,
   tier), `eco` (`what` the bloon set, `income` the target). Only defence steps carry `round`. Done is read from the
   board (`done`): a tower of the type within `SPOT_PX` of the spot; its path tier count; our income at the target.
-- `next`, the one executor (live player and every fork): the first open defence step with a round r, due from
-  round r-1's start, when the cash covers it (nothing while it is not covered); else the first open economy step
-  when the cash covers it (an eco step: room in the send queue too). An eco step the game does not allow yet is
-  passed over; an unplayable tower step goes to `dropped`. A defence step without a round is the reaction's.
-- `fit`: each open buy step whose spot is not legal on the board (mask, a standing tower) moves to the nearest
-  legal spot, its tower's later steps with it (`respot`). `claim`: a placement plays the open buy step of its type
-  at its spot, else the first open defence buy step of its type, moved to the placement's spot.
-- `economy`: cash + every tower's sale + income x the payouts left to the end of round `END_ROUND` + farm bananas
-  a round x `FARM_COLLECT` x the rounds left (at least `MIN_ROUNDS_LEFT`). `score(eco, lives, ticks)`: dead below
-  everything (a later death higher); alive, each life below `HALF_LIVES` ranks above any economy; at or above half
-  the economy alone. `spare(lives)`: (lives above half) // `BUFFER_RUSHES`. `past(lost, lives)`: ceil(`DEFEND_MARGIN`
-  x lost) - spare(lives), at least 0; 0 is "holds".
+- `next` (`plan.py:339`), the one executor (live player and every fork): the first open defence step with a round
+  r that is due (from round r-1's start) when the cash covers it, and while a due one is not covered, nothing; else
+  the first open economy step when the cash covers it (an eco step: while the send queue takes a send), and while
+  it is not covered, nothing. An eco step whose send the game does not allow yet is passed over; a tower step with
+  no price (its tower does not stand, the engine refuses it) goes to `dropped`. A defence step without a round is
+  never played by `next`: only a reaction answer buys it (`react.answers` group 0 lists every open defence step,
+  with or without a round).
+- An eco step's actions (`actions`, `:294`): the sends of `eco_set` (`:270`) its target income still needs, at
+  most the queue's room, at least 1; the step's `what` is not read. `eco_set`: of the bloon sets unlocked for us
+  now (plain) with income change above 0 whose dollars per +1 income is no higher than the cheapest such rate of
+  the sets unlocked in round 2, the one with the most income per tick its wave holds our queue slot (income per
+  send / (count x interval)); ties: the cheaper send. Kept per round of our side.
+- `fit` (`:243`): each open buy step whose spot is not legal on the board (mask, a standing tower) moves to the
+  nearest legal spot, its tower's later steps with it (`respot`). `claim` (`:229`): a placement plays the open buy
+  step of its type at its spot, else the first open defence buy step of its type, moved to the placement's spot.
+- `economy` (`:50`): cash + every tower's sale + income x the payouts left to the end of round `END_ROUND` + farm
+  bananas a round x `FARM_COLLECT` x the rounds left (at least `MIN_ROUNDS_LEFT`).
+- `spare(lives)` (`:83`): (lives - `HALF_LIVES`) // `BUFFER_RUSHES`, 0 at or below half. `past(lost, lives)`
+  (`:93`), the hold bar: ceil(`DEFEND_MARGIN` x lost) - spare(lives), at least 0; 0 is "holds".
+- `score(eco, lives, start, ticks)` (`:72`), one number per end, `start` the lives the comparison starts from:
+  - dead (lives <= 0): `_DEAD` + `_LEAK_RANK` x lives + ticks, below every alive end; the fewer lives leaked past
+    zero the higher, then the later death;
+  - alive: eco - `_LIFE_RANK` x max(0, start - spare(start) - lives). An end that lost at most spare(start) ranks
+    by the economy alone; past that line each life lost ranks below any economy, so an end past the spare ranks
+    below every end within it, by its lives, then the economy. Below `HALF_LIVES` there is no term of its own: such
+    an end is further past the line (start - spare(start) is at least `HALF_LIVES` when start is), so it ranks
+    below every end at or above half.
+  - Who passes `start`: `react.defend` the think's lives (`react.py:486`, `:491`); the search's value games our
+    lives at the value game's start (`search.py:476`, `:507-508`).
 
 ## 2. The reaction (`react.py`)
 
-- `run` is one fork on the engine in chunks of `CHUNK_TICKS`: our plan by `next` (buy spots by `fit`), bananas
-  collected; `ours` / `his` actions, `late` (ours, issued once the cash covers them), a `stream` by one side (as the
-  queue takes it) and a `counter`, `foe` (the target uses his defensive powers on sent bloons), `need` (a kill's
-  race), `issued` (ours on their way, at their landing tick; no plan step before the last lands), `money` False (no
-  economy step), `answer` (after each chunk), `towers` (the fork defends as live: a `defend` think every
-  `THINK_TICKS`, before any economy step). Returns (lives we lost, he lost, ticks, rollout, goal tick). With a
-  stream it ends when the streams are out and their bloons gone (`whole`: it runs its ticks).
-- `delay(a)`: place / upgrade / sell / power land `PANEL_DELAY_TICKS` after the decision, a send `DELAY_TICKS`.
-  `owed`: the cash our actions on their way still take; plan steps and late purchases take only the rest. `held`:
-  the think's first row is "holds". `money_step`: an economy step only after a think that bought nothing and held.
-- `answers` order: (0) the plan's open defence steps, one, then it and the next, as far as the cash covers; (1)
-  the next tier of each standing defence tower, cheapest first; (4) a new tower of each defence type at each of
-  its `_spots` (§4, Spots), each its own answer; then Red Hot Spikes (2) and Tower Boost (3); then the purchases the cash does not cover, paid by farm sales
-  (the farm with least in it first) or `short` (only waited for). A camo-only tier is offered only with camo present.
-- `defend`: the base fork (`HOLD_TICKS`, plan defence followed, no economy step, pending actions as issued) holds
-  when `past(lost, lives)` is 0: no answer. Else (1) the group-0 answers from cash, the first that holds taken.
-  (2) The other answers in order (upgrades, new towers, cheapest first; Red Hot Spikes; Tower Boost; then those
-  paid by farm sales), each forked, at most `HOLD_N` holders of each resort (`_resort`); once one holds, no power
-  and no purchase the cash does not pay is tried. (3) Before the first power or beyond-cash answer, the waiting
-  forks (each such purchase bought by `late` once the cash covers it, until one holds). Gate: powers, then sale
-  answers, only when no cash answer and no wait holds and the best line without them (fewest lost of the base,
-  cash answers and waiting forks) ends below `HALF_LIVES` after `DEFEND_MARGIN`. (4) The holders of all resorts
-  reached, forked on with the plan to the checkpoint (next `GOAL_N` open steps, from the next round's end to the
-  round after's): alive, fewest past the bar, back on the plan, soonest, most checkpoint steps, most cash, earlier
-  on a tie (no open step: `score` at the next round's end). (5) None holds: the best `score` end of nothing, each
-  forked answer, the waiting fork, the next economy step if the cash nothing on its way takes pays it. A refused
-  answer is a row, not weighed. Economy only after a think that held (`money_step`; `_short`, the fork's `short`).
-- `rushes(ms, sender, gd, budget)`: the one candidate list of sends (test rush, kill, his counter): per bloon set,
-  as many as the budget buys and the queue lets out in `RUSH_TICKS`, plain / camo / regrow / both, of the `RUSH_N`
-  sets with most RBE and the largest of each immunity, Bloon Boost when ready. `funds`: none / farms / all sold.
-- `kill`: candidates are `rushes` for our cash plus every tower's sale with RBE at least his lives x `KILL_MARGIN`,
-  forked only when `_open` finds their inputs moved, at most `KILL_N` a think. None when over half his defence's
-  sale value is in `pool.REPORTED_TOWERS` (steered by flight / pointer inputs the forks do not make), or when the
-  fork of his board without our sends (once a call; `KILL_LAG` + `RUSH_TICKS`, his all-in `_answer` from now)
-  fails `plan.past` for his loss and lives. Each from the `funds` levels cheapest up, first send after `KILL_LAG`,
-  his powers used. A level that does the damage is forked again with his all-in (`_answer`: from our first send's
+- `run` (`react.py:109`) is one fork on the engine in chunks of `CHUNK_TICKS`: our plan by `next` (buy spots by
+  `fit`), bananas collected; `ours` / `his` actions, `late` (ours, issued at the first chunk the cash covers them),
+  a `stream` by one side (as the queue takes it) and a `counter`, `foe` (the stream's target uses his defensive
+  powers on sent bloons), `need` (a kill's race), `issued` (ours on their way, at their landing tick; no plan step
+  before the last lands), `money` False (no economy step), `answer` (called after each chunk), `towers` (the fork
+  defends as live: a `defend` think every `THINK_TICKS`, before any economy step), `hush` (below). Returns (lives
+  we lost, lives he lost, ticks, rollout, goal tick).
+- How long a fork runs: `ticks` (a `defend` fork: `HOLD_TICKS`). With `sent` (every `defend` fork) it runs on past
+  `ticks` while a bloon he sent is on our track, in our queue or on its way to us (`_gone`, `:248`), to
+  max(`ticks`, `RUSH_TICKS`) at most (`:188`, `:227-229`); our lives are raised by `_EXTRA_LIVES` so it runs on past
+  our death and the lives lost count the whole leak; the ticks returned are those to our death (`:153-154`,
+  `:240-242`). With a stream it ends when the streams are out and their bloons gone (`whole`: it runs its
+  `ticks`); with `need` also once he has lost `need` or we have lost our lives counting `DEFEND_MARGIN`.
+- `delay(a)` (`:57`): place / upgrade / sell / power land `PANEL_DELAY_TICKS` after the decision, a send
+  `DELAY_TICKS`. `owed` (`:98`): the cash our actions on their way still take; plan steps and late purchases take
+  only the rest. `held` (`:82`): the think's first row is "holds".
+- The economy gate, `money_step` (`:87`), the one rule for the live player and every fork: a plan economy step is
+  played only on a call whose think bought nothing and found the position holding; while the last think found it
+  not holding, or in the round of our last farm sale (`hush`), no economy step. Live, `hush` is set to the current
+  round when a pending sale's tower is seen gone from the board (`player.py:295-296`); a fork sets it at its start
+  when `ours` or `issued` carries a sale, and when a think in it answers with a sale (`react.py:160`, `:182`).
+  `defend` offers no economy answer in that round and passes `hush` to its continuation forks (`:594`, `:620`).
+- `answers` (`:317`), sorted at `:407`, in the order tried:
+  1. from cash, no power: (0) the plan's open defence steps (with or without a round) in list order, one, then it
+     and the next, as far as the cash covers them, cut at a step not playable now; (1) the next tier of each
+     standing defence tower, cheapest first (a tier that only adds camo targeting is offered alone only while a camo
+     bloon is on the track or in a wave to come, else with the next tier of its path); (4) a new tower of each
+     defence type at each of the first `NEW_SPOTS` spots of `measured_spots` that `can_place` and overlap no open
+     plan buy step's spot (`_spots`, `:289`; none: `nearest_legal` of the first measured spot with those spots kept
+     clear), each its own answer, cheapest first;
+  2. the powers (`powers`, `:410`): Red Hot Spikes (2) at `track_point`, then Tower Boost (3), the latter only
+     while a defence tower stands;
+  3. the purchases of (0), (1), (4) the cash does not cover, paid by farm sales (the farm with least in it first),
+     in the same order; one that the cash and every farm sale together do not pay is `short` (only waited for).
+- `defend` (`:441`), what a think does, in order:
+  1. The base fork (`:518`): the position as it is, the plan's defence followed, no economy step, our pending
+     actions as issued, `sent`. It holds when `past(lost, lives)` is 0: no answer (None). Every fork is a row.
+  2. The group-0 answers from cash in plan order (`:536`), each forked as the base fork with it bought now; the
+     first that holds is taken at once.
+  3. The other answers in their order (`:546`), each forked: of each resort (`_resort`, `:434`: from cash or by
+     sales; plan step / upgrade, new tower, Red Hot Spikes, Tower Boost) at most `HOLD_N` holders; once one holds,
+     no power and no answer the cash does not pay is tried.
+  4. Before the first power or beyond-cash answer, the waiting forks (`:552-571`): each beyond-cash purchase
+     (sales and `short` alike) bought by `late` as soon as the cash covers it, nothing sold, in order, until one
+     holds (the purchase a later think buys); none: the one that loses fewest. A waiting fork that ranks better
+     than the best so far becomes the best (nothing bought now).
+  5. The gate (`:564`, `:572-577`): powers and farm-sale answers are forked only when no cash answer and no wait
+     holds and the best line without them (fewest lost of the base fork, the cash answers and the waiting forks)
+     ends below `HALF_LIVES` after `DEFEND_MARGIN`; powers come first; a farm-sale answer only while every power's
+     fork also ends below half (`least` takes the powers' forks), and only with `sales`. A `short` answer is not
+     forked.
+  6. The economy answer (`:594-600`): with no holder and outside the hush round, the plan's next economy step
+     when the cash nothing on its way takes pays it, forked as bought now (group 5); it becomes the best when it
+     ranks better.
+  7. A power that does not hold replaces the best only when the best ends below half after the margin and the
+     power's fork ends at or above half or loses fewer lives (`:603`).
+  8. The pick (`:605-629`): one holder, it. Several: each forked on with the plan (`goal` the next `GOAL_N` open
+     economy steps; at least to `far` = max(`HOLD_TICKS`, the rest of this round + the next round), at most `far` +
+     the round after; `sent`; `hush`): alive above dead; alive by fewest lives past the bar (`past`), checkpoint
+     reached, reached sooner, more checkpoint steps done, more cash; dead by fewest lost, then the longest
+     survival; the earlier in the order on a tie. With no open economy step: `score` at `far`.
+  9. When nothing holds: the best by rank among doing nothing (the base fork), each forked answer, the waiting
+     fork and the economy answer; doing nothing or the waiting fork returns None.
+  A fork end's rank (`:491`): `score`(its economy, lives - ceil(`DEFEND_MARGIN` x lost) (dead: the lives past zero
+  of the whole leak), the think's lives, ticks). An answer the engine refuses in its fork is a row and is not
+  weighed. An answer whose actions are all on their way is not an answer (`:535`); a pending action is not in a
+  fork twice.
+- `rushes(ms, sender, gd, budget)` (`:636`): the one candidate list of sends (test rush, kill, his counter): per
+  bloon set, as many as the budget buys and the queue lets out in `RUSH_TICKS`, plain / camo / regrow / both, of
+  the `RUSH_N` sets with most RBE and the largest of each immunity, Bloon Boost when ready. `funds` (`:671`): what
+  we can add to our cash for a send: nothing sold, the farms sold, every tower sold.
+- `kill` (`:756`): candidates (`_top`, `:706`) are the `rushes` rows our cash plus every tower's sale pays whose
+  RBE is at least his lives x `KILL_MARGIN` (his lives less the harness offset, `_his`, `:691`), forked only when
+  `_open` (`:723`) finds their inputs moved, at most `KILL_N` a think. None when over half his defence's sale value
+  is in `pool.REPORTED_TOWERS` (`:799`), or when the fork of his board without our sends (once a call; `KILL_LAG` +
+  `RUSH_TICKS`, his all-in `_answer` from now) fails `plan.past` for his loss and lives (`:816-820`). Funding: each
+  candidate is forked at the `funds` levels from the cheapest up: our cash only, then the farms sold, then every
+  tower sold (`:867`), as many of the set as the level pays; sales first, first send after `KILL_LAG`, his powers
+  used. A level that does the damage is forked again with his all-in (`_answer`, `:915`: from our first send's
   landing, after each chunk, the first answer his cash and farm sales pay), Bloon Boost placed by two more forks,
-  then against `_counter` (his strongest rush his cash pays, RBE x `DEFEND_MARGIN` at least our lives); the first
-  level where he loses the damage before we lose our lives (with the margin) is the kill. No damage at any level:
-  one fork with `KILL_AHEAD` x our money. Else the best candidate is forked from the next round's start; when it
-  kills there, that wait is returned.
+  then against `_counter` (`:745`: his strongest rush his cash pays, RBE x `DEFEND_MARGIN` at least our lives);
+  the first level where he loses the damage before we lose our lives (with the margin) is the kill: its sales,
+  then its stream. No damage at any level: one fork with `KILL_AHEAD` x our money. Else the candidate with most
+  damage is forked from the next round's start; when it kills there, that wait is returned.
+- The call-off (`player.py:576-579`, `stands` `react.py:697`): at every think while a kill stream is under way,
+  the sends still to make are forked on the real position with nothing bought; when he has not lost his lives x
+  `KILL_MARGIN` before we have lost ours (counting `DEFEND_MARGIN`), the stream is dropped and the defence takes
+  its cash. The plan steps of a tower sold for the kill are open again (done is read from the board), so `next`
+  plays them when their turn and the cash come (outside the hush round).
 
 ## 3. The live player (`player.py`, `PlanPlayer.act`)
 
-Every call: bananas collected; the plan loaded once a match; results read (`enact_results`: an invalid placement
-is issued again at its planned spot without offset, dropped at the second; a `REFUSED_FOR_GOOD` refusal drops the
-step); `_follow` (a tower placed off its issued spot within `MOVED_PX`); `_fit`; a pending action leaves the list
-on its result, after `RETRY_TICKS`, or when its effect is on the board (`_landed`). A leak or deep sent bloons
-bring the next think to `URGENT_TICKS` after the last. A think runs every `PERIOD_TICKS` unless `next` has a due defence step and nothing is pending; it
-runs whether actions are pending or not: `defend` with the pending actions in every fork (an answer action equal
-to a pending one is not issued again), on the cash less what a kill stream still takes. The kill check runs only
-when the base fork held, no kill stream is running and nothing is pending. With nothing pending: the think's
-answer, else the kill stream's next sends, else (no stream) the plan step of `next` (an economy step through
-`money_step`; a placement by `_place`: up to `JITTER_PX` offset where it keeps the other planned spots legal).
+Every call (`act`, `player.py:275`), in order:
+
+1. Bananas collected; the plan loaded at the first call of a match.
+2. Results read (`enact_results`, `:345`): an accepted / ok placement, upgrade, sale or power stays pending until
+   its effect is on the board (`_landed`, `:421`) or `RETRY_TICKS` after that result; a `failed` result (live: the
+   effect not seen in the verification bound) leaves the list and the action is decided again at the next decision
+   (`:374-375`); an action with no result stays pending. A refused placement is issued next at the legal spot
+   nearest its planned spot clear of the refused one, dropped from the plan at the second refusal; a
+   `REFUSED_FOR_GOOD` refusal drops the step; any other refusal is issued again, after the second at most once per
+   `RETRY_TICKS`.
+3. `_follow` (a tower placed off its issued spot within `MOVED_PX`: the plan follows it); `_fit` (`plan.fit`, a
+   step whose placement is on its way left as it is).
+4. Landed pending actions leave the list; a landed sale sets `hush` to the current round (`:295-296`).
+5. A leak, deep sent bloons or the loop's `urgent` bring the next think to `URGENT_TICKS` after the last.
+6. `nx` = `plan.next`. A think runs when its time has come and `nx` is not a due defence step, or when an action
+   is pending (`:309`): a due defence step the cash covers is played before any think. Under `PERIOD_TICKS` since
+   the last think with nothing it depends on changed (`_key`, `:328`), the last think's verdict and rows stand.
+7. The think (`_think`, `:564`): a kill stream under way is checked first (the call-off, §2); the defence's cash is
+   the cash less what the stream's sends still take; `defend` with the pending actions (each landing at its issue
+   tick + `delay`) and `hush`; `_short` = the position does not hold. The answer's actions not equal to a pending
+   one are issued (a placement through `plan.claim`: the plan step it plays follows it); one refused twice within
+   `RETRY_TICKS` is held back. The answer is urgent live (`tx_cancel`: it cancels a running plan transaction)
+   unless it is the plan's economy step (group 5, `:598`). The kill check runs only when the base fork held (one
+   row), no kill stream runs and nothing is pending (`:601`); a kill's sales are issued, then its stream. The next
+   think: the answer's longest `delay` + 6 ticks after it, else `PERIOD_TICKS`.
+8. With nothing pending (`:314-315`): the think's actions, else the kill stream's next sends (as many as his queue
+   takes; no plan step while the stream runs), else the plan step of `nx` (`_step`, `:440`): a placement by `_place`
+   (up to `JITTER_PX` offset where it keeps the other planned spots legal); an economy step through `money_step`
+   (no think this call: one runs now, and its answer is played instead when it has one).
 
 ## 4. The search (`search.py` at fbe37023)
 
@@ -140,10 +225,15 @@ answer, else the kill stream's next sends, else (no stream) the plan step of `ne
     free, `COVER_SEP_PX` apart), at most `N_COVER` of them (`search.py` sets `N_COVER`, overriding
     `LadderParams.N_COVER`). The list is then ordered as `placement.measured_spots` (`_by_strength`); a spot the
     measured list does not hold goes after, in table order.
-  - Banana Farm: the farm chain only (`_farm_chain`): the planner's "farm" spot (`SpotPlanner.choose`, anchored on
-    the last chain spot), free of the root board, of the chain's held spots and of the first
-    `FARM_KEEP_CLEAR` spots of `measured_spots` (Apprentice 3, Chipper 2), until `FARM_SPOTS` (8) farms fit without
-    overlap or none is free (a note says which). No recorded or pro-book spot.
+  - Banana Farm: the farm chain only (`_farm_chain`, `atoms.py:163`): the planner's "farm" spot
+    (`SpotPlanner.choose`, anchored on the last chain spot), free of the root board, of the chain's held spots and
+    of the first spots of `measured_spots` a keep-clear level names, until `FARM_SPOTS` (8) farms fit without
+    overlap or none is free (a note names the level and why it stopped). The levels (`FARM_KEEP_CLEAR`):
+    Apprentice 3 + Chipper 2, then 2 + 1, then 1 + 1, then none; the chain is rebuilt at the next level while it
+    holds fewer than `FARM_MIN` (3) farms, and a side that holds fewer at the last level keeps what fits. At
+    07e7a3c3: every side ends on the first level but snowy_castle left (level 1: 20,20 116,148 220,292) and
+    mountain_pass left and right (2 farms at every level, ending on the last); `tools/spot_facts.py farms` prints
+    farms, level and spots per side. No recorded or pro-book spot.
 - Recording-derived (`placement.recorded` of `placement.pro_provenance`): provenance "data", "mirror", "data-weak"
   (a simscore / book cluster with recorded rows), "pro_line" (the recorded pro line's place steps) and "transfer*".
   The base books' spots (`book_sim.json`, `book.json`, "book") and clusters without recorded rows are kept.
@@ -212,11 +302,13 @@ own `EconomyPower_*` leaves the seat out of M5 only.
 |---|---|---|
 | `END_ROUND`, `MIN_ROUNDS_LEFT`, `HALF_LIVES`, `BUFFER_RUSHES` | 19, 4, 75, 3 | `plan.py` |
 | `DEFEND_MARGIN`, `FARM_COLLECT`, `SPOT_PX` | 1.25, 0.98, 4.0 px | `plan.py` (`react.py` imports the margin) |
+| `_LIFE_RANK`, `_DEAD`, `_LEAK_RANK` (the levels of `score`) | 1e9, -1e15, 1e5 | `plan.py` |
 | `HOLD_TICKS`, `THINK_TICKS`, `CHUNK_TICKS`, `HOLD_N`, `GOAL_N` | 1200, 60, 30, 3, 3 | `react.py` |
 | `RUSH_TICKS`, `RUSH_N`, `DELAY_TICKS`, `PANEL_DELAY_TICKS`, `KILL_MARGIN`, `KILL_AHEAD`, `KILL_N`, `KILL_LAG` | 3600, 3, 9, 50, 1.25, 2.0, 3, 450 | `react.py` |
-| `PERIOD_TICKS`, `URGENT_TICKS`, `RETRY_TICKS`, `JITTER_PX`, `MOVED_PX` | 60, 15, 240, 7.0 px, 12.0 px | `player.py` |
+| `NEW_SPOTS`, `_EXTRA_LIVES` | 3, 1,000,000 | `react.py` |
+| `PERIOD_TICKS`, `URGENT_TICKS`, `RETRY_TICKS`, `JITTER_PX`, `MOVED_PX` | 60 (`THINK_TICKS`), 15 (`DELAY_TICKS` + 6), 240, 7.0 px, 12.0 px | `player.py` |
 | `WIDTH`, `MAX_ITEMS`, `WORKERS`, `ECO_STEP`, `N_MOVES`, `N_SPOTS`, `N_TOP`, `CHUNK`, `N_COVER` | 3, 16, 12, 10.0, 4, 5, 10, 60, 12 | `search.py` |
-| `NEW_SPOTS` | 3 | `react.py` |
-| `FARM_SPOTS`, `FARM_KEEP_CLEAR` | 8, Apprentice 3 / Chipper 2 | `tools/ladder_lib/atoms.py` |
+| `FARM_SPOTS`, `FARM_MIN` | 8, 3 | `tools/ladder_lib/atoms.py` |
+| `FARM_KEEP_CLEAR` (levels) | Apprentice 3 + Chipper 2; 2 + 1; 1 + 1; none | `tools/ladder_lib/atoms.py` |
 | `COVER_SEP_PX`, `COVER_GRID_PX` | 24.0 px, 8.0 px | `tools/ladder_lib/params.py` |
 | `STRENGTH` | Apprentice A0/0, Chipper C0/0 | `bloonsim/maps_ai/placement.py` |
