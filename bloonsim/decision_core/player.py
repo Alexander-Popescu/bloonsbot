@@ -37,8 +37,9 @@ SCHEMA = "plan/1"
 PERIOD_TICKS = R.THINK_TICKS
 #: after a reaction, and when the danger trigger fires, the next think comes this soon (the answer has landed)
 URGENT_TICKS = R.DELAY_TICKS + 6
-#: an action of ours with no result after this many ticks is taken as lost
-RETRY_TICKS = 120
+#: an action of ours with no result after this many ticks is taken as lost (above the live maximum decision ->
+#: result, 230 ticks, ``tools/live_measure.py``)
+RETRY_TICKS = 240
 #: the queue shows this many steps
 QUEUE_N = 6
 #: the engine's refusals that will not change: such a plan step is dropped
