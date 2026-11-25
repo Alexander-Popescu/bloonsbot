@@ -135,35 +135,28 @@ def scale_positions(recs, step, first_round=7):
     return {mid: sorted(v) for mid, v in out.items()}
 
 
-def level_of(ms, me, gd, sells):
-    """The funding level of a kill's sales words (``react.funds``): cash, farms (the farms sold) or all (every
-    tower)."""
-    return "cash" if not sells else "farms" if list(sells) == [x[2] for x in R._farm_sales(ms, me, gd)] else "all"
-
-
 def judge(ms, me, gd, his_towers, wait=False):
     rows: list = []
     _ALLIN.clear()
     t0 = time.time()
     seen: dict = {}
     res = R.kill(ms, me, gd, his_towers, rows, seen, wait=wait)
-    if not (res and res[1]):  # a second think on the same position: what the first one's forks opened (a pair)
+    if not (res and res[0]):  # a second think on the same position: what the first one's forks opened (a pair)
         res = R.kill(ms, me, gd, his_towers, rows, seen, wait=wait) or res
     lives, need, top = R._top(ms, me, gd, 0)
     krows = [r for r in rows if r.get("kind") == "kill"]
     best = max(krows, key=lambda r: r.get("damage") or 0, default=None)
     ai = max(_ALLIN, key=lambda x: x["money"], default=None)
-    o = {"kill": bool(res and res[1]), "need": need, "lives": lives, "n_top": len(top), "rows": len(krows),
+    o = {"kill": bool(res and res[0]), "need": need, "lives": lives, "n_top": len(top), "rows": len(krows),
          "wall": round(time.time() - t0, 1), "allin": ai}
-    if res and not res[1] and res[2]:
+    if res and not res[0] and res[1]:
         g = next((r for r in krows if str(r.get("state", "")).startswith("waits")), {})
-        o.update(stop="waits", wait=res[2], package=g.get("what"), cost=g.get("cost"), sells=g.get("sells"),
-                 damage=g.get("damage"))
+        o.update(stop="waits", wait=res[1], package=g.get("what"), cost=g.get("cost"), damage=g.get("damage"))
     elif o["kill"]:
         o["res"] = res
         g = next((r for r in krows if r.get("state") == "GUARANTEED KILL"), {})
-        o.update(stop="-", package=words(res[1]), cost=g.get("cost"), sells=g.get("sells"),
-                 damage=g.get("damage"), his_rush=g.get("his_rush"))
+        o.update(stop="-", package=words(res[0]), cost=g.get("cost"), damage=g.get("damage"),
+                 his_rush=g.get("his_rush"))
     elif not top:
         o["stop"] = "candidate"
     elif any(r.get("his_rush") for r in krows):
@@ -179,24 +172,23 @@ def judge(ms, me, gd, his_towers, wait=False):
 
 
 def debug(ms, me, gd):
-    """The first candidate's fork with everything sold: its numbers and the actions the engine refused."""
+    """The first candidate's fork: its numbers and the actions the engine refused."""
     lives, need, top = R._top(ms, me, gd, 0)
     if not top:
         return
     c = top[0]
-    full = R.funds(ms, me, gd)[-1]
-    lost, hurt, n, r, _at = R.run(ms, me, gd, ours=_sales(full), stream=c[3], by=me, lag=R.KILL_LAG, foe=True,
+    lost, hurt, n, r, _at = R.run(ms, me, gd, stream=c[3], by=me, lag=R.KILL_LAG, foe=True,
                                   ticks=R.KILL_LAG + R.RUSH_TICKS)
     rej = Counter(f"p{e.player} {dict(e.data)}"[:160] for e in r.state.events.events
                   if str(getattr(e.kind, "value", e.kind)) == "action_rejected")
-    print(f"  debug {c[0]} cost {c[2]:,.0f} cash {float(ms.players[me].cash):,.0f} sales {full[1]:,.0f}: lost {lost} "
+    print(f"  debug {c[0]} cost {c[2]:,.0f} cash {float(ms.players[me].cash):,.0f}: lost {lost} "
           f"hurt {hurt} ticks {n} his lives {int(r.state.players[1 - me].lives)}; refused {dict(rej)}", flush=True)
 
 
 def replay(rec, t, me, res):
-    """The base game of ``rec`` to sim tick ``t``, then the bot's package (``res``: sales, stream) in seat ``me`` on
-    top of both seats' recorded actions (his answer is his recorded one; ours that are refused after the sales are
-    refused), the bot's powers given to ``me``: whether he dies within KILL_LAG + RUSH_TICKS + 1200 ticks."""
+    """The base game of ``rec`` to sim tick ``t``, then the bot's package (``res``: the stream, 0) in seat ``me`` on
+    top of both seats' recorded actions (his answer is his recorded one), the bot's powers given to ``me``: whether
+    he dies within KILL_LAG + RUSH_TICKS + 1200 ticks."""
     from bloonsim.constants import SEND_QUEUE_SIZE
     game = V.RecordGame(rec, "base")
     r = game.r
@@ -205,9 +197,7 @@ def replay(rec, t, me, res):
     r.state.players[me].powers = initial_trackers(game.gd, tuple(BOT_POWERS))
     r.invalidate()
     t0 = int(r.tick)
-    for a in res[0]:
-        r.submit(me, a, t0 + R.delay(a))
-    q = list(res[1])
+    q = list(res[0])
     end = t0 + R.KILL_LAG + R.RUSH_TICKS + 1200
     while int(r.tick) < end and not r.over:
         if int(r.tick) >= t0 + R.KILL_LAG + R.DELAY_TICKS:
@@ -294,18 +284,15 @@ def scale(recs, a, i, n):
                 o = judge(clone_state(ms), me, gd, record_towers(dict(rec), him), wait)
                 fired = o["kill"] or o.get("stop") == "waits"
                 lost = re.search(r"we (\d+)$", str(o.get("his_rush") or ""))
-                sells = o.get("sells") or ()
                 key = "wait" if wait else "now"
                 row[key] = {"fired": fired, "stop": o["stop"], "wait": o.get("wait"),
-                            "level": level_of(ms, me, gd, sells) if fired else None,
-                            "sold": sum(float(w.split("+$")[1].replace(",", "")) for w in sells) if fired else None,
                             "package": o.get("package") or o.get("what"), "cost": o.get("cost"),
                             "damage": o.get("damage"), "need": round(o["need"], 1),
                             "ratio": round(o["damage"] / o["need"], 2) if o.get("damage") and o["need"] else None,
                             "our_lives_after": row["our_lives"] - int(lost.group(1)) if lost else None,
                             "wall": o["wall"]}
                 if counted:
-                    tally[(kind, key, rnd // 6, row[key]["level"] or "-")] += 1
+                    tally[(kind, key, rnd // 6, "fired" if fired else "-")] += 1
             if counted:
                 tally[(kind, "counted")] += 1
             else:
@@ -341,9 +328,8 @@ def summary(files):
         for r in rows:
             if r["counted"] and mode in r:
                 k = "t1" if r["pos"] == "t1" else "ctl"
-                lv = r[mode]["level"] if r[mode]["fired"] else "-"
-                t[(k, band(r["round"]), lv)] += 1
-        print(f"{mode}: (kind, round band, level fired or -): n", dict(sorted(t.items())))
+                t[(k, band(r["round"]), "fired" if r[mode]["fired"] else "-")] += 1
+        print(f"{mode}: (kind, round band, fired or -): n", dict(sorted(t.items())))
         walls = sorted(r[mode]["wall"] for r in rows if mode in r)
         if walls:
             print(f"{mode}: seconds per kill check (two calls): mean {sum(walls) / len(walls):.1f}, median "
@@ -355,7 +341,7 @@ def summary(files):
         for r in rows:
             o = r.get(mode)
             if r["counted"] and o and (o["fired"] or r["pos"] == "t1"):
-                print(f"  {mode} {r['pos']:8} {r['mid']} me {r['me']} r{r['round']} | {o['stop']} {o['level']} sold {o.get('sold')} "
+                print(f"  {mode} {r['pos']:8} {r['mid']} me {r['me']} r{r['round']} | {o['stop']} "
                       f"{o['package']} cost {o['cost']} our cash {r['our_cash']} | dmg/need {o['damage']}/{o['need']} = {o['ratio']} | wait {o['wait']} | "
                       f"lives us {r['our_lives']} after {o['our_lives_after']} him {r['his_lives']} | his cash "
                       f"{r['his_cash']} inc {r['his_income']} window {r['his_money_window']} def {r['his_def']} | "
@@ -409,11 +395,11 @@ def trace(recs, spec):
     towers = record_towers(dict(rec), him)
     t0, f0 = time.time(), R.FORKS[0]
     res = R.kill(clone_state(ms), me, gd, towers, [], {}, wait=False)
-    print("kill:", res and (res[0], words(res[1])), f"({time.time() - t0:.1f} s, {R.FORKS[0] - f0} forks)")
-    if not (res and res[1]):
+    print("kill:", res and words(res[0]), f"({time.time() - t0:.1f} s, {R.FORKS[0] - f0} forks)")
+    if not (res and res[0]):
         return
     ticks = R.KILL_LAG + R.RUSH_TICKS
-    for label, stream in (("with our stream", res[1]), ("without it", [])):
+    for label, stream in (("with our stream", res[0]), ("without it", [])):
         buy, said = R._answer(him, gd, towers, R.KILL_LAG + R.DELAY_TICKS)
         log = []
 
@@ -425,7 +411,7 @@ def trace(recs, spec):
                 log.append((t, ln, dict(Counter(gd.bloon_order[b.type_idx[k]] + "*" * bool(b.sent[k])
                                                 for k in range(b.n) if b.alive[k])), len(s.towers),
                             {i: round(v) for i, v in (s.stats.get("damage_by_tower") or {}).items()}))
-        lost, hurt, n, r, _ = R.run(ms, me, gd, ours=res[0],
+        lost, hurt, n, r, _ = R.run(ms, me, gd,
                                     stream=stream, by=me, lag=R.KILL_LAG, foe=True, answer=spy,
                                     ticks=ticks if stream else ticks_with, whole=not stream)
         if stream:
@@ -434,11 +420,6 @@ def trace(recs, spec):
               f"{tw(r.state)}")
         for t, ln, bl, ntw, dmg in log:
             print(f"  t{t} his lives {ln} towers {ntw} bloons {bl} damage by tower {dmg}")
-
-
-def _sales(level):
-    from bloonsim.match.actions import SellTower
-    return tuple(SellTower(i) for i in level[0])
 
 
 def main():
@@ -472,7 +453,7 @@ def main():
     byid = {r["match_id"]: r for r in recs}
     gds, tally = {}, {}
     print("match | position | me | human killed | rec lives me/him | sim lives me/him | rec cash me/him | sim cash "
-          "me/him | bot kills | stop | need | damage | what / package | cost | sells | his all-in (ticks, money, "
+          "me/him | bot kills | stop | need | damage | what / package | cost | his all-in (ticks, money, "
           "bought) | his rush | his answer | forks rows | wall s", flush=True)
     for mid in mids:
         rec = byid[mid]
@@ -513,7 +494,7 @@ def main():
             print(f"{mid} | {label} | {me} | {'yes' if human else 'no'} | {rl[0]}/{rl[1]} | {sl[0]}/{sl[1]} | "
                   f"{rc[0]:,.0f}/{rc[1]:,.0f} | {sc[0]:,.0f}/{sc[1]:,.0f} | {'YES' if o['kill'] else 'no'} | "
                   f"{o['stop']} | {o['need']:.0f} | {o.get('damage')} | {o.get('package') or o.get('what') or '-'} | "
-                  f"{o.get('cost') or '-'} | {o.get('sells') or '-'} | {ais} | {o.get('his_rush') or '-'} | "
+                  f"{o.get('cost') or '-'} | {ais} | {o.get('his_rush') or '-'} | "
                   f"{(o.get('his_answer') or '-')[:120]} | {o['n_top']} {o['rows']} | {o['wall']}", flush=True)
         print(f"# {mid} done in {time.time() - t_start:.0f} s", flush=True)
     print("# tally (positions reached, counted, bot kills among counted):", tally, flush=True)

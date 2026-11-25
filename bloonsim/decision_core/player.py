@@ -12,12 +12,12 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
      our side) brings this fork forward.
      Nothing is bought against a rush that is not on our side;
    * **an opening to kill** (on a think in which our side holds as it is; a candidate is forked only when what
-     its last fork found can have changed, :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked
+     its last fork found can have changed, :meth:`PlanPlayer._kill`): a send our cash pays (nothing is sold), forked
      on his side with the round's own bloons, against the board he has after spending all he has on defence and
      against his own strongest rush at us, with a margin (:func:`~.react.kill`).
    A trigger's reaction: the first of the plan's own defence steps that holds; else of the answers that hold,
    the one with fewest lives past ``plan.past``'s bar, then back on the plan soonest (:func:`~.react.defend`); or
-   the kill's sales and sends;
+   the kill's sends;
 2. else, when nothing of ours is still on its way, the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
    the cash beyond the stream's, and the kill is called off when we would be dead before he is); else **the
    plan**: what :func:`~.plan.next` plays now (a due defence step, read before the think and played instead of
@@ -591,8 +591,8 @@ class PlanPlayer:
             k = self._kill(st, me, tick)
             if k is not None:
                 self.kills += 1
-                acts, self._stream = list(k[0]), list(k[1])
-                acts = acts or self._send(st, me)
+                self._stream = list(k[0])
+                acts = self._send(st, me)
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
         self._think_at = tick + (max(map(R.delay, acts)) + 6 if acts else PERIOD_TICKS)  # the answer has landed
@@ -603,7 +603,7 @@ class PlanPlayer:
         return acts
 
     def _kill(self, st: Any, me: int, tick: int) -> tuple | None:
-        """The kill check of this think: (our sales, the stream) of a guaranteed kill (``react.kill``). A candidate
+        """The kill check of this think: (the stream, 0) of a guaranteed kill (``react.kill``). A candidate
         is forked only when what its last fork found (:attr:`_kill_seen`) can have changed (``react._open``), so
         most thinks fork nothing. When the stream does the damage only started later (the check's wait), every
         candidate is forked again at that tick."""
@@ -616,8 +616,8 @@ class PlanPlayer:
                    self.his_extra_lives, not due, self.kill_triggers)
         self.kill_checks += R.FORKS[0] > f0
         self.kill_forks += R.FORKS[0] - f0
-        if k is not None and k[2]:
-            self._kill_at = tick + k[2]
+        if k is not None and k[1]:
+            self._kill_at = tick + k[1]
             return None
         return k
 
