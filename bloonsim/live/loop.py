@@ -868,6 +868,7 @@ class LiveLoop:
         self.sends_seen = 0
         self._heads: Any = None  # reactions.IntervalHeads (M6: waves of unknown first tick), made at the first frame
         self.errors: list[str] = []
+        self._fails = 0  # the decider's failed calls in a row
         self.t_start: float | None = None
         self.t_end: float | None = None
         self.first_tick: int | None = None
@@ -898,8 +899,15 @@ class LiveLoop:
                 return
             try:
                 self._decide(req)
+                self._fails = 0
             except BaseException as e:  # noqa: BLE001 - the loop must survive a bad decision
-                self.errors.append(f"{type(e).__name__}: {e}")
+                err = f"{type(e).__name__}: {e}"
+                self.errors.append(err)
+                self._fails += 1
+                echo = getattr(self.player, "echo", None) or print
+                echo(f"decision d{req.seq} failed: {err}")
+                if self._fails >= 3:
+                    echo(f"the decider fails every call ({self._fails} in a row)")
             finally:
                 self._running = None
                 self._idle.set()
@@ -1584,7 +1592,7 @@ def replay_feed(path: str, *, player: int | None = None, speed: float = 1.0, fas
                 skip_ticks: int = 0) -> tuple[Any, Any, int]:
     """(``ReplayFeed``, its clock, our slot) for a recorded trace: real time at ``speed`` on the wall clock, or the
     trace's tick clock (:class:`TickClock`) with ``fast``. ``skip_ticks``: imported before the feed starts."""
-    from bloonsim.live.feed import ReplayFeed
+    from bloonsim.live.feed import ReplayFeed, local_slot
     from bloonsim.live.importer import Importer, LiveContext, snapshots_of
     from bloonsim.screen.live import FreshnessLog
     from bloonsim.trace import dataset as DS
@@ -1592,7 +1600,7 @@ def replay_feed(path: str, *, player: int | None = None, speed: float = 1.0, fas
     tc = DS.open_context(path)
     ctx = LiveContext.from_trace_context(tc)
     imp = Importer(ctx)
-    slot = int(player) if player is not None else (ctx.local_slot if ctx.local_slot in (0, 1) else 0)
+    slot = int(player) if player is not None else local_slot(ctx)
     snaps = iter(snapshots_of(tc.trace.frames()))
     if skip_ticks > 0:
         for s in snaps:
