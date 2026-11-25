@@ -1,0 +1,143 @@
+"""The reaction against camo, lead and regrow sends: the snowy_castle plan (``decision_core/plans``) played on its
+side against a silent opponent (``ladder_lib.search.Game``'s root, the reaction on) to the start of rounds 5, 7 and
+9; there, one case per fork, he sends one unlocked bloon set at us, as many as about $1,500 / $3,000 buy: plain (the
+set with most RBE), camo (PinkSpaced1, else the camo set with most RBE), regrow (the set with most RBE), lead (a
+set of Lead bloons). Printed per case: every think from the first send (lives, cash, the rows of ``react.defend``,
+the answer taken, the next tiers of our towers ``react.answers`` leaves out), the lives lost, our towers at the end
+and which of them target camo.
+
+    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/react_cases.py [--map M] [--side S] [--rounds 5 7 9]
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.append(str(HERE))
+
+
+def main() -> int:
+    from bloonsim.decision_core import plan as P
+    from bloonsim.decision_core import react as R
+    from bloonsim.league.game import BOT_POWERS, BOT_TOWERS
+    from bloonsim.match.actions import SendBloons
+    from bloonsim.match.sends import quote
+    from bloonsim.match.snapshot import clone_state
+
+    from ladder_lib import search as S
+    from ladder_lib.params import LadderParams
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--map", default="snowy_castle")
+    ap.add_argument("--side", default="left")
+    ap.add_argument("--rounds", type=int, nargs="*", default=[5, 7, 9])
+    ap.add_argument("--budgets", type=float, nargs="*", default=[1500.0, 3000.0])
+    a = ap.parse_args()
+    g = S.Game(a.map, a.side, 1, LadderParams())
+    gd, me, him = g.gd, S.ME, S.HIM
+    plan = P.load(a.map, a.side)
+    defend = R.defend
+    log: list = []
+
+    def probe(state, me_, gd_, towers, steps, sold, rows, *args, **kw):
+        n = len(rows)
+        ans = defend(state, me_, gd_, towers, steps, sold, rows, *args, **kw)
+        offered = {x.label for x in R.answers(state, me_, gd_, towers, steps, sold, BOT_POWERS)}
+        left = []
+        for t in R._defence(state, me_):
+            for path in (0, 1):
+                tiers = [tuple(t.upgrade_seq).count(0), tuple(t.upgrade_seq).count(1)]
+                tiers[path] += 1
+                label = f"{P.NAMES.get(t.type_name, t.type_name)} {tiers[0]}/{tiers[1]} at {float(t.x):.0f},{float(t.y):.0f}"
+                if label not in offered and (t.type_name, tuple(t.upgrade_seq) + (path,)) in _legal(gd_, t.type_name):
+                    left.append(label)
+        log.append((int(state.tick), int(state.players[me_].lives), float(state.players[me_].cash), rows[n:],
+                    None if ans is None else ans.label, left))
+        return ans
+
+    from bloonsim.match.sends import modifier_unlock_rounds, unlock_round
+
+    ms0 = g.root.state
+    print(f"unlock rounds: camo, regrow {modifier_unlock_rounds(ms0, gd)}; "
+          + ", ".join(f"{s.name} {unlock_round(gd, s)}" for s in gd.sends
+                      if "lead" in str(s.bloon).lower() or s.name.startswith("Pink")), flush=True)
+    r, at = g.root.clone(), {}
+    for k in sorted(a.rounds):
+        r = g.go(r, k, dict(steps=plan))
+        at[k] = r.clone()
+    R.defend = probe
+    for k in sorted(at):
+        st0 = at[k].state
+        board = ", ".join(_tower(t) for t in R._defence(st0, me))
+        print(f"== round {k} start t{int(st0.tick)}: lives {int(st0.players[me].lives)} cash "
+              f"{float(st0.players[me].cash):.0f}; our defence: {board}", flush=True)
+        for kind, budget in [(x, b) for x in ("plain", "camo", "regrow", "lead") for b in a.budgets]:
+            pick = _pick(st0, gd, him, kind)
+            if pick is None:
+                print(f"  {kind} ${budget:.0f}: no unlocked set", flush=True)
+                continue
+            name, camo, regrow, cost = pick
+            n = max(1, round(budget / cost))
+            ms = clone_state(st0)
+            ms.players[him].cash = 1e9
+            log.clear()
+            lost, _h, ticks, rr, _at = R.run(ms, me, gd, stream=[SendBloons(name, camo=camo, regrow=regrow)] * n,
+                                             by=him, towers=BOT_TOWERS, steps=plan, ticks=R.RUSH_TICKS)
+            end = R._defence(rr.state, me)
+            print(f"  {kind} ${budget:.0f}: {n}x {name}{' camo' * camo}{' regrow' * regrow} (${n * cost:,.0f}): "
+                  f"{lost} lives lost in {ticks} ticks; our defence at the end: "
+                  + ", ".join(_tower(t) + (" camo" if gd.resolved(t.type_name, tuple(t.upgrade_seq)).can_target_camo
+                                           else "") for t in end), flush=True)
+            for tick, lives, cash, rows, taken, left in log:
+                if len(rows) < 2 and taken is None:
+                    continue
+                print(f"    t{tick} lives {lives} cash {cash:.0f}: " + " | ".join(R.row_words(x) for x in rows)
+                      + f" => {taken}" + (f"; not offered: {', '.join(left)}" if left else ""), flush=True)
+    R.defend = defend
+    return 0
+
+
+def _legal(gd, typ):
+    out = set()
+    for a, b in gd.towers[typ].legal_combos:
+        hi, lo = (0, 1) if a >= b else (1, 0)
+        seq = (hi,) * max(a, b) + (lo,) * min(a, b)
+        out |= {(typ, seq[:i]) for i in range(len(seq) + 1)}
+    return {(t, s) for t, s in out} | {(typ, ())}
+
+
+def _tower(t) -> str:
+    from bloonsim.decision_core import plan as P
+
+    s = tuple(t.upgrade_seq)
+    return f"{P.NAMES.get(t.type_name, t.type_name)} {s.count(0)}/{s.count(1)}"
+
+
+def _pick(ms, gd, him, kind):
+    """(set, camo, regrow, the price of one) of ``kind`` he can send now, or None."""
+    from bloonsim.decision_core.danger import bloon_rbe
+    from bloonsim.match.sends import is_moab_class, quote
+
+    rows = []
+    for s in gd.sends:
+        camo, regrow = kind == "camo", kind == "regrow"
+        if (camo or regrow) and is_moab_class(gd, s.bloon):
+            continue
+        if kind == "lead" and "lead" not in str(s.bloon).lower():
+            continue
+        q = quote(ms, gd, int(him), s.name, camo, regrow)
+        if q.unlocked and q.modifiers_allowed and float(q.cost) > 0:
+            rows.append((s.name == "PinkSpaced1" and camo, int(s.quantity) * float(bloon_rbe(s.bloon)[0]), s.name,
+                         camo, regrow, float(q.cost)))
+    if not rows:
+        return None
+    x = max(rows)
+    return x[2], x[3], x[4], x[5]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
