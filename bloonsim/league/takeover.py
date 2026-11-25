@@ -940,7 +940,7 @@ def play_once(pos: Mapping[str, Any], version: Mapping[str, Any], tier: str, han
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.fast import Rollout
     from bloonsim.league.bots import close_bot, make_bot
-    from bloonsim.league.game import BOT_PERIOD_TICKS, REACTION_DELAY_TICKS
+    from bloonsim.league.game import BOT_PERIOD_TICKS, REACTION_DELAY_TICKS, land_at
     from bloonsim.league.row import ForecastSink
     from bloonsim.match.match import match_info
     from bloonsim.match.runner import PlayerSlot, start_players
@@ -1002,8 +1002,8 @@ def play_once(pos: Mapping[str, Any], version: Mapping[str, Any], tier: str, han
                 s.last_observed_tick = t
                 acts = s.player.act(obs)
                 if acts:
-                    at = t + max(0, s.reaction_delay_ticks)
                     for a in acts:
+                        at = land_at(s, t, a)
                         r.submit(i, a, at_tick=at)
                         if i == slot and bot_on and s.player is bot and type(a).__name__ in MOVE_TYPES:
                             n_bot += 1

@@ -8,7 +8,7 @@ the other slot and side. Pro: his recorded towers (his lottery tower included, `
 powers (made legal for the rules, ``trace.diff._rules_powers``),
 ``players.pro.ProReplayPlayer`` (unchanged) every tick with no delay. Bot (``bots.make_bot``): towers
 :data:`BOT_TOWERS` (one loadout on every map); powers
-:data:`BOT_POWERS` unless the rules force a set; actions stamped :data:`REACTION_DELAY_TICKS` (9, the live 0.15 s)
+:data:`BOT_POWERS` unless the rules force a set; actions landing as live (:func:`land_at`: ``react.delay`` of the action's kind)
 later; observed every :data:`BOT_PERIOD_TICKS`. GameData: ``load_game_data(None, mode, ruleset)``.
 
 **Loop.** ``match.runner.run_headless_match`` rewritten in :data:`CHUNK_TICKS` (60) chunks with ``row.Sampler.sample``
@@ -60,8 +60,16 @@ from bloonsim.league.row import DEFAULT_OPP_KIND as _ROW_DEFAULT_OPP_KIND
 BOT_TOWERS = ("BananaFarm", "Bloonchipper", "MonkeyApprentice")
 #: the bot's powers: the only three of the normal-rule top arena
 BOT_POWERS = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")
-#: the bot's actions apply this many ticks after its observation (the live 0.15 s)
-REACTION_DELAY_TICKS = 9
+#: the bot's slot is delayed: each action lands :func:`land_at` (``react.delay``: a send 9 ticks, a panel action 50)
+from bloonsim.decision_core.react import DELAY_TICKS as REACTION_DELAY_TICKS  # noqa: E402
+
+
+def land_at(slot: Any, tick: int, a: Any) -> int:
+    """The tick at which the action ``a`` a slot decided at ``tick`` lands: the live delay of its kind for a delayed
+    slot (the bot's), at once for the pro's."""
+    from bloonsim.decision_core.react import delay
+
+    return int(tick) + (delay(a) if slot.reaction_delay_ticks else 0)
 #: the bot is observed every this many ticks (its own decision period is 60; this is how often it may issue the due
 #: steps of a running transaction and collect bananas)
 BOT_PERIOD_TICKS = 6
@@ -261,8 +269,8 @@ def _drive(r: Any, slots: Sequence[Any], n_ticks: int, bot: int, log: list[tuple
             s.last_observed_tick = t
             acts = s.player.act(obs)
             if acts:
-                at = t + max(0, s.reaction_delay_ticks)
                 for a in acts:
+                    at = land_at(s, t, a)
                     sa = r.submit(i, a, at_tick=at)
                     if i == bot:
                         log.append((at, int(sa.seq), a))
