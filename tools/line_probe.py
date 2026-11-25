@@ -86,21 +86,23 @@ def main() -> int:
     g = S.Game(a.map, a.side, 1, LadderParams())
     g.setup()
     farm, app = "BananaFarm", "MonkeyApprentice"
+    print("spot table: " + "; ".join(f"{t} " + " ".join(f"{s[0]:.0f},{s[1]:.0f}" for s in v)
+                                     for t, v in g.src.spots.items()), flush=True)
     eco = (Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
            Step("upgrade", farm, (20.0, 20.0), 0, 2), Step("eco", what=g.eco_set, income=270.0))
-    win = (*eco[:3], Step("buy", farm, (120.13, 153.1)), Step("eco", what=g.eco_set, income=260.0))
+    win = (*eco[:3], Step("buy", farm, (116.0, 148.0)), Step("eco", what=g.eco_set, income=260.0))
     plans = {}
     for name, e, rnd in (("P2", eco, 2), ("P2e", win, 2), ("os11", win, 3)):
         plans[name] = Plan(e, (Step("buy", app, (182.0, 148.0), round=rnd),))
     plans["os13"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", what=g.eco_set, income=260.0),
-                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (120.13, 153.1)),
-                          Step("upgrade", farm, (120.13, 153.1), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
+                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (116.0, 148.0)),
+                          Step("upgrade", farm, (116.0, 148.0), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
                          (Step("buy", app, (182.0, 148.0), round=3),))
     plans["os14"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", what=g.eco_set, income=270.0),
-                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (120.13, 153.1)),
-                          Step("upgrade", farm, (120.13, 153.1), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
+                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (116.0, 148.0)),
+                          Step("upgrade", farm, (116.0, 148.0), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
                          (Step("buy", app, (164.0, 196.0)), Step("upgrade", app, (164.0, 196.0), 1, 1, round=2)))
-    plans["os9"] = Plan((Step("buy", farm, (120.13, 153.1)), Step("buy", farm, (220.0, 300.0)),
+    plans["os9"] = Plan((Step("buy", farm, (116.0, 148.0)), Step("buy", farm, (220.0, 292.0)),
                          Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
                          Step("eco", what=g.eco_set, income=260.0)))
     if a.rush:
