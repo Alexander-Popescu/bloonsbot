@@ -236,6 +236,7 @@ class PlanPlayer:
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
         self._his0 = 0  # his lives when the kill under way started
+        self.stands_log: list[str] = []  # what each check of the kill under way computed (``react.stands``)
         self._think_at = self._last_think = 0
         self._kept: tuple | None = None  # :meth:`_key` after the last think
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
@@ -575,7 +576,8 @@ class PlanPlayer:
         self._last_think = tick
         spare = st
         off: list = []
-        why = self._stream and R.stands(st, me, gd, self._stream, self._his0, self.his_extra_lives)
+        why = self._stream and R.stands(st, me, gd, self._stream, self._his0, tuple(st.config.loadouts[1 - me].towers),
+                                        self.his_extra_lives, self.stands_log)
         if why:
             self._stream = []  # the defence takes the kill's cash
             off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]

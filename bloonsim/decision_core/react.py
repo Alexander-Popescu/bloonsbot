@@ -678,13 +678,23 @@ def _his(state: Any, me: int, offset: int) -> int:
     return lives - int(offset) * (lives > int(offset))  # a life pickup cut his raised lives to the limit: no offset
 
 
-def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, offset: int = 0) -> str | None:
+def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_towers: Sequence[str],
+           offset: int = 0, log: list | None = None) -> str | None:
     """Why the kill under way is called off, None while it stands: the sends it has still to make (``stream``)
-    forked on the real position with nothing bought; ``his0``: his lives when it started. It stands while the
-    damage done since (``his0`` less his lives now) plus the fork's reaches ``his0`` times :data:`KILL_MARGIN`
-    before we have lost our lives (counting :data:`DEFEND_MARGIN` times the fork's)."""
-    need = his0 * KILL_MARGIN - (his0 - _his(state, me, offset))
-    lost, hurt, _n, _r, _at = run(state, me, gd, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS, foe=True)
+    forked on the real position with nothing bought by us, by the two forks :func:`kill` started it on: he spends
+    all he has on defence from now (:func:`_answer`), and he sends at us the strongest rush his cash pays
+    (:func:`_counter`); ``his0``: his lives when it started. It stands while the damage done since (``his0`` less
+    his lives now) plus the first fork's reaches ``his0`` times :data:`KILL_MARGIN`, and in the second we have not
+    lost our lives (counting :data:`DEFEND_MARGIN` times the fork's). ``log``: a line of what was computed is
+    appended."""
+    done = his0 - _his(state, me, offset)
+    need = his0 * KILL_MARGIN - done
+    fork = lambda **kw: run(state, me, gd, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS, foe=True, **kw)  # noqa: E731
+    hurt = fork(answer=_answer(1 - int(me), gd, his_towers, 0)[0])[1]
+    lost = fork(counter=_counter(state, me, gd)[1])[0]
+    if log is not None:
+        log.append(f"t{int(state.tick)}: done {done}, still to do {need:.0f}, the {len(stream)} sends left: he loses "
+                   f"{hurt} with his answer; we lose {lost} against his rush")
     if lost * DEFEND_MARGIN >= int(state.players[int(me)].lives):
         return "we would be dead before he is"
     return None if hurt >= need else "his answer outgrew it"

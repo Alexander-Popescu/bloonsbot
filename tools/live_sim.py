@@ -623,6 +623,10 @@ def show(res: dict[str, Any]) -> None:
         print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")
         for w in rec["weighing"][:8]:
             print(f"       {w[:160]}")
+    sl = list(getattr(lp.player, "stands_log", ()))
+    raised = max((int(n.split()[0][1:]) for n in g.notes if "his_lives set to" in n), default=None)
+    for n in [x for x in sl if raised is not None and int(x.split(":")[0][1:]) >= raised][:3] or sl[-3:]:
+        print(f"     stands {n}")
     for rec in lp.player.log_sink.kills:
         st = rec["state"]["me"]
         print(f"     kill t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts'][:4]}")
