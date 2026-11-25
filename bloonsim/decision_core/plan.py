@@ -43,6 +43,8 @@ SPOT_PX = 4.0
 END_ROUND, MIN_ROUNDS_LEFT = 19, 4
 #: half the starting lives: leaks down to here are free, every life below is kept if anything keeps it
 HALF_LIVES = 75
+#: the lives above half are spread over this many rushes (:func:`spare`)
+BUFFER_RUSHES = 3
 #: the share of a farm's bananas counted (collection loss)
 FARM_COLLECT = 0.98
 #: the order of :func:`score` written as one number: a life below half outranks any economy, death outranks those
@@ -76,6 +78,12 @@ def score(eco: float, lives: int, ticks: int = 0) -> float:
     better); alive, every life below :data:`HALF_LIVES` comes before any economy; at or above half only the
     economy (:func:`economy`) counts. Lives have no price: the two ranks only keep the three levels apart."""
     return _DEAD + ticks if lives <= 0 else float(eco) - _LIFE_RANK * max(0, HALF_LIVES - int(lives))
+
+
+def spare(lives: int) -> int:
+    """The lives what is on our side now may take from ``lives``: the lives above :data:`HALF_LIVES` over
+    :data:`BUFFER_RUSHES` (none at or below half)."""
+    return max(0, int(lives) - HALF_LIVES) // BUFFER_RUSHES
 
 
 def dead(w: float) -> bool:
@@ -303,19 +311,20 @@ def gain(s: Step, state: Any, me: int, gd: Any) -> float:
 
 
 def turn(steps: Sequence[Step], state: Any, me: int, gd: Any, sold: frozenset | set = frozenset()) -> int | None:
-    """The step whose turn it is (None: the plan is played out): the first not done. When that step's time has come
-    and the cash does not cover it, a later eco step that is due is played before it if the income it adds over the
-    wait is at least what its cost takes from the dear step by delaying it: with ``need`` the cash still missing,
-    ``gain(eco) * need >= gain(dear) * cost(eco)`` (both sides are the money over ``need / income`` and
-    ``cost / income`` payouts). The first such step in plan order is returned."""
+    """The step whose turn it is (None: the plan is played out): the first not done. When that step is a money step
+    (:func:`gain` above 0), its time has come and the cash does not cover it, a later eco step that is due is played
+    before it if the income it adds over the wait is at least what its cost takes from the dear step by delaying
+    it: with ``need`` the cash still missing, ``gain(eco) * need >= gain(dear) * cost(eco)`` (both sides are the
+    money over ``need / income`` and ``cost / income`` payouts). The first such step in plan order is returned. A
+    defence step the cash does not cover is waited for: no eco step is played before it."""
     i = next_index(steps, state, me, sold)
     if i is None or clock(state) < (int(steps[i].round), int(steps[i].offset)):
         return i
     acts = actions(steps[i], state, me, gd)
     need = (cost(acts, state, me, gd) if acts else math.inf) - float(state.players[int(me)].cash)
-    if need <= 1e-6 or need == math.inf:
-        return i
     lose = gain(steps[i], state, me, gd)
+    if need <= 1e-6 or need == math.inf or lose <= 0:
+        return i
     for j in range(i + 1, len(steps)):
         s = steps[j]
         if clock(state) < (int(s.round), int(s.offset)):
@@ -354,4 +363,4 @@ def words(steps: Sequence[Step], i: int) -> str:
 
 __all__ = ["END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "SPOT_PX", "Step",
            "actions", "clock", "cost", "dead", "done", "due", "economy", "fit", "gain", "load", "next_index", "respot",
-           "save", "score", "step_from", "tower_at", "turn", "words"]
+           "save", "score", "spare", "step_from", "tower_at", "turn", "words"]

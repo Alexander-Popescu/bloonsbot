@@ -399,19 +399,23 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     sale: bool | None = None
     from bloonsim.league.game import BOT_POWERS
 
-    for a in answers(state, me, gd, towers, steps, sold, BOT_POWERS):
+    todo = answers(state, me, gd, towers, steps, sold, BOT_POWERS)
+    for a in todo:
         beyond = bool(a.sells) or a.short  # the cash does not pay it
         if held and (beyond or _resort(a) != _resort(held[0])):
             break
-        if beyond and sale is None:  # the first purchase the cash does not pay: the fork that waits for its cash
-            buy = tuple(x for x in a.actions if type(x).__name__ != "SellTower")
-            lost, _his, n, r, _at = run(state, me, gd, late=buy, steps=steps, sold=sold)
+        if beyond and sale is None:  # the purchases the cash does not pay: a fork each that waits for its cash
+            waits = []
+            for b in (b for b in todo if b.sells or b.short):
+                buy = tuple(x for x in b.actions if type(x).__name__ != "SellTower")
+                waits.append((run(state, me, gd, late=buy, steps=steps, sold=sold), b))
+            (lost, _his, n, r, _at), b = min(waits, key=lambda x: x[0][0])  # the one that leaks least
             sale = sales and low(base[2]) and low(lost)  # a farm is sold only when both end too low
             w = P.score(economy_of(r.state, me, gd) if after(lost) > 0 else 0.0, after(lost), n)
             if not sale and w > best[0]:  # waiting ends better than the answers the cash pays now
                 best = (w, None)
-            row("answer", "wait for the cash, then " + a.label, (after(lost), 0.0, lost),
-                "too low: farm sales are tried" if sale else "nothing is sold", cost=a.cost,
+            row("answer", "wait for the cash, then " + b.label, (after(lost), 0.0, lost),
+                "too low: farm sales are tried" if sale else "nothing is sold", cost=b.cost,
                 keep=not sale and lost < base[2])
         if beyond and not sale:
             break

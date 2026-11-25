@@ -23,15 +23,23 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("log")
     ap.add_argument("--acts", action="store_true")
+    ap.add_argument("--brief", action="store_true", help="--acts without the queue and the kill rows, a line a record")
     a = ap.parse_args(argv)
     for r in iter_log(a.log):
-        if r.get("type") != "plan" or (a.acts and not r.get("acts") and len(r.get("weighing") or ()) < 2):
+        w = [x for x in r.get("weighing") or () if not (a.brief and x.startswith("send "))]
+        if r.get("type") != "plan" or ((a.acts or a.brief) and not r.get("acts") and len(w) < 2):
             continue
         st = r["state"]
-        print(f"t{r['tick']} r{r['round']} cash {st['me']['cash']:.0f} lives {st['me']['lives']}"
-              + "".join(f"\n  issued: {x}" for x in r.get("acts") or ())
+        head = f"t{r['tick']} r{r['round']} cash {st['me']['cash']:.0f} lives {st['me']['lives']}"
+        if a.brief:
+            acts = [x.split("(")[0] + " " + ",".join(v.split("=")[1] for v in x.split("(")[1].split(", ")[:3])
+                    for x in r.get("acts") or ()]
+            print(head + (" | " + "; ".join(acts) if acts else "") + "".join(f"\n  {x}" for x in w[:1] if not acts or len(w) > 1)
+                  + "".join(f"\n  {x}" for x in w[1:]))
+            continue
+        print(head + "".join(f"\n  issued: {x}" for x in r.get("acts") or ())
               + "".join(f"\n  queue: {x}" for x in r.get("queue") or ())
-              + "".join(f"\n  weighing: {x}" for x in r.get("weighing") or ()))
+              + "".join(f"\n  weighing: {x}" for x in w))
     return 0
 
 
