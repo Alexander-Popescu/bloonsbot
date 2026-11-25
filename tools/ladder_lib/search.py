@@ -745,16 +745,21 @@ def main_search(argv: Sequence[str] | None = None) -> int:
     od = _dir(a.version, a.k)
     jobs = []
     arena_maps = Path(maps_ai.__file__).with_name("arena_maps.json")
-    for m in a.maps or json.loads(arena_maps.read_text(encoding="utf-8"))["search"]:
-        for side in SIDES[:1] if mirrored(m) else SIDES:
-            if a.rerun or not (od / f"{safe(m)}_{safe(side)}.json").is_file():
-                jobs.append(((m, side), V.game_cmd(root, str(script_path()), "search-one", "--version", a.version,
-                                                   "--round", str(a.k), "--map", m, "--side", side),
-                             od / "_proc" / f"{safe(m)}_{safe(side)}.log"))
+    keys = [(m, side) for m in a.maps or json.loads(arena_maps.read_text(encoding="utf-8"))["search"]
+            for side in (SIDES[:1] if mirrored(m) else SIDES)]
+    for m, side in keys:
+        if a.rerun or not (od / f"{safe(m)}_{safe(side)}.json").is_file():
+            jobs.append(((m, side), V.game_cmd(root, str(script_path()), "search-one", "--version", a.version,
+                                               "--round", str(a.k), "--map", m, "--side", side),
+                         od / "_proc" / f"{safe(m)}_{safe(side)}.log"))
     print(f"search {a.version} r{a.k}: {len(jobs)} plans to search, {a.procs} at a time", flush=True)
     t0 = time.perf_counter()
     run_procs(jobs, a.procs, 7200.0, lambda key, rc, log: print(f"{key[0]} {key[1]}: rc {rc}", flush=True))
-    for f in sorted(od.glob("*.json")):
+    for m, side in keys:  # this call's maps and sides only: another map's result in the folder is not saved
+        f = od / f"{safe(m)}_{safe(side)}.json"
+        if not f.is_file():
+            print(f"{m} {side}: no result, no plan saved", flush=True)
+            continue
         r = json.loads(f.read_text(encoding="utf-8"))
         for side, steps in r["steps"].items():
             P.save(r["map"], side, steps)  # no ``lives`` floor: live, as in the test, every leak is weighed
@@ -782,7 +787,7 @@ def main_rounds(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--to", type=int, required=True, dest="b")
     ap.add_argument("--procs", type=int, default=6)
     ap.add_argument("--maps", nargs="*", default=None, help="search these maps only (default: the arena's maps)")
-    ap.add_argument("--version", default="solo", help="the ladder folder of the results")
+    ap.add_argument("--version", required=True, help="the ladder folder of the results")
     ap.add_argument("--rerun", action="store_true", help="search and play again the rounds that are done")
     a = ap.parse_args(list(argv) if argv is not None else None)
     for k in range(a.a, a.b + 1):
