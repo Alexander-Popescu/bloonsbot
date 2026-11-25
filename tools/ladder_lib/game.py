@@ -345,6 +345,7 @@ def run_ladder_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier
         rep = bot.report() if hasattr(bot, "report") else {}
         res["forks"] = (rep or {}).get("forks_run")
         res["slowest_think_s"] = (rep or {}).get("slowest_think_s")
+        res["thinks_pending"] = (rep or {}).get("thinks_pending")
         res["opp_stats"] = {kk: v for kk, v in dict(pro.stats()).items() if kk != "react"}
         res["kill"] = {kk: v for kk, v in (rep or {}).items() if kk.startswith("kill")}
     except Exception as e:  # noqa: BLE001 - a ladder game never raises

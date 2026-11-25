@@ -1,9 +1,10 @@
 """The bot: :class:`PlanPlayer` plays its map's plan and leaves it only on a trigger
 (``docs/league/DECISION_DESIGN_2026-11-13.md``).
 
-Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing of ours is still on its way,
+Every call (:meth:`PlanPlayer.act`): bananas are collected; then
 
-1. on a **think** (every :data:`PERIOD_TICKS`, sooner when the danger trigger fires) the triggers are read:
+1. on a **think** (whether or not an action of ours is still on its way: those are in every fork as issued, and
+   an answer equal to one is not issued again) (every :data:`PERIOD_TICKS`, sooner when the danger trigger fires) the triggers are read:
    * **an attack**: the real position is forked :data:`~.react.HOLD_TICKS` ahead with the plan followed in it;
      a fork that ends below half the starting lives (below half already: with a life lost) is the trigger. The
      danger trigger (:mod:`~.danger`: a leak, or sent bloons deep on our side) brings this fork forward.
@@ -14,7 +15,7 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then, when nothing o
      against his own strongest rush at us, with a margin (:func:`~.react.kill`).
    A trigger's reaction: of the answers that hold, in their order (the plan's own steps first), the one that is
    back on the plan soonest (:func:`~.react.defend`), or the kill's sales and sends;
-2. else the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
+2. else, when nothing of ours is still on its way, the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
    the cash beyond the stream's, and the kill is called off when we would be dead before he is); else **the
    plan**: what :func:`~.plan.next` plays now (a due defence step, read before the think and played instead of
    it; else the first open economy step). What is done is read from the board, so after a reaction the bot is
@@ -229,6 +230,7 @@ class PlanPlayer:
         self.kill_think_s = [0.0, 0.0]  # the slowest think with no kill fork, with one
         self._shown: Any = None
         self.n_thinks = self.reactions = self.kills = self.steps_played = 0
+        self.thinks_pending = 0  # the thinks that ran with an action of ours on its way
         self._forks0 = R.FORKS[0]
 
     def reset(self, info: Any) -> None:
@@ -278,13 +280,12 @@ class PlanPlayer:
             self._think_at = min(self._think_at, self._last_think + URGENT_TICKS)
         acts: list[Any] = []
         self._of = {}
-        if not self._pending:
-            nx = P.next(self.steps, st, me, self.gd, self.dropped)
-            # a due defence step the cash covers is played before any think
-            thought = tick >= self._think_at and (nx is None or nx[0] < len(self.steps.economy))
-            if thought:
-                acts = self._think(st, me, tick)
-            # a kill under way: no plan step is played with its cash
+        nx = P.next(self.steps, st, me, self.gd, self.dropped)
+        # a due defence step the cash covers is played before any think (with an action on its way it waits)
+        thought = tick >= self._think_at and (nx is None or nx[0] < len(self.steps.economy) or bool(self._pending))
+        if thought:
+            acts = self._think(st, me, tick)
+        if not self._pending:  # a kill under way: no plan step is played with its cash
             acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought, nx))
         if acts:
             token = f"plan@{tick}"
@@ -474,13 +475,16 @@ class PlanPlayer:
             c = P.cost([a for a in self._stream if type(a).__name__ == "SendBloons"] or self._stream, st, me, gd)
             spare = clone_state(st)
             spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
-        ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows)
+        self.thinks_pending += bool(self._pending)
+        ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows,
+                       pending=[(a, t + R.delay(a)) for a, t, _i in self._pending])
         rows += off
         self._keep = R.keeps(rows)  # the cash is waited for: no money step meanwhile
-        acts = [self._own(st, me, a) for a in ans.actions] if ans is not None else []
+        acts = [self._own(st, me, a) for a in ans.actions if all(a != x for x, _t, _i in self._pending)] \
+            if ans is not None else []
         self._kill_rows = []
         f0 = self.kill_forks
-        if len(rows) == 1 and not self._stream:  # our side holds as it is
+        if len(rows) == 1 and not self._stream and not self._pending:  # our side holds as it is
             k = self._kill(st, me, tick)
             if k is not None:
                 self.kills += 1
@@ -560,7 +564,8 @@ class PlanPlayer:
             self._note(f"log: {type(e).__name__}: {e}")
 
     def report(self) -> dict[str, Any]:
-        return {"decisions": self.n_thinks, "reactions": self.reactions, "kills": self.kills,
+        return {"decisions": self.n_thinks, "thinks_pending": self.thinks_pending, "reactions": self.reactions,
+                "kills": self.kills,
                 "steps_played": self.steps_played, "plan_steps": len(self.steps.all if self.steps else ()),
                 "kill_checks": self.kill_checks, "kill_forks": self.kill_forks, "kill_triggers": dict(self.kill_triggers),
                 "kill_think_s": {"without a kill fork": self.kill_think_s[0], "with": self.kill_think_s[1]},
