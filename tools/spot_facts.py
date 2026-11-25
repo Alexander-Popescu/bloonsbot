@@ -283,7 +283,8 @@ def rounds_main(search_files):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="spot and round facts (module docstring)")
-    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources"))
+    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources", "more", "add"))
+    ap.add_argument("--n-cover", type=int, default=12, help="more: N_COVER of the larger table")
     ap.add_argument("inputs", nargs="*", help="merge: the spots --out files")
     ap.add_argument("--maps", nargs="*", default=(), help="map or map:side (both sides when no side)")
     ap.add_argument("--cap", type=int, default=20)
@@ -301,6 +302,10 @@ def main(argv=None) -> int:
         return noise(a.inputs)
     if a.what == "summary":
         return summary()
+    if a.what == "more":
+        return more(a.maps, a.n_cover, a.out)
+    if a.what == "add":
+        return add(a.inputs)
     if a.what == "sources":
         return sources([m for m in a.maps] or sorted(json.loads(DATA.read_text(encoding="utf-8"))["maps"]))
     global QUIET
@@ -385,7 +390,7 @@ def summary():
     return 0
 
 
-RECORDED = ("data", "mirror", "pro_line")  # + "transfer:<map>": spots derived from recorded pro placements
+RECORDED = ("data", "mirror", "data-weak", "pro_line")  # + "transfer:<map>": derived from recorded placements
 
 
 def provenance(name, side):
@@ -405,6 +410,23 @@ def provenance(name, side):
     out = {}
     for p in ((d.get("simscore") or {}).get("picks") or {}).get(name, {}).get(side, ()):
         out[(p["tower"], round(p["spot"][0]), round(p["spot"][1]))] = str(p["side_source"])
+    # the pro block's clusters (``probook.build_pro_book``): every spot of the rebuilt maps with its side_source
+    for t, cl in (((d.get("pro") or {}).get("clusters") or {}).get(name, {}).get(side) or {}).items():
+        for c in cl:
+            s = str(c["side_source"])
+            if s in ("simscore", "book") and (int(c.get("n") or 0) > 0 or c.get("mirror_of") or c.get("transfer_of")):
+                s = "data-weak"  # probook step 2: a mirrored pro cluster snapped onto a recorded (weak) cluster
+            out[(t, round(c["x"]), round(c["y"]))] = s
+    # the base books the pro book starts from (book_sim.json, book.json): no recording in them
+    from bloonsim.maps_ai.book import BOOK_PATH, BOOK_SIM_PATH, load_book, side_spots
+
+    for path in (BOOK_SIM_PATH, BOOK_PATH):
+        try:
+            for t, pts in side_spots(load_book(path), name, side).items():
+                for x, y in pts:
+                    out.setdefault((t, round(x), round(y)), "book")
+        except Exception:  # noqa: BLE001 - a map the base book does not hold
+            pass
     gd = arena()[0]
     for t, x, y, s in pro_line_steps(name, loadout_key(tuple(BOT_TOWERS))):
         q = (x, y) if s == side else mirror(gd, name, s, side, x, y)
@@ -479,6 +501,99 @@ def sources(maps):
     print(f"\nfarms: sides with < 3 geometry farm spots {sum(n < 3 for _m, _s, n, _c in farm_rows)} of {len(farm_rows)}; "
           f"first 3 farm spots change with geometry only on {sum(c for *_x, c in farm_rows)}: "
           + ", ".join(f"{m} {s} ({n} geometry)" for m, s, n, c in farm_rows if c))
+    return 0
+
+
+def more(maps, n_cover, out):
+    """The coverage spots an ``AtomSource`` with ``N_COVER`` = ``n_cover`` adds over the search's own table
+    (``search.Game``'s, ``N_COVER`` 4), measured as :func:`spots_side` measures (one seed): per run the rows for
+    :func:`add`. The larger table is built here with ``dataclasses.replace(LadderParams(), N_COVER=n_cover)``, the
+    way ``Game.__init__`` builds its own, so ``search.py`` is unchanged."""
+    import dataclasses
+
+    from ladder_lib.atoms import AtomSource
+    from ladder_lib.params import LadderParams
+    from ladder_lib.search import ME, Game
+
+    runs = []
+    for name in maps:
+        for side in ("left", "right"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                g = Game(name, side, 1, LadderParams())
+                big = AtomSource.build(g.root.state, ME, g.gd, g.towers, 1,
+                                       dataclasses.replace(LadderParams(), N_COVER=n_cover, TARGETING_ATOMS=False))
+            cfg = g.root.state.config
+            res = {}
+            for tower, label, seq in CONFIGS:
+                old = [(x, y) for x, y, _w in g.src.spots.get(tower) or ()]
+                new = [(x, y) for x, y, w in big.spots.get(tower) or ()
+                       if w == "coverage" and all(math.dist((x, y), q) > 0.5 for q in old)]
+                rows = []
+                for k, (x, y) in enumerate(new):
+                    r = {t[0]: one(g.gd, cfg, tower, seq, x, y, t) for t in TESTS}
+                    rows.append({"table_index": None, "x": float(x), "y": float(y), "from": "coverage",
+                                 "cover_count": n_cover, "cover_index": k + 1,
+                                 "lives": {t: float(v[0]) for t, v in r.items()},
+                                 "lives_per_seed": {t: [v[0]] for t, v in r.items()},
+                                 "pops": float(sum(v[1] for v in r.values())),
+                                 "total": float(sum(v[0] for v in r.values()))})
+                res[label] = rows
+            runs.append({"map": name, "side": side, "configs": res})
+            Path(out).write_text(json.dumps({"runs": runs}), encoding="utf-8")
+            print(f"done {name} {side}: " + ", ".join(f"{k} +{len(v)}" for k, v in res.items()), flush=True)
+    return 0
+
+
+def add(inputs):
+    """The rows of :func:`more` runs appended to :data:`DATA` (each config's ranks recomputed over all its rows);
+    then per config: the sides whose measured best is an added spot, the gain against the previous best, and the
+    sides whose best spot is not recorded-derived (a first-5 window of geometry and base-book spots ordered by
+    measured rank holds it)."""
+    d = json.loads(DATA.read_text(encoding="utf-8"))
+    prev = {}
+    for f in inputs:
+        for run in json.loads(Path(f).read_text(encoding="utf-8"))["runs"]:
+            for lab, rows in run["configs"].items():
+                cur = d["maps"][run["map"]][run["side"]][lab]
+                key = (run["map"], run["side"], lab)
+                prev.setdefault(key, min(r["total"] for r in cur))
+                have = {(round(r["x"], 1), round(r["y"], 1)) for r in cur}
+                cur += [r for r in rows if (round(r["x"], 1), round(r["y"], 1)) not in have]
+    for m, sides in d["maps"].items():
+        for sd, cf in sides.items():
+            for lab, rows in cf.items():
+                for k, f in (("rank", lambda r: r["total"]),
+                             ("rank_natural", lambda r: sum(r["lives"][t] for t in NATURAL)),
+                             ("rank_sends", lambda r: sum(r["lives"][t] for t in SENDS))):
+                    for i, r in enumerate(sorted(rows, key=lambda r: (f(r), -r["pops"]))):
+                        r[k] = i + 1
+    d["header"]["added"] = ("rows with table_index null: the coverage spots an AtomSource with N_COVER = cover_count "
+                            "adds over the search's own table (spot_facts.py more), measured with one seed")
+    DATA.write_text(json.dumps(d, indent=1) + "\n", encoding="utf-8")
+    kind_of = {}
+    for (m, sd, lab), p in sorted(prev.items()):
+        if (m, sd) not in kind_of:
+            prov = provenance(m, sd)
+            kind_of[(m, sd)] = prov
+    print("| config | sides | best is an added spot | gain, median / best (lives) | best is not recorded-derived |\n"
+          "|---|---|---|---|---|")
+    for _t, lab, _s in CONFIGS:
+        n = gain = 0
+        gains, nonrec = [], 0
+        for (m, sd, lb), p in prev.items():
+            if lb != lab:
+                continue
+            rows = d["maps"][m][sd][lab]
+            best = min(rows, key=lambda r: r["rank"])
+            n += 1
+            if best["table_index"] is None:
+                gain += 1
+                gains.append(p - best["total"])
+            src = best["from"] if best["from"] != "pro_book" else kind_of[(m, sd)].get(
+                (_t, round(best["x"]), round(best["y"])), "pro_book unmatched")
+            nonrec += not (src in RECORDED or src.startswith("transfer"))
+        print(f"| {lab} | {n} | {gain} | " + (f"{S.median(gains):.0f} / {max(gains):.0f}" if gains else "-")
+              + f" | {nonrec} |")
     return 0
 
 
