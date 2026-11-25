@@ -49,7 +49,7 @@ from bloonsim.decision_core.plan import Plan, Step
 
 SCHEMA = "plan-search/3"
 #: plans kept a layer; items a plan may have; processes valuing plans beside the search's own
-WIDTH, MAX_ITEMS, WORKERS = 2, 16, 12
+WIDTH, MAX_ITEMS, WORKERS = 3, 16, 12
 #: the income an eco item adds
 ECO_STEP = 10.0
 #: the ticks a value game runs at a time past an estimate (the live think period)
