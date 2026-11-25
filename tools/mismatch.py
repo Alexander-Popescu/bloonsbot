@@ -87,6 +87,28 @@ def read_search_logs(d: Path, map_name: str | None) -> list[tuple[str, float, in
     return out
 
 
+def read_clock(d: Path) -> dict:
+    """(map, side) -> {round M: tick} from each search log's "round N over" lines: the first fork end of the best
+    line, "ends r<M>+<o> (t<tick>", round M starting (round M-1 ending) at tick - o."""
+    out: dict = {}
+    for f in sorted((d / "search" / "_proc").glob("*.log")):
+        text = f.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r"^round \d+ over:.*?ends r(\d+)\+(\d+) \(t(\d+)", text, re.M):
+            out.setdefault(tuple(f.stem.rsplit("_", 1)), {})[int(m[1])] = int(m[3]) - int(m[2])
+    return out
+
+
+def clock(g: dict, ends: dict) -> list:
+    """One line, not counted: the game's round starts (``round_ticks``) beside the search's for the rounds both have."""
+    game = {int(r): int(t) for r, t in (g.get("round_ticks") or {}).items()}
+    srch = ends.get((g["map"], g["side"])) or {}
+    rs = sorted(set(game) & set(srch))
+    far = any(abs(srch[r] - game[r]) > 150 for r in rs)
+    return [(None, f"clock {g['fid']}: round starts game/search (search log fork ends) "
+             + (", ".join(f"r{r} {game[r]}/{srch[r]} ({srch[r] - game[r]:+d})" for r in rs) or "none in common")
+             + ("; round clock differs" if far else ""))]
+
+
 # ---- helpers ----
 def attack(r: dict) -> bool:
     return any(x.get("kind") == "attack" and x.get("state") == "does not hold" for x in r.get("rows") or ())
@@ -320,10 +342,12 @@ def off_rules(g: dict) -> list[str]:
     return sorted({str(a[3]) for a in g.get("pro_actions") or () if a[2] == "ActivatePower" and a[3] not in BOT_POWERS})
 
 
-def seat_lines(games: list[dict], vs: dict, plans: dict, k: int) -> list:
-    """The checks of these seats: per game, then M5 over their verdicts and M8 over their plan sides."""
+def seat_lines(games: list[dict], vs: dict, plans: dict, k: int, ends: dict) -> list:
+    """The checks of these seats: per game (its clock line first), then M5 over their verdicts and M8 over their
+    plan sides."""
     found: list = []
     for g in games:
+        found += clock(g, ends)
         for f in (m1, m2, m3, m6, m7, m9):
             found += f(g, k)
         found += m4(g, k, vs.get(g["fid"]))
@@ -340,12 +364,12 @@ def check(version: str, k: int, map_name: str | None) -> int:
         return 1
     games, plans = read_games(d, k, map_name), read_plans(d, map_name)
     vs = {v["fid"]: v for v in read_verdict(d, k, map_name)}
-    off = {g["fid"]: p for g in games if (p := off_rules(g))}
-    found = seat_lines([g for g in games if g["fid"] not in off], vs, plans, k)
+    off, ends = {g["fid"]: p for g in games if (p := off_rules(g))}, read_clock(d)
+    found = seat_lines([g for g in games if g["fid"] not in off], vs, plans, k, ends)
     for g in games:
         if g["fid"] in off:
             mark = f" (pro used {', '.join(off[g['fid']])}: seat outside the rules, not counted)"
-            found += [(None, s + mark) for _, s in seat_lines([g], vs, plans, k)]
+            found += [(None, s + mark) for _, s in seat_lines([g], vs, plans, k, ends)]
     logs = read_search_logs(d, map_name)
     found += m10(plans) + m1_search(logs) + m11(logs)
     for _, s in found:
