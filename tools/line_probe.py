@@ -185,21 +185,50 @@ def traced(S, info: list) -> None:
 
 
 def clocked(S, seen: dict) -> None:
-    """``--why``: ``Game.fwd`` wrapped: until the first call that goes back in time (the value game's common start
-    played), per round the last (tick, per field: natural waves all spawned, natural bloons alive, completed) seen
-    after a call (``seen[round]``)."""
+    """``--why``: ``Game.fwd`` wrapped. (a) Until the first chunk that goes back in time (the value game's common
+    start played), after every ``react.run`` chunk (its ``answer``, so a call that crosses a round is seen inside
+    it), a line whenever the round flow changes: tick (ticks into the round), per field (natural waves all spawned,
+    natural bloons alive, completed at +ticks), the host's completion and the guest message's arrival (+ticks), the
+    round timers (round, reason, 30-tick periods left), the round messages in flight (kind, deliver tick)
+    (``seen["log"]``). (b) Every call of more than ``CHUNK`` ticks (``Game.go``'s jump to ``est``) that ends in a
+    later round than it began: (round before, ticks asked, ticks into the new round at its end) (``seen["cross"]``)."""
+    from bloonsim.decision_core import plan as P
+
     fwd0 = S.Game.fwd
+    seen.update(log=[], cross=[], last=None, t=-1, stop=False)
+
+    def tk(st, x):
+        return None if x is None else int(round(float(x) * 60)) - int(round(float(st.round.round_started_at) * 60))
+
+    def rec(q, _n):
+        st, t = q.state, int(q.tick)
+        if seen["stop"] or t < seen["t"]:
+            seen["stop"] = True
+            return
+        seen["t"] = t
+        row = (int(st.round.current or 0),
+               tuple((all(w.finished for w in sd.spawner.natural_waves), int(sd.round.natural_alive) > 0,
+                      tk(st, sd.round.completed_at)) for sd in st.sides),
+               tk(st, st.round.host_completed_at), tk(st, st.round.guest_completed_at),
+               tuple(sorted((int(x.round), str(x.reason)) for x in st.round.timers)),
+               tuple(sorted((str(m.kind), m.deliver_at, m.posted_tick) for m in st.network if "round" in str(m.kind))))
+        if row != seen["last"]:
+            seen["last"] = row
+            alive = [int(sd.round.natural_alive) for sd in st.sides]
+            left = [(int(x.round), str(x.reason), round((float(x.threshold) - float(x.elapsed)) * 60))
+                    for x in st.round.timers]
+            seen["log"].append(f"t{t} (+{P.clock(st)[1]}) r{row[0]} fields (spawned, alive, completed) "
+                               f"{[(a, n, c) for (a, _b, c), n in zip(row[1], alive)]} host done {row[2]} "
+                               f"guest msg {row[3]} timers (round, reason, ticks left) {left} msgs {row[5]}")
 
     def fwd(self, r, ticks, **kw):
+        r0 = int(r.round)
+        if not seen["stop"]:
+            a0 = kw.get("answer")
+            kw = dict(kw, answer=(lambda q, n: (rec(q, n), a0(q, n))) if a0 else rec)
         out = fwd0(self, r, ticks, **kw)
-        st, t = out.state, int(out.tick)
-        if seen.get("t", -1) <= t and not seen.get("stop"):
-            seen["t"] = t
-            seen[int(st.round.current or 0)] = (t, [(all(w.finished for w in sd.spawner.natural_waves),
-                                                     int(sd.round.natural_alive), sd.round.completed_at is not None)
-                                                    for sd in st.sides])
-        else:
-            seen["stop"] = True
+        if ticks > S.CHUNK and int(out.round) > r0:
+            seen["cross"].append((r0, int(ticks), P.clock(out.state)[1]))
         return out
 
     S.Game.fwd = fwd
@@ -240,7 +269,6 @@ def task(job: tuple) -> dict:
         if why:
             seen: dict = {}
             clocked(S, seen)
-            plans = dict([next(iter(plans.items()))])
             out["why"] = seen
         out["setup_s"] = round(time.perf_counter() - t0, 1)
         prof = ticks = None
@@ -267,6 +295,9 @@ def task(job: tuple) -> dict:
                 prof.disable()
             for x, i in zip(games[1:], info):
                 x["rinfo"] = i
+            if why:
+                out.setdefault("cross", []).append((name, list(seen["cross"])))
+                del seen["cross"][:]
             out["plans"].append((name, v, S.words(p), round(time.perf_counter() - t, 1), R.FORKS[0] - n, games))
             if ticks:
                 out.setdefault("ticks", []).append((name, ticks[0] - n0))
@@ -483,8 +514,10 @@ def main() -> int:
                 ends = [x["tick"] for p in res["plans"] if p[0] == name for x in p[5]]
                 print(f"({name}) ticks stepped {n:,}; the three games' ends {ends}; ratio {n / max(ends):.1f}",
                       flush=True)
-            for r, v in sorted((r, v) for r, v in (res.get("why") or {}).items() if isinstance(r, int)):
-                print(f"round {r} last seen t{v[0]}: per field (natural waves spawned, natural alive, completed) {v[1]}",
+            for line in (res.get("why") or {}).get("log", ()):
+                print("  flow " + line, flush=True)
+            for name, cr in res.get("cross") or ():
+                print(f"({name}) jumps into the next round (round before, ticks asked, ticks into the new round): {cr}",
                       flush=True)
             for s in res.get("profile") or ():
                 print(s, flush=True)
