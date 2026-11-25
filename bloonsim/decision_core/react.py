@@ -109,7 +109,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         steps: P.Plan = P.Plan(), sold: Any = (), ticks: int = HOLD_TICKS,
         towers: Sequence[str] | None = None, goal: int | None = None, least: int = 0, late: Sequence[Any] = (),
         sales: bool = True, whole: bool = False, issued: Sequence[tuple[Any, int]] = (), money: bool = True,
-        answer: Any = None) -> tuple[int, int, int, Any, int | None]:
+        answer: Any = None, zero: bool = False) -> tuple[int, int, int, Any, int | None]:
     """One fork of ``state``: (lives we lost, lives he lost, ticks it ran: to the death when a side dies, the fork's
     rollout at its end, the ticks after which every step of ``steps.all`` up to index ``goal`` was done: None, not within
     ``ticks``). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
@@ -131,7 +131,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     and on their way, submitted after ``ours`` at that tick (now, if it has passed); no plan step is played before
     the last of them has landed, as live. ``money`` False: no economy step of the plan is played (the position
     without economy: :func:`defend`'s hold forks). ``answer(rollout, ticks run)``: called after every chunk (the
-    stream's target buying his defence in a kill's fork, :func:`_answer`)."""
+    stream's target buying his defence in a kill's fork, :func:`_answer`). ``zero``: the thinks' :func:`defend`
+    holds only when its fork loses no lives."""
     from bloonsim.constants import SEND_QUEUE_SIZE
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import CollectAt
@@ -165,7 +166,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         nonlocal think, short, steps
         steps = P.fit(steps, ms, me, gd, sold)[0]
         rows: list = []
-        a = defend(ms, me, gd, towers, steps, sold, rows, sales)
+        a = defend(ms, me, gd, towers, steps, sold, rows, sales, zero=zero)
         short = not held(rows)
         think = now + (THINK_TICKS if a is None else max(map(delay, a.actions), default=DELAY_TICKS) + 6)
         for x in () if a is None else a.actions:
@@ -389,11 +390,12 @@ def _resort(a: Answer) -> tuple:
 
 
 def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[P.Step], sold: Any, rows: list,
-           sales: bool = True, pending: Sequence[tuple[Any, int]] = ()) -> Answer | None:
+           sales: bool = True, pending: Sequence[tuple[Any, int]] = (), zero: bool = False) -> Answer | None:
     """Fork the position :data:`HOLD_TICKS` ahead with the plan's defence followed and no economy step played (the
     position without economy, ``run``'s ``money``). It holds when the fork takes at most the lives one rush may
     take (``plan.spare``: a third of the lives above half; at or below half: none), counting
-    :data:`DEFEND_MARGIN` times the lives the fork loses (``plan.past``). Fork ends are ordered by ``plan.score`` of
+    :data:`DEFEND_MARGIN` times the lives the fork loses (``plan.past``); ``zero``: only when the fork loses no
+    lives (the plan search's test opponent). Fork ends are ordered by ``plan.score`` of
     the lives left after that margin and the economy. When it does not hold, the plan's open defence steps the cash covers (:func:`answers`
     group 0: one, then it and the next, ...) are forked first, each as the base fork with them bought now; the
     first that holds is taken. Else fork every other answer the cash pays in their order (upgrades of standing
@@ -429,7 +431,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
 
     lives = int(state.players[int(me)].lives)
     after = lambda lost: lives - math.ceil(lost * DEFEND_MARGIN) if lost < lives else 0  # noqa: E731
-    holds = lambda lost: P.past(lost, lives) == 0  # noqa: E731
+    holds = lambda lost: lost == 0 if zero else P.past(lost, lives) == 0  # noqa: E731
     # the order of fork ends: ``plan.score`` of the lives left after the margin and the economy
     rank = lambda left, r, n: P.score(economy_of(r.state, me, gd) if left > 0 else 0.0, left, n)  # noqa: E731
     new = lambda acts: tuple(x for x in acts if all(x != y for y, _t in pending))  # noqa: E731 - not on its way
