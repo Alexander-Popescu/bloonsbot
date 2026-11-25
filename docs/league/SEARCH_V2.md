@@ -23,14 +23,17 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
 6. A round whose kept lines all die is searched again (`Search.round` strict): a line is tested (test A) when it
    is first kept after a purchase and passed over when it dies, lines that bought defence in the round rank first;
    the lines that come out get the test of 5 with their whole line.
-7. The defence requirement of round k (`Game.requirement`, `Game.holds`), computed before the search. A board holds
-   round r when, of `react.rushes` for the peer budget (the board's income x the income payouts, `give_cash_timer`,
-   in round r as the parent board plays it from its start to its end with nothing done), the row that takes most
-   lives from the towers standing alone (no
-   think, no power, nothing bought or sold), forked again with the bot defending as live (the line its plan, its
-   cash 0 at the start and the income the engine pays, none of our powers (their uses set as spent), no sale: `react.run(sales=False)`),
-   loses at most `allowance` = (start lives - `HALF_LIVES`) // `REQ_RUSHES` (3) = 25 lives; every fork runs on to
-   the end of round r. The board of the stored plan's rounds before k, played to the start of round k+1 with
+7. The defence requirement of round k (`Game.requirement`, `Game.holds`), computed before the search. The peer is
+   the stored plan played through its round k (the round k of the line the last search kept as its best; round 1:
+   the empty board): the peer budget is his income at the start of round k+1 x the income payouts
+   (`give_cash_timer`) in his round k+1 with nothing more done, one number a round. A board holds round k+1 when,
+   of `react.rushes` for that budget (the 3 largest sets and the largest of each other damage immunity), the row
+   that takes most lives from the towers standing alone (no think, no power, nothing bought or sold), forked again
+   with the bot defending as live (the line its plan, its cash 0 at the start and the income the engine pays, none
+   of our powers (their uses set as spent), no sale: `react.run(sales=False)`), loses at most `plan.spare` of the
+   board's lives (the live hold bar: the lives above `HALF_LIVES` over `BUFFER_RUSHES`, 25 of 150); every fork
+   runs the length of the peer's round k+1 (`react.run(whole=True)`: the defence thinks to the end). The requirement
+   line of the log gives the peer's numbers and the forks made (`react.FORKS`). The board of the stored plan's rounds before k, played to the start of round k+1 with
    nothing bought and its cash set to 0, gets purchases until it holds round k+1: each time, of every next upgrade
    of a standing non-farm tower and every new non-farm tower at the search's spots for it (the cost not taken from
    the cash), the one with the most lives saved per dollar (an upgrade before a new tower within 10%); it stops
