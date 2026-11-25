@@ -1,7 +1,7 @@
 """Named plans of one map side against the recorded pro seats where the bot sits on that side: per plan and ladder
 round the plan is written as the side of the map's plan file (``plan.save``, the worktree's ``plan.PLANS_DIR``,
 which the games read; the file's previous text is put back at the end), the games are played by ``ladder.py run``
-(version ``worktree``, ``--out-version pvp_<plan>_<round>``, only those seats) and judged by ``ladder.py table``'s
+(version ``worktree``, ``--out-version pvp_<tag><plan>_<map>_<side>_<round>``, only those seats) and judged by ``ladder.py table``'s
 ``write_table``; then per map side ONE table (rows = seats; per plan and round: lives bot/pro, economy bot/pro, the
 whole verdict at T(K+2)) and per plan, round and seat one line: purchases (tick, item, price, L plan item / R
 reaction answer), sends and their cost, income at the end, the tick farm 2/0 landed, lives at each round's end,
@@ -10,7 +10,7 @@ for > 600 ticks), the decision notes naming a spot or a refusal.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/plan_vs_pros.py [--maps M ...] [--side S]
         [--min-seats N] [--plans P2 W11] [--shape S1 --apprentice measured|first] [--search VERSION ROUND]
-        --rounds 1,2 [--procs 3] [--cap-s 290] [--out file.md]
+        --rounds 1,2 [--procs 3] [--cap-s 290] [--tag T] [--out file.md]
 
 A named plan is a row of :data:`PLANS` (``line_probe.py``'s notation; the eco item's set is :data:`ECO_SET`);
 ``--search VERSION ROUND`` adds the plan the search saved under ``ladder/VERSION/own/rROUND/search/<map>_<side>.json``
@@ -18,7 +18,8 @@ A named plan is a row of :data:`PLANS` (``line_probe.py``'s notation; the eco it
 ``S1-<apprentice>``). Without ``--maps``: every map of the ladder seats with ``--min-seats`` seats; without
 ``--side``: both sides that have seats. First printed: per map side, plan and round the seats, passes, median lives
 and economy bot/pro and the worst seat, over the counted seats whose opponent used no ``SabotagePower_*`` /
-``BloonPower_*`` power by T(K+2) (those are marked ``*``); under each seat line the pro's purchases to T(K+2).
+``BloonPower_*`` power by T(K+2) (those are marked ``*``); then per plan and round the medians over every seat
+played (bot economy / pro economy, bot lives); under each seat line the pro's purchases to T(K+2).
 """
 
 from __future__ import annotations
@@ -243,6 +244,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--procs", type=int, default=3)
     ap.add_argument("--cap-s", type=float, default=290.0, help="wall seconds a game may take")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--tag", default="", help="out versions pvp_<TAG><plan>_<round> (a second run that does not "
+                                              "reuse the first's games)")
     a = ap.parse_args(argv)
     t0 = time.perf_counter()
     table, apps = named(), {}
@@ -255,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     gd = arena()[0]
     before = {m: (PL.PLANS_DIR / f"{m}.json").read_text(encoding="utf-8")
               if (PL.PLANS_DIR / f"{m}.json").is_file() else None for m in maps}
+    meds: dict = {}
     out, lines, summary = [], [], ["## Summary per map side and round (at T(K+2); * = his power used on the bot, "
                                    "not counted)", "", "| map side | K | seats | pass | lives bot/pro | economy bot/pro "
                                    "| worst seat (lives, economy bot/pro) |", "|---|---|---|---|---|---|---|"]
@@ -273,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
                     for k in rounds:
                         plan = make[name](k)
                         PL.save(mp, side, plan)
-                        vid = f"pvp_{name}_{mp}_{side}_{k}"
+                        vid, t1 = f"pvp_{a.tag}{name}_{mp}_{side}_{k}", time.perf_counter()
                         buf = io.StringIO()
                         with contextlib.redirect_stdout(buf):
                             rc = LG.main_run(["--version", "worktree", "--round", str(k), "--procs", str(a.procs),
@@ -291,6 +295,7 @@ def main(argv: list[str] | None = None) -> int:
                             b, p = w.get("B") or {}, w.get("P") or {}
                             pw = his_powers(g, int(b.get("tick") or p.get("T") or 10 ** 9))
                             cells[(v["fid"], name, k)] = verdict_cell(v)
+                            meds.setdefault((name, k), []).append((b.get("eco"), p.get("eco"), b.get("lives")))
                             if pw:
                                 cells[(v["fid"], name, k)] = (*cells[(v["fid"], name, k)][:2], "* " + ",".join(pw))
                             lines.append(seat_line(g, plan, gd, k) +(f" | his powers {','.join(pw)}" if pw else ""))
@@ -298,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
                                 rows.append((v["fid"], b["lives"], p["lives"], b["eco"], p["eco"], not w.get("fail")))
                                 lines.append(f"    pro {v['fid']}: " + pro_line(g, int(p.get("T") or b.get("tick")
                                                                                        or 10 ** 9)))
-                        lines.append("")
+                        lines += [f"({time.perf_counter() - t1:.0f} s)", ""]
                         if rows:
                             m2 = lambda i: f"{statistics.median(r[i] for r in rows):,.0f}"  # noqa: E731
                             wr = min(rows, key=lambda r: (r[1] - r[2], r[3] - r[4]))
@@ -322,7 +327,20 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 f.write_text(txt, encoding="utf-8")
         PL._doc.cache_clear()
-    text = "\n".join(summary + [""] + out + lines + [f"{len(maps)} maps, {time.perf_counter() - t0:.0f} s"])
+
+    def med(xs: list) -> str:
+        xs = [x for x in xs if x is not None]
+        return f"{statistics.median(xs):,.0f}" if xs else "-"
+
+    names = list(dict.fromkeys(n for n, _k in meds))
+    summ = ["", "## Medians over the seats (bot economy / pro economy, bot lives) at T(K+2)", "",
+            "| plan | " + " | ".join(f"r{k} economy bot / pro | r{k} lives" for k in rounds) + " |",
+            "|---|" + "---|---|" * len(rounds)]
+    for n in names:
+        summ.append(f"| {n} | " + " | ".join(
+            f"{med([x[0] for x in meds.get((n, k), ())])} / {med([x[1] for x in meds.get((n, k), ())])} | "
+            f"{med([x[2] for x in meds.get((n, k), ())])}" for k in rounds) + " |")
+    text = "\n".join(summary + summ + [""] + out + lines + [f"{len(maps)} maps, {time.perf_counter() - t0:.0f} s"])
     print(text)
     if a.out:
         Path(a.out).write_text(text + "\n", encoding="utf-8")

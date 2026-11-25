@@ -472,8 +472,8 @@ class LivePlayer:
         tx = getattr(p, "transaction", None)
         if tx is not None:
             info["transaction"] = tx
-            if getattr(p, "tx_cancel", None):
-                info["tx_cancel"] = str(p.tx_cancel)
+        if getattr(p, "tx_cancel", None):  # the plan player's reaction answer (decision_core.player.PlanPlayer.act)
+            info["tx_cancel"] = str(p.tx_cancel)
         burst = getattr(p, "burst_out", None)  # [live-caps-pro] this act's kill-burst schedule (dec-powers)
         if burst is None:
             burst = getattr(getattr(p, "player", None), "burst_out", None)
@@ -1201,6 +1201,9 @@ class LiveLoop:
             if not keep:
                 self._not_enacted(token, "every action refused by the guard or held back")
                 return
+            skipped = [a for a, _t in paced if not any(a is k for k in keep)]
+            if skipped:  # never submitted: the player is told (it has no result to wait for)
+                self._not_run(token, skipped, "refused by the guard or held back")
             tx = transaction_of(keep, tick, req.seq, gaps=kgaps, ticks_per_s=tps, token=token or "")
         else:
             ktags = [None] * len(tx.steps)
