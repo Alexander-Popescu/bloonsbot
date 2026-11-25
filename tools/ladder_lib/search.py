@@ -29,7 +29,8 @@ his round.
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is expanded once a
 round with every purchase, bought now or at the first layer of the round the cash allows; eco sends and Red Hot
 Spikes are offered at every layer. Inside a round the lines are kept in groups by the set of defence purchases
-(non-farm towers placed and upgraded) they made in the round, every group's best before any group's second, up to
+(non-farm towers placed and upgraded) they made in the round and their Red Hot Spikes steps, every group's best
+before any group's second, up to
 ``WIDTH`` (:meth:`Search.select`). At a valued round's end the best ``END_N`` lines of each group are valued by
 their futures and the ``WIDTH`` best by that value go on (:meth:`Search.end`). Round k's search plays the stored
 plan's rounds before k, searches rounds k to k+2 and stores the line's rounds up to k+1 (``ladder.py rounds`` does
@@ -50,7 +51,7 @@ SCHEMA = "plan-search/2"
 #: the plan clock's grid in ticks
 D = 60
 #: lines kept per layer; of each group (defence purchases of the round) valued by their futures at a round's end
-WIDTH, END_N = 32, 2
+WIDTH, END_N = 32, 1
 #: coverage spots per tower type besides the map book's spots
 N_COVER = 4
 #: the rounds after a future's round m+1 before its economy is read (the same round for the three futures, a rush
@@ -444,8 +445,8 @@ class Search:
 
     def select(self, nodes: Sequence[Node], rnd: int, per: int = WIDTH) -> list[Node]:
         """Duplicates merged on the state hash; kept: up to ``WIDTH`` by value, in groups by the set of defence
-        purchases (non-farm towers placed and upgraded) of the line in round ``rnd``, every group's best before any
-        group's second, at most ``per`` of a group."""
+        purchases (non-farm towers placed and upgraded) of the line in round ``rnd`` and its Red Hot Spikes steps,
+        every group's best before any group's second, at most ``per`` of a group."""
         seen: set = set()
         groups: dict[tuple, list[Node]] = defaultdict(list)
         eco = self.g.src.eco
@@ -455,8 +456,8 @@ class Search:
                 self.c["merged"] += 1
                 continue
             seen.add(h)
-            groups[tuple(sorted(s[2:] for s in n.line if s[0] == rnd and s[2] in ("place", "upgrade")
-                                and s[3] not in eco))].append(n)
+            groups[(tuple(sorted(s[2:] for s in n.line if s[0] == rnd and s[2] in ("place", "upgrade")
+                                 and s[3] not in eco)), sum(s[2] == "power" for s in n.line))].append(n)
         ranked = sorted(((i, -n.val, j, n) for j, g in enumerate(groups.values()) for i, n in enumerate(g[:per])),
                         key=lambda x: x[:3])
         self.c["cut"] += max(0, sum(len(g) for g in groups.values()) - min(WIDTH, len(ranked)))

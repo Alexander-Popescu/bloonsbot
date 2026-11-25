@@ -28,8 +28,9 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    played through its round k (round 1: the empty board), then each later round by `Game.invest`; the budget of a
    round is his cash at its start plus his income x the income payouts (`give_cash_timer`) in it.
 7. The beam (`Search.select`): inside a round the lines are kept in groups by the set of defence purchases
-   (non-farm towers placed and upgraded) they made in the round, every group's best before any group's second, up
-   to `WIDTH` (32). At a valued round's end (`Search.end`) the best `END_N` (2) of each group are valued by their
+   (non-farm towers placed and upgraded) they made in the round and their Red Hot Spikes steps, every group's best
+   before any group's second, up to `WIDTH` (32). At a valued round's end (`Search.end`) the best `END_N` (1) of
+   each group are valued by their
    futures and the `WIDTH` best by that value go on.
 8. A step's offset is `plan.clock`'s: the layers of a round count from the round's start.
 
