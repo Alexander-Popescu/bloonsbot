@@ -1,7 +1,7 @@
 """The plan search's value (``ladder_lib.search``, :meth:`Game.value`) of four fixed plans on one map side, round 1
 (the horizon: round 3's end): economy [farm at (20,20), farm 1/0, farm 2/0, eco to 270] and defence (P1) none; (P2)
-Apprentice at (170,160) by round 2; (P3) that Apprentice without a round; (P4) P2's and Apprentice 0/1 without a
-round. Each printed with its three games.
+Apprentice at (170,160) by round 2; (P3) that Apprentice without a round; (W) economy [farm at (120,153), farm at
+(220,300), farm at (20,20), farm 1/0, eco to 260], no defence. Each printed with its three games.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/line_probe.py --map M --side S
 """
@@ -34,7 +34,9 @@ def main() -> int:
            Step("upgrade", farm, (20.0, 20.0), 0, 2), Step("eco", what=g.eco_set, income=270.0))
     plans = {"P1": Plan(eco), "P2": Plan(eco, (Step("buy", app, at, round=2),)),
              "P3": Plan(eco, (Step("buy", app, at),)),
-             "P4": Plan(eco, (Step("buy", app, at, round=2), Step("upgrade", app, at, 1, 1)))}
+             "W": Plan((Step("buy", farm, (120.13, 153.1)), Step("buy", farm, (220.0, 300.0)),
+                        Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
+                        Step("eco", what=g.eco_set, income=260.0)))}
     with S.pool(g) as ex:
         for (name, p), v in zip(plans.items(), ex.map(S._value, plans.values())):
             print(f"({name}) {v[0]:.0f} {S.words(p)}; {v[2]} s, {v[3]} forks", flush=True)

@@ -24,7 +24,7 @@ from bloonsim.decision_core.plan import DEFEND_MARGIN
 HOLD_TICKS = 1200
 #: the player thinks this often
 THINK_TICKS = 60
-#: the answers that hold are forked on with the plan and compared; the list is cut after this many
+#: the answers that hold are forked on with the plan and compared; of each resort (:func:`_resort`) at most this many
 HOLD_N = 3
 #: the checkpoint when the plan has no open step due by the next round's end: this many of its next open steps
 GOAL_N = 3
@@ -396,9 +396,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     :data:`DEFEND_MARGIN` times the lives the fork loses (``plan.past``). Fork ends are ordered by ``plan.score`` of
     the lives left after that margin and the economy. When it does not hold, the plan's open defence steps the cash covers (:func:`answers`
     group 0: one, then it and the next, ...) are forked first, each as the base fork with them bought now; the
-    first that holds is taken. Else fork the other answers in their order (every fork with the plan step a
-    placement plays closed by it, ``plan.claim``) until :data:`HOLD_N` of them hold or the resort
-    (:func:`_resort`) of the first that holds ends. When none of the answers the cash pays holds, each purchase the cash does not pay is forked as
+    first that holds is taken. Else fork every other answer the cash pays in their order (upgrades of standing
+    towers, then new towers, each cheapest first; every fork with the plan step a placement plays closed by it,
+    ``plan.claim``), of each resort (:func:`_resort`) until :data:`HOLD_N` of it hold; once one holds, no power and
+    no purchase the cash does not pay is tried. When none of the answers the cash pays holds, each purchase the cash does not pay is forked as
     bought from cash as soon as the cash covers it (``late``, no money step of the plan played before it), in
     the answers' order, until one holds: that one is the waiting fork (the purchase a think buys once the cash
     is there); when none holds, the one that loses fewest lives (its row's ``keep``: it loses fewer than the fork
@@ -423,7 +424,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     (action, the tick it lands) of ours issued and not yet resolved, in every fork as issued (``run``'s
     ``issued``); an answer's action equal to one of them is not in its fork again.
 
-    At most 2 + the answers + :data:`HOLD_N` forks."""
+    At most 2 + the answers + their holders forks."""
     from bloonsim.economy.ledger import round_ticks
 
     lives = int(state.players[int(me)].lives)
@@ -483,8 +484,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         best, least = max(best, (f[1], a), key=lambda x: x[0]), min(least, f[2])
     for a in [a for a in todo if a.group != 0 or a.sells or a.short]:
         power, beyond = a.group in (2, 3), bool(a.sells) or a.short  # beyond: the cash does not pay it
-        if held and (beyond or _resort(a) != _resort(held[0])):
+        if held and (power or beyond):
             break
+        if sum(_resort(h) == _resort(a) for h in held) == HOLD_N:  # this group has its holders
+            continue
         if (power or beyond) and deep is None:  # the purchases the cash does not pay: a fork each that waits for its cash
             waits, waited = [], False
             for b in (b for b in todo if b.sells or b.short):
@@ -520,8 +523,6 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             least = min(least, f[2])
         if ok:
             held.append(a)
-            if len(held) == HOLD_N:
-                break
         elif f[1] > best[0]:
             best = (f[1], a)
     nx = None if held else P.next(steps, state, me, gd, set(sold))
