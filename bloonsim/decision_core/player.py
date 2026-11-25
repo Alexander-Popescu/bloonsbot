@@ -573,7 +573,10 @@ class PlanPlayer:
         self._last_think = tick
         spare = st
         off: list = []
-        if self._stream and not R.stands(st, me, gd, self._stream, self.his_extra_lives):
+        if self._stream and R._his(st, me, self.his_extra_lives) <= 0:
+            self._stream = []  # he is dead: the kill has succeeded
+            off = [{"kind": "answer", "what": "the kill has succeeded: his lives are 0", "state": "taken"}]
+        elif self._stream and not R.stands(st, me, gd, self._stream, self.his_extra_lives):
             self._stream = []  # we would be dead before he is: the defence takes the kill's cash
             off = [{"kind": "answer", "what": "the kill is called off: we would be dead before he is",
                     "state": "taken"}]

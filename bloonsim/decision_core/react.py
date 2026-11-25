@@ -689,9 +689,11 @@ def _name(c: tuple) -> str:
 
 
 def _his(state: Any, me: int, offset: int) -> int:
-    """His lives without the ``offset`` a harness added."""
+    """His lives without the ``offset`` a harness added: the engine value less the offset when it is above half the
+    offset (his real lives at or below 0 leave it just under the offset; a life pickup that cut his raised lives to
+    the game's limit leaves it far below: no offset)."""
     lives = int(state.players[1 - int(me)].lives)
-    return lives - int(offset) * (lives > int(offset))  # a life pickup cut his raised lives to the limit: no offset
+    return lives - int(offset) * (lives > int(offset) // 2)
 
 
 def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], offset: int = 0) -> bool:
