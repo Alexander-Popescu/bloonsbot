@@ -13,13 +13,15 @@ lives lost, a rush budget under $800 or over $2,500, our side dead, a value over
 valuations and the ticks every Rollout steps per plan; ``--dump``: per side and plan the value, forks and games as
 JSON (no times). ``--rush B``: on the first map side, P2's round-3 rushes of budget B (:func:`rush`).
 ``--k K`` (> 1): the value of round K (horizon: round K+2's end) of S1, with ``both`` also P2, and with
-``--prefix FILE`` (a search result: its plan of the side) the prefix, each with two economy items (:func:`plus2`);
+``--prefix FILE`` (a search result: its plan of the side; without it S1 is the prefix) the prefix, each with two
+economy items (:func:`plus2`); ``--seed FILE``: also another map side's result moved here as ``search-one --seed``
+values it (named seed);
 per rush game also the sends taken from the rush round's start and their dollars against what BlueGroup1 would
 land (:func:`traced`), flagged against ``RUSH_MED``. ``--why``: the first plan only, each round's last seen fields.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/line_probe.py [--map M ...] [--side S ...]
         [--shape [both] --apprentice measured|first] [--procs 3] [--profile] [--dump FILE] [--rush B]
-        [--k K [--prefix FILE] [--why]]
+        [--k K [--prefix FILE] [--why]] [--seed FILE]
 
 Without ``--map``: every map of the ladder seats; without ``--side``: both; a side with no recorded seat
 (``plan_vs_pros.seats``) is skipped.
@@ -244,7 +246,7 @@ def task(job: tuple) -> dict:
     import plan_vs_pros as PV
     from ladder_lib import search as S
 
-    mp, side, shape, where, profile, k, prefix, why = job
+    mp, side, shape, where, profile, k, prefix, why, seed = job
     out = {"map": mp, "side": side, "k": k, "plans": []}
     try:
         t0 = time.perf_counter()
@@ -253,7 +255,8 @@ def task(job: tuple) -> dict:
             import json
 
             pre = S.plan_of(json.loads(Path(prefix).read_text(encoding="utf-8"))["steps"][side])
-        g = game(mp, side, k, pre)
+        # round K > 1 with no prefix given: S1's, so the value games' saved start is S1's position at round K
+        g = game(mp, side, k, pre if pre is not None or k == 1 else PV.shape(mp, side, 1, where, {}))
         out["peer"] = g.said
         out["spots"] = "; ".join(f"{t} " + " ".join(f"{s[0]:.0f},{s[1]:.0f}" for s in v)
                                  for t, v in g.src.spots.items())
@@ -267,6 +270,10 @@ def task(job: tuple) -> dict:
                 plans["P2+2"] = plus2(g, fixed(g)["P2"])
             if pre is not None:
                 plans["prefix+2"] = plus2(g, g.prev)
+        if seed:  # as search-one --seed's first stage values it
+            import json
+
+            plans["seed"] = S.after_base(g, S.seeded(g, json.loads(Path(seed).read_text(encoding="utf-8"))))
         info: list = []
         traced(S, info)
         if why:
@@ -455,6 +462,8 @@ def main() -> int:
     ap.add_argument("--k", type=int, default=1, help="the round valued (the horizon: round K+2's end); K > 1: "
                     "S1 (both: and P2, and the prefix) with two economy items (plus2)")
     ap.add_argument("--prefix", default=None, help="a search result JSON: its plan of the side is the prefix")
+    ap.add_argument("--seed", default=None, help="a search result JSON of another map side: also its plan moved here "
+                    "(search.seeded, after_base), named seed")
     ap.add_argument("--why", action="store_true", help="the first plan only, with each round's last fields (clocked)")
     a = ap.parse_args()
     maps = a.map or sorted({str(s["map"]) for s in P.ladder_seats(P.load_pool())})
@@ -464,7 +473,7 @@ def main() -> int:
         g = game(maps[0], a.side[0])
         return rush(g, fixed(g)["P2"], a.rush)
     dump = []
-    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why)
+    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed)
             for m in maps for s in a.side if PV.seats(m, s)]
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)

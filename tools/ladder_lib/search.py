@@ -37,7 +37,8 @@ items, every economy of ``N_MOVES`` moves, each the next farm at its first free 
 first farm of the list that has one, or an eco item (merged into an eco item it follows), a sequence with an
 impossible move left out; each with every defence opening (none, or a tower of each defence type at its first free
 spot by round K+1 or by round K+2: due from round K's or round K+1's start). They and the round K-1 result (fixed
-items first) are valued. The spot pass (:func:`search`) on the best of them: each free defence tower in turn
+items first) are valued; with ``search-one --seed``, in place of the enumeration, another map side's result
+moved here (:func:`seeded`, after the fixed items: :func:`after_base`). The spot pass (:func:`search`) on the best of them: each free defence tower in turn
 valued at each of its first ``N_SPOTS`` spots (:func:`spots`), the best kept; each winning spot is then its tower
 type's first spot (``Game.pref``), and the enumeration's best ``N_TOP`` are valued again with their towers there.
 (2) A best-first beam from the best ``WIDTH`` of all these and the best of each defence opening not among them;
@@ -167,7 +168,11 @@ class Game:
         # the prefix's items bought by round K's start in the value game: fixed, in order, first in their list
         from bloonsim.decision_core import plan as P
 
-        r, pl = self.play(self.start.clone(), self.k, self.prefix, True), self.prefix
+        #: round K > 1: the value games' common start and the saver's game played with the prefix to round K's
+        #: start, once (:meth:`lead`, :meth:`saver`); every valuation goes on from copies. K = 1: None (the match's start)
+        self.lead0 = self.lead(self.prefix, self.k) if self.k > 1 else None
+        self.saver0 = self.saver(self.prefix, self.k) if self.k > 1 else None
+        r, pl = (self.lead0[0] if self.lead0 else self.play(self.start.clone(), self.k, self.prefix, True)), self.prefix
         got = {i for i in range(len(pl.all)) if P.done(pl, i, r.state, ME)}
         n = len(pl.economy)
         lists = [[(i + o in got, s) for i, s in enumerate(lst)] for o, lst in ((0, pl.economy), (n, pl.defence))]
@@ -374,30 +379,62 @@ class Game:
         out = [dict(a, tag="A")] + ([] if b_ is a else [dict(b_, tag="B")])
         return f"A {a['words']}, B {b_['words']} (budget {budget:.0f}; candidates: {'; '.join(said)})", out
 
+    def lead(self, plan: Plan, upto: int, frm: tuple | None = None) -> tuple:
+        """The value games' common start: ``plan`` played from the match's start (``frm`` None) or from a copy of
+        ``frm`` (a :meth:`lead` result played with the prefix) to the start of round ``upto``, he the eco peer:
+        (rollout, the tick each round started, our lives at each round's end, the game's ``line``; :meth:`fwd`).
+        From a copy the line is :meth:`carried`."""
+        from bloonsim.decision_core import plan as P
+
+        if frm is None:
+            r, starts, lives, line = self.start.clone(), [], [], dict(dropped=set(), hush=-1)
+            r = self.play(r, 1, plan, True, line=line)
+        else:
+            r, starts, lives, line = frm[0].clone(), list(frm[1]), list(frm[2]), self.carried(frm[3], plan)
+        for m in range(len(starts) + 1, upto):
+            starts.append(int(r.tick) - P.clock(r.state)[1])
+            r = self.play(r, m + 1, plan, True, starts[-1] + self.peers[m]["ticks"] - CHUNK, line=line)
+            lives.append(int(r.lives(ME)))
+        return r, starts, lives, line
+
+    def saver(self, plan: Plan, upto: int, frm: tuple | None = None) -> tuple:
+        """The saver's game: he from the match's start (``frm`` None) or a copy of ``frm`` (a :meth:`saver` result)
+        with no eco to round ``upto``'s start, against ``plan``, with his real lives (the bot's lives rule judges
+        them): (rollout, its ``line``, as :meth:`lead`'s)."""
+        from bloonsim.league.game import LIVES_OFFSET
+
+        if frm is None:
+            s, line = self.start.clone(), dict(dropped=set(), hush=-1)
+            s.state.players[HIM].lives -= LIVES_OFFSET
+            s.invalidate()
+        else:
+            s, line = frm[0].clone(), self.carried(frm[1], plan)
+        return self.play(s, upto, plan, False, line=line), line
+
+    def carried(self, line: dict, plan: Plan) -> dict:
+        """A line played with the prefix, for ``plan``: its ``hush``; each dropped step of the prefix dropped in
+        ``plan`` (the first equal step of the same list not already dropped; none: nothing)."""
+        src, out = self.prefix, set()
+        for i in sorted(line["dropped"]):
+            lst, off = (plan.economy, 0) if i < len(src.economy) else (plan.defence, len(plan.economy))
+            j = next((j + off for j, s in enumerate(lst) if s == src.all[i] and j + off not in out), None)
+            if j is not None:
+                out.add(j)
+        return dict(dropped=out, hush=line["hush"])
+
     def value(self, plan: Plan) -> tuple[float, list[dict]]:
-        """(the value of ``plan`` (module docstring), its three games' ends)."""
+        """(the value of ``plan`` (module docstring), its three games' ends). Round K > 1: from the position at round
+        K's start the prefix reached (``lead0``, ``saver0``): what ``plan`` would have played differently before it
+        is not played."""
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
 
         last = self.k + 2
-        r = self.start.clone()
-        lives0 = int(r.lives(ME))
-        starts, lives = [], []  # the tick each round started, our lives at its end
-        line = dict(dropped=set(), hush=-1)  # the common start's (:meth:`fwd`); each game goes on from a copy
-        r = self.play(r, 1, plan, True, line=line)
-        for m in range(1, last):
-            starts.append(int(r.tick) - P.clock(r.state)[1])
-            r = self.play(r, m + 1, plan, True, starts[-1] + self.peers[m]["ticks"] - CHUNK, line=line)
-            lives.append(int(r.lives(ME)))
+        lives0 = int(self.start.lives(ME))
+        # the tick each round started, our lives at its end; the common start's line (each game goes on from a copy)
+        r, starts, lives, line = self.lead(plan, last, self.lead0)
         base = r
-        # the saver: he from the match's start with no eco, to round K+2's start, against this plan, with his real
-        # lives (the bot's lives rule judges them)
-        from bloonsim.league.game import LIVES_OFFSET
-
-        s = self.start.clone()
-        s.state.players[HIM].lives -= LIVES_OFFSET
-        s.invalidate()
-        s = self.play(s, last, plan, False, line=dict(dropped=set(), hush=-1))
+        s = self.saver(plan, last, self.saver0)[0]
         sv = dict(cash=float(s.cash(HIM)), inc=float(s.income(HIM)), timer=float(s.state.players[HIM].income_timer),
                   lives=int(s.lives(HIM)), bought=self.end(s, "", "", 0, [0.0])["his_bought"])
         # his cash and income timer at round K+2's start: the payouts in the ticks the sample is into it taken back
@@ -649,9 +686,10 @@ def words(plan: Plan) -> str:
     return "[" + ", ".join(map(one, plan.economy)) + "] [" + ", ".join(map(one, plan.defence)) + "]"
 
 
-def search(g: Game, pool: Any, save: Any) -> tuple[Plan, dict]:
+def search(g: Game, pool: Any, save: Any, seed: Plan | None = None) -> tuple[Plan, dict]:
     """The best plan and every plan's (value, games, seconds, forks); ``save(best, vals, False)`` after the spot
-    pass and after every layer (the best so far: a stopped run leaves a result)."""
+    pass and after every layer (the best so far: a stopped run leaves a result). ``seed``: the first stage values
+    it and ``prev`` in place of the enumeration (:func:`candidates`)."""
     vals: dict[Plan, tuple] = {}
     t0 = time.perf_counter()
     nd = g.frozen[1]
@@ -684,10 +722,10 @@ def search(g: Game, pool: Any, save: Any) -> tuple[Plan, dict]:
                 p = move(p, (s.tower, s.spot), g.pref[s.tower])
         return p
 
-    first = [*candidates(g), g.prev]
+    first = [*(candidates(g) if seed is None else [seed]), g.prev]
     value(first)
     ranked = sorted(dict.fromkeys(first), key=lambda c: -vals[c][0])
-    print(f"enumerated: {len(ranked)} plans valued, best {vals[ranked[0]][0]:.0f}, {time.perf_counter() - t0:.0f} s",
+    print(f"{'enumerated' if seed is None else 'seeded'}: {len(ranked)} plans valued, best {vals[ranked[0]][0]:.0f}, {time.perf_counter() - t0:.0f} s",
           flush=True)
     n0 = len(vals)
     spot_pass(ranked[0])
@@ -735,6 +773,50 @@ def plan_of(d: dict) -> Plan:
     from bloonsim.decision_core.plan import step_from
 
     return Plan(*(tuple(map(step_from, d[k])) for k in ("economy", "defence")))
+
+
+def seeded(g: Game, d: dict) -> Plan:
+    """The plan of search result ``d`` (another map side's) on ``g``'s side: the n-th tower of a type it buys (in its
+    order, economy then defence) at index n of this side's spot table of that type (``src.spots``: a farm, the farm
+    chain); upgrades follow their tower; a tower past the table is dropped with its upgrades (printed); eco items
+    copied."""
+    import collections
+
+    src, n, to = plan_of(d["steps"][d["side"]]), collections.Counter(), {}
+    for s in (s for s in src.all if s.kind == "buy"):
+        table, i = g.src.spots.get(s.tower) or [], n[s.tower]
+        n[s.tower] += 1
+        to[(s.tower, s.spot)] = tuple(table[i][:2]) if i < len(table) else None
+        if i >= len(table):
+            print(f"seed {g.map} {g.side}: {s.tower} number {i + 1}, past this side's {len(table)} spots: dropped "
+                  f"with its upgrades", flush=True)
+    return Plan(*(tuple(s if s.spot is None else dataclasses.replace(s, spot=to[(s.tower, s.spot)])
+                        for s in lst if s.spot is None or to.get((s.tower, s.spot)) is not None)
+                  for lst in (src.economy, src.defence)))
+
+
+def after_base(g: Game, seed: Plan) -> Plan:
+    """``seed`` (:func:`seeded`) after the items this side's prefix has bought (``g.base``, fixed first, as every
+    candidate): the seed's n-th tower of a type is the base's n-th of that type when the base has one (its
+    upgrades with it); then each seed item in its order but one the base holds: a buy or upgrade equal to a base
+    item in kind, tower, spot, path and tier, an eco item of no more income than the base's highest."""
+    import collections
+
+    have: dict[str, list] = {}
+    for s in (s for s in g.base.all if s.kind == "buy"):
+        have.setdefault(s.tower, []).append(s.spot)
+    n, at = collections.Counter(), {}
+    for s in (s for s in seed.all if s.kind == "buy"):
+        hs = have.get(s.tower, [])
+        at[(s.tower, s.spot)] = hs[n[s.tower]] if n[s.tower] < len(hs) else s.spot
+        n[s.tower] += 1
+    key = lambda s: (s.kind, s.tower, s.spot, s.path, s.tier)  # noqa: E731
+    held = {key(s) for s in g.base.all}
+    top = max((float(s.income) for s in g.base.economy if s.kind == "eco"), default=-math.inf)
+    mv = lambda s: s if s.spot is None else dataclasses.replace(s, spot=at[(s.tower, s.spot)])  # noqa: E731
+    rest = [tuple(x for x in map(mv, lst) if not (float(x.income) <= top if x.kind == "eco" else key(x) in held))
+            for lst in (seed.economy, seed.defence)]
+    return Plan(g.base.economy + rest[0], g.base.defence + rest[1])
 
 
 def other_side(map_name: str, src: str, dst: str, plan: Plan) -> tuple[Plan, list[tuple]]:
@@ -808,6 +890,8 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--round", type=int, required=True, dest="k", help="K: the plan is valued to the end of K+2")
     ap.add_argument("--map", required=True)
     ap.add_argument("--side", default=SIDES[0], choices=SIDES)
+    ap.add_argument("--seed", default=None, metavar="FILE", help="another map side's result (this round's), moved "
+                    "here (seeded, after_base): the first stage values it and prev, no enumeration")
     a = ap.parse_args(list(argv) if argv is not None else None)
 
     t0 = time.perf_counter()
@@ -843,8 +927,9 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
         write_json(out, res)
         return res
 
+    seed = None if a.seed is None else after_base(g, seeded(g, json.loads(Path(a.seed).read_text(encoding="utf-8"))))
     with pool(g) as ex:
-        best, vals = search(g, ex, save)
+        best, vals = search(g, ex, save, seed)
     print("\n".join(show_lines(save(best, vals, True))))
     return 0
 
