@@ -60,7 +60,7 @@ def read_plans(d: Path, map_name: str | None) -> dict:
             continue
         for side, steps in r["steps"].items():
             for st, ln in zip(steps, r["line"]):
-                st["n"] = ln[6][1] if st["kind"] == "eco" and isinstance(ln[6], list) else 1
+                st["n"] = (ln[6][1] or 1) if st["kind"] == "eco" and isinstance(ln[6], list) else 1
             plans[(r["map"], side)] = steps
     return plans
 
