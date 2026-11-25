@@ -41,7 +41,7 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    one Apprentice 0/0) stand on his side from tick 0, so a round ends when his round bloons clear.
 7. The beam (`Search.select`): inside a round the lines are kept in groups by the set of defence purchases
    (non-farm towers placed and upgraded) they made in the round and their Red Hot Spikes steps, every group's best
-   before any group's second, up to `WIDTH` (32). At a valued round's end (`Search.end`) the best `END_N` (2) of
+   before any group's second, up to `WIDTH` (24). At a valued round's end (`Search.end`) the best `END_N` (2) of
    each group, up to `WIDTH` lines, are valued by their futures and go on in the order of that value.
    Red Hot Spikes are offered only to a line whose playout loses lives by the next valued round end.
 8. A step's offset is `plan.clock`'s: the layers of a round count from the round's start.

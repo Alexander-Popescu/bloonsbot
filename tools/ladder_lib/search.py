@@ -56,7 +56,7 @@ SCHEMA = "plan-search/2"
 D = 60
 #: lines kept per layer (and valued by their futures at a round's end); of each group (defence purchases of the
 #: round) valued there
-WIDTH, END_N = 32, 2
+WIDTH, END_N = 24, 2
 #: coverage spots per tower type besides the map book's spots
 N_COVER = 4
 #: the power the plan may spend: Red Hot Spikes, free (the owner: they cost nothing and are useless after a few
@@ -910,8 +910,10 @@ def main_plan_repair(argv: Sequence[str] | None = None) -> int:
 
 
 def show_lines(res: dict) -> list[str]:
+    from bloonsim.decision_core import plan as P
+
     out = [f"{res['map']} {res['side']} r{res['k']}: value {res['val']} (round ends {res['ws']}), the plan alone "
-           f"keeps {res['lives']} lives, {res['wall_s']} s, {res['counts']}, python ticks {res.get('python_ticks')}"]
+           f"keeps {res['lives']} lives, spare {P.spare(150)}, {res['wall_s']} s, {res['counts']}, python ticks {res.get('python_ticks')}"]
     for st in res["steps"][res["side"]]:
         out.append(f"  r{st['round']}+{st['offset']}: " + " ".join(
             f"{st[x]}" for x in ("kind", "tower", "what", "spot", "path", "tier", "income") if x in st))
