@@ -50,10 +50,13 @@ def named() -> dict:
             "E2": Plan((f, t1, eco(260), t2, f2), a3),
             "E3": Plan((f, t1, eco(280), t2, f2), a3),
             "E4": Plan((f, eco(270), t1, eco(290), t2), a3),
-            "E5": Plan((f, eco(300), f2, eco(330)), a3)}
+            "E5": Plan((f, eco(300), f2, eco(330)), a3),
+            "OS13": Plan((f, eco(260), t1, f2, Step("upgrade", FARM, (120.13, 153.1), 0, 1), eco(280)), a3),
+            "OS14": Plan((f, eco(270), t1, f2, Step("upgrade", FARM, (120.13, 153.1), 0, 1), eco(280)),
+                         (Step("buy", APP, (164.0, 196.0)), Step("upgrade", APP, (164.0, 196.0), 1, 1, round=2)))}
 
 
-PLANS = ("P2", "W11", "E1", "E2", "E3", "E4", "E5")
+PLANS = ("P2", "W11", "E1", "E2", "E3", "E4", "E5", "OS13", "OS14")
 
 
 def searched(version: str, k: int, map_name: str, side: str):

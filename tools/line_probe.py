@@ -42,7 +42,11 @@ def main() -> int:
                           Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (120.13, 153.1)),
                           Step("upgrade", farm, (120.13, 153.1), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
                          (Step("buy", app, (182.0, 148.0), round=3),))
-    plans["os9"] = Plan((Step("buy", farm, (120.13, 153.1)), Step("buy", farm, (220.0, 300.0)),
+    plans["os14"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", what=g.eco_set, income=270.0),
+                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (120.13, 153.1)),
+                          Step("upgrade", farm, (120.13, 153.1), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
+                         (Step("buy", app, (164.0, 196.0)), Step("upgrade", app, (164.0, 196.0), 1, 1, round=2)))
+    plans["os9"] =Plan((Step("buy", farm, (120.13, 153.1)), Step("buy", farm, (220.0, 300.0)),
                          Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
                          Step("eco", what=g.eco_set, income=260.0)))
     with S.pool(g) as ex:
