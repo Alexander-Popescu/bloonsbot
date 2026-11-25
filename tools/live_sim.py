@@ -1,4 +1,4 @@
-"""The live loop's real code against a fake game, in real time, to the end of round 3.
+"""The live loop's real code against a fake game, in real time, to the end of round 3 (a scenario's ``end``).
 
 ``live.loop.LiveLoop`` + ``LivePlayer`` (the plan bot) + ``enact.MemoryEnactor`` over ``actuate.ScreenActuator`` /
 ``screen.actuator.AsyncExecutor`` / ``actuate.MemoryActionPlanner`` (the screen calibration
@@ -15,9 +15,9 @@
   its panel, the send panel, the toggles) that turns it back into a game action submitted to the simulator; faults:
   ``--lose N`` (every Nth click / key lost), ``--badspot`` (the first placement's click lands on a blocked spot),
   ``--nocash`` (the first purchase refused for cash: the client buys nothing), ``--panel-late S`` (a tower's panel
-  opens S s after its select click; the planner's panel guard reads it), ``--rush`` (two opponent rushes injected
-  while a plan transaction runs: cash given to the opponent's state, his strongest unlocked set sent RUSH_N times).
-  ``late``: inputs 200 ticks late (an effect after the enactor's verification window).
+  opens S s after its select click; the planner's panel guard reads it), ``rush`` (his sends at set ticks of a
+  round, each as soon as our queue has room, his cash topped up), ``end`` (the last round played, default 3).
+  ``late`` / ``late280``: inputs 200 / 280 ticks late (an effect after the enactor's verification window).
 
 The actuator is armed with a guard result made here (the backend is this in-process object: nothing reaches a game,
 no ring, no process). No game is opened.
@@ -45,12 +45,13 @@ FRAME_TICKS = 2
 END_ROUND = 3
 SCENARIOS: dict[str, dict[str, Any]] = {
     "clean": {}, "stale": {"age": 30}, "delay": {"delay": 60}, "lost": {"lose": 5}, "badspot": {"badspot": True},
-    "nocash": {"nocash": True}, "rush": {"rush": True, "delay": 60}, "panel": {"panel_late": 0.8},
-    "late": {"delay": 200},
+    "nocash": {"nocash": True}, "panel": {"panel_late": 0.8},
+    "rush": {"rush": [(4, 0, "BlueGroup1", 30), (4, 900, "PinkSpaced1", 15, True)], "delay": 60, "end": 5},
+    "late": {"delay": 200}, "late280": {"delay": 280}, "lost5": {"lose": 5, "end": 5},
+    "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
+              "end": 5},
 }
 PANEL_CLASS = "CTowerUpgradeScreen_Tablet"
-#: the sends of one injected rush (20 ticks apart)
-RUSH_N = 40
 
 
 class SimImporter:
@@ -94,6 +95,9 @@ class FakeGame:
         self.placed = 0
         self.cursor: tuple[float, float] | None = None
         self.rushes: list[str] = []
+        self.backlog: list[str] = []
+        self._rush_done: list = []
+        self._rnd, self._rnd_t = -1, 0
         self.runner: Any = None
         self.stop = False
         self.t0 = time.monotonic()
@@ -286,27 +290,30 @@ class FakeGame:
             self._select_at(xy)
 
     def _rush(self) -> None:
-        """Two rushes of his strongest unlocked set while a plan transaction of ours runs."""
+        """His rushes (``f["rush"]``: (round, ticks after its start, bloonset, n)): from that tick each send goes as
+        soon as our field's queue has room (cash given to his state for each)."""
         from bloonsim.match.actions import SendBloons
 
-        run = self.runner
-        tk = int(self.r.tick)
-        if len(self.rushes) >= 2 or run is None or run.active() is None:
+        tk, rnd = int(self.r.tick), int(self.r.round)
+        if rnd != self._rnd:
+            self._rnd, self._rnd_t = rnd, tk
+        busy = self.runner is not None and self.runner.active() is not None
+        for w in self.f["rush"]:  # a 5th field True: also not before a transaction of ours runs
+            if w not in self._rush_done and rnd == w[0] and tk >= self._rnd_t + w[1] and (len(w) < 5 or busy):
+                self._rush_done.append(w)
+                self.backlog += [w[2]] * int(w[3])
+                run = self.runner.active() if self.runner is not None else None
+                self.rushes.append(f"t{tk} {w[2]} x{w[3]} (running: {None if run is None else run.id})")
+        if not self.backlog or tk % 10:
             return
-        if self.rushes and tk - int(self.rushes[-1].split()[0][1:]) < 600:
-            return
-        vis = self.r.config.visibility
-        o = self.r.observe(self.p, vis[self.p], tk)
-        opts = [s for s in o.send_menu if s.unlocked]
-        if not opts:
-            return
-        s = max(opts, key=lambda s: s.cost)
         ms = self.r.state
-        ms.players[self.p].cash += RUSH_N * float(s.cost) + 100.0
-        self.r.invalidate()
-        for k in range(RUSH_N):
-            self.r.submit(self.p, SendBloons(s.bloonset), at_tick=tk + 20 * k)
-        self.rushes.append(f"t{tk} {s.bloonset} x{RUSH_N} while {run.active().id} runs")
+        if len(ms.sides[self.b].spawner.send_queue) >= 5:
+            return
+        s = self.backlog.pop(0)
+        if float(ms.players[self.p].cash) < 2000.0:
+            ms.players[self.p].cash += 2000.0
+            self.r.invalidate()
+        self.r.submit(self.p, SendBloons(s), at_tick=tk)
 
     def _frame(self) -> None:
         ms = self._clone(self.r.state)
@@ -405,7 +412,7 @@ class SimFeed:
         t_b = time.monotonic()
         est = MemEstimate(obs, None, None, {}, int((t_b - t_src) * TPS), source_kind="wall", channel="sim")
         self.seq += 1
-        if int(obs.round) > END_ROUND or bool(obs.match_over):
+        if int(obs.round) > int(self.game.f.get("end", END_ROUND)) or bool(obs.match_over):
             self.done = True
         return StampedObservation(self.seq, est, t_src, t_q, t_q, t_b, float(obs.time), t_q)
 
