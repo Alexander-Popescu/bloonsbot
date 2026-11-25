@@ -408,7 +408,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     Spikes, Tower Boost), then the answers paid by farm sales, are forked only when no answer the cash pays holds,
     the waiting fork does not hold and the best line without them (the fewest lives lost of the fork with no
     answer, the cash answers and the waiting forks of this think) ends below ``plan.HALF_LIVES`` counting the margin;
-    above that the bot buys from cash, waits for cash or takes the leak. Those that hold are forked on with the plan
+    above that the bot buys from cash, waits for cash or takes the leak. The answers paid by farm sales also only
+    while each power's fork ends below half too. Those that hold are forked on with the plan
     played after the answer as the bot plays it (``plan.next``) until every open plan step up to the checkpoint is
     done: the next :data:`GOAL_N` open economy steps. A fork runs at least to the next round's end
     and at most to the end of the round after it. The answer returned is the one with fewest lives below half, then
@@ -511,6 +512,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             if power:
                 continue
             break
+        if a.sells and after(least) >= P.HALF_LIVES:  # a power's line ends at or above half: no farm is sold
+            break
         if a.short:
             continue
         f = fork(a.actions)
@@ -519,7 +522,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             continue
         ok = holds(f[2])
         row("answer", a.label, f, cost=a.cost, sells=list(a.sells))
-        if not (power or a.sells):
+        if not a.sells:
             least = min(least, f[2])
         if ok:
             held.append(a)
