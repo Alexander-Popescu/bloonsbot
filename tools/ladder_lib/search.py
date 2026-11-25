@@ -304,7 +304,8 @@ class Game:
         q = q.clone()
         out, acts = [], list(acts)
         while acts and not q.over and int(q.tick) - start < ticks:
-            q.state.players[who].cash = 1e12
+            if not q.is_native:  # on the C++ engine the write is to the Python mirror, which the next export overwrites
+                q.state.players[who].cash = 1e12
             if int(q.tick) - start >= acts[0][0]:
                 seq = q.submit(who, acts[0][1], at_tick=int(q.tick)).seq
                 q.step(1)
