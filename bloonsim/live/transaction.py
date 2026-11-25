@@ -9,7 +9,8 @@ step's offset + the p95 of its gap kind + 60) and a verify predicate on the memo
 
 * submits its steps in order through the enactor, **always with** ``gap_s`` (a decision-paced order: the executor
   never supersedes it, never re-plans it and never drops it as stale, ``screen/actuator.py`` module docstring), at
-  most ``window`` steps in flight (submitted, not final), a step not before its offset tick;
+  most ``window`` steps in flight (submitted, not final), a step not before its offset tick; only sends go out
+  together: any other step waits until the steps before it are final, and a send waits behind any other step;
 * verifies each step from the feed (:meth:`Runner.on_frame`: the predicate against the Observation the step was
   submitted on) or from the enactor's own ``ok`` result, whichever comes first; a ``failed`` / ``refused`` /
   ``dropped`` result or a missed deadline makes the step ``failed``. [send-verify] A send is verified by the enactor
@@ -645,6 +646,9 @@ class Runner:
             due = live.t0 + st.offset_ticks / self.ticks_per_s
             if now < due - 1e-9:
                 break  # not before its offset
+            if live.inflight and (st.verify != "send_queued"
+                                  or any(live.tx.steps[j].verify != "send_queued" for j in live.inflight)):
+                break  # a step after a placement / upgrade / sale waits for its result (it is planned on its effect)
             if st.verify == "send_queued":
                 q = self.send_queue(live)
                 if q is not None and q >= SEND_QUEUE_LIMIT:
