@@ -217,7 +217,7 @@ class PlanPlayer:
     def _new_match(self) -> None:
         self.steps: P.Plan | None = None  # loaded at the first call (the map side is the state's)
         self.dropped: set[int] = set()  # the plan steps the plan goes on without (refused, not playable)
-        self.hush = -1  # the round of our last farm sale: no economy step in it (``react.run``'s ``hush``)
+        self.hush = -1  # the round our last sale was seen done on the board: no economy step in it (``react.run``)
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
         # the buy steps refused once -> the refused spot: issued next at the legal spot nearest clear of it
         self._refused: dict[int, tuple[float, float]] = {}
@@ -290,8 +290,11 @@ class PlanPlayer:
         self._follow(st, me)
         self._fit(st, me)
         # the retry clock of an action starts at its final result (:meth:`enact_results`); until then it stays pending
+        landed = [x for x in self._pending if self._landed(st, me, x)]
+        if any(type(x[0]).__name__ == "SellTower" for x in landed):  # a sale seen done: the round is hushed
+            self.hush = P.clock(st)[0]
         self._pending = [x for x in self._pending if tick - self._final.get(id(x[0]), tick) <= RETRY_TICKS
-                         and not self._landed(st, me, x)]
+                         and not any(x is y for y in landed)]
         self._final = {k: v for k, v in self._final.items() if any(id(x[0]) == k for x in self._pending)}
         lives = int(st.players[me].lives)
         leak, self._lives = self._lives is not None and lives < self._lives, lives
@@ -597,8 +600,6 @@ class PlanPlayer:
                 self.kills += 1
                 acts, self._stream = list(k[0]), list(k[1])
                 acts = acts or self._send(st, me)
-        if any(type(a).__name__ == "SellTower" for a in acts):
-            self.hush = P.clock(st)[0]
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
         self._think_at = tick + (max(map(R.delay, acts)) + 6 if acts else PERIOD_TICKS)  # the answer has landed

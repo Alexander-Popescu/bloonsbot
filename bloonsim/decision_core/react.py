@@ -138,7 +138,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     while a bloon he sent is on our track, in our queue or on its way to us, to :data:`RUSH_TICKS` at most, and on
     past our death: the lives we lost count the whole leak (the ticks it ran: to our death). ``hush``: the round in
     which our last farm sale was made (-1: none); in that round no economy step is played, as live. The fork sets it
-    itself when it submits a sale of ours (``ours`` or a think's answer) and passes it to its thinks."""
+    itself when a sale of ours is in it (``ours``, ``issued`` or a think's answer) and passes it to its thinks."""
     from bloonsim.constants import SEND_QUEUE_SIZE
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import CollectAt
@@ -157,7 +157,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     t0 = int(r.tick)
     for a in ours:
         r.submit(me, a, t0 + int(start) + delay(a))
-    hush = P.clock(ms)[0] if any(type(a).__name__ == "SellTower" for a in ours) else hush
+    hush = P.clock(ms)[0] if any(type(a).__name__ == "SellTower" for a in [*ours, *(a for a, _t in issued)]) else hush
     for a, t in issued:
         r.submit(me, a, max(t0, int(t)))
     for a in his:
