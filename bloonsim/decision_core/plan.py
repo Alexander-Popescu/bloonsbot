@@ -309,7 +309,7 @@ def next(plan: Plan, state: Any, me: int, gd: Any, dropped: set) -> tuple[int, t
     now, its actions), or None. The first open defence step with a round ``r`` that is due (from the start of round
     ``r - 1``) when the cash covers it, and while one is due and not covered, nothing; else the first open economy
     step when the cash covers it (an eco step: while the send queue takes a send), and while it is not covered,
-    nothing. A defence step without a round is never played here (the reaction's, ``react.defend``). A tower step
+    nothing; an eco step whose send the game does not allow yet (locked) is passed over. A defence step without a round is never played here (the reaction's, ``react.defend``). A tower step
     that cannot be played (its tower does not stand, the engine has no price for it) is added to ``dropped``. The
     caller holds an economy step back while the position does not hold without it (``react.money_step``)."""
     steps, n = plan.all, len(plan.economy)
@@ -321,8 +321,9 @@ def next(plan: Plan, state: Any, me: int, gd: Any, dropped: set) -> tuple[int, t
                 continue
             acts = actions(steps[i], state, me, gd)
             c = cost(acts, state, me, gd) if acts else math.inf
-            if steps[i].kind != "eco" and c == math.inf:
-                dropped.add(i)
+            if c == math.inf:  # an eco send the game does not allow yet (``cost``): passed over until allowed
+                if steps[i].kind != "eco":
+                    dropped.add(i)
                 continue
             return (i, acts) if c <= cash and (steps[i].kind != "eco" or _room(state, me) > 0) else None
     return None
