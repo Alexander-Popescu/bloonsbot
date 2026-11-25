@@ -43,12 +43,13 @@ PERIOD_TICKS = R.THINK_TICKS
 #: when the danger trigger fires, the next think comes this soon after the last (after a reaction: the answer's
 #: landing delay, ``react.delay``, plus 6)
 URGENT_TICKS = R.DELAY_TICKS + 6
-#: an action of ours whose result is final (accepted / ok, or ``failed`` live) and whose effect is not seen this
-#: many ticks after that result is taken as lost; an action with no result yet is never re-issued
+#: an action of ours whose result is accepted / ok and whose effect is not seen this many ticks after that result
+#: is taken as lost; an action with no result yet is never re-issued; a ``failed`` one (live: its effect not seen in
+#: the verification bound; ``tools/live_measure.py late``: every live placement and upgrade landed before its last
+#: input was done) is decided again at the next decision
 RETRY_TICKS = 240
-#: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted, or ``failed`` live (input sent,
-#: the effect not seen in time: it may still come), they stay pending until it does or :data:`RETRY_TICKS` pass
-#: after that result
+#: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted / ok, they stay pending until it
+#: does or :data:`RETRY_TICKS` pass after that result
 LANDED_KINDS = ("PlaceTower", "UpgradeTower", "SellTower", "ActivatePower")
 #: the queue shows this many steps
 QUEUE_N = 6
@@ -339,8 +340,9 @@ class PlanPlayer:
 
     def enact_results(self, results: Sequence[Any]) -> None:
         """Results of our actions (the harness's observation, the live enactor): they are no longer on their way (an
-        accepted or failed one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect,
-        :meth:`_landed`, or :data:`RETRY_TICKS` after this result; an action with no result yet stays pending). A
+        accepted / ok one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect,
+        :meth:`_landed`, or :data:`RETRY_TICKS` after this result; a ``failed`` one is decided again at the next
+        decision; an action with no result yet stays pending). A
         plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
         issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
         note with the spot and the reason, the step stays the plan's open step and is issued next at the legal spot
@@ -359,12 +361,14 @@ class PlanPlayer:
             # live, a ``failed`` result also comes as the Observation's ``action_results`` copy (``live.actuate
             # ScreenActuator._result``): accepted False with no RejectReason (the engine always names its refusal)
             unverified = getattr(r, "accepted", None) is False and getattr(r, "reason", "") is None
-            if type(a).__name__ in LANDED_KINDS and (bool(getattr(r, "accepted", False)) or unverified
-                                                     or getattr(r, "status", "") in ("ok", "failed")):
+            if type(a).__name__ in LANDED_KINDS and (bool(getattr(r, "accepted", False))
+                                                     or getattr(r, "status", "") == "ok"):
                 # pending until the state seen shows it (:meth:`_landed`) or RETRY_TICKS after this final result
                 self._final.setdefault(id(self._pending[j][0]), self._at)
                 continue
             self._pending.pop(j)
+            if unverified or getattr(r, "status", "") == "failed":
+                continue  # live: its effect not seen in the verification bound: lost, decided again; not a refusal
             # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its detail
             why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
                       .get("rejected") or "")
