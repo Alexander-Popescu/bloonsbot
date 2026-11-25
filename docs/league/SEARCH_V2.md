@@ -27,8 +27,8 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    round r when, of `react.rushes` for the peer budget (the board's income x the income payouts, `give_cash_timer`,
    in round r as the parent board plays it from its start to its end with nothing done), the row that takes most
    lives from the towers standing alone (no
-   think, no power, nothing bought or sold), forked again with the bot defending as live (the line its plan, the
-   board's cash and the income the engine pays, Red Hot Spikes, no Tower Boost, no sale: `react.run(sales=False)`),
+   think, no power, nothing bought or sold), forked again with the bot defending as live (the line its plan, its
+   cash 0 at the start and the income the engine pays, Red Hot Spikes, no Tower Boost, no sale: `react.run(sales=False)`),
    loses at most `allowance` = (start lives - `HALF_LIVES`) // `REQ_RUSHES` (3) = 25 lives; every fork runs on to
    the end of round r. The board of the stored plan's rounds before k, played to the start of round k+1 with
    nothing bought and its cash set to 0, gets purchases until it holds round k+1: each time, of every next upgrade
@@ -36,14 +36,17 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    the cash), the one with the most lives saved per dollar (an upgrade before a new tower within 10%); it stops
    when nothing saves a life. Every line has these steps by the end of round k:
    - in round k the next missing step is offered at every layer when the cash pays it;
-   - a line valued at round k's end (`Game.playout`) buys the steps it is missing there, as the first steps of
-     round k+1; when its cash does not pay, its score there is that of one life below half with the dollars
-     missing as its economy;
-   - a line kept at round k's end (`Search.require`) that misses steps and whose own board with its own cash does
-     not hold round k+1 (against the requirement's peer budget) buys them there the same way, stored as steps of
-     round k+1 at offset 0, or is dropped when it cannot pay them all; when no kept line can, each keeps the
-     longest first part of them it pays.
-   The steps are ordinary steps of the stored plan.
+   - a line valued at round k's end (`Game.playout`) buys the steps it is missing there; when its cash does not
+     pay, its score there is that of one life below half with the dollars missing as its economy;
+   - a line kept at round k's end (`Search.require`) that misses steps and whose own board does not hold round
+     k+1 (`Game.holds` as for the requirement: its cash 0, the requirement's peer budget) buys them there the same
+     way, in order up to the first it cannot buy; the lines with the fewest steps left unbought are kept (none
+     left when any line has or pays them all), the others dropped.
+   A requirement step is stored as a step of round k at offset `AT_END` (100000, past every round's length):
+   `plan.due` plays it at once when round k is over. The next round's search starts from the stored steps of the
+   rounds before it, so it keeps these steps and searches round k+1 afresh.
+8. A step's offset is `plan.clock`'s: the layers of a round count from the round's start, also on a line that
+   bought requirement steps in the round's first ticks.
 
 ## Older design
 
