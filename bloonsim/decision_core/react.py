@@ -82,19 +82,19 @@ class Answer:
     short: bool = False  # the cash and every farm sale together do not pay it: it can only be waited for
 
 
-def keeps(rows: Sequence[dict]) -> bool:
-    """Whether the think that wrote ``rows`` (:func:`defend`) waits for the cash of a purchase (its ``keep`` row)."""
-    return any(r.get("keep") for r in rows)
+def held(rows: Sequence[dict]) -> bool:
+    """Whether the think that wrote ``rows`` (:func:`defend`) found the position holding as it is."""
+    return bool(rows) and rows[0].get("state") == "holds"
 
 
-def money_step(thought: bool, keep: Any, think: Any) -> list | None:
+def money_step(thought: bool, short: Any, think: Any) -> list | None:
     """The one rule of an economy step of the plan (``plan.next``), for the live player and every fork
-    (:func:`run`): it is played only after a think that bought nothing and waits for no cash.
-    ``thought``: a think ran on this call (and bought nothing); ``keep()``: the last think waits for cash;
-    ``think()``: run a think now, its actions. None: play the step; else the actions played instead of it (the
-    think's answer; []: the step waits)."""
-    acts = [] if thought or keep() else think()
-    return acts if acts or keep() else None
+    (:func:`run`): it is played only after a think that bought nothing and found the position holding.
+    ``thought``: a think ran on this call (and bought nothing); ``short()``: the last think's position does not
+    hold (until a think finds it holding, no economy step); ``think()``: run a think now, its actions. None: play
+    the step; else the actions played instead of it (the think's answer; []: the step waits)."""
+    acts = [] if thought or short() else think()
+    return acts if acts or short() else None
 
 
 def owed(issued: Sequence[tuple[Any, int]], ms: Any, me: int, gd: Any, now: int | None = None) -> float:
@@ -158,17 +158,18 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     flows = [] if by is None else [(by, list(stream), t0 + int(start) + int(lag) + DELAY_TICKS)]
     if counter:
         flows.append((1 - by, list(counter), t0 + DELAY_TICKS))
-    sold, wait, think, at, late, keep = set(sold), max((int(t) + 1 for _a, t in issued), default=0), 0, None, \
+    sold, wait, think, at, late, short = set(sold), max((int(t) + 1 for _a, t in issued), default=0), 0, None, \
         tuple(late), False
+    due = [(a, t0 + int(start) + delay(a)) for a in ours] + list(issued)  # their cash is not the plan's
     hurt, was = 0, lives0[1]  # his losses summed by chunk: a life pickup that cuts his lives to the game's limit is none
 
     def ponder(ms: Any, now: int) -> list:
         """A think of the defended fork: its answer's actions (the plan's spots fitted first, as live)."""
-        nonlocal think, keep, steps
+        nonlocal think, short, steps
         steps = P.fit(steps, ms, me, gd, sold)[0]
         rows: list = []
         a = defend(ms, me, gd, towers, steps, sold, rows, sales)
-        keep = keeps(rows)
+        short = not held(rows)
         think = now + (THINK_TICKS if a is None else max(map(delay, a.actions), default=DELAY_TICKS) + 6)
         for x in () if a is None else a.actions:
             steps = P.claim(steps, ms, me, x, sold)[0]
@@ -191,14 +192,15 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         econ = nx is not None and nx[0] < len(steps.economy)
         thought = towers is not None and now >= think and (nx is None or econ)  # a due defence step comes first
         play = ponder(ms, now) if thought else []  # the think's answer comes before any economy step, as live
-        if late and P.cost(late, ms, me, gd) + owed(issued, ms, me, gd, now) <= float(ms.players[me].cash) + 1e-6:
+        spare = float(ms.players[me].cash) - owed(due, ms, me, gd, now) + 1e-6  # the cash nothing on its way takes
+        if late and P.cost(late, ms, me, gd) <= spare:
             for a in late:
                 r.submit(me, a, now + delay(a))
             late, wait = (), now + max(map(delay, late)) + 1
-        if not play and nx is not None and now >= wait:
-            held = money_step(thought or towers is None, lambda: keep or bool(late), lambda: ponder(ms, now)) \
+        if not play and nx is not None and now >= wait and P.cost(nx[1], ms, me, gd) <= spare:
+            hold = money_step(thought or towers is None, lambda: short or bool(late), lambda: ponder(ms, now)) \
                 if econ else None
-            play = list(nx[1]) if held is None else held
+            play = list(nx[1]) if hold is None else hold
         for a in play:
             r.submit(me, a, now + delay(a))
         if play:
@@ -397,10 +399,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     (:func:`_resort`) of the first that holds ends. When none of the answers the cash pays holds, each purchase the cash does not pay is forked as
     bought from cash as soon as the cash covers it (``late``, no money step of the plan played before it), in
     the answers' order, until one holds: that one is the waiting fork (the purchase a think buys once the cash
-    is there); when none holds, the one that loses fewest lives. When
-    that waiting fork loses fewer lives than the fork with no answer its row says ``keep``: the player plays no
-    money step until the cash has bought it, and an answer that does not hold is bought only if its fork ends
-    better than the waiting one. A power (Red Hot Spikes, Tower Boost) is forked only when no answer the cash pays
+    is there); when none holds, the one that loses fewest lives (its row's ``keep``: it loses fewer than the fork
+    with no answer). An answer that does not hold is bought only if its fork ends better than the waiting one.
+    While a think finds the position not holding, no economy step is played (:func:`money_step`). A power (Red Hot Spikes, Tower Boost) is forked only when no answer the cash pays
     holds, the waiting fork does not hold and the fork with no answer ends below ``plan.HALF_LIVES`` counting the
     margin; above that the leak is taken. The answers paid by farm sales are tried only when the fork with no answer and
     the waiting fork both end too low (:data:`SALE_MARGIN`); else nothing is sold and the leak is taken.
@@ -876,5 +877,5 @@ def row_words(r: dict) -> str:
 
 
 __all__ = ["Answer", "HOLD_N", "HOLD_TICKS", "KILL_AHEAD", "KILL_MARGIN", "RUSH_N", "RUSH_TICKS", "answers",
-           "bananas", "defend", "economy_of", "funds", "keeps", "kill", "money_step", "row_words",
+           "bananas", "defend", "economy_of", "funds", "held", "kill", "money_step", "row_words",
            "run", "rushes", "stands"]

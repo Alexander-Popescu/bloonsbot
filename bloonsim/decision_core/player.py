@@ -226,7 +226,7 @@ class PlanPlayer:
         self.kill_checks = self.kill_forks = 0
         self.kill_triggers: dict[str, int] = {}  # the kill candidates forked, by the change that asked for it
         self._lives: int | None = None
-        self._keep = False  # the last think waits for the cash of a purchase (``react.defend``'s ``keep`` row)
+        self._short = False  # the last think found the position not holding: no economy step until one holds
         self.slowest_think_s = 0.0
         self.kill_think_s = [0.0, 0.0]  # the slowest think with no kill fork, with one
         self._shown: Any = None
@@ -371,8 +371,8 @@ class PlanPlayer:
     def _step(self, st: Any, me: int, tick: int, thought: bool, nx: tuple | None) -> list[Any]:
         """The plan step ``plan.next`` plays now (``nx``), a placement at :meth:`_place`'s spot (none legal: the
         step is dropped). An economy step is issued by ``react.money_step``: only on a call whose think
-        (``thought``, else one run now) bought nothing and keeps no cash (:attr:`_keep`): the think's answer comes
-        first, and so does the purchase it waits to pay from cash instead of selling a farm."""
+        (``thought``, else one run now) bought nothing and found the position holding (:attr:`_short` False): the
+        think's answer comes first, and while the position does not hold no economy step is played."""
         if nx is None:
             return []
         i, acts = nx
@@ -385,7 +385,7 @@ class PlanPlayer:
                 return []
             acts = (a,)
         if i < len(self.steps.economy):
-            ans = R.money_step(thought, lambda: self._keep, lambda: self._think(st, me, tick))
+            ans = R.money_step(thought, lambda: self._short, lambda: self._think(st, me, tick))
             if ans is not None:
                 return ans
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
@@ -508,7 +508,7 @@ class PlanPlayer:
         ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows,
                        pending=[(x[0], x[1] + R.delay(x[0])) for x in self._pending])
         rows += off
-        self._keep = R.keeps(rows)  # the cash is waited for: no money step meanwhile
+        self._short = not R.held(rows)  # no economy step until a think finds the position holding
         acts = [self._own(st, me, a) for a in ans.actions if all(a != x[0] for x in self._pending)] \
             if ans is not None else []
         self._kill_rows = []
