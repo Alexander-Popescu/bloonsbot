@@ -248,12 +248,13 @@ class Game:
     # ---- what a board is worth ----
     def eco(self, r: Any) -> float:
         """The economy of ``r``'s position (``plan.economy``: cash and what the towers sell for, the income and the
-        farms to the end round)."""
+        farms to the end round, counted from the ticks into its round)."""
         from bloonsim.decision_core import plan as P
 
         o = r.observe(ME, since_tick=int(r.tick))
         liq = float(o.me.cash or 0.0) + sum(float(t.sell_value or 0.0) for t in _towers(o))
-        return P.economy(liq, float(o.me.income or 0.0), self.src.farm_rate(o), int(r.round), self.gd)
+        return P.economy(liq, float(o.me.income or 0.0), self.src.farm_rate(o), int(r.round), self.gd,
+                         P.clock(r.state)[1])
 
     def invest(self, r: Any) -> None:
         """Play ``r`` to the end of its round by the fixed reinvestment rule. On every ``CHUNK`` tick, of the
