@@ -579,6 +579,9 @@ class PlanPlayer:
         spare = st
         off: list = []
         pend = [(x[0], x[1] + R.delay(x[0])) for x in self._pending]
+        if self._stream and R._his(st, me, self.his_extra_lives) <= 0:
+            self._stream = []  # he is dead: the kill has succeeded
+            off = [{"kind": "answer", "what": "the kill has succeeded: his lives are 0", "state": "taken"}]
         why = self._stream and R.stands(st, me, gd, self._stream, self._his0, tuple(st.config.loadouts[1 - me].towers),
                                         self.his_extra_lives, self.stands_log, pend)
         if self._stream and not why:  # the cash the kill's sends still take is not the defence's
