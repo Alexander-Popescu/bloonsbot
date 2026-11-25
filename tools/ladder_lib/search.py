@@ -1,8 +1,9 @@
 """The plan search (``docs/league/SEARCH_V2.md``): one line of play per map, found with no opponent in it.
 
 The game searched is the map with the bot's fixed loadout against a player who does nothing (his lives raised so the
-round bloons do not end the match): the only bloons are the game's own rounds, on the simulator's round clock. A
-line is a tuple of steps ``(round, ticks into the round, kind, tower, x, y, arg)``; kinds place / upgrade (arg the
+round bloons do not end the match): the only bloons are the game's own rounds, on the simulator's round clock. His
+field has the peer's defence towers from tick 0 (:meth:`Game.arm`), so a round ends when his round bloons clear as
+in a real match. A line is a tuple of steps ``(round, ticks into the round, kind, tower, x, y, arg)``; kinds place / upgrade (arg the
 path) / eco (arg ``[bloonset, n, the income after it]``) / power (arg the power: Red Hot Spikes). Never a sale, never
 a boost. A step is played as the bot plays a plan step (:meth:`Game.apply`: the rule ``plan.due`` on the bot's
 decision ticks, landing after its delay).
@@ -136,6 +137,53 @@ class Game:
         self.src = AtomSource.build(self.root.state, ME, gd, self.towers, 1,
                                     dataclasses.replace(lp, N_COVER=N_COVER, TARGETING_ATOMS=False))
         self.why: str | None = None
+
+    def arm(self, r: Any) -> None:
+        """His field plays what the peer has (the round's end, ``match.rounds``, then waits for his clear as in a
+        real match, not for his round bloons walking a bare track to the fail-safe): ``root`` becomes the root
+        with, on his field from tick 0, every non-farm tower standing on ``r`` (the stored plan's board at the start
+        of the searched rounds; the first search: one Monkey Apprentice 0/0), its type and tiers, at his spot of
+        the same rank in the same type's spot list of an ``AtomSource`` of his side, bought with cash he does not
+        keep. Printed: his towers, and any the engine refuses."""
+        import math
+
+        from bloonsim.fast import Rollout
+        from bloonsim.match.actions import PlaceTower, UpgradeTower
+        from bloonsim.match.snapshot import clone_state
+
+        from ladder_lib.atoms import AtomSource
+
+        s = clone_state(self.root.state)
+        cash, s.players[HIM].cash = float(s.players[HIM].cash), 1e9
+        h = Rollout(s, self.gd, copy=False, require_native=False)
+        his = AtomSource.build(h.state, HIM, self.gd, self.towers, 1,
+                               dataclasses.replace(self.lp, N_COVER=N_COVER, TARGETING_ATOMS=False)).spots
+        want = []  # (type, his spot, tiers)
+        for tv in _towers(r.observe(ME, since_tick=int(r.tick))):
+            typ, ours = str(tv.type_name), self.src.spots.get(str(tv.type_name)) or []
+            if typ not in self.src.eco and ours and his.get(typ):
+                i = min(range(len(ours)), key=lambda j: math.dist(ours[j][:2], (float(tv.x), float(tv.y))))
+                want.append((typ, his[typ][min(i, len(his[typ]) - 1)][:2], (int(tv.p1), int(tv.p2))))
+        if self.k == 1 and his.get("MonkeyApprentice"):
+            want.append(("MonkeyApprentice", his["MonkeyApprentice"][0][:2], (0, 0)))
+        seqs = {h.submit(HIM, PlaceTower(typ, *p), at_tick=int(h.tick)).seq: (typ, p, tiers) for typ, p, tiers in want}
+        h.step(1)
+        bad = [seqs[q] for q, ok, _w in h.poll_results() if q in seqs and not ok]
+        placed = [w for w in seqs.values() if w not in bad]
+        for _ in range(8):  # one tier a tick per tower: path 0 to its tier, then path 1
+            now = _towers(h.observe(HIM, since_tick=int(h.tick)))
+            for tv, (_typ, _p, tiers) in zip(now, placed):
+                path = 0 if int(tv.p1) < tiers[0] else 1 if int(tv.p2) < tiers[1] else None
+                if path is not None:
+                    h.submit(HIM, UpgradeTower(int(tv.id), path), at_tick=int(h.tick))
+            h.step(1)
+        s = clone_state(h.state)
+        s.players[HIM].cash = cash
+        self.root = Rollout(s, self.gd, copy=False, require_native=False)
+        print("his field: " + (", ".join(f"{t.type_name} {t.p1}/{t.p2} at ({t.x:.0f},{t.y:.0f})"
+                                         for t in _towers(self.root.observe(HIM, since_tick=int(self.root.tick))))
+                               or "bare") + (f"; refused: {bad}" if bad else "")
+              + f"; root at tick {int(self.root.tick)}", flush=True)
 
     # ---- playing ----
     def run(self, r: Any, ticks: int = 1 << 30, rnd: int | None = None) -> None:
@@ -511,21 +559,28 @@ class Search:
 
     def run(self, prefix: Sequence[tuple] = (), peer: Sequence[tuple] = ()) -> Node:
         """The best line. ``prefix``: the stored plan's steps of the rounds before the searched ones; they are
-        played (one :meth:`Game.apply` refuses is left out and printed), and every line starts with them; the peer
+        played (one :meth:`Game.apply` refuses is left out and printed) on the root his field gets from their board
+        (:meth:`Game.arm`), and every line starts with them; the peer
         budgets (:meth:`Game.peer`) are computed on their board, the peer's round k the stored plan's steps of
         round k (``peer``). A round's layers count from the round's start (``plan.clock``), whatever was played
         since it."""
         from bloonsim.decision_core import plan as P
 
         g, t0 = self.g, time.perf_counter()
-        r, line = g.root.clone(), ()
-        for st in prefix:
-            c = r.clone()
-            if g.apply(c, st):
-                r, line = c, line + (tuple(st),)
-            else:
-                print(f"prefix step {list(st)} is left out: {g.why}", flush=True)
-        g.run(r, rnd=g.rounds[0])
+
+        def played() -> tuple[Any, tuple]:
+            r, line = g.root.clone(), ()
+            for st in prefix:
+                c = r.clone()
+                if g.apply(c, st):
+                    r, line = c, line + (tuple(st),)
+                else:
+                    print(f"prefix step {list(st)} is left out: {g.why}", flush=True)
+            g.run(r, rnd=g.rounds[0])
+            return r, line
+
+        g.arm(played()[0])  # his field plays what the peer has, then the prefix is played again on it
+        r, line = played()
         g.peer(r, peer)
         nodes = [self.node(r, line, int(r.tick))]
         for rnd in g.rounds:
