@@ -76,9 +76,9 @@ def one(gd, cfg, tower, seq, x, y, test):
     from bloonsim.match.actions import SendBloons
     from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
 
-    _name, what, n = test
+    _name, what, n, *opt = test  # opt: (regrow, send round)
     natural = isinstance(what, int)
-    sc = Scenario(config=cfg, round=what if natural else SEND_ROUND, time_into_round=0.0,
+    sc = Scenario(config=cfg, round=what if natural else (opt[1] if opt else SEND_ROUND), time_into_round=0.0,
                   players=(PlayerSpec(cash=0.0, income=0.0, lives=LIVES, towers=(TowerSpec(tower, x, y, seq),)),
                            PlayerSpec(cash=1e9, income=0.0, lives=LIVES)),
                   natural_waves="from_round" if natural else "none", trust_positions=True)
@@ -95,7 +95,8 @@ def one(gd, cfg, tower, seq, x, y, test):
                 break
             continue
         if left:
-            seqs = [r.submit(1, SendBloons(what), at_tick=int(r.tick) + i).seq for i in range(left)]
+            seqs = [r.submit(1, SendBloons(what, regrow=bool(opt and opt[0])), at_tick=int(r.tick) + i).seq
+                    for i in range(left)]
         r.step(30)
         if left:
             got = {q: (ok, why) for q, ok, why in r.poll_results()}
@@ -283,7 +284,8 @@ def rounds_main(search_files):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="spot and round facts (module docstring)")
-    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources", "more", "add", "farms"))
+    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources", "more", "add", "farms",
+                                           "late", "reaction"))
     ap.add_argument("--n-cover", type=int, default=12, help="more: N_COVER of the larger table")
     ap.add_argument("inputs", nargs="*", help="merge: the spots --out files")
     ap.add_argument("--maps", nargs="*", default=(), help="map or map:side (both sides when no side)")
@@ -302,6 +304,12 @@ def main(argv=None) -> int:
         return noise(a.inputs)
     if a.what == "summary":
         return summary()
+    if a.what == "reaction":
+        return reaction(a.inputs)
+    if a.what == "late":
+        for m in a.maps:
+            late(*m.split(":"))
+        return 0
     if a.what == "farms":
         return farms(a.maps or sorted(json.loads(DATA.read_text(encoding="utf-8"))["maps"]))
     if a.what == "more":
@@ -595,6 +603,125 @@ def farms(maps):
             first = " ".join(f"{s.x:.0f},{s.y:.0f}" for s in row[0][:3])
             print(f"| {name} | {side} | {len(row[0])} / {len(row[1])} | {first} |", flush=True)
     AT.FARM_KEEP_CLEAR.update(keep)
+    return 0
+
+
+#: late tests: round 12's natural waves; 1 and 3 x RainbowGroup1 regrow, 1 and 3 x CeramicGroup1 sent in round 18
+LATE = (("r12", 12, 0), ("RainbowR", "RainbowGroup1", 1, True, 18), ("Ceramic", "CeramicGroup1", 1, False, 18),
+        ("RainbowR3", "RainbowGroup1", 3, True, 18), ("Ceramic3", "CeramicGroup1", 3, False, 18))
+LATE_CONFIGS = (("MonkeyApprentice", "A0/0", "A2/3", (0, 0, 1, 1, 1)), ("Bloonchipper", "C0/0", "C2/1", (0, 0, 1)))
+
+
+def late(name, side):
+    """Per measured spot of ``spot_strength.json`` (A0/0, C0/0 rows) the lives lost of Apprentice 2/3 / Chipper 2/1
+    alone against ``LATE`` (as ``one``), and the Spearman rho of each test and of the total against the measured
+    total (``total``: lives lost over the six early tests)."""
+    from ladder_lib.params import LadderParams
+    from ladder_lib.search import Game
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        g = Game(name, side, 1, LadderParams())
+    rows_all = json.loads(DATA.read_text(encoding="utf-8"))["maps"][name][side]
+    for tower, label, late_label, seq in LATE_CONFIGS:
+        rows = sorted(rows_all[label], key=lambda r: r["rank"])
+        got = []
+        for r in rows:
+            res = [one(g.gd, g.root.state.config, tower, seq, r["x"], r["y"], t) for t in LATE]
+            got.append(res)
+            print(f"{late_label} {r['x']:.0f},{r['y']:.0f} rank {r['rank']} total {r['total']}: "
+                  + " ".join(f"{t[0]} {v[0]}" + (f" (unsent {v[2]}: {sorted(map(str, v[3]))})" if v[2] else "")
+                             for t, v in zip(LATE, res)), flush=True)
+        early = [r["total"] for r in rows]
+        f2 = lambda v: "-" if v is None else f"{v:+.2f}"  # noqa: E731
+        print(f"{name} {side} {late_label} ({len(rows)} spots) rho with the {label} total: "
+              + " ".join(f"{t[0]} {f2(spearman([v[k][0] for v in got], early))}" for k, t in enumerate(LATE))
+              + f" late total {f2(spearman([sum(x[0] for x in v) for v in got], early))}", flush=True)
+    return 0
+
+
+def reaction(dirs):
+    """Every new-tower answer taken (``answer taken: new <tower> at x,y`` and its ``PlaceTower`` issued in the same
+    record) in the decision logs under ``dirs`` written today: the spot's measured rank and total
+    (``spot_strength.json``, A0/0 / C0/0, the nearest row within 8 px) against the best-ranked measured spot free at
+    that moment: overlapping (planner footprints) no tower placed before in the log and no open plan buy spot of the
+    record's queue (the first open defence spot of the same type excepted: the answer may take it, ``react.answers``).
+    Sells are not tracked (a sold tower counts as standing)."""
+    import datetime
+
+    from bloonsim.decision_core.plan import NAMES
+    from bloonsim.fork.pool import loads
+    from bloonsim.live.declog import iter_log
+    from bloonsim.maps_ai import placement as PL
+
+    from ladder_lib.atoms import STRENGTH
+    from ladder_lib.search import arena
+
+    gd = arena()[0]
+    data = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
+    inv = {v: k for k, v in NAMES.items()}
+    today = datetime.date.today()
+    planners, out, commits, sells = {}, [], defaultdict(int), 0
+    place = re.compile(r"PlaceTower\(tower='(\w+)', x=([-\d.e]+), y=([-\d.e]+)")
+    taken = re.compile(r"answer taken: new (\w+) at (-?\d+),(-?\d+)")
+    qspot = re.compile(r"^(economy|defence): ([A-Za-z ]+) at (-?\d+),(-?\d+)")
+    dirs = [g for d in dirs for g in (Path(d).parent.glob(Path(d).name) if "*" in d else (Path(d),))]
+    files = sorted(f for d in dirs for f in Path(d).rglob("*.jsonl.gz")
+                   if datetime.date.fromtimestamp(f.stat().st_mtime) == today)
+    for f in files:
+        lj = f.with_name(f.name.replace(".jsonl.gz", ".ladder.json"))
+        if not lj.exists():
+            continue
+        lad = json.loads(lj.read_text(encoding="utf-8"))
+        commit = str(lad.get("commit") or "?")[:8]
+        # the bot's map side: its side of the first saved state (``ladder_lib.game``)
+        sd = loads((lj.parent / next(iter(lad["states"].values()))).read_bytes(), gd).sides[int(lad["bot_slot"])]
+        name, side = str(sd.map_name), str(sd.map_side)
+        standing = []
+        for r in iter_log(f):
+            if r.get("type") != "plan" or name not in data:
+                continue
+            pend = {(inv.get(a, a), int(x), int(y)) for a, x, y in
+                    (taken.search(w).groups() for w in r.get("weighing") or () if taken.search(w))}
+            for a in r.get("acts") or ():
+                sells += a.startswith("SellTower")
+                m = place.search(a)
+                if not m:
+                    continue
+                t, x, y = m.group(1), float(m.group(2)), float(m.group(3))
+                hit = t in STRENGTH and any(p[0] == t and abs(p[1] - x) <= 1 and abs(p[2] - y) <= 1 for p in pend)
+                if hit:
+                    key = (name, side)
+                    if key not in planners:
+                        planners[key] = PL._place_planner(gd, name, side,
+                                                          ("BananaFarm", "Bloonchipper", "MonkeyApprentice"), 8.0)
+                    sp = planners[key]
+                    plan = [(inv.get(q.group(2), q.group(2)), float(q.group(3)), float(q.group(4)), q.group(1))
+                            for q in map(qspot.match, r.get("queue") or ()) if q]
+                    mine = next((i for i, p in enumerate(plan) if p[0] == t and p[3] == "defence"), None)
+                    block = [(sp.geom.footprints.get(a), (bx, by)) for a, bx, by in standing] + \
+                            [(sp.geom.footprints.get(p[0]), (p[1], p[2])) for i, p in enumerate(plan) if i != mine]
+                    fp = sp.geom.footprints.get(t)
+                    rows = sorted(data[name][side][STRENGTH[t]], key=lambda q: q["rank"])
+                    best = next((q for q in rows if not any(
+                        ofp is not None and sp.geom.overlaps(fp, (q["x"], q["y"]), ofp, op) for ofp, op in block)), None)
+                    near = min(rows, key=lambda q: math.hypot(q["x"] - x, q["y"] - y))
+                    me = near if math.hypot(near["x"] - x, near["y"] - y) <= 8 else None
+                    out.append((f.parent.parent.parent.name, name, side, r["round"], t, x, y, me, best, len(rows)))
+                    commits[commit] += 1
+                standing.append((t, x, y))
+    print("| log | map | side | round | tower | spot | its rank / total | best free rank / total | gap lives |\n"
+          "|---|---|---|---|---|---|---|---|---|")
+    gaps = []
+    for lg, name, side, rnd, t, x, y, me, best, n in out:
+        gap = None if me is None or best is None else round(me["total"] - best["total"], 2)
+        if gap is not None:
+            gaps.append(gap)
+        print(f"| {lg} | {name} | {side} | {rnd} | {NAMES[t]} | {x:.0f},{y:.0f} | "
+              + (f"{me['rank']}/{n} {me['total']}" if me else "unmeasured") + " | "
+              + (f"{best['rank']} {best['total']}" if best else "-") + f" | {gap if gap is not None else '-'} |")
+    print(f"\n{len(out)} new-tower answers in {len(files)} logs (commits {dict(commits)}; sells seen {sells}); "
+          f"measured {len(gaps)}; the best free one {sum(1 for g in gaps if g <= 0)}; gap median "
+          f"{S.median(gaps) if gaps else '-'} worst {max(gaps) if gaps else '-'} lives")
     return 0
 
 
