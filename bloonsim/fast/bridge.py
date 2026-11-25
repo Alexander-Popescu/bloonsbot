@@ -1357,16 +1357,17 @@ def _bloons_unpack(b: Any, t: tuple) -> None:
     b.ug_hold = {bid: (h, f) for bid, (h, f) in t[27]}  # [ug-hold]
 
 
-def _side_unpack(side: Any, t: tuple) -> None:
+def _side_unpack(side: Any, t: tuple, light: bool = False) -> None:
     from bloonsim.engine.state import SpawnModifierInstance
 
-    _bloons_unpack(side.bloons, t[3])
-    nw, sq, counter, selfq = t[4]
-    sp = side.spawner
-    sp.natural_waves = [_wave_unpack(w) for w in nw]
-    sp.send_queue = [_wave_unpack(w) for w in sq]
-    sp.self_queue = [_wave_unpack(w) for w in selfq]  # [pwf]
-    sp.spawn_counter = counter
+    if not light:  # light: the bloons and the spawner are left as they were (``Rollout.light_state``)
+        _bloons_unpack(side.bloons, t[3])
+        nw, sq, counter, selfq = t[4]
+        sp = side.spawner
+        sp.natural_waves = [_wave_unpack(w) for w in nw]
+        sp.send_queue = [_wave_unpack(w) for w in sq]
+        sp.self_queue = [_wave_unpack(w) for w in selfq]  # [pwf]
+        sp.spawn_counter = counter
     side.spawn_modifiers = [SpawnModifierInstance(id=m[0], source=m[1], owner_player=m[2], remaining=m[3], affects=m[4],
                                                   speed_multiplier=m[5], interval_multiplier=m[6],
                                                   health_multiplier=m[7], affects_children=m[8], persists=m[9],
@@ -1484,9 +1485,9 @@ def template_from_spec(spec: tuple) -> "MatchState":
         data_fingerprint=fingerprint)
 
 
-def export_into(sim: Any, ms: "MatchState") -> None:
+def export_into(sim: Any, ms: "MatchState", light: bool = False) -> None:
     """Write ``sim`` into ``ms`` in place and append its new events / action results to the logs (the caller then
-    calls ``sim.clear_log()`` if the Sim keeps running)."""
+    calls ``sim.clear_log()`` if the Sim keeps running). ``light``: every field but each side's bloons and spawner."""
     from bloonsim.match.actions import ActionResult, RejectReason
     from bloonsim.match.events import Event, EventKind
     from bloonsim.match.state import MatchResult, NetMessage, RoundTimer
@@ -1517,7 +1518,7 @@ def export_into(sim: Any, ms: "MatchState") -> None:
     for p, t in zip(ms.players, players):
         _player_unpack(p, t)
     for s, t in zip(ms.sides, sides):
-        _side_unpack(s, t)
+        _side_unpack(s, t, light)
     ms.pending_actions = list(pending)
     ms.network = [NetMessage(deliver_at=a, seq=b, sender=c, kind=k, payload=pl, posted_tick=pt)
                   for a, b, c, k, pl, pt in net]
