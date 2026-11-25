@@ -26,8 +26,9 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
 7. The defence requirement of round k (`Game.requirement`, `Game.holds`), computed before the search. A board holds
    round r when, of `react.rushes` for the peer budget (the board's income x the income payouts of round r,
    `ledger.round_ticks` / `give_cash_timer`), each forked from the start of round r with that round's bloons and
-   the towers standing alone (no think, no power, nothing bought or sold), loses at most `allowance` = (start
-   lives - `HALF_LIVES`) // (`END_ROUND` - 1) lives (4). The board of the stored plan's rounds before k, played to
+   the towers standing alone (no think, no power, nothing bought or sold), loses at most `allowance(r)` =
+   max((start lives - `HALF_LIVES`) // (`END_ROUND` - 1), (start lives - `HALF_LIVES`) >> (r - 1)) lives (150
+   lives: 37 in round 2, 18, 9, then 4 from round 5). The board of the stored plan's rounds before k, played to
    the start of round k+1 with nothing bought, gets purchases until it holds round k+1: each time, of every next
    upgrade of a standing non-farm tower and every new non-farm tower at the search's spots for it (cash not
    counted), the one with the most lives saved per dollar against the worst rush (an upgrade before a new tower
@@ -35,7 +36,8 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    - in round k the next missing step is offered at every layer when the cash pays it;
    - a line valued at round k's end (`Game.playout`) buys the steps it is missing there; when its cash does not
      pay, its score there is that of one life below half;
-   - a line kept at round k's end that misses steps and whose own board does not hold round k+1 buys them then,
+   - a line kept at round k's end that misses steps and whose own board does not hold round k+1 (against the
+     requirement's peer budget) buys them then,
      as steps of round k, or is dropped when its cash does not pay (every line dropped: all are kept as they are).
    The steps are ordinary steps of the stored plan.
 
