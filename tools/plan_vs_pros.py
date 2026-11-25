@@ -10,13 +10,14 @@ for > 600 ticks), the decision notes naming a spot or a refusal.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/plan_vs_pros.py [--maps M ...] [--side S]
         [--min-seats N] [--plans P2 W11] [--shape S1 --apprentice measured|first] [--search VERSION ROUND]
-        --rounds 1,2 [--procs 3] [--cap-s 290] [--tag T] [--out file.md]
+        [--seed RESULT.json] [--read NAME ...] --rounds 1,2 [--procs 3] [--cap-s 290] [--tag T] [--out file.md]
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/plan_vs_pros.py --sales GLOB ... [--day YYYY-MM-DD]
 
 A named plan is a row of :data:`PLANS` (``line_probe.py``'s notation; the eco item's set is :data:`ECO_SET`);
 ``--search VERSION ROUND`` adds the plan the search saved under ``ladder/VERSION/own/rROUND/search/<map>_<side>.json``
 (named ``VERSION-rROUND``); ``--shape S1`` the shape :func:`shape` builds for each map side and round (named
-``S1-<apprentice>``). Without ``--maps``: every map of the ladder seats with ``--min-seats`` seats; without
+``S1-<apprentice>``); ``--seed`` another side's search result moved here by spot table index (:func:`seeded`, named
+``seed``); ``--read NAME`` an earlier run's games of plan NAME (``pvp_<NAME>_...``, no tag), not played again. Without ``--maps``: every map of the ladder seats with ``--min-seats`` seats; without
 ``--side``: both sides that have seats. First printed: per map side, plan and round the seats, passes, median lives
 and economy bot/pro and the worst seat, over the counted seats whose opponent used no ``SabotagePower_*`` /
 ``BloonPower_*`` power by T(K+2) (those are marked ``*``); then per plan and round the medians over every seat
@@ -104,6 +105,38 @@ def shape(map_name: str, side: str, k: int, where: str, apps: dict):
     eco = (Step("buy", FARM, f1), Step("upgrade", FARM, f1, 0, 1), Step("upgrade", FARM, f1, 0, 2),
            Step("buy", FARM, f2)) + ((Step("eco", what=g.eco_set, income=260.0),) if g.eco_set else ())
     return Plan(eco, (Step("buy", APP, tuple(at), round=2),))
+
+
+def seeded(path: str, map_name: str, side: str, k: int):
+    """The plan of search result ``path`` (another map side's) on this map side: each buy step's spot is its index
+    in the result's stored spot table of its tower type, then the spot at that index in this side's table
+    (``search.Game``'s ``src.spots``, as :func:`shape`); upgrade steps follow their tower; a tower whose index is past
+    this side's table is dropped with its upgrades (printed); eco steps are copied."""
+    import dataclasses
+    import math
+
+    from bloonsim.decision_core.plan import Plan, step_from
+
+    from ladder_lib.params import LadderParams
+    from ladder_lib.search import Game
+
+    d = json.loads(Path(path).read_text(encoding="utf-8"))
+    with contextlib.redirect_stdout(io.StringIO()):
+        to = Game(map_name, side, k, LadderParams()).src.spots
+    lists = d["steps"][d["side"]]
+    steps = {x: [step_from(s) for s in lists.get(x) or ()] for x in ("economy", "defence")}
+    where = {}
+    for s in (s for x in steps.values() for s in x if s.kind == "buy"):
+        table = [tuple(r[:2]) for r in d["spots"].get(s.tower) or ()]
+        i = min(range(len(table)), key=lambda j: math.dist(table[j], s.spot))
+        tgt = to.get(s.tower) or []
+        where[(s.tower, s.spot)] = tuple(tgt[i][:2]) if i < len(tgt) else None
+        if where[(s.tower, s.spot)] is None:
+            print(f"seed {map_name} {side}: {s.tower} at index {i} of the seed's table, past this side's "
+                  f"{len(tgt)} spots: dropped with its upgrades", flush=True)
+    return Plan(*(tuple(s if s.spot is None else dataclasses.replace(s, spot=where[(s.tower, s.spot)])
+                        for s in steps[x] if s.spot is None or where.get((s.tower, s.spot)) is not None)
+                  for x in ("economy", "defence")))
 
 
 def his_powers(g: dict, tick: int) -> list[str]:
@@ -312,6 +345,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--shape", nargs="*", default=[], choices=("S1",))
     ap.add_argument("--apprentice", default="measured", choices=("measured", "first"))
     ap.add_argument("--search", nargs=2, action="append", default=[], metavar=("VERSION", "ROUND"))
+    ap.add_argument("--seed", default=None, metavar="FILE", help="add the plan of this search result moved to each "
+                                                                  "map side by spot table index (named seed)")
+    ap.add_argument("--read", nargs="*", default=[], metavar="NAME", help="plans not played: their games of an "
+                    "earlier run, pvp_<NAME>_<map>_<side>_<round>, read into the tables")
     ap.add_argument("--rounds", help="ladder rounds, comma separated")
     ap.add_argument("--procs", type=int, default=3)
     ap.add_argument("--cap-s", type=float, default=290.0, help="wall seconds a game may take")
@@ -349,23 +386,26 @@ def main(argv: list[str] | None = None) -> int:
                 cells: dict = {}
                 make = {**{n: lambda k, n=n: table[n] for n in a.plans},
                         **{f"{v}-r{j}": lambda k, v=v, j=j: searched(v, int(j), mp, side) for v, j in a.search},
-                        **{f"{s}-{a.apprentice}": lambda k: shape(mp, side, k, a.apprentice, apps) for s in a.shape}}
+                        **{f"{s}-{a.apprentice}": lambda k: shape(mp, side, k, a.apprentice, apps) for s in a.shape},
+                        **({"seed": lambda k: seeded(a.seed, mp, side, k)} if a.seed else {}),
+                        **{n: lambda k: None for n in a.read}}
                 names = list(make)
                 for name in names:
                     for k in rounds:
-                        plan = make[name](k)
-                        PL.save(mp, side, plan)
-                        vid, t1 = f"pvp_{a.tag}{name}_{mp}_{side}_{k}", time.perf_counter()
+                        plan, rc = make[name](k), 0
+                        vid, t1 = f"pvp_{'' if plan is None else a.tag}{name}_{mp}_{side}_{k}", time.perf_counter()
                         buf = io.StringIO()
                         with contextlib.redirect_stdout(buf):
-                            rc = LG.main_run(["--version", "worktree", "--round", str(k), "--procs", str(a.procs),
-                                              "--cap-s", str(a.cap_s), "--out-version", vid, "--fids", *fids])
+                            if plan is not None:
+                                PL.save(mp, side, plan)
+                                rc = LG.main_run(["--version", "worktree", "--round", str(k), "--procs", str(a.procs),
+                                                  "--cap-s", str(a.cap_s), "--out-version", vid, "--fids", *fids])
                             _, vk = write_table(vid, "own", k)
                         if rc:
                             print(buf.getvalue())
                             return rc
                         games = {g["fid"]: g for g in load_games(vid, "own", k)}
-                        lines.append(f"### {mp} {side} {name} r{k} {words(plan)}")
+                        lines.append(f"### {mp} {side} {name} r{k} " + ("(read)" if plan is None else words(plan)))
                         rows = []
                         for v in vk:
                             g = games[v["fid"]]
@@ -376,7 +416,8 @@ def main(argv: list[str] | None = None) -> int:
                             meds.setdefault((name, k), []).append((b.get("eco"), p.get("eco"), b.get("lives")))
                             if pw:
                                 cells[(v["fid"], name, k)] = (*cells[(v["fid"], name, k)][:2], "* " + ",".join(pw))
-                            lines.append(seat_line(g, plan, gd, k) +(f" | his powers {','.join(pw)}" if pw else ""))
+                            if plan is not None:
+                                lines.append(seat_line(g, plan, gd, k) + (f" | his powers {','.join(pw)}" if pw else ""))
                             if w.get("counted") and not pw and b.get("eco") is not None and p.get("eco") is not None:
                                 rows.append((v["fid"], b["lives"], p["lives"], b["eco"], p["eco"], not w.get("fail")))
                                 lines.append(f"    pro {v['fid']}: " + pro_line(g, int(p.get("T") or b.get("tick")

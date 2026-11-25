@@ -60,8 +60,11 @@ class Atom:
 FARM_SPOTS = 8
 
 
-#: the measured best spots of each defence type no farm spot may overlap (``AtomSource._farm_chain``)
-FARM_KEEP_CLEAR = {"MonkeyApprentice": 3, "Bloonchipper": 2}
+#: the measured best spots of each defence type no farm spot may overlap, by level: the chain takes the first level
+#: that holds ``FARM_MIN`` farms, else the last (``AtomSource._farm_chain``)
+FARM_KEEP_CLEAR = ({"MonkeyApprentice": 3, "Bloonchipper": 2}, {"MonkeyApprentice": 2, "Bloonchipper": 1},
+                   {"MonkeyApprentice": 1, "Bloonchipper": 1}, {})
+FARM_MIN = 3
 
 
 def _by_strength(gd: Any, map_name: str, side: str, t: str, spots: list) -> list:
@@ -160,17 +163,16 @@ class AtomSource:
     def _farm_chain(self, env: Any, t: str, out: list, add: Any) -> None:
         """``out`` (the farm spots so far) extended by the planner's "farm" spot (``SpotPlanner.choose``: clear of
         the path, near the anchor) anchored on the last spot of ``out``, free of the root board, of the measured
-        best defence spots (``FARM_KEEP_CLEAR``, ``placement.measured_spots``) and of the held spots, until ``FARM_SPOTS`` are held
-        or none is free. Held: ``out``'s spots taken in order, each that overlaps none taken before (the farms a plan
-        can stand, ``search.children``)."""
+        best defence spots (a ``FARM_KEEP_CLEAR`` level, ``placement.measured_spots``) and of the held spots, until
+        ``FARM_SPOTS`` are held or none is free; ``out`` is rebuilt at the next level while fewer than ``FARM_MIN`` are
+        held. Held: ``out``'s spots taken in order, each that overlaps none taken before (the farms a plan can stand,
+        ``search.children``)."""
         from types import SimpleNamespace
 
         from bloonsim.maps_ai import placement as PL
 
         sp = self._planner
         fp = sp.geom.footprints.get(t)
-        clear = [(sp.geom.footprints.get(d), q) for d, n in FARM_KEEP_CLEAR.items() if d in self.place_types
-                 for q in PL.measured_spots(self.gd, self.map_name, self.map_side, d)[:n]]
 
         def held() -> list[tuple[float, float]]:
             stand: list[Any] = []
@@ -179,15 +181,21 @@ class AtomSource:
                     stand.append(SimpleNamespace(type_name=t, x=x, y=y))
             return [(s.x, s.y) for s in stand]
 
-        while len(h := held()) < FARM_SPOTS:
-            occ = PL._occupied(env, sp) + clear + [(fp, q) for q in h]
-            p = sp.choose(t, "farm", 0.0, occ, (), anchor=(out[-1][0], out[-1][1]) if out else None)
-            n = len(out)
-            if p is not None:
-                add(p[0], p[1], "farm_spot")
-            if len(out) == n:
-                self.notes.append(f"farm chain {t}: {len(h)} farms, then " + (
-                    f"no free spot ({int(sp.valid(t).sum())} mask-valid cells)" if p is None else f"({p[0]:.0f},{p[1]:.0f}) refused"))
+        for k, keep in enumerate(FARM_KEEP_CLEAR):
+            out.clear()
+            clear = [(sp.geom.footprints.get(d), q) for d, n in keep.items() if d in self.place_types
+                     for q in PL.measured_spots(self.gd, self.map_name, self.map_side, d)[:n]]
+            while len(h := held()) < FARM_SPOTS:
+                occ = PL._occupied(env, sp) + clear + [(fp, q) for q in h]
+                p = sp.choose(t, "farm", 0.0, occ, (), anchor=(out[-1][0], out[-1][1]) if out else None)
+                n = len(out)
+                if p is not None:
+                    add(p[0], p[1], "farm_spot")
+                if len(out) == n:
+                    self.notes.append(f"farm chain {t} keep-clear level {k}: {len(h)} farms, then " + (
+                        f"no free spot ({int(sp.valid(t).sum())} mask-valid cells)" if p is None else f"({p[0]:.0f},{p[1]:.0f}) refused"))
+                    break
+            if len(held()) >= FARM_MIN:
                 return
 
     def _coverage(self, env: Any, t: str) -> Iterable[tuple[float, float]]:
