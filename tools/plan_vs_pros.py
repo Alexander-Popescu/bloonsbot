@@ -169,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--procs", type=int, default=3)
     ap.add_argument("--cap-s", type=float, default=290.0, help="wall seconds a game may take")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--tag", default="", help="out versions pvp_<TAG><plan>_<round> (a second run that does not "
+                                              "reuse the first's games)")
     a = ap.parse_args(argv)
     t0 = time.perf_counter()
     table = named()
@@ -186,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         for name, plan in plans.items():
             PL.save(a.map, a.side, plan)
             for k in rounds:
-                vid, t1 = f"pvp_{name}_{k}", time.perf_counter()
+                vid, t1 = f"pvp_{a.tag}{name}_{k}", time.perf_counter()
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
                     rc = LG.main_run(["--version", "worktree", "--round", str(k), "--procs", str(a.procs),
