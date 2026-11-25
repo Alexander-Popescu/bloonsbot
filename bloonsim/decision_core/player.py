@@ -43,7 +43,8 @@ URGENT_TICKS = R.DELAY_TICKS + 6
 #: an action of ours with no result after this many ticks is taken as lost (above the live maximum decision ->
 #: result, 230 ticks, ``tools/live_measure.py``)
 RETRY_TICKS = 240
-#: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted, they stay pending until it does
+#: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted, or ``failed`` live (input sent,
+#: the effect not seen in time: it may still come), they stay pending until it does or :data:`RETRY_TICKS` pass
 LANDED_KINDS = ("PlaceTower", "UpgradeTower", "SellTower", "ActivatePower")
 #: the queue shows this many steps
 QUEUE_N = 6
@@ -300,7 +301,8 @@ class PlanPlayer:
 
     def enact_results(self, results: Sequence[Any]) -> None:
         """Results of our actions (the harness's observation, the live enactor): they are no longer on their way (an
-        accepted one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect, :meth:`_landed`). A
+        accepted or failed one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect,
+        :meth:`_landed`). A
         plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
         issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
         note with the spot and the reason, the step stays the plan's open step and is issued next at its planned
@@ -310,8 +312,9 @@ class PlanPlayer:
             j = next((i for i, x in enumerate(self._pending) if x[0] is a or x[0] == a), None)
             if j is None:
                 continue
-            if type(a).__name__ in LANDED_KINDS and bool(getattr(r, "accepted", getattr(r, "status", "") == "ok")):
-                continue  # pending until the state the player sees shows it (:meth:`_landed`), a stale one too
+            if type(a).__name__ in LANDED_KINDS and (bool(getattr(r, "accepted", False))
+                                                     or getattr(r, "status", "") in ("ok", "failed")):
+                continue  # pending until the state seen shows it (:meth:`_landed`) or RETRY_TICKS pass
             i = self._pending.pop(j)[2]
             # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its detail
             why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})

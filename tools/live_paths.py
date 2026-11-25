@@ -5,6 +5,9 @@ does to them what the live loop does (``live.loop``: results only as ``live.enac
 
 Scenarios: ``base`` (``react.delay``), ``late`` (a panel action lands 150 ticks after its decision), ``lost`` (one
 placement in three never sent, reported as the loop reports it), ``silent`` (the same, never reported),
+``dropped`` (one panel action in three never attempted: a ``dropped`` result), ``failed`` (one placement and one
+upgrade in three reported ``failed`` at their landing, their effect 120 ticks later), ``cashwait`` / ``permanent``
+(the first placement refused ``insufficient_cash`` by the enactor's check at every issue, for 600 ticks / for good),
 ``refused`` (one upgrade in three refused by the enactor's game-rule check: ``refused`` with ``detail["rejected"]``),
 ``badspot`` (the first placement's spot, and any placement issued again at it, refused ``invalid_placement`` by
 the enactor's placement check),
@@ -28,8 +31,11 @@ from typing import Any
 if str(Path(__file__).resolve().parent) not in sys.path:  # ladder_lib, as tools/ladder.py
     sys.path.append(str(Path(__file__).resolve().parent))
 
-SCENARIOS = ("base", "late", "lost", "silent", "refused", "badspot", "shift", "stale", "slow")
+SCENARIOS = ("base", "late", "lost", "silent", "dropped", "failed", "refused", "cashwait", "permanent", "badspot",
+             "shift", "stale", "slow")
 LATE_TICKS = 150
+FAILED_LATE_TICKS = 120
+CASHWAIT_TICKS = 600
 STALE_TICKS = 30
 THINK_TICKS = 90
 SHIFT_PX = 6.0
@@ -56,7 +62,7 @@ def live_result(a: Any, tick: int, status: str, reason: str = "", rejected: str 
                         detail={"rejected": rejected} if rejected else {})
 
 
-def play(fid: str, sc: str) -> dict[str, Any]:
+def play(fid: str, sc: str, trace: bool = False) -> dict[str, Any]:
     from bloonsim.decision_core import plan as P
     from bloonsim.decision_core import react as R
     from bloonsim.decision_core.player import RETRY_TICKS, token_of
@@ -107,6 +113,29 @@ def play(fid: str, sc: str) -> dict[str, Any]:
                 rec["fate"], rec["why"] = "refused", "insufficient_cash"
                 due.append((land, lambda: results.append(live_result(
                     a, land, "refused", f"{REFUSED_PREFIX}insufficient_cash: live_paths", "insufficient_cash"))))
+                return
+        if sc == "failed" and k in ("PlaceTower", "UpgradeTower"):
+            n[k] = n.get(k, 0) + 1
+            if n[k] % 3 == 1:  # reported failed at its landing, its effect 120 ticks later (no result of its own)
+                rec["failed"] = True
+                due.append((land, lambda: results.append(live_result(a, land, "failed", "verify failed: live_paths"))))
+                due.append((land + FAILED_LATE_TICKS, lambda: submit(rec, a, land + FAILED_LATE_TICKS)))
+                return
+        if sc == "dropped" and k in R.PANEL_KINDS:
+            n["panel"] = n.get("panel", 0) + 1
+            if n["panel"] % 3 == 1:
+                rec["fate"], rec["why"] = "lost", "dropped"
+                at = t + R.DELAY_TICKS
+                due.append((at, lambda: results.append(live_result(a, at, "dropped", "dropped: queue full"))))
+                return
+        if sc in ("cashwait", "permanent") and k == "PlaceTower":
+            n.setdefault("held", rec["key"])
+            n.setdefault("t0", t)
+            if n["held"] == rec["key"] and (sc == "permanent" or t - n["t0"] < CASHWAIT_TICKS):
+                why = "insufficient_cash"
+                rec["fate"], rec["why"] = "refused", why
+                due.append((land, lambda: results.append(live_result(
+                    a, land, "refused", f"{REFUSED_PREFIX}{why}: live_paths", why))))
                 return
         if sc == "badspot" and k == "PlaceTower" and (n["bad"] is None or n["bad"] == (a.x, a.y)):
             n["bad"] = (a.x, a.y)
@@ -162,6 +191,16 @@ def play(fid: str, sc: str) -> dict[str, Any]:
                 acts = []
             view.state = None
             thought = bot.n_thinks > th0
+            if trace and thought and int(r.round) >= 3:
+                nx = P.next(bot.steps, src.state, b, gd, bot.dropped)
+                op = P.open_steps(bot.steps, src.state, b, bot.dropped)[:1]
+                c = P.cost(list(P.actions(bot.steps.all[op[0]], src.state, b, gd)), src.state, b, gd) if op else None
+                print(f"   trace t{t} r{int(r.round)} cash {float(src.state.players[b].cash):.0f}: first open "
+                      f"{[(i, P.words(bot.steps, i)) for i in op]} its price {c}, plan.next "
+                      f"{None if nx is None else nx[0]} | held "
+                      f"{not bot._short} ({bot.weighing[0].get('state') if bot.weighing else None}) | pending "
+                      f"{len(bot._pending)} | acts {[repr(a) for a in acts if type(a).__name__ not in CLICKS]} | "
+                      f"queue {bot.queue[:3]}")
             delay_out = THINK_TICKS if sc == "slow" and thought else 0
             ours = [a for a in acts if type(a).__name__ not in CLICKS]
             if bot.thinks_pending > tp0:
@@ -201,7 +240,8 @@ def play(fid: str, sc: str) -> dict[str, Any]:
             tk = int(r.tick)
             if ok:
                 rec["fate"], rec["land"] = "landed", tk
-                results.append(live_result(rec["a"], tk, "ok"))
+                if not rec.get("failed"):
+                    results.append(live_result(rec["a"], tk, "ok"))
             else:
                 rec["fate"], rec["why"] = "refused", why
                 results.append(live_result(rec["a"], tk, "refused", f"{REFUSED_PREFIX}{why}: engine", why))
@@ -256,7 +296,8 @@ def show(res: dict[str, Any]) -> None:
           f"unresolved {cnt(None)} retried {retried} not reissued {len(res['stuck'])} | thinks {res['n_thinks']} "
           f"with pending {res['thinks_pending']} | dropped steps {res['dropped']}")
     for x in recs:
-        extra = f" shifted {x['shifted']}" if x.get("shifted") else ""
+        extra = (f" shifted {x['shifted']}" if x.get("shifted") else "") + (" (reported failed)" if x.get("failed")
+                                                                            else "")
         land = f" landed t{x['land']} (+{x['land'] - x['issue']})" if x["land"] is not None else ""
         retry = f" retried +{x['retry']}" if x.get("retry") is not None else ""
         res_ = " RESERVED-CASH" if x["reserved"] else ""
@@ -280,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("scenarios", nargs="*", default=list(SCENARIOS))
     ap.add_argument("--fid", default=None)
+    ap.add_argument("--trace", action="store_true", help="from round 3: the first open plan item at each think")
     a = ap.parse_args(argv)
     fid = a.fid or survival_fids(["snowy_castle"])[0]
     print(f"seat {fid}")
@@ -287,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
         if sc not in SCENARIOS:
             raise SystemExit(f"unknown scenario {sc!r} (one of {SCENARIOS})")
         try:
-            show(play(fid, sc))
+            show(play(fid, sc, a.trace))
         except Exception as e:  # noqa: BLE001
             print(f"== {sc}: CRASH {type(e).__name__}: {e}\n{traceback.format_exc()[-1500:]}")
         sys.stdout.flush()
