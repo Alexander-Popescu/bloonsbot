@@ -7,7 +7,9 @@ Sends received by the bot: the ladder json's ``pro_actions`` SendBloons rows (th
 their tick). An eco send is a Red / Blue / Green / Yellow / Pink bloonset (the eco sends of
 ``bloonsim/economy/income_curve.json``) without camo or regrow. M1 counts the search log's "the plan alone keeps"
 lives below 150 by more than the log's spare, and a game's "does not hold" with no send at all in the last 600
-ticks; M2 is excused only by a send that is not eco in the last 600 ticks.
+ticks; M2 is excused only by a send that is not eco in the last 600 ticks. A seat where the pro used a power not in
+``BOT_POWERS`` is outside the bot's rules: its lines are printed marked and none counts (M5 and M8 are taken over
+the other seats).
 """
 
 from __future__ import annotations
@@ -311,6 +313,24 @@ def m11(logs: list) -> list:
     return [("M11", f"M11 search {side} t0 r0: {s:.0f} s > 180: {ln}") for side, s, _, _, ln in logs if s > 180]
 
 
+def off_rules(g: dict) -> list[str]:
+    """The powers the pro used in the seat (``pro_actions`` ActivatePower rows) that ``BOT_POWERS`` does not have."""
+    from bloonsim.league.game import BOT_POWERS
+
+    return sorted({str(a[3]) for a in g.get("pro_actions") or () if a[2] == "ActivatePower" and a[3] not in BOT_POWERS})
+
+
+def seat_lines(games: list[dict], vs: dict, plans: dict, k: int) -> list:
+    """The checks of these seats: per game, then M5 over their verdicts and M8 over their plan sides."""
+    found: list = []
+    for g in games:
+        for f in (m1, m2, m3, m6, m7, m9):
+            found += f(g, k)
+        found += m4(g, k, vs.get(g["fid"]))
+    fids = {g["fid"] for g in games}
+    return found + m5([v for f, v in vs.items() if f in fids], k) + m8(games, plans, k)
+
+
 def check(version: str, k: int, map_name: str | None) -> int:
     from ladder_lib.params import out_dir
 
@@ -320,18 +340,21 @@ def check(version: str, k: int, map_name: str | None) -> int:
         return 1
     games, plans = read_games(d, k, map_name), read_plans(d, map_name)
     vs = {v["fid"]: v for v in read_verdict(d, k, map_name)}
-    found: list = []
+    off = {g["fid"]: p for g in games if (p := off_rules(g))}
+    found = seat_lines([g for g in games if g["fid"] not in off], vs, plans, k)
     for g in games:
-        for f in (m1, m2, m3, m6, m7, m9):
-            found += f(g, k)
-        found += m4(g, k, vs.get(g["fid"]))
+        if g["fid"] in off:
+            mark = f" (pro used {', '.join(off[g['fid']])}: seat outside the rules, not counted)"
+            found += [(None, s + mark) for _, s in seat_lines([g], vs, plans, k)]
     logs = read_search_logs(d, map_name)
-    found += m5(list(vs.values()), k) + m8(games, plans, k) + m10(plans) + m1_search(logs) + m11(logs)
+    found += m10(plans) + m1_search(logs) + m11(logs)
     for _, s in found:
         print(s)
     ids = sorted({m for m, _ in found if m}, key=lambda x: int(x[1:]))
     n = sum(1 for m, _ in found if m)
-    print(f"round {k}: clean" if not n else f"round {k}: {n} mismatches ({', '.join(ids)})")
+    left = (f"; {len(off)} seats left out: the pro used a power outside the bot's rules ("
+            + ", ".join(f"{f} {'+'.join(p)}" for f, p in off.items()) + ")") if off else ""
+    print((f"round {k}: clean" if not n else f"round {k}: {n} mismatches ({', '.join(ids)})") + left)
     return 1 if n else 0
 
 
