@@ -1385,7 +1385,7 @@ class MemoryActionPlanner(ActionPlanner):
             note = f"tower_placed {tower} at {ax:.1f},{ay:.1f}"
             after = None
             if asked is not None:
-                note += f" (moved from the edge spot {asked[0]:.1f},{asked[1]:.1f})"
+                note += f" (moved from the asked spot {asked[0]:.1f},{asked[1]:.1f}: room and jitter)"
 
                 def after(chk: MemCheck, e: Any, a: tuple[float, float] = asked) -> None:
                     chk.info.update(asked_x=a[0], asked_y=a[1])
