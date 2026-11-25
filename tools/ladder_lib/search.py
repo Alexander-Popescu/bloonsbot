@@ -49,7 +49,7 @@ from bloonsim.decision_core.plan import Plan, Step
 
 SCHEMA = "plan-search/3"
 #: plans kept a layer; items a plan may have; processes valuing plans beside the search's own
-WIDTH, MAX_ITEMS, WORKERS = 1, 16, 5
+WIDTH, MAX_ITEMS, WORKERS = 2, 16, 12
 #: the income an eco item adds
 ECO_STEP = 10.0
 #: the ticks a value game runs at a time past an estimate (the live think period)
@@ -344,7 +344,7 @@ class Game:
         action)."""
         q = q.clone()
         out, acts = [], list(acts)
-        while acts and int(q.tick) - start < ticks:
+        while acts and not q.over and int(q.tick) - start < ticks:
             q.state.players[who].cash = 1e12
             if int(q.tick) - start >= acts[0][0]:
                 seq = q.submit(who, acts[0][1], at_tick=int(q.tick)).seq
@@ -388,14 +388,12 @@ class Game:
     def value(self, plan: Plan) -> tuple[float, list[dict]]:
         """(the value of ``plan`` (module docstring), its three games' ends)."""
         from bloonsim.decision_core import plan as P
-        from bloonsim.decision_core import react as R
 
         kw, last = dict(steps=plan), self.k + 2
         r = self.start.clone()
         lives0 = int(r.lives(ME))
-        # the live hold bar of a round: the lives by which DEFEND_MARGIN times those lost in it pass plan.spare of
-        # the lives at its start (react.defend's rule)
-        bar = lambda a, b: max(0, math.ceil((a - int(b.lives(ME))) * R.DEFEND_MARGIN) - P.spare(a))  # noqa: E731
+        # the live hold bar of a round (plan.past): lives lost in it against the lives at its start
+        bar = lambda a, b: P.past(a - int(b.lives(ME)), a)  # noqa: E731
         pasts, starts, lives = 0, [], []  # the tick each round started, our lives at each round's end
         for m in range(1, last):
             r = self.go(r, m, kw)
