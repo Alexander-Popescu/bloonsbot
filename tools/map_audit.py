@@ -14,8 +14,10 @@ Per map side (the search's own ``Game`` root and ``AtomSource`` spot table, ``to
 * per tower type (``F`` Banana Farm, ``A`` Monkey Apprentice, ``C`` Bloonchipper): the number of candidate spots,
   then for the first 5 in the search's order: placed alone in a fresh game at tick 0 with cash 1e9 (the engine's
   refusal reason), the distance to the nearest route sample against the tower's range, the terrain under it;
-* ``farms``: how many farms the search can plan (its farm spots taken in order, each that overlaps none taken);
-* ``together``: the first 3 farm spots and the first 2 of each defence type placed in one tick (refused ones);
+* ``farms``: how many farms the search can plan (its farm spots taken in order, each that overlaps none taken;
+  fewer than ``atoms.FARM_SPOTS``: the spot table's note says why the farm chain stopped);
+* ``together``: the search's first choices (``search.children``'s ``free``: 3 farms, then 2 of each defence type,
+  each its type's first spot overlapping none taken) placed in one tick (refused ones);
 * ``covA`` / ``covC``: the route length (px, all routes) within range of the first Apprentice / Chipper spot;
 * a mirrored map's right side: the left side's first 5 spots per type moved by ``search.other_side``'s rule
   (``mirror`` then ``equivalent_spot``): how many have no spot, and the largest move off the mirrored point.
@@ -23,7 +25,9 @@ Per map side (the search's own ``Game`` root and ``AtomSource`` spot table, ``to
 Faults (printed at the end): a side that does not load or steps off the C++ engine; a route length off its file by
 more than 0.5 px; a stored transform whose routes are more than ``mirror.ROUTE_MAX_PX`` apart; a type with no
 candidate; a candidate the engine refuses; a defence candidate whose range does not reach a route; a farm
-candidate within its footprint of a route; the together placement refused; a mirrored spot with no legal spot.
+candidate within its footprint of a route; a spot table note other than the farm chain's stop; fewer than 7 first
+choices free (the farms the side holds, at most 3, and 4 defence towers) or their placement together refused; a
+mirrored spot with no legal spot.
 """
 
 from __future__ import annotations
@@ -134,6 +138,10 @@ def audit_side(name: str, side: str, g, samples, faults: list[str], detail: bool
 
     gd, src, tag = g.gd, g.src, f"{name} {side}"
     row: dict = {"map": name, "side": side}
+    row["notes"] = list(src.notes)
+    for n in src.notes:
+        if not n.startswith("farm chain"):  # the farm chain's stop is a fact of the map; any other note an error
+            faults.append(f"{tag}: spot table note: {n}")
     # load: both engines
     try:
         rn = g.root.clone()
@@ -185,11 +193,16 @@ def audit_side(name: str, side: str, g, samples, faults: list[str], detail: bool
         if not src._overlaps("BananaFarm", (x, y), stand):
             stand.append(SimpleNamespace(type_name="BananaFarm", x=x, y=y))
     row["farms"] = len(stand)
-    if len(stand) < 2:
-        faults.append(f"{tag}: the search can plan {len(stand)} farm(s): {len(src.spots.get('BananaFarm') or ())} "
-                      f"farm spots, the rest overlap")
-    acts = ([PlaceTower("BananaFarm", x, y) for x, y, _w in (src.spots.get("BananaFarm") or [])[:3]]
-            + [PlaceTower(t, x, y) for _s, t in TYPES[1:] for x, y, _w in (src.spots.get(t) or [])[:2]])
+    # the search's first choices: 3 farms, 2 of each defence type, each its type's first spot overlapping none taken
+    stand = []
+    for t, n in (("BananaFarm", 3), ("MonkeyApprentice", 2), ("Bloonchipper", 2)):
+        for _ in range(n):
+            p = next(((x, y) for x, y, _w in src.spots.get(t) or () if not src._overlaps(t, (x, y), stand)), None)
+            if p is not None:
+                stand.append(SimpleNamespace(type_name=t, x=p[0], y=p[1]))
+    acts = [PlaceTower(s.type_name, s.x, s.y) for s in stand]
+    if len(acts) < min(3, row["farms"]) + 4:
+        faults.append(f"{tag}: the search finds {len(acts)} of its first choices free")
     res = _place(base, acts)
     bad = [f"{a.tower}@{a.x:.0f},{a.y:.0f}: {why}" for a, (ok, why) in zip(acts, res) if not ok]
     row["together"] = "ok" if not bad else "; ".join(bad)
@@ -226,10 +239,11 @@ def audit_mirror(name: str, games: dict, faults: list[str]) -> str:
 
 
 def fmt(row: dict) -> str:
+    notes = "; ".join(row.get("notes") or ())
     ty = " ".join(f"{k}{v['n']}:{''.join('+' if c['ok'] else 'x' for c in v['first'])}" for k, v in row["types"].items())
     return (f"{row['map']:16s} {row['side']:5s} load {row['load']}; {row['paths']}; mirror {row.get('mirror')}; "
             f"{ty}; farms {row['farms']}; together {row['together']}; covA {row['covA']} covC {row['covC']}"
-            + (f"; right from left: {row['mirrored']}" if row.get("mirrored") else ""))
+            + (f"; right from left: {row['mirrored']}" if row.get("mirrored") else "") + (f"; {notes}" if notes else ""))
 
 
 def main(argv: list[str] | None = None) -> int:
