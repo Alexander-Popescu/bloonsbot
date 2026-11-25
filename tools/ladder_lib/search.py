@@ -18,12 +18,13 @@ or have leaked, the bot reacting to the last tick. In each round K to K+2 his ec
 at the round's start and no stream; (3) the stream until half the round (the peer's length of it), then a rush.
 The rush: of ``react.rushes`` for the cash he holds at the rush tick (the peer's cash at the round's start, plus
 the income paid by then, minus the stream's sends by then) the row that takes most lives from the towers standing
-at the round's start alone. The plan's value: the fewest lives scored of the three games, then the mean of their
-economies; dead in one: dead.
+at the round's start alone. His actions in each game are submitted at the ticks his queue takes them
+(:meth:`Game.queue`, on the game's own board at the round's start); games with the same schedule are played once.
+The plan's value: the fewest lives scored of the three games, then the mean of their economies; dead in one: dead.
 
 The search (:func:`search`): a best-first beam over plans, ``WIDTH`` a layer. A node's children append one item to
 ``economy`` (the next farm at the first free farm spot of the spot table, each open farm tier, eco of the round's
-eco set to +1 or +``SEND_QUEUE_LIMIT`` sends' income) or to ``defence`` (each tower type at its first free spot,
+eco set to ``ECO_STEP`` more income, merged into an eco item it follows) or to ``defence`` (each tower type at its first free spot,
 each open tier of a tower of the list; without a round, and with the first round of the horizon in which the
 parent passes the bar when it does). The root is the empty plan (the bot reacting), or for K > 1 the round K-1
 result. It stops when no child beats its parent two layers running or the plan has ``MAX_ITEMS`` items. Two plans
@@ -46,6 +47,8 @@ from bloonsim.decision_core.plan import Plan, Step
 SCHEMA = "plan-search/3"
 #: plans kept a layer; items a plan may have; processes valuing plans beside the search's own
 WIDTH, MAX_ITEMS, WORKERS = 3, 16, 5
+#: the income an eco item adds
+ECO_STEP = 10.0
 #: the ticks a value game runs at a time past an estimate (the live think period)
 CHUNK = 60
 #: coverage spots per tower type besides the map book's spots
@@ -124,15 +127,14 @@ class Game:
         self.src = AtomSource.build(self.root.state, ME, gd, self.towers, 1,
                                     dataclasses.replace(lp, N_COVER=N_COVER, TARGETING_ATOMS=False))
         self.start: Any = None
-        #: his eco set (bloon set, income a send) and our income at the start, for the eco items
-        self.eco_set: tuple[str, float] | None = None
+        #: his eco set (the first valued round's with sends) and our income at the start, for the eco items
+        self.eco_set: str | None = None
         self.income0 = float(self.root.income(ME))
 
     def setup(self) -> None:
         """His field armed from the prefix's board at round K's start, the peer, the value games' root (his cash
         1e9: the rows and the stream are paid by the peer budget; every power of ours spent)."""
         from bloonsim.fast import Rollout
-        from bloonsim.match.sends import quote
         from bloonsim.match.snapshot import clone_state
 
         kw = dict(steps=self.prefix)
@@ -143,9 +145,7 @@ class Game:
         for t in s.players[ME].powers:
             t.uses = int(t.max_uses)
         self.start = Rollout(s, self.gd, copy=False, require_native=False)
-        what = next((p["eco"][0][1].bloonset for p in self.peers.values() if p["eco"]), None)
-        if what is not None:
-            self.eco_set = (what, float(quote(s, self.gd, ME, what, False, False).income_change))
+        self.eco_set = next((p["eco"][0][1].bloonset for p in self.peers.values() if p["eco"]), None)
 
     def arm(self, r: Any) -> None:
         """His field plays what the peer has (the round's end, ``match.rounds``, then waits for his clear as in a
@@ -504,10 +504,10 @@ def children(g: Game, plan: Plan, at: int | None) -> list[Plan]:
     if f is not None:
         out.append(Plan((*eco, Step("buy", farm, f)), dfc))
     out += [Plan((*eco, s), dfc) for s in ups(eco, (None,))]
-    if g.eco_set is not None:
-        what, d = g.eco_set
+    if g.eco_set is not None:  # an eco item right after an eco item merges into it (the summed target)
         base = max((float(s.income) for s in eco if s.kind == "eco"), default=g.income0)
-        out += [Plan((*eco, Step("eco", what=what, income=base + n * d)), dfc) for n in (1, int(g.lp.SEND_QUEUE_LIMIT))]
+        last = eco[-1:] if eco and eco[-1].kind == "eco" else ()
+        out.append(Plan((*eco[:len(eco) - len(last)], Step("eco", what=g.eco_set, income=base + ECO_STEP)), dfc))
     rounds = (None,) if at is None else (None, at)
     for typ in src.place_types:
         p = None if typ in src.eco else free(typ)
@@ -539,7 +539,7 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
 
     def value(plans: list[Plan]) -> None:
         new = [p for p in dict.fromkeys(plans) if p not in vals]
-        for p, v in zip(new, pool.map(_value, new)):
+        for p, v in zip(new, pool.map(_value, new, chunksize=1)):
             vals[p] = v
             print(f"{v[0]:.0f} {words(p)}: " + "; ".join(f"{x['name']} {x['lost']} lost {x['past']} past {x['eco']:.0f}"
                                                          for x in v[1])
@@ -567,12 +567,11 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
 
 
 def pool(g: Game) -> Any:
-    """``WORKERS`` processes, each with ``g``'s game."""
+    """``WORKERS`` daemon processes, each with ``g``'s game (``multiprocessing.Pool``: a worker exits when the task
+    pipe closes, so a stopped parent leaves none)."""
     import multiprocessing
-    from concurrent.futures import ProcessPoolExecutor
 
-    return ProcessPoolExecutor(WORKERS, mp_context=multiprocessing.get_context("spawn"), initializer=_init,
-                               initargs=(g.map, g.side, g.k, g.prefix))
+    return multiprocessing.get_context("spawn").Pool(WORKERS, _init, (g.map, g.side, g.k, g.prefix))
 
 
 def plan_dict(plan: Plan) -> dict[str, list[dict]]:

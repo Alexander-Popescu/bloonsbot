@@ -37,7 +37,7 @@ def main() -> int:
     farm2 = S.children(g, Plan((farm, f10), dfc), None)[0].economy[2]
     plans = {"a": S.EMPTY, "b": Plan((farm, f10), (Step("buy", app, at, round=1), *ups)),
              "c": Plan((farm, f10), dfc), "d": Plan((farm, f10, farm2), dfc),
-             "e": Plan((Step("eco", what=g.eco_set[0], income=g.income0 + 40),), dfc)}
+             "e": Plan((Step("eco", what=g.eco_set, income=g.income0 + 40),), dfc)}
     with S.pool(g) as ex:
         for (name, p), v in zip(plans.items(), ex.map(S._value, plans.values())):
             print(f"({name}) {v[0]:.0f} {S.words(p)}; past the bar in r{v[2]}; {v[3]} s, {v[4]} forks", flush=True)
