@@ -217,6 +217,7 @@ class PlanPlayer:
     def _new_match(self) -> None:
         self.steps: P.Plan | None = None  # loaded at the first call (the map side is the state's)
         self.dropped: set[int] = set()  # the plan steps the plan goes on without (refused, not playable)
+        self.hush = -1  # the round of our last farm sale: no economy step in it (``react.run``'s ``hush``)
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
         # the buy steps refused once -> the refused spot: issued next at the legal spot nearest clear of it
         self._refused: dict[int, tuple[float, float]] = {}
@@ -446,7 +447,8 @@ class PlanPlayer:
                 return []
             acts = (a,)
         if i < len(self.steps.economy):
-            ans = R.money_step(thought, lambda: self._short, lambda: self._think(st, me, tick))
+            ans = R.money_step(thought, lambda: self._short or P.clock(st)[0] == self.hush,
+                               lambda: self._think(st, me, tick))
             if ans is not None:
                 return ans
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
@@ -576,7 +578,7 @@ class PlanPlayer:
             spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
         self.thinks_pending += bool(self._pending)
         ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows,
-                       pending=[(x[0], x[1] + R.delay(x[0])) for x in self._pending])
+                       pending=[(x[0], x[1] + R.delay(x[0])) for x in self._pending], hush=self.hush)
         rows += off
         self._short = not R.held(rows)  # no economy step until a think finds the position holding
         acts = [self._own(st, me, a) for a in ans.actions if all(a != x[0] for x in self._pending)] \
@@ -595,6 +597,8 @@ class PlanPlayer:
                 self.kills += 1
                 acts, self._stream = list(k[0]), list(k[1])
                 acts = acts or self._send(st, me)
+        if any(type(a).__name__ == "SellTower" for a in acts):
+            self.hush = P.clock(st)[0]
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
         self._think_at = tick + (max(map(R.delay, acts)) + 6 if acts else PERIOD_TICKS)  # the answer has landed
