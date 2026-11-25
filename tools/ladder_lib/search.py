@@ -34,8 +34,8 @@ round with every purchase, bought now or at the first layer of the round the cas
 layer, Red Hot Spikes when the line's playout loses lives by the next valued round end. Inside a round the lines are kept in groups by the set of defence purchases
 (non-farm towers placed and upgraded) they made in the round and their Red Hot Spikes steps, every group's best
 before any group's second, up to
-``WIDTH`` (:meth:`Search.select`). At a valued round's end the best ``END_N`` lines of each group, at most
-``END_W`` lines, are valued by their futures and go on in the order of that value (:meth:`Search.end`). Round k's search plays the stored
+``WIDTH`` (:meth:`Search.select`). At a valued round's end the best ``END_N`` lines of each group, up to
+``WIDTH``, are valued by their futures and go on in the order of that value (:meth:`Search.end`). Round k's search plays the stored
 plan's rounds before k, searches rounds k to k+2 and stores the line's rounds up to k+1 (``ladder.py rounds`` does
 this round after round).
 """
@@ -53,9 +53,9 @@ from typing import Any, Sequence
 SCHEMA = "plan-search/2"
 #: the plan clock's grid in ticks
 D = 60
-#: lines kept per layer; of each group (defence purchases of the round) valued by their futures at a round's end,
-#: and the lines valued there at most (the groups' bests in the order of :meth:`Search.select`)
-WIDTH, END_N, END_W = 32, 1, 16
+#: lines kept per layer (and valued by their futures at a round's end); of each group (defence purchases of the
+#: round) valued there
+WIDTH, END_N = 32, 2
 #: coverage spots per tower type besides the map book's spots
 N_COVER = 4
 #: the rounds after a future's round m+1 before its economy is read (the same round for the three futures, a rush
@@ -554,12 +554,12 @@ class Search:
 
     def end(self, nodes: Sequence[Node], rnd: int) -> list[Node]:
         """The lines kept at the end of the valued round ``rnd``: of each group (:meth:`select`) the best
-        ``END_N``, at most ``END_W`` lines, get their value there from their futures (:meth:`Game.futures`), and
+        ``END_N``, up to ``WIDTH`` lines, get their value there from their futures (:meth:`Game.futures`), and
         are kept in the order of that value."""
         from bloonsim.decision_core import react as R
 
         g, i, t0, n0 = self.g, self.g.marks.index(rnd), time.perf_counter(), R.FORKS[0]
-        nodes = self.select(nodes, rnd, END_N)[:END_W]
+        nodes = self.select(nodes, rnd, END_N)
         for n in nodes:
             if not n.r.over:
                 n.ws[i], n.said = g.futures(n.r0, n.r, n.line)
