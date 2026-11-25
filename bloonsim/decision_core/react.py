@@ -372,8 +372,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     then by ``plan.score``. When it does not hold, fork the answers in their order
     (:func:`answers`) until :data:`HOLD_N` of them hold or the resort (:func:`_resort`) of the first that holds
     ends. When none of the answers the cash pays holds, each purchase the cash does not pay is forked as
-    bought from cash as soon as the cash covers it (``late``, no money step of the plan played before it); the
-    one that loses fewest lives is the waiting fork. When
+    bought from cash as soon as the cash covers it (``late``, no money step of the plan played before it), in
+    the answers' order, until one holds: that one is the waiting fork (the purchase a think buys once the cash
+    is there); when none holds, the one that loses fewest lives. When
     that waiting fork loses fewer lives than the fork with no answer its row says ``keep``: the player plays no
     money step until the cash has bought it, and an answer that does not hold is bought only if its fork ends
     better than the waiting one. The answers paid by farm sales are tried only when the fork with no answer and
@@ -437,7 +438,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             for b in (b for b in todo if b.sells or b.short):
                 buy = tuple(x for x in b.actions if type(x).__name__ != "SellTower")
                 waits.append((run(state, me, gd, late=buy, steps=steps, sold=sold), b))
-            (lost, _his, n, r, _at), b = min(waits, key=lambda x: x[0][0])  # the one that leaks least
+                if after(waits[-1][0][0]) >= need:  # the first in the order that holds: the one a think buys
+                    break
+            (lost, _his, n, r, _at), b = waits[-1] if after(waits[-1][0][0]) >= need else \
+                min(waits, key=lambda x: x[0][0])  # none holds: the one that leaks least
             sale = sales and low(base[2]) and low(lost)  # a farm is sold only when both end too low
             w = rank(after(lost), r, n)
             if not sale and w > best[0]:  # waiting ends better than the answers the cash pays now
