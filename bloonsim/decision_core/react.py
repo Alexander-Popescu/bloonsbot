@@ -286,7 +286,8 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: Sequence[
             tiers[path] += 1
             a = UpgradeTower(int(t.id), path)
             if all(a != b[2] for b in buys):
-                buys.append((1, f"{P.NAMES.get(t.type_name, t.type_name)} {tiers[0]}/{tiers[1]}", a))
+                buys.append((1, f"{P.NAMES.get(t.type_name, t.type_name)} {tiers[0]}/{tiers[1]} at "
+                                f"{float(t.x):.0f},{float(t.y):.0f}", a))
     for typ in dict.fromkeys(towers):
         if typ in gd.towers and typ not in ECO_TOWERS and typ not in MANUAL_AIM_TOWERS:
             xy = _spot(ms, side, gd, towers, typ)
