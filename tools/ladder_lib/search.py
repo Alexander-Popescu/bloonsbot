@@ -13,7 +13,8 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
 * inside a round: the score of the line when nothing more is done and only the round bloons come, by simulating;
 * for the lines valued at a round m's end (:meth:`Game.futures`): the mean of the score over three futures of its
   board, each played from there to the end of round m+1 with the bot defending as live (``react.run`` with the
-  loadout: the line its plan, the answers of ``react.defend`` on every think, farm sales and our powers as live):
+  loadout: the line its plan, the answers of ``react.defend`` on every think, farm sales and Red Hot Spikes as
+  live, no Tower Boost: a plan does not rest on a limited power):
   (a) the round's own bloons only; (b) the peer's rush in round m+1 from the round's start; (c) the same rush
   started half the round later. The rush: of ``react.rushes`` for the peer budget of round m+1 the row that takes
   most lives from the towers standing alone. Each future's end is scored by :meth:`Game.forward` (its economy read
@@ -56,7 +57,8 @@ N_COVER = 4
 FORWARD_ROUNDS, DEF_TRIES = 4, 3
 #: the power the plan may spend: Red Hot Spikes, free (the owner: they cost nothing and are useless after a few
 #: rounds). The boosts are never plan moves
-PLAN_POWERS: tuple[str, ...] = ("TrackPower_RedHotSpikes",)
+SPIKES, TOWER_BOOST = "TrackPower_RedHotSpikes", "TowerPower_Boost"
+PLAN_POWERS: tuple[str, ...] = (SPIKES,)
 SIDES = ("left", "right")
 ME, HIM = 0, 1
 
@@ -317,12 +319,13 @@ class Game:
     def futures(self, r: Any, line: Sequence[tuple]) -> tuple[float, str]:
         """The value of the board ``r`` (the start of round m+1, the end of round m) of the line ``line``: the
         mean score of three futures, each forked from ``r`` with the bot defending as live (``react.run`` with
-        the loadout, ``line`` its plan, farm sales and our powers as live) and played to the start of round m+2
+        the loadout, ``line`` its plan, farm sales and Red Hot Spikes as live, every Tower Boost use set as spent)
+        and played to the start of round m+2
         (what is left of the round once the fork is over: the towers alone), its end scored by :meth:`forward`:
         (a) the round's own bloons; (b) the peer's rush (of ``react.rushes`` for ``budget[m+1]`` the row that
         takes most lives from the towers standing alone) from the round's start, until it is out and its bloons
         are gone; (c) the same rush half the round's length (its length with the round bloons only) later. (The
-        value, the futures in words: lives lost, farms sold, score.)"""
+        value, the futures in words: lives lost, farms sold, Red Hot Spikes uses of the reaction, score.)"""
         from bloonsim.decision_core import react as R
         from bloonsim.economy.sells import ECO_TOWERS
         from bloonsim.match.snapshot import clone_state
@@ -333,6 +336,10 @@ class Game:
         length = int(c.tick) - int(r.tick)
         ms = clone_state(r.state)
         ms.players[HIM].cash = budget = self.budget[m + 1]
+        for t in ms.players[ME].powers:  # no Tower Boost: a plan does not rest on a limited power
+            if str(t.power) == TOWER_BOOST:
+                t.uses = int(t.max_uses)
+        spikes = lambda s: sum(int(t.uses) for t in s.players[ME].powers if str(t.power) == SPIKES)  # noqa: E731
         kw = dict(by=HIM, ticks=R.RUSH_TICKS)
         words, stream = max(((x[0], x[3]) for x in R.rushes(ms, HIM, self.gd, budget)),
                             default=("no send", []), key=lambda s: R.run(ms, ME, self.gd, stream=s[1], **kw)[0])
@@ -346,7 +353,8 @@ class Game:
             lost, _his, _n, f, _at = R.run(ms, ME, self.gd, towers=self.towers, steps=steps, **kw)
             self.run(f, rnd=m + 2)
             ws.append(self.value(f) if f.over else self.forward(f))
-            said.append(f"{name} {lost} lost, {len(farms(ms) - farms(f.state))} farms sold, {ws[-1]:.0f}")
+            said.append(f"{name} {lost} lost, {len(farms(ms) - farms(f.state))} farms sold, "
+                        f"{spikes(f.state) - spikes(ms)} spikes, {ws[-1]:.0f}")
         return sum(ws) / len(ws), f"r{m + 1} rush {words} (budget {budget:.0f}): " + "; ".join(said)
 
 
