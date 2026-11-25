@@ -200,7 +200,37 @@ def seats(dirs: list[str], fids: list[str]) -> None:
                 print(f"  decision -> landing {k:<14} {sorted(gap[k])}")
 
 
+def late(sessions: list[Path]) -> None:
+    """``late``: placements and upgrades with input sent: seconds from the last ring input to the game's event
+    (``effect.event_tick`` - the frame's tick, less the frame -> last input wall time), against the verification
+    bound (``screen.actuator.DEFAULT_VERIFY_BOUNDS``): landed after the bound (late) and never landed (lost: no
+    effect, not refused, not dropped)."""
+    from bloonsim.screen.actuator import DEFAULT_VERIFY_BOUNDS
+
+    for kind in ("PlaceTower", "UpgradeTower"):
+        bound = float(DEFAULT_VERIFY_BOUNDS.get(kind, DEFAULT_VERIFY_BOUNDS["*"]))
+        landed, lost, failed_landed = [], 0, 0
+        for s in sessions:
+            for r in jl(s / "act.jsonl"):
+                if r["kind"] != kind or r.get("t_last_input") is None or r.get("t_frame_source") is None:
+                    continue
+                ev = (r.get("effect") or {}).get("event_tick")
+                if ev is not None:
+                    landed.append((ev - r["tick"]) / HZ - (r["t_last_input"] - r["t_frame_source"]))
+                    failed_landed += not r.get("ok")
+                elif not r.get("rejected") and not r.get("dropped"):
+                    lost += 1
+        n_late = sum(x > bound for x in landed)
+        print(f"{kind}: bound {bound:g} s | landed {len(landed)}: last input -> event s median "
+              f"{q(landed, .5) if landed else None:.3f} p99 {q(landed, .99) if landed else None:.3f} max "
+              f"{max(landed, default=0):.3f} | landed after the bound {n_late} | reported not ok but landed "
+              f"{failed_landed} | input sent, never landed {lost}")
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["late"]:
+        late(sorted(p for p in (DATA / "live_sessions").iterdir() if (p / "act.jsonl").exists()))
+        return
     if sys.argv[1:2] == ["seats"]:
         i = sys.argv.index("--")
         seats(sys.argv[2:i], sys.argv[i + 1:])
