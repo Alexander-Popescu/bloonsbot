@@ -213,7 +213,7 @@ def m5(vs: list[dict], k: int) -> list:
     out += [("M5" if len(under) > 1 else None,
             f"M5 {f} r{k + 1}: economy {x:.3f} of the pro's" + ("" if len(under) > 1 else " (one seat: not counted)"))
            for f, x in under]
-    if rows and statistics.median(b for _, b, _ in rows) < statistics.median(p for _, _, p in rows):
+    if len(rows) > 1 and statistics.median(b for _, b, _ in rows) < statistics.median(p for _, _, p in rows):
         out.append(("M5", f"M5 all r{k + 1}: economy median {statistics.median(b for _, b, _ in rows):.0f} "
                           f"< pros' {statistics.median(p for _, _, p in rows):.0f}"))
     return out
