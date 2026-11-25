@@ -354,11 +354,12 @@ class Game:
         return ws, lost or 0
 
     # ---- the futures ----
-    def payouts(self, ticks: int) -> int:
-        """The income payouts in ``ticks`` ticks (``give_cash_timer``)."""
-        from bloonsim.constants import TICK_RATE_HZ
+    def payouts(self, timer: float, ticks: int) -> int:
+        """The income payouts in ``ticks`` ticks from a player whose income timer stands at ``timer`` seconds: the
+        fires of the ``give_cash_timer`` in the window (``match.economy.process_income``)."""
+        from bloonsim.constants import DT
 
-        return int(ticks) // int(float(self.gd.rules.give_cash_timer) * TICK_RATE_HZ)
+        return int((float(timer) + int(ticks) * DT) // float(self.gd.rules.give_cash_timer))
 
     def peer(self, r: Any, steps: Sequence[tuple]) -> None:
         """The peer budget of each valued round m (``budget``): the peer is ``r`` (the start of the searched rounds)
@@ -370,13 +371,14 @@ class Game:
         words = []
         for m in self.marks:
             t, cash, inc = int(p.tick), float(p.cash(ME)), float(p.income(ME))
+            timer = float(p.state.players[ME].income_timer)
             if m == self.k:
                 for st in steps:
                     self.apply(p, st)
                 self.run(p, rnd=m + 1)
             else:
                 self.invest(p)
-            n = self.payouts(int(p.tick) - t)
+            n = self.payouts(timer, int(p.tick) - t)
             self.budget[m] = cash + inc * n
             words.append(f"r{m} cash {cash:.0f} + income {inc:.0f} x {n} = {self.budget[m]:.0f}")
         print(f"peer ({len(steps)} stored steps of round {self.k}): " + "; ".join(words), flush=True)
