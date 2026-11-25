@@ -71,7 +71,7 @@ def _record(fixture: Mapping[str, Any]) -> dict[str, Any]:
 
     seat = fixture["seat_row"]
     mid = str(seat["match_id"])
-    ds = paths.records_dataset(fixture.get("dataset"), mid)
+    ds = paths.records_dataset(mid)
     return load_records(str(ds))[mid]
 
 

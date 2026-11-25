@@ -424,7 +424,7 @@ def replay_record(rec: dict[str, Any], actions: Sequence["TimedAction"], gd: "Ga
 BASE_IMPOSE_EVERY = 15
 
 
-def replay_base(rec: dict[str, Any], gd: "GameData", want: Iterable[int], *, dataset: Any = None,
+def replay_base(rec: dict[str, Any], gd: "GameData", want: Iterable[int], *,
                 until: int | None = None, on_state: Any = None, slots_tick: Any = None) -> Recon:
     """[base-replay] The record replayed as the league's base game (``league.validity.RecordGame`` in mode "base":
     the C++ core, both seats ``ProReplayPlayer`` with the split sends at ``tick_recv`` + ``PRO_SEND_RTT_TICKS``, the
@@ -435,16 +435,12 @@ def replay_base(rec: dict[str, Any], gd: "GameData", want: Iterable[int], *, dat
     at the ticks within :data:`CLOCK_TICKS` of every record sample (no SetCash / SetLives: a participant game),
     ``leaked`` per tick each field's lives lost so far, ``rejected`` the recorded place / upgrade / sell inputs never
     played (the seats' ``core_misses``: refused, or dropped after waiting). Stops after ``until`` (default the last
-    wanted tick) or at the game's end. ``dataset``: the pool's dataset (the record is read from
-    ``paths.records_dataset``). ``slots_tick(tick, game)``: called after every tick (tools)."""
+    wanted tick) or at the game's end. The seats' inputs are read from ``paths.records_dataset``.
+    ``slots_tick(tick, game)``: called after every tick (tools)."""
     from bloonsim.league import validity as V
 
     t0 = time.perf_counter()
-    if dataset is None:
-        from bloonsim.trace.dataset import default_dataset_dir
-
-        dataset = default_dataset_dir()
-    game = V.RecordGame(rec, "base", dataset, gd)
+    game = V.RecordGame(rec, "base", gd)
     r = game.r
     off = int(rec.get("tick_offset") or 0)
     wanted = sorted({int(t) for t in want})

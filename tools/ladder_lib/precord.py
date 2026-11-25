@@ -59,20 +59,6 @@ P_FIELDS = ("lives", "cash", "income", "sell_total", "farm_rate", "T")
 from bloonsim.replay.ledger import (CASH_MULT_POWERS, Ledger, has_bank, round_start_pay,  # noqa: E402,F401
                                     round_start_weapons, village_discounts)
 
-_POOL: dict[str, Any] = {}
-
-
-def _pool_dataset() -> str | None:
-    if "ds" not in _POOL:
-        from bloonsim.league import pool as P
-
-        try:
-            _POOL["ds"] = (P.load_pool().get("dataset") or {}).get("path")
-        except Exception:  # noqa: BLE001 - no pool: the default dataset
-            _POOL["ds"] = None
-    return _POOL["ds"]
-
-
 def load_record(match_id: str) -> tuple[dict[str, Any] | None, str | None]:
     """(record, None) or (None, why): the match's record from ``paths.records_dataset`` (``PRO_RECORDS_DATASET``);
     a record flagged ``modified_client`` is never returned."""
@@ -81,7 +67,7 @@ def load_record(match_id: str) -> tuple[dict[str, Any] | None, str | None]:
     from bloonsim.trace import dataset_tables as DT
 
     try:
-        ds = paths.records_dataset(_pool_dataset(), str(match_id))
+        ds = paths.records_dataset(str(match_id))
         rec = load_records(str(ds)).get(str(match_id))
     except (OSError, ValueError) as e:
         return None, f"record unreadable ({type(e).__name__})"
@@ -686,8 +672,6 @@ def find_lines(what: str, limit: int = 12) -> list[str]:
 
     gd0 = load_game_data(None, "Arena", "Default")
     d = paths.records_dir()
-    if d is None:
-        return ["no records dataset"]
     out = [f"## {what} records in {d.name}", ""]
     for mid, rec in sorted(load_records(str(d)).items()):
         if len(out) >= limit + 2:
@@ -727,8 +711,6 @@ def leak_lines(lags: Sequence[int] = tuple(range(-30, 201))) -> list[str]:
     from bloonsim.replay import ledger as LG
 
     d = paths.records_dir()
-    if d is None:
-        return ["no records dataset"]
     lines = [f"## Salted Wounds uses in {d.name}: the leak credit lag (LEAK_MSG_LAG_TICKS {LG.LEAK_MSG_LAG_TICKS} "
              f"after a report; without reports LEAK_REPORT_LAG_TICKS {LG.LEAK_REPORT_LAG_TICKS} after a life) the "
              f"samples allow", "",
@@ -1004,7 +986,7 @@ def pool_rows(k: int, params: Any, seats_arg: Sequence[str] | None = None) -> li
                 from bloonsim.league import paths
                 from bloonsim.players.pro import load_records
 
-                rec = load_records(str(paths.records_dataset(_pool_dataset(), mid))).get(mid) or {}
+                rec = load_records(str(paths.records_dataset(mid))).get(mid) or {}
             seats.append({"match_id": mid, "slot": 1 - q, "seat": f"{mid}/{1 - q}", "mode": rec.get("mode"),
                           "ruleset": rec.get("ruleset")})
     else:

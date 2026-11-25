@@ -240,12 +240,7 @@ def _setup_rest(fixture: Mapping[str, Any], gd: Any, cfg: Any, game: dict, b: in
     from bloonsim.match.match import new_state
     from bloonsim.match.runner import PlayerSlot, start_players
 
-    dataset = fixture.get("dataset")
-    if not dataset:
-        from bloonsim.trace.dataset import default_dataset_dir
-
-        dataset = str(default_dataset_dir())
-    pro = G.make_opponent(fixture, gd, p, str(dataset))
+    pro = G.make_opponent(fixture, gd, p)
     slots = [PlayerSlot(pro, decision_period_ticks=1, reaction_delay_ticks=0) for _ in (0, 1)]
     slots[b] = PlayerSlot(bot, decision_period_ticks=G.BOT_PERIOD_TICKS,
                           reaction_delay_ticks=G.REACTION_DELAY_TICKS)
@@ -261,7 +256,8 @@ def _setup_rest(fixture: Mapping[str, Any], gd: Any, cfg: Any, game: dict, b: in
     from ladder_lib.clock import clocked, record_clock
 
     mid = str(fixture["seat_row"]["match_id"])
-    rec = load_records(str(paths.records_dataset(dataset, mid)))[mid]
+    dataset = paths.records_dataset(mid)
+    rec = load_records(str(dataset))[mid]
     r = clocked(Rollout(ms0, gd, copy=False, require_native=False), *record_clock(rec))
     for i, s in enumerate(slots):
         bind = getattr(s.player, "bind_match", None)

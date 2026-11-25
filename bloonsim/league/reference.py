@@ -402,7 +402,7 @@ def build_reference(dataset: Path | None = None, *, write: bool = True, log: Any
     recs, _where = PS.load_records(ds)
     by_id = {r["match_id"]: r for r in recs}
     gd = load_game_data()
-    root = ds / paths.POOL_POSITIONS
+    root = paths.positions_dir()
     seats: list[dict[str, Any]] = []
     missing: Counter = Counter()
     for mid in sorted(pool["records"]):

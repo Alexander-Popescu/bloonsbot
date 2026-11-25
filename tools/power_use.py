@@ -32,8 +32,7 @@ def fmt(h: list[str], u: list[str]) -> str:
 
 def main() -> int:
     pool = P.load_pool()
-    ds = (pool.get("dataset") or {}).get("path")
-    rec_of = lambda mid: load_records(str(paths.records_dataset(ds, mid)))[mid]  # noqa: E731
+    rec_of = lambda mid: load_records(str(paths.records_dataset(mid)))[mid]  # noqa: E731
     league_mids = {str(s["match_id"]) for s in pool["seats"]}
     mids = sorted({str(s["match_id"]) for s in P.ladder_seats(pool)})
     m_count: Counter = Counter()

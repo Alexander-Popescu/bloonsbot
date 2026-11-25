@@ -61,11 +61,7 @@ WEIGHT_OTHER = 1
 
 
 def _dataset(dataset: Path | None) -> Path:
-    if dataset is not None:
-        return Path(dataset)
-    from bloonsim.trace.dataset import default_dataset_dir
-
-    return Path(default_dataset_dir())
+    return Path(dataset) if dataset is not None else paths.records_dir()
 
 
 def _sha1(s: str) -> str:
@@ -144,12 +140,7 @@ def screen_records(ds: Path, min_fidelity: float = MIN_SEAT_FIDELITY) -> tuple[l
     allrecs = DS.load_matches(ds)
     pro, _ = PP.select_records(allrecs, "pro")
     dups = DT.duplicates(allrecs)
-    index = PS.load_index(ds / paths.POOL_POSITIONS)
-    # [modified-client] the records dataset's flag (extractor v12) counts too: the pool's own dataset may be older
-    rd = paths.records_dir()
-    flagged: set[str] = set()
-    if rd is not None and (Path(rd) / DS.MATCHES).is_file():
-        flagged = {str(r["match_id"]) for r in DS.load_matches(Path(rd)) if DT.modified_client(r)}
+    index = PS.load_index(paths.positions_dir())
     skipped: Counter = Counter()
     out: list[dict[str, Any]] = []
     for rec in sorted(pro, key=lambda r: r["match_id"]):
@@ -162,7 +153,7 @@ def screen_records(ds: Path, min_fidelity: float = MIN_SEAT_FIDELITY) -> tuple[l
         if mid in dups:
             skipped["duplicate"] += 1
             continue
-        if DT.modified_client(rec) or mid in flagged:
+        if DT.modified_client(rec):
             skipped["modified client (dataset_tables.modified_client)"] += 1
             continue
         if not DT.sends_attributed(rec):
@@ -241,15 +232,14 @@ def seat_excluded(rec: dict[str, Any], slot: int) -> list[str]:
 REPORTED_TOWERS = ("HeliPilot", "MonkeyAce")
 
 
-def seat_towers(seat_row: dict[str, Any], dataset: str | Path | None = None) -> list[str]:
+def seat_towers(seat_row: dict[str, Any]) -> list[str]:
     """A pool seat's loadout as played: its ``towers_full`` (pools built since the lottery fix), else
-    :func:`record_towers` of its record read from ``paths.records_dataset(dataset, match_id)`` (``dataset`` the pool's,
-    default: the default dataset)."""
+    :func:`record_towers` of its record read from ``paths.records_dataset(match_id)``."""
     if seat_row.get("towers_full"):
         return [str(t) for t in seat_row["towers_full"]]
     from bloonsim.players.pro import load_records
 
-    ds = paths.records_dataset(_dataset(Path(dataset) if dataset else None), str(seat_row["match_id"]))
+    ds = paths.records_dataset(str(seat_row["match_id"]))
     rec = load_records(str(ds))[str(seat_row["match_id"])]
     return record_towers(rec, int(seat_row["slot"]))
 
@@ -487,18 +477,15 @@ def _table(title: str, seats: Sequence[dict[str, Any]], key: str) -> list[str]:
 
 
 def records_dataset_line(pool: dict) -> str:
-    """One line: the records dataset (``paths.PRO_RECORDS_DATASET``) of the pool file, its manifest hash, how many pool
-    records it holds and how many fall back to the pool's dataset (and which, with why)."""
+    """One line: the records dataset (``paths.PRO_RECORDS_DATASET``) of the pool file, its manifest hash and how many
+    pool records it holds (a pool file built with the old per-record fallback: also how many fell back)."""
     rd = pool.get("records_dataset")
-    if rd is None:
-        return "records dataset: not in pool.json (built before [records-dataset]); rebuild with tools/league.py pool"
-    if not rd.get("path"):
-        return "records dataset: none (paths.PRO_RECORDS_DATASET None): every record from the pool's dataset"
-    n = int(rd.get("records") or 0) + int(rd.get("fallback") or 0)
+    if not rd or not rd.get("path"):
+        return "records dataset: not in pool.json; rebuild with tools/league.py pool"
     line = (f"records dataset {rd['name']} ({rd['path']}, manifest sha256 {str(rd.get('manifest_sha256'))[:12]}): "
-            f"holds {rd['records']} of {n} pool records, {rd['fallback']} fall back to the pool's dataset")
-    if rd.get("fallback_ids"):
-        line += ": " + ", ".join(rd["fallback_ids"])
+            f"holds {rd['records']} pool records")
+    if rd.get("fallback"):
+        line += f"; pool.json built with the old fallback: {', '.join(rd.get('fallback_ids') or ())} fell back"
     return line
 
 

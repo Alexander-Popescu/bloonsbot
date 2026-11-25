@@ -244,10 +244,10 @@ def _records_dataset_text() -> str:
     now = paths.records_dataset_facts(list(pool.get("records") or ()))
     if rd is None:
         return head + (f"records dataset: not in pool.json (built before [records-dataset]); this checkout plays from "
-                       f"{now['path'] or 'the pool dataset'}")
+                       f"{now['path']}")
     text = head + P.records_dataset_line(pool)
     if (rd.get("path"), rd.get("manifest_sha256")) != (now["path"], now["manifest_sha256"]):
-        text += (f"; CHANGED: this checkout plays from {now['path'] or 'the pool dataset'} (manifest sha256 "
+        text += (f"; CHANGED: this checkout plays from {now['path']} (manifest sha256 "
                  f"{str(now['manifest_sha256'])[:12]}): rebuild the pool")
     return text
 

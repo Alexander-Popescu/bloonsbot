@@ -167,7 +167,7 @@ def _native_problem(rec: Mapping[str, Any]) -> str | None:
     return None
 
 
-def run_sim(rec: Mapping[str, Any], gd: Any, k_max: int, dataset: str | Path) -> dict[str, Any]:
+def run_sim(rec: Mapping[str, Any], gd: Any, k_max: int) -> dict[str, Any]:
     """Run P to T(k_max + 2): ``{round_ticks, stop_ticks, snaps: {j: {"0": snap, "1": snap}}, hold: {j: {"0":
     {h1}, "1": {h1}}}, end, digest, actions: {slot: [[tick, round, type, what, a, b, ok]]}, wall_s}``."""
     from bloonsim.fast import Rollout
@@ -188,7 +188,7 @@ def run_sim(rec: Mapping[str, Any], gd: Any, k_max: int, dataset: str | Path) ->
     for s in (0, 1):
         fx = {"fid": f"{mid}/{s}#0", "seat": f"{mid}/{s}", "seed": VV.seat_seed(mid, s), "opp_kind": "pro_recorded",
               "withhold": True, "seat_row": {**seats[s], "match_id": mid}}
-        players.append(G.make_opponent(fx, gd, s, str(dataset)))
+        players.append(G.make_opponent(fx, gd, s))
     slots = [PlayerSlot(p, decision_period_ticks=1, reaction_delay_ticks=0) for p in players]
     r = Rollout(new_state(cfg, gd), gd, copy=False, require_native=False)
     for i, s in enumerate(slots):
@@ -238,7 +238,7 @@ def _split_rows(log: Sequence[tuple], ms: Any, sampler: Any) -> dict[str, list]:
     return {str(s): action_rows([x for x in log if int(x[2]) == s], ms, sampler) for s in (0, 1)}
 
 
-def run_ref(match_id: str, k_max: int, dataset: str | Path | None) -> dict[str, Any]:
+def run_ref(match_id: str, k_max: int) -> dict[str, Any]:
     """Run P of ``match_id`` and build the record part (module docstring); never raises (``crash``)."""
     from bloonsim.league import paths
     from bloonsim.league import validity as VV
@@ -251,7 +251,7 @@ def run_ref(match_id: str, k_max: int, dataset: str | Path | None) -> dict[str, 
     out: dict[str, Any] = {"schema": SCHEMA, "match_id": mid, "k_max": int(k_max), "sim": None, "sim_reason": None,
                            "record": None, "recorded": None, "crash": None}
     try:
-        ds = paths.records_dataset(dataset, mid)
+        ds = paths.records_dataset(mid)
         rec = load_records(str(ds))[mid]
         gd = VV._gd_of(rec)
         out.update({"dataset": str(ds), "map": rec.get("map"), "tick_offset": int(rec.get("tick_offset") or 0),
@@ -264,7 +264,7 @@ def run_ref(match_id: str, k_max: int, dataset: str | Path | None) -> dict[str, 
         if why is not None:
             out["sim_reason"] = why
         else:
-            out["sim"] = run_sim(rec, gd, k_max, ds)
+            out["sim"] = run_sim(rec, gd, k_max)
     except Exception as e:  # noqa: BLE001
         out["crash"] = crash_text(e)
     return out
@@ -303,7 +303,6 @@ def pool_refs() -> dict[str, dict[str, Any]]:
 def main_ref_one(argv: Sequence[str] | None = None) -> int:
     """``ladder.py ref-one --match M --k-max K``: one reference run, written to ``ladder/_ref/<M>.json``."""
     from bloonsim.league import game as G
-    from bloonsim.league import pool as P
 
     from ladder_lib.game import write_json
 
@@ -316,8 +315,7 @@ def main_ref_one(argv: Sequence[str] | None = None) -> int:
     if hs is not None and not a.allow_hash_seed:
         print(f"ref-one {a.match}: refused: {hs}", file=sys.stderr)
         return 2
-    pool = P.load_pool()
-    res = run_ref(a.match, a.k_max, (pool.get("dataset") or {}).get("path"))
+    res = run_ref(a.match, a.k_max)
     write_json(ref_path(a.match), res)
     sim = res.get("sim") or {}
     print(f"ref-one {a.match}: sim {'ok' if sim else res.get('sim_reason')} T {sim.get('round_ticks')} "
