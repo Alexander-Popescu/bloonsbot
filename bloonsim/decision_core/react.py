@@ -266,7 +266,9 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: Sequence[
     next tier of each standing defence tower, cheapest first; (2) Red Hot Spikes; (3) Tower Boost (:func:`powers`,
     of the names ``only``); (4) a new tower of each defence type of ``towers`` at the map's spot; then the
     purchases of (0), (1) and (4) the cash does not cover, paid by farm sales, in the same order; one the
-    cash and every farm sale together do not pay is listed among them as ``short`` (it is only waited for)."""
+    cash and every farm sale together do not pay is listed among them as ``short`` (it is only waited for). A tier
+    that gives a tower camo targeting and nothing else (Apprentice x/2, Monkey Sense) is an answer only while a
+    camo bloon is on the track or in a wave to come out."""
     from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.lab.answers import price_actions
     from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
@@ -274,18 +276,36 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: Sequence[
 
     side = int(side)
     buys: list[tuple[int, str, Any]] = []
+    sd = ms.sides[side]
+    n = int(sd.bloons.n)
+    camo = bool((sd.bloons.camo[:n] & sd.bloons.alive[:n]).any()) or any(
+        w.camo for w in (*sd.spawner.send_queue, *sd.spawner.natural_waves))
+
+    def helps(t: Any, path: int) -> bool:
+        """Whether the next tier of ``path`` can help tower ``t`` against what is on the track: not a tier that
+        gives it camo targeting and nothing else (the resolved tower's weapons, slots and other fields as before)
+        while no camo bloon is on the track or in a wave to come out."""
+        try:
+            a, b = (gd.resolved(t.type_name, tuple(t.upgrade_seq) + p) for p in ((), (int(path),)))
+        except Exception:  # noqa: BLE001 - no such tier: the engine has no price for it either
+            return True
+        rest = lambda r: {k: v for k, v in r.tower_fields.items() if k != "CanTargetCamo"}  # noqa: E731
+        return camo or b.can_target_camo == a.can_target_camo or \
+            (a.weapons, a.active_slots, rest(a)) != (b.weapons, b.active_slots, rest(b))
+
     for i, s in enumerate(steps):
         if s.kind not in ("buy", "upgrade") or s.tower in ECO_TOWERS or P.done(steps, i, ms, side, sold):
             continue
         t = P.tower_at(ms, side, s.tower, s.spot)
-        if s.kind == "buy" or (t is not None and tuple(t.upgrade_seq).count(int(s.path or 0)) == int(s.tier or 0) - 1):
+        if s.kind == "buy" or (t is not None and tuple(t.upgrade_seq).count(int(s.path or 0)) == int(s.tier or 0) - 1
+                               and helps(t, int(s.path or 0))):
             buys.append((0, "plan step " + P.words(steps, i), P.actions(s, ms, side, gd)[0]))
     for t in _defence(ms, side):
         for path in (0, 1):
             tiers = [tuple(t.upgrade_seq).count(0), tuple(t.upgrade_seq).count(1)]
             tiers[path] += 1
             a = UpgradeTower(int(t.id), path)
-            if all(a != b[2] for b in buys):
+            if all(a != b[2] for b in buys) and helps(t, path):
                 buys.append((1, f"{P.NAMES.get(t.type_name, t.type_name)} {tiers[0]}/{tiers[1]} at "
                                 f"{float(t.x):.0f},{float(t.y):.0f}", a))
     for typ in dict.fromkeys(towers):
