@@ -48,9 +48,19 @@ DEFEND_MARGIN = 1.25
 #: lives left, counting this many times the lives the fork loses, are under (2 - this) times the lives a hold needs
 #: (half the starting lives; below half already, the lives we have). Death is the same case.
 SALE_MARGIN = 1.10
-#: a fork is stepped in chunks of this many ticks; our actions land this many ticks after they are decided
+#: a fork is stepped in chunks of this many ticks
 CHUNK_TICKS = 30
+#: our action lands this many ticks after it is decided (:func:`delay`): a send (and any action not in
+#: :data:`PANEL_KINDS`) ``DELAY_TICKS``; an action issued through a panel ``PANEL_DELAY_TICKS`` (live, decision tick ->
+#: game event: frame -> first input 7-9, the panel's inputs about 35 more; ``tools/live_measure.py``)
 DELAY_TICKS = 9
+PANEL_DELAY_TICKS = 50
+PANEL_KINDS = frozenset({"PlaceTower", "UpgradeTower", "SellTower", "ActivatePower"})
+
+
+def delay(a: Any) -> int:
+    """The ticks from the decision of our action ``a`` to its landing."""
+    return PANEL_DELAY_TICKS if type(a).__name__ in PANEL_KINDS else DELAY_TICKS
 #: lives added to the receiver of our stream, so the damage past his death is counted
 _EXTRA_LIVES = 1_000_000
 BLOON_BOOST = "BloonPower_Boost"
@@ -138,7 +148,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     r = Rollout(ms, gd, copy=False, require_native=False)
     t0 = int(r.tick)
     for a in ours:
-        r.submit(me, a, t0 + int(start) + DELAY_TICKS)
+        r.submit(me, a, t0 + int(start) + delay(a))
     for a in his:
         r.submit(him, a, t0 + DELAY_TICKS)
     # (sender, sends left, from)
@@ -155,7 +165,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         rows: list = []
         a = defend(ms, me, gd, towers, steps, sold, rows, sales)
         keep = keeps(rows)
-        think = now + (THINK_TICKS if a is None else DELAY_TICKS + 6)
+        think = now + (THINK_TICKS if a is None else max(map(delay, a.actions), default=DELAY_TICKS) + 6)
         return [] if a is None else list(a.actions)
 
     while int(r.tick) < t0 + int(ticks) and not r.over:
@@ -173,8 +183,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         play = ponder(ms, now) if thought else []  # the think's answer comes before any plan step, as live
         if late and P.cost(late, ms, me, gd) <= float(ms.players[me].cash) + 1e-6:
             for a in late:
-                r.submit(me, a, now + DELAY_TICKS)
-            late, wait = (), now + DELAY_TICKS + 1
+                r.submit(me, a, now + delay(a))
+            late, wait = (), now + max(map(delay, late)) + 1
         if not play and steps and now >= wait:
             i = P.turn(steps, ms, me, gd, sold)
             if i is not None and steps[i].kind == "buy":  # a spot a tower of the fork has made illegal: as live
@@ -187,9 +197,9 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
                 if held is None and steps[i].kind == "sell":
                     sold.add(i)
         for a in play:
-            r.submit(me, a, now + DELAY_TICKS)
+            r.submit(me, a, now + delay(a))
         if play:
-            wait = now + DELAY_TICKS + 1
+            wait = now + max(map(delay, play)) + 1
         out = bool(flows) and not any(q for _s, q, _t in flows)  # the streams were out before this chunk
         for s, q, t in flows:
             room = SEND_QUEUE_SIZE - int(r.queued_against(s))
