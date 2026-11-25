@@ -1,9 +1,9 @@
 """The plan search's value (``ladder_lib.search``, :meth:`Game.value`) of fixed plans on one map side, round 1
 (the horizon: round 3's end): (P2) [farm at (20,20), farm 1/0, farm 2/0, eco to 270] [Apprentice at (182,148) by
 round 2]; (P2e) [farm at (20,20), farm 1/0, farm 2/0, farm at (120,153), eco to 260] [Apprentice at (182,148) by
-round 2]; (os11) that with the Apprentice by round 3; each of those also with its Apprentice at (161,171); (os9)
-[farm at (120,153), farm at (220,300), farm at (20,20), farm 1/0, eco to 260] []. Each printed with its three
-games.
+round 2]; (os11) that with the Apprentice by round 3; (os13) [farm at (20,20), eco to 260, farm 1/0, farm at
+(120,153), its 1/0, eco to 280] [Apprentice at (182,148) by round 3]; (os9) [farm at (120,153), farm at (220,300),
+farm at (20,20), farm 1/0, eco to 260] []. Each printed with its three games, his purchases and sends in them.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/line_probe.py --map M --side S
 """
@@ -38,7 +38,10 @@ def main() -> int:
     plans = {}
     for name, e, rnd in (("P2", eco, 2), ("P2e", win, 2), ("os11", win, 3)):
         plans[name] = Plan(e, (Step("buy", app, (182.0, 148.0), round=rnd),))
-        plans[name + " at 161,171"] = Plan(e, (Step("buy", app, (161.1, 170.9), round=rnd),))
+    plans["os13"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", what=g.eco_set, income=260.0),
+                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (120.13, 153.1)),
+                          Step("upgrade", farm, (120.13, 153.1), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
+                         (Step("buy", app, (182.0, 148.0), round=3),))
     plans["os9"] = Plan((Step("buy", farm, (120.13, 153.1)), Step("buy", farm, (220.0, 300.0)),
                          Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
                          Step("eco", what=g.eco_set, income=260.0)))
@@ -48,8 +51,9 @@ def main() -> int:
             for x in v[1]:
                 print(f"    {x['name']} {x['rush']}: rounds {x['rounds']}, {x['lost']} lost, lives at round ends "
                       f"{x['lives']}, eco mean "
-                      f"{x['eco']} (first {x['eco_first']}, last {x['eco_last']}), {x['terms']}, bought {x['bought']}",
-                      flush=True)
+                      f"{x['eco']} (first {x['eco_first']}, last {x['eco_last']}), {x['terms']}, bought {x['bought']}"
+                      f"\n      he: bought {x['his_bought']}, sends {x['his']} at {x['his_sends']}, lives lost "
+                      f"{x['his_lost']}; the saver {x['saver']}", flush=True)
     return 0
 
 

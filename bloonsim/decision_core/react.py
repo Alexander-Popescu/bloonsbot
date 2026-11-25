@@ -111,7 +111,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         steps: P.Plan = P.Plan(), sold: Any = (), ticks: int = HOLD_TICKS,
         towers: Sequence[str] | None = None, goal: int | None = None, least: int = 0, late: Sequence[Any] = (),
         sales: bool = True, whole: bool = False, issued: Sequence[tuple[Any, int]] = (), money: bool = True,
-        answer: Any = None, zero: bool = False) -> tuple[int, int, int, Any, int | None]:
+        answer: Any = None, zero: bool = False, rival: tuple[P.Plan, bool] | None = None
+        ) -> tuple[int, int, int, Any, int | None]:
     """One fork of ``state``: (lives we lost, lives he lost, ticks it ran: to the death when a side dies, the fork's
     rollout at its end, the ticks after which every step of ``steps.all`` up to index ``goal`` was done: None, not within
     ``ticks``). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
@@ -134,7 +135,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     the last of them has landed, as live. ``money`` False: no economy step of the plan is played (the position
     without economy: :func:`defend`'s hold forks). ``answer(rollout, ticks run)``: called after every chunk (the
     stream's target buying his defence in a kill's fork, :func:`_answer`). ``zero``: the thinks' :func:`defend`
-    holds only when its fork loses no lives."""
+    holds only when its fork loses no lives. ``rival``: (his plan, his ``zero``): the other player plays it as we
+    play ours, with ``towers`` his loadout and his own thinks, every chunk after ours."""
     from bloonsim.constants import SEND_QUEUE_SIZE
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import CollectAt
@@ -158,55 +160,67 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     flows = [] if by is None else [(by, list(stream), t0 + int(start) + int(lag) + DELAY_TICKS)]
     if counter:
         flows.append((1 - by, list(counter), t0 + DELAY_TICKS))
-    sold, wait, think, at, late, short = set(sold), max((int(t) + 1 for _a, t in issued), default=0), 0, None, \
-        tuple(late), False
-    due = [(a, t0 + int(start) + delay(a)) for a in ours] + list(issued)  # their cash is not the plan's
     hurt, was = 0, lives0[1]  # his losses summed by chunk: a life pickup that cuts his lives to the game's limit is none
 
-    def ponder(ms: Any, now: int) -> list:
-        """A think of the defended fork: its answer's actions (the plan's spots fitted first, as live)."""
-        nonlocal think, short, steps
-        steps = P.fit(steps, ms, me, gd, sold)[0]
-        rows: list = []
-        a = defend(ms, me, gd, towers, steps, sold, rows, sales, zero=zero)
-        short = not held(rows)
-        think = now + (THINK_TICKS if a is None else max(map(delay, a.actions), default=DELAY_TICKS) + 6)
-        for x in () if a is None else a.actions:
-            steps = P.claim(steps, ms, me, x, sold)[0]
-        return [] if a is None else list(a.actions)
+    def player(who: int, steps: P.Plan, sold: Any, wait: int, late: tuple, due: list, zero: bool) -> tuple[Any, dict]:
+        """(the chunk's play of player ``who`` as live: his plan and, with ``towers``, his thinks; his state)."""
+        st = dict(steps=steps, sold=set(sold), wait=wait, late=late, think=0, short=False)
+
+        def ponder(ms: Any, now: int) -> list:
+            """A think of the defended fork: its answer's actions (the plan's spots fitted first, as live)."""
+            st["steps"] = P.fit(st["steps"], ms, who, gd, st["sold"])[0]
+            rows: list = []
+            a = defend(ms, who, gd, towers, st["steps"], st["sold"], rows, sales, zero=zero)
+            st["short"] = not held(rows)
+            st["think"] = now + (THINK_TICKS if a is None else max(map(delay, a.actions), default=DELAY_TICKS) + 6)
+            for x in () if a is None else a.actions:
+                st["steps"] = P.claim(st["steps"], ms, who, x, st["sold"])[0]
+            return [] if a is None else list(a.actions)
+
+        def act(ms: Any, now: int) -> None:
+            steps, sold = st["steps"], st["sold"]
+            for x, y in bananas(ms, who):
+                r.submit(who, CollectAt(x, y))
+            nx = P.next(steps, ms, who, gd, sold) if steps.all and now >= st["wait"] else None
+            if nx is not None and steps.all[nx[0]].kind == "buy":  # a spot a tower of the fork has made illegal
+                st["steps"] = steps = P.fit(steps, ms, who, gd, sold, only=nx[0])[0]
+                nx = nx[0], P.actions(steps.all[nx[0]], ms, who, gd)
+            econ = nx is not None and nx[0] < len(steps.economy)
+            if econ and not money:
+                nx, econ = None, False
+            thought = towers is not None and now >= st["think"] and (nx is None or econ)  # a due defence step first
+            play = ponder(ms, now) if thought else []  # the think's answer comes before any economy step, as live
+            spare = float(ms.players[who].cash) - owed(due, ms, who, gd, now) + 1e-6  # the cash nothing on its way takes
+            if st["late"] and P.cost(st["late"], ms, who, gd) <= spare:
+                for a in st["late"]:
+                    r.submit(who, a, now + delay(a))
+                st["late"], st["wait"] = (), now + max(map(delay, st["late"])) + 1
+            if not play and nx is not None and now >= st["wait"] and P.cost(nx[1], ms, who, gd) <= spare:
+                hold = money_step(thought or towers is None, lambda: st["short"] or bool(st["late"]),
+                                  lambda: ponder(ms, now)) if econ else None
+                play = list(nx[1]) if hold is None else hold
+            for a in play:
+                r.submit(who, a, now + delay(a))
+            if play:
+                st["wait"] = now + max(map(delay, play)) + 1
+
+        return act, st
+
+    ours_act, mine = player(me, steps, sold, max((int(t) + 1 for _a, t in issued), default=0), tuple(late),
+                            [(a, t0 + int(start) + delay(a)) for a in ours] + list(issued), zero)  # (due: not the plan's cash)
+    acts = [ours_act] + ([] if rival is None else [player(him, rival[0], (), 0, (), [], rival[1])[0]])
+    at = None
 
     while int(r.tick) < t0 + int(ticks) and not r.over:
         now = int(r.tick)
         ms = r.state
         if goal is not None:
-            if at is None and all(P.done(steps, j, ms, me, sold) for j in range(goal + 1)):
+            if at is None and all(P.done(mine["steps"], j, ms, me, mine["sold"]) for j in range(goal + 1)):
                 at = now - t0
             if at is not None and now - t0 >= least:
                 break
-        for x, y in bananas(ms, me):
-            r.submit(me, CollectAt(x, y))
-        nx = P.next(steps, ms, me, gd, sold) if steps.all and now >= wait else None
-        if nx is not None and steps.all[nx[0]].kind == "buy":  # a spot a tower of the fork has made illegal: as live
-            steps = P.fit(steps, ms, me, gd, sold, only=nx[0])[0]
-            nx = nx[0], P.actions(steps.all[nx[0]], ms, me, gd)
-        econ = nx is not None and nx[0] < len(steps.economy)
-        if econ and not money:
-            nx, econ = None, False
-        thought = towers is not None and now >= think and (nx is None or econ)  # a due defence step comes first
-        play = ponder(ms, now) if thought else []  # the think's answer comes before any economy step, as live
-        spare = float(ms.players[me].cash) - owed(due, ms, me, gd, now) + 1e-6  # the cash nothing on its way takes
-        if late and P.cost(late, ms, me, gd) <= spare:
-            for a in late:
-                r.submit(me, a, now + delay(a))
-            late, wait = (), now + max(map(delay, late)) + 1
-        if not play and nx is not None and now >= wait and P.cost(nx[1], ms, me, gd) <= spare:
-            hold = money_step(thought or towers is None, lambda: short or bool(late), lambda: ponder(ms, now)) \
-                if econ else None
-            play = list(nx[1]) if hold is None else hold
-        for a in play:
-            r.submit(me, a, now + delay(a))
-        if play:
-            wait = now + max(map(delay, play)) + 1
+        for act in acts:
+            act(ms, now)
         out = bool(flows) and not any(q for _s, q, _t in flows)  # the streams were out before this chunk
         for s, q, t in flows:
             room = SEND_QUEUE_SIZE - int(r.queued_against(s))
