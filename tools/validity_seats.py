@@ -296,7 +296,95 @@ def first(mid, slot, rnd, win=120):
           [m for m in pl.core_misses if m[0] <= T])
 
 
+def rush(mid, slot, t0, t1):
+    """Defender ``slot`` of ``mid``'s base game, engine ticks t0..t1: the sender's recorded SendBloons inputs and
+    the record's ``sends`` rows, the sim's send events, every sent bloon that appears on the defender's field at the
+    track start (distance < 5: first tick, type, speed seen), its leak tick or the tick it was gone (popped), and the
+    record's lives steps; per send group the spawn ticks, spacing and count."""
+    from collections import defaultdict
+    rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+    off = int(rec.get("tick_offset") or 0)
+    snd = 1 - int(slot)
+    print("record SendBloons of the sender:")
+    for a in rec.get("actions") or ():
+        t = int(a["tick"]) - off
+        if a.get("type") == "SendBloons" and int(a.get("p", -1)) == snd and t0 - 400 <= t <= t1:
+            print("  ", t, {k: v for k, v in a.items() if k not in ("income_before", "dt", "category", "p")})
+    for k in ("sends",):
+        rows = rec.get(k)
+        if isinstance(rows, dict):
+            rows = rows.get(str(snd)) or rows.get(str(slot))
+        print(f"record {k} rows in the window:", [x for x in rows or () if isinstance(x, (list, tuple)) and x
+                                                and t0 - 400 <= int(x[0]) - off <= t1][:30] if rows else None)
+    game = V.RecordGame(rec, "base")
+    r = game.r
+    while r.tick < t0 - 400 and game.advance(min(60, t0 - 400 - r.tick)):
+        pass
+    seen, gone, leak, i = {}, {}, {}, len(r.state.events.events)
+    sends = []
+    order = game.gd.bloon_order
+    from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
+    off_ticks = []
+    while r.tick <= t1 and game.advance(1):
+        sd = r.state.sides[slot]
+        if any(tw.kind == "tower" and not functionally_enabled(tw) for tw in sd.towers.values()):
+            off_ticks.append(int(r.tick))
+        b = sd.bloons
+        alive = set()
+        for j in range(b.n):
+            if not b.alive[j]:
+                continue
+            bid = int(b.id[j])
+            alive.add(bid)
+            if bid not in seen and bool(b.sent[j]):
+                seen[bid] = (int(r.tick), order[int(b.type_idx[j])], round(float(b.distance[j]), 1))
+        for bid in list(seen):
+            if bid not in alive and bid not in gone:
+                gone[bid] = int(r.tick)
+        evs = r.state.events.events
+        for e in evs[i:]:
+            k = str(getattr(e.kind, "value", e.kind))
+            if k == "bloon_leaked" and e.player == slot:
+                leak[int(e.data.get("id"))] = (int(e.tick), e.data.get("type"), e.data.get("rbe"))
+            elif k in ("send_queued", "send_started", "send_purchased"):
+                sends.append((int(e.tick), k, e.player, {kk: vv for kk, vv in e.data.items()
+                                                       if not isinstance(vv, (list, dict))}))
+        i = len(evs)
+    for p in (0, 1):
+        q = [(t, d.get("posted_tick"), d.get("bloonset")) for t, k, pp, d in sends if k == "send_queued" and pp == p]
+        st = [t for t, k, pp, _d in sends if k == "send_started" and pp == p]
+        print(f"sim send_queued on player {p} (queued, posted, set; transit = queued - posted):",
+              [(t, pt, s, t - int(pt)) for t, pt, s in q if pt is not None][:30])
+        print(f"sim send_started on player {p}:", st[:40], "gaps", [b - a for a, b in zip(st, st[1:])][:40])
+    print("record powers of both seats in the window:",
+          [(int(a["tick"]) - off, a.get("p"), a.get("power"), a.get("x"), a.get("y")) for a in rec.get("actions") or ()
+           if a.get("type") == "ActivatePower" and t0 - 1200 <= int(a["tick"]) - off <= t1])
+    print("defender towers not functionally enabled (stun / knock-out): ticks",
+          (off_ticks[0], off_ticks[-1], len(off_ticks)) if off_ticks else None)
+    roots = {bid: v for bid, v in seen.items() if v[2] < 5}
+    grp = defaultdict(list)
+    for bid, (t, typ, _d) in sorted(roots.items(), key=lambda kv: kv[1][0]):
+        grp[typ].append((t, bid))
+    print("sim sent bloons entering the defender's track (distance < 5 when first seen), by type:")
+    for typ, xs in grp.items():
+        ts = [t for t, _ in xs]
+        gaps = [b - a for a, b in zip(ts, ts[1:])]
+        lk = [leak[bid][0] - t for t, bid in xs if bid in leak]
+        print(f"   {typ}: n {len(ts)} first {ts[0]} last {ts[-1]} gaps {gaps[:40]}")
+        print(f"      leaked whole {len(lk)} (spawn->leak ticks {sorted(lk)[:3]}..{sorted(lk)[-3:] if lk else ''}); "
+              f"gone (popped) {sum(1 for _t, bid in xs if bid in gone and bid not in leak)}")
+    kids = {bid: v for bid, v in seen.items() if v[2] >= 5}
+    lk = defaultdict(int)
+    for bid, (t, typ, rbe) in leak.items():
+        lk[(typ, "root" if bid in roots else "child" if bid in kids else "other")] += 1
+    print("sim leaks in the window by type / origin:", dict(lk), "lives", sum(v[2] or 0 for v in leak.values()))
+    rtl = [(int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(slot)) or () if n is not None]
+    rs = [(t, n) for t, n in rtl if t0 - 400 <= t <= t1]
+    print("record lives steps:", rs, "lost", (rs[0][1] - rs[-1][1]) if rs else 0)
+
+
 ap = argparse.ArgumentParser()
+ap.add_argument("--rush", nargs=4, help="MID SLOT T0 T1: the sent bloons on the defender's track against the record")
 ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
 ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
 ap.add_argument("--run")
@@ -308,7 +396,9 @@ ap.add_argument("--nobanks", action="store_true", help="the record-cash sync lea
 a = ap.parse_args()
 if a.nobanks:
     P.ProReplayPlayer._set_banks = lambda self, t: None
-if a.top:
+if a.rush:
+    rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]))
+elif a.top:
     top(a.top)
 elif a.first:
     first(a.first[0], int(a.first[1]), int(a.first[2]))
