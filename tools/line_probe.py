@@ -43,7 +43,8 @@ def main() -> int:
             print(f"({name}) {v[0]:.0f} {S.words(p)}; past the bar in r{v[2]}; {v[3]} s, {v[4]} forks", flush=True)
             for x in v[1]:
                 print(f"    {x['name']} {x['rush']}: {x['lost']} lost, {x['past']} past, scored {x['scored']}, "
-                      f"eco {x['eco']}, {x['terms']}, his {x['his']}, bought {x['bought']}", flush=True)
+                      f"eco {x['eco']}, {x['terms']}, round ticks {x['rounds']}, his {x['his']}, bought {x['bought']}",
+                      flush=True)
     return 0
 
 

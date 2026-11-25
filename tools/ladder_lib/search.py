@@ -370,17 +370,23 @@ class Game:
         kw, last = dict(steps=plan), self.k + 2
         r = self.start.clone()
         lives0 = int(r.lives(ME))
-        past = lambda g: max(0, math.ceil((lives0 - int(g.lives(ME))) * R.DEFEND_MARGIN) - P.spare(lives0))  # noqa: E731
-        at = None
+        # the live hold bar of a round: the lives by which DEFEND_MARGIN times those lost in it pass plan.spare of
+        # the lives at its start (react.defend's rule)
+        bar = lambda a, b: max(0, math.ceil((a - int(b.lives(ME))) * R.DEFEND_MARGIN) - P.spare(a))  # noqa: E731
+        at, pasts, starts = None, 0, []  # starts: the tick each round started
         for m in range(1, last):
             r = self.go(r, m, kw)
-            pm = self.peers.get(m)
+            starts.append(int(r.tick) - P.clock(r.state)[1])
+            a, pm = int(r.lives(ME)), self.peers.get(m)
             if pm:
                 self.send(r, pm["eco"])
             r = self.go(r, m + 1, kw, int(r.tick) - P.clock(r.state)[1] + pm["ticks"] - CHUNK if pm else 0)
-            if at is None and m in self.marks and past(r):
+            pasts += bar(a, r)
+            if at is None and m in self.marks and bar(a, r):
                 at = m
         base = self.go(r, last, kw)
+        a = int(base.lives(ME))
+        past = lambda g: pasts + bar(a, g)  # noqa: E731
         pm = self.peers[last]
         start, half = int(base.tick) - P.clock(base.state)[1], pm["ticks"] // 2
         early = [(o, w) for o, w in pm["eco"] if o < half]
@@ -400,9 +406,10 @@ class Game:
                     g = R.run(g.state, ME, self.gd, towers=self.towers, stream=stream, by=HIM, lag=lag, whole=True,
                               ticks=start + pm["ticks"] - int(g.tick), **kw)[3]
             g = self.go(g, last + 1, kw, start + pm["ticks"] - CHUNK)
+            ends = [*starts, start, int(g.tick) - P.clock(g.state)[1]]
             while not g.over and (g.sent_alive(ME) or g.queue_len(ME) or g.inflight_sends(HIM)):
                 g = self.fwd(g, CHUNK, **kw)
-            games.append(self.end(g, name, said, lives0, past(g)))
+            games.append({**self.end(g, name, said, lives0, past(g)), "rounds": [b - a for a, b in zip(ends, ends[1:])]})
         if at is None and any(x["past"] for x in games):
             at = last
         if any(x["dead"] for x in games):
