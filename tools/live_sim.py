@@ -49,6 +49,9 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "rush": {"rush": [(4, 0, "BlueGroup1", 30), (4, 900, "PinkSpaced1", 15, True)], "delay": 60, "end": 5},
     "late": {"delay": 200}, "late280": {"delay": 280}, "lost5": {"lose": 5, "end": 5},
     "lost8": {"lose": 5, "end": 8},
+    # a kill from cash, then his lives raised past what the rest of the stream can take: the kill's call-off
+    "killcall": {"rush": [(99, 0, "RedGroup1", 1)], "sets": [(8, 60, "our_cash", 20000.0), (8, 60, "his_lives", 40),
+                                                             (8, 900, "his_lives", 150)], "end": 9},
     "low": {"rush": [(5, 0, "PinkSpaced1", 3000.0)], "lives_at": (5, 80), "end": 6},
     "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
               "end": 5},
@@ -312,6 +315,14 @@ class FakeGame:
             self.r.state.players[self.b].lives = int(lv[1])
             self.r.invalidate()
             self.notes.append(f"t{tk} our lives set to {lv[1]}")
+        for w in self.f.get("sets", ()):  # (round, ticks after its start, "our_cash" / "his_lives", value)
+            if w not in self._rush_done and rnd == w[0] and tk >= self._rnd_t + w[1]:
+                self._rush_done.append(w)
+                pl = self.r.state.players[self.b if w[2] == "our_cash" else self.p]
+                setattr(pl, "cash" if w[2] == "our_cash" else "lives", type(getattr(pl, "cash" if w[2] == "our_cash"
+                                                                                    else "lives"))(w[3]))
+                self.r.invalidate()
+                self.notes.append(f"t{tk} {w[2]} set to {w[3]}")
         for w in self.f["rush"]:  # a 5th field True: also not before a transaction of ours runs
             if w not in self._rush_done and rnd == w[0] and tk >= self._rnd_t + w[1] and (len(w) < 5 or busy):
                 self._rush_done.append(w)
@@ -507,14 +518,18 @@ def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
 
 
 class _Answers:
-    """The plan player's ``plan`` records whose acts hold a reaction answer (a weighing row "answer ...: taken")."""
+    """The plan player's ``plan`` records whose acts hold a reaction answer (a weighing row "answer ...: taken");
+    ``kills``: those with a kill taken or called off."""
 
     def __init__(self) -> None:
         self.recs: list[dict] = []
+        self.kills: list[dict] = []
 
     def write(self, rec: dict) -> None:
         if rec.get("acts") and any("taken" in w for w in rec.get("weighing") or ()):
             self.recs.append(rec)
+        if any("GUARANTEED KILL" in w or "called off" in w for w in rec.get("weighing") or ()):
+            self.kills.append(rec)
 
     def close(self) -> None:
         pass
@@ -608,6 +623,12 @@ def show(res: dict[str, Any]) -> None:
         print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")
         for w in rec["weighing"][:8]:
             print(f"       {w[:160]}")
+    for rec in lp.player.log_sink.kills:
+        st = rec["state"]["me"]
+        print(f"     kill t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts'][:4]}")
+        for w in rec["weighing"]:
+            if "GUARANTEED KILL" in w or "called off" in w:
+                print(f"       {w[:240]}")
     for e in res["exc"]:
         print(f"   EXCEPTION: {e}")
 
