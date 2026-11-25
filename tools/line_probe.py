@@ -12,9 +12,10 @@ at a time (one process each). Then per side one table row and the flags: an exce
 lives lost, a rush budget under $800 or over $2,500, our side dead, a value over 8 s. ``--profile``: cProfile of the
 valuations and the ticks every Rollout steps per plan; ``--dump``: per side and plan the value, forks and games as
 JSON (no times). ``--rush B``: on the first map side, P2's round-3 rushes of budget B (:func:`rush`).
-``--k K`` (> 1): the value of round K (horizon: round K+2's end) of S1, with ``both`` also P2, and with
-``--prefix FILE`` (a search result: its plan of the side; without it S1 is the prefix) the prefix, each with two
-economy items (:func:`plus2`); ``--seed FILE``: also another map side's result moved here as ``search-one --seed``
+``--k K`` (> 1): the value of round K (horizon: round K+2's end) of S1 (with ``--shape``), with ``both`` also P2,
+and with ``--prefix FILE`` (a search result, or a plan file of ``decision_core/plans``: its plan of the side;
+without it S1 is the prefix) the prefix, each with two economy items (:func:`plus2`), and the prefix's items
+bought by round K's start with its next two (:func:`next2`, named prefix next2); ``--seed FILE``: also another map side's result moved here as ``search-one --seed``
 values it (named seed);
 per rush game also the sends taken from the rush round's start and their dollars against what BlueGroup1 would
 land (:func:`traced`), flagged against ``RUSH_MED``. ``--why``: the first plan only, each round's last seen fields.
@@ -123,8 +124,8 @@ def fixed(g) -> dict:
 
 
 #: the median dollars of the recorded sender-rounds of $1,000 or more of sends, by round
-#: (``pressure_facts.py --big --rounds 4,5``: round 4 n 30, round 5 n 21)
-RUSH_MED = {4: 1428.0, 5: 1050.0}
+#: (``pressure_facts.py --big --rounds 4,5``: round 4 n 30, round 5 n 21; ``--rounds 6,8,10,12``: n 38, 83, 28, 48)
+RUSH_MED = {4: 1428.0, 5: 1050.0, 6: 1650.0, 8: 2100.0, 10: 1746.0, 12: 2913.0}
 
 
 def game(mp: str, side: str, k: int = 1, prefix=None):
@@ -152,6 +153,17 @@ def plus2(g, plan):
     spot = S.free(g, plan, farm)
     eco = (*plan.economy, *(() if spot is None else (Step("buy", farm, spot),)))
     return Plan(S.eco_item(g, eco, len(eco)) if g.eco_set else eco, plan.defence)
+
+
+def next2(g):
+    """The prefix's items bought by round K's start (``g.frozen``) and its next two (economy, then defence); fewer
+    than two left: those and :func:`plus2`'s two."""
+    from bloonsim.decision_core.plan import Plan
+
+    (ne, nd), pe, pd = g.frozen, g.prev.economy, g.prev.defence
+    take = ([(0, s) for s in pe[ne:]] + [(1, s) for s in pd[nd:]])[:2]
+    p = Plan(pe[:ne] + tuple(s for w, s in take if w == 0), pd[:nd] + tuple(s for w, s in take if w == 1))
+    return p if len(take) == 2 else plus2(g, p)
 
 
 def traced(S, info: list) -> None:
@@ -244,7 +256,8 @@ def task(job: tuple) -> dict:
         if prefix:
             import json
 
-            pre = S.plan_of(json.loads(Path(prefix).read_text(encoding="utf-8"))["steps"][side])
+            d = json.loads(Path(prefix).read_text(encoding="utf-8"))
+            pre = S.plan_of(d["steps"][side] if "steps" in d else d[side])
         # round K > 1 with no prefix given: S1's, so the value games' saved start is S1's position at round K
         g = game(mp, side, k, pre if pre is not None or k == 1 else PV.shape(mp, side, 1, where, {}))
         out["peer"] = g.said
@@ -255,11 +268,12 @@ def task(job: tuple) -> dict:
             if shape == "both":
                 plans.update(fixed(g))
         else:  # round K: each plan with two economy items (plus2)
-            plans = {"S1+2": plus2(g, PV.shape(mp, side, 1, where, {}))}
+            plans = {"S1+2": plus2(g, PV.shape(mp, side, 1, where, {}))} if shape else {}
             if shape == "both":
                 plans["P2+2"] = plus2(g, fixed(g)["P2"])
             if pre is not None:
                 plans["prefix+2"] = plus2(g, g.prev)
+                plans["prefix next2"] = next2(g)
         if seed:  # as search-one --seed's first stage values it
             import json
 
@@ -415,7 +429,7 @@ def flags(res: dict, med: dict, fail: dict) -> list[str]:
                 if i and r < len(x["rounds"]):  # the rounds before the last are the games' common start
                     continue
                 tag = f"{name} {x['name'] if r == len(x['rounds']) else 'every game'}"
-                if n >= fail[r] - 1:
+                if r in fail and n >= fail[r] - 1:
                     out.append(f"{tag}: r{r} {n} ticks at the fail-safe {fail[r]}")
                 if med.get(r) and abs(n - med[r]) > 0.15 * med[r]:
                     out.append(f"{tag}: r{r} {n} ticks vs the recorded median {med[r]:.0f} "
@@ -455,7 +469,24 @@ def main() -> int:
     ap.add_argument("--seed", default=None, help="a search result JSON of another map side: also its plan moved here "
                     "(search.seeded, after_base), named seed")
     ap.add_argument("--why", action="store_true", help="the first plan only, with each round's last fields (clocked)")
+    ap.add_argument("--out", default=None, help="also write everything printed (and errors) to this file")
     a = ap.parse_args()
+    if a.out:
+        log = open(a.out, "w", encoding="utf-8")  # noqa: SIM115 - open for the run
+
+        class Tee:
+            def __init__(self, s):
+                self.s = s
+
+            def write(self, x):
+                log.write(x)
+                return self.s.write(x)
+
+            def flush(self):
+                log.flush()
+                self.s.flush()
+
+        sys.stdout, sys.stderr = Tee(sys.stdout), Tee(sys.stderr)
     maps = a.map or sorted({str(s["map"]) for s in P.ladder_seats(P.load_pool())})
     if a.share:
         return share(maps[0], a.side[0], a.share, a.procs)
