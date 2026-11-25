@@ -57,7 +57,6 @@ the recorded pro seats only (`tools/ladder_lib/game.py:464`, `opp_kind == RECORD
 | 117, 119, 124 | Sentry dart cut-off (4 darts) and the homing turn at exactly behind are unsettled engine knobs; the other listed items (bloon health on 3 traces, mine 163720, tier-4 bank after withdrawals, sabotage timing) cannot tell. | `bloonsim/unknowns.py:587-599` (sentry), `:602-609` `target_turn_at_behind` | engine | the live read of the game named at `unknowns.py:599` (owner's go) |
 | 10 | The winners' reference: the "better" direction per line was set by the builder and not reviewed. | `bloonsim/league/reference.py:76` (direction table) | tooling | review each direction at `reference.py:76` before `verdict.scorecard_ok` is used |
 | 182 | The comparison-game measurement stops a round before the search's horizon: the search values a plan to round K+3's start (the end of K+2), the ladder games of `rounds` are played with `--round K`. | fbe37023 `search.py:497`, `:957-962` (`main_rounds`) | coordinator | one ladder horizon equal to the search's |
-| 54 | Takeover wealth has no bank balance. Its never-run paths cannot tell. | grep `bank|balance` in `bloonsim/league/takeover.py`: nothing | tooling | add the bank balance (`replay/ledger.py`) to takeover wealth |
 
 ## Open: simulator departures from the ZOMG records (runs of 2026-11-25, branch `sim-departures`, today's engine)
 
@@ -117,6 +116,7 @@ DUDODKT, DUDOBHC, DUDOLAO, DUEKCRA); `tools/league.py validity` (35 records, 105
 | # | issue | commit | run still needed | fixer |
 |---|---|---|---|---|
 | 162 | The plan search did not produce a farm-first opening on snowy_castle and it was not known whether it valued one. Since 93c08d1d the enumeration values every economy of `N_MOVES` F/T/E moves after the fixed items, those starting with F among them, each with every defence opening (fbe37023 `search.py:587-620`). | 93c08d1d | read the snowy_castle left r1 result's printed values: the farm-first plans' values and rank against the best | coordinator |
+| 54 | Takeover wealth had no bank balance. Now `wealth_of` adds a summary's `bank`: the pro's from his v6 row's bank ledger balances (`trace/positions.py:357` `bank.me`), the bot's from `engine.towers.bank_balance` of every tower (`bloonsim/league/takeover.py` `seat_summary`, `state_summary`). Rows stored before have no `bank` (0). Its other never-run paths cannot tell. | this row's commit | a takeover stage on positions where a seat holds a bank tier, `ok` and `wealth` read against the same positions before | tooling |
 | 121, 123 | Rebuild: positions on the base replay; builders skip the modified client; `lab/calibration_tables.json` archived (`archive/lab_calibration_tables/`). Open in the row: pool / `reference.json` / takeover on the new positions, `book_sim.json`, Play With Fire start cash. | be314bf7 and the 2026-11-14 merge (126); skip at `tools/build_positions.py:100`, `tools/build_timing_tables.py:107`, `league/pool.py:165`, `ladder_lib/precord.py:90` | `tools/build_positions.py` once, read the fidelity by band and the skipped list | data |
 
 ## Cannot tell by reading
