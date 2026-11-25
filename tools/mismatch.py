@@ -11,7 +11,8 @@ full. M1 counts a search result's stream game (no rush) past the hold bar, and a
 at all in the last 600 ticks; M2 is excused only by a rush in the last 600 ticks. The plan is the round's search
 result (``search/<map>_<side>.json``: ``steps`` {side: {economy, defence}}, ``games``, ``wall_s``) in the round
 folder of ``--plan-from`` (default ``--version``); a map side with no search result there: the map's plan file
-(``plan.PLANS_DIR``) for each game whose ``plan_sha256`` is that file's, else "plan unknown: M8 not checked".
+the plan the ladder json records (``plan``; a game written before it: the map's plan file, ``plan.PLANS_DIR``, when
+its sha256 is the game's ``plan_sha256``), else "plan unknown: M8 not checked".
 A seat where the pro used a power not in ``BOT_POWERS`` that acts on the bot (``ON_BOT``) is outside the bot's
 rules: its lines are printed marked and none counts (M5 and M8 are taken over the other seats). A pro's own economy
 power (``EconomyPower_*``) leaves the seat out of M5 only; his own track or tower power leaves out nothing.
@@ -449,16 +450,16 @@ def seat_lines(games: list[dict], vs: dict, plans: dict, k: int, ends: dict) -> 
 
 
 def file_plan(g: dict) -> dict | None:
-    """The plan the game played when the map's plan file (``plan.PLANS_DIR``) is the one it read (its sha256 is the
-    game's ``plan_sha256``): ``{"economy": [item], "defence": [item]}`` of the game's side; None otherwise."""
-    from bloonsim.decision_core import plan as PL
+    """The plan the game played, ``{"economy": [item], "defence": [item]}``: the ladder json's ``plan``; a game
+    written before that key: the map's plan file (``plan.PLANS_DIR``) when its sha256 is the game's ``plan_sha256``;
+    None otherwise."""
+    from ladder_lib.game import plan_lists, plan_sha256
 
-    from ladder_lib.game import plan_sha256
-
+    if g.get("plan") is not None:
+        return g["plan"]
     if not g.get("plan_sha256") or plan_sha256(g["map"]) != g["plan_sha256"]:
         return None
-    p = PL.load(g["map"], g["side"])
-    return {"economy": [s.to_dict() for s in p.economy], "defence": [s.to_dict() for s in p.defence]}
+    return plan_lists(g["map"], g["side"])
 
 
 def check(version: str, k: int, map_name: str | None, plan_from: str | None = None) -> int:
