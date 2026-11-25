@@ -20,11 +20,13 @@ examined: ee76aee4, e16fe8da, 026e55a7, 7e26c544, 3be38577 report their runs); 1
 choice too; 181, 166, 173, 174, 177, 186 line references and evidence moved to d072923f; rows 188-197 added.
 Then: 69's event part closed (`tools/event_count.py`: event 50 in 0 of 109 records), the rest of 69 under Cannot
 tell; 54 fixed-unverified (takeover wealth counts bank balances); 143's seat table closed (`scan.py --logs` run), its
-sell-and-rebuy class under Cannot tell; 185 rewritten from `map_audit --detail` (a decision).
+sell-and-rebuy class under Cannot tell; 185 rewritten from `map_audit --detail` (a decision). Then the
+coordinator's decisions: 185, 167, 10, 143 closed; 60/83 accepted; 165/63 kept as is (noted in the rows); 178
+under Cannot tell (counter not identified).
 
 | state | rows |
 |---|---|
-| open | 72 (165, 63; 9 comparison rows; 3 housekeeping rows; 29 simulator-departure rows (with 178, 179); 166-176 but 175 + 176 one row; 177, 180-186, 188-197) |
+| open | 67 (165, 63 (kept as is: the record's starts stay imposed); 7 comparison rows; 3 housekeeping rows; 27 simulator-departure rows (with 179); 166-176 but 175 + 176 one row; 177, 180-184, 186, 188-197) |
 | fixed-unverified | 4 |
 | cannot tell | 12 |
 | gone | 67 |
@@ -40,8 +42,8 @@ the recorded pro seats only (`tools/ladder_lib/game.py:464`, `opp_kind == RECORD
 
 | # | issue | evidence | fixer | next step |
 |---|---|---|---|---|
-| 165 | 2026-11-25: the comparison game imposes the recording's round starts on the bot's state and forks while the plan search uses the engine's round rule: on snowy_castle DUEKAPK/0 round 2 is 990 ticks against about 1290, and the same board's hold fork loses 23-24 lives against 10-13; the round rule is under check (#63). Since 8fd1194b the record's next start is in the state only from `SHOW_TICKS` (120) before it; it is still imposed. | `tools/ladder_lib/clock.py:56-79` (`impose_round_start`); `game.py:262` `clocked(..., *record_clock(rec))`; fbe37023 `search.py:3-5` (his field armed, the engine's round end) | engine | settle which round start is the game's for DUEKAPK/0 round 2 (record against engine rule), then one clock for search and game |
-| 63 | The simulator's round starts differ from the record's (fields clear at other ticks); the record clock is imposed in comparison games, not in the search (165). Base validity games impose it too (`validity.py:401`), so `sim_late_probe` does not measure field clears; its `round_started` events are the record's ticks. The recorded against simulated field clears (recorded starts imposed) are measured to round 20 by `tools/clear_facts.py` (dc622cdf, c259081f; `docs/league/CLEAR_TICK_FIDELITY_2026-11-25.md`). | `tools/ladder_lib/clock.py:56-79`; `league/validity.py:401` | engine | as 165 |
+| 165 | 2026-11-25: the comparison game imposes the recording's round starts on the bot's state and forks while the plan search uses the engine's round rule: on snowy_castle DUEKAPK/0 round 2 is 990 ticks against about 1290, and the same board's hold fork loses 23-24 lives against 10-13; the round rule is under check (#63). Since 8fd1194b the record's next start is in the state only from `SHOW_TICKS` (120) before it; it is still imposed. | `tools/ladder_lib/clock.py:56-79` (`impose_round_start`); `game.py:262` `clocked(..., *record_clock(rec))`; fbe37023 `search.py:3-5` (his field armed, the engine's round end) | engine | the coordinator's decision 2026-11-25: kept as is; the record's starts stay imposed in the comparison (evidence `docs/league/CLEAR_TICK_FIDELITY_2026-11-25.md`) |
+| 63 | The simulator's round starts differ from the record's (fields clear at other ticks); the record clock is imposed in comparison games, not in the search (165). Base validity games impose it too (`validity.py:401`), so `sim_late_probe` does not measure field clears; its `round_started` events are the record's ticks. The recorded against simulated field clears (recorded starts imposed) are measured to round 20 by `tools/clear_facts.py` (dc622cdf, c259081f; `docs/league/CLEAR_TICK_FIDELITY_2026-11-25.md`). | `tools/ladder_lib/clock.py:56-79`; `league/validity.py:401` | engine | as 165: kept as is, the record's starts stay imposed in the comparison (`docs/league/CLEAR_TICK_FIDELITY_2026-11-25.md`) |
 | 175, 176 | The search on its current control (enumerate then refine, 93c08d1d and later) has run only on snowy_castle left, round 1: the right side, round 2 and later, and 42 other maps are not searched with it. | `ladder/<version>/own/r<K>/search/` (the coordinator's count) | coordinator | `ladder.py search-one` on snowy_castle right, then `rounds` from round 2, then the other maps |
 | 180 | The search's rush is chosen per plan among single sets only: each candidate is one bloon set of `react.rushes`' rows sent as many times as the budget pays; no mix of sets is a candidate. | fbe37023 `search.py:440-466` (`Game.rush`) | coordinator | decide whether a mix of sets is a candidate |
 | 181 | The search's Apprentice / Chipper spot comes from one pass over the first `N_SPOTS` (5) free spots of the spot table, on the enumeration's best and on the final best; farm spots are not in the pass (the first free farm spot is always taken). Since 8b5fedc9 the Apprentice and Chipper spot lists are ordered by their measured rank (`bloonsim/maps_ai/spot_strength.json`, 93037858, 70688e98); the farm list is not. | fbe37023 `search.py:69`, `:700-711` (`spot_pass`), `:560-570` (`spots`, `free`); `tools/ladder_lib/atoms.py:16-19` (`_by_strength`) | coordinator | decide whether farm spots enter the pass |
@@ -76,7 +78,6 @@ DUDODKT, DUDOBHC, DUDOLAO, DUEKCRA); `tools/league.py validity` (35 records, 105
 | 169 | DUDOKRY/1 dies in round 48 in the simulation. | coordinator's list | coordinator | its first lives or cash difference against the record |
 | 170 | Engineer 4/0 sentry type: which sentry it makes is not decided from the data. | `bloonsim/unknowns.py:587-599` (the sentry darts) | coordinator | a game trace (owner's go) |
 | 171 | The steered Heli's path between its sampled targets is not known. | no trace of it | coordinator | a game trace (owner's go) |
-| 178 | The simulated bank balance counts a payment twice; no effect on play (a counter only). | the coordinator's note; `tools/sim_late_probe.py --cash` (6abbe242) prints the seat's bank balances | coordinator | find the counter's second payment and count it once |
 | 179 | Engine constants taken from the binary or the game data and never checked against a game: the Chipper's MOAB-class shred constants, the whirlwind / tempest blowback, the phoenix duration. | `bloonsim/unknowns.py:460-484` (shred, launched aircraft) | coordinator | a game trace of each (owner's go) |
 
 ## Open: paths never run or unverified
@@ -129,8 +130,9 @@ DUDODKT, DUDOBHC, DUDOLAO, DUEKCRA); `tools/league.py validity` (35 records, 105
 | 85 | The game moves an off-path power drop onto the path; the simulator refuses it. | a live read of the game (owner's go) |
 | 3 | Survival gate (`bloonsim/league/verdict.py:158`) never run (it runs only after an SPRT pass); `repin` ran (71). | a league run to an SPRT pass |
 | 6 | Promotions never seen. The `p_kill` table part is gone: no producer (grep `p_kill` in `decision_core`: nothing; `league/row.py:571` reads it from the table core's output). | a league run with a promotion |
-| 53, 55 | Scorecard: `verdict.scorecard_ok` (`verdict.py:292`) not run with a challenger; `first_farm_tick` 753 for three versions; hand-matched thresholds `losses.py:65, 68`. | `tools/league.py scorecard` on a challenger's new rows |
+| 53, 55 | Scorecard: `verdict.scorecard_ok` (`verdict.py:288`; since 10's closure it passes and gates no line) not run with a challenger; `first_farm_tick` 753 for three versions; hand-matched thresholds `losses.py:65, 68`. | `tools/league.py scorecard` on a challenger's new rows |
 | 69 | The rest of 69 (its event-50 part closed below): the dataset rebuild; `tick_recv` never run on bot games. | `tools/sim_late_probe.py --recv-stats` on a bot game's record |
+| 178 | The simulated bank balance counts a payment twice; no effect on play (a counter only). Counter not identified (`tools/sim_late_probe.py --cash` (6abbe242) prints the seat's bank balances; which counter pays twice is not named). | the coordinator names the counter, then that tool on the seat |
 | 154 | `--version worktree` and orphaned ladder games after a main commit (`ladder_lib/game.py:532-537`, `G.resolve_version`; 49cacfca names results by code). | `tools/ladder.py run --version worktree` after a docs-only commit: are the games found |
 
 ## Gone
