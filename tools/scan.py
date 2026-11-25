@@ -90,8 +90,9 @@ def main(argv=None) -> int:
 
 def seat_lines(games, max_round=None) -> list[str]:
     """Per survival game and round start r >= 2 (up to ``max_round`` + 1): the bot's first record of round r
-    against P, the pro in the bot's chair (the record's other slot), at the record's start of round r
-    (``tools/ladder_lib/precord.py``: lives, cash moved to the tick, income from the record)."""
+    against P, the record's player in the bot's slot (the ladder json's ``bot_slot``, as ``ladder_lib.table``), at
+    the record's start of round r (``tools/ladder_lib/precord.py``: lives, cash moved to the tick, income from the
+    record)."""
     if str(ROOT / "tools") not in sys.path:
         sys.path.append(str(ROOT / "tools"))
     from bloonsim.data.gamedata import load_game_data
@@ -102,9 +103,9 @@ def seat_lines(games, max_round=None) -> list[str]:
              "| game | round | lives B / P | cash B / P | income B / P | tick B / P | P notes |", "|---|---|---|---|---|---|---|"]
     cache: dict = {}
     for g in sorted(games, key=lambda g: g.label):
-        if "~" in g.fixture or "/" not in g.fixture:
+        if (g.row or {}).get("bot_slot") is None or "/" not in g.fixture:
             continue
-        mid, s = g.fixture.split("/")
+        mid, q = g.fixture.split("/")[0], int(g.row["bot_slot"])
         if mid not in cache:
             rec, why = PR.load_record(mid)
             cache[mid] = why if rec is None else PR.RecordP(rec, load_game_data(
@@ -119,7 +120,7 @@ def seat_lines(games, max_round=None) -> list[str]:
         for rnd in sorted(first):
             if rnd < 2 or (max_round is not None and rnd > int(max_round) + 1):
                 continue
-            b, p = me(first[rnd]), rp.row(1 - int(s), rnd - 1, 0.98)
+            b, p = me(first[rnd]), rp.row(q, rnd - 1, 0.98)
             lines.append(f"| {g.label} | {rnd} | {b.get('lives')} / {p.get('lives')} | {b.get('cash')} / "
                          f"{p.get('cash')} | {b.get('income')} / {p.get('income')} | {first[rnd].get('tick')} / "
                          f"{p.get('T')} | {'; '.join(p.get('notes') or []) or p.get('why') or '-'} |")

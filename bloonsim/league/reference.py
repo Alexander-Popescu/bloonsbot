@@ -17,8 +17,7 @@ of that round. Event lines and scalars come from the v6 records (``trace.positio
   ``towers``, ``upgrades_per_tower`` (tier sum / towers);
 * events of the round from the record: ``eco_spend`` / ``income_bought`` (``cost`` / ``eco`` of the seat's sends
   passing ``dataset_tables._is_eco_send``), ``farm_sales`` (a ``SellTower`` of a farm), ``farm_rebuys`` (a farm
-  ``PlaceTower`` within :data:`REBUY_PX` px of a farm sold earlier; ``better`` "none": a re-buy is neither good nor
-  bad by itself), ``bananas_share`` (the record's ``bananas`` table), ``lives_lost`` (record ``lives`` from the round's
+  ``PlaceTower`` within :data:`REBUY_PX` px of a farm sold earlier), ``bananas_share`` (the record's ``bananas`` table), ``lives_lost`` (record ``lives`` from the round's
   start to the next). No ``withdrawals`` line: the dataset records no bank withdrawal;
 * per event, at the event's round: ``payback`` (the price of the farm purchases at one tick / the rise of
   ``farm_rate.me`` from the row at that tick to the seat's next row, both ok), ``rush_spend_before`` /
@@ -66,16 +65,6 @@ ECO_TOWERS = ("BananaFarm", "MonkeyBank")
 FARM = "BananaFarm"
 REBUY_PX = 30.0
 RUSH_BEFORE_TICKS = 600
-#: which side of a range is better for the scorecard ("none": neither)
-BETTER = {
-    "income": "high", "cash_earned": "high", "cash_unspent": "low", "farms": "none", "farm_tiers": "none",
-    "banks": "none", "def_value": "none", "towers": "none", "upgrades_per_tower": "none",
-    "eco_spend": "none", "income_bought": "none", "farm_sales": "none", "farm_rebuys": "none",
-    "bananas_share": "high", "lives_lost": "low", "payback": "low", "rush_spend_before": "none",
-    "rush_spend_after": "none", "rushes": "none", "rush_size_income": "none",
-    "first_farm_tick": "none", "eco_stop_round": "none", "lives_per_dollar": "high", "kill_share": "high",
-    "boost_share": "none",
-}
 LINES = ("income", "cash_earned", "cash_unspent", "farms", "farm_tiers", "banks", "def_value", "towers",
          "upgrades_per_tower", "eco_spend", "income_bought", "farm_sales", "farm_rebuys",
          "bananas_share", "lives_lost", "payback", "rush_spend_before", "rush_spend_after", "rushes",
@@ -436,7 +425,6 @@ def build_reference(dataset: Path | None = None, *, write: bool = True, log: Any
     ref = {"version": VERSION, "schema": SCHEMA,
            "dataset": {"manifest_sha256": pool["dataset"].get("manifest_sha256"), "records": len(pool["records"]),
                        "winner_seats": len(seats), "skipped": dict(sorted(missing.items()))},
-           "better": {k: BETTER[k] for k in LINES + SCALARS},
            "splits": {k: splits[k] for k in sorted(splits)}}
     if write:
         out = paths.path(paths.REFERENCE)
@@ -458,8 +446,9 @@ def load_reference() -> dict:
 def summary(ref: dict, split: str = "all") -> str:
     sp = ref["splits"][split]
     ds = ref["dataset"]
-    out = [f"reference: {ds['records']} records, {ds['winner_seats']} winner seats; splits: "
-           + ", ".join(ref["splits"]), f"split {split!r} (n {sp['n']}): p25 / p50 / p75"]
+    out = [f"reference: {ds['records']} records, {ds['winner_seats']} winner seats (the pool's records: a record "
+           f"whose either seat's loadout holds {', '.join(paths.POOL_EXCLUDE_TOWERS) or 'none'}, "
+           f"paths.POOL_EXCLUDE_TOWERS, is not counted); splits: " + ", ".join(ref["splits"]),f"split {split!r} (n {sp['n']}): p25 / p50 / p75"]
 
     def fmt(c: dict | None) -> str:
         if not c:

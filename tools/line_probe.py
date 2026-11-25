@@ -106,6 +106,8 @@ def fixed(g) -> dict:
                           Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (116.0, 148.0)),
                           Step("upgrade", farm, (116.0, 148.0), 0, 1), Step("eco", what=g.eco_set, income=280.0)),
                          (Step("buy", app, (164.0, 196.0)), Step("upgrade", app, (164.0, 196.0), 1, 1, round=2)))
+    plans["os15"] = Plan((*plans["os14"].economy[:-1], Step("eco", what=g.eco_set, income=300.0)),
+                         plans["os14"].defence)
     plans["os9"] = Plan((Step("buy", farm, (116.0, 148.0)), Step("buy", farm, (220.0, 292.0)),
                          Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
                          Step("eco", what=g.eco_set, income=260.0)))

@@ -66,9 +66,6 @@ PAIRED = {
 }
 #: the runner plays a stage this many fixtures at a time and tests after each batch
 BATCH = 8
-#: scorecard stage: lines need this many games on both sides; fail when ``d_challenger > d_champion + SCORE_SLACK``
-SCORE_MIN_GAMES = 20
-SCORE_SLACK = 0.25
 
 
 def _lazy(name: str) -> Any | None:
@@ -291,31 +288,9 @@ def position(champion: Mapping[str, Any], challenger: Mapping[str, Any]) -> dict
 
 def scorecard_ok(champ_rows: Sequence[Mapping[str, Any]],
                  chal_rows: Sequence[Mapping[str, Any]]) -> tuple[bool, list[str]]:
-    """Stage 4 (design §6): for each line with :data:`SCORE_MIN_GAMES` or more games on both sides, fail when the
-    challenger's distance outside the winners' p25-p75 (in band widths, the worse side) exceeds the champion's by
-    more than :data:`SCORE_SLACK`. Passes while ``scorecard.py`` is not built. The scorecard module is expected to
-    give ``card(rows, reference)`` as a list of ``{line, n, d, gated}`` (``d``: that distance; None when not
-    computable). Only lines with ``gated`` true (a "high" / "low" better side) count; a line without the key counts."""
-    SC = _lazy("scorecard")
-    if SC is None or not hasattr(SC, "card"):
-        return True, ["scorecard.py not built: the stage passes"]
-    ref_mod = _lazy("reference")
-    reference = ref_mod.load_reference() if ref_mod is not None else {}
-    ca = {str(e.get("line")): e for e in SC.card(list(champ_rows), reference) if e.get("gated", True)}
-    cb = {str(e.get("line")): e for e in SC.card(list(chal_rows), reference) if e.get("gated", True)}
-    ok = True
-    notes: list[str] = []
-    for line in sorted(set(ca) & set(cb)):
-        ea, eb = ca[line], cb[line]
-        if int(ea.get("n") or 0) < SCORE_MIN_GAMES or int(eb.get("n") or 0) < SCORE_MIN_GAMES:
-            continue
-        da, db = ea.get("d"), eb.get("d")
-        if da is None or db is None:
-            continue
-        if float(db) > float(da) + SCORE_SLACK:
-            ok = False
-            notes.append(f"{line}: challenger {float(db):.2f} band widths outside, champion {float(da):.2f}")
-    return ok, notes
+    """Stage 4 (design §6): passes. The scorecard's lines are raw (no line has a better side, OPEN_ISSUES 10), so
+    no line is gated; ``scorecard.card`` is read in the report only."""
+    return True, ["scorecard lines are raw (no better side): the stage gates no line"]
 
 
 def scorecard(champ_rows: Sequence[Mapping[str, Any]], chal_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

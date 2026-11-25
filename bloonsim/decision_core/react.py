@@ -278,29 +278,36 @@ def _farm_sales(ms: Any, side: int, gd: Any) -> list[tuple[int, float, str]]:
             for i, v in sorted(sell_values(ms, gd, int(side)), key=lambda x: (x[1], x[0]))]
 
 
-def _spot(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str,
-          keep: Sequence[tuple[str, tuple[float, float]]] = ()) -> tuple[float, float] | None:
-    """A new ``typ``'s spot: the map's (``pro_spot``, else ``best_spot``); one that would make a spot of ``keep``
-    ((tower, spot) of the plan's open buy steps) illegal is replaced by the legal spot nearest it that leaves them
-    all legal (``nearest_legal`` with ``keep`` as occupied); None: no such spot."""
+#: the measured spots a new tower of a type is offered at (:func:`_spots`)
+NEW_SPOTS = 3
+
+
+def _spots(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str,
+           keep: Sequence[tuple[str, tuple[float, float]]] = ()) -> list[tuple[float, float]]:
+    """A new ``typ``'s spots: the first :data:`NEW_SPOTS` of ``placement.measured_spots`` (best measured first)
+    that ``can_place`` on the board and overlap no spot of ``keep`` ((tower, spot) of the plan's open buy steps);
+    none: the legal spot nearest the best measured spot that leaves them all legal (``nearest_legal`` with ``keep``
+    as occupied), if there is one."""
     from bloonsim.data.mask import footprints_overlap
     from bloonsim.engine.placement import footprint_of
     from bloonsim.engine.targeting import field_origin
     from bloonsim.lab.answers import _spot_env
-    from bloonsim.maps_ai.placement import best_spot, can_place, nearest_legal, pro_spot
+    from bloonsim.maps_ai.placement import can_place, measured_spots, nearest_legal
 
     env, sd = _spot_env(ms, side, gd, towers), ms.sides[int(side)]
     fp, org = footprint_of(gd, typ), field_origin(sd)
-    for fn in (pro_spot, best_spot):  # a missing book: no spot (None), handled inside both
-        p = fn(env, typ)
-        if p is None or not can_place(env, typ, float(p[0]), float(p[1])):
-            continue
-        q: tuple[float, float] | None = (float(p[0]), float(p[1]))
-        if any(footprints_overlap(footprint_of(gd, t), s, fp, q, org) for t, s in keep):
-            q = nearest_legal(sd, gd, typ, *q, avoid=keep)
-        if q is not None:
-            return q
-    return None
+    spots = measured_spots(gd, str(sd.map_name), str(sd.map_side), typ)
+    out: list[tuple[float, float]] = []
+    for q in spots:
+        if can_place(env, typ, q[0], q[1]) and not any(footprints_overlap(footprint_of(gd, t), s, fp, q, org)
+                                                       for t, s in keep):
+            out.append(q)
+            if len(out) == NEW_SPOTS:
+                break
+    if not out and spots:
+        q = nearest_legal(sd, gd, typ, *spots[0], avoid=keep)
+        out = [q] if q is not None else []
+    return out
 
 
 def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = P.Plan(), sold: Any = (),
@@ -374,8 +381,7 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     for typ in dict.fromkeys(towers):
         if typ in gd.towers and typ not in ECO_TOWERS and typ not in MANUAL_AIM_TOWERS:
             mine = next((j for j, t, _s in keep if t == typ and j >= len(steps.economy)), None)  # it claims that one
-            xy = _spot(ms, side, gd, towers, typ, [(t, s) for j, t, s in keep if j != mine])
-            if xy is not None:
+            for xy in _spots(ms, side, gd, towers, typ, [(t, s) for j, t, s in keep if j != mine]):
                 buys.append((4, f"new {P.NAMES.get(typ, typ)} at {xy[0]:.0f},{xy[1]:.0f}",
                              (PlaceTower(typ, xy[0], xy[1]),)))
     farms = _farm_sales(ms, side, gd)

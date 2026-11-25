@@ -537,6 +537,10 @@ def can_place(env: Env, tower: str, x: float, y: float) -> bool:
 
 #: the nearest legal spot is looked for on a grid of this many px around the point, nearest first
 LEGAL_STEP_PX = 2.0
+#: before that grid: the point clamped into the field's bounds for the tower's footprint, then a grid of
+#: FINE_STEP_PX around the clamped point out to FINE_PX (a spot on a narrow legal band at the field's edge, e.g. a
+#: mirrored farm spot 0.4 px past the bound: space_station right, OPEN_ISSUES 185)
+FINE_PX, FINE_STEP_PX = 4.0, 0.5
 #: the other side of a mirrored map: a defence tower's spot is the best of the legal spots this near the mirrored
 #: point, by its view of the track in this many bins of route fraction
 EQUIV_PX, VIEW_BINS = 24.0, 20
@@ -571,21 +575,29 @@ def legal(side: Any, gd: "GameData", tower: str, x: float, y: float) -> bool:
 
 @lru_cache(maxsize=256)
 def _mask_spots(gd: "GameData", map_name: str, map_side: Any, tower: str, x: float, y: float) -> tuple:
-    """The grid points around ``(x, y)`` (:func:`_around`, nearest first) the map side's mask allows ``tower`` on:
-    the part of ``engine.placement.can_place`` that no standing tower changes."""
+    """The points the map side's mask allows ``tower`` on (the part of ``engine.placement.can_place`` that no
+    standing tower changes), in the order they are tried: ``(x, y)`` clamped into the field's bounds for the tower's
+    footprint and the :data:`FINE_STEP_PX` grid around it out to :data:`FINE_PX`, nearest first; then the
+    :data:`LEGAL_STEP_PX` grid around ``(x, y)`` (:func:`_around`, nearest first)."""
     from bloonsim import constants as C
     from bloonsim.data.mask import mask_allows
     from bloonsim.engine.placement import footprint_of
 
     fp, mask = footprint_of(gd, tower), gd.map(map_name).sides[map_side].mask
-    bounds = (0.0, float(C.SIDE_WIDTH), 0.0, float(C.SIDE_HEIGHT))
-    return tuple(q for _d, q in _around(x, y) if mask_allows(mask, fp, *q, bounds))
+    W, H = float(C.SIDE_WIDTH), float(C.SIDE_HEIGHT)
+    bounds = (0.0, W, 0.0, H)
+    hx, hy = (fp.radius, fp.radius) if fp.use_radius else (fp.w / 2.0, fp.h / 2.0)
+    cx, cy = min(max(x, hx), W - hx - 0.01), min(max(y, hy), H - hy - 0.01)
+    n = int(FINE_PX / FINE_STEP_PX)
+    fine = sorted((math.hypot(i, j) * FINE_STEP_PX, (cx + i * FINE_STEP_PX, cy + j * FINE_STEP_PX))
+                  for i in range(-n, n + 1) for j in range(-n, n + 1) if math.hypot(i, j) <= n)
+    return tuple(q for _d, q in fine + list(_around(x, y)) if mask_allows(mask, fp, *q, bounds))
 
 
 def nearest_legal(side: Any, gd: "GameData", tower: str, x: float, y: float,
                   avoid: Sequence[tuple[str, tuple[float, float]]] = ()) -> tuple[float, float] | None:
-    """The legal spot (:func:`legal`) nearest ``(x, y)`` inside the field, on a :data:`LEGAL_STEP_PX` grid; None:
-    nowhere. The mask's part of the test is kept per point asked for (:func:`_mask_spots`); the standing towers'
+    """The first legal spot (:func:`legal`) of :func:`_mask_spots`' order: near ``(x, y)`` clamped into the field
+    (:data:`FINE_PX`), else nearest ``(x, y)`` on a :data:`LEGAL_STEP_PX` grid; None: nowhere. The mask's part of the test is kept per point asked for (:func:`_mask_spots`); the standing towers'
     part (``engine.placement.overlap_check``) is made on each call. ``avoid``: (tower, spot) taken as if that tower
     stood there (a placement refused there, the plan's open spots)."""
     from bloonsim.data.mask import footprints_overlap
@@ -725,7 +737,84 @@ def pro_spot(env: Env, tower: str) -> tuple[float, float] | None:
     return None
 
 
+#: the measured spot table of each defence type (``maps_ai/spot_strength.json``, its config)
+STRENGTH = {"MonkeyApprentice": "A0/0", "Bloonchipper": "C0/0"}
+_STRENGTH: dict = {}
+_PROV: dict = {}
+_MEASURED: dict = {}
+
+
+def recorded(label: str) -> bool:
+    """Whether a spot's provenance label (:func:`pro_provenance`) derives from recorded pro placements."""
+    return label in ("data", "mirror", "data-weak", "pro_line") or label.startswith("transfer")
+
+
+def pro_provenance(gd: Any, map_name: str, side: str) -> dict[tuple[str, int, int], str]:
+    """{(tower, x, y) rounded to 1 px: provenance} of the pro spots :func:`pro_spots` gives: the pro book's
+    clusters (``book_pro.json`` ``pro.clusters``, ``side_source``; a ``simscore`` / ``book`` cluster with recorded
+    rows (n > 0, mirror_of, transfer_of) is "data-weak", ``probook.py`` step 2), its ``simscore.picks``, the base
+    books' spots ("book": ``book_sim.json``, ``book.json``), and the recorded pro line's place steps ("pro_line",
+    :func:`pro_line_steps`, mirrored to ``side``)."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from bloonsim.league.game import BOT_TOWERS
+    from bloonsim.loadout.loadouts import loadout_key
+    from bloonsim.maps_ai.book import BOOK_PATH, BOOK_PRO_PATH, BOOK_SIM_PATH, load_book, side_spots
+
+    hit = _PROV.get((map_name, side))
+    if hit is not None:
+        return hit
+    d = json.loads(Path(BOOK_PRO_PATH).read_text(encoding="utf-8"))
+    out: dict[tuple[str, int, int], str] = _PROV.setdefault((map_name, side), {})
+    for p in ((d.get("simscore") or {}).get("picks") or {}).get(map_name, {}).get(side, ()):
+        out[(p["tower"], round(p["spot"][0]), round(p["spot"][1]))] = str(p["side_source"])
+    for t, cl in (((d.get("pro") or {}).get("clusters") or {}).get(map_name, {}).get(side) or {}).items():
+        for c in cl:
+            s = str(c["side_source"])
+            if s in ("simscore", "book") and (int(c.get("n") or 0) > 0 or c.get("mirror_of") or c.get("transfer_of")):
+                s = "data-weak"
+            out[(t, round(c["x"]), round(c["y"]))] = s
+    for path in (BOOK_SIM_PATH, BOOK_PATH):
+        try:
+            for t, pts in side_spots(load_book(path), map_name, side).items():
+                for x, y in pts:
+                    out.setdefault((t, round(x), round(y)), "book")
+        except Exception:  # noqa: BLE001 - a map the base book does not hold
+            pass
+    env = SimpleNamespace(gd=gd, map_name=map_name, side=side)
+    for t, x, y, s in pro_line_steps(map_name, loadout_key(tuple(BOT_TOWERS))):
+        q = (x, y) if s == side else _mirror(env, x, y, s)
+        if q is not None:
+            out[(t, round(q[0]), round(q[1]))] = "pro_line"
+    return out
+
+
+def measured_spots(gd: Any, map_name: str, side: str, tower: str) -> list[tuple[float, float]]:
+    """The measured spots of a ``STRENGTH`` type on the map side (``spot_strength.json``), by the sum of the early
+    ``rank`` and the late ``rank_late`` (a tower stands to the end), ties by ``rank``, without the recording-derived ones (:func:`recorded` of :func:`pro_provenance`); [] for another type; a side
+    the file does not hold raises."""
+    if tower not in STRENGTH:
+        return []
+    key = (map_name, side, tower)
+    if key not in _MEASURED:
+        if not _STRENGTH:
+            from pathlib import Path
+
+            _STRENGTH.update(json.loads((Path(__file__).parent / "spot_strength.json").read_text())["maps"])
+        rows = (_STRENGTH.get(map_name) or {}).get(side, {}).get(STRENGTH[tower])
+        if rows is None:
+            raise ValueError(f"no measured spots for {map_name} {side} {tower}: run tools/spot_facts.py spots "
+                             f"--maps {map_name}:{side} --out F, then tools/spot_facts.py merge F ...")
+        prov = pro_provenance(gd, map_name, side)
+        _MEASURED[key] = [(float(r["x"]), float(r["y"])) for r in
+                          sorted(rows, key=lambda r: (r["rank"] + r["late"]["rank_late"], r["rank"]))
+                          if not recorded(prov.get((tower, round(r["x"]), round(r["y"])), ""))]
+    return list(_MEASURED[key])
+
+
 __all__ = ["BAD_SPOT_PX", "EQUIV_PX", "FARM_CLUSTER_WEIGHT", "FARM_PATH_CLEARANCE_PX", "LEGAL_STEP_PX",
            "ROUTE_SAMPLE_STEP_PX", "SAME_SPOT_PX", "SPOT_MARGIN_PX", "VIEW_BINS", "FieldGeometry", "Point",
-           "SpotPlanner", "bad_spot", "best_spot", "can_place", "equivalent_spot", "farm_spot", "footprint_for",
-           "legal", "nearest_legal", "placement_candidates", "pro_line_steps", "pro_spot", "pro_spots"]
+           "STRENGTH", "SpotPlanner", "bad_spot", "best_spot", "can_place", "equivalent_spot", "farm_spot",
+           "footprint_for", "legal", "measured_spots", "nearest_legal", "placement_candidates", "pro_line_steps",
+           "pro_provenance", "pro_spot", "pro_spots", "recorded"]

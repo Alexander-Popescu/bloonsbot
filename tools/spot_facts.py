@@ -76,9 +76,9 @@ def one(gd, cfg, tower, seq, x, y, test):
     from bloonsim.match.actions import SendBloons
     from bloonsim.match.scenario import PlayerSpec, Scenario, TowerSpec, build_state
 
-    _name, what, n = test
+    _name, what, n, *opt = test  # opt: (regrow, send round)
     natural = isinstance(what, int)
-    sc = Scenario(config=cfg, round=what if natural else SEND_ROUND, time_into_round=0.0,
+    sc = Scenario(config=cfg, round=what if natural else (opt[1] if opt else SEND_ROUND), time_into_round=0.0,
                   players=(PlayerSpec(cash=0.0, income=0.0, lives=LIVES, towers=(TowerSpec(tower, x, y, seq),)),
                            PlayerSpec(cash=1e9, income=0.0, lives=LIVES)),
                   natural_waves="from_round" if natural else "none", trust_positions=True)
@@ -95,7 +95,8 @@ def one(gd, cfg, tower, seq, x, y, test):
                 break
             continue
         if left:
-            seqs = [r.submit(1, SendBloons(what), at_tick=int(r.tick) + i).seq for i in range(left)]
+            seqs = [r.submit(1, SendBloons(what, regrow=bool(opt and opt[0])), at_tick=int(r.tick) + i).seq
+                    for i in range(left)]
         r.step(30)
         if left:
             got = {q: (ok, why) for q, ok, why in r.poll_results()}
@@ -290,7 +291,9 @@ def rounds_main(search_files):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="spot and round facts (module docstring)")
-    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources", "more", "add", "farms"))
+    ap.add_argument("what", choices=("spots", "rounds", "merge", "noise", "summary", "sources", "more", "add", "farms",
+                                           "late", "late-add", "late-summary", "late-noise", "late-combined", "reaction",
+                                           "snaps"))
     ap.add_argument("--n-cover", type=int, default=12, help="more: N_COVER of the larger table")
     ap.add_argument("inputs", nargs="*", help="merge: the spots --out files")
     ap.add_argument("--maps", nargs="*", default=(), help="map or map:side (both sides when no side)")
@@ -309,6 +312,22 @@ def main(argv=None) -> int:
         return noise(a.inputs)
     if a.what == "summary":
         return summary()
+    if a.what == "snaps":
+        return snaps(a.inputs)
+    if a.what == "reaction":
+        return reaction(a.inputs)
+    if a.what == "late":
+        sides = [tuple(m.split(":")) if ":" in m else (m, s) for m in a.maps for s in
+                 ((None,) if ":" in m else ("left", "right"))]
+        return late(sides, a.seeds, a.out)
+    if a.what == "late-add":
+        return late_add(a.inputs)
+    if a.what == "late-summary":
+        return late_summary()
+    if a.what == "late-combined":
+        return late_combined([tuple(m.split(":")) for m in a.maps])
+    if a.what == "late-noise":
+        return late_noise(a.inputs)
     if a.what == "farms":
         return farms(a.maps or sorted(json.loads(DATA.read_text(encoding="utf-8"))["maps"]))
     if a.what == "more":
@@ -400,15 +419,15 @@ def summary():
 
 
 def provenance(name, side):
-    """``atoms.pro_provenance`` of the map side (the one classification of the pro spots)."""
-    from ladder_lib.atoms import pro_provenance
+    """``placement.pro_provenance`` of the map side (the one classification of the pro spots)."""
+    from bloonsim.maps_ai.placement import pro_provenance
     from ladder_lib.search import arena
 
     return pro_provenance(arena()[0], name, side)
 
 
 def is_rec(s):
-    from ladder_lib.atoms import recorded
+    from bloonsim.maps_ai.placement import recorded
 
     return recorded(s)
 
@@ -602,6 +621,288 @@ def farms(maps):
             first = " ".join(f"{s.x:.0f},{s.y:.0f}" for s in row[0][:3])
             print(f"| {name} | {side} | {len(row[0])} / {len(row[1])} | {first} |", flush=True)
     AT.FARM_KEEP_CLEAR.update(keep)
+    return 0
+
+
+#: candidate late tests (name, natural round | send, count, regrow, send round), as ``one`` takes them
+LATE_ALL = (("r14", 14, 0), ("r16", 16, 0), ("RainbowR1", "RainbowGroup1", 1, True, 18),
+            ("RainbowR3", "RainbowGroup1", 3, True, 18), ("Ceramic3", "CeramicGroup1", 3, False, 18),
+            ("Ceramic6", "CeramicGroup1", 6, False, 18), ("MOAB1", "MOABSpaced1", 1, False, 18))
+#: the late test set (``late``): the ``LATE_ALL`` tests whose RBE leaked spreads over the spots of snowy_castle left
+#: without every spot leaking all of it (r14, r16: 0 for Apprentice 2/3; Ceramic3: narrower than Ceramic6)
+LATE = tuple(t for t in LATE_ALL if t[0] in ("RainbowR1", "RainbowR3", "Ceramic6", "MOAB1"))
+#: (tower, early config of the rows, late config, upgrades bought in path order, the upgrades for the MOAB test:
+#: Chipper 2/1 leaks the whole MOAB on every spot of snowy_castle left and Apprentice 2/3 on most of baggage_claim's;
+#: Chipper 3/1 and Apprentice 2/4 are used there)
+LATE_CONFIGS = (("MonkeyApprentice", "A0/0", "A2/3", (0, 0, 1, 1, 1), (0, 0, 1, 1, 1, 1)),
+                ("Bloonchipper", "C0/0", "C2/1", (0, 0, 1), (0, 0, 0, 1)))
+
+
+def late(sides, seeds, out):
+    """Per map side and late config, every measured spot of ``spot_strength.json`` (the early config's rows: the
+    table and the added coverage spots) with the tower alone (``one``, lives 100000: the lives lost are the RBE
+    leaked, never capped) against each test of ``LATE``, the mean over ``seeds`` (``MatchConfig.seed``). Printed per
+    config: each test's spread over the spots (min / median / max) and Spearman rho of each test and of the total
+    with the early total. ``out``: {map: {side: {early config: [{x, y, lives, lives_per_seed, total}]}}} written
+    after every side."""
+    import dataclasses
+
+    from ladder_lib.params import LadderParams
+    from ladder_lib.search import Game
+
+    data = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
+    res_all: dict = {}
+    f2 = lambda v: "-" if v is None else f"{v:+.2f}"  # noqa: E731
+    for name, side in sides:
+        with contextlib.redirect_stdout(io.StringIO()):
+            g = Game(name, side, 1, LadderParams())
+        cfgs = [dataclasses.replace(g.root.state.config, seed=int(s)) for s in seeds]
+        for tower, label, late_label, seq, moab in LATE_CONFIGS:
+            rows = sorted(data[name][side][label], key=lambda r: r["rank"])
+            got = []
+            for r in rows:
+                per = {t[0]: [one(g.gd, c, tower, moab if str(t[1]).startswith("MOAB") else seq, r["x"], r["y"], t)[0]
+                              for c in cfgs] for t in LATE}
+                lives = {k: S.fmean(v) for k, v in per.items()}
+                got.append({"x": r["x"], "y": r["y"], "lives": lives, "lives_per_seed": per,
+                            "total": round(sum(lives.values()), 2)})
+            res_all.setdefault(name, {}).setdefault(side, {})[label] = got
+            early = [r["total"] for r in rows]
+            spread = " ".join(f"{t[0]} {min(v)}/{S.median(v)}/{max(v)}" for t in LATE
+                              for v in [[x["lives"][t[0]] for x in got]])
+            print(f"{name} {side} {late_label} ({len(rows)} spots) min/median/max: {spread}; rho with {label}: "
+                  + " ".join(f"{t[0]} {f2(spearman([x['lives'][t[0]] for x in got], early))}" for t in LATE)
+                  + f" total {f2(spearman([x['total'] for x in got], early))}", flush=True)
+        if out:
+            Path(out).write_text(json.dumps(res_all), encoding="utf-8")
+    return 0
+
+
+def late_summary():
+    """Per early config with ``late`` rows, over the map sides, the rows ``placement.measured_spots`` keeps (no
+    recording-derived spot): Spearman rho of the early and late totals (median, min, max); the sides whose early
+    top 3 holds the late best and whose late top 3 holds the early best; per side k = the early position of the late
+    best (the early top k holds both bests; 1: the same spot)."""
+    from bloonsim.maps_ai.placement import STRENGTH, pro_provenance, recorded
+
+    from ladder_lib.search import arena
+
+    gd = arena()[0]
+    d = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
+    for t, label in STRENGTH.items():
+        rhos, e3, l3, ks = [], 0, 0, []
+        for name in sorted(d):
+            for side in ("left", "right"):
+                prov = pro_provenance(gd, name, side)
+                rows = [r for r in d[name][side].get(label, ()) if "late" in r
+                        and not recorded(prov.get((t, round(r["x"]), round(r["y"])), ""))]
+                if len(rows) < 3:
+                    continue
+                early = sorted(rows, key=lambda r: r["rank"])
+                late_ = sorted(rows, key=lambda r: r["late"]["rank_late"])
+                rho = spearman([r["total"] for r in rows], [r["late"]["total"] for r in rows])
+                if rho is not None:
+                    rhos.append(rho)
+                e3 += late_[0] in early[:3]
+                l3 += early[0] in late_[:3]
+                k = early.index(late_[0]) + 1
+                ks.append((k, f"{name} {side}"))
+                print(f"{label} {name} {side}: early best {early[0]['x']:.0f},{early[0]['y']:.0f} late best "
+                      f"{late_[0]['x']:.0f},{late_[0]['y']:.0f} k {k} rho {rho if rho is None else round(rho, 2)}")
+        n = len(ks)
+        print(f"== {label}: {n} sides; rho early vs late median {S.median(rhos):+.2f} min {min(rhos):+.2f} max "
+              f"{max(rhos):+.2f}; early top 3 holds the late best {e3}/{n}; late top 3 holds the early best {l3}/{n}; "
+              f"k: " + ", ".join(f"{v} x{sum(1 for k, _s in ks if k == v)}" for v in sorted({k for k, _s in ks})))
+    return 0
+
+
+def late_combined(show=()):
+    """Per early config, over the map sides, the rows ``placement.measured_spots`` keeps ordered by rank +
+    rank_late (ties: rank): the first spot's extra early total over the early best and extra late total over the late
+    best (median, worst), and the sides whose top 3 / top 5 hold the early best and the late best. ``show``:
+    (map, side) whose first five ``measured_spots`` are printed with both ranks."""
+    from bloonsim.maps_ai.placement import STRENGTH, measured_spots, pro_provenance, recorded
+
+    from ladder_lib.search import arena
+
+    gd = arena()[0]
+    d = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
+    for name, side in show:
+        for t, label in STRENGTH.items():
+            at = {(round(r["x"], 1), round(r["y"], 1)): r for r in d[name][side][label]}
+            print(f"{name} {side} {t}: " + "; ".join(
+                f"{x:.0f},{y:.0f} rank {at[(round(x, 1), round(y, 1))]['rank']} rank_late "
+                f"{at[(round(x, 1), round(y, 1))]['late']['rank_late']}" for x, y in measured_spots(gd, name, side, t)[:5]))
+    for t, label in STRENGTH.items():
+        ee, el, hold = [], [], defaultdict(int)
+        for name in sorted(d):
+            for side in ("left", "right"):
+                prov = pro_provenance(gd, name, side)
+                rows = [r for r in d[name][side].get(label, ()) if "late" in r
+                        and not recorded(prov.get((t, round(r["x"]), round(r["y"])), ""))]
+                comb = sorted(rows, key=lambda r: (r["rank"] + r["late"]["rank_late"], r["rank"]))
+                eb, lb = min(rows, key=lambda r: r["rank"]), min(rows, key=lambda r: r["late"]["rank_late"])
+                ee.append(comb[0]["total"] - eb["total"])
+                el.append(comb[0]["late"]["total"] - lb["late"]["total"])
+                for k in (3, 5):
+                    hold[f"top {k} holds the early best"] += eb in comb[:k]
+                    hold[f"top {k} holds the late best"] += lb in comb[:k]
+        print(f"== {label}: {len(ee)} sides; combined first vs early best: extra early lives median {S.median(ee):.1f} "
+              f"worst {max(ee):.1f}; vs late best: extra late RBE median {S.median(el):.1f} worst {max(el):.1f}; "
+              + ", ".join(f"{k} {v}" for k, v in hold.items()))
+    return 0
+
+
+def late_noise(inputs):
+    """Per ``late`` output file, side and config: Spearman rho of each seed's total with the mean total over the
+    seeds, and whether the seed's best spot is the mean's best."""
+    for f in inputs:
+        for name, sides in json.loads(Path(f).read_text(encoding="utf-8")).items():
+            for side, cfgs in sides.items():
+                for label, got in cfgs.items():
+                    mean = [x["total"] for x in got]
+                    best = min(range(len(got)), key=lambda i: mean[i])
+                    for k in range(len(next(iter(got[0]["lives_per_seed"].values())))):
+                        tot = [sum(v[k] for v in x["lives_per_seed"].values()) for x in got]
+                        rho = spearman(tot, mean)
+                        print(f"{name} {side} {label} seed #{k + 1}: rho with the mean "
+                              f"{'-' if rho is None else f'{rho:+.3f}'}, same best "
+                              f"{min(range(len(got)), key=lambda i: tot[i]) == best}")
+    return 0
+
+
+def late_add(inputs):
+    """``late`` output files into ``spot_strength.json``: per row of the early config a ``late`` entry (lives per
+    test, lives per seed, total, ``rank_late``: 1.. by total, ties in the row's early rank order); header ``late``."""
+    d = json.loads(DATA.read_text(encoding="utf-8"))
+    n = 0
+    for f in inputs:
+        for name, sides in json.loads(Path(f).read_text(encoding="utf-8")).items():
+            for side, cfgs in sides.items():
+                for label, got in cfgs.items():
+                    rows = d["maps"][name][side][label]
+                    at = {(round(r["x"], 1), round(r["y"], 1)): r for r in rows}
+                    for x in got:
+                        at[(round(x["x"], 1), round(x["y"], 1))]["late"] = {
+                            "lives": x["lives"], "lives_per_seed": x["lives_per_seed"], "total": x["total"]}
+                        n += 1
+                    order = sorted((r for r in rows if "late" in r), key=lambda r: (r["late"]["total"], r["rank"]))
+                    for k, r in enumerate(order):
+                        r["late"]["rank_late"] = k + 1
+    late_cfg = {lab: f"{t} bought {list(seq)} (path order); the MOAB test: bought {list(moab)}"
+                for t, _l, lab, seq, moab in LATE_CONFIGS}
+    d["header"]["late"] = {
+        "configs": late_cfg, "of_rows": {lab: early for _t, early, lab, _s, _m in LATE_CONFIGS},
+        "tests": {t[0]: (f"round {t[1]}'s natural waves alone" if isinstance(t[1], int) else
+                         f"{t[2]} x {t[1]}{' regrow' if t[3] else ''} sent in round {t[4]}, no natural waves")
+                  for t in LATE},
+        "lives": "mean over the seeds of the RBE leaked (lives lost, lives 100000) in each test, one tower alone",
+        "seeds": "MatchConfig.seed 1.. (as many as lives_per_seed holds)",
+        "total": "sum of the tests' lives", "rank_late": "1.. by total among the config's rows, ties: early rank",
+        "written_by": "tools/spot_facts.py late --maps ... --out F; spot_facts.py late-add F ..."}
+    DATA.write_text(json.dumps(d, indent=1), encoding="utf-8")
+    print(f"late rows added: {n}")
+    return 0
+
+
+def reaction(dirs):
+    """Every new-tower answer taken (``answer taken: new <tower> at x,y`` and its ``PlaceTower`` issued in the same
+    record) in the decision logs under ``dirs`` written today: the spot's measured rank and total
+    (``spot_strength.json``, A0/0 / C0/0, the nearest row within 8 px) against the best-ranked measured spot free at
+    that moment: overlapping (planner footprints) no tower placed before in the log and no open plan buy spot of the
+    record's queue (the first open defence spot of the same type excepted: the answer may take it, ``react.answers``).
+    Sells are not tracked (a sold tower counts as standing)."""
+    import datetime
+
+    from bloonsim.decision_core.plan import NAMES
+    from bloonsim.fork.pool import loads
+    from bloonsim.live.declog import iter_log
+    from bloonsim.maps_ai import placement as PL
+
+    from bloonsim.maps_ai.placement import STRENGTH
+    from ladder_lib.search import arena
+
+    gd = arena()[0]
+    data = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
+    inv = {v: k for k, v in NAMES.items()}
+    today = datetime.date.today()
+    planners, out, commits, sells = {}, [], defaultdict(int), 0
+    place = re.compile(r"PlaceTower\(tower='(\w+)', x=([-\d.e]+), y=([-\d.e]+)")
+    taken = re.compile(r"answer taken: new (\w+) at (-?\d+),(-?\d+)")
+    qspot = re.compile(r"^(economy|defence): ([A-Za-z ]+) at (-?\d+),(-?\d+)")
+    dirs = [g for d in dirs for g in (Path(d).parent.glob(Path(d).name) if "*" in d else (Path(d),))]
+    files = sorted(f for d in dirs for f in Path(d).rglob("*.jsonl.gz")
+                   if datetime.date.fromtimestamp(f.stat().st_mtime) == today)
+    for f in files:
+        lj = f.with_name(f.name.replace(".jsonl.gz", ".ladder.json"))
+        if not lj.exists():
+            continue
+        lad = json.loads(lj.read_text(encoding="utf-8"))
+        commit = str(lad.get("commit") or "?")[:8]
+        # the bot's map side: its side of the first saved state (``ladder_lib.game``)
+        sd = loads((lj.parent / next(iter(lad["states"].values()))).read_bytes(), gd).sides[int(lad["bot_slot"])]
+        name, side = str(sd.map_name), str(sd.map_side)
+        standing = []
+        for r in iter_log(f):
+            if r.get("type") != "plan" or name not in data:
+                continue
+            pend = {(inv.get(a, a), int(x), int(y)) for a, x, y in
+                    (taken.search(w).groups() for w in r.get("weighing") or () if taken.search(w))}
+            for a in r.get("acts") or ():
+                sells += a.startswith("SellTower")
+                m = place.search(a)
+                if not m:
+                    continue
+                t, x, y = m.group(1), float(m.group(2)), float(m.group(3))
+                hit = t in STRENGTH and any(p[0] == t and abs(p[1] - x) <= 1 and abs(p[2] - y) <= 1 for p in pend)
+                if hit:
+                    key = (name, side)
+                    if key not in planners:
+                        planners[key] = PL._place_planner(gd, name, side,
+                                                          ("BananaFarm", "Bloonchipper", "MonkeyApprentice"), 8.0)
+                    sp = planners[key]
+                    plan = [(inv.get(q.group(2), q.group(2)), float(q.group(3)), float(q.group(4)), q.group(1))
+                            for q in map(qspot.match, r.get("queue") or ()) if q]
+                    mine = next((i for i, p in enumerate(plan) if p[0] == t and p[3] == "defence"), None)
+                    block = [(sp.geom.footprints.get(a), (bx, by)) for a, bx, by in standing] + \
+                            [(sp.geom.footprints.get(p[0]), (p[1], p[2])) for i, p in enumerate(plan) if i != mine]
+                    fp = sp.geom.footprints.get(t)
+                    rows = sorted(data[name][side][STRENGTH[t]], key=lambda q: q["rank"])
+                    best = next((q for q in rows if not any(
+                        ofp is not None and sp.geom.overlaps(fp, (q["x"], q["y"]), ofp, op) for ofp, op in block)), None)
+                    near = min(rows, key=lambda q: math.hypot(q["x"] - x, q["y"] - y))
+                    me = near if math.hypot(near["x"] - x, near["y"] - y) <= 8 else None
+                    out.append((f.parent.parent.parent.name, name, side, r["round"], t, x, y, me, best, len(rows)))
+                    commits[commit] += 1
+                standing.append((t, x, y))
+    print("| log | map | side | round | tower | spot | its rank / total | best free rank / total | gap lives |\n"
+          "|---|---|---|---|---|---|---|---|---|")
+    gaps = []
+    for lg, name, side, rnd, t, x, y, me, best, n in out:
+        gap = None if me is None or best is None else round(me["total"] - best["total"], 2)
+        if gap is not None:
+            gaps.append(gap)
+        print(f"| {lg} | {name} | {side} | {rnd} | {NAMES[t]} | {x:.0f},{y:.0f} | "
+              + (f"{me['rank']}/{n} {me['total']}" if me else "unmeasured") + " | "
+              + (f"{best['rank']} {best['total']}" if best else "-") + f" | {gap if gap is not None else '-'} |")
+    print(f"\n{len(out)} new-tower answers in {len(files)} logs (commits {dict(commits)}; sells seen {sells}); "
+          f"measured {len(gaps)}; the best free one {sum(1 for g in gaps if g <= 0)}; gap median "
+          f"{S.median(gaps) if gaps else '-'} worst {max(gaps) if gaps else '-'} lives")
+    return 0
+
+
+def snaps(dirs, rounds=("10", "14")):
+    """Per ladder game (``*.ladder.json`` under ``dirs``): the bot's lives and liquid at the ends of ``rounds``
+    (``snaps``), the slowest think and the forks (the file's first ``"forks"``)."""
+    print("| seat | " + " | ".join(f"r{k} lives / liquid" for k in rounds) + " | slowest think s | forks |\n|---|"
+          + "---|" * (len(rounds) + 2))
+    for f in sorted(g for d in dirs for g in Path(d).rglob("*.ladder.json")):
+        text = f.read_text(encoding="utf-8")
+        d, m = json.loads(text), re.search(r'"forks":\s*(\d+)', text)
+        cells = [(lambda b: f"{b['lives']} / {b['liquid']:.0f}" if b else "-")(
+            ((d.get("snaps") or {}).get(k) or {}).get("bot")) for k in rounds]
+        print(f"| {d.get('seat')} | " + " | ".join(cells) + f" | {d.get('slowest_think_s')} | "
+              f"{m.group(1) if m else '-'} |")
     return 0
 
 
