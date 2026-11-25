@@ -227,9 +227,26 @@ def late(sessions: list[Path]) -> None:
               f"{failed_landed} | input sent, never landed {lost}")
 
 
+def lost(sessions: list[Path]) -> None:
+    """``lost``: one line per placement whose input was sent and that never landed (no effect, not refused, not
+    dropped): session, decision tick, the action, ok, its reason, seconds since the previous action's last input."""
+    for s in sessions:
+        prev = None
+        for r in jl(s / "act.jsonl"):
+            if r["kind"] == "PlaceTower" and r.get("t_last_input") is not None \
+                    and (r.get("effect") or {}).get("event_tick") is None and not r.get("rejected") \
+                    and not r.get("dropped"):
+                gap = None if prev is None else r["t_first_input"] - prev
+                print(f"{s.name} t{r['tick']} {r['action']} ok {r.get('ok')} gap "
+                      f"{'-' if gap is None else f'{gap:.2f}'} s | {str(r.get('reason') or '')[:150]}")
+            if r.get("t_last_input") is not None:
+                prev = r["t_last_input"]
+
+
 def main() -> None:
-    if sys.argv[1:2] == ["late"]:
-        late(sorted(p for p in (DATA / "live_sessions").iterdir() if (p / "act.jsonl").exists()))
+    if sys.argv[1:2] in (["late"], ["lost"]):
+        f = late if sys.argv[1] == "late" else lost
+        f(sorted(p for p in (DATA / "live_sessions").iterdir() if (p / "act.jsonl").exists()))
         return
     if sys.argv[1:2] == ["seats"]:
         i = sys.argv.index("--")
