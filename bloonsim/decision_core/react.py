@@ -773,11 +773,12 @@ def _race(state: Any, me: int, gd: Any, stream: Sequence[Any], need: float, lag:
     """The one race of a kill, for its start (:func:`kill`, with its margins) and while it runs (:func:`stands`,
     without them): (the lives we lose, the lives he loses, stopped once he has lost ``need``, its inputs and results
     in words). The fork of the real position: the kill's ``sales`` now, our ``stream`` from ``lag`` ticks on, the
-    strongest rush his money pays by ``until`` ticks from now (our last send's issue, :func:`_counter`) sent at us
-    from now as his cash pays each send, ours ``issued`` on their way, nothing else bought."""
+    strongest rush his money pays by ``until`` ticks from now (our last send's issue, :func:`_counter`: his farms
+    sold now) sent at us from now as his cash pays each send, ours ``issued`` on their way, nothing else bought."""
     him = 1 - int(me)
     words, counter = _counter(state, me, gd, sales, until)
-    lost, hurt, n, _r, _at = run(state, me, gd, ours=sales, stream=stream, by=int(me), lag=lag, counter=counter,
+    lost, hurt, n, _r, _at = run(state, me, gd, ours=sales, his=_sold(_farm_sales(state, him, gd)) if counter else (),
+                                 stream=stream, by=int(me), lag=lag, counter=counter,
                                  need=need, issued=issued, foe=True, ticks=lag + RUSH_TICKS)
     lives = int(state.players[int(me)].lives)
     return lost, hurt, (f"{words or 'none his cash pays'}: at t{int(state.tick)}, our lives {lives}, his cash "
@@ -787,8 +788,8 @@ def _race(state: Any, me: int, gd: Any, stream: Sequence[Any], need: float, lag:
 
 
 def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int = 0) -> tuple[str, list]:
-    """(words, the stream) of the send his money pays (:func:`rushes` from his side; his cash now plus his income
-    times the payouts in the next ``until`` ticks, ``plan.payouts``) that takes most lives from our board after
+    """(words, the stream) of the send his money pays (:func:`rushes` from his side; his cash now, his farms sold
+    now, his income times the payouts in the next ``until`` ticks, ``plan.payouts``) that takes most lives from our board after
     ``sales``, of those whose RBE times :data:`DEFEND_MARGIN` reaches our lives; ("", []) with none. A fork a
     candidate."""
     him = 1 - int(me)
@@ -799,10 +800,20 @@ def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int
     if key not in _COUNTER:  # once a think, a funding level and a payout count: every candidate there reuses it
         if any(k[:2] != key[:2] for k in _COUNTER):
             _COUNTER.clear()
-        cs = [c for c in rushes(state, him, gd, float(p.cash) + float(p.income) * n) if c[1] * DEFEND_MARGIN >= lives]
+        farms = _farm_sales(state, him, gd)
+        money = float(p.cash) + sum(v for _i, v, _w in farms) + float(p.income) * n
+        cs = [c for c in rushes(state, him, gd, money) if c[1] * DEFEND_MARGIN >= lives]
         _COUNTER[key] = max(((c[0], c[3]) for c in cs), default=("", []),
-                            key=lambda c: run(state, me, gd, ours=sales, stream=c[1], by=him, ticks=RUSH_TICKS)[0])
+                            key=lambda c: run(state, me, gd, ours=sales, his=_sold(farms), stream=c[1], by=him,
+                                              ticks=RUSH_TICKS)[0])
     return _COUNTER[key]
+
+
+def _sold(farms: Sequence[tuple[int, float, str]]) -> tuple:
+    """The sales of ``farms`` (:func:`_farm_sales` rows)."""
+    from bloonsim.match.actions import SellTower
+
+    return tuple(SellTower(i) for i, _v, _w in farms)
 
 
 #: :func:`_counter`'s results of the think under way
@@ -968,28 +979,44 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
 
 
 def _answer(him: int, gd: Any, towers: Sequence[str], at: int) -> tuple[Any, list[str]]:
-    """(the ``answer`` of :func:`run`, the words it fills) by which ``him`` spends on defence all he has as the money
-    exists: from ``at`` ticks into the fork (our first send's landing) on, after every chunk he buys the first answer
-    of his list (:func:`answers`, on the fork's board: his cash then, his farms' sales) that he pays; his income
-    comes as the fork pays it. One the engine refuses is not tried again. His powers are not used here: he uses
-    them when the bloons are on his track (:func:`run` with ``foe``)."""
-    board = lambda s: ([(i, tuple(t.upgrade_seq)) for i, t in sorted(s.sides[int(him)].towers.items())],  # noqa: E731
-                       [int(t.uses) for t in s.players[int(him)].powers])
+    """(the ``answer`` of :func:`run`, the words it fills) by which ``him`` spends on defence all he has as fast as
+    the money exists: from ``at`` ticks into the fork (our first send's landing) on, at the first chunk he sells
+    every farm he has, and after every chunk he buys, in the order of his list (:func:`answers` on the fork's
+    board, no sale), every answer his cash then still pays, one a tower (or a spot) a chunk; his income comes as the
+    fork pays it. One the engine refuses is not tried again. His powers are not used here: he uses them when the
+    bloons are on his track (:func:`run` with ``foe``)."""
+    from bloonsim.match.actions import SellTower
+
     refused: list[tuple] = []
     said: list[str] = []
-    last: list = [None]  # (the board before, the actions, the words) of the purchase submitted after the last chunk
+    last: list = []  # (the actions, the words, the tick) of the purchases submitted after the last chunk
+    sold: list = []
 
     def buy(r: Any, t: int) -> None:
         if t < at:
             return
-        now = board(r.state)
-        if last[0] is not None:
-            (refused.append(last[0][1]) if now == last[0][0] else said.append(last[0][2]))
-        a = next((a for a in answers(r.state, him, gd, towers, only=()) if not a.short and a.actions not in refused),
-                 None)
-        last[0] = None if a is None else (now, a.actions, a.label)
-        for x in () if a is None else a.actions:
-            r.submit(int(him), x)
+        ms = r.state
+        if not sold:
+            sold.append(True)
+            for i, _v, w in _farm_sales(ms, him, gd):
+                r.submit(int(him), SellTower(i))
+                said.append(f"sells {w}")
+        for acts, label, t0 in last:
+            res = [x for x in reversed(ms.action_results[-64:]) if int(x.player) == int(him) and int(x.tick) >= t0
+                   and x.action in acts]
+            (refused.append(acts) if any(not x.accepted for x in res) else said.append(label))
+        last.clear()
+        cash, used = float(ms.players[int(him)].cash), set()
+        for a in answers(ms, him, gd, towers, only=()):
+            x = a.actions[0] if a.actions else None
+            k = getattr(x, "tower_id", None) if hasattr(x, "tower_id") else (getattr(x, "x", None), getattr(x, "y", None))
+            if a.sells or a.short or a.actions in refused or a.cost > cash + 1e-6 or k in used:
+                continue
+            used.add(k)
+            cash -= a.cost
+            last.append((a.actions, a.label, int(r.tick)))
+            for y in a.actions:
+                r.submit(int(him), y)
 
     return buy, said
 
