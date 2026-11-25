@@ -219,21 +219,32 @@ def ug_maps():
         print(f"{mp} spans {sp} records {len(ids)} {','.join(ids)}")
 
 
-def versus(files, only=None):
+def versus(files, only=None, rmax=None):
     """--base files of the same records (``only`` "ID,ID": these) under different settings, the first the
     reference: per file the summed
     |sim - rec| lives lost (rounds both played) over all rounds and rounds 1-6 / 7-12 / 13+, the seats whose summed
-    |sim - rec| is lower / equal / higher than in the first file, and the survive and death agreement of all cells."""
+    |sim - rec| is lower / equal / higher than in the first file, and the survive and death agreement of all cells.
+    Only the records every file played without a crash count. A file "A+B+C" is one setting in parts. ``rmax``
+    (--to-round): only rounds and band cells up to it."""
+    rmax = rmax or 1 << 30
+    def games(f):
+        return [g for p in f.split("+") for g in json.loads(Path(p).read_text())["detail"] if not g.get("crash")]
+    keep = set.intersection(*({g["match_id"] for g in games(f)} for f in files))
+    if only:
+        keep &= set(only.split(","))
+    print(f"records counted: {len(keep)}")
+
     def load(f):
         out, cells = {}, []
-        for g in json.loads(Path(f).read_text())["detail"]:
-            if g.get("crash") or (only and g["match_id"] not in only.split(",")):
+        for g in games(f):
+            if g["match_id"] not in keep:
                 continue
             for s in (0, 1):
                 sim = {int(x[0]): x for x in g["rounds"][s]}
                 out[f"{g['match_id']}/{s}"] = {int(x["r"]): abs(int(sim[int(x["r"])][2] or 0) - int(x["lost"] or 0))
-                                              for x in g["record"][str(s)]["rounds"] if int(x["r"]) in sim}
-                cells += [c for c in V.seat_cells(g, s) if "censored" not in c]
+                                              for x in g["record"][str(s)]["rounds"]
+                                              if int(x["r"]) in sim and int(x["r"]) <= rmax}
+                cells += [c for c in V.seat_cells(g, s) if "censored" not in c and c["rounds"][1] <= rmax]
         return out, cells
     ref, _c = load(files[0])
     for f in files:
@@ -246,6 +257,27 @@ def versus(files, only=None):
               f"first: better {cmp.count(-1)} same {cmp.count(0)} worse {cmp.count(1)} | survive "
               f"{a['survive_agreement']} {a['counts']['survive_agree']}/{a['counts']['survive']} death "
               f"{a['death_agreement']} {a['counts']['died_agree']}/{a['counts']['died']}")
+
+
+def recv_stats():
+    """``tick_recv`` - stamp of every recorded SendBloons input of the dataset, by sender slot (0 sends to 1: host to
+    guest under ``UnknownsConfig.host_slot`` 0): sends, with ``tick_recv``, stale (<= -``pro.RECV_STALE_TICKS``),
+    quartiles of the others."""
+    from bloonsim.players.pro import RECV_STALE_TICKS
+    from bloonsim.trace.dataset import INPUTS_DIR
+    d = paths.records_dir()
+    n, by = {0: 0, 1: 0}, {0: [], 1: []}
+    for mid in sorted(load_records(str(d))):
+        for x in json.loads((d / INPUTS_DIR / f"{mid}.json").read_text())["actions"]:
+            if x["type"] == "SendBloons":
+                n[int(x["player"])] += 1
+                if x.get("tick_recv") is not None:
+                    by[int(x["player"])].append(int(x["tick_recv"]) - int(x["tick"]))
+    for p, v in by.items():
+        ok = sorted(x for x in v if x > -RECV_STALE_TICKS)
+        q = [ok[int(len(ok) * f)] for f in (0.1, 0.25, 0.5, 0.75, 0.9)] if ok else []
+        print(f"sender {p}: sends {n[p]} with tick_recv {len(v)} stale {len(v) - len(ok)} "
+              f"p10/p25/median/p75/p90 {q}")
 
 
 def one(mid):
@@ -478,7 +510,32 @@ ap.add_argument("--ids", help="ID,ID,... with --base: these records")
 ap.add_argument("--ug-maps", action="store_true", help="the dataset's maps: underground spans and records")
 ap.add_argument("--vs", nargs="+", help="--base files of the same records, the first the reference")
 ap.add_argument("--unk", nargs="+", help="KEY=VALUE ...: UnknownsConfig fields for this run (str, int, float, bool)")
+ap.add_argument("--recv-stats", action="store_true", help="tick_recv - stamp of the dataset's sends by sender slot")
+ap.add_argument("--land", help="stamp:C0[,C1] (a send lands at its stamp + C of its sender slot) or recv:C0[,C1] (an "
+                               "input with tick_recv at tick_recv + C, the others as today) instead of today's rule")
+ap.add_argument("--to-round", type=int, help="R: every game stops 60 ticks after the record's round R+1 start")
 a = ap.parse_args()
+if a.to_round:
+    from bloonsim.players.pro import record_round_starts as _rrs
+    _end0 = V.record_end_tick
+
+    def _end(rec):
+        e, t = _end0(rec), _rrs(dict(rec)).get(a.to_round + 1)
+        return e if t is None else min(t + 60, e if e is not None else 1 << 60)
+    V.record_end_tick = _end
+if a.land:
+    from bloonsim.trace import inputs as TI
+    _due0 = TI.due_tick
+    _kind, _cs = a.land.split(":")
+    _c = [int(x) for x in _cs.split(",")] * 2
+
+    def _due(ta, send_lag=0, send_rtt=None):
+        if _kind == "recv" and ta.tick_recv is not None:
+            return int(ta.tick_recv) + _c[int(ta.player)]
+        if _kind == "stamp" and isinstance(ta.action, TI.A.SendBloons):
+            return int(ta.tick) + _c[int(ta.player)]
+        return _due0(ta, send_lag, None if _kind == "stamp" else send_rtt)
+    TI.due_tick = _due
 if a.unk:
     from bloonsim.unknowns import UnknownsConfig
     _init = UnknownsConfig.__init__
@@ -500,10 +557,12 @@ if a.seats:
     seats(a.seats)
 elif a.mid:
     mid_rounds(a.mid)
+elif a.recv_stats:
+    recv_stats()
 elif a.ug_maps:
     ug_maps()
 elif a.vs:
-    versus(a.vs, a.ids)
+    versus(a.vs, a.ids, a.to_round)
 elif a.base:
     base_all(a.base, a.all, a.part, a.ids)
 elif a.match and a.acts:
