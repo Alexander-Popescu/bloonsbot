@@ -18,7 +18,7 @@ without it S1 is the prefix) the prefix, each with two economy items (:func:`plu
 bought by round K's start with its next two (:func:`next2`, named prefix next2); ``--seed FILE``: also another map side's result moved here as ``search-one --seed``
 values it (named seed);
 per rush game also the sends taken from the rush round's start and their dollars against what BlueGroup1 would
-land (:func:`traced`), flagged against ``RUSH_MED``. ``--why``: the first plan only, each round's last seen fields.
+land (:func:`traced`), flagged against the recorded median (:func:`rush_refs`, its table printed first). ``--why``: the first plan only, each round's last seen fields.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/line_probe.py [--map M ...] [--side S ...]
         [--shape [both] --apprentice measured|first] [--procs 3] [--profile] [--dump FILE] [--rush B]
@@ -123,9 +123,17 @@ def fixed(g) -> dict:
     return plans
 
 
-#: the median dollars of the recorded sender-rounds of $1,000 or more of sends, by round
-#: (``pressure_facts.py --big --rounds 4,5``: round 4 n 30, round 5 n 21; ``--rounds 6,8,10,12``: n 38, 83, 28, 48)
-RUSH_MED = {4: 1428.0, 5: 1050.0, 6: 1650.0, 8: 2100.0, 10: 1746.0, 12: 2913.0}
+_REFS: dict = {}
+
+
+def rush_refs() -> dict:
+    """The recorded sender-rounds of $1,000 or more of sends per round 3-20 (``pressure_facts.refs``), once a
+    process."""
+    if not _REFS:
+        import pressure_facts as PF
+
+        _REFS.update(PF.refs())
+    return _REFS
 
 
 def game(mp: str, side: str, k: int = 1, prefix=None):
@@ -419,7 +427,7 @@ def flags(res: dict, med: dict, fail: dict) -> list[str]:
             i = x.get("rinfo")
             if i is None:
                 continue
-            rm, most = RUSH_MED.get(last), max(c[3] for c in i["cands"])
+            rm, most = (rush_refs().get(last) or {}).get("median"), max(c[3] for c in i["cands"])
             if rm and most < 0.5 * min(rm, i["budget"]):
                 out.append(f"{name} {x['name']}: the most dollars a candidate's queue takes ${most:,.0f}, under half "
                            f"the recorded r{last} median ${rm:,.0f} with ${i['budget']:,.0f} to spend")
@@ -498,6 +506,10 @@ def main() -> int:
             for m in maps for s in a.side if PV.seats(m, s)]
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)
+    import pressure_facts as PF
+
+    print("recorded sender-rounds of $1,000 or more of sends (pressure_facts.refs)\n\n" + PF.refs_table(rush_refs())
+          + "\n", flush=True)
     rows = ["| map side | plan | value | s | forks | rounds (median) | his income, buys (stream) | his lost | saver "
             "| rush: candidates (set, sends queued, $ queued, our lives lost in its game) -> counted | our lost "
             "| dead | our sales |",
