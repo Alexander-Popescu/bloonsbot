@@ -166,7 +166,11 @@ class Game:
         # the prefix's items bought by round K's start in the value game: fixed, in order, first in their list
         from bloonsim.decision_core import plan as P
 
-        r, pl = self.play(self.start.clone(), self.k, self.prefix, True), self.prefix
+        #: round K > 1: the value games' common start and the saver's game played with the prefix to round K's
+        #: start, once (:meth:`lead`, :meth:`saver`); every valuation goes on from copies. K = 1: None (the match's start)
+        self.lead0 = self.lead(self.prefix, self.k) if self.k > 1 else None
+        self.saver0 = self.saver(self.prefix, self.k) if self.k > 1 else None
+        r, pl = (self.lead0[0] if self.lead0 else self.play(self.start.clone(), self.k, self.prefix, True)), self.prefix
         got = {i for i in range(len(pl.all)) if P.done(pl, i, r.state, ME)}
         n = len(pl.economy)
         lists = [[(i + o in got, s) for i, s in enumerate(lst)] for o, lst in ((0, pl.economy), (n, pl.defence))]
@@ -374,30 +378,62 @@ class Game:
         out = [dict(a, tag="A")] + ([] if b_ is a else [dict(b_, tag="B")])
         return f"A {a['words']}, B {b_['words']} (budget {budget:.0f}; candidates: {'; '.join(said)})", out
 
+    def lead(self, plan: Plan, upto: int, frm: tuple | None = None) -> tuple:
+        """The value games' common start: ``plan`` played from the match's start (``frm`` None) or from a copy of
+        ``frm`` (a :meth:`lead` result played with the prefix) to the start of round ``upto``, he the eco peer:
+        (rollout, the tick each round started, our lives at each round's end, the game's ``line``; :meth:`fwd`).
+        From a copy the line is :meth:`carried`."""
+        from bloonsim.decision_core import plan as P
+
+        if frm is None:
+            r, starts, lives, line = self.start.clone(), [], [], dict(dropped=set(), hush=-1)
+            r = self.play(r, 1, plan, True, line=line)
+        else:
+            r, starts, lives, line = frm[0].clone(), list(frm[1]), list(frm[2]), self.carried(frm[3], plan)
+        for m in range(len(starts) + 1, upto):
+            starts.append(int(r.tick) - P.clock(r.state)[1])
+            r = self.play(r, m + 1, plan, True, starts[-1] + self.peers[m]["ticks"] - CHUNK, line=line)
+            lives.append(int(r.lives(ME)))
+        return r, starts, lives, line
+
+    def saver(self, plan: Plan, upto: int, frm: tuple | None = None) -> tuple:
+        """The saver's game: he from the match's start (``frm`` None) or a copy of ``frm`` (a :meth:`saver` result)
+        with no eco to round ``upto``'s start, against ``plan``, with his real lives (the bot's lives rule judges
+        them): (rollout, its ``line``, as :meth:`lead`'s)."""
+        from bloonsim.league.game import LIVES_OFFSET
+
+        if frm is None:
+            s, line = self.start.clone(), dict(dropped=set(), hush=-1)
+            s.state.players[HIM].lives -= LIVES_OFFSET
+            s.invalidate()
+        else:
+            s, line = frm[0].clone(), self.carried(frm[1], plan)
+        return self.play(s, upto, plan, False, line=line), line
+
+    def carried(self, line: dict, plan: Plan) -> dict:
+        """A line played with the prefix, for ``plan``: its ``hush``; each dropped step of the prefix dropped in
+        ``plan`` (the first equal step of the same list not already dropped; none: nothing)."""
+        src, out = self.prefix, set()
+        for i in sorted(line["dropped"]):
+            lst, off = (plan.economy, 0) if i < len(src.economy) else (plan.defence, len(plan.economy))
+            j = next((j + off for j, s in enumerate(lst) if s == src.all[i] and j + off not in out), None)
+            if j is not None:
+                out.add(j)
+        return dict(dropped=out, hush=line["hush"])
+
     def value(self, plan: Plan) -> tuple[float, list[dict]]:
-        """(the value of ``plan`` (module docstring), its three games' ends)."""
+        """(the value of ``plan`` (module docstring), its three games' ends). Round K > 1: from the position at round
+        K's start the prefix reached (``lead0``, ``saver0``): what ``plan`` would have played differently before it
+        is not played."""
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
 
         last = self.k + 2
-        r = self.start.clone()
-        lives0 = int(r.lives(ME))
-        starts, lives = [], []  # the tick each round started, our lives at its end
-        line = dict(dropped=set(), hush=-1)  # the common start's (:meth:`fwd`); each game goes on from a copy
-        r = self.play(r, 1, plan, True, line=line)
-        for m in range(1, last):
-            starts.append(int(r.tick) - P.clock(r.state)[1])
-            r = self.play(r, m + 1, plan, True, starts[-1] + self.peers[m]["ticks"] - CHUNK, line=line)
-            lives.append(int(r.lives(ME)))
+        lives0 = int(self.start.lives(ME))
+        # the tick each round started, our lives at its end; the common start's line (each game goes on from a copy)
+        r, starts, lives, line = self.lead(plan, last, self.lead0)
         base = r
-        # the saver: he from the match's start with no eco, to round K+2's start, against this plan, with his real
-        # lives (the bot's lives rule judges them)
-        from bloonsim.league.game import LIVES_OFFSET
-
-        s = self.start.clone()
-        s.state.players[HIM].lives -= LIVES_OFFSET
-        s.invalidate()
-        s = self.play(s, last, plan, False, line=dict(dropped=set(), hush=-1))
+        s = self.saver(plan, last, self.saver0)[0]
         sv = dict(cash=float(s.cash(HIM)), inc=float(s.income(HIM)), timer=float(s.state.players[HIM].income_timer),
                   lives=int(s.lives(HIM)), bought=self.end(s, "", "", 0, [0.0])["his_bought"])
         # his cash and income timer at round K+2's start: the payouts in the ticks the sample is into it taken back

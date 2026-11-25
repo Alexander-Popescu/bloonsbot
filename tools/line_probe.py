@@ -13,7 +13,8 @@ lives lost, a rush budget under $800 or over $2,500, our side dead, a value over
 valuations and the ticks every Rollout steps per plan; ``--dump``: per side and plan the value, forks and games as
 JSON (no times). ``--rush B``: on the first map side, P2's round-3 rushes of budget B (:func:`rush`).
 ``--k K`` (> 1): the value of round K (horizon: round K+2's end) of S1, with ``both`` also P2, and with
-``--prefix FILE`` (a search result: its plan of the side) the prefix, each with two economy items (:func:`plus2`);
+``--prefix FILE`` (a search result: its plan of the side; without it S1 is the prefix) the prefix, each with two
+economy items (:func:`plus2`);
 per rush game also the sends taken from the rush round's start and their dollars against what BlueGroup1 would
 land (:func:`traced`), flagged against ``RUSH_MED``. ``--why``: the first plan only, each round's last seen fields.
 
@@ -243,7 +244,8 @@ def task(job: tuple) -> dict:
             import json
 
             pre = S.plan_of(json.loads(Path(prefix).read_text(encoding="utf-8"))["steps"][side])
-        g = game(mp, side, k, pre)
+        # round K > 1 with no prefix given: S1's, so the value games' saved start is S1's position at round K
+        g = game(mp, side, k, pre if pre is not None or k == 1 else PV.shape(mp, side, 1, where, {}))
         out["peer"] = g.said
         out["spots"] = "; ".join(f"{t} " + " ".join(f"{s[0]:.0f},{s[1]:.0f}" for s in v)
                                  for t, v in g.src.spots.items())
