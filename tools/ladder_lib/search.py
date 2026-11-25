@@ -23,7 +23,8 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
 
 The peer budget of round m+1 (:meth:`Game.peer`, one number a round, computed before the search): the peer is the
 stored plan played through its round k (round 1: the empty board), then each later round by the reinvestment rule
-(:meth:`Game.invest`); his budget is his income at the round's start times the income payouts of his round.
+(:meth:`Game.invest`); his budget is his cash at the round's start plus his income then times the income payouts of
+his round.
 
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is expanded once a
 round with every purchase, bought now or at the first layer of the round the cash allows; eco sends and Red Hot
@@ -303,17 +304,19 @@ class Game:
     def peer(self, r: Any, steps: Sequence[tuple]) -> None:
         """The peer budget of each round m+1 after a valued round end m (``budget``): the peer is ``r`` with
         ``steps`` played on it (the stored plan's steps of round k) to the start of round k+1, then each round by
-        :meth:`invest`; his budget of a round is his income at its start times the income payouts in it."""
+        :meth:`invest`; his budget of a round is his cash at its start plus his income at its start times the
+        income payouts in it."""
         p = r.clone()
         for st in steps:
             self.apply(p, st)
         self.run(p, rnd=self.k + 1)
         words = []
         for m in self.marks:
-            t, inc = int(p.tick), float(p.income(ME))
+            t, cash, inc = int(p.tick), float(p.cash(ME)), float(p.income(ME))
             self.invest(p)
-            self.budget[m + 1] = inc * self.payouts(int(p.tick) - t)
-            words.append(f"r{m + 1} income {inc:.0f} x {self.payouts(int(p.tick) - t)} = {self.budget[m + 1]:.0f}")
+            n = self.payouts(int(p.tick) - t)
+            self.budget[m + 1] = cash + inc * n
+            words.append(f"r{m + 1} cash {cash:.0f} + income {inc:.0f} x {n} = {self.budget[m + 1]:.0f}")
         print(f"peer ({len(steps)} stored steps of round {self.k}): " + "; ".join(words), flush=True)
 
     def futures(self, r: Any, line: Sequence[tuple]) -> tuple[float, str]:
