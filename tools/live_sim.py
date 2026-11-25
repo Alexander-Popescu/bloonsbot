@@ -50,7 +50,10 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "late": {"delay": 200}, "late280": {"delay": 280}, "lost5": {"lose": 5, "end": 5},
     "lost8": {"lose": 5, "end": 8},
     # his rush lands while a transaction of ours with only (eco) sends runs: the urgent answer behind sends only
-    "ecorush": {"rush": [(6, 0, "PinkSpaced1", 2000.0, "sends"), (7, 0, "GreenGroup1", 3000.0, "sends")], "end": 7},
+    "ecorush": {"rush": [(4, 0, "PinkSpaced1", 3000.0, "sends")], "end": 8},
+    # our lives at 60 at round 5's start and a rush there: the reaction sells a farm (``lowsell``: its input lost once)
+    "low60": {"rush": [(5, 0, "PinkSpaced1", 6000.0)], "lives_at": (5, 60), "end": 6},
+    "low60s": {"rush": [(5, 0, "PinkSpaced1", 6000.0)], "lives_at": (5, 60), "end": 6, "lose_sell": True},
     "low": {"rush": [(5, 0, "PinkSpaced1", 3000.0)], "lives_at": (5, 80), "end": 6},
     "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
               "end": 5},
@@ -322,7 +325,9 @@ class FakeGame:
             self.r.invalidate()
             self.notes.append(f"t{tk} our lives set to {lv[1]}")
         for w in self.f["rush"]:  # a 5th field True: also not before a transaction of ours runs
-            if w not in self._rush_done and rnd == w[0] and tk >= self._rnd_t + w[1] and (len(w) < 5 or busy[w[4]]):
+            # "sends": the first send-only transaction of ours from round w[0] on
+            if w not in self._rush_done and (rnd == w[0] or len(w) > 4 and w[4] == "sends" and rnd >= w[0]) \
+                    and tk >= self._rnd_t + w[1] and (len(w) < 5 or busy[w[4]]):
                 self._rush_done.append(w)
                 s, n = w[2], int(w[3])
                 if isinstance(w[3], float):  # a float: dollars, as many sends of the set as they buy now
