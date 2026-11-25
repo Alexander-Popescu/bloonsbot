@@ -82,7 +82,7 @@ class PlanPlayer(RootPlayer):
         self.weighing: list[dict[str, Any]] = []
         self._kill_rows: list[dict[str, Any]] = []
         self._pending: list[tuple[Any, int, int | None]] = []  # (action, tick, plan step) with no result yet
-        self._step_i: int | None = None
+        self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
         self._think_at = self._last_think = 0
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
@@ -143,7 +143,7 @@ class PlanPlayer(RootPlayer):
         if urgent or in_danger(obs_deep_rbe(obs), leak):
             self._think_at = min(self._think_at, self._last_think + URGENT_TICKS)
         acts: list[Any] = []
-        self._step_i = None
+        self._of = {}
         if not self._pending:
             thought = tick >= self._think_at
             if thought:
@@ -154,7 +154,7 @@ class PlanPlayer(RootPlayer):
             token = f"plan@{tick}"
             clear_tokens(keep=token)
             stamp(acts, token)
-            self._pending += [(a, tick, self._step_i) for a in acts]
+            self._pending += [(a, tick, self._of.get(id(a))) for a in acts]
         self._show(st, me, tick, acts)
         return out + acts
 
@@ -209,8 +209,24 @@ class PlanPlayer(RootPlayer):
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
             self._issued[i] = self._respot(i, (float(acts[0].x), float(acts[0].y)))
         self.steps_played += 1
-        self._step_i = i
+        self._of = {id(a): i for a in acts}
         return list(acts)
+
+    def _own(self, st: Any, me: int, a: Any) -> Any:
+        """An answer's action as it is issued: the placement of a buy step of the plan not done (a tower of its
+        type at its spot) goes out as that step's (:meth:`_place`: its offset; :attr:`_issued`: the tower is
+        followed; its result is the step's); any other action as it is."""
+        import math
+
+        i = None if type(a).__name__ != "PlaceTower" else next(
+            (i for i, s in enumerate(self.steps) if s.kind == "buy" and s.tower == a.tower
+             and math.dist(s.spot, (a.x, a.y)) <= P.SPOT_PX and not P.done(self.steps, i, st, me, self.sold)), None)
+        if i is None:
+            return a
+        a = self._place(st, me, i) or a
+        self._issued[i] = self._respot(i, (float(a.x), float(a.y)))
+        self._of[id(a)] = i
+        return a
 
     def _respot(self, i: int, q: tuple[float, float]) -> tuple[float, float]:
         """Buy step ``i`` and its tower's later steps now have spot ``q`` (``plan.respot``); returns it."""
@@ -306,7 +322,7 @@ class PlanPlayer(RootPlayer):
         ans = R.defend(spare, me, gd, towers, self.steps, self.sold, rows)
         rows += off
         self._keep = R.keeps(rows)  # the cash is waited for: no money step meanwhile
-        acts = list(ans.actions) if ans is not None else []
+        acts = [self._own(st, me, a) for a in ans.actions] if ans is not None else []
         self._kill_rows = []
         f0 = self.kill_forks
         if len(rows) == 1 and not self._stream:  # our side holds as it is

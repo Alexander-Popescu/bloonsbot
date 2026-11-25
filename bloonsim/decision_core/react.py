@@ -106,7 +106,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         lag: int = 0, foe: bool = False,
         steps: Sequence[P.Step] = (), sold: Any = (), ticks: int = HOLD_TICKS,
         towers: Sequence[str] | None = None, goal: int | None = None, least: int = 0, late: Sequence[Any] = (),
-        sales: bool = True) -> tuple[int, int, int, Any, int | None]:
+        sales: bool = True, whole: bool = False) -> tuple[int, int, int, Any, int | None]:
     """One fork of ``state``: (lives we lost, lives he lost, ticks it ran: to the death when a side dies, the fork's
     rollout at its end, the ticks after which every step of ``steps`` up to index ``goal`` was done: None, not within
     ``ticks``). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
@@ -115,7 +115,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from now. ``foe``:
     the stream's target uses every defensive power he holds (:func:`powers`; ours: the bot's) as soon as the engine
     takes it while sent bloons are on his track. With a stream the fork ends
-    when the streams are out and their bloons gone; with ``need`` (the race of a kill) also once he has lost ``need``
+    when the streams are out and their bloons gone (``whole``: not then; it runs its ``ticks``, the plan followed
+    and, with ``towers``, the defence thinking to its last chunk); with ``need`` (the race of a kill) also once he has lost ``need``
     lives or we have lost ours counting :data:`DEFEND_MARGIN` times the fork's.
     ``steps`` / ``sold``: our plan, followed as live (``plan.turn``, ``plan.due``, a buy step's spot by ``plan.fit``);
     a money step by the one rule
@@ -195,7 +196,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
             while q and now >= t and (room > 0 or type(q[0]).__name__ != "SendBloons"):
                 room -= type(q[0]).__name__ == "SendBloons"
                 r.submit(s, q.pop(0))
-        if out and not any(r.sent_alive(1 - s) or r.queue_len(1 - s) or r.inflight_sends(s) for s, _q, _t in flows):
+        if out and not whole and not any(r.sent_alive(1 - s) or r.queue_len(1 - s) or r.inflight_sends(s)
+                                         for s, _q, _t in flows):
             break
         r.step(CHUNK_TICKS)
         now = int(r.lives(him))
@@ -312,7 +314,8 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: Sequence[
 
 def powers(ms: Any, side: int, gd: Any, only: Sequence[str] | None = None) -> list[Answer]:
     """The defensive powers ``side`` holds and the engine takes now, as answers (group 2 Red Hot Spikes, 3 the
-    others); ``only``: of these names (ours: the bot's three, whatever the match's loadout gives)."""
+    others); ``only``: of these names (ours: the bot's three, whatever the match's loadout gives). A power of the
+    towers (Tower Boost: every tower's cooldown, a farm's too) is one only while a defence tower stands."""
     from bloonsim.lab.answers import power_refused_now
     from bloonsim.match.actions import ActivatePower
     from bloonsim.opponent.instant import DEFENSIVE_CATEGORIES, track_point
@@ -323,7 +326,7 @@ def powers(ms: Any, side: int, gd: Any, only: Sequence[str] | None = None) -> li
         pd = gd.powers.get(name)
         if pd is None or pd.category not in DEFENSIVE_CATEGORIES or pd.targeting_side not in ("Self", "") \
                 or pd.placement_mode not in ("Tower", "InstantUse", "") or power_refused_now(ms, gd, side, name) \
-                or (only is not None and name not in only):
+                or (only is not None and name not in only) or (pd.category == "Tower" and not _defence(ms, side)):
             continue
         xy = track_point(gd, sd.map_name, sd.map_side, name) if pd.placement_mode == "Tower" else None
         if pd.placement_mode != "Tower" or xy is not None:
@@ -471,9 +474,10 @@ def rushes(ms: Any, sender: int, gd: Any, budget: float) -> list[tuple[str, int,
     """(words, total RBE, cost, the stream) of the sends ``budget`` pays for ``sender``, the one candidate list of
     the test rush, the anticipated rush and our kill: as many of one unlocked bloon set as it buys and as the queue
     lets out within :data:`RUSH_TICKS` (a send takes its quantity times its interval), then Bloon Boost
-    when it is ready; of the :data:`RUSH_N` sets with most RBE, each plain, camo, regrow and camo regrow where the
-    game sells it now (never for the MOAB class: the flags do nothing there). At most ``4 * RUSH_N`` rows; which
-    one hurts most is for a fork to say."""
+    when it is ready; of the :data:`RUSH_N` sets with most RBE, and of the set with most RBE of each other damage
+    immunity (the bloon's ``DamageImmunity``: lead, black, white, zebra, ceramic, the MOAB class), each plain,
+    camo, regrow and camo regrow where the game sells it now (never for the MOAB class: the flags do nothing
+    there). At most 4 rows a set; which one hurts most is for a fork to say."""
     from bloonsim.constants import TICK_RATE_HZ
     from bloonsim.fork.features import bloon_rbe
     from bloonsim.lab.answers import power_refused_now
@@ -495,8 +499,10 @@ def rushes(ms: Any, sender: int, gd: Any, budget: float) -> list[tuple[str, int,
                              n * int(s.quantity) * float(bloon_rbe(s.bloon)[0]), n * float(q.cost),
                              [SendBloons(s.name, camo=camo, regrow=regrow) for _ in range(n)] + boost))
         if rows:
-            sets.append(rows)
-    return [x for rows in sorted(sets, key=lambda v: -v[0][1])[:RUSH_N] for x in rows]
+            sets.append((gd.bloons[s.bloon].damage_immunity, rows))
+    sets.sort(key=lambda v: -v[1][0][1])
+    first = {imm: j for j, (imm, _rows) in reversed(list(enumerate(sets)))}  # the largest set of each immunity
+    return [x for j, (imm, rows) in enumerate(sets) if j < RUSH_N or first[imm] == j for x in rows]
 
 
 def funds(state: Any, me: int, gd: Any) -> list[tuple[tuple, float, list]]:
