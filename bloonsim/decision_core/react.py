@@ -794,10 +794,19 @@ def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int
     him = 1 - int(me)
     lives = int(state.players[int(me)].lives)
     p = state.players[him]
-    money = float(p.cash) + float(p.income) * P.payouts(gd, float(p.income_timer), until)
-    cs = [c for c in rushes(state, him, gd, money) if c[1] * DEFEND_MARGIN >= lives]
-    return max(((c[0], c[3]) for c in cs), default=("", []),
-               key=lambda c: run(state, me, gd, ours=sales, stream=c[1], by=him, ticks=RUSH_TICKS)[0])
+    n = P.payouts(gd, float(p.income_timer), until)
+    key = (id(state), int(state.tick), tuple(repr(a) for a in sales), n)
+    if key not in _COUNTER:  # once a think, a funding level and a payout count: every candidate there reuses it
+        if any(k[:2] != key[:2] for k in _COUNTER):
+            _COUNTER.clear()
+        cs = [c for c in rushes(state, him, gd, float(p.cash) + float(p.income) * n) if c[1] * DEFEND_MARGIN >= lives]
+        _COUNTER[key] = max(((c[0], c[3]) for c in cs), default=("", []),
+                            key=lambda c: run(state, me, gd, ours=sales, stream=c[1], by=him, ticks=RUSH_TICKS)[0])
+    return _COUNTER[key]
+
+
+#: :func:`_counter`'s results of the think under way
+_COUNTER: dict[tuple, tuple[str, list]] = {}
 
 
 def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, seen: dict, offset: int = 0,

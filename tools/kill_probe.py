@@ -503,8 +503,40 @@ def calloff(spec):
               f"refused {dict(rej)} his lives {int(r.state.players[1 - me].lives)}")
 
 
+def thinks(fid, out=None):
+    """The reacting game FID: per call of ``react.kill`` (a think's kill check), its forks and seconds; the totals,
+    the five heaviest and the last five."""
+    from bloonsim.league import pool as PO
+    from bloonsim.league.game import resolve_version, run_game
+
+    okill, rows = R.kill, []
+
+    def kspy(state, *a, **k):
+        f0, t0 = R.FORKS[0], time.time()
+        res = okill(state, *a, **k)
+        if R.FORKS[0] > f0:
+            rows.append((int(state.tick), R.FORKS[0] - f0, round(time.time() - t0, 2), bool(res and res[1])))
+        return res
+
+    R.kill = kspy
+    pool = PO.load_pool()
+    fx = dict(PO.fixture(pool, fid), opp_kind="pro_reacting", dataset=(pool.get("dataset") or {}).get("path"))
+    row = run_game(fx, resolve_version("worktree"), "full", None)
+    R.kill = okill
+    text = (f"{fid}: {row.get('result')} r{row.get('end_round')} lives {row.get('lives')}; kill checks that forked "
+            f"{len(rows)}, forks {sum(r[1] for r in rows)}, seconds {sum(r[2] for r in rows):.1f}, kills "
+            f"{sum(r[3] for r in rows)}\n  heaviest (tick, forks, s, kill): {sorted(rows, key=lambda r: -r[1])[:5]}\n"
+            f"  last: {rows[-5:]}\n")
+    print(text, end="")
+    if out:
+        with open(out, "a", encoding="utf-8") as f:
+            f.write(text)
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--thinks", help="FID: forks and seconds of each kill check in that reacting game")
+    ap.add_argument("--out", help="with --thinks: a text file the summary is appended to")
     ap.add_argument("--calloff", help="FID,TICK: the first kill call-off of that reacting game at or after TICK")
     ap.add_argument("--part", default="0/1")
     ap.add_argument("--only")
@@ -522,6 +554,8 @@ def main():
     a = ap.parse_args()
     if a.calloff:
         return calloff(a.calloff)
+    if a.thinks:
+        return thinks(a.thinks, a.out)
     if a.sum:
         return summary(a.sum)
     i, n = (int(x) for x in a.part.split("/"))
