@@ -37,7 +37,7 @@ M1 sections (``docs/league/DESIGN.md`` §10 M1-C), over the champion, each queue
   where the pro lived, timeouts, crashes, first-move agreement;
 * 7 sim against live: the live ledger (``ledger.py``, ``docs/RESULTS.md``) totals and newest sessions beside the
   champion's league score, and the kept live positions (``live_positions.jsonl``, never counted);
-* 8 scorecard: ``scorecard.card`` per version side by side (status, ``d``, games; ``gated`` shown), one detail table
+* 8 scorecard: ``scorecard.card`` per version side by side (status, ``d``, games; raw lines), one detail table
   per version with the winners' p25-p75; the play line is the takeover ok share;
 * 9 clearly-worse positions: takeover rows with run B, better / equal / worse, and the clearly-worse ones.
 
@@ -1010,9 +1010,8 @@ def _s8_scorecard(inp: Inputs, tk: Takeover) -> list[str]:
            "The pro scorecard (`bloonsim/league/scorecard.py`, `card`): each line of the bot's league games (crash "
            "rows left out) beside the winners' range (p25-p75 of the winning seats of the pool's records, "
            "`reference.json`, split `all`). Per round line: the bot's median over the games that reached the round; "
-           "`d` = mean distance outside the band on the worse side in band widths; status inside / below / above / "
-           "mixed. `gated` = the line counts in the verdict's scorecard stage (lines with a known better direction "
-           "only). The play line is the seat-takeover ok share (section 4).", ""]
+           "`d` = mean distance outside the band in band widths; status inside / below / above / "
+           "mixed. Raw lines: no line has a better side and the verdict gates on none. The play line is the seat-takeover ok share (section 4).", ""]
     if inp.reference is None:
         out += ["Missing: no reference.json (`tools/league.py reference`): bot values only, no winners' range.", ""]
     vs = [(v, r) for v, r in inp.compared() if inp.tiers_of(v)]
@@ -1024,18 +1023,15 @@ def _s8_scorecard(inp: Inputs, tk: Takeover) -> list[str]:
         if not cards:
             continue
         out += [f"### {t} tier, side by side", ""]
-        head = ["area", "line", "better", "gated"] + [f"`{v}` ({_role(r)}), {len(inp.rows[(v, t)])} games"
-                                                      for v, r, _c in cards]
+        head = ["area", "line"] + [f"`{v}` ({_role(r)}), {len(inp.rows[(v, t)])} games" for v, r, _c in cards]
         lines = []
         for i, (area, line, _kind) in enumerate(SCC.LINES):
-            e0 = cards[0][2][i]
-            lines.append([area, line, e0["better"], "yes" if e0.get("gated") else "no",
-                          *[_sc_cell(c[i]) for _v, _r, c in cards]])
+            lines.append([area, line, *[_sc_cell(c[i]) for _v, _r, c in cards]])
         play = []
         for v, _r, _c in cards:
             s = tk.ok_share(v)
             play.append(f"ok {s[0]}/{s[1]} ({_pct(s[0] / s[1])})" if s else "no takeover rows")
-        lines.append(["play", "takeover ok share", "high", "no", *play])
+        lines.append(["play", "takeover ok share", *play])
         out += _table(head, lines)
         out.append("")
         for v, r, c in cards:
@@ -1066,9 +1062,9 @@ def _s8_scorecard(inp: Inputs, tk: Takeover) -> list[str]:
                         cells.append(f"{_sc_fmt(x.get('bot'))} vs {_sc_fmt(x.get('winners'))}" if x else "-")
                 d = e.get("d")
                 miss = f"{e['missing_rows']} ({e['missing']})" if e.get("missing_rows") else "-"
-                dl.append([e["line"], "yes" if e.get("gated") else "no", e["n"],
+                dl.append([e["line"], e["n"],
                            f"{d:.2f}" if isinstance(d, (int, float)) else "-", e["status"], *cells, miss])
-            out += _table(["line", "gated", "games", "d", "status", *[f"r{x}" for x in rounds],
+            out += _table(["line", "games", "d", "status", *[f"r{x}" for x in rounds],
                            "rows lacking the field"], dl)
             out.append("")
     return out
