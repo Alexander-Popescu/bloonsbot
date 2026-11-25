@@ -158,7 +158,147 @@ def table(spec, vs):
     print(f"seats with a refusal {nref} (before {nrefb}); death mismatches {ndeath} (before {ndeathb})")
 
 
+def top(spec, rmax=10, n=5):
+    """The ``n`` seats with the largest |lives difference| at a round end in rounds 1..rmax (one row per seat)."""
+    rows = []
+    for mid, g in sorted(_load(spec).items()):
+        if g.get("crash"):
+            continue
+        for s in (0, 1):
+            d = {r: v for r, v in _seat(g, s)["d"].items() if r <= rmax}
+            if d:
+                r, v = max(d.items(), key=lambda kv: (abs(kv[1]), -kv[0]))
+                rows.append((abs(v), f"{mid}/{s} {g.get('map')} r{r} {v:+d} | " + " ".join(
+                    f"{k}:{x:+d}" for k, x in sorted(d.items()) if x)))
+    for _v, line in sorted(rows, reverse=True)[:n]:
+        print(line)
+
+
+def _step(tl, t):
+    v = None
+    for tt, n in tl:
+        if tt <= t:
+            v = n
+        else:
+            break
+    return v
+
+
+def first(mid, slot, rnd, win=120):
+    """Seat ``slot`` of ``mid``'s base game: the record's lives samples against the sim's lives (LIVES_LOST /
+    LIVES_GAINED events) per tick; the first tick they part (from the game start, and from round ``rnd``'s start),
+    the lives steps of both and the sim's leaks around it, then the seat's towers there (sim, with their placement
+    ordinal) beside the record's board and its other inputs."""
+    from bloonsim.players.pro import record_round_starts
+    rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+    off = int(rec.get("tick_offset") or 0)
+    rst = record_round_starts(dict(rec))
+    end = rst.get(int(rnd) + 1, 1 << 40)
+    game = V.RecordGame(rec, "base")
+    r = game.r
+    lives0 = int(r.state.players[slot].lives)
+    rtl = [(int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(slot)) or () if n is not None]
+    stl, leaks, rej, built, i, cur = [(0, lives0)], [], [], [], 0, lives0
+    while r.tick <= end + 60 and game.advance(60):
+        evs = r.state.events.events
+        for e in evs[i:]:
+            k = str(getattr(e.kind, "value", e.kind))
+            if e.player != slot:
+                continue
+            if k in ("lives_lost", "lives_gained"):
+                cur += (-1 if k == "lives_lost" else 1) * int(e.data.get("amount") or 0)
+                stl.append((int(e.tick), cur))
+            elif k == "bloon_leaked":
+                leaks.append((int(e.tick), e.data.get("type"), "sent" if e.data.get("sent") else "round",
+                              e.data.get("rbe"), {kk: vv for kk, vv in e.data.items()
+                                                  if kk not in ("type", "sent", "rbe")}))
+            elif k == "action_rejected":
+                rej.append((int(e.tick), dict(e.data)))
+            elif k in ("tower_placed", "tower_upgraded", "tower_sold", "power_activated", "power_used"):
+                built.append((int(e.tick), k, {kk: vv for kk, vv in e.data.items() if kk in (
+                    "tower_id", "type", "path", "tier", "power", "tower")}))
+        i = len(evs)
+    ticks = sorted({t for t, _ in rtl} | {t for t, _ in stl})
+
+    def part(t0):
+        """The first tick at or after t0 where the sim's lives are none of the record's within ``J`` ticks and the
+        record's none of the sim's (a leak stamped up to J ticks apart in both is not a part)."""
+        J = 12
+
+        def near(tl, t):
+            return {_step(tl, t - J)} | {n for tt, n in tl if t - J <= tt <= t + J}
+        for t in ticks:
+            if t < t0 or t > end:
+                continue
+            a, b = _step(stl, t), _step(rtl, t)
+            if a is not None and b is not None and a not in near(rtl, t) and b not in near(stl, t):
+                return t
+        return None
+
+    def rnd_of(t):
+        return max((k for k, v in rst.items() if v <= t), default=0)
+    print(f"{mid}/{slot} map {rec.get('map')} offset {off} record round starts (engine) "
+          f"{ {k: v for k, v in sorted(rst.items()) if k <= rnd + 1} }")
+    print("rejected (engine) this seat:", rej[:6])
+    T = None
+    for label, t0 in (("from the start", 0), (f"from round {rnd}", rst.get(int(rnd), 0))):
+        t = part(t0)
+        print(f"== first part {label}: tick {t} (round {rnd_of(t) if t is not None else None})")
+        if t is None:
+            continue
+        T = t  # the board is shown at the round's part
+        rs = [(tt, n) for tt, n in rtl if t - 300 <= tt <= t + 300]
+        ss = [(tt, n) for tt, n in stl if t - 300 <= tt <= t + 300]
+        print("   record steps", rs)
+        print("   sim steps   ", ss)
+        print(f"   at +{win}: sim {_step(stl, t + win)} record {_step(rtl, t + win)}; next round start "
+              f"{rst.get(rnd_of(t) + 1)}")
+        print("   sim leaks t-60..t+60:", [x for x in leaks if t - 60 <= x[0] <= t + 60])
+    if T is None:
+        return
+    # the board at T
+    game = V.RecordGame(rec, "base")
+    r = game.r
+    while r.tick < T and game.advance(min(60, T - r.tick)):
+        pass
+    pl = game.players[slot]
+    inv = {v: k for k, v in pl._placed.items() if v is not None}
+    print(f"-- sim towers at tick {r.tick} (lives {r.state.players[slot].lives}):")
+    for tw in sorted(r.state.sides[slot].towers.values(), key=lambda x: x.id):
+        if tw.kind != "tower":
+            continue
+        print(f"   ord {inv.get(tw.id)} id {tw.id} {tw.type_name} {tw.p1}/{tw.p2} ({tw.x:.0f},{tw.y:.0f}) "
+              f"{tw.targeting}")
+    board, other = {}, []
+    for a in sorted(rec.get("actions") or (), key=lambda a: int(a["tick"])):
+        t = int(a["tick"]) - off
+        if int(a.get("p", -1)) != slot or t > T:
+            continue
+        k, typ = a.get("tower"), a.get("type")
+        if typ == "PlaceTower":
+            board[int(k)] = [a.get("tower_type"), 0, 0, a.get("x"), a.get("y"), None]
+        elif typ == "UpgradeTower" and k is not None and int(k) in board and a.get("path") in (0, 1):
+            board[int(k)][1 + int(a["path"])] += 1
+        elif typ == "SellTower" and k is not None:
+            board.pop(int(k), None)
+        elif typ == "SetTargeting" and k is not None and int(k) in board:
+            board[int(k)][5] = {kk: vv for kk, vv in a.items() if kk not in ("tick", "p", "tower", "type")}
+        if typ not in ("SendBloons", "CollectIds", "CollectAt", "HoverCollect", "SetCursor") and t >= T - 1500:
+            other.append((t, {kk: vv for kk, vv in a.items() if kk in ("type", "tower", "tower_type", "path", "power",
+                                                                         "targeting", "ability")}))
+    print("-- record board at that tick (ordinal: type p1 p2 x y last SetTargeting):")
+    for k, v in sorted(board.items()):
+        print(f"   ord {k} {v}")
+    print("-- record's tower / power inputs of this seat T-1500..T:", other[-12:])
+    print("-- sim's tower / power events of this seat T-1500..T:", [x for x in built if T - 1500 <= x[0] <= T][-12:])
+    st = pl.stats()
+    print("-- replayed seat: dropped", st.get("dropped_by"), "refused", st.get("refused_by_kind"), "misses",
+          [m for m in pl.core_misses if m[0] <= T])
+
+
 ap = argparse.ArgumentParser()
+ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
+ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
 ap.add_argument("--run")
 ap.add_argument("--part")
 ap.add_argument("--ids")
@@ -168,7 +308,11 @@ ap.add_argument("--nobanks", action="store_true", help="the record-cash sync lea
 a = ap.parse_args()
 if a.nobanks:
     P.ProReplayPlayer._set_banks = lambda self, t: None
-if a.run:
+if a.top:
+    top(a.top)
+elif a.first:
+    first(a.first[0], int(a.first[1]), int(a.first[2]))
+elif a.run:
     run(a.run, a.part, a.ids)
 else:
     table(a.table, a.vs)
