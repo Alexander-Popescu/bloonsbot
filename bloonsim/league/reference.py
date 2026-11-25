@@ -446,8 +446,9 @@ def load_reference() -> dict:
 def summary(ref: dict, split: str = "all") -> str:
     sp = ref["splits"][split]
     ds = ref["dataset"]
-    out = [f"reference: {ds['records']} records, {ds['winner_seats']} winner seats; splits: "
-           + ", ".join(ref["splits"]), f"split {split!r} (n {sp['n']}): p25 / p50 / p75"]
+    out = [f"reference: {ds['records']} records, {ds['winner_seats']} winner seats (the pool's records: a record "
+           f"whose either seat's loadout holds {', '.join(paths.POOL_EXCLUDE_TOWERS) or 'none'}, "
+           f"paths.POOL_EXCLUDE_TOWERS, is not counted); splits: " + ", ".join(ref["splits"]),f"split {split!r} (n {sp['n']}): p25 / p50 / p75"]
 
     def fmt(c: dict | None) -> str:
         if not c:

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from bloonsim.decision_core.plan import economy
+from bloonsim.league import paths
 
 #: quantities of the per-round table, in order: (key, label, worse side, winners' line or None)
 QUANTITIES = (("lives", "lives", "low", None), ("lives_lost", "lives lost in the round", "high", "lives_lost"),
@@ -838,7 +839,9 @@ def write_table(vid: str, loadout: str, k: int, params: Any = None,
               "an untrusted run P)" if src == "record" else "the whole verdict's P from run P, else the record")
     lines = [f"# Ladder round {k}: {vid} ({loadout} loadout)", "",
              f"Rooms: {', '.join(params.ROOMS) or 'all'}: {len(games)} of {len(games_all)} seats "
-             f"({len({str(g.get('seat')).split('/')[0] for g in games})} matches); {len(refs)} reference files. P = the "
+             f"({len({str(g.get('seat')).split('/')[0] for g in games})} matches); {len(refs)} reference files. Seats "
+             f"whose recorded opponent's loadout holds {', '.join(paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT) or 'none'} "
+             f"(paths.POOL_EXCLUDE_TOWERS_AS_OPPONENT) are not in the pool and not counted here. P = the "
              f"pro in the seat: {p_text}; the split tests and the round lines below: run P, else the record (n/a "
              f"where run P is untrusted). Verdict: {params.VERDICT} (the round-{k} boundary lines below "
              f"are at T({int(k) + 1})). The winners' p25 / p50 / p75 come from `reference.json`, built over all rooms. "
