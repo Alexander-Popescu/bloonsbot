@@ -29,16 +29,20 @@ The search (:func:`search`). Fixed are the round K-1 result's items bought by ro
 items, every economy of ``N_MOVES`` moves, each the next farm at its first free spot, the next path-0 tier of the
 first farm of the list that has one, or an eco item (merged into an eco item it follows), a sequence with an
 impossible move left out; each with every defence opening (none, or a tower of each defence type at its first free
-spot by round K or by round K+1). They and the round K-1 result (fixed items first) are valued. (2) A best-first
-beam from the best ``WIDTH`` of them and the best of each defence opening not among them; after that a layer keeps
-the best ``WIDTH`` and the best of each defence timing (the round of the first defence item with a round, or none)
-not among them. A node's children insert one item at any place after the fixed items of its list (a tier: after its tower's items)
-or remove one free item (an eco item, or a tower's last item): in ``economy`` the next farm at the first free farm
-spot of the spot table, each open farm tier, eco of the round's eco set to ``ECO_STEP`` more income (merged into a
-free eco item it follows); in ``defence`` each tower type at its first free spot and each open tier of a tower of
-the list, each without a round, by round K and by round K+1. It stops at the first layer whose best does not beat
-the best valued before it, or when no node has fewer than ``MAX_ITEMS`` items. Two plans with the same lists are one
-node. A node costs three games
+spot by round K+1 or by round K+2: due from round K's or round K+1's start). They and the round K-1 result (fixed
+items first) are valued. The spot pass (:func:`search`) on the best of them: each free defence tower in turn
+valued at each of its first ``N_SPOTS`` spots (:func:`spots`), the best kept; each winning spot is then its tower
+type's first spot (``Game.pref``), and the enumeration's best ``N_TOP`` are valued again with their towers there.
+(2) A best-first beam from the best ``WIDTH`` of all these and the best of each defence opening not among them;
+after that a layer keeps the best ``WIDTH`` and the best of each defence timing (the round of the first defence
+item with a round, or none) not among them. A node's children insert one item at any place after the fixed items
+of its list (a tier: after its tower's items) or remove one free item (an eco item, or a tower's last item): in
+``economy`` the next farm at the first free farm spot, each open farm tier, eco of the round's eco set to
+``ECO_STEP`` more income (merged into a free eco item it follows); in ``defence`` each tower type at its first free
+spot and each open tier of a tower of the list, each without a round, by round K+1 and by round K+2. It stops at
+the first layer whose best does not beat the best valued before it, or when no node has fewer than ``MAX_ITEMS``
+items; the spot pass then runs once more on the best plan. Two plans with the same lists are one node. A node
+costs three games
 from the match's start (no state is cached).
 """
 
@@ -58,8 +62,9 @@ from bloonsim.decision_core.plan import Plan, Step
 SCHEMA = "plan-search/3"
 #: plans kept a layer; items a plan may have; processes valuing plans beside the search's own
 WIDTH, MAX_ITEMS, WORKERS = 3, 16, 12
-#: the income an eco item adds; the economy moves of an enumerated plan
-ECO_STEP, N_MOVES = 10.0, 4
+#: the income an eco item adds; the economy moves of an enumerated plan; the spots the spot pass tries per tower;
+#: the enumerated plans valued again with the spot pass's spots
+ECO_STEP, N_MOVES, N_SPOTS, N_TOP = 10.0, 4, 5, 10
 #: the ticks a value game runs at a time past an estimate (the live think period)
 CHUNK = 60
 #: coverage spots per tower type besides the map book's spots
@@ -166,6 +171,8 @@ class Game:
         lists = [[(i + o in got, s) for i, s in enumerate(lst)] for o, lst in ((0, pl.economy), (n, pl.defence))]
         bought = [tuple(s for b, s in lst if b) for lst in lists]
         self.frozen = tuple(map(len, bought))
+        #: per defence tower type, the spot the spot pass chose (tried first, :func:`spots`)
+        self.pref: dict[str, tuple[float, float]] = {}
         #: the prefix with its bought items first (a candidate), and its bought items alone (the enumeration's start)
         self.prev = Plan(*(b + tuple(s for x, s in lst if not x) for b, lst in zip(bought, lists)))
         self.base = Plan(*bought)
@@ -504,12 +511,31 @@ def _value(plan: Plan) -> tuple:
     return (*_G.value(plan), round(time.perf_counter() - t, 1), R.FORKS[0] - n)
 
 
-def free(g: Game, plan: Plan, typ: str) -> tuple[float, float] | None:
-    """The first spot of ``typ`` in the spot table that no tower ``plan`` buys overlaps."""
+def stands(plan: Plan, skip: tuple | None = None) -> list[Any]:
+    """The towers ``plan`` buys (but the one ``skip`` = (tower, spot)), as ``AtomSource._overlaps`` reads them."""
     from types import SimpleNamespace
 
-    stand = [SimpleNamespace(type_name=s.tower, x=s.spot[0], y=s.spot[1]) for s in plan.all if s.kind == "buy"]
-    return next(((x, y) for x, y, _w in g.src.spots.get(typ, ()) if not g.src._overlaps(typ, (x, y), stand)), None)
+    return [SimpleNamespace(type_name=s.tower, x=s.spot[0], y=s.spot[1]) for s in plan.all
+            if s.kind == "buy" and (s.tower, s.spot) != skip]
+
+
+def spots(g: Game, plan: Plan, typ: str, skip: tuple | None = None) -> list[tuple[float, float]]:
+    """The spots of ``typ`` that no tower of ``plan`` (but ``skip``) overlaps: the spot pass's winner of ``typ``
+    (``Game.pref``) first, then the spot table's order."""
+    stand = stands(plan, skip)
+    order = ([g.pref[typ]] if typ in g.pref else []) + [(x, y) for x, y, _w in g.src.spots.get(typ, ())]
+    return [p for p in dict.fromkeys(order) if not g.src._overlaps(typ, p, stand)]
+
+
+def free(g: Game, plan: Plan, typ: str) -> tuple[float, float] | None:
+    """The first of :func:`spots`."""
+    return next(iter(spots(g, plan, typ)), None)
+
+
+def move(plan: Plan, tower: tuple, to: tuple[float, float]) -> Plan:
+    """``plan`` with every item of ``tower`` = (type, spot) at ``to``."""
+    f = lambda s: dataclasses.replace(s, spot=tuple(to)) if (s.tower, s.spot) == tower else s  # noqa: E731
+    return Plan(tuple(map(f, plan.economy)), tuple(map(f, plan.defence)))
 
 
 def eco_item(g: Game, eco: tuple, j: int) -> tuple:
@@ -524,7 +550,7 @@ def candidates(g: Game) -> list[Plan]:
     """The enumerated plans (module docstring): after the fixed items, every economy of ``N_MOVES`` moves F (the
     next farm at its first free spot), T (the next path-0 tier of the first farm of the list that has one), E (an
     eco item, :func:`eco_item`), a sequence with an impossible move left out; each with every defence opening: none,
-    or a tower of each defence type at its first free spot by round K or by round K+1."""
+    or a tower of each defence type at its first free spot by round K+1 or by round K+2."""
     import itertools
 
     farm = next(t for t in g.src.place_types if t in g.src.eco)
@@ -552,7 +578,7 @@ def candidates(g: Game) -> list[Plan]:
             for typ in (t for t in g.src.place_types if t not in g.src.eco):
                 spot = free(g, bare, typ)
                 out += [] if spot is None else [Plan(eco, (*g.base.defence, Step("buy", typ, spot, round=r)))
-                                                for r in (g.k, g.k + 1)]
+                                                for r in (g.k + 1, g.k + 2)]
     return list(dict.fromkeys(out))
 
 
@@ -594,7 +620,7 @@ def children(g: Game, plan: Plan) -> list[Plan]:
     for s in ([Step("buy", farm, f)] if f else []) + ups(eco, (None,)):
         es += into(eco, ne, s)
     es += [eco_item(g, eco, j) for j in range(ne, len(eco) + 1)] if g.eco_set is not None else []
-    rounds = (None, g.k, g.k + 1)
+    rounds = (None, g.k + 1, g.k + 2)
     for typ in src.place_types:
         p = None if typ in src.eco else free(g, plan, typ)
         for rnd in rounds if p is not None else ():
@@ -623,7 +649,8 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
     """The best plan and every plan's (value, games, seconds, forks)."""
     vals: dict[Plan, tuple] = {}
     t0 = time.perf_counter()
-    opening = lambda p: p.defence[g.frozen[1]:]  # noqa: E731 - an enumerated plan's defence opening
+    nd = g.frozen[1]
+    opening = lambda p: tuple((s.tower, s.round) for s in p.defence[nd:])  # noqa: E731 - an enumerated plan's
 
     def value(plans: list[Plan]) -> None:
         new = [p for p in dict.fromkeys(plans) if p not in vals]
@@ -632,11 +659,38 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
             print(f"{v[0]:.0f} {words(p)}: " + "; ".join(f"{x['name']} {x['lost']} lost {x['eco']:.0f}"
                                                          for x in v[1]) + f" ({v[2]} s, {v[3]} forks)", flush=True)
 
+    def spot_pass(p: Plan) -> Plan:
+        """Each free defence tower of ``p`` in turn at each of its first ``N_SPOTS`` spots, the best kept; the
+        winning spot becomes its type's first spot (``g.pref``)."""
+        for i in [i for i in range(nd, len(p.defence)) if p.defence[i].kind == "buy"]:
+            s = p.defence[i]  # moves keep the items' places: the tower of place i, where it stands now
+            tries = [(c, move(p, (s.tower, s.spot), c)) for c in spots(g, p, s.tower, (s.tower, s.spot))[:N_SPOTS]]
+            value([q for _c, q in tries])
+            for c, q in tries:
+                print(f"spot pass: {s.tower} at {c[0]:.0f},{c[1]:.0f}: {vals[q][0]:.0f}", flush=True)
+            c, p = max([(s.spot, p), *tries], key=lambda x: vals[x[1]][0])
+            g.pref[s.tower] = tuple(c)
+        return p
+
+    def relocate(p: Plan) -> Plan:
+        """``p`` with each free defence tower of a type the spot pass placed at that spot where no other overlaps."""
+        for s in [s for s in p.defence[nd:] if s.kind == "buy" and s.tower in g.pref]:
+            if g.pref[s.tower] in spots(g, p, s.tower, (s.tower, s.spot)):
+                p = move(p, (s.tower, s.spot), g.pref[s.tower])
+        return p
+
     first = [*candidates(g), g.prev]
     value(first)
     ranked = sorted(dict.fromkeys(first), key=lambda c: -vals[c][0])
     print(f"enumerated: {len(ranked)} plans valued, best {vals[ranked[0]][0]:.0f}, {time.perf_counter() - t0:.0f} s",
           flush=True)
+    n0 = len(vals)
+    spot_pass(ranked[0])
+    again = [relocate(p) for p in ranked[:N_TOP]]
+    value(again)
+    ranked = sorted(vals, key=lambda c: -vals[c][0])
+    print(f"spot pass and the top {N_TOP} again: {len(vals) - n0} plans valued, best {vals[ranked[0]][0]:.0f}, "
+          f"{time.perf_counter() - t0:.0f} s; first spots {g.pref}", flush=True)
     beam = ranked[:WIDTH] + [c for c in {opening(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
     while beam:
         kids = list(dict.fromkeys(c for p in beam if len(p.all) < MAX_ITEMS for c in children(g, p) if c not in vals))
@@ -652,7 +706,10 @@ def search(g: Game, pool: Any) -> tuple[Plan, dict]:
         # besides the best WIDTH, the best of each defence timing (the round of the first defence item with one)
         timing = lambda p: next((s.round for s in p.defence if s.round), None)  # noqa: E731
         beam = ranked[:WIDTH] + [c for c in {timing(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
-    return max(vals, key=lambda p: vals[p][0]), vals
+    n0 = len(vals)
+    win = spot_pass(max(vals, key=lambda p: vals[p][0]))
+    print(f"spot pass on the best: {len(vals) - n0} plans valued, {time.perf_counter() - t0:.0f} s", flush=True)
+    return win, vals
 
 
 def pool(g: Game) -> Any:
