@@ -303,8 +303,9 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     the map's spot; (2) Red Hot Spikes; (3) Tower Boost (:func:`powers`, of the names ``only``); then the
     purchases of (0), (1) and (4) the cash does not cover, paid by farm sales, in the same order; one the
     cash and every farm sale together do not pay is listed among them as ``short`` (it is only waited for). A tier
-    that gives a tower camo targeting and nothing else (Apprentice x/2, Monkey Sense) is an answer only while a
-    camo bloon is on the track or in a wave to come out. ``spent``: the cash our actions on their way take (the
+    that gives a tower camo targeting and nothing else (Apprentice x/2, Monkey Sense) is an answer alone only while a
+    camo bloon is on the track or in a wave to come out; else it is offered with the tier after it on its path (a
+    standing tower's (1)). ``spent``: the cash our actions on their way take (the
     cash counted is the rest)."""
     from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.lab.answers import price_actions
@@ -349,11 +350,12 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     for t in _defence(ms, side):
         for path in (0, 1):
             tiers = [tuple(t.upgrade_seq).count(0), tuple(t.upgrade_seq).count(1)]
-            tiers[path] += 1
             a = UpgradeTower(int(t.id), path)
-            if all((a,) != b[2] for b in buys) and helps(t, path):
+            acts = (a,) if helps(t, path) else (a, a)  # a camo-only tier: with the tier after it on its path
+            tiers[path] += len(acts)
+            if all(acts != b[2] for b in buys):
                 buys.append((1, f"{P.NAMES.get(t.type_name, t.type_name)} {tiers[0]}/{tiers[1]} at "
-                                f"{float(t.x):.0f},{float(t.y):.0f}", (a,)))
+                                f"{float(t.x):.0f},{float(t.y):.0f}", acts))
     from bloonsim.maps_ai.placement import legal
 
     # the plan's open buy steps whose spot is legal now (``plan.fit``'s view): a new tower leaves them legal
@@ -504,7 +506,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
 
     spent = owed(pending, state, me, gd)
     free = float(state.players[int(me)].cash) - spent  # the cash nothing on its way takes
-    todo = answers(state, me, gd, towers, steps, sold, BOT_POWERS, spent)
+    # an answer whose actions are all on their way would fork as the base: it is not one
+    todo = [a for a in answers(state, me, gd, towers, steps, sold, BOT_POWERS, spent) if new(a.actions)]
     for a in [a for a in todo if a.group == 0 and not (a.sells or a.short)]:  # the plan's defence list first
         f = fork(a.actions)
         if f[4]:

@@ -216,13 +216,21 @@ def audit_side(name: str, side: str, g, samples, faults: list[str], detail: bool
     return row
 
 
-def audit_mirror(name: str, games: dict, faults: list[str]) -> str:
-    """A mirrored map's right side: the left's first spots moved as ``search.other_side`` moves them."""
-    from bloonsim.maps_ai.placement import equivalent_spot
+def audit_mirror(name: str, games: dict, faults: list[str], detail: bool = False) -> str:
+    """A mirrored map's right side: the left's first spots moved as ``search.other_side`` moves them (``detail``: one
+    line per spot: left spot, mirrored point with ``placement.legal`` and the engine's answer there, right spot,
+    move)."""
+    from bloonsim.fast import Rollout
+    from bloonsim.maps_ai.placement import equivalent_spot, legal
+    from bloonsim.match.actions import PlaceTower
+    from bloonsim.match.snapshot import clone_state
 
     from ladder_lib.search import ME, mirror
 
     g = games["right"]
+    s = clone_state(g.root.state)
+    s.players[0].cash = 1e9
+    base = Rollout(s, g.gd, copy=False, require_native=False)
     out = []
     for short, t in TYPES:
         none, worst = 0, 0.0
@@ -234,6 +242,11 @@ def audit_mirror(name: str, games: dict, faults: list[str]) -> str:
                 faults.append(f"{name} right: {t} of left ({x:.1f},{y:.1f}) has no legal mirrored spot")
             else:
                 worst = max(worst, math.dist(p, q))
+            if detail:
+                at = "-" if p is None else (f"({p[0]:.1f},{p[1]:.1f}) legal {legal(g.root.state.sides[ME], g.gd, t, *p)}"
+                                            f" engine {_place(base, [PlaceTower(t, *p)])[0]}")
+                print(f"    mirror {short} ({x:.1f},{y:.1f}) -> {at} -> "
+                      + ("none" if q is None else f"({q[0]:.1f},{q[1]:.1f}) move {math.dist(p, q):.1f}"))
         out.append(f"{short} none {none} move {worst:.1f}")
     return ", ".join(out)
 
@@ -285,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
             row = audit_side(name, sd, games[sd], samples, faults, a.detail)
             row["mirror"] = f"{mk} {md:.1f}px" if md is not None else mk
             if sd == SIDES[1] and transform(name) is not None:
-                row["mirrored"] = audit_mirror(name, games, faults)
+                row["mirrored"] = audit_mirror(name, games, faults, a.detail)
             rows.append(row)
             print(fmt(row), flush=True)
             if a.detail:

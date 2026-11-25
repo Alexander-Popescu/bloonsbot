@@ -1,8 +1,8 @@
 """The reaction against camo, lead and regrow sends: the snowy_castle plan (``decision_core/plans``) played on its
 side against a silent opponent (``ladder_lib.search.Game``'s root, the reaction on) to the start of rounds 5, 7 and
-9; there, one case per fork, he sends one unlocked bloon set at us, as many as about $1,500 / $3,000 buy: plain (the
-set with most RBE), camo (PinkSpaced1, else the camo set with most RBE), regrow (the set with most RBE), lead (a
-set of Lead bloons). Printed per case: every think from the first send (lives, cash, the rows of ``react.defend``,
+9 (``--rounds``); there, one case per fork (``--kinds``), he sends one unlocked bloon set at us, as many as about $1,500 / $3,000
+(``--budgets``) buy, the set with most RBE of: plain (any), camo, regrow, lead (Lead bloons), ceramic (Ceramic
+bloons), moab (the MOAB class). Printed per case: every think from the first send (lives, cash, the rows of ``react.defend``,
 the answer taken, the next tiers of our towers ``react.answers`` leaves out), the lives lost, our towers at the end
 and which of them target camo.
 
@@ -36,6 +36,8 @@ def main() -> int:
     ap.add_argument("--side", default="left")
     ap.add_argument("--rounds", type=int, nargs="*", default=[5, 7, 9])
     ap.add_argument("--budgets", type=float, nargs="*", default=[1500.0, 3000.0])
+    ap.add_argument("--kinds", nargs="*", default=["plain", "camo", "regrow", "lead"],
+                    help="of plain camo regrow lead ceramic moab")
     a = ap.parse_args()
     g = S.Game(a.map, a.side, 1, LadderParams())
     gd, me, him = g.gd, S.ME, S.HIM
@@ -59,12 +61,13 @@ def main() -> int:
                     None if ans is None else ans.label, left))
         return ans
 
-    from bloonsim.match.sends import modifier_unlock_rounds, unlock_round
+    from bloonsim.match.sends import is_moab_class, modifier_unlock_rounds, unlock_round
 
     ms0 = g.root.state
     print(f"unlock rounds: camo, regrow {modifier_unlock_rounds(ms0, gd)}; "
           + ", ".join(f"{s.name} {unlock_round(gd, s)}" for s in gd.sends
-                      if "lead" in str(s.bloon).lower() or s.name.startswith("Pink")), flush=True)
+                      if any(k in str(s.bloon).lower() for k in ("lead", "ceramic")) or s.name.startswith("Pink")
+                      or is_moab_class(gd, s.bloon)), flush=True)
     r, at = g.root.clone(), {}
     for k in sorted(a.rounds):
         r = g.go(r, k, dict(steps=plan))
@@ -75,7 +78,7 @@ def main() -> int:
         board = ", ".join(_tower(t) for t in R._defence(st0, me))
         print(f"== round {k} start t{int(st0.tick)}: lives {int(st0.players[me].lives)} cash "
               f"{float(st0.players[me].cash):.0f}; our defence: {board}", flush=True)
-        for kind, budget in [(x, b) for x in ("plain", "camo", "regrow", "lead") for b in a.budgets]:
+        for kind, budget in [(x, b) for x in a.kinds for b in a.budgets]:
             pick = _pick(st0, gd, him, kind)
             if pick is None:
                 print(f"  {kind} ${budget:.0f}: no unlocked set", flush=True)
@@ -127,16 +130,16 @@ def _pick(ms, gd, him, kind):
         camo, regrow = kind == "camo", kind == "regrow"
         if (camo or regrow) and is_moab_class(gd, s.bloon):
             continue
-        if kind == "lead" and "lead" not in str(s.bloon).lower():
+        if kind in ("lead", "ceramic") and kind not in str(s.bloon).lower() or kind == "moab" \
+                and not is_moab_class(gd, s.bloon):
             continue
         q = quote(ms, gd, int(him), s.name, camo, regrow)
         if q.unlocked and q.modifiers_allowed and float(q.cost) > 0:
-            rows.append((s.name == "PinkSpaced1" and camo, int(s.quantity) * float(bloon_rbe(s.bloon)[0]), s.name,
-                         camo, regrow, float(q.cost)))
+            rows.append((int(s.quantity) * float(bloon_rbe(s.bloon)[0]), s.name, camo, regrow, float(q.cost)))
     if not rows:
         return None
     x = max(rows)
-    return x[2], x[3], x[4], x[5]
+    return x[1], x[2], x[3], x[4]
 
 
 if __name__ == "__main__":
