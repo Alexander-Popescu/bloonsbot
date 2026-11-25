@@ -398,8 +398,12 @@ class Game:
         from the round's start, the sends the queue takes inside the round; (c) the same rush issued from half the
         round's length on. The sent bloons still on the track or in the queue at the round's end go on into
         forward; the lives they take from the towers alone (``react.run`` until they are gone) are taken from the
-        lives forward scores. (The value, the futures in words: lives lost, carried, farms sold, Red Hot Spikes
+        lives forward scores. The live hold bar: the lives by which ``react.DEFEND_MARGIN`` times those lost in
+        the fork and carried pass ``plan.spare`` of the lives at the round's start are scored as lives below half
+        (``plan.score``: fewer past the bar first, then the economy). (The value, the futures in words: lives lost, carried, farms sold, Red Hot Spikes
         uses of the reaction, what the fork bought, the economy terms at the fork's end and at the read, score.)"""
+        import math
+
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
         from bloonsim.economy.sells import ECO_TOWERS
@@ -432,10 +436,15 @@ class Game:
             # towers alone until they are gone count in this future's lives
             carried = R.run(f.state, ME, self.gd, by=HIM, ticks=R.RUSH_TICKS)[0] if not f.over and (
                 f.sent_alive(ME) or f.queue_len(ME) or f.inflight_sends(HIM)) else 0
-            w, e = (self.value(f), f) if f.over else self.forward(f, m + 1 + FORWARD_ROUNDS,
-                                                                    int(f.lives(ME)) - carried)
+            # the live hold bar: the lives past plan.spare of the round's start (DEFEND_MARGIN times those lost in
+            # the fork and carried) are scored as lives below half
+            left, past = int(f.lives(ME)) - carried, max(0, math.ceil((lost + carried) * R.DEFEND_MARGIN)
+                                                         - P.spare(int(ms.players[ME].lives)))
+            scored = max(1, min(left, P.HALF_LIVES) - past) if past and left > 0 else left
+            w, e = (self.value(f), f) if f.over else self.forward(f, m + 1 + FORWARD_ROUNDS, scored)
             ws.append(w)
-            said.append(f"{name} {lost} lost (+{carried} carried), {len(farms(ms) - farms(f.state))} farms sold, "
+            said.append(f"{name} {lost} lost (+{carried} carried, {past} past the bar), "
+                        f"{len(farms(ms) - farms(f.state))} farms sold, "
                         f"{spikes(f.state) - spikes(ms)} spikes, bought [{', '.join(buys)}], "
                         f"ends r{f.round}+{P.clock(f.state)[1]} ({self.terms(f)}), read ({self.terms(e)}), {w:.0f}")
         return sum(ws) / len(ws), f"r{m} rush {words} (budget {budget:.0f}): " + "; ".join(said)
