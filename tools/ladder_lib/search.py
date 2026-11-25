@@ -45,7 +45,7 @@ of its list (a tier: after its tower's items) or remove one free item (an eco it
 ``economy`` the next farm at the first free farm spot, each open farm tier, eco of the round's eco set to
 ``ECO_STEP`` more income (merged into a free eco item it follows); in ``defence`` each tower type at its first free
 spot and each open tier of a tower of the list, each without a round, by round K+1 and by round K+2. It stops at
-the first layer whose best does not beat the best valued before it, or when no node has fewer than ``MAX_ITEMS``
+the first layer whose best does not beat the best valued before it by a whole dollar, or when no node has fewer than ``MAX_ITEMS``
 items; the spot pass then runs once more on the best plan. Two plans with the same lists are one node. A node
 costs three games
 from the match's start (no state is cached).
@@ -662,7 +662,7 @@ def search(g: Game, pool: Any, save: Any) -> tuple[Plan, dict]:
         best = max(vals[c][0] for c in kids)
         print(f"layer: {len(kids)} plans valued, best {best:.0f}, {time.perf_counter() - t0:.0f} s", flush=True)
         save(max(vals, key=lambda p: vals[p][0]), vals, False)
-        if best <= top:
+        if round(best) <= round(top):  # values compared in whole dollars, as printed
             break
         ranked = sorted(kids, key=lambda c: -vals[c][0])
         # besides the best WIDTH, the best of each defence timing (the round of the first defence item with one)
