@@ -568,78 +568,33 @@ def add(inputs):
     return 0
 
 
-TOP = {"MonkeyApprentice": ("A0/0", 5), "Bloonchipper": ("C0/0", 4)}
-
-
 def farms(maps):
-    """Farm spot facts (no strength data; nothing changed): per map side
-    - the farms the current table holds (``Game``'s ``AtomSource``: farm_spot, the pro book, the farm chain) and the
-      farms the geometry rule alone holds (``placement.farm_spot`` then ``AtomSource._farm_chain`` to ``FARM_SPOTS``);
-    - how many of the measured top-5 Apprentice and top-4 Chipper spots (``spot_strength.json`` rank, A0/0 / C0/0)
-      the first 3 held farms of each table overlap (``AtomSource._overlaps``, the planner's footprints);
-    - the geometry chain on planner grids of 8, 4 and 2 px with the top defence spots held as occupied: farms held
-      (at most ``FARM_SPOTS``)."""
+    """Per map side the farms the search's farm spots hold (``Game``'s ``AtomSource``: the farm chain clear of the
+    measured best defence spots) with ``atoms.FARM_KEEP_CLEAR`` at the top 5 Apprentice / 4 Chipper and at the top
+    3 / 2, and the first 3 farm spots of the first."""
     from types import SimpleNamespace
 
-    from bloonsim.lab.answers import _spot_env
-    from bloonsim.maps_ai import placement as PL
-
-    from ladder_lib.atoms import FARM_SPOTS
+    import ladder_lib.atoms as AT
     from ladder_lib.params import LadderParams
-    from ladder_lib.search import ME, Game
+    from ladder_lib.search import Game
 
-    strength = json.loads(DATA.read_text(encoding="utf-8"))["maps"]
-    F = "BananaFarm"
-    print("| map | side | held: table / geometry | top spots blocked by the first 3 farms: table / geometry | "
-          "geometry, top spots reserved: grid 8 / 4 / 2 px | chain stop (geometry, 8 px) |\n|---|---|---|---|---|---|")
+    keep = dict(AT.FARM_KEEP_CLEAR)
+    print("| map | side | farms held: top 5+4 clear / top 3+2 clear | first 3 farm spots (5+4) |\n|---|---|---|---|")
     for name in maps:
         for side in ("left", "right"):
-            with contextlib.redirect_stdout(io.StringIO()):
-                g = Game(name, side, 1, LadderParams())
-            src, gd = g.src, g.gd
-            env = _spot_env(g.root.state, ME, gd, g.towers)
-            top = [SimpleNamespace(type_name=t, x=r["x"], y=r["y"]) for t, (lab, n) in TOP.items()
-                   for r in sorted(strength[name][side][lab], key=lambda r: r["rank"])[:n]]
-
-            def held(spots):
+            row = []
+            for a, c in ((5, 4), (3, 2)):
+                AT.FARM_KEEP_CLEAR.update({"MonkeyApprentice": a, "Bloonchipper": c})
+                with contextlib.redirect_stdout(io.StringIO()):
+                    src = Game(name, side, 1, LadderParams()).src
                 stand = []
-                for x, y in spots:
-                    if not src._overlaps(F, (x, y), stand):
-                        stand.append(SimpleNamespace(type_name=F, x=x, y=y))
-                return [(s.x, s.y) for s in stand]
-
-            def blocks(farm_xy):
-                fs = [SimpleNamespace(type_name=F, x=x, y=y) for x, y in farm_xy[:3]]
-                return sum(src._overlaps(o.type_name, (o.x, o.y), fs) for o in top)
-
-            table = held([(x, y) for x, y, _w in src.spots.get(F) or ()])
-            geo, notes = [], []
-
-            def add(x, y, why):
-                if PL.can_place(env, F, float(x), float(y)) and all(math.dist((x, y), q[:2]) >= 4 for q in geo):
-                    geo.append((float(x), float(y), why))
-            fs = PL.farm_spot(env, F)
-            if fs is not None:
-                add(fs[0], fs[1], "farm_spot")
-            n0 = len(src.notes)
-            src._farm_chain(env, F, geo, add)
-            stop = "; ".join(src.notes[n0:]) or "8 held"
-            gh = held([(x, y) for x, y, _w in geo])
-            res = []
-            for step in (8.0, 4.0, 2.0):
-                sp = PL._place_planner(gd, name, side, tuple(sorted(set(src.place_types))), step)
-                fp = sp.geom.footprints.get(F)
-                occ0 = PL._occupied(env, sp) + [(sp.geom.footprints.get(o.type_name), (o.x, o.y)) for o in top]
-                got, anchor = [], None
-                while len(got) < FARM_SPOTS:
-                    p = sp.choose(F, "farm", 0.0, occ0 + [(fp, q) for q in got], (), anchor=anchor)
-                    if p is None or not PL.can_place(env, F, float(p[0]), float(p[1])):
-                        break
-                    got.append(p)
-                    anchor = p
-                res.append(len(got))
-            print(f"| {name} | {side} | {len(table)} / {len(gh)} | {blocks(table)} / {blocks(gh)} | "
-                  f"{res[0]} / {res[1]} / {res[2]} | {stop} |", flush=True)
+                for x, y, _w in src.spots.get("BananaFarm") or ():
+                    if not src._overlaps("BananaFarm", (x, y), stand):
+                        stand.append(SimpleNamespace(type_name="BananaFarm", x=x, y=y))
+                row.append(stand)
+            first = " ".join(f"{s.x:.0f},{s.y:.0f}" for s in row[0][:3])
+            print(f"| {name} | {side} | {len(row[0])} / {len(row[1])} | {first} |", flush=True)
+    AT.FARM_KEEP_CLEAR.update(keep)
     return 0
 
 

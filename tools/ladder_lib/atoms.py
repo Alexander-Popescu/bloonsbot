@@ -14,9 +14,8 @@ The seven groups:
    ``N_COVER`` coverage spots of the map side's planner
    (``placement._place_planner``; ``SpotPlanner.score("coverage", range, tower=t)`` masked by ``valid(t)``, walked
    in descending order, kept when ``is_free`` and ``can_place`` and ``COVER_SEP_PX`` from every kept spot); eco
-   towers (farm): ``farm_spot`` plus their pro spots plus
-   the pro in the seat's, then the planner's farm spots chained (``_farm_chain``) until ``FARM_SPOTS`` farms fit
-   without overlap. A spot whose footprint overlaps a standing tower of the node is not offered. The Apprentice's
+   towers (farm): the planner's farm spots chained (``_farm_chain``), clear of the measured best defence spots
+   (``FARM_KEEP_CLEAR``), until ``FARM_SPOTS`` farms fit without overlap or none is free. A spot whose footprint overlaps a standing tower of the node is not offered. The Apprentice's
    and the Chipper's spots are then ordered by their measured rank (``_by_strength``).
 2. upgrade: every legal next tier of every standing tower, eco towers included.
 3. eco send: every send of the node's send menu that is unlocked, has an income change above 0 and costs no more
@@ -26,8 +25,8 @@ The seven groups:
    (``TowerView.ability_ready``), defensive powers with a use left and ready (the categories of
    ``opponent.instant.DEFENSIVE_CATEGORIES``; a placed power at ``track_point(.., RHS_FRACTION)``, the point the
    answers and the opening use).
-6. the pro in the seat's recorded actions of the round: his farm placements are spots of group 1 (his upgrades and
-   sends are the same atoms as groups 2 / 3); his whole round is a forced line of the search (``search.py``).
+6. the pro in the seat's recorded actions of the round: his upgrades and sends are the same atoms as
+   groups 2 / 3; his whole round is a forced line of the search (``search.py``).
 7. the bot's own round: a forced line of the search (``search.py``).
 """
 
@@ -64,6 +63,8 @@ FARM_SPOTS = 8
 #: the measured spot table of each defence type (``bloonsim/maps_ai/spot_strength.json``, its config)
 STRENGTH = {"MonkeyApprentice": "A0/0", "Bloonchipper": "C0/0"}
 _STRENGTH: dict = {}
+#: the measured best spots of each defence type no farm spot may overlap (``AtomSource._farm_chain``)
+FARM_KEEP_CLEAR = {"MonkeyApprentice": 3, "Bloonchipper": 2}
 
 
 def _by_strength(map_name: str, side: str, t: str, spots: list) -> list:
@@ -71,6 +72,12 @@ def _by_strength(map_name: str, side: str, t: str, spots: list) -> list:
     ``spot_strength.json``, ties and spots the file does not hold in the table's order after; other types as given."""
     if t not in STRENGTH:
         return spots
+    rank = {(round(r["x"], 1), round(r["y"], 1)): r["rank"] for r in _measured(map_name, side, t)}
+    return sorted(spots, key=lambda s: rank.get((round(s[0], 1), round(s[1], 1)), 1 << 30))
+
+
+def _measured(map_name: str, side: str, t: str) -> list:
+    """The ``spot_strength.json`` rows of a ``STRENGTH`` type on the map side, best ``rank`` first."""
     if not _STRENGTH:
         import json
         from pathlib import Path
@@ -82,8 +89,7 @@ def _by_strength(map_name: str, side: str, t: str, spots: list) -> list:
     if rows is None:
         raise ValueError(f"no measured spots for {map_name} {side} {t}: run tools/spot_facts.py spots --maps "
                          f"{map_name}:{side} --out F, then tools/spot_facts.py merge F ...")
-    rank = {(round(r["x"], 1), round(r["y"], 1)): r["rank"] for r in rows}
-    return sorted(spots, key=lambda s: rank.get((round(s[0], 1), round(s[1], 1)), 1 << 30))
+    return sorted(rows, key=lambda r: r["rank"])
 
 
 _PROV: dict = {}
@@ -164,8 +170,7 @@ class AtomSource:
 
     # ---- construction on the root ----
     @classmethod
-    def build(cls, state: Any, me: int, gd: Any, loadout: Sequence[str], rnd: int, params: Any,
-              pro_places: Sequence[Any] = ()) -> "AtomSource":
+    def build(cls, state: Any, me: int, gd: Any, loadout: Sequence[str], rnd: int, params: Any) -> "AtomSource":
         from bloonsim.economy.sells import ECO_TOWERS
         from bloonsim.lab.answers import _spot_env
         from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
@@ -193,24 +198,16 @@ class AtomSource:
                     return
                 out.append((float(x), float(y), why))
 
-            if t in src.eco:
+            # a defence type takes no recording-derived spot (the plan search uses no recording); a farm takes the
+            # farm chain's spots only
+            if t not in src.eco:
+                prov = pro_provenance(gd, src.map_name, src.map_side)
                 try:
-                    fs = PL.farm_spot(env, t)
-                    if fs is not None:
-                        add(fs[0], fs[1], "farm_spot")
+                    for x, y in PL.pro_spots(env, t):
+                        if not recorded(prov.get((t, round(x), round(y)), "")):
+                            add(x, y, "pro_book")
                 except Exception as e:  # noqa: BLE001
-                    src.notes.append(f"farm_spot {t}: {type(e).__name__}: {e}")
-            # a defence type takes no recording-derived spot (the plan search uses no recording); farms take all
-            prov = {} if t in src.eco else pro_provenance(gd, src.map_name, src.map_side)
-            try:
-                for x, y in PL.pro_spots(env, t):
-                    if not recorded(prov.get((t, round(x), round(y)), "")):
-                        add(x, y, "pro_book")
-            except Exception as e:  # noqa: BLE001
-                src.notes.append(f"pro_spots {t}: {type(e).__name__}: {e}")
-            for a in pro_places if t in src.eco else ():
-                if str(getattr(a, "tower", "")) == t:
-                    add(float(a.x), float(a.y), "pro_seat")
+                    src.notes.append(f"pro_spots {t}: {type(e).__name__}: {e}")
             if t in src.eco and src._planner is not None:
                 try:
                     src._farm_chain(env, t, out, add)
@@ -230,15 +227,18 @@ class AtomSource:
 
     def _farm_chain(self, env: Any, t: str, out: list, add: Any) -> None:
         """``out`` (the farm spots so far) extended by the planner's "farm" spot (``SpotPlanner.choose``: clear of
-        the path, near the anchor) anchored on the last spot of ``out``, free of the root board and of the held
-        spots, until ``FARM_SPOTS`` are held. Held: ``out``'s spots taken in order, each that overlaps none taken
-        before (the farms a plan can stand, ``search.children``)."""
+        the path, near the anchor) anchored on the last spot of ``out``, free of the root board, of the measured
+        best defence spots (``FARM_KEEP_CLEAR``, ``_measured``) and of the held spots, until ``FARM_SPOTS`` are held
+        or none is free. Held: ``out``'s spots taken in order, each that overlaps none taken before (the farms a plan
+        can stand, ``search.children``)."""
         from types import SimpleNamespace
 
         from bloonsim.maps_ai import placement as PL
 
         sp = self._planner
         fp = sp.geom.footprints.get(t)
+        clear = [(sp.geom.footprints.get(d), (r["x"], r["y"])) for d, n in FARM_KEEP_CLEAR.items()
+                 if d in self.place_types for r in _measured(self.map_name, self.map_side, d)[:n]]
 
         def held() -> list[tuple[float, float]]:
             stand: list[Any] = []
@@ -248,7 +248,7 @@ class AtomSource:
             return [(s.x, s.y) for s in stand]
 
         while len(h := held()) < FARM_SPOTS:
-            occ = PL._occupied(env, sp) + [(fp, q) for q in h]
+            occ = PL._occupied(env, sp) + clear + [(fp, q) for q in h]
             p = sp.choose(t, "farm", 0.0, occ, (), anchor=(out[-1][0], out[-1][1]) if out else None)
             n = len(out)
             if p is not None:
