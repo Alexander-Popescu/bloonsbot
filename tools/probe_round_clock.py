@@ -4,7 +4,7 @@ each field's clear and the host's scheduling (sim: ``round_completed`` / ``round
 ``host_schedule`` messages, every ``HostStartingARound`` the host sent).
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/probe_round_clock.py DUEKAPK [DUEFPWG ...] [--rounds 6]
-        [--impose] [--rtt N] [--sample R] [--watch SLOT,T0,T1] [--actions]
+        [--impose] [--rtt N] [--sample R] [--watch SLOT,T0,T1] [--actions] [--dataset DIR]
 
 Also printed: the guest field's own clear in the record (its ``OpponentRoundComplete`` stamp in the replay file),
 each seat's refused / dropped inputs, the leak ticks against the record's lives. ``--impose``: the record's round
@@ -29,13 +29,15 @@ def probe(mid_prefix: str, rounds: int) -> None:
 
     if "--rtt" in sys.argv:  # the send transit after tick_recv (league.paths.PRO_SEND_RTT_TICKS), for this probe only
         paths.PRO_SEND_RTT_TICKS = int(sys.argv[sys.argv.index("--rtt") + 1])
+    if "--dataset" in sys.argv:  # the records dataset folder (paths.PRO_RECORDS_DATASET), for this probe only
+        paths.PRO_RECORDS_DATASET = str(Path(sys.argv[sys.argv.index("--dataset") + 1]).resolve())
     ds = paths.records_dir()
     recs = load_records(str(ds))
     mid = next(m for m in sorted(recs) if m.startswith(mid_prefix))
     rec = recs[mid]
     off = int(rec.get("tick_offset") or 0)
     rst = record_round_starts(dict(rec))
-    g = RecordGame(rec, "base", str(ds))
+    g = RecordGame(rec, "base")
     r = g.r
     starts: dict[int, int] = {}
     samp = int(sys.argv[sys.argv.index("--sample") + 1]) if "--sample" in sys.argv else None
@@ -139,7 +141,7 @@ def main(argv: list[str]) -> None:
         i = argv.index("--rounds")
         rounds = int(argv[i + 1])
         argv = argv[:i] + argv[i + 2:]
-    for opt in ("--sample", "--watch", "--rtt"):
+    for opt in ("--sample", "--watch", "--rtt", "--dataset"):
         if opt in argv:
             i = argv.index(opt)
             argv = argv[:i] + argv[i + 2:]
