@@ -28,8 +28,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("state")
     ap.add_argument("me", type=int)
-    ap.add_argument("--lives", type=int, default=60)
-    ap.add_argument("--cash", type=float, default=100.0)
+    ap.add_argument("--lives", type=int, default=None, help="our lives (default: as in the state)")
+    ap.add_argument("--cash", type=float, default=None, help="our cash (default: as in the state)")
+    ap.add_argument("--trace", action="store_true", help="per plan-step answer: our results in its fork, towers at its end")
     ap.add_argument("--sends", type=int, default=10)
     ap.add_argument("--what", default="RedGroup1")
     ap.add_argument("--ticks", type=int, default=120)
@@ -44,13 +45,26 @@ def main(argv: list[str] | None = None) -> int:
     r.step(a.ticks)
     st = r.state
     print("his sends refused:", sum(not x.accepted for x in st.action_results[n0:] if int(x.player) == him))
-    st.players[me].lives, st.players[me].cash = a.lives, a.cash
+    if a.lives is not None:
+        st.players[me].lives = a.lives
+    if a.cash is not None:
+        st.players[me].cash = a.cash
     sd = st.sides[me]
     steps = P.load(str(sd.map_name), str(sd.map_side))
-    towers = [f"{t.type_name} {tuple(t.upgrade_seq).count(0)}/{tuple(t.upgrade_seq).count(1)} at "
-              f"{float(t.x):.0f},{float(t.y):.0f}" for t in sd.towers.values() if getattr(t, "kind", "tower") == "tower"]
+    towers = lambda s: [f"{t.type_name} {tuple(t.upgrade_seq).count(0)}/{tuple(t.upgrade_seq).count(1)} at "  # noqa: E731
+                        f"{float(t.x):.0f},{float(t.y):.0f}" for t in s.sides[me].towers.values()
+                        if getattr(t, "kind", "tower") == "tower"]
     print(f"t{int(r.tick)} r{int(st.round.current or 0)} {sd.map_name} {sd.map_side}: lives {st.players[me].lives}, "
-          f"cash {float(st.players[me].cash):.0f}, towers {towers}, bloons on our track {int(sd.bloons.alive.sum())}")
+          f"cash {float(st.players[me].cash):.0f}, towers {towers(st)}, bloons on our track {int(sd.bloons.alive.sum())}")
+    if a.trace:
+        n1 = len(st.action_results)
+        for x in [None] + [x for x in R.answers(st, me, gd, BOT_TOWERS, steps, set()) if x.group == 0]:
+            acts = () if x is None else x.actions
+            lost, _h, n, f, _at = R.run(st, me, gd, ours=acts, steps=steps, sold=set())
+            res = [(int(y.tick), type(y.action).__name__, str(getattr(y.reason, "value", y.reason)))
+                   for y in f.state.action_results[n1:] if int(y.player) == me]
+            print(f"  fork {'base' if x is None else x.label} {[repr(y) for y in acts]}: lost {lost} in {n} ticks; "
+                  f"our results {res}; towers at its end {towers(f.state)}")
     rows: list = []
     ans = R.defend(st, me, gd, [t for t in BOT_TOWERS], steps, set(), rows)
     for x in rows:
