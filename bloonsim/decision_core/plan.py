@@ -32,9 +32,8 @@ PLANS_DIR = Path(__file__).resolve().parent / "plans"
 KINDS = ("buy", "upgrade", "eco")
 #: a tower is "at the spot" within this many pixels
 SPOT_PX = 4.0
-#: the round the economy is projected to: the median ``final_round`` of the ZOMG-room seats of the pool
-#: (``game_data/league/pool/pool.json``, 87 seats, every one of room ZOMG); and the least rounds counted ahead (the
-#: seats that reached round 19 went on a median 4 more), so the value does not collapse near the end round
+#: the round to whose end the economy is projected (a round number); and the least number of rounds counted ahead
+#: of the position's round, also past the end round (rounds)
 END_ROUND, MIN_ROUNDS_LEFT = 19, 4
 #: half the starting lives: leaks down to here are free, every life below is kept if anything keeps it
 HALF_LIVES = 75

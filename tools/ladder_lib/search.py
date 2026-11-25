@@ -15,7 +15,8 @@ end credit of :meth:`Game.credit`, the cash in hand counted pro rata toward the 
 what buying it adds, and the lives left: dead below everything, every life below half before any economy). A game
 ends when round K+2 is over
 and his sent bloons are gone or have leaked, the bot reacting to the last tick. In each round K to K+2 his eco
-stream (:meth:`Game.peer` playing our plan, :meth:`Game.stream`) is sent at us from the round's start; in round
+stream (:meth:`Game.peer`: our seat playing the round K-1 result in round K, then :meth:`Game.invest`;
+:meth:`Game.stream`) is sent at us from the round's start; in round
 K+2 the games part: (1) the stream; (2) a rush at the round's start; (3) a rush at half the round (the peer's
 length of it), no eco in round K+2 in either. The rush: of ``react.rushes`` for the cash of the saver at the rush
 tick (the peer from round K's start with no plan and no eco, his reaction holding the eco stream: his cash at
