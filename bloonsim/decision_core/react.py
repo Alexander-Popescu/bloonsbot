@@ -439,7 +439,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     ``run``'s ``money``). It holds when the fork takes at most the lives one rush may
     take (``plan.spare``: a third of the lives above half; at or below half: none), counting
     :data:`DEFEND_MARGIN` times the lives the fork loses (``plan.past``). Fork ends are ordered by ``plan.score`` of
-    the lives left after that margin and the economy. When it does not hold, the plan's open defence steps the cash covers (:func:`answers`
+    the lives left after that margin (from the think's lives) and the economy. When it does not hold, the plan's open defence steps the cash covers (:func:`answers`
     group 0: one, then it and the next, ...) are forked first, each as the base fork with them bought now; the
     first that holds is taken. Else fork every other answer the cash pays in their order (upgrades of standing
     towers, then new towers, each cheapest first; every fork with the plan step a placement plays closed by it,
@@ -457,7 +457,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     while each power's fork ends below half too. Those that hold are forked on with the plan
     played after the answer as the bot plays it (``plan.next``) until every open plan step up to the checkpoint is
     done: the next :data:`GOAL_N` open economy steps. A fork runs at least to the next round's end
-    and at most to the end of the round after it. The answer returned is the one with fewest lives below half, then
+    and at most to the end of the round after it. The answer returned is the one with fewest lives past the hold bar (``plan.past``), then
     the one that reaches the checkpoint soonest; of those that do not reach it, the one with most checkpoint steps
     done, then most cash; dead is last (the least leaked, the forks run on past the death, then the longest
     survival; ``plan.score`` too); the earlier in the order on a tie. With no open plan
@@ -479,10 +479,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     lives = int(state.players[int(me)].lives)
     after = lambda lost: lives - math.ceil(lost * DEFEND_MARGIN) if lost < lives else 0  # noqa: E731
     holds = lambda lost: P.past(lost, lives) == 0  # noqa: E731
-    # the order of fork ends: ``plan.score`` of the lives left after the margin and the economy; dead, of the lives
-    # the fork's leak takes past zero, then the ticks to the death
+    # the order of fork ends: ``plan.score`` of the lives left after the margin, from the think's lives, and the
+    # economy; dead, of the lives the fork's leak takes past zero, then the ticks to the death
     rank = lambda lost, r, n: P.score(economy_of(r.state, me, gd) if after(lost) > 0 else 0.0,  # noqa: E731
-                                      after(lost) if after(lost) > 0 else min(0, lives - lost), n)
+                                      after(lost) if after(lost) > 0 else min(0, lives - lost), lives, n)
     new = lambda acts: tuple(x for x in acts if all(x != y for y, _t in pending))  # noqa: E731 - not on its way
 
     def own(acts: Sequence[Any]) -> P.Plan:
