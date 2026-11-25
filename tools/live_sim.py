@@ -55,9 +55,11 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     # our lives at 60 at round 5's start and a rush there: the reaction sells a farm (``lowsell``: its input lost once)
     "low60": {"rush": [(5, 0, "PinkSpaced1", 6000.0)], "lives_at": (5, 60), "end": 6},
     "low60s": {"rush": [(5, 0, "PinkSpaced1", 6000.0)], "lives_at": (5, 60), "end": 6, "lose_sell": True},
-    # lives 40 and cash 0 at round 5's start and a rush there past what the powers hold: a farm sale pays the answer
-    # (the sale round, hush)
-    "sell": {"rush": [(5, 0, "PinkSpaced1", 12000.0)], "lives_at": (5, 40, 0.0), "end": 6},
+    # lives 40, cash 0 and no power uses left at round 5's start and a rush there: a farm sale pays the answer (the
+    # sale round, hush); ``sells``: its sale input lost once
+    "sell": {"rush": [(5, 0, "PinkSpaced1", 12000.0)], "lives_at": (5, 40, 0.0), "powers_off": 5, "end": 6},
+    "sells": {"rush": [(5, 0, "PinkSpaced1", 12000.0)], "lives_at": (5, 40, 0.0), "powers_off": 5, "end": 6,
+              "lose_sell": True},
     "low": {"rush": [(5, 0, "PinkSpaced1", 3000.0)], "lives_at": (5, 80), "end": 6},
     "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
               "end": 5},
@@ -330,6 +332,13 @@ class FakeGame:
                 self.r.state.players[self.b].cash = float(lv[2])
             self.r.invalidate()
             self.notes.append(f"t{tk} our lives set to {lv[1]}" + (f", cash to {lv[2]}" if len(lv) > 2 else ""))
+        po = self.f.get("powers_off")  # a round: from its start every power of ours has no uses left
+        if po is not None and rnd >= po and not getattr(self, "_powers_off", False):
+            self._powers_off = True
+            for t in self.r.state.players[self.b].powers:
+                t.uses = int(t.max_uses)
+            self.r.invalidate()
+            self.notes.append(f"t{tk} our powers: no uses left")
         for w in self.f["rush"]:  # a 5th field True: also not before a transaction of ours runs
             # "sends": the first send-only transaction of ours from round w[0] on
             if w not in self._rush_done and (rnd == w[0] or len(w) > 4 and w[4] == "sends" and rnd >= w[0]) \
@@ -497,6 +506,16 @@ def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
                          clock=time.monotonic, verify=True)
     enactor = MemoryEnactor(act)
     lp = make_search_player(gd, b, match_info(imp.ms, gd, b), echo=None, log_sink=_Answers())
+    pl, act0, hush_log = lp.player, lp.player.act, []
+
+    def act_w(obs: Any, urgent: bool = False) -> Any:  # the tick and round of each change of the player's sale round
+        h = pl.hush
+        out = act0(obs, urgent)
+        if pl.hush != h:
+            hush_log.append(f"t{int(obs.tick)} r{int(obs.round)} hush {h} -> {pl.hush}")
+        return out
+
+    pl.act = act_w
     loop = LiveLoop(feed, lp, enactor, time.monotonic, realtime=True, screen_probe=False)
     game.runner = loop.tx_runner
     w0 = time.monotonic()
@@ -519,6 +538,7 @@ def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
     wall = time.monotonic() - w0
     ms = game.r.state
     return {"sc": sc, "game": game, "loop": loop, "lp": lp, "act": act, "exc": exc + game.exc, "wall": wall,
+            "hush_log": hush_log,
             "round": int(game.r.round), "tick": int(ms.tick), "lives": int(ms.players[b].lives),
             "cash": round(float(ms.players[b].cash)), "income": round(float(ms.players[b].income)),
             "economy": round(R.economy_of(ms, b, gd)), "towers": sorted(
@@ -623,11 +643,15 @@ def show(res: dict[str, Any]) -> None:
     for r in ours:
         if type(r.action).__name__ in ("SellTower", "ActivatePower"):
             print(f"     {type(r.action).__name__} t{r.ticket.tick} {r.action!r}: {r.status} effect t{tk(r.t_effect)}")
-    print(f"   hush (the round of the last sale seen landed): {getattr(lp.player, 'hush', None)}")
-    for rec in lp.player.log_sink.recs[:12]:
+    print(f"   hush (the round of the last sale seen landed): {getattr(lp.player, 'hush', None)} | changes: "
+          f"{res.get('hush_log')}")
+    for k, rec in enumerate(lp.player.log_sink.recs):
+        sale = any("SellTower" in a for a in rec["acts"])  # an answer with a sale: always, all its rows
+        if k >= 12 and not sale:
+            continue
         st = rec["state"]["me"]
         print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")
-        for w in rec["weighing"][:8]:
+        for w in rec["weighing"][:None if sale else 8]:
             print(f"       {w[:160]}")
     for e in res["exc"]:
         print(f"   EXCEPTION: {e}")
@@ -700,9 +724,7 @@ def traces(paths: list[str], budget_ms: float) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from ladder_lib.game import survival_fids
-
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap =argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("scenarios", nargs="+", choices=list(SCENARIOS))
     ap.add_argument("--fid", default=None)
     ap.add_argument("--maps", nargs="*", default=None,
@@ -711,7 +733,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--traces", nargs="*", default=None, help="recorded live traces through the replay mode (see "
                                                                        ":func:`traces`); scenarios ignored")
     ap.add_argument("--budget-ms", type=float, default=100.0, help="--traces: a think over this is listed")
+    ap.add_argument("--log", default=None, help="the printout written to this file instead (one line printed)")
     a = ap.parse_args(argv)
+    if a.log:
+        import contextlib
+
+        with open(a.log, "w", encoding="utf-8") as fh, contextlib.redirect_stdout(fh):
+            _main(a)
+        print(f"wrote {a.log}")
+        return 0
+    return _main(a)
+
+
+def _main(a: Any) -> int:
+    from ladder_lib.game import survival_fids
+
     if a.traces is not None:
         traces(a.traces, a.budget_ms)
         return 0
