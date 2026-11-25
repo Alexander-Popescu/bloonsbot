@@ -652,13 +652,16 @@ def _his(state: Any, me: int, offset: int) -> int:
     return lives - int(offset) * (lives > int(offset))  # a life pickup cut his raised lives to the limit: no offset
 
 
-def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], offset: int = 0) -> bool:
-    """Whether the kill under way still stands: the sends it has still to make (``stream``) forked on the real
-    position with nothing bought: he has lost his lives times :data:`KILL_MARGIN` before we have lost ours
-    (counting :data:`DEFEND_MARGIN` times the fork's)."""
-    need = _his(state, me, offset) * KILL_MARGIN
+def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, offset: int = 0) -> str | None:
+    """Why the kill under way is called off, None while it stands: the sends it has still to make (``stream``)
+    forked on the real position with nothing bought; ``his0``: his lives when it started. It stands while the
+    damage done since (``his0`` less his lives now) plus the fork's reaches ``his0`` times :data:`KILL_MARGIN`
+    before we have lost our lives (counting :data:`DEFEND_MARGIN` times the fork's)."""
+    need = his0 * KILL_MARGIN - (his0 - _his(state, me, offset))
     lost, hurt, _n, _r, _at = run(state, me, gd, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS, foe=True)
-    return hurt >= need and lost * DEFEND_MARGIN < int(state.players[int(me)].lives)
+    if lost * DEFEND_MARGIN >= int(state.players[int(me)].lives):
+        return "we would be dead before he is"
+    return None if hurt >= need else "his answer outgrew it"
 
 
 def _top(state: Any, me: int, gd: Any, offset: int, times: float = 1.0) -> tuple[int, float, list]:

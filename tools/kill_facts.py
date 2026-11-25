@@ -418,8 +418,8 @@ def tables(recs, missing):
          f"lives at t1; the loser sent anything in W in {sum(k['ls'] > 0 for k in ks)} of {n}"),
         ("a candidate is forked only when its inputs moved (_open), at most KILL_N a think (react.py:592-611, 662)",
          f"KILL_N {R.KILL_N}, KILL_AHEAD {R.KILL_AHEAD}", "-", "not a property of the record"),
-        ("the kill goes on only while stands(): the rest of the stream, forked with nothing bought, still kills "
-         "(react.py:566-572, player.py:470)", f"KILL_MARGIN {R.KILL_MARGIN}", "-", "not a property of the record"),
+        ("the kill goes on only while stands(): the damage done since it started plus the rest of the stream's, "
+         "forked with nothing bought, reaches the need before we are dead (react.stands)", f"KILL_MARGIN {R.KILL_MARGIN}", "-", "not a property of the record"),
     ]
     for a, b, c, d in rows:
         p(f"| {a} | {b} | {c} of {n} | {d} |" if c != "-" and not isinstance(c, str) else f"| {a} | {b} | {c} | {d} |")

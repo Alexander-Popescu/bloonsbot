@@ -19,7 +19,8 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
    the one with fewest lives past ``plan.past``'s bar, then back on the plan soonest (:func:`~.react.defend`); or
    the kill's sends;
 2. else, when nothing of ours is still on its way, the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
-   the cash beyond the stream's, and the kill is called off when we would be dead before he is); else **the
+   the cash beyond the stream's, and the kill is called off when the damage done since it started plus the rest
+   of the stream's no longer reaches its need, or we would be dead before he is); else **the
    plan**: what :func:`~.plan.next` plays now (a due defence step, read before the think and played instead of
    it; else the first open economy step). What is done is read from the board, so after a reaction the bot is
    back at the first open step of each list.
@@ -232,6 +233,7 @@ class PlanPlayer:
         self._pending: list[tuple[Any, int, int | None, Any]] = []
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
+        self._his0 = 0  # his lives when the kill under way started
         self._think_at = self._last_think = 0
         self._kept: tuple | None = None  # :meth:`_key` after the last think
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
@@ -562,10 +564,10 @@ class PlanPlayer:
         self._last_think = tick
         spare = st
         off: list = []
-        if self._stream and not R.stands(st, me, gd, self._stream, self.his_extra_lives):
-            self._stream = []  # we would be dead before he is: the defence takes the kill's cash
-            off = [{"kind": "answer", "what": "the kill is called off: we would be dead before he is",
-                    "state": "taken"}]
+        why = self._stream and R.stands(st, me, gd, self._stream, self._his0, self.his_extra_lives)
+        if why:
+            self._stream = []  # the defence takes the kill's cash
+            off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]
         if self._stream:  # the cash the kill's sends still take is not the defence's
             from bloonsim.match.snapshot import clone_state
 
@@ -591,7 +593,7 @@ class PlanPlayer:
             k = self._kill(st, me, tick)
             if k is not None:
                 self.kills += 1
-                self._stream = list(k[0])
+                self._stream, self._his0 = list(k[0]), R._his(st, me, self.his_extra_lives)
                 acts = self._send(st, me)
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
