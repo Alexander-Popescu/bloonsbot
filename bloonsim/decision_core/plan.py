@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Sequence
@@ -185,6 +185,33 @@ def next_index(steps: Sequence[Step], state: Any, me: int, sold: frozenset | set
     return next((i for i in range(len(steps)) if not done(steps, i, state, me, sold)), None)
 
 
+def respot(steps: Sequence[Step], i: int, q: tuple[float, float]) -> tuple[Step, ...]:
+    """``steps`` with buy step ``i`` and its tower's later steps at spot ``q``."""
+    s = steps[i]
+    return tuple(replace(x, spot=q) if j >= i and x.tower == s.tower and x.spot is not None
+                 and math.dist(x.spot, s.spot) <= SPOT_PX else x for j, x in enumerate(steps))
+
+
+def fit(steps: Sequence[Step], state: Any, me: int, gd: Any, sold: frozenset | set = frozenset(),
+        only: int | None = None, skip: Any = ()) -> tuple[tuple[Step, ...], list[tuple[int, tuple[float, float]]]]:
+    """(``steps`` with each buy step not done whose spot is not legal on ``state`` (``maps_ai.placement.legal``: the
+    mask, a tower standing there) at the legal spot nearest it (``nearest_legal``), its tower's later steps with it
+    (:func:`respot`); the (index, spot) of each step moved). ``only``: that step alone; ``skip``: the steps left as
+    they are (a placement of theirs on its way). The live player and its forks place a plan tower by this one rule."""
+    from bloonsim.maps_ai.placement import legal, nearest_legal
+
+    sd, steps, moved = state.sides[int(me)], tuple(steps), []
+    for i in range(len(steps)) if only is None else (only,):
+        s = steps[i]
+        if s.kind != "buy" or i in skip or done(steps, i, state, me, sold) or legal(sd, gd, str(s.tower), *s.spot):
+            continue
+        q = nearest_legal(sd, gd, str(s.tower), *s.spot)
+        if q is not None:
+            steps = respot(steps, i, q)
+            moved.append((i, q))
+    return steps, moved
+
+
 def _room(state: Any, me: int) -> int:
     """The sends our queue on his side still takes."""
     from bloonsim.constants import SEND_QUEUE_SIZE
@@ -326,5 +353,5 @@ def words(steps: Sequence[Step], i: int) -> str:
 
 
 __all__ = ["END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "SPOT_PX", "Step",
-           "actions", "clock", "cost", "dead", "done", "due", "economy", "gain", "load", "next_index", "save", "score",
-           "step_from", "tower_at", "turn", "words"]
+           "actions", "clock", "cost", "dead", "done", "due", "economy", "fit", "gain", "load", "next_index", "respot",
+           "save", "score", "step_from", "tower_at", "turn", "words"]
