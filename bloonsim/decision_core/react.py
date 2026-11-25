@@ -673,16 +673,17 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     check is run again with ``wait`` False and ``seen`` emptied). ``seen``: what each candidate's last fork found;
     a candidate (:func:`_top`) is forked only when that can have changed (:func:`_open`; ``tally`` counts the
     reasons), so most calls fork nothing. The forks (:func:`run`) are of the real position, the round's own bloons
-    on both tracks. A candidate is forked with everything sold (:func:`funds`), starting now, on his board as it
-    stands; one that does no damage is forked once more with the sends :data:`KILL_AHEAD` times our money pays,
-    and when that is short too, that is what ``seen`` keeps. Those whose damage is at least his lives times the
-    margin are gone through, most damage first, until one still does that damage against the board he has after
-    spending all he has on defence (:func:`_all_in`, with the income of the fork's length). For that one Bloon
-    Boost is settled by two more forks on that board (not used, before the sends, after them: the most damage;
-    not used when it adds none), then his other answer is forked: he sends at us the strongest rush his cash pays
-    (:func:`_counter`) while ours runs and we buy nothing; it is a kill when he has lost the damage before we
-    have lost our lives. The same bloons are then forked with less sold (nothing, then the farms), and the kill
-    with the least sold is returned; the one with everything sold only when none of those is a kill. When no
+    on both tracks. A candidate's bloon set is forked starting now, on his board as it stands, paid by each level
+    of :func:`funds` from the cheapest up (our cash only, then the farms sold, then every tower sold; at each level
+    as many as it pays, a level whose sends have less RBE than the damage needed is skipped), and the first level
+    that kills is returned: its damage is at least his lives times the margin, it still is against the board he
+    has after spending all he has on defence (:func:`_all_in`, with the income of the fork's length), Bloon Boost
+    is settled by two more forks on that board (not used, before the sends, after them: the most damage; not used
+    when it adds none), and his other answer is forked: he sends at us the strongest rush his cash pays
+    (:func:`_counter`) while ours runs and we buy nothing; it is a kill when he has lost the damage before we have
+    lost our lives. A candidate that does no damage at any level is forked once more with the sends
+    :data:`KILL_AHEAD` times our money pays, everything sold, and when that is short too, that is what ``seen``
+    keeps. When no
     candidate does the damage starting now, the one with most damage found so far on his board as it stood, if
     it did any, is forked starting at the next round's start (``wait`` False: not; kept in ``seen`` and forked
     again by the same rule); when it does the damage there on both boards, that start is returned as the wait. At
@@ -760,11 +761,30 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
         return won
 
     full, ahead = levels[-1], None
-    forks = []
     for c in opened:
-        f = fork(full, c)
-        note(c, c[1], f[1])
-        if f[1] <= 0:  # no damage says nothing of how far off it is: once more with more than our money pays
+        stood, deep = 0.0, None  # the most damage on his board as it stood; after his all-in, when it was reached
+        for level in levels:  # cash only, then the farms sold, then every tower: the first level that kills
+            x = c if level is full else next((x for x in rushes(state, me, gd, cash + level[1])
+                                              if _name(x) == _name(c) and x[1] >= need), None)
+            if x is None:
+                continue
+            f = fork(level, x)
+            stood = max(stood, f[1])
+            dmg, row, board = check(level, x, 0, f)
+            if f[1] >= need:
+                deep = max(deep or 0.0, dmg)
+            if dmg < need:
+                continue
+            mode = 2
+            if type(x[3][-1]).__name__ != "SendBloons":
+                dmgs = [fork(level, lay(x, m), board=board)[1] for m in (0, 1)] + [dmg]
+                mode = max((0, 1, 2), key=lambda m: (dmgs[m], -m))
+                row["boost"] = ("no Bloon Boost: it adds no damage", "Bloon Boost before the sends",
+                                "Bloon Boost after the sends")[mode] + f" (damage without / before / after: {dmgs})"
+            if first(level, lay(x, mode), row):
+                return sold(level), lay(x, mode)[3], 0
+        note(c, c[1], stood if deep is None else deep, deep is not None, stood)
+        if stood <= 0:  # no damage says nothing of how far off it is: once more with more than our money pays
             ahead = ahead or {_name(x): x for x in _top(state, me, gd, offset, KILL_AHEAD)[2]}
             p = ahead.get(_name(c))
             if p is not None and p[1] > c[1]:
@@ -773,35 +793,6 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
                 dmg = fork(full, p, board=rich)[1]
                 if dmg < need and p[1] - dmg > c[1]:
                     note(c, p[1], dmg)
-        forks.append((f, c))
-    forks.sort(key=lambda x: -x[0][1])
-    for f, c in forks:
-        if f[1] < need:
-            break
-        dmg, row, board = check(full, c, 0, f)
-        if dmg < need:
-            note(c, c[1], dmg, True, f[1])
-            continue
-        mode = 2
-        if type(c[3][-1]).__name__ != "SendBloons":
-            dmgs = [fork(full, lay(c, m), board=board)[1] for m in (0, 1)] + [dmg]
-            mode = max((0, 1, 2), key=lambda m: (dmgs[m], -m))
-            row["boost"] = ("no Bloon Boost: it adds no damage", "Bloon Boost before the sends",
-                            "Bloon Boost after the sends")[mode] + f" (damage without / before / after: {dmgs})"
-        won = first(full, lay(c, mode), row)
-        for level in levels[:-1]:
-            less = next((x for x in rushes(state, me, gd, cash + level[1]) if _name(x) == _name(c) and x[1] >= need),
-                        None)
-            if less is not None:
-                less = lay(less, mode)
-                d, row, _b = check(level, less)
-                if d >= need and first(level, less, row):
-                    return sold(level), less[3], 0
-        if not won:
-            note(c, c[1], f[1], True)
-        return (sold(full), lay(c, mode)[3], 0) if won else None
-    if forks and forks[0][0][1] < need:
-        check(full, forks[0][1], 0, forks[0][0])
     known = [c for c in top if _name(c) in seen]
     c = max(known, key=found, default=None)  # the most damage found so far: its later starts
     if c is None or found(c) <= 0 or len(starts) < 2:
