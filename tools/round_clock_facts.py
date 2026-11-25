@@ -51,8 +51,6 @@ def play(g, plan, rounds=4):
     for m in range(1, rounds + 1):
         st = r.state
         start = int(r.tick) - P.clock(st)[1]
-        if m in g.peers:
-            g.send(r, g.peers[m]["eco"])
         first, at_med, last_timers = {}, None, []
         while not r.over and int(r.round) == m:
             r = g.fwd(r, 60, **kw)
@@ -110,8 +108,7 @@ def main() -> int:
     sides = g.root.state.config.map_sides
     print("route lengths px (sent route): " + ", ".join(
         f"f{s} {sd} {g.gd.map(a.map).sides[sd].sent_route().length:.0f}" for s, sd in enumerate(sides)), flush=True)
-    print(f"peer ticks per round:{ {m: p['ticks'] for m, p in g.peers.items()} }, eco sends per round: "
-          f"{ {m: len(p['eco']) for m, p in g.peers.items()} } ({g.eco_set})", flush=True)
+    print(f"peer ticks per round:{ {m: p['ticks'] for m, p in g.peers.items()} } ({g.eco_set})", flush=True)
     for xy in a.apps:
         x, y = (float(v) for v in xy.split(","))
         plan = Plan(eco, (Step("buy", "MonkeyApprentice", (x, y), round=3),))
