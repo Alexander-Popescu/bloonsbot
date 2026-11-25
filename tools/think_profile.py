@@ -16,6 +16,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from typing import Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -37,7 +38,8 @@ def q(xs: list[float], p: float) -> float | None:
     return round(s[lo] + (s[hi] - s[lo]) * (k - lo), 4)
 
 
-def run(path: str, out: str, max_ticks: int | None) -> None:
+def run(path: str, out: str, max_ticks: int | None, detail: Sequence[int] = ()) -> None:
+    """``detail``: the think ticks whose forks are described one by one (``details`` in the result)."""
     from bloonsim.decision_core import plan as P
     from bloonsim.decision_core import player as PL
     from bloonsim.decision_core import react as R
@@ -64,6 +66,20 @@ def run(path: str, out: str, max_ticks: int | None) -> None:
         if d == 0 and cur[0] is not None:  # ticks: the ticks the rollout ran (``run``'s res[2] stops at a death)
             cur[0]["forks"].append([phase[0], round(time.perf_counter() - t0, 4), int(res[3].tick) - int(a[0].tick),
                                     R.FORKS[0] - f0 - 1])
+            if "detail" in cur[0]:  # what the fork is: its callers, the stream, sales, start, funding, result
+                fr, callers = sys._getframe(1), []
+                while fr is not None and len(callers) < 4:
+                    callers.append(fr.f_code.co_name)
+                    fr = fr.f_back
+                st = [type(x).__name__ if type(x).__name__ != "SendBloons" else
+                      f"{x.bloonset}{' camo' * bool(x.camo)}{' regrow' * bool(x.regrow)}" for x in kw.get("stream", ())]
+                cnt = {s: st.count(s) for s in dict.fromkeys(st)}
+                cur[0]["detail"].append({
+                    "callers": callers, "by": kw.get("by"), "start": kw.get("start", 0), "lag": kw.get("lag", 0),
+                    "ticks_arg": kw.get("ticks"), "ran": int(res[3].tick) - int(a[0].tick), "whole": kw.get("whole"),
+                    "stream": cnt, "ours": [type(x).__name__ for x in kw.get("ours", ())], "counter": len(kw.get(
+                        "counter", ())), "need": kw.get("need"), "answer": kw.get("answer") is not None,
+                    "cash_me": round(float(a[0].players[int(a[1])].cash), 1), "lost_hurt": [res[0], res[1]]})
         return res
 
     R.run = run_w
@@ -88,6 +104,8 @@ def run(path: str, out: str, max_ticks: int | None) -> None:
             side.update(map=str(sd.map_name), side=str(sd.map_side), slot=int(me))
         outer = cur[0]
         rec = {"tick": int(tick), "round": int(st.round.current or 0), "forks": [], "nested": outer is not None}
+        if int(tick) in detail:
+            rec["detail"] = []
         cur[0] = rec if outer is None else outer
         f0, k0 = R.FORKS[0], self.kill_forks
         t0 = time.perf_counter()
@@ -97,6 +115,9 @@ def run(path: str, out: str, max_ticks: int | None) -> None:
             rec["wall"] = round(time.perf_counter() - t0, 4)
             rec["forks_all"] = R.FORKS[0] - f0
             rec["kill_forks"] = self.kill_forks - k0
+            if "detail" in rec:
+                rec["kill_rows"] = json.loads(json.dumps(self._kill_rows, default=str))
+                Path(f"{out}.t{rec['tick']}.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
             cur[0] = outer
             if outer is None:
                 thinks.append(rec)
@@ -173,12 +194,16 @@ def run(path: str, out: str, max_ticks: int | None) -> None:
         "max_act_in_ticks": None if not aw else round(max(aw) * 60.0, 1),
         "exception": exc, "warm_up_error": summ.get("warm_up_error"), "loop_errors": summ.get("errors"),
         "first_errors": summ.get("first_errors"),
+        "kill_thinks": sum(1 for t in thinks if t["kill_forks"]),
+        "kills": (summ.get("player_report") or {}).get("kills"),
         "slowest": [brief(t) for t in sorted(thinks, key=lambda t: -t["wall"])[:5]],
+        "details": [{**brief(t), "forks": t["detail"], "kill_rows": t.get("kill_rows")} for t in thinks
+                    if "detail" in t],
         "report": {k: v for k, v in (summ.get("player_report") or {}).items() if k in ("kill_think_s",
                    "slowest_think_s", "reactions", "kills", "steps_played", "plan_steps", "kill_checks")},
     }
     Path(out).write_text(json.dumps(res, indent=1, default=str) + "\n", encoding="utf-8")
-    print(json.dumps({k: v for k, v in res.items() if k != "slowest"}, default=str))
+    print(json.dumps({k: v for k, v in res.items() if k not in ("slowest", "details")}, default=str))
 
 
 def main() -> int:
@@ -189,6 +214,7 @@ def main() -> int:
     r.add_argument("trace")
     r.add_argument("--out", required=True)
     r.add_argument("--max-ticks", type=int, default=None)
+    r.add_argument("--detail", type=int, nargs="*", default=(), help="think ticks whose forks are described")
     b = sub.add_parser("batch", help="each trace in its own process, one after the other")
     b.add_argument("out_dir")
     b.add_argument("traces", nargs="+")
@@ -226,7 +252,7 @@ def main() -> int:
         for p in traces():
             print(p.stat().st_size, p)
         return 0
-    run(a.trace, a.out, a.max_ticks)
+    run(a.trace, a.out, a.max_ticks, a.detail)
     return 0
 
 
