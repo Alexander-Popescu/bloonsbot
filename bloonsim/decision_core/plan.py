@@ -81,6 +81,16 @@ def spare(lives: int) -> int:
     return max(0, int(lives) - HALF_LIVES) // BUFFER_RUSHES
 
 
+#: a defence holds only if it would still hold with this many times the lives the fork loses
+DEFEND_MARGIN = 1.25
+
+
+def past(lost: int, lives: int) -> int:
+    """The hold bar: the lives a fork that loses ``lost`` of ``lives`` goes past it, :data:`DEFEND_MARGIN` times
+    ``lost`` (rounded up) minus :func:`spare` of ``lives``; 0: the position holds."""
+    return max(0, math.ceil(lost * DEFEND_MARGIN) - spare(lives))
+
+
 def dead(w: float) -> bool:
     """Whether the score ``w`` (:func:`score`) is a dead position's."""
     return w < _DEAD / 2
@@ -336,6 +346,6 @@ def words(plan: Plan, i: int) -> str:
     return txt if s.round is None else f"{txt} by round {max(1, int(s.round))}"
 
 
-__all__ = ["END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "Plan", "SPOT_PX",
-           "Step", "actions", "claim", "clock", "cost", "dead", "done", "economy", "fit", "load", "next", "open_steps",
-           "respot", "save", "score", "spare", "step_from", "tower_at", "words"]
+__all__ = ["DEFEND_MARGIN", "END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "Plan",
+           "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "economy", "fit", "load", "next",
+           "open_steps", "past", "respot", "save", "score", "spare", "step_from", "tower_at", "words"]
