@@ -155,6 +155,57 @@ def seat_line(g: dict, plan, gd, k: int) -> str:
             + ("; ".join(idle) or "none") + (f" | CRASH {str(g['crash']).splitlines()[0]}" if g.get("crash") else ""))
 
 
+def farm_sales(globs: list[str], day: str) -> int:
+    """``--sales``: the farm sales of the ladder games under ``ladder/<glob>/own/r*/`` whose ``.ladder.json`` was
+    written on ``day`` (YYYY-MM-DD, local time): per sale the game, round, tick, the lives and the rows of the think
+    that issued it, what it sold, and the next farm placement of the bot within 600 ticks after it."""
+    import datetime
+    import math
+    import re
+
+    from bloonsim.live.declog import iter_log
+    from ladder_lib.params import out_dir
+
+    root = out_dir("x", "own", 1).parents[2]
+    files = sorted({f for g in globs for f in root.glob(f"{g}/own/r*/*.ladder.json")
+                    if datetime.date.fromtimestamp(f.stat().st_mtime).isoformat() == day})
+    n = with_sale = 0
+    by: dict = {}
+    for f in files:
+        g = json.loads(f.read_text(encoding="utf-8"))
+        n += 1
+        acts = g.get("bot_actions") or []
+        sales = [a for a in acts if a[2] == "SellTower" and a[3] == FARM and a[6]]
+        if not sales:
+            continue
+        with_sale += 1
+        log = Path(g["log"])
+        recs = [r for r in iter_log(log) if r.get("type") == "plan"
+                for x in r.get("acts") or () if x.startswith("SellTower")] if log.is_file() else []
+        for i, a in enumerate(sales):
+            by[a[1]] = by.get(a[1], 0) + 1
+            r = recs[i] if i < len(recs) else {}
+            rb = next((b for b in acts if b[2] == "PlaceTower" and b[3] == FARM and b[6] and 0 < b[0] - a[0] <= 600),
+                      None)
+            w = [x for x in r.get("weighing") or () if x.startswith(("what is on our side", "answer"))
+                 or (x.startswith("send ") and "no kill" not in x)]
+            lv = (r.get("state") or {}).get("me", {}).get("lives")
+            # the sale rule (react.defend, 026e55a7): the fewest lives lost of every fork without a sale (the fork
+            # with no answer, the cash answers, the waiting fork, the powers) ends below half after the margin
+            lost = [int(m.group(1)) for x in w if ", sells " not in x
+                    for m in [re.search(r"\((\d+) (?:lives )?lost", x)] if m]
+            rule = "-" if lv is None or not lost or any(x.startswith("send ") for x in w) else (
+                "met" if lv - math.ceil(min(lost) * 1.25) < 75 else
+                f"NOT met (fewest lost without a sale {min(lost)}: {lv - math.ceil(min(lost) * 1.25)} left)")
+            print(f"{f.parent.parent.parent.name} {g['fid']} commit {g.get('commit')} r{a[1]} t{a[0]} lives {lv} "
+                  f"sale rule {rule}; sold farm #{a[4]} "
+                  f"({_sale_words(r) if r else '-'}); farm re-bought within 600 ticks: "
+                  + (f"t{rb[0]} at {rb[4]:.0f},{rb[5]:.0f}" if rb else "no") + " | " + " | ".join(w))
+    print(f"games written on {day}: {n}; with a farm sale: {with_sale}; sales by round: "
+          + ", ".join(f"r{k} {v}" for k, v in sorted(by.items())))
+    return 0
+
+
 def verdict_cell(v: dict) -> tuple[str, str, str]:
     w = v.get("whole") or {}
     b, p = w.get("B") or {}, w.get("P") or {}
@@ -173,17 +224,26 @@ def main(argv: list[str] | None = None) -> int:
     from ladder_lib.table import load_games, write_table
 
     ap =argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--map", required=True)
-    ap.add_argument("--side", required=True, choices=("left", "right"))
+    ap.add_argument("--sales", nargs="+", metavar="GLOB", help="only list the farm sales of the ladder games under "
+                                                                "ladder/<GLOB>/own/r*/ written on --day")
+    ap.add_argument("--day", default=None, help="YYYY-MM-DD for --sales (default today)")
+    ap.add_argument("--map", required=False)
+    ap.add_argument("--side", required=False, choices=("left", "right"))
     ap.add_argument("--plans", nargs="*", default=[], choices=PLANS)
     ap.add_argument("--search", nargs=2, action="append", default=[], metavar=("VERSION", "ROUND"))
-    ap.add_argument("--rounds", required=True, help="ladder rounds, comma separated")
+    ap.add_argument("--rounds", help="ladder rounds, comma separated")
     ap.add_argument("--procs", type=int, default=3)
     ap.add_argument("--cap-s", type=float, default=290.0, help="wall seconds a game may take")
     ap.add_argument("--out", default=None)
     ap.add_argument("--tag", default="", help="out versions pvp_<TAG><plan>_<round> (a second run that does not "
                                               "reuse the first's games)")
     a = ap.parse_args(argv)
+    if a.sales:
+        import datetime
+
+        return farm_sales(a.sales, a.day or datetime.date.today().isoformat())
+    if not (a.map and a.side and a.rounds):
+        ap.error("--map, --side and --rounds are required")
     t0 = time.perf_counter()
     table = named()
     plans = {n: table[n] for n in a.plans}
