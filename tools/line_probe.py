@@ -12,9 +12,14 @@ at a time (one process each). Then per side one table row and the flags: an exce
 lives lost, a rush budget under $800 or over $2,500, our side dead, a value over 8 s. ``--profile``: cProfile of the
 valuations and the ticks every Rollout steps per plan; ``--dump``: per side and plan the value, forks and games as
 JSON (no times). ``--rush B``: on the first map side, P2's round-3 rushes of budget B (:func:`rush`).
+``--k K`` (> 1): the value of round K (horizon: round K+2's end) of S1, with ``both`` also P2, and with
+``--prefix FILE`` (a search result: its plan of the side) the prefix, each with two economy items (:func:`plus2`);
+per rush game also the sends taken from the rush round's start and their dollars against what BlueGroup1 would
+land (:func:`traced`), flagged against ``RUSH_MED``. ``--why``: the first plan only, each round's last seen fields.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/line_probe.py [--map M ...] [--side S ...]
         [--shape [both] --apprentice measured|first] [--procs 3] [--profile] [--dump FILE] [--rush B]
+        [--k K [--prefix FILE] [--why]]
 
 Without ``--map``: every map of the ladder seats; without ``--side``: both; a side with no recorded seat
 (``plan_vs_pros.seats``) is skipped.
@@ -72,7 +77,8 @@ def rush(g, plan, budget) -> int:
                 and type(x.action).__name__ == "SendBloons" and int(x.tick) >= start - 300]
         return len(took), sum(float(x.info.get("cost", 0)) for x in took), lives - int(b.lives(ME))
 
-    said, sched = g.rush(base, budget)
+    said, cands = g.rush(base, budget)
+    sched = cands[0]["sched"]
     n = int(budget // 25)
     for name, b, sc, early in (("chooser " + said.split(" (")[0], base, sched, 0),
                                (f"{n}x RedGroup1 from the round's start", base,
@@ -111,17 +117,124 @@ def fixed(g) -> dict:
     plans["os9"] = Plan((Step("buy", farm, (116.0, 148.0)), Step("buy", farm, (220.0, 292.0)),
                          Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
                          Step("eco", income=260.0)))
+    a164 = Step("buy", app, (164.0, 196.0), round=2)
+    plans["os16"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", income=260.0),
+                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("buy", farm, (220.0, 292.0)),
+                          Step("eco", income=270.0), Step("upgrade", farm, (220.0, 292.0), 0, 1),
+                          Step("eco", income=290.0)),
+                         (Step("buy", app, (164.0, 196.0), round=3), Step("upgrade", app, (164.0, 196.0), 1, 1, round=2)))
+    plans["os17"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", income=260.0),
+                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("upgrade", farm, (20.0, 20.0), 0, 2),
+                          Step("eco", income=310.0), Step("buy", farm, (220.0, 292.0))),
+                         (a164, Step("upgrade", app, (164.0, 196.0), 1, 1)))
     return plans
 
 
-def game(mp: str, side: str):
+#: the median dollars of the recorded sender-rounds of $1,000 or more of sends, by round
+#: (``pressure_facts.py --big --rounds 4,5``: round 4 n 30, round 5 n 21)
+RUSH_MED = {4: 1428.0, 5: 1050.0}
+
+
+def game(mp: str, side: str, k: int = 1, prefix=None):
+    from bloonsim.decision_core.plan import Plan
+
     from ladder_lib import search as S
     from ladder_lib.params import LadderParams
 
-    with contextlib.redirect_stdout(io.StringIO()):
-        g = S.Game(mp, side, 1, LadderParams())
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        g = S.Game(mp, side, k, LadderParams(), prefix or Plan())
         g.setup()
+    g.said = out.getvalue().strip()
     return g
+
+
+def plus2(g, plan):
+    """``plan`` with two economy items after its own: a farm at its first free spot (``search.free``), an eco item
+    (``search.eco_item``)."""
+    from bloonsim.decision_core.plan import Plan, Step
+
+    from ladder_lib import search as S
+
+    farm = next(t for t in g.src.place_types if t in g.src.eco)
+    spot = S.free(g, plan, farm)
+    eco = (*plan.economy, *(() if spot is None else (Step("buy", farm, spot),)))
+    return Plan(S.eco_item(g, eco, len(eco)), plan.defence)
+
+
+def traced(S, info: list) -> None:
+    """``Game.end`` and ``Game.rush`` wrapped: a game's end also carries his income and every send of his taken
+    (tick, set, cost); a rush also records the rush round's start tick, the budget and its candidates (tag, words,
+    sends the queue takes, their dollars, lives on the standing board) (in ``info``, in call order)."""
+    from bloonsim.decision_core import plan as P
+
+    end0, rush0 = S.Game.end, S.Game.rush
+
+    def end(self, g, name, said, lives0, samples):
+        d = end0(self, g, name, said, lives0, samples)
+        d["his_inc"] = float(g.income(S.HIM))
+        d["his_sent"] = [(int(x.tick), str(x.action.bloonset), float((x.info or {}).get("cost", 0)))
+                         for x in g.state.action_results if int(x.player) == S.HIM and x.accepted
+                         and type(x.action).__name__ == "SendBloons"]
+        return d
+
+    def rush(self, b, budget):
+        said, cands = rush0(self, b, budget)
+        info.append(dict(start=int(b.tick) - P.clock(b.state)[1], budget=budget,
+                         cands=[(c["tag"], c["words"], c["taken"], c["dollars"], c["lives"]) for c in cands]))
+        return said, cands
+
+    S.Game.end, S.Game.rush = end, rush
+
+
+def clocked(S, seen: dict) -> None:
+    """``--why``: ``Game.fwd`` wrapped. (a) Until the first chunk that goes back in time (the value game's common
+    start played), after every ``react.run`` chunk (its ``answer``, so a call that crosses a round is seen inside
+    it), a line whenever the round flow changes: tick (ticks into the round), per field (natural waves all spawned,
+    natural bloons alive, completed at +ticks), the host's completion and the guest message's arrival (+ticks), the
+    round timers (round, reason, 30-tick periods left), the round messages in flight (kind, deliver tick)
+    (``seen["log"]``). (b) Every call that ends in a later round than it began: (round before, ticks asked, ticks
+    into the new round at its end) (``seen["cross"]``)."""
+    from bloonsim.decision_core import plan as P
+
+    fwd0 = S.Game.fwd
+    seen.update(log=[], cross=[], last=None, t=-1, stop=False)
+
+    def tk(st, x):
+        return None if x is None else int(round(float(x) * 60)) - int(round(float(st.round.round_started_at) * 60))
+
+    def rec(q, _n):
+        st, t = q.state, int(q.tick)
+        if seen["stop"] or t < seen["t"]:
+            seen["stop"] = True
+            return
+        seen["t"] = t
+        row = (int(st.round.current or 0),
+               tuple((all(w.finished for w in sd.spawner.natural_waves), int(sd.round.natural_alive) > 0,
+                      tk(st, sd.round.completed_at)) for sd in st.sides),
+               tk(st, st.round.host_completed_at), tk(st, st.round.guest_completed_at),
+               tuple(sorted((int(x.round), str(x.reason)) for x in st.round.timers)),
+               tuple(sorted((str(m.kind), m.deliver_at, m.posted_tick) for m in st.network if "round" in str(m.kind))))
+        if row != seen["last"]:
+            seen["last"] = row
+            alive = [int(sd.round.natural_alive) for sd in st.sides]
+            left = [(int(x.round), str(x.reason), round((float(x.threshold) - float(x.elapsed)) * 60))
+                    for x in st.round.timers]
+            seen["log"].append(f"t{t} (+{P.clock(st)[1]}) r{row[0]} fields (spawned, alive, completed) "
+                               f"{[(a, n, c) for (a, _b, c), n in zip(row[1], alive)]} host done {row[2]} "
+                               f"guest msg {row[3]} timers (round, reason, ticks left) {left} msgs {row[5]}")
+
+    def fwd(self, r, ticks, **kw):
+        r0 = int(r.round)
+        if not seen["stop"]:
+            a0 = kw.get("answer")
+            kw = dict(kw, answer=(lambda q, n: (rec(q, n), a0(q, n))) if a0 else rec)
+        out = fwd0(self, r, ticks, **kw)
+        if int(out.round) > r0:
+            seen["cross"].append((r0, int(ticks), P.clock(out.state)[1]))
+        return out
+
+    S.Game.fwd = fwd
 
 
 def task(job: tuple) -> dict:
@@ -131,16 +244,35 @@ def task(job: tuple) -> dict:
     import plan_vs_pros as PV
     from ladder_lib import search as S
 
-    mp, side, shape, where, profile = job
-    out = {"map": mp, "side": side, "plans": []}
+    mp, side, shape, where, profile, k, prefix, why = job
+    out = {"map": mp, "side": side, "k": k, "plans": []}
     try:
         t0 = time.perf_counter()
-        g = game(mp, side)
+        pre = None
+        if prefix:
+            import json
+
+            pre = S.plan_of(json.loads(Path(prefix).read_text(encoding="utf-8"))["steps"][side])
+        g = game(mp, side, k, pre)
+        out["peer"] = g.said
         out["spots"] = "; ".join(f"{t} " + " ".join(f"{s[0]:.0f},{s[1]:.0f}" for s in v)
                                  for t, v in g.src.spots.items())
-        plans = {f"S1-{where}": PV.shape(mp, side, 1, where, {})} if shape else fixed(g)
-        if shape == "both":
-            plans.update(fixed(g))
+        if k == 1:
+            plans = {f"S1-{where}": PV.shape(mp, side, 1, where, {})} if shape else fixed(g)
+            if shape == "both":
+                plans.update(fixed(g))
+        else:  # round K: each plan with two economy items (plus2)
+            plans = {"S1+2": plus2(g, PV.shape(mp, side, 1, where, {}))}
+            if shape == "both":
+                plans["P2+2"] = plus2(g, fixed(g)["P2"])
+            if pre is not None:
+                plans["prefix+2"] = plus2(g, g.prev)
+        info: list = []
+        traced(S, info)
+        if why:
+            seen: dict = {}
+            clocked(S, seen)
+            out["why"] = seen
         out["setup_s"] = round(time.perf_counter() - t0, 1)
         prof = ticks = None
         if profile:
@@ -160,9 +292,15 @@ def task(job: tuple) -> dict:
             t, n, n0 = time.perf_counter(), R.FORKS[0], ticks[0] if ticks else 0
             if prof:
                 prof.enable()
+            del info[:]
             v, games = g.value(p)
             if prof:
                 prof.disable()
+            for x, i in zip(games[1:], info):
+                x["rinfo"] = i
+            if why:
+                out.setdefault("cross", []).append((name, list(seen["cross"])))
+                del seen["cross"][:]
             out["plans"].append((name, v, S.words(p), round(time.perf_counter() - t, 1), R.FORKS[0] - n, games))
             if ticks:
                 out.setdefault("ticks", []).append((name, ticks[0] - n0))
@@ -254,11 +392,26 @@ def share(mp: str, side: str, n: int, procs: int) -> int:
     return 0
 
 
+def landed(x: dict) -> float:
+    """The dollars of his sends taken in a rush game from the rush round's start."""
+    i = x.get("rinfo")
+    return 0.0 if i is None else sum(c for t, _s, c in x.get("his_sent", ()) if t >= i["start"])
+
+
 def flags(res: dict, med: dict, fail: dict) -> list[str]:
     out = [f"exception: {res['error'].strip().splitlines()[-1]}"] if res.get("error") else []
+    last = res["k"] + 2
     for name, _v, _w, secs, _f, games in res["plans"]:
-        if secs > 8:
+        if secs > 10:
             out.append(f"{name}: value {secs} s")
+        for x in games:
+            i = x.get("rinfo")
+            if i is None:
+                continue
+            rm, most = RUSH_MED.get(last), max(c[3] for c in i["cands"])
+            if rm and most < 0.5 * min(rm, i["budget"]):
+                out.append(f"{name} {x['name']}: the most dollars a candidate's queue takes ${most:,.0f}, under half "
+                           f"the recorded r{last} median ${rm:,.0f} with ${i['budget']:,.0f} to spend")
         for i, x in enumerate(games):
             tag = f"{name} {x['name']}"
             for r, n in enumerate(x["rounds"], 1):
@@ -273,7 +426,7 @@ def flags(res: dict, med: dict, fail: dict) -> list[str]:
             if x["his_lost"]:
                 out.append(f"{tag}: he lost {x['his_lost']} lives")
             m = re.search(r"budget (\d+)", x["rush"] or "")
-            if m and not 800 <= int(m.group(1)) <= 2500:
+            if m and res["k"] == 1 and not 800 <= int(m.group(1)) <= 2500:
                 out.append(f"{tag}: rush budget ${m.group(1)}")
             if x["dead"]:
                 out.append(f"{tag}: our side dead at t{x['tick']}")
@@ -299,6 +452,10 @@ def main() -> int:
     ap.add_argument("--dump", default=None, help="per side and plan the value, forks and games as JSON (no times)")
     ap.add_argument("--rush", type=float, default=0.0, help="P2's round-3 rushes of this budget (rush())")
     ap.add_argument("--share", type=int, default=0, help="the first N plans the search values: shared work (share())")
+    ap.add_argument("--k", type=int, default=1, help="the round valued (the horizon: round K+2's end); K > 1: "
+                    "S1 (both: and P2, and the prefix) with two economy items (plus2)")
+    ap.add_argument("--prefix", default=None, help="a search result JSON: its plan of the side is the prefix")
+    ap.add_argument("--why", action="store_true", help="the first plan only, with each round's last fields (clocked)")
     a = ap.parse_args()
     maps = a.map or sorted({str(s["map"]) for s in P.ladder_seats(P.load_pool())})
     if a.share:
@@ -307,39 +464,58 @@ def main() -> int:
         g = game(maps[0], a.side[0])
         return rush(g, fixed(g)["P2"], a.rush)
     dump = []
-    jobs = [(m, s, a.shape, a.apprentice, a.profile) for m in maps for s in a.side if PV.seats(m, s)]
+    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why)
+            for m in maps for s in a.side if PV.seats(m, s)]
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)
-    rows = ["| map side | plan | value | s | forks | game: rounds (median) | his buys | his lost | saver | rush "
-            "| our lost |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    rows = ["| map side | plan | value | s | forks | rounds (median) | his income, buys (stream) | his lost | saver "
+            "| rush: candidates (set, sends queued, $ queued, our lives lost in its game) -> counted | our lost "
+            "| dead | our sales |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    last = a.k + 2
     flagged = []
     with multiprocessing.get_context("spawn").Pool(a.procs) as ex:
         for res in ex.imap(task, jobs):
             mp, side = res["map"], res["side"]
             med = {r: statistics.median(v[0]) for r, v in by[mp].items() if v[0]}
-            print(f"\n## {mp} {side} (setup {res.get('setup_s', '-')} s)\nspot table: {res.get('spots', '-')}",
-                  flush=True)
+            print(f"\n## {mp} {side} (setup {res.get('setup_s', '-')} s)\n{res.get('peer', '')}\nspot table: "
+                  f"{res.get('spots', '-')}", flush=True)
             if res.get("error"):
                 print(res["error"], flush=True)
-                rows.append(f"| {mp} {side} | - | ERROR | - | - | - | - | - | - | - | - |")
+                rows.append(f"| {mp} {side} | - | ERROR | - | - | - | - | - | - | - | - | - | - |")
             for name, v, words, secs, forks, games in res["plans"]:
                 dump.append({"side": f"{mp} {side}", "plan": name, "value": v, "forks": forks, "games": games})
                 print(f"({name}) {v:.0f} {words}; {secs} s, {forks} forks", flush=True)
                 for x in games:
+                    i = x.get("rinfo")
                     print(f"    {x['name']} {x['rush']}: rounds {x['rounds']}, {x['lost']} lost, lives at round ends "
                           f"{x['lives']}, eco mean {x['eco']} (first {x['eco_first']}, last {x['eco_last']}), "
-                          f"{x['terms']}, bought {x['bought']}\n      he: bought {x['his_bought']}, sends {x['his']} "
-                          f"at {x['his_sends']}, lives lost {x['his_lost']}; the saver {x['saver']}", flush=True)
-                rush_w = "; ".join(f"{x['name']}: {(x['rush'] or '-').split('; candidates')[0]})" for x in games[1:])
-                rows.append(f"| {mp} {side} | {name} | {v:.0f} | {secs} | {forks} | "
-                            + "; ".join(f"{x['name']} {x['rounds']}" for x in games)
-                            + f" ({', '.join(f'{med.get(r, 0):.0f}' for r in (1, 2, 3))}) | "
-                            + "; ".join(f"{x['name']}: {', '.join(x['his_bought']) or '-'}" for x in games)
-                            + f" | {'/'.join(str(x['his_lost']) for x in games)} | {games[0]['saver']} | {rush_w} | "
-                            + "/".join(str(x["lost"]) for x in games) + " |")
+                          f"{x['terms']}, bought {x['bought']}\n      he: income {x['his_inc']:.0f}, bought "
+                          f"{x['his_bought']}, sends {x['his']} at {x['his_sends']}, lives lost {x['his_lost']}; "
+                          f"the saver {x['saver']}" + ("" if i is None else
+                          f"\n      rush: from t{i['start']}, budget {i['budget']:.0f}, counted {x['counted']}, "
+                          f"${landed(x):,.0f} landed in the counted game"), flush=True)
+                rush_w = "; ".join(f"{x['name']}: " + ", ".join(
+                    f"{c['tag']} {c['words'].split(' $')[0]} {c['taken']} sent ${c['dollars']:,.0f} lost {c['lost']}"
+                    for c in x["cands"]) + f" -> {x['counted']}" for x in games[1:] if x.get("cands"))
+                sales = "; ".join(f"{x['name']}: " + (", ".join(b for b in x["bought"] if " Sell " in b) or "-")
+                                  for x in games[1:])
+                rows.append(f"| {mp} {side} | {name} | {v:.0f} | {secs} | {forks} | {games[0]['rounds']}"
+                            + "".join(f" {x['name']} {x['rounds'][-1]}" for x in games[1:])
+                            + f" ({', '.join(f'{med.get(r, 0):.0f}' for r in range(1, last + 1))}) | "
+                            + f"{games[0]['his_inc']:.0f}, {', '.join(games[0]['his_bought']) or '-'}"
+                            + f" | {'/'.join(str(x['his_lost']) for x in games)} | "
+                            + games[0]["saver"].split(", lives")[0] + f" | {rush_w} | "
+                            + "/".join(str(x["lost"]) for x in games) + " | "
+                            + "/".join("yes" if x["dead"] else "no" for x in games) + f" | {sales} |")
             for name, n in res.get("ticks") or ():
                 ends = [x["tick"] for p in res["plans"] if p[0] == name for x in p[5]]
                 print(f"({name}) ticks stepped {n:,}; the three games' ends {ends}; ratio {n / max(ends):.1f}",
+                      flush=True)
+            for line in (res.get("why") or {}).get("log", ()):
+                print("  flow " + line, flush=True)
+            for name, cr in res.get("cross") or ():
+                print(f"({name}) jumps into the next round (round before, ticks asked, ticks into the new round): {cr}",
                       flush=True)
             for s in res.get("profile") or ():
                 print(s, flush=True)
