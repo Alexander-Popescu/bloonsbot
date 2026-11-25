@@ -441,8 +441,71 @@ def _sales(level):
     return tuple(SellTower(i) for i in level[0])
 
 
+def calloff(spec):
+    """FID,TICK: the league game against the reacting seat to the first kill call-off at or after TICK; there the
+    forks of ``react.stands`` once more with what each sent and what the engine refused."""
+    from bloonsim.league import pool as PO
+    from bloonsim.league.game import resolve_version, run_game
+
+    fid, at = spec.split(",")
+    seen = {}
+    orig = R.stands
+
+    class Stop(Exception):
+        pass
+
+    def spy(state, me, gd, stream, his0, his_towers, offset=0, log=None, pending=()):
+        why = orig(state, me, gd, stream, his0, his_towers, offset, log, pending)
+        if why and int(state.tick) >= int(at):
+            seen.update(state=clone_state(state), args=(me, gd, list(stream), his0, tuple(his_towers), offset,
+                                                        list(pending)), why=why)
+            raise Stop
+        return why
+
+    okill = R.kill
+
+    def kspy(state, *a, **k):
+        res = okill(state, *a, **k)
+        if res and res[1]:
+            seen["start"], seen["kill"] = clone_state(state), res
+        return res
+
+    R.stands, R.kill = spy, kspy
+    pool = PO.load_pool()
+    fx = dict(PO.fixture(pool, fid), opp_kind="pro_reacting", dataset=(pool.get("dataset") or {}).get("path"))
+    run_game(fx, resolve_version("worktree"), "full", None)
+    R.stands, R.kill = orig, okill
+    if "why" not in seen:
+        print("no call-off")
+        return
+    ms, (me, gd, stream, his0, towers, offset, pending) = seen["state"], seen["args"]
+    print(f"t{int(ms.tick)}: {seen['why']}\n  stream {len(stream)}: {words(stream)}; pending "
+          f"{[(type(a).__name__, t) for a, t in pending]}; cash {float(ms.players[me].cash):,.0f}")
+    board = lambda s: sorted(f"{t.type_name} {tuple(t.upgrade_seq)}" for t in s.sides[1 - me].towers.values()  # noqa: E731
+                             if getattr(t, "kind", "tower") == "tower")
+    s0 = seen["start"]
+    print(f"  at the start t{int(s0.tick)} his cash {float(s0.players[1 - me].cash):,.0f}, now "
+          f"{float(ms.players[1 - me].cash):,.0f}; his towers gone since {sorted(set(board(s0)) - set(board(ms)))}, "
+          f"new {sorted(set(board(ms)) - set(board(s0)))}")
+    for label, st, kw in (("as stands", ms, {}), ("with pending", ms, {"issued": pending}),
+                          ("from the start's position, the start's stream", s0,
+                           {"lag": R.KILL_LAG, "ours": seen["kill"][0], "stream": seen["kill"][1]}),
+                          ("from the start's position, the stream left", s0,
+                           {"lag": R.KILL_LAG, "ours": seen["kill"][0]})):
+        kw = dict(kw)
+        sm = kw.pop("stream", stream)
+        lag = kw.get("lag", 0)
+        lost, hurt, n, r, _ = R.run(st, me, gd, stream=sm, by=me, ticks=R.RUSH_TICKS + lag, foe=True,
+                                    answer=R._answer(1 - me, gd, towers, lag + R.DELAY_TICKS * bool(lag))[0], **kw)
+        res = [x for x in r.state.action_results if int(x.player) == me]
+        rej = Counter(str(x.reason) for x in res if not x.accepted)
+        print(f"  {label}: lost {lost} hurt {hurt} ticks {n} ours accepted {sum(x.accepted for x in res)} "
+              f"refused {dict(rej)} his lives {int(r.state.players[1 - me].lives)}")
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--calloff", help="FID,TICK: the first kill call-off of that reacting game at or after TICK")
     ap.add_argument("--part", default="0/1")
     ap.add_argument("--only")
     ap.add_argument("--no-controls", action="store_true")
@@ -457,6 +520,8 @@ def main():
     ap.add_argument("--trace", help="MID,SEAT,ROUND: the kill's fork there, every 60 ticks, with and without it")
     ap.add_argument("--sum", nargs="+", help="the counts and fired rows of --scale outputs")
     a = ap.parse_args()
+    if a.calloff:
+        return calloff(a.calloff)
     if a.sum:
         return summary(a.sum)
     i, n = (int(x) for x in a.part.split("/"))
