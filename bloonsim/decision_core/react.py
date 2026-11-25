@@ -70,6 +70,7 @@ class Answer:
     cost: float
     sells: tuple[str, ...] = ()
     group: int = 0
+    short: bool = False  # the cash and every farm sale together do not pay it: it can only be waited for
 
 
 def money(s: P.Step) -> bool:
@@ -262,7 +263,8 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: Sequence[
     not done and can be played now, in plan order: a tower's placement, the next tier of a standing tower; (1) the
     next tier of each standing defence tower, cheapest first; (2) Red Hot Spikes; (3) Tower Boost (:func:`powers`,
     of the names ``only``); (4) a new tower of each defence type of ``towers`` at the map's spot; then the
-    purchases of (0), (1) and (4) the cash does not cover, paid by farm sales, in the same order."""
+    purchases of (0), (1) and (4) the cash does not cover, paid by farm sales, in the same order; one the
+    cash and every farm sale together do not pay is listed among them as ``short`` (it is only waited for)."""
     from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.lab.answers import price_actions
     from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
@@ -301,8 +303,11 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: Sequence[
         if cash + sum(x[1] for x in sells) >= c:
             out.append(Answer(label, tuple(SellTower(x[0]) for x in sells) + (a,), float(c),
                               tuple(x[2] for x in sells), group))
+        else:
+            out.append(Answer(label, (a,), float(c), (), group, True))
     out += powers(ms, side, gd, only)
-    return sorted(out, key=lambda x: (bool(x.sells), x.group, x.cost * (x.group != 0)))  # stable: (0) in plan order
+    # stable: (0) in plan order
+    return sorted(out, key=lambda x: (bool(x.sells) or x.short, x.group, x.cost * (x.group != 0)))
 
 
 def powers(ms: Any, side: int, gd: Any, only: Sequence[str] | None = None) -> list[Answer]:
@@ -341,12 +346,13 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     half the starting lives (``plan.HALF_LIVES``; below half already: with no life lost), counting
     :data:`DEFEND_MARGIN` times the lives the fork loses. When it does not, fork the answers in their order
     (:func:`answers`) until :data:`HOLD_N` of them hold or the resort (:func:`_resort`) of the first that holds
-    ends. The answers paid by farm sales are tried only when the fork with no answer ends too low
-    (:data:`SALE_MARGIN`) and so does the fork that buys the first of them from cash as soon as the cash covers it
-    (``late``, no money step of the plan played before it); else nothing is sold and the leak is taken, and when
+    ends. When none of the answers the cash pays holds, the first purchase the cash does not pay is forked as
+    bought from cash as soon as the cash covers it (``late``, no money step of the plan played before it). When
     that waiting fork loses fewer lives than the fork with no answer its row says ``keep``: the player plays no
     money step until the cash has bought it, and an answer that does not hold is bought only if its fork ends
-    better than the waiting one. An answer paid by farm sales holds when its fork does not end too low (the bar
+    better than the waiting one. The answers paid by farm sales are tried only when the fork with no answer and
+    the waiting fork both end too low (:data:`SALE_MARGIN`); else nothing is sold and the leak is taken.
+    An answer paid by farm sales holds when its fork does not end too low (the bar
     that allowed the sale). Those that hold are forked on with the plan
     played after the answer as the bot plays it (each step when due and when
     the cash covers it) until every open plan step up to the checkpoint is done: the open steps due by the end of
@@ -394,24 +400,23 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     from bloonsim.league.game import BOT_POWERS
 
     for a in answers(state, me, gd, towers, steps, sold, BOT_POWERS):
-        if held and _resort(a) != _resort(held[0]) or a.sells and not sales:
+        beyond = bool(a.sells) or a.short  # the cash does not pay it
+        if held and (beyond or _resort(a) != _resort(held[0])):
             break
-        if a.sells and sale is None:  # a farm is sold only when no answer and waiting for the cash both end too low
+        if beyond and sale is None:  # the first purchase the cash does not pay: the fork that waits for its cash
             buy = tuple(x for x in a.actions if type(x).__name__ != "SellTower")
-            sale = low(base[2])
-            if sale:
-                lost, _his, n, r, _at = run(state, me, gd, late=buy, steps=steps, sold=sold)
-                sale = low(lost)
-                w = P.score(economy_of(r.state, me, gd) if after(lost) > 0 else 0.0, after(lost), n)
-                if not sale and w > best[0]:  # waiting ends better than the answers the cash pays now
-                    best = (w, None)
-                row("answer", "wait for the cash, then " + a.label, (after(lost), 0.0, lost),
-                    "too low: farm sales are tried" if sale else "nothing is sold", cost=a.cost,
-                    keep=not sale and lost < base[2])
-            else:
-                row("answer", "farm sales", base, "not tried: the fork with no answer is not too low", cost=0.0)
-            if not sale:
-                break
+            lost, _his, n, r, _at = run(state, me, gd, late=buy, steps=steps, sold=sold)
+            sale = sales and low(base[2]) and low(lost)  # a farm is sold only when both end too low
+            w = P.score(economy_of(r.state, me, gd) if after(lost) > 0 else 0.0, after(lost), n)
+            if not sale and w > best[0]:  # waiting ends better than the answers the cash pays now
+                best = (w, None)
+            row("answer", "wait for the cash, then " + a.label, (after(lost), 0.0, lost),
+                "too low: farm sales are tried" if sale else "nothing is sold", cost=a.cost,
+                keep=not sale and lost < base[2])
+        if beyond and not sale:
+            break
+        if a.short:
+            continue
         f = fork(a.actions)
         if f[4]:  # never weighed as if it had been made
             row("answer", a.label, f, "refused by the engine in the fork", cost=a.cost, sells=list(a.sells))
@@ -742,7 +747,8 @@ def _all_in(state: Any, him: int, gd: Any, towers: Sequence[str], ticks: int) ->
     said: list[str] = []
     while True:
         was = board(r.state)
-        a = next((a for a in answers(r.state, him, gd, towers, only=()) if a.actions not in refused), None)
+        a = next((a for a in answers(r.state, him, gd, towers, only=()) if not a.short and a.actions not in refused),
+                 None)
         if a is None:
             return r.state, said
         for x in a.actions:

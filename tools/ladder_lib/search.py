@@ -291,7 +291,8 @@ class Game:
                 self.invest(p)
                 if not p.over and int(p.lives(ME)) >= min(int(c.lives(ME)), P.HALF_LIVES):
                     break
-                a = next((a for a in R.answers(c.state, ME, self.gd, self.towers) if not a.sells and a.group != 3),
+                a = next((a for a in R.answers(c.state, ME, self.gd, self.towers) if not a.sells and not a.short
+                          and a.group != 3),
                          None) if i < DEF_TRIES else None
                 if a is None:
                     break
