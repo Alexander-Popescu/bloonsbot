@@ -113,9 +113,235 @@ def waves(r):
         print(f"  {n} x {w.bloon}: first {(s + d / n) * 60:.0f}, last {(s + d) * 60:.0f}", flush=True)
 
 
+NOT_DEFENCE = ("BananaFarm", "MonkeyBank", "MonkeyFarmer")
+HOST_DELAYS = ((262, 280), (110, 130))  # host clear +4.5 s, both done with the host last +2.0 s
+
+
+def rec_clears(rep, off, rst):
+    """{(slot, round): the recorded clear tick into the round}: slot 0 (host) = the first HostStartingARound of
+    round r+1 with a host-clear delay (``HOST_DELAYS``); slot 1 (guest) = its OpponentRoundComplete of round r."""
+    from bloonsim.replay import format as F
+
+    out = {}
+    for m in rep.events(F.EventType.HostStartingARound, F.EventType.OpponentRoundComplete):
+        if m.event is None or not m.event.ok:
+            continue
+        f, t = m.event.fields, int(m.tick) - off
+        if m.event_type == int(F.EventType.HostStartingARound) and m.client == 0:
+            r = int(f["round"]) - 1
+            d = round(float(f["host_time"]) * 60) - off - t
+            if r in rst and any(a <= d <= b for a, b in HOST_DELAYS):
+                out.setdefault((0, r), t - rst[r])
+        elif m.event_type == int(F.EventType.OpponentRoundComplete) and m.client == 1:
+            r = int(f["round"])
+            if r in rst:
+                out.setdefault((1, r), t - rst[r])
+    return out
+
+
+def board(rec, s, t):
+    """Seat ``s``'s towers after its actions before ``t``: [type, p1, p2, x, y]."""
+    b = {}
+    for a in sorted(rec.get("actions") or (), key=lambda a: int(a["tick"])):
+        if int(a["tick"]) >= t:
+            break
+        if int(a.get("p", -1)) != s or a.get("tower") is None:
+            continue
+        k, typ = int(a["tower"]), a.get("type")
+        if typ == "PlaceTower":
+            b[k] = [a.get("tower_type"), 0, 0, round(float(a["x"])), round(float(a["y"]))]
+        elif typ == "UpgradeTower" and k in b and a.get("path") in (0, 1):
+            b[k][1 + int(a["path"])] += 1
+        elif typ == "SellTower":
+            b.pop(k, None)
+    return list(b.values())
+
+
+def lost(tl, a, b):
+    prev, n = None, 0
+    for t, v in tl:
+        if v is None:
+            continue
+        if t <= a:
+            prev = v
+        elif t < b:
+            if prev is not None and v < prev:
+                n += prev - v
+            prev = v
+    return n
+
+
+def field_rounds(rec, rounds=4, only=None):
+    """Every field-round 1..``rounds`` of ``rec`` (module docstring of ``--all``) as dicts."""
+    from bloonsim.league import paths
+    from bloonsim.league.validity import RecordGame
+    from bloonsim.players.pro import record_round_starts
+    from bloonsim.replay.parser import load_replay
+
+    mid = rec["match_id"]
+    off = int(rec.get("tick_offset") or 0)
+    rst = record_round_starts(dict(rec))
+    rp = paths.main_checkout() / "game_data" / "traces" / "replays" / f"{mid}.btdbreplay"
+    if not rp.exists() or rounds + 1 not in rst:
+        return []
+    rc = rec_clears(load_replay(rp, with_actions=False), off, rst)
+    want = [(s, r) for s in (0, 1) for r in range(1, rounds + 1)
+            if (s, r) in rc and (only is None or (mid, s, r) in only)]
+    if not want:
+        return []
+    g = RecordGame(rec, "base")
+    r = g.r
+    end = rst[max(x[1] for x in want) + 1]
+    while int(r.tick) < end and g.advance(30, edits=True):
+        pass
+    done, starts, leak = {}, {}, {0: [], 1: []}
+    for e in r.state.events.events:
+        k = str(getattr(e.kind, "value", e.kind))
+        if k == "round_completed":
+            done.setdefault((int(e.side), int(e.data["round"])), int(e.tick))
+        elif k == "round_started":
+            starts.setdefault(int(e.data["round"]), int(e.tick))
+        elif k == "bloon_leaked":
+            leak[int(e.side)].append((int(e.tick), int(e.data.get("rbe") or 0)))
+    out = []
+    for s, k in want:
+        if k not in starts:
+            continue
+        a, b = rst[k], rst[k + 1]
+        # None: the simulated field had not cleared when the next round started (the record's start, imposed)
+        sim = done[(s, k)] - starts[k] if (s, k) in done and done[(s, k)] < starts.get(k + 1, 1 << 40) else None
+        sends = [x for x in rec.get("actions") or () if x.get("type") == "SendBloons" and int(x.get("p", -1)) == 1 - s
+                 and a - 300 <= int(x["tick"]) - off < a + max(sim or 0, rc[(s, k)])]
+        tl = [(int(t) - off, v) for t, v in (rec.get("lives") or {}).get(str(s)) or ()]
+        out.append({"mid": mid, "map": rec.get("map"), "slot": s, "round": k, "rec": rc[(s, k)], "sim": sim,
+                    "towers": board(rec, s, a + off + rc[(s, k)]), "sent": len(sends),
+                    "lost_rec": lost(tl, a, b), "lost_sim": sum(n for t, n in leak[s] if a <= t < b)})
+    return out
+
+
+def table(files):
+    import json
+    import statistics as S
+    from collections import defaultdict
+
+    allrows = [json.loads(line) for f in files for line in Path(f).read_text().splitlines() if line.strip()]
+    rows = [x for x in allrows if x["sim"] is not None]
+    cen = [x for x in allrows if x["sim"] is None]
+    print(f"recorded clear, simulated field not clear by the (imposed) next round start: {len(cen)} of {len(allrows)}; "
+          "by round " + str({k: sum(x["round"] == k for x in cen) for k in range(1, 5)}) + "; with sent bloons "
+          f"{sum(x['sent'] > 0 for x in cen)}: " + ", ".join(f"{x['mid']}/{x['slot']}/r{x['round']} rec {x['rec']}"
+                                                            for x in cen[:40]))
+
+    late = [x for x in allrows if x["sim"] is None or x["sim"] - x["rec"] > 30]
+    types = sorted({t[0] for x in allrows for t in x["towers"]})
+    share = sorted(((sum(any(t[0] == ty for t in x["towers"]) for x in late) / max(1, len(late)),
+                     sum(any(t[0] == ty for t in x["towers"]) for x in allrows) / len(allrows), ty) for ty in types),
+                   reverse=True)
+    print(f"late (not clear or sim - rec > 30): {len(late)}; tower type on the field, share of late against share of "
+          "all: " + ", ".join(f"{ty} {a:.0%}/{b:.0%}" for a, b, ty in share[:12]))
+
+    def q(xs):
+        xs = sorted(xs)
+        return (f"n {len(xs)}, median {S.median(xs):+.0f}, p10 {xs[len(xs) // 10]:+.0f}, p90 {xs[(9 * len(xs)) // 10]:+.0f}, "
+                f"|d|<=10: {sum(abs(x) <= 10 for x in xs)}" if xs else "n 0")
+
+    d = lambda x: x["sim"] - x["rec"]  # noqa: E731
+    print(f"## sim - rec clear ticks ({len({x['mid'] for x in rows})} records)\n\nall: {q([d(x) for x in rows])}")
+    for k in sorted({x["round"] for x in rows}):
+        print(f"round {k}: {q([d(x) for x in rows if x['round'] == k])}")
+    for lab, f in (("sent bloons", lambda x: x["sent"] > 0), ("no sent bloons", lambda x: x["sent"] == 0)):
+        print(f"{lab}: {q([d(x) for x in rows if f(x)])}")
+    by = defaultdict(list)
+    for x in allrows:
+        de = [t for t in x["towers"] if t[0] not in NOT_DEFENCE]
+        if x["sent"] == 0 and len(de) == 1:
+            by[f"{de[0][0]} {de[0][1]}/{de[0][2]}"].append(x)
+    print("\none defence tower, no sent bloons (not clear: the simulated field had not cleared by the next start):")
+    for k, xs in sorted(by.items(), key=lambda kv: -len(kv[1])):
+        ds = sorted(d(x) for x in xs if x["sim"] is not None)
+        nc = [x for x in xs if x["sim"] is None]
+        print(f"  {k}: n {len(ds)}" + (f", median {S.median(ds):+.0f}, range {ds[0]:+d}..{ds[-1]:+d}" if ds else "")
+              + f"; not clear {len(nc)}" + (": " + ", ".join(f"{x['mid']}/{x['slot']}/r{x['round']} rec {x['rec']}"
+                                                              for x in nc) if nc else ""))
+
+
+def patch(var):
+    """A temporary override for this run only: range=F, cool=F, speed=F (x factor on MonkeyApprentice weapons and
+    their projectiles), pierce=N (+N NumPersists), radius=R (+R px on every projectile without a ``Radius``)."""
+    k, v = var.split("=")
+    if k == "radius":  # + R px on every Radius-less projectile, both engines
+        from bloonsim.engine import projectiles as PJ
+        from bloonsim.fast import static as ST
+
+        for mod in (PJ, ST):
+            f0 = mod._default_radius
+            mod._default_radius = (lambda f: lambda *a, **kw: f(*a, **kw) + float(v))(f0)
+        return
+    from bloonsim.data.gamedata import GameData
+
+    res, seen = GameData.resolved, set()
+
+    def walk(tasks):
+        for t in tasks:
+            if t.type == "Projectile":
+                if k == "pierce" and "NumPersists" in t.params:
+                    t.params["NumPersists"] = t.params["NumPersists"] + int(v)
+                mv = t.params.get("Movement")
+                if k == "speed" and isinstance(mv, dict) and "Speed" in mv:
+                    mv["Speed"] = mv["Speed"] * float(v)
+            walk(t.children)
+
+    def resolved(self, typ, *a, **kw):
+        rt = res(self, typ, *a, **kw)
+        if typ == "MonkeyApprentice" and id(rt) not in seen:
+            seen.add(id(rt))
+            for w in rt.weapons:
+                if w is None:
+                    continue
+                if k == "range" and "TargetRange" in w.params:
+                    w.params["TargetRange"] = w.params["TargetRange"] * float(v)
+                if k == "cool" and "CooldownTime" in w.params:
+                    w.params["CooldownTime"] = w.params["CooldownTime"] * float(v)
+                walk(w.tasks)
+        return rt
+    GameData.resolved = resolved
+
+
 def main(argv):
+    import json
+
     if "--waves" in argv:
         waves(int(argv[argv.index("--waves") + 1]))
+        return
+    if "--table" in argv:
+        table(argv[argv.index("--table") + 1:])
+        return
+    if "--all" in argv:
+        from bloonsim.league import paths
+        from bloonsim.players.pro import load_records
+
+        part, n = (int(x) for x in argv[argv.index("--all") + 1].split("/"))
+        out = Path(argv[argv.index("--out") + 1])
+        only = None
+        if "--only" in argv:
+            only = {(m, int(s), int(r)) for m, s, r in
+                    (x.split(":") for x in argv[argv.index("--only") + 1].split(","))}
+        if "--var" in argv:
+            patch(argv[argv.index("--var") + 1])
+        recs = load_records(str(paths.records_dir()))
+        mids = [m for i, m in enumerate(sorted(recs)) if i % n == part]
+        if only is not None:
+            mids = [m for m in mids if any(m == o[0] for o in only)]
+        with out.open("w") as f:
+            for m in mids:
+                try:
+                    rows = field_rounds(recs[m], only=only)
+                except Exception as e:  # noqa: BLE001 - a record that does not replay is a line
+                    print(f"{m}: {type(e).__name__}: {e}", flush=True)
+                    continue
+                for x in rows:
+                    f.write(json.dumps(x) + "\n")
+                print(f"{m}: {len(rows)} field-rounds", flush=True)
         return
     rounds, cash, mids = 6, [], []
     i = 0
