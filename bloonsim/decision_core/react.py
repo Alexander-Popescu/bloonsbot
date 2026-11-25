@@ -8,8 +8,7 @@ actions, a list of his, and a stream of sends by one side. A fork returns the li
 plan's checkpoint was reached. Nothing here has a price.
 
 Named numbers (each a parameter, nothing else is tuned): :data:`HOLD_TICKS`, :data:`HOLD_N`, :data:`GOAL_N`,
-:data:`RUSH_TICKS`, :data:`RUSH_N`, :data:`KILL_MARGIN`, :data:`KILL_AHEAD`, :data:`KILL_N`, :data:`DEFEND_MARGIN`,
-:data:`SALE_MARGIN`.
+:data:`RUSH_TICKS`, :data:`RUSH_N`, :data:`KILL_MARGIN`, :data:`KILL_AHEAD`, :data:`KILL_N`, :data:`DEFEND_MARGIN`.
 """
 
 from __future__ import annotations
@@ -43,10 +42,6 @@ KILL_N = 3
 #: a kill's first send lands this many ticks after its sales are decided (live: each sale is clicked and verified,
 #: then the send panel is opened; session arena_20261124_plan: two sales and the panel, about 460)
 KILL_LAG = 450
-#: a farm is sold only when the fork with no answer, and the fork that waits for the cash, each end too low: above
-#: half the starting lives, the lives left, counting this many times the lives the fork loses, are under (2 - this)
-#: times half the starting lives; at or below half, a life lost. Death is the same case.
-SALE_MARGIN = 1.10
 #: a fork is stepped in chunks of this many ticks
 CHUNK_TICKS = 30
 #: our action lands this many ticks after it is decided (:func:`delay`): a send (and any action not in
@@ -401,12 +396,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     the answers' order, until one holds: that one is the waiting fork (the purchase a think buys once the cash
     is there); when none holds, the one that loses fewest lives (its row's ``keep``: it loses fewer than the fork
     with no answer). An answer that does not hold is bought only if its fork ends better than the waiting one.
-    While a think finds the position not holding, no economy step is played (:func:`money_step`). A power (Red Hot Spikes, Tower Boost) is forked only when no answer the cash pays
-    holds, the waiting fork does not hold and the fork with no answer ends below ``plan.HALF_LIVES`` counting the
-    margin; above that the leak is taken. The answers paid by farm sales are tried only when the fork with no answer and
-    the waiting fork both end too low (:data:`SALE_MARGIN`); else nothing is sold and the leak is taken.
-    An answer paid by farm sales holds when its fork does not end too low (the bar
-    that allowed the sale). Those that hold are forked on with the plan
+    While a think finds the position not holding, no economy step is played (:func:`money_step`). A power (Red Hot
+    Spikes, Tower Boost), then the answers paid by farm sales, are forked only when no answer the cash pays holds,
+    the waiting fork does not hold and the fork with no answer ends below ``plan.HALF_LIVES`` counting the margin;
+    above that the bot buys from cash, waits for cash or takes the leak. Those that hold are forked on with the plan
     played after the answer as the bot plays it (``plan.next``) until every open plan step up to the checkpoint is
     done: the next :data:`GOAL_N` open economy steps. A fork runs at least to the next round's end
     and at most to the end of the round after it. The answer returned is the one with fewest lives below half, then
@@ -428,8 +421,6 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     need = lives - P.spare(lives)
     after = lambda lost: lives - math.ceil(lost * DEFEND_MARGIN) if lost < lives else 0  # noqa: E731
     holds = lambda lost: P.past(lost, lives) == 0  # noqa: E731
-    low = lambda lost: lost >= 1 if lives <= P.HALF_LIVES else \
-        lives - lost * SALE_MARGIN < (2 - SALE_MARGIN) * P.HALF_LIVES  # noqa: E731
     # the order of fork ends: the lives left up to ``need`` first, then ``plan.score``
     rank = lambda left, r, n: (min(left, need), P.score(economy_of(r.state, me, gd) if left > 0 else 0.0, left, n))  # noqa: E731
     new = lambda acts: tuple(x for x in acts if all(x != y for y, _t in pending))  # noqa: E731 - not on its way
@@ -462,7 +453,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         return None
     held: list[Answer] = []
     best: tuple[tuple, Answer | None] = (base[1], None)
-    sale: bool | None = None
+    # deep: the fork with no answer ends below half after the margin and no cash answer and no wait holds
+    deep: bool | None = None
     from bloonsim.league.game import BOT_POWERS
 
     todo = answers(state, me, gd, towers, steps, sold, BOT_POWERS, owed(pending, state, me, gd))
@@ -476,13 +468,12 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             rows.append({"kind": "answer", "what": a.label, "state": "taken"})
             return a
         best = max(best, (f[1], a), key=lambda x: x[0])
-    waited = False  # the waiting fork holds
     for a in [a for a in todo if a.group != 0 or a.sells or a.short]:
         power, beyond = a.group in (2, 3), bool(a.sells) or a.short  # beyond: the cash does not pay it
         if held and (beyond or _resort(a) != _resort(held[0])):
             break
-        if (power or beyond) and sale is None:  # the purchases the cash does not pay: a fork each that waits for its cash
-            waits, sale = [], False
+        if (power or beyond) and deep is None:  # the purchases the cash does not pay: a fork each that waits for its cash
+            waits, waited = [], False
             for b in (b for b in todo if b.sells or b.short):
                 buy = new(x for x in b.actions if type(x).__name__ != "SellTower")
                 waits.append((run(state, me, gd, late=buy, steps=own(buy), sold=sold, issued=pending), b))
@@ -492,16 +483,17 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
                 (lost, _his, n, r, _at), b = waits[-1] if holds(waits[-1][0][0]) else \
                     min(waits, key=lambda x: x[0][0])  # none holds: the one that leaks least
                 waited = holds(lost)
-                sale = sales and low(base[2]) and low(lost)  # a farm is sold only when both end too low
+            deep = base[0] < P.HALF_LIVES and not waited  # a power, then a farm sale, only below half
+            if waits:
                 w = rank(after(lost), r, n)
-                if not sale and w > best[0]:  # waiting ends better than the answers the cash pays now
+                if not deep and w > best[0]:  # waiting ends better than the answers the cash pays now
                     best = (w, None)
                 row("answer", "wait for the cash, then " + b.label, (after(lost), 0.0, lost),
-                    "too low: farm sales are tried" if sale else "nothing is sold", cost=b.cost,
-                    keep=not sale and lost < base[2])
-        if power and (waited or base[0] >= P.HALF_LIVES):  # a power only when no purchase holds, below half
-            continue
-        if beyond and not sale:
+                    "below half: powers and farm sales are tried" if deep else "nothing is sold", cost=b.cost,
+                    keep=lost < base[2])
+        if (power or a.sells) and not (deep and (sales or power)):
+            if power:
+                continue
             break
         if a.short:
             continue
@@ -509,8 +501,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         if f[4]:  # never weighed as if it had been made
             row("answer", a.label, f, "refused by the engine in the fork", cost=a.cost, sells=list(a.sells))
             continue
-        ok = not low(f[2]) if a.sells else holds(f[2])  # a sale is judged by the bar that allowed it
-        row("answer", a.label, f, "holds" if ok else "does not hold", cost=a.cost, sells=list(a.sells))
+        ok = holds(f[2])
+        row("answer", a.label, f, cost=a.cost, sells=list(a.sells))
         if ok:
             held.append(a)
             if len(held) == HOLD_N:
