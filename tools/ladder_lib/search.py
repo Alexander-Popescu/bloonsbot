@@ -17,8 +17,9 @@ stream (:meth:`Game.peer` playing our plan, :meth:`Game.stream`) is sent at us f
 K+2 the games part: (1) the stream; (2) a rush at the round's start; (3) a rush at half the round (the peer's
 length of it), no eco in round K+2 in either. The rush: of ``react.rushes`` for the cash of the saver at the rush
 tick (the peer from round K's start with no plan and no eco, his reaction holding the eco stream: his cash at
-round K+2's start, plus the income paid by the rush tick) the row that takes most lives from the towers standing
-at the round's start alone. His actions in each game are submitted at the ticks his queue takes them
+round K+2's start, plus the income paid by the rush tick), chosen once a search (:meth:`Game.choose`): the set
+whose whole stream, as the queue takes it, takes most lives from the prefix's towers at round K+2's start alone.
+His actions in each game are submitted at the ticks his queue takes them
 (:meth:`Game.queue`, on the game's own board at the round's start); games with the same schedule are played once.
 The plan's value: the fewest lives left of the three games (``plan.score``'s order), then the mean of their
 economies; dead in one: dead.
@@ -163,6 +164,7 @@ class Game:
         #: the search's roots: the prefix with its bought items first, and its bought items alone
         self.roots = list(dict.fromkeys([Plan(*(b + tuple(s for x, s in lst if not x) for b, lst in zip(bought, lists))),
                                          Plan(*bought)]))
+        self.rushes = self.choose(self.go(r, self.k + 2, kw))
 
     def arm(self, r: Any) -> None:
         """His field plays what the peer has (the round's end, ``match.rounds``, then waits for his clear as in a
@@ -387,22 +389,38 @@ class Game:
         for off, a in acts:
             r.submit(HIM, a, at_tick=max(int(r.tick), start + off))
 
-    def rush(self, r: Any, budget: float) -> tuple[str, list]:
-        """Of the sets of ``react.rushes`` for ``budget`` the one whose row takes most lives from the towers standing
-        on ``r`` alone, sent as many times as ``budget`` pays (no count cap: the queue takes them as fast as it
-        does), its Bloon Boost after: (words: budget, set, count, cost; the stream)."""
+    def choose(self, b: Any) -> dict[str, tuple[str, list]]:
+        """The rush of each rush game, chosen once a search on ``b`` (the prefix's board at round K+2's start): of
+        the sets of ``react.rushes``' rows (each set, camo / regrow as the game sells it), as many as the saver's
+        budget at the rush tick pays, the one whose stream, taken by the queue from the rush tick to the round's end
+        (:meth:`queue`), takes most lives from the towers standing on ``b`` alone to the stream's end (ties: most
+        sends taken); its Bloon Boost after. {game: (words, (tick into the round, action) the schedule from the
+        rush tick)}; every candidate printed (set, bought, taken, lives)."""
+        from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
         from bloonsim.match.sends import quote
 
-        row = max((x[3] for x in R.rushes(r.state, HIM, self.gd, budget)), default=[],
-                  key=lambda s: R.run(r.state, ME, self.gd, stream=s, by=HIM, ticks=R.RUSH_TICKS)[0])
-        if not row:
-            return f"no send (budget {budget:.0f})", []
-        a = row[0]
-        cost = float(quote(r.state, self.gd, HIM, a.bloonset, a.camo, a.regrow).cost)
-        n = int(budget // cost)
-        return (f"{n}x {a.bloonset}{' camo' * a.camo}{' regrow' * a.regrow} ${n * cost:.0f} (budget {budget:.0f})",
-                [a] * n + [x for x in row if type(x).__name__ != "SendBloons"])
+        pm, sv, out = self.peers[self.k + 2], self.saver, {}
+        start, half = int(b.tick) - P.clock(b.state)[1], pm["ticks"] // 2
+        for name, at, budget in (("rush", 0, sv["cash"]),
+                                 ("rush late", half, sv["cash"] + sv["inc"] * self.payouts(sv["timer"], half))):
+            best, said = (-1, -1, "no send", []), []
+            rows = {x[3][0]: [y for y in x[3] if type(y).__name__ != "SendBloons"]
+                    for x in R.rushes(b.state, HIM, self.gd, budget)}
+            for a, boost in rows.items():
+                q = quote(b.state, self.gd, HIM, a.bloonset, a.camo, a.regrow)
+                n = int(budget // float(q.cost))
+                sched = self.queue(b, [(at, x) for x in [a] * n + boost], pm["ticks"], start, HIM)
+                g = b.clone()
+                self.send(g, sched)
+                lost = R.run(g.state, ME, self.gd, by=HIM, whole=True, ticks=pm["ticks"] + R.RUSH_TICKS)[0]
+                took = sum(type(x).__name__ == "SendBloons" for _o, x in sched)
+                w = f"{n}x {a.bloonset}{' camo' * a.camo}{' regrow' * a.regrow} ${n * float(q.cost):.0f}"
+                said.append(f"{w}: taken {took}, {lost} lives")
+                best = max(best, (lost, took, f"{w} (budget {budget:.0f}, taken {took})", sched), key=lambda x: x[:2])
+            out[name] = (best[2], best[3])
+            print(f"{name} (budget {budget:.0f}): " + "; ".join(said) + f" -> {best[2]}", flush=True)
+        return out
 
     def value(self, plan: Plan) -> tuple[float, list[dict]]:
         """(the value of ``plan`` (module docstring), its three games' ends)."""
@@ -421,15 +439,10 @@ class Game:
             r = self.go(r, m + 1, kw, int(r.tick) - P.clock(r.state)[1] + pm["ticks"] - CHUNK if pm else 0)
             lives.append(int(r.lives(ME)))
         base = self.go(r, last, kw)
-        pm, sv = self.peers[last], self.saver
-        start, half = int(base.tick) - P.clock(base.state)[1], pm["ticks"] // 2
-        # his schedule in each game (ticks into the round, action: :meth:`queue`); a schedule is played once
-        plans = [("stream", "", pm["eco"])]
-        for name, budget in (("rush", sv["cash"]),
-                             ("rush late", sv["cash"] + sv["inc"] * self.payouts(sv["timer"], half))):
-            words, stream = self.rush(base, budget)
-            plans.append((name, words, self.queue(
-                base, [(0 if name == "rush" else half, x) for x in stream], pm["ticks"], start, HIM)))
+        pm = self.peers[last]
+        start = int(base.tick) - P.clock(base.state)[1]
+        # his schedule in each game (ticks into the round, action); a schedule is played once
+        plans = [("stream", "", pm["eco"])] + [(name, *self.rushes[name]) for name in ("rush", "rush late")]
         games, done = [], {}
         for name, said, sched in plans:
             key = tuple((o, repr(x)) for o, x in sched)
