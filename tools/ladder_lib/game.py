@@ -108,6 +108,7 @@ class Driver:
         """Run until round ``target`` has started (True; ``r.tick`` = T(target) + 1) or the match ended / the cap
         (False)."""
         from bloonsim.fast.rollout import StopWhen
+        from bloonsim.league import game as G
 
         r = self.r
         target = int(target)
@@ -130,10 +131,10 @@ class Driver:
                 s.last_observed_tick = t
                 acts = s.player.act(obs)
                 if acts:
-                    at = t + max(0, s.reaction_delay_ticks)
                     rnd = int(r.round)
                     log = self.bot_log if i == self.bot else self.pro_log
                     for a in acts:
+                        at = G.land_at(s, t, a)
                         sa = r.submit(i, a, at_tick=at)
                         log.append((int(at), rnd, i, int(sa.seq), a))
                 s.next_decision_tick = t + max(1, s.decision_period_ticks)
