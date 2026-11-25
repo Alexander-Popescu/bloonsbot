@@ -104,8 +104,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         by: int | None = None, counter: Sequence[Any] = (), start: int = 0, need: float | None = None,
         lag: int = 0, foe: bool = False,
         steps: Sequence[P.Step] = (), sold: Any = (), ticks: int = HOLD_TICKS,
-        towers: Sequence[str] | None = None, goal: int | None = None, least: int = 0, late: Sequence[Any] = ()
-        ) -> tuple[int, int, int, Any, int | None]:
+        towers: Sequence[str] | None = None, goal: int | None = None, least: int = 0, late: Sequence[Any] = (),
+        sales: bool = True) -> tuple[int, int, int, Any, int | None]:
     """One fork of ``state``: (lives we lost, lives he lost, ticks it ran: to the death when a side dies, the fork's
     rollout at its end, the ticks after which every step of ``steps`` up to index ``goal`` was done: None, not within
     ``ticks``). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
@@ -121,7 +121,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     (:func:`money_step`): in a fork with no ``towers`` no think runs (a think is forks of its own), so it is the
     line in which no later think buys, and the step waits only for ``late``. ``towers``: our loadout; given, we
     defend in the fork as live (on every think the answer of :func:`defend` to what is on our side, played before
-    any plan step) and keep our real lives."""
+    any plan step) and keep our real lives; ``sales`` False: no answer that sells is taken."""
     from bloonsim.constants import SEND_QUEUE_SIZE
     from bloonsim.fast.rollout import Rollout
     from bloonsim.match.actions import CollectAt
@@ -151,7 +151,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         nonlocal think, keep, steps
         steps = P.fit(steps, ms, me, gd, sold)[0]
         rows: list = []
-        a = defend(ms, me, gd, towers, steps, sold, rows)
+        a = defend(ms, me, gd, towers, steps, sold, rows, sales)
         keep = keeps(rows)
         think = now + (THINK_TICKS if a is None else DELAY_TICKS + 6)
         return [] if a is None else list(a.actions)
@@ -335,8 +335,8 @@ def _resort(a: Answer) -> tuple:
     return bool(a.sells), max(a.group, 2)
 
 
-def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[P.Step], sold: Any, rows: list
-           ) -> Answer | None:
+def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[P.Step], sold: Any, rows: list,
+           sales: bool = True) -> Answer | None:
     """Fork the position :data:`HOLD_TICKS` ahead with the plan followed. It holds when the fork ends with at least
     half the starting lives (``plan.HALF_LIVES``; below half already: with no life lost), counting
     :data:`DEFEND_MARGIN` times the lives the fork loses. When it does not, fork the answers in their order
@@ -359,7 +359,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     whose hold fork ends best (most lives; dead, the longest survival), if it ends better than doing nothing. An
     answer the engine refuses in its fork is a row and is not weighed. None:
     the position holds, or no answer helps. An answer is bought at the think that finds it. Every fork is a row of
-    ``rows`` (the overlay's list).
+    ``rows`` (the overlay's list). ``sales`` False: the answers paid by farm sales are not tried.
 
     At most 2 + the answers + :data:`HOLD_N` forks."""
     from bloonsim.economy.ledger import round_ticks
@@ -394,7 +394,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     from bloonsim.league.game import BOT_POWERS
 
     for a in answers(state, me, gd, towers, steps, sold, BOT_POWERS):
-        if held and _resort(a) != _resort(held[0]):
+        if held and _resort(a) != _resort(held[0]) or a.sells and not sales:
             break
         if a.sells and sale is None:  # a farm is sold only when no answer and waiting for the cash both end too low
             buy = tuple(x for x in a.actions if type(x).__name__ != "SellTower")

@@ -25,20 +25,21 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    the lines that come out get the test of 5 with their whole line.
 7. The defence requirement of round k (`Game.requirement`, `Game.holds`), computed before the search. A board holds
    round r when, of `react.rushes` for the peer budget (the board's income x the income payouts of round r,
-   `ledger.round_ticks` / `give_cash_timer`), each forked from the start of round r with that round's bloons and
-   the towers standing alone (no think, no power, nothing bought or sold), loses at most `allowance(r)` =
-   max((start lives - `HALF_LIVES`) // (`END_ROUND` - 1), (start lives - `HALF_LIVES`) >> (r - 1)) lives (150
-   lives: 37 in round 2, 18, 9, then 4 from round 5). The board of the stored plan's rounds before k, played to
-   the start of round k+1 with nothing bought, gets purchases until it holds round k+1: each time, of every next
-   upgrade of a standing non-farm tower and every new non-farm tower at the search's spots for it (cash not
-   counted), the one with the most lives saved per dollar against the worst rush (an upgrade before a new tower
-   within 10%); it stops when nothing saves a life. Every line has these steps by the end of round k:
+   `ledger.round_ticks` / `give_cash_timer`), the row that takes most lives from the towers standing alone (no
+   think, no power, nothing bought or sold), forked again with the bot defending as live (the line its plan, the
+   board's cash and the income the engine pays, Red Hot Spikes, no Tower Boost, no sale: `react.run(sales=False)`),
+   loses at most `allowance` = (start lives - `HALF_LIVES`) // `REQ_RUSHES` (3) = 25 lives; every fork runs on to
+   the end of round r. The board of the stored plan's rounds before k, played to the start of round k+1 with
+   nothing bought and its cash set to 0, gets purchases until it holds round k+1: each time, of every next upgrade
+   of a standing non-farm tower and every new non-farm tower at the search's spots for it (the cost not taken from
+   the cash), the one with the most lives saved per dollar (an upgrade before a new tower within 10%); it stops
+   when nothing saves a life. Every line has these steps by the end of round k:
    - in round k the next missing step is offered at every layer when the cash pays it;
    - a line valued at round k's end (`Game.playout`) buys the steps it is missing there; when its cash does not
      pay, its score there is that of one life below half;
-   - a line kept at round k's end that misses steps and whose own board does not hold round k+1 (against the
-     requirement's peer budget) buys them then,
-     as steps of round k, or is dropped when its cash does not pay (every line dropped: all are kept as they are).
+   - a line kept at round k's end that misses steps and whose own board with its own cash does not hold round
+     k+1 (against the requirement's peer budget) is played again from the round's start with them bought at its
+     last layer of round k, or is dropped when its cash does not pay (every line dropped: all are kept as they are).
    The steps are ordinary steps of the stored plan.
 
 ## Older design
