@@ -537,6 +537,10 @@ def can_place(env: Env, tower: str, x: float, y: float) -> bool:
 
 #: the nearest legal spot is looked for on a grid of this many px around the point, nearest first
 LEGAL_STEP_PX = 2.0
+#: before that grid: the point clamped into the field's bounds for the tower's footprint, then a grid of
+#: FINE_STEP_PX around the clamped point out to FINE_PX (a spot on a narrow legal band at the field's edge, e.g. a
+#: mirrored farm spot 0.4 px past the bound: space_station right, OPEN_ISSUES 185)
+FINE_PX, FINE_STEP_PX = 4.0, 0.5
 #: the other side of a mirrored map: a defence tower's spot is the best of the legal spots this near the mirrored
 #: point, by its view of the track in this many bins of route fraction
 EQUIV_PX, VIEW_BINS = 24.0, 20
@@ -571,21 +575,29 @@ def legal(side: Any, gd: "GameData", tower: str, x: float, y: float) -> bool:
 
 @lru_cache(maxsize=256)
 def _mask_spots(gd: "GameData", map_name: str, map_side: Any, tower: str, x: float, y: float) -> tuple:
-    """The grid points around ``(x, y)`` (:func:`_around`, nearest first) the map side's mask allows ``tower`` on:
-    the part of ``engine.placement.can_place`` that no standing tower changes."""
+    """The points the map side's mask allows ``tower`` on (the part of ``engine.placement.can_place`` that no
+    standing tower changes), in the order they are tried: ``(x, y)`` clamped into the field's bounds for the tower's
+    footprint and the :data:`FINE_STEP_PX` grid around it out to :data:`FINE_PX`, nearest first; then the
+    :data:`LEGAL_STEP_PX` grid around ``(x, y)`` (:func:`_around`, nearest first)."""
     from bloonsim import constants as C
     from bloonsim.data.mask import mask_allows
     from bloonsim.engine.placement import footprint_of
 
     fp, mask = footprint_of(gd, tower), gd.map(map_name).sides[map_side].mask
-    bounds = (0.0, float(C.SIDE_WIDTH), 0.0, float(C.SIDE_HEIGHT))
-    return tuple(q for _d, q in _around(x, y) if mask_allows(mask, fp, *q, bounds))
+    W, H = float(C.SIDE_WIDTH), float(C.SIDE_HEIGHT)
+    bounds = (0.0, W, 0.0, H)
+    hx, hy = (fp.radius, fp.radius) if fp.use_radius else (fp.w / 2.0, fp.h / 2.0)
+    cx, cy = min(max(x, hx), W - hx - 0.01), min(max(y, hy), H - hy - 0.01)
+    n = int(FINE_PX / FINE_STEP_PX)
+    fine = sorted((math.hypot(i, j) * FINE_STEP_PX, (cx + i * FINE_STEP_PX, cy + j * FINE_STEP_PX))
+                  for i in range(-n, n + 1) for j in range(-n, n + 1) if math.hypot(i, j) <= n)
+    return tuple(q for _d, q in fine + list(_around(x, y)) if mask_allows(mask, fp, *q, bounds))
 
 
 def nearest_legal(side: Any, gd: "GameData", tower: str, x: float, y: float,
                   avoid: Sequence[tuple[str, tuple[float, float]]] = ()) -> tuple[float, float] | None:
-    """The legal spot (:func:`legal`) nearest ``(x, y)`` inside the field, on a :data:`LEGAL_STEP_PX` grid; None:
-    nowhere. The mask's part of the test is kept per point asked for (:func:`_mask_spots`); the standing towers'
+    """The first legal spot (:func:`legal`) of :func:`_mask_spots`' order: near ``(x, y)`` clamped into the field
+    (:data:`FINE_PX`), else nearest ``(x, y)`` on a :data:`LEGAL_STEP_PX` grid; None: nowhere. The mask's part of the test is kept per point asked for (:func:`_mask_spots`); the standing towers'
     part (``engine.placement.overlap_check``) is made on each call. ``avoid``: (tower, spot) taken as if that tower
     stood there (a placement refused there, the plan's open spots)."""
     from bloonsim.data.mask import footprints_overlap
