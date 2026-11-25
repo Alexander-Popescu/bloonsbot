@@ -121,8 +121,10 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   value, at least the purchase's price (``cash_before`` is the record's ledger model from a <= 2 s old cash sample),
   plus the costs of its submissions still in flight (``Rollout.invalidate``). The seat's money then follows the
   record at every purchase: pickup timing, missed bank withdrawals and lives-driven income cannot make a recorded
-  purchase unaffordable. Counters ``cash_keyed`` (purchases with a recorded cash), ``cash_set`` (times the cash was
-  changed), ``cash_set_abs`` (the summed absolute change).
+  purchase unaffordable. At the same moment each standing bank holds the record's balance of that bank
+  (``replay.ledger.Ledger.bank_balance``, the midpoint, :meth:`ProReplayPlayer._set_banks`). Counters ``cash_keyed``
+  (purchases with a recorded cash), ``cash_set`` (times the cash was changed), ``cash_set_abs`` (the summed absolute
+  change), ``bank_set``, ``bank_set_abs`` (the same for the banks).
 
 Counters (:meth:`ProReplayPlayer.stats`, copied into the game record by the harness): ``actions`` (the slot's playable
 inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least once), ``deferred_done`` (of those,
@@ -376,6 +378,10 @@ class ProReplayPlayer:
         self._cash_r: Any = None
         #: (o) (recorded tick, input type) -> the record's cash_before of the slot's purchases, in record order
         self._rec_cash: dict[tuple[int, str], list[float]] | None = None
+        #: (o) the record and its tick offset, and its ledger (``replay.ledger.Ledger``, built at the first sync) whose
+        #: bank balances set the seat's banks at each record-cash sync
+        self._bank_rec: tuple[dict[str, Any], int] | None = None
+        self._ledger: Any = None
         self._init_state()
 
     @classmethod
@@ -453,8 +459,8 @@ class ProReplayPlayer:
         self.n_phase_locked = self.n_phase_fallback = 0
         self.n_submitted = self.n_accepted = self.n_deferred = self.n_deferred_done = 0
         self.n_retried = self.n_skipped = 0
-        self.n_cash_keyed = self.n_cash_set = 0
-        self.cash_set_abs = 0.0
+        self.n_cash_keyed = self.n_cash_set = self.n_bank_set = 0
+        self.cash_set_abs = self.bank_set_abs = 0.0
         #: (j) inferred withdrawals among the inputs, accepted, and accepted paying less than inferred (the sim's
         #: bank held less: it withdraws what is there)
         self.n_wd = self.n_wd_done = self.n_wd_short = 0
@@ -521,6 +527,7 @@ class ProReplayPlayer:
             if self.record_cash and self.dataset is not None and self.match_id is not None:
                 rec = load_records(str(self.dataset)).get(str(self.match_id)) or {}
                 off = int(rec.get("tick_offset") or 0)
+                self._bank_rec = (rec, off)
                 for a in rec.get("actions") or ():
                     if (int(a.get("p", -1)) == self.slot and a.get("type") in _CASH_TYPES
                             and a.get("cash_before") is not None):
@@ -827,6 +834,32 @@ class ProReplayPlayer:
             p.cash = v
             r.invalidate()
 
+    def _set_banks(self, t: int) -> None:
+        """(o) [record-cash] Each standing bank of the seat, bound to its placement ordinal, holds the record's
+        balance of that bank at engine tick ``t`` (``Ledger.bank_balance``: the midpoint of its interval, after the
+        inferred withdrawals). Counter ``bank_set`` (times a balance was changed), ``bank_set_abs``."""
+        from bloonsim.replay.ledger import Ledger
+
+        if self._bank_rec is None or self.gd is None:
+            return
+        rec, off = self._bank_rec
+        if self._ledger is None:
+            self._ledger = Ledger(rec, self.gd)
+        _lo, _hi, per = self._ledger.bank_balance(self.slot, int(t) + off)
+        r = self._cash_r
+        towers = r.state.sides[self.player].towers
+        changed = False
+        for k, (lo, hi) in per.items():
+            tw = towers.get(self._placed.get(k)) if self._placed.get(k) is not None else None
+            bank = getattr(tw, "bank", None)
+            v = (float(lo) + float(hi)) / 2.0
+            if bank is not None and abs(float(bank.balance) - v) > 1e-3:
+                self.n_bank_set += 1
+                self.bank_set_abs += abs(float(bank.balance) - v)
+                bank.balance, changed = v, True
+        if changed:
+            r.invalidate()
+
     def _drop(self, it: _Item, why: str) -> None:
         self.dropped_by[why] += 1
         self._miss(it, f"dropped:{why}")
@@ -1063,6 +1096,7 @@ class ProReplayPlayer:
                     # it; its cash_before is a model of a <= 2 s old sample), the submissions still in flight added
                     c = max(float(it.cash), cost)
                     self._set_cash(c + sum(s.cost for s in self._sent))
+                    self._set_banks(t)
                     cash, it.cash = c, None
                 if why is None and cost > cash + 1e-6:
                     why = "cash"
@@ -1252,7 +1286,8 @@ class ProReplayPlayer:
             # (o) [record-cash] purchases keyed to a recorded cash_before; times the cash was set, and the summed
             # absolute correction
             wd = {**wd, "cash_keyed": self.n_cash_keyed, "cash_set": self.n_cash_set,
-                  "cash_set_abs": round(self.cash_set_abs, 1)}
+                  "cash_set_abs": round(self.cash_set_abs, 1), "bank_set": self.n_bank_set,
+                  "bank_set_abs": round(self.bank_set_abs, 1)}
         if self.retime:
             sh = sorted(self._shifts)
             wd = {**wd, "retime": True, "retimed": self.n_retimed,
