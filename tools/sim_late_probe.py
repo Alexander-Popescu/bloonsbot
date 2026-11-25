@@ -426,7 +426,19 @@ ap.add_argument("--trace", nargs="+", help="TRACE SLOT [T0 [IGNORE ...]] with --
                                              "the trace the record was built from, frame by frame")
 ap.add_argument("--lag", type=int, help="replayed sends land this many ticks after their stamp (a trace record: 0)")
 ap.add_argument("--rtt", help="paths.PRO_SEND_RTT_TICKS for this run: N, or none (every send at its stamp + --lag)")
+ap.add_argument("--unk", nargs="+", help="KEY=VALUE ...: UnknownsConfig fields for this run (str, int, float, bool)")
 a = ap.parse_args()
+if a.unk:
+    from bloonsim.unknowns import UnknownsConfig
+    _init = UnknownsConfig.__init__
+    kv = dict(x.split("=", 1) for x in a.unk)
+
+    def _unk_init(self, *args, **kw):
+        _init(self, *args, **kw)
+        for k, v in kv.items():
+            cur = getattr(self, k)
+            object.__setattr__(self, k, (v == "True") if isinstance(cur, bool) else type(cur)(v))
+    UnknownsConfig.__init__ = _unk_init
 if a.rtt is not None:
     paths.PRO_SEND_RTT_TICKS = None if a.rtt == "none" else int(a.rtt)
 if a.dataset:
