@@ -7,6 +7,7 @@
   sim_late_probe.py --match MID --events SLOT R0 R1 [Q]     record lives steps beside sim leaks, per Q ticks
   sim_late_probe.py --match MID --watch SLOT T0 T1 STEP     the field's bloons and weapons every STEP ticks
   sim_late_probe.py --match MID --acts T0 T1 [--all]        the record's actions, boards, lives
+  sim_late_probe.py --match MID --cash SLOT                 the record-cash sync beside the seat's banks
   sim_late_probe.py --match MID --trace TRACE SLOT [T0 [IGNORE ...]]   the base game against the recorder trace its
       record was built from (tools/build_dataset.py --out DIR --ingest TRACE --no-sim), frame by frame: first difference
   --dataset DIR   the records dataset folder (default paths.PRO_RECORDS_DATASET);  --lag N   send lag (a trace record: 0)
@@ -236,8 +237,46 @@ def watch(mid, slot, t0, t1, step):
                 continue
             print(f"    {t.id} {t.type_name} {t.p1}/{t.p2} ({t.x:.0f},{t.y:.0f}) {t.targeting} en {t.enabled} "
                   + " ".join(f"[{w.slot} {w.phase.name} {w.timer:.3f} tg {w.target}]" for w in t.weapons if w))
-        if not game.advance(step):
+        stop = r.tick + step
+        while r.tick < stop and game.advance(min(V.IMPOSE_EVERY_TICKS, stop - r.tick)):
+            pass  # the imposed round start needs a call at least every IMPOSE_EVERY_TICKS
+        if r.tick < stop:
             break
+
+
+def cash(mid, slot):
+    """Seat ``slot``'s record-cash sync ((o), ``ProReplayPlayer._set_cash``) beside its banks: every cash change with
+    the banks' summed balance, every bank withdrawal and tower sale paid; totals of the raises and cuts."""
+    from bloonsim.match.events import EventKind
+    game = V.RecordGame(_rec(mid), "base")
+    r, pl = game.r, game.players[slot]
+    rows = []
+    orig = pl._set_cash
+
+    def bank():
+        return sum(float(t.bank.balance) for t in r.state.sides[slot].towers.values()
+                   if getattr(t, "bank", None) is not None and t.kind == "tower" and not t.flags.get("sold"))
+
+    def set_cash(v):
+        c = float(r.state.players[slot].cash)
+        if abs(c - v) > 1e-3:
+            rows.append((int(r.tick), "sync", round(v - c, 1), round(bank(), 1)))
+        orig(v)
+    pl._set_cash = set_cash
+    i = 0
+    while game.advance(60):
+        evs = r.state.events.events
+        for e in evs[i:]:
+            if e.player == slot and e.kind in (EventKind.BANK_WITHDRAWN, EventKind.TOWER_SOLD):
+                rows.append((int(e.tick), e.kind.value, round(float(e.data.get("amount") or e.data.get("value") or 0), 1),
+                             round(bank(), 1)))
+        i = len(evs)
+    up = sum(x[2] for x in rows if x[1] == "sync" and x[2] > 0)
+    dn = sum(x[2] for x in rows if x[1] == "sync" and x[2] < 0)
+    for x in sorted(rows):
+        print(*x)
+    print(f"sync raises {up:.1f} cuts {dn:.1f}; raises while a bank held a balance "
+          f"{sum(x[2] for x in rows if x[1] == 'sync' and x[2] > 0 and x[3] > 0):.1f}")
 
 
 def trace_diff(mid, path, slot, t0, ignore):
@@ -309,6 +348,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--acts", nargs=2, help="T0 T1 with --match: the record's actions in engine ticks")
 ap.add_argument("--events", nargs="+", help="SLOT R0 R1 [TICKS PER ROW, default 60] with --match")
 ap.add_argument("--watch", nargs=4, help="SLOT T0 T1 STEP with --match: the field's bloons and weapons")
+ap.add_argument("--cash", type=int, help="SLOT with --match: the record-cash sync beside the seat's banks")
 ap.add_argument("--file")
 ap.add_argument("--band", default="11-15")
 ap.add_argument("--match")
@@ -337,6 +377,8 @@ elif a.match and a.acts:
         acts(m, *[int(x) for x in a.acts], brief=not a.all)
 elif a.match and a.trace:
     trace_diff(a.match, a.trace[0], int(a.trace[1]), int(a.trace[2]) if len(a.trace) > 2 else 0, a.trace[3:])
+elif a.match and a.cash is not None:
+    cash(a.match, a.cash)
 elif a.match and a.watch:
     watch(a.match, *[int(x) for x in a.watch])
 elif a.match and a.events:
