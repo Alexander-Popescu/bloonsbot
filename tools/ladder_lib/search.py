@@ -15,8 +15,7 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
 * for the lines valued at a round m's end (:meth:`Game.futures`): the mean of the score over three futures of
   round m, each forked from the line's board at the round's start and played to its end with the bot playing as
   live (``react.run`` with the loadout: the line its plan, its round-m steps played by the live rules, the answers
-  of ``react.defend`` on every think, farm sales and Red Hot Spikes as live, no Tower Boost: a plan does not rest
-  on a limited power): (a) the round's own bloons only; (b) the peer's rush in round m from the round's start;
+  of ``react.defend`` on every think, farm sales as live, no power: a plan does not rest on a limited power): (a) the round's own bloons only; (b) the peer's rush in round m from the round's start;
   (c) the same rush started half the round later. Every step is so valued against a rush in its own round. The
   rush: of ``react.rushes`` for the peer budget of round m the row that takes most lives from the towers standing
   at the round's start alone. Each future's end is scored by :meth:`Game.forward` (its economy read at the start
@@ -62,7 +61,7 @@ N_COVER = 4
 FORWARD_ROUNDS, DEF_TRIES = 4, 3
 #: the power the plan may spend: Red Hot Spikes, free (the owner: they cost nothing and are useless after a few
 #: rounds). The boosts are never plan moves
-SPIKES, TOWER_BOOST = "TrackPower_RedHotSpikes", "TowerPower_Boost"
+SPIKES = "TrackPower_RedHotSpikes"
 PLAN_POWERS: tuple[str, ...] = (SPIKES,)
 SIDES = ("left", "right")
 ME, HIM = 0, 1
@@ -379,8 +378,8 @@ class Game:
         """The value at the end of round m of the line ``line``, its board ``r0`` at the round's start and ``r``
         at its end: the mean score of three futures of round m, each forked from ``r0`` with the bot playing as
         live (``react.run`` with the loadout: ``line`` its plan, its round-m steps played by the live rules, the
-        answers of ``react.defend`` on every think, farm sales and Red Hot Spikes as live, every Tower Boost use
-        set as spent) to the start of round m+1 (what is left of the round once the fork is over: the towers
+        answers of ``react.defend`` on every think, farm sales as live, every use of every power of ours set as
+        spent, the plan's own Red Hot Spikes steps included) to the start of round m+1 (what is left of the round once the fork is over: the towers
         alone; a rush that outlasts the round: to its end), its end scored by :meth:`forward` at the start of
         round m+1+``FORWARD_ROUNDS``: (a) the round's own bloons; (b) the peer's rush (of ``react.rushes`` for
         ``budget[m]`` the row that takes most lives from the towers standing at the round's start alone) from the
@@ -395,9 +394,8 @@ class Game:
         m, steps, length = int(r0.round), steps_of(line), int(r.tick) - int(r0.tick)
         ms = clone_state(r0.state)
         ms.players[HIM].cash = budget = self.budget[m]
-        for t in ms.players[ME].powers:  # no Tower Boost: a plan does not rest on a limited power
-            if str(t.power) == TOWER_BOOST:
-                t.uses = int(t.max_uses)
+        for t in ms.players[ME].powers:  # no power: a plan does not rest on a limited power (the live bot's margin)
+            t.uses = int(t.max_uses)
         spikes = lambda s: sum(int(t.uses) for t in s.players[ME].powers if str(t.power) == SPIKES)  # noqa: E731
         kw = dict(by=HIM, ticks=R.RUSH_TICKS)
         words, stream = max(((x[0], x[3]) for x in R.rushes(ms, HIM, self.gd, budget)),

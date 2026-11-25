@@ -16,7 +16,8 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
 5. The futures (`Game.futures`): a line valued at a round m's end is worth the mean score of three futures of
    round m, each forked from the line's board at the round's start with the bot playing as live (`react.run` with
    the loadout: the line its plan, its round-m steps played by the live rules, the answers of `react.defend` on
-   every think, farm sales and Red Hot Spikes as live, every Tower Boost use set as spent) and played to the start
+   every think, farm sales as live, every use of every power of ours set as spent: powers stay the live bot's
+   margin) and played to the start
    of round m+1: (a) the round's own bloons; (b) the peer's rush from the round's start, until it is out and its
    bloons are gone; (c) the same rush half the round's length later. Every step is valued against a rush in its
    own round. The rush: of `react.rushes` for the peer budget of round m the row that takes most lives from the
