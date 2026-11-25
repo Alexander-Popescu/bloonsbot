@@ -1201,6 +1201,9 @@ class LiveLoop:
             if not keep:
                 self._not_enacted(token, "every action refused by the guard or held back")
                 return
+            skipped = [a for a, _t in paced if not any(a is k for k in keep)]
+            if skipped:  # never submitted: the player is told (it has no result to wait for)
+                self._not_run(token, skipped, "refused by the guard or held back")
             tx = transaction_of(keep, tick, req.seq, gaps=kgaps, ticks_per_s=tps, token=token or "")
         else:
             ktags = [None] * len(tx.steps)

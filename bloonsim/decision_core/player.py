@@ -43,11 +43,12 @@ PERIOD_TICKS = R.THINK_TICKS
 #: when the danger trigger fires, the next think comes this soon after the last (after a reaction: the answer's
 #: landing delay, ``react.delay``, plus 6)
 URGENT_TICKS = R.DELAY_TICKS + 6
-#: an action of ours with no result after this many ticks is taken as lost (above the live maximum decision ->
-#: result, 230 ticks, ``tools/live_measure.py``)
+#: an action of ours whose result is final (accepted / ok, or ``failed`` live) and whose effect is not seen this
+#: many ticks after that result is taken as lost; an action with no result yet is never re-issued
 RETRY_TICKS = 240
 #: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted, or ``failed`` live (input sent,
 #: the effect not seen in time: it may still come), they stay pending until it does or :data:`RETRY_TICKS` pass
+#: after that result
 LANDED_KINDS = ("PlaceTower", "UpgradeTower", "SellTower", "ActivatePower")
 #: the queue shows this many steps
 QUEUE_N = 6
@@ -226,6 +227,7 @@ class PlanPlayer:
         self.weighing: list[dict[str, Any]] = []
         self._kill_rows: list[dict[str, Any]] = []
         self._answer: list[Any] = []  # the last think's reaction answer (urgent live: ``tx_cancel``)
+        self._final: dict[int, int] = {}  # id of a pending action -> the tick of its final result (the retry clock)
         # (action, tick, plan step, its mark: :meth:`_mark`) with no result yet
         self._pending: list[tuple[Any, int, int | None, Any]] = []
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
@@ -286,7 +288,10 @@ class PlanPlayer:
         self.enact_results(getattr(obs, "action_results", None) or ())
         self._follow(st, me)
         self._fit(st, me)
-        self._pending = [x for x in self._pending if tick - x[1] <= RETRY_TICKS and not self._landed(st, me, x)]
+        # the retry clock of an action starts at its final result (:meth:`enact_results`); until then it stays pending
+        self._pending = [x for x in self._pending if tick - self._final.get(id(x[0]), tick) <= RETRY_TICKS
+                         and not self._landed(st, me, x)]
+        self._final = {k: v for k, v in self._final.items() if any(id(x[0]) == k for x in self._pending)}
         lives = int(st.players[me].lives)
         leak, self._lives = self._lives is not None and lives < self._lives, lives
         if urgent or in_danger(obs_deep_rbe(obs), leak):
@@ -335,7 +340,7 @@ class PlanPlayer:
     def enact_results(self, results: Sequence[Any]) -> None:
         """Results of our actions (the harness's observation, the live enactor): they are no longer on their way (an
         accepted or failed one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect,
-        :meth:`_landed`). A
+        :meth:`_landed`, or :data:`RETRY_TICKS` after this result; an action with no result yet stays pending). A
         plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
         issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
         note with the spot and the reason, the step stays the plan's open step and is issued next at the legal spot
@@ -356,7 +361,9 @@ class PlanPlayer:
             unverified = getattr(r, "accepted", None) is False and getattr(r, "reason", "") is None
             if type(a).__name__ in LANDED_KINDS and (bool(getattr(r, "accepted", False)) or unverified
                                                      or getattr(r, "status", "") in ("ok", "failed")):
-                continue  # pending until the state seen shows it (:meth:`_landed`) or RETRY_TICKS pass
+                # pending until the state seen shows it (:meth:`_landed`) or RETRY_TICKS after this final result
+                self._final.setdefault(id(self._pending[j][0]), self._at)
+                continue
             self._pending.pop(j)
             # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its detail
             why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
