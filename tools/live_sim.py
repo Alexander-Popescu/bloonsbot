@@ -585,17 +585,21 @@ def show(res: dict[str, Any]) -> None:
     for n in list(lp.player.notes)[:20]:
         print(f"     player: {n[:200]}")
     # the reaction's answers (a decision record whose weighing took an answer that is not the economy step or a
-    # called-off kill) and the enactor result of each action: the first result of that action whose order started
-    # within 600 ticks of the decision (an urgent answer waits for the steps in flight); none: never sent
+    # called-off kill) and the enactor result of each action: the result of that action issued by that decision (the
+    # ticket's decision seq at the answer's tick); none: never sent
+    dtick = {x["seq"]: x["tick"] for x in rows}
     ans = [(rec["tick"], a) for rec in lp.player.log_sink.recs
            if any(w.startswith("answer taken: ") and "economy step" not in w and "called off" not in w
                   for w in rec["weighing"]) for a in rec["acts"]]
-    got = [(t, a, next((r for r in ours if repr(r.action) == a and t <= r.ticket.tick <= t + 600), None))
+    got = [(t, a, next((r for r in ours if repr(r.action) == a and dtick.get(r.ticket.decision) == t), None))
            for t, a in ans]
     st = collections.Counter("no result" if r is None else r.status for _t, _a, r in got)
+    inp = sorted(tk(r.t_input) - t for t, a, r in got if r is not None and r.t_input is not None)
+    eff = sorted(tk(r.t_effect) - t for t, a, r in got if r is not None and r.t_effect is not None)
     slow = max(((tk(r.t_effect) - t, a) for t, a, r in got if r is not None and r.t_effect is not None),
                default=None)
-    print(f"   answers {len(got)} {dict(st)} | slowest decision -> effect {slow}")
+    print(f"   answers {len(got)} {dict(st)} | decision -> first input {inp} | decision -> effect {eff} | slowest "
+          f"{slow}")
     for r in ours:
         if type(r.action).__name__ in ("SellTower", "ActivatePower"):
             print(f"     {type(r.action).__name__} t{r.ticket.tick} {r.action!r}: {r.status} effect t{tk(r.t_effect)}")
