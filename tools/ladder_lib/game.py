@@ -335,7 +335,7 @@ def run_ladder_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier
         ms = r.state
         res["end"] = {"why": ended, "tick": int(ms.tick), "round": int(ms.round.current or 0),
                       "bot_lives": int(ms.players[b].lives), "opp_lives": sampler.real_lives(p),
-                      "bot_dead": bool(ms.players[b].lives <= 0)}
+                      "bot_dead": bool(ms.players[b].lives <= 0), "opp_dead_tick": sampler.dead_tick(p)}
         res["bot_actions"] = action_rows(bot_log, ms, sampler)
         res["pro_actions"] = action_rows(pro_log, ms, sampler)
         res["start_lives"] = start_lives

@@ -424,6 +424,13 @@ def seat_whole_rows(games: Sequence[Mapping[str, Any]], ws: Sequence[Mapping[str
     return rows
 
 
+def opp_dead(game: Mapping[str, Any]) -> bool:
+    """The opponent's real lives reached 0 in the game (``end.opp_dead_tick``; a game written before that key:
+    ``end.opp_lives`` <= 0)."""
+    end = game.get("end") or {}
+    return end.get("opp_dead_tick") is not None or (end.get("opp_lives") is not None and int(end["opp_lives"]) <= 0)
+
+
 def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Context, params: Any,
                 k: int) -> dict[str, Any]:
     """The whole-position verdict of round ``k``: judged at T(k+2), after
@@ -450,6 +457,9 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
                            "P_diff": None}
     if game.get("crash"):
         out.update(fail=True, failed=["crash"], counted=False, why="crash")
+        return out
+    if opp_dead(game):  # his real lives reached 0 in the game: the seat passes
+        out["why"] = "opponent dead"
         return out
     B = ((game.get("snaps") or {}).get(str(j)) or {}).get("bot")
     sim = (ref or {}).get("sim") or None
@@ -835,7 +845,10 @@ def write_table(vid: str, loadout: str, k: int, params: Any = None,
              f"pro in the seat: {p_text}; the split tests and the round lines below: run P, else the record (n/a "
              f"where run P is untrusted). Verdict: {params.VERDICT} (the round-{k} boundary lines below "
              f"are at T({int(k) + 1})). The winners' p25 / p50 / p75 come from `reference.json`, built over all rooms. "
-             "Search column empty (L5 not built).", ""]
+             "Search column empty (L5 not built).", "",
+             f"- kills {sum(1 for g in games if opp_dead(g))} of {len(games)} (the opponent's real lives at 0: the "
+             f"seat passes the whole verdict); kill sends {sum(int((g.get('kill') or {}).get('kills') or 0) for g in games)}",
+             ""]
     verdicts: dict[int, list[dict[str, Any]]] = {}
     for j in range(1, int(k) + 1):
         verdicts[j] = judge_all(games, refs, ctx, params, j)
@@ -925,7 +938,7 @@ def main_table(argv: Sequence[str] | None = None) -> int:
     if a.brief:  # the count lines and the failing seats of the whole verdict
         import re
 
-        text = "\n".join(ln for ln in text.splitlines() if ln.startswith(("- fixtures:", "- pro used"))
+        text = "\n".join(ln for ln in text.splitlines() if ln.startswith(("- kills", "- fixtures:", "- pro used"))
                          or re.match(r"\| \d+ \| \S+~s[^|]*\| \S+ \| V", ln))
     print(text)
     return 0
