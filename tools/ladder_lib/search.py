@@ -388,12 +388,21 @@ class Game:
             r.submit(HIM, a, at_tick=max(int(r.tick), start + off))
 
     def rush(self, r: Any, budget: float) -> tuple[str, list]:
-        """Of ``react.rushes`` for ``budget`` the row that takes most lives from the towers standing on ``r`` alone:
-        (its words, its stream)."""
+        """Of the sets of ``react.rushes`` for ``budget`` the one whose row takes most lives from the towers standing
+        on ``r`` alone, sent as many times as ``budget`` pays (no count cap: the queue takes them as fast as it
+        does), its Bloon Boost after: (words: budget, set, count, cost; the stream)."""
         from bloonsim.decision_core import react as R
+        from bloonsim.match.sends import quote
 
-        return max(((x[0], x[3]) for x in R.rushes(r.state, HIM, self.gd, budget)), default=("no send", []),
-                   key=lambda s: R.run(r.state, ME, self.gd, stream=s[1], by=HIM, ticks=R.RUSH_TICKS)[0])
+        row = max((x[3] for x in R.rushes(r.state, HIM, self.gd, budget)), default=[],
+                  key=lambda s: R.run(r.state, ME, self.gd, stream=s, by=HIM, ticks=R.RUSH_TICKS)[0])
+        if not row:
+            return f"no send (budget {budget:.0f})", []
+        a = row[0]
+        cost = float(quote(r.state, self.gd, HIM, a.bloonset, a.camo, a.regrow).cost)
+        n = int(budget // cost)
+        return (f"{n}x {a.bloonset}{' camo' * a.camo}{' regrow' * a.regrow} ${n * cost:.0f} (budget {budget:.0f})",
+                [a] * n + [x for x in row if type(x).__name__ != "SendBloons"])
 
     def value(self, plan: Plan) -> tuple[float, list[dict]]:
         """(the value of ``plan`` (module docstring), its three games' ends)."""
@@ -419,7 +428,7 @@ class Game:
         for name, budget in (("rush", sv["cash"]),
                              ("rush late", sv["cash"] + sv["inc"] * self.payouts(sv["timer"], half))):
             words, stream = self.rush(base, budget)
-            plans.append((name, f"{words} (budget {budget:.0f})", self.queue(
+            plans.append((name, words, self.queue(
                 base, [(0 if name == "rush" else half, x) for x in stream], pm["ticks"], start, HIM)))
         games, done = [], {}
         for name, said, sched in plans:
