@@ -306,7 +306,7 @@ def run_ladder_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier
         pro, slots, r, sampler, start_lives = gs.pro, gs.slots, gs.r, gs.sampler, gs.start_lives
         res.update({"bot_towers": game["bot_towers"], "opp_towers": game["opp_towers"], "map": game["map"],
                     "bot_slot": b, "seed": game["seed"], "max_ticks": game["max_ticks"],
-                    "loadout_note": gs.loadout_note, "start": gs.start})
+                    "loadout_note": gs.loadout_note, "start": gs.start, "plan_sha256": plan_sha256(game["map"])})
         bot_log: list[tuple] = []
         pro_log: list[tuple] = []
         drv = Driver(r, slots, b, bot_log, pro_log, sampler, int(cfg.max_ticks) + G.CHUNK_TICKS)
@@ -335,7 +335,7 @@ def run_ladder_game(fixture: Mapping[str, Any], version: Mapping[str, Any], tier
         ms = r.state
         res["end"] = {"why": ended, "tick": int(ms.tick), "round": int(ms.round.current or 0),
                       "bot_lives": int(ms.players[b].lives), "opp_lives": sampler.real_lives(p),
-                      "bot_dead": bool(ms.players[b].lives <= 0)}
+                      "bot_dead": bool(ms.players[b].lives <= 0), "opp_dead_tick": sampler.dead_tick(p)}
         res["bot_actions"] = action_rows(bot_log, ms, sampler)
         res["pro_actions"] = action_rows(pro_log, ms, sampler)
         res["start_lives"] = start_lives
@@ -464,6 +464,32 @@ def survival_fids(maps: Sequence[str] | None = None) -> list[str]:
     return [str(f["fid"]) for f in P.schedule(pool, ladder=True) if f["opp_kind"] == RECORDED and f["seat"] in on]
 
 
+def plan_sha256(map_name: str) -> str | None:
+    """sha256 of the text of the map's plan file (``plan.PLANS_DIR``); None without one."""
+    import hashlib
+
+    from bloonsim.decision_core import plan as PL
+
+    f = PL.PLANS_DIR / f"{map_name}.json"
+    return hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else None
+
+
+def no_plan(fids: Sequence[str]) -> list[str]:
+    """The map sides of the fixtures ``fids`` whose bot has no plan steps (``plan.load``); the bot plays the side
+    other than the pro's (``league.game.match_config``)."""
+    from bloonsim.decision_core import plan as PL
+    from bloonsim.league import pool as P
+
+    pool = P.load_pool()
+    out = set()
+    for fid in fids:
+        seat = P.fixture(pool, fid)["seat_row"]
+        side = "right" if str(seat["side"]) == "left" else "left"
+        if not PL.load(str(seat["map"]), side):
+            out.add(f"{seat['map']} {side}")
+    return sorted(out)
+
+
 def script_path() -> Path:
     """This ``tools/ladder.py`` (absolute)."""
     return (Path(__file__).resolve().parents[1] / "ladder.py").resolve()
@@ -471,7 +497,8 @@ def script_path() -> Path:
 
 def main_run(argv: Sequence[str] | None = None) -> int:
     """``ladder.py run``: ``one`` for every survival fixture, in child processes (``version.game_cmd`` with the
-    version's pinned worktree as the root and this ``tools/ladder.py`` as the script)."""
+    version's pinned worktree as the root and this ``tools/ladder.py`` as the script). A seat's map side with no
+    plan steps (:func:`no_plan`) ends it at once with rc 2."""
     from bloonsim.league import game as G
     from bloonsim.league import version as V
     from bloonsim.league.bots import TIERS
@@ -514,6 +541,10 @@ def main_run(argv: Sequence[str] | None = None) -> int:
     fids = list(a.fids) if a.fids else survival_fids(a.maps)
     if a.first is not None:
         fids = fids[: int(a.first)]
+    bare = no_plan(fids)
+    if bare:  # a game without a plan is not played
+        print(f"run: no plan steps for {', '.join(bare)}; no game is played", file=sys.stderr)
+        return 2
     od = out_dir(a.out_version or vid, a.loadout, a.k)
     jobs = []
     skipped = 0
