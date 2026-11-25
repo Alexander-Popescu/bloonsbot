@@ -30,7 +30,8 @@ def main(argv: list[str] | None = None) -> int:
         if r.get("type") != "plan" or ((a.acts or a.brief) and not r.get("acts") and len(w) < 2):
             continue
         st = r["state"]
-        head = f"t{r['tick']} r{r['round']} cash {st['me']['cash']:.0f} lives {st['me']['lives']}"
+        head = f"t{r['tick']} r{r['round']} cash {st['me']['cash']:.0f} lives {st['me']['lives']}" + (
+            f" (rows of the think at t{r['think']})" if r.get("think") not in (None, r["tick"]) else "")
         if a.brief:
             acts = [x.split("(")[0] + " " + ",".join(v.split("=")[1] for v in x.split("(")[1].split(", ")[:3])
                     for x in r.get("acts") or ()]

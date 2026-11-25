@@ -574,13 +574,15 @@ class PlanPlayer:
         pl = st.players
         side = lambda p: {"cash": round(float(pl[p].cash), 1), "income": round(float(pl[p].income), 1),  # noqa: E731
                           "lives": int(pl[p].lives)}
+        # "think": the tick of the think whose rows these are (a record between thinks repeats them)
         self._write({"type": "plan", "schema": SCHEMA, "tick": tick, "round": rnd, "queue": list(self.queue),
-                     "weighing": words, "rows": self.weighing, "acts": [repr(a) for a in acts], "notes": notes,
+                     "think": self._last_think, "weighing": words, "rows": self.weighing,
+                     "acts": [repr(a) for a in acts], "notes": notes,
                      "state": {"tick": tick, "round": rnd, "me": side(me), "them": side(1 - me)}})
         if self.echo is not None:
             self.echo(f"t{tick} r{rnd} plan: " + " | ".join(self.queue[:3]))
             for w in words:
-                self.echo(f"t{tick} r{rnd} weighing: {w}")
+                self.echo(f"t{tick} r{rnd} weighing (think t{self._last_think}): {w}")
 
     def _write(self, rec: dict[str, Any]) -> None:
         if self.log_sink is None:
