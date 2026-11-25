@@ -18,13 +18,14 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    the loadout: the line its plan, its round-m steps played by the live rules, the answers of `react.defend` on
    every think, farm sales as live, every use of every power of ours set as spent: powers stay the live bot's
    margin) and played to the start
-   of round m+1. In all three the peer sends at us his eco stream of round m (`Game.stream`): the unlocked send of
-   the round's menu with an income change above 0 and the shortest payback (cost over income change), one each tick
-   the queue takes it, for the round's length, as long as his income of the round (income times the payouts in it)
-   pays for them; round 1: none (sends locked). The same for every line, paid on top of his budget (his cash at the
-   round's start plus that income stays the rush budget). (a) The round's own bloons and that eco;
-   (b) the peer's rush on top, issued from the round's start, the sends the queue
-   takes inside the round; (c) the same rush issued from half the round's length on. The lives the sent bloons
+   of round m+1. His eco stream of round m (`Game.stream`): the unlocked send of the round's menu with an income
+   change above 0 and the shortest payback (cost over income change), one each tick the queue takes it, for the
+   round's length, as long as his income of the round (income times the payouts in it) pays for them; round 1:
+   none (sends locked). The same for every line, paid on top of his budget (his cash at the round's start plus that
+   income stays the rush budget). One queue, so he ecos or he rushes: (a) the round's own bloons and the eco stream
+   for the whole round; (b) the peer's rush issued from the round's start, the sends the queue takes inside the
+   round, no eco stream; (c) the eco stream until half the round's length, then the same rush. Each future prints
+   the sends of his the queue took, by set. The lives the sent bloons
    still on the track or queued at the round's end take from the towers alone until they are gone (`react.run`)
    are taken from the lives that future scores. The live hold bar: the lives by which
    `DEFEND_MARGIN` x (lost in the fork + carried) pass `plan.spare` of the lives at the round's start are scored

@@ -16,9 +16,9 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
   round m, each forked from the line's board at the round's start and played to its end with the bot playing as
   live (``react.run`` with the loadout: the line its plan, its round-m steps played by the live rules, the answers
   of ``react.defend`` on every think, farm sales as live, no power: a plan does not rest on a limited power):
-  in all three the peer sends at us the round's eco set of the shortest payback, one each tick the queue takes it,
-  for the round, as long as his income of the round pays (:meth:`Game.peer`, :meth:`Game.stream`), the same for
-  every line;
+  his eco stream is the round's eco set of the shortest payback, one each tick the queue takes it, as long as his
+  income of the round pays (:meth:`Game.peer`, :meth:`Game.stream`), the same for every line; one queue, so he ecos
+  or rushes: the eco stream runs the whole round in (a), not at all in (b), until the rush's start in (c);
   (a) the round's own bloons and that eco only; (b) the peer's rush on top, issued inside round m from its start; (c) the same rush
   issued from half the round on (what is still on the track at the round's end: the lives it takes counted).
   Every step is so valued against a rush in its own round. The rush: of ``react.rushes`` for the peer budget of
@@ -48,7 +48,7 @@ import argparse
 import dataclasses
 import json
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -392,12 +392,12 @@ class Game:
         answers of ``react.defend`` on every think, farm sales as live, every use of every power of ours set as
         spent, the plan's own Red Hot Spikes steps included) for the round's length (the line's, ``r0`` to ``r``;
         what is left of the round after it: the towers alone), its end scored by ``plan.score`` there
-        (:meth:`value`). In all three the peer sends at us his own eco sends of round m (``eco``, from
-        :meth:`peer`, the same for every line) at their ticks of the round (paid on top of his budget). (a) The
-        round's own bloons; (b) the peer's rush (of ``react.rushes`` for
+        (:meth:`value`). His eco stream of round m (``eco``, from :meth:`peer`, the same for every line) is
+        sent at us at its ticks of the round, paid on top of his budget; one queue, so he ecos or he rushes. (a) The
+        round's own bloons and the eco stream for the whole round; (b) the peer's rush (of ``react.rushes`` for
         ``budget[m]`` the row that takes most lives from the towers standing at the round's start alone) issued
-        from the round's start, the sends the queue takes inside the round; (c) the same rush issued from half the
-        round's length on. The lives the sent bloons still on the track or in the queue at the round's end take
+        from the round's start, the sends the queue takes inside the round, no eco stream; (c) the eco stream until
+        half the round's length, then the same rush. The lives the sent bloons still on the track or in the queue at the round's end take
         from the towers alone (``react.run`` until they are gone) are taken from the lives scored. The live hold
         bar: the lives by which ``react.DEFEND_MARGIN`` times those lost in the fork and carried pass
         ``plan.spare`` of the lives at the round's start are scored as lives below half (``plan.score``: fewer past
@@ -418,33 +418,45 @@ class Game:
         # his budget): the same stream for every line
         start = int(r0.tick) - P.clock(r0.state)[1]
         eco = [(max(int(r0.tick), start + off), what) for off, what in self.eco.get(m, ())]
-        x = Rollout(clone_state(r0.state), self.gd, copy=False, require_native=False)
-        for t, what in eco:
-            x.submit(HIM, SendBloons(what), at_tick=t)
-        ms = clone_state(x.state)
         budget = self.budget[m]
-        ms.players[HIM].cash = budget + sum(float(quote(ms, self.gd, HIM, w, False, False).cost) for _t, w in eco)
-        for t in ms.players[ME].powers:  # no power: a plan does not rest on a limited power (the live bot's margin)
-            t.uses = int(t.max_uses)
+
+        def fork(cut: int) -> Any:
+            """``r0`` with his eco sends before tick ``cut`` submitted, his cash the budget plus their price, every
+            power of ours spent (a plan does not rest on a limited power: the live bot's margin)."""
+            x = Rollout(clone_state(r0.state), self.gd, copy=False, require_native=False)
+            mine = [(t, w) for t, w in eco if t < cut]
+            for t, what in mine:
+                x.submit(HIM, SendBloons(what), at_tick=t)
+            s = clone_state(x.state)
+            s.players[HIM].cash = budget + sum(float(quote(s, self.gd, HIM, w, False, False).cost) for _t, w in mine)
+            for t in s.players[ME].powers:
+                t.uses = int(t.max_uses)
+            return s
+
+        bare = fork(int(r0.tick))
         spikes = lambda s: sum(int(t.uses) for t in s.players[ME].powers if str(t.power) == SPIKES)  # noqa: E731
         kw = dict(by=HIM, ticks=R.RUSH_TICKS)
-        words, stream = max(((x[0], x[3]) for x in R.rushes(ms, HIM, self.gd, budget)),
-                            default=("no send", []), key=lambda s: R.run(ms, ME, self.gd, stream=s[1], **kw)[0])
+        words, stream = max(((x[0], x[3]) for x in R.rushes(bare, HIM, self.gd, budget)),
+                            default=("no send", []), key=lambda s: R.run(bare, ME, self.gd, stream=s[1], **kw)[0])
         farms = lambda s: {i for i, t in s.sides[ME].towers.items() if t.type_name in ECO_TOWERS}  # noqa: E731
         ws, said = [], []
-        for name, kw in (("bloons", dict(ticks=length)),
-                         ("rush", dict(stream=stream, by=HIM, ticks=length, whole=True)),
-                         ("rush late", dict(stream=stream, by=HIM, lag=length // 2, ticks=length, whole=True))):
+        # one queue: he ecos or he rushes; the bloons future has his eco stream for the whole round, the rush none,
+        # the late rush his eco stream until the rush's start
+        for name, cut, kw in (("bloons", 1 << 30, dict(ticks=length)),
+                              ("rush", int(r0.tick), dict(stream=stream, by=HIM, ticks=length, whole=True)),
+                              ("rush late", int(r0.tick) + length // 2,
+                               dict(stream=stream, by=HIM, lag=length // 2, ticks=length, whole=True))):
             if not stream and name != "bloons":
                 continue
+            ms = fork(cut)
             lost, _his, _n, f, _at = R.run(ms, ME, self.gd, towers=self.towers, steps=steps, **kw)
             buys = [f"+{int(x.tick) - int(r0.tick)} {type(x.action).__name__} "
                     + str(getattr(x.action, "tower", None) or getattr(x.action, "tower_id", ""))
                     + (f" ${float(x.info['cost']):.0f}" if "cost" in (x.info or {}) else "")
                     for x in f.state.action_results[len(ms.action_results):] if int(x.player) == ME and x.accepted
                     and type(x.action).__name__ in ("PlaceTower", "UpgradeTower", "SellTower")]
-            got = sum(1 for x in f.state.action_results[len(ms.action_results):] if int(x.player) == HIM
-                      and x.accepted and type(x.action).__name__ == "SendBloons")
+            got = Counter(str(x.action.bloonset) for x in f.state.action_results if int(x.player) == HIM
+                          and x.accepted and type(x.action).__name__ == "SendBloons" and int(x.tick) >= int(r0.tick))
             self.run(f, rnd=m + 1)
             # the sent bloons still on the track or in the queue at the round's end: the lives they take from the
             # towers alone until they are gone count in this future's lives
@@ -457,7 +469,8 @@ class Game:
             scored = max(1, min(left, P.HALF_LIVES) - past) if past and left > 0 else left
             w = self.value(f) if f.over else self.value(f, scored) if scored > 0 else P.score(0.0, 0, int(f.tick))
             ws.append(w)
-            said.append(f"{name} {lost} lost (+{carried} carried, {past} past the bar), {got} of his sends, "
+            said.append(f"{name} {lost} lost (+{carried} carried, {past} past the bar), his sends the queue took "
+                        f"{dict(got)}, "
                         f"{len(farms(ms) - farms(f.state))} farms sold, "
                         f"{spikes(f.state) - spikes(ms)} spikes, bought [{', '.join(buys)}], "
                         f"ends r{f.round}+{P.clock(f.state)[1]} ({self.terms(f)}), {w:.0f}")
