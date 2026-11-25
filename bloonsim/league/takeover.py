@@ -55,7 +55,8 @@ his standing towers of the same type within :data:`BIND_PX` px (latest placement
 
 **Compared with the pro at E** (his v6 row at ``E``; income bought is priced): ``ok`` when
 the bot is alive if he was, its lives >= his - :data:`OK_LIVES_SLACK`, and its wealth >= :data:`OK_WEALTH_FRAC` x his,
-``wealth = cash + every tower's sell value + income x expected remaining payouts`` (:func:`wealth_of`; the payouts
+``wealth = cash + every tower's sell value + what its banks hold + income x expected remaining payouts``
+(:func:`wealth_of`; the payouts
 left after ``E`` = the seat-weighted mean of ``(game end - E) / payout interval`` over the pool's games that end after
 ``E``, :func:`remaining_payouts`; the interval is ``GiveCashTimer``, ``data/rules.py`` ``give_cash_timer``, paid in
 ``match/economy.py`` ``process_income``). The same formula for both, computed at compare time from a summary's cash,
@@ -332,36 +333,43 @@ def remaining_payouts(E: int, gd: Any) -> float:
 
 
 def wealth_of(s: Mapping[str, Any], gd: Any, E: int) -> float:
-    """``cash + every tower's sell value + income x expected remaining payouts at E`` (:func:`sell_value_of`,
-    :func:`remaining_payouts`): the same formula for the pro and the bot; read from a summary's cash, towers and
-    income."""
+    """``cash + every tower's sell value + what its banks hold + income x expected remaining payouts at E``
+    (:func:`sell_value_of`, :func:`remaining_payouts`; a bank's sale pays its sell value plus its balance): the same
+    formula for the pro and the bot; read from a summary's cash, towers, bank and income."""
     sell = sum(sell_value_of(gd, str(t[0]), int(t[1]), int(t[2])) for t in s.get("towers") or [])
-    return float(s.get("cash") or 0.0) + sell + float(s.get("income") or 0.0) * remaining_payouts(int(E), gd)
+    return (float(s.get("cash") or 0.0) + sell + float(s.get("bank") or 0.0)
+            + float(s.get("income") or 0.0) * remaining_payouts(int(E), gd))
 
 
-def _summary(lives: int, income: Any, cash: float, board: Sequence[Sequence[Any]], gd: Any) -> dict[str, Any]:
+def _summary(lives: int, income: Any, cash: float, board: Sequence[Sequence[Any]], gd: Any,
+             bank: float = 0.0) -> dict[str, Any]:
     from bloonsim.league.reference import board_value
 
     dv = float(board_value(gd, board))
     s = {"lives": int(lives), "income": _r2(income or 0.0), "cash": _r2(cash), "def_value": _r2(dv),
-         "alive": int(lives) > 0, "towers": sorted([str(t[0]), int(t[1]), int(t[2])] for t in board)}
+         "alive": int(lives) > 0, "towers": sorted([str(t[0]), int(t[1]), int(t[2])] for t in board),
+         "bank": _r2(bank)}
     s["value_board"] = _r2(value_of(s, gd))
     return s
 
 
 def seat_summary(row: Mapping[str, Any], gd: Any) -> dict[str, Any]:
     """A seat from its v6 row: lives, income, cash, defence value (eco towers left out), value (cash + every tower,
-    :func:`value_of`), alive, towers ``[type, p1, p2]``."""
+    :func:`value_of`), alive, towers ``[type, p1, p2]``, bank (the row's bank ledger balances summed)."""
     return _summary(int((row.get("lives") or {}).get("me") or 0), (row.get("income") or {}).get("me"),
-                    float((row.get("cash") or {}).get("me") or 0.0), (row.get("boards") or {}).get("me") or [], gd)
+                    float((row.get("cash") or {}).get("me") or 0.0), (row.get("boards") or {}).get("me") or [], gd,
+                    sum(float(b) for _t, b in (row.get("bank") or {}).get("me") or ()))
 
 
 def state_summary(ms: Any, slot: int, gd: Any) -> dict[str, Any]:
-    """The same fields read from a live state (``trace.positions._board``: towers of kind ``tower`` only)."""
+    """The same fields read from a live state (``trace.positions._board``: towers of kind ``tower`` only; bank:
+    ``engine.towers.bank_balance`` of every tower)."""
+    from bloonsim.engine.towers import bank_balance
     from bloonsim.trace.positions import _board
 
     p = ms.players[int(slot)]
-    s = _summary(int(p.lives), p.income, float(p.cash), _board(ms, int(slot)), gd)
+    s = _summary(int(p.lives), p.income, float(p.cash), _board(ms, int(slot)), gd,
+                 sum(bank_balance(t) for t in ms.sides[int(slot)].towers.values()))
     s["alive"] = bool(s["alive"]) and not bool(getattr(p, "game_over", False))
     s["round"] = int(ms.round.current)
     return s
@@ -1293,7 +1301,7 @@ def rejudge(vid: str, tier: str = STAGE_TIER) -> dict[str, Any]:
     n_fixed = len(fx)
     _say(f"rejudge {vid} {tier}: {len(rows)} row(s) (crashes and timeouts left out)")
     _say(f"  ok as stored (old measure: lives, income, cash + board value): {len(old_ok)}")
-    _say(f"  ok now (lives, wealth = cash + sell values + income x expected remaining payouts): "
+    _say(f"  ok now (lives, wealth = cash + sell values + bank balances + income x expected remaining payouts): "
          f"{sum(1 for v in now.values() if v)}")
     _say(f"  failed on the old value check: {len(old_value_fail)}; of those ok now: {len(pass_now)}"
          + (f" ({', '.join(str(r['pid']) for r in pass_now)})" if pass_now else ""))

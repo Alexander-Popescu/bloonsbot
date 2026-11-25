@@ -9,12 +9,11 @@ column, ``docs/PLAN_2026-11-12_LEAGUE.md`` §4.2).
   have no ``b_earned`` / ``b_rush_part`` / ... and say so per line, they never fail).
 * :func:`card` sets the bot beside one split of ``reference.json`` (``reference.build_reference``): per line and round
   the bot's median over the games that reached the round against the winners' p25-p75, the distance outside that
-  band on the worse side in band widths (``better`` "high": only below counts, "low": only above, "none": both
-  sides, shown only), and ``d`` = the mean of those distances over the rounds that have a reference cell. A scalar's
-  distance is its median's. Each entry carries ``gated``: true only for a "high" / "low" line;
-  ``verdict.scorecard_ok`` gates on ``{line, n, d}`` of the gated lines only (stage 4, design §6).
+  band on either side in band widths (no line has a better side: raw lines, OPEN_ISSUES 10), and ``d`` = the mean
+  of those distances over the rounds that have a reference cell. A scalar's distance is its median's. The
+  verdict's scorecard stage (``verdict.scorecard_ok``) gates on no line.
 
-Areas and lines (the reference's names; ``better`` from ``reference.json``, its builder's ``reference.BETTER``):
+Areas and lines (the reference's names):
 
 | area | lines |
 |---|---|
@@ -24,7 +23,7 @@ Areas and lines (the reference's names; ``better`` from ``reference.json``, its 
 | attack | rushes, rush_size_income, boost_share, lives_per_dollar, kill_share |
 | play | the takeover's agreement (``takeover.py``, M1-A): not in the game row |
 
-No withdrawals line (open issue 10: the dataset records no bank withdrawal). ``farm_rebuys`` has no better side.
+No withdrawals line (the dataset records no bank withdrawal).
 
 Row fields read (``row.py``): ``b_income``, ``b_earned``, ``b_cash``, ``b_farms``, ``b_farm_tiers``, ``b_banks``,
 ``b_def_value``, ``b_towers``, ``b_upgrades``, ``b_eco_part`` (the dataset's eco-send test), ``b_eco_gain``,
@@ -187,20 +186,16 @@ def _width(line: str, cell: Mapping[str, Any]) -> float:
     return max(abs(float(cell["p50"])) * ZERO_BAND_SHARE, ZERO_BAND_UNIT.get(line, 1.0))
 
 
-def place(line: str, v: float, cell: Mapping[str, Any], better: str) -> tuple[str, float, float]:
-    """(side "below" / "inside" / "above", distance outside the band in band widths, the part of it on the worse
-    side) of value ``v`` against a reference cell."""
+def place(line: str, v: float, cell: Mapping[str, Any]) -> tuple[str, float]:
+    """(side "below" / "inside" / "above", distance outside the band in band widths) of value ``v`` against a
+    reference cell."""
     p25, p75 = float(cell["p25"]), float(cell["p75"])
     w = _width(line, cell)
     if v < p25:
-        side, dist = "below", (p25 - v) / w
-    elif v > p75:
-        side, dist = "above", (v - p75) / w
-    else:
-        return "inside", 0.0, 0.0
-    worse = dist if (better == "none" or (better == "high" and side == "below")
-                     or (better == "low" and side == "above")) else 0.0
-    return side, dist, worse
+        return "below", (p25 - v) / w
+    if v > p75:
+        return "above", (v - p75) / w
+    return "inside", 0.0
 
 
 def _ok_cell(c: Any) -> bool:
@@ -210,15 +205,11 @@ def _ok_cell(c: Any) -> bool:
 def card(rows: Iterable[Mapping[str, Any]], reference: Mapping[str, Any] | None, split: str = "all"
          ) -> list[dict[str, Any]]:
     """The scorecard of ``rows`` (crash rows left out) against ``reference`` split ``split`` (falls back to
-    ``all``): one entry per line of :data:`LINES`, ``{line, area, kind, better, n, missing_rows, missing, d, status,
+    ``all``): one entry per line of :data:`LINES`, ``{line, area, kind, n, missing_rows, missing, d, status,
     rounds | value, cell}`` (module docstring). ``n``: games with a value for the line; ``missing_rows``: games whose
-    row lacks the field (``missing``: its name); ``d``: the worse-side distance (None: nothing to compare);
+    row lacks the field (``missing``: its name); ``d``: the distance outside the band (None: nothing to compare);
     ``status``: inside / below / above / mixed / no reference / no games."""
     ref = dict(reference or {})
-    from bloonsim.league.reference import BETTER
-
-    better_of = dict(BETTER)
-    better_of.update(ref.get("better") or {})
     splits = ref.get("splits") or {}
     sp = splits.get(split) or splits.get("all") or {}
     ref_lines = sp.get("lines") or {}
@@ -227,10 +218,8 @@ def card(rows: Iterable[Mapping[str, Any]], reference: Mapping[str, Any] | None,
     games = [lines_of(r) for r in rows if not r.get("crash")]
     out: list[dict[str, Any]] = []
     for area, line, kind in LINES:
-        better = "none" if kind == "mode" else str(better_of.get(line, "none"))
         miss = [g for g in games if line in g["missing"]]
-        e: dict[str, Any] = {"line": line, "area": area, "kind": kind, "better": better,
-                             "gated": better in ("high", "low"),
+        e: dict[str, Any] = {"line": line, "area": area, "kind": kind,
                              "missing_rows": len(miss), "missing": miss[0]["missing"][line] if miss else None,
                              "n": 0, "d": None, "status": "no games"}
         if kind == "round":
@@ -251,9 +240,9 @@ def card(rows: Iterable[Mapping[str, Any]], reference: Mapping[str, Any] | None,
                 c = cells.get(str(r))
                 ent: dict[str, Any] = {"n": len(vals[r]), "bot": bot}
                 if _ok_cell(c) and bot is not None:
-                    side, dist, wd = place(line, bot, c, better)
+                    side, dist = place(line, bot, c)
                     ent.update(p25=c["p25"], p50=c["p50"], p75=c["p75"], side=side, dist=round(dist, 3))
-                    worse.append(wd)
+                    worse.append(dist)
                     below += dist if side == "below" else 0.0
                     above += dist if side == "above" else 0.0
                 rounds[r] = ent
@@ -261,8 +250,7 @@ def card(rows: Iterable[Mapping[str, Any]], reference: Mapping[str, Any] | None,
             if worse:
                 e["d"] = round(sum(worse) / len(worse), 3)
                 wr = [(float(c.get("dist") or 0.0), r) for r, c in rounds.items()
-                      if c.get("side") not in (None, "inside") and (better == "none" or
-                                                                   (better == "high") == (c.get("side") == "below"))]
+                      if c.get("side") not in (None, "inside")]
                 e["worst_round"] = max(wr)[1] if wr else None
                 e["status"] = ("inside" if below == 0 and above == 0 else "below" if above == 0 else
                                "above" if below == 0 else "mixed")
@@ -274,9 +262,9 @@ def card(rows: Iterable[Mapping[str, Any]], reference: Mapping[str, Any] | None,
             c = ref_scal.get(line)
             e.update(n=len(xs), value=bot)
             if _ok_cell(c) and bot is not None:
-                side, dist, wd = place(line, bot, c, better)
+                side, dist = place(line, bot, c)
                 e.update(cell={k: c[k] for k in ("n", "p25", "p50", "p75") if k in c}, side=side,
-                         d=round(wd, 3), status=side)
+                         d=round(dist, 3), status=side)
             elif xs:
                 e["status"] = "no reference"
         else:  # mode: the bot's main tower type against the winners' mode type, per round
@@ -325,13 +313,11 @@ def _fmt(v: Any) -> str:
 def text(entries: Sequence[Mapping[str, Any]], *, games: int, split: str, rounds: Sequence[int] = PRINT_ROUNDS) -> str:
     """The scorecard as text: one line per scorecard line, the bot's median beside the winners' p25-p75."""
     out = [f"scorecard: {games} game(s), reference split {split!r}; per round: bot median [winners p25-p75] "
-           f"(<: below, >: above); d = mean worse-side distance in band widths; gate: the line counts in the "
-           f"verdict's scorecard stage (high / low lines only)",
-           f"{'area':8s} {'line':19s} {'better':6s} {'gate':4s} {'n':>4s} {'d':>6s} {'status':12s} "
+           f"(<: below, >: above); d = mean distance outside the band in band widths",
+           f"{'area':8s} {'line':19s} {'n':>4s} {'d':>6s} {'status':12s} "
            + " ".join(f"{'r' + str(r):>22s}" for r in rounds)]
     for e in entries:
-        head = f"{e['area']:8s} {e['line']:19s} {e['better']:6s} {'yes' if e.get('gated') else 'no':4s} " \
-               f"{e['n']:>4d} {_fmt(e.get('d')):>6s} {str(e.get('status')):12s} "
+        head = f"{e['area']:8s} {e['line']:19s} {e['n']:>4d} {_fmt(e.get('d')):>6s} {str(e.get('status')):12s} "
         if e["kind"] == "round":
             cells = []
             for r in rounds:

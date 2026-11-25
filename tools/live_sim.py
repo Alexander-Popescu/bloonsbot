@@ -48,6 +48,7 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "nocash": {"nocash": True}, "panel": {"panel_late": 0.8},
     "rush": {"rush": [(4, 0, "BlueGroup1", 30), (4, 900, "PinkSpaced1", 15, True)], "delay": 60, "end": 5},
     "late": {"delay": 200}, "late280": {"delay": 280}, "lost5": {"lose": 5, "end": 5},
+    "low": {"rush": [(5, 0, "PinkSpaced1", 3000.0)], "lives_at": (5, 80), "end": 6},
     "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
               "end": 5},
 }
@@ -98,6 +99,7 @@ class FakeGame:
         self.backlog: list[str] = []
         self._rush_done: list = []
         self._rnd, self._rnd_t = -1, 0
+        self._lives_set = False
         self.runner: Any = None
         self.stop = False
         self.t0 = time.monotonic()
@@ -195,6 +197,8 @@ class FakeGame:
         near = min(((math.hypot(float(t.x) - xy[0], float(t.y) - xy[1]), int(i)) for i, t in tw.items()),
                    default=(math.inf, None))
         self.selected = near[1] if near[0] <= 10.0 else None
+        if self.selected is None:
+            self.notes.append(f"t{int(self.r.tick)} field click at {xy[0]:.1f},{xy[1]:.1f}: no tower there")
         self.panel_at = None if self.selected is None else time.monotonic() + float(self.f.get("panel_late", 0.0))
 
     def _panel_up(self) -> bool:
@@ -298,12 +302,22 @@ class FakeGame:
         if rnd != self._rnd:
             self._rnd, self._rnd_t = rnd, tk
         busy = self.runner is not None and self.runner.active() is not None
+        lv = self.f.get("lives_at")  # (round, lives): our lives set at that round's start
+        if lv and rnd == lv[0] and not self._lives_set:
+            self._lives_set = True
+            self.r.state.players[self.b].lives = int(lv[1])
+            self.r.invalidate()
+            self.notes.append(f"t{tk} our lives set to {lv[1]}")
         for w in self.f["rush"]:  # a 5th field True: also not before a transaction of ours runs
             if w not in self._rush_done and rnd == w[0] and tk >= self._rnd_t + w[1] and (len(w) < 5 or busy):
                 self._rush_done.append(w)
-                self.backlog += [w[2]] * int(w[3])
+                s, n = w[2], int(w[3])
+                if isinstance(w[3], float):  # a float: dollars, as many sends of the set as they buy now
+                    o = self.r.observe(self.p, self.r.config.visibility[self.p], tk)
+                    n = int(w[3] // next(float(x.cost) for x in o.send_menu if x.bloonset == s))
+                self.backlog += [s] * n
                 run = self.runner.active() if self.runner is not None else None
-                self.rushes.append(f"t{tk} {w[2]} x{w[3]} (running: {None if run is None else run.id})")
+                self.rushes.append(f"t{tk} {s} x{n} (running: {None if run is None else run.id})")
         if not self.backlog or tk % 10:
             return
         ms = self.r.state
@@ -417,7 +431,7 @@ class SimFeed:
         return StampedObservation(self.seq, est, t_src, t_q, t_q, t_b, float(obs.time), t_q)
 
 
-def play(fid: str, sc: str) -> dict[str, Any]:
+def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
     from bloonsim.decision_core import react as R
     from bloonsim.league import game as G
     from bloonsim.league.bots import close_bot
@@ -430,15 +444,22 @@ def play(fid: str, sc: str) -> dict[str, Any]:
 
     from ladder_lib.game import _fixture, setup_game
 
+    from bloonsim.decision_core import plan as PL
+
     f = SCENARIOS[sc]
     gs = setup_game(_fixture(fid), G.resolve_version("worktree"), "fast", "own", None)
     close_bot(gs.bot)
     b, gd = gs.b, gs.gd
     ms0 = gs.r.state
-    side = str(ms0.sides[b].map_side)
-    cal = load_calibration(str(main_checkout() / "screen_calibration" / "calib_snowy_castle.json"),
-                           map_name="snowy_castle", my_side=side)
+    side, mp = str(ms0.sides[b].map_side), str(ms0.sides[b].map_name)
+    cal = load_calibration(str(main_checkout() / "screen_calibration" / f"calib_{mp}.json"), map_name=mp, my_side=side)
     cal.my_map_side = side
+    pf = PL.PLANS_DIR / f"{mp}.json"
+    before = pf.read_text(encoding="utf-8") if pf.is_file() else None
+    if shape:  # the plan of the run: plan_vs_pros.py's shape S1 of this map side (the file is put back after)
+        from plan_vs_pros import shape as S1
+
+        PL.save(mp, side, S1(mp, side, END_ROUND, "measured", {}))
     imp = SimImporter(gs.r.state, gd, b)
     planner = planner_for(cal, gd, imp, b)
     game = FakeGame(gs, cal, planner, f)
@@ -451,7 +472,7 @@ def play(fid: str, sc: str) -> dict[str, Any]:
     act = build_actuator(feed, planner, game, dry_run=False, guard=guard, log_path=None, stop_file=None,
                          clock=time.monotonic, verify=True)
     enactor = MemoryEnactor(act)
-    lp = make_search_player(gd, b, match_info(imp.ms, gd, b), echo=None)
+    lp = make_search_player(gd, b, match_info(imp.ms, gd, b), echo=None, log_sink=_Answers())
     loop = LiveLoop(feed, lp, enactor, time.monotonic, realtime=True, screen_probe=False)
     game.runner = loop.tx_runner
     w0 = time.monotonic()
@@ -466,6 +487,11 @@ def play(fid: str, sc: str) -> dict[str, Any]:
         game.th.join(timeout=5.0)
         enactor.close()
         loop.on_results(enactor.poll())
+        if shape:
+            if before is None:
+                pf.unlink()
+            else:
+                pf.write_text(before, encoding="utf-8")
     wall = time.monotonic() - w0
     ms = game.r.state
     return {"sc": sc, "game": game, "loop": loop, "lp": lp, "act": act, "exc": exc + game.exc, "wall": wall,
@@ -474,6 +500,20 @@ def play(fid: str, sc: str) -> dict[str, Any]:
             "economy": round(R.economy_of(ms, b, gd)), "towers": sorted(
                 f"{t.type_name}#{i} {t.p1}-{t.p2} @{float(t.x):.0f},{float(t.y):.0f}"
                 for i, t in ms.sides[b].towers.items())}
+
+
+class _Answers:
+    """The plan player's ``plan`` records whose acts hold a reaction answer (a weighing row "answer ...: taken")."""
+
+    def __init__(self) -> None:
+        self.recs: list[dict] = []
+
+    def write(self, rec: dict) -> None:
+        if rec.get("acts") and any("taken" in w for w in rec.get("weighing") or ()):
+            self.recs.append(rec)
+
+    def close(self) -> None:
+        pass
 
 
 def show(res: dict[str, Any]) -> None:
@@ -512,6 +552,12 @@ def show(res: dict[str, Any]) -> None:
     tr = loop.tx_runner
     act_tx = tr.active() if tr is not None else None
     print(f"   double buys: {doubles or 'none'} | retries: {retries or 'none'}")
+    issued = [r.action for r in ours if type(r.action).__name__ == "PlaceTower"]
+    away = [f"{a.tower} {min(math.hypot(a.x - q.x, a.y - q.y) for q in issued if q.tower == a.tower):.1f}px"
+            for a in pl if any(q.tower == a.tower for q in issued)]
+    cnt = collections.Counter(r.status for r in ours)
+    print(f"   orders {len(ours)} {dict(cnt)} | placements landed, px from the issued spot: {away} | placements "
+          f"refused by the game: {sum(1 for x in g.log if type(x['a']).__name__ == 'PlaceTower' and x['ok'] is False)}")
     print(f"   transactions: started {loop.tx_started} held {loop.tx_held} unsent {len(tr.unsent)} partly "
           f"{len(tr.partial)} urgent-after-wait {len(tr.urgent_started)} | active at the end: "
           f"{None if act_tx is None else act_tx.id} | not_enacted {len(loop.not_enacted)}")
@@ -532,6 +578,11 @@ def show(res: dict[str, Any]) -> None:
         print(f"     rush: {n}")
     for n in list(lp.player.notes)[:20]:
         print(f"     player: {n[:200]}")
+    for rec in lp.player.log_sink.recs[:12]:
+        st = rec["state"]["me"]
+        print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")
+        for w in rec["weighing"][:8]:
+            print(f"       {w[:160]}")
     for e in res["exc"]:
         print(f"   EXCEPTION: {e}")
 
@@ -542,15 +593,32 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("scenarios", nargs="+", choices=list(SCENARIOS))
     ap.add_argument("--fid", default=None)
+    ap.add_argument("--maps", nargs="*", default=None,
+                    help="the first survival seat of each map, its plan plan_vs_pros.py's shape S1 ('all': every map "
+                         "with a seat; maps without a calibration file are listed, not played)")
     a = ap.parse_args(argv)
-    fid = a.fid or survival_fids(["snowy_castle"])[0]
-    print(f"seat {fid}", flush=True)
-    for sc in a.scenarios:
-        try:
-            show(play(fid, sc))
-        except Exception as e:  # noqa: BLE001
-            print(f"== {sc}: CRASH {type(e).__name__}: {e}\n{traceback.format_exc()[-2000:]}")
-        sys.stdout.flush()
+    runs = [(a.fid or survival_fids(["snowy_castle"])[0], False)]
+    if a.maps is not None:
+        from bloonsim.league import pool as PO
+        from bloonsim.league.paths import main_checkout
+        from bloonsim.league.row import seat_of_fid
+
+        smap = {s["seat"]: str(s["map"]) for s in PO.ladder_seats(PO.load_pool())}
+        first: dict[str, str] = {}
+        for x in survival_fids(None if a.maps in ([], ["all"]) else a.maps):
+            first.setdefault(smap[seat_of_fid(x)], x)
+        cal = main_checkout() / "screen_calibration"
+        print("maps with a seat: " + " ".join(f"{m}{'' if (cal / f'calib_{m}.json').is_file() else '(no calibration)'}"
+                                              for m in sorted(first)), flush=True)
+        runs = [(x, True) for m, x in sorted(first.items()) if (cal / f"calib_{m}.json").is_file()]
+    for fid, shape in runs:
+        print(f"seat {fid}", flush=True)
+        for sc in a.scenarios:
+            try:
+                show(play(fid, sc, shape))
+            except Exception as e:  # noqa: BLE001
+                print(f"== {sc}: CRASH {type(e).__name__}: {e}\n{traceback.format_exc()[-2000:]}")
+            sys.stdout.flush()
     return 0
 
 
