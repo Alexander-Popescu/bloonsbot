@@ -13,20 +13,25 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    (75) before any economy; at or above half, economy only. No price of a life, a boost or a tower.
 4. A line's value: the mean of that score at the ends of rounds k, k+1, k+2. Inside a round: the score of the line
    when nothing more is done and only the round bloons come (`Game.playout`).
-5. The futures (`Game.futures`): a line valued at a round m's end is worth the mean score of three futures of its
-   board, each forked with the bot defending as live (`react.run` with the loadout: the line its plan, the answers
-   of `react.defend` on every think, farm sales and Red Hot Spikes as live, every Tower Boost use set as spent)
-   and played to the start of round m+2: (a) the round's own bloons; (b) the peer's rush from the round's start,
-   until it is out and its bloons are gone; (c) the same rush half the round's length later. The rush: of
-   `react.rushes` for the peer budget of round m+1 the row that takes most lives from the towers standing alone.
-   Each future's end is scored with its economy read at the start of round m+2+`FORWARD_ROUNDS` (4), the same
+5. The futures (`Game.futures`): a line valued at a round m's end is worth the mean score of three futures of
+   round m, each forked from the line's board at the round's start with the bot playing as live (`react.run` with
+   the loadout: the line its plan, its round-m steps played by the live rules, the answers of `react.defend` on
+   every think, farm sales and Red Hot Spikes as live, every Tower Boost use set as spent) and played to the start
+   of round m+1: (a) the round's own bloons; (b) the peer's rush from the round's start, until it is out and its
+   bloons are gone; (c) the same rush half the round's length later. Every step is valued against a rush in its
+   own round. The rush: of `react.rushes` for the peer budget of round m the row that takes most lives from the
+   towers standing at the round's start alone (round 1: sends are locked, (a) only).
+   Each future's end is scored with its economy read at the start of round m+1+`FORWARD_ROUNDS` (4), the same
    round for the three (a rush that outlasts its round included), played on by one reinvestment rule
    (`Game.forward`). A rescue (a farm sold, a tower bought) is worth what it cost; nothing done
    in a future is a step of the line. The log's round line gives the best line's futures (lives lost, farms sold,
    spikes used by the reaction, score); the counts give the futures, their forks and seconds.
-6. The peer budget (`Game.peer`), one number a round, computed before the search: the peer is the stored plan
-   played through its round k (round 1: the empty board), then each later round by `Game.invest`; the budget of a
-   round is his cash at its start plus his income x the income payouts (`give_cash_timer`) in it.
+6. The peer budget (`Game.peer`), one number a round, computed before the search: the peer is the stored plan's
+   board at the start of the searched rounds playing round k by the stored plan's round k (round 1: the empty
+   board), then each later round by `Game.invest`; the budget of a round is his cash at its start plus his income
+   x the income payouts (`give_cash_timer`) in it.
+7a. His field (`Game.arm`): the stored plan's defence towers at the start of the searched rounds (the first search:
+   one Apprentice 0/0) stand on his side from tick 0, so a round ends when his round bloons clear.
 7. The beam (`Search.select`): inside a round the lines are kept in groups by the set of defence purchases
    (non-farm towers placed and upgraded) they made in the round and their Red Hot Spikes steps, every group's best
    before any group's second, up to `WIDTH` (32). At a valued round's end (`Search.end`) the best `END_N` (1) of

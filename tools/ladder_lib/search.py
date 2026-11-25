@@ -12,24 +12,25 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
 (``plan.score``: survive first, then at least half the lives, then the economy ``plan.economy``; no prices):
 
 * inside a round: the score of the line when nothing more is done and only the round bloons come, by simulating;
-* for the lines valued at a round m's end (:meth:`Game.futures`): the mean of the score over three futures of its
-  board, each played from there to the end of round m+1 with the bot defending as live (``react.run`` with the
-  loadout: the line its plan, the answers of ``react.defend`` on every think, farm sales and Red Hot Spikes as
-  live, no Tower Boost: a plan does not rest on a limited power):
-  (a) the round's own bloons only; (b) the peer's rush in round m+1 from the round's start; (c) the same rush
-  started half the round later. The rush: of ``react.rushes`` for the peer budget of round m+1 the row that takes
-  most lives from the towers standing alone. Each future's end is scored by :meth:`Game.forward` (its economy read
-  at the start of round m+2+``FORWARD_ROUNDS``, the same for the three, played on by one fixed reinvestment rule,
-  its lives the future's): a rescue (a farm sold, a tower bought) is worth what it cost.
+* for the lines valued at a round m's end (:meth:`Game.futures`): the mean of the score over three futures of
+  round m, each forked from the line's board at the round's start and played to its end with the bot playing as
+  live (``react.run`` with the loadout: the line its plan, its round-m steps played by the live rules, the answers
+  of ``react.defend`` on every think, farm sales and Red Hot Spikes as live, no Tower Boost: a plan does not rest
+  on a limited power): (a) the round's own bloons only; (b) the peer's rush in round m from the round's start;
+  (c) the same rush started half the round later. Every step is so valued against a rush in its own round. The
+  rush: of ``react.rushes`` for the peer budget of round m the row that takes most lives from the towers standing
+  at the round's start alone. Each future's end is scored by :meth:`Game.forward` (its economy read at the start
+  of round m+1+``FORWARD_ROUNDS``, the same for the three, played on by one fixed reinvestment rule, its lives the
+  future's): a rescue (a farm sold, a tower bought) is worth what it cost.
 
-The peer budget of round m+1 (:meth:`Game.peer`, one number a round, computed before the search): the peer is the
-stored plan played through its round k (round 1: the empty board), then each later round by the reinvestment rule
-(:meth:`Game.invest`); his budget is his cash at the round's start plus his income then times the income payouts of
-his round.
+The peer budget of round m (:meth:`Game.peer`, one number a round, computed before the search): the peer is the
+stored plan's board at the start of the searched rounds, playing round k by the stored plan's round k (round 1: the
+empty board), then each later round by the reinvestment rule (:meth:`Game.invest`); his budget is his cash at the
+round's start plus his income then times the income payouts of his round.
 
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is expanded once a
-round with every purchase, bought now or at the first layer of the round the cash allows; eco sends and Red Hot
-Spikes are offered at every layer. Inside a round the lines are kept in groups by the set of defence purchases
+round with every purchase, bought now or at the first layer of the round the cash allows; eco sends at every
+layer, Red Hot Spikes when the line's playout loses lives by the next valued round end. Inside a round the lines are kept in groups by the set of defence purchases
 (non-farm towers placed and upgraded) they made in the round and their Red Hot Spikes steps, every group's best
 before any group's second, up to
 ``WIDTH`` (:meth:`Search.select`). At a valued round's end the best ``END_N`` lines of each group, at most
@@ -354,45 +355,46 @@ class Game:
         return int(ticks) // int(float(self.gd.rules.give_cash_timer) * TICK_RATE_HZ)
 
     def peer(self, r: Any, steps: Sequence[tuple]) -> None:
-        """The peer budget of each round m+1 after a valued round end m (``budget``): the peer is ``r`` with
-        ``steps`` played on it (the stored plan's steps of round k) to the start of round k+1, then each round by
-        :meth:`invest`; his budget of a round is his cash at its start plus his income at its start times the
-        income payouts in it."""
+        """The peer budget of each valued round m (``budget``): the peer is ``r`` (the start of the searched rounds)
+        playing round k by ``steps`` (the stored plan's steps of round k), then each later round by :meth:`invest`;
+        his budget of a round is his cash at its start plus his income at its start times the income payouts in
+        it."""
         p = r.clone()
-        for st in steps:
-            self.apply(p, st)
-        self.run(p, rnd=self.k + 1)
+        self.run(p, rnd=self.k)
         words = []
         for m in self.marks:
             t, cash, inc = int(p.tick), float(p.cash(ME)), float(p.income(ME))
-            self.invest(p)
+            if m == self.k:
+                for st in steps:
+                    self.apply(p, st)
+                self.run(p, rnd=m + 1)
+            else:
+                self.invest(p)
             n = self.payouts(int(p.tick) - t)
-            self.budget[m + 1] = cash + inc * n
-            words.append(f"r{m + 1} cash {cash:.0f} + income {inc:.0f} x {n} = {self.budget[m + 1]:.0f}")
+            self.budget[m] = cash + inc * n
+            words.append(f"r{m} cash {cash:.0f} + income {inc:.0f} x {n} = {self.budget[m]:.0f}")
         print(f"peer ({len(steps)} stored steps of round {self.k}): " + "; ".join(words), flush=True)
 
-    def futures(self, r: Any, line: Sequence[tuple]) -> tuple[float, str]:
-        """The value of the board ``r`` (the start of round m+1, the end of round m) of the line ``line``: the
-        mean score of three futures, each forked from ``r`` with the bot defending as live (``react.run`` with
-        the loadout, ``line`` its plan, farm sales and Red Hot Spikes as live, every Tower Boost use set as spent)
-        and played to the start of round m+2
-        (what is left of the round once the fork is over: the towers alone; a rush that outlasts the round: to its
-        end), its end scored by :meth:`forward` at the start of round m+2+``FORWARD_ROUNDS``:
-        (a) the round's own bloons; (b) the peer's rush (of ``react.rushes`` for ``budget[m+1]`` the row that
-        takes most lives from the towers standing alone) from the round's start, until it is out and its bloons
-        are gone; (c) the same rush half the round's length (its length with the round bloons only) later. (The
-        value, the futures in words: lives lost, farms sold, Red Hot Spikes uses of the reaction, score.)"""
+    def futures(self, r0: Any, r: Any, line: Sequence[tuple]) -> tuple[float, str]:
+        """The value at the end of round m of the line ``line``, its board ``r0`` at the round's start and ``r``
+        at its end: the mean score of three futures of round m, each forked from ``r0`` with the bot playing as
+        live (``react.run`` with the loadout: ``line`` its plan, its round-m steps played by the live rules, the
+        answers of ``react.defend`` on every think, farm sales and Red Hot Spikes as live, every Tower Boost use
+        set as spent) to the start of round m+1 (what is left of the round once the fork is over: the towers
+        alone; a rush that outlasts the round: to its end), its end scored by :meth:`forward` at the start of
+        round m+1+``FORWARD_ROUNDS``: (a) the round's own bloons; (b) the peer's rush (of ``react.rushes`` for
+        ``budget[m]`` the row that takes most lives from the towers standing at the round's start alone) from the
+        round's start, until it is out and its bloons are gone; (c) the same rush half the round's length (the
+        line's, ``r0`` to ``r``) later. (The value, the futures in words: lives lost, farms sold, Red Hot Spikes
+        uses of the reaction, what the fork bought, score.)"""
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
         from bloonsim.economy.sells import ECO_TOWERS
         from bloonsim.match.snapshot import clone_state
 
-        m, steps = int(r.round) - 1, steps_of(line)
-        c = r.clone()
-        self.run(c, rnd=m + 2)
-        length = int(c.tick) - int(r.tick)
-        ms = clone_state(r.state)
-        ms.players[HIM].cash = budget = self.budget[m + 1]
+        m, steps, length = int(r0.round), steps_of(line), int(r.tick) - int(r0.tick)
+        ms = clone_state(r0.state)
+        ms.players[HIM].cash = budget = self.budget[m]
         for t in ms.players[ME].powers:  # no Tower Boost: a plan does not rest on a limited power
             if str(t.power) == TOWER_BOOST:
                 t.uses = int(t.max_uses)
@@ -408,26 +410,27 @@ class Game:
             if not stream and name != "bloons":
                 continue
             lost, _his, _n, f, _at = R.run(ms, ME, self.gd, towers=self.towers, steps=steps, **kw)
-            buys = [f"+{int(x.tick) - int(r.tick)} {type(x.action).__name__} "
+            buys = [f"+{int(x.tick) - int(r0.tick)} {type(x.action).__name__} "
                     + str(getattr(x.action, "tower", None) or getattr(x.action, "tower_id", ""))
                     + (f" ${float(x.info['cost']):.0f}" if "cost" in (x.info or {}) else "")
                     for x in f.state.action_results[len(ms.action_results):] if int(x.player) == ME and x.accepted
                     and type(x.action).__name__ in ("PlaceTower", "UpgradeTower", "SellTower")]
-            self.run(f, rnd=m + 2)
-            ws.append(self.value(f) if f.over else self.forward(f, m + 2 + FORWARD_ROUNDS))
+            self.run(f, rnd=m + 1)
+            ws.append(self.value(f) if f.over else self.forward(f, m + 1 + FORWARD_ROUNDS))
             said.append(f"{name} {lost} lost, {len(farms(ms) - farms(f.state))} farms sold, "
                         f"{spikes(f.state) - spikes(ms)} spikes, bought [{', '.join(buys)}], "
                         f"ends r{f.round}+{P.clock(f.state)[1]}, {ws[-1]:.0f}")
-        return sum(ws) / len(ws), f"r{m + 1} rush {words} (budget {budget:.0f}): " + "; ".join(said)
+        return sum(ws) / len(ws), f"r{m} rush {words} (budget {budget:.0f}): " + "; ".join(said)
 
 
 class Node:
     #: ``lost``: the lives its playout loses by the next valued round end; ``said``: its futures in words at the
     #: last valued round end
-    __slots__ = ("r", "obs", "line", "ws", "val", "t0", "fresh", "lost", "said")
+    __slots__ = ("r", "obs", "line", "ws", "val", "t0", "fresh", "lost", "said", "r0")
 
-    def __init__(self, r: Any, line: tuple, ws: list, t0: int, lost: int = 0) -> None:
+    def __init__(self, r: Any, line: tuple, ws: list, t0: int, lost: int = 0, r0: Any = None) -> None:
         self.r, self.line, self.ws, self.t0, self.fresh, self.lost, self.said = r, line, ws, t0, True, lost, ""
+        self.r0 = r0  # its board at the start of the round searched
         self.look()
 
     def look(self) -> None:
@@ -440,10 +443,10 @@ class Search:
         self.g = g
         self.c: dict[str, float] = defaultdict(int)
 
-    def node(self, r: Any, line: tuple, t0: int, known: Sequence[float] = ()) -> Node:
+    def node(self, r: Any, line: tuple, t0: int, known: Sequence[float] = (), r0: Any = None) -> Node:
         self.c["playouts"] += 1
         ws, lost = self.g.playout(r, known)
-        return Node(r, line, ws, t0, lost)
+        return Node(r, line, ws, t0, lost, r0)
 
     def child(self, n: Node, r: Any, atom: tuple, rnd: int, off: int) -> Node | None:
         step, c = (rnd, off) + atom[0], r.clone()
@@ -452,7 +455,7 @@ class Search:
             return None
         if step[2] == "eco":
             step = step[:6] + ([*step[6], float(c.income(ME))],)
-        return self.node(c, n.line + (step,), n.t0, n.ws)
+        return self.node(c, n.line + (step,), n.t0, n.ws, n.r0)
 
     def atoms(self, n: Node) -> tuple[list, list]:
         """(purchases, timed moves) of ``n``, each ``((kind, tower, x, y, arg), cost)``: towers and farms placed
@@ -532,7 +535,7 @@ class Search:
         nodes = self.select(nodes, rnd, END_N)[:END_W]
         for n in nodes:
             if not n.r.over:
-                n.ws[i], n.said = g.futures(n.r, n.line)
+                n.ws[i], n.said = g.futures(n.r0, n.r, n.line)
                 n.look()
         self.c["futures"] += sum(not n.r.over for n in nodes)
         self.c["future forks"] += R.FORKS[0] - n0
@@ -585,7 +588,7 @@ class Search:
         nodes = [self.node(r, line, int(r.tick))]
         for rnd in g.rounds:
             for n in nodes:
-                n.fresh = True
+                n.fresh, n.r0 = True, n.r.clone()
                 n.t0 = int(n.r.tick) - P.clock(n.r.state)[1]  # the round's start: a step's offset is plan.clock's
             nodes = self.round(nodes, rnd)
             best = max(nodes, key=lambda n: n.val)
