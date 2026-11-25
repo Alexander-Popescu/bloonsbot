@@ -577,7 +577,8 @@ class PlanPlayer:
         spare = st
         off: list = []
         why = self._stream and R.stands(st, me, gd, self._stream, self._his0, tuple(st.config.loadouts[1 - me].towers),
-                                        self.his_extra_lives, self.stands_log)
+                                        self.his_extra_lives, self.stands_log,
+                                        [(x[0], x[1] + R.delay(x[0])) for x in self._pending])
         if why:
             self._stream = []  # the defence takes the kill's cash
             off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]
