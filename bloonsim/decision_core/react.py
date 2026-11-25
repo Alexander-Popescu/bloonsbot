@@ -264,8 +264,8 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     """The answers of ``side`` in the order they are tried: (0) the open defence steps of its plan (``steps``) in
     list order, one, then it and the next, as far as the cash covers them (the first alone also paid by farm
     sales), cut at a step that cannot be played now (a tier of a tower not standing); (1) the
-    next tier of each standing defence tower, cheapest first; (2) Red Hot Spikes; (3) Tower Boost (:func:`powers`,
-    of the names ``only``); (4) a new tower of each defence type of ``towers`` at the map's spot; then the
+    next tier of each standing defence tower, cheapest first; (4) a new tower of each defence type of ``towers`` at
+    the map's spot; (2) Red Hot Spikes; (3) Tower Boost (:func:`powers`, of the names ``only``); then the
     purchases of (0), (1) and (4) the cash does not cover, paid by farm sales, in the same order; one the
     cash and every farm sale together do not pay is listed among them as ``short`` (it is only waited for). A tier
     that gives a tower camo targeting and nothing else (Apprentice x/2, Monkey Sense) is an answer only while a
@@ -339,8 +339,8 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
         else:
             out.append(Answer(label, a, float(c), (), group, True))
     out += powers(ms, side, gd, only)
-    # stable: (0) in plan order
-    return sorted(out, key=lambda x: (bool(x.sells) or x.short, x.group, x.cost * (x.group != 0)))
+    # stable: (0) in plan order; the purchases from cash, then the powers, then the rest
+    return sorted(out, key=lambda x: (2 if x.sells or x.short else x.group in (2, 3), x.group, x.cost * (x.group != 0)))
 
 
 def powers(ms: Any, side: int, gd: Any, only: Sequence[str] | None = None) -> list[Answer]:
@@ -368,9 +368,9 @@ def powers(ms: Any, side: int, gd: Any, only: Sequence[str] | None = None) -> li
 
 
 def _resort(a: Answer) -> tuple:
-    """The resort ``a`` belongs to, in the order they are gone through: plan steps and upgrades from cash; Red Hot
-    Spikes; Tower Boost; a new tower from cash; plan steps and upgrades paid by farm sales; a new tower paid by
-    farm sales. A power (three uses a match) is weighed only when no purchase the cash pays holds."""
+    """The resort ``a`` belongs to, in the order they are gone through: plan steps and upgrades from cash; a new
+    tower from cash; Red Hot Spikes; Tower Boost; plan steps and upgrades paid by farm sales; a new tower paid by
+    farm sales (the powers' bar: :func:`defend`)."""
     return bool(a.sells), max(a.group, 1)
 
 
@@ -389,7 +389,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     is there); when none holds, the one that loses fewest lives. When
     that waiting fork loses fewer lives than the fork with no answer its row says ``keep``: the player plays no
     money step until the cash has bought it, and an answer that does not hold is bought only if its fork ends
-    better than the waiting one. The answers paid by farm sales are tried only when the fork with no answer and
+    better than the waiting one. A power (Red Hot Spikes, Tower Boost) is forked only when no answer the cash pays
+    holds, the waiting fork does not hold and the fork with no answer ends below ``plan.HALF_LIVES`` counting the
+    margin; above that the leak is taken. The answers paid by farm sales are tried only when the fork with no answer and
     the waiting fork both end too low (:data:`SALE_MARGIN`); else nothing is sold and the leak is taken.
     An answer paid by farm sales holds when its fork does not end too low (the bar
     that allowed the sale). Those that hold are forked on with the plan
@@ -457,26 +459,31 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             rows.append({"kind": "answer", "what": a.label, "state": "taken"})
             return a
         best = max(best, (f[1], a), key=lambda x: x[0])
+    waited = False  # the waiting fork holds
     for a in [a for a in todo if a.group != 0 or a.sells or a.short]:
-        beyond = bool(a.sells) or a.short  # the cash does not pay it
+        power, beyond = a.group in (2, 3), bool(a.sells) or a.short  # beyond: the cash does not pay it
         if held and (beyond or _resort(a) != _resort(held[0])):
             break
-        if beyond and sale is None:  # the purchases the cash does not pay: a fork each that waits for its cash
-            waits = []
+        if (power or beyond) and sale is None:  # the purchases the cash does not pay: a fork each that waits for its cash
+            waits, sale = [], False
             for b in (b for b in todo if b.sells or b.short):
                 buy = tuple(x for x in b.actions if type(x).__name__ != "SellTower")
                 waits.append((run(state, me, gd, late=buy, steps=own(buy), sold=sold), b))
                 if after(waits[-1][0][0]) >= need:  # the first in the order that holds: the one a think buys
                     break
-            (lost, _his, n, r, _at), b = waits[-1] if after(waits[-1][0][0]) >= need else \
-                min(waits, key=lambda x: x[0][0])  # none holds: the one that leaks least
-            sale = sales and low(base[2]) and low(lost)  # a farm is sold only when both end too low
-            w = rank(after(lost), r, n)
-            if not sale and w > best[0]:  # waiting ends better than the answers the cash pays now
-                best = (w, None)
-            row("answer", "wait for the cash, then " + b.label, (after(lost), 0.0, lost),
-                "too low: farm sales are tried" if sale else "nothing is sold", cost=b.cost,
-                keep=not sale and lost < base[2])
+            if waits:
+                (lost, _his, n, r, _at), b = waits[-1] if after(waits[-1][0][0]) >= need else \
+                    min(waits, key=lambda x: x[0][0])  # none holds: the one that leaks least
+                waited = after(lost) >= need
+                sale = sales and low(base[2]) and low(lost)  # a farm is sold only when both end too low
+                w = rank(after(lost), r, n)
+                if not sale and w > best[0]:  # waiting ends better than the answers the cash pays now
+                    best = (w, None)
+                row("answer", "wait for the cash, then " + b.label, (after(lost), 0.0, lost),
+                    "too low: farm sales are tried" if sale else "nothing is sold", cost=b.cost,
+                    keep=not sale and lost < base[2])
+        if power and (waited or base[0] >= P.HALF_LIVES):  # a power only when no purchase holds, below half
+            continue
         if beyond and not sale:
             break
         if a.short:
