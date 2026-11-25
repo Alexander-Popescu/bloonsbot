@@ -13,23 +13,31 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    (75) before any economy; at or above half, economy only. No price of a life, a boost or a tower.
 4. A line's value: the mean of that score at the ends of rounds k, k+1, k+2. For the lines kept at a round end the
    economy is read `FORWARD_ROUNDS` (4) rounds later, played on by one reinvestment rule (`Game.forward`).
-5. The rush tests of those lines (`Search.test`, `Search.judge`, `Game.test`). A test's rush: of `react.rushes`
-   for its budget (3 largest sets x plain, camo, regrow, camo regrow) the one that takes most lives. It is forked
-   with the bot defending as live, the whole line its plan: first with no Tower Boost; if it dies, with the uses the
-   line has left (3 a match). Dead in a test = dead at that round end (scored by the tick of the death). Nothing
-   done in a test is a step of the line. Two tests:
-   - Test B, right after each purchase of the line in the round (none bought: at the round end). Budget: the
-     board's income x the income payouts of the round (`ledger.round_ticks` / `give_cash_timer`), what a peer
-     banks in the round without selling. No Tower Boost use is recorded on the line. A line that lives: the fork
-     (with the defender's sales, purchases, power uses and lives lost in it) is played on to the round end, round
-     bloons only, no plan step, and valued by `Game.forward` as the line's round end is; the line's score at that
-     round end is the lower of the two (the lowest over its tests B in the round). Later round ends keep their
-     values.
-   - Test A, once at the round end. Budget: the most cash + sales (`react.funds`) of the boards tested so far in
-     the round. Live or die only. The Tower Boost uses it needs are the line's from then on.
+5. The rush test A of those lines (`Search.test`, `Search.judge`, `Game.test`), once on each line's board at the
+   round end. Budget: the most cash + sales (`react.funds`) of the boards tested so far in the round. The rush: of
+   `react.rushes` for the budget (3 largest sets x plain, camo, regrow, camo regrow) the one that takes most lives.
+   It is forked with the bot defending as live, the whole line its plan: first with no Tower Boost; if it dies,
+   with the uses the line has left (3 a match; the uses it needs are the line's from then on). Dead in the test =
+   dead at that round end (scored by the tick of the death); a line that lives keeps its score. Nothing done in the
+   test is a step of the line.
 6. A round whose kept lines all die is searched again (`Search.round` strict): a line is tested (test A) when it
    is first kept after a purchase and passed over when it dies, lines that bought defence in the round rank first;
-   the lines that come out get the tests of 5 with their whole line.
+   the lines that come out get the test of 5 with their whole line.
+7. The defence requirement of round k (`Game.requirement`, `Game.holds`), computed before the search. A board holds
+   round r when, of `react.rushes` for the peer budget (the board's income x the income payouts of round r,
+   `ledger.round_ticks` / `give_cash_timer`), each forked from the start of round r with that round's bloons and
+   the towers standing alone (no think, no power, nothing bought or sold), loses at most `allowance` = (start
+   lives - `HALF_LIVES`) // (`END_ROUND` - 1) lives (4). The board of the stored plan's rounds before k, played to
+   the start of round k+1 with nothing bought, gets purchases until it holds round k+1: each time, of every next
+   upgrade of a standing non-farm tower and every new non-farm tower at the search's spots for it (cash not
+   counted), the one with the most lives saved per dollar against the worst rush (an upgrade before a new tower
+   within 10%); it stops when nothing saves a life. Every line has these steps by the end of round k:
+   - in round k the next missing step is offered at every layer when the cash pays it;
+   - a line valued at round k's end (`Game.playout`) buys the steps it is missing there; when its cash does not
+     pay, its score there is that of one life below half;
+   - a line kept at round k's end that misses steps and whose own board does not hold round k+1 buys them then,
+     as steps of round k, or is dropped when its cash does not pay (every line dropped: all are kept as they are).
+   The steps are ordinary steps of the stored plan.
 
 ## Older design
 

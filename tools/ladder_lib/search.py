@@ -13,20 +13,21 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
 * inside a round: the score of the line when nothing more is done and only the round bloons come, by simulating;
 * for the lines the beam keeps at a round's end, the economy is read ``FORWARD_ROUNDS`` rounds later, the line
   played on by one fixed reinvestment rule (:meth:`Game.forward`), with the lives it has at the round's end;
-* for the same lines, two rush tests (:meth:`Game.test`: of a budget's rushes the one that hurts the board most,
-  forked with the bot's live reactions defending, the line as its plan, first with no Tower Boost use, then, if
-  it dies, with the uses the line has left of the match's, ``Game.boost_uses``). A line that dies in a test is
-  dead at that round end (the later the better). Nothing done in a test is a step of the line.
+* for the same lines, the rush test A on the board at the round's end (:meth:`Game.test`): the budget is the most
+  cash and sales of the boards tested in the round (everything an opponent has); of its rushes the one that hurts
+  the board most, forked with the bot's live reactions defending, the line as its plan, first with no Tower Boost
+  use, then, if it dies, with the uses the line has left of the match's (``Game.boost_uses``; the uses a test
+  needs are gone for the line's later tests). A line that dies is dead at that round end (the later the better);
+  one that lives keeps its score. Nothing done in the test is a step of the line.
 
-  * test B, on the board right after each purchase of the line in that round (a line that bought nothing: its
-    board at the round's end): the budget is the board's income times the round's income payouts (what a peer
-    banks in the round without selling); no Tower Boost use is recorded. For a line that lives, the fork (the
-    defender's sales, purchases, power uses and lives lost in it) is played on to the round's end with the round
-    bloons only and no plan step and valued by :meth:`Game.forward`, as the line's round end is; the line's score
-    there is the lower of the two (the lowest over its tests B in the round);
-  * test A, once on the board at the round's end: the budget is the most cash and sales of the boards tested in
-    the round (everything an opponent has); live or die only. The Tower Boost uses it needs are gone for the
-    line's later tests.
+The defence requirement of round k (:meth:`Game.requirement`), computed before the search on the board of the
+stored plan's rounds before k: the purchases with which that board, played to the start of round k+1 with nothing
+bought, holds a peer's rush there (:meth:`Game.holds`: the rushes the board's income over that round pays for,
+each with the round's bloons and the towers standing alone, at most ``Game.allowance`` lives lost), chosen
+greedily by lives saved per dollar. Every line has them by the end of round k: they are offered at every layer of
+round k; a line valued at round k's end buys the ones it is missing there (its cash short: the score of one life
+below half); the lines kept at round k's end that miss some and do not hold by their own board buy them then as
+steps of round k, or are dropped when their cash does not pay.
 
 The search is a beam over the plan clock (layers ``D`` ticks apart inside each round). A node is expanded once a
 round with every purchase, bought now or at the first layer of the round the cash allows; eco sends and Red Hot
@@ -135,6 +136,12 @@ class Game:
         self.root = Rollout(ms, gd, copy=False, require_native=False)
         #: the Tower Boost uses of a match: a line may need the boost in at most this many of its tests
         self.boost_uses = sum(int(t.max_uses) for t in ms.players[ME].powers if str(t.power) == TOWER_BOOST)
+        from bloonsim.decision_core import plan as P
+
+        #: the lives a round may cost against a peer's rush: the lives above half spread over the rounds to the end
+        self.allowance = (int(ms.players[ME].lives) - P.HALF_LIVES) // (P.END_ROUND - 1)
+        #: the defence requirement of round k (:meth:`requirement`): (kind, tower, x, y, path, tier) in order
+        self.req: list[tuple] = []
         #: the searched rounds (round 1: with the time before it), and those whose end is valued: the plan's rounds
         #: up to k+1 are not the last ones searched, so a line cannot win by being weak in the round after it
         self.rounds = list(range(self.k if self.k > 1 else 0, self.k + 3))
@@ -291,22 +298,138 @@ class Game:
 
     def playout(self, r: Any, known: Sequence[float] = ()) -> list[float]:
         """The score at every valued round end of the line that stops at ``r``, with the round bloons only; a round
-        end ``r`` is past keeps its ``known`` value (the parent line's: later moves do not change it)."""
+        end ``r`` is past keeps its ``known`` value (the parent line's: later moves do not change it). At the end
+        of round k the line buys the steps of the requirement it is missing (:meth:`missing`); when its cash does
+        not pay for them, its score there is that of one life below half (``plan.score``)."""
+        from bloonsim.decision_core import plan as P
+
         c, ws = r.clone(), []
         for i, m in enumerate(self.marks):
             if c.round > m:
                 ws.append(known[i])
             else:
                 self.run(c, rnd=m + 1)
-                ws.append(self.value(c))
+                paid = m != self.k or all(self.apply(c, (m, 0) + a) for a in self.missing(c))
+                ws.append(self.value(c) if paid else self.value(c, min(int(c.lives(ME)), P.HALF_LIVES) - 1))
         return ws
 
+    # ---- the defence requirement ----
+    def peer_budget(self, ms: Any, rnd: int) -> float:
+        """The cash a peer banks in round ``rnd`` without selling: the board's income times the round's income
+        payouts (its length, ``ledger.round_ticks``, over ``give_cash_timer``)."""
+        from bloonsim.constants import TICK_RATE_HZ
+        from bloonsim.economy.ledger import round_ticks
+
+        pay = int(float(self.gd.rules.give_cash_timer) * TICK_RATE_HZ)
+        return float(ms.players[ME].income) * (round_ticks(self.gd, rnd) // pay)
+
+    def holds(self, ms: Any, rnd: int) -> tuple[bool, str, int]:
+        """Whether the board ``ms`` (at the start of round ``rnd``) holds a peer's rush: of ``react.rushes`` for
+        :meth:`peer_budget`, each forked with the round's own bloons and the towers standing alone (no think, no
+        power, nothing bought or sold); it holds when the most lives lost is at most ``allowance``. (Whether it
+        holds, the worst rush in words, its lives lost.)"""
+        from bloonsim.decision_core import react as R
+        from bloonsim.match.snapshot import clone_state
+
+        ms = clone_state(ms)
+        budget = self.peer_budget(ms, rnd)
+        ms.players[HIM].cash = budget
+        lost, words = max(((R.run(ms, ME, self.gd, stream=x[3], by=HIM, ticks=R.RUSH_TICKS)[0], x[0])
+                           for x in R.rushes(ms, HIM, self.gd, budget)), default=(0, "no send"))
+        return lost <= self.allowance, words, lost
+
+    def _put(self, ms: Any, act: Any) -> Any:
+        """``ms`` with ``act`` played on it at once, its cash not counted (None: refused)."""
+        from bloonsim.fast import Rollout
+        from bloonsim.match.snapshot import clone_state
+
+        s = clone_state(ms)
+        s.players[ME].cash = 1e9
+        r = Rollout(s, self.gd, copy=False, require_native=False)
+        seq = r.submit(ME, act, at_tick=int(r.tick)).seq
+        r.step(1)
+        ok = [ok for q, ok, _why in r.poll_results() if q == seq]
+        return clone_state(r.state) if ok and ok[0] else None
+
+    def requirement(self, r: Any) -> list[tuple]:
+        """The defence requirement of round k: the board ``r`` played to the start of round k+1 with nothing bought
+        must hold there (:meth:`holds`); while it does not, of every next upgrade of a standing tower that is not a
+        farm and every new tower that is not a farm at the search's spots for it (cash not counted), the one that
+        saves the most lives per dollar against the worst rush (each candidate's board judged by :meth:`holds`;
+        an upgrade before a new tower within 10% of it) is added, until it holds or nothing saves a life. Its
+        steps in order: (kind, tower, x, y, path, tier after it)."""
+        from bloonsim.decision_core import plan as P
+        from bloonsim.fast import Rollout
+        from bloonsim.match.actions import PlaceTower, UpgradeTower
+        from bloonsim.match.snapshot import clone_state
+
+        t0, rnd, src = time.perf_counter(), self.k + 1, self.src
+        c = r.clone()
+        self.run(c, rnd=rnd)
+        ms = clone_state(c.state)
+        ok, words, lost = self.holds(ms, rnd)
+        was, req, names, cost = lost, [], [], 0.0
+        while not ok:
+            rr = Rollout(clone_state(ms), self.gd, copy=False, require_native=False)
+            o = rr.observe(ME, since_tick=int(rr.tick))
+            towers, pr = _towers(o), src._prices(o, rr)
+            cands = []  # (is an upgrade, step, action, cost, words)
+            for tv in towers:
+                typ, tiers = str(tv.type_name), (int(tv.p1), int(tv.p2))
+                for path in () if typ in src.eco else (0, 1):
+                    price = pr["up"].get((int(tv.id), path))
+                    if price:
+                        up = (tiers[0] + (path == 0), tiers[1] + (path == 1))
+                        cands.append((True, ("upgrade", typ, float(tv.x), float(tv.y), path, up[path]),
+                                      UpgradeTower(int(tv.id), path), float(price),
+                                      f"{P.NAMES.get(typ, typ)} {up[0]}/{up[1]}"))
+            for (typ, x, y), price in pr["place"].items():
+                if typ not in src.eco and price and not src._overlaps(typ, (x, y), towers):
+                    cands.append((False, ("place", typ, x, y, None, 0), PlaceTower(typ, x, y), float(price),
+                                  f"{P.NAMES.get(typ, typ)} at ({x:.0f},{y:.0f})"))
+            scored = []  # (lives saved per dollar, is an upgrade, step, its board, its cost, words, its result)
+            for up, st, act, price, w in cands:
+                b = self._put(ms, act)
+                if b is not None:
+                    res = self.holds(b, rnd)
+                    if lost - res[2] >= 1:
+                        scored.append(((lost - res[2]) / price, up, st, b, price, w, res))
+            if not scored:
+                names.append("cannot be held: nothing more saves a life")
+                break
+            best = max(scored, key=lambda x: x[0])
+            ups = [x for x in scored if x[1]]
+            if not best[1] and ups and max(x[0] for x in ups) >= 0.9 * best[0]:
+                best = max(ups, key=lambda x: x[0])
+            _g, _up, st, ms, price, w, (ok, words, lost) = best
+            req.append(st)
+            names.append(w)
+            cost += price
+        print(f"requirement r{rnd}: {', '.join(names) or 'nothing'}: worst row {words} loses {lost} (was {was}), "
+              f"cost ${cost:,.0f}, {time.perf_counter() - t0:.0f} s", flush=True)
+        return req
+
+    def missing(self, r: Any) -> list[tuple]:
+        """The steps of the requirement the board ``r`` does not have, as atoms ``(kind, tower, x, y, arg)`` in
+        order (a tower at a step's spot within ``plan.SPOT_PX``, its path tier at least the step's)."""
+        import math
+
+        from bloonsim.decision_core import plan as P
+
+        towers = _towers(r.observe(ME, since_tick=int(r.tick))) if self.req else ()
+        out = []
+        for kind, typ, x, y, path, tier in self.req:
+            t = next((t for t in towers if str(t.type_name) == typ
+                      and math.dist((float(t.x), float(t.y)), (x, y)) <= P.SPOT_PX), None)
+            if t is None or (kind == "upgrade" and (int(t.p1), int(t.p2))[path] < tier):
+                out.append((kind, typ, x, y, path))
+        return out
+
     def test(self, ms: Any, budget: float, steps: Sequence[Any] = (), boosts: int = 0
-             ) -> tuple[int | None, int, int, str, Any]:
+             ) -> tuple[int | None, int, int, str]:
         """Defence capability: whether the board ``ms`` (ours to change) survives the rush ``budget`` pays for that
         hurts it most, with the lives it has: (None when it does, else the ticks to its death; the Tower Boost
-        uses it needed; the lives lost; the rush in words; the fork at its end, the defender's reactions applied).
-        The rush: of ``react.rushes`` (the ``RUSH_N`` largest
+        uses it needed; the lives lost; the rush in words). The rush: of ``react.rushes`` (the ``RUSH_N`` largest
         sets, plain, camo, regrow, camo regrow: at most 12 forks) the one that takes most lives from the board as
         it stands. It is then forked with the bot defending as live with ``steps`` (the line) as its plan
         (``react.defend`` on every think, landing after the live delay, in the order of ``react.answers``) until
@@ -327,7 +450,7 @@ class Game:
             lost, _his, ticks, c, _at = R.run(ms, ME, self.gd, stream=stream, towers=self.towers, steps=steps, **kw)
             if not c.over:
                 break
-        return (ticks if c.over else None), _boosts(c.state) - b0, lost, words, c
+        return (ticks if c.over else None), _boosts(c.state) - b0, lost, words
 
 
 class Node:
@@ -366,77 +489,51 @@ class Search:
             step = step[:6] + ([*step[6], float(c.income(ME))],)
         return self.node(c, n.line + (step,), n.t0, n.ws, r0=n.r0, boosts=n.boosts)
 
-    def judge(self, n: Node, rnd: int, ms: Any, tick: int, peer: bool = False) -> bool:
-        """One rush test (:meth:`Game.test`) of the line ``n`` in round ``rnd``, on its board ``ms`` (ours to
-        change) at ``tick``, the line as its plan: whether it lives; a line that dies gets the dead score at that
-        round end (the tick of its death) and no further test in the round.
-
-        * test A (``peer`` False): the budget is the most cash and sales (``react.funds``) of the boards judged so
-          far in the round; live or die only. The Tower Boost uses it needed are the line's from then on (a match
-          has ``Game.boost_uses``; a later test gets what is left).
-        * test B (``peer``): the budget is the board's income times the income payouts in round ``rnd`` (its
-          length, ``ledger.round_ticks``, over ``give_cash_timer``); the Tower Boost uses the line has left, none
-          recorded. A line that lives: the fork is played on to the round's end (the round bloons only, no plan
-          step; a fork past it: from where it is) and valued as a kept line's round end is (:meth:`Game.forward`);
-          the line's score there is the lower of its score and that value."""
-        from bloonsim.constants import TICK_RATE_HZ
+    def judge(self, n: Node, rnd: int, ms: Any, tick: int) -> bool:
+        """The rush test A (:meth:`Game.test`) of the line ``n`` in round ``rnd``, on its board ``ms`` (ours to
+        change) at ``tick``, the line as its plan: whether it lives. The budget: the most cash and sales
+        (``react.funds``) of the boards judged so far in the round. The Tower Boost uses the test needed are the
+        line's from then on (a match has ``Game.boost_uses``; a later test gets what is left); a line that dies
+        gets the dead score at that round end (the tick of its death) and no further test in the round; one that
+        lives keeps its score."""
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
-        from bloonsim.economy.ledger import round_ticks
 
         g, i, t0 = self.g, self.g.marks.index(rnd), time.perf_counter()
         self.budget = max(self.budget, float(ms.players[ME].cash) + R.funds(ms, ME, g.gd)[-1][1])
         if P.dead(n.ws[i]):
             return False
-        pays = round_ticks(g.gd, rnd) // int(float(g.gd.rules.give_cash_timer) * TICK_RATE_HZ)
-        budget = float(ms.players[ME].income) * pays if peer else self.budget
-        ticks, used, lost, words, c = g.test(ms, budget, steps_of(n.line), g.boost_uses - len(n.boosts))
-        before, after = n.ws[i], None
-        if not peer:
-            n.boosts += (rnd,) * used
+        ticks, used, lost, words = g.test(ms, self.budget, steps_of(n.line), g.boost_uses - len(n.boosts))
+        n.boosts += (rnd,) * used
         if ticks is not None:
             n.ws[i] = P.score(0.0, 0, tick + ticks)
-        elif peer:
-            g.run(c, rnd=rnd + 1)
-            after = g.value(c) if c.over else g.forward(c)
-            n.ws[i] = min(n.ws[i], after)
-        n.look()
+            n.look()
         self.c["tests"] += 1
         self.c["test s"] += time.perf_counter() - t0
-        print(f"  test {'B' if peer else 'A'} r{rnd}+{tick - int(n.r0.tick)}: budget {budget:.0f}, {words}, "
-              f"{lost} lives lost" + f", Tower Boost x{used}" * (used > 0)
-              + (", dies" if ticks is not None else
-                 f", value before {before:.0f}, value after {after:.0f}" if peer else ""), flush=True)
+        print(f"  test A r{rnd}+{tick - int(n.r0.tick)}: budget {self.budget:.0f}, {words}, {lost} lives lost"
+              + f", Tower Boost x{used}" * (used > 0) + ", dies" * (ticks is not None), flush=True)
         return ticks is None
 
     def test(self, nodes: Sequence[Node], rnd: int) -> None:
-        """The rush tests (:meth:`judge`) of round ``rnd`` for the lines kept at its end: first the tests B, in the
-        order of their ticks (a line right after each of its purchases in the round, replayed from the round's
-        start; one that bought nothing at the round's end), then one test A of each line at the round's end. At
-        most the kept lines times (the purchases of one in a round, at least 1, + 1) tests. The Tower Boost uses
-        of the round are counted here (those of the tests made as the lines were kept in a round searched again
-        are dropped first)."""
+        """The rush test A (:meth:`judge`) of round ``rnd`` of each line kept at its end, on its board there. The
+        Tower Boost uses of the round are counted here (those of the tests made as the lines were kept in a round
+        searched again are dropped first)."""
         from bloonsim.match.snapshot import clone_state
 
-        g, pts = self.g, []  # (tick, the line's place, the line, its board)
         self.budget = 0.0  # a round searched again: the budget grows with the tested boards afresh
-        for j, n in enumerate(nodes):
-            n.boosts = tuple(b for b in n.boosts if b != rnd)  # a round searched again: its uses are counted here
-            c, k = n.r0.clone(), len(pts)
-            for st in () if n.r.over else n.line:
-                if st[0] == rnd and g.apply(c, st) and st[2] in ("place", "upgrade") and not c.over:
-                    pts.append((int(c.tick), j, n, clone_state(c.state)))
-            if len(pts) == k and not n.r.over:
-                pts.append((int(n.r.tick), j, n, clone_state(n.r.state)))
-        for tick, _j, n, ms in sorted(pts, key=lambda p: p[:2]):
-            self.judge(n, rnd, ms, tick, peer=True)
         for n in nodes:
+            n.boosts = tuple(b for b in n.boosts if b != rnd)  # a round searched again: its uses are counted here
             if not n.r.over:
                 self.judge(n, rnd, clone_state(n.r.state), int(n.r.tick))
 
     def atoms(self, n: Node) -> tuple[list, list]:
         """(purchases, timed moves) of ``n``, each ``((kind, tower, x, y, arg), cost)``: towers and farms placed
-        and upgraded; eco sends and Red Hot Spikes."""
+        and upgraded; eco sends and Red Hot Spikes; in round k at every layer also the next step of the
+        requirement the line is missing (:meth:`Game.missing`) when the cash pays it."""
+        import math
+
+        from bloonsim.decision_core import plan as P
+
         src, o = self.g.src, n.obs
         cash, towers = float(o.me.cash or 0.0), _towers(o)
         buy, timed = [], []
@@ -450,6 +547,14 @@ class Search:
                     c = pr["up"].get((int(tv.id), path))
                     if c is not None:
                         buy.append((("upgrade", str(tv.type_name), float(tv.x), float(tv.y), path), float(c)))
+        elif int(n.r.round) == self.g.k:
+            for kind, typ, x, y, path in self.g.missing(n.r)[:1]:
+                pr = src._prices(o, n.r)
+                c = pr["place"].get((typ, x, y)) if kind == "place" else next(
+                    (pr["up"].get((int(t.id), path)) for t in towers if str(t.type_name) == typ
+                     and math.dist((float(t.x), float(t.y)), (x, y)) <= P.SPOT_PX), None)
+                if c is not None and float(c) <= cash:
+                    timed.append(((kind, typ, x, y, path), float(c)))
         for so in o.send_menu or ():
             c = float(so.cost)
             if so.unlocked and float(so.income_change) > 0.0 and 0.0 < c <= cash:
@@ -544,6 +649,8 @@ class Search:
                 n.look()
                 (ends if n.r.over or n.r.round > rnd else buckets.setdefault(off + D, [])).append(n)
         nodes = self.select(ends, rnd, True)  # the round is over on every line
+        if rnd == g.k and g.req:
+            nodes = self.require(nodes, rnd)
         if rnd in g.marks:
             t1 = time.perf_counter()
             for n in nodes:
@@ -553,10 +660,39 @@ class Search:
             self.test(nodes, rnd)
         return nodes
 
+    def require(self, nodes: Sequence[Node], rnd: int) -> list[Node]:
+        """The lines kept at the end of round k with the requirement: a line that has its steps, or whose own
+        board holds the next round (:meth:`Game.holds`), as it is; any other buys the steps it is missing now, as
+        steps of round k, and is dropped when its cash does not pay them (every line dropped: all kept as they
+        are)."""
+        from bloonsim.match.snapshot import clone_state
+
+        g, out, k = self.g, [], defaultdict(int)
+        for n in nodes:
+            miss = [] if n.r.over else g.missing(n.r)
+            if not miss or g.holds(clone_state(n.r.state), rnd + 1)[0]:
+                k["have it" if not miss else "hold by their own"] += 1
+                out.append(n)
+                continue
+            c, line = n.r.clone(), n.line
+            for a in miss:
+                st = (rnd, int(c.tick) - n.t0) + a
+                if not g.apply(c, st):
+                    k["cannot buy it"] += 1
+                    break
+                line += (st,)
+            else:
+                k["buy it at the round's end"] += 1
+                out.append(self.node(c, line, n.t0, n.ws, r0=n.r0, boosts=n.boosts))
+        print(f"requirement r{rnd + 1}: {len(nodes)} kept lines, {dict(k)}"
+              + ("; every line dropped: all kept as they are" if not out else ""), flush=True)
+        return out or list(nodes)
+
     def run(self, prefix: Sequence[tuple] = (), boosts: tuple = ()) -> Node:
         """The best line. ``prefix``: the stored plan's steps of the rounds before the searched ones; they are
         played, and every line starts with them (``boosts``: the rounds of the Tower Boost uses their tests
-        needed). A valued round at whose end every kept line is dead to its tests is searched once more from the
+        needed); the requirement of round k (:meth:`Game.requirement`) is computed on their board. A valued round
+        at whose end every kept line is dead to its tests is searched once more from the
         same round starts with the lines tested as they are kept (:meth:`round` with ``strict``); its lines replace
         the dead ones when any comes out."""
         from bloonsim.decision_core import plan as P
@@ -568,6 +704,7 @@ class Search:
             if g.apply(c, st):
                 r, line = c, line + (tuple(st),)
         g.run(r, rnd=g.rounds[0])
+        g.req = g.requirement(r)
         nodes = [self.node(r, line, int(r.tick), boosts=tuple(boosts))]
         for rnd in g.rounds:
             for n in nodes:
