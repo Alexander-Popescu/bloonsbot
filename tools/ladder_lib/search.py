@@ -16,8 +16,8 @@ The value of a line is the mean, over the ends of the searched rounds, of the on
   round m, each forked from the line's board at the round's start and played to its end with the bot playing as
   live (``react.run`` with the loadout: the line its plan, its round-m steps played by the live rules, the answers
   of ``react.defend`` on every think, farm sales as live, no power: a plan does not rest on a limited power):
-  in all three the peer sends at us his own eco sends of round m (those the engine took from him in the peer's
-  play, :meth:`Game.peer`), at their ticks, the same for every line;
+  in all three the peer sends at us the eco sends of the stored plan's latest round (:meth:`Game.peer`), at their
+  ticks of the round, the same for every line;
   (a) the round's own bloons and that eco only; (b) the peer's rush on top, issued inside round m from its start; (c) the same rush
   issued from half the round on (what is still on the track at the round's end: the lives it takes counted).
   Every step is so valued against a rush in its own round. The rush: of ``react.rushes`` for the peer budget of
@@ -337,8 +337,9 @@ class Game:
         """The peer budget of each valued round m (``budget``) and his eco sends in it (``eco``: ticks into the
         round, bloon set): the peer is ``r`` (the start of the searched rounds) playing round k by ``steps`` (the
         stored plan's steps of round k), then each later round by :meth:`invest`; his budget of a round is his cash
-        at its start plus his income at its start times the income payouts in it; his eco sends are the sends the
-        engine took from him in it."""
+        at its start plus his income at its start times the income payouts in it; his eco sends in every round are
+        those the engine took from him in round k (the stored plan's eco steps of its latest round; the first
+        search: none)."""
         from bloonsim.decision_core import plan as P
 
         p = r.clone()
@@ -356,8 +357,10 @@ class Game:
                 self.invest(p)
             n = self.payouts(timer, int(p.tick) - t)
             self.budget[m] = cash + inc * n
+            # his eco: the sends the stored plan's steps of round k issue (the latest stored round), every round
             self.eco[m] = [(int(x.tick) - start, str(x.action.bloonset)) for x in p.state.action_results[n0:]
-                           if int(x.player) == ME and x.accepted and type(x.action).__name__ == "SendBloons"]
+                           if int(x.player) == ME and x.accepted and type(x.action).__name__ == "SendBloons"
+                           ] if m == self.k else self.eco[self.k]
             words.append(f"r{m} cash {cash:.0f} + income {inc:.0f} x {n} = {self.budget[m]:.0f}, "
                          f"{len(self.eco[m])} eco sends")
         print(f"peer ({len(steps)} stored steps of round {self.k}): " + "; ".join(words), flush=True)

@@ -18,8 +18,8 @@ Code: `tools/ladder_lib/search.py` (one file). Commands: `tools/ladder.py search
    the loadout: the line its plan, its round-m steps played by the live rules, the answers of `react.defend` on
    every think, farm sales as live, every use of every power of ours set as spent: powers stay the live bot's
    margin) and played to the start
-   of round m+1. In all three the peer sends at us his own eco sends of round m (the sends the engine took from
-   him in `Game.peer`'s play: the stored plan's round k, then `Game.invest`), at their ticks of the round, the same
+   of round m+1. In all three the peer sends at us the eco sends of the stored plan's latest round (round k, as the
+   engine takes them in `Game.peer`'s play of it; the first search: none), at their ticks of the round, the same
    for every line, paid on top of his budget. (a) The round's own bloons and that eco;
    (b) the peer's rush on top, issued from the round's start, the sends the queue
    takes inside the round; (c) the same rush issued from half the round's length on. The lives the sent bloons
