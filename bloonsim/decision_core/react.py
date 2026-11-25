@@ -123,7 +123,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     takes it while sent bloons are on his track. With a stream the fork ends
     when the streams are out and their bloons gone (``whole``: not then; it runs its ``ticks``, the plan followed
     and, with ``towers``, the defence thinking to its last chunk); with ``need`` (the race of a kill) also once he has lost ``need``
-    lives or we have lost ours counting :data:`DEFEND_MARGIN` times the fork's.
+    lives or we have lost ours (no margin: a kill's start puts :data:`DEFEND_MARGIN` on the lives returned).
     ``steps`` / ``sold``: our plan and the steps it goes on without, followed as live (``plan.next``, a buy step's
     spot by ``plan.fit``): a due defence step at once, before any think; an economy step by the one rule
     (:func:`money_step`): in a fork with no ``towers`` no think runs (a think is forks of its own), so it is the
@@ -240,7 +240,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         now = int(r.lives(me))
         lost, mine = lost + (mine - now if mine - now < _EXTRA_LIVES // 2 else 0), now
         died = died if died is not None or lost < real else int(r.tick) - t0
-        if need is not None and (hurt >= need or lost * DEFEND_MARGIN >= real):
+        if need is not None and (hurt >= need or lost >= real):
             break
     return lost, hurt, int(r.tick) - t0 if died is None else died, r, at
 
