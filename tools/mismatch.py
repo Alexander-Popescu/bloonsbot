@@ -2,13 +2,16 @@
 one line each, then ``round K: clean`` or ``round K: N mismatches (ids)``; exit 0 clean, 1 not. Nothing is played.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/mismatch.py --version V --round K [--to K2] [--map M]
+        [--plan-from VERSION]
 
 Sends received by the bot: the ladder json's ``pro_actions`` SendBloons rows (the recorded opponent's sends, at
 their tick). The sends of the last 600 ticks are eco when the game's send queue (6 sets held, one taken per 40
 ticks) takes each of them, filled from empty at the window's start, whatever the colour; a rush when one finds it
 full. M1 counts a search result's stream game (no rush) past the hold bar, and a game's "does not hold" with no send
 at all in the last 600 ticks; M2 is excused only by a rush in the last 600 ticks. The plan is the round's search
-result (``search/<map>_<side>.json``: ``steps`` {side: {economy, defence}}, ``games``, ``wall_s``).
+result (``search/<map>_<side>.json``: ``steps`` {side: {economy, defence}}, ``games``, ``wall_s``) in the round
+folder of ``--plan-from`` (default ``--version``); a map side with no search result there: the map's plan file
+(``plan.PLANS_DIR``) for each game whose ``plan_sha256`` is that file's, else "plan unknown: M8 not checked".
 A seat where the pro used a power not in ``BOT_POWERS`` that acts on the bot (``ON_BOT``) is outside the bot's
 rules: its lines are printed marked and none counts (M5 and M8 are taken over the other seats). A pro's own economy
 power (``EconomyPower_*``) leaves the seat out of M5 only; his own track or tower power leaves out nothing.
@@ -440,28 +443,50 @@ def seat_lines(games: list[dict], vs: dict, plans: dict, k: int, ends: dict) -> 
             found += f(g, k)
         found += m4(g, k, vs.get(g["fid"]))
     fids = {g["fid"] for g in games}
-    return found + m5([v for f, v in vs.items() if f in fids], k) + m8(games, plans, k)
+    known = [g for g in games if not g.get("plan_unknown")]
+    found += [(None, line("M8", g, 0, 0, "plan unknown: M8 not checked")[1]) for g in games if g not in known]
+    return found + m5([v for f, v in vs.items() if f in fids], k) + m8(known, plans, k)
 
 
-def check(version: str, k: int, map_name: str | None) -> int:
+def file_plan(g: dict) -> dict | None:
+    """The plan the game played when the map's plan file (``plan.PLANS_DIR``) is the one it read (its sha256 is the
+    game's ``plan_sha256``): ``{"economy": [item], "defence": [item]}`` of the game's side; None otherwise."""
+    from bloonsim.decision_core import plan as PL
+
+    from ladder_lib.game import plan_sha256
+
+    if not g.get("plan_sha256") or plan_sha256(g["map"]) != g["plan_sha256"]:
+        return None
+    p = PL.load(g["map"], g["side"])
+    return {"economy": [s.to_dict() for s in p.economy], "defence": [s.to_dict() for s in p.defence]}
+
+
+def check(version: str, k: int, map_name: str | None, plan_from: str | None = None) -> int:
     from ladder_lib.params import out_dir
 
     d = out_dir(version, "own", k)
     if not d.is_dir():
         print(f"round {k}: no results at {d}")
         return 1
-    res = read_results(d, map_name)
+    res = read_results(out_dir(plan_from, "own", k) if plan_from else d, map_name)
     games, plans = read_games(d, k, map_name), read_plans(res)
+    searched = set(plans)
+    for g in games:
+        if (g["map"], g["side"]) not in searched:
+            p = file_plan(g)
+            g["plan_unknown"] = p is None
+            if p is not None:
+                plans[(g["map"], g["side"])] = p
     vs = {v["fid"]: v for v in read_verdict(d, k, map_name)}
     off, ends = {g["fid"]: p for g in games if (p := off_rules(g))}, read_clock(res)
     for r in res:
-        print(f"search {r['map']} {r['side']} r{r['k']}: value {r['val']} (empty plan {r['empty']}), {r['nodes']} plans "
+        print(f"search {r['map']} {r['side']} r{r['k']}: value {r['val']} (empty plan {r.get('empty', '-')}), {r['nodes']} plans "
               f"valued, {r['wall_s']} s; stream game round lengths {r['games'][0].get('rounds')}, lives at their ends "
               f"{r['games'][0].get('lives')}")
     for f, v in vs.items():
         w = v.get("whole") or {}
         b, p = w.get("B") or {}, w.get("P") or {}
-        print(f"seat {f}: {'fail ' + str(w.get('fail')) if w.get('fail') else 'pass'}, lives {b.get('lives')}/"
+        print(f"seat {f}: {'fail ' + ','.join(w.get('failed') or ()) if w.get('fail') else 'pass'}, lives {b.get('lives')}/"
               f"{p.get('lives')}, economy {b.get('eco') or 0:.0f}/{p.get('eco') or 0:.0f} (bot/pro at T({k + 2}))")
     found = seat_lines([g for g in games if g["fid"] not in off], vs, plans, k, ends)
     for g in games:
@@ -485,9 +510,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--round", type=int, required=True, dest="k")
     ap.add_argument("--to", type=int, default=None, help="rounds K..TO, stopping at the first that is not clean")
     ap.add_argument("--map", default=None)
+    ap.add_argument("--plan-from", default=None, metavar="VERSION", help="the version whose round folder holds the "
+                    "search results (default --version)")
     a = ap.parse_args(argv)
     for k in range(a.k, (a.to or a.k) + 1):
-        if check(a.version, k, a.map):
+        if check(a.version, k, a.map, a.plan_from):
             return 1
     return 0
 
