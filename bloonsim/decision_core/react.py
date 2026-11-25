@@ -500,7 +500,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
 
     spent = owed(pending, state, me, gd)
     free = float(state.players[int(me)].cash) - spent  # the cash nothing on its way takes
-    todo = answers(state, me, gd, towers, steps, sold, BOT_POWERS, spent)
+    # an answer whose actions are all on their way would fork as the base: it is not one
+    todo = [a for a in answers(state, me, gd, towers, steps, sold, BOT_POWERS, spent) if new(a.actions)]
     for a in [a for a in todo if a.group == 0 and not (a.sells or a.short)]:  # the plan's defence list first
         f = fork(a.actions)
         if f[4]:
