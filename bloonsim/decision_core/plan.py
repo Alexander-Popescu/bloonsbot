@@ -316,10 +316,24 @@ def turn(steps: Sequence[Step], state: Any, me: int, gd: Any, sold: frozenset | 
     before it if the income it adds over the wait is at least what its cost takes from the dear step by delaying
     it: with ``need`` the cash still missing, ``gain(eco) * need >= gain(dear) * cost(eco)`` (both sides are the
     money over ``need / income`` and ``cost / income`` payouts). The first such step in plan order is returned. A
-    defence step the cash does not cover is waited for: no eco step is played before it."""
+    defence step the cash does not cover is waited for: no eco step is played before it. A farm step (a farm, a
+    farm upgrade) gives its turn to the first open defence step (a tower, a tower upgrade) after it whose time
+    has come too: the farm is bought when the defence the plan has by now stands."""
+    from bloonsim.economy.sells import ECO_TOWERS
+
     i = next_index(steps, state, me, sold)
-    if i is None or clock(state) < (int(steps[i].round), int(steps[i].offset)):
+    now = clock(state)
+    if i is None or now < (int(steps[i].round), int(steps[i].offset)):
         return i
+    tower = lambda s: s.kind in ("buy", "upgrade")  # noqa: E731
+    if tower(steps[i]) and steps[i].tower in ECO_TOWERS:
+        for j in range(i + 1, len(steps)):
+            s = steps[j]
+            if now < (int(s.round), int(s.offset)):
+                break
+            if tower(s) and s.tower not in ECO_TOWERS and not done(steps, j, state, me, sold):
+                i = j
+                break
     acts = actions(steps[i], state, me, gd)
     need = (cost(acts, state, me, gd) if acts else math.inf) - float(state.players[int(me)].cash)
     lose = gain(steps[i], state, me, gd)
