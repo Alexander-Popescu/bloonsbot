@@ -51,7 +51,10 @@ the finders a clone of the same state (the live fork base).
     the tick).
 
 Everything the recorder does not capture is listed in ``memstate.FIELD_TABLE`` / ``RECORDER_GAPS``; the fork drops
-projectiles, statuses other than Camo / Regen, and collectables (the imported pickups carry no task-tree reference
+the projectiles :meth:`Importer._projectiles` does not import (its docstring: the rule, what is and is not taken
+from the record; a Bloonchipper grab: :meth:`Importer._put_grabs`), every other live task, the statuses :meth:`Importer._statuses` does
+not list (it imports Camo / Regen, a popped bloon's MultiLayerDamage, ShredBloon, MoveOnCurve, Glue and Ice),
+and collectables (the imported pickups carry no task-tree reference
 for the fast core; a fork's player does not collect).
 """
 
@@ -79,8 +82,15 @@ _BLOON_BY_FLAG = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
 _MODE_BY_FLAG = {v: k for k, v in TARGET_MODE_FLAGS.items()}
 _CAMO = STATUS_FLAGS["Camo"]
 _REGEN = STATUS_FLAGS["Regen"]
+_MLD = STATUS_FLAGS["MultiLayerDamage"]
+_DR = STATUS_FLAGS["DiminishingReturns"]
+#: the Glue / Ice statuses Importer._statuses imports from the applying tower's task
+_SLOW_BITS = frozenset(STATUS_FLAGS[n] for n in ("Glue", "StrongGlueTop", "StrongGlueBottom", "Ice", "Slow",
+                                                 "Permafrost"))
 #: distance along the route under which a new bloon counts as freshly spawned (natural or sent), not a child
 SPAWN_DISTANCE = 30.0
+#: track distance within which a new bloon of a child type of a bloon popped in the previous frame is its child
+CHILD_DISTANCE = 15.0
 #: :meth:`Importer.mirror_latency_s`: the median over this many most recent net-tick samples
 LATENCY_SAMPLES = 8
 #: [W2] the payout lags (ticks) :meth:`Importer.cash_estimate` chooses from, per match, by the summed error against
@@ -312,6 +322,11 @@ class Importer:
         self.routes = RouteResolver(ctx)
         self.aligner = None if ctx.offset is not None else TickAligner(ctx.config, ctx.gd, ctx.local_slot)
         self.tower_ids: list[dict[int, int]] = [{}, {}]  # game tower id -> engine tower id
+        self.aircraft_ids: list[dict[int, int]] = [{}, {}]  # game aircraft id -> engine aircraft id (_aircraft)
+        #: projectile record id -> [distance travelled, frames seen], None when first seen in flight (_track_projectiles)
+        self.proj_track: list[dict[int, list[float] | None]] = [{}, {}]
+        #: the last fork's projectile records per field: "imported" or the reason each was dropped (_projectiles)
+        self.proj_counts: list[dict[str, int]] = [{}, {}]
         self.removed_ids: list[dict[int, int]] = [{}, {}]  # towers removed by the current frame (game -> engine id)
         #: [fork-subtowers] CreateTower sub-towers' TowerLifetime: engine id -> (seconds left, engine tick)
         self.sub_life: list[dict[int, tuple[float, int]]] = [{}, {}]
@@ -321,6 +336,8 @@ class Importer:
         self.head: list[tuple[str, int] | None] = [None, None]
         self.prev: dict[int, "Frame"] = {}
         self.sent_ids: list[set[int]] = [set(), set()]
+        self.grabbed: list[set[int]] = [set(), set()]  # bloon ids seen with BloonChipperSuck (a chipper's store)
+        self.grab_origin: list[dict[int, tuple[float, float]]] = [{}, {}]  # grab task id -> its first frame's px/py
         self.natural_ids: list[dict[int, int]] = [{}, {}]  # natural top-level bloon id -> type flag at spawn
         self.round_start_tick: dict[int, int] = {}
         self.completed: list[int] = [-1, -1]  # round whose completion was seen, per field
@@ -352,6 +369,8 @@ class Importer:
         self.banks: list[Any] = [BankLedger(), BankLedger()]
         self._lag_err: list[list[float]] = [[0.0] * len(CASH_LAGS), [0.0] * len(CASH_LAGS)]
         self._pickup_n = 0
+        #: per field: waiting CRandomFireTask ptr -> (owner game id, owner RNG at its first frame, engine tick)
+        self.rfires: list[dict[int, tuple[int, int | None, int]]] = [{}, {}]
         self._pickup_params: dict[tuple[str, tuple[int, ...]], dict[str, Any] | None] = {}
         self._ev_mark = 0  # index of this update's first event (_emit)
         self.n = 0
@@ -439,10 +458,14 @@ class Importer:
                 continue
             self._bloons(s, fr, T)  # first: the weapons' targets are this frame's bloons
             self._towers(s, fr, ctx, T)
+            self._statuses(s, fr, ctx)  # after the towers: a chipper's held bloons and its store
             self._banks(s)
             self._queue(s, fr, ctx, T)
             self._round_completion(s, fr)
             self._pickups_of(s, fr, T)
+            self._random_fires_of(s, fr)
+            self._track_projectiles(s, fr)
+        self._round_completed_at()
         self._synced()
         self._fit_cash_lag(lag_pre)
         if self.synth_events:
@@ -450,6 +473,9 @@ class Importer:
             self._events(frames, T)
         self._drop_transient_tasks()
         self._put_pickups()
+        for s in (0, 1):
+            if s in frames:
+                self._put_grabs(s, frames[s], ctx)
         for s in (0, 1):
             if s in frames:
                 self.prev[s] = frames[s]
@@ -486,8 +512,69 @@ class Importer:
                 side.spawner.natural_waves = []
                 self.ctx.notes.append(f"fork: natural waves of round {sr.round} not rebuilt ({type(e).__name__})")
         self._power_modifiers(fork, ctx)
+        self._random_fires(fork, ctx)
+        self._projectiles(fork, ctx)
         self._drop_unforkable(fork)
         return fork
+
+    def _random_fires_of(self, s: int, fr: "Frame") -> None:
+        """Field ``s``'s waiting ``CRandomFireTask`` records (a farm's delayed banana) -> :attr:`rfires`: ptr ->
+        (owner game tower id, the owner's recorded RNG in the record's first frame, engine tick of that frame). The
+        record carries only ``owner_tower_id`` / ``ptr`` / ``dead``; the wait is the engine's own draw from that RNG
+        (:meth:`_random_fires`)."""
+        prev, cur = self.rfires[s], {}
+        rng = {int(t["id"]): int(t["rng"]) for t in fr.towers}
+        for k in getattr(fr, "tasks", None) or ():
+            if k.get("dead") or not self._task_class(int(k.get("vtable") or 0)).endswith("CRandomFireTask"):
+                continue
+            ptr, own = int(k.get("ptr") or 0), int(k.get("owner_tower_id") or 0)
+            old = prev.get(ptr)
+            cur[ptr] = old if old is not None and old[0] == own else (own, rng.get(own), self.engine_tick(fr.tick))
+        self.rfires[s] = cur
+
+    def _random_fires(self, fork: "MatchState", ctx: Any) -> None:
+        """The waiting RandomFires of :attr:`rfires` as the engine's ``randomfire`` live tasks on the fork: the seed is
+        the owner's RNG right after its fire (``engine.tasks.core.random_fire``: one MINSTD step of the tower's RNG,
+        the last draw of the farm in that tick), the wait ``lerp(WaitTimeRange, u)`` from it, less the ticks run since
+        the record's first frame; origin and landing spot as the engine's (the landing spot is a Lehmer draw from the
+        same seed)."""
+        from bloonsim.engine.tasks.core import RandomFireState, _lehmer_u, _lerp
+        from bloonsim.engine.towers import spec
+
+        for s, side in enumerate(fork.sides):
+            for own, seed, t0 in self.rfires[s].values():
+                t = side.towers.get(self.tower_ids[s].get(own, -1))
+                if t is None or seed is None:
+                    continue
+                found = None
+                for j, w in enumerate(spec(self.gd, t).weapons):
+                    stack = list(w.tasks) if w is not None else []
+                    while stack and found is None:
+                        task = stack.pop(0)
+                        if task.type == "RandomFire":
+                            found = (j, task)
+                        stack.extend(task.children)
+                    if found:
+                        break
+                if found is None:
+                    continue
+                j, task = found
+                p = task.params
+                rf = {"lehmer": seed + (1 if seed < 1 else 0), "path_only": bool(p.get("OnlyTargetPathLocations")),
+                      "place_only": bool(p.get("OnlyTargetPlacementLocations")),
+                      "full_range": bool(p.get("FireFullRange", False)), "target_bloon": None}
+                w = p.get("WaitTimeRange") or (0.0, 0.0)
+                wait = _lerp(float(w[0]), float(w[1]) if len(w) > 1 else 0.0, _lehmer_u(rf))
+                if rf["full_range"] and rf["path_only"]:
+                    rf["full_range"] = False
+                for _ in range(max(0, int(fork.tick) - int(t0))):
+                    if not f32(wait) > f32(0.0):
+                        break
+                    wait = f32(f32(wait) - f32(DT))
+                st = RandomFireState(id=ctx.new_id(), owner_tower=t.id, owner_player=s, task_ref=((), ()),
+                                     origin=(float(t.x), float(t.y)), rf=rf, wait=float(wait), weapon_slot=j,
+                                     spec=task)
+                side.tasks[st.id] = st
 
     def _power_modifiers(self, fork: "MatchState", ctx: Any) -> None:
         """[boost-import] A tower power (Tower / Range / Pop / ... Boost) cast before the fork and still running: its
@@ -852,6 +939,16 @@ class Importer:
             ms.round.timers = [RoundTimer(threshold=f32(float(t["threshold"])), elapsed=f32(float(t["elapsed"])),
                                           round=int(t["round"]), reason="recorded") for t in f0.timers]
 
+    def _round_completed_at(self) -> None:
+        """``RoundState.host_completed_at`` / ``guest_completed_at`` (what ``match.rounds.complete_round`` reads: a
+        host completing after the guest adds the +2.0 s ``both_host_last`` timer) from the fields' ``completed_at``:
+        the guest's completion counts as arrived once its field is completed (its message's transit, a few ticks, is
+        not seen)."""
+        host = int(self.ms.config.unknowns.host_slot)
+        rs = self.ms.round
+        rs.host_completed_at = self.ms.sides[host].round.completed_at
+        rs.guest_completed_at = self.ms.sides[1 - host].round.completed_at
+
     def _round_completion(self, s: int, fr: "Frame") -> None:
         """``completed_at`` of field ``s`` (the engine's CGame+0xe17: set by the round-end event, cleared by the
         next round start; ``Observation.round_phase`` reads it).
@@ -1053,8 +1150,9 @@ class Importer:
 
     def _weapon_runtime(self, side: Any, t: Any, rec: dict[str, Any]) -> None:
         """The recorded weapon slots (phase / timer / target / ammo / shots) onto ``t`` (a tower or an aircraft)."""
-        from bloonsim.engine.towers import WeaponPhase
+        from bloonsim.engine.towers import WeaponPhase, spec
 
+        rt = spec(self.gd, t)
         bl = side.bloons
         alive_ids = set(bl.id[: bl.n].tolist()) if bl.n else set()
         recorded = {int(w["slot"]) for w in rec.get("weapons", ())}
@@ -1081,6 +1179,13 @@ class Importer:
             if ws.ammo is not None and int(w["ammo_left"]) >= 0:
                 ws.ammo = int(w["ammo_left"])
             ws.shots_this_round = int(w["shots"])
+            p = rt.weapons[slot].params if slot < len(rt.weapons) and rt.weapons[slot] is not None else {}
+            cd = w.get("cooldown")
+            if p.get("AllowFiringOnlyOnRoundStart") and p.get("SpreadCooldownOverRound", True) and not _nan(cd) \
+                    and float(cd) > 0:
+                # a farm's cooldown is the current round's spawn window / MaxShots (engine.weapons.reset_for_round,
+                # set at each round start): the game's value, not the one of the round the importer built the tower in
+                ws.cooldown_override = f32(float(cd))
 
     def _aircraft(self, s: int, fr: "Frame") -> None:
         """v4: position and facing of the sim-created aircraft, matched by (parent, child index)."""
@@ -1100,6 +1205,7 @@ class Importer:
             c = side.towers.get(kids[ci])
             if c is None or c.kind != "aircraft":
                 continue
+            self.aircraft_ids[s][int(a["id"])] = c.id
             c.x, c.y = self.ctx.xy(s, float(a["x"]), float(a["y"]))
             if not _nan(a.get("angle")):
                 c.flags["rotation_deg"] = f32(float(a["angle"]))
@@ -1143,6 +1249,14 @@ class Importer:
         nat = self.natural_ids[s]
         alive_now: set[int] = set()
         spawning = bool((fr.round or {}).get("spawning", 0))
+        # the bloons the previous frame listed as popped: their children appear in this frame at about their distance
+        # (PopBloon), new ids within SPAWN_DISTANCE like a fresh spawn, never natural nor sent (engine.bloons._pop)
+        from bloonsim.engine.bloons import tables
+        kids = tables(gd).children
+        parents = [[int(p["path_index"]), float(p["distance"]), list(kids[index[_BLOON_BY_FLAG[int(p["type"])]]])]
+                   for p in (self.prev[s].bloons if s in self.prev else ())
+                   if p["flags"][F.BLOON_FLAG_POPPED_BYTE] and not p["removed"]
+                   and _BLOON_BY_FLAG.get(int(p["type"])) in index]
         for b in fr.bloons:
             if b["removed"]:
                 continue
@@ -1155,7 +1269,11 @@ class Importer:
             dist = f32(float(b["distance"]))
             route = self.routes.resolve(s, int(b["path_index"]), float(dist), x, y)
             if bid not in prev_ids and self.n > 0 and float(dist) <= SPAWN_DISTANCE:
-                if head_spawned and head_spawned[0] == name and head_spawned[1] > 0:
+                par = next((p for p in parents if p[0] == int(b["path_index"]) and index[name] in p[2]
+                            and abs(float(dist) - p[1]) <= CHILD_DISTANCE), None)
+                if par is not None:
+                    par[2].remove(index[name])
+                elif head_spawned and head_spawned[0] == name and head_spawned[1] > 0:
                     self.sent_ids[s].add(bid)
                     head_spawned = (name, head_spawned[1] - 1)
                 elif spawning:
@@ -1184,6 +1302,366 @@ class Importer:
         side.bloons = tb
         if alive_now:  # engine-created bloons (a fork's next spawns) must sort after the client's ids
             self.ms.ids.next_id = max(self.ms.ids.next_id, max(alive_now) + 1)
+
+    def _statuses(self, s: int, fr: "Frame", ctx: Any) -> None:
+        """The bloon statuses the engine needs beyond the Camo / Regen row flags (records: type, class, duration,
+        remaining, +0x68, expired; no source tower, no amounts).
+
+        - MultiLayerDamage not expired (+0x58 = 0; the game's is on a popped bloon whose health is the overkill): the
+          engine's carrying effect (``engine.status._apply_overkill``: permanent, overflow = -health), so the pop deals
+          -health to the children. The record holds neither the Kill flag (+0x74) nor the hit's damage type: Kill is
+          False and the children take typeless damage.
+        - ShredBloon (a Bloonchipper's shredding bloon, at the tower's position): ``engine.status._new_shred`` from the
+          user tower's ShredBloon task (the bloon store weapon of the field nearest the bloon), the per-type rate /
+          amount of ``_shred_apply``, the record's remaining; the layers still to take = ceil((remaining - 0.0001) /
+          rate) (0 when remaining <= 0.0001: the layer is taken, or a child copy), timer = layers x rate - remaining;
+          engine flags no-move, and inactive unless MOAB-class. The accumulated distance (a MOAB's release) is 0.
+        - MoveOnCurve (a released bloon on its way back): ``_new_curve`` with the record's remaining, elapsed = 0.8 -
+          remaining, its distance already the path end (Apply ran in the game), the control points from
+          :meth:`_curve_points` (none in the curve's first frame: the bloon keeps that position until it expires),
+          engine flag no-move.
+        - The store of each bloon-store weapon: its shredding bloons that were seen with BloonChipperSuck (the
+          grabbed ones; a shredding bloon's children carry ShredBloon only).
+        BloonChipperSuck (a grab in flight) is not imported: the grab projectile is not, so the bloon is free.
+        - Glue / StrongGlueTop / StrongGlueBottom / Ice / Slow / Permafrost not expired: ``engine.status.apply_status``
+          of the first StatusEffect task of that type in the weapons of the field's tower nearest the bloon that has
+          one (a Glue Gunner / Ice Tower: speed scale, DoT rate, MOAB multipliers, source tower), then the record's
+          remaining, duration and layers (+0x68: 1 or -1 for these); the DiminishingReturns the task adds gets the
+          DiminishingReturns record's remaining and duration (its count of applications is 1). The DoT timer is the task's InitialTimer (the
+          record holds none); a bloon immune to the status or without such a tower on the field keeps none."""
+        import math
+
+        from bloonsim.engine.status import (_CURVE, _CURVE_DURATION, _SHRED, _SUCK, BF_INACTIVE, BF_NOMOVE,
+                                            StatusInstance, _new_curve, _new_shred, apply_status, set_bloon_flags,
+                                            status_type_bit)
+        from bloonsim.engine.towers import spec
+
+        side = self.ms.sides[s]
+        tb = side.bloons
+        grabbed = self.grabbed[s]
+        alive = set()
+        stores = []  # (tower, weapon, ShredBloon task params)
+        appliers: dict[int, list[tuple[Any, Any]]] = {}  # Glue / Ice status bit -> [(tower, StatusEffect task)]
+        for t in side.towers.values():
+            seen_bits: set[int] = set()
+            for j, w in enumerate(spec(self.gd, t).weapons):
+                if w is None:
+                    continue
+                for k in w.walk():
+                    bit = status_type_bit(k.params.get("Status") or "") if k.type == "StatusEffect" else None
+                    if bit in _SLOW_BITS and bit not in seen_bits:
+                        seen_bits.add(bit)
+                        appliers.setdefault(bit, []).append((t, k))
+                if not w.params.get("UseBloonStore") or j >= len(t.weapons) or t.weapons[j] is None:
+                    continue
+                task = next((k for k in w.walk() if k.params.get("Status") == "ShredBloon"), None)
+                stores.append((t, t.weapons[j], task.params if task is not None else {}))
+                t.weapons[j].private["bloon_store"] = []
+
+        prev_curve = {int(b["id"]): (b, f32(float(x["remaining"]))) for b in (self.prev[s].bloons if s in self.prev else ())
+                      for x in b["statuses"] if int(x["type"]) == _CURVE and not x["expired"]}
+
+        def nearest(x: float, y: float) -> Any:
+            return min(stores, key=lambda e: (e[0].x - x) ** 2 + (e[0].y - y) ** 2) if stores else None
+
+        for b in fr.bloons:
+            if b["removed"]:
+                continue
+            bid = int(b["id"])
+            alive.add(bid)
+            r = tb.row_of(bid) if bid in tb.id[: tb.n] else None
+            for st in b["statuses"]:
+                typ, rem = int(st["type"]), f32(float(st["remaining"]))
+                if typ == _SUCK:
+                    grabbed.add(bid)
+                if typ == _MLD and not st["expired"] and float(b["health"]) <= 0.0:
+                    tb.statuses.setdefault(bid, {})[_MLD] = StatusInstance(
+                        bit=_MLD, remaining=-1.0, layers_left=1, permanent=True, params={"flag_0x74": False})
+                    tb.overflow[bid] = -f32(float(b["health"]))
+                if typ in appliers and not st["expired"] and r is not None:
+                    bx, by = float(tb.x[r]), float(tb.y[r])
+                    tower, task = min(appliers[typ], key=lambda e: (e[0].x - bx) ** 2 + (e[0].y - by) ** 2)
+                    tb.statuses.get(bid, {}).pop(typ, None)
+                    if apply_status(side, self.gd, ctx, r, task, source_tower=tower.id, source_player=s):
+                        inst = tb.statuses[bid][typ]
+                        inst.remaining = rem
+                        inst.duration = f32(float(st["duration"]))
+                        inst.layers_left = int(st["layers"])
+                        dr = tb.statuses[bid].get(_DR)
+                        rec = next((x for x in b["statuses"] if int(x["type"]) == _DR and not x["expired"]), None)
+                        if dr is not None and rec is not None:  # the task's DiminishingReturns: the record's time
+                            dr.remaining, dr.duration = f32(float(rec["remaining"])), f32(float(rec["duration"]))
+                            dr.params["timers"][typ] = min(dr.params["timers"].get(typ, dr.remaining), dr.remaining)
+                    continue
+                if typ not in (_SHRED, _CURVE) or st["expired"] or r is None:
+                    continue
+                e = nearest(float(tb.x[r]), float(tb.y[r]))
+                if e is None:
+                    continue
+                tower, ws, p = e
+                name = _BLOON_BY_FLAG.get(int(b["type"]), "")
+                moab = int(b["type"]) >= BLOON_TYPE_FLAGS["MOAB"]
+                if typ == _CURVE:
+                    inst = _new_curve(0.0, tower.id, s)
+                    inst.remaining = rem
+                    inst.params["elapsed"] = f32(_CURVE_DURATION - rem)
+                    inst.params["curve"] = self._curve_points(s, b, rem, prev_curve.get(bid))
+                    tb.statuses.setdefault(bid, {})[_CURVE] = inst
+                    set_bloon_flags(side, bid, on=BF_NOMOVE)
+                    continue
+                rate0 = f32(float(p.get("DamageRate", 0.0)))
+                inst = _new_shred(f32(float(st["duration"])), rate0, int(p.get("Amount", 1)),
+                                  bool(p.get("ShredsMultipleLayers", False)), tower.id, s)
+                rate = max(rate0, f32(0.4)) if moab else rate0
+                layers = max(0, math.ceil((float(rem) - 0.0001) / float(rate))) if rate > 0 else 0
+                inst.remaining = rem
+                inst.params.update(rate=rate, layers=layers, timer=f32(f32(layers * rate) - rem),
+                                   elapsed=f32(f32(layers * rate) - rem),
+                                   amount={"Ceramic": 1, "MOAB": 100, "BFB": 65, "ZOMG": 65}.get(
+                                       name, int(p.get("Amount", 1))))
+                tb.statuses.setdefault(bid, {})[_SHRED] = inst
+                set_bloon_flags(side, bid, on=BF_NOMOVE | (0 if moab else BF_INACTIVE))
+                if bid in grabbed:
+                    ws.private["bloon_store"].append(bid)
+        grabbed &= alive
+
+    def _curve_points(self, s: int, b: dict[str, Any], rem: float, prev: Any) -> Any:
+        """A MoveOnCurve's control points (P0, P1, E, E) (``engine.status._curve_apply``; P0 and P1 come from tower
+        RNG at Apply): E = the path position at the bloon's distance (already the end), P0 and P1 solved from the
+        bloon's position on the curve in this frame and the previous one (B(t) = u^3 P0 + 3u^2 t P1 + (3u t^2 + t^3)
+        E, u = 1 - t, t = elapsed / 0.8 = (0.8 - remaining) / 0.8). None (the bloon keeps its position) without a
+        previous frame on the same curve."""
+        from bloonsim.engine.status import _CURVE_DURATION
+
+        if prev is None or prev[1] == rem:
+            return None
+        route = self.routes.routes[s].get(self.routes.resolve(s, int(b["path_index"]), float(b["distance"]),
+                                                              *self.ctx.xy(s, float(b["x"]), float(b["y"]))))
+        if route is None:
+            return None
+        ex, ey = (f32(v) for v in route.position_at(f32(float(b["distance"]))))
+        rows = []
+        for rec, r_ in ((prev[0], prev[1]), (b, rem)):
+            t = float(f32(f32(_CURVE_DURATION - r_) / _CURVE_DURATION))
+            u = 1.0 - t
+            x, y = self.ctx.xy(s, float(rec["x"]), float(rec["y"]))
+            k = 3.0 * u * t * t + t ** 3
+            rows.append((u ** 3, 3.0 * u * u * t, x - k * ex, y - k * ey))
+        (a1, b1, rx1, ry1), (a2, b2, rx2, ry2) = rows
+        det = a1 * b2 - a2 * b1
+        if abs(det) < 1e-9:
+            return None
+        p0 = (f32((rx1 * b2 - rx2 * b1) / det), f32((ry1 * b2 - ry2 * b1) / det))
+        p1 = (f32((a1 * rx2 - a2 * rx1) / det), f32((a1 * ry2 - a2 * ry1) / det))
+        return (p0, p1, (ex, ey), (ex, ey))
+
+    def _put_grabs(self, s: int, fr: "Frame", ctx: Any) -> None:
+        """A Bloonchipper grab in flight (a projectile record of a bloon-store weapon's tower whose target carries
+        BloonChipperSuck): the weapon's first enabled root task is fired at that bloon as ``engine.weapons.fire``
+        does (``spawn_projectile``: ReturnToSender locks the bloon, StartOnTarget runs the collision tasks, so the
+        Suck status), then set to the record: position, previous position, elapsed, origin = the record's previous
+        position in the first frame the importer saw it (the launch point when that is the grab's first frame:
+        StartOnTarget writes the position only); the way back is ``_rts_return_to_origin`` from there. The bloon
+        joins the weapon's store after its shredding bloons."""
+        from bloonsim.engine.projectiles import _rts_return_to_origin, spawn_projectile
+        from bloonsim.engine.tasks import TaskContext, take_snapshot
+        from bloonsim.engine.targeting import heading_to
+        from bloonsim.engine.towers import spec, weapon_ref
+        from bloonsim.engine.weapons import disabled_root_tasks, weapon_camo
+
+        side = self.ms.sides[s]
+        tb = side.bloons
+        sucked = {int(b["id"]) for b in fr.bloons if not b["removed"]
+                  and any(int(x["type"]) == STATUS_FLAGS["BloonChipperSuck"] for x in b["statuses"])}
+        origins, recs = self.grab_origin[s], {}
+        for t in fr.tasks:
+            if t["is_projectile"] and not t["dead"]:
+                recs[int(t["id"])] = t
+                origins.setdefault(int(t["id"]), (float(t["px"]), float(t["py"])))
+        for k in [k for k in origins if k not in recs]:
+            del origins[k]
+        if not sucked:
+            return
+        for gid, t in recs.items():
+            bid = int(t["target_id"])
+            eid = self.tower_ids[s].get(int(t["owner_tower_id"]))
+            tower = side.towers.get(eid) if eid is not None else None
+            if bid not in sucked or tower is None or bid not in tb.id[: tb.n]:
+                continue
+            rt = spec(self.gd, tower)
+            slot = next((j for j, w in enumerate(rt.weapons) if w is not None and w.params.get("UseBloonStore")
+                         and j < len(tower.weapons) and tower.weapons[j] is not None), None)
+            if slot is None:
+                continue
+            ws, w = tower.weapons[slot], rt.weapons[slot]
+            off = set(disabled_root_tasks(ws, w))
+            i = next((i for i, k in enumerate(w.tasks) if i not in off
+                      and (k.params.get("Movement") or {}).get("Type") == "ReturnToSender"), None)
+            if i is None:
+                continue
+            origin = self.ctx.xy(s, *origins[gid])
+            r = tb.row_of(bid)
+            tp = (float(tb.x[r]), float(tb.y[r]))
+            tctx = TaskContext(side=side, gd=self.gd, ctx=ctx, owner_player=tower.owner, tower=tower,
+                               weapon_slot=slot, origin=origin, target_bloon=bid, target_point=tp, hit_row=r,
+                               modifier_snapshot=take_snapshot(tower), path=(i,), ref=weapon_ref(tower, slot),
+                               heading=heading_to(origin[0], origin[1], *tp), can_hit_camo=weapon_camo(self.gd, tower, w))
+            p = spawn_projectile(side, self.gd, ctx, w.tasks[i], tctx=tctx)
+            p.x, p.y = (f32(v) for v in self.ctx.xy(s, float(t["x"]), float(t["y"])))
+            p.prev_x, p.prev_y = (f32(v) for v in self.ctx.xy(s, float(t["px"]), float(t["py"])))
+            p.elapsed = f32(float(t["elapsed"]))
+            p.private["mv"]["origin"] = (f32(origin[0]), f32(origin[1]))
+            _rts_return_to_origin(p)
+            ws.private.setdefault("bloon_store", []).append(bid)
+
+    def _track_projectiles(self, s: int, fr: "Frame") -> None:
+        """:attr:`proj_track` of field ``s``: per live projectile record its distance travelled (the sum of its
+        side-local steps |pos - previous pos| over the frames seen) and the frames seen, counted from the frame it
+        was first seen at its launch point (pos == previous pos: the spawn frame, as ``spawn_projectile`` leaves a
+        projectile); None for one first seen in flight, and for every projectile after a gap between frames."""
+        pv = self.prev.get(s)
+        gap = pv is None or int(fr.tick) != int(pv.tick) + 1
+        old, new = self.proj_track[s], {}
+        for t in fr.tasks:
+            if not t["is_projectile"] or t["dead"]:
+                continue
+            k = int(t["id"])
+            x, y = self.ctx.xy(s, float(t["x"]), float(t["y"]))
+            px, py = self.ctx.xy(s, float(t["px"]), float(t["py"]))
+            d = math.hypot(x - px, y - py)
+            if k in old:
+                v = old[k]
+                new[k] = None if v is None or gap else [v[0] + d, v[1] + 1]
+            else:
+                new[k] = [0.0, 1] if d == 0.0 else None
+        self.proj_track[s] = new
+
+    def _projectile_tasks(self, tower: Any) -> list[tuple[int, tuple[int, ...], Any, Any]]:
+        """(weapon slot, index path, task, weapon spec) of every Projectile / RBEProjectile task the tower's weapons
+        can fire: root tasks not disabled by the weapon (``disabled_root_tasks``), then the children of every task
+        (MultiFire, collision and terminate tasks) not in its ``DisabledTasks``."""
+        from bloonsim.engine.towers import spec
+        from bloonsim.engine.weapons import disabled_root_tasks
+
+        out = []
+        for j, w in enumerate(spec(self.gd, tower).weapons):
+            if w is None or j >= len(tower.weapons) or tower.weapons[j] is None:
+                continue
+            off = set(disabled_root_tasks(tower.weapons[j], w))
+            stack = [((i,), k) for i, k in enumerate(w.tasks) if i not in off]
+            while stack:
+                path, k = stack.pop()
+                if k.type in ("Projectile", "RBEProjectile"):
+                    out.append((j, path, k, w))
+                dis = set(k.params.get("DisabledTasks") or ())
+                stack.extend((path + (i,), c) for i, c in enumerate(k.children) if i not in dis)
+        return out
+
+    def _projectiles(self, fork: "MatchState", ctx: Any) -> None:
+        """The projectiles in flight of the last frames on ``fork``; :attr:`proj_counts` counts per field the
+        records imported and dropped by reason. A record is imported only when all of these hold:
+
+        - its owner (tower or aircraft) is on the field;
+        - it moved in its frame (pos != previous pos: the direction and the speed are known);
+        - exactly one projectile task of :meth:`_projectile_tasks` fits it: the record's collision type equals the
+          task's CollisionType and its step |pos - previous pos| equals ``Mod.ProjectileSpeed(Speed) * DT`` (the
+          owner's current modifiers) within 1e-3 relative;
+        - the task's movement is Forward, or Target without ActivateCutOffFromSpotter;
+        - :attr:`proj_track` has it from its spawn frame (its distance travelled and elapsed time are known);
+        - a Once projectile (one that keeps a hit memory) has hit nothing yet: its pierce left equals the pierce
+          ``spawn_projectile`` gives the task for that owner now (NumPersists, PoppingPower modifiers, ForcePersists),
+          so its empty hit memory is exact. Unlimited pierce (-1) and CollisionType None keep no such condition.
+
+        It is made by ``engine.projectiles.spawn_projectile`` from that task (the owner's RNG is restored after it),
+        then set to the record: position and previous position, direction = the step's unit vector, pierce left,
+        travelled = the tracked distance (the cut-off), elapsed = (frames seen - 1) x DT (the lifetime), a Target
+        movement's target = the record's target when that bloon is on the field. The hit memory is empty (the trace
+        holds no bloon's hit ring; the bloon record's ``immunity`` is not one): exact for a Once projectile by the
+        pierce condition above; an unlimited-pierce Once projectile can hit a bloon it hit before the fork again.
+        Not imported: a MarkIDForProjectiles burst's shared hit id, a projectile's MOAB
+        hit list, the movements other than Forward / Target (the Bloonchipper grab: :meth:`_put_grabs`)."""
+        from bloonsim.constants import COLLISION_TYPES
+        from bloonsim.engine.projectiles import homing_set, spawn_projectile
+        from bloonsim.engine.tasks import TaskContext, snap_value, take_snapshot
+        from bloonsim.engine.towers import weapon_ref
+        from bloonsim.engine.weapons import weapon_camo
+
+        for s, side in enumerate(fork.sides):
+            n: dict[str, int] = {}
+            self.proj_counts[s] = n
+            fr = self.prev.get(s)
+            if fr is None:
+                continue
+            tb = side.bloons
+            alive = set(tb.id[: tb.n].tolist()) if tb.n else set()
+            tasks: dict[int, Any] = {}
+
+            def drop(why: str) -> None:
+                n[why] = n.get(why, 0) + 1
+
+            for t in fr.tasks:
+                if not t["is_projectile"] or t["dead"]:
+                    continue
+                gid = int(t["owner_tower_id"])
+                eid = self.tower_ids[s].get(gid, self.aircraft_ids[s].get(gid))
+                tower = side.towers.get(eid) if eid is not None else None
+                if tower is None:
+                    drop("owner not on the field")
+                    continue
+                x, y = self.ctx.xy(s, float(t["x"]), float(t["y"]))
+                px, py = self.ctx.xy(s, float(t["px"]), float(t["py"]))
+                dx, dy = f32(x - px), f32(y - py)
+                step = math.hypot(dx, dy)
+                if step == 0.0:
+                    drop("no step in its frame")
+                    continue
+                if eid not in tasks:
+                    tasks[eid] = self._projectile_tasks(tower)
+                snap = take_snapshot(tower)
+                fit = [c for c in tasks[eid]
+                       if COLLISION_TYPES.get(c[2].params.get("CollisionType", "Once"), 1) == int(t["collision"])
+                       and abs(float(f32(snap_value(snap, "ProjectileSpeed", f32(float(
+                           (c[2].params.get("Movement") or {}).get("Speed", 0.0)))))) * float(DT) - step)
+                       <= 1e-3 * step]
+                if len(fit) != 1:
+                    drop("no task fits" if not fit else "several tasks fit")
+                    continue
+                j, path, task, w = fit[0]
+                mv = task.params.get("Movement") or {}
+                mtype = mv.get("Type")
+                if mtype not in ("Forward", "Target") or (mtype == "Target" and mv.get("ActivateCutOffFromSpotter")):
+                    drop(f"movement {mtype}")
+                    continue
+                trk = self.proj_track[s].get(int(t["id"]))
+                if trk is None:
+                    drop("first seen in flight")
+                    continue
+                ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+                fx, fy = f32(dx / ln), f32(dy / ln)
+                hd = math.atan2(float(fx), -float(fy))
+                rng = tower.rng_state
+                tctx = TaskContext(side=side, gd=self.gd, ctx=ctx, owner_player=tower.owner, tower=tower,
+                                   weapon_slot=j, origin=(x, y), modifier_snapshot=snap, path=path,
+                                   ref=weapon_ref(tower, j), heading=hd, can_hit_camo=weapon_camo(self.gd, tower, w))
+                p = spawn_projectile(side, self.gd, ctx, task, tctx=tctx, heading=hd)
+                tower.rng_state = rng  # spread / random orientation draws are the launch's, not this import's
+                if p.private["collision"] == COLLISION_TYPES["Once"] and int(t["pierce"]) != p.pierce_left:
+                    del side.tasks[p.id]  # it has hit bloons: its hit memory (not recorded) is not empty
+                    drop("Once with pierce used")
+                    continue
+                p.x, p.y, p.prev_x, p.prev_y, p.heading = x, y, px, py, hd
+                p.pierce_left = int(t["pierce"])
+                p.travelled = f32(trk[0])
+                p.elapsed = f32((int(trk[1]) - 1) * float(DT))
+                m = p.private["mv"]
+                tgt = int(t["target_id"])
+                if mtype == "Forward":
+                    m["fdir"] = (fx, fy, hd)
+                else:
+                    m["dir"], m["travelled"], m["target"] = (fx, fy), p.travelled, None
+                    if tgt in alive:
+                        homing_set(side, p, tgt)
+                drop("imported")
 
     def _head_spawned(self, s: int, fr: "Frame") -> tuple[str, int] | None:
         """(bloon type, bloons) the sent head spawned since the previous frame of this field, or None."""

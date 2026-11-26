@@ -355,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     before = {m: (PL.PLANS_DIR / f"{m}.json").read_text(encoding="utf-8")
               if (PL.PLANS_DIR / f"{m}.json").is_file() else None for m in maps}
     meds: dict = {}
+    cnt: dict = {}  # (plan, round) -> the counted seats' rows
     out, lines, summary = [], [], ["## Summary per map side and round (at T(K+2); * = his power used on the bot, "
                                    "not counted)", "", "| map side | K | seats | pass | lives bot/pro | economy bot/pro "
                                    "| worst seat (lives, economy bot/pro) |", "|---|---|---|---|---|---|---|"]
@@ -401,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
                                 lines.append(seat_line(g, plan, gd, k) + (f" | his powers {','.join(pw)}" if pw else ""))
                             if w.get("counted") and not pw and b.get("eco") is not None and p.get("eco") is not None:
                                 rows.append((v["fid"], b["lives"], p["lives"], b["eco"], p["eco"], not w.get("fail")))
+                                cnt.setdefault((name, k), []).append(rows[-1])
                                 lines.append(f"    pro {v['fid']}: " + pro_line(g, int(p.get("T") or b.get("tick")
                                                                                        or 10 ** 9)))
                         lines += [f"({time.perf_counter() - t1:.0f} s)", ""]
@@ -440,6 +442,14 @@ def main(argv: list[str] | None = None) -> int:
         summ.append(f"| {n} | " + " | ".join(
             f"{med([x[0] for x in meds.get((n, k), ())])} / {med([x[1] for x in meds.get((n, k), ())])} | "
             f"{med([x[2] for x in meds.get((n, k), ())])}" for k in rounds) + " |")
+    summ += ["", "## Counted seats pooled over every map side: pass / counted, median bot lives, median bot economy - "
+             "pro economy", "", "| plan | " + " | ".join(f"r{k} pass | r{k} lives | r{k} eco - pro" for k in rounds)
+             + " |", "|---|" + "---|---|---|" * len(rounds)]
+    for n in names:
+        rs = {k: cnt.get((n, k), []) for k in rounds}
+        summ.append(f"| {n} | " + " | ".join(
+            f"{sum(r[5] for r in rs[k])}/{len(rs[k])} | {med([r[1] for r in rs[k]])} | {med([r[3] - r[4] for r in rs[k]])}"
+            for k in rounds) + " |")
     text = "\n".join([head, ""] + summary + summ + [""] + out + lines + [f"{len(maps)} maps, {time.perf_counter() - t0:.0f} s"])
     print(text)
     if a.out:

@@ -752,6 +752,7 @@ static bool weapon_from(PyObject* d, WeaponSpec* w) {
               dk_bool(d, "manually_fired", &w->manually_fired) && dk_bool(d, "starts_on_cooldown", &w->starts_on_cooldown) &&
               filter_from(flt, &w->filter) && dk_f64(d, "targeting_arc", &w->targeting_arc) &&
               dk_bool(d, "can_spot", &w->can_spot) &&
+              dk_bool(d, "disable_slot_out_of_ammo", &w->disable_slot_out_of_ammo) &&
               dk_opt_i64(d, "total_ammo", &w->has_total_ammo, &w->total_ammo) &&
               dk_bool(d, "allow_firing_only_on_round_start", &w->allow_firing_only_on_round_start) &&
               dk_bool(d, "spread_cooldown", &w->spread_cooldown) &&

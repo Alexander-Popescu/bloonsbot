@@ -31,9 +31,15 @@ static inline i64 target_row(const Bloons& b, WeaponSt& ws) {
     return r;
 }
 
+// weapons.tower_camo: CModifierStack::CalculateCanTargetCamo(tower+0x260)
+static bool tower_camo(const Tower& t, const TowerSpec& ts) {
+    const Val* v = dget(t.flags, K2::can_target_camo);
+    return mod_flag(t.mods, KM::CanTargetCamo, ts.can_target_camo || t.spot_camo || (v && v->truthy()));
+}
+
 FS_SPLIT static bool weapon_camo(const Tower& t, const TowerSpec& ts, const WeaponSpec& w, TowerReads* tr = nullptr) {
     if (w.has_self_camo) return w.self_camo;
-    if (ts.can_target_camo) return mod_flag(t.mods, KM::CanTargetCamo, true);
+    if (ts.can_target_camo || t.spot_camo) return mod_flag(t.mods, KM::CanTargetCamo, true);
     bool fl;
     if (tr && tr->camo >= 0) fl = tr->camo != 0;
     else {
@@ -176,8 +182,12 @@ FS_SPLIT static void weapon_sprite_draw(Side& side, Tower& t, WeaponSt& ws, cons
 bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     // [fix-manual] CWeapon::BeginFiring @0x10036d284-0x10036d2de
     bool ok = ws.has_target || !w.requires_target || (w.can_fire_no_target_round && round_active(side));
-    if (!ok) return false;
-    if (ws.has_ammo && ws.ammo <= 0) return false;
+    bool empty = ws.has_ammo && ws.ammo <= 0;
+    if (!ok || empty) {
+        // 0x10036d2ee-0x10036d30c: refused with ammo 0 and DisableSlotWhenOutOfAmmo: the slot enable flag clears
+        if (empty && w.disable_slot_out_of_ammo) ws.enabled = false;
+        return false;
+    }
     // [tv-bucc] no MaxShots test here: the cap is in Fire
     ws.phase = WP_WINDUP;
     ws.timer = 0.0;
@@ -221,11 +231,17 @@ FS_SPLIT static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const Tower
     // [C9-2] the slot's own scan keeps its range window in ws.win (fs_targeting.cpp WinCache); spotter scans do not
     i64 tgt = select_target(c, side, px, py, r, camo, ug, w.filter, mode, px, py, facing, w.targeting_arc, &ws.win);
     if (tgt < 0 && w.can_spot) {
+        // engine.weapons.find_weapon_target (CBaseTower::ProcessWeapon 0x1002b2fce-0x1002b31cb): towers and sub-towers
+        // nearest first, enabled, not flagged for removal, CanSpotForTowers; a HeliPilot spots through its first
+        // child; the spotter's position and GetDrawTargetRange; its camo detection when this weapon lacks it
+        static const int k_heli = intern("HeliPilot");
         struct Sp { double d2; i64 id; };
         std::vector<Sp> spotters;
         for (auto& o : side.towers) {
-            if (o.id == t.id || o.owner != t.owner || o.kind != K2::k_tower) continue;
-            if (!spec_of(c.s, o).can_spot_for_towers) continue;
+            if (o.id == t.id || o.owner != t.owner || (o.kind != K2::k_tower && o.kind != K2::k_subtower)) continue;
+            if (!o.enabled || !spec_of(c.s, o).can_spot_for_towers) continue;
+            const Val* sold = dget(o.flags, K2::sold);
+            if (sold && sold->truthy()) continue;
             // [pw-sabotage] ProcessWeapon 0x1002b309d: a disabled tower does not spot
             if (!o.mods.empty() && !functionally_enabled(o)) continue;
             double dx = o.x - t.x, dy = o.y - t.y;
@@ -237,16 +253,15 @@ FS_SPLIT static i64 find_weapon_target(Ctx& c, Side& side, Tower& t, const Tower
         });
         for (auto& sp : spotters) {
             Tower* o = side.tower(sp.id);
-            const TowerSpec& os = spec_of(c.s, *o);
-            const WeaponSpec* w0 = nullptr;
-            for (auto& wp : os.weapons)
-                if (wp) { w0 = wp.get(); break; }
-            if (!w0) continue;
-            tgt = select_target(c, side, o->x, o->y, weapon_range(*o, *w0), camo, ug, w.filter, mode, o->x, o->y,
-                                facing, w.targeting_arc);
+            if (o->type_name == k_heli && !o->children.empty() && side.tower(o->children[0]))
+                o = side.tower(o->children[0]);
+            bool sp_camo = !camo && tower_camo(*o, spec_of(c.s, *o));
+            tgt = select_target(c, side, o->x, o->y, draw_target_range(c, *o), camo || sp_camo, ug, w.filter, mode,
+                                o->x, o->y, facing, w.targeting_arc);
             if (tgt >= 0) {
                 dset(t.flags, K2::spotter, Val::in(o->id));
                 t.flag_spotter = true;  // [C9-3]
+                t.spot_camo = sp_camo;
                 break;
             }
         }
@@ -435,12 +450,11 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, bool 
         sub.path.assign(1, i);
         run_task(c, w.tasks[i], sub);
     }
-    if (!count_shot) return;  // [pkg7] an Overclock pick: no shot / ammo / sequence bookkeeping
+    if (!count_shot) return;  // [pkg7] an Overclock pick: no shot / ammo bookkeeping
     Tower* tt = side.tower(tid);  // the deque keeps `t` valid; re-fetch for clarity
     WeaponSt& wss = tt->weapons[(size_t)slot];
     wss.shots_this_round += 1;
     if (wss.has_ammo) wss.ammo -= 1;
-    advance_sequence(*tt, slot);
 }
 
 // [pkg1+] engine.weapons.fire_from_bloon (CWeaponStatusEffect::FireWeapon @0x1001f918a, CViralFrostStatusEffect::
@@ -515,7 +529,8 @@ bool fire_from_bloon(Ctx& c, Side& side, Tower& t, i64 slot, i64 row, u64 src_st
 // the state machine (engine.weapons.process_weapon / _process_weapon)
 // ------------------------------------------------------------------------------------------------------------
 
-FS_SPLIT static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w,
+// true when the wind-up fired (CWeapon::Process returns 1 only from the Fire branch 0x10036d08f-0x10036d0a2)
+FS_SPLIT static bool process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w,
                                           TowerReads* tr) {
     const TowerSpec& ts = spec_of(c.s, t);
     // [fix-weapons2] FiresOnRoundEnd (+0x160) weapons run the same machine but are begun only by the round-start
@@ -537,11 +552,22 @@ FS_SPLIT static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt
         if (r >= 0) ws.set_aim_to(t.x, t.y, (double)side.bloons.x[r], (double)side.bloons.y[r]);
     }
     bool manual = w.manually_fired;
-    if ((manual || w.starts_on_cooldown) && !round_active(side)) return;  // timers frozen between rounds
+    if ((manual || w.starts_on_cooldown) && !round_active(side)) return false;  // timers frozen between rounds
     // [package 2] UseBloonStore (CBloonStore::Process): tower+0x261 = CanFire every tick; fires / begins only while it
     // can (fs_projectiles.cpp store_can_fire)
     bool can_store = w.use_store ? store_can_fire(c.d, side, ws, w) : true;
-    if (w.use_store) dset_bo(t.flags, K2::can_rotate, can_store);
+    if (w.use_store) {
+        // CBloonStore::Process @0x100355dc3-0x100355e1d: 0 while the last slot's ManuallyFired weapon is in cooldown
+        // with timer <= 8.0 (@0x100b10814; Supa-Vac)
+        bool rot = can_store;
+        if (rot && !t.weapons.empty()) {
+            const WeaponSt& lw = t.weapons.back();
+            const WeaponSpec* ls = ts.weapon((i64)t.weapons.size() - 1);
+            if (lw.present && &lw != &ws && ls && ls->manually_fired && lw.phase == WP_COOLDOWN && lw.timer <= 8.0)
+                rot = false;
+        }
+        dset_bo(t.flags, K2::can_rotate, rot);
+    }
     if (ws.phase == WP_WINDUP) {
         rotate_to_face_target(side, t, ws, w);
         ws.timer = f32(ws.timer + DT);
@@ -558,12 +584,13 @@ FS_SPLIT static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt
             fire(c, side, t, ws, w);
             enter_cooldown(ws);
             if (manual) dpop(t.flags, KS::ability_target);  // [pkg7] an Overclock pick is used by this Fire only
+            return true;
         }
-        return;
+        return false;
     }
     if (ws.phase == WP_COOLDOWN) {
         ws.timer = f32(ws.timer + DT);
-        if (sub_tap_to_idle(ws)) return;  // [pkg7] [seg-a] a tower-targeted ability's tap: IDLE, screen open
+        if (sub_tap_to_idle(ws)) return false;  // [pkg7] [seg-a] a tower-targeted ability's tap: IDLE, screen open
         if (f32(effective_cooldown(t, ws, w) - ws.timer) <= 0.0) {
             // [C10-5] the empty-list test first: std::find on an int vector is a wmemchr call even when empty
             if (manual || !ws.enabled || (!w.disabled_on_modes.empty() && contains(w.disabled_on_modes, t.targeting)) ||
@@ -572,34 +599,39 @@ FS_SPLIT static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt
                 ws.timer = 0.0;
             }
         }
-        return;
+        return false;
     }
-    if (manual || !ws.enabled || round_start_only) return;
-    if (!w.disabled_on_modes.empty() && contains(w.disabled_on_modes, t.targeting)) return;  // [C10-5] as above
-    if (!can_store) return;  // CBloonStore::Process: IDLE begins firing only while CanFire
+    if (manual || !ws.enabled || round_start_only) return false;
+    if (!w.disabled_on_modes.empty() && contains(w.disabled_on_modes, t.targeting)) return false;  // [C10-5] as above
+    if (!can_store) return false;  // CBloonStore::Process: IDLE begins firing only while CanFire
     begin_firing(side, t, ws, w);
+    return false;
 }
 
 // [C9-3] `tr`: the per-tower reads of process_tower (nullptr: read per slot, e.g. for an aircraft); the spotter pop
 // scans the flags only while the mirror says the key may be present
-static inline void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, TowerReads* tr) {
+static inline bool process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, TowerReads* tr) {
     FS_PROF(PR_WEAPON);
-    process_weapon_inner(c, side, t, ws, w, tr);
+    bool fired = process_weapon_inner(c, side, t, ws, w, tr);
+    t.spot_camo = false;
     if (t.flag_spotter) {
         dpop(t.flags, K2::spotter);
         t.flag_spotter = false;
     }
+    return fired;
 }
 
-void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
-    process_weapon(c, side, t, ws, w, nullptr);
+bool process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
+    return process_weapon(c, side, t, ws, w, nullptr);
 }
 
 // ------------------------------------------------------------------------------------------------------------
 // round hooks: weapons.on_round_start
 // ------------------------------------------------------------------------------------------------------------
 
-static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w) {
+// engine.weapons.reset_for_round: the round-start reset (@0x10036c9b4) enters the cooldown only with
+// SpreadCooldownOverRound, the spawn reset (@0x10036cbd4) always
+static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w, bool round_start = false) {
     if (w.reload_on_round_start && w.has_total_ammo) {
         ws.has_ammo = true;
         ws.ammo = w.total_ammo;
@@ -610,8 +642,10 @@ static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w) {
         if (w.spread_cooldown) {  // collectables.spread_cooldown
             ws.has_cd_override = true;
             ws.cd_override = f32(f32(side.round.spawn_window) / (double)std::max((i64)1, mx));
+            enter_cooldown(ws);
+        } else if (!round_start) {
+            enter_cooldown(ws);
         }
-        enter_cooldown(ws);
     }
 }
 
@@ -657,7 +691,7 @@ void weapons_on_round_start(Ctx& c, int slot) {
                 ws.has_ammo = true;
                 ws.ammo = w->total_ammo;
             }
-            reset_for_round(side, ws, *w);
+            reset_for_round(side, ws, *w, true);
         }
     }
 }
