@@ -836,6 +836,8 @@ def _leak(ms: "MatchState", side: "SideState", gd: "GameData", ctx: "StepContext
     st = side.stats
     st["leaks"] = st.get("leaks", 0) + 1
     st["leaked_rbe"] = st.get("leaked_rbe", 0) + rbe
+    if bool(b.sent[row]):  # a counter of the lives lost to the opponent's sends (``Rollout.sent_leaked``)
+        st["leaked_sent_rbe"] = st.get("leaked_sent_rbe", 0) + rbe
     ctx.emit(Event(kind=EventKind.BLOON_LEAKED, tick=ctx.tick, player=side.index, side=side.index,
                    data={"id": int(b.id[row]), "type": t.order[ti], "rbe": rbe, "sent": bool(b.sent[row]),
                          "natural": natural}))

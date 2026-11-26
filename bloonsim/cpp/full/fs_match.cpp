@@ -12,8 +12,8 @@ namespace K {
 int amount, cash, source, income, lives, delta, round, delay, reason, generated, id, type, rbe, sent, natural, bloonset,
     starts_tick, camo, regrow, accepted, posted_tick, winner, start_time, game_time, power, caster, target, category,
     uses, x, y, cost, income_change, action, seq, modifier_id, what, knob, detail, map, seed;
-int spawned, pops, children, leaks, leaked_rbe, regrows, cash_income, spent, income_delta, lives_lost, sends,
-    send_cost, send_eco;
+int spawned, pops, children, leaks, leaked_rbe, leaked_sent_rbe, regrows, cash_income, spent, income_delta,
+    lives_lost, sends, send_cost, send_eco;
 int EV_ROUND_STARTED, EV_ROUND_COMPLETED, EV_ROUND_SCHEDULED, EV_INCOME_PAID, EV_INCOME_CHANGED, EV_CASH_CHANGED,
     EV_SEND_QUEUED, EV_SEND_STARTED, EV_BLOON_LEAKED, EV_LIVES_LOST, EV_POWER_ACTIVATED, EV_ACTION_REJECTED,
     EV_MATCH_ENDED, EV_SEND_PURCHASED, EV_UNKNOWN_FALLBACK, EV_UNIMPLEMENTED;
@@ -42,7 +42,7 @@ void init_keys() {
     I(action, "action") I(seq, "seq") I(modifier_id, "modifier_id") I(what, "what") I(knob, "knob")
     I(detail, "detail") I(map, "map") I(seed, "seed")
     I(spawned, "spawned") I(pops, "pops") I(children, "children") I(leaks, "leaks") I(leaked_rbe, "leaked_rbe")
-    I(regrows, "regrows") I(cash_income, "cash_income") I(spent, "spent") I(income_delta, "income_delta")
+    I(leaked_sent_rbe, "leaked_sent_rbe") I(regrows, "regrows") I(cash_income, "cash_income") I(spent, "spent") I(income_delta, "income_delta")
     I(lives_lost, "lives_lost") I(sends, "sends") I(send_cost, "send_cost") I(send_eco, "send_eco")
     I(EV_ROUND_STARTED, "round_started") I(EV_ROUND_COMPLETED, "round_completed")
     I(EV_ROUND_SCHEDULED, "round_scheduled") I(EV_INCOME_PAID, "income_paid") I(EV_INCOME_CHANGED, "income_changed")

@@ -1206,8 +1206,8 @@ extern int amount, cash, source, income, lives, delta, round, delay, reason, gen
     caster, target, category, uses, x, y, cost, income_change, action, seq, modifier_id, what, knob, detail,
     map, seed;
 // stats keys
-extern int spawned, pops, children, leaks, leaked_rbe, regrows, cash_income, spent, income_delta, lives_lost,
-    sends, send_cost, send_eco;
+extern int spawned, pops, children, leaks, leaked_rbe, leaked_sent_rbe, regrows, cash_income, spent, income_delta,
+    lives_lost, sends, send_cost, send_eco;
 // event kinds
 extern int EV_ROUND_STARTED, EV_ROUND_COMPLETED, EV_ROUND_SCHEDULED, EV_INCOME_PAID, EV_INCOME_CHANGED,
     EV_CASH_CHANGED, EV_SEND_QUEUED, EV_SEND_STARTED, EV_BLOON_LEAKED, EV_LIVES_LOST, EV_POWER_ACTIVATED,

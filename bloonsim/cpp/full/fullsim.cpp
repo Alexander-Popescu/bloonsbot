@@ -613,6 +613,13 @@ static PyObject* sim_sent_alive(PySim* self, PyObject* a) {
         if (b.sent[i] && b.alive[i]) Py_RETURN_TRUE;
     Py_RETURN_FALSE;
 }
+// the lives a side lost to sent bloons: its stats' leaked_sent_rbe (fs_bloons.cpp do_leak), 0 before the first
+static PyObject* sim_sent_leaked(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    Stat* s = self->s->sides[PyLong_AsLong(a) & 1].stats.find(K::leaked_sent_rbe);
+    if (!s || s->kind != Stat::NUM) return PyLong_FromLongLong(0);
+    return PyLong_FromLongLong(s->v.t == Val::FLT ? (long long)s->v.f : (long long)s->v.i);
+}
 static PyObject* sim_n_bloons(PySim* self, PyObject* a) {
     SIM_GUARD(self, nullptr);
     return PyLong_FromLongLong(self->s->sides[PyLong_AsLong(a) & 1].bloons.live_rows());  // [C9-1] len(BloonTable)
@@ -1264,6 +1271,7 @@ static PyMethodDef SIM_METHODS[] = {
     {"inflight_sends", (PyCFunction)sim_inflight_sends, METH_O, ""},
     {"queued_against", (PyCFunction)sim_queued_against, METH_O, "match.sends.queued_against (the sender's mirror)."},
     {"sent_alive", (PyCFunction)sim_sent_alive, METH_O, ""},
+    {"sent_leaked", (PyCFunction)sim_sent_leaked, METH_O, "the lives a side lost to sent bloons (stats leaked_sent_rbe)"},
     {"n_bloons", (PyCFunction)sim_n_bloons, METH_O, ""},
     {"bloon_rows", (PyCFunction)sim_bloon_rows, METH_O, "[C9-1] (rows in the columns, purged rows) of a side (tests)"},
     {"result", (PyCFunction)sim_result, METH_NOARGS, ""},

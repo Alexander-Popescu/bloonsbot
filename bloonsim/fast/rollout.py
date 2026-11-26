@@ -569,6 +569,12 @@ class Rollout:
         n = int(b.n)
         return bool(n and (b.sent[:n] & b.alive[:n]).any())
 
+    def sent_leaked(self, side: int) -> int:
+        """The lives ``side`` has lost to sent bloons (its stats' ``leaked_sent_rbe``, ``engine.bloons._leak``)."""
+        if self._sim is not None:
+            return int(self._sim.sent_leaked(side))
+        return int(self._ms.sides[side].stats.get("leaked_sent_rbe", 0))
+
     def results_since(self, index: int) -> list["ActionResult"]:
         """Action results from position ``index`` of ``state.action_results`` on (exports while native)."""
         return self.state.action_results[index:]

@@ -508,6 +508,7 @@ static void do_leak(Ctx& c, Side& side, i64 row) {
     leave_natural_list(side, row);
     side.stats.bump_int(K::leaks, 1);
     side.stats.bump_int(K::leaked_rbe, rbe);
+    if (b.sent[row]) side.stats.bump_int(K::leaked_sent_rbe, rbe);  // engine.bloons._leak: the sends' counter
     Dict data;
     data.push_back(KV{K::id, Val::in(b.id[row])});
     data.push_back(KV{K::type, Val::st(c.d.bloons[ti].name)});
