@@ -290,6 +290,104 @@ def next2(g):
     return p if len(take) == 2 else plus2(g, p)
 
 
+def parted(S, R) -> None:
+    """``--parts``: ``Game.value``, ``Game.credit``, ``Game.end`` and ``react.defend`` wrapped. Each value game's end
+    also carries ``parts``: ``plan.economy``'s terms at the end (cash, sale values, bananas on the ground, income x
+    the payouts to the horizon tick H, ``FARM_COLLECT`` x (drops left this round + their rate x the whole rounds
+    before the horizon round)), the credit (the first open economy item, its cost, the cash, the share, the credit),
+    and our accepted purchases, sales and eco sends with their ticks, each marked ``R`` when an outermost
+    ``react.defend`` call of ours in the last 120 ticks returned an answer holding that action (its label beside it),
+    else ``P`` (the plan's executor)."""
+    import math
+    from collections import Counter
+
+    from bloonsim.decision_core import plan as P
+    from bloonsim.economy.ledger import farm_left, farm_rate
+    from bloonsim.economy.sells import ECO_TOWERS
+    from bloonsim.engine.collectables import collectables_of
+
+    value0, credit0, end0, defend0 = S.Game.value, S.Game.credit, S.Game.end, R.defend
+    recs, depth = [], [0]
+
+    def defend(state, me, *a, **kw):
+        depth[0] += 1
+        try:
+            x = defend0(state, me, *a, **kw)
+        finally:
+            depth[0] -= 1
+        if x is not None and depth[0] == 0 and int(me) == S.ME:
+            recs.append((int(round(float(state.time) * 60.0)), x.label, tuple(x.actions)))
+        return x
+
+    def value(self, plan):
+        del recs[:]
+        return value0(self, plan)
+
+    def credit(self, r, plan, dropped):
+        c = credit0(self, r, plan, dropped)
+        op = P.open_steps(plan, r.state, S.ME, dropped)
+        acts = P.actions(plan.all[op[0]], r.state, S.ME, self.gd) if op else ()
+        cost = P.cost(acts, r.state, S.ME, self.gd) if acts else 0.0
+        cash = float(r.cash(S.ME))
+        self._credit = dict(item=P.words(plan, op[0]) if op else None, cost=round(cost, 1), ccash=round(cash, 1),
+                            share=round(min(1.0, cash / cost), 3) if cost and cost != math.inf else None,
+                            credit=round(c, 1))
+        return c
+
+    def end(self, g, name, *a):
+        d = end0(self, g, name, *a)
+        if not name:  # the saver's game
+            return d
+        ms, gd, me = g.state, self.gd, S.ME
+        pl = ms.players[me]
+        tw = [t for t in ms.sides[me].towers.values() if getattr(t, "kind", "tower") == "tower"]
+        eco = [t for t in tw if t.type_name in ECO_TOWERS]
+        farms = [(str(t.type_name), tuple(t.upgrade_seq).count(0), tuple(t.upgrade_seq).count(1)) for t in eco]
+        rnd = max(1, P.clock(ms)[0])
+        e = max(P.END_ROUND, rnd + P.MIN_ROUNDS_LEFT)
+        tick = int(round(float(ms.time) * 60.0))
+        n = P.payouts(gd, float(pl.income_timer), max(0, P.table_start(gd, e) - tick))
+        left, rate = farm_left(gd, eco), farm_rate(gd, farms)
+        pt = dict(cash=round(float(pl.cash), 1), sale=round(sum(R._sale(t, ms, me, gd) for t in tw), 1),
+                  ground=round(sum(float(c.value) * float(c.money_multiplier) for c in collectables_of(ms.sides[me], me)), 1),
+                  income=float(pl.income), payouts=n, income_term=round(float(pl.income) * n, 1),
+                  farm_left=round(left, 1), farm_rate=round(rate, 1), farm_rounds=e - 1 - rnd,
+                  farm_term=round(P.FARM_COLLECT * (left + rate * (e - 1 - rnd)), 1),
+                  reading=round(self.eco(g), 1), **getattr(self, "_credit", {}))
+        ids, buys = {}, []
+        for x in ms.action_results:
+            if int(x.player) != me or not x.accepted:
+                continue
+            k = type(x.action).__name__
+            if k == "PlaceTower":
+                ids[(x.info or {}).get("tower_id")] = (x.action.tower, x.action.x, x.action.y)
+                w = f"{P.NAMES.get(x.action.tower, x.action.tower)} at {x.action.x:.1f},{x.action.y:.1f}"
+            elif k == "UpgradeTower":
+                ty, tx, tyy = ids.get(x.action.tower_id, ("?", 0, 0))
+                w = f"{P.NAMES.get(ty, ty)} {tx:.0f},{tyy:.0f} p{x.action.path}"
+            elif k == "SellTower":
+                ty, tx, tyy = ids.get(x.action.tower_id, ("?", 0, 0))
+                w = f"SELL {P.NAMES.get(ty, ty)} {tx:.0f},{tyy:.0f}"
+            elif k == "SendBloons":
+                w = f"eco {x.action.bloonset}"
+            elif k == "ActivatePower":
+                w = f"POWER {x.action.power}"
+            else:
+                continue
+            why = next((lab for t, lab, acts in reversed(recs) if t <= int(x.tick) <= t + 120 and x.action in acts), None)
+            line = f"t{int(x.tick)} {'R' if why is not None or k == 'SellTower' else 'P'} {w}" \
+                + (f" [{why}]" if why else "")
+            if buys and buys[-1][0] == line:  # the sends of one tick as one entry
+                buys[-1][1] += 1
+            else:
+                buys.append([line, 1])
+        d["parts"] = dict(pt, buys=[w + (f" x{n}" if n > 1 else "") for w, n in buys],
+                          his=dict(Counter(s for _t, s, _c in d.get("his_sent", ()))))
+        return d
+
+    S.Game.value, S.Game.credit, S.Game.end, R.defend = value, credit, end, defend
+
+
 def traced(S, info: list, flat: bool = False) -> None:
     """``Game.end`` and ``Game.rush`` wrapped: a game's end also carries his income and every send of his taken
     (tick, set, cost), and with ``flat`` its end board stepped on 1,200 ticks with no action of either player (no
@@ -511,7 +609,7 @@ def task(job: tuple) -> dict:
     import plan_vs_pros as PV
     from ladder_lib import search as S
 
-    mp, side, shape, where, profile, k, prefix, why, seed, mirror, bleed, jit, files, flat = job
+    mp, side, shape, where, profile, k, prefix, why, seed, mirror, bleed, jit, files, flat, pt = job
     out = {"map": mp, "side": side, "k": k, "plans": []}
     try:
         t0 = time.perf_counter()
@@ -559,8 +657,14 @@ def task(job: tuple) -> dict:
         if jit:  # K = 1: the prefix (named win) and P2; K > 1: prefix+2; each with its variants
             plans = jitter(g, {"prefix+2": plans["prefix+2"]} if k > 1 else
                            {**({"win": pre} if pre is not None else {}), "P2": fixed(g)["P2"]})
+        if pt:  # P2e and each --plans plan, each with the search's last-stage variants (search.nudges)
+            base = {"P2e": fixed(g)["P2e"], **{n: p for n, p in plans.items() if n not in fixed(g)}}
+            plans = {f"{n}{w}": q for n, p in base.items()
+                     for w, q in zip(("", "+2x", "-2x", "+2y", "-2y"), [p, *S.nudges(g, p)])}
         info: list = []
         traced(S, info, flat)
+        if pt:
+            parted(S, R)
         if why:
             seen: dict = {}
             clocked(S, seen)
@@ -760,6 +864,9 @@ def main() -> int:
                     "by its ladder version (the path part after ladder/)")
     ap.add_argument("--flat", action="store_true", help="each game's end board stepped on 1,200 ticks with no action, "
                     "its economy every 60 ticks (traced())")
+    ap.add_argument("--parts", action="store_true", help="K = 1: P2e and each --plans plan with the search's 4 "
+                    "nudged variants; per game the economy reading in its terms, the credit, our purchases and "
+                    "sends marked plan (P) or reaction (R), his sends (parted())")
     ap.add_argument("--out", default=None, help="also write everything printed (and errors) to this file")
     a = ap.parse_args()
     if a.out:
@@ -786,7 +893,7 @@ def main() -> int:
         return rush(g, fixed(g)["P2"], a.rush)
     dump = []
     jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed, a.mirror, a.bleed, a.jitter,
-             a.plans, a.flat)
+             a.plans, a.flat, a.parts)
             for m in maps for s in a.side if PV.seats(m, s)]
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)
@@ -821,6 +928,17 @@ def main() -> int:
                           f"the saver {x['saver']}" + ("" if i is None else
                           f"\n      rush: from t{i['start']}, budget {i['budget']:.0f}, counted {x['counted']}, "
                           f"${landed(x):,.0f} landed in the counted game"), flush=True)
+                    if x.get("parts"):
+                        q = x["parts"]
+                        print(f"PARTS {name} {x['name']}: end t{x['tick']}, rounds {x['rounds']}, lost {x['lost']}, "
+                              f"counted {x['counted'] or '-'} ("
+                              + "; ".join(f"{c['tag']} {c['words']} lost {c['lost']} eco {c['eco']}" for c in x["cands"]
+                                          if c["tag"]) + f"); eco {x['eco']} = reading {q['reading']} (cash "
+                              f"{q['cash']} + sale {q['sale']} + ground {q['ground']} + income {q['income']:.0f} x "
+                              f"{q['payouts']} = {q['income_term']} + farms 0.98 x ({q['farm_left']} + {q['farm_rate']}"
+                              f" x {q['farm_rounds']}) = {q['farm_term']}) + credit {q.get('credit')} ({q.get('item')}, "
+                              f"cost {q.get('cost')}, cash {q.get('ccash')}, share {q.get('share')}); his {q['his']}\n"
+                              f"PARTS {name} {x['name']} buys: " + "; ".join(q["buys"]), flush=True)
                     if x.get("flat"):
                         f = x["flat"]
                         lo, hi = min(f, key=lambda y: y[1]), max(f, key=lambda y: y[1])
