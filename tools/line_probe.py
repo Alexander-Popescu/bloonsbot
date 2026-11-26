@@ -120,6 +120,13 @@ def fixed(g) -> dict:
     plans["os9"] = Plan((Step("buy", farm, (116.0, 148.0)), Step("buy", farm, (220.0, 292.0)),
                          Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
                          Step("eco", what=g.eco_set, income=260.0)))
+    a164 = Step("buy", app, (164.0, 196.0), round=2)
+    plans["os17"] = Plan((Step("buy", farm, (20.0, 20.0)), Step("eco", what=g.eco_set, income=260.0),
+                          Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("upgrade", farm, (20.0, 20.0), 0, 2),
+                          Step("eco", what=g.eco_set, income=310.0), Step("buy", farm, (220.0, 292.0))),
+                         (a164, Step("upgrade", app, (164.0, 196.0), 1, 1)))
+    plans["os18"] = Plan((*plans["os17"].economy[:4], Step("eco", what=g.eco_set, income=320.0)),
+                         plans["os17"].defence)
     return plans
 
 
@@ -451,6 +458,7 @@ def task(job: tuple) -> dict:
             if pre is not None:
                 plans["prefix+2"] = plus2(g, g.prev)
                 plans["prefix next2"] = next2(g)
+                plans["prefix"] = g.prev
         if seed:  # as search-one --seed's first stage values it
             import json
 
