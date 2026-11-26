@@ -329,6 +329,9 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
 # the wall clock, times out stalled menus and matches, randomises click spacing, and stamps its session log and
 # sidecars with wall-clock times; it reads traces through bloonsim.trace and never imports the simulator
 NONDETERMINISM_EXEMPT_DIRS = ("screen/", "eval/", "live/", "btv/", "league/")  # league/: the harness that replaced eval/
+# `import random` only through a generator seeded from the match: decision_core/player.py's placement offset is
+# random.Random(f"{map_name}/{map_side}/{step}") (a str seed is hashed by SHA-512, not PYTHONHASHSEED)
+SEEDED_RANDOM_ALLOWED = {"decision_core/player.py"}
 
 
 def _py_files():
@@ -351,7 +354,8 @@ def test_no_nondeterministic_imports():
             elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                 names = [node.module.split(".")[0]]
             for n in names:
-                if n in FORBIDDEN_MODULES and not (n == "time" and rel in WALL_CLOCK_ALLOWED):
+                if n in FORBIDDEN_MODULES and not (n == "time" and rel in WALL_CLOCK_ALLOWED) \
+                        and not (n == "random" and rel in SEEDED_RANDOM_ALLOWED):
                     bad.append(f"{rel}: import {n}")
             if isinstance(node, ast.Attribute) and node.attr == "random" and isinstance(node.value, ast.Name) \
                     and node.value.id in ("np", "numpy"):
