@@ -530,6 +530,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     rc_seen: set[int] = set()
     lives_seen: list[int | None] = [None, None]
     target_wait: list[tuple[int, int, str]] = []  # (tick, player, power): TargetTower uses whose target is not seen yet
+    over_seen = False  # [client] the local field's over2 was seen
 
     for fr in frames:
         s = fr.slot
@@ -540,6 +541,12 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             msg_scan.feed(fr)
         if host_client and s == local_slot:
             _opponent_completions(fr, rc_seen, lambda t_, r_: add(t_, int(mirror_of), A.OpponentRoundComplete(r_)))
+        if client and s == local_slot and not over_seen and fr.frame.get("over2"):
+            # [client] the game over set on our field (over2) with our lives left: the opponent's message ended the
+            # match (actions.GameOver); with none left our own lives end it in the sim
+            over_seen = True
+            if int(fr.player.get("lives", 0) or 0) > 0:
+                add(fr.tick, int(mirror_of), A.GameOver())
         every = max(every, int(fr.frame.get("recorded_every", 1) or 1))
         nm = get_names()
         t = fr.tick

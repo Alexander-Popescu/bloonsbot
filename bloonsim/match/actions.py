@@ -227,6 +227,13 @@ class SetLives:
 
 
 @dataclass(frozen=True, slots=True)
+class GameOver:
+    """[client] A mirror field only: the opponent's client ended the match (his lives reached 0 there, or he left) and
+    its message set the game over on ours (frame ``over2``): the acting (mirror) player loses at once. Its mirror lives
+    need not be 0 (bottomless_pit trace 014307: mirror lives 5 at t13044, ``over2`` at t13045)."""
+
+
+@dataclass(frozen=True, slots=True)
 class SetCash:
     """[spectator] A mirror field only (``MatchConfig.spectator``, or [client] the other field of
     ``MatchConfig.local_slot``): the acting player's (mirror) cash, and income when given, are set to
@@ -260,12 +267,12 @@ REMOVE_BLOON_TOL = 0.5
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
                SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound,
                SetCursor, HostStartRound, HostRoundScheduled, SetLives, SetCash, RemoveBloon, CollectIds,
-               OpponentRoundComplete]
+               OpponentRoundComplete, GameOver]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
                                   TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
                                   SandboxSpawn, SandboxStartRound, SetCursor, HostStartRound, HostRoundScheduled,
-                                  SetLives, SetCash, RemoveBloon, CollectIds, OpponentRoundComplete)
+                                  SetLives, SetCash, RemoveBloon, CollectIds, OpponentRoundComplete, GameOver)
 
 
 class RejectReason(enum.Enum):

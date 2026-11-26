@@ -127,6 +127,73 @@ November traces judged now for the first time: 21 of 22 (e10_match10 has no map)
 (e10_match4, e10_match13_ceramic, e10_match15_ceramic differ). The run used the ray-sample rule `claim=False` for
 the November-B and later runs before the final rule (claim) was set; e10_match14 / 15 were rerun with the final rule.
 
+## Third pass (branch `exact2`, after the merge of main)
+
+Fixes:
+
+9. Knock Out on an aircraft (class c, both engines; `engine/subtowers.py _process_flying`,
+   `cpp/full/fs_aircraft.cpp process_flying`). `CBaseTower::ProcessWeapon` @0x1002b2d96 returns before FindTarget and
+   the weapon's Process when the tower's own stack is not functionally enabled (0x1002b2ddb,
+   `CModifierStack::CalculateIsFunctionallyEnabled` @0x1002b837c reads only that stack). The planes of a knocked-out
+   Ace get the modifier (`CApplyTowerModifierTask::FireAt`, `modifiers._targets_in_range`), but the sim ran their
+   weapons anyway. cards 185204: no divergence on our field now (was t2460, lives from r7).
+10. Spawn-modifier rank-up (class c, both engines; `engine/bloons.py add_bloon / _regrow / _upgrade_due`,
+    `BloonTable.upgrade_to`; `cpp/full/fs_bloons.cpp add_bloon / do_regrow`, `Bloons::upgrade_to`, `fs_io.cpp`,
+    `fast/bridge.py` pack, ABI 27). `apply_rank_increase_to_bloon` @0x100106da3 writes the pending type to +0x288 and
+    leaves the type; `CBloonManager::Process` @0x10010b8d8 runs the bloon's Process (it moves as its own type) and then
+    `UpgradeBloon` @0x10010bd22 when +0x288 is set: a new bloon of that type at the same distance, the statuses copied,
+    appended after the loop. The sim changed the type at spawn. The Regen copy's Apply pushes the new type on the
+    lineage. park 163103: Upgrade Bloons at t11441; a sent White spawns at t11450 and becomes a Zebra at t11451 after
+    moving 1.538 (a White's step); a Black child regrows into a Zebra at t11632. park: lives reproduced, no divergence.
+11. Match end (class a; `match/actions.GameOver`, `match/match._do_game_over`, `trace/inputs.py`). A client trace whose
+    local frame shows `over2` with lives left: the opponent's message ended the match; `GameOver` by the mirror
+    player at that tick sets its game over and END_CHECK ends the match there (the C++ engine hands that tick to the
+    Python engine, as for the other mirror inputs). bottomless_pit 014307: the sim ends at t13045 with the real game.
+
+Checked: tests/fast and tests/conformance in groups with `-n 2` on the merged code, all passing;
+`test_powers_native::test_bloon_power_effects[power_bloon2]` no longer saw a filtered status at its sampled ticks
+after fix 10 (digests equal), its "filter" expectation is kept for `power_bloon` only.
+
+Findings without a fix:
+
+- mine 035532 t15325 (open 2): Pink 5110 is 17 px from the tower, inside the range (75), not outside it. The scan's
+  position source is `GetXY` (vtable +0x108) for the range test and `GetX`/`GetY` (+0x110/+0x118) for the grid
+  rebuild, the recorded position in both; the recorded flags bytes (+0x2f8..) of 5110 and 5091 differ only in +0x2fa
+  (no move, the curve); cell size 21 x 24 recorded in the round record; `CBaseTower::FindTarget` @0x1002b338c calls
+  `GetFirstBloon(pos, range)` for First. No input to the scan found that differs.
+- frozen_river 153445 t6377 (open 5): the sentry nail 1850 (NumPersists 2, `CutOffDistance` 161 x 0.625 = 100.625,
+  8.385 px per tick) hits a Blue at t6377 (pierce 2 -> 1, the Blue pops into a Red at t6378). The sim's nail is
+  dead in t6377 with pierce 1, the game's in t6378 with pierce 1, both before the cut-off distance (83.9 / 92.2
+  travelled). What ends it is not found.
+- AcePlane projectiles: a new plane projectile 0.16-0.25 px off in its first frame in e10_match7c t15488,
+  e10_match9b t29012, e10_match13_ceramic t24165, e10_match15_ceramic t19257 (each then pops a bloon one frame
+  apart); one cause not found. e10_match15 lives differ from r19, e10_match13 from r28.
+- Banana pulls (task 5): every remaining case is a pull whose cursor between two HUD samples is not recorded; the
+  ray sample is a point derived from the pull's step, not a recorded cursor. e10_match12 131921 t13931: the ray
+  sample (15.31, 295.27) is 1.3 px from a banana at (16.55, 294.24) that the game never collects in that pull
+  (it stays listed), while e10_match14 145045 t32222 needs the ray sample to claim. No rule on the recorded
+  samples gives both; these are a recording limit. Each is one banana (60 dollars) collected early (+60, the sim
+  claims at a ray sample) or late (-60), then equal again: bottomless_pit t12253 +60 15 frames; sprinkler 042118
+  t12676 +60 5; in_ruins t13440 +60 2705; swan_lake t10927 +60 122; e10_match14 t13144 +60 282; e10_match15
+  t18423 +60 13684; e10_match12 t13932 +60 1374; e10_match13 t13765 +60 11607; e10_match20 t9849 +60 292;
+  e10_match21 t26286 +60 225; volcano 190700 t10467 +60 1587; frozen_river 003502 t11683 +60 8581; sprinkler
+  204846 t19196 +60 96; e10_match10b t15944 -60 1 frame. Lives are reproduced in every one of these traces except
+  e10_match13 and e10_match15 (AcePlane, above).
+- e10_match6 t19790: a MOAB's MOABHealthBoostEffect (cosmetic, not emitted by `powers_bloon.py` step 7c); lives
+  reproduced. e10_match12 t19843: a regen White is a Zebra without Regen in the sim (as before this pass).
+
+## Results, third pass (all 2026-11 traces, merged code plus fixes 9-11)
+
+| set | lives reproduced |
+|---|---|
+| 2026-11-26 (nine traces) | 8 of 9 (mine 035532 differs t22724 r20, open 2) |
+| November first-pass set (11 traces) | 11 of 11 (park and cards now reproduced) |
+| November traces judged in the second pass (21; e10_match10 has no map) | 18 of 21 (e10_match4 t31059 r24, e10_match13_ceramic t38383 r28, e10_match15_ceramic t23494 r19) |
+
+The sim ends at the real `over2` tick in every trace except mine 035532 (no `over2` recorded), e10_match4 and
+e10_match15 (lives differ), and e10_match16_ceramic (the sim ends at t24871, the game at t24951: the mirror's lives
+reach 0 earlier in the sim; our field reproduced).
+
 ## Open after the second pass
 
 1. Banana pulls (a): the cursor of a pull's Process between HUD samples is not recorded. bottomless_pit t12253 (the

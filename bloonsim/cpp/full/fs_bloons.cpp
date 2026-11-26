@@ -847,8 +847,9 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
         hp = b.upgrade_to.v[row].health;
         spawned = nxt;
         sp_drop(b.upgrade_to, row);
-        if (has_hist) {
+        if (has_hist) {  // the Regen copy's Apply pushes the new type (engine.bloons._regrow)
             new_hist = b.regrow_history.v[row];
+            if (new_hist.empty() || new_hist.back() != nxt) new_hist.push_back(nxt);
             has_new_hist = true;
         }
     } else if (has_hist) {

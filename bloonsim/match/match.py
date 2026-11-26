@@ -1093,6 +1093,18 @@ def _do_set_lives(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     return _ok(ctx, sa, lives=int(sa.action.lives))
 
 
+def _do_game_over(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
+    """[client] The opponent's game-over message on a mirror field (actions.GameOver): the acting player loses (END_CHECK
+    ends the match in this tick)."""
+    from bloonsim.match.actions import RejectReason
+    from bloonsim.match.client import is_mirror
+
+    if not is_mirror(ms.config, sa.player):
+        return reject(RejectReason.UNSUPPORTED, why="GameOver needs a mirror field")
+    ms.players[sa.player].game_over = True
+    return _ok(ctx, sa)
+
+
 def _do_set_cash(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     """[spectator] The mirror's cash (and income) as recorded (actions.SetCash)."""
     from bloonsim.match.actions import RejectReason
@@ -1168,7 +1180,7 @@ def _build_dispatch() -> dict[type, Callable[..., "ActionResult"]]:
             A.CollectAt: _do_collect, A.HoverCollect: _do_hover, A.WithdrawBank: _do_withdraw, A.SandboxSpawn: _do_sandbox_spawn,
             A.SandboxStartRound: _do_sandbox_start_round, A.SetCursor: _do_set_cursor,
             A.HostStartRound: _do_host_start_round, A.HostRoundScheduled: _do_host_round_scheduled,
-            A.SetLives: _do_set_lives, A.SetCash: _do_set_cash, A.RemoveBloon: _do_remove_bloon,
+            A.SetLives: _do_set_lives, A.GameOver: _do_game_over, A.SetCash: _do_set_cash, A.RemoveBloon: _do_remove_bloon,
             A.CollectIds: _do_collect_ids, A.OpponentRoundComplete: _do_opponent_round_complete}
 
 

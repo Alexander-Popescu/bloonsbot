@@ -1281,11 +1281,16 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
     choice = ctx.unknowns.regrow_parent_choice
     up = b.upgrade_to.pop(old, None)  # [pw-bloon] a spawn-modifier rank-up (same UpgradeBloon)
     hist = b.regrow_history.get(old) if (choice == "lineage" and up is None) else None
-    new_hist: tuple[int, ...] | None = b.regrow_history.get(old) if up is not None else None
+    new_hist: tuple[int, ...] | None = None
     hp: float | None = None
     if up is not None:
         nxt, hp = up
         spawned = nxt
+        h = b.regrow_history.get(old)
+        if h is not None:
+            # the Regen copy's Apply on the new bloon pushes its type (as a child's): park 163103 t11632, a Black child
+            # of such a Zebra regrows into a Zebra
+            new_hist = h if (h and h[-1] == nxt) else h + (nxt,)
     elif hist is not None:
         # [RE-BLOONS] CONFIRMED (CRegenStatusEffect @0x1001eaa5e..0x1001eac93): a history of one type does nothing;
         # else pop_back and grow into the new back (+0x288)
