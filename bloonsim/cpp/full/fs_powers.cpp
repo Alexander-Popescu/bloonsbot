@@ -359,7 +359,8 @@ static void mega_plan(const Data& d, const Side& side, const PowSpec& ps, i64 se
         state = minstd_next(state);
         i64 fallback = state & 1;
         const TowerDefA* td = d.act.tower(t.type_name);
-        if (mega_path(t, ps.mega_rule, 0) == -1 || !td || td->combos.empty()) continue;  // _can_upgrade_flag
+        // _can_upgrade_flag (+0x146; 0 on a CreateTower tower)
+        if (mega_path(t, ps.mega_rule, 0) == -1 || t.kind == K2::k_subtower || !td || td->combos.empty()) continue;
         i64 path = mega_path(t, ps.mega_rule, fallback);
         if (path == -1) continue;
         i64 lv[2] = {mega_level(t, 0), mega_level(t, 1)};

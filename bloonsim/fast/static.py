@@ -1147,7 +1147,8 @@ def _node_pkg7(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d:
     dur = rt.tower_fields.get("Duration", gd.towers[typ].raw.get("Duration"))
     tl = p.get("TowerLifetime")
     d.update(code=TT_CREATE_TOWER, sub={
-        "tower_type": typ, "use_parent_level": upl, "round_life": None if tl is None else f32(float(tl)),
+        "tower_type": typ, "use_parent_level": upl, "has_parent": bool(p.get("HasParentTower", False)),
+        "round_life": None if tl is None else f32(float(tl)),
         "life": f32(float(dur)) if dur is not None and float(dur) > 0 else None})
     return d
 

@@ -38,8 +38,8 @@ void init_keys_sub() {
 // towers._lifetime_runs: CRoundManager+0x40 (round.active) or SandboxGame (a Sandbox match is refused by the bridge)
 static inline bool lifetime_runs(const Side& side) { return side.round.active; }
 
-// towers.tick_lifetime: real-time lifetime_left always, round-time round_lifetime_left only while the round runs;
-// <= 0 removes the tower (its Process is skipped)
+// towers.tick_lifetime: real-time lifetime_left always (<= 0 removes the tower, its Process is skipped), round-time
+// round_lifetime_left only while the round runs (<= 0 flags it "sold")
 bool sub_tick_lifetime(Ctx& c, Side& side, Tower& t) {
     i64 id = t.id;
     if (t.sub.has_life) {
@@ -50,11 +50,10 @@ bool sub_tick_lifetime(Ctx& c, Side& side, Tower& t) {
         }
     }
     if (t.sub.has_rlife && lifetime_runs(side)) {
+        // TowerLifetime (CreateTower only): CCreateTowerTask::Process @0x1003b8db4 / CBaseTower::Process @0x1002b2658
+        // set the remove flag +0x184 at <= 0; the tower's Process still runs, process_towers removes it after
         t.sub.rlife = f32(t.sub.rlife - DT);
-        if (t.sub.rlife <= 0.0) {
-            remove_tower(c, side, id);
-            return false;
-        }
+        if (t.sub.rlife <= 0.0) dset(t.flags, K2::sold, Val::bo(true));
     }
     return true;
 }
@@ -94,6 +93,11 @@ static void create_subtower(Ctx& c, const TaskNode& n, TCtx& t) {
         return;
     }
     const SubNode& sn = n.sub;
+    if (sn.has_parent) {
+        // CCreateTowerTask::FireAt @0x1003b8980: HasParentTower and the user tower's remove flag +0x184 -> Terminate
+        const Val* ps = dget(parent->flags, K2::sold);
+        if (!side.tower(parent->id) || (ps && ps->truthy())) return;
+    }
     // the specs static.py compiled with the node: (type, ()) and, with UseParentTowerUpgradeLevel, (type,
     // (0,)*p1 + (1,)*p2) for every legal combo of the parent types
     int base = spec_for(c.d, sn.tower_type, {});
@@ -134,13 +138,14 @@ static void create_subtower(Ctx& c, const TaskNode& n, TCtx& t) {
     nt.placed_tick = c.tick;
     nt.total_spent = 0.0;
     nt.kind = K2::k_subtower;
-    nt.has_parent = true;
-    nt.parent_id = pid;
+    // FireAt's SetParentTower only with HasParentTower (subtowers.create_subtower drops the link otherwise)
+    nt.has_parent = sn.has_parent;
+    nt.parent_id = sn.has_parent ? pid : 0;
     // [package 3] a sold parent (a pending RandomFire's user_tower): side.towers.get(parent_id) is None in
     // create_tower, which then seeds like a placed tower (a side<i>.clock_seed draw); subtowers._create still
     // appends the child to the (removed) parent's children
     if (!side.tower(pid)) stream_minstd_seed(c.s, intern("side" + std::to_string(side.index) + ".clock_seed"));
-    parent->children.push_back(nt.id);
+    if (sn.has_parent) parent->children.push_back(nt.id);
     nt.rng_state = parent->rng_state;  // copied to sub-objects (ES §7.1)
     nt.spec = base;
     nt.targeting = L.targeting;  // no default manual target, no RotatesToTarget sync (kind != "tower")
@@ -321,7 +326,7 @@ bool sub_node_from(PyObject* d, TaskNode* n) {
         PyObject* tt = getk(s, "tower_type");
         if (!tt) return false;
         sn.tower_type = intern(tt);
-        return dk_bool(s, "use_parent_level", &sn.use_parent_level) &&
+        return dk_bool(s, "use_parent_level", &sn.use_parent_level) && dk_bool(s, "has_parent", &sn.has_parent) &&
                dk_opt_f64(s, "round_life", &sn.has_round_life, &sn.round_life) &&
                dk_opt_f64(s, "life", &sn.has_life, &sn.life);
     }

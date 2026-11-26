@@ -810,10 +810,13 @@ def tick_lifetime(side: "SideState", ctx: "StepContext", tower: TowerState) -> b
             remove_tower(side, ctx, tower.id)
             return False
     if tower.round_lifetime_left is not None and _lifetime_runs(side, ctx):
+        # TowerLifetime comes only from a CreateTower task (FireAt @0x1003b8980 sets +0x328 / +0x32c). The task's
+        # Process @0x1003b8db4 (TASKS, from the tick after the creation, while CRoundManager+0x40 is set) and
+        # CBaseTower::Process @0x1002b2658 count the same value down; at <= 0 either only sets the remove flag +0x184
+        # and the tower's Process still runs that tick (weapons included), then CTowerManager::Process removes it
         tower.round_lifetime_left = f32(tower.round_lifetime_left - ctx.dt)
         if tower.round_lifetime_left <= 0.0:
-            remove_tower(side, ctx, tower.id)
-            return False
+            tower.flags["sold"] = True
     return True
 
 
