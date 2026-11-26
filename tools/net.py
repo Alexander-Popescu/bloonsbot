@@ -214,15 +214,21 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
     shadow = np.array([metas[g].get("weights") is not None for g in gi], dtype=bool)
     print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out, every tenth game), wait weight {wait}")
     yi = y.astype(np.int64)
-    net = fit(x[~test], m[~test], yi[~test], epochs=epochs, rw=weights_of(yi[~test], len(env.moves), wait),
-              log=lambda s: None)
+    if epochs == 0:  # only the numbers of the network in ``out``
+        from net_lib.mlp import MLP
+
+        net = MLP.load(OUT / out)
+    else:
+        net = fit(x[~test], m[~test], yi[~test], epochs=epochs, rw=weights_of(yi[~test], len(env.moves), wait),
+                  log=lambda s: None)
     names = [env.name(j) for j in range(len(env.moves))]
     report(net, x[~test], m[~test], yi[~test], names, "train")
     for sel, what in ((test & ~shadow, "held out, the bot's games"), (test & shadow, "held out, correction games")):
         report(net, x[sel], m[sel], yi[sel], names, what)
         if sel.any():
             missed(net, x[sel], m[sel], yi[sel], names)
-    net.save(OUT / out)
+    if epochs:
+        net.save(OUT / out)
     print(f"weights: {OUT / out}")
 
 
