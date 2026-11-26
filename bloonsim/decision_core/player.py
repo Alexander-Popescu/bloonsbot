@@ -733,7 +733,7 @@ class PlanPlayer:
 
     def _send(self, st: Any, me: int) -> list[Any]:
         """The next sends of the kill under way: as many as his queue takes and, while sales of the kill are left,
-        our cash pays; then, when the cash left does not pay the stream's next send, the kill's next sale (the one
+        our cash pays (Bloon Boost goes out with the first send the cash pays); then, when the cash left does not pay the stream's next send, the kill's next sale (the one
         with least in it first), one a call: it lands while the sends issued now wait for his queue."""
         from bloonsim.constants import SEND_QUEUE_SIZE
 
@@ -743,7 +743,9 @@ class PlanPlayer:
         while self._stream and (room > 0 or type(self._stream[0]).__name__ != "SendBloons"):
             send = type(self._stream[0]).__name__ == "SendBloons"
             c = P.cost(self._stream[:1], st, me, self.gd) if send else 0.0
-            if self._sales and c > cash + 1e-6:
+            # Bloon Boost waits with the sends: it goes out only with a send the cash pays
+            first = next((a for a in self._stream if type(a).__name__ == "SendBloons"), None)
+            if self._sales and (c if send else P.cost([first], st, me, self.gd) if first else 0.0) > cash + 1e-6:
                 break
             cash -= c
             room -= send
