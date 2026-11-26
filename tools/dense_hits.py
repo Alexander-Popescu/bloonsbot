@@ -196,6 +196,8 @@ def analyse(ticks, towers, radius, rbe, xy=lambda x, y: (x, y)):
             if q is None:
                 P[pid] = q = {"owner": v[0], "first": t, "pierce0": v[5], "pierce": v[5], "hits": v[6], "last": t,
                               "lifetime": v[9], "target": v[7], "pops": [], "child_same": 0}
+            if q["last"] == q["first"] + 1 or (q["first"] == t and "dir" not in q):  # the flight direction (degrees)
+                q["dir"] = round(math.degrees(math.atan2(float(v[2]) - float(v[4]), float(v[1]) - float(v[3]))), 1)
             q["pierce"], q["last"] = v[5], t
             if v[6] is not None:
                 q["hits"] = v[6]
@@ -1019,8 +1021,10 @@ def main():
                   f"{d['child_same']} target rank {dict(rk.get(own, {}))}\n      shot ticks {d['shot_ticks']}")
     if a.detail is not None:
         for lab, PP in (("real", RP), ("sim ", SP)):
-            print(f"  {lab} projectiles of tower {a.detail} (first, last, pierce first..last, pops, child-same):",
-                  [(q["first"], q["last"], f"{q['pierce0']}..{q['pierce']}", len(q["pops"]), q["child_same"])
+            print(f"  {lab} projectiles of tower {a.detail} (first, last, pierce first..last, pops, child-same, "
+                  f"direction deg):",
+                  [(q["first"], q["last"], f"{q['pierce0']}..{q['pierce']}", len(q["pops"]), q["child_same"],
+                    q.get("dir"))
                    for q in PP.values() if q["owner"] == a.detail])
         print(f"  real manual target of tower {a.detail} (tick, game x y; each change):", aims[:40])
     real0 = (a.at, *_real_tick(fr_at, tr)[:3])
