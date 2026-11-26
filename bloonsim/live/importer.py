@@ -1585,7 +1585,11 @@ class Importer:
         records imported and dropped by reason. A record is imported only when all of these hold:
 
         - its owner (tower or aircraft) is on the field;
-        - it moved in its frame (pos != previous pos: the direction and the speed are known);
+        - it moved in its frame (pos != previous pos: the direction and the speed are known), or it did not move and
+          its recorded elapsed is > 0 (not its spawn frame) and exactly one MotionCurve task of the collision type
+          fits it: a projectile at rest past its curve's end (a Spike Factory pile), imported with the curve ended
+          and landed, its recorded pierce and elapsed (the conditions on speed, movement and tracking below are for
+          the moving ones);
         - exactly one projectile task of :meth:`_projectile_tasks` fits it: the record's collision type equals the
           task's CollisionType and its step |pos - previous pos| equals ``Mod.ProjectileSpeed(Speed) * DT`` (the
           owner's current modifiers) within 1e-3 relative; when several fit, those of a weapon slot with no shot this
@@ -1636,7 +1640,10 @@ class Importer:
                 px, py = self.ctx.xy(s, float(t["px"]), float(t["py"]))
                 dx, dy = f32(x - px), f32(y - py)
                 step = math.hypot(dx, dy)
-                if step == 0.0:
+                # a record with no step after its spawn frame (elapsed > 0) is a MotionCurve projectile at rest past
+                # its curve's end (a Spike Factory pile on the track): imported landed, at its recorded elapsed
+                rest = step == 0.0
+                if rest and not float(t["elapsed"]) > 0.0:
                     drop("no step in its frame")
                     continue
                 if eid not in tasks:
@@ -1644,26 +1651,31 @@ class Importer:
                 snap = take_snapshot(tower)
                 fit = [c for c in tasks[eid]
                        if COLLISION_TYPES.get(c[2].params.get("CollisionType", "Once"), 1) == int(t["collision"])
-                       and abs(float(f32(snap_value(snap, "ProjectileSpeed", f32(float(
-                           (c[2].params.get("Movement") or {}).get("Speed", 0.0)))))) * float(DT) - step)
-                       <= 1e-3 * step]
+                       and ((c[2].params.get("Movement") or {}).get("Type") == "MotionCurve" if rest else
+                            abs(float(f32(snap_value(snap, "ProjectileSpeed", f32(float(
+                                (c[2].params.get("Movement") or {}).get("Speed", 0.0)))))) * float(DT) - step)
+                            <= 1e-3 * step)]
                 if len(fit) > 1:  # a weapon slot that has not fired this round launched none of them
                     fit = [c for c in fit if tower.weapons[c[0]].shots_this_round > 0]
                 if len(fit) != 1:
-                    drop("no task fits" if not fit else "several tasks fit")
+                    drop(("no step in its frame" if rest else "no task fits") if not fit else "several tasks fit")
                     continue
                 j, path, task, w = fit[0]
                 mv = task.params.get("Movement") or {}
                 mtype = mv.get("Type")
-                if mtype not in ("Forward", "Target") or (mtype == "Target" and mv.get("ActivateCutOffFromSpotter")):
+                if not rest and (mtype not in ("Forward", "Target")
+                                 or (mtype == "Target" and mv.get("ActivateCutOffFromSpotter"))):
                     drop(f"movement {mtype}")
                     continue
-                trk = self.proj_track[s].get(int(t["id"]))
+                trk = [0.0, 0] if rest else self.proj_track[s].get(int(t["id"]))
                 if trk is None:
                     drop("first seen in flight")
                     continue
-                ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
-                fx, fy = f32(dx / ln), f32(dy / ln)
+                if rest:
+                    fx, fy = f32(0.0), f32(-1.0)
+                else:
+                    ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+                    fx, fy = f32(dx / ln), f32(dy / ln)
                 hd = math.atan2(float(fx), -float(fy))
                 rng = tower.rng_state
                 tctx = TaskContext(side=side, gd=self.gd, ctx=ctx, owner_player=tower.owner, tower=tower,
@@ -1678,10 +1690,12 @@ class Importer:
                 p.x, p.y, p.prev_x, p.prev_y, p.heading = x, y, px, py, hd
                 p.pierce_left = int(t["pierce"])
                 p.travelled = f32(trk[0])
-                p.elapsed = f32((int(trk[1]) - 1) * float(DT))
+                p.elapsed = f32(float(t["elapsed"])) if rest else f32((int(trk[1]) - 1) * float(DT))
                 m = p.private["mv"]
                 tgt = int(t["target_id"])
-                if mtype == "Forward":
+                if rest:
+                    m["idx"], p.landed = len(m["curves"]), True
+                elif mtype == "Forward":
                     m["fdir"] = (fx, fy, hd)
                 else:
                     m["dir"], m["travelled"], m["target"] = (fx, fy), p.travelled, None
