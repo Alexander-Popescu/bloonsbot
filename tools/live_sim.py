@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import json
 import math
 import sys
 import threading
@@ -49,6 +50,16 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "rush": {"rush": [(4, 0, "BlueGroup1", 30), (4, 900, "PinkSpaced1", 15, True)], "delay": 60, "end": 5},
     "late": {"delay": 200}, "late280": {"delay": 280}, "lost5": {"lose": 5, "end": 5},
     "lost8": {"lose": 5, "end": 8},
+    # his rush lands while a transaction of ours with only (eco) sends runs: the urgent answer behind sends only
+    "ecorush": {"rush": [(4, 0, "PinkSpaced1", 3000.0, "sends")], "end": 8},
+    # our lives at 60 at round 5's start and a rush there: the reaction sells a farm (``lowsell``: its input lost once)
+    "low60": {"rush": [(5, 0, "PinkSpaced1", 6000.0)], "lives_at": (5, 60), "end": 6},
+    "low60s": {"rush": [(5, 0, "PinkSpaced1", 6000.0)], "lives_at": (5, 60), "end": 6, "lose_sell": True},
+    # lives 40, cash 0 and no power uses left at round 5's start and a rush there: a farm sale pays the answer (the
+    # sale round, hush); ``sells``: its sale input lost once
+    "sell": {"rush": [(5, 0, "PinkSpaced1", 12000.0)], "lives_at": (5, 40, 0.0), "powers_off": 5, "end": 6},
+    "sells": {"rush": [(5, 0, "PinkSpaced1", 12000.0)], "lives_at": (5, 40, 0.0), "powers_off": 5, "end": 6,
+              "lose_sell": True},
     "low": {"rush": [(5, 0, "PinkSpaced1", 3000.0)], "lives_at": (5, 80), "end": 6},
     "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
               "end": 5},
@@ -158,7 +169,7 @@ class FakeGame:
 
     def _submit(self, a: Any, why: str = "") -> None:
         tk = int(self.r.tick)
-        rec = {"in": tk, "a": a, "ok": None, "why": why, "land": None}
+        rec = {"in": tk, "r": int(self.r.round), "a": a, "ok": None, "why": why, "land": None}
         t = self.r.state.sides[self.b].towers.get(getattr(a, "tower_id", None))
         if type(a).__name__ == "SellTower" and t is not None:  # the sold tower's type and spot (the double-buy count)
             rec["at"] = (str(t.type_name), float(t.x), float(t.y))
@@ -244,6 +255,11 @@ class FakeGame:
     def _apply(self, kind: str, args: tuple) -> None:
         from bloonsim.match.actions import ActivatePower, SendBloons
 
+        if self.f.get("lose_sell") and not getattr(self, "_sell_lost", False) and (
+                kind == "key" and args[0] == "backspace" or kind == "click" and self._button(*args) == "sell"):
+            self._sell_lost, self.n_lost = True, self.n_lost + 1  # the first sale's input is lost
+            self.notes.append(f"t{int(self.r.tick)} sale input lost: {kind} {args}")
+            return
         if kind != "move":
             self.n_inputs += 1
             if self.f.get("lose") and self.n_inputs % int(self.f["lose"]) == 0:
@@ -305,15 +321,28 @@ class FakeGame:
         tk, rnd = int(self.r.tick), int(self.r.round)
         if rnd != self._rnd:
             self._rnd, self._rnd_t = rnd, tk
-        busy = self.runner is not None and self.runner.active() is not None
-        lv = self.f.get("lives_at")  # (round, lives): our lives set at that round's start
+        run = self.runner.active() if self.runner is not None else None
+        # a 5th field "sends": not before a transaction of ours with only sends runs
+        busy = {True: run is not None, "sends": run is not None and all(s.verify == "send_queued" for s in run.steps)}
+        lv = self.f.get("lives_at")  # (round, lives[, cash]): our lives (and cash) set at that round's start
         if lv and rnd == lv[0] and not self._lives_set:
             self._lives_set = True
             self.r.state.players[self.b].lives = int(lv[1])
+            if len(lv) > 2:
+                self.r.state.players[self.b].cash = float(lv[2])
             self.r.invalidate()
-            self.notes.append(f"t{tk} our lives set to {lv[1]}")
+            self.notes.append(f"t{tk} our lives set to {lv[1]}" + (f", cash to {lv[2]}" if len(lv) > 2 else ""))
+        po = self.f.get("powers_off")  # a round: from its start every power of ours has no uses left
+        if po is not None and rnd >= po and not getattr(self, "_powers_off", False):
+            self._powers_off = True
+            for t in self.r.state.players[self.b].powers:
+                t.uses = int(t.max_uses)
+            self.r.invalidate()
+            self.notes.append(f"t{tk} our powers: no uses left")
         for w in self.f["rush"]:  # a 5th field True: also not before a transaction of ours runs
-            if w not in self._rush_done and rnd == w[0] and tk >= self._rnd_t + w[1] and (len(w) < 5 or busy):
+            # "sends": the first send-only transaction of ours from round w[0] on
+            if w not in self._rush_done and (rnd == w[0] or len(w) > 4 and w[4] == "sends" and rnd >= w[0]) \
+                    and tk >= self._rnd_t + w[1] and (len(w) < 5 or busy[w[4]]):
                 self._rush_done.append(w)
                 s, n = w[2], int(w[3])
                 if isinstance(w[3], float):  # a float: dollars, as many sends of the set as they buy now
@@ -477,6 +506,16 @@ def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
                          clock=time.monotonic, verify=True)
     enactor = MemoryEnactor(act)
     lp = make_search_player(gd, b, match_info(imp.ms, gd, b), echo=None, log_sink=_Answers())
+    pl, act0, hush_log = lp.player, lp.player.act, []
+
+    def act_w(obs: Any, urgent: bool = False) -> Any:  # the tick and round of each change of the player's sale round
+        h = pl.hush
+        out = act0(obs, urgent)
+        if pl.hush != h:
+            hush_log.append(f"t{int(obs.tick)} r{int(obs.round)} hush {h} -> {pl.hush}")
+        return out
+
+    pl.act = act_w
     loop = LiveLoop(feed, lp, enactor, time.monotonic, realtime=True, screen_probe=False)
     game.runner = loop.tx_runner
     w0 = time.monotonic()
@@ -499,6 +538,7 @@ def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
     wall = time.monotonic() - w0
     ms = game.r.state
     return {"sc": sc, "game": game, "loop": loop, "lp": lp, "act": act, "exc": exc + game.exc, "wall": wall,
+            "hush_log": hush_log,
             "round": int(game.r.round), "tick": int(ms.tick), "lives": int(ms.players[b].lives),
             "cash": round(float(ms.players[b].cash)), "income": round(float(ms.players[b].income)),
             "economy": round(R.economy_of(ms, b, gd)), "towers": sorted(
@@ -539,7 +579,7 @@ def show(res: dict[str, Any]) -> None:
     print(f"   collects: {len(coll)} ({collections.Counter(r.status for r in coll)})")
     print("   game actions the client made of the inputs:")
     for x in g.log:
-        print(f"     input t{x['in']} {x['a']!r}: {'accepted' if x['ok'] else 'refused' if x['ok'] is False else '-'}"
+        print(f"     input t{x['in']} r{x['r']} {x['a']!r}:{'accepted' if x['ok'] else 'refused' if x['ok'] is False else '-'}"
               f" {x['why']} land t{x['land']}")
     # double buys: two accepted placements of one type within 12 px with no accepted sale of that tower between them
     acc = [x for x in g.log if x["ok"]]
@@ -603,25 +643,114 @@ def show(res: dict[str, Any]) -> None:
     for r in ours:
         if type(r.action).__name__ in ("SellTower", "ActivatePower"):
             print(f"     {type(r.action).__name__} t{r.ticket.tick} {r.action!r}: {r.status} effect t{tk(r.t_effect)}")
-    for rec in lp.player.log_sink.recs[:12]:
+    print(f"   hush (the round of the last sale seen landed): {getattr(lp.player, 'hush', None)} | changes: "
+          f"{res.get('hush_log')}")
+    for k, rec in enumerate(lp.player.log_sink.recs):
+        sale = any("SellTower" in a for a in rec["acts"])  # an answer with a sale: always, all its rows
+        if k >= 12 and not sale:
+            continue
         st = rec["state"]["me"]
         print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")
-        for w in rec["weighing"][:8]:
+        for w in rec["weighing"][:None if sale else 8]:
             print(f"       {w[:160]}")
     for e in res["exc"]:
         print(f"   EXCEPTION: {e}")
 
 
-def main(argv: list[str] | None = None) -> int:
-    from ladder_lib.game import survival_fids
+def traces(paths: list[str], budget_ms: float) -> None:
+    """``--traces``: each recorded live trace through the live loop's replay mode (``loop.run_trace``, the trace's
+    tick clock, lockstep, dry-run actuator; what ``tools/smoke.py`` starts) to its end: map, side, the plan file,
+    ticks, thinks, forks, think s p95 / max, the longest decision gap, errors, the overlay's plan queue and weighing
+    (the decision log's plan records) at the start, middle and end, every think over ``budget_ms`` with its record."""
+    import contextlib
+    import io
 
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    from bloonsim.decision_core import plan as PL
+    from bloonsim.decision_core.player import PlanPlayer
+    from bloonsim.league.paths import main_checkout
+    from bloonsim.live.declog import iter_log
+    from bloonsim.live.loop import run_trace
+
+    # the replay runs on the trace's tick clock (the loop's think_ms is 0 there): each think's wall time, here
+    walls: list[tuple[int, float, list]] = []
+    think = PlanPlayer._think
+
+    def timed(self: Any, *a: Any, **k: Any) -> Any:
+        t0 = time.perf_counter()
+        try:
+            return think(self, *a, **k)
+        finally:
+            walls.append((int(self._last_think), time.perf_counter() - t0, list(self.weighing)))
+
+    PlanPlayer._think = timed
+    for p in paths:
+        d = main_checkout() / "game_data" / "league" / "live_sim" / Path(p).stem
+        d.mkdir(parents=True, exist_ok=True)
+        lat, dec = d / "lat.jsonl", d / "dec.jsonl"
+        for f in (lat, dec):
+            if f.is_file():
+                f.write_text("")
+        walls.clear()
+        w0 = time.monotonic()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                out = run_trace(p, workers=0, fast=True, decision_log=str(dec), log_path=str(lat))
+        except Exception as e:  # noqa: BLE001
+            print(f"== {Path(p).name}: CRASH {type(e).__name__}: {e}\n{traceback.format_exc()[-1500:]}", flush=True)
+            continue
+        rows = [json.loads(x) for x in lat.read_text().splitlines() if x.strip()]
+        recs = [r for r in iter_log(dec) if r.get("type") == "plan"]
+        rep = out.get("player_report") or {}
+        th = sorted(w for _t, w, _r in walls)
+        gaps = [b["tick"] - a["tick"] for a, b in zip(rows, rows[1:])]
+        print(f"== {Path(p).name} ({Path(p).stat().st_size / 1e6:.1f} MB): map {out.get('map')} player slot "
+              f"{out.get('player')} plan file {(PL.PLANS_DIR / f'{out.get('map')}.json').is_file()} | ticks "
+              f"{rows[0]['tick'] if rows else None}-{rows[-1]['tick'] if rows else None} thinks {rep.get('decisions')} "
+              f"forks {rep.get('forks_run')} | think s p95 {th[int(.95 * (len(th) - 1))] if th else None:.3f} max "
+              f"{th[-1] if th else 0:.3f} | longest gap {max(gaps, default=None)} ticks | errors "
+              f"{list(out.get('first_errors') or [])[:3]} warm-up {out.get('warm_up_error')} | wall "
+              f"{time.monotonic() - w0:.0f} s", flush=True)
+        for name, r in (("start", recs[0] if recs else None), ("middle", recs[len(recs) // 2] if recs else None),
+                        ("end", recs[-1] if recs else None)):
+            if r is not None:
+                print(f"   overlay {name} t{r['tick']}: plan {r.get('queue', [])[:3]} | weighing "
+                      f"{[w[:90] for w in r.get('weighing', [])[:4]]}")
+        over = [(t, w, rs) for t, w, rs in walls if w * 1000 > budget_ms]
+        print(f"   thinks {len(walls)}, over {budget_ms:.0f} ms: {len(over)}")
+        for t, w, rs in over:
+            print(f"   over: t{t} think {w * 1000:.0f} ms | forks {len(rs)}: "
+                  f"{[str(x.get('what'))[:40] + ' ' + str(x.get('state'))[:14] for x in rs][:8]}")
+        sys.stdout.flush()
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap =argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("scenarios", nargs="+", choices=list(SCENARIOS))
     ap.add_argument("--fid", default=None)
     ap.add_argument("--maps", nargs="*", default=None,
                     help="the first survival seat of each map, its plan plan_vs_pros.py's shape S1 ('all': every map "
                          "with a seat; maps without a calibration file are listed, not played)")
+    ap.add_argument("--traces", nargs="*", default=None, help="recorded live traces through the replay mode (see "
+                                                                       ":func:`traces`); scenarios ignored")
+    ap.add_argument("--budget-ms", type=float, default=100.0, help="--traces: a think over this is listed")
+    ap.add_argument("--log", default=None, help="the printout written to this file instead (one line printed)")
     a = ap.parse_args(argv)
+    if a.log:
+        import contextlib
+
+        with open(a.log, "w", encoding="utf-8") as fh, contextlib.redirect_stdout(fh):
+            _main(a)
+        print(f"wrote {a.log}")
+        return 0
+    return _main(a)
+
+
+def _main(a: Any) -> int:
+    from ladder_lib.game import survival_fids
+
+    if a.traces is not None:
+        traces(a.traces, a.budget_ms)
+        return 0
     runs = [(a.fid or survival_fids(["snowy_castle"])[0], False)]
     if a.maps is not None:
         from bloonsim.league import pool as PO
