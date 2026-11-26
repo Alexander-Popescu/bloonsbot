@@ -69,6 +69,14 @@ def economy(liquid: float, income: float, farm_rate: float, rnd: int, gd: Any, i
 _TICKS: dict[tuple, tuple[float, float]] = {}
 
 
+def payouts(gd: Any, timer: float, ticks: int) -> int:
+    """The income payouts in ``ticks`` ticks of a player whose income timer stands at ``timer`` seconds: the fires
+    of the ``give_cash_timer`` in the window (``match.economy.process_income``)."""
+    from bloonsim.constants import DT
+
+    return int((float(timer) + int(ticks) * DT) // float(gd.rules.give_cash_timer))
+
+
 def score(eco: float, lives: int, start: int, ticks: int = 0) -> float:
     """The one order of positions, as one number, of an end with ``lives`` left from ``start`` (the lives the
     comparison starts from): dead is below everything (the fewer ``lives`` below zero, the leak past the death, the
@@ -381,4 +389,4 @@ def words(plan: Plan, i: int) -> str:
 
 __all__ = ["DEFEND_MARGIN", "END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "Plan",
            "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "eco_set", "economy", "fit", "load", "next",
-           "open_steps", "past", "respot", "save", "score", "spare", "step_from", "tower_at", "words"]
+           "open_steps", "past", "payouts", "respot", "save", "score", "spare", "step_from", "tower_at", "words"]
