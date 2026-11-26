@@ -670,8 +670,9 @@ class PlanPlayer:
         self._shown = (list(self.queue), words)
         notes, self._fresh = self._fresh, []
         pl = st.players
+        # his lives without the lives a harness added (:attr:`his_extra_lives`): his real lives, below 0 once dead
         side = lambda p: {"cash": round(float(pl[p].cash), 1), "income": round(float(pl[p].income), 1),  # noqa: E731
-                          "lives": int(pl[p].lives)}
+                          "lives": int(pl[p].lives) - (self.his_extra_lives if p != me else 0)}
         # "think": the tick of the think whose rows these are (a record between thinks repeats them)
         self._write({"type": "plan", "schema": SCHEMA, "tick": tick, "round": rnd, "queue": list(self.queue),
                      "think": self._last_think, "weighing": words, "rows": self.weighing,
