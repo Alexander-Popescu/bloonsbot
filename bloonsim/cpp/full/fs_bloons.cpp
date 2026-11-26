@@ -624,32 +624,23 @@ static void rbe_pool(Ctx& c, Side& side, int dtype, const std::vector<i64>& chil
     }
 }
 
-// [ug-hold] engine.bloons._hold_needed: whether the route mask differs from `flag` somewhere on [cd, hold] (`mask_cd`:
-// the mask at cd)
-static bool ug_hold_needed(const Route& r, double cd, float hold, bool flag, bool mask_cd) {
-    if (cd > (double)hold || r.ug.empty()) return false;
-    if (mask_cd != flag) return true;
-    for (const auto& s : r.ug)
-        if ((cd <= (double)s.first && s.first <= hold) || (cd <= (double)s.second && s.second <= hold)) return true;
+// [ug-hold] RuntimeRoute.gap_at / raw_underground_at: d in one of the (lo, hi] intervals
+static bool in_ivs(const std::vector<std::pair<float, float>>& ivs, double d) {
+    for (const auto& s : ivs)
+        if (d > (double)s.first && d <= (double)s.second) return true;
     return false;
 }
 
-// [ug-hold] engine.bloons._apply_ug_hold (end of the BLOONS phase): a held child within its hold keeps the inherited
-// flag (the move wrote the route mask); past it, or dead, the entry is dropped
-static void apply_ug_hold(Ctx& c, Side& side) {
+// [ug-hold] engine.bloons.hold_move_gap: before a distance change that is not a move, the gap flag at the old
+// distance is held (an entry already held stays)
+void hold_move_gap(Side& side, i64 row) {
     Bloons& b = side.bloons;
-    bool left = false;
-    for (i64 i = 0; i < b.n; i++) {
-        if (!b.ug_hold.st[i]) continue;
-        if (!b.alive[i] || b.distance[i] > b.ug_hold.v[i].hold) {
-            b.ug_hold.st[i] = 0;
-            b.ug_hold.v[i] = UgHold();
-            continue;
-        }
-        b.underground[i] = (b.ug_hold.v[i].flag && c.d.bloons[(size_t)b.type_idx[i]].can_ug) ? 1 : 0;
-        left = true;
-    }
-    b.ug_hold.any = left;
+    if (b.ug_hold.st[row]) return;
+    const Route* r = side.ms->route(b.route[row]);
+    if (r->ug.empty()) return;
+    b.ug_hold.st[row] = stamp();
+    b.ug_hold.v[row].gap = in_ivs(r->gaps, (double)b.distance[row]) ? 1 : 0;
+    b.ug_hold.any = true;
 }
 
 // [C4a] the children ids go to `child_ids` (a caller's reused buffer, cleared here); returns whether the children
@@ -701,16 +692,9 @@ static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, b
     i64 rnd = side.round.round;
     i64 route = b.route[row];
     const Route* r = side.ms->route(route);
-    // [ug-hold] engine.bloons._path_flag: the parent's held flag within its hold, else the route mask at its distance
-    float p_hold = b.distance[row];
-    bool p_flag = false;
-    if (b.ug_hold.st[row] && b.distance[row] <= b.ug_hold.v[row].hold) {
-        p_hold = b.ug_hold.v[row].hold;
-        p_flag = b.ug_hold.v[row].flag != 0;
-    } else if (!r->ug.empty()) {
-        float px, py;
-        route_point(*r, b.distance[row], &px, &py, &p_flag);
-    }
+    // [ug-hold] engine.bloons._move_gap: the inherited gap flag while held, else the route's gap at its distance
+    const bool r_ug = !r->ug.empty();
+    const bool p_gap = r_ug && (b.ug_hold.st[row] ? b.ug_hold.v[row].gap != 0 : in_ivs(r->gaps, b.distance[row]));
     bool child_fp = b.freeplay[row];  // freeplay_status_inherited
     bool has_ring = b.hit_ring.st[row] && !b.hit_ring.v[row].empty();
     const std::vector<i64>& ring = b.hit_ring.v[row];  // read only when has_ring
@@ -734,15 +718,14 @@ static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, b
         bool camo = b.camo[row] && !ct.camo_immune;
         bool rg = b.regrow[row] && !ct.regen_immune;
         float x, y;
-        bool ug_here;
-        route_point(*r, F(cd), &x, &y, &ug_here);
-        u64 ugh_st = 0;
-        if (cd <= (double)p_hold) {  // [ug-hold] behind (or at) the parent's cursor: the parent's path flag
-            if (ug_hold_needed(*r, cd, p_hold, p_flag, ug_here)) ugh_st = stamp();
-            ug_here = p_flag;
-        }
+        route_point(*r, F(cd), &x, &y, nullptr);
+        bool ug_here = false;
         NewRow nr;
-        if (ugh_st) { nr.st_ugh = ugh_st; nr.ugh.hold = p_hold; nr.ugh.flag = p_flag ? 1 : 0; }
+        if (r_ug) {  // [ug-hold] its own located link's underground bit, the parent's gap flag
+            ug_here = in_ivs(r->ug_raw, (double)F(cd)) && !p_gap;
+            nr.st_ugh = stamp();
+            nr.ugh.gap = p_gap ? 1 : 0;
+        }
         nr.id = cid; nr.popped = hp_now <= 0; nr.type_idx = cti; nr.spawned = rg ? b.spawned_type_idx[row] : cti;
         nr.health = F(hp_now); nr.max_health = F(hp); nr.route = route; nr.distance = F(cd); nr.x = x; nr.y = y;
         nr.camo = camo; nr.regrow = rg; nr.regrow_timer = (rg && i == 0) ? b.regrow_timer[row] : 0.0f;
@@ -1022,6 +1005,7 @@ void process_bloons(Ctx& c) {
             const u8* act = active.data();
             const i64 zi = d.zomg_idx;
             const BloonType* bts = d.bloons.data();
+            const bool uh = b.ug_hold.any;
             for (; lp < nl0; lp++) {
                 const i64 i = lvp[lp];
                 if (i >= hi) break;
@@ -1051,6 +1035,7 @@ void process_bloons(Ctx& c) {
                         route_point_inl(*r, nd, &bx[i], &by[i], nullptr);
                         ugp[i] = 0;
                     }
+                    if (uh) sp_drop(b.ug_hold, i);  // [ug-hold] its first move
                 }
             }
         };
@@ -1206,7 +1191,6 @@ void process_bloons(Ctx& c) {
             flush(b, pending);
         }
     }
-    if (side.bloons.ug_hold.any) apply_ug_hold(c, side);  // [ug-hold]
     grid_hook(c, side);  // RebuildGrid at the end of the phase (only with towers or live tasks)
 }
 

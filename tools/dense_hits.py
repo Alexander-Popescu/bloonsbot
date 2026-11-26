@@ -911,7 +911,7 @@ def main():
             piles = _new_track_power_piles(fr, ptrs)
             drop = imp.ctx.xy(a.slot, *piles[0]) if piles else None
             print("power drop point (sim coordinates):", drop)
-        ptrs = {k.get("ptr") for k in fr.tasks}
+        ptrs = {k.get("ptr") for k in fr.tasks if not k["dead"]}  # a dead task's pointer can come back (inputs)
         if snap.tick == a.at:
             fr_at = fr
         q = sum(int(w["count"]) for w in fr.waves if w["queue"] == 0)

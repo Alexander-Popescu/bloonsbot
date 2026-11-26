@@ -159,12 +159,15 @@ class BloonTable:
     #: where ``CBloonManager::Process`` runs its Process (it moves as the old type) and then ``UpgradeBloon``
     #: @0x10010bd22 (a new bloon, appended)
     upgrade_to: dict[int, tuple[int, float]] = field(default_factory=dict, metadata={"digest": "unless_default"})
-    #: [ug-hold] id -> (hold distance, path flag): a child keeps the path (underground) flag of its parent until its
-    #: distance passes the parent's (the parent's move cursor), then the route mask again (:func:`_apply_ug_hold`).
-    #: Interchange 230913 s0 6939-6940: a Black popped at 111.0 (past the underpass (95.8, 108.2]) puts its first
-    #: Pink at 102.6, inside it; the game's Ninja shuriken hits that Pink at 103.95 (the sim had it underground).
-    #: Sparse: only children whose route mask differs from the inherited flag somewhere on [own distance, hold].
-    ug_hold: dict[int, tuple[float, bool]] = field(default_factory=dict, metadata={"digest": "unless_default"})
+    #: [ug-hold] id -> the link-gap move flag (0x200 of CBloon +0x354) a child took from its parent, kept until the
+    #: child's first move (:func:`_drop_ug_hold`). ``CBloonManager::PopBloon`` @0x10010b13c places each child with
+    #: its own ``UpdateMotion(0, 0)`` (+0x37c, the flags copy, from the child's own distance) and then copies the
+    #: parent's move result +0x344..+0x37b over the child's (flags +0x354 included); ``CBloon::IsUnderground``
+    #: @0x100173460 = not a MOAB, +0x37c & 2 (underground link) and not +0x355 & 2 (gap). Until the child moves it is
+    #: underground when its own located link is and the parent was not in a link gap (:func:`_pop`); its next
+    #: ``UpdateMotion`` writes both from its own position (the route mask). Every child on a route with underground
+    #: links has an entry until it moves: its distance can change without a move (a MoveOnCurve release offset).
+    ug_hold: dict[int, bool] = field(default_factory=dict, metadata={"digest": "unless_default"})
 
     def __setstate__(self, state: Any) -> None:
         """Unpickle / copy (a slotted object's state is ``(None, {slot: value})``); a table pickled before a field
@@ -637,6 +640,8 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
                 mv_rows = mv_local + lo
                 b.distance[mv_rows] = (b.distance[mv_rows] + step[mv_local]).astype(np.float32)
                 _update_positions(side, routes, mv_rows, t.can_go_underground)
+                if b.ug_hold:
+                    _drop_ug_hold(b, mv_rows)
 
         front = 0
         due = np.zeros(n0, dtype=np.bool_)
@@ -694,8 +699,6 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         todo = np.flatnonzero(leak[done:] | (active[done:] & b.popped[done:n0]) | due[done:]) + done
         if todo.size or pending:
             _resolve(ms, side, gd, ctx, t, routes, todo, leak, due, pending=pending, flush=True)
-    if b.ug_hold:
-        _apply_ug_hold(side, gd)
     _grid_hook(ms, side, gd, ctx)
 
 
@@ -824,6 +827,10 @@ def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTab
         b, n0, leak, _route_pack(routes), speed_table(gd, rnd), t.zomg_idx, ZOMG_MIN_SPEED_FRACTION,
         late_speed_factor(rnd), ctx.dt, *ov, t.can_go_underground, not ctx.unknowns.regrow_timer_runs_at_spawned_type,
         REGROW_INTERVAL_S)
+    if b.ug_hold:  # [ug-hold] the rows bloons_move moved: alive, not leaking, not stopped
+        moved = b.alive[:n0] & ~leak
+        moved[ov[0][ov[2]]] = False
+        _drop_ug_hold(b, np.flatnonzero(moved))
     return leak, due, todo
 
 
@@ -975,39 +982,35 @@ def _ring(values: list[int], cap: int) -> list[int]:
     return values[-cap:] if len(values) > cap else values
 
 
-def _path_flag(b: BloonTable, r: "RuntimeRoute", row: int) -> tuple[float, bool]:
-    """[ug-hold] (hold, path flag) a bloon hands to its children: its own held flag while it is still within its hold,
-    else the route's underground mask at its distance (the type does not enter: a MOAB's path flag is handed down);
-    the hold is the furthest of its own hold and its distance."""
-    d = float(b.distance[row])
+def _move_gap(b: BloonTable, r: "RuntimeRoute", row: int) -> bool:
+    """[ug-hold] The link-gap move flag a bloon hands to its children: the inherited one while it has not moved,
+    else the route's gap at its distance."""
     h = b.ug_hold.get(int(b.id[row])) if b.ug_hold else None
-    if h is not None and d <= h[0]:
-        return float(h[0]), bool(h[1])
-    return d, bool(r.underground and r.point_at(d)[2])
+    return r.gap_at(float(b.distance[row])) if h is None else h
 
 
-def _hold_needed(r: "RuntimeRoute", cd: float, hold: float, flag: bool) -> bool:
-    """[ug-hold] Whether the route mask differs from ``flag`` somewhere on [cd, hold] (a child at ``cd``)."""
-    if cd > hold or not r.underground:
-        return False
-    if bool(r.point_at(cd)[2]) != flag:
-        return True
-    return any(cd <= lo <= hold or cd <= hi <= hold for lo, hi in r.underground)
-
-
-def _apply_ug_hold(side: "SideState", gd: "GameData") -> None:
-    """[ug-hold] End of the BLOONS phase: a held child within its hold keeps the inherited flag (the move wrote the
-    route mask), past it the entry is dropped (the mask stands)."""
+def hold_move_gap(side: "SideState", gd: "GameData", ctx: "StepContext", row: int) -> None:
+    """[ug-hold] Before a distance change that is not a move (``CMoveToPathStatusEffect::SelectTargetLocation``
+    @0x1001e2754, the ``CMoveOnCurveStatusEffect::Apply`` release offset): the bloon keeps the flags of its last
+    ``UpdateMotion``, so the gap flag at its old distance is held (an entry already held stays)."""
     b = side.bloons
-    can = tables(gd).can_go_underground
+    bid = int(b.id[row])
+    if bid in b.ug_hold:
+        return
+    r = field_routes(side, gd, ctx)[int(b.route[row])]
+    if r.underground:
+        b.ug_hold[bid] = r.gap_at(float(b.distance[row]))
+
+
+def _drop_ug_hold(b: BloonTable, moved: np.ndarray) -> None:
+    """[ug-hold] The entries of the rows that just moved (ascending row indices): their ``UpdateMotion`` wrote the
+    flags from their own position."""
     n = b.n
     for bid in list(b.ug_hold):
-        hold, flag = b.ug_hold[bid]
         r = int(np.searchsorted(b.id[:n], bid))
-        if r >= n or int(b.id[r]) != bid or not bool(b.alive[r]) or float(b.distance[r]) > hold:
+        k = int(np.searchsorted(moved, r))
+        if r < n and int(b.id[r]) == bid and k < moved.size and int(moved[k]) == r:
             del b.ug_hold[bid]
-            continue
-        b.underground[r] = flag and bool(can[int(b.type_idx[r])])
 
 
 def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, routes: dict[int, "RuntimeRoute"],
@@ -1087,7 +1090,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
     rnd = side.round.round
     route = int(b.route[row])
     r = routes[route]
-    p_hold, p_flag = _path_flag(b, r, row)  # [ug-hold]
+    p_gap = _move_gap(b, r, row) if r.underground else False  # [ug-hold]
     child_fp = bool(b.freeplay[row]) and ctx.unknowns.freeplay_status_inherited
     ring = b.hit_ring.get(pid)
     anc = list(b.moab_ancestors.get(pid, ()))
@@ -1107,12 +1110,11 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         child_ids.append(cid)
         camo = bool(b.camo[row]) and not bool(t.camo_immune[c])
         rg = bool(b.regrow[row]) and not bool(t.regen_immune[c])
-        x, y, ug_here = r.point_at(cd)  # position_at + underground_mask at cd
-        if float(cd) <= p_hold:  # [ug-hold] behind (or at) the parent's cursor: the parent's path flag
-            ug_here = p_flag
-            if _hold_needed(r, float(cd), p_hold, p_flag):
-                b.ug_hold[cid] = (p_hold, p_flag)
-        ug = bool(t.can_go_underground[c]) and ug_here
+        x, y = r.position_at(cd)
+        ug = False
+        if r.underground:  # [ug-hold] its own located link's underground bit, the parent's gap flag
+            ug = bool(t.can_go_underground[c]) and r.raw_underground_at(float(cd)) and not p_gap
+            b.ug_hold[cid] = p_gap
         rows_out.append(dict(
             id=cid, alive=True, popped=hp_now <= 0, type_idx=c,
             spawned_type_idx=int(b.spawned_type_idx[row]) if rg else c,

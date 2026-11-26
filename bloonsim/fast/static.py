@@ -1533,7 +1533,9 @@ def ensure_map(gd: "GameData", data: Any, map_name: str, side: str, unknowns: An
                       float(rt.length), float(ox), float(oy),
                       # [package 3] the side-local points (RandomFire path search: core._find_nearest_path)
                       np.ascontiguousarray(rt.xs, dtype=np.float32).tobytes(),
-                      np.ascontiguousarray(rt.ys, dtype=np.float32).tobytes()))
+                      np.ascontiguousarray(rt.ys, dtype=np.float32).tobytes(),
+                      [(float(lo), float(hi)) for lo, hi in rt.gaps],  # [ug-hold]
+                      [(float(lo), float(hi)) for lo, hi in rt.underground_raw]))
     msd = gd.map(map_name).sides[side]
     pat = [tuple(int(i) for i in row) for row in msd.spawn_pattern] if msd.spawn_pattern else None
     lut = np.ascontiguousarray(route_length_lut(routes), dtype=np.float32)
