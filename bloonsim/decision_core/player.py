@@ -787,12 +787,15 @@ class PlanPlayer:
         self._answer = list(acts) if ans is not None else []
         self._kill_rows = []
         f0 = self.kill_forks
-        # our side holds as it is, and no kill was called off this round
-        if len(rows) == 1 and not self._stream and not self._pending and P.clock(st)[0] != self._off_round:
+        # our side holds as it is (the defence check's only row), no kill under way, none called off this round
+        if len(rows) == 1 and R.held(rows) and not self._stream and not self._pending \
+                and P.clock(st)[0] != self._off_round:
             k = self._kill(st, me, tick, self._kill_rows) if self.kill_job is None else self._kill_live(st, me, tick)
             if k is not None:
                 self.kills += 1
                 self._sales, self._stream = list(k[0]), list(k[1])  # each sale only when a send needs it (_send)
+                self._note(f"t{tick}: kill started: {len(k[1])} actions, {len(k[0])} sales, our lives "
+                           f"{int(st.players[me].lives)}, his {R._his(st, me, self.his_extra_lives)}")
                 acts = self._send(st, me)
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
@@ -825,7 +828,7 @@ class PlanPlayer:
     def _kill_live(self, st: Any, me: int, tick: int) -> tuple | None:
         """Live, the kill check of this think without its search or re-check: a finished :class:`KillJob` search's
         kill (its rows shown) is re-checked by ``react.kill_holds`` on a copy of this state on the job's thread, and
-        started at the think that takes a passing re-check. Then, with no job running and no kill taken, a search is
+        started at the think that takes a passing re-check, when our lives are not below those of its copy. Then, with no job running and no kill taken, a search is
         started on a copy of this state (:meth:`_kill`, its own rows)."""
         from bloonsim.match.snapshot import clone_state
 
@@ -836,12 +839,13 @@ class PlanPlayer:
             if r is not None:
                 snap, his = clone_state(st), tuple(st.config.loadouts[1 - me].towers)
                 j.start(lambda: ("holds", r, R.kill_holds(snap, me, self.gd, his, r[0], r[1], self.his_extra_lives,
-                                                          self.pr)))
+                                                          self.pr), int(snap.players[me].lives)))
                 return None
         elif out is not None and out[0] == "holds":
             j.passed += bool(out[2])
             j.failed += not out[2]
-            k = out[1] if out[2] else None
+            # a re-check of a state before a life of ours was lost does not start it
+            k = out[1] if out[2] and int(st.players[me].lives) >= out[3] else None
         if k is None and not j.busy():
             snap, rows = clone_state(st), []
             j.start(lambda: ("search", self._kill(snap, me, tick, rows), rows))
