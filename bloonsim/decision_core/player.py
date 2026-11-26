@@ -441,7 +441,8 @@ class PlanPlayer:
         """The plan step ``plan.next`` plays now (``nx``), a placement at :meth:`_place`'s spot (none legal: the
         step is dropped). An economy step is issued by ``react.money_step``: only on a call whose think
         (``thought``, else one run now) bought nothing and found the position holding (:attr:`_short` False): the
-        think's answer comes first, and while the position does not hold no economy step is played."""
+        think's answer comes first, and while the position does not hold no economy step is played; nor while the
+        fork with the step bought does not hold to the end of the next round (``react.licensed``)."""
         if nx is None or self._wait(nx[0], tick):
             return []
         i, acts = nx
@@ -455,7 +456,10 @@ class PlanPlayer:
             acts = (a,)
         if i < len(self.steps.economy):
             ans = R.money_step(thought, lambda: self._short or P.clock(st)[0] == self.hush,
-                               lambda: self._think(st, me, tick))
+                               lambda: self._think(st, me, tick),
+                               lambda: R.licensed(st, me, self.gd, tuple(acts), self.steps, self.dropped,
+                                                  [(x[0], x[1] + R.delay(x[0])) for x in self._pending],
+                                                  hush=self.hush))
             if ans is not None:
                 return ans
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
