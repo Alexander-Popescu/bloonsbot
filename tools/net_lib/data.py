@@ -68,8 +68,9 @@ PASSIVE = {"name": "passive30", "kind": "script", "loadout": ["BananaFarm", "Blo
                      {"round": 22, "upgrade": 5, "path": 0}, {"round": 23, "upgrade": 5, "path": 0}]}
 
 
-#: one game in this many is against :data:`PASSIVE` (such a game takes about 13 times a scripted one's time)
-PASSIVE_EVERY = 12
+#: one game in this many is against :data:`PASSIVE` (such a game takes 95-550 s on 8 processes, a scripted one 6-80 s;
+#: its about 880 rows are half in rounds 15+)
+PASSIVE_EVERY = 48
 #: one game in this many (not a passive one) is against a script of ``real_league.json`` instead
 REAL_EVERY = 3
 
@@ -209,8 +210,9 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     return meta
 
 
-#: a passive game is not started with less than this many seconds left before the run's end (it takes up to ~10 min)
-PASSIVE_SECONDS = 660
+#: a passive game is not started with less than this many seconds left before the run's end (95-380 s on 8
+#: processes; one cut by the run's end is played again by the next run)
+PASSIVE_SECONDS = 400
 _ENV: list[Any] = []
 
 
