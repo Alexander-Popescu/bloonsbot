@@ -538,8 +538,9 @@ class Importer:
         the last draw of the farm in that tick), the wait ``lerp(WaitTimeRange, u)`` from it, less the ticks run since
         the record's first frame; origin and landing spot as the engine's (the landing spot is a Lehmer draw from the
         same seed)."""
+        from bloonsim.engine.tasks import lookup_task
         from bloonsim.engine.tasks.core import RandomFireState, _lehmer_u, _lerp
-        from bloonsim.engine.towers import spec
+        from bloonsim.engine.towers import spec, weapon_ref
 
         for s, side in enumerate(fork.sides):
             for own, seed, t0 in self.rfires[s].values():
@@ -548,17 +549,25 @@ class Importer:
                     continue
                 found = None
                 for j, w in enumerate(spec(self.gd, t).weapons):
-                    stack = list(w.tasks) if w is not None else []
+                    stack = [((i,), x) for i, x in enumerate(w.tasks)] if w is not None else []
                     while stack and found is None:
-                        task = stack.pop(0)
+                        at, task = stack.pop(0)
                         if task.type == "RandomFire":
-                            found = (j, task)
-                        stack.extend(task.children)
+                            found = (j, task, at)
+                        stack.extend((at + (i,), x) for i, x in enumerate(task.children))
                     if found:
                         break
                 if found is None:
                     continue
-                j, task = found
+                j, task, at = found
+                # the task by its tower reference, as the engine's own RandomFire holds it (the C++ engine runs a
+                # referenced one; an embedded spec sends the fork to the Python engine until it has fired)
+                ref = (weapon_ref(t, j), at)
+                try:
+                    if lookup_task(self.gd, *ref) != task:
+                        ref = ((), ())
+                except (KeyError, IndexError, LookupError, TypeError):
+                    ref = ((), ())
                 p = task.params
                 rf = {"lehmer": seed + (1 if seed < 1 else 0), "path_only": bool(p.get("OnlyTargetPathLocations")),
                       "place_only": bool(p.get("OnlyTargetPlacementLocations")),
@@ -571,9 +580,9 @@ class Importer:
                     if not f32(wait) > f32(0.0):
                         break
                     wait = f32(f32(wait) - f32(DT))
-                st = RandomFireState(id=ctx.new_id(), owner_tower=t.id, owner_player=s, task_ref=((), ()),
+                st = RandomFireState(id=ctx.new_id(), owner_tower=t.id, owner_player=s, task_ref=ref,
                                      origin=(float(t.x), float(t.y)), rf=rf, wait=float(wait), weapon_slot=j,
-                                     spec=task)
+                                     spec=None if ref[0] else task)
                 side.tasks[st.id] = st
 
     def _power_modifiers(self, fork: "MatchState", ctx: Any) -> None:
@@ -1324,8 +1333,10 @@ class Importer:
           grabbed ones; a shredding bloon's children carry ShredBloon only).
         BloonChipperSuck (a grab in flight) is not imported: the grab projectile is not, so the bloon is free.
         - Glue / StrongGlueTop / StrongGlueBottom / Ice / Slow / Permafrost not expired: ``engine.status.apply_status``
-          of the first StatusEffect task of that type in the weapons of the field's tower nearest the bloon that has
-          one (a Glue Gunner / Ice Tower: speed scale, DoT rate, MOAB multipliers, source tower), then the record's
+          of a StatusEffect task of that type: of the field's towers (the first one in each tower's weapons) and of the
+          weapons of the field's track powers used so far (Monkey Glue, no source tower), those whose NumPersists
+          equals the record's layers (all when none does), the tower nearest the bloon before a power (speed scale,
+          DoT rate, MOAB multipliers, source tower), then the record's
           remaining, duration and layers (+0x68: 1 or -1 for these); the DiminishingReturns the task adds gets the
           DiminishingReturns record's remaining and duration (its count of applications is 1). The DoT timer is the task's InitialTimer (the
           record holds none); a bloon immune to the status or without such a tower on the field keeps none."""
@@ -1357,6 +1368,15 @@ class Importer:
                 task = next((k for k in w.walk() if k.params.get("Status") == "ShredBloon"), None)
                 stores.append((t, t.weapons[j], task.params if task is not None else {}))
                 t.weapons[j].private["bloon_store"] = []
+        from bloonsim.match.powers import power_weapon
+
+        for p in fr.powers:  # the field's track powers used so far (Monkey Glue): appliers without a tower
+            pd = self.gd.powers.get(self.ctx.names.power(int(p["key"]))) if int(p["uses"]) > 0 else None
+            w = power_weapon(self.gd, pd) if pd is not None and pd.category == "Track" else None
+            for k in (w.walk() if w is not None else ()):
+                bit = status_type_bit(k.params.get("Status") or "") if k.type == "StatusEffect" else None
+                if bit in _SLOW_BITS:
+                    appliers.setdefault(bit, []).append((None, k))
 
         prev_curve = {int(b["id"]): (b, f32(float(x["remaining"]))) for b in (self.prev[s].bloons if s in self.prev else ())
                       for x in b["statuses"] if int(x["type"]) == _CURVE and not x["expired"]}
@@ -1380,9 +1400,12 @@ class Importer:
                     tb.overflow[bid] = -f32(float(b["health"]))
                 if typ in appliers and not st["expired"] and r is not None:
                     bx, by = float(tb.x[r]), float(tb.y[r])
-                    tower, task = min(appliers[typ], key=lambda e: (e[0].x - bx) ** 2 + (e[0].y - by) ** 2)
+                    fit = [e for e in appliers[typ] if int(e[1].params.get("NumPersists", -1)) == int(st["layers"])]
+                    tower, task = min(fit or appliers[typ], key=lambda e: math.inf if e[0] is None else
+                                      (e[0].x - bx) ** 2 + (e[0].y - by) ** 2)
                     tb.statuses.get(bid, {}).pop(typ, None)
-                    if apply_status(side, self.gd, ctx, r, task, source_tower=tower.id, source_player=s):
+                    if apply_status(side, self.gd, ctx, r, task, source_tower=tower.id if tower is not None else None,
+                                    source_player=s):
                         inst = tb.statuses[bid][typ]
                         inst.remaining = rem
                         inst.duration = f32(float(st["duration"]))
@@ -1565,7 +1588,8 @@ class Importer:
         - it moved in its frame (pos != previous pos: the direction and the speed are known);
         - exactly one projectile task of :meth:`_projectile_tasks` fits it: the record's collision type equals the
           task's CollisionType and its step |pos - previous pos| equals ``Mod.ProjectileSpeed(Speed) * DT`` (the
-          owner's current modifiers) within 1e-3 relative;
+          owner's current modifiers) within 1e-3 relative; when several fit, those of a weapon slot with no shot this
+          round (the record's ``shots``) are left out (an Apprentice's Fireball and its unfired slot-6 bolt);
         - the task's movement is Forward, or Target without ActivateCutOffFromSpotter;
         - :attr:`proj_track` has it from its spawn frame (its distance travelled and elapsed time are known);
         - a Once projectile (one that keeps a hit memory) has hit nothing yet: its pierce left equals the pierce
@@ -1623,6 +1647,8 @@ class Importer:
                        and abs(float(f32(snap_value(snap, "ProjectileSpeed", f32(float(
                            (c[2].params.get("Movement") or {}).get("Speed", 0.0)))))) * float(DT) - step)
                        <= 1e-3 * step]
+                if len(fit) > 1:  # a weapon slot that has not fired this round launched none of them
+                    fit = [c for c in fit if tower.weapons[c[0]].shots_this_round > 0]
                 if len(fit) != 1:
                     drop("no task fits" if not fit else "several tasks fit")
                     continue

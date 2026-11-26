@@ -896,8 +896,8 @@ static bool status_refs_tower(const Side& side, i64 tower_id) {
 // [package 3] the Temple upgrade (a Sacrifice weapon) removes its victims like a sale ("sold", process_towers ->
 // remove_tower); [package 6+] their GoneTower is the shared Bloons::gone entry, so no sacrifice_unsafe precheck
 
-// engine.towers.remove_tower for a native tower (no children / parent / reducer flag): TerminateOnTowerRemoved
-// projectiles die, the others keep a GoneTower snapshot; then status.on_tower_removed (fs_status.cpp) with the same
+// engine.towers.remove_tower for a native tower (no children / parent / reducer flag): every projectile of the tower
+// keeps a GoneTower snapshot, the TerminateOnTowerRemoved ones are then terminated (terminate tasks run); then status.on_tower_removed (fs_status.cpp) with the same
 // snapshot. A sale whose GoneTower a status or a status-applying projectile would read is refused by the precheck
 // (the bridge does not carry such states either).
 void remove_tower(Ctx& c, Side& side, i64 tower_id) {
@@ -920,6 +920,7 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     };
     if (status_refs_tower(side, tower_id)) status_on_tower_removed(c, side, tower_id, gone_idx());
     std::shared_ptr<Tower> ut;  // [package 3] one TowerState object for every pending RandomFire of the tower
+    std::vector<Task*> terminated;  // deque elements: pointers stay valid while the terminate tasks add tasks
     auto visit = [&](Task& task) {
         // [tv2-farm] a pending RandomFire keeps a counted reference to its user tower (task.user_tower = t)
         if (task.kind == TK_RANDOMFIRE) {
@@ -933,14 +934,14 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
         if (task.kind != TK_PROJECTILE) return;
         Projectile& p = task.p;
         if (p.owner_tower != tower_id || !task.alive) return;
-        if (proj_term_on_tower_removed(p)) {
-            task.alive = false;
-            return;
-        }
         dset(p.priv, K2::gone_tower, Val::in(gone_idx()));
+        // CProjectile::HandleEvent(CTowerRemovedEvent) @0x100419ecc: TerminateOnTowerRemoved and the removed tower is
+        // the user tower -> Terminate (vtable +0x1b0, CProjectile::Terminate @0x10041acea, runs the terminate tasks)
+        if (proj_term_on_tower_removed(p)) terminated.push_back(&task);
     };
     for (auto& task : side.tasks) visit(task);
     for (auto& task : side.pending_tasks) visit(task);
+    for (Task* task : terminated) proj_terminate(c, side, *task);
 }
 
 // ------------------------------------------------------------------------------------------------------------

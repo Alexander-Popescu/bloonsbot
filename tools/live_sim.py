@@ -50,6 +50,12 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "rush": {"rush": [(4, 0, "BlueGroup1", 30), (4, 900, "PinkSpaced1", 15, True)], "delay": 60, "end": 5},
     "late": {"delay": 200}, "late280": {"delay": 280}, "lost5": {"lose": 5, "end": 5},
     "lost8": {"lose": 5, "end": 8},
+    # a kill from cash, then his lives raised past what the rest of the stream can take: the kill's call-off
+    "killcall": {"rush": [(99, 0, "RedGroup1", 1)], "sets": [(8, 60, "our_cash", 20000.0), (8, 60, "his_lives", 40),
+                                                             (8, 900, "his_lives", 150)], "end": 9},
+    # a kill our cash (0 at round 8) cannot pay: its farm sales go out as its sends need them
+    "killsell": {"rush": [(99, 0, "RedGroup1", 1)], "sets": [(8, 60, "our_cash", 0.0), (8, 60, "his_lives", 40)],
+                 "end": 9},
     # his rush lands while a transaction of ours with only (eco) sends runs: the urgent answer behind sends only
     "ecorush": {"rush": [(4, 0, "PinkSpaced1", 3000.0, "sends")], "end": 8},
     # our lives at 60 at round 5's start and a rush there: the reaction sells a farm (``lowsell``: its input lost once)
@@ -63,6 +69,18 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "low": {"rush": [(5, 0, "PinkSpaced1", 3000.0)], "lives_at": (5, 80), "end": 6},
     "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
               "end": 5},
+    # ``from``: rounds before it played headless (the plan bot, ladder_lib.game.drive_to_round), then live
+    "ecorush4": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 3000.0, "sends")], "end": 5},
+    "ecorush4l": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 6000.0, "sends", 2000.0)], "lives_at": (4, 12),
+                  "end": 5},
+    # ecorush4l with his queue of our sends filled as it fires: the eco transaction's later sends wait for room
+    "ecorushq": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 6000.0, "sends", 2000.0)], "lives_fire": 12,
+                 "fill": "BlueGroup1", "end": 5},
+    "ecorush4d": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 3000.0, "sends")], "end": 5, "delay": 60},
+    "badspot3": {"badspot": 3},  # the first 3 placements land on a blocked spot
+    "loseup": {"lose_up": True},  # the first upgrade's input lost
+    "cashup": {"cash_up": True},  # our cash set to 0 as the first upgrade's input lands (the game refuses it)
+    "gap": {"gap": (2, 300, 2.0)},  # no frames for 2 s from 300 ticks into round 2
 }
 PANEL_CLASS = "CTowerUpgradeScreen_Tablet"
 
@@ -200,7 +218,7 @@ class FakeGame:
         if self.f.get("nocash") and self.placed == 1:
             self._submit(PlaceTower(tower, x, y), why="refused for cash by the client")
             return
-        if self.f.get("badspot") and self.placed == 1:
+        if self.f.get("badspot") and self.placed <= int(self.f["badspot"]):
             q = self._blocked(tower, x, y)
             self.notes.append(f"t{int(self.r.tick)} badspot: {tower} click {x:.1f},{y:.1f} lands at {q[0]:.1f},"
                               f"{q[1]:.1f}")
@@ -231,7 +249,16 @@ class FakeGame:
             if i < len(self.powers):
                 self._power(self.powers[i])
         elif key.startswith("up:"):
-            if self._panel_up():
+            if self._panel_up() and self.f.get("lose_up") and not getattr(self, "_up_lost", False):
+                self._up_lost, self.n_lost = True, self.n_lost + 1
+                self.notes.append(f"t{int(self.r.tick)} upgrade input lost: {key}")
+            elif self._panel_up():
+                if self.f.get("cash_up") and not getattr(self, "_up_cash", False):
+                    self._up_cash = True
+                    self.notes.append(f"t{int(self.r.tick)} our cash {float(self.r.state.players[self.b].cash):.0f}"
+                                      f" set to 0 as {key} lands")
+                    self.r.state.players[self.b].cash = 0.0
+                    self.r.invalidate()
                 self._submit(UpgradeTower(int(self.selected), int(key.split(":")[1])))
             else:
                 self.notes.append(f"t{int(self.r.tick)} {key} with no panel up: nothing")
@@ -332,6 +359,14 @@ class FakeGame:
                 self.r.state.players[self.b].cash = float(lv[2])
             self.r.invalidate()
             self.notes.append(f"t{tk} our lives set to {lv[1]}" + (f", cash to {lv[2]}" if len(lv) > 2 else ""))
+        for w in self.f.get("sets", ()):  # (round, ticks after its start, "our_cash" / "his_lives", value)
+            if w not in self._rush_done and rnd == w[0] and tk >= self._rnd_t + w[1]:
+                self._rush_done.append(w)
+                pl = self.r.state.players[self.b if w[2] == "our_cash" else self.p]
+                setattr(pl, "cash" if w[2] == "our_cash" else "lives", type(getattr(pl, "cash" if w[2] == "our_cash"
+                                                                                    else "lives"))(w[3]))
+                self.r.invalidate()
+                self.notes.append(f"t{tk} {w[2]} set to {w[3]}")
         po = self.f.get("powers_off")  # a round: from its start every power of ours has no uses left
         if po is not None and rnd >= po and not getattr(self, "_powers_off", False):
             self._powers_off = True
@@ -349,6 +384,19 @@ class FakeGame:
                     o = self.r.observe(self.p, self.r.config.visibility[self.p], tk)
                     n = int(w[3] // next(float(x.cost) for x in o.send_menu if x.bloonset == s))
                 self.backlog += [s] * n
+                if len(w) > 5:  # a 6th field: cash given to us as it fires (an answer the cash covers)
+                    self.r.state.players[self.b].cash += float(w[5])
+                    self.r.invalidate()
+                if self.f.get("lives_fire"):  # our lives set as it fires
+                    self.r.state.players[self.b].lives = int(self.f["lives_fire"])
+                    self.r.invalidate()
+                if self.f.get("fill"):  # his queue of our sends filled to 5 as it fires (free sends of ours)
+                    nq = len(self.r.state.sides[self.p].spawner.send_queue)
+                    for _k in range(5 - nq):
+                        self.r.state.players[self.b].cash += 1000.0
+                        self.r.invalidate()
+                        self.r.submit(self.b, SendBloons(self.f["fill"]), at_tick=tk)
+                    self.notes.append(f"t{tk} his queue of our sends: {nq} + {5 - nq} {self.f['fill']} (free)")
                 run = self.runner.active() if self.runner is not None else None
                 self.rushes.append(f"t{tk} {s} x{n} (running: {None if run is None else run.id})")
         if not self.backlog or tk % 10:
@@ -363,6 +411,12 @@ class FakeGame:
         self.r.submit(self.p, SendBloons(s), at_tick=tk)
 
     def _frame(self) -> None:
+        gp = self.f.get("gap")  # (round, ticks after its start, s): no frame in that window
+        if gp and int(self.r.round) == gp[0] and 0 <= int(self.r.tick) - self._rnd_t - gp[1] < gp[2] * TPS:
+            if not getattr(self, "_gap_noted", False):
+                self._gap_noted = True
+                self.notes.append(f"t{int(self.r.tick)} frame gap: no frames for {gp[2]:g} s")
+            return
         ms = self._clone(self.r.state)
         noted = list(self.imp.noted)
         ms.action_results = [x for x in ms.action_results if int(getattr(x, "player", -1)) != self.b] + noted
@@ -387,6 +441,8 @@ class FakeGame:
                         self.inputs = [x for x in self.inputs if x[0] > t]
                     for _d, kind, args in due:
                         self._apply(kind, args)
+                    if int(r.round) != self._rnd:  # the round's start tick (rush, gap)
+                        self._rnd, self._rnd_t = int(r.round), t
                     if self.f.get("rush"):
                         self._rush()
                     if self.cursor is not None and t % 6 == 0:  # the client's cursor pull (mouse input mode)
@@ -481,6 +537,10 @@ def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
 
     f = SCENARIOS[sc]
     gs = setup_game(_fixture(fid), G.resolve_version("worktree"), "fast", "own", None)
+    if f.get("from"):
+        from ladder_lib.game import drive_to_round
+
+        drive_to_round(gs.r, gs.slots, int(f["from"]), gs.b, [], [])
     close_bot(gs.bot)
     b, gd = gs.b, gs.gd
     ms0 = gs.r.state
@@ -547,14 +607,18 @@ def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
 
 
 class _Answers:
-    """The plan player's ``plan`` records whose acts hold a reaction answer (a weighing row "answer ...: taken")."""
+    """The plan player's ``plan`` records whose acts hold a reaction answer (a weighing row "answer ...: taken");
+    ``kills``: those with a kill taken or called off."""
 
     def __init__(self) -> None:
         self.recs: list[dict] = []
+        self.kills: list[dict] = []
 
     def write(self, rec: dict) -> None:
         if rec.get("acts") and any("taken" in w for w in rec.get("weighing") or ()):
             self.recs.append(rec)
+        if any("GUARANTEED KILL" in w or "called off" in w for w in rec.get("weighing") or ()):
+            self.kills.append(rec)
 
     def close(self) -> None:
         pass
@@ -653,6 +717,14 @@ def show(res: dict[str, Any]) -> None:
         print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")
         for w in rec["weighing"][:None if sale else 8]:
             print(f"       {w[:160]}")
+    for n in getattr(lp.player, "stands_log", ()):  # every think of a kill under way, the race too
+        print(f"     stands {n}")
+    for rec in lp.player.log_sink.kills:
+        st = rec["state"]["me"]
+        print(f"     kill t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts'][:4]}")
+        for w in rec["weighing"]:
+            if "GUARANTEED KILL" in w or "called off" in w:
+                print(f"       {w[:120]} ...{w[w.find(', his rush'):] if ', his rush' in w else ''}")
     for e in res["exc"]:
         print(f"   EXCEPTION: {e}")
 

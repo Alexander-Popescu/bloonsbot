@@ -1114,8 +1114,10 @@ def _is_moab_row(gd: "GameData", side: "SideState", row: int) -> bool:
 
 
 def _speed_with_modifiers(side: "SideState", gd: "GameData", ctx: "StepContext", row: int) -> float:
-    """``CBloon::GetBloonSpeedWithModifiers`` @0x100172a44: base speed through each status's speed scale, 0 when a
-    stop status is present (no ZOMG floor, no late ramp)."""
+    """``CBloon::GetBloonSpeedWithModifiers`` @0x100172a44 (only caller CShredBloon::Process): base speed through
+    each status's speed scale; 0 when a live status has its stop flag +0x10 (Ice after Apply, MoveToPath /
+    TempestTornado from the ctor, Vac until released: the Ice / Stun bits and ``stop_path``; Stun's own scale is
+    0.0). Bloon +0x2fb is not modelled: CShredBloon::Apply writes it 0 and only CMoveToPath clears it."""
     from bloonsim.engine.bloons import bloon_speed
 
     s = bloon_speed(gd, _bloon_type_name(gd, side, row), side.round.round)
@@ -1125,7 +1127,7 @@ def _speed_with_modifiers(side: "SideState", gd: "GameData", ctx: "StepContext",
         st = sts[bit]
         if st.speed_scale != 1.0:
             s = f32(s * st.speed_scale)
-        if bit & _STOP_MASK:
+        if bit & _STOP_MASK or (st.params or {}).get("stop_path"):
             stop = True
     return 0.0 if stop else s
 

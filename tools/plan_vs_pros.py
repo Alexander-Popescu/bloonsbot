@@ -72,26 +72,36 @@ PLANS = ("P2", "W11", "E1", "E2", "E3", "E4", "E5", "OS13", "OS14", "OS15", "OS1
 
 def shape(map_name: str, side: str, k: int, where: str, apps: dict):
     """Shape S1 of one map side for ladder round ``k``: economy [farm at the first farm spot, farm 1/0, farm 2/0, farm
-    at the next farm spot overlapping it not, eco to income 260], defence [Apprentice by round 2] at the Apprentice 0/0 spot ``spot_facts.py``
-    measures strongest on that side (``where`` "measured", cached in ``apps``) or the spot table's first ("first").
+    at the next farm spot overlapping it not, eco to income 260], defence [Apprentice by round 2] at the Apprentice 0/0
+    spot overlapping neither farm that ``spot_facts.py`` measures strongest on that side (``where`` "measured", cached in ``apps``) or the spot table's first ("first").
     The farm and Apprentice spots: the search's spot table (``search.Game``'s ``src.spots``)."""
-    from types import SimpleNamespace
-
     from bloonsim.decision_core.plan import Plan, Step
 
-    import spot_facts as SF
     from ladder_lib.params import LadderParams
     from ladder_lib.search import Game
 
     with contextlib.redirect_stdout(io.StringIO()):
         g = Game(map_name, side, k, LadderParams())
         g.setup()
+    f1, f2, at = s1_spots(g, where, apps)
+    eco = (Step("buy", FARM, f1), Step("upgrade", FARM, f1, 0, 1), Step("upgrade", FARM, f1, 0, 2),
+           Step("buy", FARM, f2), Step("eco", income=260.0))
+    return Plan(eco, (Step("buy", APP, tuple(at), round=2),))
+
+
+def s1_spots(g, where: str, apps: dict) -> tuple:
+    """Shape S1's (first farm, second farm, Apprentice) spots on ``g``'s map side (:func:`shape`)."""
+    from types import SimpleNamespace
+
+    import spot_facts as SF
+
+    map_name, side = g.map, g.side
     src, stand = g.src, []
     for x, y, _w in src.spots.get(FARM) or ():
         if len(stand) < 2 and not src._overlaps(FARM, (x, y), stand):
             stand.append(SimpleNamespace(type_name=FARM, x=x, y=y))
     f1, f2 = ((s.x, s.y) for s in stand)
-    sps = src.spots.get(APP) or []
+    sps = [s for s in src.spots.get(APP) or () if not src._overlaps(APP, tuple(s[:2]), stand)]  # apart from the farms
     if where == "first":
         at = sps[0][:2]
     else:
@@ -102,9 +112,76 @@ def shape(map_name: str, side: str, k: int, where: str, apps: dict):
                 rows.append((sum(v[0] for v in res), -sum(v[1] for v in res), (x, y)))
             apps[(map_name, side)] = min(rows)[2]
         at = apps[(map_name, side)]
-    eco = (Step("buy", FARM, f1), Step("upgrade", FARM, f1, 0, 1), Step("upgrade", FARM, f1, 0, 2),
-           Step("buy", FARM, f2), Step("eco", income=260.0))
-    return Plan(eco, (Step("buy", APP, tuple(at), round=2),))
+    return tuple(map(float, f1)), tuple(map(float, f2)), tuple(map(float, at))
+
+
+def write_plans(template: str, maps: list[str], where: str) -> int:
+    """``--write-plan``: per map side, ``template``'s plan of that side with its first farm, second farm and
+    Apprentice spots (in the order the plan buys them) at shape S1's spots of the map side (:func:`s1_spots`), saved
+    as the map's plan file (``plan.save``); one line per side: the spots and whether each is legal on the side at the
+    match's start (``placement.legal``; the Apprentice also apart from both farms, ``AtomSource._overlaps``)."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from bloonsim.decision_core import plan as PL
+    from bloonsim.maps_ai.placement import legal
+
+    from ladder_lib.params import LadderParams
+    from ladder_lib.search import ME, Game
+
+    apps: dict = {}
+    for mp in maps:
+        for side in ("left", "right"):
+            tp = PL.load(template, side)
+            with contextlib.redirect_stdout(io.StringIO()):
+                g = Game(mp, side, 1, LadderParams())
+            f1, f2, at = s1_spots(g, where, apps)
+            olds = list(dict.fromkeys((s.tower, s.spot) for s in tp.all if s.kind == "buy"))
+            new = dict(zip(olds, [f1, f2, at] if [t for t, _ in olds] == [FARM, FARM, APP] else []))
+            if len(new) != 3:
+                print(f"{mp} {side}: {template}'s plan does not buy farm, farm, Apprentice: not written")
+                return 1
+            PL.save(mp, side, tp.of([s if s.spot is None else replace(s, spot=new[(s.tower, s.spot)])
+                                     for s in tp.all]))
+            sd = g.root.state.sides[ME]
+            ok = [legal(sd, g.gd, t, *p) for t, p in ((FARM, f1), (FARM, f2), (APP, at))]
+            apart = not g.src._overlaps(APP, at, [SimpleNamespace(type_name=FARM, x=x, y=y) for x, y in (f1, f2)])
+            print(f"{mp} {side}: farm {f1} {'legal' if ok[0] else 'NOT LEGAL'}, farm {f2} "
+                  f"{'legal' if ok[1] else 'NOT LEGAL'}, Apprentice {at} {'legal' if ok[2] else 'NOT LEGAL'}"
+                  f"{'' if apart else ' OVERLAPS A FARM'}", flush=True)
+    return 0
+
+
+def peer_games(maps: list[str]) -> int:
+    """``--peer``: per map side, its plan file's plan played from the match's start against the eco peer to the end
+    of round 3 (``search.Game.lead``: the live rules, the live reaction); per round's end the plan steps done and
+    our lives, then income, cash and the steps the game dropped (refused by the engine)."""
+    from bloonsim.decision_core import plan as PL
+
+    from ladder_lib.params import LadderParams
+    from ladder_lib.search import ME, Game
+
+    for mp in maps:
+        for side in ("left", "right"):
+            pl = PL.load(mp, side)
+            with contextlib.redirect_stdout(io.StringIO()):
+                g = Game(mp, side, 1, LadderParams())
+                g.setup()
+            got, words, lead = set(), [], None
+            for m in (2, 3, 4):
+                lead = g.lead(pl, m, lead)
+                r = lead[0]
+                new = [i for i in range(len(pl.all)) if i not in got and PL.done(pl, i, r.state, ME, lead[3]["dropped"])]
+                got |= set(new)
+                words.append(f"by r{m} (t{int(r.tick)}, lives {int(r.lives(ME))}): "
+                             + (", ".join(PL.words(pl, i) for i in new) or "nothing"))
+            print(f"{mp} {side}: " + "; ".join(words) + f" | income {float(r.income(ME)):.0f} cash "
+                  f"{float(r.cash(ME)):.0f} | dropped: "
+                  + (", ".join(PL.words(pl, i) for i in sorted(lead[3]["dropped"])) or "none") + " | on the board: "
+                  + ", ".join(f"{t.type_name}@{t.x:.0f},{t.y:.0f} {tuple(t.upgrade_seq)}"
+                              for _i, t in sorted(r.state.sides[ME].towers.items())
+                              if getattr(t, "kind", "tower") == "tower"), flush=True)
+    return 0
 
 
 def seeded(path: str, map_name: str, side: str, k: int):
@@ -333,7 +410,31 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=None)
     ap.add_argument("--tag", default="", help="out versions pvp_<TAG><plan>_<map>_<side>_<round> (a second run that does not "
                                               "reuse the first's games)")
+    ap.add_argument("--write-plan", default=None, metavar="TEMPLATE",
+                    help="only write the plan files of --maps (default: every arena map, maps_ai/arena_maps.json "
+                         "'search', but TEMPLATE): TEMPLATE's plan with shape S1's spots (--apprentice)")
+    ap.add_argument("--lines", nargs=2, default=None, metavar=("VERSION", "ROUND"),
+                    help="only print the seat line (with the plan the game played) of every game of "
+                         "ladder/VERSION/own/rROUND, by map and the bot's side")
+    ap.add_argument("--peer", action="store_true", help="only play each --maps side's plan file against the eco peer "
+                                                        "to the end of round 3 (search.Game.lead)")
     a = ap.parse_args(argv)
+    if a.peer:
+        return peer_games(a.maps or [])
+    if a.lines:
+        pool, gd = P.load_pool(), arena()[0]
+        for g in sorted(load_games(a.lines[0], "own", int(a.lines[1])), key=lambda g: (g["map"], g["fid"])):
+            pro = str(P.fixture(pool, g["fid"])["seat_row"]["side"])
+            pl = PL.Plan(*(tuple(map(PL.step_from, (g.get("plan") or {}).get(x) or ())) for x in ("economy", "defence")))
+            e = g.get("end") or {}
+            print(f"{g['map']} {'right' if pro == 'left' else 'left'} end r{e.get('round')} t{e.get('tick')} lives "
+                  f"{e.get('bot_lives')}-{e.get('opp_lives')} | " + seat_line(g, pl, gd, int(a.lines[1])), flush=True)
+        return 0
+    if a.write_plan:
+        from bloonsim import maps_ai
+
+        allm = json.loads(Path(maps_ai.__file__).with_name("arena_maps.json").read_text(encoding="utf-8"))["search"]
+        return write_plans(a.write_plan, [m for m in a.maps or allm if m != a.write_plan], a.apprentice)
     if a.sales:
         import datetime
 

@@ -711,6 +711,55 @@ PyObject* target_scan(PyObject*, PyObject* args) {
         if (best < 0) Py_RETURN_NONE;
         return PyLong_FromLongLong(bid[best]);
     }
+    if (mode == M_STRONG && gkeys != Py_None) {
+        // CBloonManager::GetStrongestBloon(pos, r) @0x100107fbe (mirrors engine.targeting.scan_strength_window): the
+        // RBE-sorted overflow list first (first passing node, no compare), then the window cells x outer, y inner: a
+        // node beating the best by the live BloonCompare_StrengthThenDistance @0x100109525 and passing becomes the
+        // best and ends the cell
+        if (!arr_ok(gkeys, K_I64, 0, "grid keys") || arr_len(gkeys) != ng) {
+            if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "grid keys");
+            return nullptr;
+        }
+        const i64* gk = arr_data<i64>(gkeys);
+        long long wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
+        if (!PyArg_ParseTuple(win, "LLLL", &wx0, &wx1, &wy0, &wy1)) return nullptr;
+        std::vector<u8> ok((size_t)nmax, 0);
+        for (i64 i : rows) ok[(size_t)i] = 1;
+        std::vector<float> dd((size_t)nmax, 0.0f);
+        std::vector<i64> rb((size_t)nmax, 0);
+        for (npy_intp j = 0; j < ng; j++) {
+            i64 i = gr[j];
+            dd[(size_t)i] = L[clip_i(route[i], 0, nl - 1)] - dist[i];
+            i64 t = py_index(type_idx[i], nrbe);
+            if (t < 0) { PyErr_SetString(PyExc_IndexError, "type_idx"); return nullptr; }
+            rb[(size_t)i] = rbe[t];
+        }
+        auto beats = [&](i64 a, i64 c) -> bool {  // BloonCompare_StrengthThenDistance(a, c)
+            if (rb[(size_t)a] == rb[(size_t)c]) return dd[(size_t)c] > dd[(size_t)a];
+            return rb[(size_t)a] > rb[(size_t)c];
+        };
+        std::vector<i64> seq;
+        auto strength = [&](npy_intp lo, npy_intp hi) {  // stable: First order within equal RBE
+            seq.assign(gr + lo, gr + hi);
+            std::stable_sort(seq.begin(), seq.end(), [&](i64 a, i64 c) { return rb[(size_t)a] > rb[(size_t)c]; });
+        };
+        const i64 ovk = gcols * grows_n;
+        npy_intp ncell = std::lower_bound(gk, gk + ng, ovk) - gk;
+        i64 best = -1;
+        strength(ncell, ng);
+        for (i64 j : seq)
+            if (alive[j] && ok[(size_t)j]) { best = j; break; }
+        for (long long cx = wx0; cx <= wx1; cx++)
+            for (long long cy = wy0; cy <= wy1; cy++) {
+                i64 k = x_major ? cx * grows_n + cy : cy * gcols + cx;
+                npy_intp lo = std::lower_bound(gk, gk + ncell, k) - gk, hi = std::upper_bound(gk, gk + ncell, k) - gk;
+                strength(lo, hi);
+                for (i64 j : seq)
+                    if (alive[j] && (best < 0 || beats(j, best)) && ok[(size_t)j]) { best = j; break; }
+            }
+        if (best < 0) Py_RETURN_NONE;
+        return PyLong_FromLongLong(bid[best]);
+    }
     size_t best = 0;
     if (mode == M_CLOSE) {
         // m = d2.min(); idx = flatnonzero(d2 == m)[-1]   (a NaN makes numpy raise: no match)

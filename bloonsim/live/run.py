@@ -2060,6 +2060,13 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     a = ap.parse_args(argv)
     if a.cmd != "replay" and not a.ui and a.calib is None:
         ap.error("--calib is required (unless --ui)")
+    if a.cmd in ("live", "practice", "arena"):  # a real match never thinks on the Python engine
+        from bloonsim.fast import compiled_problem
+
+        why = compiled_problem()
+        if why:
+            out(f"refused: {why}")
+            return 2
     a.ui_tree_factory = ui_tree
     a.session = new_session_id()
     a.argv = list(sys.argv[1:] if argv is None else argv)

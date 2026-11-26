@@ -3,9 +3,10 @@
   dense_hits.py TRACE SLOT AT [N] [--scan T0 T1] [--detail TOWER] [--power NAME TICK]
 
 Real: the slot's frames AT+1..AT+N. Sim: the live loop's import of every frame up to AT (``live.importer.Importer``,
-then ``live.state.fork_base``), run N ticks with no input (``--power``: one power cast) on the Python core
-(``core="cpp"``); its own natural / sent spawns are cleared each tick and every bloon that enters the real track
-(distance < 5) is added at the same tick (``engine.bloons.add_bloon``), so both fields get the same inflow. The
+then ``live.state.fork_base``), run N ticks with no input (``--power``: one power cast) on the Python engine with
+the C++ hot loops (``core="cpp"``; ``--core py`` the pure Python reference); its own natural / sent spawns are cleared each tick and every bloon that enters the real track
+(distance < 5) is added after the sim's step of the tick it appears in, at that frame's distance and position
+(``engine.bloons.add_bloon``; first targetable in the next tick, as in the game), so both fields get the same inflow. The
 weapon fires per (tower, slot) are the ticks a weapon enters or restarts its cooldown (an aircraft's weapons under the
 aircraft's game id, ``Importer.aircraft_ids``; its position at +1 / +30 / +60 / +120 / +170). Both are read the
 same way per tick: per projectile (task record / sim projectile) its owner tower, pierce in its first frame, pierce
@@ -28,10 +29,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bloonsim.constants import BLOON_TYPE_FLAGS, DT, STATUS_FLAGS, TARGET_MODE_FLAGS  # noqa: E402
 
 MARGIN = 10.0
+CORE = "cpp"  # MatchConfig.core of every fork (--core)
+CHILD_PX = 15.0  # _entries: a new bloon this near (track distance) a bloon that left the same tick is its child
 BL_AT = (1, 30, 60, 120, 170, 300)  # --farms: the bloons on the field compared at these ticks after the fork
 _BNAME = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
 _SNAME = {v: k for k, v in STATUS_FLAGS.items()}
 _HELD = {STATUS_FLAGS[k] for k in ("BloonChipperSuck", "ShredBloon", "MoveOnCurve")}
+_CHIPPED = {STATUS_FLAGS[k] for k in ("BloonChipperSuck", "ShredBloon")}  # a Bloonchipper's bloon (no projectile)
 
 
 def _fate(seq, ids):
@@ -53,11 +57,13 @@ _MNAME = {v: k for k, v in TARGET_MODE_FLAGS.items()}
 
 
 def _real_tick(fr, tr):
-    """(bloons {id: (type, x, y, dist, hp)}, projectiles {id: (owner, x, y, px, py, pierce, hits, target, elapsed,
-    lifetime)}, lives, towers {id: (name, tiers, mode, shots, x, y, range)})."""
-    bl = {b["id"]: (_BNAME.get(b["type"], str(b["type"])), b["x"], b["y"], b["distance"], b["health"])
+    """(bloons {id: (type, x, y, dist, hp)}, projectiles {(task pointer, hit id): (owner, x, y, px, py, pierce, hits,
+    target, elapsed, lifetime)} (the projectiles of one MultiFire share the hit id), lives, towers {id: (name, tiers,
+    mode, shots, x, y, range)})."""
+    bl = {b["id"]: (_BNAME.get(b["type"], str(b["type"])), b["x"], b["y"], b["distance"], b["health"],
+                    any(int(s["type"]) in _CHIPPED for s in b["statuses"]))
           for b in fr.bloons if not b["removed"] and not b["flags"][4]}
-    pj = {t["id"]: (t["owner_tower_id"], t["x"], t["y"], t["px"], t["py"], t["pierce"], t["hits"], t["target_id"],
+    pj = {(t["ptr"], t["id"]): (t["owner_tower_id"], t["x"], t["y"], t["px"], t["py"], t["pierce"], t["hits"], t["target_id"],
                     t["elapsed"], t["lifetime"]) for t in fr.tasks if t["is_projectile"] and not t["dead"]}
     tw = {t["id"]: (tr.tower_name(t["type"]), (t["ul0"], t["ul1"]), _MNAME.get(t["target_mode"], t["target_mode"]),
                     t["shots"], t["x"], t["y"], max((w["range"] for w in t["weapons"]), default=0.0))
@@ -66,6 +72,20 @@ def _real_tick(fr, tr):
                          max((w["range"] for w in a["weapons"]), default=0.0))
                for a in fr.aircraft or () if not a["removed"]})
     return bl, pj, int(fr.player["lives"]) if fr.player else None, tw
+
+
+def _entries(fr, seen, prev):
+    """The bloons of frame ``fr`` that enter the track this tick: first seen (id not in ``seen``), alive, distance
+    < 5, and not a child: no bloon alive in the frame before (``prev``: {id: distance}) left within CHILD_PX track
+    distance this tick (a bloon popped at the entrance leaves its children there, at distance < 5)."""
+    alive = {b["id"] for b in fr.bloons if not b["removed"] and not b["flags"][4]}
+    left = [d for i, d in prev.items() if i not in alive]
+    return [b for b in fr.bloons if b["id"] not in seen and b["id"] in alive and float(b["distance"]) < 5
+            and not any(abs(float(b["distance"]) - d) <= CHILD_PX for d in left)]
+
+
+def _alive_dist(fr):
+    return {b["id"]: float(b["distance"]) for b in fr.bloons if not b["removed"] and not b["flags"][4]}
 
 
 def _real_weapons(fr):
@@ -84,7 +104,8 @@ def _sim_tick(ms, slot, gd, inv):
     b = side.bloons
     order = gd.bloon_order
     bl = {int(b.id[i]): (order[int(b.type_idx[i])], float(b.x[i]), float(b.y[i]), float(b.distance[i]),
-                         float(b.health[i])) for i in range(b.n) if b.alive[i] and not b.popped[i]}
+                         float(b.health[i]), bool(_CHIPPED & set(b.statuses.get(int(b.id[i])) or ())))
+          for i in range(b.n) if b.alive[i] and not b.popped[i]}
     pj = {}
     for t in side.tasks.values():
         if getattr(t, "kind", None) == "projectile" and t.alive:
@@ -143,9 +164,12 @@ def _seg_d(x, y, ax, ay, bx, by):
     return math.hypot(x - (ax + u * dx), y - (ay + u * dy))
 
 
-def analyse(ticks, towers, radius, rbe):
-    """``ticks``: [(tick, bloons, projs, lives)]. Per projectile and per tower stats (module doc)."""
+def analyse(ticks, towers, radius, rbe, xy=lambda x, y: (x, y)):
+    """``ticks``: [(tick, bloons, projs, lives)]. Per projectile and per tower stats (module doc). A bloon gone while
+    a Bloonchipper holds it (``_CHIPPED``) is a pop of the nearest Bloonchipper of ``towers`` (positions through
+    ``xy`` into the field's coordinates), under one projectile entry per tower and tick."""
     P = {}  # id -> dict
+    chips = {i: xy(v[4], v[5]) for i, v in towers.items() if v[0] == "Bloonchipper"}
     parent, popper = {}, {}
     prev_b, prev_p = None, {}
     per_tick_lay = []
@@ -166,6 +190,15 @@ def analyse(ticks, towers, radius, rbe):
                 if gone:
                     parent[i] = min(gone, key=lambda g: abs(gone[g][3] - v[3]))
             for g, v in gone.items():
+                if v[5] and chips:
+                    c = min(chips, key=lambda i: math.hypot(chips[i][0] - v[1], chips[i][1] - v[2]))
+                    q = P.setdefault(("chip", c, t), {"owner": c, "first": t, "pierce0": None, "pierce": None,
+                                                      "hits": None, "last": t, "lifetime": None, "target": None,
+                                                      "pops": [], "child_same": 0})
+                    q["pops"].append(g)
+                    q.setdefault("pop_at", []).append((t, g, v[0]))
+                    popper[g] = ("chip", c, t)
+                    continue
                 best, bd = None, None
                 for pid, w in pj.items():
                     a = prev_p.get(pid, w)[1:3] if pid in prev_p else (w[3], w[4])
@@ -191,14 +224,15 @@ def analyse(ticks, towers, radius, rbe):
     out = {}
     n_ticks = len(ticks)
     for own, qs in by_t.items():
-        shots = len({q["first"] for q in qs})
+        shots = len({q["first"] for q in qs if q["pierce0"] is not None})  # not the Bloonchipper pop entries
         pops = [len(q["pops"]) for q in qs]
         used = [q["pierce0"] - q["pierce"] for q in qs if q["pierce0"] is not None and q["pierce0"] >= 0]
         out[own] = {"shots": shots, "proj": len(qs), "sps": shots / (n_ticks * float(DT)),
                     "pops_per_proj": S.mean(pops) if pops else 0.0, "pops_dist": dict(sorted(Counter(pops).items())),
                     "pops_per_shot": sum(pops) / shots if shots else 0.0,
                     "pierce0": dict(Counter(q["pierce0"] for q in qs)), "pierce_used": S.mean(used) if used else None,
-                    "hits": S.mean([q["hits"] for q in qs]) if qs[0]["hits"] is not None else None,
+                    "hits": S.mean([q["hits"] for q in qs if q["hits"] is not None])
+                    if any(q["hits"] is not None for q in qs) else None,
                     "life_ticks": S.median([q["last"] - q["first"] + 1 for q in qs]),
                     "lifetime": qs[0]["lifetime"], "child_same": sum(q["child_same"] for q in qs),
                     "shot_ticks": sorted({q["first"] for q in qs})}
@@ -287,7 +321,7 @@ def farms(trace, slot, ats, n=600):
             print(f"fork at {snap.tick}: real statuses other than Camo / Regen (bloon, type, popped, health, distance, "
                   f"status, class, duration, remaining, layers, expired):", _statuses(fr, tr))
             f = fork_base(imp)
-            f.config = replace(f.config, core="cpp")
+            f.config = replace(f.config, core=CORE)
             forks[snap.tick] = (Match.from_state(f, gd), _inv(imp, slot))
     print("round starts (round, trace tick):", starts)
     rf = _fires(rws)
@@ -541,6 +575,201 @@ def paths(tr, slot, n=80):
               dict(Counter(seq)), "first 40", seq[:40])
 
 
+SURVEY_EVERY, SURVEY_N = 600, 300
+
+
+def survey_trace(path):
+    """One trace, both slots: forks every SURVEY_EVERY ticks from 60 ticks after the first tower appears, each run
+    SURVEY_N ticks with the real inflow (as the single fork of :func:`main`); per fork and real tower one row: type,
+    tiers, real / sim shots and pops (:func:`analyse` on both), and the field at +SURVEY_N (bloons, layers)."""
+    from dataclasses import replace
+
+    from bloonsim.engine.bloons import add_bloon
+    from bloonsim.engine.phases import StepContext
+    from bloonsim.engine.targeting import bloon_static
+    from bloonsim.live.importer import Importer, LiveContext, snapshots_of
+    from bloonsim.live.state import fork_base
+    from bloonsim.match.match import Match
+    from bloonsim.trace import dataset as DS
+    tc = DS.open_context(path)
+    tr, gd = tc.trace, tc.gd
+    st = bloon_static(gd)
+    radius = {n: float(r) for n, r in zip(st.names, st.radius)}
+    rbe = {n: int(r) for n, r in zip(st.names, st.rbe)}
+    imp = Importer(LiveContext.from_trace_context(tc))
+    seen, qprev, nxt, cur, rows, prev_alive = defaultdict(set), {}, None, None, [], {}
+    for snap in snapshots_of(tr.frames()):
+        imp.update(snap)
+        roots = defaultdict(list)
+        for s, fr in snap.frames.items():
+            q = sum(int(w["count"]) for w in fr.waves if w["queue"] == 0)
+            sent_now, qprev[s] = qprev.get(s) is not None and q < qprev[s], q
+            for b in _entries(fr, seen[s], prev_alive.get(s, {})):
+                m_ = int(b["status_mask"])
+                roots[s].append((_BNAME[b["type"]], sent_now, bool(m_ & STATUS_FLAGS["Camo"]),
+                                 bool(m_ & STATUS_FLAGS["Regen"]), float(b["distance"]),
+                                 imp.ctx.xy(s, float(b["x"]), float(b["y"]))))
+            seen[s].update(b["id"] for b in fr.bloons)
+            prev_alive[s] = _alive_dist(fr)
+            if nxt is None and any(not t["removed"] for t in fr.towers):
+                nxt = snap.tick + 60
+        if cur is not None and cur["at"] < snap.tick <= cur["at"] + SURVEY_N:
+            m = cur["m"]
+            for s in (0, 1):
+                sp = m.state.sides[s].spawner
+                sp.natural_waves, sp.send_queue, sp.self_queue = [], [], []
+            m.step(1)
+            for s in (0, 1):  # after the step, at the real frame's distance and position (as main)
+                side = m.state.sides[s]
+                for typ, sent, camo, regrow, dist, (x_, y_) in roots.get(s, ()):
+                    bid_ = add_bloon(side, gd, StepContext(ms=m.state, gd=gd, tick=m.state.tick), typ, sent=sent,
+                                     camo=camo, regrow=regrow)
+                    r_ = side.bloons.row_of(bid_)
+                    side.bloons.distance[r_], side.bloons.x[r_], side.bloons.y[r_] = dist, x_, y_
+            for s, fr in snap.frames.items():
+                bl, pj, lives, tw = _real_tick(fr, tr)
+                cur["real"][s].append((snap.tick, bl, pj, lives))
+                cur["towers"][s].update(tw)
+                for i, v in tw.items():
+                    cur["tiers0"][s].setdefault(i, v[1])
+                cur["now"][s] = set(tw)
+                cur["powers"].add((s, tuple((p["key"], p["uses"]) for p in fr.powers)))
+                cur["sim"][s].append((snap.tick, *_sim_tick(m.state, s, gd, cur["inv"][s])))
+            for s in (0, 1):  # new bananas per farm: real = the importer's pickups, sim = new collectables
+                for lab, cs in (("r", [c for c, _b in imp.pickups[s].values()]),
+                                ("s", [c for c in m.state.sides[s].tasks.values()
+                                       if getattr(c, "kind", None) == "collectable"])):
+                    for c in cs:
+                        if c.id not in cur["ban_seen"][lab, s]:
+                            cur["ban_seen"][lab, s].add(c.id)
+                            b_ = cur["ban"][lab, s][cur["inv"][s].get(c.owner_tower, -c.owner_tower)]
+                            b_[0] += 1
+                            b_[1] += float(c.value) * float(c.money_multiplier or 1.0)
+            if snap.tick == cur["at"] + SURVEY_N:  # a power used inside the window (no input in the sim): no rows
+                used = len({s_ for s_, _p in cur["powers"]}) != len(cur["powers"])
+                if used:
+                    print(f"  {Path(path).name} fork at {cur['at']}: a power used inside the window, left out")
+                for s in (0, 1) if not used else ():
+                    R, rl, _ = analyse(cur["real"][s], cur["towers"][s], radius, rbe)
+                    Sx, sl, _ = analyse(cur["sim"][s], cur["towers"][s], radius, rbe,
+                                        xy=lambda x, y, s=s: imp.ctx.xy(s, float(x), float(y)))
+                    fld = (rl[-1][1:3] if rl else None, sl[-1][1:3] if sl else None)
+                    for own, tw in cur["towers"][s].items():
+                        if (own not in cur["inv"][s].values() or own not in cur["now"].get(s, ())
+                                or cur["tiers0"][s][own] != tw[1]):
+                            continue  # placed, upgraded or sold inside the window: the sim, with no input, has not
+                        r, x = R.get(own, {}), Sx.get(own, {})
+                        par = cur["towers"][s].get(int(tw[0].split()[-1])) if tw[1] is None else None
+                        rows.append({"trace": Path(path).name, "slot": s, "at": cur["at"], "tower": own,
+                                     "type": f"{par[0]} aircraft" if par else tw[0],  # an aircraft: its tower's
+                                     "tiers": list((par or tw)[1]) if (par or tw)[1] else None,
+                                     "rshots": r.get("shots", 0), "sshots": x.get("shots", 0),
+                                     "rpops": sum(k * v for k, v in r.get("pops_dist", {}).items()),
+                                     "spops": sum(k * v for k, v in x.get("pops_dist", {}).items()), "field": fld,
+                                     "rban": cur["ban"]["r", s][own], "sban": cur["ban"]["s", s][own]})
+                cur = None
+        if nxt is not None and snap.tick == nxt:
+            nxt += SURVEY_EVERY
+            try:
+                f = fork_base(imp)
+                f.config = replace(f.config, core=CORE)
+                cur = {"at": snap.tick, "m": Match.from_state(f, gd), "inv": {s: _inv(imp, s) for s in (0, 1)},
+                       "real": defaultdict(list), "sim": defaultdict(list), "towers": defaultdict(dict),
+                       "tiers0": defaultdict(dict), "now": {}, "powers": set(),
+                       "ban": defaultdict(lambda: defaultdict(lambda: [0, 0.0])), "ban_seen": {
+                           (lab, s): {c.id for c in cs} for s in (0, 1) for lab, cs in (
+                               ("r", [c for c, _b in imp.pickups[s].values()]),
+                               ("s", [c for c in f.sides[s].tasks.values()
+                                      if getattr(c, "kind", None) == "collectable"]))}}
+            except Exception as e:  # noqa: BLE001 - a fork that cannot be built is reported and skipped
+                print(f"  {Path(path).name} fork at {snap.tick}: {type(e).__name__}: {e}", flush=True)
+                cur = None
+    return rows
+
+
+def survey(folder, out, part):
+    """Every ``*/traces/validation/*.btrace`` under ``folder`` (``part`` K/N: every N-th from the K-th): the rows
+    of :func:`survey_trace` written to ``out`` (JSON lines) after each trace."""
+    import json
+    files = sorted(Path(folder).rglob("traces/validation/*.btrace"))
+    if part:
+        k, n = (int(x) for x in part.split("/"))
+        files = files[k::n]
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "w") as fh:
+        for f in files:
+            try:
+                rows = survey_trace(str(f))
+            except Exception as e:  # noqa: BLE001
+                print(f"{f.name}: {type(e).__name__}: {e}", flush=True)
+                continue
+            for r in rows:
+                fh.write(json.dumps(r) + "\n")
+            fh.flush()
+            print(f"{f.name}: {len(rows)} rows", flush=True)
+
+
+BOT_TYPES = ("MonkeyApprentice", "Bloonchipper", "BananaFarm")
+
+
+def _pops(r):
+    """(real, sim) of a survey row: pops; a Banana Farm's bananas dropped."""
+    return (r["rban"][0], r["sban"][0]) if r["type"] == "BananaFarm" else (r["rpops"], r["spops"])
+
+
+def _off(r):
+    """The row's pops differ by more than 10 % and at least 5."""
+    a, b = _pops(r)
+    return abs(b - a) >= 5 and abs(b - a) > 0.1 * max(a, b)
+
+
+def survey_table(spec, table_out=None):
+    """The rows of the ``+``-joined files (tower-forks with a shot or a banana) -> markdown, written to
+    survey_table.md beside the first file: (2) the bot's types' rows, (1) every type and tier pair (forks, real / sim
+    shots, real / sim pops (a farm: bananas and cash), sim / real, forks off (:func:`_off`), worst three by |sim -
+    real| (trace, slot, fork tick, real, sim), mean field layers sim - real at +SURVEY_N) sorted by |sim - real| /
+    max(real, 1) of the totals; (3) per type over the forks with real or sim pops >= 5: ``agrees on N of M forks``
+    when at least 90 % are within 10 %, else ``differs`` with the direction of the sim's total."""
+    import json
+    rows = [json.loads(ln) for p in spec.split("+") for ln in Path(p).read_text().splitlines() if ln.strip()]
+    agg, typ = defaultdict(list), defaultdict(list)
+    for r in rows:
+        if r["rshots"] or r["sshots"] or any(_pops(r)):
+            agg[(r["type"], tuple(r["tiers"]) if r["tiers"] else None)].append(r)
+            typ[r["type"]].append(r)
+    out = []
+    for k, rs in agg.items():
+        rp, sp = (sum(_pops(r)[i] for r in rs) for i in (0, 1))
+        worst = sorted(rs, key=lambda r: -abs(_pops(r)[1] - _pops(r)[0]))[:3]
+        fd = [r["field"][1][1] - r["field"][0][1] for r in rs if r["field"] and r["field"][0] and r["field"][1]]
+        cash = (f" (cash {sum(r['rban'][1] for r in rs):.0f} / {sum(r['sban'][1] for r in rs):.0f})"
+                if k[0] == "BananaFarm" else "")
+        out.append((abs(sp - rp) / max(rp, 1), f"| {k[0]} {list(k[1]) if k[1] else '-'} | {len(rs)} | "
+                    f"{'yes' if len(rs) >= 5 else 'no'} | {sum(r['rshots'] for r in rs)} / "
+                    f"{sum(r['sshots'] for r in rs)} | {rp} / {sp}{cash} | {sp / rp if rp else float('inf'):.3f} | "
+                    f"{abs(sp - rp) / max(rp, 1):.3f} | {sum(map(_off, rs))} | " + "; ".join(
+                        f"{w['trace'].removeprefix('btdb_').removesuffix('.btrace')} s{w['slot']} t{w['at']} "
+                        f"{_pops(w)[0]}/{_pops(w)[1]}" for w in worst) + (f" | {S.mean(fd):+.1f} |" if fd else " | - |")))
+    out.sort(key=lambda x: -x[0])
+    head = ["| type tiers | forks | forks >= 5 | real / sim shots | real / sim pops (farm: bananas) | sim / real | "
+            "rel. error | forks off | worst three (trace, slot, fork tick, real/sim) | field layers sim - real |",
+            "|---|---|---|---|---|---|---|---|---|---|"]
+    lines = ["## (2) The bot's towers", ""] + head + [x[1] for x in out if x[1].split()[1] in BOT_TYPES]
+    lines += ["", "## (1) Every tower type and tier pair", ""] + head + [x[1] for x in out]
+    lines += ["", "## (3) Per tower type", ""]
+    for t, rs in sorted(typ.items()):
+        en = [r for r in rs if max(_pops(r)) >= 5]
+        ok = sum(1 for r in en if not abs(_pops(r)[1] - _pops(r)[0]) > 0.1 * max(_pops(r)))
+        rp, sp = (sum(_pops(r)[i] for r in en) for i in (0, 1))
+        lines.append(f"- {t}: " + ("no fork with >= 5 pops" if not en else f"agrees on {ok} of {len(en)} forks"
+                                   if ok >= 0.9 * len(en) else f"differs: sim pops {'more' if sp > rp else 'fewer'} "
+                                   f"({sp} sim / {rp} real over {len(en)} forks, {ok} within 10 %)"))
+    dst = Path(table_out) if table_out else Path(spec.split("+")[0]).with_name("survey_table.md")
+    old = dst.read_text().split("## (2)")[0] if dst.exists() else ""  # a doc's own text above the tables is kept
+    dst.write_text(old + "\n".join(lines) + "\n")
+    print(f"{len(rows)} rows, {len(out)} type / tier rows; written to {dst}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("trace")
@@ -558,9 +787,23 @@ def main():
     ap.add_argument("--placements", action="store_true", help="per placement / upgrade: the delay to the first shot")
     ap.add_argument("--exits", action="store_true", help="the track distance of bloons in their last frame")
     ap.add_argument("--paths", action="store_true", help="the path index of the bloons entering, against the sim rule")
+    ap.add_argument("--weapon", type=int, help="a real tower id: its weapons' state / timer per tick near each fire")
     ap.add_argument("--towers", action="store_true", help="the tower types per slot and the tick each first appears")
     ap.add_argument("--map", action="store_true", help="TRACE is a map name: its spawn pattern and the sim's routes")
+    ap.add_argument("--survey", help="OUT: TRACE is a folder; the survey rows of every trace under it (survey_trace)")
+    ap.add_argument("--part", help="with --survey: K/N, every N-th trace from the K-th")
+    ap.add_argument("--survey-table", help="OUT[+OUT...]: the survey aggregate per tower type and tiers")
+    ap.add_argument("--table-out", help="with --survey-table: the markdown file (its text above '## (2)' is kept)")
+    ap.add_argument("--core", default="cpp", choices=("py", "cpp"), help="the forks' MatchConfig.core")
     a = ap.parse_args()
+    global CORE
+    CORE = a.core
+    if a.survey_table:
+        survey_table(a.survey_table, a.table_out)
+        return
+    if a.survey:
+        survey(a.trace, a.survey, a.part)
+        return
     if a.map:
         from bloonsim.data.gamedata import load_game_data
         map_routes(load_game_data(), a.trace)
@@ -600,6 +843,18 @@ def main():
             if fr.tick > a.scan[1]:
                 break
             bl, pj, lives, tw = _real_tick(fr, tr)
+            if a.bloon == -3:  # the power records (key, uses, elapsed) and tower-modifier tasks, when they change
+                pw = ([(p["key"], p["uses"], round(p["elapsed"], 2)) for p in fr.powers],
+                      sum(1 for t in fr.tasks if tr.classes.get(t["vtable"], "").endswith("ApplyTowerModifierTask")))
+                if pw != prev:
+                    print(fr.tick, pw)
+                prev = pw
+                continue
+            if a.bloon == -2:  # every bloon: (id, type, distance, path index, removed, popped, statuses)
+                print(fr.tick, [(b["id"], _BNAME.get(b["type"]), round(float(b["distance"]), 1), b["path_index"],
+                                 b["removed"], b["flags"][4], [_SNAME.get(int(s["type"])) for s in b["statuses"]])
+                                for b in fr.bloons])
+                continue
             if a.bloon is not None:
                 print(fr.tick, [b for b in fr.bloons if b["id"] == a.bloon or (a.bloon < 0 and b["flags"][4])])
                 continue
@@ -620,7 +875,7 @@ def main():
     ctx = LiveContext.from_trace_context(tc)
     imp = Importer(ctx)
     real, towers, roots, shots0, rws, sws, rair, sair = [], {}, defaultdict(list), {}, [], [], {}, {}
-    seen, qprev = set(), None
+    seen, qprev, prev_alive = set(), None, {}
     for snap in snapshots_of(tr.frames()):
         if snap.tick <= a.at:
             imp.update(snap)
@@ -641,12 +896,13 @@ def main():
             if snap.tick - a.at in BL_AT:
                 rair[snap.tick] = {x["id"]: imp.ctx.xy(a.slot, float(x["x"]), float(x["y"]))
                                    for x in fr.aircraft or () if not x["removed"]}
-            for b in fr.bloons:  # the bloons entering the track: injected into the sim at the same tick
-                if b["id"] not in seen and not b["removed"] and float(b["distance"]) < 5:
-                    m_ = int(b["status_mask"])
-                    roots[snap.tick].append((_BNAME[b["type"]], sent_now, bool(m_ & STATUS_FLAGS["Camo"]),
-                                             bool(m_ & STATUS_FLAGS["Regen"])))
+            for b in _entries(fr, seen, prev_alive):  # the bloons entering the track: injected into the sim
+                m_ = int(b["status_mask"])
+                roots[snap.tick].append((_BNAME[b["type"]], sent_now, bool(m_ & STATUS_FLAGS["Camo"]),
+                                         bool(m_ & STATUS_FLAGS["Regen"]), float(b["distance"]),
+                                         imp.ctx.xy(a.slot, float(b["x"]), float(b["y"]))))
         seen.update(b["id"] for b in fr.bloons)
+        prev_alive = _alive_dist(fr)
         if snap.tick > a.at + a.n:
             break
     from dataclasses import replace
@@ -654,7 +910,7 @@ def main():
     from bloonsim.live.state import fork_base
     from bloonsim.match.match import Match
     fork = fork_base(imp)
-    fork.config = replace(fork.config, core="cpp")
+    fork.config = replace(fork.config, core=CORE)
     print("import notes:", [n for n in imp.ctx.notes if n.startswith("fork")][-6:])
     print("projectile records at the fork (imported / dropped by reason):", imp.proj_counts[a.slot])
     print("tower modifiers at the fork:", {t.id: [(getattr(md, "name", None) or type(md).__name__) for md in
@@ -687,10 +943,13 @@ def main():
     for k in range(a.n):
         sp = side.spawner  # the sim spawns nothing itself: the real entries are injected (same inflow)
         sp.natural_waves, sp.send_queue, sp.self_queue = [], [], []
-        for typ, sent, camo, regrow in roots.get(a.at + 1 + k, ()):
-            add_bloon(side, gd, StepContext(ms=m.state, gd=gd, tick=m.state.tick), typ, sent=sent, camo=camo,
-                      regrow=regrow)
         m.step(1)
+        for typ, sent, camo, regrow, dist, (x_, y_) in roots.get(a.at + 1 + k, ()):
+            # after the step, at the real frame's distance and position: first targetable next tick, as in the game
+            bid_ = add_bloon(side, gd, StepContext(ms=m.state, gd=gd, tick=m.state.tick), typ, sent=sent, camo=camo,
+                             regrow=regrow)
+            r_ = side.bloons.row_of(bid_)
+            side.bloons.distance[r_], side.bloons.x[r_], side.bloons.y[r_] = dist, x_, y_
         bl, pj, lives = _sim_tick(m.state, a.slot, gd, inv)
         sim.append((a.at + 1 + k, bl, pj, lives))
         sws.append((a.at + 1 + k, _sim_weapons(side, inv)))
@@ -698,6 +957,13 @@ def main():
             sair[a.at + 1 + k] = {inv.get(t.id, -t.id): (float(t.x), float(t.y)) for t in side.towers.values()
                                   if t.kind == "aircraft"}
     rf, sf = _fires(rws), _fires(sws)
+    if a.weapon is not None:  # per tick near each fire of that tower: real (state, timer) | sim (phase, timer)
+        near = {x + d for k, v in (*rf.items(), *sf.items()) if k[0] == a.weapon for x in v for d in range(-14, 2)}
+        sw = dict(sws)
+        for t_, ws in rws:
+            if t_ in near:
+                print(f"  weapon {a.weapon} t{t_}:", {k[1]: (v[0], round(v[1], 4), sw.get(t_, {}).get(k))
+                                                     for k, v in ws.items() if k[0] == a.weapon})
     for t_ in sorted(set(rair) | set(sair)):
         print(f"aircraft at +{t_ - a.at} (id: real x y | sim x y):",
               {i: (tuple(round(v, 1) for v in rair.get(t_, {}).get(i, ())),
@@ -708,7 +974,7 @@ def main():
         print(f"  {k} {towers.get(k[0], ('?',))[0]}: {len(rf.get(k, []))} / {len(sf.get(k, []))} | "
               f"{rf.get(k, [])[:16]} | {sf.get(k, [])[:16]}")
     R, rl, RP = analyse(real, towers, radius, rbe)
-    Sx, sl, SP = analyse(sim, towers, radius, rbe)
+    Sx, sl, SP = analyse(sim, towers, radius, rbe, xy=lambda x, y: imp.ctx.xy(a.slot, float(x), float(y)))
     rr = _ranks(real, RP, {i: (v[4], v[5], v[6]) for i, v in towers.items()})
     sr = _ranks(sim, SP, {i: (sim_tw[i][0], sim_tw[i][1], towers[i][6]) for i in sim_tw if i in towers})
     print(f"trace {Path(a.trace).name} slot {a.slot} at {a.at} n {a.n} (engine tick {imp.engine_tick(a.at + 1)})")
@@ -732,7 +998,8 @@ def main():
     real0 = (a.at, *_real_tick(fr_at, tr)[:3])
     print("  sim hit rings seeded at the fork (projectile hit id: bloons):", {k: sorted(v) for k, v in seeded.items()})
     for lab, (_, lay0, PP) in (("real", analyse([real0] + real[:2], towers, radius, rbe)),
-                               ("sim ", analyse([sim0] + sim[:2], towers, radius, rbe))):  # the first two ticks' pops
+                               ("sim ", analyse([sim0] + sim[:2], towers, radius, rbe,
+                                                xy=lambda x, y: imp.ctx.xy(a.slot, float(x), float(y))))):  # the first two ticks' pops
         print(f"  {lab} field at +0/+1/+2 {lay0}; pops at +1/+2 (tick, bloon, type, projectile, owner, seeded at the "
               f"fork):",
               sorted((t, g, ty, pid, q["owner"], g in seeded.get(pid, ()) if lab == "sim " else None)
@@ -740,6 +1007,13 @@ def main():
     for lab, tl in (("real", rl), ("sim ", sl)):
         print(f"  {lab} field (tick, bloons, layers, lives):",
               [x for x in tl if (x[0] - a.at) in (1, 30, 60, 120, 200, 300)])
+    nroot = 0
+    for (t_, rb, _p, _l), (_t, sb, _q, _m) in zip(real, sim):
+        nroot += len(roots.get(t_, ()))
+        if t_ - a.at in BL_AT:
+            print(f"  field at +{t_ - a.at} (bloons entered so far {nroot}): real {dict(Counter(v[0] for v in rb.values()))}"
+                  f" sim {dict(Counter(v[0] for v in sb.values()))}; sim held by a chipper "
+                  f"{sum(1 for v in sb.values() if v[5])}, real {sum(1 for v in rb.values() if v[5])}")
     print("  real towers (id: name tiers mode, shots counter first..last frame, x y range):",
           {i: (v[0], v[1], v[2], f"{shots0.get(i)}..{v[3]}", round(v[4]), round(v[5]), round(v[6])) for i, v in
            towers.items()})

@@ -368,7 +368,9 @@ static double speed_with_modifiers(Ctx& c, Side& side, i64 row) {
     for (u64 bit : st_sorted_bits(b, row)) {
         const StatusInst* st = st_find(b, row, bit);
         if (st->speed_scale != 1.0) s = f32(s * st->speed_scale);
-        if (bit & ST_STOP_MASK) stop = true;
+        bool sp = st->kind == SK_GENERIC ? params_of(*st).stop_path
+                                         : ((st->kind == SK_MTP || st->kind == SK_VAC) && st->stop_path);
+        if ((bit & ST_STOP_MASK) || sp) stop = true;  // live status flag +0x10 (@0x100172a44)
     }
     return stop ? 0.0 : s;
 }

@@ -1344,6 +1344,62 @@ static void scan_check_case(Ctx& c, Side& side, double x, double y, double r, bo
     }
 }
 
+// engine.targeting.scan_strength_window: CBloonManager::GetStrongestBloon(pos, r) @0x100107fbe over the eligible rows
+// `elig`: the RBE-sorted overflow list first (first eligible node, no compare), then the window cells x outer, y inner:
+// a node beating the best by the live BloonCompare_StrengthThenDistance @0x100109525 and eligible becomes the best
+// and ends the cell. Returns a bloon id or -1.
+static i64 scan_strength_window(Ctx& c, Side& side, const std::vector<i64>& elig, double x, double y, double r) {
+    Grid& g = get_grid(c.d, side);
+    const Bloons& b = side.bloons;
+    const Data& d = c.d;
+    i64 n = g.n;
+    if (g.rows.empty() || elig.empty()) return -1;
+    Scratch<u8> ok_s;
+    Scratch<float> dd_s;
+    Scratch<i64> rb_s;
+    std::vector<u8>& ok = *ok_s;
+    std::vector<float>& dd = *dd_s;
+    std::vector<i64>& rb = *rb_s;
+    ok.assign((size_t)n, 0);
+    for (i64 i : elig)
+        if (i < n) ok[(size_t)i] = 1;
+    dd.resize((size_t)n);
+    rb.resize((size_t)n);
+    for (i64 i = 0; i < n; i++) {
+        dd[(size_t)i] = dist_to_end(side, i);
+        rb[(size_t)i] = d.bloons[b.type_idx[i]].rbe;
+    }
+    auto beats = [&](i64 a, i64 q) -> bool {  // BloonCompare_StrengthThenDistance(a, q)
+        if (rb[(size_t)a] == rb[(size_t)q]) return dd[(size_t)q] > dd[(size_t)a];
+        return rb[(size_t)a] > rb[(size_t)q];
+    };
+    std::vector<i64> seq;
+    auto strength = [&](size_t lo, size_t hi) {  // stable: First order within equal RBE
+        seq.assign(g.rows.begin() + (long)lo, g.rows.begin() + (long)hi);
+        std::stable_sort(seq.begin(), seq.end(), [&](i64 a, i64 q) { return rb[(size_t)a] > rb[(size_t)q]; });
+    };
+    const i64 ovk = GRID_COLS * GRID_ROWS;
+    size_t ng = g.rows.size();
+    auto kb = g.keys.begin();
+    size_t ncell = (size_t)(std::lower_bound(kb, g.keys.end(), ovk) - kb);
+    i64 best = -1;
+    strength(ncell, ng);
+    for (i64 j : seq)
+        if (b.alive[j] && ok[(size_t)j]) { best = j; break; }
+    i64 wx0, wx1, wy0, wy1;
+    grid_window(side, x, y, r, &wx0, &wx1, &wy0, &wy1);
+    for (i64 cx = wx0; cx <= wx1; cx++)
+        for (i64 cy = wy0; cy <= wy1; cy++) {
+            const i64 k = cx * GRID_ROWS + cy;  // x_major
+            size_t lo = (size_t)(std::lower_bound(kb, kb + (long)ncell, k) - kb);
+            size_t hi = (size_t)(std::upper_bound(kb, kb + (long)ncell, k) - kb);
+            strength(lo, hi);
+            for (i64 j : seq)
+                if (b.alive[j] && (best < 0 || beats(j, best)) && ok[(size_t)j]) { best = j; break; }
+        }
+    return best < 0 ? -1 : b.id[best];
+}
+
 static i64 select_target_impl(Ctx& c, Side& side, double x, double y, double r, bool camo_ok, bool ug_ok,
                               const Filter& flt, int mode, double ox, double oy, double facing, double arc,
                               WinCache* wc) {
@@ -1371,6 +1427,7 @@ static i64 select_target_impl(Ctx& c, Side& side, double x, double y, double r, 
         }
         rows.resize(w);
     }
+    if (mode == K2::Strong) return scan_strength_window(c, side, rows, x, y, r);
     return find_target(c, side, rows, mode, ox, oy, facing, arc);
 }
 

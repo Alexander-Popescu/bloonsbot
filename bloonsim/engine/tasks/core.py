@@ -1113,7 +1113,14 @@ def _random_fire_sub_tasks(task: "TaskSpec", tctx: TaskContext, rf: dict[str, An
             tries += 1
         if hit is not None:
             off = (F32(F32(hit[0]) - ox), F32(F32(hit[1]) - oy))
-            if tower is not None:
+            # SetPreviousTargetPosition only when the firing weapon is not ManuallyFired (weapon +0xf7, FireSubTasks @0x10041c10a):
+            # the Spike Storm ability's spikes leave the remembered point alone
+            w = None
+            if tower is not None and tctx.weapon_slot is not None:
+                from bloonsim.engine.towers import spec as tower_spec
+
+                w = tower_spec(tctx.gd, tower, _policy(tctx.ctx)).weapon(tctx.weapon_slot)
+            if tower is not None and not (w is not None and w.params.get("ManuallyFired")):
                 tower.flags["prev_target_pos"] = (float(off[0]), float(off[1]))
         else:
             prev = tower.flags.get("prev_target_pos") if tower is not None else None
