@@ -28,7 +28,8 @@ int tower_id, path, tier, upgrade_seq, value, mode, slot, why, blocking_tower, s
     bank, cash_bank;
 int EV_TOWER_PLACED, EV_TOWER_UPGRADED, EV_TOWER_SOLD, EV_TARGETING_CHANGED, EV_ABILITY_USED;
 int R_INVALID_PLACEMENT, R_NO_SUCH_TOWER, R_NOT_OWNER, R_MAX_TIER, R_ILLEGAL_CROSSPATH, R_UPGRADE_LOCKED,
-    R_SELL_BLOCKED, R_INVALID_TARGET_MODE, R_NO_ABILITY, R_ABILITY_NOT_READY, R_ABILITIES_BLOCKED, R_INVALID_ARGUMENT;
+    R_SELL_BLOCKED, R_INVALID_TARGET_MODE, R_NO_ABILITY, R_ABILITY_NOT_READY, R_ABILITIES_BLOCKED, R_INVALID_ARGUMENT,
+    R_LIMITED_TOWER;
 int mask, bounds, overlap, why_path, why_rng, claimed, MonkeyFarmer, BananaFarm, farmer_no_data, farmer_lobby,
     farmer_farm, RoboFarmer, robo_no_data, robo_lobby, robo_farm;
 int PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand, CollectAt, WithdrawBank,
@@ -47,7 +48,7 @@ void init_keys_actions() {
     I(R_MAX_TIER, "max_tier") I(R_ILLEGAL_CROSSPATH, "illegal_crosspath") I(R_UPGRADE_LOCKED, "upgrade_locked")
     I(R_SELL_BLOCKED, "sell_blocked") I(R_INVALID_TARGET_MODE, "invalid_target_mode") I(R_NO_ABILITY, "no_ability")
     I(R_ABILITY_NOT_READY, "ability_not_ready") I(R_ABILITIES_BLOCKED, "abilities_blocked")
-    I(R_INVALID_ARGUMENT, "invalid_argument")
+    I(R_INVALID_ARGUMENT, "invalid_argument") I(R_LIMITED_TOWER, "limited_tower")
     I(mask, "mask") I(bounds, "bounds") I(overlap, "overlap") I(why_path, "path must be 0 or 1")
     I(why_rng, "UpgradeTower.rng_state needs MatchConfig.spectator")
     I(PlaceTower, "PlaceTower") I(UpgradeTower, "UpgradeTower") I(SellTower, "SellTower")
@@ -1098,6 +1099,11 @@ static ActionRes do_place(Ctx& c, const PendingAction& a) {
     } else if (!contains(pl.loadout_towers, a.str_arg) || !td) {
         return reject(c, a, K::R_NOT_IN_LOADOUT);
     }
+    // [limited] match._do_place: a limited tower with 0 left is refused (a native match is always cash-gated)
+    i64* left = nullptr;
+    for (auto& e : c.s.players[p].limited)
+        if (e.first == a.str_arg) left = &e.second;
+    if (left && *left == 0) return reject(c, a, KA::R_LIMITED_TOWER);
     double x = f32(a.x), y = f32(a.y);
     ActionRes gate;
     if (!farmer && pw_place_gate(c, a, p, td->base_cost, &gate)) return gate;  // [package 8] Price Gouge's UI gate
@@ -1121,6 +1127,7 @@ static ActionRes do_place(Ctx& c, const PendingAction& a) {
     on_tower_moved(c, side, id);  // move_tower's CTowerMovedEvent: ModifyMovingTowers modifiers reach the placing tower
     draw_sort_towers(c, side);  // [verify1] complete_placement 0x10053db6d
     spend(c, p, price);
+    if (left && *left > 0) *left -= 1;  // [limited] UseLimitedTower @0x10024f07e
     Dict data;
     data.push_back(KV{KA::tower_id, Val::in(id)});
     data.push_back(KV{K::type, Val::st(td->name)});

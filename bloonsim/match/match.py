@@ -141,6 +141,20 @@ def validate_config(config: "MatchConfig", gd: "GameData") -> None:
         raise ValueError(f"hand_aim must be 'auto' or 'off', got {config.hand_aim!r}")
 
 
+def limited_towers(gd: "GameData", loadout: "Loadout") -> dict[str, int]:
+    """[limited] ``CGame::LoadSetup`` @0x100215094: every tower of the setup's tower list (the loadout) whose
+    LimitedAmount (STowerInfo +0x4c) is > 0 enters the limited list with that count; ``CGameProfile::StartGame``
+    @0x10024e100 copies it into the profile's limited map (+0x170). In 6.24 only RoadSpikes (10) is such a loadout
+    tower (the TrackPower_* towers are power towers)."""
+    out: dict[str, int] = {}
+    for t in loadout.towers:
+        td = gd.towers.get(t)
+        n = int((getattr(td, "raw", None) or {}).get("LimitedAmount", 0) or 0)
+        if n > 0:
+            out[t] = n
+    return out
+
+
 def new_state(config: "MatchConfig", gd: "GameData") -> "MatchState":
     """Initial state: Setup.Money x MoneyModifier, Setup.Health, GiveCashAmount x GiveCashAmountModifier (income
     multiplier profile+0x138 = 1.0, CGameProfile ctor 0x100247551; RulesInfo.initial_cash / initial_income), power
@@ -157,7 +171,7 @@ def new_state(config: "MatchConfig", gd: "GameData") -> "MatchState":
         names = effective_powers(gd, lo, sandbox=config.sandbox)
         players.append(PlayerState(index=i, loadout=lo, cash=r.initial_cash, income=r.initial_income,
                                    lives=int(r.start_lives), income_multiplier=1.0,
-                                   powers=initial_trackers(gd, names)))
+                                   powers=initial_trackers(gd, names), limited=limited_towers(gd, lo)))
     sides = [SideState(index=i, map_name=config.map_name, map_side=config.map_sides[i]) for i in (0, 1)]
     ms = MatchState(config=config, players=players, sides=sides, rng=RngStreams(seed=int(config.seed)),
                     data_fingerprint=gd.fingerprint)
@@ -674,6 +688,12 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
             return reject(RejectReason.NOT_IN_LOADOUT, why=f"{a.tower}: {why}")
     elif a.tower not in ms.config.loadouts[p].towers or a.tower not in gd.towers:
         return reject(RejectReason.NOT_IN_LOADOUT)
+    # [limited] tower_placement::can_place_another_tower @0x10053d410: a limited tower with 0 left is refused (with
+    # the cash test); a mirror (network event 15 @0x10021c3dc) never refuses and uses one while any is left; in
+    # [sandbox] (rules +0x3b8 == 1) buy_tower @0x10053d749 neither refuses nor uses one
+    left = ms.players[p].limited.get(a.tower)
+    if left == 0 and economy.cash_gated(ms, p):
+        return reject(RejectReason.LIMITED_TOWER)
     x, y = f32(a.x), f32(a.y)
     from bloonsim.engine.tasks import powers_sabotage as _sab
     from bloonsim.match.client import is_mirror
@@ -719,6 +739,8 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     on_tower_moved(side, ctx, t)
     towers.draw_sort_towers(side, gd)  # [verify1] complete_placement 0x10053db6d
     economy.spend(ms, ctx, p, price)
+    if left and not ms.config.sandbox:  # [limited] UseLimitedTower @0x10024f07e (buy_tower / event 15)
+        ms.players[p].limited[a.tower] = left - 1
     ctx.emit(Event(kind=EventKind.TOWER_PLACED, tick=ctx.tick, player=p, side=p,
                    data={"tower_id": t.id, "type": a.tower, "x": x, "y": y, "cost": price}))
     return _ok(ctx, sa, tower_id=t.id, cost=price)

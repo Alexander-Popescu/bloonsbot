@@ -1006,6 +1006,8 @@ struct Player {
     double cursor_x = 0, cursor_y = 0;
     std::vector<int> loadout_towers;  // [C3] MatchConfig.loadouts[index].towers (PlaceTower's loadout test)
     std::vector<i64> mirror_lag;      // [send-mirror] PlayerState.mirror_lag (match.sends.mirror_record)
+    // [limited] PlayerState.limited: (interned tower name, placements left) in loadout order (fs_actions.cpp do_place)
+    std::vector<std::pair<int, i64>> limited;
 };
 
 struct RoundTimer {

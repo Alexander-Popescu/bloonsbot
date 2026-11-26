@@ -1154,7 +1154,8 @@ def _player_pack(p: Any) -> tuple:
             [(t.power, t.max_uses, t.uses, t.elapsed) for t in p.powers], p.global_power_lock,
             p.send_unlock_reducers, bool(p.game_over), p.synced_opponent_cash, p.synced_opponent_income,
             _stats_pack(p.stats), p.net_tick_timer, p.synced_opponent_lives, p.cursor,
-            [int(x) for x in getattr(p, "mirror_lag", ())])  # [send-mirror]
+            [int(x) for x in getattr(p, "mirror_lag", ())],  # [send-mirror]
+            tuple((str(k), int(v)) for k, v in p.limited.items()))  # [limited] fs_actions.cpp do_place
 
 
 #: [C3] fs_actions.cpp PendingKind codes of the tower actions
@@ -1481,6 +1482,7 @@ def _player_unpack(p: Any, t: tuple) -> None:
     p.synced_opponent_lives = t[16]
     p.cursor = t[17]  # [package 6] SetCursor position (fs_aircraft.cpp apply_cursor)
     p.mirror_lag = [int(x) for x in t[18]] if len(t) > 18 else []  # [send-mirror]
+    p.limited = {k: v for k, v in t[19]}  # [limited]
 
 
 def template_like(ms: "MatchState") -> "MatchState":

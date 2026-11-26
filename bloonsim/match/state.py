@@ -70,6 +70,13 @@ class PlayerState:
     #: (the mirror runs it from its purchase, the receiver from its arrival; fixed at the purchase); trimmed to the
     #: waves the receiver still holds
     mirror_lag: list[int] = field(default_factory=list, metadata={"digest": "unless_default"})
+    #: [limited] CGameProfile limited-tower map (+0x170): loadout tower -> placements left, from the tower files'
+    #: LimitedAmount (STowerInfo +0x4c; CGame::LoadSetup @0x100215094); a placement uses one (UseLimitedTower
+    #: @0x10024f07e), nothing gives one back (docs/simulator/ida/limited.md)
+    limited: dict[str, int] = field(default_factory=dict, metadata={"digest": "unless_default"})
+
+    #: a state pickled before a field was added gets that field's default (SideState.__setstate__)
+    __setstate__ = SideState.__setstate__
 
 
 @dataclass(slots=True)
