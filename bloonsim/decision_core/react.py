@@ -74,6 +74,11 @@ def forks_here() -> int:
     return getattr(_HERE, "n", 0)
 
 
+def gate(ev: Any) -> None:
+    """Every :func:`run` on this thread first waits until ``ev`` (a ``threading.Event``) is set."""
+    _HERE.gate = ev
+
+
 @dataclass(frozen=True)
 class Answer:
     """One answer: its actions in order (sales first), the cash its purchase takes (never a term of the score),
@@ -154,6 +159,9 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     from bloonsim.match.actions import CollectAt
     from bloonsim.match.snapshot import clone_state
 
+    g = getattr(_HERE, "gate", None)
+    if g is not None:
+        g.wait()
     FORKS[0] += 1
     _HERE.n = forks_here() + 1
     me, him = int(me), 1 - int(me)

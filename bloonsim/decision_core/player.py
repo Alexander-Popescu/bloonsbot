@@ -145,11 +145,16 @@ class _SinkLog:
 class KillJob:
     """Live: one search for a new kill at a time (``PlanPlayer._kill`` on a copy of the think's state) on a thread
     of its own, so the decider's thinks never wait for it. The engine runs one fork at a time across threads
-    (``cpp/full/fullsim.cpp`` ``g_engine_mx``, taken per chunk of at most 4096 ticks with the GIL released), so a
-    defence fork waits at most the job's chunk in flight. Counts: jobs started, finished, kills dropped as stale,
-    kills re-checked and passed / failed."""
+    (``cpp/full/fullsim.cpp`` ``g_engine_mx``, taken per chunk of at most 4096 ticks with the GIL released), so
+    the job starts a fork only while :attr:`free` is set (``PlanPlayer.act`` clears it while it runs:
+    ``react.run`` waits on it on the job's thread): a decision waits at most for the job's fork in flight. Counts:
+    jobs started, finished, kills dropped as stale, kills re-checked and passed / failed."""
 
     def __init__(self) -> None:
+        import threading
+
+        self.free = threading.Event()
+        self.free.set()
         self.thread: Any = None
         self.out: tuple | None = None  # the finished job's (start tick, ``_kill``'s result, its rows), taken once
         self.started = self.finished = self.stale = self.passed = self.failed = self.errors = 0
@@ -165,6 +170,7 @@ class KillJob:
         import threading
 
         def go() -> None:
+            R.gate(self.free)
             try:
                 self.out = fn()
             except Exception:  # noqa: BLE001 - a failed search is no kill; counted
@@ -326,6 +332,17 @@ class PlanPlayer:
 
     # ---- one call ----
     def act(self, obs: Any, urgent: bool = False) -> Sequence[Any]:
+        """:meth:`_act`; live, a kill job starts no fork while it runs (:class:`KillJob`)."""
+        j = self.kill_job
+        if j is None:
+            return self._act(obs, urgent)
+        j.free.clear()
+        try:
+            return self._act(obs, urgent)
+        finally:
+            j.free.set()
+
+    def _act(self, obs: Any, urgent: bool = False) -> Sequence[Any]:
         from bloonsim.decision_core.danger import in_danger, obs_deep_rbe
 
         self.transaction = self.tx_cancel = None
