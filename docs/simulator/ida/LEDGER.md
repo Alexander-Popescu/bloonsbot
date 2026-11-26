@@ -10,11 +10,14 @@ Status: `verified` = the function's address is named in `docs/simulator/ida/*.md
 
 | status | functions | bytes |
 |---|---:|---:|
-| verified | 486 | 213798 |
-| modelled-unverified | 825 | 176456 |
-| not-modelled | 197 | 39253 |
-| not-gameplay | 74 | 15173 |
+| verified | 1273 | 378362 |
+| modelled-unverified | 1 | 891 |
+| not-modelled | 0 | 0 |
+| not-gameplay | 308 | 65427 |
 | all | 1582 | 444680 |
+
+The totals above are `tools/ledger_open.py` on `ledger.tsv` after port R (`port_r.md`), which also lists the rows still
+open; the port order table below is the build's and is not updated by hand.
 
 Edited by hand after the build: port A (`port_a.md`) for CBaseTower, CWeapon, CWeaponTask, CWeaponTaskManager,
 CProjectile; the port order table below has those five rows updated. Port P1 (projectiles and collisions, notes in
