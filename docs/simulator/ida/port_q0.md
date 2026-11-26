@@ -130,3 +130,24 @@ Decompiles: `tools/ida_run.py --db portQ0 decomp <addr>` (`game_data/ida/out_por
   ContainTest(rect) @0x10022b268 (all four corners within r^2), HitTest(rect) @0x10022b324 (centre in the rect, else
   any edge meets the circle: LineCircleIntersection x4). Constructed only by the Redeploy drop above and by
   CChangeTerrainTask::ApplyModifier (`Type=ChangeTerrain`: no file). not-modelled, open with the Redeploy.
+
+### Status effects: DamageMultiplier, Foam, SignalFlare, HoldBloon, ModifySpeed (re-read; port_b.md had them)
+
+- CDamageMultiplierStatusEffect: ctor @0x100496c9e / @0x100496d92 (type +0x78, duration +0x14 = remaining +0x18,
+  layers, mult +0x80, add +0x84, empty filter), GetCopy @0x100496dce (new(type, remaining, layers, mult, add), then
+  layers +0x68/+0x6c, remaining and mult copied: the child's duration is the parent's remaining), CopyTo @0x100496e4c
+  (layers, layers left, remaining, mult; no direct caller), Process @0x100496e80 (`remaining -= dt`, `<= 0` expired),
+  GetType @0x100496ea6 (+0x78), Apply @0x100496dc2 / Remove @0x100496ea0 (empty). equal
+  (`powers_tower._apply_damage_multiplier`, the generic copy and Process).
+- CFoamStatusEffect: ctor @0x1001bd1c4 / @0x1001bd26c (layers -1, empty filter, remaining the CStatusEffect 2.0),
+  Apply @0x1001bd29c (RemoveStatusEffect Camo 0x800, then Regen 0x400), GetCopy @0x1001bd2da (layers only), GetType
+  @0x1001bd31c (0x10000), Process @0x1001bd328 / Remove @0x1001bd32e (empty). CSignalFlareStatusEffect: ctor
+  @0x1001f2584 / @0x1001f262c, Apply @0x1001f265c (RemoveStatusEffect Camo), GetCopy @0x1001f2676, GetType @0x1001f26b8
+  (0x10000), Process @0x1001f26c4 / Remove @0x1001f26ca (empty). equal (`status.STATUS_TYPE_BITS` Foam -> SignalFlare,
+  the Foam / flare branches of `status.py`, `fs_status.cpp is_foam`).
+- CHoldBloonStatusEffect: ctor @0x1001248b0 / @0x10012497c (type +0x78, duration +0x14, layers, empty filter),
+  GetCopy @0x1001249d0, CopyTo @0x100124a20 (layers, layers left), GetType @0x100124a54, Process @0x100124a3a (empty:
+  never expires). equal (Hold permanent).
+- CModifySpeedStatusEffect: ctor @0x1001e1bea (type +0x78, scale +0x80, keep flag +0x84, duration = remaining,
+  layers, the task's filter), GetType @0x1001848e8, Apply @0x1001e1c76 / Remove @0x1001e1d7e (empty). equal
+  (`status.scale_speed`, the GetCopy reset of `_copy_for_child`).
