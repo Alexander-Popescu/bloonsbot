@@ -73,6 +73,7 @@ def main() -> int:
         plan = P.load(a.map, a.side)
     defend = R.defend
     log: list = []
+    sums: dict = {}  # the cases' totals
     case: dict = {}  # --trace: the case's sends, the real lives after every chunk, the thinks
     total = {"cases": 0, "waits": 0, "wait_lost": 0, "buys": 0, "under_fork": 0, "under_end": 0}
 
@@ -162,13 +163,16 @@ def main() -> int:
           + ", ".join(f"{s.name} {unlock_round(gd, s)}" for s in gd.sends
                       if any(k in str(s.bloon).lower() for k in ("lead", "ceramic")) or s.name.startswith("Pink")
                       or is_moab_class(gd, s.bloon)), flush=True)
-    r, at = g.root.clone(), {}
-    for k in sorted(a.rounds):
-        r = g.go(r, k, dict(steps=plan))
-        at[k] = r.clone()
+    # round by round from the root with the game's line carried (``search.Game.fwd``): a round's start does not
+    # depend on which other rounds are in --rounds
+    r, at, line = g.root.clone(), {}, {"dropped": set(), "hush": -1}
+    for k in range(1, max(a.rounds) + 1):
+        r = g.go(r, k, dict(steps=plan, line=line))
+        if k in a.rounds:
+            at[k] = r.clone(), set(line["dropped"]), int(line["hush"])
     R.defend = probe
     for k in sorted(at):
-        st0 = at[k].state
+        st0, sold0, hush0 = at[k][0].state, at[k][1], at[k][2]
         board = ", ".join(_tower(t) for t in R._defence(st0, me))
         print(f"== round {k} start t{int(st0.tick)}: lives {int(st0.players[me].lives)} cash "
               f"{float(st0.players[me].cash):.0f}; our defence: {board}", flush=True)
@@ -190,21 +194,35 @@ def main() -> int:
             case.update(send=one, n=n, cost=cost, n0=len(ms.action_results), him=int(him), lives=[], thinks=[],
                         split=a.split, defend=defend, t0=int(ms.tick))
             lost, _h, ticks, rr, _at = R.run(ms, me, gd, stream=[one] * n, by=him, towers=BOT_TOWERS, steps=plan,
-                                             ticks=R.RUSH_TICKS, answer=lambda r, _t: case["lives"].append(
-                                                 (int(r.tick), int(r.lives(me)))))
+                                             sold=sold0, hush=hush0, ticks=R.RUSH_TICKS,
+                                             answer=lambda r, _t: case["lives"].append((int(r.tick), int(r.lives(me)))))
             end = R._defence(rr.state, me)
             print(f"  {kind} ${budget:.0f}: {n}x {name}{' camo' * camo}{' regrow' * regrow} (${n * cost:,.0f}): "
                   f"{lost} lives lost in {ticks} ticks; our defence at the end: "
                   + ", ".join(_tower(t) + (" camo" if gd.resolved(t.type_name, tuple(t.upgrade_seq)).can_target_camo
                                            else "") for t in end), flush=True)
-            kinds = {int(i): t.type_name for i, t in rr.state.sides[me].towers.items()}
-            spent = {}
+            kinds = {int(i): t.type_name for s in (ms, rr.state) for i, t in s.sides[me].towers.items()}
+            spent, used, sales = {}, [], []
             for x in rr.state.action_results[len(ms.action_results):]:
-                if int(x.player) == me and x.accepted and type(x.action).__name__ in ("PlaceTower", "UpgradeTower"):
+                kind_ = type(x.action).__name__
+                if int(x.player) != me or not x.accepted:
+                    continue
+                if kind_ in ("PlaceTower", "UpgradeTower"):
                     typ = getattr(x.action, "tower", None) or kinds.get(int(getattr(x.action, "tower_id", -1)), "?")
                     key = "farms" if typ == "BananaFarm" else "defence"
                     spent[key] = spent.get(key, 0.0) + float((x.info or {}).get("cost", 0))
+                elif kind_ == "ActivatePower":
+                    used.append(P.NAMES.get(x.action.power, x.action.power))
+                elif kind_ == "SellTower" and kinds.get(int(x.action.tower_id)) == "BananaFarm":
+                    sales.append(float((x.info or {}).get("value", 0)))
             print(f"    spent: defence ${spent.get('defence', 0):,.0f}, farms ${spent.get('farms', 0):,.0f}", flush=True)
+            eco = R.economy_of(rr.state, me, gd)
+            print(f"    CASE r{k} {a.map} {a.side}: lost {lost}; powers {used or 'none'}; farms sold {len(sales)} "
+                  f"(${sum(sales):,.0f}); defence ${spent.get('defence', 0):,.0f}; economy at the end {eco:,.0f}",
+                  flush=True)
+            for key, v in (("lost", lost), ("powers", len(used)), ("farms", len(sales)), ("farm$", sum(sales)),
+                           ("defence", spent.get("defence", 0.0)), ("economy", eco), ("cases", 1)):
+                sums[key] = sums.get(key, 0) + v
             print(f"    cash {float(ms.players[me].cash):.0f} -> {float(rr.state.players[me].cash):.0f}; ours: "
                   + ", ".join(f"t{int(x.tick)} {type(x.action).__name__} " + str(
                       next((getattr(x.action, k) for k in ("tower", "tower_id", "power", "bloonset")
@@ -219,6 +237,7 @@ def main() -> int:
             if a.trace:
                 _table(case, total)
     R.defend = defend
+    print(f"TOTAL {a.map} {a.side}: " + ", ".join(f"{k} {v:,.0f}" for k, v in sums.items()), flush=True)
     if a.trace:
         print(f"over {total['cases']} cases: {total['waits']} thinks waited for cash, {total['wait_lost']} lives "
               f"lost while waiting; {total['buys']} buys, of which the real loss was more than 5 above the "
