@@ -51,7 +51,8 @@ the finders a clone of the same state (the live fork base).
     the tick).
 
 Everything the recorder does not capture is listed in ``memstate.FIELD_TABLE`` / ``RECORDER_GAPS``; the fork drops
-projectiles (but a Bloonchipper grab, :meth:`Importer._put_grabs`), the statuses :meth:`Importer._statuses` does
+the projectiles :meth:`Importer._projectiles` does not import (its docstring: the rule, what is and is not taken
+from the record; a Bloonchipper grab: :meth:`Importer._put_grabs`), every other live task, the statuses :meth:`Importer._statuses` does
 not list (it imports Camo / Regen, a popped bloon's MultiLayerDamage, ShredBloon, MoveOnCurve, Glue and Ice),
 and collectables (the imported pickups carry no task-tree reference
 for the fast core; a fork's player does not collect).
@@ -322,6 +323,10 @@ class Importer:
         self.aligner = None if ctx.offset is not None else TickAligner(ctx.config, ctx.gd, ctx.local_slot)
         self.tower_ids: list[dict[int, int]] = [{}, {}]  # game tower id -> engine tower id
         self.aircraft_ids: list[dict[int, int]] = [{}, {}]  # game aircraft id -> engine aircraft id (_aircraft)
+        #: projectile record id -> [distance travelled, frames seen], None when first seen in flight (_track_projectiles)
+        self.proj_track: list[dict[int, list[float] | None]] = [{}, {}]
+        #: the last fork's projectile records per field: "imported" or the reason each was dropped (_projectiles)
+        self.proj_counts: list[dict[str, int]] = [{}, {}]
         self.removed_ids: list[dict[int, int]] = [{}, {}]  # towers removed by the current frame (game -> engine id)
         #: [fork-subtowers] CreateTower sub-towers' TowerLifetime: engine id -> (seconds left, engine tick)
         self.sub_life: list[dict[int, tuple[float, int]]] = [{}, {}]
@@ -459,6 +464,7 @@ class Importer:
             self._round_completion(s, fr)
             self._pickups_of(s, fr, T)
             self._random_fires_of(s, fr)
+            self._track_projectiles(s, fr)
         self._round_completed_at()
         self._synced()
         self._fit_cash_lag(lag_pre)
@@ -507,6 +513,7 @@ class Importer:
                 self.ctx.notes.append(f"fork: natural waves of round {sr.round} not rebuilt ({type(e).__name__})")
         self._power_modifiers(fork, ctx)
         self._random_fires(fork, ctx)
+        self._projectiles(fork, ctx)
         self._drop_unforkable(fork)
         return fork
 
@@ -1506,6 +1513,147 @@ class Importer:
             p.private["mv"]["origin"] = (f32(origin[0]), f32(origin[1]))
             _rts_return_to_origin(p)
             ws.private.setdefault("bloon_store", []).append(bid)
+
+    def _track_projectiles(self, s: int, fr: "Frame") -> None:
+        """:attr:`proj_track` of field ``s``: per live projectile record its distance travelled (the sum of its
+        side-local steps |pos - previous pos| over the frames seen) and the frames seen, counted from the frame it
+        was first seen at its launch point (pos == previous pos: the spawn frame, as ``spawn_projectile`` leaves a
+        projectile); None for one first seen in flight, and for every projectile after a gap between frames."""
+        pv = self.prev.get(s)
+        gap = pv is None or int(fr.tick) != int(pv.tick) + 1
+        old, new = self.proj_track[s], {}
+        for t in fr.tasks:
+            if not t["is_projectile"] or t["dead"]:
+                continue
+            k = int(t["id"])
+            x, y = self.ctx.xy(s, float(t["x"]), float(t["y"]))
+            px, py = self.ctx.xy(s, float(t["px"]), float(t["py"]))
+            d = math.hypot(x - px, y - py)
+            if k in old:
+                v = old[k]
+                new[k] = None if v is None or gap else [v[0] + d, v[1] + 1]
+            else:
+                new[k] = [0.0, 1] if d == 0.0 else None
+        self.proj_track[s] = new
+
+    def _projectile_tasks(self, tower: Any) -> list[tuple[int, tuple[int, ...], Any, Any]]:
+        """(weapon slot, index path, task, weapon spec) of every Projectile / RBEProjectile task the tower's weapons
+        can fire: root tasks not disabled by the weapon (``disabled_root_tasks``), then the children of every task
+        (MultiFire, collision and terminate tasks) not in its ``DisabledTasks``."""
+        from bloonsim.engine.towers import spec
+        from bloonsim.engine.weapons import disabled_root_tasks
+
+        out = []
+        for j, w in enumerate(spec(self.gd, tower).weapons):
+            if w is None or j >= len(tower.weapons) or tower.weapons[j] is None:
+                continue
+            off = set(disabled_root_tasks(tower.weapons[j], w))
+            stack = [((i,), k) for i, k in enumerate(w.tasks) if i not in off]
+            while stack:
+                path, k = stack.pop()
+                if k.type in ("Projectile", "RBEProjectile"):
+                    out.append((j, path, k, w))
+                dis = set(k.params.get("DisabledTasks") or ())
+                stack.extend((path + (i,), c) for i, c in enumerate(k.children) if i not in dis)
+        return out
+
+    def _projectiles(self, fork: "MatchState", ctx: Any) -> None:
+        """The projectiles in flight of the last frames on ``fork``; :attr:`proj_counts` counts per field the
+        records imported and dropped by reason. A record is imported only when all of these hold:
+
+        - its owner (tower or aircraft) is on the field;
+        - it moved in its frame (pos != previous pos: the direction and the speed are known);
+        - exactly one projectile task of :meth:`_projectile_tasks` fits it: the record's collision type equals the
+          task's CollisionType and its step |pos - previous pos| equals ``Mod.ProjectileSpeed(Speed) * DT`` (the
+          owner's current modifiers) within 1e-3 relative;
+        - the task's movement is Forward, or Target without ActivateCutOffFromSpotter;
+        - :attr:`proj_track` has it from its spawn frame (its distance travelled and elapsed time are known).
+
+        It is made by ``engine.projectiles.spawn_projectile`` from that task (the owner's RNG is restored after it),
+        then set to the record: position and previous position, direction = the step's unit vector, pierce left,
+        travelled = the tracked distance (the cut-off), elapsed = (frames seen - 1) x DT (the lifetime), a Target
+        movement's target = the record's target when that bloon is on the field. The hit memory is empty: the trace
+        holds no bloon's hit ring (the bloon record's ``immunity`` is not one), so a bloon the projectile hit before
+        the fork can be hit again. Not imported: a MarkIDForProjectiles burst's shared hit id, a projectile's MOAB
+        hit list, the movements other than Forward / Target (the Bloonchipper grab: :meth:`_put_grabs`)."""
+        from bloonsim.constants import COLLISION_TYPES
+        from bloonsim.engine.projectiles import homing_set, spawn_projectile
+        from bloonsim.engine.tasks import TaskContext, snap_value, take_snapshot
+        from bloonsim.engine.towers import weapon_ref
+        from bloonsim.engine.weapons import weapon_camo
+
+        for s, side in enumerate(fork.sides):
+            n: dict[str, int] = {}
+            self.proj_counts[s] = n
+            fr = self.prev.get(s)
+            if fr is None:
+                continue
+            tb = side.bloons
+            alive = set(tb.id[: tb.n].tolist()) if tb.n else set()
+            tasks: dict[int, Any] = {}
+
+            def drop(why: str) -> None:
+                n[why] = n.get(why, 0) + 1
+
+            for t in fr.tasks:
+                if not t["is_projectile"] or t["dead"]:
+                    continue
+                gid = int(t["owner_tower_id"])
+                eid = self.tower_ids[s].get(gid, self.aircraft_ids[s].get(gid))
+                tower = side.towers.get(eid) if eid is not None else None
+                if tower is None:
+                    drop("owner not on the field")
+                    continue
+                x, y = self.ctx.xy(s, float(t["x"]), float(t["y"]))
+                px, py = self.ctx.xy(s, float(t["px"]), float(t["py"]))
+                dx, dy = f32(x - px), f32(y - py)
+                step = math.hypot(dx, dy)
+                if step == 0.0:
+                    drop("no step in its frame")
+                    continue
+                if eid not in tasks:
+                    tasks[eid] = self._projectile_tasks(tower)
+                snap = take_snapshot(tower)
+                fit = [c for c in tasks[eid]
+                       if COLLISION_TYPES.get(c[2].params.get("CollisionType", "Once"), 1) == int(t["collision"])
+                       and abs(float(f32(snap_value(snap, "ProjectileSpeed", f32(float(
+                           (c[2].params.get("Movement") or {}).get("Speed", 0.0)))))) * float(DT) - step)
+                       <= 1e-3 * step]
+                if len(fit) != 1:
+                    drop("no task fits" if not fit else "several tasks fit")
+                    continue
+                j, path, task, w = fit[0]
+                mv = task.params.get("Movement") or {}
+                mtype = mv.get("Type")
+                if mtype not in ("Forward", "Target") or (mtype == "Target" and mv.get("ActivateCutOffFromSpotter")):
+                    drop(f"movement {mtype}")
+                    continue
+                trk = self.proj_track[s].get(int(t["id"]))
+                if trk is None:
+                    drop("first seen in flight")
+                    continue
+                ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+                fx, fy = f32(dx / ln), f32(dy / ln)
+                hd = math.atan2(float(fx), -float(fy))
+                rng = tower.rng_state
+                tctx = TaskContext(side=side, gd=self.gd, ctx=ctx, owner_player=tower.owner, tower=tower,
+                                   weapon_slot=j, origin=(x, y), modifier_snapshot=snap, path=path,
+                                   ref=weapon_ref(tower, j), heading=hd, can_hit_camo=weapon_camo(self.gd, tower, w))
+                p = spawn_projectile(side, self.gd, ctx, task, tctx=tctx, heading=hd)
+                tower.rng_state = rng  # spread / random orientation draws are the launch's, not this import's
+                p.x, p.y, p.prev_x, p.prev_y, p.heading = x, y, px, py, hd
+                p.pierce_left = int(t["pierce"])
+                p.travelled = f32(trk[0])
+                p.elapsed = f32((int(trk[1]) - 1) * float(DT))
+                m = p.private["mv"]
+                tgt = int(t["target_id"])
+                if mtype == "Forward":
+                    m["fdir"] = (fx, fy, hd)
+                else:
+                    m["dir"], m["travelled"], m["target"] = (fx, fy), p.travelled, None
+                    if tgt in alive:
+                        homing_set(side, p, tgt)
+                drop("imported")
 
     def _head_spawned(self, s: int, fr: "Frame") -> tuple[str, int] | None:
         """(bloon type, bloons) the sent head spawned since the previous frame of this field, or None."""

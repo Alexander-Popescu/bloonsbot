@@ -655,6 +655,7 @@ def main():
     fork = fork_base(imp)
     fork.config = replace(fork.config, core="cpp")
     print("import notes:", [n for n in imp.ctx.notes if n.startswith("fork")][-6:])
+    print("projectile records at the fork (imported / dropped by reason):", imp.proj_counts[a.slot])
     print("tower modifiers at the fork:", {t.id: [(getattr(md, "name", None) or type(md).__name__) for md in
                                                   t.modifiers] for t in fork.sides[a.slot].towers.values()})
     m = Match.from_state(fork, gd)
@@ -724,7 +725,7 @@ def main():
                    for q in PP.values() if q["owner"] == a.detail])
     for lab, tl in (("real", rl), ("sim ", sl)):
         print(f"  {lab} field (tick, bloons, layers, lives):",
-              [x for x in tl if (x[0] - a.at) in (1, 50, 100, 150, 200, 250, 300)])
+              [x for x in tl if (x[0] - a.at) in (1, 30, 60, 120, 200, 300)])
     print("  real towers (id: name tiers mode, shots counter first..last frame, x y range):",
           {i: (v[0], v[1], v[2], f"{shots0.get(i)}..{v[3]}", round(v[4]), round(v[5]), round(v[6])) for i, v in
            towers.items()})
