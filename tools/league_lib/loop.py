@@ -724,7 +724,7 @@ def main(argv: list | None = None) -> int:
             p.add_argument("--members", nargs="*", help="the scripts to take (the file's first bot is the champion)")
         if c in ("step", "plan"):
             for k, v in DEFAULTS.items():
-                p.add_argument(f"--{k}", type=int, default=v)
+                p.add_argument(f"--{k.replace('_', '-')}", type=int, default=v)
             p.add_argument("--workers", type=int, default=1)
         if c == "plan":
             p.add_argument("--seconds-per-game", type=float, default=None)
