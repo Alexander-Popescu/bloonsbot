@@ -46,7 +46,21 @@ DUEKWXS/0 (TrackPower_LightningBolts at t4993, first difference t5123).
   x 220, comes after the stream's columns, x 180-200), leaving the Red. The game's order is the same
   (`GetBloonsInRange` @0x100108af6, see apprentice.md), so this alone does not explain the record; what can differ is
   the set: which bloons were in the 45 px circle at that tick (positions a tick apart, the impact point).
-- Not done (time box): the count of bloons in the explosion's circle at t2745 and their order; the readings asked for
+- The explosion settled (a temporary tool hook, not committed): `CProjectile::Process` @0x10041a702 runs
+  `HandleCollision` before the movement, and `CProjectile::OnCollision` @0x10041a932 fires each collision task at
+  the projectile's position (vtable +0x108 GetXY) with direction +0x2d4: the centre is the position after the
+  previous tick's move, (174.8, 188.6) at t2745. `CAreaOfEffectTask::FireAt` @0x10039bab0 queries
+  `GetBloonsInRange(centre, Range)`, Range = 72 x 0.625 = 45 (`ReadTask` @0x1000b244a), test
+  (45 + bloon HitAddon)^2 >= d^2 in float32 (@0x100108af6; a Red's HitAddon is 0), and MaxTargets counts bloons
+  (the inner loop over the list, per sub-task). The sim does the same (`tasks/core.py` `_aoe_rows` / `_aoe_apply`,
+  centre `tctx.origin` = the projectile's position at the collision).
+- The candidate list at t2745: 15 bloons inside 45 px, all 15 popped (ids 185, 190, 95, 96, 99-102, 105, 106, 86, 87,
+  90, 91, 85, in grid cells (7,8)..(11,8)); MaxTargets 30 not reached. The Red 40 (cell (11,8)) is about 46.2 px from
+  the centre: outside by about 1.2 px. So the sim's explosion is the binary's rule; the leak comes from the Red being
+  1.2 px further ahead (or the fireball's centre 1.2 px behind) than in the game: the Red's position (speed, spawn
+  spacing), the fireball's fire tick / launch position / direction, or the target choice. Not settled.
+- Not done (time box): ground truth from the bot's own frames (`dense_hits --detail` on an Apprentice with
+  Fireball), so no 20-explosion table; the readings asked for
   (the two weapons' timers, the fireball's contact rule, the weapon order in a tick, the first shot of the weapon
   bought by the 0/1 upgrade) and the sensitivity runs.
 
