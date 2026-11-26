@@ -253,7 +253,7 @@ def gate(weights: str | None, workers: int, minutes: float) -> None:
     """Both players' gate games (module docstring), then the table."""
     import multiprocessing as mp
 
-    runs = [(None, "gate_bot"), (weights, "gate_net")]
+    runs = [(None, "gate_bot"), (weights, "gate_" + Path(str(weights)).stem)]
     with mp.get_context("spawn").Pool(workers) as pool:
         pool.map(_gate_part, [(k, workers, w, tag, minutes) for w, tag in runs for k in range(workers)])
     rows = {}
@@ -267,7 +267,7 @@ def gate(weights: str | None, workers: int, minutes: float) -> None:
         rows[tag] = (n, deaths, kills, errs, lives)
         print(f"{tag}: {n} games, deaths {deaths}, kills {kills}, errors {errs}, mean lives left {lives:.1f}")
     nb, db, _kb, _eb, lb = rows["gate_bot"]
-    nn, dn, _kn, _en, ln = rows["gate_net"]
+    nn, dn, _kn, _en, ln = rows[runs[1][1]]
     ok = nb == nn and dn <= db and ln >= lb - 5
     print(f"gate: {'PASS' if ok else 'FAIL'} (the network dies {dn} times against {db}, mean lives {ln:.1f} against "
           f"{lb:.1f}; games {nn} / {nb})")
