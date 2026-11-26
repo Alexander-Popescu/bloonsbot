@@ -1872,13 +1872,16 @@ def _is_track_power(gd: "GameData | None", pname: str) -> bool:
 
 
 def _new_track_power_piles(fr: Frame, old: set[Any]) -> list[tuple[float, float]]:
-    """[rhs] Game positions of the live projectiles first seen in ``fr`` whose owner is not a listed tower (the
-    power tower is already destroyed), full-pierce ones first."""
-    tids = {tw["id"] for tw in fr.towers}
-    cands = [k for k in fr.tasks if k["is_projectile"] and not k["dead"] and k.get("ptr") not in old
-             and k["owner_tower_id"] not in tids]
-    cands.sort(key=lambda k: int(k.get("pierce", 0)) != TRACK_PILE_PIERCE)
-    return [(float(k["x"]), float(k["y"])) for k in cands]
+    """[rhs] Game positions of the live projectiles first seen in ``fr`` whose owner is not a listed tower or aircraft
+    (the power tower is already destroyed) or that hold the pile's full pierce: owner-less full-pierce ones first, then
+    full-pierce ones of a listed owner, then the other owner-less ones. [rhs-mirror] A mirror's power tower can carry
+    the id of a listed tower: e10_match13 swamp trace, opponent field, the Red Hot Spikes uses of frames 3723 and
+    22662 leave one new pierce-20 projectile each, owned by the BananaFarm ids 611 / 626, and no owner-less one."""
+    tids = {tw["id"] for tw in (*fr.towers, *(fr.aircraft or ()))}
+    cands = [(k["owner_tower_id"] in tids, int(k.get("pierce", 0)) != TRACK_PILE_PIERCE, k) for k in fr.tasks
+             if k["is_projectile"] and not k["dead"] and k.get("ptr") not in old]
+    cands = sorted((c for c in cands if not (c[0] and c[1])), key=lambda c: (c[1], c[0]))
+    return [(float(k["x"]), float(k["y"])) for _, _, k in cands]
 
 
 def _xy(xform: Any, slot: int, tw: dict[str, Any]) -> tuple[float, float]:

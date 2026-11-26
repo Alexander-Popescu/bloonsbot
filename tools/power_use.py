@@ -1,4 +1,5 @@
-"""Count who has (loadout) or uses (ActivatePower) a power outside the bot's three, over the pool and the ladder."""
+"""Count who has (loadout) or uses (ActivatePower) a power outside the bot's three, over the pool and the ladder; the
+powers named in the live sessions' readings; per power its support in the Python and the C++ engine."""
 
 from __future__ import annotations
 
@@ -79,7 +80,60 @@ def main() -> int:
     print("\n== power -> matches in pool | ladder seats (fid slot S) | ladder seats (other slot 1-S)")
     for pw in sorted(set(m_count) | set(s_count) | set(o_count)):
         print(f"{pw:40s} {m_count[pw]:4d} {s_count[pw]:4d} {o_count[pw]:4d}")
+    live = live_powers()
+    print(f"\n== live sessions (game_data/live_sessions/*/reading.md section 1): power -> sides holding it")
+    for pw, n in live.most_common():
+        print(f"{pw:40s} {n:4d}")
+    print("\n== support: Python engine (task types of the power weapon without a handler) | C++ engine (native or why not)")
+    for pw in sorted(set(m_count) | set(s_count) | set(o_count) | set(live) | THREE):
+        py, cpp = support(pw)
+        print(f"{pw:40s} py {py} | cpp {cpp}")
     return 0
+
+
+def live_powers() -> Counter:
+    """Power -> number of sides whose reading.md line ``powers A, B, C.`` names it."""
+    import re
+
+    from bloonsim.trace.dataset import repo_roots
+
+    out: Counter = Counter()
+    root = next((r / "game_data" / "live_sessions" for r in repo_roots(Path(__file__))
+                 if (r / "game_data" / "live_sessions").is_dir()), None)
+    for f in sorted(root.glob("*/reading.md")) if root else ():
+        for m in re.finditer(r"; powers ([A-Za-z_, ]+)\.", f.read_text(encoding="utf-8", errors="replace")):
+            out.update(p.strip() for p in m.group(1).split(","))
+    return out
+
+
+_GD: list = []
+
+
+def support(name: str) -> tuple[str, str]:
+    """(Python, C++) support of power ``name``: the weapon's task types with no ``engine.tasks.HANDLERS`` entry (cosmetic
+    ones aside), and ``fast.powers.power_reason`` / ``bloon_power_reason`` (None = native)."""
+    from bloonsim.engine.tasks import COSMETIC_TYPES, HANDLERS
+    from bloonsim.fast.powers import bloon_power_reason, power_reason
+    from bloonsim.match.powers import power_weapon
+
+    if not _GD:
+        from bloonsim.data.gamedata import load_game_data
+
+        _GD.append(load_game_data())
+    gd = _GD[0]
+    pd = gd.powers.get(name)
+    if pd is None:
+        return "no PowerDefinition", "-"
+    w = power_weapon(gd, pd)
+    if w is None:
+        return "no weapon", "-"
+
+    def types(ts) -> set[str]:
+        return {t.type for t in ts} | {x for t in ts for x in types(t.children)}
+
+    miss = sorted(t for t in types(w.tasks) if t not in HANDLERS and t not in COSMETIC_TYPES)
+    why = bloon_power_reason(gd, name) if pd.category == "Bloon" else power_reason(gd, name)
+    return ("ok" if not miss else "missing " + "/".join(miss)), ("native" if why is None else why)
 
 
 if __name__ == "__main__":
