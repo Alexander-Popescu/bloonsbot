@@ -32,9 +32,11 @@ def predict(net: MLP, x: np.ndarray, m: np.ndarray, batch: int = 8192) -> np.nda
     return out
 
 
-def weights_of(y: np.ndarray, n_moves: int) -> np.ndarray:
+def weights_of(y: np.ndarray, n_moves: int, wait: float = 1.0) -> np.ndarray:
+    """Row weights: ``1 / sqrt(the move's share)``, "wait" rows (move 0) times ``wait``, mean 1."""
     n = np.bincount(y, minlength=n_moves).astype(np.float64)
     w = 1.0 / np.sqrt(np.maximum(n, 1.0) / len(y))
+    w[0] *= float(wait)
     rw = w[y]
     return (rw / rw.mean()).astype(np.float32)
 
@@ -100,16 +102,34 @@ def toy(n: int = 100000, seed: int = 0) -> float:
 
 def report(net: MLP, x: np.ndarray, m: np.ndarray, y: np.ndarray, names: list[str], what: str) -> None:
     """Accuracy overall, without "wait" rows and per move kind (the name's first part, all-in and power whole)."""
+    if not len(y):
+        return
     pr = predict(net, x, m)
     ok = pr == y
     kind = np.array([nm.split("_")[0] for nm in names])
-    print(f"{what}: {len(y)} rows, accuracy {100 * ok.mean():.1f}%; rows not wait {100 * ok[y != 0].mean():.1f}% "
-          f"({int((y != 0).sum())}); predicted wait on those {100 * (pr[y != 0] == 0).mean():.1f}%")
+    act = y != 0
+    print(f"{what}: {len(y)} rows, accuracy {100 * ok.mean():.1f}%; the bot acts on {int(act.sum())} "
+          f"({100 * act.mean():.1f}%): exact {100 * ok[act].mean():.1f}%, the network waits on "
+          f"{100 * (pr[act] == 0).mean():.1f}% of them; the bot waits, the network acts: "
+          f"{100 * (pr[~act] != 0).mean():.1f}% of {int((~act).sum())}")
     for k in dict.fromkeys(kind):
         sel = kind[y] == k
         if sel.any():
             print(f"  {k:8s} {int(sel.sum()):7d} rows: {100 * ok[sel].mean():5.1f}% exact, "
-                  f"{100 * (kind[pr[sel]] == k).mean():5.1f}% same kind")
+                  f"{100 * (kind[pr[sel]] == k).mean():5.1f}% same kind, {100 * (pr[sel] == 0).mean():5.1f}% wait")
 
 
-__all__ = ["fit", "logits", "predict", "report", "toy", "weights_of"]
+def missed(net: MLP, x: np.ndarray, m: np.ndarray, y: np.ndarray, names: list[str], n: int = 3) -> None:
+    """The ``n`` most frequent situations where the network waits and the bot acts: (move kind, round, cash to the
+    $250 below; the observation's round / 30 and log1p(cash) / 10)."""
+    from collections import Counter
+
+    pr = predict(net, x, m)
+    sel = (y != 0) & (pr == 0)
+    c = Counter((names[int(v)].split("_")[0], int(round(float(r) * 30)), int(np.expm1(float(k) * 10) // 250 * 250))
+                for v, r, k in zip(y[sel], x[sel, 0], x[sel, 2]))
+    print(f"  waits where the bot acts: {int(sel.sum())}; most frequent (kind, round, cash from): "
+          + ", ".join(f"{k} x{v}" for k, v in c.most_common(n)))
+
+
+__all__ = ["missed","fit", "logits", "predict", "report", "toy", "weights_of"]
