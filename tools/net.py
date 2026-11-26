@@ -202,16 +202,17 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
 
     from ladder_lib.search import arena
 
-    from net_lib.data import load
+    from net_lib.data import PASSIVE_EVERY, load
     from net_lib.env import Env
     from net_lib.train import fit, missed, report, weights_of
 
     env = Env(arena()[0])
     x, m, y, gi, metas = load([OUT / d for d in dirs])
-    test = np.array([int(meta["g"]) % 10 == 0 for meta in metas], dtype=bool)[gi]  # by schedule number: stable
+    # by schedule number (stable): every tenth block of PASSIVE_EVERY games (each block holds one passive game)
+    test = np.array([int(meta["g"]) // PASSIVE_EVERY % 10 == 0 for meta in metas], dtype=bool)[gi]
     shadow = np.array([metas[g].get("weights") is not None for g in gi], dtype=bool)
     passive = np.array([meta["opp"] == "passive30" for meta in metas], dtype=bool)[gi]
-    print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out, every tenth game), wait weight {wait}")
+    print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out), wait weight {wait}")
     yi = y.astype(np.int64)
     if epochs == 0:  # only the numbers of the network in ``out``
         from net_lib.mlp import MLP

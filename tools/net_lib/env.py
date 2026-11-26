@@ -50,6 +50,10 @@ HIS_CASH_LAG = 120
 MAX_PICKS = 6
 STRETCHES = 8
 ALL_IN = ("plain", "camo", "regrow")
+#: lives are seen up to this many (the passive opponent has 100,000 more)
+LIVES_CAP = 150
+#: the observation's lives columns (ours, his)
+LIVES = (4, 7)
 
 
 def _lg(x: float, d: float = 10.0) -> float:
@@ -205,7 +209,8 @@ class Env:
         self.hist = [h for h in self.hist if h[0] > tick - 4 * HIS_CASH_LAG] + [(tick, float(ph.cash))]
         late = next((c for t, c in reversed(self.hist) if t <= tick - HIS_CASH_LAG), self.hist[0][1])
         x[0], x[1] = rnd / 30.0, min(2.0, dt / 3600.0)
-        x[2:8] = (_lg(pm.cash), _lg(pm.income), int(pm.lives) / 150.0, _lg(late), _lg(ph.income), int(ph.lives) / 150.0)
+        x[2:8] = (_lg(pm.cash), _lg(pm.income), min(int(pm.lives), LIVES_CAP) / 150.0, _lg(late), _lg(ph.income),
+                  min(int(ph.lives), LIVES_CAP) / 150.0)
         n_t, k = len(self.types), 8
         for p in (me, he):
             v = np.zeros((n_t, 4))

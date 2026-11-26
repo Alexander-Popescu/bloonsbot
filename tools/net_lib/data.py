@@ -223,12 +223,16 @@ def run_one(args: tuple) -> None:
 
 def load(dirs: list[Path]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict]]:
     """(x, m, y, the game index of each row in the metas, the metas) of every stored game in ``dirs``."""
+    from net_lib.env import LIVES, LIVES_CAP
+
     xs, ms, ys, gs, metas = [], [], [], [], []
     for d in dirs:
         for f in sorted(Path(d).glob("g*[0-9].npz")):
             with np.load(f) as z:
                 x, m, y = z["x"], z["m"], z["y"]
                 meta = json.loads(str(z["meta"]))
+            if len(x):  # rows stored before the lives cap (``env.LIVES_CAP``)
+                x[:, list(LIVES)] = np.minimum(x[:, list(LIVES)], LIVES_CAP / 150.0)
             xs.append(x)
             ms.append(m)
             ys.append(y)
