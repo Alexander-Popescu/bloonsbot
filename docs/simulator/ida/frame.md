@@ -32,9 +32,35 @@ SupplyDropPlane 0x10000000, HeliPilotAircraft 0x20000000, sentries 0x40000000 / 
 
 Sim: `engine/phases.py:63-73` has the same order inside one slot (BLOONS, TASKS, TOWERS, ROUND_SPAWNING, AIRCRAFT,
 CLEAN_TARGETS, PROFILE, ROUND_END_CHECK, INCOME). Matches. `CMap::Process` (props) and the visual lists are not
-modelled. Player input: the binary handles it outside `CGame::Process` (between frames; `CGameScreen::Process` runs
-the round-start timer before both games); the sim applies actions at tick start (`PRE_ORDER`). Not re-decompiled
-here: `CGameScreen::Process` and the input handlers.
+modelled.
+
+### Where inputs land
+- `CGameScreen::Process` @0x1004ce6fe (one call per rendered frame): spectators go to `ProcessSpectating`. Each
+  controller's `vt+0x10` with the frame time (`CPlayerGameController::Process` @0x100223032 only counts a 2 s
+  `NetworkTick`; `CNetworkGameController` uses `CGameController::Process` @0x10021b09a). Then the fixed-step loop:
+  `acc(+0x1124) += frame_dt × +0x1128 × +0x112c`, `acc = min(acc, 6 × step)`, and while `acc >= step(+0x1120)`:
+  `UpdateRoundStartTimer`, then for slot 0 then slot 1 `CGame::Process(game, step)` and that slot's controller
+  `vt+0x18` (`CPlayerGameController::FixedProcess` / `CNetworkGameController::FixedProcess` @0x10021c32a: income),
+  then `ProcessSuddenDeath`; `acc -= step`; a remainder below 0.001 is zeroed. So a frame runs 0 to 6 steps.
+- No input or network message is applied inside that loop. The other player's messages: `CBloonsTD5Game::DrawView`
+  @0x100021b2e calls `CApp::DrawView` (0x100021b6c; the screens, i.e. the step loop above), later
+  `CEventManager::ProcessQueue` (0x10002224a) and then `CBloonsTD5Game::ProcessNetwork` @0x100024aa2 (0x1000224f0),
+  which polls the queue (`CLegacyNetworkQueue::Poll`) and runs `NetworkMessageTranslator` @0x1000570bc for each
+  message; that function uses `CEventManager::SendEvent` only (synchronous), so the `CNetworkGameController`
+  handlers (`HandleEvent<15>` build, `<16>` sell, `<17>` upgrade, `<23..>` sends, abilities, target mode, ...) run
+  there: after this frame's steps, before the next frame's first step.
+- Local input (tap / button handlers that call PlaceTower, UpgradeTower, Sell, target mode, the send buttons): not
+  decompiled; `CApp::DrawView` was not opened, so whether input dispatch comes before or after the screens' Process
+  inside it is not settled. Either way it is between two steps.
+- So an action made at wall time t takes effect at the start of the first step of the next frame that runs a step
+  (local input: that frame or the next one; a network message: the frame after the one whose `ProcessNetwork`
+  polled it). No other queue or delay in the client.
+- Sim: actions are applied at the start of a tick, before both fields (`Phase.APPLY_ACTIONS`,
+  `match/match.py:433` `apply_pending_actions`, stamped by `Match.submit` `match/match.py:295`). The replay seat
+  stamps a recorded input at its recorded tick, a send / cross-field power at the sender's click and delivers it at
+  the arrival tick + 1 (`players/pro.py:564-576` `due`, `:85-95` the rules). Consistent with the binary: both apply
+  between steps; the binary's frame grouping (up to 6 steps per frame) is not modelled, the record's tick stamps
+  carry it.
 
 `CTowerManager::Process` @0x10016de4c: an error is logged when the begin-placed list (`+0x28`) holds more than one
 tower; towers being placed are only recombined (0x10016e0d0-0x10016e0f9), never processed. For each tower of
@@ -119,13 +145,54 @@ except DisableSlotWhenOutOfAmmo (not modelled; data: `DartlingGun/RocketStormRoc
 radians wrapped to [−π, π] (strict `<`, so the first such bloon in list order wins a tie), below
 `½ · Mod(weapon+0xd8 × 2)` (`vt+0x68`); 3, 5, 6, 7, None 512, Submerged 1024 and others → none.
 
-Sim: `targeting.py` (`select_target`, `scan_distance_grid`, `scan_strength_grid`, Close, Arc) and
-`fs_targeting.cpp`; ES §4.2-4.3 records the getters' comparisons, tie-breaks and the range test
-(`dx² + dy² <= (range + HitAddon)²`, bloon radius not used) with addresses. The getters were not re-decompiled in
-this pass.
+The getters (decompiled: `GetFirstBloon(pos, r)` @0x10010781c, `GetLastBloon` @0x100107be2,
+`GetStrongestBloon(pos, r)` @0x100107fbe, `GetClosestBloon` @0x1001084bc, `BloonCompare_DistanceThenStrength`
+@0x100109397, `BloonCompare_StrengthThenDistance` @0x100109525):
+- Search point: the `CVec2` handed in (tower position, the 0.1 launch offset of a TargetsIndependently weapon, or
+  the spotter's position). Window: columns `clamp(floorf((x ∓ r) / cellw) ∓ 1, 0, 23)`, rows likewise (0..15),
+  x outer, y inner; cell lists at `+0x88 + 256·x + 16·y` (distance order) / `+0x1888` (strength order), overflow
+  `+0x3088` / `+0x3098`.
+- Eligible: `+0x2fc` clear, `+0x2f8` clear, `+0x2f9` set. In range: `(HitAddon + r)² >= dx² + dy²` (float32, bloon
+  position `vt+0x108` minus the search point; the bloon Radius is not used). Then `CTargetingFilter::Filter`
+  (the filter the caller put at `CBloonManager+0x48`).
+- `DistanceThenStrength(a, b)`: equal distToEnd → `RBE(a) > RBE(b)` (unsigned); else `distToEnd(a) < distToEnd(b)`.
+  `StrengthThenDistance(a, b)`: equal RBE → `distToEnd(a) < distToEnd(b)`; else `RBE(a) > RBE(b)`.
+- First: per cell, a node that does not beat the best ends the cell; the first eligible in-range filtered node
+  becomes the best and the scan moves to the next cell; overflow last: non-beating nodes skipped, the first passing
+  node is returned.
+- Last: lists walked backwards; a node that beats the best (DistanceThenStrength) ends the cell; overflow walked
+  backwards, beating nodes skipped, the first passing node returned.
+- Strong: strength overflow first (its first passing node is the initial best, no compare), then the strength
+  cells; a node that beats the best (StrengthThenDistance) and passes becomes the best and ends the cell;
+  non-beating nodes are skipped.
+- Close: every passing node of the window cells, then of the overflow; `best_d2 >= d2` replaces (initial
+  1e37), so an exact tie goes to the node scanned later.
+ES §4.2-4.3 is confirmed line by line. Sim: `targeting.rows_in_range` (`d2 <= (r + hit_addon)²` in float32,
+`targeting.py:242-246`), `scan_distance_grid` (First / Last), `scan_strength_grid` (Strong), `find_target` Close
+(`targeting.py:393-399`, last minimum in scan order), and the C++ `target_scan` (`cpp/ccore.cpp`): same rules for First, Last, Close.
+Strong for a tower weapon is the global maximum over the in-range rows (`find_target`, `targeting.py:400-404`; the
+C++ `target_scan` code 3), not the strength-grid scan; `scan_strength_grid` (`targeting.py:552`, windowless) serves
+only the aircraft (`engine/aircraft.py:590, 751`, `fs_aircraft.cpp:254`). The two pick different bloons only among
+equal file RBE whose distance order changed after `RebuildGrid` in the same tick (tasks phase: MoveToPath,
+Distraction, Tornado), as ES §4.2 notes. Open, not changed in this pass (needs a windowed strength scan in
+`targeting.py`, `ccore.cpp target_scan` and the full engine).
+
+## 4. The Monkey Sub case (DUDOPGU, defender slot 1, ticks 11300-12000)
+
+Lives lost in the window and pops per Sub (`side.stats["pops_by_tower"]`), from the `validity_seats.py --rush`
+window (scratch script, base record game):
+
+| code | lives lost (record 26) | Sub 5069 (0/2) | Sub 27 (1/2) | Sub 7618 (0/1) |
+|---|---|---|---|---|
+| rush-cost (before) | 83 | 379 | 423 | 57 |
+| ida-frame (after the weapon-loop fix) | 83 | 379 | 423 | 57 |
+
+All three Subs have Twin Guns (FiringSequence `[[0, 1]]`, both slots enabled, unlimited ammo): the old and the new
+loop run the same slot each tick there, so the sequence fix does not change this case. The 57-life gap has another
+cause (not found in this pass).
 
 ## Not covered here
-- `CGameScreen::Process` / the input handlers (where exactly a placement lands relative to the fixed-step loop).
+- `CApp::DrawView` and the local input handlers (the order of input dispatch and the screens' Process in a frame).
 - `tower+0x186` (Fire in ProcessWeapon, removal in Process) and `+0x31c` / `+0x318` FireCounterReached: field names
   not identified; the sim has neither.
 - `tower+0x260` is set to 0 (not restored) after a spotter-camo Process; the sim restores the previous value.
