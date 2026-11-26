@@ -175,21 +175,19 @@ def mapcheck(part: int, of: int, games: int) -> None:
     (OUT / f"mapcheck_{part}.json").write_text(json.dumps({"games": res, "counts": counts}, indent=1))
 
 
-def _collect_part(args: tuple) -> None:
-    from net_lib.data import run
-
-    games, part, of, minutes, out, weights = args
-    run(games, part, of, minutes, Path(out), weights)
-
-
 def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None) -> None:
-    """``net_lib.data.run`` on ``workers`` processes (games ``g % workers == part``), then the store's totals."""
+    """``net_lib.data.run_one`` for the games not stored yet on ``workers`` processes, one shared queue in game
+    order; no game started after ``minutes``, no passive game within ``PASSIVE_SECONDS`` of the 14 minutes of a
+    ``bg.py`` run; then the store's totals."""
     import multiprocessing as mp
 
-    from net_lib.data import load
+    from net_lib.data import load, run_one
 
+    t0 = time.time()
+    todo = [g for g in games if not (out / f"g{g:05d}.npz").exists()]
     with mp.get_context("spawn").Pool(workers) as pool:
-        pool.map(_collect_part, [(games, k, workers, minutes, str(out), weights) for k in range(workers)])
+        for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 830) for g in todo]):
+            pass
     x, _m, y, _g, metas = load([out])
     print(f"{out}: {len(metas)} games stored, {len(y)} rows; unmapped actions "
           f"{sum(sum(m['unmapped'].values()) for m in metas)}, label masked {sum(m['masked'] for m in metas)}, "
@@ -273,35 +271,36 @@ def gate_game(g: int, weights: str | None, other: bool) -> dict:
     return {"g": g, "map": m, "opp": b["name"], "seed": seed, **A.play(a, b, m, seed, int(b.get("max_round") or 30))}
 
 
-def _gate_part(args: tuple) -> None:
-    """Games ``g % of == part`` of the gate (:func:`gate_game`) for ``weights`` (None: today's bot), each to
-    game_data/net/<tag>/g.json."""
-    part, of, weights, tag, minutes, other = args
-    end = time.time() + 60 * minutes
-    d = OUT / tag
-    d.mkdir(parents=True, exist_ok=True)
-    for g in range(part, gate_games(), of):
-        f = d / f"g{g:04d}.json"
-        if f.exists() or time.time() > end:
-            continue
-        res = gate_game(g, weights, other)
-        f.write_text(json.dumps({k: res.get(k) for k in ("g", "map", "opp", "seed", "winner", "why", "round", "lives",
-                                                         "errors", "rounds")}))
+def _gate_one(args: tuple) -> None:
+    """Gate game ``g`` (:func:`gate_game`) for ``weights`` (None: today's bot) to game_data/net/<tag>/g.json,
+    unless stored or past ``end``."""
+    g, weights, tag, end, other = args
+    f = OUT / tag / f"g{g:04d}.json"
+    if f.exists() or time.time() > end:
+        return
+    res = gate_game(g, weights, other)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({k: res.get(k) for k in ("g", "map", "opp", "seed", "winner", "why", "round", "lives",
+                                                     "errors", "rounds")}))
 
 
 def gate(weights: str | None, workers: int, minutes: float, other: bool = False) -> None:
-    """Both players' gate games (module docstring), then the table."""
+    """Both players' gate games (module docstring) on one shared queue (the passive games first), then the table."""
     import multiprocessing as mp
 
     sfx = "_other" if other else ""
     runs = [(None, f"{GATE}_bot{sfx}")] + ([(weights, f"{GATE}_{Path(str(weights)).stem}{sfx}")] if weights else [])
+    end = time.time() + 60 * minutes
+    jobs = sorted(((g, w, tag, end, other) for w, tag in runs for g in range(gate_games())), key=lambda j: j[0] >= GATE_MAPS)
     with mp.get_context("spawn").Pool(workers) as pool:
-        pool.map(_gate_part, [(k, workers, w, tag, minutes, other) for w, tag in runs for k in range(workers)])
+        for _ in pool.imap_unordered(_gate_one, jobs):
+            pass
     if not weights:  # the bot's games only
         return lives_table([OUT / runs[0][1]])
     rows = {}
+    both = set.intersection(*({int(f.stem[1:]) for f in (OUT / tag).glob("g*.json")} for _w, tag in runs))
     for w, tag in runs:
-        rs = [json.loads(f.read_text()) for f in sorted((OUT / tag).glob("g*.json"))]
+        rs = [json.loads((OUT / tag / f"g{g:04d}.json").read_text()) for g in sorted(both)]  # the games both played
         n = len(rs)
         deaths = sum(r["why"] == "death" and r["winner"] == 1 for r in rs)
         kills = sum(r["why"] == "death" and r["winner"] == 0 for r in rs)
@@ -313,9 +312,9 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
     lives_table([OUT / tag for _w, tag in runs])
     nb, db, _kb, _eb, lb = rows[runs[0][1]]
     nn, dn, _kn, _en, ln = rows[runs[1][1]]
-    ok = nb == nn and dn <= db and ln >= lb - 5
+    ok = nn == gate_games() and dn <= db and ln >= lb - 5
     print(f"gate: {'PASS' if ok else 'FAIL'} (the network dies {dn} times against {db}, mean lives {ln:.1f} against "
-          f"{lb:.1f}; games {nn} / {nb})")
+          f"{lb:.1f}; games both played {nn} of {gate_games()})")
 
 
 def lives_table(dirs: list[Path]) -> None:

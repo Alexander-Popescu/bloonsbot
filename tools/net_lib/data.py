@@ -70,7 +70,7 @@ def schedule(g: int, maps: list[str], sc: list[dict]) -> tuple[dict, str, int]:
     """(script spec, map, arena seed) of game ``g`` (module docstring)."""
     nm, ns = len(maps), len(sc)
     cell, k = (g // (nm * ns)) % 4, g // (4 * nm * ns)
-    return PASSIVE if g % PASSIVE_EVERY == PASSIVE_EVERY - 1 else sc[(g // nm) % ns], maps[g % nm], 4 * k + cell
+    return PASSIVE if is_passive(g) else sc[(g // nm) % ns], maps[g % nm], 4 * k + cell
 
 
 class Shadow:
@@ -190,26 +190,35 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     return meta
 
 
-def run(games: range, part: int, of: int, minutes: float, out_dir: Path, weights: str | None = None) -> None:
-    """Games ``g`` of ``games`` with ``g % of == part`` not stored yet, until ``minutes`` have passed."""
-    from ladder_lib.search import arena
+#: a passive game is not started with less than this many seconds left before the run's end (it takes up to ~8 min)
+PASSIVE_SECONDS = 540
+_ENV: list[Any] = []
 
-    from net_lib.env import Env
 
-    end = time.time() + 60 * minutes
-    env = Env(arena()[0])
-    for g in games:
-        if g % of != part or (out_dir / f"g{g:05d}.npz").exists():
-            continue
-        if time.time() > end:
-            break
-        try:
-            meta = record(g, out_dir, weights, env)
-        except Exception as e:  # noqa: BLE001 - a game that fails is printed and left for a later run
-            print(json.dumps({"g": g, "crash": f"{type(e).__name__}: {e}"}), flush=True)
-            continue
-        print(json.dumps({k: meta[k] for k in ("g", "opp", "map", "seed", "winner", "round", "rows", "seconds")}),
-              flush=True)
+def is_passive(g: int) -> bool:
+    return g % PASSIVE_EVERY == PASSIVE_EVERY - 1
+
+
+def run_one(args: tuple) -> None:
+    """Game ``g`` into ``out_dir`` unless stored, past ``end`` (epoch seconds; a passive game: ``end`` less
+    :data:`PASSIVE_SECONDS`, the run's hard limit); the process keeps one Env."""
+    g, out_dir, weights, end, hard = args
+    out_dir = Path(out_dir)
+    if (out_dir / f"g{g:05d}.npz").exists() or time.time() > (hard - PASSIVE_SECONDS if is_passive(g) else end):
+        return
+    if not _ENV:
+        from ladder_lib.search import arena
+
+        from net_lib.env import Env
+
+        _ENV.append(Env(arena()[0]))
+    try:
+        meta = record(g, out_dir, weights, _ENV[0])
+    except Exception as e:  # noqa: BLE001 - a game that fails is printed and left for a later run
+        print(json.dumps({"g": g, "crash": f"{type(e).__name__}: {e}"}), flush=True)
+        return
+    print(json.dumps({k: meta[k] for k in ("g", "opp", "map", "seed", "winner", "round", "rows", "seconds")}),
+          flush=True)
 
 
 def load(dirs: list[Path]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict]]:
@@ -230,4 +239,4 @@ def load(dirs: list[Path]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarr
     return np.concatenate(xs), np.concatenate(ms), np.concatenate(ys), np.concatenate(gs), metas
 
 
-__all__ = ["COPY", "Shadow", "load", "plan_maps", "record", "run", "schedule", "scripts"]
+__all__ = ["COPY", "Shadow", "is_passive", "load", "plan_maps", "record", "run_one", "schedule", "scripts"]
