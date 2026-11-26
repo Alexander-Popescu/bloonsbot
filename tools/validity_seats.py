@@ -2,8 +2,9 @@
 input kind), record-cash sync raises / cuts, bank sets and its lasting lives differences against the record, exact
 in time (:func:`exact`); and the table of two such files.
 
-  validity_seats.py --run OUT.json [--part K/N] [--ids ID,ID]
+  validity_seats.py --run OUT.json [--part K/N] [--ids ID,ID | --ids ladder]   (a stopped part goes on)
   validity_seats.py --table OUT.json[+OUT2.json ...] [--vs BEFORE.json[+...]]
+  validity_seats.py --diverge OUT.json[+...]   deaths per record, pass count, first round lives lost differ by > 5
 """
 import argparse
 import json
@@ -74,11 +75,14 @@ def _patch():
         r = self.r
         if not hasattr(self, "_xl"):
             self._xl, self._xi, self._xbad = [[(int(r.tick), int(r.state.players[s].lives))] for s in (0, 1)], 0, 0
+            self._xk = [[], []]
             _GAMES[:] = [self]
         ok = o_adv(self, n, **kw)
         evs = r.state.events.events
         for e in evs[self._xi:]:
             k = str(getattr(e.kind, "value", e.kind))
+            if k == "bloon_leaked" and e.player in (0, 1):  # (tick, type, rbe, sent)
+                self._xk[e.player].append((int(e.tick), e.data.get("type"), e.data.get("rbe"), int(bool(e.data.get("sent")))))
             if k in ("lives_lost", "lives_gained") and e.player in (0, 1):
                 tl = self._xl[e.player]
                 a = int(e.data.get("amount") or 0)
@@ -162,13 +166,20 @@ def _context(rec, slot, t):
 def run(out, part, ids):
     from bloonsim.league.pool import load_pool
     _patch()
-    mids = ids.split(",") if ids else V.pool_records(load_pool())
+    if ids == "ladder":  # the ladder seats' records (tools/humans.py gate's 65)
+        from bloonsim.league.pool import ladder_seats
+        mids = sorted({str(s["match_id"]) for s in ladder_seats(load_pool())})
+    else:
+        mids = ids.split(",") if ids else V.pool_records(load_pool())
     if part:
         k, n = (int(x) for x in part.split("/"))
         mids = mids[k::n]
-    res = []
     Path(out).parent.mkdir(parents=True, exist_ok=True)
+    res = json.loads(Path(out).read_text())["detail"] if Path(out).is_file() else []  # a stopped part goes on
+    have = {g["match_id"] for g in res}
     for mid in mids:
+        if mid in have:
+            continue
         rec = P.load_records(str(paths.records_dataset(mid)))[mid]
         _GAMES[:] = []
         g = V.run_match(rec, "base")
@@ -182,7 +193,7 @@ def run(out, part, ids):
                 x = exact(rec, game, s, end)
                 x["ctx"] = _context(rec, s, x["first"][0]) if x["first"] else None
                 g["x_exact"].append(x)
-            g["x_sim_lives"], g["x_lives_resync"] = game._xl, game._xbad
+            g["x_sim_lives"], g["x_lives_resync"], g["x_leaks"] = game._xl, game._xbad, game._xk
         print(mid, g["end"], g["lives"], g["wall_s"], "first lasting", [x["first"] for x in g.get("x_exact") or ()],
               "resyncs", g.get("x_lives_resync"), (g["crash"] or "")[-300:], flush=True)
         res.append(g)
@@ -301,6 +312,117 @@ def top(spec, rmax=10, n=5):
                     f"{k}:{x:+d}" for k, x in sorted(d.items()) if x)))
     for _v, line in sorted(rows, reverse=True)[:n]:
         print(line)
+
+
+def diverge(spec, only=None, ntop=10, tol=5):
+    """``--run`` files (base games, ``--ids ladder``): per record who died in which round in the record and in the
+    replay (pass: the same player dead within ``V.DEATH_ROUNDS`` rounds, or nobody dead in both); for every failing
+    record and the ``ntop`` passing ones with the largest |sim - record lives| at a record round start, the first
+    record round where a seat's lives lost in the round differ by more than ``tol``: its tick window, the record's
+    lives lost and leak reports against the sim's leaks by type, the seat's record board at the round start (type
+    p1/p2) and its inputs in the round, the opponent's sends in it (record ``sends``: set, camo, regen), the powers of
+    both seats in it, and both seats' engine refusals (tick, reason:kind) and drops up to the round's end."""
+    from bloonsim.players.pro import record_round_starts
+    from bisect import bisect_right
+    A = _load(spec)
+
+    def at(tl, t):
+        i = bisect_right([x for x, _ in tl], t)
+        return tl[i - 1][1] if i else None
+    rows, npass = [], 0
+    for mid in sorted(A):
+        g = A[mid]
+        if g.get("crash") or "x_sim_lives" not in g:
+            print(f"{mid} CRASH {(g.get('crash') or 'no lives')[-200:]}")
+            continue
+        rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+        off = int(rec.get("tick_offset") or 0)
+        rst = record_round_starts(dict(rec))
+        rd = [s for s in (0, 1) if g["record"][str(s)].get("died")]
+        rdead, rr = (rd[0], int(g["record"][str(rd[0])]["death_round"])) if rd else (None, None)
+        sd = [s for s in (0, 1) if g["lives"][s] is not None and int(g["lives"][s]) <= 0]
+        sdead, sr = (sd[0], int(g["end"]["round"])) if sd else (None, None)
+        ok = rdead == sdead and (rdead is None or abs(sr - rr) <= V.DEATH_ROUNDS)
+        npass += ok
+        end = min(int(g["end"]["tick"]), V.record_end_tick(rec) or 1 << 40)
+        rtl = [sorted((int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(s)) or () if n is not None)
+               for s in (0, 1)]
+        stl = [[tuple(x) for x in g["x_sim_lives"][s]] for s in (0, 1)]
+        gap, first = 0, None
+        for r in sorted(rst):
+            t0, t1 = rst[r], min(rst.get(r + 1, end), end)
+            if t0 >= end:
+                break
+            for s in (0, 1):
+                a0, a1, b0, b1 = at(stl[s], t0), at(stl[s], t1), at(rtl[s], t0), at(rtl[s], t1)
+                if None in (a0, a1, b0, b1):
+                    continue
+                gap = max(gap, abs(a0 - b0))
+                ls, lr = a0 - a1, b0 - b1
+                if first is None and abs(ls - lr) > tol:
+                    first = (r, s, t0, t1, ls, lr)
+        if only is None:
+            print(f"{mid} {rec.get('map')} | record dead {rdead} r{rr} | replay dead {sdead} r{sr} (end "
+                  f"{g['end']['reason']} r{g['end']['round']}) | {'PASS' if ok else 'FAIL'} | max lives gap at a round "
+                  f"start {gap}")
+        if first:  # the seat's lives gap (sim - record) at the window's end and two rounds later
+            r, s, t0, t1 = first[:4]
+            t2 = min(rst.get(r + 3, end), end)
+            first += ((at(stl[s], t1) - at(rtl[s], t1)), (at(stl[s], t2) - at(rtl[s], t2)))
+        rows.append((ok, gap, mid, g, rec, off, first))
+    pick = [x for x in rows if not x[0]] + sorted((x for x in rows if x[0]), key=lambda x: -x[1])[:ntop]
+    if only is None:
+        print(f"pass {npass} of {len(rows)}")
+        print("detailed:", " ".join(f"{x[2]}{'' if x[0] else '(fail)'}" for x in pick))
+    for ok, gap, mid, g, rec, off, first in pick:
+        if only is not None and mid not in only:
+            continue
+        print(f"\n== {mid} {rec.get('map')} {'PASS' if ok else 'FAIL'} gap {gap}")
+        if first is None:
+            print(f"   no round with |lives lost sim - record| > {tol}")
+            continue
+        r, s, t0, t1, ls, lr, g1, g2 = first
+        o = 1 - s
+        print(f"   first: round {r} seat {s} ticks {t0}..{t1} lives lost sim {ls} record {lr}; lives gap sim - record at "
+              f"t1 {g1:+d}, two rounds later {g2:+d}")
+        lk = [x for x in (rec.get("leak_reports") or {}).get(str(s)) or () if t0 <= int(x[0]) - off <= t1]
+        print(f"   record leak reports (tick, leaks, rbe): {[(int(x[0]) - off, x[1], x[2]) for x in lk][:12]} sum "
+              f"leaks {sum(x[1] for x in lk)} rbe {sum(x[2] for x in lk)}"
+              + ("" if "leak_reports" in rec else " (record has no leak_reports)"))
+        sl = Counter()
+        for t, typ, rbe, sent in g["x_leaks"][s]:
+            if t0 <= t <= t1:
+                sl[(typ, "sent" if sent else "round")] += 1
+        print(f"   sim leaks (type, origin): count {dict(sl)}")
+        board, ins = {}, []
+        for a in sorted(rec.get("actions") or (), key=lambda a: int(a["tick"])):
+            t = int(a["tick"]) - off
+            if int(a.get("p", -1)) != s or t > t1:
+                continue
+            k, typ = a.get("tower"), a.get("type")
+            if t >= t0 and typ not in ("SendBloons", "CollectIds", "CollectAt", "HoverCollect", "SetCursor"):
+                ins.append((t, typ, a.get("tower_type") or (board.get(int(k), ["?"])[0] if k is not None else None),
+                            a.get("path"), a.get("power")))
+            if t >= t0:
+                continue
+            if typ == "PlaceTower":
+                board[int(k)] = [a.get("tower_type"), 0, 0]
+            elif typ == "UpgradeTower" and k is not None and int(k) in board and a.get("path") in (0, 1):
+                board[int(k)][1 + int(a["path"])] += 1
+            elif typ == "SellTower" and k is not None:
+                board.pop(int(k), None)
+        print(f"   record board at the round start: {sorted(f'{v[0]} {v[1]}/{v[2]}' for v in board.values())}")
+        print(f"   record inputs of the seat in the round (tick, type, tower, path, power): {ins[:14]}")
+        snd = Counter((x.get("bloonset"), bool(x.get("camo")), bool(x.get("regen"))) for x in rec.get("sends") or ()
+                      if int(x.get("p", -1)) == o and t0 - 300 <= int(x["tick"]) - off <= t1)
+        print(f"   opponent sends t0-300..t1 (set, camo, regen): {dict(snd)}")
+        print(f"   powers in the round (tick, caster, power): "
+              f"{[(int(a['tick']) - off, a.get('p'), a.get('power')) for a in rec.get('actions') or () if a.get('type') == 'ActivatePower' and t0 - 300 <= int(a['tick']) - off <= t1]}")
+        for q in (s, o):
+            st = (g.get("pro") or [None, None])[q] or {}
+            ref = [tuple(x) for x in st.get("x_refusals") or () if int(x[0]) <= t1]
+            print(f"   seat {q}{' (defender)' if q == s else ''} refusals to t1: {ref[:10]} | all refused "
+                  f"{st.get('refused_by_kind')} dropped {st.get('dropped_by')} misses {(st.get('x_misses') or [])[:3]}")
 
 
 def _step(tl, t):
@@ -754,6 +876,7 @@ ap.add_argument("--towers", action="store_true", help="with --rush: per sim-leak
 ap.add_argument("--commands", nargs=2, help="MID SLOT: the record's TowerCommand / SetTargeting / PlaceTower inputs")
 ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
 ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
+ap.add_argument("--diverge", help="--run files (+): per record the deaths, pass count, first lives divergence")
 ap.add_argument("--run")
 ap.add_argument("--part")
 ap.add_argument("--ids")
@@ -780,6 +903,8 @@ elif a.commands:
     commands(a.commands[0], int(a.commands[1]))
 elif a.top:
     top(a.top)
+elif a.diverge:
+    diverge(a.diverge, a.ids.split(",") if a.ids else None)  # --ids: the detailed records printed
 elif a.first:
     first(a.first[0], int(a.first[1]), int(a.first[2]))
 elif a.run:
