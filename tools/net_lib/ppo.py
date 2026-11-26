@@ -428,14 +428,14 @@ def run(start: str, minutes: float, workers: int, maps5: list[str], maps10: list
             print(f"game crashed: {type(e).__name__}: {e}", flush=True)
             back_n[0] += 1
 
-        per_update, check_s = None, 300.0
+        per_update = None
         while True:
             if st["last_check_s"] is None or st["train_s"] - st["last_check_s"] >= 60 * CHECK_MINUTES:
-                if time.time() + check_s > end:
+                if time.time() + 1.5 * st.get("check_s", 300.0) > end:
                     break
                 q = time.time()
-                line, nums = checks(pool, st["cur"], st["start"], pl, maps5)
-                check_s = time.time() - q
+                line, _nums = checks(pool, st["cur"], st["start"], pl, maps5)
+                check_s = st["check_s"] = time.time() - q
                 st["checks"] += 1
                 _log(f"CHECK {st['checks']} at update {st['updates']}, games {st['games']}, "
                      f"{st['train_s'] / 3600:.2f} h trained ({check_s:.0f} s): {line}")
@@ -470,10 +470,10 @@ def run(start: str, minutes: float, workers: int, maps5: list[str], maps10: list
             per_update = time.time() - q
             st["train_s"] += per_update
             _save(st)
-            print(f"update {st['updates']}: games {st['games']}, {len(b['a'])} steps, {per_update:.0f} s "
-                  f"(update {time.time() - q2:.0f} s), {len(rs) / per_update:.2f} games/s; "
-                  + ", ".join(f"{k} {v:.4f}" for k, v in info.items() if k != "steps")
-                  + f"; z mean {np.mean([r['z'] for r in rs]):+.2f}", flush=True)
+            if st["updates"] % 10 == 0:
+                print(f"u{st['updates']} g{st['games']} {len(rs) / per_update:.1f} g/s (update {time.time() - q2:.1f} s) "
+                      + " ".join(f"{k[:4]} {v:.4f}" for k, v in info.items() if k in ("entropy", "value", "kl")),
+                      flush=True)
         _log(f"run end: update {st['updates']}, games {st['games']}, {st['train_s'] / 3600:.2f} h trained; "
              f"weights {st['cur']}")
     finally:
