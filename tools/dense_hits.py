@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bloonsim.constants import BLOON_TYPE_FLAGS, DT, STATUS_FLAGS, TARGET_MODE_FLAGS  # noqa: E402
 
 MARGIN = 10.0
-BL_AT = (1, 30, 60, 120)  # --farms: the bloons on the field compared at these ticks after the fork
+BL_AT = (1, 30, 60, 120, 170, 300)  # --farms: the bloons on the field compared at these ticks after the fork
 _BNAME = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
 _SNAME = {v: k for k, v in STATUS_FLAGS.items()}
 _HELD = {STATUS_FLAGS[k] for k in ("BloonChipperSuck", "ShredBloon", "MoveOnCurve")}
@@ -323,7 +323,8 @@ def farms(trace, slot, ats, n=600):
                 print(f"  bloons at +{k + 1}: real {dict(Counter(v[0] for v in rb.values()))} sim "
                       f"{dict(Counter(v[0] for v in sb.values()))} | only real (type, distance) "
                       f"{_unmatched(rb.values(), sb.values())[:8]} | only sim "
-                      f"{_unmatched(sb.values(), rb.values())[:8]}")
+                      f"{_unmatched(sb.values(), rb.values())[:8]} | sim natural list "
+                      f"{side.round.natural_alive} {[(int(b.id[i]), *sb[int(b.id[i])]) for i in range(b.n) if b.natural[i] and int(b.id[i]) in sb][:8]}")
             for c in side.tasks.values():
                 if getattr(c, "kind", None) == "collectable" and c.id not in ids:
                     ids.add(c.id)

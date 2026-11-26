@@ -324,6 +324,7 @@ class Importer:
         self.prev: dict[int, "Frame"] = {}
         self.sent_ids: list[set[int]] = [set(), set()]
         self.grabbed: list[set[int]] = [set(), set()]  # bloon ids seen with BloonChipperSuck (a chipper's store)
+        self.grab_origin: list[dict[int, tuple[float, float]]] = [{}, {}]  # grab task id -> its first frame's px/py
         self.natural_ids: list[dict[int, int]] = [{}, {}]  # natural top-level bloon id -> type flag at spawn
         self.round_start_tick: dict[int, int] = {}
         self.completed: list[int] = [-1, -1]  # round whose completion was seen, per field
@@ -458,6 +459,9 @@ class Importer:
             self._events(frames, T)
         self._drop_transient_tasks()
         self._put_pickups()
+        for s in (0, 1):
+            if s in frames:
+                self._put_grabs(s, frames[s], ctx)
         for s in (0, 1):
             if s in frames:
                 self.prev[s] = frames[s]
@@ -1356,6 +1360,65 @@ class Importer:
                 if bid in grabbed:
                     ws.private["bloon_store"].append(bid)
         grabbed &= alive
+
+    def _put_grabs(self, s: int, fr: "Frame", ctx: Any) -> None:
+        """A Bloonchipper grab in flight (a projectile record of a bloon-store weapon's tower whose target carries
+        BloonChipperSuck): the weapon's first enabled root task is fired at that bloon as ``engine.weapons.fire``
+        does (``spawn_projectile``: ReturnToSender locks the bloon, StartOnTarget runs the collision tasks, so the
+        Suck status), then set to the record: position, previous position, elapsed, origin = the record's previous
+        position in the first frame the importer saw it (the launch point when that is the grab's first frame:
+        StartOnTarget writes the position only); the way back is ``_rts_return_to_origin`` from there. The bloon
+        joins the weapon's store after its shredding bloons."""
+        from bloonsim.engine.projectiles import _rts_return_to_origin, spawn_projectile
+        from bloonsim.engine.tasks import TaskContext, take_snapshot
+        from bloonsim.engine.targeting import heading_to
+        from bloonsim.engine.towers import spec, weapon_ref
+        from bloonsim.engine.weapons import disabled_root_tasks, weapon_camo
+
+        side = self.ms.sides[s]
+        tb = side.bloons
+        sucked = {int(b["id"]) for b in fr.bloons if not b["removed"]
+                  and any(int(x["type"]) == STATUS_FLAGS["BloonChipperSuck"] for x in b["statuses"])}
+        origins, recs = self.grab_origin[s], {}
+        for t in fr.tasks:
+            if t["is_projectile"] and not t["dead"]:
+                recs[int(t["id"])] = t
+                origins.setdefault(int(t["id"]), (float(t["px"]), float(t["py"])))
+        for k in [k for k in origins if k not in recs]:
+            del origins[k]
+        if not sucked:
+            return
+        for gid, t in recs.items():
+            bid = int(t["target_id"])
+            eid = self.tower_ids[s].get(int(t["owner_tower_id"]))
+            tower = side.towers.get(eid) if eid is not None else None
+            if bid not in sucked or tower is None or bid not in tb.id[: tb.n]:
+                continue
+            rt = spec(self.gd, tower)
+            slot = next((j for j, w in enumerate(rt.weapons) if w is not None and w.params.get("UseBloonStore")
+                         and j < len(tower.weapons) and tower.weapons[j] is not None), None)
+            if slot is None:
+                continue
+            ws, w = tower.weapons[slot], rt.weapons[slot]
+            off = set(disabled_root_tasks(ws, w))
+            i = next((i for i, k in enumerate(w.tasks) if i not in off
+                      and (k.params.get("Movement") or {}).get("Type") == "ReturnToSender"), None)
+            if i is None:
+                continue
+            origin = self.ctx.xy(s, *origins[gid])
+            r = tb.row_of(bid)
+            tp = (float(tb.x[r]), float(tb.y[r]))
+            tctx = TaskContext(side=side, gd=self.gd, ctx=ctx, owner_player=tower.owner, tower=tower,
+                               weapon_slot=slot, origin=origin, target_bloon=bid, target_point=tp, hit_row=r,
+                               modifier_snapshot=take_snapshot(tower), path=(i,), ref=weapon_ref(tower, slot),
+                               heading=heading_to(origin[0], origin[1], *tp), can_hit_camo=weapon_camo(self.gd, tower, w))
+            p = spawn_projectile(side, self.gd, ctx, w.tasks[i], tctx=tctx)
+            p.x, p.y = (f32(v) for v in self.ctx.xy(s, float(t["x"]), float(t["y"])))
+            p.prev_x, p.prev_y = (f32(v) for v in self.ctx.xy(s, float(t["px"]), float(t["py"])))
+            p.elapsed = f32(float(t["elapsed"]))
+            p.private["mv"]["origin"] = (f32(origin[0]), f32(origin[1]))
+            _rts_return_to_origin(p)
+            ws.private.setdefault("bloon_store", []).append(bid)
 
     def _head_spawned(self, s: int, fr: "Frame") -> tuple[str, int] | None:
         """(bloon type, bloons) the sent head spawned since the previous frame of this field, or None."""
