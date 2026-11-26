@@ -5,7 +5,7 @@ Engine rules (ES §4, §6, §7.2), CONFIRMED unless noted:
   (``engine.modifiers.recombine_if_dirty``, WS4 seam). Then, per weapon slot: ``FindTarget`` every tick (no
   sticky target), then the weapon state machine (``engine.weapons``). A stunned or disabled tower does not
   process at all, so its timers freeze. ``FiresWeaponsInSequence``: only the current slot of each sequence group
-  runs, plus ManuallyFired slots outside the sequence. Other non-sequenced slots never fire.
+  runs, then every ManuallyFired slot. Other slots never fire (:func:`run_weapon_slots`).
 * **Upgrades apply incrementally at purchase** (``CTowerFactory::ApplyUpgrade``), in purchase order. The rebuild
   model of research/towers/_schema_group_a.md §5 is only an approximation. The static definition of a tower is
   therefore ``GameData.resolved(type, upgrade_seq)``, where ``upgrade_seq`` is the purchase sequence of path
@@ -27,8 +27,9 @@ WS3 implementation notes:
 * A placed tower with an ``AircraftList`` calls ``engine.subtowers.spawn_aircraft(side, gd, ctx, tower)`` (proposed
   WS4 hook, which should create each aircraft with ``create_tower(kind="aircraft", parent_id=tower.id)``);
   until it exists, "AircraftList" is reported as UNIMPLEMENTED.
-* Sequence groups: the current position of each ``FiringSequence`` group lives in ``flags["seq_pos"]`` and
-  advances when the current slot fires (INFERRED).
+* Sequence groups: the current position of each ``FiringSequence`` group lives in ``flags["seq_pos"]``; it
+  advances in the weapon loop (``CBaseTower::Process`` 0x1002b2778-0x1002b27f0, :func:`run_weapon_slots`), not in
+  ``Fire``. INFERRED: the position resets to 0 when the group list changes.
 * ``flags["has_aura"]`` is set when an active, non-ability weapon has a root ``TowerModifier`` task without a
   ``Duration`` (the signal the WS4 seam ``recombine_if_dirty`` reads).
 * ``PlacementFiringSequence`` slots fire once on placement and after each upgrade (research schema A §3).
@@ -44,7 +45,7 @@ from __future__ import annotations
 import enum
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from bloonsim.f32 import f32
 
@@ -720,46 +721,47 @@ def reseed_all_towers(ms: "MatchState") -> None:
 # ----------------------------------------------------------------------------------------------------------
 
 
-def advance_sequence(tower: TowerState, slot: int) -> None:
-    """After ``slot`` fired: advance every FiringSequence group whose current slot it is (INFERRED)."""
-    groups = tower.flags.get("seq_groups")
-    if not groups:
-        return
-    pos = tower.flags.setdefault("seq_pos", [0] * len(groups))
-    for g, grp in enumerate(groups):
-        if grp and grp[pos[g] % len(grp)] == slot:
-            pos[g] = (pos[g] + 1) % len(grp)
+def run_weapon_slots(gd: "GameData", tower: TowerState, rt: "ResolvedTower",
+                     run: Callable[[int], bool | None]) -> None:
+    """The weapon loop of ``CBaseTower::Process`` @0x1002b2658 (ES §6.1 FiresWeaponsInSequence). ``run(slot)`` is
+    one ``CBaseTower::ProcessWeapon``: True when the weapon fired, None when the tower is gone (stop).
 
-
-def runnable_slots(gd: "GameData", tower: TowerState, rt: "ResolvedTower") -> list[int]:
-    """Slots whose weapon runs this tick (ES §6.1 FiresWeaponsInSequence)."""
-    slots = [ws.slot for ws in tower.weapons if ws is not None]
+    Without FiresWeaponsInSequence (+0x275): every slot with a weapon, in slot order (0x1002b29a3-0x1002b2a04).
+    With it (0x1002b26f4-0x1002b2935): for each FiringSequence group (+0x290) in order, its current slot
+    (index +0x2a8[g]); after it ran the index advances (mod the group size) when it fired, or when the slot's
+    enabled flag (+0x48, set before the call) is clear, or when TotalAmmo (+0xfc) > 0 and ammo (+0x10c) == 0. A
+    slot index past the slot list or a slot without weapon is skipped without advancing. Then every slot whose
+    weapon is ManuallyFired (+0xf7) runs, in slot order, listed in a group or not. No other slot runs."""
     in_seq = rt.tower_fields.get("FiresWeaponsInSequence", _base_raw(gd, tower, "FiresWeaponsInSequence", False))
     if not in_seq:
         tower.flags.pop("seq_groups", None)
-        return slots
+        for s in [ws.slot for ws in tower.weapons if ws is not None]:
+            if run(s) is None:
+                return
+        return
     groups = [tuple(g) for g in (rt.tower_fields.get("FiringSequence",
                                                      _base_raw(gd, tower, "FiringSequence", ())) or ())]
     if tower.flags.get("seq_groups") != groups:
         tower.flags["seq_groups"] = groups
         tower.flags["seq_pos"] = [0] * len(groups)
     pos = tower.flags["seq_pos"]
-    current = []
     for g, grp in enumerate(groups):
-        if grp:
-            s = grp[pos[g] % len(grp)]
-            if s not in current:
-                current.append(s)
-    listed = {s for grp in groups for s in grp}
-    out = []
-    for s in slots:
-        if s in current:
-            out.append(s)
-        elif s not in listed:
-            w = rt.weapons[s] if s < len(rt.weapons) else None
-            if w is not None and w.params.get("ManuallyFired"):
-                out.append(s)
-    return out
+        if not grp:
+            continue
+        s = grp[pos[g] % len(grp)]
+        ws = tower.weapons[s] if 0 <= s < len(tower.weapons) else None
+        if ws is None:
+            continue
+        enabled = ws.enabled
+        fired = run(s)
+        if fired is None:
+            return
+        if fired or not enabled or (ws.ammo is not None and ws.ammo <= 0):
+            pos[g] = (pos[g] % len(grp) + 1) % len(grp)
+    for s in [ws.slot for ws in tower.weapons if ws is not None]:
+        w = rt.weapons[s] if s < len(rt.weapons) else None
+        if w is not None and w.params.get("ManuallyFired") and run(s) is None:
+            return
 
 
 def _lifetime_runs(side: "SideState", ctx: "StepContext") -> bool:
@@ -799,25 +801,28 @@ def process_tower(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
         modifiers.recombine_if_dirty(side, gd, ctx, tower)
     except NotImplementedError:
         ctx.report_unimplemented("modifiers.recombine_if_dirty")
+    functional = True
     if tower.modifiers:
         # [pw-sabotage] CBaseTower::ProcessWeapon 0x1002b2ddb: no weapon Process while not functionally enabled
-        # (Knock Out, Team Tower Stun): no targeting, firing or cooldown progress
+        # (Knock Out, Team Tower Stun): no targeting, firing or cooldown progress (ProcessWeapon returns 0)
         from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
 
-        if not functionally_enabled(tower):
-            return
+        functional = functionally_enabled(tower)
     rt = spec(gd, tower, ctx_policy(ctx))
-    for slot in runnable_slots(gd, tower, rt):
+
+    def run(slot: int) -> bool | None:
         ws = tower.weapons[slot]
         w = rt.weapons[slot] if slot < len(rt.weapons) else None
-        if ws is None or w is None:
-            continue
+        if ws is None or w is None or not functional:
+            return False
+        fired = False
         try:
-            process_weapon(side, gd, ctx, tower, ws, w, global_range=global_range)
+            fired = process_weapon(side, gd, ctx, tower, ws, w, global_range=global_range)
         except NotImplementedError as e:
             ctx.report_unimplemented(f"weapon:{tower.type_name}:{slot}:{e}")
-        if tower.id not in side.towers:
-            return
+        return bool(fired) if tower.id in side.towers else None
+
+    run_weapon_slots(gd, tower, rt, run)
 
 
 def process_towers(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None:
