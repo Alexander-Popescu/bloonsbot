@@ -1,0 +1,514 @@
+"""Base validity games (both seats replayed) per pool record, with each replayed seat's engine refusals (tick, reason,
+input kind), record-cash sync raises / cuts, bank sets; and the table of two such files.
+
+  validity_seats.py --run OUT.json [--part K/N] [--ids ID,ID]
+  validity_seats.py --table OUT.json[+OUT2.json ...] [--vs BEFORE.json[+...]]
+"""
+import argparse
+import json
+import statistics
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from bloonsim.league import validity as V  # noqa: E402
+from bloonsim.league import paths  # noqa: E402
+from bloonsim.players import pro as P  # noqa: E402
+
+
+class _Log(Counter):
+    def __init__(self, owner):
+        super().__init__()
+        self.owner, self.log = owner, []
+
+    def __setitem__(self, k, v):
+        if v > self.get(k, 0):
+            self.log.append((int(getattr(self.owner, "_tnow", -1)), k))
+        super().__setitem__(k, v)
+
+
+def _patch():
+    cls = P.ProReplayPlayer
+    o_init, o_stats = cls._init_state, cls.stats
+
+    def init(self, *a, **kw):
+        o_init(self, *a, **kw)
+        self.refused_by = _Log(self)
+        self._x = [0.0, 0.0, 0]
+
+    def stats(self):
+        try:
+            return _stats(self)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            raise
+
+    def _stats(self):
+        st = dict(o_stats(self))
+        st["x_refusals"] = list(self.refused_by.log)
+        st["x_raise"], st["x_cut"], st["x_syncs"] = round(self._x[0], 1), round(self._x[1], 1), self._x[2]
+        st["x_misses"] = [list(m) for m in getattr(self, "core_misses", [])]
+        return st
+    cls._init_state, cls.stats = init, stats
+    if hasattr(cls, "_set_cash"):
+        o_set = cls._set_cash
+
+        def set_cash(self, v):
+            d = float(v) - float(self._cash_r.state.players[self.player].cash)
+            if abs(d) > 1e-3:
+                self._x[0 if d > 0 else 1] += d
+                self._x[2] += 1
+            o_set(self, v)
+        cls._set_cash = set_cash
+    V._pro_summary = lambda st: st
+
+
+def run(out, part, ids):
+    from bloonsim.league.pool import load_pool
+    _patch()
+    mids = ids.split(",") if ids else V.pool_records(load_pool())
+    if part:
+        k, n = (int(x) for x in part.split("/"))
+        mids = mids[k::n]
+    res = []
+    for mid in mids:
+        rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+        g = V.run_match(rec, "base")
+        g["map"] = rec.get("map")
+        g["rec_result"] = rec.get("result")
+        print(mid, g["end"], g["lives"], g["wall_s"], (g["crash"] or "")[-300:], flush=True)
+        res.append(g)
+        Path(out).write_text(json.dumps({"detail": res}, default=str))
+
+
+def _load(spec):
+    return {g["match_id"]: g for p in spec.split("+") for g in json.loads(Path(p).read_text())["detail"]}
+
+
+def _seat(g, s):
+    """lives diffs per round (sim lives at the round's last sample - record lives at the next round start), death
+    status, refusals, cash."""
+    rec = g["record"][str(s)]
+    sim = {int(x[0]): x for x in g["rounds"][s]}
+    d = {int(x["r"]): int(sim[int(x["r"])][1]) - int(x["lives_end"]) for x in rec["rounds"]
+         if int(x["r"]) in sim and x.get("lives_end") is not None and sim[int(x["r"])][1] is not None}
+    lives = g.get("lives") or [None, None]
+    sim_dead = lives[s] is not None and int(lives[s]) <= 0
+    rd = bool(rec.get("died"))
+    death = ("sim died r%s, record alive" % g["end"]["round"]) if sim_dead and not rd else (
+        "record died r%s, sim alive" % rec.get("death_round")) if rd and not sim_dead and not (
+        lives[1 - s] is not None and int(lives[1 - s]) <= 0) else None
+    if rd and sim_dead and abs(int(g["end"]["round"]) - int(rec.get("death_round"))) > V.DEATH_ROUNDS:
+        death = "died r%s, record r%s" % (g["end"]["round"], rec.get("death_round"))
+    pro = (g.get("pro") or [None, None])[s] or {}
+    first = next((r for r in sorted(d) if d[r] != 0), None)
+    rtick = {int(x["r"]): int(x["tick"]) for x in rec["rounds"]}
+    return {"d": d, "death": death, "ref": pro.get("refused", 0), "ref_by": pro.get("refused_by_kind") or {},
+            "ref_first": (pro.get("x_refusals") or [None])[0], "drop": pro.get("dropped_by") or {},
+            "raise": pro.get("x_raise"), "cut": pro.get("x_cut"), "syncs": pro.get("x_syncs"),
+            "cash_set_abs": pro.get("cash_set_abs"), "bank_set": pro.get("bank_set"),
+            "bank_set_abs": pro.get("bank_set_abs"), "first": first, "first_tick": rtick.get(first),
+            "misses": pro.get("x_misses") or []}
+
+
+def table(spec, vs):
+    A = _load(spec)
+    B = _load(vs) if vs else {}
+    bands = V.bands()
+    agg = {b: [] for b, _lo, _hi in bands}
+    aggb = {b: [] for b, _lo, _hi in bands}
+    nref = ndeath = nrefb = ndeathb = 0
+    for mid in sorted(A):
+        g = A[mid]
+        if g.get("crash"):
+            print(f"{mid} CRASH {g['crash'][-300:]}")
+            continue
+        for s in (0, 1):
+            x = _seat(g, s)
+            y = _seat(B[mid], s) if mid in B and not B[mid].get("crash") else None
+            for b, lo, hi in bands:
+                agg[b] += [abs(v) for r, v in x["d"].items() if lo <= r <= hi]
+                if y:
+                    aggb[b] += [abs(v) for r, v in y["d"].items() if lo <= r <= hi]
+            nref += x["ref"] > 0
+            ndeath += x["death"] is not None
+            if y:
+                nrefb += y["ref"] > 0
+                ndeathb += y["death"] is not None
+            sa = sum(abs(v) for v in x["d"].values())
+            sb = sum(abs(v) for v in y["d"].values()) if y else None
+            mx = max(x["d"].items(), key=lambda kv: abs(kv[1]), default=(None, 0))
+            print(f"{mid}/{s} {g.get('map')} | refused {x['ref']} {x['ref_by']} first {x['ref_first']} | drop "
+                  f"{x['drop']} | sum|dl| {sa} (before {sb}) max r{mx[0]}:{mx[1]:+d} first r{x['first']} "
+                  f"t{x['first_tick']} | death {x['death']} (before {y['death'] if y else '-'}) | sync +{x['raise']} "
+                  f"{x['cut']} n{x['syncs']} banks {x['bank_set']} abs {x['bank_set_abs']}"
+                  + (f" | before refused {y['ref']} {y['ref_by']} first {y['ref_first']} first-diff r{y['first']}"
+                     if y else ""))
+            if x["misses"]:
+                print("    misses", x["misses"][:4])
+    for b, _lo, _hi in bands:
+        v, w = agg[b], aggb[b]
+        if v:
+            print(f"band {b}: rounds {len(v)} median |dl| {statistics.median(v)} worst {max(v)} nonzero "
+                  f"{sum(1 for z in v if z)}" + (f" | before: rounds {len(w)} median {statistics.median(w)} worst "
+                                                 f"{max(w)} nonzero {sum(1 for z in w if z)}" if w else ""))
+    print(f"seats with a refusal {nref} (before {nrefb}); death mismatches {ndeath} (before {ndeathb})")
+
+
+def top(spec, rmax=10, n=5):
+    """The ``n`` seats with the largest |lives difference| at a round end in rounds 1..rmax (one row per seat)."""
+    rows = []
+    for mid, g in sorted(_load(spec).items()):
+        if g.get("crash"):
+            continue
+        for s in (0, 1):
+            d = {r: v for r, v in _seat(g, s)["d"].items() if r <= rmax}
+            if d:
+                r, v = max(d.items(), key=lambda kv: (abs(kv[1]), -kv[0]))
+                rows.append((abs(v), f"{mid}/{s} {g.get('map')} r{r} {v:+d} | " + " ".join(
+                    f"{k}:{x:+d}" for k, x in sorted(d.items()) if x)))
+    for _v, line in sorted(rows, reverse=True)[:n]:
+        print(line)
+
+
+def _step(tl, t):
+    v = None
+    for tt, n in tl:
+        if tt <= t:
+            v = n
+        else:
+            break
+    return v
+
+
+def first(mid, slot, rnd, win=120):
+    """Seat ``slot`` of ``mid``'s base game: the record's lives samples against the sim's lives (LIVES_LOST /
+    LIVES_GAINED events) per tick; the first tick they part (from the game start, and from round ``rnd``'s start),
+    the lives steps of both and the sim's leaks around it, then the seat's towers there (sim, with their placement
+    ordinal) beside the record's board and its other inputs."""
+    from bloonsim.players.pro import record_round_starts
+    rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+    off = int(rec.get("tick_offset") or 0)
+    rst = record_round_starts(dict(rec))
+    end = rst.get(int(rnd) + 1, 1 << 40)
+    game = V.RecordGame(rec, "base")
+    r = game.r
+    lives0 = int(r.state.players[slot].lives)
+    rtl = [(int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(slot)) or () if n is not None]
+    stl, leaks, rej, built, i, cur = [(0, lives0)], [], [], [], 0, lives0
+    while r.tick <= end + 60 and game.advance(60):
+        evs = r.state.events.events
+        for e in evs[i:]:
+            k = str(getattr(e.kind, "value", e.kind))
+            if e.player != slot:
+                continue
+            if k in ("lives_lost", "lives_gained"):
+                cur += (-1 if k == "lives_lost" else 1) * int(e.data.get("amount") or 0)
+                stl.append((int(e.tick), cur))
+            elif k == "bloon_leaked":
+                leaks.append((int(e.tick), e.data.get("type"), "sent" if e.data.get("sent") else "round",
+                              e.data.get("rbe"), {kk: vv for kk, vv in e.data.items()
+                                                  if kk not in ("type", "sent", "rbe")}))
+            elif k == "action_rejected":
+                rej.append((int(e.tick), dict(e.data)))
+            elif k in ("tower_placed", "tower_upgraded", "tower_sold", "power_activated", "power_used"):
+                built.append((int(e.tick), k, {kk: vv for kk, vv in e.data.items() if kk in (
+                    "tower_id", "type", "path", "tier", "power", "tower")}))
+        i = len(evs)
+    ticks = sorted({t for t, _ in rtl} | {t for t, _ in stl})
+
+    def part(t0):
+        """The first tick at or after t0 where the sim's lives are none of the record's within ``J`` ticks and the
+        record's none of the sim's (a leak stamped up to J ticks apart in both is not a part)."""
+        J = 12
+
+        def near(tl, t):
+            return {_step(tl, t - J)} | {n for tt, n in tl if t - J <= tt <= t + J}
+        for t in ticks:
+            if t < t0 or t > end:
+                continue
+            a, b = _step(stl, t), _step(rtl, t)
+            if a is not None and b is not None and a not in near(rtl, t) and b not in near(stl, t):
+                return t
+        return None
+
+    def rnd_of(t):
+        return max((k for k, v in rst.items() if v <= t), default=0)
+    print(f"{mid}/{slot} map {rec.get('map')} offset {off} record round starts (engine) "
+          f"{ {k: v for k, v in sorted(rst.items()) if k <= rnd + 1} }")
+    print("rejected (engine) this seat:", rej[:6])
+    T = None
+    for label, t0 in (("from the start", 0), (f"from round {rnd}", rst.get(int(rnd), 0))):
+        t = part(t0)
+        print(f"== first part {label}: tick {t} (round {rnd_of(t) if t is not None else None})")
+        if t is None:
+            continue
+        T = t  # the board is shown at the round's part
+        rs = [(tt, n) for tt, n in rtl if t - 300 <= tt <= t + 300]
+        ss = [(tt, n) for tt, n in stl if t - 300 <= tt <= t + 300]
+        print("   record steps", rs)
+        print("   sim steps   ", ss)
+        print(f"   at +{win}: sim {_step(stl, t + win)} record {_step(rtl, t + win)}; next round start "
+              f"{rst.get(rnd_of(t) + 1)}")
+        print("   sim leaks t-60..t+60:", [x for x in leaks if t - 60 <= x[0] <= t + 60])
+    if T is None:
+        return
+    # the board at T
+    game = V.RecordGame(rec, "base")
+    r = game.r
+    while r.tick < T and game.advance(min(60, T - r.tick)):
+        pass
+    pl = game.players[slot]
+    inv = {v: k for k, v in pl._placed.items() if v is not None}
+    print(f"-- sim towers at tick {r.tick} (lives {r.state.players[slot].lives}):")
+    for tw in sorted(r.state.sides[slot].towers.values(), key=lambda x: x.id):
+        if tw.kind != "tower":
+            continue
+        print(f"   ord {inv.get(tw.id)} id {tw.id} {tw.type_name} {tw.p1}/{tw.p2} ({tw.x:.0f},{tw.y:.0f}) "
+              f"{tw.targeting}")
+    board, other = {}, []
+    for a in sorted(rec.get("actions") or (), key=lambda a: int(a["tick"])):
+        t = int(a["tick"]) - off
+        if int(a.get("p", -1)) != slot or t > T:
+            continue
+        k, typ = a.get("tower"), a.get("type")
+        if typ == "PlaceTower":
+            board[int(k)] = [a.get("tower_type"), 0, 0, a.get("x"), a.get("y"), None]
+        elif typ == "UpgradeTower" and k is not None and int(k) in board and a.get("path") in (0, 1):
+            board[int(k)][1 + int(a["path"])] += 1
+        elif typ == "SellTower" and k is not None:
+            board.pop(int(k), None)
+        elif typ == "SetTargeting" and k is not None and int(k) in board:
+            board[int(k)][5] = {kk: vv for kk, vv in a.items() if kk not in ("tick", "p", "tower", "type")}
+        if typ not in ("SendBloons", "CollectIds", "CollectAt", "HoverCollect", "SetCursor") and t >= T - 1500:
+            other.append((t, {kk: vv for kk, vv in a.items() if kk in ("type", "tower", "tower_type", "path", "power",
+                                                                         "targeting", "ability")}))
+    print("-- record board at that tick (ordinal: type p1 p2 x y last SetTargeting):")
+    for k, v in sorted(board.items()):
+        print(f"   ord {k} {v}")
+    print("-- record's tower / power inputs of this seat T-1500..T:", other[-12:])
+    print("-- sim's tower / power events of this seat T-1500..T:", [x for x in built if T - 1500 <= x[0] <= T][-12:])
+    st = pl.stats()
+    print("-- replayed seat: dropped", st.get("dropped_by"), "refused", st.get("refused_by_kind"), "misses",
+          [m for m in pl.core_misses if m[0] <= T])
+
+
+def rush(mid, slot, t0, t1):
+    """Defender ``slot`` of ``mid``'s base game, engine ticks t0..t1: the sender's recorded SendBloons inputs and
+    the record's ``sends`` rows, the sim's send events, every sent bloon that appears on the defender's field at the
+    track start (distance < 5: first tick, type, speed seen), its leak tick or the tick it was gone (popped), and the
+    record's lives steps; per send group the spawn ticks, spacing and count."""
+    from collections import defaultdict
+    rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+    off = int(rec.get("tick_offset") or 0)
+    snd = 1 - int(slot)
+    print("record SendBloons of the sender:")
+    for a in rec.get("actions") or ():
+        t = int(a["tick"]) - off
+        if a.get("type") == "SendBloons" and int(a.get("p", -1)) == snd and t0 - 400 <= t <= t1:
+            print("  ", t, {k: v for k, v in a.items() if k not in ("income_before", "dt", "category", "p")})
+    for k in ("sends",):
+        rows = rec.get(k)
+        if isinstance(rows, dict):
+            rows = rows.get(str(snd)) or rows.get(str(slot))
+        print(f"record {k} rows in the window:", [x for x in rows or () if isinstance(x, (list, tuple)) and x
+                                                and t0 - 400 <= int(x[0]) - off <= t1][:30] if rows else None)
+    game = V.RecordGame(rec, "base")
+    r = game.r
+    while r.tick < t0 - 400 and game.advance(min(60, t0 - 400 - r.tick)):
+        pass
+    seen, gone, leak, i = {}, {}, {}, len(r.state.events.events)
+    sends = []
+    order = game.gd.bloon_order
+    from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
+    off_ticks = []
+    while r.tick <= t1 and game.advance(1):
+        sd = r.state.sides[slot]
+        if any(tw.kind == "tower" and not functionally_enabled(tw) for tw in sd.towers.values()):
+            off_ticks.append(int(r.tick))
+        b = sd.bloons
+        alive = set()
+        for j in range(b.n):
+            if not b.alive[j]:
+                continue
+            bid = int(b.id[j])
+            alive.add(bid)
+            if bid not in seen and bool(b.sent[j]):
+                seen[bid] = (int(r.tick), order[int(b.type_idx[j])], round(float(b.distance[j]), 1))
+        for bid in list(seen):
+            if bid not in alive and bid not in gone:
+                gone[bid] = int(r.tick)
+        evs = r.state.events.events
+        for e in evs[i:]:
+            k = str(getattr(e.kind, "value", e.kind))
+            if k == "bloon_leaked" and e.player == slot:
+                leak[int(e.data.get("id"))] = (int(e.tick), e.data.get("type"), e.data.get("rbe"))
+            elif k in ("send_queued", "send_started", "send_purchased"):
+                sends.append((int(e.tick), k, e.player, {kk: vv for kk, vv in e.data.items()
+                                                       if not isinstance(vv, (list, dict))}))
+        i = len(evs)
+    for p in (0, 1):
+        q = [(t, d.get("posted_tick"), d.get("bloonset")) for t, k, pp, d in sends if k == "send_queued" and pp == p]
+        st = [t for t, k, pp, _d in sends if k == "send_started" and pp == p]
+        print(f"sim send_queued on player {p} (queued, posted, set; transit = queued - posted):",
+              [(t, pt, s, t - int(pt)) for t, pt, s in q if pt is not None][:30])
+        print(f"sim send_started on player {p}:", st[:40], "gaps", [b - a for a, b in zip(st, st[1:])][:40])
+    print("record powers of both seats in the window:",
+          [(int(a["tick"]) - off, a.get("p"), a.get("power"), a.get("x"), a.get("y")) for a in rec.get("actions") or ()
+           if a.get("type") == "ActivatePower" and t0 - 1200 <= int(a["tick"]) - off <= t1])
+    print("defender towers not functionally enabled (stun / knock-out): ticks",
+          (off_ticks[0], off_ticks[-1], len(off_ticks)) if off_ticks else None)
+    roots = {bid: v for bid, v in seen.items() if v[2] < 5}
+    grp = defaultdict(list)
+    for bid, (t, typ, _d) in sorted(roots.items(), key=lambda kv: kv[1][0]):
+        grp[typ].append((t, bid))
+    print("sim sent bloons entering the defender's track (distance < 5 when first seen), by type:")
+    for typ, xs in grp.items():
+        ts = [t for t, _ in xs]
+        gaps = [b - a for a, b in zip(ts, ts[1:])]
+        lk = [leak[bid][0] - t for t, bid in xs if bid in leak]
+        print(f"   {typ}: n {len(ts)} first {ts[0]} last {ts[-1]} gaps {gaps[:40]}")
+        print(f"      leaked whole {len(lk)} (spawn->leak ticks {sorted(lk)[:3]}..{sorted(lk)[-3:] if lk else ''}); "
+              f"gone (popped) {sum(1 for _t, bid in xs if bid in gone and bid not in leak)}")
+    kids = {bid: v for bid, v in seen.items() if v[2] >= 5}
+    lk = defaultdict(int)
+    for bid, (t, typ, rbe) in leak.items():
+        lk[(typ, "root" if bid in roots else "child" if bid in kids else "other")] += 1
+    print("sim leaks in the window by type / origin:", dict(lk), "lives", sum(v[2] or 0 for v in leak.values()))
+    rtl = [(int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(slot)) or () if n is not None]
+    rs = [(t, n) for t, n in rtl if t0 - 400 <= t <= t1]
+    print("record lives steps:", rs, "lost", (rs[0][1] - rs[-1][1]) if rs else 0)
+
+
+def tower(name, seqs):
+    """The sim's resolved weapons (``data.upgrades.resolve_tower``) of tower ``name`` per upgrade sequence ("p1/p2"
+    pairs, path 1 bought first): per active slot the weapon fields and each task's parameters."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.data.upgrades import resolve_tower
+    gd = load_game_data()
+    for s in seqs.split(","):
+        p1, p2 = (int(x) for x in s.split("/"))
+        rt = resolve_tower(gd, name, (0,) * p1 + (1,) * p2)
+        print(f"== {name} {p1}/{p2} camo {rt.can_target_camo} active {rt.active_slots}")
+        for i, w in enumerate(rt.weapons):
+            if w is None or (i < len(rt.active_slots) and not rt.active_slots[i]):
+                continue
+            print(f"   slot {i}", {k: v for k, v in w.params.items() if not isinstance(v, (list, dict))})
+            for tk in w.walk():
+                print(f"      {tk.type}", {k: v for k, v in tk.params.items() if k not in ("Tasks", "SpriteFile")})
+
+
+def trace_bloons(path, nshow=60):
+    """A live ``.btrace``: per field and bloon type, the track distance a bloon moves per tick between consecutive
+    frames (same id, same path, no status other than Camo / Regen, not popped), split by origin (sent: a new bloon at
+    distance < 5 in a tick the field's sent queue lost a bloon; round: other new bloons at distance < 5; child: first
+    seen further in), beside the sim's ``base_speed * speed_multiplier * DT``; the sent entries (tick, type,
+    distance) with their gaps, and the sent waves seen (type, count, interval)."""
+    import statistics as S
+    from collections import defaultdict
+    from bloonsim.constants import BLOON_TYPE_FLAGS, DT, STATUS_FLAGS
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.trace.reader import Trace
+    name = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
+    keep = STATUS_FLAGS.get("Camo", 0) | STATUS_FLAGS.get("Regen", 0)
+    from bloonsim.engine.bloons import bloon_speed
+    from bloonsim.trace.setup import trace_setup
+    tr = Trace.open(path)
+    st = trace_setup(tr, load_game_data(), fit_map=False)
+    gd = load_game_data(None, st.mode, st.ruleset) if st.mode and st.ruleset else load_game_data()
+    print("setup", st.map_name, st.mode, st.ruleset, "rules speed_modifier", gd.rules.speed_modifier,
+          "difficulty ramp", gd.rules.difficulty_bloon_speed_round, gd.rules.difficulty_bloon_speed_increase_per_round)
+    rnd = defaultdict(set)
+    prev, origin, qprev = {}, {}, {}
+    sp = defaultdict(list)
+    entries = defaultdict(list)
+    waves = defaultdict(dict)
+    every = set()
+    for fr in tr.frames():
+        s = fr.slot
+        every.add(fr.frame.get("recorded_every"))
+        q = sum(int(w["count"]) for w in fr.waves if w["queue"] == 0)
+        for w in fr.waves:
+            if w["queue"] == 0:
+                waves[s].setdefault(w["id"], (fr.tick, name.get(w["bloon_type"], w["bloon_type"]), w["count"],
+                                              round(w["raw_interval"], 4), round(w["interval"], 4),
+                                              round(w["duration"], 4)))
+        sent_now = qprev.get(s) is not None and q < qprev[s]
+        qprev[s] = q
+        cur = {}
+        for b in fr.bloons:
+            if b["removed"]:
+                continue
+            bid, typ = b["id"], name.get(b["type"], b["type"])
+            cur[bid] = (fr.tick, float(b["distance"]), typ, b["path_index"], int(b["status_mask"]) & ~keep,
+                        bool(b["flags"][4]))
+            if (s, bid) not in origin:
+                o = ("sent" if sent_now else "round") if float(b["distance"]) < 5 else "child"
+                origin[(s, bid)] = o
+                if o == "sent":
+                    entries[s].append((fr.tick, typ, round(float(b["distance"]), 2)))
+            p = prev.get(s, {}).get(bid)
+            if p and fr.tick - p[0] == 1 and p[3] == b["path_index"] and not p[4] and not cur[bid][4] \
+                    and not p[5] and p[2] == typ:
+                sp[(typ, origin[(s, bid)])].append(float(b["distance"]) - p[1])
+                rnd[(typ, origin[(s, bid)])].add(int((fr.round or {}).get("round") or 0))
+        prev[s] = cur
+    print("recorded_every", every)
+    print("type origin | n  median  mean (track distance per tick) | data base*mult*DT | engine bloon_speed*DT "
+          "(round of the samples) | ratio real/engine")
+    for (typ, o), v in sorted(sp.items()):
+        bd = gd.bloons.get(typ)
+        raw = float(bd.base_speed) * float(bd.speed_multiplier) * DT if bd else float("nan")
+        rs = sorted(rnd[(typ, o)])
+        eng = float(bloon_speed(gd, typ, rs[len(rs) // 2])) * DT if bd and rs else float("nan")
+        med = S.median(v)
+        print(f"  {typ:8s} {o:6s} | {len(v):6d} {med:.4f} {S.mean(v):.4f} | {raw:.4f} | {eng:.4f} (r{rs[:1]}..{rs[-1:]})"
+              f" | {med / eng:.4f}")
+    for s in sorted(entries):
+        e = entries[s]
+        print(f"slot {s} sent entries: {len(e)}; first {nshow}:", e[:nshow])
+        print(f"   gaps:", [b[0] - a[0] for a, b in zip(e, e[1:])][:nshow])
+        print(f"   sent waves (first tick, type, count, raw_interval, interval, duration):",
+              list(waves[s].values())[:20])
+
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--trace-bloons", help="a live .btrace: real bloon speeds by type and origin, sent spacing")
+ap.add_argument("--skip-power", help="POWER: the replayed seats' recorded inputs of this power are not played")
+ap.add_argument("--tower", nargs=2, help="NAME P1/P2,P1/P2: the sim's resolved weapons per tier")
+ap.add_argument("--rush", nargs=4, help="MID SLOT T0 T1: the sent bloons on the defender's track against the record")
+ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
+ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
+ap.add_argument("--run")
+ap.add_argument("--part")
+ap.add_argument("--ids")
+ap.add_argument("--table")
+ap.add_argument("--vs")
+ap.add_argument("--nobanks", action="store_true", help="the record-cash sync leaves the banks alone (before c466f2da)")
+a = ap.parse_args()
+if a.skip_power:
+    _o_reset = P.ProReplayPlayer.reset
+
+    def _reset(self, info):
+        _o_reset(self, info)
+        self._powers = frozenset(p for p in self._powers if p != a.skip_power)  # its inputs are dropped ("power")
+    P.ProReplayPlayer.reset = _reset
+if a.nobanks:
+    P.ProReplayPlayer._set_banks = lambda self, t: None
+if a.trace_bloons:
+    trace_bloons(a.trace_bloons)
+elif a.tower:
+    tower(*a.tower)
+elif a.rush:
+    rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]))
+elif a.top:
+    top(a.top)
+elif a.first:
+    first(a.first[0], int(a.first[1]), int(a.first[2]))
+elif a.run:
+    run(a.run, a.part, a.ids)
+else:
+    table(a.table, a.vs)
