@@ -185,14 +185,15 @@ def _doc(map_name: str) -> dict[str, Any]:
         return {}
 
 
-def load(map_name: str, side: str) -> Plan:
-    """The plan of ``map_name``'s ``side`` (``left`` / ``right``); an empty one when the map has no plan file. A
+def load(map_name: str, side: str, doc: dict[str, Any] | None = None) -> Plan:
+    """The plan of ``map_name``'s ``side`` (``left`` / ``right``) in the map's plan file (``doc``: a plan file's
+    content given instead); an empty one when the map has no plan file. A
     side in the old format (a list of steps with ``round`` / ``offset``) loads as: its farm and eco steps the
     economy in order, its other buy / upgrade steps the defence in order with their ``round``; its sell, target and
     power steps are not read."""
     from bloonsim.economy.sells import ECO_TOWERS
 
-    v = _doc(map_name).get(str(side)) or {}
+    v = (_doc(map_name) if doc is None else doc).get(str(side)) or {}
     if isinstance(v, dict):
         return Plan(*(tuple(step_from(s) for s in v.get(k) or ()) for k in ("economy", "defence")))
     old = [s for s in v if s.get("kind") in KINDS]

@@ -194,7 +194,12 @@ class PlanPlayer:
 
     def __init__(self, gd: Any = None, *, log_sink: Any = None, seed: int = 1,
                  echo: Callable[[str], None] | None = None, towers: Sequence[str] = (),
-                 own_schedule: bool = True) -> None:
+                 own_schedule: bool = True, params: dict[str, Any] | None = None,
+                 plan: dict[str, Any] | None = None) -> None:
+        #: the decision code's numbers by name (every key accepted; none read yet)
+        self.params = dict(params or {})
+        #: a plan file's content played instead of the map's plan file (``plan.load``'s ``doc``); None: the file
+        self.plan_doc = plan
         self._fresh: list[str] = []  # the notes not yet in a ``plan`` record
         self.gd = gd
         self.log_sink = log_sink
@@ -360,7 +365,7 @@ class PlanPlayer:
         self.opening = R.round_lives(self._round, st)
         if self.steps is None:
             sd = st.sides[me]
-            self.steps = P.load(str(sd.map_name), str(sd.map_side))
+            self.steps = P.load(str(sd.map_name), str(sd.map_side), self.plan_doc)
             self._note(f"plan {sd.map_name} {sd.map_side}: {len(self.steps.economy)} economy, "
                        f"{len(self.steps.defence)} defence steps")
         self.enact_results(getattr(obs, "action_results", None) or ())
