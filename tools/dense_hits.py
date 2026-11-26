@@ -874,7 +874,7 @@ def main():
         return
     ctx = LiveContext.from_trace_context(tc)
     imp = Importer(ctx)
-    real, towers, roots, shots0, rws, sws, rair, sair = [], {}, defaultdict(list), {}, [], [], {}, {}
+    real, towers, roots, shots0, rws, sws, rair, sair, aims = [], {}, defaultdict(list), {}, [], [], {}, {}, []
     seen, qprev, prev_alive = set(), None, {}
     for snap in snapshots_of(tr.frames()):
         if snap.tick <= a.at:
@@ -893,6 +893,11 @@ def main():
             for i, v in tw.items():
                 shots0.setdefault(i, v[3])
             rws.append((snap.tick, _real_weapons(fr)))
+            for t_ in fr.towers if a.detail is not None else ():  # the detail tower's manual target when it moves
+                if t_["id"] == a.detail and "manual_x" in t_:
+                    p_ = (round(float(t_["manual_x"]), 1), round(float(t_["manual_y"]), 1))
+                    if not aims or aims[-1][1] != p_:
+                        aims.append((snap.tick, p_))
             if snap.tick - a.at in BL_AT:
                 rair[snap.tick] = {x["id"]: imp.ctx.xy(a.slot, float(x["x"]), float(x["y"]))
                                    for x in fr.aircraft or () if not x["removed"]}
@@ -995,6 +1000,7 @@ def main():
             print(f"  {lab} projectiles of tower {a.detail} (first, last, pierce first..last, pops, child-same):",
                   [(q["first"], q["last"], f"{q['pierce0']}..{q['pierce']}", len(q["pops"]), q["child_same"])
                    for q in PP.values() if q["owner"] == a.detail])
+        print(f"  real manual target of tower {a.detail} (tick, game x y; each change):", aims[:40])
     real0 = (a.at, *_real_tick(fr_at, tr)[:3])
     print("  sim hit rings seeded at the fork (projectile hit id: bloons):", {k: sorted(v) for k, v in seeded.items()})
     for lab, (_, lay0, PP) in (("real", analyse([real0] + real[:2], towers, radius, rbe)),
