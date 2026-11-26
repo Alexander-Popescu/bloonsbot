@@ -195,7 +195,7 @@ Every call (`act`, `player.py:275`), in order:
   death tick)`; else `score(mean economy of the three, fewest lives left)`.
 - Enumeration (`candidates`): from `base`, every sequence of `N_MOVES` moves F (next farm at its first free spot),
   T (next path-0 tier of the first farm under tier 4, other path at most 2), E (an eco item of the round's eco set
-  at `ECO_STEP` more income, merged into a free eco item it follows); a sequence with an impossible move is left
+  at `ECO_STEPS[0]` more income, merged into a free eco item it follows); a sequence with an impossible move is left
   out. Each with every defence opening: none, or one tower of each defence type at its first free spot by round K+1
   or K+2. These and `prev` are valued.
 - Spot pass (`spot_pass`, on the enumeration's best): each free defence buy item in turn at each of its first
@@ -205,9 +205,10 @@ Every call (`act`, `player.py:275`), in order:
 - Refine: the beam starts as the best `WIDTH` valued plus the best of each defence opening. A layer values (by
   `WORKERS` processes) every new child of the beam's plans under `MAX_ITEMS` items: one item inserted after the
   fixed items (a tier after its tower's items) or one free item removed (an eco item, a tower's last item);
-  economy: next farm, each open farm tier (at most 4, other path at most 2), an eco item at every place; defence:
+  economy: next farm, each open farm tier (at most 4, other path at most 2), an eco item at every place at each of
+  `ECO_STEPS` more income (an economy child with an eco item at or below an eco target before it is dropped); defence:
   each defence type at its first free spot, each open tier of a listed tower, each without a round, by K+1, by
-  K+2. Stop: no new child, or the layer's best does not beat the best valued before it. Next beam: the layer's best
+  K+2. Stop: no new child, or the layer's best beats the best valued before it by less than `MIN_GAIN`. Next beam: the layer's best
   `WIDTH` plus the best of each defence timing (round of the first defence item with one); same lists, one node.
   Then the spot pass on the best valued plan; its plan is returned.
 - Saved: `game_data/league/ladder/<version>/own/r<K>/search/<map>_<side>.json` (`plan-search/3`: value, the three
@@ -307,7 +308,7 @@ own `EconomyPower_*` leaves the seat out of M5 only.
 | `RUSH_TICKS`, `RUSH_N`, `DELAY_TICKS`, `PANEL_DELAY_TICKS`, `KILL_MARGIN`, `KILL_AHEAD`, `KILL_N`, `KILL_LAG` | 3600, 3, 9, 50, 1.25, 2.0, 3, 450 | `react.py` |
 | `NEW_SPOTS`, `_EXTRA_LIVES` | 3, 1,000,000 | `react.py` |
 | `PERIOD_TICKS`, `URGENT_TICKS`, `RETRY_TICKS`, `JITTER_PX`, `MOVED_PX` | 60 (`THINK_TICKS`), 15 (`DELAY_TICKS` + 6), 240, 7.0 px, 12.0 px | `player.py` |
-| `WIDTH`, `MAX_ITEMS`, `WORKERS`, `ECO_STEP`, `N_MOVES`, `N_SPOTS`, `N_TOP`, `CHUNK`, `N_COVER` | 3, 16, 12, 10.0, 4, 5, 10, 60, 12 | `search.py` |
+| `WIDTH`, `MAX_ITEMS`, `WORKERS`, `ECO_STEPS`, `MIN_GAIN`, `N_MOVES`, `N_SPOTS`, `N_TOP`, `CHUNK`, `N_COVER` | 3, 16, 12, (10.0, 30.0, 60.0), 20.0, 4, 5, 10, 60, 12 | `search.py` |
 | `FARM_SPOTS`, `FARM_MIN` | 8, 3 | `tools/ladder_lib/atoms.py` |
 | `FARM_KEEP_CLEAR` (levels) | Apprentice 3 + Chipper 2; 2 + 1; 1 + 1; none | `tools/ladder_lib/atoms.py` |
 | `COVER_SEP_PX`, `COVER_GRID_PX` | 24.0 px, 8.0 px | `tools/ladder_lib/params.py` |

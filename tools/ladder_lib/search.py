@@ -668,7 +668,13 @@ def children(g: Game, plan: Plan) -> list[Plan]:
             ds += into(dfc, nd, Step("buy", typ, p, round=rnd))
     for s in ups(dfc, rounds):
         ds += into(dfc, nd, s)
-    return [Plan(e, dfc) for e in es] + [Plan(eco, d) for d in ds]
+
+    def live(e: tuple) -> bool:
+        """Every eco item above the highest eco target before it (one at or below it sends nothing)."""
+        tops = [float(s.income) for s in e if s.kind == "eco"]
+        return all(b > max(tops[:i], default=-math.inf) for i, b in enumerate(tops))
+
+    return [Plan(e, dfc) for e in es if live(e)] + [Plan(eco, d) for d in ds]
 
 
 def words(plan: Plan) -> str:
