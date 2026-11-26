@@ -126,15 +126,24 @@ def licensed(state: Any, me: int, gd: Any, acts: Sequence[Any], steps: P.Plan, s
              issued: Sequence[tuple[Any, int]] = (), zero: bool = False, hush: int = -1,
              opening: tuple[int, int] | None = None) -> bool:
     """Whether the fork of ``state`` with the economy step's ``acts`` bought now holds (``plan.past`` from our lives
-    at the round's start, ``opening``: :func:`round_lives`, None: our lives in ``state``; ``zero``: loses
-    no lives) to the end of the next round (:func:`far`), with the plan's defence followed and no economy step played
+    at the round's start, ``opening``: :func:`round_lives`, None: our lives in ``state``; no bloon he sent on our
+    side in ``state`` (:func:`sent_on`) or ``zero``: loses no lives) to the end of the next round (:func:`far`), with the plan's defence followed and no economy step played
     (``run``'s ``money`` False), on while a bloon he sent is on our side."""
     for x in acts:
         steps = P.claim(steps, state, me, x, sold)[0]
     lost = run(state, me, gd, ours=acts, steps=steps, sold=sold, ticks=next_end(state, gd), issued=issued, money=False,
                sent=True, hush=hush)[0]
     lives = int(state.players[int(me)].lives)
-    return lost == 0 if zero else P.past(lost, lives, (opening or lives_now(state))[int(me)]) == 0
+    return lost == 0 if zero else P.past(lost, lives, (opening or lives_now(state))[int(me)],
+                                         sent_on(state, gd, me)) == 0
+
+
+def sent_on(state: Any, gd: Any, me: int) -> bool:
+    """Whether a bloon he sent is on our track, in our queue or on its way to us in ``state`` (:func:`_gone` of
+    ``state``, read on the Python engine; nothing is run): without one, ``plan.past`` gives no spare."""
+    from bloonsim.fast.rollout import Rollout
+
+    return not _gone(Rollout(state, gd, copy=False, native=False, require_native=False), 1 - int(me))
 
 
 def owed(issued: Sequence[tuple[Any, int]], ms: Any, me: int, gd: Any, now: int | None = None) -> float:
@@ -525,7 +534,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     ``sent``), with the plan's defence followed and no economy step played (the position without economy,
     ``run``'s ``money``). It holds when the fork takes at most what is left of the
     round's spare (``plan.past``: the lives above our lives at the round's start, ``opening``'s (:func:`round_lives`;
-    None: our lives in ``state``), less ``plan.spare`` of them), counting
+    None: our lives in ``state``), less ``plan.spare`` of them; no spare when no bloon he sent is on our side in
+    ``state``, :func:`sent_on`: then it holds only when the fork loses no lives), counting
     :data:`DEFEND_MARGIN` times the lives the fork loses (``plan.past``); ``zero``: only when the fork loses no
     lives (the plan search's test opponent). Fork ends are ordered by ``plan.score`` of
     the lives left after that margin (from the think's lives) and the economy. When it does not hold, the plan's open defence steps the cash covers (:func:`answers`
@@ -570,7 +580,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
 
     lives, start = int(state.players[int(me)].lives), (opening or lives_now(state))[int(me)]  # start: the round's
     after = lambda lost: lives - math.ceil(lost * DEFEND_MARGIN) if lost < lives else 0  # noqa: E731
-    holds = lambda lost: lost == 0 if zero else P.past(lost, lives, start) == 0  # noqa: E731
+    sent = sent_on(state, gd, me)  # his bloons on our side: the round's spare applies (``plan.past``)
+    holds = lambda lost: lost == 0 if zero else P.past(lost, lives, start, sent) == 0  # noqa: E731
     # the order of fork ends: ``plan.score`` of the lives left after the margin, from the round's start lives, and
     # the economy; dead, of the lives the fork's leak takes past zero, then the ticks to the death
     rank = lambda lost, r, n: P.score(economy_of(r.state, me, gd) if after(lost) > 0 else 0.0,  # noqa: E731
@@ -700,7 +711,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
                 f = (after(lost), 0.0, lost)
                 k = sum(P.done(steps, i, r.state, me, sold) for i in todo if i <= goal)
                 cash = float(r.state.players[int(me)].cash)
-                ends.append((0, -lost, n) if f[0] <= 0 else (1, -P.past(lost, lives, start), at is not None, -(at or 0), k, cash))
+                ends.append((0, -lost, n) if f[0] <= 0 else (1, -P.past(lost, lives, start, sent), at is not None, -(at or 0), k, cash))
                 said = "dead" if f[0] <= 0 else f"lives {f[0]}, " + (
                     f"back on the plan after {at} ticks" if at is not None else
                     f"not back on the plan in {n} ticks ({k} of {sum(i <= goal for i in todo)} steps, cash {cash:,.0f})")
