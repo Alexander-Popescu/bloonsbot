@@ -292,7 +292,7 @@ def _rotate_to_face_target(side: "SideState", tower: "TowerState", ws: "WeaponSt
     a Bloonchipper: ``CBloonStore::CanFire`` this tick) and the mode is not ManualActive. Kept in
     ``tower.flags["rotation_deg"]`` (0 = up, clockwise; read by MoveOnCurve). [tv-super] The weapon +0x12c test
     (0x10036cf24) is ``TargetsIndependently`` (CWeaponFactory::Create 0x1000add08): such a weapon never turns the
-    tower. INFERRED: the store's cooldown threshold (@0x100b10814) is not modelled."""
+    tower. The store's 8.0 cooldown threshold (@0x100b10814) is in ``_process_weapon``."""
     import math
 
     from bloonsim.engine.targeting import heading_to, row_of
@@ -482,7 +482,16 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     use_store = bool(p.get("UseBloonStore"))
     can_store = store_can_fire(side, gd, ctx, ws, spec) if use_store else True
     if use_store:
-        tower.flags["can_rotate"] = can_store  # CBloonStore::Process: tower+0x261 = CanFire (every tick)
+        # CBloonStore::Process @0x100355dc3-0x100355e1d: tower+0x261 = CanFire, but 0 while the tower's last slot holds
+        # a ManuallyFired (+0xf7) weapon in cooldown (+0x60 == 1) with timer +0x68 <= 8.0 (@0x100b10814; Supa-Vac)
+        rot = can_store
+        last = tower.weapons[-1] if tower.weapons else None
+        if rot and last is not None and last is not ws and last.phase == WeaponPhase.COOLDOWN and last.timer <= 8.0:
+            from bloonsim.engine.towers import spec as tower_spec
+
+            lspec = tower_spec(gd, tower, _policy(ctx)).weapons[-1]
+            rot = not (lspec is not None and lspec.params.get("ManuallyFired"))
+        tower.flags["can_rotate"] = rot
     if ws.phase == WeaponPhase.WINDUP:
         _rotate_to_face_target(side, tower, ws, spec)
         ws.timer = f32(ws.timer + dt)

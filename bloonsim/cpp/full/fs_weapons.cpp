@@ -541,7 +541,18 @@ FS_SPLIT static void process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt
     // [package 2] UseBloonStore (CBloonStore::Process): tower+0x261 = CanFire every tick; fires / begins only while it
     // can (fs_projectiles.cpp store_can_fire)
     bool can_store = w.use_store ? store_can_fire(c.d, side, ws, w) : true;
-    if (w.use_store) dset_bo(t.flags, K2::can_rotate, can_store);
+    if (w.use_store) {
+        // CBloonStore::Process @0x100355dc3-0x100355e1d: 0 while the last slot's ManuallyFired weapon is in cooldown
+        // with timer <= 8.0 (@0x100b10814; Supa-Vac)
+        bool rot = can_store;
+        if (rot && !t.weapons.empty()) {
+            const WeaponSt& lw = t.weapons.back();
+            const WeaponSpec* ls = ts.weapon((i64)t.weapons.size() - 1);
+            if (lw.present && &lw != &ws && ls && ls->manually_fired && lw.phase == WP_COOLDOWN && lw.timer <= 8.0)
+                rot = false;
+        }
+        dset_bo(t.flags, K2::can_rotate, rot);
+    }
     if (ws.phase == WP_WINDUP) {
         rotate_to_face_target(side, t, ws, w);
         ws.timer = f32(ws.timer + DT);
