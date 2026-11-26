@@ -528,6 +528,11 @@ def rush(mid, slot, t0, t1):
     rs = [(t, n) for t, n in rtl if t0 - 400 <= t <= t1]
     print("record lives steps:", rs, "lost", (rs[0][1] - rs[-1][1]) if rs else 0)
     print("sim lives changes (tick, amount, data):", slives)
+    from bloonsim.players.pro import record_round_starts
+    print("record round starts (engine, match):", {k: v for k, v in sorted(record_round_starts(dict(rec)).items())
+                                                   if k <= 3}, "per seat round_state ticks (r, tick):",
+          {s: [(x["r"], x["tick"]) for x in V.recorded_rounds(rec, s)][:3] for s in (0, 1)},
+          "sim map side of the defender:", sd0.map_side)
     for k, v in wtrail.items():
         print(f"sim tower {k} (id, type, placed tick) weapons (slot, phase 0 windup / 1 cooldown / 2 idle, timer):",
               [x for j, x in enumerate(v) if j == 0 or x[1] != v[j - 1][1] or j < 3])
