@@ -713,7 +713,11 @@ void rf_path_search(Ctx& c, TCtx& t, double ox, double oy, double* offx, double*
     if (hit) {
         *offx = (double)F(F((float)hx) - fox);
         *offy = (double)F(F((float)hy) - foy);
-        if (tw) dset(tw->flags, k_prev_target_pos(), Val::tuple({Val::fl(*offx), Val::fl(*offy)}));
+        // SetPreviousTargetPosition only when the firing weapon is not ManuallyFired (+0xf7, FireSubTasks @0x10041c10a): the
+        // Spike Storm ability's spikes leave the remembered point alone
+        const WeaponSpec* w = (tw && t.has_slot) ? spec_of(c.s, *tw).weapon(t.weapon_slot) : nullptr;
+        if (tw && !(w && w->manually_fired))
+            dset(tw->flags, k_prev_target_pos(), Val::tuple({Val::fl(*offx), Val::fl(*offy)}));
         return;
     }
     const Val* prev = tw ? dget(tw->flags, k_prev_target_pos()) : nullptr;
