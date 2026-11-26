@@ -432,17 +432,19 @@ static bool mask_allows(const MaskData& m, const TowerDefA& fp, double x, double
     bool oob;
     if (fp.use_radius) {
         double r = fp.radius;
-        double tx = (double)py_int(x), ty = (double)py_int(y);
-        i64 x0 = py_int(tx - r), y0 = py_int(ty - r);
+        // CMapMask::HitTest / ContainTest (CVec2, r) @0x10022ab68 / @0x10022a722: all float32 (data.mask._circle_region)
+        double fx = f32(x), fy = f32(y), fr = f32(r);
+        double tx = (double)py_int(fx), ty = (double)py_int(fy);
+        i64 x0 = py_int(f32(tx - fr)), y0 = py_int(f32(ty - fr));
         if (x0 >= 0 && y0 >= 0) {
-            i64 x1 = py_int(r + tx), y1 = py_int(r + ty);
+            i64 x1 = py_int(f32(fr + tx)), y1 = py_int(f32(fr + ty));
             if (x1 < m.width && y1 < m.height) {
                 region = true;
+                double rr = f32(fr * fr);
                 for (i64 yy = y0; yy <= y1; yy++)
                     for (i64 xx = x0; xx <= x1; xx++) {
-                        double dx = (double)xx - x, dy = (double)yy - y;
-                        double ex = dx * dx, ey = dy * dy;
-                        if (ex + ey <= r * r) vals.push_back(m.at(xx, yy));
+                        double dx = f32((double)xx - fx), dy = f32((double)yy - fy);
+                        if (f32(f32(dx * dx) + f32(dy * dy)) <= rr) vals.push_back(m.at(xx, yy));
                     }
             }
         }

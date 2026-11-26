@@ -192,6 +192,25 @@ NinjaMonkey/ShadowDouble.weapon).
   CGame::LoadMap @0x100215a92, turns each into a 64-step distance table at CGame+0xe90 ((i^2 / 100 + 44.8)
   weights); that table's reader is not traced, so whether it is gameplay is open.
 
+## CMapMask (circle test ported into both engines)
+
+- HitTest(CVec2, r) @0x10022ab68 / ContainTest(CVec2, r) @0x10022a722: c = f32(point - mask origin +0x14); box
+  x0 = trunc(f32(f32(trunc(c.x)) - r)), x1 = trunc(f32(r + f32(trunc(c.x)))) (same for y); x0 or y0 negative, or x1 /
+  y1 past the mask: false. A pixel is in the circle when f32(f32((x - c.x)^2) + f32((y - c.y)^2)) <= f32(r^2), every
+  step float32. Sim before: the distance test in float64 (`data/mask.py _circle_region`, `fs_actions.cpp
+  mask_allows`). Now float32 in both. The difference is only at the circle edge for a non-integer centre.
+- HitTest(RectStruct) @0x10022a95e / ContainTest(RectStruct) @0x10022a524: box from trunc(left/top) and
+  trunc(right/bottom), the same bail-outs, any / every pixel with the bits. Sim `_rect_region`: equal.
+- Modifiers: AddModifier @0x10022a412 (push_back), RemoveModifier @0x10022b01a (erase the first equal),
+  Hit/ContainTestModifiers @0x10022aab8 / @0x10022ace4 / @0x10022a672 / @0x10022a89c: the first modifier whose mask
+  (+0x10) has the bits and passes its own test gives true; a modifier that covers the area otherwise gives false (it
+  is returned and the pixel test is skipped). Callers of CMap::AddMaskModifier: CAircraft::UpdateMotion @0x10029e2dc
+  (the Chinook redeploy: a circle or area modifier with mask 1 = BLOCK at the drop point while it flies there) and
+  CChangeTerrainTask::ApplyModifier (no `Type` ChangeTerrain in the 6.24 data: `data_keys.py . Type=ChangeTerrain`
+  gives no file). The sim's redeploy flight mode is reported unimplemented (`engine/aircraft.py`,
+  `fs_aircraft.cpp`), so the sim's modifier list is always empty; the modifier path comes with the redeploy port
+  (CAircraft / RedeployTower rows, not this quarter). ctor @0x10022a3b6: zeroed.
+
 ## Profile multipliers: RemoveFromVector (ported into both engines)
 
 - RemoveFromVector<CCryptVar<float>> @0x100247d19(vector, value, all): erases the entries equal to the value; with
