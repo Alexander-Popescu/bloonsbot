@@ -222,3 +222,24 @@ Decompiles: `tools/ida_run.py --db portQ0 decomp <addr>` (`game_data/ida/out_por
   @0x100395ad8 / @0x100397630, CRoundSetEvent @0x1002425ec / @0x100242cb0, CTowerRemovedEvent @0x10035a104 /
   @0x100220158: one template (unsubscribe a previous manager, CEventManager::Subscribe by typeinfo, store the
   manager; Unsubscribe asserts the same manager and clears it). equal (the sim's event dispatch).
+
+### MATHS (49 rows)
+
+- lerp @0x1007db145: `f32(f32(b - a) * t) + a`; the CVec2 / CVec3 / CVec4 forms @0x1008d678c / @0x1008d67a7 /
+  @0x1008d67d8 per lane; the (CVec2, CVec2, float) form @0x1001286bb per member; bezier @0x100566105 =
+  `lerp(lerp(a, b, t), lerp(b, c, t), t)`. The sim's `status._lerp`, `tasks.core._lerp`, `aircraft._lerp`,
+  `collectables.lerp_range` compute the same f32 steps. equal.
+- RadToDeg @0x1007db119 (`f32(r * 180) / pi`, `aircraft._rad_to_deg`), clampf @0x1007daf28 (`fminf(fmaxf(x, lo),
+  hi)`), clamp @0x1007db0b2 (double), clampi @0x1007db196, sign @0x1007db07b / signf @0x1007daef3 (`x < 0 ? -1 : 1`),
+  abs @0x1007daf74 / fabs @0x1007dae48 (sign mask), fmax @0x1007daf66, fmod @0x1007db133, pow @0x1007daf85, powf
+  @0x1007dae59, atan2 @0x1007db069, log2 @0x1007daff0 (asm: `log(x) / const`), FindNearestPowerOf2 @0x1007db15f,
+  log2i @0x1007db1c3, and the libm wrappers acos @0x1007db04d, acosf @0x1007daed7, asin @0x1007db03f, asinf
+  @0x1007daec9, atan @0x1007db05b, atanf @0x1007daee5, cos @0x1007db023, cosf @0x1007daead, exp @0x1007db007, expf
+  @0x1007dae91, log @0x1007dafd4, log10 @0x1007dafe2, log10f @0x1007dae83, logf @0x1007dae75, sin @0x1007db015, sinf
+  @0x1007dae9f, tan @0x1007db031, tanf @0x1007daebb, ceil @0x1007db09a / ceilf @0x1007daf10 (round mode 10), floor
+  @0x1007db0a6 / floorf @0x1007daf1c (mode 9), sqrt @0x1007daf97, sqrtf @0x1007dae6b (sqrtss). equal.
+- round @0x1007db0c4: `frac > 0.5 ? ceil : floor` with `frac = x - (int)x`; callers CConfirmationScreen::Init and
+  CNotificationManager. not-gameplay. frand @0x1007db1ac (`rand() * 2^-31`): only caller
+  CBattleCardAnimator::ApplyDrift. not-gameplay. invsqrt @0x1007dafa1 (0x5f3759df, one Newton step): only caller
+  BoundingCircle2D::IntersectWithRay, a vtable entry; CTowerManager::DoesTowerOverlap uses Collide and
+  CircleToCircleHitTest. not-gameplay.
