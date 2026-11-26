@@ -858,6 +858,17 @@ static void profile_terminate(Ctx& c, Side& side, Task& task) {
     if (!task.alive) return;
     task.alive = false;
     const PwTask& s = *task.pw;
+    if (s.task_type == KP::AddCashMult || s.task_type == KP::UITowerCostMult) {
+        // RemoveFromVector(..., true) @0x100247d19 (RemoveMoneyMult / CRemoveUITowerMultEvent): every entry equal to
+        // the multiplier goes, so an alive task with the same multiplier loses its entries in this task's vectors
+        auto strip = [&](std::deque<Task>& v) {
+            for (auto& u : v)
+                if (u.kind == TK_PW_PROFILE && u.alive && u.pw->task_type == s.task_type && u.pw->multiplier == s.multiplier)
+                    u.pw->source_mask &= ~s.source_mask;
+        };
+        strip(side.tasks);
+        strip(side.pending_tasks);
+    }
     Dict data;
     data.push_back(KV{K::power, Val::st(s.power)});
     data.push_back(KV{KP::task, Val::in(s.id)});
@@ -918,6 +929,7 @@ bool pw_place_gate(Ctx& c, const PendingAction& a, int player, double base, Acti
     bool any = false;
     double mult = 1.0;
     each_profile(c.s.sides[(size_t)player], KP::UITowerCostMult, [&](const PwTask& t) {
+        if (!t.source_mask) return;  // its entry was removed with an equal one (profile_terminate)
         any = true;
         mult = f32(mult * t.multiplier);
     });

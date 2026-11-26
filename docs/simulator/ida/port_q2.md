@@ -143,3 +143,25 @@ NinjaMonkey/ShadowDouble.weapon).
 - CompoundTask (Queue @0x100112476, Start @0x100112484, StartNextAvailableTask @0x1001124b4, Update @0x1001124e4): a
   deque of TaskBase jobs; every Queue caller is a leaderboard / guild fetch or CMainMenuScreen::ChangeState:
   network, not gameplay.
+
+## Profile multipliers: RemoveFromVector (ported into both engines)
+
+- RemoveFromVector<CCryptVar<float>> @0x100247d19(vector, value, all): erases the entries equal to the value; with
+  `all` false it stops after the first. Its callers pass true: CGameProfile::RemoveMoneyMult @0x10024ec1c (for each
+  bit of the mask, the source's vector; then CChangedMoneyMultEvent) and CGameProfile::HandleEvent(
+  CRemoveUITowerMultEvent) @0x100247cd4 (profile+0x370). So a CAddCashMultTask / CUITowerCostMultTask that ends takes
+  the entries of every other alive one with the same multiplier out of the vectors of its mask.
+  Sim before: the product ran over the alive tasks, a second Eco Nerf / Eco Choke / Price Gouge with the same
+  multiplier kept acting after the first one ended. Now `engine/tasks/powers_sabotage.py _terminate` clears those
+  bits of the other tasks' `source_mask` (UITowerCostMult: `source_mask` 1 = its entry in +0x370, read by
+  `ui_tower_cost_mult`), `fast/static.py` packs the 1, `fs_powers.cpp profile_terminate` / `pw_place_gate` the same.
+- CObserver<T>::Subscribe / Unsubscribe for CBloonMisdirectedEvent (@0x1002b0906 / @0x10029fff8), CCashBonusGiven
+  (@0x10036f624 / @0x10036fac0), CTowerModifierApplied (@0x10039a348 / @0x10039ae70), CTowerUpgradedEvent
+  (@0x100213e64 / @0x10021a004, read): one template body: Subscribe leaves the previous manager and registers with
+  CEventManager::Subscribe(manager, this, typeid); Unsubscribe asserts the same manager, CEventManager::Unsubscribe,
+  clears it. Event plumbing: the sim calls the handlers at the send points; the handler order is CEventManager's.
+- Not gameplay: _NKAssert @0x10082edd2 (assert logging); CThickLines (ctor @0x1008edb64 = CRenderableTextureObject,
+  forwarder @0x1008edd54, AddPoint @0x1008eddda, GenerateVertices @0x1008edc20, ConstructSection @0x1008ee2b2,
+  ConstructJoin @0x1008ee0c0, SetVertex @0x1008ee4ce, Clear @0x1008ee072: line drawing); TryParse @0x10024710f /
+  @0x1002471e5 / @0x1002472bb (eGameModesStrings / eGameDifficultyStrings / eGameTypeStrings name -> index; callers:
+  profile load, lobby room list, replay and tournament metadata, menus).
