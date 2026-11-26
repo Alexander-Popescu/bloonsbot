@@ -53,6 +53,8 @@ PERIOD_TICKS, URGENT_TICKS, RETRY_TICKS = P.DEFAULT.THINK_TICKS, P.DEFAULT.URGEN
 #: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted / ok, they stay pending until it
 #: does or :data:`RETRY_TICKS` pass after that result
 LANDED_KINDS = ("PlaceTower", "UpgradeTower", "SellTower", "ActivatePower")
+#: a buy step whose placement is refused this many times is dropped (each retry clear of every refused spot)
+PLACE_TRIES = 3
 #: the queue shows this many steps
 QUEUE_N = 6
 #: the engine's refusals that will not change: such a plan step is dropped
@@ -281,8 +283,9 @@ class PlanPlayer:
         self._round: dict = {}  # the round and both players' lives at its start (``react.round_lives``)
         self.opening: tuple[int, int] | None = None  # those lives, every lives budget's start (read in :meth:`act`)
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
-        # the buy steps refused once -> the refused spot: issued next at the legal spot nearest clear of it
-        self._refused: dict[int, tuple[float, float]] = {}
+        # the buy steps refused -> the refused spots: issued next at the legal spot nearest clear of them all
+        self._refused: dict[int, list[tuple[float, float]]] = {}
+        self._placing: dict[tuple, int] = {}  # (tower, x, y) of a placement issued -> its buy step
         self._issued: dict[int, tuple[float, float]] = {}  # a buy step's issued spot until its tower is seen
         self._failed: dict[int, tuple[float, float]] = {}  # a buy step -> the spot of its last failed verify
         self._cleared: list[Any] = []  # the last actions a result matched (:meth:`enact_results`)
@@ -411,6 +414,8 @@ class PlanPlayer:
                 if m is not None and type(a).__name__ == "UpgradeTower":
                     m += sum(1 for x in self._pending if type(x[0]).__name__ == "UpgradeTower" and x[0] == a)
                 self._pending.append((a, tick, self._of.get(id(a)), m))
+                if type(a).__name__ == "PlaceTower" and self._of.get(id(a)) is not None:
+                    self._placing[(a.tower, float(a.x), float(a.y))] = self._of[id(a)]
             if any(a is b for a in acts for b in self._answer):  # live: it cancels a running plan transaction
                 self.tx_cancel = "reaction answer"
         if fresh:
@@ -450,8 +455,9 @@ class PlanPlayer:
         plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
         issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
         note with the spot and the reason, the step stays the plan's open step and is issued next at the legal spot
-        nearest its planned spot clear of the refused one (``nearest_legal``'s ``avoid``); a refusal there too drops it
-        from the plan. Any other refusal: the action (a plan step's: the step) is issued again at once after its
+        nearest its planned spot clear of every refused one (``nearest_legal``'s ``avoid``); the :data:`PLACE_TRIES`-th
+        refusal drops it from the plan (a placement whose decision the loop forgot is matched to its step by
+        :attr:`_placing`). Any other refusal: the action (a plan step's: the step) is issued again at once after its
         first refusal, after a second and each later one at most once per :data:`RETRY_TICKS` (:meth:`_wait`)."""
         for r in results:
             a = getattr(r, "action", None)
@@ -460,8 +466,15 @@ class PlanPlayer:
             j = next((i for i, x in enumerate(self._pending) if x[0] is a), None)
             if j is None and not any(a is y for y in self._cleared):
                 j = next((i for i, x in enumerate(self._pending) if x[0] == a), None)
+            place = type(a).__name__ == "PlaceTower"
             if j is None:
-                continue
+                # live: the loop forgets a decision whose transaction sent nothing (:meth:`not_enacted`) before its
+                # result comes; a placement's result still counts for the buy step it was issued for
+                i = self._placing.pop((a.tower, float(a.x), float(a.y)), None) if place else None
+                if i is None or getattr(r, "status", "") == "ok" or bool(getattr(r, "accepted", False)):
+                    continue
+                self._pending.append((a, self._at, i, None))
+                j = len(self._pending) - 1
             self._cleared = (self._cleared + [self._pending[j][0]])[-64:]
             i = self._pending[j][2]
             k = a if i is None else i
@@ -494,14 +507,15 @@ class PlanPlayer:
             if i is not None and why == "invalid_placement":
                 self._issued.pop(i, None)
                 at = f"{getattr(a, 'x', None)},{getattr(a, 'y', None)}"
-                if i not in self._refused:
-                    self._refused[i] = (float(a.x), float(a.y))
+                spots = self._refused.setdefault(i, [])
+                spots.append((float(a.x), float(a.y)))
+                if len(spots) < PLACE_TRIES:
                     self._note(f"plan step {i} ({P.words(self.steps, i)}) refused at {at}: {why}; the legality "
-                               f"check passed it; issued next at the legal spot nearest it clear of {at}")
+                               f"check passed it; issued next at the legal spot nearest it clear of {spots}")
                 else:
                     self.dropped.add(i)
-                    self._note(f"plan step {i} ({P.words(self.steps, i)}) refused again at {at}: {why}; the plan "
-                               f"goes on without it")
+                    self._note(f"plan step {i} ({P.words(self.steps, i)}) refused {len(spots)} times, last at {at}: "
+                               f"{why}; the plan goes on without it")
             elif i is not None and why in REFUSED_FOR_GOOD:
                 self.dropped.add(i)
                 self._note(f"plan step {i} ({P.words(self.steps, i)}) refused: {why}; the plan goes on without it")
@@ -693,7 +707,7 @@ class PlanPlayer:
         s, sd, gd = self.steps.all[i], st.sides[me], self.gd
         x, y = self._spot0.setdefault(i, s.spot)
         if i in self._refused:
-            q = nearest_legal(sd, gd, str(s.tower), x, y, avoid=((str(s.tower), self._refused[i]),))
+            q = nearest_legal(sd, gd, str(s.tower), x, y, avoid=tuple((str(s.tower), p) for p in self._refused[i]))
             return None if q is None else PlaceTower(str(s.tower), *q)
         rng = random.Random(f"{sd.map_name}/{sd.map_side}/{i}")
         j = self.pr.JITTER_PX

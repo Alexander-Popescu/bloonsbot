@@ -152,6 +152,34 @@ def write_plans(template: str, maps: list[str], where: str) -> int:
     return 0
 
 
+def fit_plans() -> int:
+    """``--fit-plans``: every plan file's sides, each buy step whose spot is not legal at the match's start
+    (``placement.legal``: the mask and the HUD, ``placement.under_hud``) moved to the nearest legal spot with its
+    tower's later steps (``plan.fit``) and the file saved; one line per moved step."""
+    from bloonsim.decision_core import plan as PL
+
+    from ladder_lib.params import LadderParams
+    from ladder_lib.search import ME, Game
+
+    n = 0
+    for path in sorted(PL.PLANS_DIR.glob("*.json")):
+        mp = path.stem
+        for side in ("left", "right"):
+            pl = PL.load(mp, side)
+            if not pl.all:
+                continue
+            with contextlib.redirect_stdout(io.StringIO()):
+                g = Game(mp, side, 1, LadderParams())
+            new, moved = PL.fit(pl, g.root.state, ME, g.gd)
+            for i, q in moved:
+                print(f"{mp} {side}: step {i} {PL.words(pl, i)} -> {q[0]:.1f},{q[1]:.1f}", flush=True)
+            if moved:
+                PL.save(mp, side, new)
+                n += len(moved)
+    print(f"{n} steps moved")
+    return 0
+
+
 def peer_games(maps: list[str]) -> int:
     """``--peer``: per map side, its plan file's plan played from the match's start against the eco peer to the end
     of round 3 (``search.Game.lead``: the live rules, the live reaction); per round's end the plan steps done and
@@ -418,7 +446,11 @@ def main(argv: list[str] | None = None) -> int:
                          "ladder/VERSION/own/rROUND, by map and the bot's side")
     ap.add_argument("--peer", action="store_true", help="only play each --maps side's plan file against the eco peer "
                                                         "to the end of round 3 (search.Game.lead)")
+    ap.add_argument("--fit-plans", action="store_true", help="only move every plan file's buy steps that are not "
+                                                             "legal at the match's start (the HUD too) and save them")
     a = ap.parse_args(argv)
+    if a.fit_plans:
+        return fit_plans()
     if a.peer:
         return peer_games(a.maps or [])
     if a.lines:
