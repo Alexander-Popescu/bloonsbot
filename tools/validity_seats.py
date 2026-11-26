@@ -329,7 +329,7 @@ def diverge(spec, only=None, ntop=10, tol=5):
     def at(tl, t):
         i = bisect_right([x for x, _ in tl], t)
         return tl[i - 1][1] if i else None
-    rows, npass = [], 0
+    rows, npass, dlost = [], 0, []
     for mid in sorted(A):
         g = A[mid]
         if g.get("crash") or "x_sim_lives" not in g:
@@ -359,6 +359,7 @@ def diverge(spec, only=None, ntop=10, tol=5):
                     continue
                 gap = max(gap, abs(a0 - b0))
                 ls, lr = a0 - a1, b0 - b1
+                dlost.append(abs(ls - lr))
                 if first is None and abs(ls - lr) > tol:
                     first = (r, s, t0, t1, ls, lr)
         if only is None:
@@ -371,8 +372,9 @@ def diverge(spec, only=None, ntop=10, tol=5):
             first += ((at(stl[s], t1) - at(rtl[s], t1)), (at(stl[s], t2) - at(rtl[s], t2)))
         rows.append((ok, gap, mid, g, rec, off, first))
     pick = [x for x in rows if not x[0]] + sorted((x for x in rows if x[0]), key=lambda x: -x[1])[:ntop]
+    print(f"pass {npass} of {len(rows)}; mean |lives lost sim - record| per seat and round "
+          f"{statistics.mean(dlost) if dlost else 0:.2f} over {len(dlost)}")
     if only is None:
-        print(f"pass {npass} of {len(rows)}")
         print("detailed:", " ".join(f"{x[2]}{'' if x[0] else '(fail)'}" for x in pick))
     for ok, gap, mid, g, rec, off, first in pick:
         if only is not None and mid not in only:
@@ -819,6 +821,93 @@ def window(mid, slot, t0, t1):
     print("   sim lives:", slv)
 
 
+def ping(mid, t0, t1):
+    """Per client of ``mid``'s replay file: its GT ``ping_ms`` (median, min, max over the match, and the values
+    whose stamp lies in [t0, t1]) and its relay - game offset there in ticks."""
+    from bloonsim.replay import format as F
+    from bloonsim.replay.parser import load_replay
+    rep = load_replay(paths.main_checkout() / "game_data" / "traces" / "replays" / f"{mid}.btdbreplay",
+                      with_actions=False)
+    for c in (0, 1):
+        gts = [m for m in rep.messages if m.kind == "net_tick" and m.net_tick is not None and m.client == c]
+        ps = [int(m.net_tick.ping_ms) for m in gts if m.net_tick.ping_ms is not None]
+        win = [(int(m.tick), m.net_tick.ping_ms, round((m.time - float(m.net_tick.game_time)) / F.DT, 1))
+               for m in gts if t0 <= int(m.tick) <= t1]
+        print(f"{mid} client {c}: GTs {len(gts)} ping_ms median {statistics.median(ps) if ps else None} min "
+              f"{min(ps, default=None)} max {max(ps, default=None)}; in t{t0}..t{t1} (stamp, ping, offset ticks): "
+              f"{win[:12]}")
+
+
+def _pings(mid, c, off):
+    """client ``c``'s GT (record tick - ``off``, ping_ms) from ``mid``'s replay file, in stamp order."""
+    from bloonsim.replay.parser import load_replay
+    rep = load_replay(paths.main_checkout() / "game_data" / "traces" / "replays" / f"{mid}.btdbreplay",
+                      with_actions=False)
+    return [(int(m.tick) - off, float(m.net_tick.ping_ms)) for m in rep.messages
+            if m.kind == "net_tick" and m.net_tick is not None and m.client == c and m.net_tick.ping_ms is not None]
+
+
+def resid(spec, rtt=7, iso=25, win=45):
+    """``--run`` files made with transit ``tick_recv + rtt``: per isolated sim leak of a sent bloon (no other sim
+    leak of that field within ``iso`` ticks) the nearest isolated record lives step (drop > 0, no other within
+    ``iso``) within ``win`` ticks: residual = record tick - sim tick, beside the defender's GT ping (ticks) at the
+    leak. Then for arrival = tick_recv + a + k * ping the shifted residuals ``resid - (a + k * ping - rtt)``: median,
+    quartiles, MAD per (a, k); and the per-record median residual + rtt regressed on the record's median ping."""
+    from bisect import bisect_right
+    from bloonsim.replay import format as F
+    A = _load(spec)
+    rows, per = [], {}
+    for mid in sorted(A):
+        g = A[mid]
+        if g.get("crash") or "x_leaks" not in g:
+            continue
+        rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+        off = int(rec.get("tick_offset") or 0)
+        for s in (0, 1):
+            pg = _pings(mid, s, off)
+            pk = [t for t, _ in pg]
+            lk = sorted(int(t) for t, _typ, _rbe, sent in g["x_leaks"][s] if sent)
+            allk = sorted(int(x[0]) for x in g["x_leaks"][s])
+            rtl = sorted((int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(s)) or () if n is not None)
+            steps = [rtl[i][0] for i in range(1, len(rtl)) if rtl[i][1] < rtl[i - 1][1]]
+            for t in lk:
+                j = bisect_right(allk, t)
+                if sum(1 for u in allk[max(0, j - 5):j + 5] if abs(u - t) <= iso) > 1:
+                    continue
+                near = [u for u in steps if abs(u - t) <= win]
+                if len(near) != 1 or sum(1 for u in steps if abs(u - near[0]) <= iso) > 1:
+                    continue
+                i = bisect_right(pk, t) - 1
+                p = pg[max(i, 0)][1] / 1000.0 / F.DT if pg else 0.0
+                rows.append((near[0] - t, p))
+                per.setdefault(mid + f"/{s}", []).append((near[0] - t, p))
+    print(f"samples {len(rows)} from {len(per)} seats (run transit tick_recv + {rtt})")
+
+    def stats(v):
+        v = sorted(v)
+        q = statistics.quantiles(v, n=4)
+        med = statistics.median(v)
+        return med, q[0], q[2], statistics.median(abs(x - med) for x in v)
+    print("a k | median q1 q3 MAD of the residual")
+    best = None
+    for k in (0.0, 0.25, 0.5, 0.75, 1.0):
+        for a in range(0, 9):
+            m, q1, q3, mad = stats([r - (a + k * p - rtt) for r, p in rows])
+            print(f"{a} {k} | {m:.1f} {q1:.1f} {q3:.1f} {mad:.2f}")
+            key = (abs(m), mad)
+            if best is None or key < best[0]:
+                best = (key, a, k)
+    print("best (|median|, MAD):", best)
+    xs = [(statistics.median(p for _r, p in v), statistics.median(r for r, _p in v) + rtt) for v in per.values()
+          if len(v) >= 3]
+    if len(xs) > 2:
+        mx, my = statistics.mean(x for x, _ in xs), statistics.mean(y for _, y in xs)
+        sxx = sum((x - mx) ** 2 for x, _ in xs)
+        k = sum((x - mx) * (y - my) for x, y in xs) / sxx if sxx else 0.0
+        print(f"per-seat regression over {len(xs)} seats (>= 3 samples): offset = {my - k * mx:.2f} + {k:.3f} x ping "
+              f"ticks (mean ping {mx:.1f}, mean offset {my:.1f})")
+
+
 def commands(mid, slot):
     """The record's TowerCommand / SetTargeting inputs of seat ``slot`` (engine tick, payload), and per kind the count."""
     rec = P.load_records(str(paths.records_dataset(mid)))[mid]
@@ -932,6 +1021,8 @@ ap.add_argument("--rush", nargs=4, help="MID SLOT T0 T1: the sent bloons on the 
 ap.add_argument("--towers", action="store_true", help="with --rush: per sim-leaked bloon also the ticks each "
                 "weapon had it as its target")
 ap.add_argument("--window", nargs=4, help="MID SLOT T0 T1: lives lost, stun ticks, pops per tower, chains (short)")
+ap.add_argument("--ping", nargs=3, help="MID T0 T1: each client's GT ping_ms over the match and in the window")
+ap.add_argument("--resid", help="--run files (+) made at transit tick_recv + --rtt (default 7): the arrival fit")
 ap.add_argument("--commands", nargs=2, help="MID SLOT: the record's TowerCommand / SetTargeting / PlaceTower inputs")
 ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
 ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
@@ -966,6 +1057,10 @@ elif a.rush:
     rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]), towers=a.towers)
 elif a.window:
     window(a.window[0], int(a.window[1]), int(a.window[2]), int(a.window[3]))
+elif a.ping:
+    ping(a.ping[0], int(a.ping[1]), int(a.ping[2]))
+elif a.resid:
+    resid(a.resid, 7 if a.rtt is None else a.rtt)
 elif a.commands:
     commands(a.commands[0], int(a.commands[1]))
 elif a.top:

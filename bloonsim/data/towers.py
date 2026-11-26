@@ -299,7 +299,7 @@ def load_upgrades(root: Path, towers: Mapping[str, TowerDef]) -> dict[tuple[str,
 
     Every tower with an ``UpgradeDefinitions/<TypeName>.upgrades`` file (the CacheList there is incomplete).
     Entries are matched to (path, tier) by ``Name`` against the tower's ``Upgrades`` table; an entry the table
-    does not name is ignored, and a named upgrade without an entry is simply absent from the result.
+    does not name is ignored, and a named upgrade without an entry is absent from the result.
     """
     from bloonsim.data import jsonc
 
@@ -309,9 +309,9 @@ def load_upgrades(root: Path, towers: Mapping[str, TowerDef]) -> dict[tuple[str,
         if not p.is_file():
             continue
         entries = [e for e in (jsonc.load(p).get("Upgrades") or ()) if isinstance(e, Mapping)]
-        by_name: dict[str, Mapping[str, Any]] = {}
-        for e in entries:
-            by_name.setdefault(str(e.get("Name", "")), e)
+        # CUpgradeFactory::Create @0x1000a9e5c: emplace by Name, then the entry's fields are assigned: the last
+        # entry of a Name wins
+        by_name: dict[str, Mapping[str, Any]] = {str(e.get("Name", "")): e for e in entries}
         for path in (0, 1):
             for tier, un in enumerate(t.upgrade_names[path], start=1):
                 e = by_name.get(un)
