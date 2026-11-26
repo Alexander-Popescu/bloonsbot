@@ -8,7 +8,7 @@ actions, a list of his, and a stream of sends by one side. A fork returns the li
 plan's checkpoint was reached. Nothing here has a price.
 
 Named numbers defined here: :data:`HOLD_TICKS`, :data:`THINK_TICKS`, :data:`HOLD_N`, :data:`GOAL_N`,
-:data:`RUSH_TICKS`, :data:`RUSH_N`, :data:`KILL_MARGIN`, :data:`KILL_AHEAD`, :data:`KILL_N`, :data:`KILL_LAG`,
+:data:`RUSH_TICKS`, :data:`RUSH_N`, :data:`KILL_MARGIN`, :data:`KILL_AHEAD`, :data:`KILL_FORKS`, :data:`KILL_LAG`,
 :data:`CHUNK_TICKS`, :data:`DELAY_TICKS`, :data:`PANEL_DELAY_TICKS`. ``DEFEND_MARGIN``, ``HALF_LIVES`` and
 ``BUFFER_RUSHES`` are in :mod:`~bloonsim.decision_core.plan` (``DEFEND_MARGIN`` imported here).
 """
@@ -39,8 +39,10 @@ KILL_MARGIN = 1.25
 #: a kill candidate whose fork does no damage is forked once more with the sends this many times our money pays;
 #: when that is short too, it is not forked again until our money, the rounds or his lives have moved past it
 KILL_AHEAD = 2.0
-#: the kill candidates forked in one think (the most damage found so far first; the rest at the next thinks)
-KILL_N = 3
+#: the forks a kill check may run in one think: a candidate (the most damage found so far first) is started only
+#: when the most forks it can need fit in what is left of this (the first of a think always); the rest at the next
+#: thinks
+KILL_FORKS = 12
 #: ticks from a kill's decision to its first send in the forks (live, each sale is clicked and verified, then the
 #: send panel is opened, before the first send)
 KILL_LAG = 450
@@ -798,20 +800,28 @@ def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int
     ``sales``, of those whose RBE times :data:`DEFEND_MARGIN` reaches our lives; ("", []) with none. A fork a
     candidate."""
     him = 1 - int(me)
-    lives = int(state.players[int(me)].lives)
-    p = state.players[him]
-    n = P.payouts(gd, float(p.income_timer), until)
+    n, cs = _threats(state, me, gd, until)
     key = (id(state), int(state.tick), tuple(repr(a) for a in sales), n)
     if key not in _COUNTER:  # once a think, a funding level and a payout count: every candidate there reuses it
         if any(k[:2] != key[:2] for k in _COUNTER):
             _COUNTER.clear()
-        farms = _farm_sales(state, him, gd)
-        money = float(p.cash) + sum(v for _i, v, _w in farms) + float(p.income) * n
-        cs = [c for c in rushes(state, him, gd, money) if c[1] * DEFEND_MARGIN >= lives]
+        farms = _sold(_farm_sales(state, him, gd))
         _COUNTER[key] = max(((c[0], c[3]) for c in cs), default=("", []),
-                            key=lambda c: run(state, me, gd, ours=sales, his=_sold(farms), stream=c[1], by=him,
+                            key=lambda c: run(state, me, gd, ours=sales, his=farms, stream=c[1], by=him,
                                               ticks=RUSH_TICKS)[0])
     return _COUNTER[key]
+
+
+def _threats(state: Any, me: int, gd: Any, until: int) -> tuple[int, list]:
+    """(his payouts in the next ``until`` ticks, ``plan.payouts``; the rows of :func:`rushes` from his side for his
+    cash now, his farms sold now and his income times those payouts, whose RBE times :data:`DEFEND_MARGIN` reaches
+    our lives): :func:`_counter`'s candidates, no fork."""
+    him = 1 - int(me)
+    lives = int(state.players[int(me)].lives)
+    p = state.players[him]
+    n = P.payouts(gd, float(p.income_timer), until)
+    money = float(p.cash) + sum(v for _i, v, _w in _farm_sales(state, him, gd)) + float(p.income) * n
+    return n, [c for c in rushes(state, him, gd, money) if c[1] * DEFEND_MARGIN >= lives]
 
 
 def _sold(farms: Sequence[tuple[int, float, str]]) -> tuple:
@@ -846,7 +856,10 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     candidate does the damage starting now, the one with most damage found so far on his board as it stood, if
     it did any, is forked starting at the next round's start (``wait`` False: not; kept in ``seen`` and forked
     again by the same rule); when it does the damage there on both boards, that start is returned as the wait. At
-    most :data:`KILL_N` candidates are forked in one call (``wait`` False: all). The candidates forked past the
+    most :data:`KILL_FORKS` forks are run in one call: a candidate after the first is started only when the most
+    forks it can need (each level: its fork, his answer's, Bloon Boost's two, the race's and his rushes not yet
+    forked this think, :func:`_threats`; the fork past our money) fit in what is left; a kill is started only from
+    a candidate whose forks all ran. The candidates forked past the
     first fork are rows of ``rows``. No kill is called against a board whose defence is more than half, by sale
     value, towers played by flight or pointer inputs (``pool.REPORTED_TOWERS``): the forks make none of those inputs.
     No kill either when, before any candidate is forked, the fork of the position without our sends
@@ -873,14 +886,13 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     # the damage of its last fork on his board as it stood
     found = lambda c: seen[_name(c)][-1] if _name(c) in seen else math.inf  # noqa: E731
     why = {_name(c): _open(seen.get(_name(c)), c[1], need, his, nat, hcash) for c in top}
-    opened = sorted((c for c in top if why[_name(c)]), key=lambda c: -found(c))[:KILL_N if wait else None]
+    opened = sorted((c for c in top if why[_name(c)]), key=lambda c: -found(c))
+    f0 = FORKS[0]
 
     def count(w: str) -> None:
         if tally is not None:
             tally[w] = tally.get(w, 0) + 1
 
-    for c in opened:
-        count(why[_name(c)])
     cash, levels = float(state.players[me].cash), funds(state, me, gd)
     nxt = max(0, round_ticks(gd, max(1, rnd)) - into * (rnd > 0))  # 0: the round runs past its length
     starts = (0, nxt) if wait and nxt else (0,)
@@ -933,13 +945,19 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
         return won
 
     full, ahead = levels[-1], None
-    for c in opened:
+    threats = len(_threats(state, me, gd, KILL_LAG + RUSH_TICKS)[1]) if opened else 0  # his rushes: at most these
+    for k, c in enumerate(opened):
+        xs = [(level, c if level is full else next((x for x in rushes(state, me, gd, cash + level[1])
+                                                    if _name(x) == _name(c) and x[1] >= need), None))
+              for level in levels]
+        xs = [(level, x) for level, x in xs if x is not None]
+        most = 1 + sum(3 + 2 * (type(x[3][-1]).__name__ != "SendBloons") + threats * all(
+            q[:3] != (id(state), int(state.tick), tuple(map(repr, sold(level)))) for q in _COUNTER) for level, x in xs)
+        if k and FORKS[0] - f0 + most > KILL_FORKS:  # the rest at the next thinks
+            break
+        count(why[_name(c)])
         stood, deep = 0.0, None  # the most damage on his board as it stood; after his all-in, when it was reached
-        for level in levels:  # cash only, then the farms sold, then every tower: the first level that kills
-            x = c if level is full else next((x for x in rushes(state, me, gd, cash + level[1])
-                                              if _name(x) == _name(c) and x[1] >= need), None)
-            if x is None:
-                continue
+        for level, x in xs:  # cash only, then the farms sold, then every tower: the first level that kills
             f = fork(level, x)
             stood = max(stood, f[1])
             dmg, row = check(level, x, 0, f)
