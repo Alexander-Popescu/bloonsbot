@@ -10,14 +10,17 @@ Status: `verified` = the function's address is named in `docs/simulator/ida/*.md
 
 | status | functions | bytes |
 |---|---:|---:|
-| verified | 425 | 207305 |
-| modelled-unverified | 881 | 182912 |
-| not-modelled | 203 | 39316 |
-| not-gameplay | 73 | 15147 |
+| verified | 486 | 213798 |
+| modelled-unverified | 825 | 176456 |
+| not-modelled | 197 | 39253 |
+| not-gameplay | 74 | 15173 |
 | all | 1582 | 444680 |
 
 Edited by hand after the build: port A (`port_a.md`) for CBaseTower, CWeapon, CWeaponTask, CWeaponTaskManager,
-CProjectile; the port order table below has those five rows updated.
+CProjectile; the port order table below has those five rows updated. Port P1 (projectiles and collisions, notes in
+`ledger.tsv` marked "portP1"): CProjectile, CRBELimitedProjectile, CHarpoon, every movement class, CCubicBezier,
+CApplyDamageTask, CAreaOfEffectTask, CRayIntersectionTask, CRBEDamageEffect, CBloon::GetRadius (62 rows); the totals
+above include them, the port order table does not.
 
 ## Left out by name (called from the set, not walked into)
 
