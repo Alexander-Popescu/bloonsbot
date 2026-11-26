@@ -66,6 +66,44 @@ TerminateOnCutOffEnd false.
 - `Remove` @0x1001e29ba: draw layer restored (not popped); +0x2fa = +0x2fb = 0. Same.
 - `GetCopy` @0x1001e285e: range not copied, pos/target/dir/init/mask/user tower copied. Same as `_mtp_copy`.
 
+## The range search (`CBloonManager::GetBloonsInRange` @0x100108af6, grid `RebuildGrid` @0x10010c1f0)
+
+- Grid: 24 x 16 cells of (int(screenW / 24), int(screenH / 16)) world px; rebuilt at the end of
+  `CBloonManager::Process`. Bloons are appended to their cell's lists in bloon-vector order; a bloon whose
+  `GetRadius` > min(cell w, cell h) goes to one overflow list instead. Each by-distance list is then sorted by
+  `BloonCompare_DistanceThenStrength` (boost intrusive list sort, stable: ties keep vector order).
+- Query: columns clamp(floor((x - r) / w) - 1, 0, 23) .. clamp(floor((x + r) / w) + 1, 0, 23), x outer; rows
+  likewise (0..15), y inner; each cell's by-distance list in order; then the overflow list. A bloon is listed when
+  not popped (+0x2fc), not locked (+0x2f8), active (+0x2f9), (r + GetHitAddon)^2 >= dx^2 + dy^2 (float32, world
+  positions) and the manager's current filter (+0x48) accepts it.
+- So the order is not by spawn, id or distance from the centre: cell column, then cell row, then distance to the
+  path end and strength within the cell. A Fireball's 30 (no Sort) are the first 30 in that order.
+- Sim `targeting.build_grid` / `rows_in_range` (cpp `ccore.cpp` `build_grid` / `target_scan`): the same keys
+  (x-major cell, overflow last), within a cell lexsort(distance to end, -RBE, row): the same order. Difference:
+  `rows_in_range` walks every cell, not the window; a bloon outside the window can be in range only if it moved
+  more than one cell between the rebuild and the query (the cell is the rebuild's). Not changed (see Doubts).
+
+## Base bolt, Intense Magic, Monkey Sense, Summon Phoenix
+
+- `MonkeyApprentice.weapon`: Projectile NumPersists 3, Forward 560 / CutOff 240, Damage Plasma 1, no ForcePersists.
+  Intense Magic: TaskUpgrade SelectByType Projectile, Adjust NumPersists 6 (adds: 9), sprite Replace; the sim's
+  upgrade arithmetic (`data/upgrades.py`, Adjust adds) gives 9. At fire, `CProjectile::FireAt` @0x10041a02e passes
+  pierce (+0x278) through `CModifierStack::CalculatePoppingPower` (the pierce modifiers) unless it is -1 or
+  ForcePersists (+0x2f0) is set; ForcePersists keeps the file value with no modifier (Fireball). Same as
+  `spawn_projectile`.
+- Monkey Sense: TowerUpgrade Replace CanTargetCamo true (tower level). A task's camo test is
+  `CWeaponTask::CanHitCamo` @0x100498e8e = task +0x1c8; where +0x1c8 is written from the tower was not traced in
+  this pass (the sim: `weapon_camo`).
+- Summon Phoenix: `SummonPhoenix.weapon` = LaunchAircraft + two Effects: the aircraft audit
+  (`docs/simulator/ida/aircraft.md`).
+
 ## Not done in this pass
 
-The base bolt's pierce and Intense Magic +6 (upgrade arithmetic), Monkey Sense camo, Dragon's Breath lifetime.
+Dragon's Breath lifetime (generic projectile code: `ida-proj`), the writer of task +0x1c8 (Monkey Sense through to
+the tasks).
+
+## Doubts
+
+- `rows_in_range` lists in-range bloons from every cell; the game only from the window around the query, by the
+  cells of the last rebuild. They differ only for a bloon moved more than one cell (about 40 px) after the rebuild
+  and before the query in the same tick (a Bloonchipper pull moves about 7 px per tick).
