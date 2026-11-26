@@ -1324,8 +1324,10 @@ class Importer:
           grabbed ones; a shredding bloon's children carry ShredBloon only).
         BloonChipperSuck (a grab in flight) is not imported: the grab projectile is not, so the bloon is free.
         - Glue / StrongGlueTop / StrongGlueBottom / Ice / Slow / Permafrost not expired: ``engine.status.apply_status``
-          of the first StatusEffect task of that type in the weapons of the field's tower nearest the bloon that has
-          one (a Glue Gunner / Ice Tower: speed scale, DoT rate, MOAB multipliers, source tower), then the record's
+          of a StatusEffect task of that type: of the field's towers (the first one in each tower's weapons) and of the
+          weapons of the field's track powers used so far (Monkey Glue, no source tower), those whose NumPersists
+          equals the record's layers (all when none does), the tower nearest the bloon before a power (speed scale,
+          DoT rate, MOAB multipliers, source tower), then the record's
           remaining, duration and layers (+0x68: 1 or -1 for these); the DiminishingReturns the task adds gets the
           DiminishingReturns record's remaining and duration (its count of applications is 1). The DoT timer is the task's InitialTimer (the
           record holds none); a bloon immune to the status or without such a tower on the field keeps none."""
@@ -1357,6 +1359,15 @@ class Importer:
                 task = next((k for k in w.walk() if k.params.get("Status") == "ShredBloon"), None)
                 stores.append((t, t.weapons[j], task.params if task is not None else {}))
                 t.weapons[j].private["bloon_store"] = []
+        from bloonsim.match.powers import power_weapon
+
+        for p in fr.powers:  # the field's track powers used so far (Monkey Glue): appliers without a tower
+            pd = self.gd.powers.get(self.ctx.names.power(int(p["key"]))) if int(p["uses"]) > 0 else None
+            w = power_weapon(self.gd, pd) if pd is not None and pd.category == "Track" else None
+            for k in (w.walk() if w is not None else ()):
+                bit = status_type_bit(k.params.get("Status") or "") if k.type == "StatusEffect" else None
+                if bit in _SLOW_BITS:
+                    appliers.setdefault(bit, []).append((None, k))
 
         prev_curve = {int(b["id"]): (b, f32(float(x["remaining"]))) for b in (self.prev[s].bloons if s in self.prev else ())
                       for x in b["statuses"] if int(x["type"]) == _CURVE and not x["expired"]}
@@ -1380,9 +1391,12 @@ class Importer:
                     tb.overflow[bid] = -f32(float(b["health"]))
                 if typ in appliers and not st["expired"] and r is not None:
                     bx, by = float(tb.x[r]), float(tb.y[r])
-                    tower, task = min(appliers[typ], key=lambda e: (e[0].x - bx) ** 2 + (e[0].y - by) ** 2)
+                    fit = [e for e in appliers[typ] if int(e[1].params.get("NumPersists", -1)) == int(st["layers"])]
+                    tower, task = min(fit or appliers[typ], key=lambda e: math.inf if e[0] is None else
+                                      (e[0].x - bx) ** 2 + (e[0].y - by) ** 2)
                     tb.statuses.get(bid, {}).pop(typ, None)
-                    if apply_status(side, self.gd, ctx, r, task, source_tower=tower.id, source_player=s):
+                    if apply_status(side, self.gd, ctx, r, task, source_tower=tower.id if tower is not None else None,
+                                    source_player=s):
                         inst = tb.statuses[bid][typ]
                         inst.remaining = rem
                         inst.duration = f32(float(st["duration"]))
