@@ -10,11 +10,14 @@ Status: `verified` = the function's address is named in `docs/simulator/ida/*.md
 
 | status | functions | bytes |
 |---|---:|---:|
-| verified | 373 | 199458 |
-| modelled-unverified | 944 | 191508 |
+| verified | 421 | 206075 |
+| modelled-unverified | 885 | 184142 |
 | not-modelled | 203 | 39316 |
-| not-gameplay | 62 | 14398 |
+| not-gameplay | 73 | 15147 |
 | all | 1582 | 444680 |
+
+Edited by hand after the build: port A (`port_a.md`) for CBaseTower, CWeapon, CWeaponTask, CWeaponTaskManager,
+CProjectile; the port order table below has those five rows updated.
 
 ## Left out by name (called from the set, not walked into)
 
@@ -42,7 +45,7 @@ Classes by bytes of `modelled-unverified` + `not-modelled`. First the classes th
 | 4 | CGame | yes | 13446 | 9 / 5522 | 24 / 13446 | 0 / 0 | 0 / 0 |
 | 5 | CModifierStack | yes | 4972 | 5 / 882 | 34 / 4972 | 0 / 0 | 0 / 0 |
 | 6 | (free functions) | yes | 3848 | 8 / 1916 | 7 / 1053 | 10 / 2795 | 0 / 0 |
-| 7 | CBaseTower | yes | 3793 | 13 / 5050 | 30 / 3793 | 0 / 0 | 7 / 985 |
+| 7 | CBaseTower | yes | 294 | 32 / 8155 | 4 / 294 | 0 / 0 | 14 / 1379 |
 | 8 | CBasePositionableObject | yes | 3669 | 0 / 0 | 70 / 3669 | 0 / 0 | 7 / 666 |
 | 9 | CTowerManager | yes | 3579 | 7 / 3970 | 21 / 3579 | 0 / 0 | 3 / 375 |
 | 10 | CBloonManager | yes | 3256 | 20 / 17264 | 15 / 3256 | 0 / 0 | 0 / 0 |
@@ -50,11 +53,11 @@ Classes by bytes of `modelled-unverified` + `not-modelled`. First the classes th
 | 12 | CRoundManager | yes | 2784 | 8 / 2987 | 14 / 2784 | 0 / 0 | 0 / 0 |
 | 13 | CPathManager | yes | 2521 | 6 / 1180 | 13 / 2521 | 0 / 0 | 0 / 0 |
 | 14 | CTowerStatModifier | yes | 2485 | 1 / 31 | 35 / 2485 | 0 / 0 | 2 / 108 |
-| 15 | CWeapon | yes | 2213 | 15 / 4185 | 11 / 2213 | 0 / 0 | 4 / 759 |
-| 16 | CWeaponTaskManager | yes | 1913 | 2 / 860 | 12 / 1913 | 0 / 0 | 0 / 0 |
+| 15 | CWeapon | yes | 318 | 24 / 5965 | 1 / 318 | 0 / 0 | 5 / 874 |
+| 16 | CWeaponTaskManager | yes | 1273 | 5 / 1260 | 6 / 1273 | 0 / 0 | 3 / 240 |
 | 17 | CUpgradeFactory | yes | 1562 | 0 / 0 | 0 / 0 | 4 / 1562 | 0 / 0 |
-| 18 | CProjectile | yes | 1484 | 11 / 4062 | 11 / 1484 | 0 / 0 | 2 / 344 |
-| 19 | CWeaponTask | yes | 1359 | 0 / 0 | 15 / 1359 | 0 / 0 | 0 / 0 |
+| 18 | CProjectile | yes | 545 | 17 / 5001 | 5 / 545 | 0 / 0 | 2 / 344 |
+| 19 | CWeaponTask | yes | 966 | 11 / 393 | 4 / 966 | 0 / 0 | 0 / 0 |
 | 20 | CAircraft | yes | 1335 | 13 / 7463 | 15 / 1335 | 0 / 0 | 0 / 0 |
 | 21 | CLaunchAircraftTask | yes | 1258 | 2 / 1427 | 4 / 1258 | 0 / 0 | 0 / 0 |
 | 22 | CTextEffectTask | yes | 1212 | 0 / 0 | 10 / 1212 | 0 / 0 | 1 / 222 |

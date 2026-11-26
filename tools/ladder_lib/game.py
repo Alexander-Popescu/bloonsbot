@@ -473,6 +473,24 @@ def plan_sha256(map_name: str) -> str | None:
     return hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else None
 
 
+def plans_id(root: Path | None = None) -> dict[str, str]:
+    """``{"plans": the plan folder of checkout ``root`` (None: this process's, ``plan.PLANS_DIR``), "plans_sha256":
+    sha256 over its ``*.json`` files, each its name then its bytes, in name order}``."""
+    import hashlib
+
+    from bloonsim.decision_core import plan as PL
+
+    d = PL.PLANS_DIR if root is None else Path(root) / PL.PLANS_DIR.relative_to(Path(PL.__file__).resolve().parents[2])
+    h = hashlib.sha256()
+    for f in sorted(Path(d).glob("*.json")):
+        h.update(f.name.encode("utf-8") + b"\0" + f.read_bytes())
+    return {"plans": str(d), "plans_sha256": h.hexdigest()}
+
+
+def plans_words(pid: dict[str, str]) -> str:
+    return f"plans {pid['plans']} sha256 {pid['plans_sha256'][:8]}"
+
+
 def plan_lists(map_name: str, side: str) -> dict[str, list[dict[str, Any]]]:
     """The bot's plan of the map side as the game reads it (``plan.load``): ``{"economy": [item], "defence":
     [item]}`` (``Step.to_dict``)."""
@@ -543,6 +561,8 @@ def main_run(argv: Sequence[str] | None = None) -> int:
         root = Path(__file__).resolve().parents[2]
     else:
         root = Path(str(version.get("worktree"))) if a.version == "worktree" else V.pinned_path(vid)
+    print(f"run {vid}: the games play {plans_words(plans_id(root))} (each game stores its map's plan_sha256)",
+          flush=True)
     if not V.engine_built(root):
         print(f"run: {root}: no built engine (tools/league.py repin, or tools/build_core.py there)", file=sys.stderr)
         return 2

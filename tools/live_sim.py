@@ -818,8 +818,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(a: Any) -> int:
-    from ladder_lib.game import survival_fids
+    from ladder_lib.game import plans_id, plans_words, survival_fids
 
+    print(f"live_sim: {plans_words(plans_id())}", flush=True)
     if a.traces is not None:
         traces(a.traces, a.budget_ms)
         return 0

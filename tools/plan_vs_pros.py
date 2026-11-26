@@ -13,7 +13,7 @@ for > 600 ticks), the decision notes naming a spot or a refusal.
         [--seed RESULT.json] [--read NAME ...] --rounds 1,2 [--procs 3] [--cap-s 290] [--tag T] [--out file.md]
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/plan_vs_pros.py --sales GLOB ... [--day YYYY-MM-DD]
 
-A named plan is a row of :data:`PLANS` (``line_probe.py``'s notation; the eco item's set is :data:`ECO_SET`);
+A named plan is a row of :data:`PLANS` (``line_probe.py``'s notation);
 ``--search VERSION ROUND`` adds the plan the search saved under ``ladder/VERSION/own/rROUND/search/<map>_<side>.json``
 (named ``VERSION-rROUND``); ``--shape S1`` the shape :func:`shape` builds for each map side and round (named
 ``S1-<apprentice>``); ``--seed`` another side's search result moved here by spot table index (:func:`seeded`, named
@@ -39,8 +39,6 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.append(str(HERE))
 
-#: the eco set of the named plans' eco items (the search's eco items on snowy_castle carry it)
-ECO_SET = "RedGroup1"
 FARM, APP = "BananaFarm", "MonkeyApprentice"
 
 
@@ -49,25 +47,32 @@ def named() -> dict:
 
     f, t1, t2 = (Step("buy", FARM, (20.0, 20.0)), Step("upgrade", FARM, (20.0, 20.0), 0, 1),
                  Step("upgrade", FARM, (20.0, 20.0), 0, 2))
-    f2 = Step("buy", FARM, (120.13, 153.1))
-    eco = lambda x: Step("eco", what=ECO_SET, income=float(x))  # noqa: E731
+    f2 = Step("buy", FARM, (116.0, 148.0))
+    eco = lambda x: Step("eco", income=float(x))  # noqa: E731
     a3 = (Step("buy", APP, (182.0, 148.0), round=3),)
+    a14 = (Step("buy", APP, (164.0, 196.0)), Step("upgrade", APP, (164.0, 196.0), 1, 1, round=2))
+    t2b = Step("upgrade", FARM, (116.0, 148.0), 0, 1)
     return {"P2": Plan((f, t1, t2, eco(270)), (Step("buy", APP, (170.0, 160.0), round=2),)),
             "W11": Plan((f, t1, t2, f2, eco(260)), a3),
             "E1": Plan((f, eco(260), t1, t2, f2), a3),
             "E2": Plan((f, t1, eco(260), t2, f2), a3),
             "E3": Plan((f, t1, eco(280), t2, f2), a3),
             "E4": Plan((f, eco(270), t1, eco(290), t2), a3),
-            "E5": Plan((f, eco(300), f2, eco(330)), a3)}
+            "E5": Plan((f, eco(300), f2, eco(330)), a3),
+            "OS13": Plan((f, eco(260), t1, f2, t2b, eco(280)), a3),
+            "OS14": Plan((f, eco(270), t1, f2, t2b, eco(280)), a14),
+            "OS15": Plan((f, eco(270), t1, f2, t2b, eco(300)), a14),
+            "OS16": Plan((f, eco(260), t1, Step("buy", FARM, (220.0, 292.0)), eco(270),
+                          Step("upgrade", FARM, (220.0, 292.0), 0, 1), eco(290)),
+                         (Step("buy", APP, (164.0, 196.0), round=3), Step("upgrade", APP, (164.0, 196.0), 1, 1, round=2)))}
 
 
-PLANS = ("P2", "W11", "E1", "E2", "E3", "E4", "E5")
+PLANS = ("P2", "W11", "E1", "E2", "E3", "E4", "E5", "OS13", "OS14", "OS15", "OS16")
 
 
 def shape(map_name: str, side: str, k: int, where: str, apps: dict):
     """Shape S1 of one map side for ladder round ``k``: economy [farm at the first farm spot, farm 1/0, farm 2/0, farm
-    at the next farm spot overlapping it not, eco of the search's eco set (``search.Game.setup``'s ``eco_set`` for
-    round ``k``) to income 260], defence [Apprentice by round 2] at the Apprentice 0/0 spot ``spot_facts.py``
+    at the next farm spot overlapping it not, eco to income 260], defence [Apprentice by round 2] at the Apprentice 0/0 spot ``spot_facts.py``
     measures strongest on that side (``where`` "measured", cached in ``apps``) or the spot table's first ("first").
     The farm and Apprentice spots: the search's spot table (``search.Game``'s ``src.spots``)."""
     from types import SimpleNamespace
@@ -98,43 +103,18 @@ def shape(map_name: str, side: str, k: int, where: str, apps: dict):
             apps[(map_name, side)] = min(rows)[2]
         at = apps[(map_name, side)]
     eco = (Step("buy", FARM, f1), Step("upgrade", FARM, f1, 0, 1), Step("upgrade", FARM, f1, 0, 2),
-           Step("buy", FARM, f2)) + ((Step("eco", what=g.eco_set, income=260.0),) if g.eco_set else ())
+           Step("buy", FARM, f2), Step("eco", income=260.0))
     return Plan(eco, (Step("buy", APP, tuple(at), round=2),))
 
 
-def seeded(path: str, map_name: str, side: str, k: int, how: str = "index"):
-    """The plan of search result ``path`` (another map side's) on this map side: each buy step's spot is its index
-    in the result's stored spot table of its tower type, then the spot at that index in this side's table
-    (``search.Game``'s ``src.spots``, as :func:`shape`); ``how`` "first": a defence tower's index is instead its
-    place among the plan's towers of its type (the first at this side's index 0, a second at 1), farms as before;
-    upgrade steps follow their tower; a tower whose index is past this side's table is dropped with its upgrades
-    (printed); eco steps are copied."""
-    import dataclasses
-    import math
-
-    from bloonsim.decision_core.plan import Plan, step_from
-
+def seeded(path: str, map_name: str, side: str, k: int):
+    """The plan of search result ``path`` (another map side's) on this map side (``search.seeded``)."""
     from ladder_lib.params import LadderParams
-    from ladder_lib.search import Game
+    from ladder_lib.search import Game, seeded as moved
 
-    d = json.loads(Path(path).read_text(encoding="utf-8"))
     with contextlib.redirect_stdout(io.StringIO()):
-        to = Game(map_name, side, k, LadderParams()).src.spots
-    lists = d["steps"][d["side"]]
-    steps = {x: [step_from(s) for s in lists.get(x) or ()] for x in ("economy", "defence")}
-    where = {}
-    for s in (s for x in steps.values() for s in x if s.kind == "buy"):
-        table = [tuple(r[:2]) for r in d["spots"].get(s.tower) or ()]
-        i = min(range(len(table)), key=lambda j: math.dist(table[j], s.spot)) if how == "index" or s.tower == FARM \
-            else sum(t == s.tower for t, _q in where)
-        tgt = to.get(s.tower) or []
-        where[(s.tower, s.spot)] = tuple(tgt[i][:2]) if i < len(tgt) else None
-        if where[(s.tower, s.spot)] is None:
-            print(f"seed {map_name} {side}: {s.tower} at index {i} of the seed's table, past this side's "
-                  f"{len(tgt)} spots: dropped with its upgrades", flush=True)
-    return Plan(*(tuple(s if s.spot is None else dataclasses.replace(s, spot=where[(s.tower, s.spot)])
-                        for s in steps[x] if s.spot is None or where.get((s.tower, s.spot)) is not None)
-                  for x in ("economy", "defence")))
+        g = Game(map_name, side, k, LadderParams())
+    return moved(g, json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 def his_powers(g: dict, tick: int) -> list[str]:
@@ -345,8 +325,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--search", nargs=2, action="append", default=[], metavar=("VERSION", "ROUND"))
     ap.add_argument("--seed", default=None, metavar="FILE", help="add the plan of this search result moved to each "
                                                                   "map side by spot table index (named seed)")
-    ap.add_argument("--seed-spots", default="index", choices=("index", "first"),
-                    help="first: the seed's defence towers at this side's spots in table order (seeded)")
     ap.add_argument("--read", nargs="*", default=[], metavar="NAME", help="plans not played: their games of an "
                     "earlier run, pvp_<NAME>_<map>_<side>_<round>, read into the tables")
     ap.add_argument("--rounds", help="ladder rounds, comma separated")
@@ -362,6 +340,9 @@ def main(argv: list[str] | None = None) -> int:
         return farm_sales(a.sales, a.day or datetime.date.today().isoformat())
     if not a.rounds:
         ap.error("--rounds is required")
+    head = (f"plan_vs_pros: {LG.plans_words(LG.plans_id())} at the start (each plan played is saved there for its "
+            f"games, each game stores its plan_sha256; the files are put back at the end)")
+    print(head, flush=True)
     t0 = time.perf_counter()
     table, apps = named(), {}
     rounds = [int(x) for x in a.rounds.split(",")]
@@ -388,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
                 make = {**{n: lambda k, n=n: table[n] for n in a.plans},
                         **{f"{v}-r{j}": lambda k, v=v, j=j: searched(v, int(j), mp, side) for v, j in a.search},
                         **{f"{s}-{a.apprentice}": lambda k: shape(mp, side, k, a.apprentice, apps) for s in a.shape},
-                        **({"seed": lambda k: seeded(a.seed, mp, side, k, a.seed_spots)} if a.seed else {}),
+                        **({"seed": lambda k: seeded(a.seed, mp, side, k)} if a.seed else {}),
                         **{n: lambda k: None for n in a.read}}
                 names = list(make)
                 for name in names:
@@ -469,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
         summ.append(f"| {n} | " + " | ".join(
             f"{sum(r[5] for r in rs[k])}/{len(rs[k])} | {med([r[1] for r in rs[k]])} | {med([r[3] - r[4] for r in rs[k]])}"
             for k in rounds) + " |")
-    text = "\n".join(summary + summ + [""] + out + lines + [f"{len(maps)} maps, {time.perf_counter() - t0:.0f} s"])
+    text = "\n".join([head, ""] + summary + summ + [""] + out + lines + [f"{len(maps)} maps, {time.perf_counter() - t0:.0f} s"])
     print(text)
     if a.out:
         Path(a.out).write_text(text + "\n", encoding="utf-8")
