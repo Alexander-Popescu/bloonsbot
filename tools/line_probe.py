@@ -163,6 +163,45 @@ def plus2(g, plan):
     return Plan(S.eco_item(g, eco, len(eco)) if g.eco_set else eco, plan.defence)
 
 
+def mirrored(g, d):
+    """(the seed ``d`` moved to the left side (``search.seeded`` on the left's table) passed through
+    ``search.other_side`` to ``g``'s side, the lines: whether the map has a stored transform; per tower its left
+    spot and table index, its mirrored point, its spot here and how far ``other_side`` moved it, the index of this
+    side's table spot nearest the mirrored point and its distance; the items left out)."""
+    import math
+
+    from ladder_lib import search as S
+    from ladder_lib.params import LadderParams
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        gl = S.Game(g.map, "left", 1, LadderParams())
+    left = S.seeded(gl, d)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        plan, _moves = S.other_side(g.map, "left", g.side, left)
+    lines = [f"mirror: stored transform {S.mirrored(g.map)}"]
+    here = [s for s in plan.all if s.kind == "buy"]
+    buys = [s for s in left.all if s.kind == "buy"]
+    n: dict = {}
+    for b, s in enumerate(buys):
+        i = n.setdefault(s.tower, 0)
+        n[s.tower] += 1
+        p = S.mirror(g.gd, g.map, "left", g.side, *s.spot)
+        # other_side keeps the order: the b-th buy here when none is left out, else the nearest of its type
+        q = here[b].spot if len(here) == len(buys) else next(
+            (x.spot for x in here if x.tower == s.tower and p is not None and math.dist(x.spot, p) < 60), None)
+        tab = [tuple(r[:2]) for r in g.src.spots.get(s.tower) or ()]
+        j = min(range(len(tab)), key=lambda j: math.dist(tab[j], p)) if tab and p is not None else None
+        lines.append(f"  {s.tower} left {s.spot[0]:.0f},{s.spot[1]:.0f} (left table index {i}) -> mirrored "
+                     + ("none" if p is None else f"{p[0]:.1f},{p[1]:.1f}") + " -> here "
+                     + ("left out" if q is None else f"{q[0]:.1f},{q[1]:.1f} (moved {math.dist(p, q):.1f} px)")
+                     + ("" if j is None else f"; this side's table: nearest index {j} at {math.dist(tab[j], p):.1f} px"
+                        f" ({'the same index' if j == i else 'another index'})"))
+    left_out = len(left.all) - len(plan.all)
+    lines.append(f"  items left out: {left_out}" + (f" ({buf.getvalue().strip()})" if buf.getvalue().strip() else ""))
+    return plan, "\n".join(lines)
+
+
 def next2(g):
     """The prefix's items bought by round K's start (``g.frozen``) and its next two (economy, then defence); fewer
     than two left: those and :func:`plus2`'s two."""
@@ -256,7 +295,7 @@ def task(job: tuple) -> dict:
     import plan_vs_pros as PV
     from ladder_lib import search as S
 
-    mp, side, shape, where, profile, k, prefix, why, seed = job
+    mp, side, shape, where, profile, k, prefix, why, seed, mirror = job
     out = {"map": mp, "side": side, "k": k, "plans": []}
     try:
         t0 = time.perf_counter()
@@ -272,7 +311,7 @@ def task(job: tuple) -> dict:
         out["spots"] = "; ".join(f"{t} " + " ".join(f"{s[0]:.0f},{s[1]:.0f}" for s in v)
                                  for t, v in g.src.spots.items())
         if k == 1:
-            plans = {f"S1-{where}": PV.shape(mp, side, 1, where, {})} if shape else fixed(g)
+            plans = {f"S1-{where}": PV.shape(mp, side, 1, where, {})} if shape else {} if seed else fixed(g)
             if shape == "both":
                 plans.update(fixed(g))
         else:  # round K: each plan with two economy items (plus2)
@@ -285,7 +324,10 @@ def task(job: tuple) -> dict:
         if seed:  # as search-one --seed's first stage values it
             import json
 
-            plans["seed"] = S.after_base(g, S.seeded(g, json.loads(Path(seed).read_text(encoding="utf-8"))))
+            d = json.loads(Path(seed).read_text(encoding="utf-8"))
+            plans["seed"] = S.after_base(g, S.seeded(g, d))
+            if mirror and side != "left":
+                plans["mirrored"], out["mirror"] = mirrored(g, d)
         info: list = []
         traced(S, info)
         if why:
@@ -476,6 +518,8 @@ def main() -> int:
     ap.add_argument("--prefix", default=None, help="a search result JSON: its plan of the side is the prefix")
     ap.add_argument("--seed", default=None, help="a search result JSON of another map side: also its plan moved here "
                     "(search.seeded, after_base), named seed")
+    ap.add_argument("--mirror", action="store_true", help="with --seed, on a side but left: also the seed moved to "
+                    "the left side passed through search.other_side (named mirrored), its spots printed")
     ap.add_argument("--why", action="store_true", help="the first plan only, with each round's last fields (clocked)")
     ap.add_argument("--out", default=None, help="also write everything printed (and errors) to this file")
     a = ap.parse_args()
@@ -502,7 +546,7 @@ def main() -> int:
         g = game(maps[0], a.side[0])
         return rush(g, fixed(g)["P2"], a.rush)
     dump = []
-    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed)
+    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed, a.mirror)
             for m in maps for s in a.side if PV.seats(m, s)]
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)
@@ -521,7 +565,7 @@ def main() -> int:
             mp, side = res["map"], res["side"]
             med = {r: statistics.median(v[0]) for r, v in by[mp].items() if v[0]}
             print(f"\n## {mp} {side} (setup {res.get('setup_s', '-')} s)\n{res.get('peer', '')}\nspot table: "
-                  f"{res.get('spots', '-')}", flush=True)
+                  f"{res.get('spots', '-')}" + (f"\n{res['mirror']}" if res.get("mirror") else ""), flush=True)
             if res.get("error"):
                 print(res["error"], flush=True)
                 rows.append(f"| {mp} {side} | - | ERROR | - | - | - | - | - | - | - | - | - | - |")
