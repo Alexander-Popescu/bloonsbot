@@ -139,9 +139,9 @@ produces the same game state for every value the 6.24 data holds.
   (the user tower's): the sim keeps pops only as `side.stats["pops_by_tower"]`. CBaseTower::IncPopCount @0x1002b1bc8
   (re-read): forwards to the tower at +0x320 (vtable +0x198), count +0x140 += n; once (+0x184 clear) and when the
   threshold +0x188 > 0 and the count reaches it, every weapon slot listed at +0x2c0 gets weapon +0xc8 = 0 and Fire
-  (vtable +0x70), then +0x184 = 1. The sim has no pop-count-triggered weapon; which STowerInfo key fills +0x188 /
-  +0x2c0 and which 6.24 towers set it is not traced (the Engineer and Ace files have no "Pop" key): open, rows left
-  unverified.
+  (vtable +0x70), then +0x184 = 1. +0x188 is DestroyAfterPops and +0x2c0 SlotsToFireOnDestroyAfterPops
+  (CTowerFactory::Create / Instantiate, `port_p3.md`), which no 6.24 file sets: the count changes no game state the
+  data reaches, so the sim's statistic is equal.
 
 ## The open items of `port_p4.md`
 
