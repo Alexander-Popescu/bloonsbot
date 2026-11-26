@@ -142,6 +142,8 @@ static const char* const PREWARM[] = {
     "side1.libc_rand",
     // [package 6+] fs_aircraft.cpp
     "LaunchAircraft", "aircraft:RedeployTower", "launched",
+    // [redeploy] fs_aircraft.cpp (the RedeployTower flight)
+    "can_upgrade", "MonkeyVillage", "BananaFarm", "SuperMonkey",
     // [package 8] fs_match.cpp (Mega Boost's bloon modifier)
     "BloonPower_MegaBoost", "UpgradeBloon",
     // dynamic keys
