@@ -63,6 +63,18 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "low": {"rush": [(5, 0, "PinkSpaced1", 3000.0)], "lives_at": (5, 80), "end": 6},
     "heavy": {"rush": [(4, 0, "BlueGroup1", 60), (4, 300, "PinkSpaced1", 60), (5, 0, "PinkSpaced1", 60)],
               "end": 5},
+    # ``from``: rounds before it played headless (the plan bot, ladder_lib.game.drive_to_round), then live
+    "ecorush4": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 3000.0, "sends")], "end": 5},
+    "ecorush4l": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 6000.0, "sends", 2000.0)], "lives_at": (4, 12),
+                  "end": 5},
+    # ecorush4l with his queue of our sends filled as it fires: the eco transaction's later sends wait for room
+    "ecorushq": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 6000.0, "sends", 2000.0)], "lives_fire": 12,
+                 "fill": "BlueGroup1", "end": 5},
+    "ecorush4d": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 3000.0, "sends")], "end": 5, "delay": 60},
+    "badspot3": {"badspot": 3},  # the first 3 placements land on a blocked spot
+    "loseup": {"lose_up": True},  # the first upgrade's input lost
+    "cashup": {"cash_up": True},  # our cash set to 0 as the first upgrade's input lands (the game refuses it)
+    "gap": {"gap": (2, 300, 2.0)},  # no frames for 2 s from 300 ticks into round 2
 }
 PANEL_CLASS = "CTowerUpgradeScreen_Tablet"
 
@@ -200,7 +212,7 @@ class FakeGame:
         if self.f.get("nocash") and self.placed == 1:
             self._submit(PlaceTower(tower, x, y), why="refused for cash by the client")
             return
-        if self.f.get("badspot") and self.placed == 1:
+        if self.f.get("badspot") and self.placed <= int(self.f["badspot"]):
             q = self._blocked(tower, x, y)
             self.notes.append(f"t{int(self.r.tick)} badspot: {tower} click {x:.1f},{y:.1f} lands at {q[0]:.1f},"
                               f"{q[1]:.1f}")
@@ -231,7 +243,16 @@ class FakeGame:
             if i < len(self.powers):
                 self._power(self.powers[i])
         elif key.startswith("up:"):
-            if self._panel_up():
+            if self._panel_up() and self.f.get("lose_up") and not getattr(self, "_up_lost", False):
+                self._up_lost, self.n_lost = True, self.n_lost + 1
+                self.notes.append(f"t{int(self.r.tick)} upgrade input lost: {key}")
+            elif self._panel_up():
+                if self.f.get("cash_up") and not getattr(self, "_up_cash", False):
+                    self._up_cash = True
+                    self.notes.append(f"t{int(self.r.tick)} our cash {float(self.r.state.players[self.b].cash):.0f}"
+                                      f" set to 0 as {key} lands")
+                    self.r.state.players[self.b].cash = 0.0
+                    self.r.invalidate()
                 self._submit(UpgradeTower(int(self.selected), int(key.split(":")[1])))
             else:
                 self.notes.append(f"t{int(self.r.tick)} {key} with no panel up: nothing")
@@ -349,6 +370,19 @@ class FakeGame:
                     o = self.r.observe(self.p, self.r.config.visibility[self.p], tk)
                     n = int(w[3] // next(float(x.cost) for x in o.send_menu if x.bloonset == s))
                 self.backlog += [s] * n
+                if len(w) > 5:  # a 6th field: cash given to us as it fires (an answer the cash covers)
+                    self.r.state.players[self.b].cash += float(w[5])
+                    self.r.invalidate()
+                if self.f.get("lives_fire"):  # our lives set as it fires
+                    self.r.state.players[self.b].lives = int(self.f["lives_fire"])
+                    self.r.invalidate()
+                if self.f.get("fill"):  # his queue of our sends filled to 5 as it fires (free sends of ours)
+                    nq = len(self.r.state.sides[self.p].spawner.send_queue)
+                    for _k in range(5 - nq):
+                        self.r.state.players[self.b].cash += 1000.0
+                        self.r.invalidate()
+                        self.r.submit(self.b, SendBloons(self.f["fill"]), at_tick=tk)
+                    self.notes.append(f"t{tk} his queue of our sends: {nq} + {5 - nq} {self.f['fill']} (free)")
                 run = self.runner.active() if self.runner is not None else None
                 self.rushes.append(f"t{tk} {s} x{n} (running: {None if run is None else run.id})")
         if not self.backlog or tk % 10:
@@ -363,6 +397,12 @@ class FakeGame:
         self.r.submit(self.p, SendBloons(s), at_tick=tk)
 
     def _frame(self) -> None:
+        gp = self.f.get("gap")  # (round, ticks after its start, s): no frame in that window
+        if gp and int(self.r.round) == gp[0] and 0 <= int(self.r.tick) - self._rnd_t - gp[1] < gp[2] * TPS:
+            if not getattr(self, "_gap_noted", False):
+                self._gap_noted = True
+                self.notes.append(f"t{int(self.r.tick)} frame gap: no frames for {gp[2]:g} s")
+            return
         ms = self._clone(self.r.state)
         noted = list(self.imp.noted)
         ms.action_results = [x for x in ms.action_results if int(getattr(x, "player", -1)) != self.b] + noted
@@ -387,6 +427,8 @@ class FakeGame:
                         self.inputs = [x for x in self.inputs if x[0] > t]
                     for _d, kind, args in due:
                         self._apply(kind, args)
+                    if int(r.round) != self._rnd:  # the round's start tick (rush, gap)
+                        self._rnd, self._rnd_t = int(r.round), t
                     if self.f.get("rush"):
                         self._rush()
                     if self.cursor is not None and t % 6 == 0:  # the client's cursor pull (mouse input mode)
@@ -481,6 +523,10 @@ def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
 
     f = SCENARIOS[sc]
     gs = setup_game(_fixture(fid), G.resolve_version("worktree"), "fast", "own", None)
+    if f.get("from"):
+        from ladder_lib.game import drive_to_round
+
+        drive_to_round(gs.r, gs.slots, int(f["from"]), gs.b, [], [])
     close_bot(gs.bot)
     b, gd = gs.b, gs.gd
     ms0 = gs.r.state
