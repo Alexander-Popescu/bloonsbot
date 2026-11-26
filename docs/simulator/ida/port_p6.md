@@ -138,3 +138,33 @@ produces the same game state for every value the 6.24 data holds.
 - IncPopCount @0x10029ff6e (the aircraft's count and the user tower's, vtable +0x198) and GetPopCount @0x10029ff4c
   (the user tower's): the sim keeps pops only as `side.stats["pops_by_tower"]`; whether any game-state code reads a
   tower's pop count is not traced (left unverified).
+
+## The open items of `port_p4.md`
+
+- Power Count default: PowerUseTracker ctor @0x10024fc44 (type +0x0, category +0x20, cooldown +0x40, CDMin +0x50,
+  CDMax +0x60, current uses +0x70 (i64), max uses +0x90 (i64)); RemainingUses @0x100246db0 = `max - current` (signed);
+  CPowerButton::ButtonPressed @0x100464ee2 returns on the global lock (profile +0x240 > 0), a missing tracker, `!IsReady`
+  or `RemainingUses <= 0`. A .power without Count (-1) is never usable; the sim's `parse_power` default 0 gives `uses >=
+  max_uses` at once, also never usable. Equal.
+- Limited towers: STowerInfo ctor @0x1000a69ce names +0x4c "TI_LA" (LimitedAmount; +0x38 "TI_BC"). CGame::LoadSetup
+  @0x100215094: for each tower name of the setup's list (+0x70, copied from CGame+0xe40 +0x2d8), LimitedAmount > 0 ->
+  (type, LimitedAmount) appended to the setup's limited list (+0x40); with CGameRules +0x300 non-zero, every such tower
+  but the packet's +0x390 tower gets (type, rules +0x300) in the list +0x58, which also gets (packet +0x390, 4).
+  CGameProfile::GetLimitedTowersRemaining @0x10024f0e6 (the map at +0x178; 0xffffffff when absent) and UseLimitedTower
+  @0x10024f07e (count - 1 when > 0; callers buy_tower 0x10053d875 and network event 15). tower_placement::
+  can_place_another_tower @0x10053d410: affordable (`cash >= f32(product of the UI tower multipliers * price)`, or the
+  player profile's +0x80 with the flag) and (not limited or remaining != 0); then allowed when limited, in the
+  inventory or priced, or always when CGameRules +0x3b8 == 1. Red Hot Spikes has LimitedAmount 3, equal to its Count
+  3, so the use count already caps it the same; the bot's three towers have none. The other tower files were not
+  searched for the key (open), nor which towers the setup list holds in an arena match. The `bloonsim/unknowns.py track_power_limited_amount_cap` comment
+  claimed no reader of +0x4c; corrected.
+- MoneyModifier / StartRound: LoadSetup writes SGameSetup +0x4 = screen packet +0x3a8 (float) and SGameSetup +0xc
+  (StartRound) = packet +0x398 (int); +0x8 stays the setup file's; +0x0 = packet +0x11c in a tournament, else 1 when
+  CGame+0xe30 +0x3b4 is set. `port_p4.md` names +0x4 MoneyModifier, `rounds.md` 2 reads StartGame's cash as the product
+  of +0x4 and +0x8: which of the two is Money was not re-read here. The packet's writer (the lobby) is not traced:
+  open.
+- GetIncomeChangeUseTime @0x10024f1f8: callers CIncomeBoostButton::Draw 0x100349a0b and IsReady 0x100349c7f
+  (CIncomeBoostButton::Process, CIncomeBoostScreen::ButtonPressed 0x10057e79a): a separate income-boost screen; whether
+  an arena match reaches it is not traced: open.
+- The initial MOAB health order (CGameRules::GetBloonInitialHealthModifier, CBloonManager::Add): not read in this pass
+  (the multiply is hidden in the decompile and needs `--asm`); equal in the 6.24 data (`port_p4.md`): open.
