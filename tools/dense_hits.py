@@ -199,6 +199,8 @@ def analyse(ticks, towers, radius, rbe, xy=lambda x, y: (x, y)):
             if q["last"] == q["first"] + 1 or (q["first"] == t and "dir" not in q):  # the flight direction (degrees)
                 q["dir"] = round(math.degrees(math.atan2(float(v[2]) - float(v[4]), float(v[1]) - float(v[3]))), 1)
             q["pierce"], q["last"] = v[5], t
+            q.setdefault("xy0", (float(v[1]), float(v[2])))
+            q["xyl"] = (float(v[1]), float(v[2]))
             if v[6] is not None:
                 q["hits"] = v[6]
         if prev_b is not None:
@@ -1022,9 +1024,10 @@ def main():
     if a.detail is not None:
         for lab, PP in (("real", RP), ("sim ", SP)):
             print(f"  {lab} projectiles of tower {a.detail} (first, last, pierce first..last, pops, child-same, "
-                  f"direction deg):",
+                  f"direction deg, last x y (as recorded), distance first..last frame):",
                   [(q["first"], q["last"], f"{q['pierce0']}..{q['pierce']}", len(q["pops"]), q["child_same"],
-                    q.get("dir"))
+                    q.get("dir"), tuple(round(float(c), 1) for c in q["xyl"]),
+                    round(math.dist(q["xy0"], q["xyl"]), 1))
                    for q in PP.values() if q["owner"] == a.detail])
         print(f"  real manual target of tower {a.detail} (tick, game x y; each change):", aims[:40])
     real0 = (a.at, *_real_tick(fr_at, tr)[:3])
