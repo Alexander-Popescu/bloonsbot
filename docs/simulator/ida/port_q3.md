@@ -85,6 +85,116 @@ for every value the 6.24 data holds.
   GetUpgradeName @0x1000a2cb4 / @0x1000a2d70, GetUpgradeAvatar @0x1000a2e72 (UI text and icons); GetNewTowers
   @0x1000a5b86, ContainsNewTower @0x1000a5b04 (profile lock badges); GetUpgradeProgress @0x1000a2efe (returns 0.0).
 
+## Statuses (CDazeStatusEffect, CCrippleMOABEffect, CViralFrostStatusEffect, CNapalmStatusEffect, CShredBloon)
+
+The `portQ3` database copy showed shifted constants (Daze speed 17.5) and then "Database is empty"; everything from
+here on is from `portQ3b`, and the batch-A gameplay addresses (0x10008cc18, 0x100215094, 0x100215a92, 0x1002438e2,
+0x10010dba4, 0x10010d488..0x10010d4a0) were re-read there with the same constants (150, 650.0, 1.0, 10, 44.8).
+
+- CDazeStatusEffect (DazeEffect 0x2000000; Bloonchipper.weapon, BloonchipperLead / Moab / Zomg.weapon, the bot's
+  tower): ctor @0x1001844b4 / @0x100184546 = CModifySpeedStatusEffect(0x2000000, speed 0.5 (asm: the constant at
+  0x100b0daa8), duration, layers, filter), +0x14 = +0x18 = duration; GetCopy @0x100184802 (layers copied, remaining =
+  duration); Process @0x100184868 (remaining -= dt, expired at <= 0); Apply @0x10018460c / Remove @0x1001848d4: the
+  `confused_status.json` sprite. As `port_b.md` ported: `engine/status.py` `_DAZE_SPEED`, `_MODIFY_SPEED_COPY_RESET`;
+  `fs_status.cpp` (speed 0.5, copy reset ST_DAZE). Equal.
+- CCrippleMOABEffect ctor @0x1001d693e / @0x1001d69fa: CStatusEffect(layers -1, empty filter), duration = remaining.
+  The sim has it (`status.py` CrippleMOAB caps, `fs_status.cpp`); no 6.24 weapon applies `Status` CrippleMOAB
+  (`data_keys.py WeaponDefinitions --values Status`): not reachable.
+- CViralFrostStatusEffect ctor @0x1001f8206 / @0x1001f8316 (CWeaponStatusEffect(0x100, FireMode 8, delay -1 ->
+  ApplyDelay 0, MaxReapplies -1), depth +0x98, duration = remaining; the global filter: exclude ViralFrost immunity);
+  Apply @0x1001f8350 (WSE Apply, RemoveStatusEffect(Camo 0x800)); GetCopy @0x1001f8372 (weapon clone, duration,
+  depth, layers +0x68); Process @0x1001f83e2 (remaining -= dt; depth 0 -> expired, else unless expired the WSE
+  Process); FireWeapon @0x1001f8410 (depth != 0: GetLastBloon(pos, 8) under the filter; strictly behind (+0x340);
+  target without ViralFrost (+0x291 bit 0) -> fire, its Ice remaining = this remaining, its ViralFrost depth - 1 and
+  this remaining; depth = 0 whenever the target was behind). Equal to `status._viral_fire` / `_wse_*` and
+  `fs_status.cpp viral_fire` (the sim also clears its own Ice `permanent` marker).
+- CNapalmStatusEffect ctor @0x1001e9bae / @0x1001e9cca (layers -1, empty filter, rate +0x228, timer +0x22c = 0,
+  duration = remaining, +0x70 = 1), GetType @0x1001ea002 (8), Apply @0x1001e9d80 / Remove @0x1001ea0c4 (the
+  `napalm_status.json` sprite, scaled on MOAB-class). Equal (`status.py` Napalm: 1 damage per rate, timer 0).
+- CShredBloon GetType @0x1001be27e (0x800000), ctor thunk @0x1001bdc94. Equal (`STATUS_FLAGS`).
+
+## Economy and bloon tasks
+
+- CGrantCashPerPopTask (Rubber to Gold, Bounty.weapon): ctor @0x10034722a / @0x100347314 (Amount `WT_GCPP_CR` 0,
+  given `WT_GCPP_TE` 0, cap `WT_GCPP_MR` 50000.0f, Duration / elapsed 0, capped 0); FireAt @0x10034731e (given = 0,
+  capped = 0, CBloonPoppedEvent observer, pop-text bounty, CHighlightCashGain(true)); Process @0x1003473f2 (elapsed >=
+  Duration or given >= cap -> unsubscribe and Terminate, tested before elapsed += dt); Terminate @0x100347480 (pop text,
+  CHighlightCashGain(false)); FireSubTasks @0x1003474f2 (each sub-task at the stored target and position); Clone
+  @0x100347744 (every field). Equal to `engine/tasks/powers_economy.py` CashPerPopState / grant_cash_per_pop /
+  live_cash_per_pop and `fs_powers.cpp` TT_PW_CPP / TK_PW_CPP (sub-tasks only in Python, `fast/static.py` refuses them
+  natively).
+- apply_rank_increase_to_bloon @0x100106da3: cur = max(+0x288, type); below the max: n steps through the 13 (from, to)
+  pairs (2-4, 4-8, 8-16, 16-32, 32-64, 64-512, 128-512, 256-1024, 512-1024, 1024-2048, 2048-4096, 4096-8192,
+  8192-16384), then min(result, max); a changed type is stored at +0x288 and a Regen status loses its type history.
+  Equal (`powers_bloon.rank_increase`, `RANK_INCREASES`; C++ `fs_powers.cpp rank_next`).
+- CBloonWaveTargetingFilter::GetFlags @0x100160728 (term 1 wave type flags, 2 / 4 / 8 bytes +4 / +5 / +0x14): read only
+  for a TargetingFilter of Type BloonWave; no 6.24 file has one (`data_keys.py WeaponDefinitions Type=BloonWave`): not
+  reachable.
+- STrack ctor @0x1003fa474 (CTrackList::GetTrack / ParseTrackFromListJson): PathPointDistanceFromEnd and
+  SentPathPointDistanceFromEnd default 80.0. Equal (`powers_track.SHIELD_DISTANCE_DEFAULT`, the shield points passed to
+  C++ by `fast/static.py`).
+- CTransferGameTask (Cobra Misdirection) ctor @0x100615d2e (map +0x1d8 empty, the rest 0), Clone @0x100615d88
+  (CooldownTimes map, +0x1f0..+0x21f and +0x220 copied), ReleaseBloon @0x100616640 (bloon +0x2f9 = 1, +0x2fa = 0,
+  RemoveStatusEffect(~0xc00), +0x220 = 0). The sim reports TransferGame as unimplemented
+  (`engine/tasks/special.binary_only`, `engine_semantics.md` § 6.1f): open (see the end).
+- GetAngleFromVector2 @0x1008d7138: `f32(atan2f(y, x) * 180) / pi`. Equal up to the float/double atan2 rounding
+  (`projectiles.py` spread, `fs_projectiles.cpp`).
+- CInput::GetPosition @0x100850a92: touch position (slot <= 5). Not gameplay (input).
+
+## Tasks not reachable in 6.24 data
+
+Task type names from CWeaponFactory ctor @0x1000bd0a8 (category 2: Projectile 0 ... ChangeTerrain 19,
+EnableNextWeaponSlot 22, ResetCooldown 24, TransferGame 37, GrantCashPerPop 41, `TargetAlLBloonsInRange` 43);
+ReadTask @0x1000b0c72 cases 0x13 / 0x16 / 0x18 / 0x2b build the classes below.
+
+- CChangeTerrainTask (`ChangeTerrain`: no file): ctor @0x1003b4880, Clone @0x1003b4a48, FireAt @0x1003b4b08,
+  ApplyModifier @0x1003b4b7e (a circle or area CMapMaskModifier added to the map), HandleEvent(CTowerRemovedEvent)
+  @0x1003b4c26, HandleEvent(CTowerSpawnedEvent) @0x1003b4cf8, FireSubTasks @0x1003b4d3a, Process @0x1003b4e48,
+  Terminate @0x1003b4e8c, RemoveModifier @0x1003b4eae. Not reachable.
+- CEnableNextWeaponSlotTask (`EnableNextWeaponSlot`: no file): ctor @0x1003c6a5c, Clone @0x1003c6af0, FireAt
+  @0x1003c6b54 (the next slot after the firing weapon's, optionally wrapping, enabled; optionally the own disabled).
+  Not reachable.
+- CResetCooldownWeaponTask (`ResetCooldown`: no file): ctor @0x100475e2a, Clone @0x100475f84, FireAt @0x100475ff6,
+  HandleEvent(CTowerRemovedEvent) @0x100476040 (that tower removed -> EnterCooldown, Terminate). Not reachable.
+- CTargetAllBloonsInRangeTask (`TargetAlLBloonsInRange`: only `Power/Purge.weapon`, the Purge power of Category
+  Card, Battle Cards only): ctor @0x1001ef370 / @0x1001ef3d6, FireAt @0x1001ef3e0, FireSubTasks @0x1001ef4d6, Clone
+  @0x1001ef698. Not reachable in arena.
+
+## Task, tower and factory plumbing
+
+- CWeaponTask copy ctor @0x1004988f8: filters, +0x130..+0x150, index list +0x158, +0x170, modifier pointers +0x190 /
+  +0x1a0, snapshot +0x1a8, +0x1c0, camo +0x1c8 and +0x1c9 copied; parent +0x1d0 = 0; weapon +0xd8 and +0xe0 = weapon
+  +0x64; user tower. PrepareSubtask @0x100498dcc: the child takes the parent's +0x190 / +0x1a0, snapshot, +0x1c0,
+  weapon, user tower, camo = CalculateCanTargetCamo(child stack, parent camo) (the stack is the parent's snapshot, so
+  the same flag). SetParentTask @0x100498c50 (+0x1d0 and the CWeaponTasksTerminatedEvent observer). HandleEvent
+  @0x100498e9a: with +0x1c9 (Effect `TerminateWithParent`) set, Terminate when the parent is in the terminated list;
+  the three files that set it (SabotagePower KnockOut / PriceGouge / TeamTowerStun) put it on a leaf Effect (sprite
+  only). Equal (`engine/tasks/core.py` children inherit the context and `can_hit_camo`).
+- CBaseTower::HandleEvent(CTowerMovedEvent) @0x1002b20e4: event tower == this and +0x10 set -> every aircraft
+  GeneratePath(tower position); tower_placement::move_tower sends +0x10 = 0 (`port_p7.md`). SetAircraftPosition
+  @0x1002b219c (SetXY on every aircraft; callers set_tower_position @0x10053b5d0 and the network event 15).
+  SetPreviousTargetPosition @0x1002b2510 (+0x26c; callers CWeapon::Fire @0x10036e07a for a 0x8000 tower in First /
+  Last / Close / Strong, and CRandomFireTask::FireSubTasks @0x10041c10a, whose no-path fallback is its only reader
+  found): `flags["prev_target_pos"]` in `engine/tasks/core.py` / `fs_tasks.cpp`. Equal for the RandomFire towers.
+- ObjectManager<CWeaponTask *> Add @0x1001712ea (append), Remove @0x10017153a (erase keeping order), Clear
+  @0x100170e7e (delete all): the task list order the sim keeps (insertion order, removal by id).
+- CObserver Subscribe / Unsubscribe (CBloonPoppedEvent @0x10058362c / @0x1002a019c, CRoundEndedEvent @0x100213d2c /
+  @0x100219e78, CTowerMovedEvent @0x1002b1ed2 / @0x1002b4754, CWeaponTasksTerminatedEvent @0x10039a386 /
+  @0x10039af46): register / unregister with the CEventManager (a re-subscribe unsubscribes first). Equal (the sim's
+  observers are its live-task lists).
+- CSpatialHashing ctor @0x1006eaa2c / @0x1006ead10: a quadtree over the screen size (CGlobalVariables +0 / +4), 4
+  per node, depth from the argument (1 for the bloon manager). The range queries over it are the verified
+  CBloonManager ones (`frame.md` § 3). Equal.
+- CBaseFactory<SWeaponInfo,CWeapon> ctor @0x100038404, Construct @0x1000a5658, GetCacheContents @0x1000bc540;
+  CBaseFactory<SGameRulesInfo,CGameRules> ctor @0x1000864b6, GetInfo @0x100086a70 / @0x100086b28: a name-keyed info
+  cache over Create(file). Equal (the sim reads each file once, `data/gamedata.py`).
+- CFlagStringConvertor LoadCategory @0x100037104 (name list per category, bit or index mode), GetCategoryPtr
+  @0x100084928, StringToFlag @0x100029c08 (exact, case-sensitive; index or 1 << index; unknown -> 0), FlagToString
+  @0x100094b0c (`INVALID` out of range), ValidateState @0x1000bcbe4 (asserts no empty category). Equal (the sim's
+  name tables, e.g. `STATUS_FLAGS`, `replay/format.py`; an empty `Status` string is the no-op case).
+- CMapMaskHelper::Load @0x10022e970: u32 width, u32 height, then (count, value) byte pairs until w * h / 2 bytes (two
+  cells per byte). Equal (`data/mask.decode_bytes`).
+
 ## CPropManager
 
 - ctor @0x1002450d4, Load @0x10024578a, LoadMap @0x10024588a, ExtractPropInfo @0x100245a00 (Layers, Scale of the
