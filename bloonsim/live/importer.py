@@ -323,6 +323,7 @@ class Importer:
         self.head: list[tuple[str, int] | None] = [None, None]
         self.prev: dict[int, "Frame"] = {}
         self.sent_ids: list[set[int]] = [set(), set()]
+        self.grabbed: list[set[int]] = [set(), set()]  # bloon ids seen with BloonChipperSuck (a chipper's store)
         self.natural_ids: list[dict[int, int]] = [{}, {}]  # natural top-level bloon id -> type flag at spawn
         self.round_start_tick: dict[int, int] = {}
         self.completed: list[int] = [-1, -1]  # round whose completion was seen, per field
@@ -443,6 +444,7 @@ class Importer:
                 continue
             self._bloons(s, fr, T)  # first: the weapons' targets are this frame's bloons
             self._towers(s, fr, ctx, T)
+            self._statuses(s, fr)  # after the towers: a chipper's held bloons and its store
             self._banks(s)
             self._queue(s, fr, ctx, T)
             self._round_completion(s, fr)
@@ -1265,29 +1267,95 @@ class Importer:
         self.sent_ids[s] &= alive_now
         tb = BloonTable()
         tb.append_rows(rows)
-        self._statuses(tb, fr)
         side.bloons = tb
         if alive_now:  # engine-created bloons (a fork's next spawns) must sort after the client's ids
             self.ms.ids.next_id = max(self.ms.ids.next_id, max(alive_now) + 1)
 
-    @staticmethod
-    def _statuses(tb: Any, fr: "Frame") -> None:
-        """The bloon statuses the engine needs beyond the Camo / Regen row flags. A MultiLayerDamage record that has
-        not expired (``CMultiLayerDamageEffect`` +0x58 = 0; the game's is on a popped bloon whose health is the
-        overkill) becomes the engine's carrying effect (``engine.status._apply_overkill``: permanent, overflow =
-        -health), so the pop deals -health to the children. The record does not hold the effect's Kill flag (+0x74)
-        nor the hit's damage type: Kill is False and the children take typeless damage."""
-        from bloonsim.engine.status import StatusInstance
+    def _statuses(self, s: int, fr: "Frame") -> None:
+        """The bloon statuses the engine needs beyond the Camo / Regen row flags (records: type, class, duration,
+        remaining, +0x68, expired; no source tower, no amounts).
+
+        - MultiLayerDamage not expired (+0x58 = 0; the game's is on a popped bloon whose health is the overkill): the
+          engine's carrying effect (``engine.status._apply_overkill``: permanent, overflow = -health), so the pop deals
+          -health to the children. The record holds neither the Kill flag (+0x74) nor the hit's damage type: Kill is
+          False and the children take typeless damage.
+        - ShredBloon (a Bloonchipper's shredding bloon, at the tower's position): ``engine.status._new_shred`` from the
+          user tower's ShredBloon task (the bloon store weapon of the field nearest the bloon), the per-type rate /
+          amount of ``_shred_apply``, the record's remaining; the layers still to take = ceil((remaining - 0.0001) /
+          rate) (0 when remaining <= 0.0001: the layer is taken, or a child copy), timer = layers x rate - remaining;
+          engine flags no-move, and inactive unless MOAB-class. The accumulated distance (a MOAB's release) is 0.
+        - MoveOnCurve (a released bloon on its way back): ``_new_curve`` with the record's remaining, elapsed = 0.8 -
+          remaining, its distance already the path end (Apply ran in the game), no curve (the control points come
+          from tower RNG at Apply: the bloon keeps the frame's position until it expires), engine flag no-move.
+        - The store of each bloon-store weapon: its shredding bloons that were seen with BloonChipperSuck (the
+          grabbed ones; a shredding bloon's children carry ShredBloon only).
+        BloonChipperSuck (a grab in flight) is not imported: the grab projectile is not, so the bloon is free."""
+        import math
+
+        from bloonsim.engine.status import (_CURVE, _CURVE_DURATION, _SHRED, _SUCK, BF_INACTIVE, BF_NOMOVE,
+                                            StatusInstance, _new_curve, _new_shred, set_bloon_flags)
+        from bloonsim.engine.towers import spec
+
+        side = self.ms.sides[s]
+        tb = side.bloons
+        grabbed = self.grabbed[s]
+        alive = set()
+        stores = []  # (tower, weapon, ShredBloon task params)
+        for t in side.towers.values():
+            for j, w in enumerate(spec(self.gd, t).weapons):
+                if w is None or not w.params.get("UseBloonStore") or j >= len(t.weapons) or t.weapons[j] is None:
+                    continue
+                task = next((k for k in w.walk() if k.params.get("Status") == "ShredBloon"), None)
+                stores.append((t, t.weapons[j], task.params if task is not None else {}))
+                t.weapons[j].private["bloon_store"] = []
+
+        def nearest(x: float, y: float) -> Any:
+            return min(stores, key=lambda e: (e[0].x - x) ** 2 + (e[0].y - y) ** 2) if stores else None
 
         for b in fr.bloons:
             if b["removed"]:
                 continue
             bid = int(b["id"])
+            alive.add(bid)
+            r = tb.row_of(bid) if bid in tb.id[: tb.n] else None
             for st in b["statuses"]:
-                if int(st["type"]) == _MLD and not st["expired"] and float(b["health"]) <= 0.0:
+                typ, rem = int(st["type"]), f32(float(st["remaining"]))
+                if typ == _SUCK:
+                    grabbed.add(bid)
+                if typ == _MLD and not st["expired"] and float(b["health"]) <= 0.0:
                     tb.statuses.setdefault(bid, {})[_MLD] = StatusInstance(
                         bit=_MLD, remaining=-1.0, layers_left=1, permanent=True, params={"flag_0x74": False})
                     tb.overflow[bid] = -f32(float(b["health"]))
+                if typ not in (_SHRED, _CURVE) or st["expired"] or r is None:
+                    continue
+                e = nearest(float(tb.x[r]), float(tb.y[r]))
+                if e is None:
+                    continue
+                tower, ws, p = e
+                name = _BLOON_BY_FLAG.get(int(b["type"]), "")
+                moab = int(b["type"]) >= BLOON_TYPE_FLAGS["MOAB"]
+                if typ == _CURVE:
+                    inst = _new_curve(0.0, tower.id, s)
+                    inst.remaining = rem
+                    inst.params["elapsed"] = f32(_CURVE_DURATION - rem)
+                    tb.statuses.setdefault(bid, {})[_CURVE] = inst
+                    set_bloon_flags(side, bid, on=BF_NOMOVE)
+                    continue
+                rate0 = f32(float(p.get("DamageRate", 0.0)))
+                inst = _new_shred(f32(float(st["duration"])), rate0, int(p.get("Amount", 1)),
+                                  bool(p.get("ShredsMultipleLayers", False)), tower.id, s)
+                rate = max(rate0, f32(0.4)) if moab else rate0
+                layers = max(0, math.ceil((float(rem) - 0.0001) / float(rate))) if rate > 0 else 0
+                inst.remaining = rem
+                inst.params.update(rate=rate, layers=layers, timer=f32(f32(layers * rate) - rem),
+                                   elapsed=f32(f32(layers * rate) - rem),
+                                   amount={"Ceramic": 1, "MOAB": 100, "BFB": 65, "ZOMG": 65}.get(
+                                       name, int(p.get("Amount", 1))))
+                tb.statuses.setdefault(bid, {})[_SHRED] = inst
+                set_bloon_flags(side, bid, on=BF_NOMOVE | (0 if moab else BF_INACTIVE))
+                if bid in grabbed:
+                    ws.private["bloon_store"].append(bid)
+        grabbed &= alive
 
     def _head_spawned(self, s: int, fr: "Frame") -> tuple[str, int] | None:
         """(bloon type, bloons) the sent head spawned since the previous frame of this field, or None."""
