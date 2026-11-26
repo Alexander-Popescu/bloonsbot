@@ -219,6 +219,8 @@ class PlanPlayer:
         self.steps: P.Plan | None = None  # loaded at the first call (the map side is the state's)
         self.dropped: set[int] = set()  # the plan steps the plan goes on without (refused, not playable)
         self.hush = -1  # the round our last sale was seen done on the board: no economy step in it (``react.run``)
+        self._round: dict = {}  # the round and both players' lives at its start (``react.round_lives``)
+        self.opening: tuple[int, int] | None = None  # those lives, every lives budget's start (read in :meth:`act`)
         self._spot0: dict[int, tuple[float, float]] = {}  # a buy step's planned spot (its steps follow the issued one)
         # the buy steps refused once -> the refused spot: issued next at the legal spot nearest clear of it
         self._refused: dict[int, tuple[float, float]] = {}
@@ -282,6 +284,7 @@ class PlanPlayer:
             return out
         tick, me = int(obs.tick), int(getattr(obs, "player", self.index or 0))
         self._at = tick
+        self.opening = R.round_lives(self._round, st)
         if self.steps is None:
             sd = st.sides[me]
             self.steps = P.load(str(sd.map_name), str(sd.map_side))
@@ -459,7 +462,7 @@ class PlanPlayer:
                                lambda: self._think(st, me, tick),
                                lambda: R.licensed(st, me, self.gd, tuple(acts), self.steps, self.dropped,
                                                   [(x[0], x[1] + R.delay(x[0])) for x in self._pending],
-                                                  hush=self.hush))
+                                                  hush=self.hush, opening=self.opening))
             if ans is not None:
                 return ans
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
@@ -589,7 +592,8 @@ class PlanPlayer:
             spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
         self.thinks_pending += bool(self._pending)
         ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows,
-                       pending=[(x[0], x[1] + R.delay(x[0])) for x in self._pending], hush=self.hush)
+                       pending=[(x[0], x[1] + R.delay(x[0])) for x in self._pending], hush=self.hush,
+                       opening=self.opening)
         rows += off
         self._short = not R.held(rows)  # no economy step until a think finds the position holding
         acts = [self._own(st, me, a) for a in ans.actions if all(a != x[0] for x in self._pending)] \
@@ -628,7 +632,7 @@ class PlanPlayer:
             self._kill_seen.clear()
         f0 = R.FORKS[0]
         k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, self._kill_seen,
-                   self.his_extra_lives, not due, self.kill_triggers)
+                   self.his_extra_lives, not due, self.kill_triggers, self.opening)
         self.kill_checks += R.FORKS[0] > f0
         self.kill_forks += R.FORKS[0] - f0
         if k is not None and k[2]:

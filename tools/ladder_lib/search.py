@@ -256,7 +256,7 @@ class Game:
     def fwd(self, r: Any, ticks: int, line: dict | None = None, **kw: Any) -> Any:
         """``r`` played ``ticks`` ticks by ``react.run`` (the plan of ``kw`` by the live rules, the live reaction).
         ``line``: the game's ``{"dropped": set, "hush": -1}``, the state the live player carries from call to call
-        (``react.run``'s ``line``)."""
+        (``react.run``'s ``line``; ``react.round_lives`` records the lives at the round's start in it)."""
         from bloonsim.decision_core import react as R
 
         return R.run(r.state, ME, self.gd, ticks=max(1, int(ticks)), towers=self.towers, line=line, **kw)[3]
@@ -415,15 +415,16 @@ class Game:
         return self.play(s, upto, plan, False, line=line), line
 
     def carried(self, line: dict, plan: Plan) -> dict:
-        """A line played with the prefix, for ``plan``: its ``hush``; each dropped step of the prefix dropped in
-        ``plan`` (the first equal step of the same list not already dropped; none: nothing)."""
+        """A line played with the prefix, for ``plan``: its ``hush`` and lives at the round's start; each dropped
+        step of the prefix dropped in ``plan`` (the first equal step of the same list not already dropped; none:
+        nothing)."""
         src, out = self.prefix, set()
         for i in sorted(line["dropped"]):
             lst, off = (plan.economy, 0) if i < len(src.economy) else (plan.defence, len(plan.economy))
             j = next((j + off for j, s in enumerate(lst) if s == src.all[i] and j + off not in out), None)
             if j is not None:
                 out.add(j)
-        return dict(dropped=out, hush=line["hush"])
+        return dict(line, dropped=out)
 
     def value(self, plan: Plan) -> tuple[float, list[dict]]:
         """(the value of ``plan`` (module docstring), its three games' ends). Round K > 1: from the position at round
@@ -461,7 +462,7 @@ class Game:
 
         for name, at in (("stream", 0), ("rush", 0), ("rush late", pm["ticks"] // 2)):
             g = base.clone()
-            ln = dict(dropped=set(line["dropped"]), hush=line["hush"])
+            ln = dict(line, dropped=set(line["dropped"]))
             # the stream: he plays the eco peer on; a rush: no eco of his, the rush paid by the saver's budget
             rival = self.eco_step(g, HIM) if name == "stream" else ()
             if at:
@@ -473,7 +474,7 @@ class Game:
                 key = (at, tuple((o, repr(x)) for o, x in c["sched"]))  # a schedule is played once
                 if key not in done:
                     h = g.clone()
-                    kl = kw_of(dict(dropped=set(ln["dropped"]), hush=ln["hush"]), rival)
+                    kl = kw_of(dict(ln, dropped=set(ln["dropped"])), rival)
                     if c["sched"]:
                         self.fund(h, HIM, budget)
                     self.send(h, c["sched"])
