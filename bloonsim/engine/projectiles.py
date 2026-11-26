@@ -322,17 +322,20 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         pr["filter"] = None
     m: dict[str, Any] = {"type": mtype}
     pr["mv"] = m
+
+    def passed_dir() -> tuple[float, float]:  # the direction vector FireAt hands to the movement's OnWeaponFired
+        if spread_dir is not None:
+            return spread_dir
+        if kw.get("heading") is None and not spread:
+            return fire_direction(tctx)
+        return f32(math.sin(p.heading)), f32(-math.cos(p.heading))
     if mtype == "Forward":
         if "Direction" in mv:
             d = mv["Direction"]
             p.heading = math.atan2(float(d[0]), -float(d[1]))
             fx, fy = f32(float(d[0])), f32(float(d[1]))
-        elif spread_dir is not None:
-            fx, fy = spread_dir
-        elif kw.get("heading") is None and not spread:
-            fx, fy = fire_direction(tctx)
         else:
-            fx, fy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
+            fx, fy = passed_dir()
         # [verify1] CForwardMovement::OnWeaponFired @0x1003f4e76: dir = the fixed Direction or the passed vector,
         # divided by sqrtf(x*x + y*y) when that is non-zero (float32); Process steps (speed * dir) * dt.
         ln = f32(math.sqrt(f32(f32(fx * fx) + f32(fy * fy))))
@@ -350,7 +353,7 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         # only when the target came from a spotter): travelled (+0x6c) = -1, spotter position (+0x78) and
         # GetDrawTargetRange^2 (+0x80); then the movement target (+0x48) = the fired-at bloon unless SeekNewTarget
         # (+0x75) or |angle(dir, bloon - pos)| > SeekAngle.
-        hx, hy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
+        hx, hy = passed_dir()
         hl = f32(math.sqrt(f32(f32(hx * hx) + f32(hy * hy))))
         m["dir"] = (f32(hx / hl), f32(hy / hl)) if hl != 0.0 else (hx, hy)
         m["target"] = None
@@ -992,14 +995,7 @@ def _step_world(side: "SideState", p: ProjectileState, sx: float, sy: float) -> 
     something else moved the projectile (KeepOnScreen, re-aim, SetPosition). Real trace wattle_resorts m1: 0/4 and
     4/x darts were 1e-4..8e-4 px off after 12..53 steps in the local frame, exact on the world grid."""
     wx, wy, ox, oy = _wpos(side, p)
-    tw = side.towers.get(p.owner_tower)
-    if (not ox and not oy) or (tw is not None and tw.kind == "aircraft" and (ox, oy) == C.FIELD_ORIGIN["left"]):
-        # an aircraft's projectile on the left field steps side-local: e10_match7c 002320 t15447, the dart's recorded
-        # x 133.0125732421875 = f32(f32(117.01255798 + step) + 16), not f32(133.01255798 + step); on the right field
-        # the world step matches (arena_20261107T030143Z)
-        p.x = f32(p.x + sx)
-        p.y = f32(p.y + sy)
-        return
+    if not ox and not oy:
         p.x = f32(p.x + sx)
         p.y = f32(p.y + sy)
         return

@@ -350,9 +350,7 @@ static void priv_set_wpos(Projectile& p) {
 static void step_world(Side& side, Projectile& p, double sx, double sy) {
     float gox, goy;
     field_origin(side, &gox, &goy);
-    Tower* tw = p.owner_tower ? side.tower(p.owner_tower) : nullptr;
-    // an aircraft's projectile on the left field steps side-local (engine.projectiles._step_world)
-    if ((gox == 0.0f && goy == 0.0f) || (tw && tw->kind == K2::k_aircraft && gox == 16.0f && goy == 0.0f)) {
+    if (gox == 0.0f && goy == 0.0f) {
         p.x = f32(p.x + sx);
         p.y = f32(p.y + sy);
         return;
@@ -1563,11 +1561,18 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         p.mv.rbe_cur = 0;
         p.mv.rbe_min_trav = n.rbe_min_trav;
     }
+    // the direction vector FireAt hands to the movement's OnWeaponFired
+    auto passed_dir = [&](double* dx, double* dy) {
+        if (has_sd) { *dx = sdx; *dy = sdy; }
+        else if (!spread) fire_direction(t, dx, dy);
+        else { *dx = f32(std::sin(p.heading)); *dy = f32(-std::cos(p.heading)); }
+    };
     if (n.move == MV_TARGET) {
-        // [WS9] CTargetMovement::OnWeaponFired @0x1004117c2 (ES 5.6f)
+        // [WS9] CTargetMovement::OnWeaponFired @0x1004117c2 (ES 5.6f): dir = the passed vector / sqrtf(x*x + y*y)
         const MoveSpec& ms = *n.mvs;
         MvState& mv = p.mv;
-        double hx = f32(std::sin(p.heading)), hy = f32(-std::cos(p.heading));
+        double hx, hy;
+        passed_dir(&hx, &hy);
         double hl = f32(std::sqrt(f32(f32(hx * hx) + f32(hy * hy))));
         if (hl != 0.0) {
             mv.tdx = f32(hx / hl);
@@ -1638,14 +1643,8 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
             p.heading = std::atan2(n.dir0, -n.dir1);
             fx = f32(n.dir0);
             fy = f32(n.dir1);
-        } else if (has_sd) {
-            fx = sdx;
-            fy = sdy;
-        } else if (!spread) {
-            fire_direction(t, &fx, &fy);
         } else {
-            fx = f32(std::sin(p.heading));
-            fy = f32(-std::cos(p.heading));
+            passed_dir(&fx, &fy);
         }
         // [verify1] CForwardMovement::OnWeaponFired @0x1003f4e76: dir = the fixed Direction or the passed vector,
         // divided by sqrtf(x*x + y*y) when non-zero (float32)
