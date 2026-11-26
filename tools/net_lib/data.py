@@ -15,8 +15,8 @@ MAX_PICKS` moves; more are counted, not kept); a point whose actions are all unm
 the mask refuses is unmasked in its row (counted). ``a`` is today's bot (``arena.BOT``), or with ``weights`` the
 network (spec kind ``net``) while the bot thinks on the network's position (with the network's actions on their way)
 at each point before the network acts, without acting (:class:`Shadow`): the rows' moves are what the bot returns
-there. A game is stored as ``<dir>/g<g>.npz`` (``x`` float32, ``m`` bool, ``y`` int16, ``meta`` json): a file there
-is never played again.
+there. A game is stored as ``<dir>/g<g>.npz`` (``x`` float32, ``m`` bool, ``y`` int16, ``meta`` json, ``sig`` the
+env's signature, ``Env.sig``, checked by :func:`load`): a file there is never played again.
 """
 
 from __future__ import annotations
@@ -185,7 +185,7 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     np.savez_compressed(out_dir / f"g{g:05d}.tmp.npz",
                         x=np.array([r[0] for r in rows], dtype=np.float32).reshape(-1, n_obs),
                         m=np.array([r[1] for r in rows], dtype=bool).reshape(-1, n_mv),
-                        y=np.array([r[2] for r in rows], dtype=np.int16), meta=json.dumps(meta))
+                        y=np.array([r[2] for r in rows], dtype=np.int16), meta=json.dumps(meta), sig=np.array(env.sig))
     (out_dir / f"g{g:05d}.tmp.npz").replace(out_dir / f"g{g:05d}.npz")
     return meta
 
@@ -221,18 +221,18 @@ def run_one(args: tuple) -> None:
           flush=True)
 
 
-def load(dirs: list[Path]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict]]:
-    """(x, m, y, the game index of each row in the metas, the metas) of every stored game in ``dirs``."""
-    from net_lib.env import LIVES, LIVES_CAP
+def load(dirs: list[Path], sig: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict]]:
+    """(x, m, y, the game index of each row in the metas, the metas) of every stored game in ``dirs``; a game whose
+    signature is not ``sig`` (``Env.sig``) is refused (``ValueError``)."""
+    from net_lib.mlp import check_sig
 
     xs, ms, ys, gs, metas = [], [], [], [], []
     for d in dirs:
         for f in sorted(Path(d).glob("g*[0-9].npz")):
             with np.load(f) as z:
+                check_sig(str(z["sig"]) if "sig" in z.files else None, sig, f"data {f}")
                 x, m, y = z["x"], z["m"], z["y"]
                 meta = json.loads(str(z["meta"]))
-            if len(x):  # rows stored before the lives cap (``env.LIVES_CAP``)
-                x[:, list(LIVES)] = np.minimum(x[:, list(LIVES)], LIVES_CAP / 150.0)
             xs.append(x)
             ms.append(m)
             ys.append(y)

@@ -503,6 +503,13 @@ class UIGame:
         keep alive."""
         return self._goal("observe", self.nav2.observe, retry=False)
 
+    def powers(self, out: Path, want: Sequence[str], *, equip: bool = False) -> Any:
+        """The POWERS & TOWERS walk (:meth:`navigator2.Navigator2.powers`), not retried."""
+        return self._goal("powers", lambda: self.nav2.powers(out, want, equip=equip), retry=False)
+
+    def to_main_menu(self) -> Any:
+        return self._goal("main menu", self.nav2.to_main_menu, retry=False)
+
     def enter_arena(self, loadout: Sequence[str] | None = None, *, shots_dir: Path | None = None,
                     room: str | None = None) -> Any:
         from bloonsim.live import practice as PR
@@ -1526,6 +1533,64 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
     return rc
 
 
+def cmd_powers(a: Any, *, out: Callable[[str], None], practice_game: Callable[..., Any] | None = None) -> int:
+    """``powers``: launch as ``practice`` does -> main menu -> POWERS & TOWERS -> the powers page (``--explore``: the
+    read-only walk, :class:`navigator2.PowersExplore`; ``--equip``: the ``--want`` powers into the loadout,
+    :class:`navigator2.PowersEquip`), every screen's tree dumped to ``<nav dir>/powers_tree.json`` -> the main menu
+    -> quit. Exit 0 only when the walk ended done (``--equip``: the slots read back exactly the wanted powers)."""
+    from bloonsim.live import practice as PR
+
+    if not (a.ui and a.armed):
+        out("refusing powers: it needs --ui --armed (the UI tree navigation, real menu input)")
+        return EXIT_REFUSED
+    if a.explore == a.equip:
+        out("refusing powers: give exactly one of --explore (read-only) / --equip (changes the loadout)")
+        return EXIT_REFUSED
+    if a.want is None:
+        from bloonsim.league.game import BOT_POWERS
+
+        a.want = list(BOT_POWERS)
+    stop_file = Path(a.stop_file) if a.stop_file else Path(a.trace_dir) / "STOP"
+    if stop_file.exists():
+        out(f"refusing powers: the stop file {stop_file} exists (remove it first)")
+        return EXIT_REFUSED
+    nav_dir = Path(a.nav_dir)
+    tree_path = nav_dir / "powers_tree.json"
+
+    def stamp(s: str) -> None:
+        out(time.strftime("%H:%M:%S ") + s)
+
+    try:
+        game = (practice_game or PR.PracticeGame.launch)(nav_dir, stop_file=stop_file, trace_dir=a.trace_dir,
+                                                         ring=a.ring_name, echo=stamp)
+    except PR.LaunchRefused as e:
+        out(f"powers: {e}")
+        return EXIT_NAV
+    game.log.row("powers_session", session=a.session, want=list(a.want), equip=bool(a.equip), tree=str(tree_path))
+    game = ui_game(a, game)
+    rc, how, menu = EXIT_NAV, None, None
+    try:
+        r = game.powers(tree_path, a.want, equip=bool(a.equip))
+        out(f"powers: {r.why}; equipped {r.detail.get('equipped')}; categories {r.detail.get('categories')}")
+        rc = EXIT_OK
+    except PR.Abort as e:
+        out(f"powers: stopped: {e} (screen {e.state})")
+    except KeyboardInterrupt:
+        out("powers: interrupted")
+    finally:
+        try:
+            # a stop over a popup / unknown screen after the slot tap: no walk back (a generic close may press ok)
+            menu = "hands off: quit without walking back" if getattr(game.nav2, "hands_off_quit", False) \
+                else game.to_main_menu().why
+        except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - the game is quit all the same
+            menu = f"not at the main menu: {e}"
+            rc = EXIT_NAV
+        how = game.quit()
+        game.log.row("powers_end", rc=rc, menu=menu, quit=how, tree=str(tree_path))
+        out(f"powers: {menu}; game quit ({how}); tree {tree_path}; navigation log {nav_dir / 'nav.jsonl'}")
+    return rc
+
+
 #: ``arena``: launches at most this many times while no match has started (``--once-file``)
 ARENA_ATTEMPTS = 3
 #: the final Observation's results that mean the match is over (``final_state``): the leave waits for its end screen.
@@ -2048,6 +2113,17 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     ar.add_argument("--no-reading", dest="reading", action="store_false",
                     help="do not write the match reading (<session dir>/reading.md, tools/match_reading.py) at "
                          "the end")
+    pw = sub.add_parser("powers", help="launch the game, main menu -> POWERS & TOWERS -> the powers page (--explore: "
+                                       "its UI trees dumped, nothing tapped but the route), main menu, quit")
+    _session_args(pw, probe=False)
+    pw.add_argument("--want", nargs="+", default=None,
+                    help="the powers wanted equipped (default league.game.BOT_POWERS); read back only for now")
+    pw.add_argument("--explore", action="store_true",
+                    help="the read-only walk: dump the route's trees to <nav dir>/powers_tree.json")
+    pw.add_argument("--equip", action="store_true",
+                    help="equip the --want powers into the loadout (navigator2.PowersEquip); exit 0 only when the "
+                         "slots read back exactly them")
+    pw.add_argument("--nav-dir", required=True, help="the navigation's log (nav.jsonl) and powers_tree.json")
     _session_args(sub.add_parser("probe", help="E1 / E6: place / target / sell latency probe"), probe=True)
     r = sub.add_parser("replay", help="the dry-run chain on a recorded trace (plan errors by kind)")
     r.add_argument("trace")
@@ -2083,6 +2159,8 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     if a.cmd == "practice":
         return cmd_practice(a, opener=opener, confirm=confirm, out=out, window_finder=window_finder,
                             practice_game=practice_game)
+    if a.cmd == "powers":
+        return cmd_powers(a, out=out, practice_game=practice_game)
     if a.cmd == "arena":
         return cmd_arena(a, opener=opener, confirm=confirm, out=out, window_finder=window_finder,
                          arena_game=arena_game)

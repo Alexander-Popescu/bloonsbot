@@ -4,7 +4,8 @@ player that plays it (:class:`NetPlayer`).
 One :class:`Env` per player and game (it keeps his cash of the last seconds and the all-in under way). It reads a
 ``MatchState``: the simulator's (``Rollout.state``) or the live importer's (``live.importer.Importer.ms``).
 
-**Observation** (float32, about 0..1; ``Env.layout`` names the index ranges): round / 30; seconds into it / 60;
+**Observation** (float32, about 0..1; ``Env.layout`` names the index ranges): round / :data:`ROUND_CAP` (at most
+1.5); seconds into it / 60;
 our cash, income, lives, his cash as it was :data:`HIS_CASH_LAG` ticks ago, his income, lives (cash and income
 ``log1p(x) / 10``, lives / 150); for each tower type a loadout can hold (``gd.player_towers``), for us then for him:
 count / 10, path-1 tiers / 20, path-2 tiers / 20, ``log1p(total cost) / 12``; the RBE of the live bloons on each of
@@ -23,14 +24,20 @@ would refuse now (cash, tier, cooldown, no spot, set not on sale, queue full, an
 **NetPlayer**: the ``Player`` protocol (``bind_match``, ``reset``, ``act``) for ``league.game.make_player``'s spec
 ``{"kind": "net", "name", "weights": path | null}``: a decision every :data:`DECIDE_TICKS` picks moves one after
 another, each counted as on its way (:meth:`Env.note`: cash, queue room, powers, spot) before the next pick, until
-it picks "wait" or :data:`MAX_PICKS` moves; each decision's actions land a lag drawn from :data:`LAG_TICKS` later
-(``random.Random(seed)``); bananas are clicked at every decision.
+it picks "wait" or :data:`MAX_PICKS` moves; its orders land one after another (:meth:`NetPlayer.decide`:
+:data:`LAG_TICKS`, :data:`STEP_TICKS`; ``random.Random(seed)``); one banana click at most a decision, a fifth of them
+lost (:func:`banana`). Every placement is legal and outside the HUD (``league.script.place_action`` ends in
+``placement.nearest_legal``; a track power's point under the HUD is masked). :attr:`Env.sig` is the signature
+weights, data, gate folders and self-play state carry.
 ``weights`` null: a randomly initialised network is run and the move is drawn uniformly from the unmasked ones;
-else the network's most probable unmasked move is played.
+else the network's most probable unmasked move is played, or with ``"sample": true`` a move drawn from its
+probabilities, each pick kept as a step (``stats()["steps"]``: observation, mask, move, its log-probability, the
+decision's number, our and his lives then, capped at :data:`LIVES_CAP`; ``net_lib.ppo``'s episodes).
 """
 
 from __future__ import annotations
 
+import json
 import math
 import random
 import time
@@ -40,9 +47,22 @@ import numpy as np
 
 from bloonsim.league.game import BOT_POWERS, BOT_TOWERS
 
-#: a decision every this many ticks; its actions land this many ticks later (uniform, inclusive)
+#: the env's version in the signature (:attr:`Env.sig`): bumped when what the network sees or does, or when its
+#: moves land, changes
+ENV_VERSION = 2
+#: a decision every this many ticks
 DECIDE_TICKS = 60
-LAG_TICKS = (30, 90)
+#: a decision's first order lands this many ticks after it: (share, low, high), uniform in the row (live:
+#: frame-to-effect p50 about 1.0 s, p90 2-3 s, rare 4-9 s)
+LAG_TICKS = ((0.6, 40, 70), (0.3, 70, 150), (0.1, 150, 300))
+#: each further order lands this many ticks after the one before it (uniform, inclusive; live about 0.85 s): orders
+#: are enacted one after another, a new decision's behind those still on their way
+STEP_TICKS = (45, 60)
+#: self-play and net-against-net games end at the start of the round after this one (a draw there); the round input
+#: is round / ROUND_CAP, at most 1.5
+ROUND_CAP = 45
+#: bananas: one click a decision at most; a click is lost (never made, that pickup never clicked) with this chance
+BANANA_LOST = 0.2
 #: his cash is seen this many ticks late
 HIS_CASH_LAG = 120
 #: a decision picks moves until it picks "wait" or this many
@@ -88,6 +108,10 @@ class Env:
             k += n
         self.n_obs = k
         self.i_room = next(a for a, _b, name in self.layout if name == "queue room")
+        #: what weights, data shards, gate folders and self-play state are made for (checked on every load)
+        self.sig = json.dumps({"env": ENV_VERSION, "moves": [self.name(j) for j in range(len(self.moves))],
+                               "layout": [name for _a, _b, name in self.layout], "towers": list(BOT_TOWERS),
+                               "powers": list(BOT_POWERS)}, sort_keys=True)
         self._maps: dict[tuple, tuple] = {}  # (map, side) -> (track length, sample points, route lengths)
         self._cov: dict[tuple, float] = {}
         self.reset()
@@ -139,7 +163,8 @@ class Env:
 
         if a is None:
             return 0.0
-        key = (a.tower, round(float(a.x)), round(float(a.y)))
+        sd = st.sides[me]
+        key = (str(sd.map_name), str(sd.map_side), a.tower, round(float(a.x)), round(float(a.y)))
         if key not in self._cov:
             pts = self._map(st, me)[1]
             r = float(_tower_range(self.gd, a.tower) or 0.0)
@@ -154,7 +179,8 @@ class Env:
         from bloonsim.league.script import place_action
 
         sd = st.sides[me]
-        key = (t, tuple((i, x.type_name, round(float(x.x)), round(float(x.y))) for i, x in sorted(sd.towers.items())))
+        key = (str(sd.map_name), str(sd.map_side), t,
+               tuple((i, x.type_name, round(float(x.x)), round(float(x.y))) for i, x in sorted(sd.towers.items())))
         if key not in self._spot:
             from bloonsim.decision_core import plan as P
 
@@ -212,7 +238,7 @@ class Env:
         pm, ph = st.players[me], st.players[he]
         self.hist = [h for h in self.hist if h[0] > tick - 4 * HIS_CASH_LAG] + [(tick, float(ph.cash))]
         late = next((c for t, c in reversed(self.hist) if t <= tick - HIS_CASH_LAG), self.hist[0][1])
-        x[0], x[1] = rnd / 30.0, min(2.0, dt / 3600.0)
+        x[0], x[1] = min(1.5, rnd / ROUND_CAP), min(2.0, dt / 3600.0)
         x[2:8] = (_lg(pm.cash), _lg(pm.income), min(int(pm.lives), LIVES_CAP) / 150.0, _lg(late), _lg(ph.income),
                   min(int(ph.lives), LIVES_CAP) / 150.0)
         n_t, k = len(self.types), 8
@@ -385,9 +411,13 @@ class Env:
             return None
         if pd.placement_mode != "Tower":
             return ActivatePower(name)
+        from bloonsim.maps_ai.placement import under_hud
+
         sd = st.sides[me]
         xy = track_point(self.gd, sd.map_name, sd.map_side, name)
-        return None if xy is None else ActivatePower(name, float(xy[0]), float(xy[1]))
+        if xy is None or under_hud(sd.map_side, float(xy[0]), float(xy[1])):
+            return None
+        return ActivatePower(name, float(xy[0]), float(xy[1]))
 
     def move_of(self, st: Any, me: int, a: Any) -> int | str | None:
         """The move (its index in :attr:`moves`) an engine action ``a`` decided on ``st`` is, by kind and tower type;
@@ -464,17 +494,20 @@ class Env:
         return out
 
 
-def bananas(st: Any, me: int) -> list[Any]:
-    """A click on each of our pickups not within ``plan.Params.CLICK_RADIUS`` of an earlier click."""
-    from bloonsim.decision_core.plan import DEFAULT
+def banana(st: Any, me: int, lost: set, rng: random.Random) -> list[Any]:
+    """One decision's banana click: at our first pickup not lost yet; with the chance :data:`BANANA_LOST` that
+    pickup is lost instead (kept in ``lost``, never clicked; a click at a neighbour within the game's radius still
+    takes it)."""
     from bloonsim.engine.collectables import collectables_of
     from bloonsim.match.actions import CollectAt
 
-    clicks: list[tuple[float, float]] = []
-    for c in collectables_of(st.sides[me], me):
-        if not any(math.hypot(float(c.x) - x, float(c.y) - y) <= DEFAULT.CLICK_RADIUS for x, y in clicks):
-            clicks.append((float(c.x), float(c.y)))
-    return [CollectAt(x, y) for x, y in clicks]
+    c = next((c for c in collectables_of(st.sides[me], me) if int(c.id) not in lost), None)
+    if c is None:
+        return []
+    if rng.random() < BANANA_LOST:
+        lost.add(int(c.id))
+        return []
+    return [CollectAt(float(c.x), float(c.y))]
 
 
 class NetPlayer:
@@ -489,7 +522,9 @@ class NetPlayer:
         self.env = Env(gd)
         w = self.spec.get("weights")
         self.uniform = w is None
-        self.net = MLP.random(self.env.n_obs, len(self.env.moves), self.seed) if w is None else MLP.load(w)
+        self.sample = bool(self.spec.get("sample"))
+        self.net = MLP.random(self.env.n_obs, len(self.env.moves), self.seed) if w is None else \
+            MLP.load(w, self.env.sig)
         self.view: Any = None
         self.index = 0
         self.reset(None)
@@ -501,23 +536,37 @@ class NetPlayer:
         self.env.reset()
         self.rng = random.Random(self.seed)
         self.next = 0
+        self.busy = -(10 ** 9)  # the landing tick of our last order
+        self.lost: set[int] = set()  # the pickups whose click was lost (:func:`banana`)
+        self.orders: list[tuple[int, int]] = []  # (decision tick, landing tick) of each order
+        self.clicks = 0
         self.held: list[tuple[int, Any]] = []  # (the tick it is issued, action): the arena's act
         self.t_forward = 0.0
         self.decisions = 0
         self.chosen: dict[str, int] = {}
         self.log: list[tuple[int, int, str, int]] = []  # (tick, round, move, cash) of each move but wait
+        self.steps: list[tuple] = []  # (x, mask, move, log p, decision, our lives, his lives) of each sampled pick
 
     def decide(self, st: Any, tick: int) -> list[tuple[int, Any]]:
-        """One decision on ``st``: ``(lag in ticks, action)`` of every action it takes (bananas: the panel-free
-        delay ``react.delay``; the move's: one lag of :data:`LAG_TICKS`)."""
+        """One decision on ``st``: ``(lag in ticks, action)`` of every action it takes (the banana click: the
+        panel-free delay ``react.delay``; the moves' orders: the first at a lag drawn from :data:`LAG_TICKS`, or
+        :data:`STEP_TICKS` after the last order still on its way when that is later, each further one
+        :data:`STEP_TICKS` after the one before)."""
         from bloonsim.decision_core.react import delay
 
         from bloonsim.decision_core.plan import clock
 
         me, env = self.index, self.env
         self.decisions += 1
-        lag = self.rng.randint(*LAG_TICKS)
-        out = [(delay(a), a) for a in bananas(st, me)]
+        u = self.rng.random()
+        for share, lo, hi in LAG_TICKS:  # the row the draw falls in (the last when the shares fall short)
+            if u < share:
+                break
+            u -= share
+        land = max(int(tick) + self.rng.randint(lo, hi), self.busy + self.rng.randint(*STEP_TICKS))
+        out = [(delay(a), a) for a in banana(st, me, self.lost, self.rng)]
+        self.clicks += len(out)
+        lv = tuple(min(max(int(st.players[i].lives), 0), LIVES_CAP) for i in (me, 1 - me))
         for _ in range(MAX_PICKS):  # picks on the numbers the earlier picks leave, until "wait"
             x = env.obs(st, me)
             m = env.mask(st, me)
@@ -526,6 +575,10 @@ class NetPlayer:
             if self.uniform:
                 ok = np.flatnonzero(m)
                 j = int(ok[self.rng.randrange(len(ok))])
+            elif self.sample:  # the first move whose cumulative probability reaches the draw (never a masked one)
+                c = np.cumsum(p, dtype=np.float64)
+                j = min(int(np.searchsorted(c, self.rng.random() * c[-1])), len(p) - 1)
+                self.steps.append((x, m, j, math.log(max(float(p[j]), 1e-30)), self.decisions, *lv))
             else:
                 j = int(p.argmax())
             self.t_forward += time.perf_counter() - t0
@@ -534,9 +587,11 @@ class NetPlayer:
             if not j:
                 break
             self.log.append((int(tick), clock(st)[0], mv, round(float(st.players[me].cash))))
-            acts = env.act(st, me, j)
-            env.note(st, me, int(tick) + lag, acts)
-            out += [(lag, a) for a in acts]
+            for a in env.act(st, me, j):  # one order after another
+                env.note(st, me, land, [a])
+                out.append((land - int(tick), a))
+                self.orders.append((int(tick), land))
+                self.busy, land = land, land + self.rng.randint(*STEP_TICKS)
         return out
 
     def act(self, obs: Any) -> list[Any]:
@@ -553,8 +608,17 @@ class NetPlayer:
         return out
 
     def stats(self) -> dict[str, Any]:
-        return {"decisions": self.decisions, "chosen": dict(sorted(self.chosen.items(), key=lambda kv: -kv[1])),
-                "moves": list(self.log)}
+        out = {"decisions": self.decisions, "chosen": dict(sorted(self.chosen.items(), key=lambda kv: -kv[1])),
+               "moves": list(self.log), "orders": list(self.orders), "clicks": self.clicks, "lost": len(self.lost)}
+        if self.sample:
+            s, n = self.steps, len(self.env.moves)
+            out["steps"] = {"x": np.array([r[0] for r in s], np.float32).reshape(-1, self.env.n_obs),
+                            "m": np.array([r[1] for r in s], bool).reshape(-1, n),
+                            "a": np.array([r[2] for r in s], np.int16), "lp": np.array([r[3] for r in s], np.float32),
+                            "d": np.array([r[4] for r in s], np.int32),
+                            "lives": np.array([r[5:7] for r in s], np.int16).reshape(-1, 2)}
+        return out
 
 
-__all__ = ["ALL_IN", "DECIDE_TICKS", "Env", "LAG_TICKS", "NetPlayer", "bananas"]
+__all__ = ["ALL_IN", "DECIDE_TICKS", "ENV_VERSION", "Env", "LAG_TICKS", "NetPlayer", "ROUND_CAP", "STEP_TICKS",
+           "banana"]

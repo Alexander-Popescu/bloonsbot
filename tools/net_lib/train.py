@@ -121,12 +121,14 @@ def report(net: MLP, x: np.ndarray, m: np.ndarray, y: np.ndarray, names: list[st
 
 def missed(net: MLP, x: np.ndarray, m: np.ndarray, y: np.ndarray, names: list[str], n: int = 3) -> None:
     """The ``n`` most frequent situations where the network waits and the bot acts: (move kind, round, cash to the
-    $250 below; the observation's round / 30 and log1p(cash) / 10)."""
+    $250 below; the observation's round / ``env.ROUND_CAP`` and log1p(cash) / 10)."""
     from collections import Counter
+
+    from net_lib.env import ROUND_CAP
 
     pr = predict(net, x, m)
     sel = (y != 0) & (pr == 0)
-    c = Counter((names[int(v)].split("_")[0], int(round(float(r) * 30)), int(np.expm1(float(k) * 10) // 250 * 250))
+    c = Counter((names[int(v)].split("_")[0], int(round(float(r) * ROUND_CAP)), int(np.expm1(float(k) * 10) // 250 * 250))
                 for v, r, k in zip(y[sel], x[sel, 0], x[sel, 2]))
     print(f"  waits where the bot acts: {int(sel.sum())}; most frequent (kind, round, cash from): "
           + ", ".join(f"{k} x{v}" for k, v in c.most_common(n)))

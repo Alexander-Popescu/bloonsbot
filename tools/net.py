@@ -1,6 +1,10 @@
 """The network player's checks (``docs/PLAN_2026-11-26_GENERATE.md`` stages 0 and 1; code in ``tools/net_lib/``).
 
-    tools/net.py layout                                  the observation's index ranges and the move list
+    tools/net.py layout [--weights W]                    the env's signature (W: loaded or refused), the observation's
+                                                         index ranges and the move list
+    tools/net.py layout --maps                           every plan map side: the steps where a tower has no spot or
+                                                         one under the HUD (``Env.spot``, a script's ``place_action``),
+                                                         by type; the Red Hot Spikes drop point (None / under the HUD)
     tools/net.py speed [--games N] [--rounds R] [--map M]  random NetPlayer against random NetPlayer (net_lib.play),
                                                          one core: games a second, rounds reached, the time split
     tools/net.py tracecheck [TRACE]                      a recorded live trace through the live importer: the
@@ -19,6 +23,12 @@
     tools/net.py train [--dirs D1,D2] [--epochs E] [--out F]  supervised training (net_lib.train), a tenth held out
     tools/net.py gate --weights W                        today's bot and the network each against the nine scripts
                                                          on 10 maps x 4 cells (resumable): deaths, kills, lives
+    tools/net.py ppotoy                                  the PPO trainer's known-answer check (net_lib.ppo.toy)
+    tools/net.py selfplay --run NAME [--weights W] [--minutes M]  stage 4 (net_lib.ppo.run): the run NAME
+                                                         (game_data/net/runs/NAME) from its state, a new one from the
+                                                         start weights W; a state of another signature is refused;
+                                                         checks on 5 of the gate maps; --bot: only the 40 games
+                                                         against today's bot (the 10 gate maps x 4 cells)
 """
 
 from __future__ import annotations
@@ -40,14 +50,22 @@ OUT = ROOT / "game_data" / "net"
 MAPS = ("snowy_castle", "battle_sands")
 
 
-def layout() -> None:
+def layout(weights: str | None) -> None:
     from bloonsim.league.game import BOT_POWERS
 
     from ladder_lib.search import arena
 
     from net_lib.env import Env
+    from net_lib.mlp import MLP
 
     env = Env(arena()[0])
+    print(f"signature: {env.sig}")
+    if weights:
+        try:
+            MLP.load(weights, env.sig)
+            print(f"weights {weights}: loaded")
+        except ValueError as e:
+            print(f"weights refused: {e}")
     print(f"observation: {env.n_obs} numbers")
     for a, b, name in env.layout:
         print(f"  [{a}:{b}) {name}")
@@ -62,7 +80,95 @@ def layout() -> None:
               f"python {py}, cpp {cpp}")
 
 
+#: ``layout --maps``: the placements made on each side, one of each type per step
+MAP_STEPS = 4
+RHS = "TrackPower_RedHotSpikes"
+BANANA_DECISIONS = 300
+
+
+def maps_table() -> None:
+    """For every plan map and side, on a board with cash to spare: :data:`MAP_STEPS` times, for each ``BOT_TOWERS``
+    type ``Env.spot`` (placed) and a script's ``place_action`` without a spot (not placed); the steps where either
+    is None or under the HUD (``placement.under_hud``), by type; and the Red Hot Spikes drop point
+    (``opponent.instant.track_point``): sides without one, sides where it is under the HUD. On the first map, then
+    :data:`BANANA_DECISIONS` decisions of ``env.banana`` on each side: pickups, clicks, pickups lost."""
+    from bloonsim.fast import Rollout
+    from bloonsim.league import game as G
+    from bloonsim.league.game import BOT_TOWERS
+    from bloonsim.league.script import place_action
+    from bloonsim.maps_ai.placement import under_hud
+    from bloonsim.match.config import MatchConfig, visibility_preset
+    from bloonsim.match.match import new_state
+    from bloonsim.opponent.instant import track_point
+
+    from ladder_lib.search import arena
+    from league_lib.arena import _loadout
+
+    import random
+
+    from bloonsim.engine.collectables import collectables_of
+
+    from net_lib.data import plan_maps
+    from net_lib.env import DECIDE_TICKS, Env, banana
+
+    gd, mode, ruleset = arena()
+    env, lo = Env(gd), _loadout({"kind": "bot"}, gd)
+    bananas_left, seen, clicks, lost, rng = BANANA_DECISIONS, set(), 0, (set(), set()), random.Random(0)
+    cnt = {k: {t: 0 for t in BOT_TOWERS} for k in ("spot None", "spot HUD", "script None", "script HUD")}
+    rhs, sides, placed, where = {"None": 0, "HUD": 0}, 0, 0, []
+    for m in plan_maps(gd):
+        cfg = MatchConfig(map_name=m, loadouts=(lo, lo), seed=0, map_sides=("left", "right"), mode=mode,
+                          ruleset=ruleset, visibility=visibility_preset("memory"), core="cpp_full",
+                          round_complete_transit_ticks=G.rc_transit())
+        ms = new_state(cfg, gd)
+        for p in (0, 1):
+            ms.players[p].cash = 1e7
+        r = Rollout(ms, gd, copy=False, require_native=False)
+        env.reset()
+        for _k in range(MAP_STEPS):
+            st = r.state
+            for me in (0, 1):
+                sd = str(st.sides[me].map_side)
+                for t in BOT_TOWERS:
+                    for k, a in (("spot", env.spot(st, me, t)), ("script", place_action(st, gd, me, t, None))):
+                        if a is None or under_hud(sd, float(a.x), float(a.y)):
+                            cnt[f"{k} {'None' if a is None else 'HUD'}"][t] += 1
+                            where.append(f"{m}:{sd} step {_k} {k} {t} "
+                                         f"{'None' if a is None else (round(a.x), round(a.y))}")
+                        if k == "spot" and a is not None:
+                            r.submit(me, a, at_tick=int(r.tick) + 1)
+            r.step(2)
+        while bananas_left > 0:  # the first map: the banana clicks of BANANA_DECISIONS decisions on each side
+            bananas_left -= 1
+            for me in (0, 1):
+                seen |= {(me, int(c.id)) for c in collectables_of(r.state.sides[me], me)}
+                for a in banana(r.state, me, lost[me], rng):
+                    clicks += 1
+                    r.submit(me, a, at_tick=int(r.tick) + 1)
+            r.step(DECIDE_TICKS)
+        st = r.state
+        for me in (0, 1):
+            sides += 1
+            placed += len(st.sides[me].towers)
+            sd = str(st.sides[me].map_side)
+            xy = track_point(gd, m, sd, RHS)
+            if xy is None or under_hud(sd, float(xy[0]), float(xy[1])):
+                rhs["None" if xy is None else "HUD"] += 1
+                where.append(f"{m}:{sd} {RHS} {xy}")
+    print(f"{sides} plan map sides, {MAP_STEPS} steps of {len(BOT_TOWERS)} placements each; towers standing at the "
+          f"end {placed} of {sides * MAP_STEPS * len(BOT_TOWERS)}")
+    for k, v in cnt.items():
+        print(f"  {k}: " + ", ".join(f"{t} {n}" for t, n in v.items()))
+    print(f"  {RHS} drop point: None on {rhs['None']} sides, under the HUD on {rhs['HUD']}")
+    print(f"  bananas ({plan_maps(gd)[0]}, {BANANA_DECISIONS} decisions a side): pickups {len(seen)}, clicks {clicks}, "
+          f"lost {len(lost[0]) + len(lost[1])}")
+    for w in where[:40]:
+        print(f"    {w}")
+
+
 def speed(games: int, rounds: int, map_name: str) -> None:
+    import numpy as np
+
     from ladder_lib.search import arena
 
     from net_lib.play import play
@@ -71,8 +177,17 @@ def speed(games: int, rounds: int, map_name: str) -> None:
     spec = {"kind": "net", "name": "random", "weights": None}
     tot: dict[str, float] = {}
     wall, rnds, dec, ticks = 0.0, [], 0, 0
+    first, gaps, clicks, lost, places = [], [], 0, 0, {}
     for g in range(games):
         out = play(spec, spec, map_name, g, rounds, ar)
+        for s in out["stats"]:
+            od = s["orders"]
+            first += [land - t for k, (t, land) in enumerate(od) if k == 0 or od[k - 1][0] != t]
+            gaps += [b[1] - a[1] for a, b in zip(od, od[1:])]
+            clicks, lost = clicks + s["clicks"], lost + s["lost"]
+            for k, v in s["chosen"].items():
+                if k.startswith("place"):
+                    places[k] = places.get(k, 0) + v
         wall += out["seconds"]
         rnds.append(out["round"])
         ticks += out["tick"]
@@ -87,6 +202,9 @@ def speed(games: int, rounds: int, map_name: str) -> None:
           f"({1e3 * wall / max(1, dec):.2f} ms each, both players)")
     print("time: " + ", ".join(f"{k} {v:.1f} s ({100 * v / wall:.0f}%)" for k, v in tot.items())
           + f", other {rest:.1f} s ({100 * rest / wall:.0f}%)")
+    q = lambda v: [int(x) for x in np.percentile(v, (10, 50, 90, 99, 100))] if v else []  # noqa: E731
+    print(f"orders: decision to first order (ticks) p10/50/90/99/max {q(first)} of {len(first)}; between orders "
+          f"{q(gaps)} of {len(gaps)}; placements {places}, banana clicks {clicks}, pickups lost {lost}")
 
 
 def tracecheck(path: str | None) -> None:
@@ -94,7 +212,12 @@ def tracecheck(path: str | None) -> None:
     from bloonsim.live.importer import Importer, LiveContext, snapshots_of
     from bloonsim.trace import dataset as DS
 
-    from net_lib.env import DECIDE_TICKS, HIS_CASH_LAG, Env
+    import numpy as np
+
+    from bloonsim.constants import SEND_QUEUE_SIZE
+    from bloonsim.league.game import BOT_POWERS
+
+    from net_lib.env import DECIDE_TICKS, HIS_CASH_LAG, ROUND_CAP, Env
 
     if path is None:
         from smoke import _newest_session_trace
@@ -117,24 +240,51 @@ def tracecheck(path: str | None) -> None:
         nxt = int(s.tick) + DECIDE_TICKS
         x = env.obs(st, me)
         rec = {"tick": int(s.tick)}
-        for p, o in ((me, 2), (he, 5)):
-            rec[f"lives{p}"] = (int(fr[p].player["lives"]), round(float(x[o + 2]) * 150))
-            rec[f"towers{p}"] = (sum(1 for t in fr[p].towers if not t.get("removed")),
-                                 round(10 * float(x[8 + (0 if p == me else 4 * len(env.types)):][:4 * len(env.types):4].sum())))
-        rec[f"cash{me}"] = (float(fr[me].player["cash"]), math.expm1(float(x[2]) * 10))
+        for p, o, who in ((me, 2, "our"), (he, 5, "his")):
+            pl = fr[p].player
+            rec[f"{who} lives"] = (int(pl["lives"]), round(float(x[o + 2]) * 150))
+            rec[f"{who} income"] = (float(pl["income"]), math.expm1(float(x[o + 1]) * 10))
+            v = np.zeros((len(env.types), 4))
+            for t in fr[p].towers:
+                j = env.tidx.get(ctx.names.tower(int(t["type"])))
+                if j is not None and not t["removed"]:
+                    v[j] += (1, int(t["ul0"]), int(t["ul1"]), float(t["spent"]))
+            b = 8 + (0 if p == me else 4 * len(env.types))
+            ob = x[b:b + 4 * len(env.types)].reshape(-1, 4).astype(np.float64)
+            for j, tn in enumerate(env.types):
+                if not v[j, 0] and not ob[j, 0]:
+                    continue
+                rec[f"{who} {tn} count"] = (int(v[j, 0]), round(10 * ob[j, 0]))
+                if p == me:
+                    rec[f"{who} {tn} tiers"] = ((int(v[j, 1]), int(v[j, 2])), (round(20 * ob[j, 1]), round(20 * ob[j, 2])))
+                    rec[f"{who} {tn} cost"] = (float(v[j, 3]), math.expm1(ob[j, 3] * 12))
+        rec["our cash"] = (float(fr[me].player["cash"]), math.expm1(float(x[2]) * 10))
         late = max((t for t in cash_at if t <= int(s.tick) - HIS_CASH_LAG), default=min(cash_at))
-        rec[f"cash{he} late"] = (cash_at[late], math.expm1(float(x[5]) * 10))
-        rec["round"] = (int((fr[me].round or {}).get("round", -1)), round(float(x[0]) * 30))
+        rec["his cash late"] = (cash_at[late], math.expm1(float(x[5]) * 10))
+        rec["round"] = (int((fr[me].round or {}).get("round", -1)), round(float(x[0]) * ROUND_CAP))
+        rec["queue room"] = (SEND_QUEUE_SIZE - sum(int(w["queue"]) == 0 for w in fr[he].waves),
+                             round(float(x[env.i_room]) * SEND_QUEUE_SIZE))
+        ready = []
+        for pw in BOT_POWERS:  # the trace's own: in his loadout, uses left, no global lock, the cooldown run
+            pd, r = ctx.gd.powers.get(pw), next((r for r in fr[me].powers if ctx.names.power(int(r["key"])) == pw), None)
+            ready.append(bool(pd is not None and r is not None and int(r["uses"]) < int(pd.count)
+                              and not float(fr[me].player.get("global_cd") or 0.0) > 0.0
+                              and float(r["elapsed"]) >= max(float(pd.max_cooldown), float(getattr(pd, "min_cooldown", 0.0)))))
+        rec["powers ready"] = (ready, [bool(v) for v in x[env.i_room + 1:env.i_room + 1 + len(BOT_POWERS)]])
         rows.append(rec)
     pick = [rows[round(i * (len(rows) - 1) / 19)] for i in range(20)] if len(rows) >= 20 else rows
     bad = 0
     print(f"{Path(path).name}: slot {me}, {len(rows)} observations, 20 sampled; (trace, obs) where they differ")
+    money = ("cash", "late", "income", "cost")
     for rec in pick:
         miss = {k: v for k, v in rec.items() if k != "tick" and (abs(v[0] - v[1]) > max(1.0, 1e-3 * abs(v[0]))
-                                                                  if k.startswith("cash") else v[0] != v[1])}
+                                                                  if k.endswith(money) else v[0] != v[1])}
         bad += bool(miss)
-        print(f"  t{rec['tick']}: " + ("ok " + str({k: v[0] for k, v in rec.items() if k != 'tick'}) if not miss
-                                      else "MISMATCH " + str(miss)))
+        print(f"  t{rec['tick']} ({len(rec) - 1} numbers): " + (
+            "ok " + str({k: v[0] for k, v in rec.items() if k in ("round", "our cash", "our income", "queue room",
+                                                                  "powers ready")})
+            if not miss else "MISMATCH " + str({k: (v[0], round(v[1], 1) if isinstance(v[1], float) else v[1])
+                                                for k, v in miss.items()})))
     print(f"{len(pick) - bad} of {len(pick)} sampled ticks match")
 
 
@@ -181,7 +331,10 @@ def collect(games: range, workers: int, minutes: float, out: Path, weights: str 
     ``PASSIVE_SECONDS`` of the 14 minutes of a ``bg.py`` run; then the store's totals."""
     import multiprocessing as mp
 
+    from ladder_lib.search import arena
+
     from net_lib.data import is_passive, load, run_one
+    from net_lib.env import Env
 
     t0 = time.time()
     todo = sorted((g for g in games if not (out / f"g{g:05d}.npz").exists() and (is_passive(g) or not passive)),
@@ -189,7 +342,7 @@ def collect(games: range, workers: int, minutes: float, out: Path, weights: str 
     with mp.get_context("spawn").Pool(workers) as pool:
         for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 830) for g in todo]):
             pass
-    x, _m, y, _g, metas = load([out])
+    x, _m, y, _g, metas = load([out], Env(arena()[0]).sig)
     print(f"{out}: {len(metas)} games stored, {len(y)} rows; unmapped actions "
           f"{sum(sum(m['unmapped'].values()) for m in metas)}, label masked {sum(m['masked'] for m in metas)}, "
           f"points {sum(m['points'] for m in metas)}, wait {sum(m['wait'] for m in metas)}")
@@ -204,11 +357,11 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
     from ladder_lib.search import arena
 
     from net_lib.data import PASSIVE_EVERY, load
-    from net_lib.env import Env
+    from net_lib.env import ROUND_CAP, Env
     from net_lib.train import fit, missed, report, weights_of
 
     env = Env(arena()[0])
-    x, m, y, gi, metas = load([OUT / d for d in dirs])
+    x, m, y, gi, metas = load([OUT / d for d in dirs], env.sig)
     # by schedule number (stable): every tenth block of PASSIVE_EVERY games (each block holds one passive game)
     test = np.array([int(meta["g"]) // PASSIVE_EVERY % 10 == 0 for meta in metas], dtype=bool)[gi]
     shadow = np.array([metas[g].get("weights") is not None for g in gi], dtype=bool)
@@ -218,19 +371,19 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
     if epochs == 0:  # only the numbers of the network in ``out``
         from net_lib.mlp import MLP
 
-        net = MLP.load(OUT / out)
+        net = MLP.load(OUT / out, env.sig)
     else:
         net = fit(x[~test], m[~test], yi[~test], epochs=epochs, rw=weights_of(yi[~test], len(env.moves), wait),
                   log=lambda s: None)
     names = [env.name(j) for j in range(len(env.moves))]
     report(net, x[~test], m[~test], yi[~test], names, "train")
     for sel, what in ((test & ~shadow, "held out, the bot's games"), (test & shadow, "held out, correction games"),
-                      (test & passive & (x[:, 0] <= 4 / 30 + 1e-6), "held out, passive games, rounds 0-4")):
+                      (test & passive & (x[:, 0] <= 4 / ROUND_CAP + 1e-6), "held out, passive games, rounds 0-4")):
         report(net, x[sel], m[sel], yi[sel], names, what)
         if sel.any():
             missed(net, x[sel], m[sel], yi[sel], names)
     if epochs:
-        net.save(OUT / out)
+        net.save(OUT / out, env.sig)
     print(f"weights: {OUT / out}")
 
 
@@ -249,8 +402,22 @@ def gate_maps(other: bool) -> list[str]:
     return rest[::max(1, len(rest) // GATE_MAPS)][:GATE_MAPS] if other else first
 
 
-#: the gate's folders: <GATE>_bot (today's bot), <GATE>_<weights name>; a new teacher gets a new prefix
-GATE = "gate3"
+#: the gate's folders: <GATE>_bot (today's bot), <GATE>_<weights name>; a new teacher gets a new prefix; each folder
+#: carries the env's signature (:func:`signed`)
+GATE = "gate4"
+
+
+def signed(d: Path, sig: str) -> None:
+    """The folder ``d`` is for ``sig`` (``Env.sig``): a new one gets ``sig.json``; one holding games with another
+    signature or none is refused (``ValueError``)."""
+    from net_lib.mlp import check_sig
+
+    f = d / "sig.json"
+    if f.exists() or any(d.glob("g*.json")):
+        check_sig(f.read_text(encoding="utf-8") if f.exists() else None, sig, f"folder {d}")
+    else:
+        d.mkdir(parents=True, exist_ok=True)
+        f.write_text(sig, encoding="utf-8")
 
 
 def gate_games() -> int:
@@ -292,8 +459,15 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
     """Both players' gate games (module docstring) on one shared queue (the passive games first), then the table."""
     import multiprocessing as mp
 
+    from ladder_lib.search import arena
+
+    from net_lib.env import Env
+
     sfx = "_other" if other else ""
     runs = [(None, f"{GATE}_bot{sfx}")] + ([(weights, f"{GATE}_{Path(str(weights)).stem}{sfx}")] if weights else [])
+    sig = Env(arena()[0]).sig
+    for _w, tag in runs:
+        signed(OUT / tag, sig)
     end = time.time() + 60 * minutes
     jobs = sorted(((g, w, tag, end, other) for w, tag in runs for g in range(gate_games())), key=lambda j: j[0] >= GATE_MAPS)
     with mp.get_context("spawn").Pool(workers) as pool:
@@ -343,6 +517,11 @@ def lives_table(dirs: list[Path]) -> None:
 def deaths(weights: str) -> None:
     """Each gate game the network died in, replayed: script, map, cell, lives at each round start (network, script)
     and the network's moves in its last two rounds (tick, round, move, cash)."""
+    from ladder_lib.search import arena
+
+    from net_lib.env import Env
+
+    signed(OUT / f"{GATE}_{Path(weights).stem}", Env(arena()[0]).sig)
     for f in sorted((OUT / f"{GATE}_{Path(weights).stem}").glob("g*.json")):
         r = json.loads(f.read_text())
         if not (r["why"] == "death" and r["winner"] == 1):
@@ -373,8 +552,11 @@ def mapsum() -> None:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
-                                    "deaths"))
+                                    "deaths", "ppotoy", "selfplay"))
     ap.add_argument("--other", action="store_true", help="gate: 10 other maps")
+    ap.add_argument("--maps", action="store_true", help="layout: spots and the track power's point on every plan map")
+    ap.add_argument("--run", default=None, help="selfplay: the run's name (game_data/net/runs/NAME)")
+    ap.add_argument("--bot", action="store_true", help="selfplay: only the 40 games against today's bot")
     ap.add_argument("--passive", action="store_true", help="collect: only the passive games of the range")
     ap.add_argument("--start", type=int, default=0, help="collect: the first game of the schedule")
     ap.add_argument("trace", nargs="?", default=None)
@@ -397,11 +579,15 @@ def main(argv: list[str]) -> int:
     if a.weights is not None:
         a.weights = str(OUT / a.weights)
     if a.cmd == "layout":
-        layout()
+        maps_table() if a.maps else layout(a.weights)
     elif a.cmd == "toy":
         from net_lib.train import toy
 
         toy()
+    elif a.cmd == "ppotoy":
+        from net_lib.ppo import toy as ppo_toy
+
+        ppo_toy()
     elif a.cmd == "train":
         train(a.dirs.split(","), a.epochs, a.out, a.wait_weight)
     elif a.cmd == "speed":
@@ -423,6 +609,13 @@ def main(argv: list[str]) -> int:
             gate(a.weights, a.workers, a.minutes, a.other)
         elif a.cmd == "deaths":
             deaths(a.weights)
+        elif a.cmd == "selfplay":
+            from net_lib.ppo import run
+
+            if not a.run:
+                raise SystemExit("selfplay: --run NAME is needed")
+            gm = gate_maps(False)
+            run(a.run, a.weights, a.minutes, a.workers, gm[::2], gm, a.bot)
         else:
             mapcheck(a.part, a.of, a.games or 40)
     return 0

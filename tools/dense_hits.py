@@ -35,6 +35,7 @@ BL_AT = (1, 30, 60, 120, 170, 300)  # --farms: the bloons on the field compared 
 _BNAME = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
 _SNAME = {v: k for k, v in STATUS_FLAGS.items()}
 _HELD = {STATUS_FLAGS[k] for k in ("BloonChipperSuck", "ShredBloon", "MoveOnCurve")}
+_BOOST = STATUS_FLAGS["BloonSpeedBoost"]
 _CHIPPED = {STATUS_FLAGS[k] for k in ("BloonChipperSuck", "ShredBloon")}  # a Bloonchipper's bloon (no projectile)
 
 
@@ -864,11 +865,11 @@ def main():
             if fr.tick > a.scan[1]:
                 break
             bl, pj, lives, tw = _real_tick(fr, tr)
-            if a.bloon == -3:  # the power records (key, uses, elapsed) and tower-modifier tasks, when they change
-                pw = ([(p["key"], p["uses"], round(p["elapsed"], 2)) for p in fr.powers],
+            if a.bloon == -3:  # the power records (key, uses, elapsed) and tower-modifier tasks, when uses / tasks change
+                pw = ([(p["key"], p["uses"]) for p in fr.powers],
                       sum(1 for t in fr.tasks if tr.classes.get(t["vtable"], "").endswith("ApplyTowerModifierTask")))
                 if pw != prev:
-                    print(fr.tick, pw)
+                    print(fr.tick, [(p["key"], p["uses"], round(p["elapsed"], 2)) for p in fr.powers], pw[1])
                 prev = pw
                 continue
             if a.bloon == -2:  # every bloon: (id, type, distance, path index, removed, popped, statuses)
@@ -932,9 +933,10 @@ def main():
                                    for x in fr.aircraft or () if not x["removed"]}
             for b in _entries(fr, seen, prev_alive):  # the bloons entering the track: injected into the sim
                 m_ = int(b["status_mask"])
+                boost_ = next((float(s["remaining"]) for s in b["statuses"] if int(s["type"]) == _BOOST), None)
                 roots[snap.tick].append((_BNAME[b["type"]], sent_now, bool(m_ & STATUS_FLAGS["Camo"]),
                                          bool(m_ & STATUS_FLAGS["Regen"]), float(b["distance"]),
-                                         imp.ctx.xy(a.slot, float(b["x"]), float(b["y"]))))
+                                         imp.ctx.xy(a.slot, float(b["x"]), float(b["y"])), b["id"], boost_))
         seen.update(b["id"] for b in fr.bloons)
         prev_alive = _alive_dist(fr)
         if snap.tick > a.at + a.n:
@@ -967,20 +969,35 @@ def main():
     sim = []
     sim0 = (a.at, *_sim_tick(m.state, a.slot, gd, inv))  # the fork's own frame
     side = m.state.sides[a.slot]
+    pairs = {}  # real id of an injected bloon -> (sim id, entry tick, real / sim BloonSpeedBoost remaining at entry)
     if a.power:
         from bloonsim.match.actions import ActivatePower
-        act = ActivatePower(power=a.power[0]) if drop is None else ActivatePower(a.power[0], *drop)
-        m.submit(a.slot, [act], at_tick=imp.engine_tick(int(a.power[1])) - 1)
+        pd_ = gd.powers[a.power[0]]
+        if pd_.targeting_side == "Opponent":
+            # TRACE's SLOT is the target's field (the caster's mirror of it): the other slot casts one tick early, and
+            # the message (transit 1) reaches SLOT in the NETWORK phase of the tick of frame TICK, the frame that
+            # first shows the caster's use (the client fires its own cast on its mirror at once, ES 9.3)
+            m.submit(1 - a.slot, [ActivatePower(a.power[0], transit_ticks=1)],
+                     at_tick=imp.engine_tick(int(a.power[1])) - 2)
+        elif drop is None:
+            m.submit(a.slot, [ActivatePower(power=a.power[0])], at_tick=imp.engine_tick(int(a.power[1])) - 1)
+        else:
+            # a placed power: frame TICK first shows the pile (full pierce) and its first hit is in the next frame
+            # (the game creates it after the tick's phases, ES 9.1 [s-late]); the sim's cast in that next tick fires
+            # it before that tick's phases
+            m.submit(a.slot, [ActivatePower(a.power[0], *drop)], at_tick=imp.engine_tick(int(a.power[1])))
     for k in range(a.n):
         sp = side.spawner  # the sim spawns nothing itself: the real entries are injected (same inflow)
         sp.natural_waves, sp.send_queue, sp.self_queue = [], [], []
         m.step(1)
-        for typ, sent, camo, regrow, dist, (x_, y_) in roots.get(a.at + 1 + k, ()):
+        for typ, sent, camo, regrow, dist, (x_, y_), rid, rboost in roots.get(a.at + 1 + k, ()):
             # after the step, at the real frame's distance and position: first targetable next tick, as in the game
             bid_ = add_bloon(side, gd, StepContext(ms=m.state, gd=gd, tick=m.state.tick), typ, sent=sent, camo=camo,
                              regrow=regrow)
             r_ = side.bloons.row_of(bid_)
             side.bloons.distance[r_], side.bloons.x[r_], side.bloons.y[r_] = dist, x_, y_
+            sb_ = (side.bloons.statuses.get(bid_) or {}).get(_BOOST)
+            pairs[rid] = (bid_, a.at + 1 + k, rboost, None if sb_ is None else float(sb_.remaining), typ, sent)
         bl, pj, lives = _sim_tick(m.state, a.slot, gd, inv)
         sim.append((a.at + 1 + k, bl, pj, lives))
         sws.append((a.at + 1 + k, _sim_weapons(side, inv)))
@@ -1052,6 +1069,23 @@ def main():
     print("  real towers (id: name tiers mode, shots counter first..last frame, x y range):",
           {i: (v[0], v[1], v[2], f"{shots0.get(i)}..{v[3]}", round(v[4]), round(v[5]), round(v[6])) for i, v in
            towers.items()})
+    if a.power and pairs:  # each injected bloon against its real one while both are unpopped: track distance, speed
+        rd, sd = {t: b for t, b, _p, _l in real}, {t: b for t, b, _p, _l in sim}
+        print("  entered bloons (real id/sim id type sent-flag entry tick: BloonSpeedBoost remaining at entry real | "
+              "sim; ticks both alive; max |real - sim distance|; px per tick real / sim):")
+        for rid, (sid, t0, rb, sb, typ, sent) in pairs.items():
+            dd, vr, vs, prev = [], [], [], None
+            for t in range(t0, a.at + a.n + 1):
+                r_, s_ = rd.get(t, {}).get(rid), sd.get(t, {}).get(sid)
+                if r_ is None or s_ is None:
+                    break
+                dd.append(abs(r_[3] - s_[3]))
+                if prev is not None:
+                    vr.append(r_[3] - prev[0])
+                    vs.append(s_[3] - prev[1])
+                prev = (r_[3], s_[3])
+            print(f"    {rid}/{sid} {typ} {int(sent)} t{t0}: {rb and round(rb, 4)} | {sb and round(sb, 4)}; {len(dd)}; "
+                  f"{max(dd, default=0):.3f}; {S.mean(vr) if vr else 0:.4f} / {S.mean(vs) if vs else 0:.4f}")
 
 
 if __name__ == "__main__":
