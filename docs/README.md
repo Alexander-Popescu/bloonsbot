@@ -75,6 +75,13 @@ branches, and the ladder result folders under `game_data/league/ladder/`.
 | A game's plan log | `run tools/plan_log.py <log.jsonl.gz> [--acts]` (what the bot issued, its queue, what it weighed) |
 | Unused files | `run tools/unused.py` |
 
+Long runs: a command that runs past 180 s goes to the harness's background, where its output is not read. A run of
+minutes (a search, a ladder round) is started with `run tools/bg.py start NAME [--minutes M] -- <script under tools/>
+<args>` (detached, output in `game_data/bg/NAME.log` of that worktree), waited on with `run tools/bg.py wait NAME`
+(at most 165 s per call; prints running or ended, the elapsed time and the log's last 30 lines; repeat until ended),
+ended early with `run tools/bg.py stop NAME`; `run tools/bg.py list` shows the runs. A run is ended at M minutes
+(default and maximum 14); a NAME that is still running cannot be started again.
+
 ## Docs
 
 | Path | What it is |
