@@ -112,15 +112,10 @@ def kill_probe(trace: str, ticks: list[int], take: dict | None = None, only: str
             out = fn(*a)
             return out, f"{time.perf_counter() - t0:.2f} s, {R.FORKS[0] - f0} forks"
 
-        def damage(s, stream, sales, pend):  # noqa: ANN001, ANN202 - his lives lost: no answer, each answer model
-            keep, out = R.ANSWER_MODEL, {}
-            for model in ("none", "instant", "paced", "human"):
-                R.ANSWER_MODEL = keep if model == "none" else model
-                ans = None if model == "none" else R._answer(1 - me, gd, his_towers, R.DELAY_TICKS, pr)[0]
-                out[model] = R.run(s, me, gd, ours=sales, stream=stream, by=me, ticks=pr.RUSH_TICKS, foe=True,
-                                   issued=pend, answer=ans, pr=pr)[1]
-            R.ANSWER_MODEL = keep
-            return out
+        def damage(s, stream, sales, pend):  # noqa: ANN001, ANN202 - his lives lost: no answer, his answer
+            return {k: R.run(s, me, gd, ours=sales, stream=stream, by=me, ticks=pr.RUSH_TICKS, foe=True,
+                             issued=pend, answer=ans, pr=pr)[1]
+                    for k, ans in (("none", None), ("his answer", R._answer(1 - me, gd, his_towers, R.DELAY_TICKS, pr)[0]))}
 
         sales, stream = list(k[0]), list(k[1])
         holds0, h0 = timed(R.kill_holds, st, me, gd, his_towers, sales, stream, off, pr)

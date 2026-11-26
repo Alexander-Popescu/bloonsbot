@@ -1175,7 +1175,7 @@ def kill_holds(state: Any, me: int, gd: Any, his_towers: Sequence[str], sales: S
 def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFAULT,
             see: bool = True) -> tuple[Any, list[str]]:
     """(the ``answer`` of :func:`run`, the words it fills) by which ``him`` defends as a recorded human does
-    (:data:`ANSWER_MODEL` "human", the fitted defender type of :func:`_human`): from the first chunk at or after
+    (the fitted defender type of :func:`_human`): from the first chunk at or after
     ``at`` ticks into the fork in which a bloon we sent is on his track, his first order the type's median latency
     for the round band later (``see`` False: at that first chunk, bloons of ours or not) and then one order every
     :data:`ANSWER_PACE_TICKS` ticks: the first answer of his list (:func:`answers` on the fork's board, no sale, no
@@ -1188,9 +1188,8 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFA
     from bloonsim.match.actions import SellTower
     from bloonsim.opponent.types import band_of
 
-    model = ANSWER_MODEL
-    human = _human() if model == "human" else None
-    frac = human.spend_draw(0.5) if human is not None else 1.0
+    human = _human()
+    frac = human.spend_draw(0.5)
     refused: list[tuple] = []
     said: list[str] = []
     last: list = []  # (the actions, the words, the tick) of the orders submitted after the last chunk
@@ -1203,15 +1202,9 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFA
             return
         ms, now, him_ = r.state, int(r.tick), int(him)
         if not due:
-            if see and model != "instant" and not r.sent_alive(him_):
+            if see and not r.sent_alive(him_):
                 return
-            lat = human.latency_q(band_of(int(ms.sides[him_].round.round)), None, 0.5) if human is not None \
-                else pr.ANSWER_SEE_TICKS
-            due.append(now + lat * (see and model != "instant"))
-            if model == "instant":
-                for i, _v, w in _farm_sales(ms, him_, gd):
-                    r.submit(him_, SellTower(i))
-                    said.append(f"sells {w}")
+            due.append(now + human.latency_q(band_of(int(ms.sides[him_].round.round)), None, 0.5) * see)
         for acts, label, t0 in last:
             res = [x for x in reversed(ms.action_results[-64:]) if int(x.player) == him_ and int(x.tick) >= t0
                    and x.action in acts]
@@ -1223,11 +1216,10 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFA
         key = (tuple((i, tuple(t.upgrade_seq)) for i, t in sorted(sd.towers.items())), _camo(sd))
         if not have or have[0] != key or any((a.sells or a.short) and a.cost <= cash + 1e-6 for a in have[1]):
             have[:] = key, answers(ms, him_, gd, towers, only=(), pr=pr)  # listed again: his board or what he affords moved
-        farms = [(i, w) for i, _v, w in _farm_sales(ms, him_, gd)] if model != "instant" else []
+        farms = [(i, w) for i, _v, w in _farm_sales(ms, him_, gd)]
         while due[0] < now + pr.CHUNK_TICKS:  # the orders due before the next chunk, one at a time
             when = max(now, due[0])
-            if model != "instant":
-                due[0] += pr.ANSWER_PACE_TICKS
+            due[0] += pr.ANSWER_PACE_TICKS
             a = next((a for a in have[1] if not (a.sells or a.short or a.actions in refused or a.cost > cash + 1e-6)
                       and _key(a) not in used), None)
             if a is not None:
@@ -1238,8 +1230,6 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFA
             elif farms:
                 i, w = farms.pop(0)
                 acts, label = (SellTower(i),), f"sells {w}"
-            elif model == "instant":
-                break
             else:
                 continue
             last.append((acts, label, when))
@@ -1247,12 +1237,6 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFA
                 r.submit(him_, y, when)
 
     return buy, said
-
-
-#: his answer in the kill forks (:func:`_answer`): "human" (the room prior's most likely fitted defender type),
-#: "paced" (every order as soon as the pace allows, all his cash), "instant" (every farm sold and everything bought
-#: at the first chunk); set by ``tools/kill_probe.py --models``
-ANSWER_MODEL = "human"
 
 
 def _human() -> Any:
