@@ -797,6 +797,14 @@ def on_pop(side: "SideState", parent_id: int, child_ids: list[int], *, gd: "Game
         prow = side.bloons.row_of(parent_id)
         if prow is not None:
             _vac_release(side, gd, ctx, prow, vac, (f32(1.0), f32(1.0)))
+    shred = sts.get(_SHRED)
+    if shred is not None and gd is not None:
+        # CShredBloon::HandleEvent(CBloonPoppedEvent) @0x1001be48e: a MOAB-class bloon popped by any source ends its
+        # shred (layers +0xa8 = 0, remaining +0x18 = 0) before the copy, so the children's copies spit them out
+        prow = side.bloons.row_of(parent_id)
+        if prow is not None and _is_moab_row(gd, side, prow):
+            shred.params["layers"] = 0
+            shred.remaining = 0.0
     survivors: list[StatusInstance] = []
     if child_ids:
         # [verify2] CONFIRMED: CBloon::ClearStatusEffects(true) @0x10017270c only drops an effect whose layer
@@ -1370,7 +1378,7 @@ def _apply_move_to_path(side: "SideState", gd: "GameData", ctx: "StepContext", r
 def _mtp_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
     """``CMoveToPathStatusEffect::Apply`` @0x1001e26da: first time, ``SelectTargetLocation`` @0x1001e2754 (one
     user-tower RNG step: distance = f32(lerp(min, max, u) * distance), written at once; target = the path position
-    there; dir = normalize(target - pos)); then RemoveStatusEffect(Ice | Glue | Stun) and SetXY(pos)."""
+    there; dir = normalize(target - pos)) and RemoveStatusEffect(Ice | Glue | Stun); then SetXY(pos)."""
     from bloonsim.engine.bloons import field_routes
 
     b = side.bloons
@@ -1394,7 +1402,8 @@ def _mtp_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, 
         p["target"] = target
         p["dir"] = _norm2(f32(target[0] - pos[0]), f32(target[1] - pos[1]))
         p["init"] = True
-    _remove_mask(side, gd, ctx, row, _MTP_CLEARS)
+        # @0x1001e26da: RemoveStatusEffect(+0x98) only on the first Apply (a pop child's copy keeps Ice/Glue/Stun)
+        _remove_mask(side, gd, ctx, row, _MTP_CLEARS)
     b.x[row], b.y[row] = p["pos"]
 
 

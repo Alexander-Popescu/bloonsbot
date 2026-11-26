@@ -309,7 +309,7 @@ def _rotate_to_face_target(side: "SideState", tower: "TowerState", ws: "WeaponSt
     a Bloonchipper: ``CBloonStore::CanFire`` this tick) and the mode is not ManualActive. Kept in
     ``tower.flags["rotation_deg"]`` (0 = up, clockwise; read by MoveOnCurve). [tv-super] The weapon +0x12c test
     (0x10036cf24) is ``TargetsIndependently`` (CWeaponFactory::Create 0x1000add08): such a weapon never turns the
-    tower. INFERRED: the store's cooldown threshold (@0x100b10814) is not modelled."""
+    tower. The store's 8.0 cooldown threshold (@0x100b10814) is in ``_process_weapon``."""
     import math
 
     from bloonsim.engine.targeting import heading_to, row_of
@@ -501,7 +501,16 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     use_store = bool(p.get("UseBloonStore"))
     can_store = store_can_fire(side, gd, ctx, ws, spec) if use_store else True
     if use_store:
-        tower.flags["can_rotate"] = can_store  # CBloonStore::Process: tower+0x261 = CanFire (every tick)
+        # CBloonStore::Process @0x100355dc3-0x100355e1d: tower+0x261 = CanFire, but 0 while the tower's last slot holds
+        # a ManuallyFired (+0xf7) weapon in cooldown (+0x60 == 1) with timer +0x68 <= 8.0 (@0x100b10814; Supa-Vac)
+        rot = can_store
+        last = tower.weapons[-1] if tower.weapons else None
+        if rot and last is not None and last is not ws and last.phase == WeaponPhase.COOLDOWN and last.timer <= 8.0:
+            from bloonsim.engine.towers import spec as tower_spec
+
+            lspec = tower_spec(gd, tower, _policy(ctx)).weapons[-1]
+            rot = not (lspec is not None and lspec.params.get("ManuallyFired"))
+        tower.flags["can_rotate"] = rot
     if ws.phase == WeaponPhase.WINDUP:
         _rotate_to_face_target(side, tower, ws, spec)
         ws.timer = f32(ws.timer + dt)
@@ -867,8 +876,11 @@ def _iter_weapons(side: "SideState", gd: "GameData", ctx: "StepContext"):  # noq
             yield t, ws, rt.weapons[ws.slot]
 
 
-def reset_for_round(side: "SideState", ws: "WeaponState", spec: "WeaponSpec") -> None:
-    """Round-start (or mid-round placement) handling of one weapon (ES §6.4)."""
+def reset_for_round(side: "SideState", ws: "WeaponState", spec: "WeaponSpec", round_start: bool = False) -> None:
+    """Round-start (``round_start``) or mid-round placement handling of one weapon (ES §6.4). EnterCooldown: the
+    round-start reset (``CWeapon::HandleEvent(CRoundStartedEvent)`` @0x10036c9b4, spread block 0x10036caf1-0x10036cb22)
+    enters it only with ``SpreadCooldownOverRound`` (+0xfa); the spawn reset (``HandleEvent(CTowerSpawnedEvent)``
+    @0x10036cbd4, spread block 0x10036cc24-0x10036cc55) always. A non-spread weapon (Cobra Wired Funds) keeps its phase and timer at a round start."""
     p = spec.params
     if p.get("ReloadOnRoundStart") and p.get("TotalAmmo") is not None:
         ws.ammo = int(p["TotalAmmo"])
@@ -876,14 +888,12 @@ def reset_for_round(side: "SideState", ws: "WeaponState", spec: "WeaponSpec") ->
         ws.shots_this_round = 0
         mx = int(p.get("MaxShots", 1) or 1)
         if p.get("SpreadCooldownOverRound", True):
-            from bloonsim.engine import collectables
+            from bloonsim.engine.collectables import spread_cooldown
 
-            spread = getattr(collectables, "spread_cooldown", None)
-            if spread is not None:
-                ws.cooldown_override = spread(side.round.spawn_window, mx)
-            else:
-                ws.cooldown_override = f32(f32(side.round.spawn_window) / f32(mx))
-        enter_cooldown(ws)
+            ws.cooldown_override = spread_cooldown(side.round.spawn_window, mx)
+            enter_cooldown(ws)
+        elif not round_start:
+            enter_cooldown(ws)
 
 
 def _round_half_up(v: float) -> float:
@@ -995,7 +1005,7 @@ def on_round_start(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
                 _fire_on_round_start(side, gd, ctx, t, ws, spec)
         ws.target = None
         _round_start_reload(ws, spec)
-        reset_for_round(side, ws, spec)
+        reset_for_round(side, ws, spec, round_start=True)
 
 
 def _round_start_reload(ws: "WeaponState", spec: "WeaponSpec") -> None:

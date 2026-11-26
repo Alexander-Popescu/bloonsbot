@@ -556,7 +556,18 @@ FS_SPLIT static bool process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt
     // [package 2] UseBloonStore (CBloonStore::Process): tower+0x261 = CanFire every tick; fires / begins only while it
     // can (fs_projectiles.cpp store_can_fire)
     bool can_store = w.use_store ? store_can_fire(c.d, side, ws, w) : true;
-    if (w.use_store) dset_bo(t.flags, K2::can_rotate, can_store);
+    if (w.use_store) {
+        // CBloonStore::Process @0x100355dc3-0x100355e1d: 0 while the last slot's ManuallyFired weapon is in cooldown
+        // with timer <= 8.0 (@0x100b10814; Supa-Vac)
+        bool rot = can_store;
+        if (rot && !t.weapons.empty()) {
+            const WeaponSt& lw = t.weapons.back();
+            const WeaponSpec* ls = ts.weapon((i64)t.weapons.size() - 1);
+            if (lw.present && &lw != &ws && ls && ls->manually_fired && lw.phase == WP_COOLDOWN && lw.timer <= 8.0)
+                rot = false;
+        }
+        dset_bo(t.flags, K2::can_rotate, rot);
+    }
     if (ws.phase == WP_WINDUP) {
         rotate_to_face_target(side, t, ws, w);
         ws.timer = f32(ws.timer + DT);
@@ -618,7 +629,9 @@ bool process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec
 // round hooks: weapons.on_round_start
 // ------------------------------------------------------------------------------------------------------------
 
-static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w) {
+// engine.weapons.reset_for_round: the round-start reset (@0x10036c9b4) enters the cooldown only with
+// SpreadCooldownOverRound, the spawn reset (@0x10036cbd4) always
+static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w, bool round_start = false) {
     if (w.reload_on_round_start && w.has_total_ammo) {
         ws.has_ammo = true;
         ws.ammo = w.total_ammo;
@@ -629,8 +642,10 @@ static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w) {
         if (w.spread_cooldown) {  // collectables.spread_cooldown
             ws.has_cd_override = true;
             ws.cd_override = f32(f32(side.round.spawn_window) / (double)std::max((i64)1, mx));
+            enter_cooldown(ws);
+        } else if (!round_start) {
+            enter_cooldown(ws);
         }
-        enter_cooldown(ws);
     }
 }
 
@@ -676,7 +691,7 @@ void weapons_on_round_start(Ctx& c, int slot) {
                 ws.has_ammo = true;
                 ws.ammo = w->total_ammo;
             }
-            reset_for_round(side, ws, *w);
+            reset_for_round(side, ws, *w, true);
         }
     }
 }
