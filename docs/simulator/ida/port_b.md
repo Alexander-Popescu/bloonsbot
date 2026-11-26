@@ -38,7 +38,7 @@ to the end; the note says what is left.
   (`bit in side.bloons.statuses[bid]`).
 - 0x100173a1e CheckHit(uint) (68): membership of the id in the 20-entry ring (+0x224, count +0x274). equal
   (`id in side.bloons.hit_ring[bid]`, written by `projectiles.ring_add`).
-- 0x100172a44 GetBloonSpeedWithModifiers (153): open. Read whole: `stop = bloon byte +0x2fb`; base GetBloonSpeed;
+- 0x100172a44 GetBloonSpeedWithModifiers (153): changed in the second pass (below, item 2). Read whole: `stop = bloon byte +0x2fb`; base GetBloonSpeed;
   for each status (map order) the status vfunc +0x40 (speed); `stop = 1` when a status has byte +0x58 == 0 (not
   marked for removal) and byte +0x10 != 0; `stop -> 0.0`. The sim (`status._speed_with_modifiers`,
   `fs_status.cpp speed_with_modifiers`) multiplies `speed_scale` and stops on `_STOP_MASK` bits. Left to compare:
@@ -119,6 +119,41 @@ Read whole, open (sim side not compared within the time box):
   `economy.spend` / `fs_match.cpp spend` refuses when gated and lets cash go negative when not gated ([sandbox],
   [spectator], a [client] mirror, documented there against traces). open: whether the game's mirror field reaches
   RemoveMoney with amount > cash was not checked; not changed.
+
+## Second pass (the coordinator's four questions)
+
+1. Round start / round end. `tools/dense_hits.py` on `arena_20261124_plan` (park,
+   `btdb_20261124_163103_park_Arena_m1.btrace`) slot 0 `--farms 8900` on this branch: real flow field 1 clear 8806,
+   timer (8, 4.0) 8814, field 0 clear 8921 with the (8, 2.0) timer, round 8 at 9042; the fork: field 0 clear 8921,
+   (8, 2.0, both_host_last) 8921, round 8 at 9042 (the round 9 fail-safe added at 9042). equal; the 9033 of
+   OPEN_ISSUES 232 is not reproduced. (`arena_20261107T170852Z`, the session named in the brief, has round 8 at 8633
+   and no round start in 8900..9200.) `CGame::HandleEvent(CRoundEndedEvent)` @0x10021793c read with `--asm`:
+   +0xe17 = 1; rule +0x3b8 == 1 (SandboxGame) stops the round manager; +0x90 (TowerLifespan) tower age / death;
+   +0x94 (ConsumeMostExpensiveTowerRounds) CLostGameEvent every N rounds; byte +0x9a (TowersAutoUpgrade) one upgrade
+   per tower; a call into a 6-byte empty function (symbol CAgeGatePromptPopup::FinishedTextInput); byte +0
+   (CanEarnMoney): `AddMoney((double)(int)((float)round + C @0x100b186c8), 0x100)`. In `Default.mode` these are -1 / -1
+   / false / false and no mode file sets them (the offsets are matched to the keys by their -1 / false sentinels and
+   their order in the file): not reachable in 6.24 data. `HandleEvent(CRoundStartedEvent)` @0x1002178a2: +0xe17 = 0
+   (the sim clears `completed_at`), profile +0x148/+0x150 = round, float +0xe1c = rules +0x16c + +0x170 (readers not
+   traced). `HandleEvent(CGiveMoneyEvent)` @0x100217d70 (asm): unless ended, `AddMoney((double)event+8, 0x80)`.
+   The timers themselves are in `CGameScreen` (`AddTimer`, `UpdateRoundStartTimer`), verified earlier (ES §2.4).
+2. Bloon stop (GetBloonSpeedWithModifiers @0x100172a44, only caller CShredBloon::Process). Status +0x10 is written
+   by: CStatusEffect ctor 0; CIceStatusEffect::Apply @0x1001daffa 1; CMoveToPathStatusEffect ctor @0x1001e25a8 1
+   (TempestTornado ctor @0x10012a9aa calls it); CVacStatusEffect ctor @0x1001c52ce 1, cleared on release in Apply
+   @0x1001c54f2. Not written by Stun (a CModifySpeedStatusEffect with scale 0.0, type 0x40), Glue, Napalm, Hold,
+   MoveOnCurve, BloonChipperSuck, Shred, Daze, ModifySpeed. Bloon +0x2fb: CShredBloon::Apply @0x1001bdda8 writes
+   the word +0x2fa = 1 (so +0x2fb = 0); CMoveToPath::Remove clears it; no setter found. Game set: {Ice, MoveToPath,
+   TempestTornado, Vac (attached)} live, plus Stun through its 0.0 scale. Sim set: {Ice, Stun}. changed (commit
+   078ab897): `stop_path` statuses also stop. Checks: four chunks pass, smoke passed; the fork above shows the
+   shredded bloons 1438 / 1456 / 1457 leaving at the real ticks.
+3. Modifier active flag: `CTowerFactory::ReadTowerModifier` @0x1000a064a reads it from `ActiveTowerRequirement`
+   {`TowerType`, `NumRequired`}; no file under `game_data` has that key. not reachable in 6.24 data; nothing changed.
+4. `RemoveMoney` @0x10024ea50: its callers (xrefs) are tower_placement::buy_tower, the upgrade-screen buttons,
+   CBloonSpawningScreen::SendBloons, CIncomeBoostScreen, CIncomeTax, battle cards: all actions of the local player.
+   No network handler calls it, so the game never debits a mirror field; its cash is the network copy. The sim's
+   debit on a mirror (cash may go negative, resynchronised by `SetCash`) is the sim's own prediction of the
+   opponent's spending, not a port of RemoveMoney. On the local field the sim refuses an unaffordable purchase; the
+   game's clamp would need a local caller passing more than the cash (not checked). Nothing changed.
 
 ## Not reached in the time box
 
