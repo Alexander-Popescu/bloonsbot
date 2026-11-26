@@ -598,8 +598,8 @@ class PlanPlayer:
         for a in held:
             self._issued.pop(self._of.pop(id(a), None), None)
         acts = [a for a in acts if not any(a is b for b in held)]
-        # the reaction's answer: urgent live (:meth:`act`, ``tx_cancel``), except the plan's economy step (group 5)
-        self._answer = list(acts) if ans is not None and ans.group != 5 else []
+        # the reaction's answer: urgent live (:meth:`act`, ``tx_cancel``)
+        self._answer = list(acts) if ans is not None else []
         self._kill_rows = []
         f0 = self.kill_forks
         if len(rows) == 1 and not self._stream and not self._pending:  # our side holds as it is
