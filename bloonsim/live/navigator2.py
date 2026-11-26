@@ -1109,9 +1109,9 @@ class PowersEquip(PowersExplore):
     :data:`POWER_ICONS` order): tap the loadout slot it replaces (a slot of the same category, else the first slot
     holding no wanted power) at its icon; page by ``next_category`` to the power's category; tap its node (a
     ``LobbyPowerTree_power_<n>`` on ``round_button`` showing the power's icon: unlocked; never a green / greyed node);
-    in the popup that opens tap its one ok / equip / select button, only when nothing visible in it says XP / unlock /
-    cost / buy / price / medallions / coins (else it is closed by close / back / no / cancel / later and the walk
-    stops); read the slots back (the slot must show the power). Done when the slots show exactly the wanted icons."""
+    in the popup that opens tap the ``EquipPower_<n>`` showing that slot's icon, only when nothing shown in it says XP /
+    unlock / cost / buy / price / medallions / coins (else it is closed by its Close and the walk stops: :meth:`popup`);
+    read the slots back (the slot must show the power). Done when the slots show exactly the wanted icons."""
 
     name = "powers_equip"
 
@@ -1124,6 +1124,7 @@ class PowersEquip(PowersExplore):
         self.step = "slot"
         self.slot: int | None = None
         self.stop_after: str | None = None
+        self.close_t: float | None = None  # a popup's Close tapped at (None: no popup closing)
 
     def _node(self, snap: Any, c: Classified, icon: str) -> Any:
         """The unlocked tree node showing ``icon`` (its own sprite round_button, not greyed), None when not one."""
@@ -1137,6 +1138,7 @@ class PowersEquip(PowersExplore):
         a = self._dump(snap, c, POWERS_PAGE)
         if a is not None:
             return a
+        self.close_t = None  # no popup up
         if self.stop_after:
             return _fail(self.stop_after, **self.detail())
         if nav.record_unsettled(snap, c) is not None and not late:
@@ -1193,34 +1195,53 @@ class PowersEquip(PowersExplore):
         return _fail(f"powers: {self.step} for {p}: nothing opened", **self.detail())
 
     def popup(self, snap: Any, c: Classified) -> Act | None:
+        """The node's PowerUnlockPopupScreen (powers_20261126c, an unlocked power): Close, the power's name and
+        description, and three CPoppingObject groups of which only the live one has an area: UNLOCK + UnlockPower
+        '0 XP' (collapsed for an unlocked power), 'Replace' + EquipPower_<n> showing the icon of the slot it replaces,
+        '<power> is currently equipped' (collapsed). Spend words are tested on the popup's shown widgets only (visible,
+        with an area; no screen widget); the EquipPower button showing the chosen slot's icon is tapped. After the
+        equip a popup still up is closed by its Close; any other case: Close, then stop."""
         nav = self.nav
         if not self._on_route(c):
             return None
         p = self.todo[0] if self.todo else ""
-        key = f"{c.popup_cls}_{p}_{self.step}"
-        a = self._dump(snap, c, key)
+        a = self._dump(snap, c, f"{c.popup_cls}_{p}_{self.step}")
         if a is not None:
             return a
-        ws = [w for w in nav._popup_scope(snap, c) if getattr(w, "visible", True)]
-        words = " ".join(f"{w.name or ''} {w.text or ''} {(w.extra or {}).get('sprite') or ''}" for w in ws)
-        spend = POWERS_SPEND.search(words)
-        cands = [w for w in ws if button_like(w) and ({*tokens(w.name or "")} | {
-            x for t in labels_of(snap, w)[0] for x in norm_text(t).split()}) & {"ok", "okay", "equip", "select"}]
-        if self.stop_after is None and self.step == "node" and spend is None and len(cands) == 1:
-            if nav.record_unsettled(snap, c) is not None and nav.since_change() <= nav.cfg.settle_s:
-                return _wait(f"powers: {c.popup_cls} settling")
-            self.step = "verify"
-            return _click(cands[0], f"powers: equip {p}: {c.popup_cls}'s {cands[0].name!r} (no spend word in it)")
-        why = (f"powers: {c.popup_cls} at step {self.step} for {p}: "
-               + (f"spend word {spend.group(0)!r}" if spend else f"{len(cands)} ok / equip / select buttons"))
-        if self.stop_after is not None or key in self.closed:
-            return self._hands_off(why + " (still up after its close)")
-        rk = nav.rank_exit(snap, c, Exit(to="dismiss", meaning="close_offer"))
+        if self.close_t is not None:  # a Close was tapped: the popup animates out
+            if nav.clock() - self.close_t <= nav.cfg.settle_s:
+                return _wait(f"powers: {c.popup_cls} closing")
+            return self._hands_off(f"powers: {c.popup_cls} still up {nav.cfg.settle_s:g} s after its close")
+        if nav.record_unsettled(snap, c) is not None and nav.since_change() <= nav.cfg.settle_s:
+            return _wait(f"powers: {c.popup_cls} settling")
+        ws = [w for w in nav._popup_scope(snap, c) if getattr(w, "kind", "widget") != "screen" and clickable(w)]
+        spend = POWERS_SPEND.search(" ".join(f"{w.name or ''} {w.text or ''} {(w.extra or {}).get('sprite') or ''}"
+                                             for w in ws))
+        why = f"powers: {c.popup_cls} at step {self.step} for {p}: "
+        if spend is not None:
+            why += f"spend word {spend.group(0)!r} shown"
+        elif self.step == "verify":
+            return self._close(snap, c, why + "the equip tapped, the popup still up: Close")
+        elif self.step == "node" and self.stop_after is None:
+            target = self.equipped[self.slot] if self.slot is not None else None
+            eq = [w for w in ws if re.fullmatch(r"EquipPower_\d+", str(w.name or "")) and button_like(w)
+                  and target in labels_of(snap, w)[1]]
+            if len(eq) == 1:
+                self.step = "verify"
+                return _click(eq[0], f"powers: equip {p}: {eq[0].name!r} replacing slot {self.slot} ({target})")
+            why += f"{len(eq)} EquipPower buttons show {target}"
+        else:
+            why += "not expected"
+        self.stop_after = why + ": closed, stopped"
+        return self._close(snap, c, why)
+
+    def _close(self, snap: Any, c: Classified, why: str) -> Act:
+        """The popup's Close (close / back / no / cancel / later, never ok / continue); then wait for it to leave."""
+        rk = self.nav.rank_exit(snap, c, Exit(to="dismiss", meaning="close_offer"))
         if rk.best is None:
             return self._hands_off(why + ": no close / back / no / cancel / later button")
-        self.closed.add(key)
-        self.stop_after = why + ": closed, stopped"
-        return _click(rk.best, f"{why}: close it ({rk.meaning})", rk)
+        self.close_t = self.nav.clock()
+        return _click(rk.best, f"{why} ({rk.meaning} {rk.best.name!r})", rk)
 
 
 class Slot:
