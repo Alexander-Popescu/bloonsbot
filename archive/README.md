@@ -48,6 +48,13 @@ exclude`). One line per feature: what it was, the last commit it ran in, what wo
   rewrite (the owner, 2026-11-24: invalid); last ran in d0f4a1f1; with no plan file the bot plays its reactions
   only (`plan.load` returns no steps); revive a file by moving it back to `bloonsim/decision_core/plans/`.
 
+## ace_phase
+
+- `ace_phase/pro_ace_phase.py`: rule (i) of `bloonsim/players/pro.py`, the phase-locked Ace re-path (held
+  `flight_path` presses released when the sim's plane reached a reference point); the game applies event 24 at its
+  tick (`HandleEvent<24>` @0x10021d16c), so the presses now play at their recorded ticks; last ran in bfdc34f1;
+  revive by moving the pieces back into `ProReplayPlayer` (the file's docstring lists the hooks).
+
 ## slow_fork
 
 - `slow_fork/slow_fork.py` (`tools/slow_fork.py` until 34ebc0c8): times the defended fork of the line search's rush
