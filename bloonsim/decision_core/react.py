@@ -29,8 +29,11 @@ HOLD_TICKS = 1200
 THINK_TICKS = 60
 #: the answers that hold are forked on with the plan and compared; of each resort (:func:`_resort`) at most this many
 HOLD_N = 3
-#: the most forks one :func:`defend` call runs
-DEFEND_FORKS = 16
+#: the most forks one :func:`defend` call runs; of them, at most CASH_FORKS of purchases from cash (plan steps, the
+#: other answers, the economy step, the holders' forks to the checkpoint) and WAIT_FORKS waits; the powers always
+DEFEND_FORKS = 12
+CASH_FORKS = 5
+WAIT_FORKS = 2
 #: the checkpoint when the plan has no open step due by the next round's end: this many of its next open steps
 GOAL_N = 3
 #: the cap of a fork with a send stream or ``run``'s ``sent`` (it ends earlier once the sent bloons are gone)
@@ -510,10 +513,12 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     ``issued``); an answer's action equal to one of them is not in its fork again. ``hush``: the round of our last
     farm sale (:func:`run`): in it the plan's next economy step is not an answer, and the checkpoint forks follow it.
 
-    At most :data:`DEFEND_FORKS` forks, the holders' forks to the checkpoint among them, in the order above; the
-    answer is chosen among the forks run. Each stage's list (the plan's steps; the other purchases from cash; the
-    waits; the powers; the purchases paid by sales) starts at ``memo``'s index of that stage, where the cap last cut
-    it (wrapping); ``memo`` (the caller's, kept from think to think) is emptied when the fork with no answer holds or
+    At most :data:`DEFEND_FORKS` forks, in the order above: the fork with no answer; of the purchases from cash (the
+    plan's steps, the other answers, the economy step and the forks to the checkpoint of the first two holders)
+    :data:`CASH_FORKS`; :data:`WAIT_FORKS` waits (the cheapest purchases the cash does not pay); every power the
+    gate lets through; the purchases paid by sales, what is left. The answer is chosen among the forks run. The
+    lists of the plan's steps, the other purchases from cash, the powers and the purchases paid by sales each start
+    at ``memo``'s index of that stage, where the budget last cut it (wrapping); ``memo`` (the caller's, kept from think to think) is emptied when the fork with no answer holds or
     its lives lost move by more than 2 from those of the think that filled it, and when an answer is returned."""
     from bloonsim.economy.ledger import round_ticks
 
@@ -535,7 +540,16 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
 
     memo = {} if memo is None else memo
     ran = [0]  # the forks of this call
-    full = lambda: ran[0] >= DEFEND_FORKS  # noqa: E731
+    cash_n = [0]  # of them, the cash stage's: plan steps, other purchases from cash, the economy step, the holders'
+    cut: set = set()  # the stages the budget cut in this call
+    # one more cash fork fits: with a holder, the two holders' forks to the checkpoint stay in the budget
+    cash_room = lambda: cash_n[0] + 1 + 2 * bool(held) <= CASH_FORKS  # noqa: E731
+
+    def stop(key: str, i: int) -> None:
+        """The budget cut stage ``key`` at index ``i``: the next think starts it there."""
+        if key not in cut:
+            cut.add(key)
+            memo[key] = i
 
     def turn(key: str, xs: list) -> list[tuple[str, int, int, Any]]:
         """``xs`` from ``memo``'s index of stage ``key`` on, wrapping: (stage, its length, index, item)."""
@@ -581,9 +595,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     # an answer whose actions are all on their way would fork as the base: it is not one
     todo = [a for a in answers(state, me, gd, towers, steps, sold, BOT_POWERS, spent) if new(a.actions)]
     for key, m, i, a in turn("plan", [a for a in todo if a.group == 0 and not (a.sells or a.short)]):
-        if full():  # the plan's defence list first
-            memo[key] = i
+        if not cash_room():  # the plan's defence list first
+            stop(key, i)
             break
+        cash_n[0] += 1
         f = fork(a.actions)
         if f[4]:
             row("answer", a.label, f, "refused by the engine in the fork", cost=a.cost)
@@ -605,10 +620,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             continue
         if (power or beyond) and deep is None:  # the purchases the cash does not pay: a fork each that waits for its cash
             waits, waited = [], False
-            for wkey, _m, j, b in turn("wait", [b for b in todo if b.sells or b.short]):
-                if full():
-                    memo[wkey] = j
-                    break
+            # the WAIT_FORKS whose purchase the cash pays soonest: the cheapest
+            for b in sorted((b for b in todo if b.sells or b.short), key=lambda b: b.cost)[:WAIT_FORKS]:
                 buy = new(x for x in b.actions if type(x).__name__ != "SellTower")
                 ran[0] += 1
                 waits.append((run(state, me, gd, late=buy, steps=own(buy), sold=sold, issued=pending, money=False,
@@ -635,9 +648,11 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             break
         if a.short:
             continue
-        if full():  # the cap: this stage goes on from here at the next think
-            memo[key] = i
-            break
+        # the budget: cash answers CASH_FORKS; the powers always; the sales what is left of DEFEND_FORKS
+        if (key == "cash" and not cash_room()) or (key == "sale" and ran[0] >= DEFEND_FORKS):
+            stop(key, i)  # this stage goes on from here at the next think
+            continue
+        cash_n[0] += key == "cash"
         f = fork(a.actions)
         if f[4]:  # never weighed as if it had been made
             row("answer", a.label, f, "refused by the engine in the fork", cost=a.cost, sells=list(a.sells))
@@ -653,8 +668,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         elif f[1] > best[0]:
             best = (f[1], a, f[2])
     nx = None if held or P.clock(state)[0] == hush else P.next(steps, state, me, gd, set(sold))
-    if nx is not None and nx[0] < len(steps.economy) and P.cost(nx[1], state, me, gd) <= free + 1e-6 and not full():
+    if nx is not None and nx[0] < len(steps.economy) and P.cost(nx[1], state, me, gd) <= free + 1e-6 \
+            and cash_n[0] < CASH_FORKS:
         a = Answer("economy step " + P.words(steps, nx[0]), tuple(nx[1]), P.cost(nx[1], state, me, gd), group=5)
+        cash_n[0] += 1
         f = fork(a.actions)  # the leak taken with the economy bought now
         row("answer", a.label, f, "refused by the engine in the fork" if f[4] else None, cost=a.cost)
         if not f[4] and f[1] > best[0]:
@@ -670,8 +687,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         todo = P.open_steps(steps, state, me, sold)
         goal = todo[:GOAL_N][-1] if todo else None
         ends = []
-        held = held[:max(1, DEFEND_FORKS - ran[0])]  # the cap: the holders forked to the checkpoint
-        for a in held if len(held) > 1 else ():
+        held = held[:2]  # the budget: the first two holders forked to the checkpoint (in the cash stage's)
+        for a in held:
             if goal is None:
                 f = fork(a.actions, far)
                 ends.append((f[1],))
