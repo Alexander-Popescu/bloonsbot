@@ -210,7 +210,7 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
 
     env = Env(arena()[0])
     x, m, y, gi, metas = load([OUT / d for d in dirs])
-    test = gi % 10 == 0
+    test = np.array([int(meta["g"]) % 10 == 0 for meta in metas], dtype=bool)[gi]  # by schedule number: stable
     shadow = np.array([metas[g].get("weights") is not None for g in gi], dtype=bool)
     print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out, every tenth game), wait weight {wait}")
     yi = y.astype(np.int64)
@@ -247,14 +247,23 @@ def gate_maps(other: bool) -> list[str]:
     return rest[::max(1, len(rest) // GATE_MAPS)][:GATE_MAPS] if other else first
 
 
+#: the gate's folders: <GATE>_bot (today's bot), <GATE>_<weights name>; a new teacher gets a new prefix
+GATE = "gate2"
+
+
+def gate_opponents() -> list[dict]:
+    """The nine scripts and the passive one (``net_lib.data.PASSIVE``: the game to round 30)."""
+    from net_lib.data import PASSIVE, scripts
+
+    return scripts() + [PASSIVE]
+
+
 def gate_game(g: int, weights: str | None, other: bool) -> dict:
-    """Gate game ``g``: map ``g % 10`` of :func:`gate_maps`, script ``(g // 10) % 9``, cell ``g // 90``; the arena's
-    result."""
+    """Gate game ``g``: map ``g % 10`` of :func:`gate_maps`, opponent ``(g // 10) % 10`` of :func:`gate_opponents`,
+    cell ``g // 100``; the arena's result."""
     from league_lib import arena as A
 
-    from net_lib.data import scripts
-
-    sc = scripts()
+    sc = gate_opponents()
     b, m, seed = sc[(g // GATE_MAPS) % len(sc)], gate_maps(other)[g % GATE_MAPS], g // (GATE_MAPS * len(sc))
     a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
     return {"g": g, "map": m, "opp": b["name"], "seed": seed, **A.play(a, b, m, seed, int(b.get("max_round") or 30))}
@@ -263,13 +272,11 @@ def gate_game(g: int, weights: str | None, other: bool) -> dict:
 def _gate_part(args: tuple) -> None:
     """Games ``g % of == part`` of the gate (:func:`gate_game`) for ``weights`` (None: today's bot), each to
     game_data/net/<tag>/g.json."""
-    from net_lib.data import scripts
-
     part, of, weights, tag, minutes, other = args
     end = time.time() + 60 * minutes
     d = OUT / tag
     d.mkdir(parents=True, exist_ok=True)
-    for g in range(part, GATE_MAPS * len(scripts()) * 4, of):
+    for g in range(part, GATE_MAPS * len(gate_opponents()) * 4, of):
         f = d / f"g{g:04d}.json"
         if f.exists() or time.time() > end:
             continue
@@ -283,12 +290,10 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
     import multiprocessing as mp
 
     sfx = "_other" if other else ""
-    # no weights: today's bot's gate games again with their round lives (gate_bot_r), for lives_table
-    runs = [(None, "gate_bot" + sfx), (weights, "gate_" + Path(str(weights)).stem + "_r" + sfx)] if weights else \
-        [(None, "gate_bot_r" + sfx)]
+    runs = [(None, f"{GATE}_bot{sfx}")] + ([(weights, f"{GATE}_{Path(str(weights)).stem}{sfx}")] if weights else [])
     with mp.get_context("spawn").Pool(workers) as pool:
         pool.map(_gate_part, [(k, workers, w, tag, minutes, other) for w, tag in runs for k in range(workers)])
-    if not weights:
+    if not weights:  # the bot's games only
         return lives_table([OUT / runs[0][1]])
     rows = {}
     for w, tag in runs:
@@ -330,8 +335,7 @@ def lives_table(dirs: list[Path]) -> None:
 def deaths(weights: str) -> None:
     """Each gate game the network died in, replayed: script, map, cell, lives at each round start (network, script)
     and the network's moves in its last two rounds (tick, round, move, cash)."""
-    d = OUT / ("gate_" + Path(weights).stem + "_r")
-    for f in sorted((d if d.is_dir() else OUT / ("gate_" + Path(weights).stem)).glob("g*.json")):
+    for f in sorted((OUT / f"{GATE}_{Path(weights).stem}").glob("g*.json")):
         r = json.loads(f.read_text())
         if not (r["why"] == "death" and r["winner"] == 1):
             continue
