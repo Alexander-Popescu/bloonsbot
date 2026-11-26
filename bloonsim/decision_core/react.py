@@ -278,18 +278,21 @@ def _gone(r: Any, s: int) -> bool:
 
 
 def economy_of(ms: Any, side: int, gd: Any) -> float:
-    """``plan.economy`` of ``side`` on ``ms``: its cash, what every tower sells for, its income and its farms."""
-    from bloonsim.economy.ledger import farm_rate
+    """``plan.economy`` of ``side`` on ``ms``: its cash, what every tower sells for, its bananas on the ground, its
+    income and its farms (what they still drop this round, their bananas a round)."""
+    from bloonsim.economy.ledger import farm_left, farm_rate
     from bloonsim.economy.sells import ECO_TOWERS
+    from bloonsim.engine.collectables import collectables_of
 
     side = int(side)
     tw = [t for t in ms.sides[side].towers.values() if getattr(t, "kind", "tower") == "tower"]
     pl = ms.players[side]
-    farms = [(str(t.type_name), tuple(t.upgrade_seq).count(0), tuple(t.upgrade_seq).count(1))
-             for t in tw if t.type_name in ECO_TOWERS]
-    rnd, into = P.clock(ms)
+    eco = [t for t in tw if t.type_name in ECO_TOWERS]
+    farms = [(str(t.type_name), tuple(t.upgrade_seq).count(0), tuple(t.upgrade_seq).count(1)) for t in eco]
+    ground = sum(float(c.value) * float(c.money_multiplier) for c in collectables_of(ms.sides[side], side))
     return P.economy(float(pl.cash) + sum(_sale(t, ms, side, gd) for t in tw), float(pl.income),
-                     farm_rate(gd, farms), rnd, gd, into, int(round(float(ms.time) * 60.0)), float(pl.income_timer))
+                     farm_rate(gd, farms), farm_left(gd, eco), ground, P.clock(ms)[0], gd,
+                     int(round(float(ms.time) * 60.0)), float(pl.income_timer))
 
 
 # ---- the answers ----

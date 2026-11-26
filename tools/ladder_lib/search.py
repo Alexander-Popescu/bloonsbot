@@ -258,15 +258,11 @@ class Game:
 
     # ---- what a board is worth ----
     def eco(self, r: Any) -> float:
-        """The economy of ``r``'s position (``plan.economy``: the cash at the horizon tick if nothing more is
-        bought: cash and what the towers sell for, the income payouts and the farms' rounds to it)."""
-        from bloonsim.decision_core import plan as P
+        """The economy of ``r``'s position (``plan.economy`` as the reaction reads it, ``react.economy_of``: the
+        cash at the horizon if nothing more is bought)."""
+        from bloonsim.decision_core.react import economy_of
 
-        o = r.observe(ME, since_tick=int(r.tick))
-        liq = float(o.me.cash or 0.0) + sum(float(t.sell_value or 0.0) for t in _towers(o))
-        return P.economy(liq, float(o.me.income or 0.0), self.src.farm_rate(o), int(r.round), self.gd,
-                         P.clock(r.state)[1], int(round(float(r.state.time) * 60.0)),
-                         float(r.state.players[ME].income_timer))
+        return economy_of(r.state, ME, self.gd)
 
     def terms(self, r: Any) -> str:
         """The economy terms of ``r`` in words: the tick, cash, what the towers sell for, income, farm output."""
