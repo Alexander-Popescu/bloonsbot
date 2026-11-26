@@ -371,7 +371,9 @@ def _spots(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str,
     """A new ``typ``'s spots: the first :data:`NEW_SPOTS` of ``placement.measured_spots`` (best measured first)
     that ``can_place`` on the board and overlap no spot of ``keep`` ((tower, spot) of the plan's open buy steps);
     none: the legal spot nearest the best measured spot that leaves them all legal (``nearest_legal`` with ``keep``
-    as occupied), if there is one."""
+    as occupied), if there is one; a map side ``spot_strength.json`` does not hold: the legal spot nearest the
+    field's centre (``league.script``'s rule)."""
+    from bloonsim import constants as C
     from bloonsim.data.mask import footprints_overlap
     from bloonsim.engine.placement import footprint_of
     from bloonsim.engine.targeting import field_origin
@@ -380,7 +382,11 @@ def _spots(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str,
 
     env, sd = _spot_env(ms, side, gd, towers), ms.sides[int(side)]
     fp, org = footprint_of(gd, typ), field_origin(sd)
-    spots = measured_spots(gd, str(sd.map_name), str(sd.map_side), typ)
+    try:
+        spots = measured_spots(gd, str(sd.map_name), str(sd.map_side), typ)
+        best = spots[0] if spots else None
+    except ValueError:  # no measured spots for this map side
+        spots, best = [], (C.SIDE_WIDTH / 2.0, C.SIDE_HEIGHT / 2.0)
     out: list[tuple[float, float]] = []
     for q in spots:
         if can_place(env, typ, q[0], q[1]) and not any(footprints_overlap(footprint_of(gd, t), s, fp, q, org)
@@ -388,8 +394,8 @@ def _spots(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str,
             out.append(q)
             if len(out) == pr.NEW_SPOTS:
                 break
-    if not out and spots:
-        q = nearest_legal(sd, gd, typ, *spots[0], avoid=keep)
+    if not out and best is not None:
+        q = nearest_legal(sd, gd, typ, float(best[0]), float(best[1]), avoid=keep)
         out = [q] if q is not None else []
     return out
 
