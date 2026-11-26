@@ -993,9 +993,13 @@ def _step_world(side: "SideState", p: ProjectileState, sx: float, sy: float) -> 
     4/x darts were 1e-4..8e-4 px off after 12..53 steps in the local frame, exact on the world grid."""
     wx, wy, ox, oy = _wpos(side, p)
     tw = side.towers.get(p.owner_tower)
-    if (not ox and not oy) or (tw is not None and tw.kind == "aircraft"):
-        # an aircraft's projectile steps on the field frame (side-local): e10_match7c 002320 t15447, the dart's
-        # recorded x 133.0125732421875 = f32(f32(117.01255798 + step) + 16), not f32(133.01255798 + step)
+    if (not ox and not oy) or (tw is not None and tw.kind == "aircraft" and (ox, oy) == C.FIELD_ORIGIN["left"]):
+        # an aircraft's projectile on the left field steps side-local: e10_match7c 002320 t15447, the dart's recorded
+        # x 133.0125732421875 = f32(f32(117.01255798 + step) + 16), not f32(133.01255798 + step); on the right field
+        # the world step matches (arena_20261107T030143Z)
+        p.x = f32(p.x + sx)
+        p.y = f32(p.y + sy)
+        return
         p.x = f32(p.x + sx)
         p.y = f32(p.y + sy)
         return

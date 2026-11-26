@@ -201,8 +201,11 @@ The gate (`tools/exact_own_field.py`, `trace.diff.run_diff`) replays the Python 
 Fix:
 
 12. Aircraft projectiles (class c, both engines; `engine/projectiles.py _step_world`, `cpp/full/fs_projectiles.cpp
-    step_world`). A projectile whose owner is an aircraft steps in the side-local frame (`p.x += step`) and the trace
-    shows `f32(local + origin)`; other projectiles keep the world-grid step. e10_match7c 002320 t15447: the Neva-Miss
+    step_world`). A projectile whose owner is an aircraft, on the left field (origin 16, 0), steps in the side-local
+    frame (`p.x += step`) and the trace shows `f32(local + 16)`; on the right field and for other projectiles the
+    world-grid step stays (the side-local step on the right field moved arena_20261107T030143Z, e10_match11,
+    e10_match19_moab, e10_match20 off and e10_match14's lives at r25; the world step reproduces them). e10_match7c
+    002320 t15447: the Neva-Miss
     dart's recorded x 133.0125732421875 is `f32(f32(119.85963439941406 - 2.847069) + 16)` (local 117.01256561, the
     +16 a round-half-even tie); the world step gives 133.01255798. With the fix the dart is exact to t15488 (it
     passes 0.15 px from its target, where a 1e-5 difference turned it the other way). The turn of
@@ -211,7 +214,8 @@ Fix:
     divergence t15659 (was t15488); e10_match15_ceramic still differs t23494 r19 (real 90, sim 100; was 95) with a
     new first divergence t19233: a new MonkeyAce dart 1 ulp off in its first frame (launch position, not read);
     e10_match12 t16501 an Ace dart 0.13 px (lives reproduced; the t19843 White / Zebra difference no longer
-    occurs); e10_match9b, 16, 18 unchanged in lives. The 2026-11-26 set and e10_match4 are unchanged.
+    occurs); e10_match10b t27628 an Ace dart 2e-4 px at x -25.6 (new; lives reproduced); e10_match9b, 16, 18
+    unchanged in lives. The 2026-11-26 set and e10_match4 are unchanged.
 
 Findings without a fix:
 

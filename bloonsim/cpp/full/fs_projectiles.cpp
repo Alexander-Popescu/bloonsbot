@@ -351,8 +351,8 @@ static void step_world(Side& side, Projectile& p, double sx, double sy) {
     float gox, goy;
     field_origin(side, &gox, &goy);
     Tower* tw = p.owner_tower ? side.tower(p.owner_tower) : nullptr;
-    if ((gox == 0.0f && goy == 0.0f) || (tw && tw->kind == K2::k_aircraft)) {
-        // an aircraft's projectile steps on the field frame (engine.projectiles._step_world)
+    // an aircraft's projectile on the left field steps side-local (engine.projectiles._step_world)
+    if ((gox == 0.0f && goy == 0.0f) || (tw && tw->kind == K2::k_aircraft && gox == 16.0f && goy == 0.0f)) {
         p.x = f32(p.x + sx);
         p.y = f32(p.y + sy);
         return;
