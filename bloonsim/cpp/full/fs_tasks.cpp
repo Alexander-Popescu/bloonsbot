@@ -11,14 +11,20 @@ namespace fs {
 // damage (engine.damage)
 // ------------------------------------------------------------------------------------------------------------
 
-bool is_frozen(const Data& d, const Bloons& b, i64 row) {  // Ice or AbsoluteZero (a CIceStatusEffect)
+bool is_frozen(const Data& d, const Bloons& b, i64 row) {  // status.is_frozen: the mask +0x290 & 1 (Ice)
     (void)d;
-    return (status_bits_of(b, row) & ST_ICE_CLASS) != 0;
+    return (status_bits_of(b, row) & ST_ICE) != 0;
+}
+i64 ice_piercing(const Data& d, const Bloons& b, i64 row) {  // status._ice_piercing
+    i64 fl = b.engine_flags.st[row] ? b.engine_flags.v[row] : 0;
+    if (!(fl & (BF_PIERCE_ICE | BF_PIERCE_ABSZERO))) return 0;
+    u64 bits = status_bits_of(b, row);
+    if (((fl & BF_PIERCE_ICE) && (bits & ST_ICE)) || ((fl & BF_PIERCE_ABSZERO) && (bits & ST_ABSZERO)))
+        return d.damage_flag(K2::Piercing);  // FREEZE_EXTRA_IMMUNITY
+    return 0;
 }
 i64 immunity_mask(const Data& d, const Bloons& b, i64 row) {
-    i64 m = d.bloons[b.type_idx[row]].immunity;
-    if (is_frozen(d, b, row)) m |= d.damage_flag(K2::Piercing);  // FREEZE_EXTRA_IMMUNITY
-    return m;
+    return d.bloons[b.type_idx[row]].immunity | ice_piercing(d, b, row);
 }
 bool task_can_damage_bloon(const Data& d, const Bloons& b, i64 row, int dtype) {
     i64 flag = d.damage_flag(dtype);

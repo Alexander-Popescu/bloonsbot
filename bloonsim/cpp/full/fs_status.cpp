@@ -917,7 +917,8 @@ static void run_remove(Ctx& c, Side& side, i64 row, u64 bit) {  // status._run_r
         case ST_MTP: case ST_TORNADO: set_bloon_flags(b, row, 0, BF_NOMOVE); return;
         case ST_HOLD: set_bloon_flags(b, row, 0, BF_INACTIVE | BF_NOMOVE); return;
         case ST_ICESHARDS: case ST_VIRAL: wse_remove(c, side, row, bit); return;
-        case ST_ICE: case ST_ABSZERO:
+        case ST_ICE: case ST_ABSZERO:  // CIceStatusEffect::Remove @0x1001db20a
+            set_bloon_flags(b, row, 0, bit == ST_ICE ? BF_PIERCE_ICE : BF_PIERCE_ABSZERO);
             if (StatusInst* vir = st_find(b, row, ST_VIRAL)) vir->expired = true;
             return;
         default: return;
@@ -932,6 +933,10 @@ static void run_apply(Ctx& c, Side& side, i64 row, u64 bit) {  // status._run_ap
         case ST_VAC: vac_apply(c, side, row); return;
         case ST_HOLD: set_bloon_flags(b, row, BF_INACTIVE | BF_NOMOVE, 0); return;
         case ST_ICESHARDS: case ST_VIRAL: wse_apply(c, side, row, bit); return;
+        case ST_ICE: case ST_ABSZERO:  // CIceStatusEffect::Apply @0x1001daffa (status._run_apply)
+            if (!(bflags(b, row) & (BF_PIERCE_ICE | BF_PIERCE_ABSZERO)))
+                set_bloon_flags(b, row, bit == ST_ICE ? BF_PIERCE_ICE : BF_PIERCE_ABSZERO, 0);
+            return;
         case ST_SIGNALFLARE: {
             bool foam = params_of(*st_find(b, row, bit)).is_foam;
             b.camo[row] = 0;
@@ -1004,9 +1009,7 @@ StatusTick tick_statuses(Ctx& c, Side& side, i64 row) {
             if (sp) { stop = true; break; }
         }
     if (bflags(b, row) & BF_NOMOVE) stop = true;
-    i64 extra = 0;
-    for (auto& s : sts)
-        if (s.bit & ST_ICE_CLASS) extra = c.d.damage_flag(K2::Piercing);
+    i64 extra = ice_piercing(c.d, b, row);
     if (sts.empty()) st_pop_entry(b, row);
     if (out.scales.empty() && !stop && !extra) return out;
     double factor = 1.0;

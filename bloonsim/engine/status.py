@@ -169,6 +169,11 @@ BF_LOCKED = 0x1
 BF_INACTIVE = 0x2
 #: CBloon +0x2fa set: no movement this tick (shredding, MoveOnCurve).
 BF_NOMOVE = 0x4
+#: The Piercing bit of the bloon's immunity mask +0x2a0 set by an Ice-class status: CIceStatusEffect::Apply
+#: @0x1001daffa saves the bit (+0x1b9) and sets it; Remove @0x1001db20a clears it unless the saved bit was set. So the
+#: bit is set while the status that found it clear is on the bloon: BF_PIERCE_ICE / BF_PIERCE_ABSZERO name that one.
+BF_PIERCE_ICE = 0x8
+BF_PIERCE_ABSZERO = 0x10
 #: CShredBloon::Apply removes these statuses first (mask 0xC000031: Ice, MoveToPath, TempestTornado, VacStatus,
 #: BloonChipperSuck).
 _SHRED_CLEARS = 0xC000031
@@ -335,7 +340,7 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
     fl = b.engine_flags.get(bid, 0) if b.engine_flags else 0
     if fl & BF_NOMOVE:
         stop = True
-    extra = DAMAGE_TYPE_FLAGS[FREEZE_EXTRA_IMMUNITY] if (_ICE in sts or _ABSZERO in sts) else 0
+    extra = _ice_piercing(fl, sts)
     if not sts:
         b.statuses.pop(bid, None)
     if not scales and not stop and not extra:
@@ -391,17 +396,23 @@ def regrow_rate(side: "SideState", row: int, high_bits: int | None = None) -> fl
     return 1.0
 
 
-def extra_immunity(side: "SideState", bloon_id: int) -> int:
-    """Status-granted immunity bits (Freeze -> Piercing) for ``engine.damage.immunity_mask`` (WS3)."""
-    sts = side.bloons.statuses.get(bloon_id)
-    if sts and (_ICE in sts or _ABSZERO in sts):
+def _ice_piercing(fl: int, sts: Mapping[int, Any] | None) -> int:
+    """The Piercing bit an Ice-class status set in +0x2a0 (:data:`BF_PIERCE_ICE`), while that status is on."""
+    if sts and ((fl & BF_PIERCE_ICE and _ICE in sts) or (fl & BF_PIERCE_ABSZERO and _ABSZERO in sts)):
         return DAMAGE_TYPE_FLAGS[FREEZE_EXTRA_IMMUNITY]
     return 0
 
 
+def extra_immunity(side: "SideState", bloon_id: int) -> int:
+    """Status-granted immunity bits (Freeze -> Piercing) for ``engine.damage.immunity_mask`` (WS3)."""
+    return _ice_piercing(bloon_flags(side, bloon_id), side.bloons.statuses.get(bloon_id))
+
+
 def is_frozen(side: "SideState", bloon_id: int) -> bool:
+    """``CProjectile::TaskCanDamageBloon`` @0x10041ab04's frozen test: the status mask +0x290 & 1 (an Ice status;
+    AbsoluteZero's type is 0x20000)."""
     sts = side.bloons.statuses.get(bloon_id)
-    return bool(sts) and (_ICE in sts or _ABSZERO in sts)
+    return bool(sts) and _ICE in sts
 
 
 #: [seg-a] CONFIRMED: status classes whose ``GetType`` (the key of the bloon's status map, one effect per type) is not
@@ -1063,6 +1074,11 @@ def _run_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, 
         set_bloon_flags(side, int(side.bloons.id[row]), on=BF_INACTIVE | BF_NOMOVE)
     elif st.bit in _WEAPON_STATUS_SLOT:
         _wse_apply(side, gd, ctx, row, st)
+    elif st.bit == _ICE or st.bit == _ABSZERO:
+        # CIceStatusEffect::Apply @0x1001daffa: +0x1b9 = the Piercing bit of +0x2a0, then the bit set
+        bid = int(side.bloons.id[row])
+        if not bloon_flags(side, bid) & (BF_PIERCE_ICE | BF_PIERCE_ABSZERO):
+            set_bloon_flags(side, bid, on=BF_PIERCE_ICE if st.bit == _ICE else BF_PIERCE_ABSZERO)
     elif st.bit == _FLARE_TYPE:
         # [seg-a] CONFIRMED CSignalFlareStatusEffect::Apply @0x1001f265c: RemoveStatusEffect(0x800 Camo);
         # CFoamStatusEffect::Apply @0x1001bd29c: RemoveStatusEffect(0x800 Camo) then (0x400 Regen). Camo / Regen are
@@ -1091,8 +1107,10 @@ def _run_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int,
     elif bit in _WEAPON_STATUS_SLOT:
         _wse_remove(side, gd, ctx, row, st)
     elif bit == _ICE or bit == _ABSZERO:
-        # [tv2-ice] CIceStatusEffect::Remove @0x1001db232-0x1001db27f: a ViralFrost effect on the bloon is marked
+        # CIceStatusEffect::Remove @0x1001db20a: the Piercing bit cleared unless its Apply found it set
+        # [tv2-ice] @0x1001db232-0x1001db27f: a ViralFrost effect on the bloon is marked
         # expired (real trace wattle_resorts tick 11727: bloon 138 loses ViralFrost the tick its freeze ends)
+        set_bloon_flags(side, int(side.bloons.id[row]), off=BF_PIERCE_ICE if bit == _ICE else BF_PIERCE_ABSZERO)
         vir = (side.bloons.statuses.get(int(side.bloons.id[row])) or {}).get(_VIRAL)
         if vir is not None:
             vir.params["wse"]["expired"] = True
