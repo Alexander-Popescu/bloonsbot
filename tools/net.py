@@ -179,10 +179,10 @@ def _collect_part(args: tuple) -> None:
     from net_lib.data import run
 
     games, part, of, minutes, out, weights = args
-    run(range(games), part, of, minutes, Path(out), weights)
+    run(games, part, of, minutes, Path(out), weights)
 
 
-def collect(games: int, workers: int, minutes: float, out: Path, weights: str | None) -> None:
+def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None) -> None:
     """``net_lib.data.run`` on ``workers`` processes (games ``g % workers == part``), then the store's totals."""
     import multiprocessing as mp
 
@@ -227,39 +227,57 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
 GATE_MAPS = 10
 
 
-def _gate_part(args: tuple) -> None:
-    """Games ``g % of == part`` of the gate for ``weights`` (None: today's bot), each to game_data/net/<tag>/g.json:
-    game ``g`` is map ``g % 10`` of every (M // 10)-th plan map, script ``(g // 10) % 9``, cell ``g // 90``."""
-    from league_lib import arena as A
-
-    from net_lib.data import plan_maps, scripts
+def gate_maps(other: bool) -> list[str]:
+    """The gate's 10 maps: every (M // 10)-th plan map; ``other``: 10 spread over the rest."""
+    from net_lib.data import plan_maps
 
     from ladder_lib.search import arena
 
-    part, of, weights, tag, minutes = args
+    pm = plan_maps(arena()[0])
+    first = pm[::max(1, len(pm) // GATE_MAPS)][:GATE_MAPS]
+    rest = [m for m in pm if m not in first]
+    return rest[::max(1, len(rest) // GATE_MAPS)][:GATE_MAPS] if other else first
+
+
+def gate_game(g: int, weights: str | None, other: bool) -> dict:
+    """Gate game ``g``: map ``g % 10`` of :func:`gate_maps`, script ``(g // 10) % 9``, cell ``g // 90``; the arena's
+    result."""
+    from league_lib import arena as A
+
+    from net_lib.data import scripts
+
+    sc = scripts()
+    b, m, seed = sc[(g // GATE_MAPS) % len(sc)], gate_maps(other)[g % GATE_MAPS], g // (GATE_MAPS * len(sc))
+    a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
+    return {"g": g, "map": m, "opp": b["name"], "seed": seed, **A.play(a, b, m, seed, int(b.get("max_round") or 30))}
+
+
+def _gate_part(args: tuple) -> None:
+    """Games ``g % of == part`` of the gate (:func:`gate_game`) for ``weights`` (None: today's bot), each to
+    game_data/net/<tag>/g.json."""
+    from net_lib.data import scripts
+
+    part, of, weights, tag, minutes, other = args
     end = time.time() + 60 * minutes
-    pm, sc = plan_maps(arena()[0]), scripts()
-    maps = pm[::max(1, len(pm) // GATE_MAPS)][:GATE_MAPS]
     d = OUT / tag
     d.mkdir(parents=True, exist_ok=True)
-    a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
-    for g in range(part, GATE_MAPS * len(sc) * 4, of):
+    for g in range(part, GATE_MAPS * len(scripts()) * 4, of):
         f = d / f"g{g:04d}.json"
         if f.exists() or time.time() > end:
             continue
-        b, m, seed = sc[(g // GATE_MAPS) % len(sc)], maps[g % GATE_MAPS], g // (GATE_MAPS * len(sc))
-        res = A.play(a, b, m, seed, int(b.get("max_round") or 30))
-        f.write_text(json.dumps({"g": g, "map": m, "opp": b["name"], "seed": seed, **{k: res.get(k) for k in (
-            "winner", "why", "round", "lives", "errors")}}))
+        res = gate_game(g, weights, other)
+        f.write_text(json.dumps({k: res.get(k) for k in ("g", "map", "opp", "seed", "winner", "why", "round", "lives",
+                                                         "errors", "rounds")}))
 
 
-def gate(weights: str | None, workers: int, minutes: float) -> None:
+def gate(weights: str | None, workers: int, minutes: float, other: bool = False) -> None:
     """Both players' gate games (module docstring), then the table."""
     import multiprocessing as mp
 
-    runs = [(None, "gate_bot"), (weights, "gate_" + Path(str(weights)).stem)]
+    sfx = "_other" if other else ""
+    runs = [(None, "gate_bot" + sfx), (weights, "gate_" + Path(str(weights)).stem + sfx)]
     with mp.get_context("spawn").Pool(workers) as pool:
-        pool.map(_gate_part, [(k, workers, w, tag, minutes) for w, tag in runs for k in range(workers)])
+        pool.map(_gate_part, [(k, workers, w, tag, minutes, other) for w, tag in runs for k in range(workers)])
     rows = {}
     for w, tag in runs:
         rs = [json.loads(f.read_text()) for f in sorted((OUT / tag).glob("g*.json"))]
@@ -270,11 +288,26 @@ def gate(weights: str | None, workers: int, minutes: float) -> None:
         lives = sum(int((r["lives"] or [0])[0]) for r in rs) / max(1, n)
         rows[tag] = (n, deaths, kills, errs, lives)
         print(f"{tag}: {n} games, deaths {deaths}, kills {kills}, errors {errs}, mean lives left {lives:.1f}")
-    nb, db, _kb, _eb, lb = rows["gate_bot"]
+    nb, db, _kb, _eb, lb = rows[runs[0][1]]
     nn, dn, _kn, _en, ln = rows[runs[1][1]]
     ok = nb == nn and dn <= db and ln >= lb - 5
     print(f"gate: {'PASS' if ok else 'FAIL'} (the network dies {dn} times against {db}, mean lives {ln:.1f} against "
           f"{lb:.1f}; games {nn} / {nb})")
+
+
+def deaths(weights: str) -> None:
+    """Each gate game the network died in, replayed: script, map, cell, lives at each round start (network, script)
+    and the network's moves in its last two rounds (tick, round, move, cash)."""
+    for f in sorted((OUT / ("gate_" + Path(weights).stem)).glob("g*.json")):
+        r = json.loads(f.read_text())
+        if not (r["why"] == "death" and r["winner"] == 1):
+            continue
+        res = gate_game(int(r["g"]), weights, False)
+        last = int(res["round"])
+        mv = [m for m in (res.get("stats") or [{}])[0].get("moves", []) if m[1] >= last - 1]
+        print(f"game {r['g']}: {r['opp']} on {r['map']} cell {r['seed']}: died in round {last} (replay: {res['why']}, "
+              f"winner {res['winner']}); lives at round starts {[x[2:] for x in res['rounds']]}")
+        print(f"  its moves in rounds {last - 1}-{last}: {mv if mv else 'none'}")
 
 
 def mapsum() -> None:
@@ -294,7 +327,10 @@ def mapsum() -> None:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
-    ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate"))
+    ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
+                                    "deaths"))
+    ap.add_argument("--other", action="store_true", help="gate: 10 other maps")
+    ap.add_argument("--start", type=int, default=0, help="collect: the first game of the schedule")
     ap.add_argument("trace", nargs="?", default=None)
     ap.add_argument("--games", type=int, default=None)
     ap.add_argument("--rounds", type=int, default=20)
@@ -336,9 +372,11 @@ def main(argv: list[str]) -> int:
             p = subprocess.run(V.game_cmd(ROOT, "tools/net.py", *argv), env=V.game_env(), check=False)
             return p.returncode
         if a.cmd == "collect":
-            collect(a.games or 5000, a.workers, a.minutes, OUT / a.dir, a.weights)
+            collect(range(a.start, a.games or 5000), a.workers, a.minutes, OUT / a.dir, a.weights)
         elif a.cmd == "gate":
-            gate(a.weights, a.workers, a.minutes)
+            gate(a.weights, a.workers, a.minutes, a.other)
+        elif a.cmd == "deaths":
+            deaths(a.weights)
         else:
             mapcheck(a.part, a.of, a.games or 40)
     return 0
