@@ -289,7 +289,7 @@ def economy_of(ms: Any, side: int, gd: Any) -> float:
              for t in tw if t.type_name in ECO_TOWERS]
     rnd, into = P.clock(ms)
     return P.economy(float(pl.cash) + sum(_sale(t, ms, side, gd) for t in tw), float(pl.income),
-                     farm_rate(gd, farms), rnd, gd, into)
+                     farm_rate(gd, farms), rnd, gd, into, int(round(float(ms.time) * 60.0)), float(pl.income_timer))
 
 
 # ---- the answers ----

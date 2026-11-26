@@ -47,26 +47,59 @@ FARM_COLLECT = 0.98
 _LIFE_RANK, _DEAD, _LEAK_RANK = 1e9, -1e15, 1e5
 
 
-def economy(liquid: float, income: float, farm_rate: float, rnd: int, gd: Any, into: int = 0) -> float:
-    """The economy of a position, the one number of the plan search, the live reactions and the verdict: the money
-    it has at the end of round :data:`END_ROUND` when nothing more is done. ``liquid`` (cash + what every tower
-    sells for) + ``income`` x the payouts left + ``farm_rate`` (bananas a round) x :data:`FARM_COLLECT` x the rounds
-    left, counted from ``into`` ticks into round ``rnd`` (round lengths: the game's rounds table)."""
-    from bloonsim.constants import TICK_RATE_HZ
+def economy(liquid: float, income: float, farm_rate: float, rnd: int, gd: Any, into: int, tick: int,
+            timer: float) -> float:
+    """The economy of a position, the one number of the plan search, the live reactions and the verdict: the cash
+    it has at the horizon tick H (:func:`table_start` of round :data:`END_ROUND`, or of round ``rnd`` +
+    :data:`MIN_ROUNDS_LEFT` when that is later) if nothing more is bought, read at match tick ``tick``, ``into``
+    ticks into round ``rnd``, the income timer at ``timer`` seconds. ``liquid`` (cash + what every tower sells for)
+    + ``income`` x the payouts from now to H (:func:`payouts`) + ``farm_rate`` (bananas a round) x
+    :data:`FARM_COLLECT` x the rounds of the table from now to H (:func:`table_rounds`)."""
+    rnd = max(1, int(rnd))
+    left = max(0, table_start(gd, max(END_ROUND, rnd + MIN_ROUNDS_LEFT)) - int(tick))
+    return float(liquid) + float(income) * payouts(gd, timer, left) \
+        + float(farm_rate) * FARM_COLLECT * table_rounds(gd, rnd, into, left)
+
+
+def table_start(gd: Any, m: int) -> int:
+    """The tick round ``m`` starts at by the game's rounds table (:func:`_length`), round 1 at tick 0."""
+    return sum(_length(gd, i) for i in range(1, int(m)))
+
+
+def _length(gd: Any, m: int) -> int:
+    """Round ``m``'s length in ticks by the game's rounds table (``ledger.round_ticks``), kept per game data."""
     from bloonsim.economy.ledger import round_ticks
 
-    rnd = max(1, int(rnd))
-    n = max(MIN_ROUNDS_LEFT, END_ROUND + 1 - rnd)
-    key = (id(gd), rnd, n)
+    key = (id(gd), int(m))
     if key not in _TICKS:
-        _TICKS[key] = (float(round_ticks(gd, rnd)), float(sum(round_ticks(gd, rnd + i) for i in range(n))))
-    first, ticks = _TICKS[key]
-    gone = min(1.0, max(0.0, float(into) / first))
-    return float(liquid) + float(income) * (ticks - gone * first) / (float(gd.rules.give_cash_timer) * TICK_RATE_HZ) \
-        + float(farm_rate) * FARM_COLLECT * (n - gone)
+        _TICKS[key] = int(round_ticks(gd, int(m)))
+    return _TICKS[key]
 
 
-_TICKS: dict[tuple, tuple[float, float]] = {}
+_TICKS: dict[tuple, int] = {}
+
+
+def table_rounds(gd: Any, rnd: int, into: int, ticks: int) -> float:
+    """The rounds of the table in the ``ticks`` ticks from ``into`` ticks into round ``rnd``: the ticks left of
+    round ``rnd``'s table length over that length (below zero once ``into`` is past it), then each next round's
+    table length in turn, the last one in part."""
+    n = float(_length(gd, rnd))
+    c = n - float(into)
+    if ticks <= c:
+        return float(ticks) / n
+    out, left, m = c / n, float(ticks) - c, rnd + 1
+    while left > 0:
+        n = float(_length(gd, m))
+        out, left, m = out + min(n, left) / n, left - n, m + 1
+    return out
+
+
+def payouts(gd: Any, timer: float, ticks: int) -> int:
+    """The income payouts in ``ticks`` ticks of a player whose income timer stands at ``timer`` seconds: the fires
+    of the ``give_cash_timer`` in the window (``match.economy.process_income``)."""
+    from bloonsim.constants import DT
+
+    return int((float(timer) + int(ticks) * DT) // float(gd.rules.give_cash_timer))
 
 
 def score(eco: float, lives: int, start: int, ticks: int = 0) -> float:
@@ -381,4 +414,5 @@ def words(plan: Plan, i: int) -> str:
 
 __all__ = ["DEFEND_MARGIN", "END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "Plan",
            "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "eco_set", "economy", "fit", "load", "next",
-           "open_steps", "past", "respot", "save", "score", "spare", "step_from", "tower_at", "words"]
+           "open_steps", "past", "payouts", "respot", "save", "score", "spare", "step_from", "table_rounds",
+           "table_start", "tower_at", "words"]

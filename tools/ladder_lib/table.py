@@ -384,7 +384,7 @@ def p_wealth(row: Mapping[str, Any], T: int, collect: float, j: int, ctx: Contex
     pn, rn = ctx.near(int(j), params.NEAR_ROUNDS, gd)
     pe, re_ = ctx.end(int(j), int(T), gd)
     fn, fe = _fw(liq, inc, fr, pn, rn, collect), _fw(liq, inc, fr, pe, re_, collect)
-    return {"fw_near": round(fn, 1), "fw_end": round(fe, 1), "eco": round(economy(liq, inc, fr, int(j) + 1, gd), 1)}
+    return {"fw_near": round(fn, 1), "fw_end": round(fe, 1), "eco": round(economy(liq, inc, fr, int(j) + 1, gd, 0, int(T), 0.0), 1)}
 
 
 #: the quantities of ``P_diff`` (record - run P)
@@ -542,7 +542,8 @@ def judge_whole(game: Mapping[str, Any], ref: Mapping[str, Any] | None, ctx: Con
           "end_B": _fw(liq_B, inc_B, fr_B, pe, re_, params.FARM_COLLECT),
           "end_P": _fw(liq_P, inc_P, fr_P, pe, re_, collect_P)}
     lb, lp = int(B["lives"]), int(P["lives"])
-    eb, ep = economy(liq_B, inc_B, fr_B, j + 1, gd), economy(liq_P, inc_P, fr_P, j + 1, gd)
+    # both at P's tick, round j+1's start, the income timer at 0
+    eb, ep = economy(liq_B, inc_B, fr_B, j + 1, gd, 0, T_P, 0.0), economy(liq_P, inc_P, fr_P, j + 1, gd, 0, T_P, 0.0)
     v1 = eb < float(params.FW_FRAC) * ep - float(params.W_EPS)
     v2 = lb < lp and eb < ep
     failed = (["V1"] if v1 else []) + (["V2"] if v2 else [])

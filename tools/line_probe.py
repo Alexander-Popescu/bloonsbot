@@ -18,7 +18,9 @@ without it S1 is the prefix) the prefix, each with two economy items (:func:`plu
 bought by round K's start with its next two (:func:`next2`, named prefix next2); ``--seed FILE``: also another map side's result moved here as ``search-one --seed``
 values it (named seed); ``--jitter``: in place of those plans, at K = 1 the ``--prefix`` plan (named win) and P2,
 at K > 1 prefix+2, each with its variants (:func:`jitter`: spots moved 1-2 px, eco targets one step up and down) and
-their spread (:func:`spread`: value, each game's economy, dollars per tick of round length, two fixed-tick readings);
+their spread (:func:`spread`: value, each game's economy, dollars per tick of round length); ``--plans FILE ...``
+(K = 1): also each search result's plan, named by its ladder version; ``--flat``: each game's end board stepped on
+1,200 ticks with no action, its economy every 60 ticks (range, the terms at its lowest and highest);
 per rush game also the sends taken from the rush round's start and their dollars against what BlueGroup1 would
 land (:func:`traced`), flagged against the recorded median (:func:`rush_refs`, its table printed first). ``--why``: the first plan only, each round's last seen fields.
 
@@ -234,9 +236,7 @@ def spread(plans: list, k: int) -> str:
     """``--jitter``'s summary per plan and its variants: per variant the value and per game its economy, lives lost
     and round lengths; the spread (min, max, standard deviation) of the value and each game's economy (variants
     with a life past the spare or dead left out); per game the economy against the ticks to round K+2's end
-    (dollars per tick, correlation); and two fixed-tick readings at the game's earliest round-K+2 end among the
-    variants (T): the last economy sample at or before T, the mean of the samples to T (the value's rule cut at T),
-    each per game and as the mean of the three games."""
+    and to the game's end (dollars per tick, correlation)."""
     def st(xs):
         return f"min {min(xs):.0f} max {max(xs):.0f} range {max(xs) - min(xs):.0f} sd {statistics.pstdev(xs):.0f}" \
             if xs else "-"
@@ -256,7 +256,6 @@ def spread(plans: list, k: int) -> str:
         ok = [(n, v, gs) for n, v, gs in rows if not any(x["dead"] for x in gs)]  # the games' stats: alive
         out.append(f"mean of the three games' economy ({len(ok)} alive): "
                    f"{st([statistics.mean(x['eco'] for x in gs) for _n, _v, gs in ok])}")
-        at, upto = [[] for _ in ok], [[] for _ in ok]
         for j, x0 in enumerate(rows[0][2]):
             ecos, ticks = [gs[j]["eco"] for _n, _v, gs in ok], [sum(gs[j]["rounds"]) for _n, _v, gs in ok]
             ends = [gs[j]["tick"] for _n, _v, gs in ok]
@@ -265,20 +264,7 @@ def spread(plans: list, k: int) -> str:
                 if len(set(xs)) > 1:
                     sl = statistics.linear_regression(xs, ecos).slope
                     line += f"; ${sl:.2f} per tick of {what} (r {statistics.correlation(xs, ecos):.2f})"
-            line += f"; the game's end tick {st(ends)}"
-            sm = [gs[j].get("samples") or [] for _n, _v, gs in ok]
-            if all(s and s[0][0] is not None for s in sm):
-                t = min(s[0][0] + gs[j]["rounds"][-1] for s, (_n, _v, gs) in zip(sm, ok))
-                a = [[e for tk, e in s if tk <= t][-1] for s in sm]
-                u = [statistics.mean(e for tk, e in s if tk <= t) for s in sm]
-                for i in range(len(ok)):
-                    at[i].append(a[i])
-                    upto[i].append(u[i])
-                line += f"; at fixed t{t}: sample {st(a)}, mean to it {st(u)}"
-            out.append(line)
-        if ok and all(len(x) == len(rows[0][2]) for x in at):
-            out.append(f"value at the fixed ticks: last sample {st([statistics.mean(x) for x in at])}; "
-                       f"mean to it {st([statistics.mean(x) for x in upto])}")
+            out.append(line + f"; the game's end tick {st(ends)}")
     return "\n".join(out)
 
 
@@ -293,25 +279,28 @@ def next2(g):
     return p if len(take) == 2 else plus2(g, p)
 
 
-def traced(S, info: list) -> None:
+def traced(S, info: list, flat: bool = False) -> None:
     """``Game.end`` and ``Game.rush`` wrapped: a game's end also carries his income and every send of his taken
-    (tick, set, cost); a rush also records the rush round's start tick, the budget and its candidates (tag, words,
+    (tick, set, cost), and with ``flat`` its end board stepped on 1,200 ticks with no action of either player (no
+    think, no purchase), its economy every 60 ticks ((tick, economy, terms) in ``flat``); a rush also records the rush round's start tick, the budget and its candidates (tag, words,
     sends the queue takes, their dollars, lives on the standing board) (in ``info``, in call order)."""
     from bloonsim.decision_core import plan as P
 
-    end0, rush0, eco0 = S.Game.end, S.Game.rush, S.Game.eco
+    end0, rush0 = S.Game.end, S.Game.rush
 
-    class At(float):
-        """An economy figure that carries the tick it was read at."""
+    def end(self, g, name, *a):
+        d = end0(self, g, name, *a)
+        if flat and name:  # the end board stepped on, our bananas collected each tick, no other action
+            from bloonsim.decision_core.react import bananas
+            from bloonsim.match.actions import CollectAt
 
-    def eco(self, r):
-        v = At(eco0(self, r))
-        v.tick = int(r.tick)
-        return v
-
-    def end(self, g, name, said, lives0, samples):
-        d = end0(self, g, name, said, lives0, samples)
-        d["samples"] = [(getattr(v, "tick", None), round(float(v), 1)) for v in samples]
+            h, d["flat"] = g.clone(), []
+            for i in range(1201):
+                if i % 60 == 0:
+                    d["flat"].append((int(h.tick), round(self.eco(h), 1), self.terms(h)))
+                for x, y in bananas(h.state, S.ME):
+                    h.submit(S.ME, CollectAt(x, y))
+                h.step(1)
         d["his_inc"] = float(g.income(S.HIM))
         d["his_sent"] = [(int(x.tick), str(x.action.bloonset), float((x.info or {}).get("cost", 0)))
                          for x in g.state.action_results if int(x.player) == S.HIM and x.accepted
@@ -324,7 +313,7 @@ def traced(S, info: list) -> None:
                          cands=[(c["tag"], c["words"], c["taken"], c["dollars"], c["lives"]) for c in cands]))
         return said, cands
 
-    S.Game.end, S.Game.rush, S.Game.eco = end, rush, eco
+    S.Game.end, S.Game.rush = end, rush
 
 
 def clocked(S, seen: dict) -> None:
@@ -384,7 +373,7 @@ def task(job: tuple) -> dict:
     import plan_vs_pros as PV
     from ladder_lib import search as S
 
-    mp, side, shape, where, profile, k, prefix, why, seed, mirror, jit = job
+    mp, side, shape, where, profile, k, prefix, why, seed, mirror, jit, files, flat = job
     out = {"map": mp, "side": side, "k": k, "plans": []}
     try:
         t0 = time.perf_counter()
@@ -417,11 +406,18 @@ def task(job: tuple) -> dict:
             plans["seed"] = S.after_base(g, S.seeded(g, d))
             if mirror and side != "left":
                 plans["mirrored"], out["mirror"] = mirrored(g, d)
+        if k == 1 and files:  # each a search result: its plan of the side, named by its ladder version
+            import json
+
+            for f in files:
+                parts = Path(f).parts
+                name = parts[parts.index("ladder") + 1] if "ladder" in parts else Path(f).stem
+                plans[name] = S.plan_of(json.loads(Path(f).read_text(encoding="utf-8"))["steps"][side])
         if jit:  # K = 1: the prefix (named win) and P2; K > 1: prefix+2; each with its variants
             plans = jitter(g, {"prefix+2": plans["prefix+2"]} if k > 1 else
                            {**({"win": pre} if pre is not None else {}), "P2": fixed(g)["P2"]})
         info: list = []
-        traced(S, info)
+        traced(S, info, flat)
         if why:
             seen: dict = {}
             clocked(S, seen)
@@ -615,6 +611,10 @@ def main() -> int:
     ap.add_argument("--why", action="store_true", help="the first plan only, with each round's last fields (clocked)")
     ap.add_argument("--jitter", action="store_true", help="K = 1: the --prefix plan (win) and P2, K > 1: prefix+2, "
                     "each with spots moved 1-2 px and eco targets one step up and down (jitter()), and the spread")
+    ap.add_argument("--plans", nargs="*", default=(), help="K = 1: also each search result's plan of the side, named "
+                    "by its ladder version (the path part after ladder/)")
+    ap.add_argument("--flat", action="store_true", help="each game's end board stepped on 1,200 ticks with no action, "
+                    "its economy every 60 ticks (traced())")
     ap.add_argument("--out", default=None, help="also write everything printed (and errors) to this file")
     a = ap.parse_args()
     if a.out:
@@ -640,7 +640,8 @@ def main() -> int:
         g = game(maps[0], a.side[0])
         return rush(g, fixed(g)["P2"], a.rush)
     dump = []
-    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed, a.mirror, a.jitter)
+    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed, a.mirror, a.jitter, a.plans,
+             a.flat)
             for m in maps for s in a.side if PV.seats(m, s)]
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)
@@ -669,12 +670,21 @@ def main() -> int:
                 for x in games:
                     i = x.get("rinfo")
                     print(f"    {x['name']} {x['rush']}: rounds {x['rounds']}, {x['lost']} lost, lives at round ends "
-                          f"{x['lives']}, eco mean {x['eco']} (first {x['eco_first']}, last {x['eco_last']}), "
+                          f"{x['lives']}, eco {x['eco']}, "
                           f"{x['terms']}, bought {x['bought']}\n      he: income {x['his_inc']:.0f}, bought "
                           f"{x['his_bought']}, sends {x['his']} at {x['his_sends']}, lives lost {x['his_lost']}; "
                           f"the saver {x['saver']}" + ("" if i is None else
                           f"\n      rush: from t{i['start']}, budget {i['budget']:.0f}, counted {x['counted']}, "
                           f"${landed(x):,.0f} landed in the counted game"), flush=True)
+                    if x.get("flat"):
+                        f = x["flat"]
+                        lo, hi = min(f, key=lambda y: y[1]), max(f, key=lambda y: y[1])
+                        sell = lambda y: re.search(r"sell (\d+)", y[2]).group(1)  # noqa: E731
+                        same = [y[1] for y in f if sell(y) == sell(f[-1])]  # since the last tower change
+                        print(f"      flat t{f[0][0]}-t{f[-1][0]}: economy {f[0][1]:.0f} -> {f[-1][1]:.0f}, range "
+                              f"{hi[1] - lo[1]:.0f}, range on the last board ({len(same)} samples) "
+                              f"{max(same) - min(same):.0f}; lowest {lo[1]:.0f} ({lo[2]}), highest {hi[1]:.0f} ({hi[2]}); "
+                              f"every 60 ticks {[round(y[1]) for y in f]}", flush=True)
                 rush_w = "; ".join(f"{x['name']}: " + ", ".join(
                     f"{c['tag']} {c['words'].split(' $')[0]} {c['taken']} sent ${c['dollars']:,.0f} lost {c['lost']}"
                     for c in x["cands"]) + f" -> {x['counted']}" for x in games[1:] if x.get("cands"))
