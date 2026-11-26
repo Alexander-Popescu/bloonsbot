@@ -1,6 +1,8 @@
 """Static analysis of the game executable with IDA Pro (idat in autonomous batch mode, IDC scripts + Hex-Rays batch).
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/ida_run.py <command> [args]
+    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/ida_run.py [--db NAME] <command> [args]
+
+`--db NAME` works on game_data/ida/NAME.i64 (copied from BTDB-Steam.i64 on first use) with outputs in out_NAME/.
 
 Commands:
   init                  create game_data/ida/BTDB-Steam.i64 from the executable (read-only input) as a detached idat;
@@ -151,9 +153,16 @@ def _show(path: Path) -> list[str]:
 
 
 def main() -> None:
+    global DB, OUT
     a = sys.argv[1:]
     if not a:
         sys.exit(__doc__)
+    if a[0] == "--db":  # a private copy of the database and its own output folder, so several callers can query at once
+        main_db = DB
+        DB, OUT, a = DB_DIR / f"{a[1]}.i64", DB_DIR / f"out_{a[1]}", a[2:]
+        if not DB.exists() and main_db.exists():
+            import shutil
+            shutil.copyfile(main_db, DB)
     cmd, args = a[0], a[1:]
     OUT.mkdir(parents=True, exist_ok=True)
     if cmd == "cat-ida":
