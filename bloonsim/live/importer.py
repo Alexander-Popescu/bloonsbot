@@ -316,6 +316,7 @@ class Importer:
         self.routes = RouteResolver(ctx)
         self.aligner = None if ctx.offset is not None else TickAligner(ctx.config, ctx.gd, ctx.local_slot)
         self.tower_ids: list[dict[int, int]] = [{}, {}]  # game tower id -> engine tower id
+        self.aircraft_ids: list[dict[int, int]] = [{}, {}]  # game aircraft id -> engine aircraft id (_aircraft)
         self.removed_ids: list[dict[int, int]] = [{}, {}]  # towers removed by the current frame (game -> engine id)
         #: [fork-subtowers] CreateTower sub-towers' TowerLifetime: engine id -> (seconds left, engine tick)
         self.sub_life: list[dict[int, tuple[float, int]]] = [{}, {}]
@@ -1192,6 +1193,7 @@ class Importer:
             c = side.towers.get(kids[ci])
             if c is None or c.kind != "aircraft":
                 continue
+            self.aircraft_ids[s][int(a["id"])] = c.id
             c.x, c.y = self.ctx.xy(s, float(a["x"]), float(a["y"]))
             if not _nan(a.get("angle")):
                 c.flags["rotation_deg"] = f32(float(a["angle"]))
