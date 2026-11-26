@@ -11,15 +11,18 @@ second layer, the policy untouched). :func:`toy` is the known-answer check.
 **Games** (:func:`draw`): game ``g`` is drawn by ``default_rng([SEED, g])``: against the current network
 (:data:`MIX`'s shares; both players' steps are learned from), a past snapshot (one kept every :data:`SNAP_EVERY`
 updates; the first is the start), a human opponent (``league_lib/humans.json``, neither dropped nor held out:
-``arena.seat_game``, to the recording's last round) or a script (``league_lib/seed_league.json``, ``arena.play`` to
-its ``max_round``); maps: the plan maps; the seed draws slot and side. All networks sample. Reward: +1 when the
+``arena.seat_game``, to the recording's last round), a script (``league_lib/seed_league.json``, ``arena.play`` to
+its ``max_round``) or the passive opponent (``data.PASSIVE``, to round ``env.ROUND_CAP``); a game against a network
+ends at the start of round ``env.ROUND_CAP + 1`` (alive then: 0); maps: the plan maps; the seed draws slot and
+side. All networks sample. Reward: +1 when the
 opponent dies, -1 when we die, 0 otherwise; while fewer than :data:`SHAPING_GAMES` games are learned from, also
 (lives taken - lives lost) / 150 between decisions.
 
 **Run** (:func:`run`): ``workers`` processes play games (at most two per process waiting), the main process updates
 every :data:`BATCH_GAMES` finished games and saves everything (``state.pkl``: weights, Adam, counters, snapshots,
-the sums since the last check) under ``game_data/net/selfplay/``; a run started again goes on from there (the games
-still playing when a run stops are not used). Every :data:`CHECK_MINUTES` of training (and at the start) the checks
+the sums since the last check, the env's signature ``Env.sig``) under ``game_data/net/runs/<name>/``; a run started
+again goes on from there (the games still playing when a run stops are not used), and is refused when its
+signature is not this env's; a new run starts from the weights given. Every :data:`CHECK_MINUTES` of training (and at the start) the checks
 (:func:`checks`) run with the network playing its most probable move; their line is printed and appended to
 ``log.txt``.
 """
@@ -39,12 +42,14 @@ import numpy as np
 from net_lib.mlp import MLP, NAMES
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "game_data" / "net" / "selfplay"
+#: the runs: game_data/net/runs/<name> (the old game_data/net/selfplay is never read)
+RUNS = ROOT / "game_data" / "net" / "runs"
+OUT = RUNS / "unnamed"  # set by :func:`run`
 CLIP, LAM, GAMMA, ENT, VF, LR, EPOCHS, MINIBATCH, MAX_NORM = 0.2, 0.95, 1.0, 0.01, 0.5, 1e-4, 4, 4096, 0.5
 BATCH_GAMES, SNAP_EVERY, CHECK_MINUTES, SEED = 64, 10, 20.0, 2026112604
 PLANNED_GAMES = 100_000
 SHAPING_GAMES = PLANNED_GAMES // 4
-MIX = (("self", 0.5), ("past", 0.2), ("human", 0.2), ("script", 0.1))
+MIX = (("self", 0.45), ("past", 0.2), ("human", 0.2), ("script", 0.1), ("passive", 0.05))
 
 
 # ---- the network's training math ----
@@ -229,6 +234,7 @@ def game(job: dict) -> dict:
 
     from ladder_lib.search import arena
 
+    from net_lib.env import ROUND_CAP
     from net_lib.play import play
 
     if not _AR:
@@ -237,7 +243,7 @@ def game(job: dict) -> dict:
     t0 = time.time()
     if job["how"] == "net":
         b = {"kind": "net", "name": "opp", "weights": job["opp"], "sample": job["sample"]}
-        res = play(a, b, job["map"], job["seed"], 30, _AR[0])
+        res = play(a, b, job["map"], job["seed"], ROUND_CAP, _AR[0])
         res["why"] = "death" if res["winner"] is not None else "cap"
     elif job["how"] == "seat":
         res = A.seat_game(a, job["opp"], job["seed"])
@@ -297,6 +303,11 @@ def draw(g: int, st: dict, pl: tuple) -> dict:
         job.update(how="net", opp=opp, both=kind == "self")
     elif kind == "human":
         job.update(how="seat", opp=hum[int(r.integers(len(hum)))])
+    elif kind == "passive":
+        from net_lib.data import PASSIVE
+        from net_lib.env import ROUND_CAP
+
+        job.update(how="arena", opp={**PASSIVE, "max_round": ROUND_CAP})
     else:
         job.update(how="arena", opp=sc[int(r.integers(len(sc)))])
     return job
@@ -349,10 +360,10 @@ def _save(st: dict) -> None:
     tmp.replace(OUT / "state.pkl")
 
 
-def _weights(w: dict, path: Path) -> str:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(path, **w)
-    return str(path)
+def _weights(w: dict, path: Path, sig: str) -> str:
+    from net_lib.mlp import save
+
+    return save(path, w, sig)
 
 
 def _log(s: str) -> None:
@@ -361,11 +372,36 @@ def _log(s: str) -> None:
         fh.write(s + "\n")
 
 
-def _new(start: str) -> dict:
-    w = MLP.load(start).w
+def _new(start: str, sig: str) -> dict:
+    w = MLP.load(start, sig).w
     return {"w": w, "opt": Adam(w), "rng": np.random.default_rng(SEED), "start": str(start), "games": 0,
             "next_g": 0, "updates": 0, "train_s": 0.0, "last_check_s": None, "snaps": [str(start)],
-            "cur": _weights(w, OUT / "w" / "u000000.npz"), "acc": {}, "checks": 0}
+            "cur": _weights(w, OUT / "w" / "u000000.npz", sig), "acc": {}, "checks": 0, "sig": sig}
+
+
+def _state(name: str, start: str | None) -> dict:
+    """The run ``name``'s state (module docstring): its ``state.pkl``, refused when its signature is not this env's;
+    a new run's from the weights ``start`` (needed then; ignored for a run that exists)."""
+    from ladder_lib.search import arena
+
+    from net_lib.env import Env
+    from net_lib.mlp import check_sig
+
+    global OUT
+    OUT = RUNS / name
+    sig = Env(arena()[0]).sig
+    f = OUT / "state.pkl"
+    if f.exists():
+        st = pickle.loads(f.read_bytes())
+        check_sig(st.get("sig"), sig, f"self-play state {f}")
+        if start:
+            print(f"run {name} exists: --weights {start} not used, the run goes on from its state", flush=True)
+        return st
+    if not start:
+        raise ValueError(f"run {name} is new: --weights is needed")
+    st = _new(start, sig)  # makes the folder
+    _save(st)
+    return st
 
 
 def _acc(st: dict, rs: list[dict], info: dict) -> None:
@@ -400,22 +436,22 @@ def _acc_line(st: dict) -> str:
             f"value loss {a.get('value', 0) / u:.4f}; kl {a.get('kl', 0) / u:.4f}; clipped {a.get('clipped', 0) / u:.3f}")
 
 
-def run(start: str, minutes: float, workers: int, maps5: list[str], maps10: list[str], bot: bool = False) -> None:
-    """Train for ``minutes`` from the saved state (none: from the weights ``start``); ``bot``: only the 40 games
-    against today's bot with the current weights (module docstring)."""
+def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[str], maps10: list[str],
+        bot: bool = False) -> None:
+    """Train the run ``name`` for ``minutes`` from its saved state (a new run: from the weights ``start``,
+    :func:`_state`); ``bot``: only the 40 games against today's bot with the current weights (module docstring)."""
     import multiprocessing as mp
 
-    OUT.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     end = t0 + 60 * minutes
-    st = pickle.loads((OUT / "state.pkl").read_bytes()) if (OUT / "state.pkl").exists() else _new(start)
+    st = _state(name, start)
     pl = pools()
     pool = mp.get_context("spawn").Pool(workers)
     try:
         if bot:
             _log(f"update {st['updates']}, games {st['games']}: {botcheck(pool, st['cur'], maps10)}")
             return
-        _log(f"run: from update {st['updates']}, games {st['games']}, {st['train_s'] / 3600:.2f} h trained, "
+        _log(f"run {name} ({OUT}): from update {st['updates']}, games {st['games']}, {st['train_s'] / 3600:.2f} h trained, "
              f"{minutes} min, {workers} workers; {len(pl[1])} training humans, {len(pl[2])} held out")
         done: list[dict] = []
         sent, back_n = [0], [0]  # games submitted (main thread), games returned (the pool's result thread)
@@ -460,9 +496,9 @@ def run(start: str, minutes: float, workers: int, maps5: list[str], maps10: list
             st["updates"] += 1
             st["games"] += len(rs)
             old = st["cur"]
-            st["cur"] = _weights(st["w"], OUT / "w" / f"u{st['updates']:06d}.npz")
+            st["cur"] = _weights(st["w"], OUT / "w" / f"u{st['updates']:06d}.npz", st["sig"])
             if st["updates"] % SNAP_EVERY == 0:
-                st["snaps"].append(_weights(st["w"], OUT / "snaps" / f"s{st['updates']:06d}.npz"))
+                st["snaps"].append(_weights(st["w"], OUT / "snaps" / f"s{st['updates']:06d}.npz", st["sig"]))
             stale = OUT / "w" / f"u{st['updates'] - 6:06d}.npz"  # games still playing use the last few
             if stale.exists() and str(stale) != old:
                 os.remove(stale)
