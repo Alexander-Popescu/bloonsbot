@@ -51,7 +51,8 @@ the finders a clone of the same state (the live fork base).
     the tick).
 
 Everything the recorder does not capture is listed in ``memstate.FIELD_TABLE`` / ``RECORDER_GAPS``; the fork drops
-projectiles, statuses other than Camo / Regen, and collectables (the imported pickups carry no task-tree reference
+projectiles, statuses other than Camo / Regen and a popped bloon's MultiLayerDamage (:meth:`Importer._statuses`),
+and collectables (the imported pickups carry no task-tree reference
 for the fast core; a fork's player does not collect).
 """
 
@@ -79,6 +80,7 @@ _BLOON_BY_FLAG = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
 _MODE_BY_FLAG = {v: k for k, v in TARGET_MODE_FLAGS.items()}
 _CAMO = STATUS_FLAGS["Camo"]
 _REGEN = STATUS_FLAGS["Regen"]
+_MLD = STATUS_FLAGS["MultiLayerDamage"]
 #: distance along the route under which a new bloon counts as freshly spawned (natural or sent), not a child
 SPAWN_DISTANCE = 30.0
 #: :meth:`Importer.mirror_latency_s`: the median over this many most recent net-tick samples
@@ -1263,9 +1265,29 @@ class Importer:
         self.sent_ids[s] &= alive_now
         tb = BloonTable()
         tb.append_rows(rows)
+        self._statuses(tb, fr)
         side.bloons = tb
         if alive_now:  # engine-created bloons (a fork's next spawns) must sort after the client's ids
             self.ms.ids.next_id = max(self.ms.ids.next_id, max(alive_now) + 1)
+
+    @staticmethod
+    def _statuses(tb: Any, fr: "Frame") -> None:
+        """The bloon statuses the engine needs beyond the Camo / Regen row flags. A MultiLayerDamage record that has
+        not expired (``CMultiLayerDamageEffect`` +0x58 = 0; the game's is on a popped bloon whose health is the
+        overkill) becomes the engine's carrying effect (``engine.status._apply_overkill``: permanent, overflow =
+        -health), so the pop deals -health to the children. The record does not hold the effect's Kill flag (+0x74)
+        nor the hit's damage type: Kill is False and the children take typeless damage."""
+        from bloonsim.engine.status import StatusInstance
+
+        for b in fr.bloons:
+            if b["removed"]:
+                continue
+            bid = int(b["id"])
+            for st in b["statuses"]:
+                if int(st["type"]) == _MLD and not st["expired"] and float(b["health"]) <= 0.0:
+                    tb.statuses.setdefault(bid, {})[_MLD] = StatusInstance(
+                        bit=_MLD, remaining=-1.0, layers_left=1, permanent=True, params={"flag_0x74": False})
+                    tb.overflow[bid] = -f32(float(b["health"]))
 
     def _head_spawned(self, s: int, fr: "Frame") -> tuple[str, int] | None:
         """(bloon type, bloons) the sent head spawned since the previous frame of this field, or None."""
