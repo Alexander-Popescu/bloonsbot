@@ -61,9 +61,15 @@ def check_sig(found: str | None, want: str, what: str) -> None:
     if found is None:
         raise ValueError(f"{what}: no signature (made before signatures, or by other code): refused")
     a, b = json.loads(found), json.loads(want)
-    diff = [k for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
-    raise ValueError(f"{what}: signature differs in {', '.join(diff)} (stored {[a.get(k) for k in diff]}, "
-                     f"this code {[b.get(k) for k in diff]}): refused")
+
+    def part(k: str) -> str:
+        x, y = a.get(k), b.get(k)
+        if isinstance(x, list) and isinstance(y, list):
+            return f"{k} (stored only {[v for v in x if v not in y]}, this code only {[v for v in y if v not in x]})"
+        return f"{k} (stored {x}, this code {y})"
+
+    diff = [part(k) for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+    raise ValueError(f"{what}: signature differs in {'; '.join(diff)}: refused")
 
 
 __all__ = ["HIDDEN", "MLP", "NAMES", "check_sig", "save"]
