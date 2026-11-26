@@ -3,7 +3,8 @@
 A :class:`~bloonsim.decision_core.player.PlanPlayer` whose decision is the network's: every call collects bananas and
 keeps the plan player's bookkeeping (``_begin``: the results of our actions, ``not_enacted``, the actions on their way
 in ``_pending``, the plan's buy steps followed on the board); every :data:`~net_lib.env.DECIDE_TICKS` (at once on an
-urgent call) a decision:
+urgent call; ``URGENT_TICKS`` after the last on the plan bot's danger trigger, ``danger.in_danger``) a decision; a
+decision whose orders hold the defence answer cancels the running transaction (``tx_cancel``, as the plan bot's):
 
 1. our actions on their way (``_pending``: issued, no result yet or not yet seen on the board) are the
    observation's actions on their way (``net_lib.env.Env.note``);
@@ -102,9 +103,16 @@ class NetLivePlayer(PlanPlayer):
         out: list[Any] = self._bananas(obs)
         if st is None or bool(getattr(obs, "match_over", False)):
             return out
+        from bloonsim.decision_core.danger import in_danger, obs_deep_rbe
+
         tick, me = int(obs.tick), int(getattr(obs, "player", self.index or 0))
         self._begin(obs, st, tick, me)
-        if tick < self._next and not urgent:
+        # the plan bot's danger trigger (a leak, or sent bloons deep on our side): the next decision URGENT_TICKS
+        # after the last
+        lives = int(st.players[me].lives)
+        leak, self._lives = self._lives is not None and lives < self._lives, lives
+        danger = in_danger(obs_deep_rbe(obs, self.pr.REACT_PROGRESS), leak, self.pr.REACT_PROGRESS_RBE)
+        if not urgent and tick < self._next and not (danger and tick >= self._last_think + self.pr.URGENT_TICKS):
             return out
         self._next = tick + DECIDE_TICKS
         self._of, self._answer = {}, []

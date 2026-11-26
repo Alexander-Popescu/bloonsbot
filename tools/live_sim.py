@@ -126,6 +126,7 @@ class FakeGame:
         self.placed = 0
         self.cursor: tuple[float, float] | None = None
         self.rushes: list[str] = []
+        self.rush_first: list[int | None] = []  # per rush: the tick his first send of it was submitted
         self.backlog: list[str] = []
         self._rush_done: list = []
         self._rnd, self._rnd_t = -1, 0
@@ -399,12 +400,15 @@ class FakeGame:
                     self.notes.append(f"t{tk} his queue of our sends: {nq} + {5 - nq} {self.f['fill']} (free)")
                 run = self.runner.active() if self.runner is not None else None
                 self.rushes.append(f"t{tk} {s} x{n} (running: {None if run is None else run.id})")
+                self.rush_first.append(None)  # the tick his first send of it goes out (below)
         if not self.backlog or tk % 10:
             return
         ms = self.r.state
         if len(ms.sides[self.b].spawner.send_queue) >= 5:
             return
         s = self.backlog.pop(0)
+        if self.rush_first and self.rush_first[-1] is None:
+            self.rush_first[-1] = tk
         if float(ms.players[self.p].cash) < 2000.0:
             ms.players[self.p].cash += 2000.0
             self.r.invalidate()
@@ -704,6 +708,16 @@ def show(res: dict[str, Any]) -> None:
                default=None)
     print(f"   answers {len(got)} {dict(st)} | decision -> first input {inp} | decision -> effect {eff} | slowest "
           f"{slow}")
+    for k, t1 in enumerate(g.rush_first):  # his rush's first send -> our first defence order after it
+        f = min(((t, r) for t, _a, r in got if t >= t1), default=None, key=lambda v: v[0]) if t1 is not None else None
+        print(f"   rush {k} first send t{t1}: first defence order "
+              + ("none" if f is None else f"decided +{f[0] - t1} ticks, input "
+                 f"+{None if f[1] is None or f[1].t_input is None else tk(f[1].t_input) - t1}, effect "
+                 f"+{None if f[1] is None or f[1].t_effect is None else tk(f[1].t_effect) - t1}"))
+    snd = [r for r in ours if type(r.action).__name__ == "SendBloons"]
+    print(f"   sends: issued {len(snd)} {dict(collections.Counter(r.status for r in snd))} | the game accepted "
+          f"{sum(1 for x in g.log if type(x['a']).__name__ == 'SendBloons' and x['ok'])} | equal (ok = accepted): "
+          f"{sum(r.status == 'ok' for r in snd) == sum(1 for x in g.log if type(x['a']).__name__ == 'SendBloons' and x['ok'])}")
     for r in ours:
         if type(r.action).__name__ in ("SellTower", "ActivatePower"):
             print(f"     {type(r.action).__name__} t{r.ticket.tick} {r.action!r}: {r.status} effect t{tk(r.t_effect)}")
@@ -830,11 +844,11 @@ def agree(weights: str, map_name: str, seed: int, rounds: int) -> None:
     if weights == "random":  # a random-weights file with the current signature (greedy picks, as a trained file's)
         from ladder_lib.search import arena as _arena
         from net_lib.env import Env
-        from net_lib.mlp import MLP
+        from net_lib.mlp import MLP, save
 
         env = Env(_arena()[0])
-        weights = MLP.random(env.n_obs, len(env.moves), 7).save(
-            Path(__file__).resolve().parents[1] / "game_data" / "net_live" / "random.npz", env.sig)
+        weights = save(Path(__file__).resolve().parents[1] / "game_data" / "net_live" / "random.npz",
+                       MLP.random(env.n_obs, len(env.moves), 7).w, env.sig)
         print(f"agree: random weights written to {weights}")
     orig, shadow, n, same, diffs = NetPlayer.decide, {}, [0], [0], []
 

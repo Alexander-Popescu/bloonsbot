@@ -65,7 +65,8 @@ FINAL = ("ok", "failed", "cancelled")
 #: [send-verify] a send in flight past its deadline waits this many more ticks for the enactor's verdict (its
 #: anchored wave check: ``live.actuate.SendLedger``, bound ``SEND_VERIFY_BOUND_S`` + the feed's publish slack)
 #: before it is called unverified (not run): a send is never counted as sent, nor reported not run, on a guess
-SEND_RESULT_GRACE_TICKS = 300
+#: (``SEND_VERIFY_BOUND_S`` 10 s + 2 s publish slack, at 60 ticks a second)
+SEND_RESULT_GRACE_TICKS = 720
 #: [send-queue] his queue of our sends holds at most this many waves (``constants.SEND_QUEUE_SIZE``, CGameRules+0x3a4,
 #: ``IsBloonSendQueueFull``): a click into a full queue buys nothing (tools/probe_send_verify.py: 71 of the 98 live
 #: send verification failures). A send step waits for room; none by its deadline + the grace: not run, this reason
