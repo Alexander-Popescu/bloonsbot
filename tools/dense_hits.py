@@ -888,12 +888,20 @@ def main():
     imp = Importer(ctx)
     real, towers, roots, shots0, rws, sws, rair, sair = [], {}, defaultdict(list), {}, [], [], {}, {}
     seen, qprev, prev_alive = set(), None, {}
+    drop, ptrs = None, set()  # --power: a placed power's drop point (the cast frame's new owner-less pile)
     for snap in snapshots_of(tr.frames()):
         if snap.tick <= a.at:
             imp.update(snap)
         fr = snap.frames.get(a.slot)
         if fr is None:
             continue
+        if a.power and snap.tick == int(a.power[1]):
+            from bloonsim.trace.inputs import _new_track_power_piles
+
+            piles = _new_track_power_piles(fr, ptrs)
+            drop = imp.ctx.xy(a.slot, *piles[0]) if piles else None
+            print("power drop point (sim coordinates):", drop)
+        ptrs = {k.get("ptr") for k in fr.tasks}
         if snap.tick == a.at:
             fr_at = fr
         q = sum(int(w["count"]) for w in fr.waves if w["queue"] == 0)
@@ -947,7 +955,8 @@ def main():
     side = m.state.sides[a.slot]
     if a.power:
         from bloonsim.match.actions import ActivatePower
-        m.submit(a.slot, [ActivatePower(power=a.power[0])], at_tick=imp.engine_tick(int(a.power[1])) - 1)
+        act = ActivatePower(power=a.power[0]) if drop is None else ActivatePower(a.power[0], *drop)
+        m.submit(a.slot, [act], at_tick=imp.engine_tick(int(a.power[1])) - 1)
     for k in range(a.n):
         sp = side.spawner  # the sim spawns nothing itself: the real entries are injected (same inflow)
         sp.natural_waves, sp.send_queue, sp.self_queue = [], [], []
