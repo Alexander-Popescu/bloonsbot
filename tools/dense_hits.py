@@ -54,11 +54,12 @@ _MNAME = {v: k for k, v in TARGET_MODE_FLAGS.items()}
 
 
 def _real_tick(fr, tr):
-    """(bloons {id: (type, x, y, dist, hp)}, projectiles {id: (owner, x, y, px, py, pierce, hits, target, elapsed,
-    lifetime)}, lives, towers {id: (name, tiers, mode, shots, x, y, range)})."""
+    """(bloons {id: (type, x, y, dist, hp)}, projectiles {(task pointer, hit id): (owner, x, y, px, py, pierce, hits,
+    target, elapsed, lifetime)} (the projectiles of one MultiFire share the hit id), lives, towers {id: (name, tiers,
+    mode, shots, x, y, range)})."""
     bl = {b["id"]: (_BNAME.get(b["type"], str(b["type"])), b["x"], b["y"], b["distance"], b["health"])
           for b in fr.bloons if not b["removed"] and not b["flags"][4]}
-    pj = {t["id"]: (t["owner_tower_id"], t["x"], t["y"], t["px"], t["py"], t["pierce"], t["hits"], t["target_id"],
+    pj = {(t["ptr"], t["id"]): (t["owner_tower_id"], t["x"], t["y"], t["px"], t["py"], t["pierce"], t["hits"], t["target_id"],
                     t["elapsed"], t["lifetime"]) for t in fr.tasks if t["is_projectile"] and not t["dead"]}
     tw = {t["id"]: (tr.tower_name(t["type"]), (t["ul0"], t["ul1"]), _MNAME.get(t["target_mode"], t["target_mode"]),
                     t["shots"], t["x"], t["y"], max((w["range"] for w in t["weapons"]), default=0.0))
@@ -664,14 +665,20 @@ def survey_table(spec):
         worst = sorted(rs, key=lambda r: -abs(r["spops"] - r["rpops"]))[:3]
         ratio = sp / rp if rp else float("inf") if sp else 1.0
         err = abs(math.log(ratio)) if 0 < ratio < float("inf") else 99.0
+        fd = [r["field"][1][1] - r["field"][0][1] for r in rs if r["field"] and r["field"][0] and r["field"][1]]
         out.append((len(rs) < 5, -err if len(rs) >= 5 else 0, k, len(rs), rp, sp, ratio, len(bad),
                     sum(r["rshots"] for r in rs), sum(r["sshots"] for r in rs),
-                    [(w["trace"][5:20], w["slot"], w["at"], w["rpops"], w["spops"]) for w in worst]))
-    print("type tiers | forks | real pops | sim pops | sim/real | forks off (>10 % and >= 5) | real / sim shots | "
-          "worst three (trace, slot, fork tick, real, sim)")
+                    [(w["trace"][5:20], w["slot"], w["at"], w["rpops"], w["spops"]) for w in worst]
+                    + [f"field layers sim - real at +300, mean {S.mean(fd):+.1f}" if fd else "-"]))
+    lines = ["type tiers | forks | real pops | sim pops | sim/real | forks off (>10 % and >= 5) | real / sim shots | "
+             "worst three (trace, slot, fork tick, real, sim)"]
     for few, _e, k, n, rp, sp, ratio, nb, rs_, ss_, w in sorted(out, key=lambda x: (x[0], x[1])):
-        print(f"{k[0]} {k[1]} | {n} | {rp} | {sp} | {ratio:.3f} | {nb} | {rs_} / {ss_} | {w}" + (" (< 5 forks)"
-                                                                                                  if few else ""))
+        lines.append(f"{k[0]} {k[1]} | {n} | {rp} | {sp} | {ratio:.3f} | {nb} | {rs_} / {ss_} | {w}"
+                     + (" (< 5 forks)" if few else ""))
+    dst = Path(spec.split("+")[0]).with_name("survey_table.txt")
+    dst.write_text("\n".join(lines) + "\n")
+    print(f"table ({len(lines) - 1} rows) written to {dst}; first 25:")
+    print("\n".join(lines[:26]))
     fl = [r["field"] for r in rows if r["slot"] is not None and r["field"] and r["field"][0] and r["field"][1]]
     print("rows", len(rows), "tower rows with shots", sum(len(v) for v in agg.values()), "| field at +300 (one per "
           "fork and slot): mean |sim - real| bloons",
