@@ -200,7 +200,7 @@ ReadTask @0x1000b0c72 cases 0x13 / 0x16 / 0x18 / 0x2b build the classes below.
 
 ## Not done
 
-- Cobra Misdirection (`CobraMonkey/CobraMonkeyMisdirection.weapon`, Type TransferGame; reachable in arena) is not
+- (Ported after this read: `misdirection.md`; the rest of this item is the state at the time.) Cobra Misdirection (`CobraMonkey/CobraMonkeyMisdirection.weapon`, Type TransferGame; reachable in arena) is not
   implemented in either engine (`engine/tasks/special.binary_only`, `fs_tasks.cpp` report). Rows left open: ctor
   0x100615d2e (map +0x1d8 empty, the rest 0), Clone 0x100615d88 (CooldownTimes map, +0x1f0..+0x21f and +0x220
   copied), ReleaseBloon 0x100616640 (bloon +0x2f9 = 1, +0x2fa = 0, RemoveStatusEffect(~0xc00), +0x220 = 0); and

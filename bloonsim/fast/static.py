@@ -347,7 +347,7 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "IncomeChange (Economy powers)": "fs_powers.cpp",
     "Movement MoveToTouch": "fs_projectiles.cpp",
     # [package 3] the fs_tasks.cpp ones are all native now: [sim-cobra] the Cobra tasks BloonAdjustment /
-    # BoostReducer / PlayerDamage (and TransferGame, a report); [C8-5] ChangeSubtaskEnabled (Heli x/4 aircraft:
+    # BoostReducer / PlayerDamage and TransferGame (Misdirection, live "transfer_game"); [C8-5] ChangeSubtaskEnabled (Heli x/4 aircraft:
     # runtime disabled_tasks, TT3_CHANGE_SUBTASK)
 }
 

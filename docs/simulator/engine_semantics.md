@@ -1335,10 +1335,10 @@ category from slot 10 on. `PlacementFiringSequence [9]` fires the sacrifice once
 Code: `engine/tasks/special.py` (`sacrifice`, `sacrifice_enable_weapons`), `engine/weapons.with_fire_modifiers`.
 Tests: `tests/ws9/test_ws9_sacrifice.py`, `tests/verify/test_temple_sacrifice_mirror_trace2.py`.
 
-### 6.1f Cobra Misdirection: CTransferGameTask (CONFIRMED static; NOT IMPLEMENTED, WS9)
+### 6.1f Cobra Misdirection: CTransferGameTask (CONFIRMED static; implemented: ida/misdirection.md)
 
-The sim still reports `TransferGame` as UNIMPLEMENTED. The bloon flight crosses the two fields' screen layout,
-whose edge values are not known.
+Both engines implement it (`engine/tasks/special.py transfer_game`, `fs_tasks.cpp do_transfer_game`); the field
+edges are the own CMap rect's x0 / x1 (screen 256 for both fields), see `ida/misdirection.md`.
 
 - **Key.** CooldownTimes is a map (+0x1d8) from bloon type flag to float.
 - **FireAt @0x100615e38**, with the AoE's single Strong target bloon (+0x1f0; no bloon means Process terminates):
