@@ -573,6 +573,19 @@ def rush(mid, slot, t0, t1, towers=False):
             print(f"   {bid} {v[1]} leaked {v[0]}: {dict(aimed.get(bid) or {})}")
 
 
+def commands(mid, slot):
+    """The record's TowerCommand / SetTargeting inputs of seat ``slot`` (engine tick, payload), and per kind the count."""
+    rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+    off = int(rec.get("tick_offset") or 0)
+    n = Counter()
+    for a in rec.get("actions") or ():
+        if a.get("type") in ("TowerCommand", "SetTargeting", "PlaceTower") and int(a.get("p", -1)) == int(slot):
+            n[(a["type"], a.get("command"))] += 1
+            print("  ", int(a["tick"]) - off, {k: v for k, v in a.items()
+                                                if k not in ("tick", "p", "income_before", "dt", "category")})
+    print("counts:", dict(n))
+
+
 def tower(name, seqs):
     """The sim's resolved weapons (``data.upgrades.resolve_tower``) of tower ``name`` per upgrade sequence ("p1/p2"
     pairs, path 1 bought first): per active slot the weapon fields and each task's parameters."""
@@ -672,6 +685,7 @@ ap.add_argument("--tower", nargs=2, help="NAME P1/P2,P1/P2: the sim's resolved w
 ap.add_argument("--rush", nargs=4, help="MID SLOT T0 T1: the sent bloons on the defender's track against the record")
 ap.add_argument("--towers", action="store_true", help="with --rush: per defender tower its shots and pops in the "
                 "window, and per sim-leaked bloon the ticks each tower aimed at it")
+ap.add_argument("--commands", nargs=2, help="MID SLOT: the record's TowerCommand / SetTargeting / PlaceTower inputs")
 ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
 ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
 ap.add_argument("--run")
@@ -696,6 +710,8 @@ elif a.tower:
     tower(*a.tower)
 elif a.rush:
     rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]), towers=a.towers)
+elif a.commands:
+    commands(a.commands[0], int(a.commands[1]))
 elif a.top:
     top(a.top)
 elif a.first:
