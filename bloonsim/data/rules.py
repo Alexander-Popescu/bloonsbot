@@ -10,8 +10,9 @@ Every typed field carries ``metadata={"section": ..., "key": ...}``, the JSON ke
 fields generically from that metadata, so adding a field is a one-line change. All merged keys (typed or not)
 stay available in ``raw``; ``sources`` records the file that last set each ``"Section.Key"``.
 
-Exception: ``Setup.RoundFiles`` forms a hierarchy. It is *appended* across files (inferred, economy_and_rules.md
-§1: Medium.mode lists itself but defines only ``_Rounds``, so rounds fall back to Default.rounds).
+Exception: ``Setup.RoundFiles`` forms a hierarchy. CGameSetupFactory::Create @0x10008cc18 inserts each later file's
+list at the front; only Default.rounds defines ``Rounds`` (Medium.mode lists itself but defines only ``_Rounds``), so
+the first file defining it is the same file in either order.
 
 Note: ``BloonSendQueueSize``, ``TowerBoostLimit``, ``BloonBoostLimit``, ``RedHotSpikesLimit`` are present in JSON but
 never read by the 6.24 binary (economy_and_rules.md §1); they are deliberately not typed here.
@@ -247,4 +248,6 @@ def compose_rules(root: Path, mode: str, ruleset: str) -> RulesInfo:
         is_map = fld.default_factory is dict  # type: ignore[comparison-overlap]
         default = None if (is_tuple or is_map) else fld.default
         kwargs[fld.name] = _coerce(sec[meta["key"]], default, is_tuple, is_map)
+    if kwargs.get("use_single_life"):
+        kwargs["start_lives"] = 1  # CGame::LoadSetup @0x100215094: Health = 1 under CGameRules+0x3b4 (no tournament)
     return RulesInfo(mode=mode, ruleset=ruleset, files=files, raw=merged, sources=sources, **kwargs)

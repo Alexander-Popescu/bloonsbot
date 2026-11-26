@@ -353,17 +353,20 @@ def initial_health(gd: "GameData", type_name: str, round_index: int, *, sent: bo
     round < DifficultyMOABFullStrengthRound (``Add`` only, never children); Freeplay Ceramic = 38."""
     r = gd.rules
     d = gd.bloons[type_name]
-    h = f32(d.initial_health)
+    # CBloonFactory::Instantiate @0x100083d92: health = InitialHealth x CGameRules::GetBloonInitialHealthModifier
+    # @0x10029cca4 (type, current round): m = 1, MOAB-class past DifficultyMOABHealthRound m = f32(over x inc) + 1, then
+    # m x BloonInitialHealthModifier[type] for any type; CBloonManager::Add halves a sent MOAB-class bloon after that
+    m = f32(1.0)
     if d.is_moab_class:
         over = round_index - r.difficulty_moab_health_round
         if over > 0:
-            mult = f32(1.0 + f32(f32(float(over)) * f32(r.difficulty_moab_health_increase_per_round)))
-            h = f32(h * mult)
-        mods = r.bloon_initial_health_modifier
-        if mods and type_name in mods:
-            h = f32(h * f32(float(mods[type_name])))
-        if sent and round_index < r.difficulty_moab_full_strength_round:
-            h = f32(h * SENT_MOAB_HEALTH_FACTOR)
+            m = f32(1.0 + f32(f32(float(over)) * f32(r.difficulty_moab_health_increase_per_round)))
+    mods = r.bloon_initial_health_modifier
+    if mods and type_name in mods:
+        m = f32(m * f32(float(mods[type_name])))
+    h = f32(f32(d.initial_health) * m)
+    if d.is_moab_class and sent and round_index < r.difficulty_moab_full_strength_round:
+        h = f32(h * SENT_MOAB_HEALTH_FACTOR)
     if freeplay and type_name == "Ceramic":
         h = f32(FREEPLAY_CERAMIC_HEALTH)
     return h
