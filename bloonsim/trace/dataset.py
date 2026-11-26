@@ -431,6 +431,15 @@ def derive(ctx: TraceContext, frames: Iterable[Frame] | None = None) -> tuple[li
         client=ctx.local_slot is not None, host_slot=int(ctx.config.unknowns.host_slot))
 
 
+def replay_config(ctx: TraceContext) -> "MatchConfig":
+    """``ctx.config`` for a replay against the trace, as ``trace.diff``'s CLI sets it: [dec-aim] the recorded aims
+    only (``hand_aim`` "off": the auto-aim stand-in re-aimed the park Battles TV trace's Dartling Gun projectiles,
+    diverged at tick 2657); [client-rc] on a host client the guest's round completions are the recorded inputs
+    (``recorded_opponent_rounds``; without it every ``OpponentRoundComplete`` is refused)."""
+    host = ctx.local_slot is not None and int(ctx.local_slot) == int(ctx.config.unknowns.host_slot)
+    return dataclasses.replace(ctx.config, hand_aim="off", recorded_opponent_rounds=host)
+
+
 def replay(ctx: TraceContext, actions: Sequence[I.TimedAction], *, max_ticks: int | None = None,
            tol: float = 1e-5, ignore: Sequence[str] = ()) -> "DiffReport":
     """Run ``actions`` through the simulator alongside the trace (``trace.diff.run_diff``, spectator mode for a
@@ -439,10 +448,7 @@ def replay(ctx: TraceContext, actions: Sequence[I.TimedAction], *, max_ticks: in
 
     ig = list(ctx.ignore) + [p for p in ignore if p not in ctx.ignore]
     tr = ctx.trace
-    # [dec-aim] a replay against the trace runs the recorded aims only, as trace.diff's CLI does (the auto-aim
-    # stand-in re-aimed the park Battles TV trace's Dartling Gun projectiles: diverged at tick 2657)
-    config = dataclasses.replace(ctx.config, hand_aim="off")
-    return D.run_diff(tr.frames(), lambda: Names.of_trace(tr), ctx.gd, config, list(actions),
+    return D.run_diff(tr.frames(), lambda: Names.of_trace(tr), ctx.gd, replay_config(ctx), list(actions),
                       tower_ref=I.REF_ORDINAL, offset=ctx.offset, tol=tol, ignore=ig, max_ticks=max_ticks,
                       xform=None, sim_xform=D.rect_inverse_xform(tr.match) if ctx.xform else None)
 

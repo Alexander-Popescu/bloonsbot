@@ -496,7 +496,8 @@ static void add_multilayer(Ctx& c, Side& side, i64 row, const StatusInst& src) {
         return p;
     }();
     StatusInst inst;
-    inst.bit = ST_MULTILAYER; inst.remaining = -1.0; inst.layers_left = 1; inst.permanent = true;
+    // expired at once (Apply, health >= 0 before the damage): erased by the bloon's next walk (status._add_multilayer)
+    inst.bit = ST_MULTILAYER; inst.remaining = 0.0; inst.layers_left = 1; inst.permanent = false; inst.duration = 0.0;
     set_src(inst, src.has_src_tower, src.source_tower, src.has_src_player, src.source_player);
     inst.P = P;
     add_instance(b, row, std::move(inst), false);
