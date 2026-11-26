@@ -194,6 +194,47 @@ The sim ends at the real `over2` tick in every trace except mine 035532 (no `ove
 e10_match15 (lives differ), and e10_match16_ceramic (the sim ends at t24871, the game at t24951: the mirror's lives
 reach 0 earlier in the sim; our field reproduced).
 
+## Fourth pass (branch `exact2`)
+
+The gate (`tools/exact_own_field.py`, `trace.diff.run_diff`) replays the Python engine (`match.match.Match`).
+
+Fix:
+
+12. Aircraft projectiles (class c, both engines; `engine/projectiles.py _step_world`, `cpp/full/fs_projectiles.cpp
+    step_world`). A projectile whose owner is an aircraft steps in the side-local frame (`p.x += step`) and the trace
+    shows `f32(local + origin)`; other projectiles keep the world-grid step. e10_match7c 002320 t15447: the Neva-Miss
+    dart's recorded x 133.0125732421875 is `f32(f32(119.85963439941406 - 2.847069) + 16)` (local 117.01256561, the
+    +16 a round-half-even tie); the world step gives 133.01255798. With the fix the dart is exact to t15488 (it
+    passes 0.15 px from its target, where a 1e-5 difference turned it the other way). The turn of
+    `CTargetMovement::Process` @0x10041195c also takes `atan2f(bloon GetXY - projectile GetXY)` on world positions
+    (0x100411a0e) in both engines. Results: e10_match13_ceramic lives reproduced (was r28); e10_match7c first
+    divergence t15659 (was t15488); e10_match15_ceramic still differs t23494 r19 (real 90, sim 100; was 95) with a
+    new first divergence t19233: a new MonkeyAce dart 1 ulp off in its first frame (launch position, not read);
+    e10_match12 t16501 an Ace dart 0.13 px (lives reproduced; the t19843 White / Zebra difference no longer
+    occurs); e10_match9b, 16, 18 unchanged in lives. The 2026-11-26 set and e10_match4 are unchanged.
+
+Findings without a fix:
+
+- mine 035532 t15325 (open 2). `CMoveOnCurveStatusEffect::Apply` @0x10018610a sets the bloon's distance +0x340 to
+  distance + release offset once (`*(v2 + 832) = *(v2 + 832) + this[48]`), sets +0x2fa (no move) and stores 4 in
+  +0x2a8 (the old value kept in the effect, +0xb8); the trace's `distance` is +0x340 (recorder `BLOON_DISTANCE`),
+  so 939.60 is the value `GetDistanceToPathEnd` @0x100173a62 (CPath length - +0x340) uses. `GetFirstBloon`
+  @0x10010781c compares only that (`BloonCompare_DistanceThenStrength` @0x100109397: RBE on a tie); no test of
+  +0x2fa or +0x2a8 (eligibility +0x2fc / +0x2f8 / +0x2f9, range with `GetHitAddon` = info +60, the weapon's
+  CTargetingFilter; GetFlags @0x10016077c reads type, +0x290, +0x298, +0x2a0, underground). RebuildGrid
+  @0x10010c1f0 files each bloon by GetX/GetY / cell (21 x 24), stable-sorted by the same comparator, after
+  CBloonManager::Process pops and appends children (@0x10010b8d8). Recorded at t15325: Pink 5091 (945.03, 70.4 px
+  from the Apprentice at range 75) is alone in cell (8,10) at t15324 and t15325; it and Pink 5110 (939.60, on the
+  curve) were both created at t15324 (from Zebra 4968 and Black 5085). The game still takes 5110; the input that
+  removes 5091 from its scan is not found (no camo send in the trace; camo +0x290 is not recorded).
+- frozen_river 153445 t6377 (open 5). The sim's nail ends by its cut-off in the 12th step (travelled 100.625 =
+  Mod.ProjectileCutOff(161 x 0.625)); the game's moves a 13th step. `CForwardMovement::Process` @0x1003f4f3e and
+  `OnWeaponFired` @0x1003f4e76 match the sim (travelled += sqrtf(step^2), `travelled >= cutoff`, cutoff =
+  Mod.ProjectileCutOff at fire); the game's cutoff for this nail is above 100.625 (a sentry modifier is the lead).
+- e10_match4 163025 t19076 (open 8): a NinjaMonkey projectile 3 px off, unchanged; not read further.
+- e10_match12 t19843 (task 4): the difference was there before the rank-up fix (an earlier run of this branch,
+  log `g_x2`); after fix 12 it is gone.
+
 ## Open after the second pass
 
 1. Banana pulls (a): the cursor of a pull's Process between HUD samples is not recorded. bottomless_pit t12253 (the
