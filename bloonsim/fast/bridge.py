@@ -362,7 +362,17 @@ def _air_state_ok(st: Any) -> str | None:
         return "aircraft patrol types"
     if not all(v is None or type(v) is int for v in (st.pursuit, st.curve_target)):
         return "aircraft target types"
+    if type(st.carry_id) is not int or not _f2(st.drop) or type(st.wait) is not float or \
+            not all(type(v) is bool for v in (st.carrying, st.waiting, st.saved_flag)) or \
+            not (st.mask_mod is None or _mask_mod_ok(st.mask_mod)):
+        return "aircraft redeploy types"
     return None
+
+
+def _mask_mod_ok(m: Any) -> bool:
+    """[redeploy] a data.mask modifier tuple: ("circle", x, y, r, flags) / ("area", x, y, w, h, flags)."""
+    n = {"circle": 5, "area": 6}.get(m[0]) if type(m) is tuple and m else None
+    return n == len(m) and all(type(v) is float for v in m[1:-1]) and type(m[-1]) is int
 
 
 def _aircraft_reason(gd: "GameData", side: Any, t: Any, root: Any) -> FallbackReason | None:
@@ -413,7 +423,8 @@ def _air_pack(st: Any) -> tuple:
     return (st.mode, st.prev_mode, st.path_index, st.on_path, st.dist, st.vel, st.centre, st.terminate_at_end,
             st.move_target, st.patrol, st.patrol_idx, st.pursuit, st.use_target_path, st.curve_idx, st.curve_target,
             st.join_t, st.join_d, st.has_path, st.elapsed, st.remove, st.curves,
-            None if cp is None else (cp.pts, cp.cum))
+            None if cp is None else (cp.pts, cp.cum),
+            (st.carry_id, st.drop, st.carrying, st.waiting, st.wait, st.mask_mod, st.saved_flag))  # [redeploy]
 
 
 def _air_unpack(t: tuple) -> Any:
@@ -423,7 +434,9 @@ def _air_unpack(t: tuple) -> Any:
     return AirState(mode=t[0], prev_mode=t[1], path_index=t[2], on_path=t[3], dist=t[4], vel=t[5], centre=t[6],
                     terminate_at_end=t[7], move_target=t[8], patrol=t[9], patrol_idx=t[10], pursuit=t[11],
                     use_target_path=t[12], curve_idx=t[13], curves=t[20], curve_target=t[14], join_t=t[15],
-                    join_d=t[16], custom_path=cp, has_path=t[17], elapsed=t[18], remove=t[19])
+                    join_d=t[16], custom_path=cp, has_path=t[17], elapsed=t[18], remove=t[19], carry_id=t[22][0],
+                    drop=t[22][1], carrying=t[22][2], waiting=t[22][3], wait=t[22][4], mask_mod=t[22][5],
+                    saved_flag=t[22][6])
 
 
 def _ref_native(gd: "GameData", type_name: str) -> bool:
@@ -1122,7 +1135,8 @@ def _side_pack(side: Any, gd: "GameData") -> tuple:
             _stats_pack(side.stats), side.target_exclude_types, side.damage_exclude_types,
             [_tower_pack(gd, t) for t in side.towers.values()], [_task_pack(gd, t) for t in side.tasks.values()],
             [_task_pack(gd, t) for t in side.pending_tasks],
-            [(int(b), list(p)) for b, p in side.homing.items()])  # [package 2] homing observers
+            [(int(b), list(p)) for b, p in side.homing.items()],  # [package 2] homing observers
+            tuple(side.mask_mods))  # [redeploy] the map mask modifiers
 
 
 def _player_pack(p: Any) -> tuple:
@@ -1379,6 +1393,7 @@ def _side_unpack(side: Any, t: tuple, light: bool = False) -> None:
     side.tasks = {p.id: p for p in (_task_unpack(x) for x in t[11])}
     side.pending_tasks = [_task_unpack(x) for x in t[12]]
     side.homing = {b: p for b, p in t[13]}
+    side.mask_mods = tuple(t[14])  # [redeploy]
     # [package 3] the pending RandomFires of one removed tower share one TowerState (engine.towers.remove_tower)
     shared: dict[int, Any] = {}
     for k in list(side.tasks.values()) + side.pending_tasks:
