@@ -67,6 +67,9 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "ecorush4": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 3000.0, "sends")], "end": 5},
     "ecorush4l": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 6000.0, "sends", 2000.0)], "lives_at": (4, 12),
                   "end": 5},
+    # ecorush4l with his queue of our sends filled as it fires: the eco transaction's later sends wait for room
+    "ecorushq": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 6000.0, "sends", 2000.0)], "lives_fire": 12,
+                 "fill": "BlueGroup1", "end": 5},
     "ecorush4d": {"from": 4, "rush": [(4, 0, "PinkSpaced1", 3000.0, "sends")], "end": 5, "delay": 60},
     "badspot3": {"badspot": 3},  # the first 3 placements land on a blocked spot
     "loseup": {"lose_up": True},  # the first upgrade's input lost
@@ -370,6 +373,16 @@ class FakeGame:
                 if len(w) > 5:  # a 6th field: cash given to us as it fires (an answer the cash covers)
                     self.r.state.players[self.b].cash += float(w[5])
                     self.r.invalidate()
+                if self.f.get("lives_fire"):  # our lives set as it fires
+                    self.r.state.players[self.b].lives = int(self.f["lives_fire"])
+                    self.r.invalidate()
+                if self.f.get("fill"):  # his queue of our sends filled to 5 as it fires (free sends of ours)
+                    nq = len(self.r.state.sides[self.p].spawner.send_queue)
+                    for _k in range(5 - nq):
+                        self.r.state.players[self.b].cash += 1000.0
+                        self.r.invalidate()
+                        self.r.submit(self.b, SendBloons(self.f["fill"]), at_tick=tk)
+                    self.notes.append(f"t{tk} his queue of our sends: {nq} + {5 - nq} {self.f['fill']} (free)")
                 run = self.runner.active() if self.runner is not None else None
                 self.rushes.append(f"t{tk} {s} x{n} (running: {None if run is None else run.id})")
         if not self.backlog or tk % 10:

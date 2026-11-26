@@ -224,6 +224,7 @@ class PlanPlayer:
         self._refused: dict[int, tuple[float, float]] = {}
         self._issued: dict[int, tuple[float, float]] = {}  # a buy step's issued spot until its tower is seen
         self._failed: dict[int, tuple[float, float]] = {}  # a buy step -> the spot of its last failed verify
+        self._cleared: list[Any] = []  # the last actions a result matched (:meth:`enact_results`)
         self._refusals: dict[Any, tuple[int, int]] = {}  # plan step / action -> (refusals in a row, tick of the last)
         self._at = 0  # the tick of the last call
         self.queue: list[str] = []
@@ -318,13 +319,23 @@ class PlanPlayer:
             token = f"plan@{tick}"
             clear_tokens(keep=token)
             stamp(acts, token)
-            self._pending += [(a, tick, self._of.get(id(a)), self._mark(st, me, a)) for a in acts]
+            for a in acts:  # an upgrade's mark counts the same upgrades on their way (two in one answer: 1, 2)
+                m = self._mark(st, me, a)
+                if m is not None and type(a).__name__ == "UpgradeTower":
+                    m += sum(1 for x in self._pending if type(x[0]).__name__ == "UpgradeTower" and x[0] == a)
+                self._pending.append((a, tick, self._of.get(id(a)), m))
             if any(a is b for a in acts for b in self._answer):  # live: it cancels a running plan transaction
                 self.tx_cancel = "reaction answer"
         if fresh:
             self._kept = self._key(st, me)
         self._show(st, me, tick, acts)
         return out + acts
+
+    def urgency_of(self, action: Any) -> dict[str, Any] | None:
+        """The live loop's urgency tag of an action of the last call (``live.loop.LivePlayer.urgency_of``): urgent
+        when it is the reaction's answer (:attr:`_answer`: a defence purchase, a power, a sale of ``react.defend``);
+        plan steps, economy sends and kill sends: None (untagged: routine)."""
+        return {"urgency": "urgent", "why": "react"} if any(action is a for a in self._answer) else None
 
     def _key(self, st: Any, me: int) -> tuple:
         """What a think depends on: our towers and their tiers; the sends in our queue, on their way and whether a
@@ -357,9 +368,14 @@ class PlanPlayer:
         first refusal, after a second and each later one at most once per :data:`RETRY_TICKS` (:meth:`_wait`)."""
         for r in results:
             a = getattr(r, "action", None)
-            j = next((i for i, x in enumerate(self._pending) if x[0] is a or x[0] == a), None)
+            # the action itself first; an equal one only for a result whose action is not one a result cleared
+            # already (live, the enactor's result and its Observation copy carry the same action: one send, not two)
+            j = next((i for i, x in enumerate(self._pending) if x[0] is a), None)
+            if j is None and not any(a is y for y in self._cleared):
+                j = next((i for i, x in enumerate(self._pending) if x[0] == a), None)
             if j is None:
                 continue
+            self._cleared = (self._cleared + [self._pending[j][0]])[-64:]
             i = self._pending[j][2]
             k = a if i is None else i
             if bool(getattr(r, "accepted", False)) or getattr(r, "status", "") == "ok":
