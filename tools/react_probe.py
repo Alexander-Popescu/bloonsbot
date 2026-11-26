@@ -10,9 +10,9 @@ and stepped for a while first; prints the position, every row and the answer tak
 T of the trace (the state imported as live: ``loop.run_trace`` from T - 120, the think's own state, saved next to
 the trace's ``live_sim`` replay as ``kill_<T>.bin``, reused when there). On it: ``react.kill`` (no wait, called
 again with its ``seen`` until it forks nothing new) with its rows, or with ``--take`` the kill a decision-log row
-names (N sends of SET, with ``farms`` every farm sold); ``react.kill_holds`` and ``react.stands`` on that state
-(the start in the re-check's terms); the player's ``_send`` (the first sends and sales); then the re-check
-(``react.stands`` with its log line, ``react.kill_holds``) at the next think (``_think``'s ``_think_at``) twice:
+names (N sends of SET, with ``farms`` every farm sold); ``react.kill_holds`` and the stream's damage from now
+(the fork with no answer of his and with his all-in from now) on that state; the player's ``_send`` (the first
+sends and sales); then the same at the next think (``_think``'s ``_think_at``) twice:
 (landed) the first actions landed at their delay, nothing of ours pending; (on their way) none landed yet, each
 pending with its landing ``SEND_PACE`` ticks after the one before from the re-check on (the live enactor's pace).
 """
@@ -112,14 +112,15 @@ def kill_probe(trace: str, ticks: list[int], take: dict | None = None, only: str
             out = fn(*a)
             return out, f"{time.perf_counter() - t0:.2f} s, {R.FORKS[0] - f0} forks"
 
+        def damage(s, stream, sales, pend):  # noqa: ANN001, ANN202 - his lives lost: no answer, his answer
+            return {k: R.run(s, me, gd, ours=sales, stream=stream, by=me, ticks=pr.RUSH_TICKS, foe=True,
+                             issued=pend, answer=ans, pr=pr)[1]
+                    for k, ans in (("none", None), ("his answer", R._answer(1 - me, gd, his_towers, R.DELAY_TICKS, pr)[0]))}
+
         sales, stream = list(k[0]), list(k[1])
-        log0: list = []
-        why0, w0 = timed(R.stands, st, me, gd, stream, his0, his_towers, off, log0, (), sales, pr)
         holds0, h0 = timed(R.kill_holds, st, me, gd, his_towers, sales, stream, off, pr)
-        print(f"  start: {len(stream)} actions, {len(sales)} sales; kill_holds {holds0} ({h0}); stands on the start's "
-              f"own state: {why0 or 'stands'} ({w0})")
-        for x in log0:
-            print(f"    stands: {x[:600]}")
+        print(f"  start: {len(stream)} actions, {len(sales)} sales; kill_holds {holds0} ({h0}); the stream from now: "
+              f"he loses {damage(st, stream, sales, ())} of {his0} (need {his0 * pr.KILL_MARGIN:.0f})")
         me_ = SimpleNamespace(_stream=list(stream), _sales=list(sales), gd=gd, _kill_sent=set())
         acts = PlanPlayer._send(me_, st, me)
         t1 = tick + max(map(R.delay, acts)) + 6
@@ -137,15 +138,11 @@ def kill_probe(trace: str, ticks: list[int], take: dict | None = None, only: str
             refused = [(type(x.action).__name__, str(getattr(x.reason, "value", x.reason)))
                        for x in s1.action_results[n0:] if int(x.player) == me and not x.accepted]
             pend = [] if how == "landed" else [(a, t1 + SEND_PACE * i) for i, a in enumerate(acts)]
-            log: list = []
-            why, w1 = timed(R.stands, s1, me, gd, me_._stream, his0, his_towers, off, log, pend, me_._sales, pr)
             holds1, h1 = timed(R.kill_holds, s1, me, gd, his_towers, me_._sales, me_._stream, off, pr)
             print(f"  re-check ({how}) t{int(s1.tick)}: cash {float(s1.players[me].cash):,.0f}, his lives "
                   f"{R._his(s1, me, off)}, his queue {len(s1.sides[1 - me].spawner.send_queue)}, our refused "
-                  f"{refused}")
-            for x in log:
-                print(f"    stands: {x[:600]}")
-            print(f"    stands: {why or 'stands'} ({w1}); kill_holds {holds1} ({h1})", flush=True)
+                  f"{refused}; the stream left: he loses "
+                  f"{damage(s1, me_._stream, me_._sales, pend)}; kill_holds {holds1} ({h1})", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:

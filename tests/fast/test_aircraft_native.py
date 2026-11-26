@@ -199,7 +199,7 @@ def test_native_placement_and_flight_commands(gd, cfull, airset):
     got = [(type(a.action).__name__, a.accepted, a.reason.value if a.reason else None)
            for a in m.state.action_results[n0:]]
     assert got.count(("PlaceTower", True, None)) == 4, got
-    assert ("TowerCommand", False, "invalid_argument") in got and ("TowerCommand", False, "unsupported") in got
+    assert ("TowerCommand", False, "invalid_argument") in got  # [redeploy] the Ace's redeploy without a drop point
     assert ("TowerCommand", False, "no_such_tower") in got
     assert sum(g == ("TowerCommand", True, None) for g in got) >= 5, got
 

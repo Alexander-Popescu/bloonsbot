@@ -99,3 +99,6 @@ class SideState:
     #: change the future, so they are digested, but only when non-empty: a default state's digest is unchanged.
     target_exclude_types: tuple[str, ...] = field(default=(), metadata={"digest": "unless_default"})
     damage_exclude_types: tuple[str, ...] = field(default=(), metadata={"digest": "unless_default"})
+    #: [redeploy] CMap+0x60 CMapMask modifier list (AddMaskModifier / RemoveMaskModifier): the RedeployTower drop
+    #: areas (``data.mask`` modifier tuples, list order), consulted by every placement mask test of this field
+    mask_mods: tuple[tuple, ...] = field(default=(), metadata={"digest": "unless_default"})

@@ -618,6 +618,10 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
     is listed in frame 12486 with ``removed`` = 1 and gone in 12487. Modelled with ``flags["sold"]`` (+0x184), which
     ``process_towers`` removes after the tower's own Process (audit item 11 / R3)."""
     t = side.towers.pop(tower_id)
+    if t.kind == "aircraft":
+        from bloonsim.engine.aircraft import on_remove
+
+        on_remove(side, t)  # [redeploy] CAircraft::OnRemove: a carried tower is set down at the drop point
     # CApplyTowerModifierTask::HandleEvent(CTowerRemovedEvent) @0x100399660: the source's removal takes its modifiers
     # off every tower at once (RemoveAllModifiers), before any later tower's Process
     from bloonsim.engine.modifiers import mark_all_dirty, on_tower_removed as _modifiers_on_removed
@@ -827,9 +831,11 @@ def process_tower(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     from bloonsim.engine import modifiers
     from bloonsim.engine.weapons import process_weapon
 
-    if not tick_lifetime(side, ctx, tower):
-        return
     if not tower.enabled:
+        # CBaseTower::Process @0x1002b2658: nothing (lifetimes included) while CalculateIsEnabled(+0x120) is false
+        # (a tower a RedeployTower flight carries)
+        return
+    if not tick_lifetime(side, ctx, tower):
         return
     try:
         modifiers.recombine_if_dirty(side, gd, ctx, tower)

@@ -53,9 +53,27 @@ struct AirCurve {
     double length = 0.0;
 };
 
+// [redeploy] a map mask modifier (data.mask: ("circle", cx, cy, r, flags) / ("area", cx, cy, w, h, flags))
+struct MaskMod {
+    bool circle = true;
+    double cx = 0.0, cy = 0.0, a = 0.0, b = 0.0;  // r (b unused) | w, h
+    i64 flags = 0;
+    bool operator==(const MaskMod& o) const {
+        return circle == o.circle && cx == o.cx && cy == o.cy && a == o.a && (circle || b == o.b) && flags == o.flags;
+    }
+};
+
 // engine.aircraft.AirState (TowerState.flags["air"]); [package 6+] curves / custom_path are immutable once built
 // (shared between clones)
 struct AirSt {
+    // [redeploy] the RedeployTower flight (carry_id .. saved_flag)
+    i64 carry_id = 0;
+    double dropx = 0.0, dropy = 0.0;
+    bool carrying = false, waiting = false;
+    double wait = 0.0;
+    bool has_mod = false;
+    MaskMod mod;
+    bool saved_flag = true;
     bool present = false;
     i64 mode = AM_FOLLOW_PATH, prev_mode = AM_FOLLOW_PATH, path_index = 0;
     bool on_path = true;
@@ -116,3 +134,13 @@ bool air_node_from(PyObject* d, TaskNode* n);  // [package 6+] the node pack's "
 bool air_spec_from(PyObject* d, AirSpec* a);  // the spec pack's "air": absent / None | dict
 bool air_from(PyObject* o, Tower& t);         // tower tuple [21]: None | AirState fields tuple
 PyObject* air_to(const Tower& t);             // None | AirState fields tuple (bridge builds the dataclass)
+bool mask_mod_from(PyObject* o, MaskMod* m);  // [redeploy] a data.mask modifier tuple
+PyObject* mask_mod_to(const MaskMod& m);
+// [redeploy] CAircraft::OnRemove (fs_actions.cpp remove_tower of an aircraft): a carried tower is set down
+void air_on_remove(Side& side, const Tower& a);
+// [redeploy] fs_actions.cpp: can_place of a standing tower (itself left out of the overlap test), its footprint
+bool air_can_place(Ctx& c, Side& side, const Tower& t, double x, double y);
+bool air_footprint(Ctx& c, const Tower& t, bool* use_radius, double* r, double* w, double* h);
+struct Data;
+// [redeploy] aircraft.can_upgrade_flag: tower +0x146 (flags["can_upgrade"], else a type with upgrade levels)
+bool air_can_upgrade_flag(const Data& d, const Tower& t);

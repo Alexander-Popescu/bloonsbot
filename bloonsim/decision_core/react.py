@@ -869,37 +869,6 @@ def _his(state: Any, me: int, offset: int) -> int:
     return lives - int(offset) * (lives > int(offset) // 2)
 
 
-def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_towers: Sequence[str],
-           offset: int = 0, log: list | None = None, pending: Sequence[tuple[Any, int]] = (),
-           sales: Sequence[Any] = (), pr: Params = DEFAULT) -> str | None:
-    """Why the kill under way is called off, None while it stands: the sends it has still to make (``stream``, out
-    from now) forked on the real position by the two forks :func:`kill` started it on, without the start's margins;
-    ``his0``: his lives when it started (the words' damage done: ``his0`` less his lives now). Our bloons already
-    sent are in the position (on his track, in his queue, on their way), ours ``pending`` on their way are in both
-    forks (the kill's sends and sales issued and not seen landed). "his answer outgrew it": he spends all he has on
-    defence from now (:func:`_answer`) and loses fewer than his lives now. "we would be dead before he is": the race
-    (:func:`_race`): the lives we lose there reach our lives, or he loses fewer than his lives now. ``sales``: the
-    kill's sales not issued yet, made now in both forks. ``log``: a line of what was computed is appended. The words
-    carry the tick of ``state`` (live, the re-check runs on a copy of an earlier think's state)."""
-    lives = _his(state, me, offset)
-    done, at = his0 - lives, int(state.tick)
-    f = run(state, me, gd, ours=sales, stream=stream, by=int(me), need=lives, ticks=pr.RUSH_TICKS, foe=True,
-            issued=pending, answer=_answer(1 - int(me), gd, his_towers, 0, pr)[0], pr=pr)
-    hurt = f[1]
-    lost, hit, race = _race(state, me, gd, stream, lives, 0, pending, sales=sales,
-                            until=_issued(f[3], me, at), pr=pr) if hurt >= lives else (0, 0, "not run")
-    left = sum(type(a).__name__ == "SendBloons" for a in stream)
-    sent = sum(type(a).__name__ == "SendBloons" for a, _t in pending)
-    if log is not None:
-        log.append(f"t{at}: done {done}, his lives {lives}, the {left} sends left and {sent} on their way: he "
-                   f"loses {hurt} with his answer; the race: {race}")
-    if hurt < lives:
-        return (f"his answer outgrew it (at t{at}: done {done}, the {left} sends left and {sent} on their way "
-                f"take {hurt} of his {lives} lives)")
-    return f"we would be dead before he is (the race: {race})" \
-        if lost >= int(state.players[int(me)].lives) or hit < lives else None
-
-
 def _top(state: Any, me: int, gd: Any, offset: int, times: float = 1.0,
          pr: Params = DEFAULT) -> tuple[int, float, list]:
     """(his lives, the damage a kill needs: his lives times :data:`KILL_MARGIN`, the kill's candidates: the sends
@@ -947,22 +916,21 @@ def _issued(r: Any, s: int, t0: int) -> int:
 
 
 def _race(state: Any, me: int, gd: Any, stream: Sequence[Any], need: float, lag: int,
-          issued: Sequence[tuple[Any, int]] = (), sales: Sequence[Any] = (), until: int = 0,
-          pr: Params = DEFAULT) -> tuple[int, int, str]:
-    """The one race of a kill, for its start (:func:`kill`, with its margins) and while it runs (:func:`stands`,
-    without them): (the lives we lose, the lives he loses, stopped once he has lost ``need``, its inputs and results
-    in words). The fork of the real position: the kill's ``sales`` now, our ``stream`` from ``lag`` ticks on, the
-    strongest rush his money pays by ``until`` ticks from now (our last send's issue, :func:`_counter`: his farms
-    sold now) sent at us from now as his cash pays each send, ours ``issued`` on their way, nothing else bought."""
+          sales: Sequence[Any] = (), until: int = 0, pr: Params = DEFAULT) -> tuple[int, int, str]:
+    """The one race of a kill's start (:func:`kill`, :func:`kill_holds`): (the lives we lose, the lives he loses,
+    stopped once he has lost ``need``, its inputs and results in words). The fork of the real position: the kill's
+    ``sales`` now, our ``stream`` from ``lag`` ticks on, the strongest rush his money pays by ``until`` ticks from
+    now (our last send's issue, :func:`_counter`: his farms sold now) sent at us from now as his cash pays each
+    send, nothing else bought."""
     him = 1 - int(me)
     words, counter = _counter(state, me, gd, sales, until, pr)
     lost, hurt, n = run(state, me, gd, ours=sales, his=_sold(_farm_sales(state, him, gd)) if counter else (),
                         stream=stream, by=int(me), lag=lag, counter=counter,
-                        need=need, issued=issued, foe=True, ticks=lag + pr.RUSH_TICKS, pr=pr)[:3]
+                        need=need, foe=True, ticks=lag + pr.RUSH_TICKS, pr=pr)[:3]
     lives = int(state.players[int(me)].lives)
     return lost, hurt, (f"{words or 'none his cash pays'}: at t{int(state.tick)}, our lives {lives}, his cash "
                  f"{float(state.players[him].cash):,.0f}, {len(sales)} sold, our {len(stream)} sends from {lag} ticks, "
-                 f"our towers {len(state.sides[int(me)].towers)}, {len(issued)} of ours on their way; after {n} ticks "
+                 f"our towers {len(state.sides[int(me)].towers)}; after {n} ticks "
                  f"he has lost {hurt} lives (needs {need:.0f}), we {lost}")
 
 
@@ -1021,8 +989,8 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     of :func:`funds` from the cheapest up (our cash only, then the farms sold, then every tower sold; at each level
     as many as it pays, a level whose sends have less RBE than the damage needed is skipped), and the first level
     that kills is returned: its damage is at least his lives times the margin, it still is against the board he
-    has spending all he has on defence as the money exists (:func:`_answer`: from our first send's landing, his
-    cash, farm sales and each payout when the fork pays it), Bloon Boost
+    has spending all he has on defence as a player can (:func:`_answer`: once he sees our bloons on his track, one
+    order at a time, his cash, his farms' sales once landed and each payout when the fork pays it), Bloon Boost
     is settled by two more forks on that board (not used, before the sends, after them: the most damage; not used
     when it adds none), and his other answer is forked: he sends at us the strongest rush his cash pays
     (:func:`_counter`) while ours runs and we buy nothing; it is a kill when he has lost the damage before we have
@@ -1076,7 +1044,7 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     starts = (0, nxt) if wait and nxt else (0,)
     if opened or len(starts) > 1:  # his board without our sends, once a call: no kill when it does not hold
         lost = run(state, me, gd, by=me, whole=True, ticks=pr.KILL_LAG + pr.RUSH_TICKS,
-                   answer=_answer(him, gd, his_towers, 0, pr)[0], pr=pr)[1]
+                   answer=_answer(him, gd, his_towers, 0, pr, see=False)[0], pr=pr)[1]
         o = (opening or lives_now(state))[him]
         if P.past(lost, lives, o - int(offset) * (o > int(offset) // 2), pr) > 0:  # without the offset, as :func:`_his`
             return None
@@ -1204,53 +1172,91 @@ def kill_holds(state: Any, me: int, gd: Any, his_towers: Sequence[str], sales: S
     return hurt >= need and lost * pr.DEFEND_MARGIN < int(state.players[me].lives)
 
 
-def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFAULT) -> tuple[Any, list[str]]:
-    """(the ``answer`` of :func:`run`, the words it fills) by which ``him`` spends on defence all he has as fast as
-    the money exists: from ``at`` ticks into the fork (our first send's landing) on, at the first chunk he sells
-    every farm he has, and after every chunk he buys, in the order of his list (:func:`answers` on the fork's
-    board, no sale), every answer his cash then still pays, one a tower (or a spot) a chunk; his income comes as the
-    fork pays it. The list is made again only when his towers or the camo on his side (:func:`_camo`) changed, or
-    his cash now pays one it did not pay when listed. One the engine refuses is not tried again. His powers are not used here: he uses them when the
-    bloons are on his track (:func:`run` with ``foe``)."""
+def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFAULT,
+            see: bool = True) -> tuple[Any, list[str]]:
+    """(the ``answer`` of :func:`run`, the words it fills) by which ``him`` defends as a recorded human does
+    (the fitted defender type of :func:`_human`): from the first chunk at or after
+    ``at`` ticks into the fork in which a bloon we sent is on his track, his first order the type's median latency
+    for the round band later (``see`` False: at that first chunk, bloons of ours or not) and then one order every
+    :data:`ANSWER_PACE_TICKS` ticks: the first answer of his list (:func:`answers` on the fork's board, no sale, no
+    tower ordered on in the same chunk) that the type's median spend share of what he has had (his cash now plus
+    what he has spent) less what he has spent pays, else the sale of one of his farms (its cash counts once the
+    sale has landed; a kill's forks give him this answer only where the fork without it takes more than his lives:
+    below half, where a recorded human sells); his income comes as the fork pays it. The list is made again only when his towers or the camo on his side (:func:`_camo`) changed,
+    or his cash now pays one it did not pay when listed. One the engine refuses is not tried again. His powers are
+    not used here: he uses them when the bloons are on his track (:func:`run` with ``foe``)."""
     from bloonsim.match.actions import SellTower
+    from bloonsim.opponent.types import band_of
 
+    human = _human()
+    frac = human.spend_draw(0.5)
     refused: list[tuple] = []
     said: list[str] = []
-    last: list = []  # (the actions, the words, the tick) of the purchases submitted after the last chunk
-    sold: list = []
+    last: list = []  # (the actions, the words, the tick) of the orders submitted after the last chunk
     have: list = []  # (his board and camo, his answers listed on it)
+    due: list[int] = []  # the tick of his next order, from the chunk he first sees our bloons
+    spent = [0.0]
 
     def buy(r: Any, t: int) -> None:
         if t < at:
             return
-        ms = r.state
-        if not sold:
-            sold.append(True)
-            for i, _v, w in _farm_sales(ms, him, gd):
-                r.submit(int(him), SellTower(i))
-                said.append(f"sells {w}")
+        ms, now, him_ = r.state, int(r.tick), int(him)
+        if not due:
+            if see and not r.sent_alive(him_):
+                return
+            due.append(now + human.latency_q(band_of(int(ms.sides[him_].round.round)), None, 0.5) * see)
         for acts, label, t0 in last:
-            res = [x for x in reversed(ms.action_results[-64:]) if int(x.player) == int(him) and int(x.tick) >= t0
+            res = [x for x in reversed(ms.action_results[-64:]) if int(x.player) == him_ and int(x.tick) >= t0
                    and x.action in acts]
             (refused.append(acts) if any(not x.accepted for x in res) else said.append(label))
         last.clear()
-        cash, used = float(ms.players[int(him)].cash), set()
-        sd = ms.sides[int(him)]
+        held = float(ms.players[him_].cash)
+        cash, used = min(held, frac * (held + spent[0]) - spent[0]), set()  # the share of what he has had
+        sd = ms.sides[him_]
         key = (tuple((i, tuple(t.upgrade_seq)) for i, t in sorted(sd.towers.items())), _camo(sd))
         if not have or have[0] != key or any((a.sells or a.short) and a.cost <= cash + 1e-6 for a in have[1]):
-            have[:] = key, answers(ms, him, gd, towers, only=(), pr=pr)  # listed again: his board or what he affords moved
-        for a in have[1]:
-            x = a.actions[0] if a.actions else None
-            k = getattr(x, "tower_id", None) if hasattr(x, "tower_id") else (getattr(x, "x", None), getattr(x, "y", None))
-            if a.sells or a.short or a.actions in refused or a.cost > cash + 1e-6 or k in used:
+            have[:] = key, answers(ms, him_, gd, towers, only=(), pr=pr)  # listed again: his board or what he affords moved
+        farms = [(i, w) for i, _v, w in _farm_sales(ms, him_, gd)]
+        while due[0] < now + pr.CHUNK_TICKS:  # the orders due before the next chunk, one at a time
+            when = max(now, due[0])
+            due[0] += pr.ANSWER_PACE_TICKS
+            a = next((a for a in have[1] if not (a.sells or a.short or a.actions in refused or a.cost > cash + 1e-6)
+                      and _key(a) not in used), None)
+            if a is not None:
+                used.add(_key(a))
+                cash -= a.cost
+                spent[0] += a.cost
+                acts, label = a.actions, a.label
+            elif farms:
+                i, w = farms.pop(0)
+                acts, label = (SellTower(i),), f"sells {w}"
+            else:
                 continue
-            used.add(k)
-            cash -= a.cost
-            last.append((a.actions, a.label, int(r.tick)))
-            for y in a.actions:
-                r.submit(int(him), y)
+            last.append((acts, label, when))
+            for y in acts:
+                r.submit(him_, y, when)
 
     return buy, said
+
+
+def _human() -> Any:
+    """The fitted defender type (``opponent.types``) most likely in a ZOMG room (``room_prior``)."""
+    from bloonsim.opponent.types import load_types, room_prior
+
+    if not _HUMAN:
+        ts = load_types()
+        p = room_prior(ts, "ZOMG")
+        _HUMAN.append(max(ts, key=lambda t: p[t.name]))
+    return _HUMAN[0]
+
+
+_HUMAN: list = []
+
+
+def _key(a: Answer) -> Any:
+    """The tower (or the spot) an answer orders on."""
+    x = a.actions[0] if a.actions else None
+    return getattr(x, "tower_id", None) if hasattr(x, "tower_id") else (getattr(x, "x", None), getattr(x, "y", None))
 
 
 def _sale(t: Any, ms: Any, side: int, gd: Any) -> float:
@@ -1279,4 +1285,4 @@ def row_words(r: dict) -> str:
 
 __all__ = ["Answer", "HOLD_N", "HOLD_TICKS", "KILL_AHEAD", "KILL_MARGIN", "RUSH_N", "RUSH_TICKS", "answers",
            "bananas", "defend", "economy_of", "funds", "held", "kill", "money_step", "row_words",
-           "run", "rushes", "stands"]
+           "run", "rushes"]
