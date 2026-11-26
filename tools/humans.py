@@ -12,8 +12,9 @@
 
 The file is a league file (``{"players": [spec]}``: ``tools/league.py game --a bot --b
 tools/league_lib/humans.json#NAME --seed S`` plays one). An entry is a ``seat`` spec (``league.game.make_player``) plus ``map, side, last_round, towers, powers, won``,
-``held_out`` (every real session the bot lost, and one fifth of the rest: ``random.Random(HOLD_SEED)`` over the
-names in order) and ``dropped`` with ``why``: the gate (the seat-vs-seat game of his record does not end with the
+``held_out`` by recording, both seats of a recording on the same side (every real session the bot lost, and one fifth
+of the other recordings but :data:`TRAIN_RECORDS`: ``random.Random(HOLD_SEED)`` over them in order) and ``dropped``
+with ``why``: the gate (the seat-vs-seat game of his record does not end with the
 recording's dead player within :data:`ROUNDS_TOL` rounds; a record without a death must end with no death), no plan
 for the bot's side (``decision_core.plan.load`` empty), no gate game yet. A session skipped (no trace, the trace
 does not open, no local slot) is printed with why.
@@ -38,6 +39,9 @@ for p in (ROOT, ROOT / "tools"):
 OUT = ROOT / "tools" / "league_lib" / "humans.json"
 HOLD_SEED = 2026112603
 ROUNDS_TOL = 2
+#: the recordings behind the scripts pro_duekucb, pro_duefrcu, pro_duagfdm of league_lib/seed_league.json: always on
+#: the training side
+TRAIN_RECORDS = ("DUEKUCB", "DUEFRCU", "DUAGFDM")
 
 
 def _net_dir() -> Path:
@@ -151,11 +155,12 @@ def build() -> None:
     for f in sorted((_net_dir() / "humans_gate").glob("*.json")):
         gates.update(json.loads(f.read_text(encoding="utf-8")))
     entries.sort(key=lambda e: e["name"])
-    lost = [e["name"] for e in entries if e.get("session_result") == "loss"]
-    rest = [e["name"] for e in entries if e["name"] not in lost]
+    rec = lambda e: e.get("record") or e["name"]  # noqa: E731 - a recording: a pool record, or a real session
+    lost = sorted({rec(e) for e in entries if e.get("session_result") == "loss"})
+    rest = sorted({rec(e) for e in entries} - set(lost) - set(TRAIN_RECORDS))
     held = set(lost) | set(random.Random(HOLD_SEED).sample(rest, len(rest) // 5))
     for e in entries:
-        e["held_out"] = e["name"] in held
+        e["held_out"] = rec(e) in held
         bot_side = "right" if e["side"] == "left" else "left"
         why = None
         pl = P.load(e["map"], bot_side)
@@ -180,6 +185,12 @@ def build() -> None:
           f"{sum(e['held_out'] for e in entries)} ({len(lost)} lost sessions); dropped "
           f"{sum(e['dropped'] for e in entries)} {by}; usable for training "
           f"{sum(not e['dropped'] and not e['held_out'] for e in entries)}")
+    split = {}
+    for e in entries:
+        split.setdefault(rec(e), set()).add(e["held_out"])
+    print(f"recordings {len(split)}: held out {sum(True in v for v in split.values())}, split across both sides "
+          f"{sum(len(v) > 1 for v in split.values())}; " + ", ".join(
+              f"{r} held out {sorted(split.get(r, {None}))}" for r in TRAIN_RECORDS))
     for x in skipped:
         print(f"  skipped {x}")
     print(f"records gated {len(gates)}, passed {sum(g['ok'] for g in gates.values())}")
