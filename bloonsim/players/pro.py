@@ -498,13 +498,7 @@ class ProReplayPlayer:
 
             if ref != REF_ORDINAL:
                 raise ValueError(f"pro record {self.match_id}: inputs with tower refs {ref!r}, not placement ordinals")
-            from bloonsim.replay.record import KIND as REPLAY_KIND
-            from bloonsim.trace.inputs import fill_aims, fill_heli
-
-            # [aim-fill] a replay record's Dartling cursor between its samples (trace.inputs.AIM_FILL); a trace record's
-            # aims are derived from the shots themselves and stay as they are; [heli-fill] the Heli's move_target alike
-            kind = (load_records(str(self.dataset)).get(str(self.match_id)) or {}).get("kind")
-            self._source = fill_heli(fill_aims(acts)) if kind == REPLAY_KIND else list(acts)
+            self._source = list(acts)  # [hold-cmd] aims and movement targets as recorded (trace.inputs)
         if self._wd is None:
             self._wd = []
             if self.withdrawals and self.dataset is not None and self.match_id is not None:

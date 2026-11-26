@@ -25,7 +25,7 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from bloonsim.constants import STATUS_FLAGS
 from bloonsim.match import actions as A
@@ -77,120 +77,15 @@ def due_tick(ta: TimedAction, send_lag: int = 0, send_rtt: int | None = None) ->
     return int(ta.tick)
 
 
-#: [aim-fill] how a replay record's Dartling cursor is reconstructed between its recorded samples (:func:`fill_aims`):
-#: ``"hold"`` = each recorded point from its tick to the next one (the mirror's own view); ``"linear"`` = two samples at
-#: most :data:`AIM_FILL_MAX_GAP` ticks apart (consecutive network periods: the cursor moved through the whole period)
-#: are joined by one interpolated aim per tick, a longer gap holds; ``"linear_last"`` = as ``"linear"``, and a longer
-#: gap also moves over its last :data:`AIM_FILL_PERIOD` ticks from the previous point (the cursor was still before).
-#: "linear" (2026-11-13, ``tools/probe_aim.py`` on five ZOMG Dartling seats with the shared aim point: per-round
-#: |record lost - sim leaked| summed over the full rounds 216 hold / 174 linear / 224 linear_last; n = 5, not a proof)
-AIM_FILL = "linear"
-#: [aim-fill] the sender's aim network period: event 26 comes at most once per period, 12-14 ticks apart while the
-#: cursor moves (``tools/probe_aim.py``; 98 ZOMG records: 11619 Dartling samples, gaps 12 / 13 / 14 most frequent)
-AIM_FILL_PERIOD = 13
-#: [aim-fill] the longest gap between two samples taken as one period of continuous motion
-AIM_FILL_MAX_GAP = 16
-AIM_FILL_MODES = ("hold", "linear", "linear_last")
-
-
-def fill_aims(actions: Sequence[TimedAction], mode: str | None = None) -> list[TimedAction]:
-    """[aim-fill] A replay record's inputs with the Dartling cursor filled in between the recorded ``SetAimPoint``
-    samples (rule: :data:`AIM_FILL`, or ``mode``). The record holds the owner's cursor only as the network event 26
-    the sender sends at most once per aim period while the point changed (``CTowerManager::Input`` @0x10016e238 keeps
-    the last point and its tower, the send carries it), so the frames in between are not recorded: the owner's own
-    Dartlings followed the live cursor, the mirror held the last point. Only aims of a player's placed ManualPassive
-    tower type (``DartlingGun``, by its placement ordinal) are filled; the inserted aims name the later sample's tower
-    (the engine aims every Dartling of the field at the point: ``engine.towers.aim_passive_towers``). ``"hold"``
-    returns the inputs unchanged. Not idempotent: apply once, where the record's inputs are played."""
-    mode = AIM_FILL if mode is None else str(mode)
-    if mode not in AIM_FILL_MODES:
-        raise ValueError(f"aim fill {mode!r} not in {AIM_FILL_MODES}")
-    if mode == "hold":
-        return list(actions)
-    placed: dict[int, list[str]] = {0: [], 1: []}
-    prev: dict[int, tuple[int, float, float]] = {}
-    extra: list[TimedAction] = []
-    for ta in sorted(actions, key=lambda a: int(a.tick)):
-        a = ta.action
-        p = int(ta.player)
-        if isinstance(a, A.PlaceTower):
-            placed.setdefault(p, []).append(a.tower)
-            continue
-        if not isinstance(a, A.SetAimPoint) or ta.late or ta.tracker_only:
-            continue
-        k = ref_ordinal(int(a.tower_id)) if isinstance(a.tower_id, int) else None
-        own = placed.get(p, [])
-        if k is None or not 0 <= k < len(own) or own[k] != "DartlingGun":
-            continue
-        t, x, y = int(ta.tick), float(a.x), float(a.y)
-        last = prev.get(p)
-        prev[p] = (t, x, y)
-        if last is None or t <= last[0]:
-            continue
-        t0, x0, y0 = last
-        if t - t0 > AIM_FILL_MAX_GAP:
-            if mode != "linear_last":
-                continue
-            t0 = t - AIM_FILL_PERIOD
-        g = t - t0
-        for u in range(t0 + 1, t):
-            f = (u - t0) / g
-            extra.append(TimedAction(u, p, A.SetAimPoint(a.tower_id, x0 + (x - x0) * f, y0 + (y - y0) * f)))
-    if not extra:
-        return list(actions)
-    return sorted(list(actions) + extra, key=lambda a: int(a.tick))  # stable: recorded inputs first in a tick
-
-
-#: [heli-fill] the Heli Pilot's cursor target between the recorded ``move_target`` samples (:func:`fill_heli`), the
-#: Dartling fill's rule applied to the aircraft command: "linear" joins two samples at most
-#: :data:`HELI_FILL_MAX_GAP` ticks apart with one interpolated target per tick; "hold" = the recorded samples only.
-#: The record's move_target samples of a following Heli come one network period apart (29-31 ticks, DUDOYHT seat 1
-#: 1506 / 1535 / 1565 / 1595 / 1626 / 1655 / 1685); the owner's own Heli followed the live cursor in between.
-#: "hold" (2026-11-13, sim-audit: the 22 Heli seats of the 89 ZOMG probe records, sum over seats of |sim - record| lives
-#: at the last sample of rounds 1-5 / 6-10 / 11-15 / 16-20 / 21+: hold 42 / 296 / 519 / 285 / 42, linear 51 / 307 / 592
-#: / 343 / 67; better on 6 seats, worse on 8): the straight line between samples is not the cursor's path either.
-HELI_FILL = "hold"
-HELI_FILL_MAX_GAP = 34
-
-
-def fill_heli(actions: Sequence[TimedAction], mode: str | None = None) -> list[TimedAction]:
-    """[heli-fill] A replay record's inputs with the Heli Pilot's ``move_target`` filled in between the recorded
-    samples (rule :data:`HELI_FILL`, or ``mode``): only commands on a player's placed ``HeliPilot`` (by placement
-    ordinal) are filled; the inserted commands name the later sample's tower. Not idempotent: apply once."""
-    mode = HELI_FILL if mode is None else str(mode)
-    if mode not in ("hold", "linear"):
-        raise ValueError(f"heli fill {mode!r} not in ('hold', 'linear')")
-    if mode == "hold":
-        return list(actions)
-    placed: dict[int, list[str]] = {0: [], 1: []}
-    prev: dict[tuple[int, int], tuple[int, float, float]] = {}
-    extra: list[TimedAction] = []
-    for ta in sorted(actions, key=lambda a: int(a.tick)):
-        a = ta.action
-        p = int(ta.player)
-        if isinstance(a, A.PlaceTower):
-            placed.setdefault(p, []).append(a.tower)
-            continue
-        if not isinstance(a, A.TowerCommand) or a.command != "move_target" or ta.late or ta.tracker_only:
-            continue
-        k = ref_ordinal(int(a.tower_id)) if isinstance(a.tower_id, int) else None
-        own = placed.get(p, [])
-        if k is None or not 0 <= k < len(own) or own[k] != "HeliPilot" or len(a.args) < 2:
-            continue
-        t, x, y = int(ta.tick), float(a.args[0]), float(a.args[1])
-        last = prev.get((p, k))
-        prev[(p, k)] = (t, x, y)
-        if last is None or t <= last[0] or t - last[0] > HELI_FILL_MAX_GAP:
-            continue
-        t0, x0, y0 = last
-        g = t - t0
-        for u in range(t0 + 1, t):
-            f = (u - t0) / g
-            extra.append(TimedAction(u, p, A.TowerCommand(a.tower_id, "move_target",
-                                                          (x0 + (x - x0) * f, y0 + (y - y0) * f))))
-    if not extra:
-        return list(actions)
-    return sorted(list(actions) + extra, key=lambda a: int(a.tick))
+#: [hold-cmd] A replay record's Dartling aims (event 26) and Heli Pilot movement targets (event 27) are played as
+#: recorded, each held until the next one, as the game applies them: the receiver's
+#: ``CNetworkGameController::HandleEvent<26>`` @0x10021d2a6 calls ``CTowerManager::SetManualTargetPositions``
+#: @0x10016e1be (every ManualPassive tower: +0x264 / +0x268 = tower position + offset, facing set at once) and
+#: ``HandleEvent<27>`` @0x10021d366 calls ``CAircraft::SetMovementTarget`` @0x10029fe76 (+0x380 = pad position +
+#: offset); nothing moves the stored point until the next event. The sender sends the latest point on a timer when it
+#: changed: event 26 from ``CTowerManager::Process`` @0x10016de4c (+0xd0 counts down from +0xcc =
+#: ``settings.network.manual_targeting_sync_interval``, default 0.2 s), event 27 from ``CAircraft::NetworkTick``
+#: @0x10029febc (the tower's 0.5 s timer, ``CBaseTower::Process`` @0x1002b2658 +0x104).
 
 
 def ordinal_ref(k: int) -> int:
