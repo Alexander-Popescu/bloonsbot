@@ -298,7 +298,6 @@ def parted(S, R) -> None:
     and our accepted purchases, sales and eco sends with their ticks, each marked ``R`` when an outermost
     ``react.defend`` call of ours in the last 120 ticks returned an answer holding that action (its label beside it),
     else ``P`` (the plan's executor)."""
-    import math
     from collections import Counter
 
     from bloonsim.decision_core import plan as P
@@ -324,16 +323,12 @@ def parted(S, R) -> None:
         return value0(self, plan)
 
     def credit(self, r, plan, dropped):
-        c = credit0(self, r, plan, dropped)
-        op = P.open_steps(plan, r.state, S.ME, dropped)
-        acts = P.actions(plan.all[op[0]], r.state, S.ME, self.gd) if op else ()
-        cost = P.cost(acts, r.state, S.ME, self.gd) if acts else 0.0
-        cash = float(r.cash(S.ME))
-        now, t, h = self.buy_tick(r, cost) if cost and cost != math.inf else (None, None, None)
-        self._credit = dict(item=P.words(plan, op[0]) if op else None, cost=round(cost, 1), ccash=round(cash, 1),
-                            share=f"t_buy {t}, H {h}, (H - t_buy) / (H - now) "
-                                  + (f"{(h - t) / (h - now):.3f}" if h is not None and h > now else "-"),
-                            credit=round(c, 1))
+        rows = []
+        c = credit0(self, r, plan, dropped, rows)
+        self._credit = dict(item=" + ".join(f"[{P.words(plan, i)} ${cost:.0f} t_i {t} x {f:.3f} of gain {g:.0f}"
+                                            f" = {max(0.0, g * f):.0f}]" for i, cost, t, _h, f, g in rows) or None,
+                            cost=round(sum(x[1] for x in rows), 1), ccash=round(float(r.cash(S.ME)), 1),
+                            share=f"H {rows[0][3]}" if rows else "-", credit=round(c, 1))
         return c
 
     def end(self, g, name, *a):
@@ -939,7 +934,7 @@ def main() -> int:
                               f"{q['cash']} + sale {q['sale']} + ground {q['ground']} + income {q['income']:.0f} x "
                               f"{q['payouts']} = {q['income_term']} + farms 0.98 x ({q['farm_left']} + {q['farm_rate']}"
                               f" x {q['farm_rounds']}) = {q['farm_term']}) + credit {q.get('credit')} ({q.get('item')}, "
-                              f"cost {q.get('cost')}, cash {q.get('ccash')}, share {q.get('share')}); his {q['his']}\n"
+                              f"summed cost {q.get('cost')}, cash {q.get('ccash')}, {q.get('share')}); his {q['his']}\n"
                               f"PARTS {name} {x['name']} buys: " + "; ".join(q["buys"]), flush=True)
                     if x.get("flat"):
                         f = x["flat"]

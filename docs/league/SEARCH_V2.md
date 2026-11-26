@@ -230,11 +230,13 @@ Every call (`act`, `player.py:275`), in order:
   5. A game's economy, read at its end: `plan.economy` (`eco`: cash + the towers' sale + bananas on the ground +
      income x the payouts to the horizon tick H + farm output; H = `plan.horizon`, the match tick round
      max(`END_ROUND`, round + `MIN_ROUNDS_LEFT`) starts at by the table, `plan.table_start`: round 1 at the
-     `initial_round_delay` in ticks, 360) plus the credit (`credit`) for the plan's first open economy item: bought
-     at its projected tick t_buy (`buy_tick`: the first income payout tick at which the cash at the game's end +
-     income x the payouts since then pays its cost; now when the cash pays it; farm bananas not projected), credit
-     = max(0, gain x (H - t_buy) / (H - now)), gain the economy with the item bought now minus the economy now
-     (the existing bought-board copy); 0 when t_buy >= H. Its end (`end`): `lost`, lives left (`scored`), `dead`
+     `initial_round_delay` in ticks, 360) plus the credit (`credit`): the sum over the plan's open economy items in
+     plan order, i = 1, 2, ..., of max(0, gain_i x (H - t_i) / (H - now)), t_i (`buy_tick`) the first income
+     payout tick at which the cash at the game's end + income (as at the end) x the payouts since then pays cost_1
+     + ... + cost_i (now when the cash pays it; farm bananas not projected); the sum stops at the first item with
+     t_i >= H or with no price. gain_i: on one copy of the end board with items 1..i-1 already bought, given the
+     cash it is short of cost_i, item i's actions submitted and one tick stepped: the economy after minus before,
+     less the cash given. A purchase so moves one item from the credit into the reading. Its end (`end`): `lost`, lives left (`scored`), `dead`
      (over or no lives), `tick`, `eco` (0 dead), terms, each side's purchases, his sends.
   6. Of a rush game's candidates the one whose game ranks lower counts (`:463-464`, `:496`): dead, `score(0, 0,
      lives0, tick)`; alive, `score(eco, lives left, lives0)`; the game keeps every candidate and the counted tag.

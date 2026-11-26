@@ -14,9 +14,9 @@ K+2, the plan executed by ``react.run`` (the live rules, and the live reaction o
 set as spent), from one common start (:meth:`Game.lead`: the plan played to round K+2's start; round K = 1 from the
 match's start, round K > 1 from a copy of ``Game.lead0``, the prefix played once to round K's start in
 :meth:`Game.setup`), each scored by ``plan.score``: its economy ``plan.economy`` at the game's end (the cash at the
-horizon if nothing more is bought) plus the credit for the plan's first open economy item (:meth:`Game.credit`: what
-buying it now adds, scaled by (H - t_buy) / (H - now), t_buy the payout tick its cost is paid at, H the horizon
-tick), its lives and levels (dead below everything, every life past ``plan.spare`` of the game's starting lives
+horizon if nothing more is bought) plus the credit for the plan's open economy items (:meth:`Game.credit`: per
+item in plan order what buying it adds on the board with the items before it bought, scaled by (H - t_i) / (H -
+now), t_i the payout tick the items' summed cost to it is paid at, H the horizon tick), its lives and levels (dead below everything, every life past ``plan.spare`` of the game's starting lives
 before any economy) those of its end. A game ends when round K+2 is over and his sent bloons are gone or have
 leaked, the bot reacting to the last tick. In each round he is the eco
 peer (each round's :meth:`Game.eco_step`, what his defence leaves); in round K+2 the games part: (1) the stream;
@@ -520,33 +520,40 @@ class Game:
         x = n * float(self.gd.rules.give_cash_timer) - float(st.players[ME].income_timer)
         return now, now + max(0, math.ceil(x / DT - 1e-6)), h
 
-    def credit(self, r: Any, plan: Plan, dropped: set) -> float:
-        """A value game's end credit (:meth:`value` only; not in ``plan.economy``, not in the reaction): for
-        ``plan``'s first open economy item on ``r`` (``plan.open_steps``, the game's dropped steps), bought at its
-        projected tick t_buy (:meth:`buy_tick`), max(0, gain x (H - t_buy) / (H - now)), H the economy's horizon
-        tick; 0 when t_buy >= H. gain: the economy the board would have with that item bought now minus the economy
-        now, both by ``plan.economy`` (for an eco item, the same with its sends bought). The bought board: a copy of
-        ``r`` given the cash it is short of the cost, the item's actions (``plan.actions``) submitted, one tick
-        stepped, that cash taken back. 0 with no open economy item or no price for it."""
+    def credit(self, r: Any, plan: Plan, dropped: set, rows: list | None = None) -> float:
+        """A value game's end credit (:meth:`value` only; not in ``plan.economy``, not in the reaction): the sum over
+        ``plan``'s open economy items on ``r`` in plan order (``plan.open_steps``, the game's dropped steps), i = 1,
+        2, ..., of max(0, gain_i x (H - t_i) / (H - now)), H the economy's horizon tick, t_i the first income payout
+        tick at which our cash at the end + income x the payouts since then pays cost_1 + ... + cost_i
+        (:meth:`buy_tick`); the sum stops at the first item with t_i >= H or with no price. gain_i: on the bought
+        board of items 1..i-1 (a copy of ``r``), the economy (``plan.economy``) after item i is bought minus before,
+        less the cash it was given: the board given the cash it is short of cost_i, the item's actions
+        (``plan.actions``; an eco item: its sends) submitted, one tick stepped. So a purchase moves one item from the
+        credit into the reading. ``rows``: given, each item counted is appended as (index, cost_i, t_i, H,
+        (H - t_i) / (H - now), gain_i)."""
         from bloonsim.decision_core import plan as P
 
-        st = r.state
-        op = P.open_steps(plan, st, ME, dropped)
-        acts = P.actions(plan.all[op[0]], st, ME, self.gd) if op else ()
-        cost = P.cost(acts, st, ME, self.gd) if acts else math.inf
-        if not 0 < cost < math.inf:
-            return 0.0
-        now, t, h = self.buy_tick(r, cost)
-        if t >= h:
-            return 0.0
-        short = max(0.0, cost - float(r.cash(ME)))
-        q = r.clone()
-        if short:
-            self.fund(q, ME, short)
-        for a in acts:
-            q.submit(ME, a)
-        q.step(1)
-        return max(0.0, (self.eco(q) - short - self.eco(r)) * (h - t) / (h - now))
+        out, total, q = 0.0, 0.0, r.clone()
+        for i in P.open_steps(plan, r.state, ME, dropped):
+            acts = P.actions(plan.all[i], q.state, ME, self.gd)
+            cost = P.cost(acts, q.state, ME, self.gd) if acts else math.inf
+            if not 0 < cost < math.inf:
+                break
+            total += cost
+            now, t, h = self.buy_tick(r, total)
+            if t >= h:
+                break
+            before, short = self.eco(q), max(0.0, cost - float(q.cash(ME)))
+            if short:
+                self.fund(q, ME, short)
+            for a in acts:
+                q.submit(ME, a)
+            q.step(1)
+            gain = self.eco(q) - short - before
+            out += max(0.0, gain * (h - t) / (h - now))
+            if rows is not None:
+                rows.append((i, cost, t, h, (h - t) / (h - now), gain))
+        return out
 
     def end(self, g: Any, name: str, said: str, lives0: int, eco: float) -> dict:
         """A value game's end: lives lost, the lives left, what we bought, his sends the queue took, the economy
