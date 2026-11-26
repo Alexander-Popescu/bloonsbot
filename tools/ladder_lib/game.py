@@ -32,10 +32,10 @@ from typing import Any, Mapping, Sequence
 #: the bot's banana clicks are left out of the action lists (as ``league.game.run_game``)
 CLICKS = ("CollectAt", "HoverCollect")
 SCHEMA = "ladder-game/1"
-#: the ``--core`` argument's help (``ladder_lib.params.core_arg``; the plan bot takes no params: a non-empty one
-#: raises, ``league.bots.make_bot``)
-CORE_HELP = ("with --version worktree: RuleCoreV2 fields for the version's params, as a JSON object or a path to a "
-             "JSON file holding one (the version id then carries their hash)")
+#: the ``--core`` argument's help (``ladder_lib.params.core_arg``; the bot's ``decision_core.plan.Params`` fields,
+#: ``league.bots.make_bot``)
+CORE_HELP = ("with --version worktree: decision_core.plan.Params fields for the bot, e.g. '{\"DEFEND_MARGIN\": 2.0}', "
+             "as a JSON object or a path to a JSON file holding one (the version id then carries their hash)")
 
 
 # ------------------------------------------------------------------------------------------------------------------

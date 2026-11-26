@@ -32,15 +32,101 @@ PLANS_DIR = Path(__file__).resolve().parent / "plans"
 KINDS = ("buy", "upgrade", "eco")
 #: a tower is "at the spot" within this many pixels
 SPOT_PX = 4.0
-#: the round to whose end the economy is projected (a round number); and the least number of rounds counted ahead
-#: of the position's round, also past the end round (rounds)
-END_ROUND, MIN_ROUNDS_LEFT = 19, 4
-#: half the starting lives: leaks down to here are free, every life below is kept if anything keeps it
-HALF_LIVES = 75
-#: the lives above half are spread over this many rushes (:func:`spare`)
-BUFFER_RUSHES = 3
-#: the share of a farm's bananas counted (collection loss)
-FARM_COLLECT = 0.98
+
+
+@dataclass(frozen=True)
+class Params:
+    """Every number the bot decides by (``react``, ``player``, ``danger`` and this module), one object a player
+    carries (``player.PlanPlayer(params=)``) and passes to every function that reads one (``pr``); :data:`DEFAULT`
+    holds today's values and the module-level names of the same name are read from it."""
+
+    # ---- plan ----
+    #: the round to whose end the economy is projected (a round number)
+    END_ROUND: int = 19
+    #: the least number of rounds counted ahead of the position's round, also past the end round
+    MIN_ROUNDS_LEFT: int = 4
+    #: half the starting lives: leaks down to here are free, every life below is kept if anything keeps it
+    HALF_LIVES: int = 75
+    #: the lives above half are spread over this many rushes (:func:`spare`)
+    BUFFER_RUSHES: int = 3
+    #: the share of a farm's bananas counted (collection loss)
+    FARM_COLLECT: float = 0.98
+    #: a defence holds only if it would still hold with this many times the lives the fork loses
+    DEFEND_MARGIN: float = 1.25
+    # ---- react ----
+    #: the least a hold fork looks ahead (ticks); it runs on while a sent bloon is left (``run``'s ``sent``)
+    HOLD_TICKS: int = 1200
+    #: the player thinks this often (ticks)
+    THINK_TICKS: int = 60
+    #: the answers that hold are forked on with the plan and compared; of each resort at most this many
+    HOLD_N: int = 3
+    #: the checkpoint when the plan has no open step due by the next round's end: this many of its next open steps
+    GOAL_N: int = 3
+    #: the cap of a fork with a send stream or ``run``'s ``sent`` (ticks)
+    RUSH_TICKS: int = 3600
+    #: the bloon sets tried per budget: the largest by total RBE, each plain, camo, regrow and camo regrow
+    RUSH_N: int = 3
+    #: a kill is guaranteed only when the fork's damage is at least his lives times this (latency, fork error)
+    KILL_MARGIN: float = 1.25
+    #: a kill candidate whose fork does no damage is forked once more with the sends this many times our money pays;
+    #: when that is short too, it is not forked again until our money, the rounds or his lives have moved past it
+    KILL_AHEAD: float = 2.0
+    #: the forks a kill check may run in one think: a candidate (the most damage found so far first) is started only
+    #: when the most forks it can need fit in what is left of this (the first of a think always); the rest at the
+    #: next thinks
+    KILL_FORKS: int = 12
+    #: ticks from a kill's decision to its first send in the forks (live, each sale is clicked and verified, then
+    #: the send panel is opened, before the first send)
+    KILL_LAG: int = 450
+    #: a fork is stepped in chunks of this many ticks
+    CHUNK_TICKS: int = 30
+    #: the measured spots a new tower of a type is offered at (``react._spots``)
+    NEW_SPOTS: int = 3
+    # ---- danger ----
+    #: the share of its route a bloon has covered from which it counts as deep
+    REACT_PROGRESS: float = 0.6
+    #: the deep RBE that is danger
+    REACT_PROGRESS_RBE: float = 60.0
+    # ---- player ----
+    #: when the danger trigger fires, the next think comes this soon after the last (ticks)
+    URGENT_TICKS: int = 15
+    #: an accepted action whose effect is not seen this many ticks after its result is taken as lost; a refused one
+    #: waits this long after its second refusal in a row
+    RETRY_TICKS: int = 240
+    #: a planned placement is issued at most this many px (each axis) off its spot
+    JITTER_PX: float = 7.0
+    #: a placed tower is looked for this far from its issued spot (px)
+    MOVED_PX: float = 12.0
+    #: banana collection: settled within this many px between calls, or expiring within this many seconds; a
+    #: banana is clicked again after this many ticks; clicks this close (px) are one
+    SETTLE_PX: float = 1.5
+    EXPIRY_MARGIN_S: float = 2.0
+    RECLICK_TICKS: int = 30
+    CLICK_RADIUS: float = 12.0
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+#: today's values
+DEFAULT = Params()
+
+
+def params_from(d: dict[str, Any]) -> Params:
+    """A :class:`Params` from a plain dict of numbers: its keys over the defaults, each as the field's type; an
+    unknown key, or a value that type changes (2.5 for an int field), raises."""
+    bad = sorted(set(d) - set(Params.__dataclass_fields__))
+    if bad:
+        raise ValueError(f"unknown parameters {bad} (known: {sorted(Params.__dataclass_fields__)})")
+    out = {k: type(getattr(DEFAULT, k))(v) for k, v in d.items()}
+    bad = sorted(k for k in d if out[k] != d[k])
+    if bad:
+        raise ValueError(f"parameters {bad}: not a value of the field's type")
+    return replace(DEFAULT, **out)
+
+
+END_ROUND, MIN_ROUNDS_LEFT = DEFAULT.END_ROUND, DEFAULT.MIN_ROUNDS_LEFT
+HALF_LIVES, BUFFER_RUSHES, FARM_COLLECT = DEFAULT.HALF_LIVES, DEFAULT.BUFFER_RUSHES, DEFAULT.FARM_COLLECT
 #: the order of :func:`score` written as one number: a life lost past the spare outranks any economy, death
 #: outranks those;
 #: dead, a life leaked past the death outranks any tick of survival
@@ -48,24 +134,25 @@ _LIFE_RANK, _DEAD, _LEAK_RANK = 1e9, -1e15, 1e5
 
 
 def economy(liquid: float, income: float, farm_rate: float, farm_left: float, ground: float, rnd: int, gd: Any,
-            tick: int, timer: float) -> float:
+            tick: int, timer: float, pr: Params = DEFAULT) -> float:
     """The economy of a position, the one number of the plan search, the live reactions and the verdict: the cash
     it has at the horizon (the start of round E = :data:`END_ROUND`, or ``rnd`` + :data:`MIN_ROUNDS_LEFT` when that
     is later) if nothing more is bought, read in round ``rnd`` at match tick ``tick``, the income timer at ``timer``
     seconds. ``liquid`` (cash + what every tower sells for) + ``ground`` (the bananas on the ground) + ``income`` x
     the payouts from now to the tick H that round E starts at by the table (:func:`horizon`, :func:`payouts`)
     + :data:`FARM_COLLECT` x (``farm_left``, what the farms still drop this round, + ``farm_rate``, their bananas a
-    round, x the whole rounds after this one before round E). The farm term counts rounds, not ticks."""
+    round, x the whole rounds after this one before round E). The farm term counts rounds, not ticks. ``pr``: the
+    parameters (those three numbers)."""
     rnd = max(1, int(rnd))
-    e = max(END_ROUND, rnd + MIN_ROUNDS_LEFT)
-    return float(liquid) + float(ground) + float(income) * payouts(gd, timer, max(0, horizon(gd, rnd) - int(tick))) \
-        + FARM_COLLECT * (float(farm_left) + float(farm_rate) * (e - 1 - rnd))
+    e = max(pr.END_ROUND, rnd + pr.MIN_ROUNDS_LEFT)
+    return float(liquid) + float(ground) + float(income) * payouts(gd, timer, max(0, horizon(gd, rnd, pr) - int(tick))) \
+        + pr.FARM_COLLECT * (float(farm_left) + float(farm_rate) * (e - 1 - rnd))
 
 
-def horizon(gd: Any, rnd: int) -> int:
+def horizon(gd: Any, rnd: int, pr: Params = DEFAULT) -> int:
     """H of :func:`economy` read in round ``rnd``: the match tick round max(:data:`END_ROUND`, ``rnd`` +
     :data:`MIN_ROUNDS_LEFT`) starts at by the table (:func:`table_start`)."""
-    return table_start(gd, max(END_ROUND, max(1, int(rnd)) + MIN_ROUNDS_LEFT))
+    return table_start(gd, max(pr.END_ROUND, max(1, int(rnd)) + pr.MIN_ROUNDS_LEFT))
 
 
 def table_start(gd: Any, m: int) -> int:
@@ -97,7 +184,7 @@ def payouts(gd: Any, timer: float, ticks: int) -> int:
     return int((float(timer) + int(ticks) * DT) // float(gd.rules.give_cash_timer))
 
 
-def score(eco: float, lives: int, start: int, ticks: int = 0) -> float:
+def score(eco: float, lives: int, start: int, ticks: int = 0, pr: Params = DEFAULT) -> float:
     """The one order of positions, as one number, of an end with ``lives`` left from ``start`` (the lives the
     comparison starts from): dead is below everything (the fewer ``lives`` below zero, the leak past the death, the
     better, then the later the death, ``ticks``); alive, an end that lost at most :func:`spare` of ``start`` ranks
@@ -105,26 +192,25 @@ def score(eco: float, lives: int, start: int, ticks: int = 0) -> float:
     spare ranks below every end within it, and one below :data:`HALF_LIVES` below those). Lives have no price: the
     ranks only keep the levels apart."""
     return _DEAD + _LEAK_RANK * int(lives) + ticks if lives <= 0 else \
-        float(eco) - _LIFE_RANK * max(0, int(start) - spare(start) - int(lives))
+        float(eco) - _LIFE_RANK * max(0, int(start) - spare(start, pr) - int(lives))
 
 
-def spare(lives: int) -> int:
+def spare(lives: int, pr: Params = DEFAULT) -> int:
     """The lives what is on our side now may take from ``lives``: the lives above :data:`HALF_LIVES` over
     :data:`BUFFER_RUSHES` (none at or below half)."""
-    return max(0, int(lives) - HALF_LIVES) // BUFFER_RUSHES
+    return max(0, int(lives) - pr.HALF_LIVES) // pr.BUFFER_RUSHES
 
 
-#: a defence holds only if it would still hold with this many times the lives the fork loses
-DEFEND_MARGIN = 1.25
+DEFEND_MARGIN = DEFAULT.DEFEND_MARGIN
 
 
-def past(lost: int, lives: int, start: int) -> int:
+def past(lost: int, lives: int, start: int, pr: Params = DEFAULT) -> int:
     """The hold bar: the lives a fork that loses ``lost`` of ``lives`` goes past it, :data:`DEFEND_MARGIN` times
     ``lost`` (rounded up) minus what is left of the round's spare (``lives`` above ``start`` - :func:`spare` of
     ``start``, the line of :func:`score`; none below it); 0: the position holds. ``start``: the lives at the start
     of the current round (``react.round_lives``), so the spare renews each round. ``react.defend`` and ``react.licensed``
     give it our lives lost to the opponent's sent bloons only; ``react.kill`` all the lives he loses."""
-    return max(0, math.ceil(lost * DEFEND_MARGIN) - max(0, int(lives) - int(start) + spare(start)))
+    return max(0, math.ceil(lost * pr.DEFEND_MARGIN) - max(0, int(lives) - int(start) + spare(start, pr)))
 
 
 def dead(w: float) -> bool:
@@ -303,10 +389,10 @@ def eco_set(state: Any, me: int, gd: Any) -> str | None:
     +1 income is no higher than the cheapest rate of the sets unlocked in round 2, the one with the most income per
     tick its wave holds our queue slot (income per send / (count x interval): the queue's head wave spawns its count
     one interval apart and the next starts when it ends, ``engine.spawning.process_spawning``); ties: the cheaper
-    send. Kept per round of our side."""
+    send. Kept per side and round of that side."""
     from bloonsim.match.sends import quote
 
-    key = (id(gd), int(state.sides[int(me)].round.round))
+    key = (id(gd), int(me), int(state.sides[int(me)].round.round))
     if key not in _ECO:
         qs = [(s, quote(state, gd, int(me), s.name, False, False), quote(state, gd, int(me), s.name, False, False,
                                                                            round=2)) for s in gd.sends]
@@ -410,6 +496,7 @@ def words(plan: Plan, i: int) -> str:
     return txt if s.round is None else f"{txt} by round {max(1, int(s.round))}"
 
 
-__all__ = ["DEFEND_MARGIN", "END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "Plan",
+__all__ = ["DEFAULT", "DEFEND_MARGIN", "END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR",
+           "Params", "Plan", "params_from",
            "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "eco_set", "economy", "fit", "load", "next",
            "open_steps", "past", "payouts", "respot", "save", "score", "spare", "step_from", "table_start", "horizon", "tower_at", "words"]

@@ -16,17 +16,19 @@ KINDS = ("tables",)
 
 def make_bot(kind: str, gd: Any, towers: Sequence[str], tier: str, seed: int, params: Mapping[str, Any] | None,
              sink: Any) -> Any:
-    """The league bot. ``params``: the version's (the plan bot takes none: a non-empty one raises); ``sink``: the
-    decision log sink."""
+    """The league bot. ``params``: the version's, ``{"core": {name: value}}`` (``--core``): the bot's
+    ``plan.Params`` (``plan.params_from``; any other key raises); ``sink``: the decision log sink."""
+    from bloonsim.decision_core.plan import params_from
     from bloonsim.decision_core.player import PlanPlayer
 
     if tier not in TIERS:
         raise ValueError(f"unknown tier {tier!r} (one of {sorted(TIERS)})")
     if kind not in KINDS:
         raise ValueError(f"unknown bot kind {kind!r} (one of {KINDS})")
-    if params:
-        raise ValueError(f"the plan bot takes no version params (got {sorted(params)})")
-    return PlanPlayer(gd, log_sink=sink, seed=int(seed), towers=tuple(towers))
+    if set(params or {}) - {"core"}:
+        raise ValueError(f"the plan bot takes only 'core' version params (got {sorted(params)})")
+    return PlanPlayer(gd, log_sink=sink, seed=int(seed), towers=tuple(towers),
+                      params=params_from(dict((params or {}).get("core") or {})))
 
 
 def close_bot(player: Any) -> None:

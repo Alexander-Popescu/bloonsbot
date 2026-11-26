@@ -150,6 +150,9 @@ class Game:
         gd = self.gd
         self.map, self.side, self.k, self.lp, self.prefix = str(map_name), str(side), int(k), lp, prefix
         self.towers = tuple(G.BOT_TOWERS)
+        from bloonsim.decision_core.plan import DEFAULT
+
+        self.pr = DEFAULT  # the bot's parameters (``plan.Params``) in every game of the search
         lo = Loadout(self.towers, G.bot_powers_for(gd))  # his loadout only gives the test rush its Bloon Boost
         cfg = MatchConfig(map_name=self.map, loadouts=(lo, lo), seed=1, mode=mode, ruleset=ruleset,
                           map_sides=(self.side, SIDES[1 - SIDES.index(self.side)]),
@@ -259,7 +262,8 @@ class Game:
         (``react.run``'s ``line``; ``react.round_lives`` records the lives at the round's start in it)."""
         from bloonsim.decision_core import react as R
 
-        return R.run(r.state, ME, self.gd, ticks=max(1, int(ticks)), towers=self.towers, line=line, **kw)[3]
+        return R.run(r.state, ME, self.gd, ticks=max(1, int(ticks)), towers=self.towers, line=line, pr=self.pr,
+                     **kw)[3]
 
     def go(self, r: Any, m: int, kw: dict, est: int = 0) -> Any:
         """``r`` played by :meth:`fwd` to the start of round ``m``: to tick ``est`` at once, then ``CHUNK`` ticks
@@ -277,7 +281,7 @@ class Game:
         cash at the horizon if nothing more is bought)."""
         from bloonsim.decision_core.react import economy_of
 
-        return economy_of(r.state, ME, self.gd)
+        return economy_of(r.state, ME, self.gd, self.pr)
 
     def terms(self, r: Any) -> str:
         """The economy terms of ``r`` in words: the tick, cash, what the towers sell for, income, farm output."""
@@ -359,7 +363,7 @@ class Game:
         ticks = self.peers[self.k + 2]["ticks"]
         start = int(b.tick) - P.clock(b.state)[1]
         cands, said = [], []
-        for x in R.rushes(b.state, HIM, self.gd, budget):
+        for x in R.rushes(b.state, HIM, self.gd, budget, self.pr):
             a, boost = x[3][0], [y for y in x[3] if type(y).__name__ != "SendBloons"]
             rbe = float(x[1]) / max(1, sum(type(y).__name__ == "SendBloons" for y in x[3]))  # one send's RBE
             q = quote(b.state, self.gd, HIM, a.bloonset, a.camo, a.regrow)
@@ -368,7 +372,7 @@ class Game:
             g = b.clone()
             self.fund(g, HIM, budget)
             self.send(g, sched)
-            lost = R.run(g.state, ME, self.gd, by=HIM, whole=True, ticks=ticks + R.RUSH_TICKS)[0]
+            lost = R.run(g.state, ME, self.gd, by=HIM, whole=True, ticks=ticks + self.pr.RUSH_TICKS, pr=self.pr)[0]
             took = sum(type(y).__name__ == "SendBloons" for _o, y in sched)
             w = f"{n}x {a.bloonset}{' camo' * a.camo}{' regrow' * a.regrow} ${n * float(q.cost):.0f}"
             said.append(f"{w}: taken {took} (${took * float(q.cost):.0f}), {lost} lives")
@@ -458,7 +462,8 @@ class Game:
             return dict(steps=plan, line=ln, rival=(Plan(rival, ()), True))
 
         def rank(x: dict) -> float:  # a game's ``plan.score``: the worse rush for us counts
-            return P.score(0.0, 0, lives0, x["tick"]) if x["dead"] else P.score(x["eco"], x["scored"], lives0)
+            return P.score(0.0, 0, lives0, x["tick"], self.pr) if x["dead"] else \
+                P.score(x["eco"], x["scored"], lives0, pr=self.pr)
 
         for name, at in (("stream", 0), ("rush", 0), ("rush late", pm["ticks"] // 2)):
             g = base.clone()
@@ -501,8 +506,8 @@ class Game:
                                          dollars=d.get("dollars", 0.0), board=d.get("lives", 0), lost=y["lost"],
                                          eco=y["eco"], dead=y["dead"]) for d, y in outs]})
         if any(x["dead"] for x in games):
-            return P.score(0.0, 0, lives0, min(x["tick"] for x in games)), games
-        return P.score(sum(x["eco"] for x in games) / 3, min(x["scored"] for x in games), lives0), games
+            return P.score(0.0, 0, lives0, min(x["tick"] for x in games), self.pr), games
+        return P.score(sum(x["eco"] for x in games) / 3, min(x["scored"] for x in games), lives0, pr=self.pr), games
 
     def buy_tick(self, r: Any, cost: float) -> tuple[int, int, int]:
         """(now, t_buy, H) on ``r``: now its match tick; t_buy the first income payout tick at which our cash now +
@@ -513,7 +518,7 @@ class Game:
 
         st = r.state
         now, cash, inc = int(round(float(st.time) * 60.0)), float(r.cash(ME)), float(r.income(ME))
-        h = P.horizon(self.gd, P.clock(st)[0])
+        h = P.horizon(self.gd, P.clock(st)[0], self.pr)
         if cash >= cost:
             return now, now, h
         if inc <= 0:
