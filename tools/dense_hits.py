@@ -6,7 +6,8 @@ Real: the slot's frames AT+1..AT+N. Sim: the live loop's import of every frame u
 then ``live.state.fork_base``), run N ticks with no input (``--power``: one power cast) on the Python core
 (``core="cpp"``); its own natural / sent spawns are cleared each tick and every bloon that enters the real track
 (distance < 5) is added at the same tick (``engine.bloons.add_bloon``), so both fields get the same inflow. The
-weapon fires per (tower, slot) are the ticks a weapon enters or restarts its cooldown. Both are read the
+weapon fires per (tower, slot) are the ticks a weapon enters or restarts its cooldown (an aircraft's weapons under the
+aircraft's game id, ``Importer.aircraft_ids``; its position at +1 / +30 / +60 / +120 / +170). Both are read the
 same way per tick: per projectile (task record / sim projectile) its owner tower, pierce in its first frame, pierce
 used, lifetime, the bloons that left the track within (bloon radius + MARGIN) of its path that tick (each to the
 nearest projectile), and whether a bloon it popped was a child of a bloon the same projectile popped (child = a new
@@ -61,7 +62,21 @@ def _real_tick(fr, tr):
     tw = {t["id"]: (tr.tower_name(t["type"]), (t["ul0"], t["ul1"]), _MNAME.get(t["target_mode"], t["target_mode"]),
                     t["shots"], t["x"], t["y"], max((w["range"] for w in t["weapons"]), default=0.0))
           for t in fr.towers if not t["removed"]}
+    tw.update({a["id"]: (f"aircraft of {a['parent_id']}", None, None, a["shots"], a["x"], a["y"],
+                         max((w["range"] for w in a["weapons"]), default=0.0))
+               for a in fr.aircraft or () if not a["removed"]})
     return bl, pj, int(fr.player["lives"]) if fr.player else None, tw
+
+
+def _real_weapons(fr):
+    """{(tower or aircraft id, slot): (state, timer)} of a real frame (the input of :func:`_fires`)."""
+    return {(t["id"], w["slot"]): (int(w["state"]), float(w["timer"])) for t in (*fr.towers, *(fr.aircraft or ()))
+            if not t["removed"] for w in t.get("weapons", ())}
+
+
+def _inv(imp, slot):
+    """engine tower / aircraft id -> game id."""
+    return {e: g for d in (imp.tower_ids[slot], imp.aircraft_ids[slot]) for g, e in d.items()}
 
 
 def _sim_tick(ms, slot, gd, inv):
@@ -258,8 +273,7 @@ def farms(trace, slot, ats, n=600):
         for t in fr.towers:
             if t["id"] in farm_ids and any(snap.tick in (x, x + n) for x in ats):
                 tiers[(t["id"], snap.tick)] = (t["ul0"], t["ul1"])
-        rws.append((snap.tick, {(t["id"], w["slot"]): (int(w["state"]), float(w["timer"])) for t in fr.towers
-                                if not t["removed"] for w in t["weapons"]}))
+        rws.append((snap.tick, _real_weapons(fr)))
         names.update({t["id"]: (tr.tower_name(t["type"]), t["ul0"], t["ul1"]) for t in fr.towers})
         cur = set()
         for t in fr.tasks:
@@ -273,7 +287,7 @@ def farms(trace, slot, ats, n=600):
                   f"status, class, duration, remaining, layers, expired):", _statuses(fr, tr))
             f = fork_base(imp)
             f.config = replace(f.config, core="cpp")
-            forks[snap.tick] = (Match.from_state(f, gd), {e: g for g, e in imp.tower_ids[slot].items()})
+            forks[snap.tick] = (Match.from_state(f, gd), _inv(imp, slot))
     print("round starts (round, trace tick):", starts)
     rf = _fires(rws)
     for at, (m, inv) in sorted(forks.items()):
@@ -543,11 +557,22 @@ def main():
     ap.add_argument("--placements", action="store_true", help="per placement / upgrade: the delay to the first shot")
     ap.add_argument("--exits", action="store_true", help="the track distance of bloons in their last frame")
     ap.add_argument("--paths", action="store_true", help="the path index of the bloons entering, against the sim rule")
+    ap.add_argument("--towers", action="store_true", help="the tower types per slot and the tick each first appears")
     ap.add_argument("--map", action="store_true", help="TRACE is a map name: its spawn pattern and the sim's routes")
     a = ap.parse_args()
     if a.map:
         from bloonsim.data.gamedata import load_game_data
         map_routes(load_game_data(), a.trace)
+        return
+    if a.towers:
+        from bloonsim.trace.reader import Trace
+        p = Path(a.trace)
+        for f in sorted(p.rglob("*.btrace")) if p.is_dir() else [p]:  # a folder: every trace under it
+            tr, first = Trace.open(str(f)), {}
+            for fr in tr.frames():
+                for t in fr.towers:
+                    first.setdefault((fr.slot, tr.tower_name(t["type"])), fr.tick)
+            print(f.name, "tower types (slot, type: first tick):", dict(sorted(first.items())), flush=True)
         return
     if a.placements or a.exits or a.paths:
         from bloonsim.trace.reader import Trace
@@ -593,7 +618,7 @@ def main():
         return
     ctx = LiveContext.from_trace_context(tc)
     imp = Importer(ctx)
-    real, towers, roots, shots0, rws, sws = [], {}, defaultdict(list), {}, [], []
+    real, towers, roots, shots0, rws, sws, rair, sair = [], {}, defaultdict(list), {}, [], [], {}, {}
     seen, qprev = set(), None
     for snap in snapshots_of(tr.frames()):
         if snap.tick <= a.at:
@@ -611,8 +636,10 @@ def main():
             towers.update(tw)
             for i, v in tw.items():
                 shots0.setdefault(i, v[3])
-            rws.append((snap.tick, {(t["id"], w["slot"]): (int(w["state"]), float(w["timer"]))
-                                    for t in fr.towers if not t["removed"] for w in t["weapons"]}))
+            rws.append((snap.tick, _real_weapons(fr)))
+            if snap.tick - a.at in BL_AT:
+                rair[snap.tick] = {x["id"]: imp.ctx.xy(a.slot, float(x["x"]), float(x["y"]))
+                                   for x in fr.aircraft or () if not x["removed"]}
             for b in fr.bloons:  # the bloons entering the track: injected into the sim at the same tick
                 if b["id"] not in seen and not b["removed"] and float(b["distance"]) < 5:
                     m_ = int(b["status_mask"])
@@ -631,14 +658,15 @@ def main():
     print("tower modifiers at the fork:", {t.id: [(getattr(md, "name", None) or type(md).__name__) for md in
                                                   t.modifiers] for t in fork.sides[a.slot].towers.values()})
     m = Match.from_state(fork, gd)
-    inv = {e: g for g, e in imp.tower_ids[a.slot].items()}
+    inv = _inv(imp, a.slot)
     stw = {inv.get(t.id): t for t in fork.sides[a.slot].towers.values()}
     print("weapons at the fork (tower, slot): real state timer cooldown shots | sim phase timer cooldown_override shots")
-    for t in fr_at.towers:
+    for t in (*fr_at.towers, *(fr_at.aircraft or ())):
         for w in t["weapons"]:
             s_ = stw.get(t["id"])
             ws = s_.weapons[w["slot"]] if s_ is not None and w["slot"] < len(s_.weapons) else None
-            print(f"  ({t['id']}, {w['slot']}) {tr.tower_name(t['type'])}: {w['state']} {w['timer']:.4f} "
+            nm = f"aircraft of {t['parent_id']}" if "parent_id" in t else tr.tower_name(t["type"])
+            print(f"  ({t['id']}, {w['slot']}) {nm}: {w['state']} {w['timer']:.4f} "
                   f"{w['cooldown']:.4f} {w['shots']} | " + (f"{int(ws.phase)} {ws.timer:.4f} {ws.cooldown_override} "
                                                              f"{ws.shots_this_round}" if ws else "-"))
     sim_tw = {inv.get(t.id, -t.id): (float(t.x), float(t.y)) for t in fork.sides[a.slot].towers.values()}
@@ -659,7 +687,15 @@ def main():
         bl, pj, lives = _sim_tick(m.state, a.slot, gd, inv)
         sim.append((a.at + 1 + k, bl, pj, lives))
         sws.append((a.at + 1 + k, _sim_weapons(side, inv)))
+        if k + 1 in BL_AT:
+            sair[a.at + 1 + k] = {inv.get(t.id, -t.id): (float(t.x), float(t.y)) for t in side.towers.values()
+                                  if t.kind == "aircraft"}
     rf, sf = _fires(rws), _fires(sws)
+    for t_ in sorted(set(rair) | set(sair)):
+        print(f"aircraft at +{t_ - a.at} (id: real x y | sim x y):",
+              {i: (tuple(round(v, 1) for v in rair.get(t_, {}).get(i, ())),
+                   tuple(round(v, 1) for v in sair.get(t_, {}).get(i, ())))
+               for i in set(rair.get(t_, {})) | set(sair.get(t_, {}))})
     print("weapon fires (tower, slot): real n / sim n | real ticks | sim ticks")
     for k in sorted(set(rf) | set(sf), key=str):
         print(f"  {k} {towers.get(k[0], ('?',))[0]}: {len(rf.get(k, []))} / {len(sf.get(k, []))} | "
