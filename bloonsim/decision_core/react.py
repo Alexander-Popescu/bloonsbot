@@ -957,7 +957,7 @@ def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int
     after ``sales``; ("", []) with none. A fork a candidate."""
     him = 1 - int(me)
     n, cs = _threats(state, me, gd, until)
-    key = (id(state), int(state.tick), tuple(repr(a) for a in sales), n)
+    key = (id(state), int(state.tick), tuple(repr(a) for a in sales), n, int(me))
     if key not in _COUNTER:  # once a think, a funding level and a payout count: every candidate there reuses it
         if any(k[:2] != key[:2] for k in _COUNTER):
             _COUNTER.clear()
@@ -1112,7 +1112,8 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
               for level in levels]
         xs = [(level, x) for level, x in xs if x is not None]
         most = 1 + sum(3 + 2 * (type(x[3][-1]).__name__ != "SendBloons") + threats * all(
-            q[:3] != (id(state), int(state.tick), tuple(map(repr, sold(level)))) for q in _COUNTER) for level, x in xs)
+            q[:3] + q[4:] != (id(state), int(state.tick), tuple(map(repr, sold(level))), int(me)) for q in _COUNTER)
+            for level, x in xs)
         if k and forks_here() - f0 + most > KILL_FORKS:  # the rest at the next thinks
             break
         count(why[_name(c)])

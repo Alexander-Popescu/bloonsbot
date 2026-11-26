@@ -3,14 +3,15 @@
 The spec (plain JSON; names are the game data's: ``gd.towers``, ``gd.sends``, ``gd.powers``)::
 
     {"kind": "script", "name": str, "loadout": [three tower names], "powers": [names] (default the bot's),
-     "build": [item, ...], "sends": [item, ...], "eco": {...} or null}
+     "build": [item, ...], "sends": [item, ...], "eco": {...} or null, "max_round": R (the arena's round cap)}
 
 ``build``: played one item at a time in list order, each from the start of its ``round`` (default 0: at once) at
 the first call the cash covers it (an item refused is issued again; one with no spot is skipped):
 
 * ``{"round": R, "place": T}``: tower T at its first free book spot, else its best free coverage spot within its
-  range on our side (``maps_ai.placement.placement_candidates``); with ``"spot": [x, y]`` at the legal spot nearest
-  it (``nearest_legal``; the way to place a tower with no range, a farm);
+  range on our side (``maps_ai.placement.placement_candidates``); an eco tower (a farm) at the legal spot nearest
+  the map plan's n-th spot of its type (``plan.load``; n: the towers of the type standing, the last spot once they
+  are used); with ``"spot": [x, y]`` at the legal spot nearest it (``nearest_legal``);
 * ``{"round": R, "upgrade": i, "path": p}``: one tier on path p (0 or 1) of the i-th tower this script placed (0:
   the first).
 
@@ -58,16 +59,25 @@ class ScriptPlayer:
         self.notes: list[str] = []
 
     def stats(self) -> dict[str, Any]:
-        return {"build_done": self.i, "notes": self.notes[-20:]}
+        return {"build_done": self.i, "placed": list(self.placed), "sends_fired": sorted(self.fired),
+                "stream_left": len(self.stream), "notes": self.notes[-20:]}
 
     def _build(self, st: Any, me: int, it: Mapping[str, Any]) -> Any:
+        from bloonsim.decision_core import plan as P
+        from bloonsim.economy.sells import ECO_TOWERS
         from bloonsim.maps_ai.placement import nearest_legal, placement_candidates
         from bloonsim.match.actions import PlaceTower, UpgradeTower
 
         if "place" in it:
-            t = str(it["place"])
-            if it.get("spot") is not None:
-                q = nearest_legal(st.sides[me], self.gd, t, float(it["spot"][0]), float(it["spot"][1]))
+            t, sd = str(it["place"]), st.sides[me]
+            spot = it.get("spot")
+            if spot is None and t in ECO_TOWERS:  # the map plan's spots of the type, the next not yet used
+                spots = [s.spot for s in P.load(str(sd.map_name), str(sd.map_side)).all
+                         if s.kind == "buy" and s.tower == t]
+                n = sum(x.type_name == t for x in sd.towers.values())
+                spot = spots[min(n, len(spots) - 1)] if spots else None
+            if spot is not None:
+                q = nearest_legal(sd, self.gd, t, float(spot[0]), float(spot[1]))
                 return None if q is None else PlaceTower(t, *q)
             pc = placement_candidates(st, self.gd, me, (t,))
             return pc[0][1] if pc else None

@@ -304,10 +304,10 @@ def eco_set(state: Any, me: int, gd: Any) -> str | None:
     +1 income is no higher than the cheapest rate of the sets unlocked in round 2, the one with the most income per
     tick its wave holds our queue slot (income per send / (count x interval): the queue's head wave spawns its count
     one interval apart and the next starts when it ends, ``engine.spawning.process_spawning``); ties: the cheaper
-    send. Kept per round of our side."""
+    send. Kept per round of our side and per player."""
     from bloonsim.match.sends import quote
 
-    key = (id(gd), int(state.sides[int(me)].round.round))
+    key = (id(gd), int(state.sides[int(me)].round.round), int(me))
     if key not in _ECO:
         qs = [(s, quote(state, gd, int(me), s.name, False, False), quote(state, gd, int(me), s.name, False, False,
                                                                            round=2)) for s in gd.sends]
