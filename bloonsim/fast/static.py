@@ -349,7 +349,7 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "IncomeChange (Economy powers)": "fs_powers.cpp",
     "Movement MoveToTouch": "fs_projectiles.cpp",
     # [package 3] the fs_tasks.cpp ones are all native now: [sim-cobra] the Cobra tasks BloonAdjustment /
-    # BoostReducer / PlayerDamage (and TransferGame, a report); [C8-5] ChangeSubtaskEnabled (Heli x/4 aircraft:
+    # BoostReducer / PlayerDamage and TransferGame (Misdirection, live "transfer_game"); [C8-5] ChangeSubtaskEnabled (Heli x/4 aircraft:
     # runtime disabled_tasks, TT3_CHANGE_SUBTASK)
 }
 
@@ -1033,15 +1033,22 @@ def _c_player_damage(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ..
              pd_min_health=int(p.get("MinHealth", 0)) & 0xFFFFFFFF)
 
 
-def _c_report(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
-    """tasks.special.binary_only for TransferGame (Cobra x/4 Misdirection): ``report_unimplemented(task.type)``, the
-    RedeployTower report node (fs_aircraft.cpp TT_AIR_REPORT reads only the node's type name)."""
+TT3_TRANSFER_GAME = 55  # fs_tasks.h TT_TRANSFER_GAME (50-53 are package 5's)
+
+
+def _c_transfer_game(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.transfer_game (Cobra x/4 Misdirection): ``tg_cd`` = f32(CooldownTimes[type]) per type_idx,
+    -1.0 for a type without a key (the values are positive); its children are not run."""
+    cds = task.params.get("CooldownTimes") or {}
+    if any(not float(v) > 0.0 for v in cds.values()):
+        raise SpecUnsupported("TransferGame.CooldownTimes value")
     d["children"] = []
-    d["code"] = TT_AIR_REPORT
+    d.update(code=TT3_TRANSFER_GAME,
+             tg_cd=[f32(float(cds[n])) if n in cds else -1.0 for n in gd.bloon_order])
 
 
 NODE_COMPILERS.update({"BloonAdjustment": _c_bloon_adjustment, "BoostReducer": _c_boost_reducer,
-                       "PlayerDamage": _c_player_damage, "TransferGame": _c_report})
+                       "PlayerDamage": _c_player_damage, "TransferGame": _c_transfer_game})
 _LAUNCHED: "weakref.WeakKeyDictionary[Any, dict[str, frozenset[str]]]" = weakref.WeakKeyDictionary()
 
 

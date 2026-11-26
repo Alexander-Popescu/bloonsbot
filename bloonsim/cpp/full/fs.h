@@ -890,7 +890,7 @@ struct Task {
     Box<RoundDurTask> rd;  // TK_ROUND_DURATION
     Box<ColTask> c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
     Box<PwTask> pw;  // package 8 power live kinds TK_PW_* (fs_powers.h; id() reads pw->id, which c.id mirrored before)
-    bool is_live3() const { return kind >= TK_TIMER && kind <= TK_SPAWN_EVENT; }
+    bool is_live3() const { return kind >= TK_TIMER && kind <= TK_TRANSFER; }
     bool is_pw() const { return kind >= TK_PW_PROFILE && kind <= TK_PW_WIPE; }
     i64 id() const {
         if (kind == TK_PROJECTILE) return p.id;

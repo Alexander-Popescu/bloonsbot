@@ -499,6 +499,66 @@ static void leave_natural_list(Side& side, i64 row) {
     }
 }
 
+// [misdir] engine.tasks.special._transfer_bloon (CTransferGameTask::TransferGame @0x1006164f4, then
+// CBloonManager::Add(b, false, false) @0x100109612 on the other field): off `src` (its natural list), on `dst` with a new
+// id at distance 0 of its natural path (pattern rotation, natural spawn modifiers without the rank increase, the
+// natural list, CBloonSpawnedEvent), the screen point kept; the sparse entries go with it (ug_hold dropped)
+i64 transfer_bloon(Ctx& c, Side& src, i64 row, Side& dst, double wx, double wy, double* ax, double* ay) {
+    const Data& d = c.d;
+    Bloons& b = src.bloons;
+    b.alive[row] = 0;
+    leave_natural_list(src, row);
+    i64 node = natural_spawn_node(dst);
+    advance_pattern(dst);
+    i64 nid = c.s.new_id();
+    int ti = (int)b.type_idx[row];
+    double health = b.health[row], mx = b.max_health[row];
+    std::vector<StatusInst> sts;
+    if (b.statuses.st[row]) sts = std::move(b.statuses.v[row]);
+    b.statuses.st[row] = 0;
+    b.statuses.v[row].clear();
+    if (!dst.spawn_modifiers.empty()) {
+        double h2 = mx;
+        std::vector<StatusInst> nw;
+        pw_apply_at_spawn(c, dst, ti, false, &h2, &nw, false);
+        if (h2 != mx) health = mx = h2;  // HealthMultiplier: health = max health
+        for (auto& s : nw) {
+            bool have = false;
+            for (auto& e : sts)
+                if (e.bit == s.bit) have = true;
+            if (!have) sts.push_back(std::move(s));  // AddStatusEffect refresh 0
+        }
+    }
+    const Route* r = dst.ms->route(node);
+    float lx, ly;
+    bool ug_here;
+    route_point(*r, 0.0f, &lx, &ly, &ug_here);
+    float ox, oy;
+    field_origin(dst, &ox, &oy);
+    NewRow nr;
+    nr.id = nid; nr.type_idx = ti; nr.spawned = b.spawned_type_idx[row]; nr.health = F(health); nr.max_health = F(mx);
+    nr.route = node; nr.distance = 0.0f; nr.x = F(f32(wx - (double)ox)); nr.y = F(f32(wy - (double)oy));
+    nr.camo = b.camo[row]; nr.regrow = b.regrow[row]; nr.regrow_timer = b.regrow_timer[row];
+    nr.sent = false; nr.natural = true; nr.underground = d.bloons[ti].can_ug && ug_here;
+    nr.spawn_round = b.spawn_round[row]; nr.freeplay = b.freeplay[row];
+    if (!sts.empty()) { nr.st_statuses = stamp(); nr.statuses = std::move(sts); }
+    if (b.hit_ring.st[row]) { nr.st_ring = stamp(); nr.ring = std::move(b.hit_ring.v[row]); }
+    if (b.moab_ancestors.st[row]) { nr.st_anc = stamp(); nr.anc = std::move(b.moab_ancestors.v[row]); }
+    if (b.overflow.st[row]) { nr.st_ovf = stamp(); nr.ovf = b.overflow.v[row]; }
+    if (b.last_damage_type.st[row]) { nr.st_ldt = stamp(); nr.ldt = b.last_damage_type.v[row]; }
+    if (b.engine_flags.st[row]) { nr.st_ef = stamp(); nr.ef = b.engine_flags.v[row]; }
+    if (b.regrow_history.st[row]) { nr.st_hist = stamp(); nr.hist = std::move(b.regrow_history.v[row]); }
+    sp_drop(b.hit_ring, row); sp_drop(b.moab_ancestors, row); sp_drop(b.overflow, row);
+    sp_drop(b.last_damage_type, row); sp_drop(b.engine_flags, row); sp_drop(b.regrow_history, row);
+    sp_drop(b.ug_hold, row);
+    append_row(dst.bloons, nr);
+    dst.round.natural_alive += 1;
+    if (!dst.tasks.empty() || !dst.pending_tasks.empty()) on_bloon_spawned(c, dst, nid);
+    *ax = (double)r->xs[0];
+    *ay = (double)r->ys[0];
+    return nid;
+}
+
 static void do_leak(Ctx& c, Side& side, i64 row) {
     Bloons& b = side.bloons;
     i64 ti = b.type_idx[row];

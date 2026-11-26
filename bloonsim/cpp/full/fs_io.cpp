@@ -728,6 +728,18 @@ static bool node_from(PyObject* d, TaskNode* n) {
             return dk_i64(d, "br_kind", &n->x.br_kind) && dk_f64(d, "br_amount", &n->x.br_amount);
         case TT_PLAYER_DAMAGE:  // [sim-cobra] static.py _c_player_damage
             return dk_i64(d, "pd_amount", &n->x.pd_amount) && dk_i64(d, "pd_min_health", &n->x.pd_min_health);
+        case TT_TRANSFER_GAME: {  // static.py _c_transfer_game: tg_cd per type_idx
+            PyObject* g = getk(d, "tg_cd");
+            if (!g) return false;
+            Seq cs(g);
+            if (!cs.ok()) return false;
+            for (Py_ssize_t i = 0; i < cs.size(); i++) {
+                double v;
+                if (!as_f64(cs[i], &v)) return false;
+                n->x.tg_cd.push_back(v);
+            }
+            return true;
+        }
         default: return col_node_from(d, n);  // fs_collectables.cpp (true for the other codes)
     }
 }
@@ -1323,6 +1335,17 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
                ints_from(s[4], &l.totals) && as_f64(s[5], &l.elapsed) && as_bool(s[6], &task.alive) &&
                as_bool(s[7], &l.remove_on_round_end);
     }
+    if (PyUnicode_CompareWithASCIIString(tag, "transfer_game") == 0) {
+        // ("transfer_game", id, owner_tower, owner_player, bloon, bloon_side, pos, target, arrival, transferred, alive,
+        // remove_on_round_end): no reference
+        if (s.size() != 12) { PyErr_SetString(PyExc_ValueError, "transfer_game tuple"); return false; }
+        task.kind = TK_TRANSFER;
+        l.has_target = true;
+        return as_i64(s[1], &l.id) && as_i64(s[2], &l.owner_tower) && as_i64(s[3], &l.owner_player) &&
+               as_i64(s[4], &l.target_bloon) && as_i64(s[5], &l.bside) && pt_from(s[6], &l.px, &l.py) &&
+               pt_from(s[7], &l.tpx, &l.tpy) && pt_from(s[8], &l.ox, &l.oy) && as_bool(s[9], &l.transferred) &&
+               as_bool(s[10], &task.alive) && as_bool(s[11], &l.remove_on_round_end);
+    }
     // (+2: the modifier_snapshot, then [package 8] the embedded spec: None | (TaskSpec, node path in the spec))
     if (PyUnicode_CompareWithASCIIString(tag, "timer") == 0) { kind = TK_TIMER; want = 25; }
     else if (PyUnicode_CompareWithASCIIString(tag, "timerfire") == 0) { kind = TK_TIMERFIRE; want = 25; }
@@ -1418,7 +1441,8 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
 
 // the tag of a package-3 live tuple (else the tuple belongs to fs_collectables.cpp col_task_from)
 static bool is_live3_tag(PyObject* tag) {
-    static const char* tags[] = {"timer", "timerfire", "effect", "aoe", "chain", "sacrifice", "bloon_spawned_event"};
+    static const char* tags[] = {"timer", "timerfire", "effect", "aoe", "chain", "sacrifice", "bloon_spawned_event",
+                                 "transfer_game"};
     for (const char* x : tags)
         if (PyUnicode_CompareWithASCIIString(tag, x) == 0) return true;
     return false;
@@ -1429,6 +1453,10 @@ static PyObject* live_to(const Data& d, const Task& task) {
     if (task.kind == TK_SACRIFICE)
         return Py_BuildValue("(sLLLNdNN)", "sacrifice", l.id, l.owner_tower, l.owner_player, ints_to_list(l.totals),
                              l.elapsed, bool_py(task.alive), bool_py(l.remove_on_round_end));
+    if (task.kind == TK_TRANSFER)
+        return Py_BuildValue("(sLLLLLNNNNNN)", "transfer_game", l.id, l.owner_tower, l.owner_player, l.target_bloon,
+                             l.bside, pt_py(l.px, l.py), pt_py(l.tpx, l.tpy), pt_py(l.ox, l.oy),
+                             bool_py(l.transferred), bool_py(task.alive), bool_py(l.remove_on_round_end));
     const char* tag = task.kind == TK_TIMER ? "timer" : task.kind == TK_TIMERFIRE ? "timerfire"
                       : task.kind == TK_EFFECT ? "effect" : task.kind == TK_AOE ? "aoe"
                       : task.kind == TK_SPAWN_EVENT ? "bloon_spawned_event" : "chain";

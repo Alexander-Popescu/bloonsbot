@@ -351,6 +351,13 @@ u64 regen_high_bits(Side& side, i64 row);
 float regrow_rate(Side& side, i64 row, u64 high_bits = 0, bool split = false);
 bool needs_interleave(const Bloons& b);
 void status_on_delete(Ctx& c, Side& side, i64 row);
+// [misdir] CBloon::RemoveStatusEffect(mask), status.set_bloon_flags, the Misdirection marker (TransferGame)
+void status_remove_mask(Ctx& c, Side& side, i64 row, u64 mask);
+void status_set_flags(Bloons& b, i64 row, i64 on, i64 off);
+void status_add_misdirection(Bloons& b, i64 row);
+// [misdir] special._transfer_bloon (fs_bloons.cpp): the row moves from `src` to `dst` as Add(b, false, false) puts it
+// there, at the screen point (wx, wy); returns its new id, *ax / *ay = the start of its new path (screen)
+i64 transfer_bloon(Ctx& c, Side& src, i64 row, Side& dst, double wx, double wy, double* ax, double* ay);
 void status_on_pop(Ctx& c, Side& side, i64 prow, const std::vector<i64>& child_ids, bool del);
 void status_on_regrow(Ctx& c, Side& side, i64 old_row, i64 new_row);
 void status_remove_on_pop(Side& side, const std::vector<i64>& child_ids);
