@@ -52,6 +52,30 @@ Database `game_data/ida/round.i64`, `tools/ida_run.py --db round`. Sim: Python `
   the vfunc `Process`, then removal when +0x184 is set (`CTowerRemovedEvent`), in vector order; pending towers are added
   after the loop and the vector is draw-sorted.
 
+## The Heli Pilot's movement point and facing (database `frame2`)
+- `CAircraftManager::Input` @0x100101ebc (every frame): the pointer position (`CInput::GetPosition(0, 1)`, while a
+  touch is held `GetPosition(0, 2)`); when it is inside the map (`CMap::IsOutOfBounds(p, -25)` false), every
+  aircraft in mode 4 (FollowPlayer, `+0x340`) whose pad (`+0x428`) exists (on touch input: pad `+0x144` clear) and
+  whose pad placement rect (`GetPlacementRect`) does not contain the point gets `SetMovementTarget(p, 0)`. With a
+  mouse no press is needed: the helicopter follows the cursor.
+- `CAircraft::SetMovementTarget` @0x10029fe76: `+0x380/+0x384` = p; with notify 0 and a changed point the send flag
+  `+0x33f` = 1.
+- `CAircraft::NetworkTick` @0x10029febc (from the tower's 0.5 s timer in `CBaseTower::Process`, `+0x104` reset to
+  0.5): when `+0x33f` is set, network event 27 (`SOpponentMovementPositionChanged`: tower id `+0x110`, point − pad
+  position), then `+0x33f` = 0. So the other client, and the record, see the movement point at most once per 0.5 s,
+  only when it changed since the last send; the owner's helicopter flew to the live cursor every frame in between.
+- `CAircraft::UpdateRotationToTarget` @0x10029fa6a: only with `+0x261` (RotatesToTarget); max turn `4.25 × dt`;
+  goal vector = Patrol point (mode 2), movement point − position (modes 4 and 8), pursuit bloon − position (0x20);
+  no turn when `|v|² < 7000.0` (0x45dac000); the difference to the current facing wrapped to [−π, π] and clamped;
+  rotation = deg(result) + 90. Sim `update_rotation_to_target` (aircraft.py:691-707) / `fs_aircraft.cpp`: same.
+- Facing toward a bloon: `CWeapon::RotateToFaceTarget` (BeginFiring and every wind-up tick) sets the rotation to the
+  target's direction when `+0x261` is set and the weapon is not TargetsIndependently; `ForwardFiring` then fires
+  along that facing. Sim `weapons._rotate_to_face_target` (weapons.py:305-335): same, aircraft branch included.
+- `CAircraft::FindTargetFromParentMode` @0x10029de16 (pad mode: 1 First global, 2 Last within 1000, 4 Close within
+  1000, 8 Strong global, else none) is used only for the curve flight of carrier planes; the helicopter's weapon
+  targets with its own mode (First) and range from its own position (`CBaseTower::ProcessWeapon`), so the pad's mode
+  Any plays no part in its firing.
+
 ## Not re-read in this pass
 `UpdateMotionOffPath` @0x10029f35c, `AvoidOtherAircraft` @0x10029f8f8, `UpdateRotationToTarget` @0x10029fa6a, the
 generic move and Pursuit (0x10029eb12 onwards), `GenerateCurveToTarget` @0x10029df00, the C++ copies in
