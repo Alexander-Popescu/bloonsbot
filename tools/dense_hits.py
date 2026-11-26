@@ -157,6 +157,85 @@ def _ranks(ticks, P, tw_pos):
     return out
 
 
+def farms(trace, slot, ats, n=600):
+    """Per fork tick in ``ats`` (one import pass, ``live.state.fork_base`` at each): per farm weapon of field ``slot``
+    the next four fire ticks (:func:`_fires`) real against the sim run ``n`` ticks with no input, and the bananas
+    it spawned in those ``n`` ticks (real: new ``CCollectableTask`` records of that tower; sim: new collectables) with
+    the sim's banana value (``CollectableState.value * money_multiplier``) as cash; the round starts seen."""
+    from dataclasses import replace
+
+    from bloonsim.live.importer import Importer, LiveContext, snapshots_of
+    from bloonsim.live.state import fork_base
+    from bloonsim.match.match import Match
+    from bloonsim.trace import dataset as DS
+    tc = DS.open_context(trace)
+    tr, gd = tc.trace, tc.gd
+    imp = Importer(LiveContext.from_trace_context(tc))
+    forks, rws, rban, seen, rnd, starts, tiers, names = {}, [], defaultdict(list), set(), None, [], {}, {}
+    end = max(ats) + n
+    for snap in snapshots_of(tr.frames()):
+        if snap.tick > end:
+            break
+        imp.update(snap)
+        fr = snap.frames.get(slot)
+        if fr is None:
+            continue
+        r = int((fr.round or {}).get("round") or 0)
+        if r != rnd:
+            starts.append((r, snap.tick))
+            rnd = r
+        farm_ids = {t["id"] for t in fr.towers if tr.tower_name(t["type"]) == "BananaFarm"}
+        for t in fr.towers:
+            if t["id"] in farm_ids and any(snap.tick in (x, x + n) for x in ats):
+                tiers[(t["id"], snap.tick)] = (t["ul0"], t["ul1"])
+        rws.append((snap.tick, {(t["id"], w["slot"]): (int(w["state"]), float(w["timer"])) for t in fr.towers
+                                if not t["removed"] for w in t["weapons"]}))
+        names.update({t["id"]: (tr.tower_name(t["type"]), t["ul0"], t["ul1"]) for t in fr.towers})
+        cur = set()
+        for t in fr.tasks:
+            if tr.classes.get(t["vtable"], "").endswith("CCollectableTask"):
+                cur.add(t["ptr"])
+                if t["ptr"] not in seen and t["owner_tower_id"] in farm_ids:  # new since the frame before
+                    rban[t["owner_tower_id"]].append(snap.tick)
+        seen = cur
+        if snap.tick in ats:
+            f = fork_base(imp)
+            f.config = replace(f.config, core="cpp")
+            forks[snap.tick] = (Match.from_state(f, gd), {e: g for g, e in imp.tower_ids[slot].items()})
+    print("round starts (round, trace tick):", starts)
+    rf = _fires(rws)
+    for at, (m, inv) in sorted(forks.items()):
+        sws, sban, sval, ids = [], defaultdict(list), defaultdict(list), set()
+        side = m.state.sides[slot]
+        for k in range(n):
+            m.step(1)
+            t_ = at + 1 + k
+            sws.append((t_, {(inv.get(t.id, -t.id), j): (int(w.phase), float(w.timer)) for t in side.towers.values()
+                             for j, w in enumerate(t.weapons) if w is not None}))
+            for c in side.tasks.values():
+                if getattr(c, "kind", None) == "collectable" and c.id not in ids:
+                    ids.add(c.id)
+                    g = inv.get(c.owner_tower, -c.owner_tower)
+                    sban[g].append(t_)
+                    sval[g].append(float(c.value) * float(c.money_multiplier))
+        sf = _fires(sws)
+        print(f"fork at {at} (round {max((r for r, t in starts if t <= at), default=0)}):")
+        for k in sorted(set(sf) | {kk for kk in rf if any(at < x <= at + n for x in rf[kk])}, key=str):
+            re_ = [x for x in rf.get(k, []) if at < x <= at + n]
+            if names.get(k[0], ("",))[0] != "BananaFarm":  # other towers: only a first-four mismatch > 2 ticks
+                s4 = sf.get(k, [])[:4]
+                if len(s4) != len(re_[:4]) or any(abs(x - y) > 2 for x, y in zip(re_[:4], s4)):
+                    print(f"  tower {k} {names.get(k[0])}: next fires real {re_[:4]} sim {s4}")
+                continue
+            v = sval.get(k[0]) or [0.0]
+            nb_r = sum(1 for x in rban.get(k[0], []) if at < x <= at + n)
+            nb_s = len(sban.get(k[0], []))
+            print(f"  farm {k} tiers real {tiers.get((k[0], at))}..{tiers.get((k[0], at + n))}: next fires real "
+                  f"{re_[:4]} sim {sf.get(k, [])[:4]} | bananas {nb_r} / {nb_s} cash at {S.mean(v):.1f} each: "
+                  f"{nb_r * S.mean(v):.0f} / {sum(v):.0f} | banana ticks real "
+                  f"{[x for x in rban.get(k[0], []) if at < x <= at + n]} sim {sban.get(k[0], [])}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("trace")
@@ -167,7 +246,11 @@ def main():
     ap.add_argument("--detail", type=int, help="a real tower id: its projectiles one by one")
     ap.add_argument("--power", nargs=2, help="NAME TICK: the sim activates this power so that it acts in trace tick "
                                              "TICK (a real cast inside the window)")
+    ap.add_argument("--farms", help="AT,AT,...: the farms' next fires and bananas after a fork at each tick")
     a = ap.parse_args()
+    if a.farms:
+        farms(a.trace, a.slot, [int(x) for x in a.farms.split(",")])
+        return
     from bloonsim.engine.targeting import bloon_static
     from bloonsim.live.importer import Importer, LiveContext, snapshots_of
     from bloonsim.trace import dataset as DS
@@ -203,6 +286,8 @@ def main():
         fr = snap.frames.get(a.slot)
         if fr is None:
             continue
+        if snap.tick == a.at:
+            fr_at = fr
         q = sum(int(w["count"]) for w in fr.waves if w["queue"] == 0)
         sent_now, qprev = qprev is not None and q < qprev, q
         if a.at < snap.tick <= a.at + a.n:
@@ -232,6 +317,15 @@ def main():
                                                   t.modifiers] for t in fork.sides[a.slot].towers.values()})
     m = Match.from_state(fork, gd)
     inv = {e: g for g, e in imp.tower_ids[a.slot].items()}
+    stw = {inv.get(t.id): t for t in fork.sides[a.slot].towers.values()}
+    print("weapons at the fork (tower, slot): real state timer cooldown shots | sim phase timer cooldown_override shots")
+    for t in fr_at.towers:
+        for w in t["weapons"]:
+            s_ = stw.get(t["id"])
+            ws = s_.weapons[w["slot"]] if s_ is not None and w["slot"] < len(s_.weapons) else None
+            print(f"  ({t['id']}, {w['slot']}) {tr.tower_name(t['type'])}: {w['state']} {w['timer']:.4f} "
+                  f"{w['cooldown']:.4f} {w['shots']} | " + (f"{int(ws.phase)} {ws.timer:.4f} {ws.cooldown_override} "
+                                                             f"{ws.shots_this_round}" if ws else "-"))
     sim_tw = {inv.get(t.id, -t.id): (float(t.x), float(t.y)) for t in fork.sides[a.slot].towers.values()}
     from bloonsim.engine.bloons import add_bloon
     from bloonsim.engine.phases import StepContext

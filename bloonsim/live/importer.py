@@ -1053,8 +1053,9 @@ class Importer:
 
     def _weapon_runtime(self, side: Any, t: Any, rec: dict[str, Any]) -> None:
         """The recorded weapon slots (phase / timer / target / ammo / shots) onto ``t`` (a tower or an aircraft)."""
-        from bloonsim.engine.towers import WeaponPhase
+        from bloonsim.engine.towers import WeaponPhase, spec
 
+        rt = spec(self.gd, t)
         bl = side.bloons
         alive_ids = set(bl.id[: bl.n].tolist()) if bl.n else set()
         recorded = {int(w["slot"]) for w in rec.get("weapons", ())}
@@ -1081,6 +1082,13 @@ class Importer:
             if ws.ammo is not None and int(w["ammo_left"]) >= 0:
                 ws.ammo = int(w["ammo_left"])
             ws.shots_this_round = int(w["shots"])
+            p = rt.weapons[slot].params if slot < len(rt.weapons) and rt.weapons[slot] is not None else {}
+            cd = w.get("cooldown")
+            if p.get("AllowFiringOnlyOnRoundStart") and p.get("SpreadCooldownOverRound", True) and not _nan(cd) \
+                    and float(cd) > 0:
+                # a farm's cooldown is the current round's spawn window / MaxShots (engine.weapons.reset_for_round,
+                # set at each round start): the game's value, not the one of the round the importer built the tower in
+                ws.cooldown_override = f32(float(cd))
 
     def _aircraft(self, s: int, fr: "Frame") -> None:
         """v4: position and facing of the sim-created aircraft, matched by (parent, child index)."""
