@@ -47,12 +47,37 @@ compared, result. The ledger rows (`ledger.tsv`) carry the same note.
   event 51), 0x100218ba4 HandleEvent(CCollectedCollectablesEvent) (id list for the network), getters 0x100212ef0,
   0x1002177b2, 0x1002177c0.
 
+## Powers and the profile
+
+- 0x10012bd00 CPowerFactory::Create, 0x10012d53a SPowerInfo ctor: keys TypeName, UnlockCost, Category,
+  TargetingMode, TowerType, PlacementMode, PlacementPosition, Weapon, Count (+0x14c, default -1), MaxCooldown (+0x15c),
+  MinCooldown (+0x16c), HasInitialCooldown (+0x17c, default 1). 0x10012b2ca GetInfo, 0x1000e1580 GetPowerInfo,
+  0x10012c9f0 Instantiate (weapon `<TowerType>/<Weapon>`). Not gameplay: 0x10012bc3c CleanUpFiredPowers (memory),
+  0x10012d234 Clone, 0x10012ccec GetPowerNames, 0x10012d064 GetPowersOfCategory, 0x10012b340 CBaseFactory GetInfo.
+- 0x10018ea5a / 0x10018eb70 CApplyBloonSpawnModifierTask ctor (NumPersists -1, Duration 12.0, multipliers 1.0),
+  0x10018eb7a Clone, 0x10018ebb8 FireAt (Apply, then Terminate), 0x10018f0d2 Process (empty), 0x10018f0d8 Terminate.
+- PowerUseTracker 0x10024fc44 / 0x1002506f4 ctors, 0x100246da2 Category, 0x100246d98 Type, 0x100246c2c
+  GetCooldownTime, 0x100246db0 RemainingUses (CPowerButton, CTowerPlacementScreen::TryPlaceTower), 0x100246f48
+  RemoveCooldownReducer (CBoostReducerTask::Terminate). Not gameplay: 0x100246c3a GetPercentComplete (no reference),
+  0x100246cd0 GetPercentCompleteWithMinTime (CPowerButton::Draw), 0x1002469fe Reset (tutorial), 0x100246b16
+  SetCooldown and 0x100246b52 SetUses (no reference).
+- CGameProfile 0x100248100 AddInventoryTower, 0x100247de6 GetInventoryTowerCount, 0x10024ef28 TryUseInventoryTower,
+  0x100247e34 HasAnyAgents, 0x10024f94c GetPowerInfoForCategory, 0x10024f926 GetPowerTypeForCategory, 0x1004dedac
+  GetPowerUseTrackerForCategory, 0x10024f37a RemoveBloonRoundReducer, 0x100247a4a ctor thunk; 0x10024e6f2
+  RecordGameStartTime is analytics.
+
 ## Open
 
 - 0x100215a92 CGame::LoadMap: builds 64 region ends per path (weights k^2/100 + 44.8) for the empty-region sync; the
   sim removes the bloons a recording shows vanishing and has no regions.
 - 0x100215094 CGame::LoadSetup: towers whose STowerInfo +0x4c is non-zero become limited towers; the sim has no
-  limit. MoneyModifier and StartRound come from the screen packet, not the mode file.
+  limit. MoneyModifier and StartRound come from the screen packet, not the mode file. The limited-tower map
+  (0x10024efd8 AddLimitedTower, 0x10024f07e UseLimitedTower, 0x10024f0e6 GetLimitedTowersRemaining, 0x10024f136
+  IsLimitedTower) also gets the category-2 power's tower in ResetGame (Count - remaining); which STowerInfo key is
+  +0x4c and who reads the map at placement is not traced.
+- 0x10012d53a SPowerInfo: Count defaults to -1, the sim's `parse_power` to 0; only a .power file without Count
+  differs (the bot's three set it), and how a -1 count reads in the use test is not traced.
+- 0x10024f1f8 GetIncomeChangeUseTime: callers not traced.
 - 0x10029cca4 CGameRules::GetBloonInitialHealthModifier: the product `round factor x BloonInitialHealthModifier`
   is formed first, and CBloonManager::Add skips it for a sent MOAB-class bloon before DifficultyMOABFullStrengthRound
   (0.5 only). The sim (`engine/bloons.py initial_health`) multiplies the health by each factor in turn and applies
