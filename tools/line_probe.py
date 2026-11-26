@@ -329,8 +329,10 @@ def parted(S, R) -> None:
         acts = P.actions(plan.all[op[0]], r.state, S.ME, self.gd) if op else ()
         cost = P.cost(acts, r.state, S.ME, self.gd) if acts else 0.0
         cash = float(r.cash(S.ME))
+        now, t, h = self.buy_tick(r, cost) if cost and cost != math.inf else (None, None, None)
         self._credit = dict(item=P.words(plan, op[0]) if op else None, cost=round(cost, 1), ccash=round(cash, 1),
-                            share=round(min(1.0, cash / cost), 3) if cost and cost != math.inf else None,
+                            share=f"t_buy {t}, H {h}, (H - t_buy) / (H - now) "
+                                  + (f"{(h - t) / (h - now):.3f}" if h is not None and h > now else "-"),
                             credit=round(c, 1))
         return c
 
@@ -338,8 +340,7 @@ def parted(S, R) -> None:
         d = end0(self, g, name, *a)
         if not name:  # the saver's game
             return d
-        at = a[3] if len(a) > 3 and a[3] is not None else g  # the economy's position: the game at T
-        ms, gd, me = at.state, self.gd, S.ME
+        ms, gd, me = g.state, self.gd, S.ME
         pl = ms.players[me]
         tw = [t for t in ms.sides[me].towers.values() if getattr(t, "kind", "tower") == "tower"]
         eco = [t for t in tw if t.type_name in ECO_TOWERS]
@@ -347,16 +348,16 @@ def parted(S, R) -> None:
         rnd = max(1, P.clock(ms)[0])
         e = max(P.END_ROUND, rnd + P.MIN_ROUNDS_LEFT)
         tick = int(round(float(ms.time) * 60.0))
-        n = P.payouts(gd, float(pl.income_timer), max(0, P.table_start(gd, e) - tick))
+        n = P.payouts(gd, float(pl.income_timer), max(0, P.horizon(gd, rnd) - tick))
         left, rate = farm_left(gd, eco), farm_rate(gd, farms)
         pt = dict(cash=round(float(pl.cash), 1), sale=round(sum(R._sale(t, ms, me, gd) for t in tw), 1),
                   ground=round(sum(float(c.value) * float(c.money_multiplier) for c in collectables_of(ms.sides[me], me)), 1),
                   income=float(pl.income), payouts=n, income_term=round(float(pl.income) * n, 1),
                   farm_left=round(left, 1), farm_rate=round(rate, 1), farm_rounds=e - 1 - rnd,
                   farm_term=round(P.FARM_COLLECT * (left + rate * (e - 1 - rnd)), 1),
-                  reading=round(self.eco(at), 1), at=tick, **getattr(self, "_credit", {}))
+                  reading=round(self.eco(g), 1), **getattr(self, "_credit", {}))
         ids, buys = {}, []
-        for x in g.state.action_results:  # the whole game's
+        for x in ms.action_results:
             if int(x.player) != me or not x.accepted:
                 continue
             k = type(x.action).__name__
@@ -934,7 +935,7 @@ def main() -> int:
                         print(f"PARTS {name} {x['name']}: end t{x['tick']}, rounds {x['rounds']}, lost {x['lost']}, "
                               f"counted {x['counted'] or '-'} ("
                               + "; ".join(f"{c['tag']} {c['words']} lost {c['lost']} eco {c['eco']}" for c in x["cands"]
-                                          if c["tag"]) + f"); eco {x['eco']} = reading at t{q['at']} {q['reading']} (cash "
+                                          if c["tag"]) + f"); eco {x['eco']} = reading {q['reading']} (cash "
                               f"{q['cash']} + sale {q['sale']} + ground {q['ground']} + income {q['income']:.0f} x "
                               f"{q['payouts']} = {q['income_term']} + farms 0.98 x ({q['farm_left']} + {q['farm_rate']}"
                               f" x {q['farm_rounds']}) = {q['farm_term']}) + credit {q.get('credit')} ({q.get('item')}, "

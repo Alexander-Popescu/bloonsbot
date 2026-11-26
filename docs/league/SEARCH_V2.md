@@ -225,19 +225,17 @@ Every call (`act`, `player.py:275`), in order:
      to the rush tick; budget = the saver's cash + his income x the payouts from his timer in the ticks to the rush
      tick (`:475`); there the candidates (`rush`, below), each on a copy funded with the budget (added to his own
      cash) and its schedule submitted (`send`, `:336`: at its ticks into the round, one past: now).
-  4. Each runs (`finish`) to the estimate of round K+3's start at once, then `CHUNK` ticks a call, until it is in
-     round K+3, no bloon he sent is on our track, in our queue or on its way, and tick T is passed. T (`Game.T`,
-     set once in `setup`, the same for every plan and variant at round K): the tick round K+2 ends at by the rounds
-     table, `plan.table_start(K+3)` (round 1 at tick 0) plus the match tick round 1 starts at (`t1`, read in the
-     peer's game; printed by `setup` as `T ...`). A game whose bloons are gone before T is played on to T (nothing
-     new is sent at us after the rush; our plan and reaction keep playing). A (rush tick, schedule) is played once
-     in a value (`done`).
-  5. A game's economy: `plan.economy` (`eco`: cash + the towers' sale + bananas on the ground + income x the
-     payouts to the horizon + farm output) plus the credit (`credit`) for the plan's first open economy item, both
-     read at T: no call crosses T, and the position at T is a copy of the game at its last chunk at or before T
-     stepped on to T with no action (`finish`). A game whose rush is not over by T runs on for its lives; its
-     economy is the reading at T. A rush game whose rush tick is after T is read at its rush tick. Its end (`end`): `lost`, lives left (`scored`) and `dead` (over or no lives) of
-     the game's end, `tick`, `eco` (0 dead), the terms of the position at T, each side's purchases, his sends.
+  4. Each runs to round K+3's start, then `CHUNK` ticks a call while a bloon he sent is on our track, in our queue
+     or on its way. A (rush tick, schedule) is played once in a value (`done`).
+  5. A game's economy, read at its end: `plan.economy` (`eco`: cash + the towers' sale + bananas on the ground +
+     income x the payouts to the horizon tick H + farm output; H = `plan.horizon`, the match tick round
+     max(`END_ROUND`, round + `MIN_ROUNDS_LEFT`) starts at by the table, `plan.table_start`: round 1 at the
+     `initial_round_delay` in ticks, 360) plus the credit (`credit`) for the plan's first open economy item: bought
+     at its projected tick t_buy (`buy_tick`: the first income payout tick at which the cash at the game's end +
+     income x the payouts since then pays its cost; now when the cash pays it; farm bananas not projected), credit
+     = max(0, gain x (H - t_buy) / (H - now)), gain the economy with the item bought now minus the economy now
+     (the existing bought-board copy); 0 when t_buy >= H. Its end (`end`): `lost`, lives left (`scored`), `dead`
+     (over or no lives), `tick`, `eco` (0 dead), terms, each side's purchases, his sends.
   6. Of a rush game's candidates the one whose game ranks lower counts (`:463-464`, `:496`): dead, `score(0, 0,
      lives0, tick)`; alive, `score(eco, lives left, lives0)`; the game keeps every candidate and the counted tag.
   7. The value (`:505-507`): dead in any game, `score(0, 0, lives0, the earliest death tick)`; else `score(the

@@ -53,18 +53,27 @@ def economy(liquid: float, income: float, farm_rate: float, farm_left: float, gr
     it has at the horizon (the start of round E = :data:`END_ROUND`, or ``rnd`` + :data:`MIN_ROUNDS_LEFT` when that
     is later) if nothing more is bought, read in round ``rnd`` at match tick ``tick``, the income timer at ``timer``
     seconds. ``liquid`` (cash + what every tower sells for) + ``ground`` (the bananas on the ground) + ``income`` x
-    the payouts from now to the tick H that round E starts at by the table (:func:`table_start`, :func:`payouts`)
+    the payouts from now to the tick H that round E starts at by the table (:func:`horizon`, :func:`payouts`)
     + :data:`FARM_COLLECT` x (``farm_left``, what the farms still drop this round, + ``farm_rate``, their bananas a
     round, x the whole rounds after this one before round E). The farm term counts rounds, not ticks."""
     rnd = max(1, int(rnd))
     e = max(END_ROUND, rnd + MIN_ROUNDS_LEFT)
-    return float(liquid) + float(ground) + float(income) * payouts(gd, timer, max(0, table_start(gd, e) - int(tick))) \
+    return float(liquid) + float(ground) + float(income) * payouts(gd, timer, max(0, horizon(gd, rnd) - int(tick))) \
         + FARM_COLLECT * (float(farm_left) + float(farm_rate) * (e - 1 - rnd))
 
 
+def horizon(gd: Any, rnd: int) -> int:
+    """H of :func:`economy` read in round ``rnd``: the match tick round max(:data:`END_ROUND`, ``rnd`` +
+    :data:`MIN_ROUNDS_LEFT`) starts at by the table (:func:`table_start`)."""
+    return table_start(gd, max(END_ROUND, max(1, int(rnd)) + MIN_ROUNDS_LEFT))
+
+
 def table_start(gd: Any, m: int) -> int:
-    """The tick round ``m`` starts at by the game's rounds table (:func:`_length`), round 1 at tick 0."""
-    return sum(_length(gd, i) for i in range(1, int(m)))
+    """The match tick round ``m`` starts at by the game's rounds table (:func:`_length`), round 1 at the
+    ``initial_round_delay`` (in ticks; the match's round-1 timer)."""
+    from bloonsim.constants import DT
+
+    return round(float(gd.rules.initial_round_delay) / DT) + sum(_length(gd, i) for i in range(1, int(m)))
 
 
 def _length(gd: Any, m: int) -> int:
@@ -401,4 +410,4 @@ def words(plan: Plan, i: int) -> str:
 
 __all__ = ["DEFEND_MARGIN", "END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "Plan",
            "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "eco_set", "economy", "fit", "load", "next",
-           "open_steps", "past", "payouts", "respot", "save", "score", "spare", "step_from", "table_start", "tower_at", "words"]
+           "open_steps", "past", "payouts", "respot", "save", "score", "spare", "step_from", "table_start", "horizon", "tower_at", "words"]
