@@ -223,6 +223,7 @@ class PlanPlayer:
         # the buy steps refused once -> the refused spot: issued next at the legal spot nearest clear of it
         self._refused: dict[int, tuple[float, float]] = {}
         self._issued: dict[int, tuple[float, float]] = {}  # a buy step's issued spot until its tower is seen
+        self._failed: dict[int, tuple[float, float]] = {}  # a buy step -> the spot of its last failed verify
         self._refusals: dict[Any, tuple[int, int]] = {}  # plan step / action -> (refusals in a row, tick of the last)
         self._at = 0  # the tick of the last call
         self.queue: list[str] = []
@@ -346,7 +347,8 @@ class PlanPlayer:
         """Results of our actions (the harness's observation, the live enactor): they are no longer on their way (an
         accepted / ok one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect,
         :meth:`_landed`, or :data:`RETRY_TICKS` after this result; a ``failed`` one is decided again at the next
-        decision; an action with no result yet stays pending). A
+        decision, except a plan step's placement whose verify failed before at the same spot: a refusal of the spot,
+        below; an action with no result yet stays pending). A
         plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
         issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
         note with the spot and the reason, the step stays the plan's open step and is issued next at the legal spot
@@ -372,10 +374,18 @@ class PlanPlayer:
                 continue
             self._pending.pop(j)
             if unverified or getattr(r, "status", "") == "failed":
-                continue  # live: its effect not seen in the verification bound: lost, decided again; not a refusal
-            # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its detail
-            why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
-                      .get("rejected") or "")
+                # live: its effect not seen in the verification bound: lost, decided again; not a refusal. A plan
+                # step's placement failed a second time at the same spot: the game refuses the spot
+                if i is None or type(a).__name__ != "PlaceTower" or self._failed.get(i) != (a.x, a.y):
+                    if i is not None and type(a).__name__ == "PlaceTower":
+                        self._failed[i] = (a.x, a.y)
+                    continue
+                why = "invalid_placement"
+            else:
+                # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its
+                # detail
+                why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
+                          .get("rejected") or "")
             if getattr(r, "accepted", None) is False or getattr(r, "status", "") == "refused":
                 self._refusals[k] = (self._refusals.get(k, (0, 0))[0] + 1, self._at)
             if i is not None and why == "invalid_placement":
