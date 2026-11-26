@@ -538,6 +538,8 @@ class NetPlayer:
         self.next = 0
         self.busy = -(10 ** 9)  # the landing tick of our last order
         self.lost: set[int] = set()  # the pickups whose click was lost (:func:`banana`)
+        self.orders: list[tuple[int, int]] = []  # (decision tick, landing tick) of each order
+        self.clicks = 0
         self.held: list[tuple[int, Any]] = []  # (the tick it is issued, action): the arena's act
         self.t_forward = 0.0
         self.decisions = 0
@@ -563,6 +565,7 @@ class NetPlayer:
             u -= share
         land = max(int(tick) + self.rng.randint(lo, hi), self.busy + self.rng.randint(*STEP_TICKS))
         out = [(delay(a), a) for a in banana(st, me, self.lost, self.rng)]
+        self.clicks += len(out)
         lv = tuple(min(max(int(st.players[i].lives), 0), LIVES_CAP) for i in (me, 1 - me))
         for _ in range(MAX_PICKS):  # picks on the numbers the earlier picks leave, until "wait"
             x = env.obs(st, me)
@@ -587,6 +590,7 @@ class NetPlayer:
             for a in env.act(st, me, j):  # one order after another
                 env.note(st, me, land, [a])
                 out.append((land - int(tick), a))
+                self.orders.append((int(tick), land))
                 self.busy, land = land, land + self.rng.randint(*STEP_TICKS)
         return out
 
@@ -605,7 +609,7 @@ class NetPlayer:
 
     def stats(self) -> dict[str, Any]:
         out = {"decisions": self.decisions, "chosen": dict(sorted(self.chosen.items(), key=lambda kv: -kv[1])),
-               "moves": list(self.log)}
+               "moves": list(self.log), "orders": list(self.orders), "clicks": self.clicks, "lost": len(self.lost)}
         if self.sample:
             s, n = self.steps, len(self.env.moves)
             out["steps"] = {"x": np.array([r[0] for r in s], np.float32).reshape(-1, self.env.n_obs),

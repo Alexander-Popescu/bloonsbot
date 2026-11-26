@@ -83,13 +83,15 @@ def layout(weights: str | None) -> None:
 #: ``layout --maps``: the placements made on each side, one of each type per step
 MAP_STEPS = 4
 RHS = "TrackPower_RedHotSpikes"
+BANANA_DECISIONS = 300
 
 
 def maps_table() -> None:
     """For every plan map and side, on a board with cash to spare: :data:`MAP_STEPS` times, for each ``BOT_TOWERS``
     type ``Env.spot`` (placed) and a script's ``place_action`` without a spot (not placed); the steps where either
     is None or under the HUD (``placement.under_hud``), by type; and the Red Hot Spikes drop point
-    (``opponent.instant.track_point``): sides without one, sides where it is under the HUD."""
+    (``opponent.instant.track_point``): sides without one, sides where it is under the HUD. On the first map, then
+    :data:`BANANA_DECISIONS` decisions of ``env.banana`` on each side: pickups, clicks, pickups lost."""
     from bloonsim.fast import Rollout
     from bloonsim.league import game as G
     from bloonsim.league.game import BOT_TOWERS
@@ -102,11 +104,16 @@ def maps_table() -> None:
     from ladder_lib.search import arena
     from league_lib.arena import _loadout
 
+    import random
+
+    from bloonsim.engine.collectables import collectables_of
+
     from net_lib.data import plan_maps
-    from net_lib.env import Env
+    from net_lib.env import DECIDE_TICKS, Env, banana
 
     gd, mode, ruleset = arena()
     env, lo = Env(gd), _loadout({"kind": "bot"}, gd)
+    bananas_left, seen, clicks, lost, rng = BANANA_DECISIONS, set(), 0, (set(), set()), random.Random(0)
     cnt = {k: {t: 0 for t in BOT_TOWERS} for k in ("spot None", "spot HUD", "script None", "script HUD")}
     rhs, sides, placed, where = {"None": 0, "HUD": 0}, 0, 0, []
     for m in plan_maps(gd):
@@ -131,6 +138,14 @@ def maps_table() -> None:
                         if k == "spot" and a is not None:
                             r.submit(me, a, at_tick=int(r.tick) + 1)
             r.step(2)
+        while bananas_left > 0:  # the first map: the banana clicks of BANANA_DECISIONS decisions on each side
+            bananas_left -= 1
+            for me in (0, 1):
+                seen |= {(me, int(c.id)) for c in collectables_of(r.state.sides[me], me)}
+                for a in banana(r.state, me, lost[me], rng):
+                    clicks += 1
+                    r.submit(me, a, at_tick=int(r.tick) + 1)
+            r.step(DECIDE_TICKS)
         st = r.state
         for me in (0, 1):
             sides += 1
@@ -145,11 +160,15 @@ def maps_table() -> None:
     for k, v in cnt.items():
         print(f"  {k}: " + ", ".join(f"{t} {n}" for t, n in v.items()))
     print(f"  {RHS} drop point: None on {rhs['None']} sides, under the HUD on {rhs['HUD']}")
+    print(f"  bananas ({plan_maps(gd)[0]}, {BANANA_DECISIONS} decisions a side): pickups {len(seen)}, clicks {clicks}, "
+          f"lost {len(lost[0]) + len(lost[1])}")
     for w in where[:40]:
         print(f"    {w}")
 
 
 def speed(games: int, rounds: int, map_name: str) -> None:
+    import numpy as np
+
     from ladder_lib.search import arena
 
     from net_lib.play import play
@@ -158,8 +177,17 @@ def speed(games: int, rounds: int, map_name: str) -> None:
     spec = {"kind": "net", "name": "random", "weights": None}
     tot: dict[str, float] = {}
     wall, rnds, dec, ticks = 0.0, [], 0, 0
+    first, gaps, clicks, lost, places = [], [], 0, 0, {}
     for g in range(games):
         out = play(spec, spec, map_name, g, rounds, ar)
+        for s in out["stats"]:
+            od = s["orders"]
+            first += [land - t for k, (t, land) in enumerate(od) if k == 0 or od[k - 1][0] != t]
+            gaps += [b[1] - a[1] for a, b in zip(od, od[1:])]
+            clicks, lost = clicks + s["clicks"], lost + s["lost"]
+            for k, v in s["chosen"].items():
+                if k.startswith("place"):
+                    places[k] = places.get(k, 0) + v
         wall += out["seconds"]
         rnds.append(out["round"])
         ticks += out["tick"]
@@ -174,6 +202,9 @@ def speed(games: int, rounds: int, map_name: str) -> None:
           f"({1e3 * wall / max(1, dec):.2f} ms each, both players)")
     print("time: " + ", ".join(f"{k} {v:.1f} s ({100 * v / wall:.0f}%)" for k, v in tot.items())
           + f", other {rest:.1f} s ({100 * rest / wall:.0f}%)")
+    q = lambda v: [int(x) for x in np.percentile(v, (10, 50, 90, 99, 100))] if v else []  # noqa: E731
+    print(f"orders: decision to first order (ticks) p10/50/90/99/max {q(first)} of {len(first)}; between orders "
+          f"{q(gaps)} of {len(gaps)}; placements {places}, banana clicks {clicks}, pickups lost {lost}")
 
 
 def tracecheck(path: str | None) -> None:
