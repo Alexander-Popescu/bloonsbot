@@ -112,15 +112,20 @@ def kill_probe(trace: str, ticks: list[int], take: dict | None = None, only: str
             out = fn(*a)
             return out, f"{time.perf_counter() - t0:.2f} s, {R.FORKS[0] - f0} forks"
 
-        def damage(s, stream, sales, pend):  # noqa: ANN001, ANN202 - his lives lost: (no answer, his all-in from now)
-            return tuple(R.run(s, me, gd, ours=sales, stream=stream, by=me, ticks=pr.RUSH_TICKS, foe=True,
-                               issued=pend, answer=ans, pr=pr)[1]
-                         for ans in (None, R._answer(1 - me, gd, his_towers, 0, pr)[0]))
+        def damage(s, stream, sales, pend):  # noqa: ANN001, ANN202 - his lives lost: no answer, each answer model
+            keep, out = R.ANSWER_MODEL, {}
+            for model in ("none", "instant", "paced", "human"):
+                R.ANSWER_MODEL = keep if model == "none" else model
+                ans = None if model == "none" else R._answer(1 - me, gd, his_towers, R.DELAY_TICKS, pr)[0]
+                out[model] = R.run(s, me, gd, ours=sales, stream=stream, by=me, ticks=pr.RUSH_TICKS, foe=True,
+                                   issued=pend, answer=ans, pr=pr)[1]
+            R.ANSWER_MODEL = keep
+            return out
 
         sales, stream = list(k[0]), list(k[1])
         holds0, h0 = timed(R.kill_holds, st, me, gd, his_towers, sales, stream, off, pr)
         print(f"  start: {len(stream)} actions, {len(sales)} sales; kill_holds {holds0} ({h0}); the stream from now: "
-              f"he loses (no answer, his all-in from now) {damage(st, stream, sales, ())} of {his0}")
+              f"he loses {damage(st, stream, sales, ())} of {his0} (need {his0 * pr.KILL_MARGIN:.0f})")
         me_ = SimpleNamespace(_stream=list(stream), _sales=list(sales), gd=gd, _kill_sent=set())
         acts = PlanPlayer._send(me_, st, me)
         t1 = tick + max(map(R.delay, acts)) + 6
@@ -141,7 +146,7 @@ def kill_probe(trace: str, ticks: list[int], take: dict | None = None, only: str
             holds1, h1 = timed(R.kill_holds, s1, me, gd, his_towers, me_._sales, me_._stream, off, pr)
             print(f"  re-check ({how}) t{int(s1.tick)}: cash {float(s1.players[me].cash):,.0f}, his lives "
                   f"{R._his(s1, me, off)}, his queue {len(s1.sides[1 - me].spawner.send_queue)}, our refused "
-                  f"{refused}; the stream left: he loses (no answer, his all-in from now) "
+                  f"{refused}; the stream left: he loses "
                   f"{damage(s1, me_._stream, me_._sales, pend)}; kill_holds {holds1} ({h1})", flush=True)
 
 

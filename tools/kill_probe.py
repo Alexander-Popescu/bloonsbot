@@ -441,6 +441,60 @@ def _sales(level):
     return tuple(SellTower(i) for i in level[0])
 
 
+def models(recs, what, n):
+    """``--models kills|survived``: the start test's damage fork (the stream from now, ``react.run`` with ``foe``,
+    :data:`RUSH_TICKS`) on the base validity game at a recorded rush's first send, the sender in the bot's chair:
+    with no answer of his and with each ``react.ANSWER_MODEL``; need = his lives x ``KILL_MARGIN``. ``kills``: the
+    winner's sends from his first in the WIN ticks before the recorded death to the death (``n`` records);
+    ``survived``: the ``n`` dearest sender-rounds 2-8 of ``pressure_facts.big_rows`` after which the receiver
+    lives (his lives lost there)."""
+    import pressure_facts as PF
+    from bloonsim.match.actions import SendBloons
+
+    gds, cases = {}, []
+    if what == "kills":
+        for rec in recs:
+            m = KF.Rec(rec, gds)
+            if m.winner is None or m.end is None:
+                continue
+            ws = m.sends(int(m.winner), m.end - KF.WIN, m.end)
+            if ws:
+                cases.append((rec, int(ws[0]["tick"]), int(m.winner), ws, "died"))
+    else:
+        byid = {r["match_id"]: r for r in recs}
+        rows = sorted((x for x in PF.big_rows(recs, tuple(range(2, 9)), 1000.0)), key=lambda x: -x["cost"])
+        for x in rows:
+            rec = byid[x["mid"]]
+            m = KF.Rec(rec, gds)
+            ss = [a for a in m.sends(x["s"], 0, 1 << 40) if int(a.get("r") or 0) == x["r"]]
+            if m.lives_at(1 - x["s"], int(ss[-1]["tick"]) + KF.WIN):
+                cases.append((rec, int(ss[0]["tick"]), x["s"], ss, f"lived (lost {x['lost']})"))
+    keep = R.ANSWER_MODEL
+    for rec, t, me, sends, outcome in cases[:n]:
+        m = KF.Rec(rec, gds)
+        off = int(rec.get("tick_offset") or 0)
+        game = V.RecordGame(rec, "base")
+        s = setup(game, m, t - off, t, me)
+        if s is None:
+            print(f"CASE {rec['match_id']} t{t}: unreached", flush=True)
+            continue
+        ms, _sim, _dist, counted = s
+        gd = game.gd
+        stream = [SendBloons(a["bloonset"], camo=bool(a.get("camo")), regrow=bool(a.get("regen"))) for a in sends]
+        towers = record_towers(dict(rec), 1 - me)
+        lives = int(ms.players[1 - me].lives)
+        out = {}
+        for model in ("none", "instant", "paced", "human"):
+            R.ANSWER_MODEL = keep if model == "none" else model
+            ans = None if model == "none" else R._answer(1 - me, gd, towers, R.DELAY_TICKS)[0]
+            out[model] = R.run(ms, me, gd, stream=stream, by=me, foe=True, ticks=R.RUSH_TICKS, answer=ans)[1]
+        R.ANSWER_MODEL = keep
+        need = lives * R.KILL_MARGIN
+        print(f"CASE {rec['match_id']} t{t} r{m.round_at(me, t)[0]} {outcome}: {len(stream)} sends "
+              f"({KF.sets_words(sends)}), his lives {lives}, need {need:.0f}, board as recorded {counted}: damage "
+              + ", ".join(f"{k} {v}{' KILL' if v >= need else ''}" for k, v in out.items()), flush=True)
+
+
 def thinks(fid, out=None):
     """The reacting game FID: per call of ``react.kill`` (a think's kill check), its forks and seconds; the totals,
     the five heaviest and the last five."""
@@ -474,6 +528,8 @@ def thinks(fid, out=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--thinks", help="FID: forks and seconds of each kill check in that reacting game")
+    ap.add_argument("--models", help="kills|survived: the start test's damage under each answer model")
+    ap.add_argument("--n", type=int, default=10, help="with --models: the cases")
     ap.add_argument("--out", help="with --thinks: a text file the summary is appended to")
     ap.add_argument("--part", default="0/1")
     ap.add_argument("--only")
@@ -497,6 +553,8 @@ def main():
     recs, _missing = KF.load()
     if a.only:
         recs = [r for r in recs if r["match_id"] in a.only.split(",")]
+    if a.models:
+        return models(recs, a.models, a.n)
     if a.scale:
         return scale(recs, a, i, n)
     if a.trace:
