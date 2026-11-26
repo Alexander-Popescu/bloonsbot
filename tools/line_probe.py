@@ -288,6 +288,133 @@ def clocked(S, seen: dict) -> None:
     S.Game.fwd = fwd
 
 
+def bled(S, R, seen: dict) -> None:
+    """``--bleed``: the first plan's common start (``Game.lead``) and stream game recorded (the peer's rounds, the
+    saver's game and the rush games are not): after every ``react.run`` chunk of ``Game.fwd`` (tick, round, our
+    lives, cash, the bloons that leaked on our side in it (type, RBE, sent), our accepted actions in it)
+    (``seen["chunks"]``); every ``react.defend`` think of ours (tick, round, lives, cash, our towers, its rows, the
+    answer) (``seen["thinks"]``)."""
+    from bloonsim.decision_core import plan as P
+
+    seen.update(phase=None, chunks=[], thinks=[], t=-1, done=False, ids=set())
+    me = S.ME
+    fwd0, lead0, saver0, rush0, value0, peer0, defend0 = (S.Game.fwd, S.Game.lead, S.Game.saver, S.Game.rush,
+                                                          S.Game.value, S.Game.peer, R.defend)
+
+    def on() -> bool:
+        return not seen["done"] and seen["phase"] in ("lead", "stream")
+
+    def towers(st) -> list:
+        return [f"{t.type_name} {'/'.join(str(tuple(t.upgrade_seq).count(p)) for p in (0, 1))} at {float(t.x):.0f},"
+                f"{float(t.y):.0f}" for _i, t in sorted(st.sides[me].towers.items())
+                if getattr(t, "kind", "tower") == "tower"]
+
+    def chunk(q, _n) -> None:
+        st, t = q.state, int(q.tick)
+        if t <= seen["t"]:
+            return
+        leaks, acts = [], []
+        for e in reversed(st.events.events):
+            if int(getattr(e, "tick", 0) or 0) < seen["t"] - 60:  # a margin: events need not be in tick order
+                break
+            k, d = getattr(e, "kind", ""), getattr(e, "data", None) or {}
+            key = (int(e.tick), d.get("id"))
+            if str(getattr(k, "value", k)) == "bloon_leaked" and getattr(e, "side", None) == me and key not in seen["ids"]:
+                seen["ids"].add(key)
+                leaks.append((int(e.tick), str(d.get("type")), int(d.get("rbe") or 0), bool(d.get("sent"))))
+        for x in reversed(st.action_results):
+            if int(x.tick) <= seen["t"]:
+                break
+            if int(x.player) == me and x.accepted and type(x.action).__name__ != "CollectAt":
+                a = x.action
+                acts.append(f"t{int(x.tick)} {type(a).__name__} "
+                            + str(getattr(a, "tower", None) or getattr(a, "bloonset", None) or getattr(a, "tower_id", ""))
+                            + (f" path {a.path}" if hasattr(a, "path") else "")
+                            + (f" ${float(x.info['cost']):.0f}" if "cost" in (x.info or {}) else ""))
+        seen["t"] = t
+        seen["chunks"].append(dict(phase=seen["phase"], tick=t, round=int(q.round), into=P.clock(st)[1],
+                                   lives=int(st.players[me].lives), cash=round(float(st.players[me].cash)),
+                                   leaks=sorted(leaks), acts=acts[::-1]))
+
+    def fwd(self, r, ticks, **kw):
+        if on():
+            a0 = kw.get("answer")
+            kw = dict(kw, answer=(lambda q, n: (chunk(q, n), a0(q, n))) if a0 else chunk)
+        return fwd0(self, r, ticks, **kw)
+
+    def phased(f, name, after=None):
+        def g(self, *a, **kw):
+            was = seen["phase"]
+            seen["phase"] = name
+            try:
+                return f(self, *a, **kw)
+            finally:
+                seen["phase"] = was if after is None else after
+        return g
+
+    def value(self, plan):
+        try:
+            return value0(self, plan)
+        finally:
+            seen["done"] = True
+
+    def defend(state, me_, gd, tw, steps, sold, rows, *a, **kw):
+        out = defend0(state, me_, gd, tw, steps, sold, rows, *a, **kw)
+        if on() and int(me_) == me:
+            seen["thinks"].append(dict(phase=seen["phase"], tick=int(state.tick), round=P.clock(state)[0],
+                                       into=P.clock(state)[1], lives=int(state.players[me].lives),
+                                       cash=round(float(state.players[me].cash)), towers=towers(state),
+                                       rows=[dict(r) for r in rows], answer=None if out is None else out.label,
+                                       hush=kw.get("hush")))
+        return out
+
+    S.Game.fwd, S.Game.lead, S.Game.peer, R.defend = fwd, phased(lead0, "lead"), phased(peer0, "peer"), defend
+    S.Game.saver = phased(saver0, "saver", "stream")  # the value games go on after the saver: the stream first
+    S.Game.rush, S.Game.value = phased(rush0, "rush", "rush"), value
+
+
+def bleed_report(seen: dict) -> list[str]:
+    """``--bleed``'s events: lives falls of the recorded chunks grouped within 120 ticks; per event its round,
+    ticks, lives before / after, what leaked (type x RBE, sent or natural), cash at its start and 300 ticks
+    before, our towers, our actions in the 900 ticks before it; then every think from 900 ticks before it to its
+    end that did not find the position holding with no lives lost (base fork lost and state, each answer row,
+    the answer taken)."""
+    ch, th = seen["chunks"], seen["thinks"]
+    evs, prev = [], None
+    for i, c in enumerate(ch):
+        before = ch[i - 1]["lives"] if i else c["lives"]
+        if c["lives"] < before:
+            if prev is not None and c["tick"] - evs[-1]["end"] <= 120:
+                evs[-1].update(end=c["tick"], after=c["lives"], leaks=evs[-1]["leaks"] + c["leaks"])
+            else:
+                evs.append(dict(start=ch[i - 1]["tick"], end=c["tick"], before=before, after=c["lives"],
+                                leaks=list(c["leaks"]), round=c["round"], phase=c["phase"], into=c["into"]))
+            prev = c
+    out = [f"chunks {len(ch)}, thinks {len(th)}; lives at round starts "
+           + ", ".join(f"r{c['round']} {c['lives']}" for i, c in enumerate(ch) if i and c["round"] != ch[i - 1]["round"])]
+    for e in evs:
+        at = lambda t: min(ch, key=lambda c: abs(c["tick"] - t))  # noqa: E731
+        kinds: dict = {}
+        for _t, typ, rbe, sent in e["leaks"]:
+            k = f"{typ}{' (sent)' if sent else ''}"
+            kinds[k] = (kinds.get(k, (0, 0))[0] + 1, kinds.get(k, (0, 0))[1] + rbe)
+        acts = [a for c in ch if e["start"] - 900 < c["tick"] <= e["end"] for a in c["acts"]]
+        tw = [t for t in th if t["tick"] <= e["start"]]
+        out.append(f"\n### {e['phase']} r{e['round']} t{e['start']}-{e['end']} (+{e['into']}): lives {e['before']} -> "
+                   f"{e['after']} (-{e['before'] - e['after']}); leaked "
+                   + (", ".join(f"{k} x{n} (RBE {r})" for k, (n, r) in kinds.items()) or "no leak event read")
+                   + f"; cash {at(e['start'])['cash']} (300 ticks before: {at(e['start'] - 300)['cash']}); towers "
+                   + ("; ".join(tw[-1]["towers"]) if tw else "-") + "\n  our actions from 900 ticks before: "
+                   + ("; ".join(acts) or "none"))
+        for t in th:
+            if e["start"] - 900 <= t["tick"] <= e["end"] and not (t["rows"] and t["rows"][0].get("lost") == 0):
+                out.append(f"  think t{t['tick']} r{t['round']}+{t['into']} lives {t['lives']} cash {t['cash']} -> "
+                           f"{t['answer']}: " + " | ".join(
+                               f"{r.get('what')}: lost {r.get('lost', '-')} {r.get('state')}"
+                               + (f" ${r['cost']:.0f}" if r.get("cost") is not None else "") for r in t["rows"]))
+    return out
+
+
 def task(job: tuple) -> dict:
     """One map side: its plans' values, (name, value, plan words, seconds, forks, games) each, or the exception."""
     from bloonsim.decision_core import react as R
@@ -295,10 +422,13 @@ def task(job: tuple) -> dict:
     import plan_vs_pros as PV
     from ladder_lib import search as S
 
-    mp, side, shape, where, profile, k, prefix, why, seed, mirror = job
+    mp, side, shape, where, profile, k, prefix, why, seed, mirror, bleed = job
     out = {"map": mp, "side": side, "k": k, "plans": []}
     try:
         t0 = time.perf_counter()
+        if bleed:  # before the game: its setup plays the common start to round K
+            out["bleed"] = {}
+            bled(S, R, out["bleed"])
         pre = None
         if prefix:
             import json
@@ -349,7 +479,7 @@ def task(job: tuple) -> dict:
                 return done
 
             Rollout.step = counted
-        for name, p in plans.items():
+        for name, p in list(plans.items())[:1] if bleed else plans.items():
             t, n, n0 = time.perf_counter(), R.FORKS[0], ticks[0] if ticks else 0
             if prof:
                 prof.enable()
@@ -521,7 +651,9 @@ def main() -> int:
     ap.add_argument("--mirror", action="store_true", help="with --seed, on a side but left: also the seed moved to "
                     "the left side passed through search.other_side (named mirrored), its spots printed")
     ap.add_argument("--why", action="store_true", help="the first plan only, with each round's last fields (clocked)")
-    ap.add_argument("--out", default=None, help="also write everything printed (and errors) to this file")
+    ap.add_argument("--bleed", action="store_true", help="the first plan only: its common start and stream game's "
+                    "lives falls with the thinks before each (bled, bleed_report)")
+    ap.add_argument("--out", default=None,help="also write everything printed (and errors) to this file")
     a = ap.parse_args()
     if a.out:
         log = open(a.out, "w", encoding="utf-8")  # noqa: SIM115 - open for the run
@@ -546,7 +678,7 @@ def main() -> int:
         g = game(maps[0], a.side[0])
         return rush(g, fixed(g)["P2"], a.rush)
     dump = []
-    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed, a.mirror)
+    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed, a.mirror, a.bleed)
             for m in maps for s in a.side if PV.seats(m, s)]
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)
@@ -598,6 +730,8 @@ def main() -> int:
                 ends = [x["tick"] for p in res["plans"] if p[0] == name for x in p[5]]
                 print(f"({name}) ticks stepped {n:,}; the three games' ends {ends}; ratio {n / max(ends):.1f}",
                       flush=True)
+            if res.get("bleed"):
+                print("\n".join(bleed_report(res["bleed"])), flush=True)
             for line in (res.get("why") or {}).get("log", ()):
                 print("  flow " + line, flush=True)
             for name, cr in res.get("cross") or ():
