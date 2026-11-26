@@ -274,7 +274,7 @@ static WaveRuntime generated_wave(const Data& d, int bloon, i64 count, double st
     double tm = f32(r.bloon_spawn_time_mul), gm = f32(r.bloon_spawn_gap_mul);
     double start = f32(f32(start_raw) * tm);
     double dd = f32(dur_raw);
-    double dur = f32(f32(dd * tm) * gm);
+    double dur = f32(dd * f32(gm * tm));  // CRoundFactory::ConstructFreeplayRound @0x100093680: one mulps by (tm, gm*tm)
     WaveRuntime w;
     w.bloon = bloon;
     w.remaining_count = count;
@@ -320,15 +320,16 @@ static std::vector<WaveRuntime> freeplay_round(const Data& d, i64 r, i64* rng, d
         else if (name == "MOAB") interval = 1.3 - 0.01 * (double)x;
         else if (name == "BFB") interval = 5.0 - 0.02 * (double)x;
         else interval = 0.8 - 0.0 * (double)x;
-        double duration = (double)count * interval;
+        interval = f32(interval);  // GenerateInterval @0x1000932ec returns a float
+        double duration = f32((double)count * interval);
         out.push_back(generated_wave(d, intern(name), count, start, duration));
         // spawn_window: max(eff_start + eff_duration)
         double tm = f32(rl.bloon_spawn_time_mul), gm = f32(rl.bloon_spawn_gap_mul);
         double s = f32(f32(start) * tm);
-        double dd = f32(f32(f32(duration) * tm) * gm);
+        double dd = f32(duration * f32(gm * tm));
         double e = f32(s + dd);
         w = w >= e ? w : e;
-        start += duration;
+        start = f32(start + duration);
     }
     *window = w;
     return out;

@@ -16,8 +16,8 @@ WS2 notes:
 * rounds.md §6 lists GenerateBloonType, GetBloonCount and GenerateInterval in that order; only the type and the
   MOAB/BFB counts consume the RNG, so the draw order per group is: type roll, then (MOAB/BFB only) count.
 * Arithmetic: the group count uses doubles (constants at 0x100b10dc8/0x100b10dd0); the type weights are float
-  math truncated to int (float32 here); the interval is kept as a double and the wave stores
-  ``duration_raw = count * interval``. ``engine.spawning.wave_timing`` applies the time multipliers in float32
+  math truncated to int (float32 here); the interval is a float (computed in double), the wave stores
+  ``duration_raw = f32(count * interval)`` and the start accumulator is a float. ``engine.spawning.wave_timing`` applies the time multipliers in float32
   without the 0.1 s clamp for generated rounds.
 * Each generated ``WaveDef`` keeps ``raw = {"Interval": interval, "Group": k}``.
 """
@@ -80,9 +80,9 @@ def bloon_count(bloon: str, x: int, rng: MinStdRand) -> int:
 
 
 def bloon_interval(bloon: str, x: int) -> float:
-    """[WS2] ``GenerateInterval`` (raw seconds): ``A - B*x``."""
+    """[WS2] ``GenerateInterval`` @0x1000932ec (raw seconds): ``A - B*x`` in double, returned as a float."""
     a, b = FREEPLAY_INTERVAL[bloon]
-    return a - b * x
+    return f32(a - b * x)
 
 
 def construct_freeplay_round(round_index: int, rng: MinStdRand, rules: RulesInfo) -> RoundDef:
@@ -94,8 +94,8 @@ def construct_freeplay_round(round_index: int, rng: MinStdRand, rules: RulesInfo
         bloon = generate_bloon_type(x, rng)
         count = bloon_count(bloon, x, rng)
         interval = bloon_interval(bloon, x)
-        duration = count * interval
+        duration = f32(float(count) * interval)  # float32, as the start accumulator (0x100093680)
         waves.append(WaveDef(bloon=bloon, count=count, start_time_raw=start, duration_raw=duration, is_camo=False,
                              is_regen=False, raw={"Interval": interval, "Group": k}))
-        start += duration
+        start = f32(start + duration)
     return RoundDef(index=round_index, hint=f"Freeplay {round_index}", waves=tuple(waves), generated=True)

@@ -25,8 +25,9 @@ WS2 notes:
   keeps them in float crypt-vars), from the raw ``WaveDef`` fields. Generated (freeplay) rounds skip the 0.1 s
   duration clamp (``ConstructFreeplayRound`` scales ``count * interval`` directly, research/rounds.md §6), so a
   non-positive interval spawns one bloon per tick.
-* ``CRoundFactory::ModifyWave`` (natural waves only): ``BloonsForcedCamo`` sets camo, ``DisableRegenBloons`` clears
-  regen; ``BloonLevelOffsets`` is reported as unimplemented when non-empty (empty in every Assault rule file).
+* ``CRoundFactory::ModifyWave`` (natural waves only): ``BloonsForcedCamo`` sets camo; its ``DisableRegenBloons``
+  regen clear is overwritten by the IsRegen read that follows it in ``Create``; ``BloonLevelOffsets`` is reported as
+  unimplemented when non-empty (empty in every Assault rule file).
 * A wave enqueued into an empty queue is head at once; phase NETWORK (which enqueues it) runs before
   ROUND_SPAWNING, so it ticks in its arrival tick (G4 closed; the old WORK_BREAKDOWN WS2 one-tick wait is gone).
 * The sent queue is processed every tick, between rounds too (``CRoundManager::Process`` is not gated on the
@@ -98,14 +99,16 @@ class SideSpawnerState:
 
 
 def wave_timing(wave: "WaveDef", rules: "RulesInfo", *, generated: bool = False) -> tuple[float, float]:
-    """[WS2] (eff_start, eff_duration) in float32, as ``CRoundFactory::Create`` / ``ConstructFreeplayRound``."""
+    """[WS2] (eff_start, eff_duration) in float32, as ``CRoundFactory::Create`` @0x1000938ea /
+    ``ConstructFreeplayRound`` @0x100093680: ``(start, duration) *= (TimeMul, f32(GapMul * TimeMul))`` (one mulps;
+    the file round clamps ``duration <= 0.1`` to 0.1 first)."""
     tm = f32(rules.bloon_spawn_time_mul)
     gm = f32(rules.bloon_spawn_gap_mul)
     start = f32(f32(wave.start_time_raw) * tm)
     d = f32(wave.duration_raw)
     if not generated:
         d = d if d > MIN_WAVE_DURATION_S else f32(MIN_WAVE_DURATION_S)
-    dur = f32(f32(d * tm) * gm)
+    dur = f32(d * f32(gm * tm))
     return start, dur
 
 
@@ -125,7 +128,9 @@ def natural_wave_runtime(wave: "WaveDef", rules: "RulesInfo", *, generated: bool
     count = int(wave.count)
     interval = f32(dur / float(count)) if count > 0 else 0.0
     camo = bool(wave.is_camo) or (wave.bloon in tuple(rules.bloons_forced_camo))
-    regrow = bool(wave.is_regen) and not rules.disable_regen_bloons
+    # CRoundFactory::Create @0x1000938ea reads IsRegen after ModifyWave, so DisableRegenBloons (ModifyWave's regen
+    # clear, rules +0x18c) does not reach a file wave; generated waves are never regen
+    regrow = bool(wave.is_regen)
     if rules.bloon_level_offsets and ctx is not None:
         ctx.report_unimplemented("rules.BloonLevelOffsets")
     return WaveRuntime(bloon=wave.bloon, remaining_count=count, interval=interval, timer=f32(-start), camo=camo,
