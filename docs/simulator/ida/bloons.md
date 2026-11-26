@@ -26,9 +26,11 @@ Facts read from the Hex-Rays output of `tools/ida_run.py --db bloon` (`game_data
     BeginFiring refused, or FiresOnRoundEnd (+0x160). There is no DisabledOnTargetModes test here (CWeapon::Process
     has one); the sim tests it for the store too. No Bloonchipper weapon has the key: no effect.
   - idle (2): BeginFiring when enabled, not ManuallyFired, CanFire and not FiresOnRoundEnd. Same.
-- `BeginFiring` @0x100356256: begins when (target set and not popped +0x2fc, or +0xf6 clear, or +0x12d with the
-  round flag) and (shot counter +0xfc < 0 or +0x10c != 0); else clears the slot flag. Not compared line by line with
-  `begin_firing` in this pass.
+- `BeginFiring` @0x100356256 against `CWeapon::BeginFiring` @0x10036d284: the same test (target set and not popped
+  +0x2fc, or RequiresTargetToFire +0xf6 clear, or CanFireWithNoTargetsAndRoundInProgress +0x12d with the round
+  flag; and ammo +0xfc < 0 or +0x10c != 0), except that the store version has no Sandbox (rules +0x3b8 == 1) term
+  and calls `WeaponStartedFiring` (tower animation only, @0x1002b1902) without the +0x119 test. No Bloonchipper
+  weapon sets +0x12d: the same as `begin_firing` for every Chipper weapon.
 
 ### The suck projectile (CReturnToSenderMovement)
 
@@ -130,9 +132,11 @@ Glue, Ice.
 
 ## Doubts
 
-- Return-to-sender carried bloon popped or leaked: the binary reacts in the event (vtable +0x20 of the movement,
-  not decompiled); the sim terminates on the projectile's next Process. The terminate tasks (ShredBloon) have no
-  bloon either way.
+- Return-to-sender carried bloon popped, leaked or upgraded (`HandleEvent` @0x100403750 / @0x1004037b8 /
+  @0x100403784): `OnTargetLost` @0x1004037f2 clears the target (+0x68) and calls the projectile's Terminate (vtable
+  +0x1b0) inside the event; the sim terminates on the projectile's next Process (one tick later, after the
+  projectile phase order). The carried bloon is locked (no damage, no Process, no regrow), so only damage that
+  ignores the lock can reach this; the terminate tasks have no bloon either way. Not changed.
 - A stored bloon that regrows (UpgradeBloon) sends no popped / left-store event: the store keeps the deleted
   bloon's pointer (CanFire then reads it). The sim drops it from the store.
 - +0x308 (copied to children) is not identified.
