@@ -1,5 +1,6 @@
 """Base validity games (both seats replayed) per pool record, with each replayed seat's engine refusals (tick, reason,
-input kind), record-cash sync raises / cuts, bank sets; and the table of two such files.
+input kind), record-cash sync raises / cuts, bank sets and its lasting lives differences against the record, exact
+in time (:func:`exact`); and the table of two such files.
 
   validity_seats.py --run OUT.json [--part K/N] [--ids ID,ID]
   validity_seats.py --table OUT.json[+OUT2.json ...] [--vs BEFORE.json[+...]]
@@ -64,6 +65,98 @@ def _patch():
             o_set(self, v)
         cls._set_cash = set_cash
     V._pro_summary = lambda st: st
+    G = V.RecordGame
+    o_adv = G.advance
+
+    def advance(self, n, **kw):
+        """the sim's lives steps per seat from its LIVES_LOST / LIVES_GAINED events (exact ticks); at every chunk end
+        the step list is checked against the seat's lives (a mismatch is counted in ``_xbad`` and resynced)."""
+        r = self.r
+        if not hasattr(self, "_xl"):
+            self._xl, self._xi, self._xbad = [[(int(r.tick), int(r.state.players[s].lives))] for s in (0, 1)], 0, 0
+            _GAMES[:] = [self]
+        ok = o_adv(self, n, **kw)
+        evs = r.state.events.events
+        for e in evs[self._xi:]:
+            k = str(getattr(e.kind, "value", e.kind))
+            if k in ("lives_lost", "lives_gained") and e.player in (0, 1):
+                tl = self._xl[e.player]
+                a = int(e.data.get("amount") or 0)
+                tl.append((int(e.tick), max(0, tl[-1][1] + (a if k == "lives_gained" else -a))))
+        self._xi = len(evs)
+        for s in (0, 1):
+            v = int(r.state.players[s].lives)
+            if self._xl[s][-1][1] != v:
+                self._xbad += 1
+                self._xl[s].append((int(r.tick), v))
+        return ok
+    G.advance = advance
+
+
+_GAMES = []
+WIN = 120  # a difference lasts when sim and record lives differ at both ends of this many ticks
+
+
+def exact(rec, game, slot, end_tick):
+    """Seat ``slot``: sim lives (event steps) against the record's lives timeline at every tick either steps (both
+    step functions), inside the game (0..end_tick - WIN). A difference lasts at t when |sim - record| > 0 at t, at
+    every tick in (t, t + WIN] where either steps, and at t + WIN. ``first``: first lasting tick, its round and size; ``d``: per round r with round r + 1 started, the
+    lasting difference at the record's start tick of round r + 1 (0 when not lasting); ``max``: the largest lasting
+    difference (tick, round, size); ``bands``: per round the largest |lasting difference| at any compared tick."""
+    from bloonsim.players.pro import record_round_starts
+    off = int(rec.get("tick_offset") or 0)
+    rst = record_round_starts(dict(rec))
+    rtl = sorted((int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(slot)) or () if n is not None)
+    stl = game._xl[slot]
+
+    from bisect import bisect_right
+    keys = {id(rtl): [t for t, _ in rtl], id(stl): [t for t, _ in stl]}
+
+    def at(tl, t):  # the step function's value at t (the last step at or before t)
+        i = bisect_right(keys[id(tl)], t)
+        return tl[i - 1][1] if i else None
+
+    def raw(t):
+        a, b = at(stl, t), at(rtl, t)
+        return 0 if a is None or b is None else a - b
+
+    def diff(t):  # the difference at t when it is nonzero at t, at every step tick in (t, t + WIN] and at t + WIN
+        v = raw(t)
+        if not v or not raw(t + WIN):
+            return 0
+        return v if all(raw(u) for u in ticks[bisect_right(ticks, t):bisect_right(ticks, t + WIN)]) else 0
+
+    def rnd(t):
+        return max((k for k, v in rst.items() if v <= t), default=0)
+    hi = int(end_tick) - WIN
+    ticks = sorted({t for t, _ in rtl} | {t for t, _ in stl} | set(rst.values()))
+    first = mx = None
+    per = {}
+    for t in ticks:
+        if t < 0 or t > hi:
+            continue
+        v = diff(t)
+        if not v:
+            continue
+        r = rnd(t)
+        per[r] = max(per.get(r, 0), abs(v))
+        if first is None:
+            first = (t, r, v)
+        if mx is None or abs(v) > abs(mx[2]):
+            mx = (t, r, v)
+    d = {r: diff(rst[r + 1]) for r in sorted(rst) if r >= 1 and r + 1 in rst and rst[r + 1] <= hi}
+    return {"first": first, "d": d, "max": mx, "per_round": per, "rec_steps": len(rtl), "sim_steps": len(stl)}
+
+
+def _context(rec, slot, t):
+    """powers cast by either seat in the 600 ticks before ``t`` (tick, caster, power) and the seat's tower types
+    placed up to ``t``."""
+    off = int(rec.get("tick_offset") or 0)
+    acts = [(int(a["tick"]) - off, a) for a in rec.get("actions") or ()]
+    return {"powers": [(tt, a.get("p"), a.get("power")) for tt, a in acts
+                       if a.get("type") == "ActivatePower" and t - 600 <= tt <= t],
+            "towers": sorted({str(a.get("tower_type")) for tt, a in acts if a.get("type") == "PlaceTower"
+                              and int(a.get("p", -1)) == slot and tt <= t})}
 
 
 def run(out, part, ids):
@@ -74,12 +167,24 @@ def run(out, part, ids):
         k, n = (int(x) for x in part.split("/"))
         mids = mids[k::n]
     res = []
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
     for mid in mids:
         rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+        _GAMES[:] = []
         g = V.run_match(rec, "base")
         g["map"] = rec.get("map")
         g["rec_result"] = rec.get("result")
-        print(mid, g["end"], g["lives"], g["wall_s"], (g["crash"] or "")[-300:], flush=True)
+        if _GAMES and not g.get("crash"):
+            game = _GAMES[0]
+            end = min(int(g["end"]["tick"]), V.record_end_tick(rec) or 1 << 40)
+            g["x_exact"] = []
+            for s in (0, 1):
+                x = exact(rec, game, s, end)
+                x["ctx"] = _context(rec, s, x["first"][0]) if x["first"] else None
+                g["x_exact"].append(x)
+            g["x_sim_lives"], g["x_lives_resync"] = game._xl, game._xbad
+        print(mid, g["end"], g["lives"], g["wall_s"], "first lasting", [x["first"] for x in g.get("x_exact") or ()],
+              "resyncs", g.get("x_lives_resync"), (g["crash"] or "")[-300:], flush=True)
         res.append(g)
         Path(out).write_text(json.dumps({"detail": res}, default=str))
 
@@ -89,12 +194,11 @@ def _load(spec):
 
 
 def _seat(g, s):
-    """lives diffs per round (sim lives at the round's last sample - record lives at the next round start), death
-    status, refusals, cash."""
+    """the exact lasting lives differences (:func:`exact`: per round end, first, largest, per round), death status,
+    refusals, cash."""
     rec = g["record"][str(s)]
-    sim = {int(x[0]): x for x in g["rounds"][s]}
-    d = {int(x["r"]): int(sim[int(x["r"])][1]) - int(x["lives_end"]) for x in rec["rounds"]
-         if int(x["r"]) in sim and x.get("lives_end") is not None and sim[int(x["r"])][1] is not None}
+    ex = g["x_exact"][s]
+    d = {int(r): int(v) for r, v in ex["d"].items()}
     lives = g.get("lives") or [None, None]
     sim_dead = lives[s] is not None and int(lives[s]) <= 0
     rd = bool(rec.get("died"))
@@ -104,22 +208,29 @@ def _seat(g, s):
     if rd and sim_dead and abs(int(g["end"]["round"]) - int(rec.get("death_round"))) > V.DEATH_ROUNDS:
         death = "died r%s, record r%s" % (g["end"]["round"], rec.get("death_round"))
     pro = (g.get("pro") or [None, None])[s] or {}
-    first = next((r for r in sorted(d) if d[r] != 0), None)
-    rtick = {int(x["r"]): int(x["tick"]) for x in rec["rounds"]}
-    return {"d": d, "death": death, "ref": pro.get("refused", 0), "ref_by": pro.get("refused_by_kind") or {},
+    fx = ex["first"]
+    first, ftick = (fx[1], fx[0]) if fx else (None, None)
+    return {"d": d, "per": {int(r): int(v) for r, v in ex["per_round"].items()}, "fx": fx, "max": ex["max"],
+            "ctx": ex.get("ctx"), "death": death, "ref": pro.get("refused", 0), "ref_by": pro.get("refused_by_kind") or {},
             "ref_first": (pro.get("x_refusals") or [None])[0], "drop": pro.get("dropped_by") or {},
             "raise": pro.get("x_raise"), "cut": pro.get("x_cut"), "syncs": pro.get("x_syncs"),
             "cash_set_abs": pro.get("cash_set_abs"), "bank_set": pro.get("bank_set"),
-            "bank_set_abs": pro.get("bank_set_abs"), "first": first, "first_tick": rtick.get(first),
+            "bank_set_abs": pro.get("bank_set_abs"), "first": first, "first_tick": ftick,
             "misses": pro.get("x_misses") or []}
 
 
 def table(spec, vs):
+    """Per seat its line; per band (rounds with the next round started): seats compared, median / worst of the
+    seat's largest |lasting difference at a round end| in the band, seats with a lasting difference at any compared
+    tick of the band; the seats whose first lasting difference is in rounds 1-10 with the powers of the 600 ticks
+    before it and the seat's tower types."""
     A = _load(spec)
     B = _load(vs) if vs else {}
     bands = V.bands()
     agg = {b: [] for b, _lo, _hi in bands}
     aggb = {b: [] for b, _lo, _hi in bands}
+    anyd = Counter()
+    early, deaths = [], []
     nref = ndeath = nrefb = ndeathb = 0
     for mid in sorted(A):
         g = A[mid]
@@ -130,32 +241,50 @@ def table(spec, vs):
             x = _seat(g, s)
             y = _seat(B[mid], s) if mid in B and not B[mid].get("crash") else None
             for b, lo, hi in bands:
-                agg[b] += [abs(v) for r, v in x["d"].items() if lo <= r <= hi]
-                if y:
-                    aggb[b] += [abs(v) for r, v in y["d"].items() if lo <= r <= hi]
+                v = [abs(z) for r, z in x["d"].items() if lo <= r <= hi]
+                if v:
+                    agg[b].append(max(v))
+                    anyd[b] += any(z for r, z in x["per"].items() if lo <= r <= hi)
+                w = [abs(z) for r, z in y["d"].items() if lo <= r <= hi] if y else []
+                if w:
+                    aggb[b].append(max(w))
+            if x["fx"] and x["fx"][1] <= 10:
+                early.append((mid, s, g.get("map"), x["fx"], x["ctx"]))
             nref += x["ref"] > 0
             ndeath += x["death"] is not None
+            if x["death"]:
+                deaths.append(f"{mid}/{s} {g.get('map')}: {x['death']}")
             if y:
                 nrefb += y["ref"] > 0
                 ndeathb += y["death"] is not None
             sa = sum(abs(v) for v in x["d"].values())
             sb = sum(abs(v) for v in y["d"].values()) if y else None
-            mx = max(x["d"].items(), key=lambda kv: abs(kv[1]), default=(None, 0))
+            mx = x["max"] or (None, None, 0)
             print(f"{mid}/{s} {g.get('map')} | refused {x['ref']} {x['ref_by']} first {x['ref_first']} | drop "
-                  f"{x['drop']} | sum|dl| {sa} (before {sb}) max r{mx[0]}:{mx[1]:+d} first r{x['first']} "
-                  f"t{x['first_tick']} | death {x['death']} (before {y['death'] if y else '-'}) | sync +{x['raise']} "
+                  f"{x['drop']} | sum|round-end dl| {sa} (before {sb}) max t{mx[0]} r{mx[1]}:{mx[2]:+d} first "
+                  f"{x['fx']} | round ends {' '.join(f'{r}:{v:+d}' for r, v in sorted(x['d'].items()) if v)} | "
+                  f"death {x['death']} (before {y['death'] if y else '-'}) | sync +{x['raise']} "
                   f"{x['cut']} n{x['syncs']} banks {x['bank_set']} abs {x['bank_set_abs']}"
                   + (f" | before refused {y['ref']} {y['ref_by']} first {y['ref_first']} first-diff r{y['first']}"
                      if y else ""))
             if x["misses"]:
                 print("    misses", x["misses"][:4])
+    print(f"lasting = |sim - record| > 0 at t, at every step tick of either in (t, t+{WIN}] and at t+{WIN}; band value per seat = its largest |lasting difference| at a "
+          "round end (record's next round start) in the band")
     for b, _lo, _hi in bands:
         v, w = agg[b], aggb[b]
         if v:
-            print(f"band {b}: rounds {len(v)} median |dl| {statistics.median(v)} worst {max(v)} nonzero "
-                  f"{sum(1 for z in v if z)}" + (f" | before: rounds {len(w)} median {statistics.median(w)} worst "
-                                                 f"{max(w)} nonzero {sum(1 for z in w if z)}" if w else ""))
-    print(f"seats with a refusal {nref} (before {nrefb}); death mismatches {ndeath} (before {ndeathb})")
+            print(f"band {b}: seats {len(v)} median {statistics.median(v)} worst {max(v)} seats with a lasting "
+                  f"difference {anyd[b]}" + (f" | before: seats {len(w)} median {statistics.median(w)} worst {max(w)}"
+                                             if w else ""))
+    print("first lasting difference in rounds 1-10 (tick, round, sim - record) | powers t-600..t (tick, caster, "
+          "power) | defender's tower types:")
+    for mid, s, mp, fx, ctx in sorted(early, key=lambda e: (e[3][1], e[3][0])):
+        print(f"  {mid}/{s} {mp} t{fx[0]} r{fx[1]} {fx[2]:+d} | {(ctx or {}).get('powers')} | "
+              f"{(ctx or {}).get('towers')}")
+    print(f"seats with a refusal {nref} (before {nrefb}); death mismatches {ndeath} (before {ndeathb}):", deaths)
+    print("sim lives resyncs (event steps != seat lives at a chunk end):",
+          {m: g.get("x_lives_resync") for m, g in A.items() if g.get("x_lives_resync")})
 
 
 def top(spec, rmax=10, n=5):
@@ -321,6 +450,12 @@ def rush(mid, slot, t0, t1):
     while r.tick < t0 - 400 and game.advance(min(60, t0 - 400 - r.tick)):
         pass
     seen, gone, leak, i = {}, {}, {}, len(r.state.events.events)
+    every, slives, wtrail, lastd = {}, [], defaultdict(list), {}
+    from bloonsim.engine.paths import route_length_lut, side_routes
+    from bloonsim.unknowns import UnknownsConfig
+    u, sd0 = UnknownsConfig(), r.state.sides[slot]
+    lut = route_length_lut(side_routes(game.gd, sd0.map_name, sd0.map_side, u.link_flag_underground_bit,
+                                       underground_span=u.underground_span))
     sends = []
     order = game.gd.bloon_order
     from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
@@ -329,6 +464,10 @@ def rush(mid, slot, t0, t1):
         sd = r.state.sides[slot]
         if any(tw.kind == "tower" and not functionally_enabled(tw) for tw in sd.towers.values()):
             off_ticks.append(int(r.tick))
+        for tw in sd.towers.values():  # a tower's weapons (slot, phase, timer) its first 30 ticks
+            if tw.kind == "tower" and 0 <= r.tick - tw.placed_tick <= 30:
+                wtrail[(tw.id, tw.type_name, tw.placed_tick)].append(
+                    (int(r.tick), [(w.slot, int(w.phase), round(float(w.timer), 3)) for w in tw.weapons if w][:2]))
         b = sd.bloons
         alive = set()
         for j in range(b.n):
@@ -338,12 +477,19 @@ def rush(mid, slot, t0, t1):
             alive.add(bid)
             if bid not in seen and bool(b.sent[j]):
                 seen[bid] = (int(r.tick), order[int(b.type_idx[j])], round(float(b.distance[j]), 1))
-        for bid in list(seen):
+            if bid not in every:
+                every[bid] = (int(r.tick), order[int(b.type_idx[j])], round(float(b.distance[j]), 1),
+                              "sent" if b.sent[j] else "round")
+            lastd[bid] = (int(r.tick), round(float(b.distance[j]), 3), int(b.route[j]), bool(b.popped[j]))
+        for bid in list(every):
             if bid not in alive and bid not in gone:
                 gone[bid] = int(r.tick)
         evs = r.state.events.events
         for e in evs[i:]:
             k = str(getattr(e.kind, "value", e.kind))
+            if k in ("lives_lost", "lives_gained") and e.player == slot:
+                slives.append((int(e.tick), (1 if k == "lives_gained" else -1) * int(e.data.get("amount") or 0),
+                               {kk: vv for kk, vv in e.data.items() if kk != "amount"}))
             if k == "bloon_leaked" and e.player == slot:
                 leak[int(e.data.get("id"))] = (int(e.tick), e.data.get("type"), e.data.get("rbe"))
             elif k in ("send_queued", "send_started", "send_purchased"):
@@ -381,6 +527,27 @@ def rush(mid, slot, t0, t1):
     rtl = [(int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(slot)) or () if n is not None]
     rs = [(t, n) for t, n in rtl if t0 - 400 <= t <= t1]
     print("record lives steps:", rs, "lost", (rs[0][1] - rs[-1][1]) if rs else 0)
+    print("sim lives changes (tick, amount, data):", slives)
+    from bloonsim.players.pro import record_round_starts
+    print("record round starts (engine, match):", {k: v for k, v in sorted(record_round_starts(dict(rec)).items())
+                                                   if k <= 3}, "per seat round_state ticks (r, tick):",
+          {s: [(x["r"], x["tick"]) for x in V.recorded_rounds(rec, s)][:3] for s in (0, 1)},
+          "sim map side of the defender:", sd0.map_side)
+    for k, v in wtrail.items():
+        print(f"sim tower {k} (id, type, placed tick) weapons (slot, phase 0 windup / 1 cooldown / 2 idle, timer):",
+              [x for j, x in enumerate(v) if j == 0 or x[1] != v[j - 1][1] or j < 3])
+    print("every bloon entering the defender's track (distance < 5 when first seen): tick type origin -> leaked "
+          "(tick, rbe) / gone tick:")
+    for bid, (t, typ, d, o) in sorted(every.items(), key=lambda kv: kv[1][0]):
+        if d < 5:
+            ld = lastd.get(bid)
+            print(f"   {t} {typ} {o} id {bid} -> " + (f"leaked {leak[bid][0]} rbe {leak[bid][2]}" if bid in leak
+                                                      else f"gone {gone.get(bid)}") +
+                  (f" | last alive tick {ld[0]} distance {ld[1]} route {ld[2]} length {float(lut[ld[2]]):.3f} popped "
+                   f"flag {ld[3]}" if ld else ""))
+    print("sim leaks of bloons first seen past the track start:",
+          [(v[0], v[1], v[2], every.get(bid, (None,) * 4)[3]) for bid, v in sorted(leak.items(), key=lambda kv: kv[1][0])
+           if bid not in every or every[bid][2] >= 5])
 
 
 def tower(name, seqs):

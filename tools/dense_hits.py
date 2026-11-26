@@ -266,6 +266,169 @@ def farms(trace, slot, ats, n=600):
                   f"{[x for x in rban.get(k[0], []) if at < x <= at + n]} sim {sban.get(k[0], [])}")
 
 
+def placements(tr, slot, wait=600):
+    """Per tower placement / upgrade of ``slot`` (the first frame the tower / tier appears): its weapons' (slot,
+    state, timer, cooldown) in that frame (an upgrade: also in the frame before), the first tick its ``shots`` counter
+    rises, the first tick a bloon is within the largest weapon range and whether one stays in range from then to the
+    shot; per type and kind the delays appear -> shot and in range -> shot (min, median, max)."""
+    seen, prevw, open_, rows, every = {}, {}, {}, [], set()
+    for fr in tr.frames(slot):
+        every.add(fr.frame.get("recorded_every"))
+        bl = [(b["x"], b["y"]) for b in fr.bloons if not b["removed"] and not b["flags"][4]]
+        cur = {}
+        for t in fr.towers:
+            if t["removed"]:
+                continue
+            i, tiers = t["id"], (t["ul0"], t["ul1"])
+            ws = [(w["slot"], int(w["state"]), round(float(w["timer"]), 3), round(float(w["cooldown"]), 3))
+                  for w in t["weapons"]]
+            cur[i] = ws
+            if seen.get(i) != tiers:
+                kind = "place" if i not in seen else "upgrade"
+                open_[i] = {"id": i, "type": tr.tower_name(t["type"]), "kind": kind, "tiers": tiers, "t0": fr.tick,
+                            "w0": ws, "wprev": prevw.get(i) if kind == "upgrade" else None, "shots0": t["shots"],
+                            "inr": None, "cont": True, "shot": None, "trail": []}
+                seen[i] = tiers
+            e = open_.get(i)
+            if e is None:
+                continue
+            rng = max((float(w["range"]) for w in t["weapons"]), default=0.0)
+            inr = any(math.hypot(x - t["x"], y - t["y"]) <= rng for x, y in bl)
+            if inr and e["inr"] is None:
+                e["inr"] = fr.tick
+            elif not inr and e["inr"] is not None:
+                e["cont"] = False
+            if len(e["trail"]) < 8:
+                e["trail"].append((fr.tick, ws[:2]))
+            if t["shots"] > e["shots0"]:
+                e["shot"] = fr.tick
+            if e["shot"] is not None or fr.tick - e["t0"] > wait:
+                rows.append(open_.pop(i))
+        prevw = cur
+    rows += open_.values()
+    print("recorded_every", every)
+    agg = defaultdict(lambda: ([], []))
+    for e in rows:
+        d1 = None if e["shot"] is None else e["shot"] - e["t0"]
+        d2 = None if e["shot"] is None or e["inr"] is None or not e["cont"] else e["shot"] - max(e["t0"], e["inr"])
+        print(f"{e['kind']} t{e['t0']} id {e['id']} {e['type']} {e['tiers']} weapons (slot state timer cooldown) "
+              f"{e['w0']}" + (f" before {e['wprev']}" if e["wprev"] is not None else "") + f" | in range from "
+              f"{e['inr']} (stays {e['cont']}) | first shot {e['shot']} | appear->shot {d1} in-range->shot {d2}"
+              f" | trail {e['trail'][:4]}")
+        if d1 is not None:
+            agg[(e["type"], e["kind"])][0].append(d1)
+        if d2 is not None:
+            agg[(e["type"], e["kind"])][1].append(d2)
+    for k, (a1, a2) in sorted(agg.items()):
+        f = (lambda v: f"{min(v)} / {S.median(v)} / {max(v)} (n {len(v)})" if v else "-")
+        print(f"  {k}: appear->shot {f(a1)} | in range (stays) ->shot {f(a2)}")
+
+
+def exits(tr, slot):
+    """Bloons of ``slot`` that leave the field: per bloon its last frame (tick, distance, path_index) and whether the
+    lives dropped in the next frame; per path the largest last distance (the exit), and the gap exit - last distance
+    of the bloons that left on a lives drop (leaks) and of those that left within 20 px of the exit with no drop."""
+    last, lives_prev, out = {}, None, []
+    prev_ids = set()
+    for fr in tr.frames(slot):
+        lv = int(fr.player["lives"]) if fr.player else None
+        ids = {}
+        for b in fr.bloons:
+            if not b["removed"] and not b["flags"][4]:
+                ids[b["id"]] = (fr.tick, float(b["distance"]), int(b["path_index"]), _BNAME.get(b["type"], b["type"]))
+        drop = lives_prev is not None and lv is not None and lv < lives_prev
+        for i in prev_ids - set(ids) if lv else ():  # lives 0: no drop can show any more
+            out.append((*last[i], drop, fr.tick))
+        last.update(ids)
+        prev_ids, lives_prev = set(ids), lv
+    end = defaultdict(float)
+    for t, d, p, typ, drop, gone in out:
+        end[p] = max(end[p], d)
+    print("path exits (largest last distance):", {p: round(v, 2) for p, v in end.items()})
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.trace.setup import trace_setup
+    from bloonsim.unknowns import UnknownsConfig
+    gd = load_game_data()
+    st = trace_setup(tr, gd, fit_map=False)
+    u = UnknownsConfig()
+    for ms in gd.map(st.map_name).sides:
+        rs = side_routes(gd, st.map_name, ms, u.link_flag_underground_bit, underground_span=u.underground_span)
+        print(f"sim route lengths {st.map_name} map side {ms}:", {k: round(float(v.length), 3) for k, v in rs.items()})
+    lk = [round(end[p] - d, 2) for t, d, p, typ, drop, gone in out if drop and end[p] - d < 30]
+    for p in sorted(end):
+        v = sorted((round(d, 2), typ) for t, d, pp, typ, drop, gone in out if pp == p and drop and end[p] - d < 30)
+        print(f"path {p} leaks' last-frame distances (n {len(v)}): min {v[:3]} max {v[-3:]}")
+    pn = [(t, typ, round(end[p] - d, 2)) for t, d, p, typ, drop, gone in out if not drop and end[p] - d < 20]
+    print(f"leaks (left on a lives drop within 30 px of the exit): n {len(lk)}; exit - last distance: "
+          f"{sorted(Counter(lk).items())[:30]}")
+    print(f"left within 20 px of the exit with no lives drop (popped near the exit): n {len(pn)}:", pn[:30])
+
+
+def map_routes(gd, name):
+    """Per map side of ``name``: spawn nodes, spawn pattern, send path node and the sim's route lengths."""
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.unknowns import UnknownsConfig
+    u = UnknownsConfig()
+    out = {}
+    for ms, msd in gd.map(name).sides.items():
+        rs = side_routes(gd, name, ms, u.link_flag_underground_bit, underground_span=u.underground_span)
+        out[ms] = msd
+        print(f"sim map {name} side {ms}: spawn_nodes {list(msd.spawn_nodes)} spawn_pattern {msd.spawn_pattern} "
+              f"bloon_send_path {msd.bloon_send_path} routes (start node: length) "
+              f"{ {k: round(float(v.length), 3) for k, v in rs.items()} }")
+    return out
+
+
+def paths(tr, slot, n=80):
+    """The path_index of every bloon entering ``slot``'s track (first seen at distance < 5; sent = the sent queue
+    lost a bloon that tick) in order, with its round; children (first seen further in) against the nearest bloon gone
+    that tick; beside the sim's rule (``engine.bloons.natural_spawn_node`` / ``_advance_pattern`` /
+    ``reset_pattern_on_round_end``, sends on ``bloon_send_path``) emulated on the same entries per map side."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.trace.setup import trace_setup
+    gd = load_game_data()
+    st = trace_setup(tr, gd, fit_map=False)
+    sides = map_routes(gd, st.map_name)
+    ent, kids, prev, qprev = [], Counter(), {}, None
+    for fr in tr.frames(slot):
+        q = sum(int(w["count"]) for w in fr.waves if w["queue"] == 0)
+        sent_now, qprev = qprev is not None and q < qprev, q
+        rnd = int((fr.round or {}).get("round") or 0)
+        cur = {b["id"]: (float(b["distance"]), int(b["path_index"])) for b in fr.bloons if not b["removed"]}
+        gone = {i: v for i, v in prev.items() if i not in cur}
+        for i, (d, p) in cur.items():
+            if i in prev:
+                continue
+            if d < 5:
+                ent.append((fr.tick, rnd, "sent" if sent_now else "round", _BNAME.get(
+                    next(b["type"] for b in fr.bloons if b["id"] == i), "?"), p))
+            elif gone:
+                g = min(gone, key=lambda k: abs(gone[k][0] - d))
+                kids["same" if gone[g][1] == p else "other"] += 1
+        prev = cur
+    print(f"real entries (tick, round, origin, type, path_index), first {n}:", ent[:n])
+    for o in ("round", "sent"):
+        print(f"real {o} path sequence:", "".join(str(e[4]) for e in ent if e[2] == o)[:200])
+    print("real children path_index against the nearest bloon gone that tick:", dict(kids))
+    for ms, msd in sides.items():
+        pat, pos, prnd, last_r, seq = msd.spawn_pattern, 0, 0, None, []
+        for t, r, o, typ, p in ent:
+            if last_r is not None and r != last_r and pat:
+                prnd, pos = r % len(pat), 0  # reset_pattern_on_round_end: pattern[(round+1) % n][0] for round r+1
+            last_r = r
+            if o == "sent":
+                node = msd.bloon_send_path
+            else:
+                node = msd.spawn_nodes[pat[prnd % len(pat)][pos % len(pat[prnd % len(pat)])]] if pat else \
+                    msd.spawn_nodes[0]
+            if pat:
+                pos = (pos + 1) % len(pat[prnd % len(pat)])
+            seq.append((node, p))
+        print(f"sim rule on the same entries, map side {ms}: (sim start node, real path_index) counts",
+              dict(Counter(seq)), "first 40", seq[:40])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("trace")
@@ -277,7 +440,20 @@ def main():
     ap.add_argument("--power", nargs=2, help="NAME TICK: the sim activates this power so that it acts in trace tick "
                                              "TICK (a real cast inside the window)")
     ap.add_argument("--farms", help="AT,AT,...: the farms' next fires and bananas after a fork at each tick")
+    ap.add_argument("--placements", action="store_true", help="per placement / upgrade: the delay to the first shot")
+    ap.add_argument("--exits", action="store_true", help="the track distance of bloons in their last frame")
+    ap.add_argument("--paths", action="store_true", help="the path index of the bloons entering, against the sim rule")
+    ap.add_argument("--map", action="store_true", help="TRACE is a map name: its spawn pattern and the sim's routes")
     a = ap.parse_args()
+    if a.map:
+        from bloonsim.data.gamedata import load_game_data
+        map_routes(load_game_data(), a.trace)
+        return
+    if a.placements or a.exits or a.paths:
+        from bloonsim.trace.reader import Trace
+        tr = Trace.open(a.trace)
+        (placements if a.placements else exits if a.exits else paths)(tr, a.slot)
+        return
     if a.farms:
         farms(a.trace, a.slot, [int(x) for x in a.farms.split(",")])
         return
