@@ -1092,6 +1092,137 @@ class PowersExplore(Goal):
         return _fail(why + "; quitting without another tap", **self.detail())
 
 
+#: the owner's powers on the POWERS & TOWERS page: power type -> (its icon sprite, its category page's title)
+#: (powers_20261126b: TRACK POWERS power_10, BLOON POWERS power_24, TOWER POWERS power_38, each on round_button)
+POWER_ICONS: dict[str, tuple[str, str]] = {"TrackPower_RedHotSpikes": ("powers_red_hot_spikes", "TRACK POWERS"),
+                                           "BloonPower_Boost": ("powers_bloon_boost", "BLOON POWERS"),
+                                           "TowerPower_Boost": ("powers_tower_boost", "TOWER POWERS")}
+#: the category of each icon the loadout slots have shown (the page that holds its node)
+ICON_CATEGORY: dict[str, str] = {"powers_monkey_glue": "TRACK POWERS", "powers_eco_boost": "ECO POWERS",
+                                 "powers_improved_bloon_boost": "BLOON POWERS", **dict(POWER_ICONS.values())}
+#: a popup carrying one of these (visible text, name or sprite) may spend: closed, the walk stops
+POWERS_SPEND = re.compile(r"(?i)\bxp\b|xp_|unlock|cost|buy|purchase|price|medal|coin|\$")
+
+
+class PowersEquip(PowersExplore):
+    """``powers --equip``: the route of :class:`PowersExplore`, then for each wanted power not equipped (in
+    :data:`POWER_ICONS` order): tap the loadout slot it replaces (a slot of the same category, else the first slot
+    holding no wanted power) at its icon; page by ``next_category`` to the power's category; tap its node (a
+    ``LobbyPowerTree_power_<n>`` on ``round_button`` showing the power's icon: unlocked; never a green / greyed node);
+    in the popup that opens tap its one ok / equip / select button, only when nothing visible in it says XP / unlock /
+    cost / buy / price / medallions / coins (else it is closed by close / back / no / cancel / later and the walk
+    stops); read the slots back (the slot must show the power). Done when the slots show exactly the wanted icons."""
+
+    name = "powers_equip"
+
+    def __init__(self, nav: "Navigator2", out: str | Path, want: Sequence[str]) -> None:
+        bad = [p for p in want if p not in POWER_ICONS]
+        if bad:
+            raise ValueError(f"powers --equip: {bad} not in {list(POWER_ICONS)}")
+        super().__init__(nav, out, want)
+        self.todo = [p for p in POWER_ICONS if p in self.want]
+        self.step = "slot"
+        self.slot: int | None = None
+        self.stop_after: str | None = None
+
+    def _node(self, snap: Any, c: Classified, icon: str) -> Any:
+        """The unlocked tree node showing ``icon`` (its own sprite round_button, not greyed), None when not one."""
+        ns = [w for w in self.nav.scope(snap, c) if re.fullmatch(r"LobbyPowerTree_power_\d+", str(w.name or ""))
+              and button_like(w) and (w.extra or {}).get("sprite") == "round_button"
+              and icon in labels_of(snap, w)[1]]
+        return ns[0] if len(ns) == 1 else None
+
+    def _page(self, snap: Any, c: Classified, late: bool) -> Act:
+        nav = self.nav
+        a = self._dump(snap, c, POWERS_PAGE)
+        if a is not None:
+            return a
+        if self.stop_after:
+            return _fail(self.stop_after, **self.detail())
+        if nav.record_unsettled(snap, c) is not None and not late:
+            return _wait("powers: the page settling")
+        icons = self._slot_icons(snap, c)
+        self.equipped = [str((w.extra or {}).get("sprite")) if w is not None else None for w in icons]
+        wanted = [POWER_ICONS[p][0] for p in self.want]
+        if self.step == "verify":
+            p = self.todo[0]
+            if self.slot is None or self.slot >= len(self.equipped) or self.equipped[self.slot] != POWER_ICONS[p][0]:
+                if not late:
+                    return _wait(f"powers: slot {self.slot} has not shown {p} yet")
+                return _fail(f"powers: {p} not in slot {self.slot} after the equip: {self.equipped}", **self.detail())
+            a = self._dump(snap, c, f"after_{p}")
+            if a is not None:
+                return a
+            nav._row("nav_powers_equipped", goal=self.name, after=p, equipped=self.equipped)
+            self.todo.pop(0)
+            self.step, self.slot = "slot", None
+        while self.todo and POWER_ICONS[self.todo[0]][0] in self.equipped:
+            self.todo.pop(0)  # equipped already
+        if not self.todo:
+            ok = sorted(e for e in self.equipped if e) == sorted(wanted)
+            return (_done if ok else _fail)(f"powers: the slots show {self.equipped}", **self.detail())
+        p = self.todo[0]
+        icon, cat = POWER_ICONS[p]
+        title = self._title(snap, c)
+        if self.step == "slot":
+            free = [i for i, s in enumerate(self.equipped) if s not in wanted]
+            if not free or icons[free[0]] is None:
+                return _fail(f"powers: no slot to replace for {p}: {self.equipped}", **self.detail())
+            same = [i for i in free if ICON_CATEGORY.get(self.equipped[i] or "") == cat]
+            self.slot = (same or free)[0]
+            self.step, self.prev_title, self.page_clicks = "page", title, 0
+            return _click(icons[self.slot], f"powers: loadout slot {self.slot} ({self.equipped[self.slot]}) for {p}",
+                          content=True)
+        if self.step == "page":
+            if title != cat:
+                if title == self.prev_title and not late:
+                    return _wait("powers: the category page has not turned yet")
+                w = next((x for x in nav.scope(snap, c) if x.name == "next_category" and button_like(x)), None)
+                if w is None or self.page_clicks >= 6:
+                    return _fail(f"powers: {cat} not reached (on {title})", **self.detail())
+                self.page_clicks += 1
+                self.prev_title = title
+                return _click(w, f"powers: next category toward {cat} (on {title})", content=True)
+            node = self._node(snap, c, icon)
+            if node is None:
+                return _fail(f"powers: no single unlocked {icon} node on {cat}", **self.detail())
+            self.step = "node"
+            return _click(node, f"powers: the unlocked {p} node {node.name!r}", content=True)
+        if self.step == "node" and not late:
+            return _wait(f"powers: waiting for the {p} node's popup")
+        return _fail(f"powers: {self.step} for {p}: nothing opened", **self.detail())
+
+    def popup(self, snap: Any, c: Classified) -> Act | None:
+        nav = self.nav
+        if not self._on_route(c):
+            return None
+        p = self.todo[0] if self.todo else ""
+        key = f"{c.popup_cls}_{p}_{self.step}"
+        a = self._dump(snap, c, key)
+        if a is not None:
+            return a
+        ws = [w for w in nav._popup_scope(snap, c) if getattr(w, "visible", True)]
+        words = " ".join(f"{w.name or ''} {w.text or ''} {(w.extra or {}).get('sprite') or ''}" for w in ws)
+        spend = POWERS_SPEND.search(words)
+        cands = [w for w in ws if button_like(w) and ({*tokens(w.name or "")} | {
+            x for t in labels_of(snap, w)[0] for x in norm_text(t).split()}) & {"ok", "okay", "equip", "select"}]
+        if self.stop_after is None and self.step == "node" and spend is None and len(cands) == 1:
+            if nav.record_unsettled(snap, c) is not None and nav.since_change() <= nav.cfg.settle_s:
+                return _wait(f"powers: {c.popup_cls} settling")
+            self.step = "verify"
+            return _click(cands[0], f"powers: equip {p}: {c.popup_cls}'s {cands[0].name!r} (no spend word in it)")
+        why = (f"powers: {c.popup_cls} at step {self.step} for {p}: "
+               + (f"spend word {spend.group(0)!r}" if spend else f"{len(cands)} ok / equip / select buttons"))
+        if self.stop_after is not None or key in self.closed:
+            return self._hands_off(why + " (still up after its close)")
+        rk = nav.rank_exit(snap, c, Exit(to="dismiss", meaning="close_offer"))
+        if rk.best is None:
+            return self._hands_off(why + ": no close / back / no / cancel / later button")
+        self.closed.add(key)
+        self.stop_after = why + ": closed, stopped"
+        return _click(rk.best, f"{why}: close it ({rk.meaning})", rk)
+
+
 class Slot:
     __slots__ = ("widget", "tower")
 
@@ -1573,9 +1704,10 @@ class Navigator2:
             raise ValueError("observe needs a record_dir")
         return self._goal(Observe(self, route or self.observe_route))
 
-    def powers(self, out: str | Path, want: Sequence[str] = ()) -> GoalResult:
-        """The read-only POWERS & TOWERS walk (:class:`PowersExplore`): the route's trees dumped to ``out``."""
-        return self._goal(PowersExplore(self, out, want))
+    def powers(self, out: str | Path, want: Sequence[str] = (), *, equip: bool = False) -> GoalResult:
+        """The POWERS & TOWERS walk: read-only (:class:`PowersExplore`) or ``equip`` the wanted powers
+        (:class:`PowersEquip`); the route's trees dumped to ``out``."""
+        return self._goal((PowersEquip if equip else PowersExplore)(self, out, want))
 
     def quit(self) -> GoalResult:
         """Back to the main menu when possible (a stuck navigation is logged, not raised), then ``quit_game()``."""
@@ -2458,7 +2590,9 @@ class Navigator2:
         if buttons_cut(snap):
             limit = max(limit, self.cfg.truncated_wait_s)
             trunc = self.truncated_note(snap, c, list(missing))
-        if self.dwell() <= limit:
+        # counted from the screen's arrival or the last click, whichever is later (powers_20261126b: the page's Back
+        # pressed, the page sliding out with its Back gone, stuck at once after 8 s on the page)
+        if self.clock() - max(self._dwell_t0, self._last_input or 0.0) <= limit:
             return _wait(f"{why}: " + ("waiting for it to come into view" if self._pending_now
                                        else f"{trunc}: reading the tree again" if trunc else "reading the tree again"))
         self._stuck(self._goal_now, snap, c, why + (f" (never came into view within {limit:g} s)"

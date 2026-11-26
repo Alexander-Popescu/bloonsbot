@@ -502,9 +502,9 @@ class UIGame:
         keep alive."""
         return self._goal("observe", self.nav2.observe, retry=False)
 
-    def powers(self, out: Path, want: Sequence[str]) -> Any:
-        """The read-only POWERS & TOWERS walk (:meth:`navigator2.Navigator2.powers`), not retried."""
-        return self._goal("powers", lambda: self.nav2.powers(out, want), retry=False)
+    def powers(self, out: Path, want: Sequence[str], *, equip: bool = False) -> Any:
+        """The POWERS & TOWERS walk (:meth:`navigator2.Navigator2.powers`), not retried."""
+        return self._goal("powers", lambda: self.nav2.powers(out, want, equip=equip), retry=False)
 
     def to_main_menu(self) -> Any:
         return self._goal("main menu", self.nav2.to_main_menu, retry=False)
@@ -1531,16 +1531,17 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
 
 
 def cmd_powers(a: Any, *, out: Callable[[str], None], practice_game: Callable[..., Any] | None = None) -> int:
-    """``powers``: launch as ``practice`` does -> main menu -> POWERS & TOWERS -> the powers page (``--explore``: its
-    trees dumped to ``<nav dir>/powers_tree.json``, nothing tapped but the route's buttons) -> the main menu -> quit.
-    The selection step (``--want`` into the slots) is not built: without ``--explore`` the command is refused."""
+    """``powers``: launch as ``practice`` does -> main menu -> POWERS & TOWERS -> the powers page (``--explore``: the
+    read-only walk, :class:`navigator2.PowersExplore`; ``--equip``: the ``--want`` powers into the loadout,
+    :class:`navigator2.PowersEquip`), every screen's tree dumped to ``<nav dir>/powers_tree.json`` -> the main menu
+    -> quit. Exit 0 only when the walk ended done (``--equip``: the slots read back exactly the wanted powers)."""
     from bloonsim.live import practice as PR
 
     if not (a.ui and a.armed):
         out("refusing powers: it needs --ui --armed (the UI tree navigation, real menu input)")
         return EXIT_REFUSED
-    if not a.explore:
-        out("refusing powers: only --explore is built (the selection step is written from the explore run's tree)")
+    if a.explore == a.equip:
+        out("refusing powers: give exactly one of --explore (read-only) / --equip (changes the loadout)")
         return EXIT_REFUSED
     if a.want is None:
         from bloonsim.league.game import BOT_POWERS
@@ -1562,11 +1563,11 @@ def cmd_powers(a: Any, *, out: Callable[[str], None], practice_game: Callable[..
     except PR.LaunchRefused as e:
         out(f"powers: {e}")
         return EXIT_NAV
-    game.log.row("powers_session", session=a.session, want=list(a.want), explore=True, tree=str(tree_path))
+    game.log.row("powers_session", session=a.session, want=list(a.want), equip=bool(a.equip), tree=str(tree_path))
     game = ui_game(a, game)
     rc, how, menu = EXIT_NAV, None, None
     try:
-        r = game.powers(tree_path, a.want)
+        r = game.powers(tree_path, a.want, equip=bool(a.equip))
         out(f"powers: {r.why}; equipped {r.detail.get('equipped')}; categories {r.detail.get('categories')}")
         rc = EXIT_OK
     except PR.Abort as e:
@@ -2112,8 +2113,10 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     pw.add_argument("--want", nargs="+", default=None,
                     help="the powers wanted equipped (default league.game.BOT_POWERS); read back only for now")
     pw.add_argument("--explore", action="store_true",
-                    help="the read-only walk: dump the route's trees to <nav dir>/powers_tree.json (required: the "
-                         "selection step is not built)")
+                    help="the read-only walk: dump the route's trees to <nav dir>/powers_tree.json")
+    pw.add_argument("--equip", action="store_true",
+                    help="equip the --want powers into the loadout (navigator2.PowersEquip); exit 0 only when the "
+                         "slots read back exactly them")
     pw.add_argument("--nav-dir", required=True, help="the navigation's log (nav.jsonl) and powers_tree.json")
     _session_args(sub.add_parser("probe", help="E1 / E6: place / target / sell latency probe"), probe=True)
     r = sub.add_parser("replay", help="the dry-run chain on a recorded trace (plan errors by kind)")
