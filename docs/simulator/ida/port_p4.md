@@ -39,7 +39,9 @@ compared, result. The ledger rows (`ledger.tsv`) carry the same note.
 - 0x100217d70 HandleEvent(CGiveMoneyEvent): unless +0xe16, AddMoney((double)(int)amount, 0x80).
 - 0x100217ef8 HandleEvent(CTowerSpawnedEvent): local field: tower and +0x128 children seeded from `clock()` (ES 7.2),
   network event 15; mirror: placement check for analytics.
-- 0x100215dc8 LoadGameProfile, 0x100214cda LoadRules, 0x100214944 ResetGame.
+- 0x100215dc8 LoadGameProfile, 0x100214cda LoadRules, 0x100214944 ResetGame; 0x1004ceab8 DisableHealthGain (only
+  caller CGameScreen::ProcessSuddenDeath; SuddenDeathRound -1 by default).
+- 0x100093104 GenerateBloonType, 0x100093205 GetBloonCount (equal), 0x1000932ec GenerateInterval (changed, above).
 - 0x100086c58 CGameRuleFactory::Create, 0x10008a1ba SGameRulesInfo ctor, 0x10029c3cc CGameRules ctor,
   0x10029cd12 GetBloonLevelOffset, 0x10029cd76 GetMaxTowerPathUpgrade, 0x10029ce0a HasSpaceForTower.
 - Not gameplay: 0x100216498 AddRainFall, 0x100215fde AddSnowFall, 0x1002169a2 / 0x1002167ae tower sparkles,
