@@ -34,8 +34,9 @@ if TYPE_CHECKING:
     from bloonsim.match.config import MatchConfig
 
 #: ABI of bloonsim/cpp/full this Python code calls; a stale build is ignored
-ABI = 26  # [redeploy] (24) the side pack's mask modifiers, the AirState redeploy tuple; 25: the "transfer_game" live
-# tuple and the TransferGame node (code 55); 26: [limited] the player pack's PlayerState.limited
+ABI = 27  # [redeploy] (24) the side pack's mask modifiers, the AirState redeploy tuple; 25: the "transfer_game" live
+# tuple and the TransferGame node (code 55); 26: [limited] the player pack's PlayerState.limited; 27: [pw-bloon] the
+# bloons pack's upgrade_to (29 items)
 
 #: why ``lib`` is None ("" when the extension loaded)
 LOAD_ERROR = ""

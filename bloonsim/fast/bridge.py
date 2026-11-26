@@ -907,7 +907,8 @@ def _bloons_pack(b: Any) -> tuple:
             [(bid, [_status_pack(st) for st in sts.values()]) for bid, sts in b.statuses.items()],
             list(b.hit_ring.items()), list(b.moab_ancestors.items()), list(b.overflow.items()),
             list(b.last_damage_type.items()), list(b.engine_flags.items()), list(b.regrow_history.items()),
-            [(bid, (float(h), bool(f))) for bid, (h, f) in (getattr(b, "ug_hold", None) or {}).items()])  # [ug-hold]
+            [(bid, (float(h), bool(f))) for bid, (h, f) in (getattr(b, "ug_hold", None) or {}).items()],  # [ug-hold]
+            [(bid, (int(ti), float(h))) for bid, (ti, h) in (getattr(b, "upgrade_to", None) or {}).items()])
 
 
 def _tower_pack(gd: "GameData", t: Any) -> tuple:
@@ -1380,6 +1381,7 @@ def _bloons_unpack(b: Any, t: tuple) -> None:
     b.engine_flags = dict(t[25])
     b.regrow_history = dict(t[26])
     b.ug_hold = {bid: (h, f) for bid, (h, f) in t[27]}  # [ug-hold]
+    b.upgrade_to = {bid: (ti, h) for bid, (ti, h) in t[28]}  # [pw-bloon]
 
 
 def _side_unpack(side: Any, t: tuple, light: bool = False) -> None:

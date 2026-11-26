@@ -154,6 +154,11 @@ class BloonTable:
     #: [RE-BLOONS] id -> CRegenStatusEffect type history (type_idx, oldest first); the back is the current type.
     #: Absent for bloons that never had Regen (or were built without one: the graph fallback is used).
     regrow_history: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    #: [pw-bloon] id -> (type index, health) of a spawn-modifier rank-up not done yet: CBloon +0x288, set by
+    #: ``apply_rank_increase_to_bloon`` @0x100106da3 at spawn; the bloon keeps its type until the next BLOONS phase,
+    #: where ``CBloonManager::Process`` runs its Process (it moves as the old type) and then ``UpgradeBloon``
+    #: @0x10010bd22 (a new bloon, appended)
+    upgrade_to: dict[int, tuple[int, float]] = field(default_factory=dict, metadata={"digest": "unless_default"})
     #: [ug-hold] id -> (hold distance, path flag): a child keeps the path (underground) flag of its parent until its
     #: distance passes the parent's (the parent's move cursor), then the route mask again (:func:`_apply_ug_hold`).
     #: Interchange 230913 s0 6939-6940: a Black popped at 111.0 (past the underpass (95.8, 108.2]) puts its first
@@ -209,7 +214,7 @@ class BloonTable:
             setattr(self, name, getattr(self, name)[: self.n][keep])
         self.n = int(keep.sum())
         for d in (self.statuses, self.hit_ring, self.moab_ancestors, self.overflow, self.last_damage_type,
-                  self.engine_flags, self.regrow_history, self.ug_hold):
+                  self.engine_flags, self.regrow_history, self.ug_hold, self.upgrade_to):
             if d:
                 for bid in dead_ids.tolist():
                     d.pop(bid, None)
@@ -462,15 +467,18 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
     bid = ctx.new_id()
     statuses: dict[int, object] = {}
     upgraded = False
+    up_to = None
     if side.spawn_modifiers:
         # [pw-bloon] the CBloonManager::Add modifier loop: filter, persists, rank-up, health, speed status
         from bloonsim.engine.tasks.powers_bloon import apply_at_spawn
 
+        h0 = health
         new_type, health, statuses, upgraded = apply_at_spawn(side, gd, ctx, type_name, sent=sent, health=health,
                                                               round_index=rnd)
         if upgraded:
-            type_name = new_type
-            ti = t.index[new_type]
+            # the rank-up is the pending +0x288 (BloonTable.upgrade_to); the bloon spawns as its own type
+            up_to = (t.index[new_type], float(health))
+            health = h0
     r = routes[node]
     x, y, ug_here = r.point_at(0.0)  # position_at + underground_mask at 0
     ug = bool(t.can_go_underground[ti]) and ug_here
@@ -480,6 +488,8 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
              natural=not sent, underground=ug, spawn_round=rnd, freeplay=freeplay)
     if statuses:
         b.statuses[bid] = statuses
+    if up_to is not None:
+        b.upgrade_to[bid] = up_to
     if regrow:
         # [RE-BLOONS] CRegenStatusEffect::Apply pushes the current type; [pw-bloon] a spawn-modifier rank-up empties it
         b.regrow_history[bid] = () if upgraded else (ti,)
@@ -588,6 +598,8 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         t = tables(gd)
         routes = field_routes(side, gd, ctx)
         leak, due, todo = _move_cpp(side, gd, ctx, t, routes, _route_lut(side, gd, ctx), n0)
+        if b.upgrade_to:
+            todo = _upgrade_due(b, n0, leak, due, todo)
         if todo.size:
             _resolve(ms, side, gd, ctx, t, routes, todo, leak, due)
     elif n0:
@@ -628,6 +640,8 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
 
         front = 0
         due = np.zeros(n0, dtype=np.bool_)
+        if b.upgrade_to:
+            _upgrade_due(b, n0, leak, due, np.zeros(0, dtype=np.int64))
         eligible = None
         if b.regrow[:n0].any():
             eligible = active & b.regrow[:n0]
@@ -683,6 +697,17 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
     if b.ug_hold:
         _apply_ug_hold(side, gd)
     _grid_hook(ms, side, gd, ctx)
+
+
+def _upgrade_due(b: "BloonTable", n0: int, leak: np.ndarray, due: np.ndarray, todo: np.ndarray) -> np.ndarray:
+    """[pw-bloon] Rows with a pending spawn-modifier rank-up (``upgrade_to``) come due like a regrow: after their
+    Process, ``CBloonManager::Process`` upgrades a bloon whose +0x288 is set (0x10010bb7a). Returns ``todo`` with them."""
+    rows = [int(np.searchsorted(b.id[:n0], bid)) for bid in b.upgrade_to]
+    rows = [i for i in rows if i < n0 and int(b.id[i]) in b.upgrade_to and b.alive[i] and not leak[i]]
+    if not rows:
+        return todo
+    due[rows] = True
+    return np.union1d(todo, np.asarray(rows, dtype=np.int64)).astype(np.int64)
 
 
 def _early_pop_rows(b: "BloonTable", n0: int) -> frozenset[int]:
@@ -1254,9 +1279,14 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
     spawned = int(b.spawned_type_idx[row])
     old = int(b.id[row])
     choice = ctx.unknowns.regrow_parent_choice
-    hist = b.regrow_history.get(old) if choice == "lineage" else None
-    new_hist: tuple[int, ...] | None = None
-    if hist is not None:
+    up = b.upgrade_to.pop(old, None)  # [pw-bloon] a spawn-modifier rank-up (same UpgradeBloon)
+    hist = b.regrow_history.get(old) if (choice == "lineage" and up is None) else None
+    new_hist: tuple[int, ...] | None = b.regrow_history.get(old) if up is not None else None
+    hp: float | None = None
+    if up is not None:
+        nxt, hp = up
+        spawned = nxt
+    elif hist is not None:
         # [RE-BLOONS] CONFIRMED (CRegenStatusEffect @0x1001eaa5e..0x1001eac93): a history of one type does nothing;
         # else pop_back and grow into the new back (+0x288)
         if len(hist) < 2:
@@ -1273,14 +1303,15 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
         return
     new = ctx.new_id()
     fp = bool(b.freeplay[row])
-    hp = initial_health(gd, t.order[nxt], side.round.round, sent=False, freeplay=fp)
+    if hp is None:
+        hp = initial_health(gd, t.order[nxt], side.round.round, sent=False, freeplay=fp)
     # [RE-BLOONS] CONFIRMED: CBloonManager::UpgradeBloon @0x10010bd22 builds a full-health bloon (Construct) and copies
     # the statuses with GetCopy, which resets the regen timer (+0xac = 0, CRegenStatusEffect::GetCopy @0x1001eab70):
     # the regrown bloon starts at 0.
     pending.append(dict(
         id=new, alive=True, popped=False, type_idx=nxt, spawned_type_idx=spawned, health=hp, max_health=hp,
         route=int(b.route[row]), distance=float(b.distance[row]), x=float(b.x[row]), y=float(b.y[row]),
-        camo=bool(b.camo[row]) and not bool(t.camo_immune[nxt]), regrow=True,
+        camo=bool(b.camo[row]) and not bool(t.camo_immune[nxt]), regrow=bool(b.regrow[row]),
         regrow_timer=0.0, sent=bool(b.sent[row]), natural=False,
         underground=bool(b.underground[row]) and bool(t.can_go_underground[nxt]),
         spawn_round=int(b.spawn_round[row]), freeplay=fp))
@@ -1302,7 +1333,8 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
     b.alive[row] = False
     _leave_natural_list(side, row)
     st = side.stats
-    st["regrows"] = st.get("regrows", 0) + 1
+    if up is None:
+        st["regrows"] = st.get("regrows", 0) + 1
     if side.homing:  # [WS9] CBloonUpgradedEvent: a homing projectile follows the new bloon (@0x100411686)
         from bloonsim.engine.projectiles import homing_event
 

@@ -32,6 +32,7 @@ void Bloons::resize(i64 m) {
     sp_resize(statuses, m); sp_resize(hit_ring, m); sp_resize(moab_ancestors, m); sp_resize(overflow, m);
     sp_resize(last_damage_type, m); sp_resize(engine_flags, m); sp_resize(regrow_history, m);
     sp_resize(ug_hold, m);  // [ug-hold]
+    sp_resize(upgrade_to, m);  // [pw-bloon]
     purged.resize(m, 0);
 }
 
@@ -112,7 +113,7 @@ FS_SPLIT static void compact(Bloons& b) {
             if (!s.st[first + (i64)k]) s.v[first + (i64)k] = T();
     };
     spc(b.statuses); spc(b.hit_ring); spc(b.moab_ancestors); spc_triv(b.overflow); spc_triv(b.last_damage_type);
-    spc_triv(b.engine_flags); spc(b.regrow_history); spc_triv(b.ug_hold);
+    spc_triv(b.engine_flags); spc(b.regrow_history); spc_triv(b.ug_hold); spc_triv(b.upgrade_to);
     i64 w = first + (i64)m;
     b.resize(w);
     b.n = w;
@@ -190,6 +191,7 @@ FS_SPLIT static void purge_dead(Bloons& b) {
         if (ef_any) sp_drop(b.engine_flags, i);
         if (rh_any) sp_drop(b.regrow_history, i);
         if (uh_any) sp_drop(b.ug_hold, i);
+        if (b.upgrade_to.any) sp_drop(b.upgrade_to, i);
     }
     b.n_purged = np;
 }
@@ -209,12 +211,14 @@ struct NewRow {
     i64 spawn_round = 0;
     bool freeplay = false;
     u64 st_statuses = 0, st_ring = 0, st_anc = 0, st_ovf = 0, st_ldt = 0, st_ef = 0, st_hist = 0, st_ugh = 0;
+    u64 st_up = 0;
     std::vector<StatusInst> statuses;
     std::vector<i64> ring, anc, hist;
     double ovf = 0;
     int ldt = -1;
     i64 ef = 0;
     UgHold ugh;  // [ug-hold]
+    UpgradeTo up;  // [pw-bloon]
 };
 
 // row i = b.n, the columns already at least i + 1 long (append_row / flush resize)
@@ -235,6 +239,7 @@ static void fill_row(Bloons& b, NewRow& r) {
     if (r.st_ef) { b.engine_flags.st[i] = r.st_ef; b.engine_flags.v[i] = r.ef; b.engine_flags.any = true; }
     if (r.st_hist) { b.regrow_history.st[i] = r.st_hist; b.regrow_history.v[i] = std::move(r.hist); b.regrow_history.any = true; }
     if (r.st_ugh) { b.ug_hold.st[i] = r.st_ugh; b.ug_hold.v[i] = r.ugh; b.ug_hold.any = true; }
+    if (r.st_up) { b.upgrade_to.st[i] = r.st_up; b.upgrade_to.v[i] = r.up; b.upgrade_to.any = true; }
 }
 
 static void append_row(Bloons& b, NewRow& r) {
@@ -457,11 +462,18 @@ i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regr
     i64 bid = c.s.new_id();
     std::vector<StatusInst> statuses;
     bool upgraded = false;
+    UpgradeTo up;
     if (!side.spawn_modifiers.empty()) {
-        // [pw-bloon] the CBloonManager::Add modifier loop: filter, persists, rank-up, health, speed / visual statuses
+        // [pw-bloon] the CBloonManager::Add modifier loop: filter, persists, rank-up, health, speed / visual statuses;
+        // the rank-up is the pending +0x288 (engine.bloons.add_bloon: the bloon spawns as its own type)
+        double h0 = health;
         int nti = pw_apply_at_spawn(c, side, ti, sent, &health, &statuses);
         upgraded = nti != ti;
-        ti = nti;
+        if (upgraded) {
+            up.ti = nti;
+            up.health = F(health);
+            health = h0;
+        }
     }
     const Route* r = side.ms->route(node);
     float x, y;
@@ -473,6 +485,7 @@ i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regr
     nr.sent = sent; nr.natural = !sent; nr.underground = d.bloons[ti].can_ug && ug_here; nr.spawn_round = rnd;
     nr.freeplay = fp;
     if (!statuses.empty()) { nr.st_statuses = stamp(); nr.statuses = std::move(statuses); }
+    if (upgraded) { nr.st_up = stamp(); nr.up = up; }
     // [RE-BLOONS] CRegenStatusEffect::Apply pushes the current type; [pw-bloon] a spawn-modifier rank-up empties it
     if (regrow) {
         nr.st_hist = stamp();
@@ -550,7 +563,7 @@ i64 transfer_bloon(Ctx& c, Side& src, i64 row, Side& dst, double wx, double wy, 
     if (b.regrow_history.st[row]) { nr.st_hist = stamp(); nr.hist = std::move(b.regrow_history.v[row]); }
     sp_drop(b.hit_ring, row); sp_drop(b.moab_ancestors, row); sp_drop(b.overflow, row);
     sp_drop(b.last_damage_type, row); sp_drop(b.engine_flags, row); sp_drop(b.regrow_history, row);
-    sp_drop(b.ug_hold, row);
+    sp_drop(b.ug_hold, row); sp_drop(b.upgrade_to, row);
     append_row(dst.bloons, nr);
     dst.round.natural_alive += 1;
     if (!dst.tasks.empty() || !dst.pending_tasks.empty()) on_bloon_spawned(c, dst, nid);
@@ -827,7 +840,18 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
     int nxt;
     std::vector<i64> new_hist;
     bool has_new_hist = false;
-    if (has_hist) {
+    const bool up = b.upgrade_to.st[row] != 0;  // [pw-bloon] a spawn-modifier rank-up (same UpgradeBloon)
+    double hp = 0.0;
+    if (up) {
+        nxt = (int)b.upgrade_to.v[row].ti;
+        hp = b.upgrade_to.v[row].health;
+        spawned = nxt;
+        sp_drop(b.upgrade_to, row);
+        if (has_hist) {
+            new_hist = b.regrow_history.v[row];
+            has_new_hist = true;
+        }
+    } else if (has_hist) {
         const auto& hist = b.regrow_history.v[row];
         if (hist.size() < 2) return;
         nxt = (int)hist[hist.size() - 2];
@@ -840,12 +864,12 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
     if (nxt < 0) return;
     i64 nid = c.s.new_id();
     bool fp = b.freeplay[row];
-    double hp = initial_health(d, nxt, side.round.round, false, fp);
+    if (!up) hp = initial_health(d, nxt, side.round.round, false, fp);
     const BloonType& nt = d.bloons[nxt];
     NewRow nr;
     nr.id = nid; nr.type_idx = nxt; nr.spawned = spawned; nr.health = F(hp); nr.max_health = F(hp);
     nr.route = b.route[row]; nr.distance = b.distance[row]; nr.x = b.x[row]; nr.y = b.y[row];
-    nr.camo = b.camo[row] && !nt.camo_immune; nr.regrow = true; nr.regrow_timer = 0.0f; nr.sent = b.sent[row];
+    nr.camo = b.camo[row] && !nt.camo_immune; nr.regrow = b.regrow[row]; nr.regrow_timer = 0.0f; nr.sent = b.sent[row];
     nr.natural = false; nr.underground = b.underground[row] && nt.can_ug; nr.spawn_round = b.spawn_round[row];
     nr.freeplay = fp;
     // for d in (hit_ring, moab_ancestors, last_damage_type): d[new] = d.pop(old)
@@ -873,7 +897,7 @@ static void do_regrow(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending)
     b.statuses.v[row].clear();
     b.alive[row] = 0;
     leave_natural_list(side, row);
-    side.stats.bump_int(K::regrows, 1);
+    if (!up) side.stats.bump_int(K::regrows, 1);
     // [WS9] CBloonUpgradedEvent: a homing projectile follows the new bloon (@0x100411686)
     if (!side.homing.empty()) homing_event(c, side, HE_UPGRADED, b.id[row], true, nid);
     // [p-pursuit] CBloonUpgradedEvent: an aircraft pursuing the old bloon follows the new one (SPursuitInfo @0x1002b07d4)
@@ -1074,6 +1098,7 @@ void process_bloons(Ctx& c) {
                         due_i = 1;
                     }
                 }
+                if (b.upgrade_to.any && b.upgrade_to.st[i] && active[i]) due_i = 1;  // [pw-bloon] +0x288 set
                 if (leak[i] || (active[i] && b.popped[i]) || due_i) resolve_row(i, due_i);
             }
         };
@@ -1167,6 +1192,7 @@ void process_bloons(Ctx& c) {
                         due_i = 1;
                     }
                 }
+                if (b.upgrade_to.any && b.upgrade_to.st[i] && active[i]) due_i = 1;  // [pw-bloon] +0x288 set
                 if (leak[i] || (active[i] && b.popped[i]) || due_i) {
                     todo.push_back(i);
                     tdue.push_back(due_i);

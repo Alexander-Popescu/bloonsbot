@@ -598,6 +598,12 @@ struct UgHold {
     u8 flag = 0;
 };
 
+// [pw-bloon] BloonTable.upgrade_to: a spawn-modifier rank-up not done yet (CBloon +0x288): the new type and health
+struct UpgradeTo {
+    i64 ti = 0;
+    float health = 0.0f;
+};
+
 struct Bloons {
     i64 n = 0;
     std::vector<i64> id;
@@ -620,6 +626,7 @@ struct Bloons {
     Sparse<i64> engine_flags;
     Sparse<std::vector<i64>> regrow_history;  // tuple
     Sparse<UgHold> ug_hold;  // [ug-hold] (hold, flag)
+    Sparse<UpgradeTo> upgrade_to;  // [pw-bloon]
     std::vector<GoneTower> gone;  // removed towers still referenced by statuses (StatusInst::gone), fs_status.cpp
     // [C9-1] lazy compaction (fs_bloons.cpp purge_dead): a purged row is a dead row the reference's BloonTable.compact
     // has already dropped; it stays in the columns (alive 0, no sparse entries) until the real compaction runs

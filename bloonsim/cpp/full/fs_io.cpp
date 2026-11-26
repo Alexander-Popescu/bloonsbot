@@ -1078,7 +1078,7 @@ static PyObject* gone_to_py(const Bloons& b, int idx, std::vector<PyObject*>& ca
 
 static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*, int>>& gone_memo) {
     Seq t(o);
-    if (!t.ok() || t.size() != 28) { PyErr_SetString(PyExc_ValueError, "bloons tuple"); return false; }
+    if (!t.ok() || t.size() != 29) { PyErr_SetString(PyExc_ValueError, "bloons tuple"); return false; }
     i64 n;
     if (!as_i64(t[0], &n)) return false;
     b.n = n;
@@ -1125,7 +1125,14 @@ static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*,
              out->hold = (float)h;
              out->flag = f ? 1 : 0;
              return true;
-         }, "ug_hold");
+         }, "ug_hold") &&
+         sparse_from(t[28], b, b.upgrade_to, [](PyObject* v, UpgradeTo* out) {  // [pw-bloon] (type index, health)
+             Seq p(v);
+             double h;
+             if (!p.ok() || p.size() != 2 || !as_i64(p[0], &out->ti) || !as_f64(p[1], &h)) return false;
+             out->health = (float)h;
+             return true;
+         }, "upgrade_to");
     return ok;
 }
 
@@ -1147,6 +1154,9 @@ static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) 
     PyObject* ugh = sparse_to(b, b.ug_hold, [](const UgHold& v) {  // [ug-hold]
         return Py_BuildValue("(dO)", (double)v.hold, v.flag ? Py_True : Py_False);
     });
+    PyObject* upt = sparse_to(b, b.upgrade_to, [](const UpgradeTo& v) {  // [pw-bloon]
+        return Py_BuildValue("(Ld)", (long long)v.ti, (double)v.health);
+    });
     if (b.n_purged > 0) {  // [C9-1] the kept rows in row order (export only); [C10-2] the live-row list
         const std::vector<i64>& keep = b.live;
         const i64 m = (i64)keep.size();
@@ -1156,18 +1166,20 @@ static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) 
             for (i64 k = 0; k < m; k++) out[(size_t)k] = v[(size_t)keep[(size_t)k]];
             return to_bytes(out, m);
         };
-        return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNNN)", m, g(b.id), g(b.alive), g(b.popped), g(b.type_idx),
+        return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNNNN)", m, g(b.id), g(b.alive), g(b.popped), g(b.type_idx),
                              g(b.spawned_type_idx), g(b.health), g(b.max_health), g(b.route), g(b.distance), g(b.x),
                              g(b.y), g(b.camo), g(b.regrow), g(b.regrow_timer), g(b.sent), g(b.natural),
-                             g(b.underground), g(b.spawn_round), g(b.freeplay), sts, ring, anc, ovf, ldt, ef, hist, ugh);
+                             g(b.underground), g(b.spawn_round), g(b.freeplay), sts, ring, anc, ovf, ldt, ef, hist, ugh,
+                             upt);
     }
     i64 n = b.n;
-    return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNNN)", n, to_bytes(b.id, n), to_bytes(b.alive, n), to_bytes(b.popped, n),
+    return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNNNN)", n, to_bytes(b.id, n), to_bytes(b.alive, n), to_bytes(b.popped, n),
                          to_bytes(b.type_idx, n), to_bytes(b.spawned_type_idx, n), to_bytes(b.health, n),
                          to_bytes(b.max_health, n), to_bytes(b.route, n), to_bytes(b.distance, n), to_bytes(b.x, n),
                          to_bytes(b.y, n), to_bytes(b.camo, n), to_bytes(b.regrow, n), to_bytes(b.regrow_timer, n),
                          to_bytes(b.sent, n), to_bytes(b.natural, n), to_bytes(b.underground, n),
-                         to_bytes(b.spawn_round, n), to_bytes(b.freeplay, n), sts, ring, anc, ovf, ldt, ef, hist, ugh);
+                         to_bytes(b.spawn_round, n), to_bytes(b.freeplay, n), sts, ring, anc, ovf, ldt, ef, hist, ugh,
+                         upt);
 }
 
 static bool int_list_types(const Data& d, PyObject* tup, std::vector<int>* out) {

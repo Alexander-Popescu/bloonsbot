@@ -1168,6 +1168,11 @@ static u64 side_fingerprint(const State& s, int slot) {
             hf(H, b.ug_hold.v[(size_t)i].hold);
             H.u(b.ug_hold.v[(size_t)i].flag);
         }
+        if (b.upgrade_to.any && (size_t)i < b.upgrade_to.st.size() && b.upgrade_to.st[(size_t)i]) {  // [pw-bloon]
+            H.tag('P');
+            H.u((u64)b.upgrade_to.v[(size_t)i].ti);
+            hf(H, b.upgrade_to.v[(size_t)i].health);
+        }
         if (b.statuses.any && (size_t)i < b.statuses.st.size() && b.statuses.st[(size_t)i])
             for (auto& si : b.statuses.v[(size_t)i]) {
                 H.u(si.bit); hf(H, si.remaining); H.u((u64)si.layers_left); hf(H, si.speed_scale);
@@ -1583,6 +1588,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 24: [redeploy] the side pack's mask modifiers, the AirState pack's redeploy tuple
     // 25: the "transfer_game" live tuple (TransferState) and node code 55 (TransferGame, "tg_cd") run natively
     // 26: [limited] the player pack carries PlayerState.limited (20 items), PlayerView.limited_towers
-    PyModule_AddIntConstant(m, "ABI", 26);
+    // 27: [pw-bloon] the bloons pack carries upgrade_to (29 items)
+    PyModule_AddIntConstant(m, "ABI", 27);
     return m;
 }

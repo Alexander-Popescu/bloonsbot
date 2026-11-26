@@ -757,6 +757,8 @@ static void process_flying(Ctx& c, Side& side, Tower& a) {
     if (a.enabled) {
         recombine_if_dirty(c, side, a);
         i64 id = a.id;
+        // CBaseTower::ProcessWeapon 0x1002b2ddb: no weapon Process while not functionally enabled (Knock Out)
+        bool functional = a.mods.empty() || functionally_enabled(a);
         Scratch<i64> slots_s;  // [C4a]
         struct Arg {
             Ctx& c;
@@ -764,14 +766,15 @@ static void process_flying(Ctx& c, Side& side, Tower& a) {
             Tower& a;
             const TowerSpec& ts;
             i64 id;
-        } arg{c, side, a, ts, id};
+            bool functional;
+        } arg{c, side, a, ts, id, functional};
         run_weapon_slots(a, ts, *slots_s, [](void* p, i64 slot) -> int {
             Arg& g = *(Arg*)p;
             int fired = 0;
             if (slot >= 0 && slot < (i64)g.a.weapons.size()) {
                 WeaponSt& ws = g.a.weapons[(size_t)slot];
                 const WeaponSpec* w = g.ts.weapon(slot);
-                if (ws.present && w) fired = process_weapon(g.c, g.side, g.a, ws, *w) ? 1 : 0;
+                if (ws.present && w && g.functional) fired = process_weapon(g.c, g.side, g.a, ws, *w) ? 1 : 0;
             }
             return g.side.tower(g.id) ? fired : -1;
         }, &arg);
